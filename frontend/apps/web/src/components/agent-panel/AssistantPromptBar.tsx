@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input'
 import { isImeComposing } from '@/lib/ime-composition'
 import { cn } from '@/lib/utils'
 
+import { assistantShortcut } from './useAssistantShortcut'
+
 export function AssistantPromptBar() {
   const launch = use(AssistantLaunchContext)
   const input = useRef<HTMLInputElement>(null)
@@ -42,6 +44,7 @@ export function AssistantPromptBar() {
           size="icon"
           className="rounded-full"
           aria-label="Open assistant"
+          aria-keyshortcuts={assistantShortcut}
           title="Open assistant"
           icon={<Sparkles className="text-primary size-5" />}
           onClick={(event) => {

@@ -26,6 +26,7 @@ import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
 import { useAssistantSetup } from './useAssistantSetup'
+import { assistantShortcut, useAssistantShortcut } from './useAssistantShortcut'
 import { useFloatingWindow } from './useFloatingWindow'
 import { useReadableAssistantData } from './useReadableAssistantData'
 
@@ -128,6 +129,11 @@ function Panel({
     floatingWindow.close()
   }
 
+  useAssistantShortcut(!inline, (from) => {
+    if (visible) close()
+    else floatingWindow.openFrom(from)
+  })
+
   return (
     <>
       <AssistantLaunchContext
@@ -204,6 +210,7 @@ function Panel({
             size="icon"
             className={cn('size-11 rounded-full shadow-lg', !orbVisible && 'invisible')}
             title="Assistant"
+            aria-keyshortcuts={assistantShortcut}
             aria-expanded={visible}
             aria-controls="agent-panel"
             onClick={(event) => {

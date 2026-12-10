@@ -343,7 +343,7 @@ export function useFloatingWindow(
     open: saved.open && !hidden,
     shown,
     custom: saved.position != null || saved.size != null,
-    openFrom: (from: HTMLElement) => {
+    openFrom: (from: HTMLElement | null) => {
       invoker.current = from
       setOpen(true)
       target.current?.focus()

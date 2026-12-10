@@ -265,22 +265,30 @@ it.each(['config_change', 'control'] as const)(
   },
 )
 
-it('opens the conversation from Overview and returns focus to its launcher', async () => {
+it('toggles chat from Overview with the keyboard and returns focus to the prompt', async () => {
   const { button, setConnected, refreshPanel } = await mountPanel({ overview: true })
-  const launch = button('Open assistant')
+  const shortcut = button('Open assistant').getAttribute('aria-keyshortcuts')
+  expect(shortcut).toMatch(/^(Meta|Control)\+K$/)
+  const metaKey = shortcut === 'Meta+K'
+  const toggle = () =>
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', bubbles: true, metaKey, ctrlKey: !metaKey }),
+    )
+  const { field } = overviewPrompt()
   act(() => {
-    launch.click()
+    field.focus()
+    toggle()
   })
   const dialog = dom.container.querySelector('dialog')
   expect(dialog?.open).toBe(true)
   expect(overviewPrompt().form.closest('[inert]')).not.toBeNull()
   act(() => {
-    button('Close assistant').click()
+    toggle()
   })
   await waitForUI(() => {
     expect(dialog?.open).toBe(false)
   })
-  expect(document.activeElement).toBe(launch)
+  expect(document.activeElement).toBe(field)
   setConnected(false)
   await refreshPanel(200)
   await waitForUI(() => {
