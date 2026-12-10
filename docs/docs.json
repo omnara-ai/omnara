@@ -75,17 +75,18 @@
             "pages": [
               "introduction",
               "quickstart",
-              "concepts"
-            ]
-          },
-          {
-            "group": "Migrate",
-            "pages": [
-              "migrate/eve",
-              "migrate/mastra",
-              "migrate/claude-managed-agents",
-              "migrate/openai-agents",
-              "migrate/google-adk"
+              "concepts",
+              {
+                "group": "Migrate",
+                "icon": "arrow-right-arrow-left",
+                "pages": [
+                  "migrate/eve",
+                  "migrate/mastra",
+                  "migrate/claude-managed-agents",
+                  "migrate/openai-agents",
+                  "migrate/google-adk"
+                ]
+              }
             ]
           },
           {
