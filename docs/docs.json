@@ -79,6 +79,16 @@
             ]
           },
           {
+            "group": "Migrate",
+            "pages": [
+              "migrate/eve",
+              "migrate/mastra",
+              "migrate/claude-managed-agents",
+              "migrate/openai-agents",
+              "migrate/google-adk"
+            ]
+          },
+          {
             "group": "Examples",
             "pages": [
               "examples/overview",
