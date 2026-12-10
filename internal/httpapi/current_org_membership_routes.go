@@ -41,6 +41,7 @@ func (s strictOpenAPIServer) currentOrgMembershipResponse(
 	return openapi.CurrentOrgMembership{
 		OrgId: org, UserId: user, Role: member.Role, CreatedAt: member.CreatedAt,
 		Assistant: nullableFromPtr(assistant), AssistantSetupPending: member.AssistantSetupPending,
+		WelcomePending: member.WelcomePending,
 	}, nil
 }
 
@@ -72,15 +73,21 @@ func (s strictOpenAPIServer) UpdateCurrentOrgMembership(
 	if request.Body == nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "request body is required")
 	}
-	input := orglifecycle.SetMemberAssistantInput{Principal: principal, OrgID: org.ID}
-	if !request.Body.AssistantAgentId.IsNull() {
-		var ok bool
-		input.AgentID, ok = parseOpenAPIPublicID(publicid.KindAgent, request.Body.AssistantAgentId.MustGet())
-		if !ok {
-			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid assistant_agent_id")
-		}
+	input := orglifecycle.UpdateCurrentOrgMembershipInput{
+		Principal: principal, OrgID: org.ID, DismissWelcome: request.Body.WelcomePending != nil,
 	}
-	if err := s.server.store.Organizations().SetMemberAssistant(ctx, input); err != nil {
+	if field := request.Body.AssistantAgentId; field.IsSpecified() {
+		id := uuid.Nil
+		if !field.IsNull() {
+			var ok bool
+			id, ok = parseOpenAPIPublicID(publicid.KindAgent, field.MustGet())
+			if !ok {
+				return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid assistant_agent_id")
+			}
+		}
+		input.AssistantAgentID = &id
+	}
+	if err := s.server.store.Organizations().UpdateCurrentOrgMembership(ctx, input); err != nil {
 		return nil, apierror.OrgScoped(err)
 	}
 	response, err := s.currentOrgMembershipResponse(ctx, principal, org.ID)

@@ -793,8 +793,8 @@ DO UPDATE SET role = excluded.role
 RETURNING org_id, project_id, org_membership_id, role, created_at;
 
 -- name: AddUserOrgMembership :one
-INSERT INTO org_memberships(org_id, user_id, role, created_at)
-VALUES (sqlc.arg(org_id), sqlc.arg(user_id)::uuid, sqlc.arg(role), transaction_timestamp())
+INSERT INTO org_memberships(org_id, user_id, role, welcome_pending, created_at)
+VALUES (sqlc.arg(org_id), sqlc.arg(user_id)::uuid, sqlc.arg(role), sqlc.arg(welcome_pending), transaction_timestamp())
 ON CONFLICT (org_id, user_id) WHERE user_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, user_id, role, created_at;

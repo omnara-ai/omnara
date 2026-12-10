@@ -1,7 +1,11 @@
 import { use, useRef } from 'react'
 
-import { AssistantLaunchContext } from '@/components/agent-panel/assistant-launch-context'
+import {
+  type AssistantLaunch,
+  AssistantLaunchContext,
+} from '@/components/agent-panel/assistant-launch-context'
 import { ArrowUp, Sparkles } from '@/components/icons'
+import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { isImeComposing } from '@/lib/ime-composition'
@@ -11,20 +15,42 @@ import { assistantShortcut } from './useAssistantShortcut'
 
 export function AssistantPromptBar() {
   const launch = use(AssistantLaunchContext)
-  const input = useRef<HTMLInputElement>(null)
   const assistant = launch?.membership?.assistant
   if (launch == null || assistant == null) return null
-  const { open, prepare, send, promptVisible, setOverviewLauncher } = launch
+  const welcome = launch.welcome.shown === true
+  return (
+    <div
+      inert={!launch.promptVisible}
+      className={cn(
+        welcome
+          ? 'absolute inset-x-0 top-12 bottom-0 z-20 flex overflow-y-auto p-4 sm:p-6'
+          : 'contents',
+        !launch.promptVisible && 'invisible',
+      )}
+    >
+      <div className={welcome ? 'm-auto flex w-full max-w-2xl flex-col gap-6 py-8' : 'contents'}>
+        {welcome && (
+          <h1 className="type-title text-center text-balance">What would you like to build?</h1>
+        )}
+        <PromptForm key={assistant.agent_id} launch={launch} centered={welcome} />
+        {welcome && <SkipWelcome welcome={launch.welcome} />}
+      </div>
+    </div>
+  )
+}
+
+function PromptForm({ launch, centered }: { launch: AssistantLaunch; centered: boolean }) {
+  const input = useRef<HTMLInputElement>(null)
+  const { open, prepare, send, setOverviewLauncher } = launch
 
   return (
     <form
-      key={assistant.agent_id}
       ref={setOverviewLauncher}
       data-assistant-surface
-      inert={!promptVisible}
       className={cn(
-        'bg-card text-card-foreground ring-ring/55 absolute inset-x-0 bottom-4 z-20 mx-auto w-[min(42rem,calc(100%-2rem))] rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2 sm:w-[min(42rem,calc(100%-3rem))]',
-        !promptVisible && 'invisible',
+        'bg-card text-card-foreground ring-ring/55 rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2',
+        !centered &&
+          'absolute inset-x-0 bottom-4 z-20 mx-auto w-[min(42rem,calc(100%-2rem))] sm:w-[min(42rem,calc(100%-3rem))]',
       )}
       onSubmit={(event) => {
         event.preventDefault()

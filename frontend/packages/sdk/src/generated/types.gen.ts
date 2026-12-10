@@ -6022,6 +6022,10 @@ export type CurrentOrgMembership = {
      * Automatic assistant setup for this member is pending.
      */
     assistant_setup_pending: boolean;
+    /**
+     * Show the new organization welcome screen to this member.
+     */
+    welcome_pending: boolean;
 };
 
 export type MemberAssistant = {
@@ -6031,9 +6035,13 @@ export type MemberAssistant = {
 
 export type UpdateCurrentOrgMembershipRequest = {
     /**
+     * Pass false to dismiss the new organization welcome screen.
+     */
+    welcome_pending?: false;
+    /**
      * Select this agent as your assistant, or pass null to disconnect.
      */
-    assistant_agent_id: AgentId | null;
+    assistant_agent_id?: AgentId | null;
 };
 
 export type CreateAssistantAgentRequest = {

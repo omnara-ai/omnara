@@ -1904,7 +1904,7 @@ paths:
       operationId: updateCurrentOrgMembership
       tags: [Organizations and Projects]
       summary: Update your membership in an organization
-      description: Sets the signed-in member's assistant. A selected agent must be an active, readable Omnara assistant in this organization.
+      description: Updates the signed-in member's selection or dismisses their welcome screen. A selected agent must be an active, readable Omnara assistant in this organization.
       security:
         - browserSessionCookie: []
           csrfHeader: []
@@ -19546,7 +19546,7 @@ components:
     CurrentOrgMembership:
       type: object
       additionalProperties: false
-      required: [org_id, user_id, role, created_at, assistant, assistant_setup_pending]
+      required: [org_id, user_id, role, created_at, assistant, assistant_setup_pending, welcome_pending]
       properties:
         org_id:
           description: >-
@@ -19572,6 +19572,9 @@ components:
         assistant_setup_pending:
           type: boolean
           description: Automatic assistant setup for this member is pending.
+        welcome_pending:
+          type: boolean
+          description: Show the new organization welcome screen to this member.
     MemberAssistant:
       type: object
       additionalProperties: false
@@ -19584,8 +19587,12 @@ components:
     UpdateCurrentOrgMembershipRequest:
       type: object
       additionalProperties: false
-      required: [assistant_agent_id]
+      minProperties: 1
       properties:
+        welcome_pending:
+          type: boolean
+          enum: [false]
+          description: Pass false to dismiss the new organization welcome screen.
         assistant_agent_id:
           description: Select this agent as your assistant, or pass null to disconnect.
           oneOf:

@@ -976,7 +976,7 @@ export const getCurrentOrgMembership = <ThrowOnError extends boolean = true>(opt
 /**
  * Update your membership in an organization
  *
- * Sets the signed-in member's assistant. A selected agent must be an active, readable Omnara assistant in this organization.
+ * Updates the signed-in member's selection or dismisses their welcome screen. A selected agent must be an active, readable Omnara assistant in this organization.
  */
 export const updateCurrentOrgMembership = <ThrowOnError extends boolean = true>(options: Options<UpdateCurrentOrgMembershipData, ThrowOnError>): RequestResult<UpdateCurrentOrgMembershipResponses, UpdateCurrentOrgMembershipErrors, ThrowOnError> => (options.client ?? client).patch<UpdateCurrentOrgMembershipResponses, UpdateCurrentOrgMembershipErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zUpdateCurrentOrgMembershipResponse),

@@ -1222,7 +1222,7 @@ export const getCurrentOrgMembershipOptions = (options: Options<GetCurrentOrgMem
 /**
  * Update your membership in an organization
  *
- * Sets the signed-in member's assistant. A selected agent must be an active, readable Omnara assistant in this organization.
+ * Updates the signed-in member's selection or dismisses their welcome screen. A selected agent must be an active, readable Omnara assistant in this organization.
  */
 export const updateCurrentOrgMembershipMutation = (options?: Partial<Options<UpdateCurrentOrgMembershipData>>): UseMutationOptions<UpdateCurrentOrgMembershipResponse, UpdateCurrentOrgMembershipError, Options<UpdateCurrentOrgMembershipData>> => {
     const mutationOptions: UseMutationOptions<UpdateCurrentOrgMembershipResponse, UpdateCurrentOrgMembershipError, Options<UpdateCurrentOrgMembershipData>> = {

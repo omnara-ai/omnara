@@ -171,6 +171,7 @@ export function AgentComposer({
   variant = 'page',
   askRef,
   onBusyChange,
+  onSent,
 }: {
   chat: UseAgentChatResult
   model?: AgentConfigModel
@@ -183,6 +184,7 @@ export function AgentComposer({
   variant?: keyof typeof composerLayouts
   askRef?: Ref<Ask>
   onBusyChange?: (busy: boolean) => void
+  onSent?: () => void
 }) {
   const { scrollToEnd } = useMessageScroller()
   const [text, setText] = useState('')
@@ -254,9 +256,11 @@ export function AgentComposer({
       } else if (clearSource == null && attachments.length === 0) {
         setText((current) => current || draft)
       }
+      return
     } finally {
       setBusy(null)
     }
+    onSent?.()
   }
 
   useImperativeHandle(askRef, () => send)

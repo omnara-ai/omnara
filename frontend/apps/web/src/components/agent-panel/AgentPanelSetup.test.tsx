@@ -63,6 +63,7 @@ const disconnected: CurrentOrgMembership = {
   created_at: timestamp,
   assistant: null,
   assistant_setup_pending: false,
+  welcome_pending: false,
 }
 const dom = setupTestRoot()
 let membership: CurrentOrgMembership

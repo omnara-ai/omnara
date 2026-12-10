@@ -3,6 +3,7 @@
 ALTER TABLE agents ADD COLUMN omnara_assistant_definition_version integer;
 
 ALTER TABLE org_memberships
+    ADD COLUMN welcome_pending boolean NOT NULL DEFAULT false,
     ADD COLUMN omnara_assistant_agent_id uuid,
     ADD CONSTRAINT org_memberships_assistant_agent_fk
         FOREIGN KEY (omnara_assistant_agent_id) REFERENCES agents(id) ON DELETE SET NULL NOT VALID,

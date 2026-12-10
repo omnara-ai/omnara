@@ -5,11 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export function useAssistantSetup(orgID: string, membership: CurrentOrgMembership | undefined) {
   const create = useCreateAssistantAgent(orgID)
   const update = useUpdateCurrentOrgMembership(orgID)
-  const [initialSetup, setInitialSetup] = useState(false)
+  const [initialSetup, setInitialSetup] = useState<'welcome' | 'dashboard'>()
   const submitting = useRef(false)
   const attempt = create.isSuccess ? undefined : create.variables
   const pending = create.isPending || update.isPending
-  const creating = create.isPending && initialSetup
+  const creating = create.isPending && initialSetup != null
   const { reset: resetCreate } = create
   const { reset: resetUpdate } = update
   const reset = useCallback(() => {
@@ -34,7 +34,13 @@ export function useAssistantSetup(orgID: string, membership: CurrentOrgMembershi
   function createAssistant(projectID: string, modelID: string) {
     if (pending || submitting.current) return
     submitting.current = true
-    setInitialSetup(membership?.assistant == null)
+    setInitialSetup(
+      membership?.assistant != null
+        ? undefined
+        : membership?.welcome_pending
+          ? 'welcome'
+          : 'dashboard',
+    )
     resetUpdate()
     const retry = attempt?.project_id === projectID && attempt.model_id === modelID
     void create
@@ -54,6 +60,7 @@ export function useAssistantSetup(orgID: string, membership: CurrentOrgMembershi
     reset,
     createAssistant,
     creating,
+    creatingFromWelcome: creating && initialSetup === 'welcome',
     membership: creating && membership?.assistant != null ? undefined : membership,
     created: create.isSuccess && create.data.agent_id === membership?.assistant?.agent_id,
   }

@@ -346,9 +346,10 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 						runAssistantDuringRoleChange(t, store, created.Org.ID, creator.ID, create)
 					} else {
 						require.NoError(t, create())
-						require.NoError(t, store.Organizations().SetMemberAssistant(ctx, orglifecycle.SetMemberAssistantInput{
-							Principal: principal, OrgID: created.Org.ID,
-						}))
+						disconnect := orglifecycle.UpdateCurrentOrgMembershipInput{
+							Principal: principal, OrgID: created.Org.ID, AssistantAgentID: new(uuid.Nil),
+						}
+						require.NoError(t, store.Organizations().UpdateCurrentOrgMembership(ctx, disconnect))
 						member, err := store.Organizations().GetCurrentOrgMembership(ctx, principal, created.Org.ID)
 						require.NoError(t, err)
 						require.Nil(t, member.Assistant)
@@ -483,8 +484,9 @@ func TestDisconnectBeforeDefaultProviderInstallation(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, member.Assistant)
 	require.False(t, member.AssistantSetupPending)
-	require.NoError(t, store.Organizations().SetMemberAssistant(ctx, orglifecycle.SetMemberAssistantInput{
-		Principal: otherPrincipal, OrgID: orgID,
+	require.NoError(t, store.Organizations().UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
+		AssistantAgentID: new(uuid.Nil),
+		Principal:        otherPrincipal, OrgID: orgID,
 	}))
 	principal := assistantBrowserPrincipal(t, store, creator.ID)
 	_, err = store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
@@ -495,8 +497,16 @@ func TestDisconnectBeforeDefaultProviderInstallation(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, member.Assistant)
 	require.True(t, member.AssistantSetupPending)
-	require.NoError(t, store.Organizations().SetMemberAssistant(ctx, orglifecycle.SetMemberAssistantInput{
-		Principal: principal, OrgID: orgID,
+	require.NoError(t, store.Organizations().UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
+		Principal: principal, OrgID: orgID, DismissWelcome: true,
+	}))
+	member, err = store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.False(t, member.WelcomePending)
+	require.True(t, member.AssistantSetupPending)
+	require.NoError(t, store.Organizations().UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
+		AssistantAgentID: new(uuid.Nil),
+		Principal:        principal, OrgID: orgID,
 	}))
 	template := testProvisioningTemplate()
 	template.Models[0].SupportsTools = new(true)

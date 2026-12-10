@@ -50,6 +50,7 @@ export async function mountPanel({
   canOperate = true,
   savedWindow,
   overview = false,
+  welcome = false,
 }: {
   actorsUnavailable?: boolean
   archived?: boolean
@@ -57,6 +58,7 @@ export async function mountPanel({
   canOperate?: boolean
   savedWindow?: string
   overview?: boolean
+  welcome?: boolean
 } = {}) {
   const org = currentUserOrg()
   const user = currentUser([org])
@@ -88,11 +90,20 @@ export async function mountPanel({
     created_at: '2026-12-01T00:00:00Z',
     assistant: { agent_id: agentID, project_id: projectID },
     assistant_setup_pending: false,
+    welcome_pending: welcome,
   }
   const disconnected = { ...connected, assistant: null }
   let membership = connected
   let signedIn = user
-  const status = { me: 200, membership: 200, agent: 200, project: 200, history: 200, input: 201 }
+  const status = {
+    me: 200,
+    membership: 200,
+    dismiss: 200,
+    agent: 200,
+    project: 200,
+    history: 200,
+    input: 201,
+  }
   const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
     {
@@ -229,8 +240,13 @@ export async function mountPanel({
       method: 'PATCH',
       path: membershipPath,
       respond: ({ body }) => {
-        schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
-        membership = disconnected
+        const update = schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
+        if (update.welcome_pending === false && status.dismiss !== 200)
+          return jsonResponse({ error: 'Could not save' }, status.dismiss)
+        membership =
+          update.welcome_pending === false
+            ? { ...membership, welcome_pending: false }
+            : disconnected
         return jsonResponse(membership)
       },
     },

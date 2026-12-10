@@ -87,17 +87,18 @@ func (q *Queries) AddProjectMembership(ctx context.Context, arg AddProjectMember
 }
 
 const addUserOrgMembership = `-- name: AddUserOrgMembership :one
-INSERT INTO org_memberships(org_id, user_id, role, created_at)
-VALUES ($1, $2::uuid, $3, transaction_timestamp())
+INSERT INTO org_memberships(org_id, user_id, role, welcome_pending, created_at)
+VALUES ($1, $2::uuid, $3, $4, transaction_timestamp())
 ON CONFLICT (org_id, user_id) WHERE user_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, user_id, role, created_at
 `
 
 type AddUserOrgMembershipParams struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
-	Role   string
+	OrgID          uuid.UUID
+	UserID         uuid.UUID
+	Role           string
+	WelcomePending bool
 }
 
 type AddUserOrgMembershipRow struct {
@@ -109,7 +110,12 @@ type AddUserOrgMembershipRow struct {
 }
 
 func (q *Queries) AddUserOrgMembership(ctx context.Context, arg AddUserOrgMembershipParams) (AddUserOrgMembershipRow, error) {
-	row := q.db.QueryRow(ctx, addUserOrgMembership, arg.OrgID, arg.UserID, arg.Role)
+	row := q.db.QueryRow(ctx, addUserOrgMembership,
+		arg.OrgID,
+		arg.UserID,
+		arg.Role,
+		arg.WelcomePending,
+	)
 	var i AddUserOrgMembershipRow
 	err := row.Scan(
 		&i.ID,

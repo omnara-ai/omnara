@@ -25,6 +25,7 @@ import type { useAssistantDetails } from './useAssistantDetails'
 
 export function AgentPanelChat({
   onAsk,
+  onSent,
   open,
   orgID,
   assistant,
@@ -33,6 +34,7 @@ export function AgentPanelChat({
   onCloseRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
+  onSent: () => void
   open: boolean
   orgID: string
   assistant: MemberAssistant
@@ -135,6 +137,7 @@ export function AgentPanelChat({
                 variant="panel"
                 askRef={sender}
                 onBusyChange={setComposerBusy}
+                onSent={onSent}
               />
             </>
           )}

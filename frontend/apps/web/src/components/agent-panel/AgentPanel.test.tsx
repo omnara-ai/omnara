@@ -353,8 +353,9 @@ it('sends only on a fresh submit after history recovers, using the page visible 
 })
 
 it('keeps both drafts when the agent rejects an Overview question', async () => {
-  const { button, status } = await mountPanel({
+  const { api, membershipPath, button, status } = await mountPanel({
     overview: true,
+    welcome: true,
     history: { inputKind: 'config_change', hasOlder: false },
   })
   const { field, form, send } = overviewPrompt()
@@ -388,9 +389,54 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
     button('Close assistant').click()
   })
   await waitForUI(() => {
-    expect(form.inert).toBe(false)
+    expect(form.closest('[inert]')).toBeNull()
     expect(field.value).toBe('Overview question')
   })
+  const dismissals = () => api.requestsTo('PATCH', membershipPath)
+  expect(dismissals()).toHaveLength(0)
+  status.input = 201
+  act(() => {
+    button('Open assistant').click()
+    composer.form?.requestSubmit()
+  })
+  await waitForUI(() => {
+    expect(dismissals().map((request) => request.body)).toEqual([{ welcome_pending: false }])
+  })
+})
+
+it('centers the same Overview prompt for a pending welcome and keeps its draft after Skip', async () => {
+  const { api, membershipPath, button, project, router, status } = await mountPanel({
+    overview: true,
+    welcome: true,
+  })
+  const welcome = () => dom.container.textContent.includes('What would you like to build?')
+  const { field, form } = overviewPrompt()
+  expect(welcome()).toBe(true)
+  expect(dom.container.querySelectorAll('form')).toHaveLength(1)
+  await act(() =>
+    router.navigate({ to: '/projects/$projectId', params: { projectId: project.id } }),
+  )
+  expect(welcome()).toBe(false)
+  await act(() => router.navigate({ to: '/' }))
+  fill(field, 'My draft')
+  status.dismiss = 503
+  act(() => {
+    button('Skip to dashboard').click()
+  })
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Couldn’t save your progress.')
+  })
+  expect(welcome()).toBe(true)
+  status.dismiss = 200
+  act(() => {
+    button('Skip to dashboard').click()
+  })
+  await waitForUI(() => {
+    expect(welcome()).toBe(false)
+  })
+  expect(api.requestsTo('PATCH', membershipPath).at(-1)?.body).toEqual({ welcome_pending: false })
+  expect(overviewPrompt().form).toBe(form)
+  expect(field.value).toBe('My draft')
 })
 
 it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {
@@ -412,12 +458,12 @@ it('keeps the Overview draft when a submit overlaps navigation and restores it o
     routeReady.resolve(undefined)
     await navigation
   })
-  expect(form.inert).toBe(true)
+  expect(form.closest('[inert]')).not.toBeNull()
   expect(button('Assistant').inert).toBe(false)
   await act(() =>
     router.navigate({ to: '/projects/$projectId', params: { projectId: project.id } }),
   )
-  expect(overviewPrompt().form.inert).toBe(false)
+  expect(overviewPrompt().form.closest('[inert]')).toBeNull()
   expect(overviewPrompt().field.value).toBe('Show my usage')
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })

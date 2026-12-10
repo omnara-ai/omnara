@@ -30,6 +30,7 @@ type CurrentOrgMembership struct {
 	CreatedAt             time.Time
 	Assistant             *MemberAssistant
 	AssistantSetupPending bool
+	WelcomePending        bool
 }
 
 func (s *Service) GetCurrentOrgMembership(
@@ -49,6 +50,7 @@ func (s *Service) GetCurrentOrgMembership(
 	}
 	membership := CurrentOrgMembership{
 		Role: member.Role, CreatedAt: member.CreatedAt, AssistantSetupPending: member.SetupPending,
+		WelcomePending: member.WelcomePending,
 	}
 	if member.OmnaraAssistantAgentID == nil {
 		return membership, nil
@@ -74,10 +76,11 @@ func (s *Service) GetCurrentOrgMembership(
 	return membership, nil
 }
 
-type SetMemberAssistantInput struct {
-	Principal identitystore.PrincipalRecord
-	OrgID     uuid.UUID
-	AgentID   uuid.UUID
+type UpdateCurrentOrgMembershipInput struct {
+	Principal        identitystore.PrincipalRecord
+	OrgID            uuid.UUID
+	AssistantAgentID *uuid.UUID
+	DismissWelcome   bool
 }
 
 func lockAssistantMember(ctx context.Context, q *dbsqlc.Queries, orgID, userID uuid.UUID) (*uuid.UUID, error) {
@@ -115,17 +118,38 @@ func (s *Service) beginManualAssistantSetup(
 	return s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, principal)
 }
 
-func (s *Service) SetMemberAssistant(ctx context.Context, input SetMemberAssistantInput) error {
+func (s *Service) UpdateCurrentOrgMembership(ctx context.Context, input UpdateCurrentOrgMembershipInput) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if input.AssistantAgentID != nil {
+		if err := s.setMemberAssistant(ctx, tx, input.Principal, input.OrgID, *input.AssistantAgentID); err != nil {
+			return err
+		}
+	}
+	if input.DismissWelcome {
+		if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, input.Principal); err != nil {
+			return err
+		}
+		if err := dbsqlc.New(tx).DismissMemberWelcome(ctx, dbsqlc.DismissMemberWelcomeParams{
+			OrgID: input.OrgID, UserID: input.Principal.ID,
+		}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) setMemberAssistant(
+	ctx context.Context, tx pgx.Tx, principal identitystore.PrincipalRecord, orgID, agentID uuid.UUID,
+) error {
 	q := dbsqlc.New(tx)
 	var projects []uuid.UUID
-	if input.AgentID != uuid.Nil {
+	if agentID != uuid.Nil {
 		agent, err := q.GetAssistantInOrg(ctx, dbsqlc.GetAssistantInOrgParams{
-			OrgID: input.OrgID, AgentID: input.AgentID,
+			OrgID: orgID, AgentID: agentID,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return storeerr.ErrNotFound
@@ -138,10 +162,10 @@ func (s *Service) SetMemberAssistant(ctx context.Context, input SetMemberAssista
 		}
 		projects = append(projects, agent.ProjectID)
 	}
-	if err := lifecyclelock.EnterActiveProjects(ctx, tx, input.OrgID, projects); err != nil {
+	if err := lifecyclelock.EnterActiveProjects(ctx, tx, orgID, projects); err != nil {
 		return err
 	}
-	if err := s.beginManualAssistantSetup(ctx, tx, input.OrgID, input.Principal); err != nil {
+	if err := s.beginManualAssistantSetup(ctx, tx, orgID, principal); err != nil {
 		return err
 	}
 	if len(projects) != 0 {
@@ -149,8 +173,8 @@ func (s *Service) SetMemberAssistant(ctx context.Context, input SetMemberAssista
 			ctx,
 			q,
 			identitystore.AuthorizeProjectInput{
-				Principal: input.Principal,
-				OrgID:     input.OrgID,
+				Principal: principal,
+				OrgID:     orgID,
 				ProjectID: projects[0],
 				Action:    identitystore.AgentActionRead,
 			},
@@ -162,17 +186,14 @@ func (s *Service) SetMemberAssistant(ctx context.Context, input SetMemberAssista
 			return storeerr.ErrNotFound
 		}
 	}
-	if err := q.SetMemberAssistant(
+	return q.SetMemberAssistant(
 		ctx,
 		dbsqlc.SetMemberAssistantParams{
-			OrgID:   input.OrgID,
-			UserID:  input.Principal.ID,
-			AgentID: storeutil.IDFromNil(input.AgentID),
+			OrgID:   orgID,
+			UserID:  principal.ID,
+			AgentID: storeutil.IDFromNil(agentID),
 		},
-	); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	)
 }
 
 type CreateAssistantAgentInput struct {

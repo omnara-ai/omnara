@@ -12,6 +12,21 @@ import (
 	"github.com/google/uuid"
 )
 
+const dismissMemberWelcome = `-- name: DismissMemberWelcome :exec
+UPDATE org_memberships SET welcome_pending = false
+WHERE org_id = $1 AND user_id = $2::uuid AND welcome_pending
+`
+
+type DismissMemberWelcomeParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
+}
+
+func (q *Queries) DismissMemberWelcome(ctx context.Context, arg DismissMemberWelcomeParams) error {
+	_, err := q.db.Exec(ctx, dismissMemberWelcome, arg.OrgID, arg.UserID)
+	return err
+}
+
 const getAssistantInOrg = `-- name: GetAssistantInOrg :one
 SELECT agent.id, agent.project_id, agent.state
 FROM agents agent
@@ -40,7 +55,7 @@ func (q *Queries) GetAssistantInOrg(ctx context.Context, arg GetAssistantInOrgPa
 }
 
 const getMemberAssistant = `-- name: GetMemberAssistant :one
-SELECT membership.role, membership.created_at, membership.omnara_assistant_agent_id, EXISTS (
+SELECT membership.role, membership.created_at, membership.welcome_pending, membership.omnara_assistant_agent_id, EXISTS (
     SELECT 1 FROM default_model_provider_provisioning_jobs job
     WHERE job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
         AND job.assistant_setup_pending
@@ -57,6 +72,7 @@ type GetMemberAssistantParams struct {
 type GetMemberAssistantRow struct {
 	Role                   string
 	CreatedAt              time.Time
+	WelcomePending         bool
 	OmnaraAssistantAgentID *uuid.UUID
 	SetupPending           bool
 }
@@ -67,6 +83,7 @@ func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistant
 	err := row.Scan(
 		&i.Role,
 		&i.CreatedAt,
+		&i.WelcomePending,
 		&i.OmnaraAssistantAgentID,
 		&i.SetupPending,
 	)

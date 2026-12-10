@@ -1,11 +1,15 @@
 -- name: GetMemberAssistant :one
-SELECT membership.role, membership.created_at, membership.omnara_assistant_agent_id, EXISTS (
+SELECT membership.role, membership.created_at, membership.welcome_pending, membership.omnara_assistant_agent_id, EXISTS (
     SELECT 1 FROM default_model_provider_provisioning_jobs job
     WHERE job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
         AND job.assistant_setup_pending
 ) AS setup_pending
 FROM org_memberships membership
 WHERE membership.org_id = sqlc.arg(org_id) AND membership.user_id = sqlc.arg(user_id)::uuid;
+
+-- name: DismissMemberWelcome :exec
+UPDATE org_memberships SET welcome_pending = false
+WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)::uuid AND welcome_pending;
 
 -- name: LockMemberAssistant :one
 SELECT omnara_assistant_agent_id FROM org_memberships

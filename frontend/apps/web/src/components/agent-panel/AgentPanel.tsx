@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { AgentPanelHeader } from './AgentPanelHeader'
-import { AssistantLaunchContext, useOverviewPrompt } from './assistant-launch-context'
+import { AssistantLaunchContext, useOverviewPrompt, useWelcome } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
@@ -92,6 +92,7 @@ function Panel({
   const { membership } = actions
   const assistant = membership?.assistant ?? null
   const prompt = useOverviewPrompt(membership)
+  const welcome = useWelcome(org.id, session.membership, pending, actions.creatingFromWelcome)
   const floatingWindow = useFloatingWindow(
     `omnara:assistant-window:${userID}:${org.id}`,
     prompt.home,
@@ -147,6 +148,7 @@ function Panel({
           setupBoundsRef,
           creating: actions.creating,
           setup: inline && (!pending || actions.pending) ? setup : null,
+          welcome,
         }}
       >
         {children}
@@ -191,6 +193,7 @@ function Panel({
                 key={assistant?.agent_id}
                 floatingWindow={floatingWindow}
                 onAsk={prompt.setAsk}
+                onSent={welcome.dismiss}
                 close={close}
                 setup={setup}
                 retry={retry}
@@ -230,6 +233,7 @@ function Panel({
 function PanelContents({
   floatingWindow,
   onAsk,
+  onSent,
   close,
   setup,
   retry,
@@ -239,6 +243,7 @@ function PanelContents({
   onCloseRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
+  onSent: () => void
   floatingWindow: ReturnType<typeof useFloatingWindow>
   close: () => void
   setup: ReactNode
@@ -275,6 +280,7 @@ function PanelContents({
             >
               <AgentPanelChat
                 onAsk={onAsk}
+                onSent={onSent}
                 open={floatingWindow.open}
                 orgID={org.id}
                 assistant={assistant}

@@ -3662,11 +3662,13 @@ export const zCurrentOrgMembership = z.object({
     role: z.string(),
     created_at: zTimestamp,
     assistant: zMemberAssistant.nullable(),
-    assistant_setup_pending: z.boolean()
+    assistant_setup_pending: z.boolean(),
+    welcome_pending: z.boolean()
 });
 
 export const zUpdateCurrentOrgMembershipRequest = z.object({
-    assistant_agent_id: zAgentId.nullable()
+    welcome_pending: z.literal(false).optional(),
+    assistant_agent_id: zAgentId.nullish()
 });
 
 export const zCreateAssistantAgentRequest = z.object({
