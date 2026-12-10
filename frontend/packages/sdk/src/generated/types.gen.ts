@@ -6073,7 +6073,7 @@ export type SlackIntegrationSettings = {
     /**
      * Allow external users
      *
-     * Allow users outside the Slack workspace to interact with agents. Defaults to true on creation and false if omitted on update.
+     * Allow users outside the Slack workspace to interact with agents. Defaults to false.
      */
     allow_external_users?: boolean;
 };

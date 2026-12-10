@@ -70,6 +70,9 @@ export async function exerciseSlackIntegrationSetup(
   await page.getByRole('button', { name: 'Create and connect', exact: true }).click()
   const creation = await created
   expect(creation.status()).toBe(201)
+  expect(creation.request().postDataJSON()).toMatchObject({
+    settings: { allow_external_users: true },
+  })
   const integration = schemas.zIntegration.parse(await creation.json())
   const apiProjectPath = creation.url().replace(/\/integrations$/, '')
   const integrationPath = `/projects/${projectID}/integrations/${integration.id}`

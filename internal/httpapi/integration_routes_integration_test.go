@@ -71,7 +71,7 @@ func TestIntegrationHTTPCRUDAndPagination(t *testing.T) {
 	require.Equal(t, project.ProjectID, alpha["project_id"])
 	require.Equal(t, "disconnected", alpha["state"])
 	require.Equal(t, "slack_thread", alpha["integration_kind"])
-	require.Equal(t, map[string]any{"allow_external_users": true}, alpha["settings"])
+	require.Equal(t, body["settings"], alpha["settings"])
 	for _, key := range []string{"created_at", "updated_at"} {
 		_, err := time.Parse(time.RFC3339Nano, testutil.RequireType[string](t, alpha[key]))
 		require.NoError(t, err)
@@ -80,9 +80,7 @@ func TestIntegrationHTTPCRUDAndPagination(t *testing.T) {
 	require.Equal(t, alpha, fetched)
 	create(http.StatusConflict)
 	body["name"] = "Beta"
-	body["settings"] = map[string]any{"allow_external_users": false}
 	beta := create(http.StatusCreated)
-	require.Equal(t, body["settings"], beta["settings"])
 	body["name"] = "Gamma"
 	gamma := create(http.StatusCreated)
 	page := requestJSONWithHeaders(t, handler, http.MethodGet, path+"?limit=2", "", "", http.StatusOK, headers)
@@ -105,7 +103,7 @@ func TestIntegrationHTTPCRUDAndPagination(t *testing.T) {
 	body = integrationHTTPBody("Alpha", "slack_thread")
 	updated := requestJSONWithHeaders(t, handler, http.MethodPut, path+"/"+alphaID,
 		`{"settings":{}}`, "", http.StatusOK, headers)
-	require.Equal(t, map[string]any{}, updated["settings"], "updates must not apply creation defaults")
+	require.Equal(t, alpha["settings"], updated["settings"])
 	require.Equal(t, alpha["setup_revision"], updated["setup_revision"], "metadata edits do not restart provider sessions")
 	requestJSONWithHeaders(t, handler, http.MethodDelete, path+"/"+alphaID, "", "", http.StatusNoContent, headers)
 	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/"+alphaID, "", "", http.StatusNotFound, headers)
@@ -271,9 +269,7 @@ func TestIntegrationHTTPLauncherReferencesResolveAtRuntime(t *testing.T) {
 			name = "foreign-reference"
 		}
 		body := integrationHTTPBody(name, "slack_thread")
-		body["settings"] = map[string]any{
-			"launcher": map[string]any{"profiles": []any{profile}}, "allow_external_users": true,
-		}
+		body["settings"] = map[string]any{"launcher": map[string]any{"profiles": []any{profile}}}
 		created := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/integrations",
 			integrationHTTPJSON(t, body), "", http.StatusCreated, authHeaders(project.AdminToken))
 		require.Equal(t, body["settings"], created["settings"],

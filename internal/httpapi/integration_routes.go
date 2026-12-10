@@ -240,11 +240,6 @@ func parseIntegrationRequest(
 		Name:            body.Name,
 		IntegrationKind: integrationdefinition.Kind(body.IntegrationKind),
 	}
-	if input.IntegrationKind == integrationdefinition.SlackThread && body.Settings != nil {
-		if _, set := body.Settings["allow_external_users"]; !set {
-			body.Settings["allow_external_users"] = true
-		}
-	}
 	settings, err := json.Marshal(body.Settings)
 	if err != nil {
 		return input, err

@@ -19508,7 +19508,7 @@ components:
         allow_external_users:
           type: boolean
           title: Allow external users
-          description: Allow users outside the Slack workspace to interact with agents. Defaults to true on creation and false if omitted on update.
+          description: Allow users outside the Slack workspace to interact with agents. Defaults to false.
       x-go-type: json.RawMessage
     DiscordIntegrationSettings:
       type: object

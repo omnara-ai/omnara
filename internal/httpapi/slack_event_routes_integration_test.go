@@ -256,6 +256,7 @@ func TestSlackQueuedExternalMentionRechecksAccessBeforeLaunch(t *testing.T) {
 	provider := newSlackEventsTestServer(t)
 	t.Cleanup(provider.Close)
 	f := newSlackEventsIntegrationFixture(t, ctx, pool, provider, "slack-queued-external")
+	setSlackExternalUsers(t, f.Project, f.Install, true)
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev-external",
 		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{"type":"app_mention","user":"U_OTHER","text":"<@U_BOT> help","channel":"C123",
@@ -277,7 +278,6 @@ func TestSlackConnectMentionUsesSenderWorkspace(t *testing.T) {
 	provider := newSlackEventsTestServer(t)
 	t.Cleanup(provider.Close)
 	f := newSlackEventsIntegrationFixture(t, ctx, pool, provider, "slack-connect-member")
-	setSlackExternalUsers(t, f.Project, f.Install, false)
 	body := `{"type":"event_callback","team_id":"T_HOST","api_app_id":"A123","event_id":"Ev-member",
 		"is_ext_shared_channel":true,"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{"type":"app_mention","user":"U123","user_team":"T123","source_team":"T123","team":"T_HOST",
@@ -298,6 +298,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
 	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-thread-mention")
+	setSlackExternalUsers(t, fixture.Project, fixture.Install, true)
 	mention := `{
 		"type":"event_callback",
 		"team_id":"T_HOST",
@@ -424,7 +425,7 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 		`"event_id":"Ev-stored-names-mention","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> start","channel":"C123","channel_type":"channel",` +
-		`"ts":"111.222","team":"T123"}}`
+		`"ts":"111.222","user_team":"T123"}}`
 	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
 		unitSlackSignedHeaders(mention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
@@ -435,7 +436,7 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 		`"event_id":"Ev-stored-names-reply","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> follow up","channel":"C123","channel_type":"channel",` +
-		`"ts":"222.333","thread_ts":"111.222","team":"T123"}}`
+		`"ts":"222.333","thread_ts":"111.222","user_team":"T123"}}`
 	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
 		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
@@ -2233,7 +2234,7 @@ func TestSlackEventsSlowLookupsStillAcceptInput(t *testing.T) {
 		`"event_id":"Ev-slow-lookups","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> hello","channel":"C123","channel_type":"channel",` +
-		`"ts":"111.222","team":"T123"}}`
+		`"ts":"111.222","user_team":"T123"}}`
 	started := time.Now()
 	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
 		unitSlackSignedHeaders(body, "signing-secret"))
