@@ -44,7 +44,7 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 | `agent.message` / deltas | `model_output` / `model_output_delta` |
 | `agent.*_tool_use` / `agent.*_tool_result` | Tool calls on `model_output` + `tool_call_update` / `tool_result` |
 | `agent.thread_context_compacted` | `context_checkpoint` |
-| `session.status_idle` (`requires_action`) | `GET /agents/{id}` (`activity.state`), `GET /agents/{id}/interactions?state=open`, `GET /agents/{id}/tool-calls?state=ready&type=custom` (add `&include_subagents=true` for multiagent sessions) |
+| `session.status_idle` (`requires_action`) | `GET /agents/{id}` (`activity.state`), `GET /agents/{id}/interactions?state=open`, `GET /agents/{id}/tool-calls?state=ready&type=custom` (add `&include_subagents=true` for multiagent sessions, resolving against each item's `agent_id`) |
 | Webhooks | [Event webhooks](/events/webhooks) |
 
 ## Example
@@ -79,7 +79,6 @@ machine_sources:
 import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!),
 })
 const path = { orgID, projectID }

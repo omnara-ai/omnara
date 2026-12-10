@@ -65,7 +65,6 @@ mcp:
 import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
 })
 const path = { orgID, projectID }

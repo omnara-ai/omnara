@@ -12,9 +12,11 @@ intact until the user confirms the migration works.
 
 - If the Omnara MCP server is attached (`whoami`, `profiles_create`,
   `agents_launch`) **and** targets the user's chosen deployment (Cloud vs
-  self-hosted), use its tools instead of the CLI. Call `whoami` first; if
-  unauthorized, ask the user to authorize the MCP server and retry before
-  continuing.
+  self-hosted), use its tools for every step they cover (call `whoami` first;
+  if unauthorized, ask the user to authorize the MCP server and retry before
+  continuing). Use `npx omnara` (`--json` to parse IDs) for steps the MCP
+  server does not cover (such as skill uploads, memory stores, and
+  `secrets mcp-oauth`).
 - Otherwise use `npx omnara` (`--json` to parse IDs). Use
   `npx omnara <cmd> --help` or [docs.omnara.com](https://docs.omnara.com) on
   errors.
@@ -132,14 +134,14 @@ defaults, then wait for the reply:
 1. **Optional BYO model provider:** `npx omnara secrets create --owner-kind org ...`, `npx omnara model-providers create --preset anthropic ...`, `npx omnara models create <mpc-id> --name <model> --provider-model-slug <slug> --context-window-tokens <tokens> --json`, `npx omnara grant models add --configured-model-id <mdl-id>`.
 2. **Secrets, skills, memory stores, pools/machines:** Create with `omnara secrets create` / `secrets mcp-oauth` (before `secrets mcp-oauth`, check `npx omnara secrets list --owner-kind project --owner-project-id <project-id> --name <name> --json` or use a fresh name so colliding names do not rotate a live OAuth secret), `memory-stores create`, and (if needed) `pools create` + `grant pools add` or `machines create` + `grant machines add`. Before running `skills create`, check each skill name against the exact collision key with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json` so existing live skills are not silently overwritten.
 3. **Profiles (subagents first, then parent):** Write `omnara/<name>.yaml` (`version: v1`), check `npx omnara profiles list --name <name> --json` (confirm before updating an existing profile), then `npx omnara profiles create --name <name> --file <path> --json` or `npx omnara profiles update <id> --file <path> --json`. Recreate schedules disabled with `npx omnara crons create --no-enabled ...`.
-4. **Client code:** Replace `client.beta.*` (`anthropic-beta: managed-agents-2026-04-01`) with `@omnara/sdk` configured with `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL, auth })` (or Bearer-authenticated REST calls): `sdk.createAgent`, `sdk.createAgentInput`, `sdk.cancelAgent`, `openAgentEventStream` (narrowing on `'event_kind' in frame`, `'tool_call_id' in frame`, `'event' in frame`), `createCustomToolWorker` (verify webhooks with `verifyEventWebhook` + run periodic paginated `worker.check()` recovery passes + authorize via `agentID`), and `sdk.listAgentInteractions` / `sdk.resolveAgentInteraction` (with `include_subagents: true` for multiagent sessions).
+4. **Client code:** Replace `client.beta.*` (`anthropic-beta: managed-agents-2026-04-01`) with `@omnara/sdk` configured with `createOmnaraClient({ auth })` (set `baseUrl` only when self-hosting; or use Bearer-authenticated REST calls): `sdk.createAgent`, `sdk.createAgentInput`, `sdk.cancelAgent`, `openAgentEventStream` (narrowing on `'event_kind' in frame`, `'tool_call_id' in frame`, `'event' in frame`), `createCustomToolWorker` (verify webhooks with `verifyEventWebhook` + run periodic paginated `worker.check()` recovery passes + authorize via `agentID`), and `sdk.listAgentInteractions` (with `include_subagents: true` for multiagent sessions) / `sdk.resolveAgentInteraction` (targeting each interaction's `agent_id`).
 
 ## 6. Verify
 
 1. Start the custom-tool worker (if created) and launch a test agent:
    ```sh
    npx omnara agents launch --profile <profile-id> --name "<name>-migration-test" --message "<test prompt>" --json
-   npx omnara agents wait <agent-id> --json
+   npx omnara agents wait <agent-id> --activity-state idle --activity-state waiting_on_interaction --json
    ```
 2. Check `npx omnara agents events list <agent-id> --json` to confirm tools,
    approvals, and streaming.

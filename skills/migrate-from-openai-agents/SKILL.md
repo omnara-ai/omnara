@@ -14,9 +14,11 @@ confirms the migration works.
 
 - If the Omnara MCP server is attached (`whoami`, `profiles_create`,
   `agents_launch`) **and** targets the user's chosen deployment (Cloud vs
-  self-hosted), use its tools instead of the CLI. Call `whoami` first; if
-  unauthorized, ask the user to authorize the MCP server and retry before
-  continuing.
+  self-hosted), use its tools for every step they cover (call `whoami` first;
+  if unauthorized, ask the user to authorize the MCP server and retry before
+  continuing). Use `npx omnara` (`--json` to parse IDs) for steps the MCP
+  server does not cover (such as skill uploads, memory stores, and
+  `secrets mcp-oauth`).
 - Otherwise use `npx omnara` (`--json` to parse IDs). Use
   `npx omnara <cmd> --help` or [docs.omnara.com](https://docs.omnara.com) on
   errors.
@@ -48,9 +50,8 @@ If already pointed at the chosen target with no conflicting env vars, run
 the user the printed URL and code. Wait until `npx omnara whoami` succeeds.
 
 Note that `omnara config` only configures the CLI—it does not export
-`OMNARA_API_URL` to app processes. Keep `<api-url>` for SDK `baseUrl` /
-`OMNARA_API_URL` (require it explicitly rather than silently falling back to
-Cloud) and `<web-origin>` for conversation links.
+`OMNARA_API_URL` to app processes. Keep `<api-url>` (to pass as SDK `baseUrl`
+when self-hosting) and `<web-origin>` for conversation links.
 
 Select the org and project (`npx omnara whoami --json`,
 `npx omnara projects list --org <org-id> --json`; ask only if ambiguous), save
@@ -112,7 +113,7 @@ defaults, then wait for the reply:
 | `Agent(...)` | `agent.yaml` + profile (`aprf_…`). Put only trusted system rules in `instruction:`; never promote untrusted user/tenant text into `instruction:`. |
 | `Runner.run()` / `run()` / `run_streamed()` | Verify `(conversationId, userId)` ownership, call `sdk.createAgent` once per conversation without `initial_input`, persist `conversationId -> agentID` first, send every message via `sdk.createAgentInput` (`Idempotency-Key: msg:${messageId}`), capture `agent_input.id`, correlate the matching `agent_input` event on `openAgentEventStream` with a request deadline/signal to learn `turn_id` (optionally resuming from `after_sequence`; replay same-key submission if unadmitted to detect backlog cancellation), and render/stop only for that `turn_id` (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`). |
 | `@function_tool` / `tool(...)` | `tools.<name>: { type: custom, description, input_schema }` (JSON Schema from Pydantic/Zod) + `createCustomToolWorker` (or REST polling/webhooks). Authorize every action from the trusted `agentID`, never from a model-supplied ID alone. |
-| `needs_approval` / `RunState` interruptions | `permission.mode: always_ask` (map callable predicates to `always_ask` or handler-side checks); resolve via `sdk.listAgentInteractions` / `sdk.resolveAgentInteraction` (add `include_subagents: true` when using subagents). |
+| `needs_approval` / `RunState` interruptions | `permission.mode: always_ask` (map callable predicates to `always_ask` or handler-side checks); list open approvals with `sdk.listAgentInteractions` (passing `include_subagents: true` when using subagents) and resolve each via `sdk.resolveAgentInteraction` against that interaction's `agent_id`. |
 | `HostedMCPTool`, `MCPServerStreamableHttp` | `mcp.<server>` (`a-z0-9-`, no underscores; defaults to `always_ask`) + secret (`bearer`, `oauth`, `sigv4`). Translate static MCP allowlists/filters to `default_enabled: false` + explicit `tools.<name>.enabled: true` (dynamic filters need an authorized wrapper). |
 | `MCPServerStdio`, legacy `MCPServerSse` | Omnara's MCP client uses Streamable HTTP (`POST` JSON-RPC) and does not support legacy GET-SSE (`/sse`). Put `stdio` and legacy GET-SSE servers behind a Streamable HTTP endpoint/adapter, convert to custom tools, or run `stdio` on an attached machine. |
 | `WebSearchTool` / `webSearchTool` | Explicit `web_search: {}` (+ `web_fetch: {}` if fetching pages) |
@@ -133,14 +134,14 @@ defaults, then wait for the reply:
 1. **Optional BYO OpenAI provider:** `npx omnara secrets create --owner-kind org --name openai-key --material-kind generic --material-value "<key>" --json`, `npx omnara model-providers create --name openai-prod --preset openai --credential-secret-id <sec-id> --json`, `npx omnara models create <mpc-id> --name <model> --provider-model-slug <slug> --context-window-tokens <tokens> --json`, `npx omnara grant models add --configured-model-id <mdl-id>`.
 2. **Secrets, skills & memory stores:** Create project secrets with `omnara secrets create`. Before running `npx omnara secrets mcp-oauth`, check `npx omnara secrets list --owner-kind project --owner-project-id <project-id> --name <name> --json` (or use a fresh migration-specific name) because colliding names rotate the existing live OAuth secret. Before uploading any skill, check the exact collision key with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json` so existing live skills are not silently overwritten, then run `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <dir> --json`. Create any shared memory stores with `npx omnara memory-stores create --name <name> --agent-access read_write --json`.
 3. **Profiles (subagents first, then root):** Write `omnara/<agent-name>.yaml` (`version: v1`), check `npx omnara profiles list --name <name> --json` (confirm before updating an existing profile), then `npx omnara profiles create --name <name> --file <path> --json` or `npx omnara profiles update <id> --file <path> --json`. Create any scheduled jobs disabled with `npx omnara crons create --no-enabled ...`.
-4. **Workers & callers:** In TypeScript, install `@omnara/sdk` (and `standardwebhooks` for webhooks) and configure `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL!, auth })`—use an org API key (not a personal CLI token) whenever backend callers supply external `actor` identities. Wrap function tools in `createCustomToolWorker`, authorizing calls via `agentID`, deduplicating side effects by `toolCallID`, verifying raw webhook bodies with `verifyEventWebhook`, and running periodic paginated `worker.check()` passes. In Python, call the same Bearer-authenticated REST endpoints (`/agents`, `/inputs`, `/events/stream`, `/tool-calls`, `/interactions`) and verify Standard Webhooks signatures before handling tool calls. Authorize `(conversationId, userId)` first, launch once per conversation without `initial_input`, persist `conversationId -> agentID`, send every message via `createAgentInput`, and correlate `agent_input.id` → `turn_id` on the event stream with a request deadline/signal (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`, and buffering instead of streaming raw `text_delta` when blocking `output_guardrails` apply).
+4. **Workers & callers:** In TypeScript, install `@omnara/sdk` (and `standardwebhooks` for webhooks) and configure `createOmnaraClient({ auth })` (set `baseUrl` only when self-hosting)—use an org API key (not a personal CLI token) whenever backend callers supply external `actor` identities. Wrap function tools in `createCustomToolWorker`, authorizing calls via `agentID`, deduplicating side effects by `toolCallID`, verifying raw webhook bodies with `verifyEventWebhook`, and running periodic paginated `worker.check()` passes. In Python, call the same Bearer-authenticated REST endpoints (`/agents`, `/inputs`, `/events/stream`, `/tool-calls`, `/interactions`) and verify Standard Webhooks signatures before handling tool calls. Authorize `(conversationId, userId)` first, launch once per conversation without `initial_input`, persist `conversationId -> agentID`, send every message via `createAgentInput`, and correlate `agent_input.id` → `turn_id` on the event stream with a request deadline/signal (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`, and buffering instead of streaming raw `text_delta` when blocking `output_guardrails` apply).
 
 ## 6. Verify
 
 1. Start the custom-tool worker (if created) and launch a test agent:
    ```sh
    npx omnara agents launch --profile <profile-id> --name "<name>-migration-test" --message "<test prompt>" --json
-   npx omnara agents wait <agent-id> --json
+   npx omnara agents wait <agent-id> --activity-state idle --activity-state waiting_on_interaction --json
    ```
 2. Inspect `npx omnara agents events list <agent-id> --json` and
    `npx omnara agents interactions list <agent-id> --json` to confirm tools,

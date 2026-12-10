@@ -76,7 +76,6 @@ subagents:
 import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
 })
 const path = { orgID, projectID }
@@ -159,7 +158,7 @@ for await (const frame of openAgentEventStream({
 
 ## Key differences
 
-- **Async subagents vs. `agent.as_tool()`:** Omnara [`subagents:`](/agents/configuration#subagents) run asynchronously—child completion reports arrive later as follow-up steering inputs in a new turn, and child approvals surface on the parent stream (query with `include_subagents=true`). When a parent turn needs a synchronous return value from a specialist before replying, orchestrate the specialist call in your app or wrap it in a deferred custom tool (`{ outcome: 'deferred' }`).
+- **Async subagents vs. `agent.as_tool()`:** Omnara [`subagents:`](/agents/configuration#subagents) run asynchronously—child completion reports arrive later as follow-up steering inputs in a new turn, and child approvals surface on the parent stream (list them via `GET /agents/{id}/interactions?include_subagents=true` and resolve each against the interaction's `agent_id`). When a parent turn needs a synchronous return value from a specialist before replying, orchestrate the specialist call in your app or wrap it in a deferred custom tool (`{ outcome: 'deferred' }`).
 - **Handoffs & tenant isolation:** Never map multi-tenant handoffs to profile-level peer `agents:` grants (`agent_profile_ids` allows reading timelines from and messaging every customer's specialist in the project). Default to app-side routing to a fresh isolated agent passing only `input_filter`-approved context; use explicit peer `agent_ids` only within the same authorized conversation, or a same-principal [config update](/events/sending-input#change-the-config-mid-conversation) only when the target specialist is allowed the full conversation transcript.
 - **Blocking output guardrails & `RunContext`:** Do not stream raw `text_delta` frames to end users when blocking `output_guardrails` must approve or redact output before display—buffer the turn and validate the final `model_output` first (note that Omnara's durable timeline still records the raw `model_output`). Keep `input_guardrails` before `createAgentInput`, `tool_guardrails` inside `createCustomToolWorker`, and always authorize actions from the trusted `agentID` (`actor` is attribution only).
 - **Approvals without `RunState` serialization:** Omnara persists paused tool calls and interactions in Postgres—resolve them through [`resolveAgentInteraction`](/events/interactions) instead of serializing and resuming `RunState`. Map callable `needs_approval` predicates to `always_ask` or handler-side checks.

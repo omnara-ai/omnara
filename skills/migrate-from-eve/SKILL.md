@@ -12,9 +12,11 @@ the migration works.
 
 - If the Omnara MCP server is attached (`whoami`, `profiles_create`,
   `agents_launch`) **and** targets the user's chosen deployment (Cloud vs
-  self-hosted), use its tools instead of the CLI. Call `whoami` first; if
-  unauthorized, ask the user to authorize the MCP server and retry before
-  continuing.
+  self-hosted), use its tools for every step they cover (call `whoami` first;
+  if unauthorized, ask the user to authorize the MCP server and retry before
+  continuing). Use `npx omnara` (`--json` to parse IDs) for steps the MCP
+  server does not cover (such as skill uploads, memory stores, and
+  `secrets mcp-oauth`).
 - Otherwise use `npx omnara` (`--json` to parse IDs). Use
   `npx omnara <cmd> --help` or [docs.omnara.com](https://docs.omnara.com) on
   errors.
@@ -124,7 +126,7 @@ Create prerequisites in order without mutating live resources unexpectedly:
 2. **Skills:** Check each skill name against the exact collision key first with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json`—uploading an existing owner+name creates a new revision immediately used by attached live agents, so confirm before overwriting (or use a migration suffix). Upload with `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <skill-dir> --json`.
 3. **Memory stores:** `npx omnara memory-stores create --name <name> --agent-access read_write --json` (+ `files upload` for seed files).
 4. **Profiles (subagents first, then root):** Write `version: v1` YAML configs (omit default machine tools unless changing permissions; add `web_search`, `web_fetch`, `ask_question` explicitly if used). Check `npx omnara profiles list --name <name> --json` and confirm before updating an existing profile: `profiles create --name <name> --file <path> --json` or `profiles update <id> --file <path> --json`.
-5. **Custom tools & callers:** Install `@omnara/sdk` (and `standardwebhooks` for webhooks). Configure `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL, auth })`. Wrap `agent/tools/*.ts` in `createCustomToolWorker`, authorizing calls via the handler's `agentID`. For webhooks, save the signing secret and verify the unmodified raw body with `verifyEventWebhook({ body, headers, signingSecret })` before passing `payload.data` to `worker.handle()`, and run periodic paginated `worker.check()` recovery passes. Handle `CustomToolDeliveryError` for non-idempotent actions.
+5. **Custom tools & callers:** Install `@omnara/sdk` (and `standardwebhooks` for webhooks). Configure `createOmnaraClient({ auth })` (set `baseUrl` only when self-hosting). Wrap `agent/tools/*.ts` in `createCustomToolWorker`, authorizing calls via the handler's `agentID`. For webhooks, save the signing secret and verify the unmodified raw body with `verifyEventWebhook({ body, headers, signingSecret })` before passing `payload.data` to `worker.handle()`, and run periodic paginated `worker.check()` recovery passes. Handle `CustomToolDeliveryError` for non-idempotent actions.
 6. **Integrations & crons:** Wire `omnara integrations` and create crons disabled (`npx omnara crons create --no-enabled ...`) so they do not double-run alongside Eve before cutover.
 
 ## 6. Verify
@@ -132,7 +134,7 @@ Create prerequisites in order without mutating live resources unexpectedly:
 1. Start the custom-tool worker (if created) and launch a test agent:
    ```sh
    npx omnara agents launch --profile <profile-id> --name "<name>-migration-test" --message "<test prompt>" --json
-   npx omnara agents wait <agent-id> --json
+   npx omnara agents wait <agent-id> --activity-state idle --activity-state waiting_on_interaction --json
    ```
 2. Check events (`npx omnara agents events list <agent-id> --json`) to confirm
    tools, approvals, and subagents work.
