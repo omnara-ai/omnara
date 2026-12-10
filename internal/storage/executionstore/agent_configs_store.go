@@ -368,20 +368,24 @@ func findOrInsertAgentConfigVersionTx(
 	source := storeutil.TextFromEmpty(input.Source)
 	sourceFormat := storeutil.TextFromEmpty(input.SourceFormat)
 	sourceHash := storeutil.TextFromEmpty(input.SourceHash)
-	if err := qtx.LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
-		ProjectID:    input.ProjectID,
-		DefinitionID: definitionID,
-		SourceHash:   sourceHash,
-	}); err != nil {
-		return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("lock agent config version: %w", err)
-	}
-	existing, err := qtx.FindAgentConfigVersion(ctx, dbsqlc.FindAgentConfigVersionParams{
+	find := dbsqlc.FindAgentConfigVersionParams{
 		ProjectID:    input.ProjectID,
 		DefinitionID: definitionID,
 		SourceHash:   sourceHash,
 		SourceFormat: sourceFormat,
 		Source:       source,
-	})
+	}
+	existing, err := qtx.FindAgentConfigVersion(ctx, find)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := qtx.LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
+			ProjectID:    input.ProjectID,
+			DefinitionID: definitionID,
+			SourceHash:   sourceHash,
+		}); err != nil {
+			return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("lock agent config version: %w", err)
+		}
+		existing, err = qtx.FindAgentConfigVersion(ctx, find)
+	}
 	if err == nil {
 		return existing, false, nil
 	}
