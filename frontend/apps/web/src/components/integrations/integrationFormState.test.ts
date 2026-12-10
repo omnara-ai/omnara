@@ -11,6 +11,28 @@ import {
 const first = fakeId('aprf'),
   second = `aprf_${'b'.repeat(26)}`
 describe('integration settings editor', () => {
+  it('keeps Slack external access independent of the launcher and off for legacy installs', () => {
+    const legacy = integrationFixture({ integration_kind: 'slack_thread', settings: {} })
+    const values = integrationFormValues('slack_thread', legacy)
+    expect(values.allowExternalUsers).toBe(false)
+    const enabled = integrationFormRequest(
+      'slack_thread',
+      { ...values, allowExternalUsers: true },
+      legacy,
+    )
+    expect(enabled.settings).toEqual({ allow_external_users: true })
+    const saved = { ...legacy, ...enabled }
+    const current = integrationFormValues('slack_thread', saved)
+    expect(current.allowExternalUsers).toBe(true)
+    expect(
+      integrationFormRequest('slack_thread', { ...current, profileIds: [first] }, saved).settings,
+    ).toEqual({ allow_external_users: true, launcher: { profiles: [first] } })
+    expect(
+      integrationFormRequest('slack_thread', { ...current, allowExternalUsers: false }, saved)
+        .settings,
+    ).toEqual({ allow_external_users: false })
+  })
+
   it('sends only settings and preserves unrelated settings when editing profiles', () => {
     const saved = integrationFixture({
       settings: { launcher: { profiles: [first, second] }, other: 'kept' },

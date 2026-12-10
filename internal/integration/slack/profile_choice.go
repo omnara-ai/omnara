@@ -43,8 +43,7 @@ func ProfileChoicePrompt(
 			"value": option.Key,
 		})
 	}
-	text := "Choose a profile before continuing. The selected profile will launch with your original request. " +
-		"Anyone with access to this conversation can choose."
+	text := "Choose a profile before continuing. The selected profile will launch with your original request."
 	if expiry := strings.TrimSpace(expiryText); expiry != "" {
 		text += "\n" + expiry
 	}

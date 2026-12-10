@@ -31,7 +31,7 @@ using `integration_kind`, for example:
 {"name":"engineering","integration_kind":"slack_thread","settings":{}}
 ```
 
-Updates contain only `settings`; the integration name and kind are immutable.
+Updates replace the entire `settings` object.
 
 `GET /orgs/{orgID}/projects/{projectID}/integration-definitions` lists each registered
 `integration_kind` and its `capabilities`. Saved integrations use `itg_` IDs;
@@ -291,8 +291,8 @@ Select one with empty arguments:
 ```
 
 A subscription alone does not grant interaction access, and adding a handler to a
-config does not assign a conversation. Anyone able to respond in an eligible provider
-conversation can answer its questions and approvals without an Omnara account.
+config does not assign a conversation. Each integration controls who can answer
+questions and approve tool requests. Responding requires no Omnara account.
 Use explicit tool permissions to restrict or disable `set_interaction_handler`
 when the model should not change the selected handler.
 

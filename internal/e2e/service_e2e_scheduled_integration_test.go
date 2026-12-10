@@ -156,7 +156,8 @@ tools:
 		case "users.info":
 			assert.NoError(t, r.ParseForm())
 			response = map[string]any{"ok": true, "user": map[string]any{
-				"id": r.Form.Get("user"), "name": "reviewer", "profile": map[string]string{"display_name": "Reviewer"},
+				"id": r.Form.Get("user"), "team_id": "T123", "name": "reviewer",
+				"profile": map[string]string{"display_name": "Reviewer"},
 			}}
 		case "reactions.add":
 			response = map[string]any{"ok": true}

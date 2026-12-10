@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCheckSender(t *testing.T) {
+	install := Identity{WorkspaceID: "T123"}
+	enabled := json.RawMessage(`{"allow_external_users":true}`)
+	disabled := json.RawMessage(`{"allow_external_users":false}`)
+	require.Equal(t, SenderAllowed, install.CheckSender("T123", nil))
+	require.Equal(t, SenderBlocked, install.CheckSender("TOTHER", nil))
+	require.Equal(t, SenderBlocked, install.CheckSender("TOTHER", disabled))
+	require.Equal(t, SenderAllowed, install.CheckSender("TOTHER", enabled))
+	for _, unknown := range []string{"", "E123"} {
+		require.Equal(t, VerifyMember, install.CheckSender(unknown, disabled))
+		require.Equal(t, SenderAllowed, install.CheckSender(unknown, enabled))
+	}
+}
 
 func TestCheckIdentity(t *testing.T) {
 	t.Parallel()

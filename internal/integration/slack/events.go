@@ -2,6 +2,7 @@ package slack
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -33,14 +34,15 @@ type Identity struct {
 }
 
 type EventsEnvelope struct {
-	Type           string          `json:"type"`
-	Challenge      string          `json:"challenge"`
-	TeamID         string          `json:"team_id"`
-	APIAppID       string          `json:"api_app_id"`
-	EventID        string          `json:"event_id"`
-	Authorizations []Authorization `json:"authorizations"`
-	Event          Event           `json:"-"`
-	RawEvent       json.RawMessage `json:"event"`
+	IsExtSharedChannel *bool           `json:"is_ext_shared_channel,omitempty"`
+	Type               string          `json:"type"`
+	Challenge          string          `json:"challenge"`
+	TeamID             string          `json:"team_id"`
+	APIAppID           string          `json:"api_app_id"`
+	EventID            string          `json:"event_id"`
+	Authorizations     []Authorization `json:"authorizations"`
+	Event              Event           `json:"-"`
+	RawEvent           json.RawMessage `json:"event"`
 }
 
 type Authorization struct {
@@ -489,14 +491,8 @@ type InboundRoute struct {
 	AppendOnly bool
 }
 
-func ValidateRuntimeBotAuthorization(identity Identity, envelope EventsEnvelope) bool {
-	if !ValidateEnvelopeIdentity(identity, envelope) {
-		return false
-	}
-	if len(envelope.Authorizations) == 0 {
-		return false
-	}
-	for _, authorization := range envelope.Authorizations {
+func (e EventsEnvelope) HasBotAuthorization(identity Identity) bool {
+	for _, authorization := range e.Authorizations {
 		if authorization.TeamID == identity.WorkspaceID && authorization.UserID == identity.BotUserID &&
 			authorization.IsBot {
 			return true
@@ -505,17 +501,35 @@ func ValidateRuntimeBotAuthorization(identity Identity, envelope EventsEnvelope)
 	return false
 }
 
-func ValidateEnvelopeIdentity(identity Identity, envelope EventsEnvelope) bool {
-	return envelope.APIAppID == identity.AppID && envelope.TeamID == identity.WorkspaceID
-}
-
-func RemoteUserEvent(workspaceID string, event Event) bool {
-	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
-		if teamID != "" && teamID != workspaceID {
-			return true
+func (e EventsEnvelope) InstallationTeamID() string {
+	if e.IsExtSharedChannel != nil && *e.IsExtSharedChannel && ConversationalMessage(e.Event) &&
+		len(e.Authorizations) == 1 {
+		if auth := e.Authorizations[0]; auth.IsBot && auth.TeamID != "" {
+			return auth.TeamID
 		}
 	}
-	return false
+	return e.TeamID
+}
+
+func (e EventsEnvelope) MatchesInstallation(identity Identity) bool {
+	return e.APIAppID == identity.AppID && e.InstallationTeamID() == identity.WorkspaceID
+}
+
+func (e EventsEnvelope) SenderTeamID() string {
+	if e.Event.UserTeam != "" {
+		return e.Event.UserTeam
+	}
+	if e.IsExtSharedChannel != nil && !*e.IsExtSharedChannel {
+		return cmp.Or(e.Event.SourceTeam, e.Event.Team, e.TeamID)
+	}
+	if e.Event.SourceTeam == e.InstallationTeamID() {
+		return ""
+	}
+	return e.Event.SourceTeam
+}
+
+func UserMessage(botUserID string, event Event) bool {
+	return ConversationalMessage(event) && !BotOrSelfEvent(botUserID, event)
 }
 
 func BotOrSelfEvent(botUserID string, event Event) bool {
@@ -559,7 +573,7 @@ func revokedInstallToken(botUserID string, event Event) bool {
 }
 
 func InputIdempotencyKeyPair(envelope EventsEnvelope) (currentEventKey, siblingEventKey string) {
-	team := envelope.TeamID
+	team := envelope.InstallationTeamID()
 	if team == "" {
 		team = envelope.Event.Team
 	}

@@ -234,6 +234,63 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 	require.True(t, storeerr.IsNotFound(err), "unmapped thread reply should not create integration target, err=%v", err)
 }
 
+func setSlackExternalUsers(
+	t *testing.T, project publicHTTPProject, install integrationstore.IntegrationRecord, enabled bool,
+) {
+	t.Helper()
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal(install.Settings, &settings))
+	settings["allow_external_users"] = enabled
+	input := integrationstore.SaveIntegrationInput{
+		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID,
+		Settings: json.RawMessage(integrationHTTPJSON(t, settings)),
+	}
+	_, err := project.Store.Integrations().UpdateIntegration(t.Context(), install.ID, input)
+	require.NoError(t, err)
+}
+
+func TestSlackQueuedExternalMentionRechecksAccessBeforeLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	provider := newSlackEventsTestServer(t)
+	t.Cleanup(provider.Close)
+	f := newSlackEventsIntegrationFixture(t, ctx, pool, provider, "slack-queued-external")
+	setSlackExternalUsers(t, f.Project, f.Install, true)
+	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev-external",
+		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
+		"event":{"type":"app_mention","user":"U_OTHER","text":"<@U_BOT> help","channel":"C123",
+		"ts":"111.222","team":"T123"}}`
+	response := requestJSONWithHeaders(t, f.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
+	require.Equal(t, "received", response["ok"])
+	setSlackExternalUsers(t, f.Project, f.Install, false)
+	drainSlackJourney(t, ctx, f.Project, f.Slack)
+	_, err := slackJourneyTarget(t, pool, f.Project.Store.Integrations(), ctx, f.Project.ProjectUUID,
+		f.Install.ID, "C123:111.222")
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
+}
+
+func TestSlackConnectMentionUsesSenderWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	provider := newSlackEventsTestServer(t)
+	t.Cleanup(provider.Close)
+	f := newSlackEventsIntegrationFixture(t, ctx, pool, provider, "slack-connect-member")
+	body := `{"type":"event_callback","team_id":"T_HOST","api_app_id":"A123","event_id":"Ev-member",
+		"is_ext_shared_channel":true,"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
+		"event":{"type":"app_mention","user":"U123","user_team":"T123","source_team":"T123","team":"T_HOST",
+		"text":"<@U_BOT> help","channel":"C123","ts":"111.222"}}`
+	response := requestJSONWithHeaders(t, f.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
+	require.Equal(t, "received", response["ok"])
+	drainSlackJourney(t, ctx, f.Project, f.Slack)
+	_, err := slackJourneyTarget(t, pool, f.Project.Store.Integrations(), ctx, f.Project.ProjectUUID,
+		f.Install.ID, "C123:111.222")
+	require.NoError(t, err)
+}
+
 func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -241,16 +298,19 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
 	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-thread-mention")
+	setSlackExternalUsers(t, fixture.Project, fixture.Install, true)
 	mention := `{
 		"type":"event_callback",
-		"team_id":"T123",
+		"team_id":"T_HOST",
 		"api_app_id":"A123",
 		"event_id":"Ev-thread-mention",
+		"is_ext_shared_channel":true,
 		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{
 			"type":"app_mention",
 			"user":"U123",
 			"text":"<@U_BOT> join this existing thread",
+			"user_team":"TEXTERNAL",
 			"channel":"C123",
 			"channel_type":"channel",
 			"ts":"222.333",
@@ -270,14 +330,16 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 
 	reply := `{
 		"type":"event_callback",
-		"team_id":"T123",
+		"team_id":"T_HOST",
 		"api_app_id":"A123",
 		"event_id":"Ev-thread-unmentioned-reply",
+		"is_ext_shared_channel":true,
 		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{
 			"type":"message",
 			"user":"U123",
 			"text":"follow up without mention",
+			"source_team":"TEXTERNAL",
 			"channel":"C123",
 			"channel_type":"channel",
 			"ts":"333.444",
@@ -285,6 +347,11 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 			"team":"T123"
 		}
 	}`
+	setSlackExternalUsers(t, fixture.Project, fixture.Install, false)
+	blocked := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
+		unitSlackSignedHeaders(reply, "signing-secret"))
+	require.Equal(t, "ignored", blocked["ok"], "disabling external access also covers existing threads")
+	setSlackExternalUsers(t, fixture.Project, fixture.Install, true)
 	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
 		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
@@ -358,7 +425,7 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 		`"event_id":"Ev-stored-names-mention","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> start","channel":"C123","channel_type":"channel",` +
-		`"ts":"111.222","team":"T123"}}`
+		`"ts":"111.222","user_team":"T123"}}`
 	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
 		unitSlackSignedHeaders(mention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
@@ -369,7 +436,7 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 		`"event_id":"Ev-stored-names-reply","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> follow up","channel":"C123","channel_type":"channel",` +
-		`"ts":"222.333","thread_ts":"111.222","team":"T123"}}`
+		`"ts":"222.333","thread_ts":"111.222","user_team":"T123"}}`
 	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
 		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
@@ -967,6 +1034,13 @@ func TestSlackEventsRejectWrongSignedIdentity(t *testing.T) {
 			status: http.StatusUnauthorized,
 		},
 		{
+			name: "wrong bot in a shared channel",
+			body: `{"type":"event_callback","team_id":"T_HOST","is_ext_shared_channel":true,"api_app_id":"A123",` +
+				`"event_id":"Ev-wrong-bot","authorizations":[{"team_id":"T123","user_id":"U_OTHER","is_bot":true}],` +
+				`"event":{"type":"app_mention","user":"U123","channel":"C123","ts":"333.444"}}`,
+			status: http.StatusForbidden,
+		},
+		{
 			name: "wrong authorization team",
 			body: `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 				`"event_id":"Ev-wrong-authz","authorizations":[{"team_id":"T999",` +
@@ -1008,6 +1082,7 @@ func TestSlackEventsStableCallbackUsesInstallSigningSecret(t *testing.T) {
 		"event":{
 			"type":"app_mention",
 			"user":"U123",
+			"user_team":"T222",
 			"text":"<@U_BOT_B> run",
 			"channel":"C222",
 			"channel_type":"channel",
@@ -2159,7 +2234,7 @@ func TestSlackEventsSlowLookupsStillAcceptInput(t *testing.T) {
 		`"event_id":"Ev-slow-lookups","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> hello","channel":"C123","channel_type":"channel",` +
-		`"ts":"111.222","team":"T123"}}`
+		`"ts":"111.222","user_team":"T123"}}`
 	started := time.Now()
 	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
 		unitSlackSignedHeaders(body, "signing-secret"))
@@ -2333,6 +2408,7 @@ func writeSlackLookupTestResponse(t *testing.T, w http.ResponseWriter, r *http.R
 			"ok": true,
 			"user": map[string]any{
 				"id":      userID,
+				"team_id": map[string]string{"U123": "T123", "U_OTHER": "TOTHER"}[userID],
 				"name":    slackTestUserName(userID),
 				"profile": map[string]string{"display_name": slackTestUserName(userID)},
 			},

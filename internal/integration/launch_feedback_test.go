@@ -132,7 +132,7 @@ func TestSlackLaunchUnavailableFeedbackIncludesDMAndOnlyOneMentionSibling(t *tes
 					Type: kind, User: "U123", Channel: scenario.channel, TS: "1.2",
 					ThreadTS: scenario.thread, Text: "<@UBOT> help",
 				})
-				event, ok, err := NormalizeSlackIntegrationEvent(integration, raw)
+				event, ok, err := normalizeSlackTestEvent(integration, raw)
 				require.NoError(t, err)
 				require.True(t, ok)
 				workflow.launchUnavailable(t.Context(), IntegrationLaunchContext{

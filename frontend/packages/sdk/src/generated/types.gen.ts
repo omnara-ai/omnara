@@ -6038,7 +6038,7 @@ export type ListProjectMembershipGrantsResponse = {
 export type IntegrationId = string;
 
 /**
- * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. GitHub integrations use GitHubIntegrationSettings; Slack and Discord integrations use ChatIntegrationSettings.
+ * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses DiscordIntegrationSettings and GitHub uses GitHubIntegrationSettings.
  */
 export type IntegrationSettings = {
     [key: string]: unknown;
@@ -6068,7 +6068,17 @@ export type GitHubIntegrationLauncher = {
     repository_id?: string;
 };
 
-export type ChatIntegrationSettings = {
+export type SlackIntegrationSettings = {
+    launcher?: ChatIntegrationLauncher;
+    /**
+     * Allow external users
+     *
+     * Allow users outside the Slack workspace to interact with agents. Defaults to false.
+     */
+    allow_external_users?: boolean;
+};
+
+export type DiscordIntegrationSettings = {
     launcher?: ChatIntegrationLauncher;
 };
 

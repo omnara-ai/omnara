@@ -40,12 +40,19 @@ type GitHubSettings struct {
 	CodeWrite bool                    `json:"code_write,omitempty"`
 }
 
-type ChatSettings struct {
+type DiscordSettings struct {
 	Launcher *ChatLauncherSettings `json:"launcher,omitempty"`
 }
 
+type SlackSettings struct {
+	Launcher           *ChatLauncherSettings `json:"launcher,omitempty"`
+	AllowExternalUsers bool                  `json:"allow_external_users,omitempty"`
+}
+
 func ReadChatLauncher(raw json.RawMessage) (*ChatLauncherSettings, error) {
-	var settings ChatSettings
+	var settings struct {
+		Launcher *ChatLauncherSettings `json:"launcher"`
+	}
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		return nil, err
 	}
@@ -74,10 +81,12 @@ func ChatLaunchProfiles(raw json.RawMessage) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-var chatSettings = &SettingsDefinition{
-	SchemaComponent:  "ChatIntegrationSettings",
-	Description:      "Launch from a mention using one profile or a menu of profiles.",
-	ValidateSettings: func(raw json.RawMessage) error { _, err := ChatLaunchProfiles(raw); return err },
+func newChatSettings(schemaComponent string) *SettingsDefinition {
+	return &SettingsDefinition{
+		SchemaComponent:  schemaComponent,
+		Description:      "Launch from a mention using one profile or a menu of profiles.",
+		ValidateSettings: func(raw json.RawMessage) error { _, err := ChatLaunchProfiles(raw); return err },
+	}
 }
 
 func newChatLauncher(provider Provider) *LauncherDefinition {

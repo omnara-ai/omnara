@@ -108,9 +108,8 @@ to the channels where it should respond. A channel mention starts
 work in that thread; a DM to the bot can start work without a mention. With one
 profile, the agent starts immediately. With several, the
 first reply asks which profile to use; no agent starts before the selection.
-Anyone in the conversation can choose. Menus expire after an hour, and follow-up
-messages sent before the choice may be missed. Edit offered profiles for future
-requests without changing existing conversations.
+Anyone with access to the bot can choose. Menus expire after an hour. The agent
+may miss messages sent before the choice. Editing profiles affects future requests.
 
 Selecting profiles enables mention launches; there is no separate enable switch.
 Leave the selection empty to use only scheduled launches. Removing the last
@@ -131,6 +130,7 @@ For API setup, send the settings to
 ```json
 {
   "settings": {
+    "allow_external_users": true,
     "launcher": {
       "profiles": ["aprf_aeaqcaibaeaqcaibaeaqcaibae"]
     }
@@ -138,9 +138,11 @@ For API setup, send the settings to
 }
 ```
 
-Profiles are ordered, distinct public IDs. Slack launchers contain only `profiles`;
-channel access is managed in Slack.
-Updates replace `settings`; send `{"settings":{}}` to remove the mention launcher.
+Profiles are ordered, distinct public IDs. Updates replace `settings`.
+
+**Allow external users** gives people outside your Slack workspace the same bot
+access as members. The dashboard enables it on creation. The API treats an omitted
+`allow_external_users` as off.
 
 ## Scheduled threads
 
@@ -183,6 +185,9 @@ Slack forwards messages from the subscribed conversation. Attaching a subscripti
 does not assign or change the conversation used by this integration's tools.
 
 ## Questions and approvals
+
+Anyone who can use the bot can answer questions and approve tool calls in Slack
+without an Omnara account.
 
 For an agent assigned to the `engineering` integration's conversation, add
 `interaction_handlers: {engineering: {}}` to offer Slack questions and approvals.
