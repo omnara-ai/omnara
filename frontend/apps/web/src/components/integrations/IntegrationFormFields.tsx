@@ -53,11 +53,6 @@ export function IntegrationLauncherFields({
         }
         disabled={disabled || (github && !values.launcher)}
       />
-      {integrationKind === 'slack_thread' && (
-        <FieldDescription>
-          Workspace members can answer questions and approve tool calls without an Omnara account.
-        </FieldDescription>
-      )}
       {integrationKind === 'discord_thread' && (
         <FieldDescription>
           People who can reach the bot can launch these profiles and answer questions and approvals

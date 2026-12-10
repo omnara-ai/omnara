@@ -69,7 +69,7 @@ export function IntegrationForm({
               className="items-start"
               inputClassName="mt-0.5"
               label="Allow external users"
-              description="People outside your Slack workspace get the same access."
+              description="People outside your Slack workspace can use the bot and approve tool calls."
               checked={values.allowExternalUsers}
               disabled={disabled}
               onChange={(event) => {
