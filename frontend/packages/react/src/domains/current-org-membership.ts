@@ -1,8 +1,13 @@
-import { ApiError, type CreateAssistantAgentRequest, sdk } from '@omnara/sdk'
+import {
+  ApiError,
+  type CreateAssistantAgentRequest,
+  type GetCurrentOrgMembershipError,
+  sdk,
+} from '@omnara/sdk'
 import {
   getCurrentOrgMembershipOptions,
   getCurrentOrgMembershipQueryKey,
-  getCurrentUserQueryKey,
+  getCurrentUserOptions,
   getOrgOverviewQueryKey,
   listAgentsQueryKey,
   listOrgAgentsQueryKey,
@@ -12,13 +17,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useOmnaraClient } from '../omnara-client'
 import { useScopedMutation } from './scoped-mutation'
 
+function accessDenied(error: GetCurrentOrgMembershipError | null) {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status)
+}
+
 export function useCurrentOrgMembership(orgID: string) {
   const client = useOmnaraClient()
   return useQuery({
     ...getCurrentOrgMembershipOptions({ client, path: { orgID } }),
     refetchInterval: ({ state }) => {
-      if (state.error instanceof ApiError && [401, 403, 404].includes(state.error.status))
-        return false
+      if (accessDenied(state.error)) return false
       return state.data?.assistant_setup_pending ? 5_000 : false
     },
   })
@@ -28,6 +36,7 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
   const client = useOmnaraClient()
   const cache = useQueryClient()
   const { queryKey } = getCurrentOrgMembershipOptions({ client, path: { orgID } })
+  const me = getCurrentUserOptions({ client })
   return useScopedMutation(
     sdk.updateCurrentOrgMembership,
     { orgID },
@@ -35,20 +44,25 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
       onMutate: () => cache.getQueryState(queryKey),
       onSuccess: async (membership, _patch, before) => {
         const current = cache.getQueryState(queryKey)
-        if (before?.data && current?.data?.user_id === before.data.user_id) {
+        if (before?.data && cache.getQueryData(me.queryKey)?.user.id === before.data.user_id) {
           if (membership.user_id !== before.data.user_id) {
             await Promise.all([
               cache.resetQueries({ queryKey }),
-              cache.invalidateQueries({ queryKey: getCurrentUserQueryKey({ client }) }),
+              cache.resetQueries({ queryKey: me.queryKey }),
             ])
             return
           }
-          if (
-            current.data === before.data &&
-            current.dataUpdateCount === before.dataUpdateCount &&
-            current.errorUpdateCount === before.errorUpdateCount
-          )
-            cache.setQueryData(queryKey, membership)
+          if (current?.data === before.data && current.dataUpdateCount === before.dataUpdateCount) {
+            if (current.errorUpdateCount === before.errorUpdateCount) {
+              cache.setQueryData(queryKey, membership)
+            } else if (
+              !accessDenied(current.error) &&
+              current.data.assistant?.agent_id !== membership.assistant?.agent_id
+            ) {
+              await cache.resetQueries({ queryKey })
+              return
+            }
+          }
         }
         await cache.invalidateQueries({ queryKey })
       },

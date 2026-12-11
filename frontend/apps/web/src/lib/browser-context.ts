@@ -52,6 +52,7 @@ export function installBrowserContext(
       event.query.queryHash === hash &&
       event.type === 'updated' &&
       (event.action.type === 'success' ||
+        (event.action.type === 'setState' && event.query.state.data === undefined) ||
         (event.action.type === 'error' &&
           event.action.error instanceof ApiError &&
           event.action.error.status === 401))

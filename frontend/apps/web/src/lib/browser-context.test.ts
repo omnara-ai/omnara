@@ -70,6 +70,8 @@ it('retains identity on transient errors but requires success to restore a rejec
     queries.setQueryData(key, currentUser([currentUserOrg()]))
     expect(window.omnaraBrowserContext?.userId).toBe(fakeId('usr'))
     expect(changed).toHaveBeenCalledTimes(2)
+    await queries.resetQueries({ queryKey: key })
+    expect(window.omnaraBrowserContext).toBeUndefined()
   } finally {
     window.removeEventListener('omnara:browser-context', changed)
   }
