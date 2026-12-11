@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
@@ -79,16 +83,14 @@ func newProvider(raw json.RawMessage, runtimeConfig providers.RuntimeConfig) (*p
 	if apiKey == "" {
 		return nil, errors.New("bead provider auth token is required")
 	}
-	client := newRESTClient(config.APIURL, apiKey, providers.ObserveHTTPClient(
-		runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.Bead,
-	))
-	client.lifecycleClient = providers.ObserveHTTPClient(outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
+	client := providers.ObserveHTTPClient(runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.Bead)
+	lifecycleClient := providers.ObserveHTTPClient(outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
 		Allowlist:                    runtimeConfig.EndpointAllowlist,
 		DisableResponseHeaderTimeout: true,
 		Timeout:                      provisioningTimeout,
 	}), runtimeConfig.HTTPRecorder, providers.Bead)
 	return &provider{
-		api:          client,
+		api:          newRESTClient(config.APIURL, apiKey, client, lifecycleClient),
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
 	}, nil
 }
@@ -154,15 +156,16 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	if err := providers.DecodeStrictJSON(raw, &config); err != nil {
 		return providerConfig{}, fmt.Errorf("decode bead provider config: %w", err)
 	}
-	config.APIURL = strings.TrimRight(strings.TrimSpace(config.APIURL), "/")
+	config.APIURL = strings.TrimSpace(config.APIURL)
 	if config.APIURL == "" {
 		config.APIURL = defaultAPIBaseURL
 	}
+	config.APIURL = strings.TrimRight(config.APIURL, "/")
 	parsed, err := url.Parse(config.APIURL)
-	if err != nil || parsed == nil || !providers.IsHTTPS(parsed) || parsed.Hostname() == "" ||
-		parsed.User != nil || parsed.Path != "" || strings.ContainsAny(config.APIURL, "?#") {
+	if err != nil || !providers.IsHTTPS(parsed) || parsed.User != nil || parsed.Path != "" ||
+		strings.ContainsAny(config.APIURL, "?#") || !validAPIAuthority(parsed) {
 		return providerConfig{}, errors.New(
-			"bead api_url must be an absolute HTTPS URL without credentials, path, query, or fragment",
+			"bead api_url must be an absolute HTTPS URL with a valid host and without credentials, path, query, or fragment",
 		)
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
@@ -170,6 +173,34 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		return providerConfig{}, errors.New("bead api_url must point to a bead API")
 	}
 	return config, nil
+}
+
+func validAPIAuthority(endpoint *url.URL) bool {
+	host := endpoint.Hostname()
+	addr, _ := netip.ParseAddr(host)
+	if addr.Zone() != "" || (!addr.IsValid() && !validDNSName(strings.TrimSuffix(host, "."))) {
+		return false
+	}
+	if port := endpoint.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && number != 0 && endpoint.Host == net.JoinHostPort(host, port)
+	}
+	if addr.Is6() {
+		return endpoint.Host == "["+host+"]"
+	}
+	return endpoint.Host == host
+}
+
+func validDNSName(host string) bool {
+	if len(host) > 253 || strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return false
+	}
+	for label := range strings.SplitSeq(strings.ToLower(host), ".") {
+		if providers.ValidateDNSLabel(label) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func parseProviderOptions(rawOptions map[string]json.RawMessage) (providerOptions, error) {

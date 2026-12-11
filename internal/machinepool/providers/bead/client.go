@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/outboundhttp"
 )
 
 const (
@@ -83,15 +84,19 @@ type restClient struct {
 	lifecycleClient   *http.Client
 }
 
-func newRESTClient(apiBaseURL, token string, client *http.Client) *restClient {
-	return &restClient{apiBaseURL: apiBaseURL, token: token, httpClient: client, lifecycleClient: client}
+func newRESTClient(apiBaseURL, token string, client, lifecycleClient *http.Client) *restClient {
+	return &restClient{
+		apiBaseURL:      apiBaseURL,
+		token:           token,
+		httpClient:      outboundhttp.CloneWithoutRedirects(client),
+		lifecycleClient: outboundhttp.CloneWithoutRedirects(lifecycleClient),
+	}
 }
 
 func (c *restClient) CreateSandbox(ctx context.Context, key string, input createSandboxRequest) (sandbox, error) {
 	var out sandbox
-	headers := c.apiKey()
-	headers["Idempotency-Key"] = key
-	_, err := c.do(ctx, http.MethodPost, c.apiURL("/v2/sandboxes"), headers, input, &out)
+	headers := map[string]string{"Idempotency-Key": key}
+	_, err := c.doAPI(ctx, http.MethodPost, "/v2/sandboxes", headers, input, &out)
 	return out, err
 }
 
@@ -99,7 +104,7 @@ func (c *restClient) FindSandboxes(ctx context.Context, metadata map[string]stri
 	values := url.Values{"state": {sandboxStateRunning + "," + sandboxStatePaused}, "limit": {"2"}}
 	if len(metadata) == 0 {
 		values.Set("limit", "1")
-		_, err := c.do(ctx, http.MethodGet, c.apiURL("/v2/sandboxes?"+values.Encode()), c.apiKey(), nil, nil)
+		_, err := c.doAPI(ctx, http.MethodGet, "/v2/sandboxes?"+values.Encode(), nil, nil, nil)
 		return nil, err
 	}
 	filter := url.Values{}
@@ -111,7 +116,7 @@ func (c *restClient) FindSandboxes(ctx context.Context, metadata map[string]stri
 	seen := map[string]bool{}
 	for {
 		var page []sandbox
-		headers, err := c.do(ctx, http.MethodGet, c.apiURL("/v2/sandboxes?"+values.Encode()), c.apiKey(), nil, &page)
+		headers, err := c.doAPI(ctx, http.MethodGet, "/v2/sandboxes?"+values.Encode(), nil, nil, &page)
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +135,7 @@ func (c *restClient) FindSandboxes(ctx context.Context, metadata map[string]stri
 
 func (c *restClient) GetSandbox(ctx context.Context, id string) (sandbox, bool, error) {
 	var out sandbox
-	_, err := c.do(ctx, http.MethodGet, c.apiURL("/sandboxes/"+url.PathEscape(id)), c.apiKey(), nil, &out)
+	_, err := c.doAPI(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(id), nil, nil, &out)
 	if isNotFound(err) {
 		return sandbox{}, false, nil
 	}
@@ -138,7 +143,7 @@ func (c *restClient) GetSandbox(ctx context.Context, id string) (sandbox, bool, 
 }
 
 func (c *restClient) DeleteSandbox(ctx context.Context, id string) error {
-	_, err := c.do(ctx, http.MethodDelete, c.apiURL("/sandboxes/"+url.PathEscape(id)), c.apiKey(), nil, nil)
+	_, err := c.doAPI(ctx, http.MethodDelete, "/sandboxes/"+url.PathEscape(id), nil, nil, nil)
 	if isNotFound(err) {
 		return nil
 	}
@@ -146,15 +151,16 @@ func (c *restClient) DeleteSandbox(ctx context.Context, id string) error {
 }
 
 func (c *restClient) ListProcesses(ctx context.Context, target sandbox) ([]process, error) {
-	commandURL, err := c.commandURL(target, "/process.Process/List")
+	commandURL, err := target.commandURL("/process.Process/List")
 	if err != nil {
 		return nil, err
 	}
 	var out struct {
 		Processes []process `json:"processes"`
 	}
-	_, err = c.do(
+	_, err = doJSON(
 		ctx,
+		c.httpClient,
 		http.MethodPost,
 		commandURL,
 		envdHeaders(target),
@@ -165,7 +171,7 @@ func (c *restClient) ListProcesses(ctx context.Context, target sandbox) ([]proce
 }
 
 func (c *restClient) StartProcess(ctx context.Context, target sandbox, input startProcessRequest) error {
-	commandURL, err := c.commandURL(target, "/process.Process/Start")
+	commandURL, err := target.commandURL("/process.Process/Start")
 	if err != nil {
 		return err
 	}
@@ -236,16 +242,30 @@ func readStartEvent(stream io.Reader) error {
 	}
 }
 
-func (c *restClient) do(
+func (c *restClient) doAPI(
 	ctx context.Context,
-	method, requestURL string,
+	method, path string,
 	headers map[string]string,
 	body, out any,
 ) (http.Header, error) {
 	client := c.httpClient
-	if method != http.MethodGet && strings.HasPrefix(requestURL, c.apiBaseURL+"/") {
+	if method != http.MethodGet {
 		client = c.lifecycleClient
 	}
+	if headers == nil {
+		headers = make(map[string]string, 1)
+	}
+	headers["X-API-Key"] = c.token
+	return doJSON(ctx, client, method, c.apiBaseURL+path, headers, body, out)
+}
+
+func doJSON(
+	ctx context.Context,
+	client *http.Client,
+	method, requestURL string,
+	headers map[string]string,
+	body, out any,
+) (http.Header, error) {
 	response, err := providers.DoHTTPResponse(ctx, client, providers.Bead, method, requestURL, headers, body)
 	if err != nil {
 		return nil, err
@@ -261,15 +281,7 @@ func (c *restClient) do(
 	return response.Header, nil
 }
 
-func (c *restClient) apiKey() map[string]string {
-	return map[string]string{"X-Api-Key": c.token}
-}
-
-func (c *restClient) apiURL(path string) string {
-	return c.apiBaseURL + path
-}
-
-func (c *restClient) commandURL(target sandbox, path string) (string, error) {
+func (target sandbox) commandURL(path string) (string, error) {
 	if target.EnvdAccessToken == "" || target.Domain == "" {
 		return "", errors.New("bead sandbox is missing its command endpoint or access token")
 	}
@@ -277,22 +289,13 @@ func (c *restClient) commandURL(target sandbox, path string) (string, error) {
 	if target.SandboxID == "" || providers.ValidateDNSLabel(hostLabel) != nil {
 		return "", errors.New("invalid bead sandbox id for command endpoint")
 	}
-	domain := strings.ToLower(target.Domain)
-	for label := range strings.SplitSeq(domain, ".") {
-		if providers.ValidateDNSLabel(label) != nil {
-			return "", errors.New("invalid bead sandbox command domain")
-		}
+	// The sandbox response supplies both the credential and the domain for its port URL.
+	// See https://docs.bead.run/network/public-url.
+	host := hostLabel + "." + target.Domain
+	if !validDNSName(host) {
+		return "", errors.New("invalid bead sandbox command domain")
 	}
-	api, err := url.Parse(c.apiBaseURL)
-	if err != nil {
-		return "", errors.New("invalid bead API URL")
-	}
-	configuredDomain := strings.TrimPrefix(strings.ToLower(api.Hostname()), "api.")
-	if domain != "bead.run" && !strings.HasSuffix(domain, ".bead.run") &&
-		domain != configuredDomain && !strings.HasSuffix(domain, "."+configuredDomain) {
-		return "", errors.New("bead sandbox command domain does not match the provider")
-	}
-	return "https://" + hostLabel + "." + domain + path, nil
+	return (&url.URL{Scheme: "https", Host: strings.ToLower(host), Path: path}).String(), nil
 }
 
 func envdHeaders(target sandbox) map[string]string {
@@ -321,8 +324,8 @@ func isNotFound(err error) bool {
 
 func (c *restClient) ConnectSandbox(ctx context.Context, id string) (sandbox, error) {
 	var out sandbox
-	_, err := c.do(ctx, http.MethodPost,
-		c.apiURL("/v2/sandboxes/"+url.PathEscape(id)+"/connect"), c.apiKey(),
+	_, err := c.doAPI(ctx, http.MethodPost,
+		"/v2/sandboxes/"+url.PathEscape(id)+"/connect", nil,
 		connectSandboxRequest{Timeout: sessionTimeoutSeconds}, &out)
 	return out, err
 }

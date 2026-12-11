@@ -30,9 +30,15 @@ func TestBeadProviderConfig(t *testing.T) {
 		"http://api.example.com", "https://", "https://key@api.example.com",
 		"https://api.example.com/path", "https://api.example.com?key=x", "https://api.example.com#x",
 		"https://api.e2b.app", "https://api.e2b.app./",
+		"////", "https://api..example.com", "https://api_example.com", "https://-api.example.com",
+		"https://[api.example.com]", "https://api.example.com:", "https://api.example.com:65536",
 	} {
 		_, err := parseProviderConfig(rawJSON(t, map[string]any{"api_url": apiURL}))
 		require.Error(t, err, apiURL)
+	}
+	for _, apiURL := range []string{"https://api.example.com:8443", "https://192.0.2.1", "https://[2001:db8::1]:8443"} {
+		_, err := parseProviderConfig(rawJSON(t, map[string]any{"api_url": apiURL}))
+		require.NoError(t, err, apiURL)
 	}
 	_, err = parseProviderConfig(json.RawMessage(`{"unknown":true}`))
 	require.Error(t, err)

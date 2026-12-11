@@ -103,7 +103,7 @@ func TestBeadProviderLiveSmoke(t *testing.T) {
 			AutoResume bool   `json:"autoResume"`
 		} `json:"lifecycle"`
 	}
-	_, err = rest.do(ctx, http.MethodGet, rest.apiURL("/sandboxes/"+created), rest.apiKey(), nil, &detail)
+	_, err = rest.doAPI(ctx, http.MethodGet, "/sandboxes/"+created, nil, nil, &detail)
 	require.NoError(t, err)
 	require.WithinDuration(t, detail.StartedAt.Add(24*time.Hour), detail.EndAt, time.Minute)
 	require.Equal(t, "pause", detail.Lifecycle.OnTimeout)
@@ -144,8 +144,7 @@ func TestBeadProviderLiveSmoke(t *testing.T) {
 	providercontract.AssertRuntimeObservation(t, missingTarget, missing, providers.RuntimeStateTerminated)
 
 	// Pause the same sandbox to exercise a real resume without creating a second machine.
-	_, err = rest.do(ctx, http.MethodPost, rest.apiURL("/sandboxes/"+created+"/pause"),
-		rest.apiKey(), struct{}{}, nil)
+	_, err = rest.doAPI(ctx, http.MethodPost, "/sandboxes/"+created+"/pause", nil, struct{}{}, nil)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		observation, err := machineProvider.ObserveRuntimeState(ctx, runtimeTarget)

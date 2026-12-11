@@ -28,7 +28,8 @@ func testRESTClient(t *testing.T, handler http.HandlerFunc) *restClient {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
 	transport.TLSClientConfig.InsecureSkipVerify = true
-	return newRESTClient("https://api.bead.test", "api-key", &http.Client{Transport: transport})
+	client := &http.Client{Transport: transport}
+	return newRESTClient("https://api.bead.test", "api-key", client, client)
 }
 
 func connectFrame(flags byte, payload string) []byte {
@@ -47,6 +48,7 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 			assert.Empty(t, r.Header.Get("X-API-Key"), route)
 		} else {
 			assert.Equal(t, "api-key", r.Header.Get("X-Api-Key"), route)
+			assert.Empty(t, r.Header.Get("X-Access-Token"), route)
 		}
 		switch route {
 		case "POST api.bead.test/v2/sandboxes/sbx1/connect":
@@ -134,14 +136,47 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 }
 
 func TestRESTClientUsesTheSandboxDomainForEnvd(t *testing.T) {
-	var host string
 	client := testRESTClient(t, func(w http.ResponseWriter, r *http.Request) {
-		host = r.Host
-		_, _ = w.Write([]byte(`{"processes":[]}`))
+		switch r.Host + r.URL.Path {
+		case "api.bead.test/v2/sandboxes/sbx1/connect":
+			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","domain":"sandbox.region.test","envdAccessToken":"envd-token"}`))
+		case "49983-sbx1.sandbox.region.test/process.Process/List":
+			assert.Equal(t, "envd-token", r.Header.Get("X-Access-Token"))
+			assert.Empty(t, r.Header.Get("X-API-Key"))
+			_, _ = w.Write([]byte(`{"processes":[]}`))
+		default:
+			t.Errorf("unexpected request to %s%s", r.Host, r.URL.Path)
+			w.WriteHeader(http.StatusTeapot)
+		}
 	})
-	_, err := client.ListProcesses(t.Context(), sandbox{SandboxID: "sbx1", Domain: "sandbox.bead.test", EnvdAccessToken: "envd-token"})
+	target, err := client.ConnectSandbox(t.Context(), "sbx1")
 	require.NoError(t, err)
-	require.Equal(t, "49983-sbx1.sandbox.bead.test", host)
+	_, err = client.ListProcesses(t.Context(), target)
+	require.NoError(t, err)
+}
+
+func TestRESTClientDoesNotRedirectCredentialedRequests(t *testing.T) {
+	client := testRESTClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "redirect.test" {
+			t.Errorf("followed redirect to %s", r.Host)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.Header().Set("Location", "https://redirect.test/other")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	ctx := t.Context()
+	target := sandbox{SandboxID: "sbx1", Domain: "bead.run", EnvdAccessToken: "envd-token"}
+	_, err := client.CreateSandbox(ctx, "example", createSandboxRequest{})
+	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "create")
+	_, _, err = client.GetSandbox(ctx, target.SandboxID)
+	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "get")
+	_, err = client.ConnectSandbox(ctx, target.SandboxID)
+	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "connect")
+	_, err = client.ListProcesses(ctx, target)
+	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "process list")
+	err = client.StartProcess(ctx, target, startProcessRequest{})
+	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "process start")
 }
 
 func readBody(t *testing.T, r *http.Request) string {
@@ -159,8 +194,10 @@ func TestRESTClientRequiresBeadCommandEndpointAndToken(t *testing.T) {
 	for _, target := range []sandbox{
 		{SandboxID: "sbx1", EnvdAccessToken: "envd-token"},
 		{SandboxID: "sbx1", Domain: "bead.run"},
-		{SandboxID: "sbx1", Domain: "e2b.app", EnvdAccessToken: "envd-token"},
 		{SandboxID: "sbx1", Domain: "bead.run/route", EnvdAccessToken: "envd-token"},
+		{SandboxID: "sbx1", Domain: "bead.run:443", EnvdAccessToken: "envd-token"},
+		{SandboxID: "sbx1", Domain: "*.bead.run", EnvdAccessToken: "envd-token"},
+		{SandboxID: "sbx1", Domain: strings.Repeat(strings.Repeat("a", 60)+".", 4) + "bead.run", EnvdAccessToken: "envd-token"},
 	} {
 		_, err := client.ListProcesses(t.Context(), target)
 		require.Error(t, err)

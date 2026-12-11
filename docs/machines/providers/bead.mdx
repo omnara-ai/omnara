@@ -35,8 +35,8 @@ Use these fields when you [create a pool](/machines/pools#create-a-pool).
 }
 ```
 
-- `provider_auth_secret_id` references the organization key that Omnara sends in `X-API-Key`.
-- `provider_config.api_url` overrides the default bead API URL, `https://api.bead.run`.
+- `provider_auth_secret_id` references the organization key that Omnara sends in `X-API-Key` to the bead lifecycle API.
+- `provider_config.api_url` sets the HTTPS origin for the lifecycle API. The default is `https://api.bead.run`. Omnara routes launcher commands to the host formed from the sandbox ID and domain returned by bead, using that sandbox's command token. [Sandbox URLs](https://docs.bead.run/network/public-url)
 - `size` accepts `xs`, `small`, `medium`, `large`, or `xlarge`. bead sets memory and disk from the selected size.
 - `startup_script` in `default_machine_provider_options` runs before the daemon starts. Omnara passes the pool’s resolved environment to the launcher.
 
