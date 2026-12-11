@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/executionpolicy"
 	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
@@ -32,21 +34,28 @@ func (s *Store) CreateAgentContentInput(
 			errors.New("integration origin requires verified inbox admission"),
 		)
 	}
-	exists, err := s.q.AgentExistsInProject(
+	// A single snapshot can reject a full queue or replay a prior input without
+	// waiting on the agent lock. Only the locked transaction can admit new work.
+	immediate := !input.CronTriggered && input.SourceScheduledFor == nil
+	preflight, err := s.q.PreflightAgentContentInput(
 		ctx,
-		dbsqlc.AgentExistsInProjectParams{
-			ProjectID: input.ProjectID,
-			ID:        input.AgentID,
+		dbsqlc.PreflightAgentContentInputParams{
+			CheckPending:     immediate,
+			PendingCapacity:  executionpolicy.MaxPendingAgentContentInputs,
+			ProjectID:        input.ProjectID,
+			ID:               input.AgentID,
+			IdempotencyScope: normalizeContentInputIdempotencyScope(input.IdempotencyScope, input.IdempotencyKey),
+			IdempotencyKey:   input.IdempotencyKey,
 		},
 	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentInputRecord{}, nil, false, storeerr.ErrNotFound
+	}
 	if err != nil {
 		return AgentInputRecord{}, nil, false, fmt.Errorf(
 			"check agent for content input: %w",
 			err,
 		)
-	}
-	if !exists {
-		return AgentInputRecord{}, nil, false, storeerr.ErrNotFound
 	}
 	input, err = prepareCreateAgentContentInput(input)
 	if err != nil {
@@ -59,6 +68,30 @@ func (s *Store) CreateAgentContentInput(
 	input.ContentBlocks, err = marshalAgentInputContentBlocks(contentBlocks)
 	if err != nil {
 		return AgentInputRecord{}, nil, false, err
+	}
+	if preflight.ExistingInputID != nil {
+		rec, blocks, err := loadReplayedAgentContentInput(
+			ctx, s.q, input.ProjectID, input.AgentID, *preflight.ExistingInputID,
+		)
+		return rec, blocks, false, err
+	}
+	if immediate && preflight.State == string(AgentStateArchived) {
+		return AgentInputRecord{}, nil, false, fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
+	}
+	if preflight.PendingCount >= executionpolicy.MaxPendingAgentContentInputs {
+		// Preserve the validation errors that would precede a locked backlog rejection.
+		if err := validateActorParams(input.ProjectID, input.Actor); err != nil {
+			return AgentInputRecord{}, nil, false, err
+		}
+		if err := artifactstore.ValidatePreparedArtifacts(
+			input.ProjectID, input.AgentID, input.PreparedArtifacts,
+		); err != nil {
+			return AgentInputRecord{}, nil, false, err
+		}
+		if err := agentexecution.ValidateObjectJSON(input.Metadata); err != nil {
+			return AgentInputRecord{}, nil, false, err
+		}
+		return AgentInputRecord{}, nil, false, storeerr.ErrAgentBacklogFull
 	}
 	type transactionResult struct {
 		input         AgentInputRecord
@@ -115,10 +148,15 @@ func prepareCreateAgentContentInput(
 			"cancel_open_interactions is not allowed for scheduled inputs",
 		))
 	}
-	if input.IdempotencyKey != "" && input.IdempotencyScope == "" {
-		input.IdempotencyScope = "content_input"
-	}
+	input.IdempotencyScope = normalizeContentInputIdempotencyScope(input.IdempotencyScope, input.IdempotencyKey)
 	return input, nil
+}
+
+func normalizeContentInputIdempotencyScope(scope, key string) string {
+	if key != "" && scope == "" {
+		return "content_input"
+	}
+	return scope
 }
 
 type createAgentContentInputTxResult struct {
@@ -127,6 +165,36 @@ type createAgentContentInputTxResult struct {
 	created                bool
 	canceledInteractionIDs []uuid.UUID
 	artifacts              []artifactstore.ArtifactRecord
+}
+
+func loadReplayedAgentContentInput(
+	ctx context.Context,
+	q *dbsqlc.Queries,
+	projectID, agentID, inputID uuid.UUID,
+) (AgentInputRecord, json.RawMessage, error) {
+	row, err := q.GetAgentInput(ctx, dbsqlc.GetAgentInputParams{
+		ProjectID: projectID,
+		AgentID:   agentID,
+		ID:        inputID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentInputRecord{}, nil, storeerr.ErrNotFound
+	}
+	if err != nil {
+		return AgentInputRecord{}, nil, fmt.Errorf("load replayed agent input: %w", err)
+	}
+	existingInput := agentInputRecordFromGetSQLC(row)
+	contentBlocksByInput, err := agentInputContentBlocks(
+		ctx,
+		q,
+		existingInput.ProjectID,
+		existingInput.AgentID,
+		[]uuid.UUID{existingInput.ID},
+	)
+	if err != nil {
+		return AgentInputRecord{}, nil, err
+	}
+	return existingInput, contentBlocksByInput[existingInput.ID], nil
 }
 
 func admitAgentContentInputTx(
