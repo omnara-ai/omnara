@@ -447,6 +447,75 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
+async function holdSkip(panel: Awaited<ReturnType<typeof mountPanel>>) {
+  const { api, button, delay, membershipPath } = panel
+  const ack = createControlledPromise<undefined>()
+  delay.patch = ack
+  act(() => {
+    button('Skip to dashboard').click()
+  })
+  await waitForUI(() => {
+    expect(api.requestsTo('PATCH', membershipPath)).toHaveLength(1)
+  })
+  return async () => {
+    const reads = api.requestsTo('GET', membershipPath).length
+    delay.membership = createControlledPromise<undefined>()
+    ack.resolve(undefined)
+    await waitForUI(() => {
+      expect(api.requestsTo('GET', membershipPath).length).toBeGreaterThan(reads)
+    })
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+  }
+}
+
+it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
+  'uses the latest membership observation after Skip with a %s',
+  async (scenario) => {
+    const panel = await mountPanel({ overview: true, welcome: true })
+    panel.setConnected(scenario === 'newer denial')
+    const release = await holdSkip(panel)
+    if (scenario === 'newer selection') {
+      panel.setConnected(true)
+      await panel.resetMembership()
+      fill(overviewPrompt().field, 'My draft')
+    } else if (scenario === 'newer denial') {
+      await panel.refreshPanel(404)
+    }
+    await release()
+    await waitForUI(() => {
+      const current = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
+      expect(current?.value).toBe(scenario === 'newer selection' ? 'My draft' : undefined)
+    })
+  },
+)
+
+it.each(['before Skip', 'while Skip is in flight'] as const)(
+  'protects the active draft when the account changes %s',
+  async (when) => {
+    const panel = await mountPanel({ overview: true, welcome: true })
+    const original = overviewPrompt().field
+    fill(original, 'First account draft')
+    if (when === 'before Skip') panel.signInElsewhere()
+    const release = await holdSkip(panel)
+    if (when === 'while Skip is in flight') {
+      panel.signInElsewhere()
+      await panel.refreshPanel(200, 'me')
+      await waitForUI(() => {
+        expect(overviewPrompt().field.value).toBe('')
+      })
+      fill(overviewPrompt().field, 'Second account draft')
+    }
+    panel.status.me = 503
+    await release()
+    await waitForUI(() => {
+      expect(original.isConnected).toBe(false)
+      const field = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
+      expect(field?.value).toBe(when === 'before Skip' ? undefined : 'Second account draft')
+      expect(panel.api.requestsTo('GET', '/api/v1/me').length).toBeGreaterThan(0)
+    })
+  },
+)
+
 it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {
   const { api, agentPath, button, project, router } = await mountPanel({
     overview: true,

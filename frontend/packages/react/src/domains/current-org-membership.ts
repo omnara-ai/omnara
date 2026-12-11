@@ -2,6 +2,7 @@ import { ApiError, type CreateAssistantAgentRequest, sdk } from '@omnara/sdk'
 import {
   getCurrentOrgMembershipOptions,
   getCurrentOrgMembershipQueryKey,
+  getCurrentUserQueryKey,
   getOrgOverviewQueryKey,
   listAgentsQueryKey,
   listOrgAgentsQueryKey,
@@ -26,24 +27,30 @@ export function useCurrentOrgMembership(orgID: string) {
 export function useUpdateCurrentOrgMembership(orgID: string) {
   const client = useOmnaraClient()
   const cache = useQueryClient()
+  const { queryKey } = getCurrentOrgMembershipOptions({ client, path: { orgID } })
   return useScopedMutation(
     sdk.updateCurrentOrgMembership,
     { orgID },
     {
-      onSuccess: (membership, patch) => {
-        const { queryKey } = getCurrentOrgMembershipOptions({ client, path: { orgID } })
-        cache.setQueryData(queryKey, (current) => {
-          if (current?.user_id !== membership.user_id) return undefined
-          return {
-            ...current,
-            ...(patch.welcome_pending === false && { welcome_pending: false }),
-            ...(patch.assistant_agent_id !== undefined && {
-              assistant: membership.assistant,
-              assistant_setup_pending: membership.assistant_setup_pending,
-            }),
+      onMutate: () => cache.getQueryState(queryKey),
+      onSuccess: async (membership, _patch, before) => {
+        const current = cache.getQueryState(queryKey)
+        if (before?.data && current?.data?.user_id === before.data.user_id) {
+          if (membership.user_id !== before.data.user_id) {
+            await Promise.all([
+              cache.resetQueries({ queryKey }),
+              cache.invalidateQueries({ queryKey: getCurrentUserQueryKey({ client }) }),
+            ])
+            return
           }
-        })
-        return cache.invalidateQueries({ queryKey })
+          if (
+            current.data === before.data &&
+            current.dataUpdateCount === before.dataUpdateCount &&
+            current.errorUpdateCount === before.errorUpdateCount
+          )
+            cache.setQueryData(queryKey, membership)
+        }
+        await cache.invalidateQueries({ queryKey })
       },
     },
   )

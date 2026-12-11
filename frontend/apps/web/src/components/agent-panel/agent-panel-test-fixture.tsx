@@ -95,6 +95,7 @@ export async function mountPanel({
   const disconnected = { ...connected, assistant: null }
   let membership = connected
   let signedIn = user
+  const delay = { membership: Promise.resolve(), patch: Promise.resolve() }
   const status = {
     me: 200,
     membership: 200,
@@ -231,15 +232,17 @@ export async function mountPanel({
     {
       method: 'GET',
       path: membershipPath,
-      respond: () =>
-        status.membership === 200
+      respond: async () => {
+        await delay.membership
+        return status.membership === 200
           ? jsonResponse(membership)
-          : jsonResponse({ error: 'Refresh failed' }, status.membership),
+          : jsonResponse({ error: 'Refresh failed' }, status.membership)
+      },
     },
     {
       method: 'PATCH',
       path: membershipPath,
-      respond: ({ body }) => {
+      respond: async ({ body }) => {
         const update = schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
         if (update.welcome_pending === false && status.dismiss !== 200)
           return jsonResponse({ error: 'Could not save' }, status.dismiss)
@@ -247,7 +250,9 @@ export async function mountPanel({
           update.welcome_pending === false
             ? { ...membership, welcome_pending: false }
             : disconnected
-        return jsonResponse(membership)
+        const response = jsonResponse(membership)
+        await delay.patch
+        return response
       },
     },
   ])
@@ -338,6 +343,8 @@ export async function mountPanel({
   }
   return {
     api,
+    delay,
+    resetMembership: () => act(() => cache.resetQueries({ queryKey: keys.membership })),
     org,
     project,
     agentPath,
