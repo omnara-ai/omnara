@@ -44,11 +44,17 @@ type sandbox struct {
 }
 
 type createSandboxRequest struct {
-	TemplateID string            `json:"templateID"`
-	CPUCount   int               `json:"cpuCount"`
-	Timeout    int               `json:"timeout"`
-	AutoPause  bool              `json:"autoPause"`
-	Metadata   map[string]string `json:"metadata"`
+	TemplateID string                  `json:"templateID"`
+	CPUCount   int                     `json:"cpuCount"`
+	MemoryMB   int                     `json:"memoryMB"`
+	Timeout    int                     `json:"timeout"`
+	AutoPause  bool                    `json:"autoPause"`
+	AutoResume sandboxAutoResumeConfig `json:"autoResume"`
+	Metadata   map[string]string       `json:"metadata"`
+}
+
+type sandboxAutoResumeConfig struct {
+	Enabled bool `json:"enabled"`
 }
 
 type connectSandboxRequest struct {

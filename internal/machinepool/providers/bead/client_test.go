@@ -50,12 +50,12 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 		}
 		switch route {
 		case "POST api.bead.test/v2/sandboxes/sbx1/connect":
-			assert.JSONEq(t, `{"timeout":3600}`, readBody(t, r))
+			assert.JSONEq(t, `{"timeout":86400}`, readBody(t, r))
 			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","domain":"bead.run","envdAccessToken":"envd-token"}`))
 		case "POST api.bead.test/v2/sandboxes":
 			assert.Equal(t, "omnara-mch-example", r.Header.Get("Idempotency-Key"))
-			assert.JSONEq(t, `{"templateID":"base","cpuCount":2,"timeout":3600,"autoPause":true,
-				"metadata":{"omnara-machine":"mch_x"}}`, readBody(t, r))
+			assert.JSONEq(t, `{"templateID":"base","cpuCount":2,"memoryMB":4096,"timeout":86400,
+				"autoPause":true,"autoResume":{"enabled":true},"metadata":{"omnara-machine":"mch_x"}}`, readBody(t, r))
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","envdAccessToken":"envd-token"}`))
 		case "GET api.bead.test/v2/sandboxes":
@@ -70,7 +70,7 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 				_, _ = w.Write([]byte(`[{"sandboxID":"sbx2","state":"paused","metadata":{"omnara-machine":"mch_x"}}]`))
 			}
 		case "GET api.bead.test/sandboxes/sbx1":
-			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","state":"running","cpuCount":2,"memoryMB":2048,` +
+			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","state":"running","cpuCount":2,"memoryMB":4096,` +
 				`"domain":"bead.run","envdAccessToken":"envd-token"}`))
 		case "GET api.bead.test/sandboxes/gone", "DELETE api.bead.test/sandboxes/gone":
 			w.WriteHeader(http.StatusNotFound)
@@ -99,8 +99,10 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 	created, err := client.CreateSandbox(ctx, "omnara-mch-example", createSandboxRequest{
 		TemplateID: "base",
 		CPUCount:   2,
-		Timeout:    3600,
+		MemoryMB:   4096,
+		Timeout:    86400,
 		AutoPause:  true,
+		AutoResume: sandboxAutoResumeConfig{Enabled: true},
 		Metadata:   map[string]string{"omnara-machine": "mch_x"},
 	})
 	require.NoError(t, err)

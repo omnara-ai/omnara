@@ -16,7 +16,7 @@ import (
 
 const (
 	provisioningTimeout   = 2 * time.Minute
-	sessionTimeoutSeconds = 3600
+	sessionTimeoutSeconds = int(24 * time.Hour / time.Second)
 	daemonProcessTag      = "omnara-daemon"
 	launcherLockPath      = "/tmp/omnara-launcher.lock"
 	installationLabel     = "omnara-installation"
@@ -84,8 +84,10 @@ func (p *provider) ProvisionMachine(
 		created, err := p.api.CreateSandbox(ctx, metadata[allocationLabel], createSandboxRequest{
 			TemplateID: defaultTemplate,
 			CPUCount:   size.cpu,
+			MemoryMB:   size.memoryMB,
 			Timeout:    sessionTimeoutSeconds,
 			AutoPause:  true,
+			AutoResume: sandboxAutoResumeConfig{Enabled: true},
 			Metadata:   metadata,
 		})
 		if err != nil {
@@ -113,13 +115,17 @@ func (p *provider) ProvisionMachine(
 		return providers.ProvisionMachineResult{}, fmt.Errorf("bead sandbox %q does not have the expected ownership metadata", target.SandboxID)
 	}
 	if target.CPUCount != size.cpu || target.MemoryMB != size.memoryMB {
-		return result, fmt.Errorf(
-			"bead sandbox %q has cpu=%d memory_mb=%d, not the resolved machine size: %w",
+		sizeErr := fmt.Errorf(
+			"bead sandbox %q has cpu=%d memory_mb=%d, not the resolved machine size",
 			target.SandboxID,
 			target.CPUCount,
 			target.MemoryMB,
-			providers.ErrPermanent,
 		)
+		if err := p.api.DeleteSandbox(ctx, target.SandboxID); err != nil {
+			return result, fmt.Errorf("%w: delete wrong-sized bead sandbox: %w", sizeErr, err)
+		}
+		// Keep the ID so Omnara can finalize cleanup without rediscovering the deleted sandbox.
+		return result, fmt.Errorf("%w: %w", sizeErr, providers.ErrPermanent)
 	}
 	if target.State == sandboxStatePaused || target.Domain == "" || target.EnvdAccessToken == "" {
 		target, err = p.api.ConnectSandbox(ctx, target.SandboxID)

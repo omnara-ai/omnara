@@ -18,21 +18,22 @@ import (
 func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 	a := &fakeAPI{}
 	installationID, machineID := uuid.New(), uuid.New()
+	config := testProvisioning(t)
+	config.ProviderOptions = testOptions(t, "xs")
+	*config.CPU, *config.MemoryMB = 1, 2048
 	result, err := testProvider(a).ProvisionMachine(
-		t.Context(), installationID, machineID, testProvisioning(t), "machine-token",
+		t.Context(), installationID, machineID, config, "machine-token",
 		map[string]string{"USER_KEY": "value"}, true,
 	)
 	require.NoError(t, err)
 	require.Equal(t, "sbx1", result.ProviderResourceID)
 	metadata, err := ownershipMetadata(installationID, machineID)
 	require.NoError(t, err)
-	require.Equal(t, []createSandboxRequest{{
-		TemplateID: "base",
-		CPUCount:   2,
-		Timeout:    3600,
-		AutoPause:  true,
-		Metadata:   metadata,
-	}}, a.creates)
+	require.Len(t, a.creates, 1)
+	require.JSONEq(t, string(rawJSON(t, map[string]any{
+		"templateID": "base", "cpuCount": 1, "memoryMB": 2048, "timeout": 86400,
+		"autoPause": true, "autoResume": map[string]bool{"enabled": true}, "metadata": metadata,
+	})), string(rawJSON(t, a.creates[0])))
 	require.Equal(t, []string{metadata[allocationLabel]}, a.keys)
 	require.Len(t, a.starts, 1)
 	start := a.starts[0]
@@ -217,6 +218,27 @@ func TestProvisionRejectsSandboxesItCannotTrust(t *testing.T) {
 		require.Equal(t, test.permanent, errors.Is(err, providers.ErrPermanent), test.name)
 		require.Empty(t, a.starts, test.name)
 	}
+}
+
+func TestProvisionDeletesWrongSizedSandboxBeforeFailingPermanently(t *testing.T) {
+	a := &fakeAPI{createdMemoryMB: 2048, deleteErr: errors.New("delete unavailable")}
+	p := testProvider(a)
+	installationID, machineID := uuid.New(), uuid.New()
+	config := testProvisioning(t)
+	result, err := p.ProvisionMachine(t.Context(), installationID, machineID, config, "token", nil, true)
+	require.ErrorContains(t, err, "not the resolved machine size")
+	require.ErrorContains(t, err, "delete unavailable")
+	require.NotErrorIs(t, err, providers.ErrPermanent)
+	require.Equal(t, "sbx1", result.ProviderResourceID)
+
+	a.deleteErr = nil
+	result, err = p.ProvisionMachine(t.Context(), installationID, machineID, config, "token", nil, false)
+	require.ErrorIs(t, err, providers.ErrPermanent)
+	require.Equal(t, "sbx1", result.ProviderResourceID)
+	require.Equal(t, []string{"sbx1", "sbx1"}, a.deleted)
+	require.Empty(t, a.sandboxes)
+	require.Empty(t, a.starts)
+	require.Len(t, a.creates, 1)
 }
 
 func TestInspectAndDeleteCheckOwnership(t *testing.T) {

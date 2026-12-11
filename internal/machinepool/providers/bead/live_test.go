@@ -95,6 +95,20 @@ func TestBeadProviderLiveSmoke(t *testing.T) {
 	require.Equal(t, 2, target.CPUCount)
 	require.Equal(t, 4096, target.MemoryMB)
 	require.Equal(t, providercontract.LiveResourceValue, target.Metadata[providercontract.LiveResourceLabel])
+	var detail struct {
+		StartedAt time.Time `json:"startedAt"`
+		EndAt     time.Time `json:"endAt"`
+		Lifecycle struct {
+			OnTimeout  string `json:"onTimeout"`
+			AutoResume bool   `json:"autoResume"`
+		} `json:"lifecycle"`
+	}
+	_, err = rest.do(ctx, http.MethodGet, rest.apiURL("/sandboxes/"+created), rest.apiKey(), nil, &detail)
+	require.NoError(t, err)
+	require.WithinDuration(t, detail.StartedAt.Add(24*time.Hour), detail.EndAt, time.Minute)
+	require.Equal(t, "pause", detail.Lifecycle.OnTimeout)
+	require.True(t, detail.Lifecycle.AutoResume)
+	t.Logf("live sandbox %s has a 24-hour deadline with auto-pause and auto-resume", created)
 	processes, err := liveAPI.ListProcesses(ctx, target)
 	require.NoError(t, err)
 	daemons := 0

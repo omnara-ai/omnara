@@ -14,6 +14,7 @@ type fakeAPI struct {
 	creates            []createSandboxRequest
 	keys               []string
 	createdIDs         map[string]string
+	createdMemoryMB    int
 	createErr          error
 	loseCreateResponse bool
 	hide               bool
@@ -24,6 +25,7 @@ type fakeAPI struct {
 	startUnlisted bool
 	tags          map[string][]string
 	deleted       []string
+	deleteErr     error
 }
 
 func (f *fakeAPI) CreateSandbox(_ context.Context, key string, request createSandboxRequest) (sandbox, error) {
@@ -35,7 +37,11 @@ func (f *fakeAPI) CreateSandbox(_ context.Context, key string, request createSan
 	if f.createErr != nil && !f.loseCreateResponse {
 		return sandbox{}, f.createErr
 	}
-	created := f.addSandbox(fmt.Sprintf("sbx%d", len(f.creates)), request.Metadata, request.CPUCount, request.CPUCount*2048)
+	memoryMB := request.CPUCount * 2048
+	if f.createdMemoryMB != 0 {
+		memoryMB = f.createdMemoryMB
+	}
+	created := f.addSandbox(fmt.Sprintf("sbx%d", len(f.creates)), request.Metadata, request.CPUCount, memoryMB)
 	if f.createdIDs == nil {
 		f.createdIDs = make(map[string]string)
 	}
@@ -83,6 +89,9 @@ func (f *fakeAPI) GetSandbox(_ context.Context, id string) (sandbox, bool, error
 
 func (f *fakeAPI) DeleteSandbox(_ context.Context, id string) error {
 	f.deleted = append(f.deleted, id)
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
 	delete(f.sandboxes, id)
 	return nil
 }
