@@ -367,6 +367,34 @@ func (q *Queries) MarkMCPServerCatalogRefreshFailed(ctx context.Context, arg Mar
 	return result.RowsAffected(), nil
 }
 
+const moveMCPServerCatalogsToSecretVersion = `-- name: MoveMCPServerCatalogsToSecretVersion :exec
+UPDATE mcp_server_catalogs catalog
+SET secret_version_id = $1::uuid,
+    updated_at = statement_timestamp()
+WHERE catalog.org_id = $2
+  AND catalog.secret_id = $3::uuid
+  AND catalog.secret_version_id = $4::uuid
+`
+
+type MoveMCPServerCatalogsToSecretVersionParams struct {
+	SecretVersionID         uuid.UUID
+	OrgID                   uuid.UUID
+	SecretID                uuid.UUID
+	PreviousSecretVersionID uuid.UUID
+}
+
+// Refreshing an OAuth access token stores a new secret version for the same grant, so the
+// catalogs fetched with the previous version still describe what the credential can see.
+func (q *Queries) MoveMCPServerCatalogsToSecretVersion(ctx context.Context, arg MoveMCPServerCatalogsToSecretVersionParams) error {
+	_, err := q.db.Exec(ctx, moveMCPServerCatalogsToSecretVersion,
+		arg.SecretVersionID,
+		arg.OrgID,
+		arg.SecretID,
+		arg.PreviousSecretVersionID,
+	)
+	return err
+}
+
 const releaseMCPServerCatalogRefreshLease = `-- name: ReleaseMCPServerCatalogRefreshLease :exec
 UPDATE mcp_server_catalogs catalog
 SET refresh_owner_token = NULL,

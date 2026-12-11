@@ -49,4 +49,7 @@ func addMCPConnectionFields(fields log.Fields, index int, conn executionstore.MC
 	fields[prefix+"state"] = string(conn.State)
 	fields[prefix+"generation"] = conn.Generation
 	fields[prefix+"protocol_version"] = conn.ProtocolVersion
+	if conn.SessionDeferred {
+		fields[prefix+"session_deferred"] = true
+	}
 }

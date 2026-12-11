@@ -24,10 +24,23 @@ type ToolCallInput struct {
 }
 
 func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.CallToolResult, error) {
-	if input.Conn.State != executionstore.MCPConnectionStateReady {
-		return nil, fmt.Errorf("mcp server %q is not ready", input.Conn.ServerKey)
+	conn := input.Conn
+	if conn.State != executionstore.MCPConnectionStateReady {
+		return nil, fmt.Errorf("mcp server %q is not ready", conn.ServerKey)
 	}
-	result, err := m.callTool(ctx, input, input.Conn)
+	if conn.SessionDeferred {
+		if err := m.beforeSend(ctx, input); err != nil {
+			return nil, err
+		}
+		openCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		opened, err := m.openDeferredSession(openCtx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		conn = opened
+	}
+	result, err := m.callTool(ctx, input, conn)
 	var rpcErr *RPCError
 	switch {
 	case errors.Is(err, ErrSessionExpired):
@@ -36,7 +49,7 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 		}
 		refreshCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 		refresh, refreshErr := m.refreshExpired(
-			refreshCtx, input.OrgID, input.ProjectID, input.AgentID, input.Conn, input.Server,
+			refreshCtx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server,
 		)
 		cancel()
 		if refreshErr != nil {
@@ -58,7 +71,7 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 		return nil, &InitializationError{Cause: err, Recorded: true, Err: err}
 	case errors.As(err, &rpcErr) && rpcErr.Code == CodeHeaderMismatch:
 		refreshed, refreshErr := m.refreshCatalogNow(
-			ctx, input.OrgID, input.ProjectID, input.AgentID, input.Conn, input.Server,
+			ctx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server,
 		)
 		if refreshErr != nil || !refreshed.Ready {
 			return nil, err

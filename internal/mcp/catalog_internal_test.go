@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"testing"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
+
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
 type probeClient struct {
@@ -161,4 +165,173 @@ func TestListAllToolsMergesCacheHints(t *testing.T) {
 	require.NoError(t, err, "list tools")
 	require.Equal(t, 5_000, listing.Cache.TTLMs, "merged cache hint = %+v", listing.Cache)
 	require.Equal(t, "private", listing.Cache.CacheScope, "merged cache hint = %+v", listing.Cache)
+}
+
+func TestCatalogFreshForBoundsTheServerTTL(t *testing.T) {
+	const minute = int(time.Minute / time.Millisecond)
+	tests := map[string]struct {
+		manager Manager
+		ttlMs   int
+		want    time.Duration
+	}{
+		"no ttl uses the default minimum":       {want: DefaultCatalogMinFreshness},
+		"negative ttl uses the default minimum": {ttlMs: -1, want: DefaultCatalogMinFreshness},
+		"ttl below the minimum is raised":       {ttlMs: minute, want: DefaultCatalogMinFreshness},
+		"ttl within bounds is kept":             {ttlMs: 90 * minute, want: 90 * time.Minute},
+		"ttl above the maximum is capped":       {ttlMs: 30 * 24 * 60 * minute, want: MaxCatalogFreshness},
+		"ttl that would overflow is capped":     {ttlMs: math.MaxInt, want: MaxCatalogFreshness},
+		"configured minimum replaces the default": {
+			manager: Manager{CatalogMinFreshness: time.Minute}, ttlMs: 1_000, want: time.Minute,
+		},
+		"configured minimum does not lower a longer ttl": {
+			manager: Manager{CatalogMinFreshness: time.Minute}, ttlMs: 10 * minute, want: 10 * time.Minute,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.manager.catalogFreshFor(CacheHint{TTLMs: tt.ttlMs}))
+		})
+	}
+}
+
+type catalogFetchClient struct {
+	Client
+	discovers  int
+	lists      int
+	listErrors []error
+	versions   []string
+}
+
+func (c *catalogFetchClient) Discover(_ context.Context, _ Conn, protocolVersion string) (DiscoverResult, error) {
+	c.discovers++
+	return DiscoverResult{
+		ProtocolVersion: protocolVersion,
+		Instructions:    "discovered",
+		Cache:           CacheHint{TTLMs: 600_000, CacheScope: "public"},
+	}, nil
+}
+
+func (c *catalogFetchClient) ListTools(_ context.Context, conn Conn, _ int64, _ string) (ToolsPage, error) {
+	c.lists++
+	c.versions = append(c.versions, conn.ProtocolVersion)
+	if len(c.listErrors) != 0 {
+		err := c.listErrors[0]
+		c.listErrors = c.listErrors[1:]
+		if err != nil {
+			return ToolsPage{}, err
+		}
+	}
+	return ToolsPage{Tools: []*sdkmcp.Tool{{Name: "greet"}}}, nil
+}
+
+func TestStatelessCatalogFetchReusesFreshDiscover(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	cachedCatalog := func(discoverFreshFor time.Duration) executionstore.MCPServerCatalogRecord {
+		fetchedAt, discoverExpiresAt := now.Add(-time.Minute), now.Add(discoverFreshFor)
+		return executionstore.MCPServerCatalogRecord{
+			ProtocolVersion:   StatelessProtocolVersion,
+			Instructions:      "cached",
+			Discover:          executionstore.MCPServerCatalogCacheHint{Scope: "private", TTLMs: 3_600_000},
+			DiscoverExpiresAt: &discoverExpiresAt,
+			FetchedAt:         &fetchedAt,
+		}
+	}
+	failed := cachedCatalog(time.Hour)
+	failed.RefreshError = "previous refresh failed"
+	sessionBased := cachedCatalog(time.Hour)
+	sessionBased.ProtocolVersion = LegacyProtocolVersion
+	unauthorized := &HTTPError{Status: http.StatusUnauthorized, Body: []byte("token revoked")}
+	tests := map[string]struct {
+		current       executionstore.MCPServerCatalogRecord
+		discover      *DiscoverResult
+		listErrors    []error
+		wantDiscovers int
+		wantLists     int
+		wantErr       error
+		wantContents  catalogContents
+	}{
+		"fresh discover is reused and keeps its expiry": {
+			current:   cachedCatalog(40 * time.Minute),
+			wantLists: 1,
+			wantContents: catalogContents{
+				ProtocolVersion:  StatelessProtocolVersion,
+				Instructions:     "cached",
+				Discover:         CacheHint{TTLMs: 3_600_000, CacheScope: "private"},
+				DiscoverFreshFor: 40 * time.Minute,
+			},
+		},
+		"expired discover is fetched again": {
+			current:       cachedCatalog(-time.Second),
+			wantDiscovers: 1,
+			wantLists:     1,
+			wantContents: catalogContents{
+				ProtocolVersion:  StatelessProtocolVersion,
+				Instructions:     "discovered",
+				Discover:         CacheHint{TTLMs: 600_000, CacheScope: "public"},
+				DiscoverFreshFor: 10 * time.Minute,
+			},
+		},
+		"catalog that was never fetched is discovered": {wantDiscovers: 1, wantLists: 1},
+		"catalog whose last refresh failed is discovered again": {
+			current: failed, wantDiscovers: 1, wantLists: 1,
+		},
+		"session-based catalog is discovered": {current: sessionBased, wantDiscovers: 1, wantLists: 1},
+		"discover from the caller's probe is used as is": {
+			current:   cachedCatalog(time.Hour),
+			discover:  &DiscoverResult{ProtocolVersion: StatelessProtocolVersion, Instructions: "probed"},
+			wantLists: 1,
+			wantContents: catalogContents{
+				ProtocolVersion:  StatelessProtocolVersion,
+				Instructions:     "probed",
+				DiscoverFreshFor: DefaultCatalogMinFreshness,
+			},
+		},
+		"cached discover the server rejects is fetched again": {
+			current:       cachedCatalog(time.Hour),
+			listErrors:    []error{unsupportedVersionError(StatelessProtocolVersion)},
+			wantDiscovers: 1,
+			wantLists:     2,
+		},
+		"cached discover on a server that fell back to sessions is fetched again": {
+			current:       cachedCatalog(time.Hour),
+			listErrors:    []error{&HTTPError{Status: http.StatusBadRequest, Body: []byte("session required")}},
+			wantDiscovers: 1,
+			wantLists:     2,
+		},
+		"other failures are reported without asking the server again": {
+			current:    cachedCatalog(time.Hour),
+			listErrors: []error{unauthorized},
+			wantLists:  1,
+			wantErr:    unauthorized,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			client := &catalogFetchClient{listErrors: tt.listErrors}
+			manager := Manager{Client: client, Now: func() time.Time { return now }}
+			fetch := manager.statelessCatalogFetch(Conn{EndpointURL: "https://example.com/mcp"}, tt.discover)
+			contents, err := fetch(context.Background(), tt.current)
+			require.Equal(t, tt.wantDiscovers, client.discovers, "server/discover requests")
+			require.Equal(t, tt.wantLists, client.lists, "tools/list requests")
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			for _, version := range client.versions {
+				require.Equal(t, StatelessProtocolVersion, version, "tools/list protocol version")
+			}
+			require.Len(t, contents.Listing.Tools, 1, "listed tools")
+			if tt.wantContents.ProtocolVersion != "" {
+				contents.Listing = ToolsListing{}
+				contents.ServerCapabilities, contents.ServerInfo = nil, nil
+				require.Equal(t, tt.wantContents, contents)
+			}
+		})
+	}
+}
+
+func unsupportedVersionError(supported ...string) error {
+	_, err := unsupportedVersion(supported...)("")
+	return err
 }

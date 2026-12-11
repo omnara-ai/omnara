@@ -11,11 +11,85 @@ import (
 	"github.com/google/uuid"
 )
 
+const acquireMCPConnectionSessionOpenLease = `-- name: AcquireMCPConnectionSessionOpenLease :one
+UPDATE agent_mcp_connections connection
+SET session_open_owner_token = $1::uuid,
+    session_open_lease_expires_at = statement_timestamp() + $2::bigint * interval '1 millisecond'
+FROM agents agent
+WHERE agent.project_id = $3
+  AND agent.id = connection.agent_id
+  AND connection.agent_id = $4
+  AND connection.id = $5
+  AND connection.state = 'ready'
+  AND connection.generation = $6
+  AND connection.session_deferred
+  AND (connection.session_open_lease_expires_at IS NULL
+       OR connection.session_open_lease_expires_at <= statement_timestamp())
+RETURNING connection.id, connection.agent_id, connection.server_key,
+          connection.endpoint_url, connection.config_hash, connection.state,
+          connection.protocol_version, connection.mcp_session_id,
+          connection.server_capabilities, connection.server_info,
+          connection.tools_snapshot, connection.initialize_error,
+          connection.generation, connection.request_sequence,
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
+`
+
+type AcquireMCPConnectionSessionOpenLeaseParams struct {
+	OwnerToken         uuid.UUID
+	TtlMilliseconds    int64
+	ProjectID          uuid.UUID
+	AgentID            uuid.UUID
+	ID                 uuid.UUID
+	GenerationObserved int64
+}
+
+// Only one caller at a time opens a deferred session. A lease left behind by a caller that
+// stopped is taken over once it expires.
+func (q *Queries) AcquireMCPConnectionSessionOpenLease(ctx context.Context, arg AcquireMCPConnectionSessionOpenLeaseParams) (AgentMcpConnection, error) {
+	row := q.db.QueryRow(ctx, acquireMCPConnectionSessionOpenLease,
+		arg.OwnerToken,
+		arg.TtlMilliseconds,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.ID,
+		arg.GenerationObserved,
+	)
+	var i AgentMcpConnection
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.ServerKey,
+		&i.EndpointUrl,
+		&i.ConfigHash,
+		&i.State,
+		&i.ProtocolVersion,
+		&i.McpSessionID,
+		&i.ServerCapabilities,
+		&i.ServerInfo,
+		&i.ToolsSnapshot,
+		&i.InitializeError,
+		&i.Generation,
+		&i.RequestSequence,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
+	)
+	return i, err
+}
+
 const beginMCPConnectionInitialization = `-- name: BeginMCPConnectionInitialization :one
 UPDATE agent_mcp_connections connection
 SET state = 'initializing',
     protocol_version = CASE WHEN connection.state IN ('failed', 'expired') THEN '' ELSE connection.protocol_version END,
     mcp_session_id = CASE WHEN connection.state IN ('failed', 'expired') THEN '' ELSE connection.mcp_session_id END,
+    session_deferred = false,
+    session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL,
     initialize_error = NULL,
     updated_at = transaction_timestamp()
 FROM agents agent
@@ -34,7 +108,9 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
 `
 
 type BeginMCPConnectionInitializationParams struct {
@@ -64,6 +140,83 @@ func (q *Queries) BeginMCPConnectionInitialization(ctx context.Context, arg Begi
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
+	)
+	return i, err
+}
+
+const establishMCPConnectionSession = `-- name: EstablishMCPConnectionSession :one
+UPDATE agent_mcp_connections connection
+SET protocol_version = $1,
+    mcp_session_id = $2,
+    session_deferred = false,
+    session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL,
+    updated_at = transaction_timestamp()
+FROM agents agent
+WHERE agent.project_id = $3
+  AND agent.id = connection.agent_id
+  AND connection.agent_id = $4
+  AND connection.id = $5
+  AND connection.state = 'ready'
+  AND connection.generation = $6
+  AND connection.session_deferred
+  AND connection.session_open_owner_token = $7::uuid
+RETURNING connection.id, connection.agent_id, connection.server_key,
+          connection.endpoint_url, connection.config_hash, connection.state,
+          connection.protocol_version, connection.mcp_session_id,
+          connection.server_capabilities, connection.server_info,
+          connection.tools_snapshot, connection.initialize_error,
+          connection.generation, connection.request_sequence,
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
+`
+
+type EstablishMCPConnectionSessionParams struct {
+	ProtocolVersion    string
+	McpSessionID       string
+	ProjectID          uuid.UUID
+	AgentID            uuid.UUID
+	ID                 uuid.UUID
+	GenerationObserved int64
+	OwnerToken         uuid.UUID
+}
+
+func (q *Queries) EstablishMCPConnectionSession(ctx context.Context, arg EstablishMCPConnectionSessionParams) (AgentMcpConnection, error) {
+	row := q.db.QueryRow(ctx, establishMCPConnectionSession,
+		arg.ProtocolVersion,
+		arg.McpSessionID,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.ID,
+		arg.GenerationObserved,
+		arg.OwnerToken,
+	)
+	var i AgentMcpConnection
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.ServerKey,
+		&i.EndpointUrl,
+		&i.ConfigHash,
+		&i.State,
+		&i.ProtocolVersion,
+		&i.McpSessionID,
+		&i.ServerCapabilities,
+		&i.ServerInfo,
+		&i.ToolsSnapshot,
+		&i.InitializeError,
+		&i.Generation,
+		&i.RequestSequence,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -77,6 +230,9 @@ SET state = 'expired',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = NULL,
+    session_deferred = false,
+    session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL,
     generation = connection.generation + 1,
     updated_at = transaction_timestamp()
 FROM agents agent
@@ -105,7 +261,9 @@ SELECT connection.id, connection.agent_id, connection.server_key,
        connection.server_capabilities, connection.server_info,
        connection.tools_snapshot, connection.initialize_error,
        connection.generation, connection.request_sequence,
-       connection.created_at, connection.updated_at, connection.catalog_id
+       connection.created_at, connection.updated_at, connection.catalog_id,
+       connection.session_deferred, connection.session_open_owner_token,
+       connection.session_open_lease_expires_at
 FROM agent_mcp_connections connection
 JOIN agents agent ON agent.id = connection.agent_id
 WHERE agent.project_id = $1
@@ -140,6 +298,9 @@ func (q *Queries) GetMCPConnection(ctx context.Context, arg GetMCPConnectionPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -151,7 +312,9 @@ SELECT connection.id, connection.agent_id, connection.server_key,
        connection.server_capabilities, connection.server_info,
        connection.tools_snapshot, connection.initialize_error,
        connection.generation, connection.request_sequence,
-       connection.created_at, connection.updated_at, connection.catalog_id
+       connection.created_at, connection.updated_at, connection.catalog_id,
+       connection.session_deferred, connection.session_open_owner_token,
+       connection.session_open_lease_expires_at
 FROM agent_mcp_connections connection
 JOIN agents agent ON agent.id = connection.agent_id
 WHERE agent.project_id = $1
@@ -186,6 +349,9 @@ func (q *Queries) GetMCPConnectionByID(ctx context.Context, arg GetMCPConnection
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -240,11 +406,22 @@ SET endpoint_url = EXCLUDED.endpoint_url,
       WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.catalog_id
       ELSE NULL
     END,
+    session_deferred = (agent_mcp_connections.config_hash = EXCLUDED.config_hash
+      AND agent_mcp_connections.session_deferred),
+    session_open_owner_token = CASE
+      WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.session_open_owner_token
+      ELSE NULL
+    END,
+    session_open_lease_expires_at = CASE
+      WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.session_open_lease_expires_at
+      ELSE NULL
+    END,
     updated_at = statement_timestamp()
 RETURNING id, agent_id, server_key, endpoint_url, config_hash, state,
           protocol_version, mcp_session_id, server_capabilities, server_info,
           tools_snapshot, initialize_error, generation, request_sequence,
-          created_at, updated_at, catalog_id
+          created_at, updated_at, catalog_id,
+          session_deferred, session_open_owner_token, session_open_lease_expires_at
 `
 
 type GetOrCreateMCPConnectionParams struct {
@@ -282,6 +459,9 @@ func (q *Queries) GetOrCreateMCPConnection(ctx context.Context, arg GetOrCreateM
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -293,7 +473,9 @@ SELECT connection.id, connection.agent_id, connection.server_key,
        connection.server_capabilities, connection.server_info,
        connection.tools_snapshot, connection.initialize_error,
        connection.generation, connection.request_sequence,
-       connection.created_at, connection.updated_at, connection.catalog_id
+       connection.created_at, connection.updated_at, connection.catalog_id,
+       connection.session_deferred, connection.session_open_owner_token,
+       connection.session_open_lease_expires_at
 FROM agent_mcp_connections connection
 JOIN agents agent ON agent.id = connection.agent_id
 WHERE agent.project_id = $1
@@ -333,6 +515,9 @@ func (q *Queries) ListAgentMCPConnections(ctx context.Context, arg ListAgentMCPC
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CatalogID,
+			&i.SessionDeferred,
+			&i.SessionOpenOwnerToken,
+			&i.SessionOpenLeaseExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -353,6 +538,9 @@ SET state = 'expired',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = NULL,
+    session_deferred = false,
+    session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL,
     generation = generation + 1,
     updated_at = transaction_timestamp()
 FROM agents agent
@@ -367,7 +555,9 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
 `
 
 type MarkMCPConnectionExpiredParams struct {
@@ -403,6 +593,9 @@ func (q *Queries) MarkMCPConnectionExpired(ctx context.Context, arg MarkMCPConne
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -416,6 +609,9 @@ SET state = 'failed',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = NULL,
+    session_deferred = false,
+    session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL,
     initialize_error = NULLIF($1::text, ''),
     updated_at = transaction_timestamp()
 FROM agents agent
@@ -432,7 +628,9 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
 `
 
 type MarkMCPConnectionFailedParams struct {
@@ -472,6 +670,9 @@ func (q *Queries) MarkMCPConnectionFailed(ctx context.Context, arg MarkMCPConnec
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -485,28 +686,34 @@ SET state = 'ready',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = $3::uuid,
+    session_deferred = $4::boolean,
+    session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL,
     initialize_error = NULL,
     updated_at = transaction_timestamp()
 FROM agents agent
-WHERE agent.project_id = $4
+WHERE agent.project_id = $5
   AND agent.id = connection.agent_id
-  AND connection.agent_id = $5
-  AND connection.id = $6
+  AND connection.agent_id = $6
+  AND connection.id = $7
   AND connection.state = 'initializing'
-  AND connection.generation = $7
+  AND connection.generation = $8
 RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.endpoint_url, connection.config_hash, connection.state,
           connection.protocol_version, connection.mcp_session_id,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
 `
 
 type MarkMCPConnectionReadyParams struct {
 	ProtocolVersion    string
 	McpSessionID       string
 	CatalogID          uuid.UUID
+	SessionDeferred    bool
 	ProjectID          uuid.UUID
 	AgentID            uuid.UUID
 	ID                 uuid.UUID
@@ -518,6 +725,7 @@ func (q *Queries) MarkMCPConnectionReady(ctx context.Context, arg MarkMCPConnect
 		arg.ProtocolVersion,
 		arg.McpSessionID,
 		arg.CatalogID,
+		arg.SessionDeferred,
 		arg.ProjectID,
 		arg.AgentID,
 		arg.ID,
@@ -542,6 +750,9 @@ func (q *Queries) MarkMCPConnectionReady(ctx context.Context, arg MarkMCPConnect
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }
@@ -570,42 +781,89 @@ func (q *Queries) NextMCPRequestSequence(ctx context.Context, arg NextMCPRequest
 	return request_sequence, err
 }
 
+const releaseMCPConnectionSessionOpenLease = `-- name: ReleaseMCPConnectionSessionOpenLease :exec
+UPDATE agent_mcp_connections connection
+SET session_open_owner_token = NULL,
+    session_open_lease_expires_at = NULL
+FROM agents agent
+WHERE agent.project_id = $1
+  AND agent.id = connection.agent_id
+  AND connection.agent_id = $2
+  AND connection.id = $3
+  AND connection.session_open_owner_token = $4::uuid
+`
+
+type ReleaseMCPConnectionSessionOpenLeaseParams struct {
+	ProjectID  uuid.UUID
+	AgentID    uuid.UUID
+	ID         uuid.UUID
+	OwnerToken uuid.UUID
+}
+
+func (q *Queries) ReleaseMCPConnectionSessionOpenLease(ctx context.Context, arg ReleaseMCPConnectionSessionOpenLeaseParams) error {
+	_, err := q.db.Exec(ctx, releaseMCPConnectionSessionOpenLease,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.ID,
+		arg.OwnerToken,
+	)
+	return err
+}
+
 const setMCPConnectionCatalog = `-- name: SetMCPConnectionCatalog :one
 UPDATE agent_mcp_connections connection
-SET protocol_version = $1,
-    mcp_session_id = $2,
-    catalog_id = $3::uuid,
+SET protocol_version = CASE
+      WHEN $1::text >= '2026-07-28' THEN $1::text
+      ELSE connection.protocol_version
+    END,
+    mcp_session_id = CASE
+      WHEN $1::text >= '2026-07-28' THEN ''
+      ELSE connection.mcp_session_id
+    END,
+    session_deferred = connection.session_deferred AND $1::text < '2026-07-28',
+    session_open_owner_token = CASE
+      WHEN $1::text >= '2026-07-28' THEN NULL
+      ELSE connection.session_open_owner_token
+    END,
+    session_open_lease_expires_at = CASE
+      WHEN $1::text >= '2026-07-28' THEN NULL
+      ELSE connection.session_open_lease_expires_at
+    END,
+    catalog_id = $2::uuid,
     updated_at = transaction_timestamp()
 FROM agents agent
-WHERE agent.project_id = $4
+WHERE agent.project_id = $3
   AND agent.id = connection.agent_id
-  AND connection.agent_id = $5
-  AND connection.id = $6
+  AND connection.agent_id = $4
+  AND connection.id = $5
   AND connection.state = 'ready'
-  AND connection.generation = $7
+  AND connection.generation = $6
+  AND (connection.protocol_version < '2026-07-28' OR $1::text >= '2026-07-28')
 RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.endpoint_url, connection.config_hash, connection.state,
           connection.protocol_version, connection.mcp_session_id,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_deferred, connection.session_open_owner_token,
+          connection.session_open_lease_expires_at
 `
 
 type SetMCPConnectionCatalogParams struct {
-	ProtocolVersion    string
-	McpSessionID       string
-	CatalogID          uuid.UUID
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	ID                 uuid.UUID
-	GenerationObserved int64
+	CatalogProtocolVersion string
+	CatalogID              uuid.UUID
+	ProjectID              uuid.UUID
+	AgentID                uuid.UUID
+	ID                     uuid.UUID
+	GenerationObserved     int64
 }
 
+// A session-based catalog leaves the connection's session as it is, opened or still
+// deferred: the row may have changed since the caller read it. A stateless catalog ends it.
 func (q *Queries) SetMCPConnectionCatalog(ctx context.Context, arg SetMCPConnectionCatalogParams) (AgentMcpConnection, error) {
 	row := q.db.QueryRow(ctx, setMCPConnectionCatalog,
-		arg.ProtocolVersion,
-		arg.McpSessionID,
+		arg.CatalogProtocolVersion,
 		arg.CatalogID,
 		arg.ProjectID,
 		arg.AgentID,
@@ -631,6 +889,9 @@ func (q *Queries) SetMCPConnectionCatalog(ctx context.Context, arg SetMCPConnect
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CatalogID,
+		&i.SessionDeferred,
+		&i.SessionOpenOwnerToken,
+		&i.SessionOpenLeaseExpiresAt,
 	)
 	return i, err
 }

@@ -29,7 +29,12 @@ func (m Manager) DiscoverTools(
 	if err != nil {
 		return DiscoveredServer{}, err
 	}
-	fetch := m.negotiatedCatalogFetch(wireConn, m.ephemeralLegacyCatalogFetch(wireConn, endpointURL))
+	negotiated := m.negotiatedCatalogFetch(wireConn, m.ephemeralLegacyCatalogFetch(wireConn, endpointURL))
+	// A preview checks the server as it is now, so it does not reuse a cached server/discover.
+	fetch := func(ctx context.Context, current executionstore.MCPServerCatalogRecord) (catalogContents, error) {
+		current.DiscoverExpiresAt = nil
+		return negotiated(ctx, current)
+	}
 	if m.Execution == nil {
 		contents, err := fetch(ctx, executionstore.MCPServerCatalogRecord{})
 		if err != nil {

@@ -153,7 +153,10 @@ func (m Manager) initializePending(
 	if !changed {
 		return ConnectionResult{}, nil
 	}
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server)
+	// A connection that failed or expired reconnects in full, so a server that is down is
+	// reported when the turn starts instead of on the first tool call.
+	deferSession := conn.State == executionstore.MCPConnectionStateInitializing
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, deferSession)
 	result.Changed = true
 	return result, err
 }
@@ -186,7 +189,7 @@ func (m Manager) refreshExpired(
 		ready, err := m.readyConnectionByID(ctx, projectID, agentID, conn.ID)
 		return ConnectionResult{Conn: ready, Ready: true}, err
 	}
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server)
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, false)
 	result.Changed = true
 	return result, err
 }
@@ -196,8 +199,11 @@ func (m Manager) initializeOrMarkFailed(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	deferSession bool,
 ) (ConnectionResult, error) {
-	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server)
+	ready, cause := retryConnectionAttempt(ctx, m, conn.EndpointURL, func() (executionstore.MCPConnectionRecord, error) {
+		return m.initialize(ctx, orgID, projectID, agentID, conn, server, deferSession)
+	})
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
@@ -258,20 +264,22 @@ func sanitizeInitializationError(value string) string {
 	return textutil.TruncateRunes(strings.TrimSpace(value), maxInitializationErrorRunes)
 }
 
-func (m Manager) initializeWithRetry(
+// retryConnectionAttempt runs one way of connecting to a server until it succeeds, fails in a
+// way that retrying cannot fix, or runs out of attempts.
+func retryConnectionAttempt[T any](
 	ctx context.Context,
-	orgID, projectID, agentID uuid.UUID,
-	conn executionstore.MCPConnectionRecord,
-	server agentconfig.RuntimeMCPServer,
-) (executionstore.MCPConnectionRecord, error) {
+	m Manager,
+	endpointURL string,
+	connect func() (T, error),
+) (T, error) {
 	var cause error
 	for attempt := 1; attempt <= InitializeMaxAttempts; attempt++ {
-		ready, err := m.initialize(ctx, orgID, projectID, agentID, conn, server)
+		connected, err := connect()
 		cause = err
 		if cause == nil {
-			return ready, nil
+			return connected, nil
 		}
-		cause = ClarifyTransportError(cause, conn.EndpointURL)
+		cause = ClarifyTransportError(cause, endpointURL)
 		if attempt == InitializeMaxAttempts || !IsRetryableConnectionFailure(cause) {
 			break
 		}
@@ -290,7 +298,8 @@ func (m Manager) initializeWithRetry(
 			break
 		}
 	}
-	return executionstore.MCPConnectionRecord{}, cause
+	var none T
+	return none, cause
 }
 
 func (m Manager) readyConnectionByID(
@@ -338,6 +347,7 @@ func (m Manager) initialize(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	deferSession bool,
 ) (executionstore.MCPConnectionRecord, error) {
 	wireConn, identity, err := m.Connection(ctx, orgID, projectID, conn, server, "", "")
 	if err != nil {
@@ -351,6 +361,14 @@ func (m Manager) initialize(
 		return m.initializeStateless(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, nil),
 		)
+	}
+	if deferSession && catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
+		// Another connection with this endpoint and credential listed the tools recently. The
+		// connection serves them now and opens its own session when a tool is first called.
+		return m.bindCatalog(ctx, projectID, agentID, conn, server, catalogBinding{
+			ProtocolVersion: catalog.ProtocolVersion,
+			SessionDeferred: true,
+		}, catalog)
 	}
 	probe, err := m.probeServer(ctx, wireConn)
 	if err != nil {

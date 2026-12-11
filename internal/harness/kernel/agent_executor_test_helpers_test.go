@@ -1001,6 +1001,8 @@ type fakeKernelMCPClient struct {
 	protocolVersion         string
 	stateless               bool
 	toolsTTLMs              int
+	discoverTTLMs           int
+	beforeInitialize        func(context.Context) error
 	tools                   []*sdkmcp.Tool
 	failInitializeEndpoints map[string]error
 	failInitializeSequences map[string][]error
@@ -1054,12 +1056,28 @@ func (c *fakeKernelMCPClient) Discover(
 		ServerCapabilities: json.RawMessage(`{"tools":{}}`),
 		ServerInfo:         json.RawMessage(`{"name":"fake-mcp","version":"v0"}`),
 		Instructions:       "fake stateless server",
-		Cache:              mcp.CacheHint{TTLMs: c.toolsTTLMs, CacheScope: "private"},
+		Cache:              mcp.CacheHint{TTLMs: max(c.toolsTTLMs, c.discoverTTLMs), CacheScope: "private"},
 	}, nil
 }
 
+type fakeKernelMCPCalls struct {
+	Discover, Initialize, Notify, ListTools, CallTool int
+}
+
+func (c *fakeKernelMCPClient) calls() fakeKernelMCPCalls {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fakeKernelMCPCalls{
+		Discover:   c.discoverCount,
+		Initialize: c.initializeCount,
+		Notify:     c.notifyCount,
+		ListTools:  c.listToolsCount,
+		CallTool:   c.callToolCount,
+	}
+}
+
 func (c *fakeKernelMCPClient) Initialize(
-	_ context.Context,
+	ctx context.Context,
 	conn mcp.Conn,
 	clientProtocolVersion string,
 ) (string, mcp.InitializeResult, error) {
@@ -1080,7 +1098,11 @@ func (c *fakeKernelMCPClient) Initialize(
 		c.initializeAgentIDs = c.initializeAgentIDs[1:]
 	}
 	c.lastAgentID = agentID
+	beforeInitialize := c.beforeInitialize
 	c.mu.Unlock()
+	if err == nil && beforeInitialize != nil {
+		err = beforeInitialize(ctx)
+	}
 	if err != nil {
 		return "", mcp.InitializeResult{}, err
 	}

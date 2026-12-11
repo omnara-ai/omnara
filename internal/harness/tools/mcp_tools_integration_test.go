@@ -549,6 +549,200 @@ func TestMCPDispatchRejectsInactiveRuntimeBeforeExternalCall(t *testing.T) {
 	require.Equal(t, int32(0), client.callToolCount.Load(), "MCP tool calls")
 }
 
+func TestMCPDispatchOpensDeferredSessionOnFirstToolCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-deferred-session", true)
+	bindIntegrationMCPConnectionToCatalog(t, ctx, fixture, true)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_deferred_session", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
+
+	var toolBudget atomic.Int64
+	client := &ownedMCPToolClient{callTool: func(ctx context.Context) (*sdkmcp.CallToolResult, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			toolBudget.Store(int64(time.Until(deadline)))
+		}
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello Ada"}}}, nil
+	}}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	scope := NewAsyncExecutionScope(nil)
+	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
+	require.NoError(t, err, "dispatch MCP tool")
+	require.Equal(t, DispatchDeferred, result.Disposition, "MCP dispatch result = %+v, want deferred", result)
+	toolCallID := fixture.toolCallID(t, ctx, call.ID)
+	settleIntegrationAsyncDispatch(t, scope)
+	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
+	require.NoError(t, err, "load MCP tool call")
+	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, record.Outcome, "MCP tool call = %+v", record)
+	require.Equal(t, int32(1), client.initializeCount.Load(), "sessions opened")
+	require.Equal(t, int32(1), client.callToolCount.Load(), "MCP tool calls")
+	if budget := time.Duration(client.initializeBudget.Load()); budget <= 0 || budget > 15*time.Second {
+		t.Fatalf("session open budget = %s, want at most 15s", budget)
+	}
+	if budget := time.Duration(toolBudget.Load()); budget <= time.Minute {
+		t.Fatalf("tool call budget = %s, want the tool call's own budget", budget)
+	}
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
+	require.False(t, conn.SessionDeferred, "connection = %+v", conn)
+	require.Equal(t, "refreshed-session", conn.MCPSessionID, "connection = %+v", conn)
+}
+
+func TestMCPDispatchReportsConnectionFailureWhenDeferredSessionCannotOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-deferred-failure", true)
+	bindIntegrationMCPConnectionToCatalog(t, ctx, fixture, true)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_deferred_failure", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
+
+	client := &ownedMCPToolClient{
+		initialize: func() error {
+			return &mcp.HTTPError{Status: http.StatusUnauthorized, Body: []byte("token revoked")}
+		},
+		callTool: func(context.Context) (*sdkmcp.CallToolResult, error) { return &sdkmcp.CallToolResult{}, nil },
+	}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	scope := NewAsyncExecutionScope(nil)
+	_, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
+	require.NoError(t, err, "dispatch MCP tool")
+	toolCallID := fixture.toolCallID(t, ctx, call.ID)
+	settleIntegrationAsyncDispatch(t, scope)
+	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
+	require.NoError(t, err, "load MCP tool call")
+	require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome, "MCP tool call = %+v", record)
+	require.Contains(t, string(record.ResultContentParts), "mcp_connection_failed", "MCP tool call = %+v", record)
+	require.Contains(t, string(record.ResultContentParts), "token revoked", "MCP tool call = %+v", record)
+	require.Equal(t, int32(1), client.initializeCount.Load(), "session open attempts")
+	require.Equal(t, int32(0), client.callToolCount.Load(), "a tool was called without a session")
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
+	require.Equal(t, executionstore.MCPConnectionStateFailed, conn.State, "connection = %+v", conn)
+	require.Contains(t, conn.InitializeError, "token revoked", "connection = %+v", conn)
+}
+
+func TestMCPDispatchDoesNotOpenDeferredSessionAfterOwnershipLoss(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-deferred-lost", true)
+	bindIntegrationMCPConnectionToCatalog(t, ctx, fixture, true)
+	call := fixture.recordToolCall(t, ctx, "call_mcp_deferred_lost", toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`, fixture.Now.Add(20*time.Second))
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
+	contract, err := agentConfigContract(ctx, fixture.Store, toolsTestProjectID, fixture.AgentConfig.ID)
+	require.NoError(t, err, "load runtime contract")
+	require.Len(t, contract.MCPServers, 1, "runtime contract")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, toolsTestProjectID, fixture.Agent.ID,
+		fixture.Lock.ID), "release runtime lock")
+
+	client := &ownedMCPToolClient{callTool: func(context.Context) (*sdkmcp.CallToolResult, error) {
+		return &sdkmcp.CallToolResult{}, nil
+	}}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	turn := fixture.turn()
+	_, err = executor.mcpManager().CallTool(ctx, mcp.ToolCallInput{
+		OrgID:     turn.OrgID,
+		ProjectID: turn.ProjectID,
+		AgentID:   turn.AgentID,
+		Conn:      conn,
+		Server:    contract.MCPServers[0],
+		Name:      call.Name,
+		BeforeSend: func(ctx context.Context) error {
+			return turn.toolAuthority().ensureActive(ctx, executor, turn)
+		},
+	})
+	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive, "tool call after ownership loss")
+	require.Equal(t, int32(0), client.initializeCount.Load(), "a turn that lost its lock opened a session")
+	require.Equal(t, int32(0), client.callToolCount.Load(), "MCP tool calls")
+	current, _, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "reload MCP connection")
+	require.True(t, current.SessionDeferred, "a turn that lost its lock changed the connection: %+v", current)
+}
+
+func TestMCPCatalogSurvivesOAuthAccessTokenRefresh(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-oauth-catalog", true)
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"access-new","refresh_token":"refresh-new","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(tokenServer.Close)
+	secret, initialVersion, err := fixture.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID:          toolsTestOrgID,
+		OwnerKind:      secretstore.SecretOwnerProject,
+		OwnerProjectID: toolsTestProjectID,
+		Name:           "mcp-oauth-catalog",
+		Material: secrets.OAuthTokenSetMaterial{
+			AccessToken:         "access-old",
+			AccessTokenLifetime: secrets.FixedOAuthAccessTokenLifetime(time.Hour),
+			Refresh: &secrets.OAuthRefreshMaterial{
+				RefreshToken:  "refresh-old",
+				TokenEndpoint: tokenServer.URL,
+				ClientID:      "client-id",
+				Resource:      "https://example.com/mcp",
+			},
+		},
+		Actor: toolsTestUserPrincipal(fixture.User.ID),
+	})
+	require.NoError(t, err, "create MCP OAuth secret")
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err, "load MCP connection")
+	require.True(t, found, "load MCP connection")
+	server := agentconfig.RuntimeMCPServer{
+		ServerKey: "docs",
+		URL:       conn.EndpointURL,
+		Auth:      &agentconfig.RuntimeMCPAuth{Type: agentconfig.MCPAuthTypeOAuth, SecretID: secret.ID},
+	}
+	bindIntegrationMCPConnection(t, &conn, server)
+	manager := mcp.Manager{
+		Execution:       fixture.Store.Execution(),
+		Secrets:         fixture.Store.Secrets(),
+		OAuthHTTPClient: tokenServer.Client(),
+	}
+	_, identity, err := manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", "")
+	require.NoError(t, err, "connect with a fresh token")
+	require.Equal(t, initialVersion.ID, identity.Credential.SecretVersionID, "catalog identity before the refresh")
+	owner := uuid.New()
+	placeholder, acquired, err := fixture.Store.Execution().AcquireMCPServerCatalogRefreshLease(ctx,
+		executionstore.AcquireMCPServerCatalogRefreshLeaseInput{Identity: identity, OwnerToken: owner, TTL: time.Minute})
+	require.NoError(t, err, "acquire catalog lease")
+	require.True(t, acquired, "acquire catalog lease")
+	cached, err := fixture.Store.Execution().MarkMCPServerCatalogFetched(ctx,
+		executionstore.MarkMCPServerCatalogFetchedInput{
+			OrgID:           toolsTestOrgID,
+			ID:              placeholder.ID,
+			OwnerToken:      owner,
+			ProtocolVersion: mcp.LegacyProtocolVersion,
+			ToolsSnapshot:   json.RawMessage(`[{"name":"greet"}]`),
+			ToolsFreshFor:   time.Hour,
+		})
+	require.NoError(t, err, "cache catalog")
+
+	_, err = fixture.Pool.Exec(ctx, `
+		UPDATE secret_versions
+		SET created_at = statement_timestamp() - interval '2 hours',
+		    oauth_access_token_expires_at = statement_timestamp() - interval '1 hour'
+		WHERE org_id = $1 AND id = $2
+	`, toolsTestOrgID, initialVersion.ID)
+	require.NoError(t, err, "expire MCP OAuth access token")
+	wireConn, refreshed, err := manager.Connection(ctx, toolsTestOrgID, toolsTestProjectID, conn, server, "", "")
+	require.NoError(t, err, "connect with an expired token")
+	require.Equal(t, "access-new", wireConn.BearerToken, "refreshed token")
+	require.NotEqual(t, initialVersion.ID, refreshed.Credential.SecretVersionID, "refresh did not store a new version")
+	catalog, found, err := fixture.Store.Execution().GetMCPServerCatalog(ctx, refreshed)
+	require.NoError(t, err, "load catalog after the token refresh")
+	require.True(t, found, "refreshing the access token discarded the cached catalog")
+	require.Equal(t, cached.ID, catalog.ID, "refreshing the access token replaced the cached catalog")
+	require.True(t, catalog.ToolsFreshAt(time.Now()), "catalog = %+v", catalog)
+}
+
 func TestMCPDispatchBoundsSessionRefreshButNotTheRetriedToolCall(t *testing.T) {
 	ctx := context.Background()
 	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-refresh-budget", true)
@@ -792,6 +986,18 @@ func markIntegrationMCPConnectionReady(
 	fixture integrationToolFixture,
 ) {
 	t.Helper()
+	bindIntegrationMCPConnectionToCatalog(t, ctx, fixture, false)
+}
+
+// bindIntegrationMCPConnectionToCatalog makes the fixture's connection ready from a cached
+// session-based catalog, either with an open session or with the session still deferred.
+func bindIntegrationMCPConnectionToCatalog(
+	t *testing.T,
+	ctx context.Context,
+	fixture integrationToolFixture,
+	sessionDeferred bool,
+) {
+	t.Helper()
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
 	require.NoError(t, err, "load MCP connection")
 	require.True(t, found, "load MCP connection")
@@ -823,12 +1029,17 @@ func markIntegrationMCPConnectionReady(
 		},
 	)
 	require.NoError(t, err, "seed catalog")
+	sessionID := "active-session"
+	if sessionDeferred {
+		sessionID = ""
+	}
 	_, err = fixture.Store.Execution().MarkMCPConnectionReady(ctx, executionstore.MarkMCPConnectionReadyInput{
 		ProjectID:          toolsTestProjectID,
 		AgentID:            fixture.Agent.ID,
 		ID:                 conn.ID,
 		GenerationObserved: conn.Generation,
-		MCPSessionID:       "active-session",
+		MCPSessionID:       sessionID,
+		SessionDeferred:    sessionDeferred,
 		ProtocolVersion:    mcp.LegacyProtocolVersion,
 		CatalogID:          catalog.ID,
 	})

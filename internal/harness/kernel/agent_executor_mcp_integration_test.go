@@ -324,13 +324,18 @@ func TestAgentExecutorRecoversMCPConnectionBeforeContinuation(t *testing.T) {
 		failBegin       bool
 		wantInitializes int
 		wantSession     string
+		wantDeferred    bool
 	}{
 		{name: "ready refresh is reused", wantInitializes: 2, wantSession: "session-2"},
 		{
 			name: "refreshed session expires again", retryError: mcp.ErrSessionExpired,
 			wantInitializes: 3, wantSession: "session-3",
 		},
-		{name: "interrupted refresh", interrupt: true, wantInitializes: 3, wantSession: "session-3"},
+		{
+			// The catalog is still fresh, so the connection serves it again and opens its next
+			// session when a tool is called.
+			name: "interrupted refresh", interrupt: true, wantInitializes: 2, wantDeferred: true,
+		},
 		{name: "initialization storage failure", retryError: mcp.ErrSessionExpired, failBegin: true, wantInitializes: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -424,6 +429,7 @@ mcp:
 			require.True(t, found)
 			require.Equal(t, executionstore.MCPConnectionStateReady, conn.State)
 			require.Equal(t, tc.wantSession, conn.MCPSessionID)
+			require.Equal(t, tc.wantDeferred, conn.SessionDeferred)
 			require.Empty(t, conn.InitializeError)
 		})
 	}
@@ -911,7 +917,7 @@ mcp:
 `
 	mcpClient := &fakeKernelMCPClient{
 		agentID:            "shared-session",
-		initializeAgentIDs: []string{"session-a", "session-b"},
+		initializeAgentIDs: []string{"session-a"},
 		protocolVersion:    mcp.LegacyProtocolVersion,
 		tools: []*sdkmcp.Tool{{
 			Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"},
@@ -958,12 +964,12 @@ mcp:
 	first := runAgent("Kernel MCP Legacy A", "kernel-mcp-legacy-a", 2*time.Millisecond)
 	second := runAgent("Kernel MCP Legacy B", "kernel-mcp-legacy-b", 4*time.Millisecond)
 
-	require.Equal(t, 2, mcpClient.discoverCount, "unexpected mcp calls")
-	require.Equal(t, 2, mcpClient.initializeCount, "unexpected mcp calls")
-	require.Equal(t, 2, mcpClient.notifyCount, "unexpected mcp calls")
-	require.Equal(t, 1, mcpClient.listToolsCount, "unexpected mcp calls")
-	require.Equal(t, "session-a", first.MCPSessionID, "each agent must keep its own session")
-	require.Equal(t, "session-b", second.MCPSessionID, "each agent must keep its own session")
+	require.Equal(t, fakeKernelMCPCalls{Discover: 1, Initialize: 1, Notify: 1, ListTools: 1}, mcpClient.calls(),
+		"the second agent must get its tools from the catalog without calling the server")
+	require.Equal(t, "session-a", first.MCPSessionID, "the agent that listed the tools opened a session")
+	require.False(t, first.SessionDeferred, "the agent that listed the tools opened a session")
+	require.Empty(t, second.MCPSessionID, "the second agent must not open a session before it calls a tool")
+	require.True(t, second.SessionDeferred, "the second agent must not open a session before it calls a tool")
 	if !first.UsesCatalog() || !second.UsesCatalog() || *first.CatalogID != *second.CatalogID {
 		t.Fatalf("agents did not share the catalog: first=%+v second=%+v", first, second)
 	}
@@ -1032,9 +1038,12 @@ mcp:
 			t.Fatalf("canceled caller: %v", err)
 		}
 		require.Equal(t, "", catalogRefreshError(t), "caller cancellation was recorded against the shared catalog")
+		before := mcpClient.calls()
 		result, err := ensure(ctx, second)
 		require.NoError(t, err, "other agent after canceled refresh: %+v", result)
 		require.True(t, result.Ready, "other agent after canceled refresh: %+v", result)
+		require.True(t, result.Conn.SessionDeferred, "other agent after canceled refresh: %+v", result.Conn)
+		require.Equal(t, before, mcpClient.calls(), "a catalog another agent refreshed must not reach the server")
 	})
 }
 
