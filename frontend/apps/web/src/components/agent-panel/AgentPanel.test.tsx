@@ -21,6 +21,13 @@ function overviewPrompt() {
   return { field, form: field.form, send }
 }
 
+function pressShortcut() {
+  const metaKey = overviewPrompt().field.getAttribute('aria-keyshortcuts') === 'Meta+K'
+  document.activeElement?.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'k', bubbles: true, metaKey, ctrlKey: !metaKey }),
+  )
+}
+
 function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const prototype =
     field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
@@ -267,23 +274,17 @@ it.each(['config_change', 'control'] as const)(
 
 it('toggles chat from Overview with the keyboard and returns focus to the prompt', async () => {
   const { button, setConnected, refreshPanel } = await mountPanel({ overview: true })
-  const shortcut = button('Open assistant').getAttribute('aria-keyshortcuts')
-  expect(shortcut).toMatch(/^(Meta|Control)\+K$/)
-  const metaKey = shortcut === 'Meta+K'
-  const toggle = () =>
-    document.activeElement?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'k', bubbles: true, metaKey, ctrlKey: !metaKey }),
-    )
   const { field } = overviewPrompt()
+  expect(field.getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+K$/)
   act(() => {
     field.focus()
-    toggle()
+    pressShortcut()
   })
   const dialog = dom.container.querySelector('dialog')
   expect(dialog?.open).toBe(true)
   expect(overviewPrompt().form.closest('[inert]')).not.toBeNull()
   act(() => {
-    toggle()
+    pressShortcut()
   })
   await waitForUI(() => {
     expect(dialog?.open).toBe(false)
@@ -313,7 +314,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
     form.requestSubmit()
   })
   act(() => {
-    button('Open assistant').click()
+    pressShortcut()
   })
   status.history = 200
   retry()
@@ -364,7 +365,7 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
     expect(send.disabled).toBe(false)
   })
   act(() => {
-    button('Open assistant').click()
+    pressShortcut()
   })
   const composer = dom.container.querySelector('textarea')
   if (!composer) throw new Error('Missing composer')
@@ -396,7 +397,7 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   expect(dismissals()).toHaveLength(0)
   status.input = 201
   act(() => {
-    button('Open assistant').click()
+    pressShortcut()
     composer.form?.requestSubmit()
   })
   await waitForUI(() => {

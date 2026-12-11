@@ -103,27 +103,16 @@ function PromptForm({
       }}
     >
       <div data-floating-content className="flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="rounded-full"
-          aria-label="Open assistant"
-          aria-keyshortcuts={assistantShortcut}
-          title="Open assistant"
-          icon={<BrandMark className="size-5" />}
-          onClick={(event) => {
-            open(event.currentTarget)
-          }}
-        />
         <Input
           ref={input}
           variant="embedded"
           name="message"
           aria-label="Ask Omnara assistant"
+          aria-keyshortcuts={assistantShortcut}
           placeholder="Ask Omnara assistant…"
           autoComplete="off"
           enterKeyHint="send"
-          className="flex-1 px-1"
+          className="flex-1 pr-1 pl-4"
           onFocus={prepare}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault()

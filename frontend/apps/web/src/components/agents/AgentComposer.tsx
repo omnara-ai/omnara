@@ -11,7 +11,7 @@ import {
   useState,
 } from 'react'
 
-import { File, FilePlus, SendHorizontal, Square, Upload, X } from '@/components/icons'
+import { ArrowUp, File, FilePlus, SendHorizontal, Square, Upload, X } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -37,6 +37,7 @@ const composerLayouts = {
     actions: 'flex items-center justify-between gap-2 pt-1',
     textarea: 'max-h-40 min-h-12 w-full resize-none px-2 py-1.5',
     stop: 'size-10 rounded-full px-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-2.5 [&_[data-slot=button-label]]:hidden sm:[&_[data-slot=button-label]]:inline',
+    send: <SendHorizontal className="size-4.5" />,
   },
   panel: {
     rows: 1,
@@ -46,6 +47,7 @@ const composerLayouts = {
     actions: 'contents',
     textarea: 'max-h-32 min-h-10 min-w-0 flex-1 resize-none px-2.5 py-2 leading-6',
     stop: 'size-10 rounded-full px-0 [&_[data-slot=button-label]]:hidden',
+    send: <ArrowUp className="size-4.5 stroke-2" />,
   },
 }
 
@@ -395,7 +397,7 @@ export function AgentComposer({
               title="Send message"
               disabled={!canSend}
               loading={panel ? busy : submitting}
-              icon={<SendHorizontal className="size-4.5" />}
+              icon={layout.send}
             />
           </div>
         </div>
