@@ -10,6 +10,10 @@ function placed(box: DOMRect, layout: DOMRect) {
   return `${offset} scale(${String(box.width / layout.width)}, ${String(box.height / layout.height)})`
 }
 
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max)
+}
+
 function between(from: DOMRect, to: DOMRect, progress: number) {
   return new DOMRect(
     from.x + (to.x - from.x) * progress,
@@ -24,27 +28,18 @@ function fitInside(box: DOMRect, container: DOMRect) {
   const width = box.width * scale
   const height = box.height * scale
   return new DOMRect(
-    container.left + (container.width - width) / 2,
-    container.top + (container.height - height) / 2,
+    clamp(box.x + (box.width - width) / 2, container.left, container.right - width),
+    clamp(box.y + (box.height - height) / 2, container.top, container.bottom - height),
     width,
     height,
   )
 }
 
-function cornerRadius(radius: string, box: DOMRect) {
+function cornerRadius(element: HTMLElement, box: DOMRect) {
+  const radius = getComputedStyle(element).borderTopLeftRadius
   if (radius.endsWith('%')) return radius
   const pixels = Math.min(parseFloat(radius), box.width / 2, box.height / 2)
   return `${String((100 * pixels) / box.width)}% / ${String((100 * pixels) / box.height)}%`
-}
-
-function surfaceStyle(element: HTMLElement, box: DOMRect) {
-  const style = getComputedStyle(element)
-  return {
-    backgroundColor: style.backgroundColor,
-    borderRadius: cornerRadius(style.borderTopLeftRadius, box),
-    transformOrigin: '0 0',
-    visibility: 'visible',
-  }
 }
 
 function morphAnimations(
@@ -61,14 +56,15 @@ function morphAnimations(
     fill: 'both',
   } as const
   const meet = between(fitInside(home, start), home, handoff)
-  const from = surfaceStyle(expanded, start)
-  const to = surfaceStyle(collapsed, home)
+  const common = { transformOrigin: '0 0', visibility: 'visible' }
+  const from = { ...common, borderRadius: cornerRadius(expanded, start) }
+  const to = { ...common, borderRadius: cornerRadius(collapsed, home) }
   function surface(element: HTMLElement, fromOpacity: 0 | 1) {
     const frame = element.getBoundingClientRect()
     return element.animate(
       [
         { ...from, transform: placed(start, frame), opacity: fromOpacity },
-        { transform: placed(meet, frame), borderRadius: to.borderRadius, offset: handoff },
+        { transform: placed(meet, frame), offset: handoff },
         { opacity: fromOpacity, offset: handoff, easing: 'ease-in' },
         { ...to, transform: placed(home, frame), opacity: 1 - fromOpacity },
       ],
