@@ -145,6 +145,7 @@ func (s *Store) admitInboxInputRecipientOnce(
 		recipient.Input,
 		blocks,
 		artifacts,
+		true,
 	)
 	if err != nil {
 		return InboxInputResult{}, err

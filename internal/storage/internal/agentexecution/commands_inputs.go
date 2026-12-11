@@ -15,18 +15,20 @@ import (
 )
 
 type ReceiveContentInput struct {
-	capacityExempt      bool
-	ActorID             uuid.UUID
-	IntegrationTargetID uuid.UUID
-	DeliveryMode        string
-	IdempotencyScope    string
-	IdempotencyKey      string
-	Metadata            json.RawMessage
-	Content             []Content
-	SourceScheduledFor  *time.Time
-	SourceLinkKind      string
-	SourceToolCallID    uuid.UUID
-	SourceModelOutputID uuid.UUID
+	capacityExempt       bool
+	SkipIdempotencyCheck bool
+	SkipCapacityCheck    bool
+	ActorID              uuid.UUID
+	IntegrationTargetID  uuid.UUID
+	DeliveryMode         string
+	IdempotencyScope     string
+	IdempotencyKey       string
+	Metadata             json.RawMessage
+	Content              []Content
+	SourceScheduledFor   *time.Time
+	SourceLinkKind       string
+	SourceToolCallID     uuid.UUID
+	SourceModelOutputID  uuid.UUID
 	// TraceParent is the normalized W3C traceparent of the request that sent
 	// the input.
 	TraceParent string
@@ -48,104 +50,135 @@ type InputAdmission struct {
 	Inputs []AdmittedContent
 }
 
-func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) (ReceivedContent, error) {
-	return executeCommand(ctx, h, func(m *executionMutation) (ReceivedContent, error) {
-		q := executiondb.New()
-		if input.IdempotencyKey != "" {
-			if input.IdempotencyScope == "" {
-				return ReceivedContent{}, errors.New("input idempotency key requires a scope")
-			}
-			id, err := q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
-				AgentID: h.route.AgentID,
-				Scope:   storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
+func (h *Handle) CheckContentCapacity(ctx context.Context, scheduled bool) error {
+	if _, err := h.Route(); err != nil {
+		return err
+	}
+	return h.checkContentCapacity(ctx, scheduled)
+}
+
+func (h *Handle) checkContentCapacity(ctx context.Context, scheduled bool) error {
+	q := executiondb.New()
+	if scheduled {
+		scheduledCount, err := q.CountScheduledExecutionContent(ctx, h.unit.DB(),
+			executiondb.CountScheduledExecutionContentParams{
+				AgentID: h.route.AgentID, Capacity: executionpolicy.MaxScheduledAgentContentInputs,
 			})
-			if err == nil {
+		if err != nil {
+			return err
+		}
+		if scheduledCount >= executionpolicy.MaxScheduledAgentContentInputs {
+			return storeerr.ErrAgentScheduledInputsFull
+		}
+		// Released inputs free their scheduled slot, so bound what they can pile up as pending.
+		outstanding := int64(executionpolicy.MaxPendingAgentContentInputs + executionpolicy.MaxScheduledAgentContentInputs)
+		pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
+			AgentID: h.route.AgentID, Capacity: outstanding,
+		})
+		if err != nil {
+			return err
+		}
+		if pending+scheduledCount >= outstanding {
+			return storeerr.ErrAgentBacklogFull
+		}
+		return nil
+	}
+	pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
+		AgentID: h.route.AgentID, Capacity: executionpolicy.MaxPendingAgentContentInputs,
+	})
+	if err != nil {
+		return err
+	}
+	if pending >= executionpolicy.MaxPendingAgentContentInputs {
+		return storeerr.ErrAgentBacklogFull
+	}
+	return nil
+}
+
+func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) (result ReceivedContent, err error) {
+	if _, err = h.Route(); err != nil {
+		return ReceivedContent{}, err
+	}
+	defer func() {
+		if err != nil {
+			h.unit.aborted = true
+		}
+	}()
+	q := executiondb.New()
+	if input.IdempotencyKey != "" {
+		if input.IdempotencyScope == "" {
+			return ReceivedContent{}, errors.New("input idempotency key requires a scope")
+		}
+		if !input.SkipIdempotencyCheck {
+			id, findErr := q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
+				ProjectID: h.route.ProjectID,
+				AgentID:   h.route.AgentID,
+				Scope:     input.IdempotencyScope,
+				Key:       input.IdempotencyKey,
+			})
+			if findErr == nil {
 				return ReceivedContent{ID: id}, nil
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return ReceivedContent{}, err
+			if !errors.Is(findErr, pgx.ErrNoRows) {
+				return ReceivedContent{}, findErr
 			}
 		}
-		if input.DeliveryMode != "queued" && input.DeliveryMode != "steering" {
-			return ReceivedContent{}, errors.New("invalid content delivery mode")
+	}
+	if input.DeliveryMode != "queued" && input.DeliveryMode != "steering" {
+		return ReceivedContent{}, errors.New("invalid content delivery mode")
+	}
+	for _, part := range input.Content {
+		if part.Kind != "text" && part.Kind != "artifact" && part.Kind != "structured_data" {
+			return ReceivedContent{}, errors.New("invalid input content")
 		}
-		for _, part := range input.Content {
-			if part.Kind != "text" && part.Kind != "artifact" && part.Kind != "structured_data" {
-				return ReceivedContent{}, errors.New("invalid input content")
-			}
-		}
-		metadata, err := objectJSON(input.Metadata)
-		if err != nil {
+	}
+	metadata, err := objectJSON(input.Metadata)
+	if err != nil {
+		return ReceivedContent{}, err
+	}
+	if !input.SkipCapacityCheck && (input.SourceScheduledFor != nil || !input.capacityExempt) {
+		if err = h.checkContentCapacity(ctx, input.SourceScheduledFor != nil); err != nil {
 			return ReceivedContent{}, err
 		}
-		if input.SourceScheduledFor != nil {
-			scheduled, err := q.CountScheduledExecutionContent(ctx, h.unit.DB(),
-				executiondb.CountScheduledExecutionContentParams{
-					AgentID: h.route.AgentID, Capacity: executionpolicy.MaxScheduledAgentContentInputs,
-				})
-			if err != nil {
-				return ReceivedContent{}, err
-			}
-			if scheduled >= executionpolicy.MaxScheduledAgentContentInputs {
-				return ReceivedContent{}, storeerr.ErrAgentScheduledInputsFull
-			}
-			// Released inputs free their scheduled slot, so bound what they can pile up as pending.
-			outstanding := int64(executionpolicy.MaxPendingAgentContentInputs + executionpolicy.MaxScheduledAgentContentInputs)
-			pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
-				AgentID: h.route.AgentID, Capacity: outstanding,
-			})
-			if err != nil {
-				return ReceivedContent{}, err
-			}
-			if pending+scheduled >= outstanding {
-				return ReceivedContent{}, storeerr.ErrAgentBacklogFull
-			}
-		} else if !input.capacityExempt {
-			pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
-				AgentID: h.route.AgentID, Capacity: executionpolicy.MaxPendingAgentContentInputs,
-			})
-			if err != nil {
-				return ReceivedContent{}, err
-			}
-			if pending >= executionpolicy.MaxPendingAgentContentInputs {
-				return ReceivedContent{}, storeerr.ErrAgentBacklogFull
-			}
-		}
-		row, err := q.ReceiveExecutionInput(ctx, h.unit.DB(), executiondb.ReceiveExecutionInputParams{
-			ID: uuid.New(), AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ActorID: storeutil.IDFromNil(input.ActorID),
-			TargetID: storeutil.IDFromNil(
-				input.IntegrationTargetID,
-			), Mode: input.DeliveryMode, Kind: "content", Metadata: metadata,
-			Scope: storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
-			ScheduledFor:        input.SourceScheduledFor,
-			SourceLinkKind:      storeutil.TextFromEmpty(input.SourceLinkKind),
-			SourceToolCallID:    storeutil.IDFromNil(input.SourceToolCallID),
-			SourceModelOutputID: storeutil.IDFromNil(input.SourceModelOutputID),
-			TraceParent:         storeutil.TextFromEmpty(input.TraceParent)})
-		if err != nil {
-			return ReceivedContent{}, err
-		}
-		if err = h.writeContent(ctx, "agent_input", row.ID, input.Content); err != nil {
-			return ReceivedContent{}, err
-		}
-		if input.SourceScheduledFor != nil {
-			return ReceivedContent{ID: row.ID}, nil
-		}
-		if m.loaded != nil {
-			m.loaded.databaseNow = row.QueuedAt
-			if input.DeliveryMode == "steering" {
-				m.loaded.View.Inputs.Steering = true
-			} else {
-				m.loaded.View.Inputs.Queued = true
-			}
-			if err := m.updated(*m.loaded); err != nil {
-				return ReceivedContent{}, err
-			}
-		} else {
-			m.changed()
-		}
+	}
+	m, err := h.executionMutation(ctx)
+	if err != nil {
+		return ReceivedContent{}, err
+	}
+	row, err := q.ReceiveExecutionInput(ctx, h.unit.DB(), executiondb.ReceiveExecutionInputParams{
+		ID: uuid.New(), AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ActorID: storeutil.IDFromNil(input.ActorID),
+		TargetID: storeutil.IDFromNil(
+			input.IntegrationTargetID,
+		), Mode: input.DeliveryMode, Kind: "content", Metadata: metadata,
+		Scope: storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
+		ScheduledFor:        input.SourceScheduledFor,
+		SourceLinkKind:      storeutil.TextFromEmpty(input.SourceLinkKind),
+		SourceToolCallID:    storeutil.IDFromNil(input.SourceToolCallID),
+		SourceModelOutputID: storeutil.IDFromNil(input.SourceModelOutputID),
+		TraceParent:         storeutil.TextFromEmpty(input.TraceParent)})
+	if err != nil {
+		return ReceivedContent{}, err
+	}
+	if err = h.writeContent(ctx, "agent_input", row.ID, input.Content); err != nil {
+		return ReceivedContent{}, err
+	}
+	if input.SourceScheduledFor != nil {
 		return ReceivedContent{ID: row.ID}, nil
-	})
+	}
+	if m.loaded != nil {
+		m.loaded.databaseNow = row.QueuedAt
+		if input.DeliveryMode == "steering" {
+			m.loaded.View.Inputs.Steering = true
+		} else {
+			m.loaded.View.Inputs.Queued = true
+		}
+		if err = m.updated(*m.loaded); err != nil {
+			return ReceivedContent{}, err
+		}
+	} else {
+		m.changed()
+	}
+	return ReceivedContent{ID: row.ID}, nil
 }
 
 func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (bool, error) {

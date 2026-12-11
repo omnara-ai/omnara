@@ -133,3 +133,19 @@ JOIN content_blocks c ON c.owner_agent_input_id=i.id WHERE i.id=$1`, original.ID
 	require.NoError(t, u.Rollback(t.Context()))
 	require.Equal(t, 51, pendingExecutionCount(t, f, agent))
 }
+
+func TestHandleAgentStateTracksSameUnitArchive(t *testing.T) {
+	t.Parallel()
+	f, agent, _ := commandFixture(t)
+	u, h := f.handle(t, agent)
+	defer func() { _ = u.Rollback(t.Context()) }()
+	state, err := h.AgentState(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, agentexecution.AgentActive, state)
+	archived, err := h.Archive(t.Context(), uuid.Nil)
+	require.NoError(t, err)
+	require.True(t, archived)
+	state, err = h.AgentState(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, agentexecution.AgentArchived, state)
+}

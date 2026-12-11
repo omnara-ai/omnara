@@ -49,24 +49,34 @@ type UpsertActorIdentityInput struct {
 	Metadata         resourcemeta.Metadata
 }
 
+func validateUpsertActorIdentityInput(
+	input UpsertActorIdentityInput,
+) (ActorProvider, string, string, json.RawMessage, error) {
+	provider := ActorProvider(strings.TrimSpace(string(input.Provider)))
+	providerTenantID := strings.TrimSpace(input.ProviderTenantID)
+	providerUserID := strings.TrimSpace(input.ProviderUserID)
+	if input.ProjectID == uuid.Nil || provider == "" || providerUserID == "" {
+		return "", "", "", nil, errors.New("project, provider, and provider user id are required")
+	}
+	if provider != ActorProviderExternal && providerTenantID == "" {
+		return "", "", "", nil, errors.New("provider tenant id is required for non-external actors")
+	}
+	if err := validateActorText(providerTenantID, providerUserID, input.DisplayName); err != nil {
+		return "", "", "", nil, err
+	}
+	metadata, err := input.Metadata.JSON()
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	return provider, providerTenantID, providerUserID, metadata, nil
+}
+
 func upsertActorIdentityTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,
 	input UpsertActorIdentityInput,
 ) (ActorRecord, error) {
-	provider := ActorProvider(strings.TrimSpace(string(input.Provider)))
-	providerTenantID := strings.TrimSpace(input.ProviderTenantID)
-	providerUserID := strings.TrimSpace(input.ProviderUserID)
-	if input.ProjectID == uuid.Nil || provider == "" || providerUserID == "" {
-		return ActorRecord{}, errors.New("project, provider, and provider user id are required")
-	}
-	if provider != ActorProviderExternal && providerTenantID == "" {
-		return ActorRecord{}, errors.New("provider tenant id is required for non-external actors")
-	}
-	if err := validateActorText(providerTenantID, providerUserID, input.DisplayName); err != nil {
-		return ActorRecord{}, err
-	}
-	metadata, err := input.Metadata.JSON()
+	provider, providerTenantID, providerUserID, metadata, err := validateUpsertActorIdentityInput(input)
 	if err != nil {
 		return ActorRecord{}, err
 	}

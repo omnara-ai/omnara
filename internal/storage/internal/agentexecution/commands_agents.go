@@ -79,6 +79,7 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		return nil, err
 	}
 	h := u.handles[input.ID]
+	h.identity = &dbsqlc.LockAgentInProjectRow{ID: input.ID, OrgID: orgID, State: string(AgentActive)}
 	h.mutation = &executionMutation{head: ExecutionHead{AgentID: input.ID}, dirty: true, insertHead: true}
 	return h, nil
 }
@@ -130,9 +131,12 @@ func (h *Handle) parentEffect(
 	}
 	_, err = executiondb.New().FindExecutionInput(ctx,
 		h.unit.DB(),
-		executiondb.FindExecutionInputParams{AgentID: parent.route.AgentID,
-			Scope: storeutil.TextFromEmpty("subagent_message"),
-			Key:   storeutil.TextFromEmpty(key)})
+		executiondb.FindExecutionInputParams{
+			ProjectID: parent.route.ProjectID,
+			AgentID:   parent.route.AgentID,
+			Scope:     "subagent_message",
+			Key:       key,
+		})
 	if err == nil {
 		return nil
 	}
@@ -210,15 +214,16 @@ func (h *Handle) parentEffect(
 	_, err = parent.ReceiveContent(
 		ctx,
 		ReceiveContentInput{
-			capacityExempt:      true,
-			ActorID:             actorID,
-			DeliveryMode:        "steering",
-			IdempotencyScope:    "subagent_message",
-			IdempotencyKey:      key,
-			Metadata:            data,
-			Content:             []Content{{Kind: "text", Text: body}},
-			SourceLinkKind:      sourceLinkKind,
-			SourceModelOutputID: sourceModelOutputID,
+			capacityExempt:       true,
+			SkipIdempotencyCheck: true,
+			ActorID:              actorID,
+			DeliveryMode:         "steering",
+			IdempotencyScope:     "subagent_message",
+			IdempotencyKey:       key,
+			Metadata:             data,
+			Content:              []Content{{Kind: "text", Text: body}},
+			SourceLinkKind:       sourceLinkKind,
+			SourceModelOutputID:  sourceModelOutputID,
 		},
 	)
 	return err
