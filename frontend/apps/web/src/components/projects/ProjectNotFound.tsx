@@ -55,7 +55,7 @@ export function ProjectInOtherOrg({
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
       <h1 className="type-card-title max-w-md wrap-anywhere">
-        This project is in the {org.name} org
+        This project is in the {org.name} organization
       </h1>
       <Button
         className="max-w-full"

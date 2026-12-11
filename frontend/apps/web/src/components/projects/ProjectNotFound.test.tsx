@@ -181,7 +181,7 @@ async function renderAt(
 
 async function switchToBeta() {
   await waitForUI(() => {
-    expect(dom.container.textContent).toContain('This project is in the Beta org')
+    expect(dom.container.textContent).toContain('This project is in the Beta organization')
   })
   expect(dom.container.textContent).not.toContain('Gamma')
   await act(async () => {
@@ -225,7 +225,7 @@ it('offers the match before other organizations finish loading', async () => {
   await renderAt(overviewPath)
 
   await waitForUI(() => {
-    expect(dom.container.textContent).toContain('This project is in the Beta org')
+    expect(dom.container.textContent).toContain('This project is in the Beta organization')
   })
 })
 
@@ -275,7 +275,7 @@ it('does not look up other organizations when the current one has the project', 
 it('drops the match when a refetch finds the project gone', async () => {
   const { queryClient } = await renderAt(overviewPath)
   await waitForUI(() => {
-    expect(dom.container.textContent).toContain('This project is in the Beta org')
+    expect(dom.container.textContent).toContain('This project is in the Beta organization')
   })
 
   gone = [beta]
@@ -309,7 +309,7 @@ it('keeps the match when its refetch times out', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const { client, queryClient } = await renderAt(overviewPath)
   await waitForUI(() => {
-    expect(dom.container.textContent).toContain('This project is in the Beta org')
+    expect(dom.container.textContent).toContain('This project is in the Beta organization')
   })
 
   hanging = [beta]
@@ -325,5 +325,5 @@ it('keeps the match when its refetch times out', async () => {
     await vi.advanceTimersByTimeAsync(50)
   })
 
-  expect(dom.container.textContent).toContain('This project is in the Beta org')
+  expect(dom.container.textContent).toContain('This project is in the Beta organization')
 })
