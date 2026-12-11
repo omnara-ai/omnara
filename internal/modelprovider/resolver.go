@@ -248,17 +248,34 @@ func (r Resolver) providerAuth(
 			err,
 		)
 	}
-	payload, err := r.readCredential(ctx, providerConfig, credentialKind, providerConfig.CredentialSecretID)
+	reads, err := r.Secrets.ReadOrgOwnedSecretPayloads(ctx, secretstore.ReadOrgOwnedSecretPayloadsInput{
+		OrgID:          providerConfig.OrgID,
+		SecretIDs:      append([]uuid.UUID{providerConfig.CredentialSecretID}, providerConfig.FallbackCredentialSecretIDs...),
+		ManagementKind: providerConfig.ManagementKind,
+		Kind:           credentialKind,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	primary, err := r.credentialAuth(providerConfig, credentialKind, providerConfig.CredentialSecretID, payload)
+	read := reads[providerConfig.CredentialSecretID]
+	if storeerr.IsNotFound(read.Err) {
+		return nil, nil, resolverError(
+			model.ErrorKindAuth,
+			"model_credential_unavailable",
+			"The configured model provider credential is unavailable.",
+			read.Err,
+		)
+	}
+	if read.Err != nil {
+		return nil, nil, read.Err
+	}
+	primary, err := r.credentialAuth(providerConfig, credentialKind, providerConfig.CredentialSecretID, read.Record)
 	if err != nil {
 		return nil, nil, err
 	}
 	credentials := []route.Auth{primary}
 	for _, secretID := range providerConfig.FallbackCredentialSecretIDs {
-		if credential, ok := r.fallbackCredential(ctx, providerConfig, credentialKind, secretID); ok {
+		if credential, ok := r.fallbackCredential(ctx, providerConfig, credentialKind, secretID, reads[secretID]); ok {
 			credentials = append(credentials, credential)
 		}
 	}
@@ -287,49 +304,24 @@ func (r Resolver) providerAuth(
 	return shared, credentials, nil
 }
 
-func (r Resolver) readCredential(
-	ctx context.Context,
-	providerConfig modelstore.ModelProviderConfigRecord,
-	credentialKind secrets.Kind,
-	secretID uuid.UUID,
-) (secretstore.SecretPayloadRecord, error) {
-	credential, err := r.Secrets.ReadOrgOwnedSecretPayload(
-		ctx,
-		secretstore.ReadOrgOwnedSecretPayloadInput{
-			OrgID:          providerConfig.OrgID,
-			SecretID:       secretID,
-			ManagementKind: providerConfig.ManagementKind,
-			Kind:           credentialKind,
-		},
-	)
-	if storeerr.IsNotFound(err) {
-		return secretstore.SecretPayloadRecord{}, resolverError(
-			model.ErrorKindAuth,
-			"model_credential_unavailable",
-			"The configured model provider credential is unavailable.",
-			err,
-		)
-	}
-	return credential, err
-}
-
 func (r Resolver) fallbackCredential(
 	ctx context.Context,
 	providerConfig modelstore.ModelProviderConfigRecord,
 	credentialKind secrets.Kind,
 	secretID uuid.UUID,
+	read secretstore.SecretPayloadRead,
 ) (route.Auth, bool) {
-	payload, err := r.readCredential(ctx, providerConfig, credentialKind, secretID)
-	if storeerr.IsNotFound(err) {
+	if storeerr.IsNotFound(read.Err) {
 		return nil, false
 	}
+	err := read.Err
 	if err == nil && credentialKind == secrets.KindGeneric &&
-		!httpguts.ValidHeaderFieldValue(payload.Payload[secrets.KeyValue]) {
+		!httpguts.ValidHeaderFieldValue(read.Record.Payload[secrets.KeyValue]) {
 		err = errors.New("credential is not a valid header value")
 	}
 	var credential route.Auth
 	if err == nil {
-		credential, err = r.credentialAuth(providerConfig, credentialKind, secretID, payload)
+		credential, err = r.credentialAuth(providerConfig, credentialKind, secretID, read.Record)
 	}
 	if err != nil {
 		logent.ModelProviderFallbackCredentialSkipped(ctx, providerConfig.ID, secretID, err.Error())

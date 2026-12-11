@@ -186,6 +186,7 @@ type credentialAttempt struct {
 	response model.Response
 	err      error
 	sink     *heldErrorSink
+	record   *logent.ModelCallRecord
 }
 
 func (a credentialAttempt) releaseErrors(ctx context.Context) {
@@ -469,13 +470,15 @@ func (c Client) validateWithCredentials(
 func (c Client) RespondStream(ctx context.Context, input model.Request) (model.Response, error) {
 	auths := CredentialAuths(c.Auth, c.Credentials)
 	var primary *credentialAttempt
+	tried := 0
 	for _, auth := range auths {
+		tried++
 		sink := &heldErrorSink{next: input.DeltaSink}
 		attemptInput := input
 		attemptInput.DeltaSink = sink
 		c.Auth = auth
-		response, err := c.respondAttempt(ctx, attemptInput)
-		attempt := &credentialAttempt{response: response, err: err, sink: sink}
+		response, record, err := c.respondAttempt(ctx, attemptInput, tried-1, len(auths))
+		attempt := &credentialAttempt{response: response, err: err, sink: sink, record: record}
 		if !attempt.refused(input.ResendsWithAffordableOutput) {
 			return attempt.result(ctx)
 		}
@@ -484,6 +487,9 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 		}
 		if ctx.Err() != nil {
 			break
+		}
+		if errors.As(err, &SetupError{}) && len(auths) > 1 {
+			logent.ModelCall(ctx, *record)
 		}
 		if len(auths) == 1 || input.ClearGenerationID == nil {
 			continue
@@ -500,15 +506,20 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 	if err := ctx.Err(); err != nil {
 		return model.Response{}, err
 	}
+	if tried > 1 {
+		logent.ModelCall(ctx, *primary.record)
+	}
 	return primary.result(ctx)
 }
 
-func (c Client) respondAttempt(ctx context.Context, input model.Request) (model.Response, error) {
+func (c Client) respondAttempt(
+	ctx context.Context,
+	input model.Request,
+	credentialIndex int,
+	credentialCount int,
+) (model.Response, *logent.ModelCallRecord, error) {
 	attempt := &callAttempt{started: time.Now()}
 	response, err := c.respondStream(context.WithValue(ctx, callAttemptKey{}, attempt), input, attempt)
-	if setupErr := (SetupError{}); errors.As(err, &setupErr) {
-		return response, err
-	}
 	duration := time.Since(attempt.started)
 	outcome, providerErr := modelCallOutcome(ctx, err)
 	scope := model.CallScopeFromContext(ctx)
@@ -518,6 +529,8 @@ func (c Client) respondAttempt(ctx context.Context, input model.Request) (model.
 		Purpose:                     string(scope.Purpose),
 		ModelCallContextID:          scope.ModelCallContextID,
 		Attempt:                     scope.Attempt,
+		CredentialIndex:             credentialIndex,
+		CredentialCount:             credentialCount,
 		SourceExcerptReductionCount: scope.SourceExcerptReductionCount,
 		APIFormat:                   string(c.APIFormat()),
 		APIVariant:                  string(c.ModelAPIVariant()),
@@ -537,6 +550,9 @@ func (c Client) respondAttempt(ctx context.Context, input model.Request) (model.
 		TTFT:                        attempt.ttft,
 		StreamComplete:              attempt.streamComplete,
 		Duration:                    duration,
+	}
+	if setupErr := (SetupError{}); errors.As(err, &setupErr) {
+		return response, &record, err
 	}
 	logent.ModelCall(ctx, record)
 	if recorder, ok := ctx.Value(modelCallMetricsKey{}).(*metrics.ModelCallRecorder); ok {
@@ -560,7 +576,7 @@ func (c Client) respondAttempt(ctx context.Context, input model.Request) (model.
 			Duration:          duration,
 		})
 	}
-	return response, err
+	return response, &record, err
 }
 
 func (c Client) respondStream(

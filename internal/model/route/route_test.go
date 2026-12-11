@@ -1,11 +1,13 @@
 package route
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -864,12 +867,20 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 		wantEvents     []model.StreamEventKind
 		wantErr        error
 		wantAffordable int
+		wantLogged     map[string]any
 	}{
 		{
 			name:       "rejected key falls back",
 			responses:  map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
 			wantSent:   []string{"k1", "k2"},
 			wantClears: 1,
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.outcome": "success",
+				"model_call.agent_turn.status_code":               float64(http.StatusOK),
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusUnauthorized),
+				"model_call.agent_turn.credentials.0.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.outcome":     "success",
+			},
 		},
 		{
 			name:       "empty balance falls back",
@@ -915,6 +926,11 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			wantSent:    []string{"k1"},
 			wantError:   model.ErrorKindRateLimit,
 			wantMessage: "refused k1",
+			wantLogged: map[string]any{
+				"model_call.agent_turn.status_code":               float64(http.StatusTooManyRequests),
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusTooManyRequests),
+				"model_call.agent_turn.credentials.1.outcome":     nil,
+			},
 		},
 		{
 			name: "refusal the provider marks retryable stays on the key",
@@ -958,6 +974,13 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			wantClears:  3,
 			wantError:   model.ErrorKindBillingAccount,
 			wantMessage: "refused k1",
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.error_kind": "billing_account",
+				"model_call.agent_turn.status_code":               float64(http.StatusPaymentRequired),
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusPaymentRequired),
+				"model_call.agent_turn.credentials.1.status_code": float64(http.StatusForbidden),
+				"model_call.agent_turn.credentials.2.status_code": float64(http.StatusUnauthorized),
+			},
 		},
 		{
 			name:        "provider failure does not change keys",
@@ -1045,6 +1068,63 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}},
 			wantSent:    []string{"k2"},
 			wantClears:  1,
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.outcome": "success",
+				"model_call.agent_turn.credentials.0.error_kind": "auth",
+				"model_call.agent_turn.credentials.1.outcome":    "success",
+			},
+		},
+		{
+			name:     "main key that serves logs only its own result",
+			wantSent: []string{"k1"},
+			wantLogged: map[string]any{
+				"level": "info", "model_call.agent_turn.credentials.0.outcome": "success",
+				"model_call.agent_turn.credentials.1.outcome": nil,
+			},
+		},
+		{
+			name:        "middle key that cannot sign is logged before the last key serves",
+			credentials: []Auth{BearerToken{Token: "k1"}, failingAuth{}, BearerToken{Token: "k3"}},
+			responses:   map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			wantSent:    []string{"k1", "k3"},
+			wantClears:  2,
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.outcome": "success",
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusUnauthorized),
+				"model_call.agent_turn.credentials.1.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.status_code": nil,
+				"model_call.agent_turn.credentials.2.outcome":     "success",
+			},
+		},
+		{
+			name:        "first and last keys that cannot sign are logged around a refusal",
+			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}, failingAuth{}},
+			responses:   map[string]keyResponse{"k2": refused(http.StatusForbidden, "k2")},
+			wantSent:    []string{"k2"},
+			wantClears:  3,
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "credential unavailable",
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.error_kind": "auth", "model_call.agent_turn.status_code": nil,
+				"model_call.agent_turn.credentials.0.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.status_code": float64(http.StatusForbidden),
+				"model_call.agent_turn.credentials.2.error_kind":  "auth",
+				"model_call.agent_turn.credentials.2.status_code": nil,
+			},
+		},
+		{
+			name:        "main key that cannot sign is returned when the backup refuses",
+			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}},
+			responses:   map[string]keyResponse{"k2": refused(http.StatusPaymentRequired, "k2")},
+			wantSent:    []string{"k2"},
+			wantClears:  2,
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "credential unavailable",
+			wantLogged: map[string]any{
+				"model_call.agent_turn.error_kind": "auth", "model_call.agent_turn.status_code": nil,
+				"model_call.agent_turn.credentials.0.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.status_code": float64(http.StatusPaymentRequired),
+			},
 		},
 		{
 			name:        "closed call stops before the next key",
@@ -1098,7 +1178,10 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			}
 			var events recordedEvents
 			clears := 0
-			response, err := client.RespondStream(t.Context(), model.Request{
+			var logs bytes.Buffer
+			ctx := log.WithLogger(t.Context(), slog.New(log.NewJSONHandler(&logs, nil)))
+			ctx, event := log.Start(model.WithCallScope(ctx, model.CallScope{Purpose: model.CallPurposeAgentTurn}), "test.call")
+			response, err := client.RespondStream(ctx, model.Request{
 				ProviderRequest: json.RawMessage(`{}`),
 				DeltaSink:       &events,
 				ClearGenerationID: func(context.Context) (bool, error) {
@@ -1107,6 +1190,12 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 				},
 				ResendsWithAffordableOutput: tc.resends,
 			})
+			event.Done(ctx)
+			var logged map[string]any
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &logged), "wide event")
+			for field, want := range tc.wantLogged {
+				require.Equal(t, want, logged[field], field)
+			}
 			want := make([]string, len(tc.wantSent))
 			for i, key := range tc.wantSent {
 				want[i] = key + ":2023-06-01"

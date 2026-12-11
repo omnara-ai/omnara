@@ -208,6 +208,9 @@ func TestRespondEmitsOneModelCallRecordPerAttemptWithPhaseTimings(t *testing.T) 
 						t.Errorf("%s = %#v, want %#v", field, event[field], want)
 					}
 				}
+				for field := range event {
+					require.False(t, strings.HasPrefix(field, "model_call.credentials."), "single-key call logged %s", field)
+				}
 				line, _ := json.Marshal(event)
 				for _, banned := range []string{"Hello", "secret prompt"} {
 					require.NotContains(t, string(line), banned, "model.call event leaked content %q: %s", banned, line)
