@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/agentconfigcompile"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -128,6 +130,37 @@ WHERE config.project_id = created.project_id
   AND config.source IS NOT DISTINCT FROM created.source`, records[0].ID).Scan(&versions))
 		require.Equal(t, 1, versions, "%s: concurrent creates must not insert duplicate versions", name)
 	}
+}
+
+func TestCreateAgentConfigReusesExistingVersionWithoutVersionLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, store := newSeededIntegrationStore(t, ctx)
+	source := "instruction: reuse\nmodel:\n  provider_config: openai-prod\n  name: test\n"
+	compiled := mustCompileAgentYAMLResolved(t, ctx, store, source)
+	input := executionstore.CreateAgentConfigInput{
+		ProjectID: testProjectID, ConfiguredModelID: parseConfiguredModelID(t, compiled),
+		CompiledDefinition:      compiled.CanonicalJSON,
+		EffectiveDefinitionHash: compiled.Hash,
+		Source:                  source,
+	}
+	existing, err := store.Execution().CreateAgentConfig(ctx, input)
+	require.NoError(t, err)
+	var definitionID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT definition_id FROM agent_configs WHERE id = $1`, existing.ID).Scan(&definitionID))
+
+	control := integrationdb.BeginTx(t, ctx, pool)
+	require.NoError(t, dbsqlc.New(control).LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
+		ProjectID: testProjectID, DefinitionID: definitionID, SourceHash: &existing.SourceHash,
+	}))
+
+	reuseCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	reused, err := store.Execution().CreateAgentConfig(reuseCtx, input)
+	require.NoError(t, err)
+	require.Equal(t, existing.ID, reused.ID)
+	require.False(t, reused.Created)
 }
 
 func TestCreateAgentConfigMemoryStoreIDs(t *testing.T) {
