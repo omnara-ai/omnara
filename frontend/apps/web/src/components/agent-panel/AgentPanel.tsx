@@ -200,7 +200,7 @@ function Panel({
           id="agent-panel"
           aria-label="Assistant"
           className={cn(
-            'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background relative m-0 hidden max-h-[48rem] min-h-0 w-full max-w-xl min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-xs outline-none open:flex',
+            'bg-background/75 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background relative m-0 hidden max-h-[48rem] min-h-0 w-full max-w-xl min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-sm outline-none open:flex',
             assistant != null && 'max-h-[40rem] flex-1 sm:max-h-[clamp(20rem,100svh-13rem,48rem)]',
           )}
           onCancel={(event) => {

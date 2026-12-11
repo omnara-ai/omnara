@@ -5,7 +5,7 @@ import {
   AssistantLaunchContext,
 } from '@/components/agent-panel/assistant-launch-context'
 import { BrandMark } from '@/components/brand/OmnaraMark'
-import { ArrowUp } from '@/components/icons'
+import { ArrowUp, MessageCircleQuestion } from '@/components/icons'
 import { IntegrationIcon } from '@/components/integrations/IntegrationIcon'
 import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { Button } from '@/components/ui/button'
@@ -100,11 +100,11 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
             type="button"
             variant="ghost"
             size="icon"
-            className="rounded-full"
+            className="text-muted-foreground rounded-full"
             aria-label="Open chat"
             aria-keyshortcuts={assistantShortcut}
             title="Open chat"
-            icon={<BrandMark className="size-5" />}
+            icon={<MessageCircleQuestion className="size-5" />}
             onClick={(event) => {
               open(event.currentTarget)
             }}
