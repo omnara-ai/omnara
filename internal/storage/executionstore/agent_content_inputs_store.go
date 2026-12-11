@@ -324,11 +324,10 @@ func createAgentContentInputTx(
 		}
 		capacityChecked = true
 	}
-	actorID, err := resolveActorWithOrgTx(
+	actorID, err := resolveActorTx(
 		ctx,
 		qtx,
 		input.ProjectID,
-		h.OrgID(),
 		input.Actor,
 	)
 	if err != nil {

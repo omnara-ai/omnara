@@ -74,7 +74,6 @@ func omnaraActorDisplayNameTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,
 	projectID uuid.UUID,
-	orgID uuid.UUID,
 	providerUserID string,
 ) (string, error) {
 	if userID, err := publicid.Decode(publicid.KindUser, providerUserID); err == nil {
@@ -101,14 +100,11 @@ func omnaraActorDisplayNameTx(
 	if err != nil {
 		return "", fmt.Errorf("decode omnara actor principal: %w", err)
 	}
-	if orgID == uuid.Nil {
-		project, err := loadProjectTx(ctx, qtx, projectID)
-		if err != nil {
-			return "", err
-		}
-		orgID = project.OrgID
+	project, err := loadProjectTx(ctx, qtx, projectID)
+	if err != nil {
+		return "", err
 	}
-	key, err := qtx.GetOrgAPIKey(ctx, dbsqlc.GetOrgAPIKeyParams{OrgID: orgID, ID: keyID})
+	key, err := qtx.GetOrgAPIKey(ctx, dbsqlc.GetOrgAPIKeyParams{OrgID: project.OrgID, ID: keyID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -168,16 +164,6 @@ func resolveActorTx(
 	projectID uuid.UUID,
 	params *ActorParams,
 ) (uuid.UUID, error) {
-	return resolveActorWithOrgTx(ctx, qtx, projectID, uuid.Nil, params)
-}
-
-func resolveActorWithOrgTx(
-	ctx context.Context,
-	qtx *dbsqlc.Queries,
-	projectID uuid.UUID,
-	orgID uuid.UUID,
-	params *ActorParams,
-) (uuid.UUID, error) {
 	if projectID == uuid.Nil {
 		return uuid.Nil, errors.New("project id is required for input actor")
 	}
@@ -201,7 +187,7 @@ func resolveActorWithOrgTx(
 			displayName = *params.DisplayName
 		}
 		if displayName == "" && params.Provider == ActorProviderOmnara {
-			displayName, err = omnaraActorDisplayNameTx(ctx, qtx, projectID, orgID, params.ProviderUserID)
+			displayName, err = omnaraActorDisplayNameTx(ctx, qtx, projectID, params.ProviderUserID)
 			if err != nil {
 				return uuid.Nil, err
 			}

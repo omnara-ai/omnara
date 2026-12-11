@@ -60,13 +60,6 @@ func (h *Handle) AgentState(ctx context.Context) (AgentState, error) {
 	return AgentState(identity.State), nil
 }
 
-func (h *Handle) OrgID() uuid.UUID {
-	if h == nil || h.identity == nil {
-		return uuid.Nil
-	}
-	return h.identity.OrgID
-}
-
 func (u *Unit) Handle(projectID, agentID uuid.UUID) (*Handle, error) {
 	if err := u.active(); err != nil {
 		return nil, err

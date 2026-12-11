@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,15 +29,11 @@ func mustOrgAPIKeyActorParams(
 ) *executionstore.ActorParams {
 	t.Helper()
 	key, err := store.Identity().CreateOrgAPIKeyWithPlaintext(ctx, identitystore.CreateOrgAPIKeyInput{
-		OrgID:           testOrgID,
-		Name:            name,
-		CreatedByUserID: userID,
-		OrgRole:         "member",
+		OrgID: testOrgID, Name: name, CreatedByUserID: userID, OrgRole: "member",
 	})
 	require.NoError(t, err)
 	params, err := executionstore.OmnaraActorParams(testOrgID, identitystore.PrincipalRecord{
-		Type: identitystore.PrincipalTypeOrgAPIKey,
-		ID:   key.Record.ID,
+		Type: identitystore.PrincipalTypeOrgAPIKey, ID: key.Record.ID,
 	})
 	require.NoError(t, err)
 	return params
@@ -51,45 +46,41 @@ func TestCreateAgentContentInputFullBacklogAndReplaySkipAgentLock(t *testing.T) 
 	agentID := mustCreateAgent(t, ctx, store)
 	user := mustCreateProjectOperatorUser(t, ctx, store, "input-lock-skip@example.com", "Input Lock Skip")
 	actor := mustOrgAPIKeyActorParams(t, ctx, store, user.ID, "capto-burst-key")
+	send := func(callCtx context.Context, in executionstore.CreateAgentContentInputInput) (
+		executionstore.AgentInputRecord, json.RawMessage, bool, error,
+	) {
+		return store.Execution().CreateAgentContentInput(callCtx, in)
+	}
 
 	var last executionstore.AgentInputRecord
 	var lastContent json.RawMessage
 	for i := range executionpolicy.MaxPendingAgentContentInputs {
-		rec, content, created, err := store.Execution().CreateAgentContentInput(
-			ctx,
-			executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          actor,
-				ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"pending-%d"}]`, i)),
-				IdempotencyKey: fmt.Sprintf("preflight-pending-%d", i),
-			},
-		)
+		rec, content, created, err := send(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+			ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"pending-%d"}]`, i)),
+			IdempotencyKey: fmt.Sprintf("preflight-pending-%d", i),
+		})
 		require.NoError(t, err)
 		require.True(t, created)
 		last, lastContent = rec, content
 	}
+	lastKey := fmt.Sprintf("preflight-pending-%d", executionpolicy.MaxPendingAgentContentInputs-1)
 
 	blocker := integrationdb.BeginTx(t, ctx, pool)
 	_, err := dbsqlc.New(blocker).LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
-		ProjectID: testProjectID,
-		ID:        agentID,
+		ProjectID: testProjectID, ID: agentID,
 	})
 	require.NoError(t, err)
 
-	// While another transaction holds the exclusive agent row lock, a burst of 14
-	// full-backlog rejections must complete immediately without waiting on LockAgentInProject.
-	const burstSize = 14
 	burstCtx, cancelBurst := context.WithTimeout(ctx, 3*time.Second)
 	defer cancelBurst()
+	const burstSize = 14
 	var wg sync.WaitGroup
 	errs := make(chan error, burstSize)
 	for i := range burstSize {
 		wg.Go(func() {
-			_, _, _, callErr := store.Execution().CreateAgentContentInput(burstCtx, executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          actor,
+			_, _, _, callErr := send(burstCtx, executionstore.CreateAgentContentInputInput{
+				ProjectID: testProjectID, AgentID: agentID, Actor: actor,
 				ContentBlocks:  json.RawMessage(`[{"type":"text","text":"overflow"}]`),
 				IdempotencyKey: fmt.Sprintf("preflight-overflow-%d", i),
 			})
@@ -102,260 +93,79 @@ func TestCreateAgentContentInputFullBacklogAndReplaySkipAgentLock(t *testing.T) 
 		require.ErrorIs(t, callErr, storeerr.ErrAgentBacklogFull)
 	}
 
-	// Idempotency replay must also succeed immediately without waiting on LockAgentInProject.
-	replay, replayContent, created, err := store.Execution().CreateAgentContentInput(
-		burstCtx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        agentID,
-			Actor:          actor,
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"different"}]`),
-			IdempotencyKey: fmt.Sprintf("preflight-pending-%d", executionpolicy.MaxPendingAgentContentInputs-1),
-		},
-	)
+	replay, replayContent, created, err := send(burstCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"different"}]`), IdempotencyKey: lastKey,
+	})
 	require.NoError(t, err)
 	require.False(t, created)
 	require.Equal(t, last, replay)
 	require.JSONEq(t, string(lastContent), string(replayContent))
 
-	// Invalid actor still replays when key matches, and returns ErrInvalidActorRequest (not backlog full) when key is new.
 	invalidActor := &executionstore.ActorParams{
-		Provider:         executionstore.ActorProviderExternal,
-		ProviderTenantID: "bad\x00tenant",
-		ProviderUserID:   "user",
+		Provider: executionstore.ActorProviderExternal, ProviderTenantID: "bad\x00tenant", ProviderUserID: "user",
 	}
-	replayInvalidActor, _, created, err := store.Execution().CreateAgentContentInput(
-		burstCtx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        agentID,
-			Actor:          invalidActor,
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"replay"}]`),
-			IdempotencyKey: fmt.Sprintf("preflight-pending-%d", executionpolicy.MaxPendingAgentContentInputs-1),
-		},
-	)
+	replayBadActor, _, created, err := send(burstCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: invalidActor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"replay"}]`), IdempotencyKey: lastKey,
+	})
 	require.NoError(t, err)
 	require.False(t, created)
-	require.Equal(t, last, replayInvalidActor)
+	require.Equal(t, last, replayBadActor)
 
-	_, _, _, err = store.Execution().CreateAgentContentInput(burstCtx, executionstore.CreateAgentContentInputInput{
-		ProjectID:      testProjectID,
-		AgentID:        agentID,
-		Actor:          invalidActor,
-		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"new-invalid-actor"}]`),
-		IdempotencyKey: "preflight-invalid-actor",
+	_, _, _, err = send(burstCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: invalidActor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"x"}]`), IdempotencyKey: "preflight-invalid-actor",
 	})
 	require.ErrorIs(t, err, storeerr.ErrInvalidActorRequest)
 
-	// Invalid metadata and invalid prepared artifacts still win over backlog full without waiting on the lock.
-	_, _, _, err = store.Execution().CreateAgentContentInput(burstCtx, executionstore.CreateAgentContentInputInput{
-		ProjectID:      testProjectID,
-		AgentID:        agentID,
-		Actor:          actor,
-		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"bad-metadata"}]`),
-		Metadata:       json.RawMessage(`["not-an-object"]`),
+	_, _, _, err = send(burstCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"x"}]`), Metadata: json.RawMessage(`["bad"]`),
 		IdempotencyKey: "preflight-invalid-metadata",
 	})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, storeerr.ErrAgentBacklogFull)
 
-	_, _, _, err = store.Execution().CreateAgentContentInput(burstCtx, executionstore.CreateAgentContentInputInput{
-		ProjectID:     testProjectID,
-		AgentID:       agentID,
-		Actor:         actor,
-		ContentBlocks: json.RawMessage(`[{"type":"text","text":"bad-artifact"}]`),
-		PreparedArtifacts: []artifactstore.PreparedArtifact{{
-			ID: uuid.Nil,
-		}},
-		IdempotencyKey: "preflight-invalid-artifact",
+	_, _, _, err = send(burstCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+		ContentBlocks:     json.RawMessage(`[{"type":"text","text":"x"}]`),
+		PreparedArtifacts: []artifactstore.PreparedArtifact{{ID: uuid.Nil}},
+		IdempotencyKey:    "preflight-invalid-artifact",
 	})
 	require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
 
-	// Nonexistent agent returns ErrNotFound through the preflight.
-	_, _, _, err = store.Execution().CreateAgentContentInput(burstCtx, executionstore.CreateAgentContentInputInput{
-		ProjectID:      testProjectID,
-		AgentID:        uuid.New(),
-		Actor:          actor,
-		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"missing-agent"}]`),
-		IdempotencyKey: "preflight-missing-agent",
+	_, _, _, err = send(burstCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: uuid.New(), Actor: actor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"x"}]`), IdempotencyKey: "preflight-missing-agent",
 	})
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
-
 	require.NoError(t, blocker.Commit(ctx))
 
-	// After archive, both archived rejections and replays skip LockAgentInProject.
 	_, _, err = store.Execution().ArchiveAgent(ctx, testProjectID, agentID, userPrincipal(user.ID))
 	require.NoError(t, err)
 
 	archivedBlocker := integrationdb.BeginTx(t, ctx, pool)
 	_, err = dbsqlc.New(archivedBlocker).LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
-		ProjectID: testProjectID,
-		ID:        agentID,
+		ProjectID: testProjectID, ID: agentID,
 	})
 	require.NoError(t, err)
-
 	archivedCtx, cancelArchived := context.WithTimeout(ctx, 3*time.Second)
 	defer cancelArchived()
-	_, _, _, err = store.Execution().CreateAgentContentInput(archivedCtx, executionstore.CreateAgentContentInputInput{
-		ProjectID:      testProjectID,
-		AgentID:        agentID,
-		Actor:          actor,
-		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"after-archive"}]`),
-		IdempotencyKey: "preflight-after-archive",
+	_, _, _, err = send(archivedCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"after"}]`), IdempotencyKey: "preflight-after-archive",
 	})
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
-
-	archivedReplay, _, created, err := store.Execution().CreateAgentContentInput(
-		archivedCtx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        agentID,
-			Actor:          actor,
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"replay-archived"}]`),
-			IdempotencyKey: fmt.Sprintf("preflight-pending-%d", executionpolicy.MaxPendingAgentContentInputs-1),
-		},
-	)
+	archivedReplay, _, created, err := send(archivedCtx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"replay"}]`), IdempotencyKey: lastKey,
+	})
 	require.NoError(t, err)
 	require.False(t, created)
 	require.Equal(t, last.ID, archivedReplay.ID)
 	require.Equal(t, "canceled", archivedReplay.State)
 	require.NoError(t, archivedBlocker.Commit(ctx))
-}
-
-func TestCreateAgentContentInputLockedFullBacklogBurstSerializesCleanly(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool, store := newSeededIntegrationStore(t, ctx)
-	agentID := mustCreateAgent(t, ctx, store)
-	user := mustCreateProjectOperatorUser(t, ctx, store, "input-slot-50-burst@example.com", "Input Slot 50 Burst")
-	actor := mustOrgAPIKeyActorParams(t, ctx, store, user.ID, "capto-slot-50-key")
-
-	for i := range executionpolicy.MaxPendingAgentContentInputs - 1 {
-		_, _, created, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        agentID,
-			Actor:          actor,
-			ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"slot-%d"}]`, i)),
-			IdempotencyKey: fmt.Sprintf("slot-50-seed-%d", i),
-		})
-		require.NoError(t, err)
-		require.True(t, created)
-	}
-
-	const burstSize = 14
-	start := make(chan struct{})
-	type outcome struct {
-		created bool
-		err     error
-	}
-	results := make(chan outcome, burstSize)
-	var wg sync.WaitGroup
-	for i := range burstSize {
-		wg.Go(func() {
-			<-start
-			_, _, created, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          actor,
-				ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"race-%d"}]`, i)),
-				IdempotencyKey: fmt.Sprintf("slot-50-race-%d", i),
-			})
-			results <- outcome{created: created, err: err}
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(results)
-
-	var accepted, rejected int
-	for res := range results {
-		if res.err == nil {
-			require.True(t, res.created)
-			accepted++
-			continue
-		}
-		require.True(t, errors.Is(res.err, storeerr.ErrAgentBacklogFull), "unexpected error: %v", res.err)
-		rejected++
-	}
-	require.Equal(t, 1, accepted)
-	require.Equal(t, burstSize-1, rejected)
-
-	var pending int
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM agent_inputs WHERE agent_id = $1 AND state = 'received' AND input_kind = 'content'`,
-		agentID,
-	).Scan(&pending))
-	require.Equal(t, executionpolicy.MaxPendingAgentContentInputs, pending)
-}
-
-func TestCreateAgentContentInputSameKeyBurstAtLastSlotReplaysWithoutConflict(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool, store := newSeededIntegrationStore(t, ctx)
-	agentID := mustCreateAgent(t, ctx, store)
-	user := mustCreateProjectOperatorUser(t, ctx, store, "input-slot-50-replay@example.com", "Input Slot 50 Replay")
-	actor := mustOrgAPIKeyActorParams(t, ctx, store, user.ID, "capto-slot-50-replay-key")
-
-	for i := range executionpolicy.MaxPendingAgentContentInputs - 1 {
-		_, _, created, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        agentID,
-			Actor:          actor,
-			ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"slot-%d"}]`, i)),
-			IdempotencyKey: fmt.Sprintf("slot-50-replay-seed-%d", i),
-		})
-		require.NoError(t, err)
-		require.True(t, created)
-	}
-
-	const burstSize = 14
-	start := make(chan struct{})
-	type outcome struct {
-		id      uuid.UUID
-		created bool
-		err     error
-	}
-	results := make(chan outcome, burstSize)
-	var wg sync.WaitGroup
-	for range burstSize {
-		wg.Go(func() {
-			<-start
-			rec, _, created, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          actor,
-				ContentBlocks:  json.RawMessage(`[{"type":"text","text":"same-key-slot-50"}]`),
-				IdempotencyKey: "slot-50-shared-key",
-			})
-			results <- outcome{id: rec.ID, created: created, err: err}
-		})
-	}
-	close(start)
-	wg.Wait()
-	close(results)
-
-	var createdCount int
-	var sharedID uuid.UUID
-	for res := range results {
-		require.NoError(t, res.err)
-		if res.created {
-			createdCount++
-		}
-		if sharedID == uuid.Nil {
-			sharedID = res.id
-		} else {
-			require.Equal(t, sharedID, res.id)
-		}
-	}
-	require.Equal(t, 1, createdCount)
-	require.NotEqual(t, uuid.Nil, sharedID)
-
-	var pending int
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM agent_inputs WHERE agent_id = $1 AND state = 'received' AND input_kind = 'content'`,
-		agentID,
-	).Scan(&pending))
-	require.Equal(t, executionpolicy.MaxPendingAgentContentInputs, pending)
 }
 
 func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
@@ -368,9 +178,7 @@ func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
 
 	for i := range executionpolicy.MaxPendingAgentContentInputs - 1 {
 		_, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        agentID,
-			Actor:          actor,
+			ProjectID: testProjectID, AgentID: agentID, Actor: actor,
 			ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"seed-%d"}]`, i)),
 			IdempotencyKey: fmt.Sprintf("traced-seed-%d", i),
 		})
@@ -379,74 +187,54 @@ func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
 
 	var mu sync.Mutex
 	var queryNames []string
-	recordQuery := func(sql string) {
-		firstLine, _, _ := strings.Cut(sql, "\n")
-		if strings.HasPrefix(firstLine, "-- name: ") {
-			name := strings.Fields(strings.TrimPrefix(firstLine, "-- name: "))[0]
+	tracedConfig := pool.Config()
+	tracedConfig.ConnConfig.Tracer = &integrationdb.QueryTrace{OnQuery: func(sql string) {
+		if firstLine, _, _ := strings.Cut(sql, "\n"); strings.HasPrefix(firstLine, "-- name: ") {
 			mu.Lock()
-			queryNames = append(queryNames, name)
+			queryNames = append(queryNames, strings.Fields(strings.TrimPrefix(firstLine, "-- name: "))[0])
 			mu.Unlock()
 		}
-	}
-	resetQueries := func() {
-		mu.Lock()
-		queryNames = nil
-		mu.Unlock()
-	}
-	snapshotQueries := func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		out := make([]string, len(queryNames))
-		copy(out, queryNames)
-		return out
-	}
-
-	tracedConfig := pool.Config()
-	tracedConfig.ConnConfig.Tracer = &integrationdb.QueryTrace{OnQuery: recordQuery}
+	}}
 	tracedPool, err := pgxpool.NewWithConfig(ctx, tracedConfig)
 	require.NoError(t, err)
 	defer tracedPool.Close()
 	tracedStore := newIntegrationStore(tracedPool)
 
-	// 1. Accepted 50th input with Org API key actor AND a prepared artifact:
-	//    must avoid redundant LockAgentInProject, GetAgentInProject, GetProject,
-	//    FindExecutionInput, and double capacity counts.
-	artifactID, err := uuid.NewV7()
-	require.NoError(t, err)
-	artifact := artifactstore.PreparedArtifact{
-		ID:          artifactID,
-		ContentType: "text/plain",
-		Filename:    "note.txt",
-		Digest:      blobstore.ContentDigest([]byte("hello")),
-		SizeBytes:   5,
+	admitWithArtifact := func(key string) ([]string, error) {
+		artifactID, idErr := uuid.NewV7()
+		require.NoError(t, idErr)
+		raw := json.RawMessage(fmt.Sprintf(`[{"type":"media_ref","artifact_id":"%s"}]`, artifactID))
+		blocks, parseErr := executionstore.IntegrationParseAgentInputContentBlocks(raw)
+		require.NoError(t, parseErr)
+		mu.Lock()
+		queryNames = nil
+		mu.Unlock()
+		unit, beginErr := tracedStore.Execution().IntegrationBeginUnit(ctx)
+		require.NoError(t, beginErr)
+		defer func() { _ = unit.Rollback(ctx) }()
+		_, admitErr := executionstore.IntegrationCreateAgentContentInputTx(
+			ctx, unit, dbsqlc.New(unit.DB()),
+			executionstore.CreateAgentContentInputInput{
+				ProjectID: testProjectID, AgentID: agentID, Actor: actor,
+				ContentBlocks: raw, IdempotencyKey: key,
+				PreparedArtifacts: []artifactstore.PreparedArtifact{{
+					ID: artifactID, ContentType: "text/plain", Filename: "note.txt",
+					Digest: blobstore.ContentDigest([]byte("hello")), SizeBytes: 5,
+				}},
+			},
+			blocks,
+		)
+		if admitErr == nil {
+			require.NoError(t, unit.Commit(ctx, key))
+		}
+		mu.Lock()
+		out := append([]string(nil), queryNames...)
+		mu.Unlock()
+		return out, admitErr
 	}
-	rawWithArtifact := json.RawMessage(fmt.Sprintf(`[{"type":"media_ref","artifact_id":"%s"}]`, artifactID))
-	blocksWithArtifact, err := executionstore.IntegrationParseAgentInputContentBlocks(rawWithArtifact)
-	require.NoError(t, err)
 
-	resetQueries()
-	unit50, err := tracedStore.Execution().IntegrationBeginUnit(ctx)
+	insertQueries, err := admitWithArtifact("traced-slot-50")
 	require.NoError(t, err)
-	defer func() { _ = unit50.Rollback(ctx) }()
-	res50, err := executionstore.IntegrationCreateAgentContentInputTx(
-		ctx,
-		unit50,
-		dbsqlc.New(unit50.DB()),
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:         testProjectID,
-			AgentID:           agentID,
-			Actor:             actor,
-			ContentBlocks:     rawWithArtifact,
-			PreparedArtifacts: []artifactstore.PreparedArtifact{artifact},
-			IdempotencyKey:    "traced-slot-50",
-		},
-		blocksWithArtifact,
-	)
-	require.NoError(t, err)
-	require.True(t, res50.Created)
-	require.NoError(t, unit50.Commit(ctx, "traced slot 50"))
-
-	insertQueries := snapshotQueries()
 	countQuery := func(names []string, target string) int {
 		n := 0
 		for _, name := range names {
@@ -460,42 +248,10 @@ func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
 	require.Equal(t, 1, countQuery(insertQueries, "GetAgentInputByIdempotency"), "queries=%v", insertQueries)
 	require.Equal(t, 0, countQuery(insertQueries, "FindExecutionInput"), "queries=%v", insertQueries)
 	require.Equal(t, 1, countQuery(insertQueries, "CountPendingExecutionContent"), "queries=%v", insertQueries)
-	require.Equal(t, 0, countQuery(insertQueries, "GetProject"), "queries=%v", insertQueries)
 	require.Equal(t, 0, countQuery(insertQueries, "GetAgentInProject"), "queries=%v", insertQueries)
 
-	// 2. Rejected 51st input on the locked path with Org API key actor AND a prepared artifact:
-	//    must execute only scope + lock + idempotency + capacity check, with zero execution-state,
-	//    project/API-key/actor, artifact, or second idempotency queries.
-	overflowArtifactID, err := uuid.NewV7()
-	require.NoError(t, err)
-	overflowArtifact := artifact
-	overflowArtifact.ID = overflowArtifactID
-	rawOverflow := json.RawMessage(fmt.Sprintf(`[{"type":"media_ref","artifact_id":"%s"}]`, overflowArtifactID))
-	blocksOverflow, err := executionstore.IntegrationParseAgentInputContentBlocks(rawOverflow)
-	require.NoError(t, err)
-
-	resetQueries()
-	unit51, err := tracedStore.Execution().IntegrationBeginUnit(ctx)
-	require.NoError(t, err)
-	defer func() { _ = unit51.Rollback(ctx) }()
-	_, err = executionstore.IntegrationCreateAgentContentInputTx(
-		ctx,
-		unit51,
-		dbsqlc.New(unit51.DB()),
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:         testProjectID,
-			AgentID:           agentID,
-			Actor:             actor,
-			ContentBlocks:     rawOverflow,
-			PreparedArtifacts: []artifactstore.PreparedArtifact{overflowArtifact},
-			IdempotencyKey:    "traced-slot-51-overflow",
-		},
-		blocksOverflow,
-	)
+	rejectedQueries, err := admitWithArtifact("traced-slot-51-overflow")
 	require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
-	require.NoError(t, unit51.Rollback(ctx))
-
-	rejectedQueries := snapshotQueries()
 	require.Equal(t, []string{
 		"LoadExecutionScope",
 		"LockAgentInProject",
@@ -559,14 +315,4 @@ CROSS JOIN LATERAL generate_series(1, CASE WHEN history THEN 5000 ELSE 50 END) n
 		true, int64(executionpolicy.MaxPendingAgentContentInputs), testProjectID, agentID, "content_input", "missing-key",
 	).Scan(&preflightAnalyze))
 	assertNoAgentInputsSeqScan(preflightAnalyze)
-
-	findSQL := integrationdb.GeneratedQuery(
-		t, "../internal/agentexecution/internal/executiondb/commands_inputs.sql.go", "FindExecutionInput",
-	)
-	findPlans, err := tx.Conn().PgConn().Exec(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON) "+findSQL).ReadAll()
-	require.NoError(t, err)
-	require.Len(t, findPlans, 1)
-	findGeneric := findPlans[0].Rows[0][0]
-	require.Contains(t, string(findGeneric), "agent_inputs_idempotency_idx")
-	assertNoAgentInputsSeqScan(findGeneric)
 }

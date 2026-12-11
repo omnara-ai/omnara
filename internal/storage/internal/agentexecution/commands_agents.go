@@ -131,12 +131,9 @@ func (h *Handle) parentEffect(
 	}
 	_, err = executiondb.New().FindExecutionInput(ctx,
 		h.unit.DB(),
-		executiondb.FindExecutionInputParams{
-			ProjectID: parent.route.ProjectID,
-			AgentID:   parent.route.AgentID,
-			Scope:     "subagent_message",
-			Key:       key,
-		})
+		executiondb.FindExecutionInputParams{AgentID: parent.route.AgentID,
+			Scope: storeutil.TextFromEmpty("subagent_message"),
+			Key:   storeutil.TextFromEmpty(key)})
 	if err == nil {
 		return nil
 	}
