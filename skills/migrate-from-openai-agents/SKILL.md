@@ -1,12 +1,13 @@
 ---
 name: migrate-from-openai-agents
-description: Migrate an OpenAI Agents SDK (openai-agents or @openai/agents) or Responses API agent project to Omnara. Use when the user asks to migrate from OpenAI Agents SDK/API to Omnara or run /migrate-from-openai-agents.
+description: Migrate an OpenAI Agents API (/v1/agents/sessions), OpenAI Agents SDK (openai-agents or @openai/agents), or Responses API agent project to Omnara. Use when the user asks to migrate from OpenAI Agents API/SDK to Omnara or run /migrate-from-openai-agents.
 ---
 
-# Migrate from OpenAI Agents SDK to Omnara
+# Migrate from OpenAI Agents (API & SDK) to Omnara
 
-Port an [OpenAI Agents SDK](https://developers.openai.com/api/docs/guides/agents/sdk)
-(`openai-agents` Python or `@openai/agents` TypeScript) or Responses API agent
+Port an [OpenAI Agents API](https://developers.openai.com/api/docs/guides/agents-api/overview)
+(`/v1/agents/sessions`), [OpenAI Agents SDK](https://developers.openai.com/api/docs/guides/agents/sdk)
+(`openai-agents` Python or `@openai/agents` TypeScript), or Responses API agent
 project to Omnara: move agent definitions, durable conversation state, approvals,
 MCP servers, skills, and sandboxes onto Omnara while keeping business-logic tools
 and guardrails in your codebase. Leave original files intact until the user
@@ -66,18 +67,17 @@ npx omnara grant pools list --json
 
 ## 2. Inventory the OpenAI Agents project
 
-Search for `agents` (`openai-agents`), `@openai/agents`, and Responses API
-(`responses.create`, `previous_response_id`, `conversations`) imports and
-inspect:
+Search for OpenAI Agents API (`beta.agents`, `/v1/agents/sessions`, `OpenAI-Beta: agents=v1`, `codex exec-server`), Agents SDK (`openai-agents`, `@openai/agents`), and Responses API (`responses.create`, `previous_response_id`, `conversations`) usage and inspect:
 
-- `Agent` definitions (`name`, `instructions` / dynamic instruction functions, `model`, `model_settings`, `output_type`)
-- Function tools (`@function_tool` / `tool(...)`, `needs_approval`, `is_enabled`, `input_guardrails` / `output_guardrails`)
-- Hosted & local built-in tools (`WebSearchTool`, `FileSearchTool`, `CodeInterpreterTool`, `ShellTool` hosted vs restricted local, `ApplyPatchTool`, `ComputerTool`, container `skills` / `domain_secrets`)
-- MCP connections (`HostedMCPTool`, `MCPServerStreamableHttp`, legacy `MCPServerSse`, `MCPServerStdio`, tool allowlists/filters, `require_approval`)
-- Multi-agent orchestration (`agent.as_tool(...)` vs `handoffs` / `handoff(...)`, `input_filter`)
+- Saved agents & definitions (`beta.agents.create`, `Agent(...)`, `instructions` / dynamic instruction functions, `model`, `model_settings`, `reasoning`, `prompt_cache_options`, `text.format` / `output_type`)
+- Function tools (`type: "function"` / `required_actions` / `agent.session.input.tool_result`, `@function_tool` / `tool(...)`, `needs_approval`, `is_enabled`, `review: "auto_review"`)
+- Hosted & local built-in tools (`web_search`, `programmatic_tool_calling`, `tool_search` / `defer_loading`, `FileSearchTool`, `CodeInterpreterTool`, `ShellTool`, `ApplyPatchTool`, `computer_use` / `ComputerTool`, plugins / `capability_directories` / container `skills`)
+- Environments & sandboxes (`environment.type: none | openai_hosted | self_hosted`, `environment_template_id`, `codex exec-server`, `SandboxAgent` / `Manifest`, `environment.files`, `/workspace/outputs` artifacts)
+- Vaults & MCP connections (`vault_ids`, `static_bearer`, `mcp_oauth`, `environment_variable` / `domain_secrets`, `type: "mcp"` with `connection_origin: service | environment` or `stdio`, `HostedMCPTool`, `MCPServerStreamableHttp`, legacy `MCPServerSse`, `MCPServerStdio`, `allowed_tools` / filters, `require_approval`)
+- Multi-agent orchestration (`multi_agent`, `agent.as_tool(...)` vs `handoffs` / `handoff(...)`, `input_filter`)
 - Guardrails (`input_guardrails`, `output_guardrails`, `tool_guardrails`, `run_in_parallel`)
-- State & sessions (`SQLiteSession`, `MemorySession`, `conversation_id`, `previous_response_id`, `to_input_list()`, `RunContextWrapper`, `RunState` interruption resume)
-- Call sites (`Runner.run`, `Runner.run_sync`, `Runner.run_streamed`, `run(...)`, `withTrace` / `trace()`)
+- State, memory, schedules & webhooks (`sessions`, `memory_stores`, `history_stores`, `automations`, `agent.session.*` webhooks, `SQLiteSession`, `MemorySession`, `conversation_id`, `previous_response_id`, `to_input_list()`, `RunContextWrapper`, `RunState` interruption resume)
+- Call sites (`beta.agents.sessions.*`, `Runner.run`, `Runner.run_sync`, `Runner.run_streamed`, `run(...)`, `withTrace` / `trace()`, session budgets)
 
 ## 3. Confirm decisions
 
@@ -108,26 +108,32 @@ defaults, then wait for the reply:
 
 ## 4. Mapping reference
 
-| OpenAI Agents SDK | Omnara |
+| OpenAI Agents (API & SDK) | Omnara |
 | --- | --- |
-| `Agent(...)` | `agent.yaml` + profile (`aprf_…`). Put only trusted system rules in `instruction:`; never promote untrusted user/tenant text into `instruction:`. |
-| `Runner.run()` / `run()` / `run_streamed()` | Verify `(conversationId, userId)` ownership, call `sdk.createAgent` once per conversation without `initial_input`, persist `conversationId -> agentID` first, send every message via `sdk.createAgentInput` (`Idempotency-Key: msg:${messageId}`), capture `agent_input.id`, correlate the matching `agent_input` event on `openAgentEventStream` with a request deadline/signal to learn `turn_id` (optionally resuming from `after_sequence`; replay same-key submission if unadmitted to detect backlog cancellation), and render/stop only for that `turn_id` (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`). |
-| `@function_tool` / `tool(...)` | `tools.<name>: { type: custom, description, input_schema }` (JSON Schema from Pydantic/Zod) + `createCustomToolWorker` (or REST polling/webhooks). Authorize every action from the trusted `agentID`, never from a model-supplied ID alone. |
-| `needs_approval` / `RunState` interruptions | `permission.mode: always_ask` (map callable predicates to `always_ask` or handler-side checks); list open approvals with `sdk.listAgentInteractions` (passing `include_subagents: true` when using subagents) and resolve each via `sdk.resolveAgentInteraction` against that interaction's `agent_id`. |
-| `HostedMCPTool`, `MCPServerStreamableHttp` | `mcp.<server>` (`a-z0-9-`, no underscores; defaults to `always_ask`) + secret (`bearer`, `oauth`, `sigv4`). Translate static MCP allowlists/filters to `default_enabled: false` + explicit `tools.<name>.enabled: true` (dynamic filters need an authorized wrapper). |
-| `MCPServerStdio`, legacy `MCPServerSse` | Omnara's MCP client uses Streamable HTTP (`POST` JSON-RPC) and does not support legacy GET-SSE (`/sse`). Put `stdio` and legacy GET-SSE servers behind a Streamable HTTP endpoint/adapter, convert to custom tools, or run `stdio` on an attached machine. |
-| `WebSearchTool` / `webSearchTool` | Explicit `web_search: {}` (+ `web_fetch: {}` if fetching pages) |
-| `CodeInterpreterTool`, unrestricted `ShellTool` | `machine_sources` (auto-adds `run_command`, process/machine/storage tools). Flag that `secret_env_overlay` exposes env vars to sandbox processes (unlike egress-proxy `domain_secrets`); keep credentials off machines via worker-side MCP auth or backend custom tools. |
+| Saved agent (`/v1/agents`), `Agent(...)` | `agent.yaml` + profile (`aprf_…`). Put only trusted system rules in `instruction:`; never promote untrusted user/tenant text into `instruction:`. Map `prompt_cache_options.ttl` to `model.cache_retention` (`none` / `short` / `long`). |
+| `sessions.create` / `events.create` / `events.stream`, `Runner.run()` / `run()` / `run_streamed()` | Verify `(conversationId, userId)` ownership, call `sdk.createAgent` once per conversation without `initial_input` (`Idempotency-Key` supported), persist `conversationId -> agentID` first, send every message via `sdk.createAgentInput` (`delivery_mode: queued \| steering`, `Idempotency-Key: msg:${messageId}`), capture `agent_input.id`, correlate the matching `agent_input` event on `openAgentEventStream` with a request deadline/signal to learn `turn_id` (resumes via `Last-Event-ID` / `after_sequence`; replay same-key submission if unadmitted to detect backlog cancellation), and render/stop only for that `turn_id` (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`). Map `input.cancel` to `POST /agents/{id}/cancel`, session deletion to `POST /agents/{id}/archive`, and partial session updates to `POST /agents/{id}/config`. |
+| `type: "function"` (`required_actions` / `input.tool_result`), `@function_tool` / `tool(...)` | `tools.<name>: { type: custom, description, input_schema }` (JSON Schema from parameters/Pydantic/Zod) + `createCustomToolWorker` (or REST polling/webhooks). Authorize every action from the trusted `agentID`, never from a model-supplied ID alone. |
+| `review: "auto_review" \| "none"`, `needs_approval` / `RunState` interruptions | `permission.mode: always_ask` (map callable predicates to `always_ask` or handler-side checks); list open approvals with `sdk.listAgentInteractions` (passing `include_subagents: true` when using subagents) and resolve each via `sdk.resolveAgentInteraction` against that interaction's `agent_id`. |
+| `type: "mcp"` (`connection_origin: "service"`), `vault_ids` (`static_bearer`, `mcp_oauth`), `HostedMCPTool`, `MCPServerStreamableHttp` | `mcp.<server>` (`a-z0-9-`, no underscores; defaults to `always_ask`) + secret (`bearer`, `oauth`, `sigv4`, built-in OAuth flow). Translate `allowed_tools` / static MCP allowlists to `default_enabled: false` + explicit `tools.<name>.enabled: true` (dynamic filters need an authorized wrapper). |
+| `type: "mcp"` (`stdio` / `connection_origin: "environment"`), `MCPServerStdio`, legacy `MCPServerSse` | Omnara's MCP client uses Streamable HTTP (`POST` JSON-RPC) and does not support legacy GET-SSE (`/sse`). Put `stdio`, environment-origin, and legacy GET-SSE servers behind a Streamable HTTP endpoint/adapter, convert to custom tools, or invoke via `run_command` on an attached machine. |
+| `web_search` / `WebSearchTool` / `webSearchTool` | Explicit `web_search: {}` (+ `web_fetch: {}` if fetching pages) |
+| `programmatic_tool_calling` | `code_mode: { enabled: true }` (commands invoke tools via `omnarad call <tool> '<json>'`) |
+| `tool_search` + `defer_loading: true` | `deferred: true` on tools or MCP servers (implicitly enables `tool_search`) |
+| `environment.type: "openai_hosted"` / templates, `CodeInterpreterTool`, unrestricted `ShellTool`, `SandboxAgent` | `machine_sources` with machine pool (`default-pool` or custom provider; auto-adds `run_command`, process/machine/storage tools). Flag that `secret_env_overlay` exposes env vars to sandbox processes (unlike egress-proxy vault `environment_variable` / `domain_secrets`); keep credentials off machines via worker-side MCP auth or backend custom tools. |
+| `environment.type: "self_hosted"` (`codex exec-server`), `UnixLocalSandboxClient` | BYO machine (`omnara machines create-local` / `omnarad` daemon) referenced by `machine_name:` — eliminates per-session executor commands and `environment_connection` webhooks. |
 | Constrained `ApplyPatchTool` / restricted local `ShellTool` | Keep as `type: custom` tools—do not widen to `machine_sources` / unrestricted `run_command` unless full shell authority matches the source. |
-| Container `skills` | `omnara skills create` → `skills: [skl_…]` |
-| `FileSearchTool` (vector stores) | Custom tool / MCP server querying your vector store, or `memory_stores:` + `storage_search` (shared only; use custom tools or per-user/per-tenant `config_source` matching the original scope for private data) |
+| Plugins (`.codex-plugin`, `.mcp.json`, `SKILL.md`), `capability_directories`, container `skills` | Move `.mcp.json` servers to `mcp:` and upload skill folders via `omnara skills create` → `skills: [skl_…]`. |
+| `memory_stores` (`expected_revision`), `history_stores`, `FileSearchTool` | `memory_stores:` + `storage_*` (`expected_digest` for optimistic updates) for shared notes/docs. Omnara has no built-in cross-session `history_stores` tool—persist summaries in a memory store or back conversation/vector search with a custom/MCP tool (use custom tools or per-user/per-tenant `config_source` for private data). |
+| `environment.files` & `/workspace/outputs` artifacts | Attach input files inline on `POST /inputs` (agent copies with `storage_download`); instruct the agent to publish output files from any machine (pool or BYO) with `storage_upload` to `/artifacts` and download via `GET /agents/{id}/artifacts/{artifactID}/content`. |
 | `Sessions`, `conversation_id`, `previous_response_id` | Durable agent timeline (`agt_…`) + automatic compaction (`context_checkpoint`) |
-| `agent.as_tool(...)` | Async background delegation via `subagents.<key>: { type: profile, profile }` (completion reports arrive as steering inputs in a new turn). Use app-side orchestration or a `{ outcome: 'deferred' }` custom tool when the parent turn requires a synchronous return value. |
+| `multi_agent`, `agent.as_tool(...)` | Async background delegation via `subagents.<key>: { type: profile \| self, ... }` (completion reports arrive as steering inputs in a new turn; subagents support custom tools too). Use app-side orchestration or a `{ outcome: 'deferred' }` custom tool when the parent turn requires a synchronous return value. |
 | `handoffs` (`input_filter`) | Default to app-side routing to a fresh isolated agent (passing only filtered input) whenever per-customer isolation or `input_filter` applies. Never use profile-level peer `agents:` (`agent_profile_ids`) in multi-tenant projects. Only allow explicit same-conversation peer `agent_ids`, or same-principal `POST /agents/{id}/config` when full history is allowed (never swap per-user secrets mid-conversation on a shared agent). |
 | `input_guardrails` / `output_guardrails` / `tool_guardrails` | Run blocking `input_guardrails` before `createAgentInput` and `tool_guardrails` inside custom tool handlers. For blocking `output_guardrails`, buffer the turn instead of streaming raw `text_delta` frames to end users and validate the final `model_output` before display (note Omnara's timeline still records raw `model_output`). |
 | `RunContextWrapper` / `context` | Persist `conversationId -> (userId, agentID)` in your app DB; authorize tools from `agentID`, and pass `actor` (requires an org API key, not a personal token) for attribution only. |
-| `output_type` (structured output) | Validate final `model_output` text against your schema, or define a custom tool whose `input_schema` captures the structured payload. |
-| Tracing (`withTrace`, `trace()`) | Project `POST /otel-exporters` + `traceparent` header |
+| `agent.text.format: json_schema` / `output_type` | Validate final `model_output` text against your schema, or define a custom tool whose `input_schema` captures the structured payload. |
+| Automations (`/v1/agents/automations`) & `automations` tool | Cron triggers (`POST /cron-triggers` targeting `profile` or `agent`), one-time scheduled inputs (`scheduled_for`), and built-in scheduling tools (`create_scheduled_message`, `list_scheduled_messages`, `delete_scheduled_message`, `get_current_time`). |
+| Session webhooks (`agent.session.*`) | Project/profile/agent `POST /event-webhooks` (Standard Webhooks verified with `verifyEventWebhook` / `zEventWebhookPayload`). |
+| Tracing (`withTrace`, `trace()`, OTLP export) & session budgets | `GET /agents/{id}/turns/{turnID}/trace`, project `POST /otel-exporters` + `traceparent` header, and `POST /orgs/{orgID}/budgets`. |
 
 ## 5. Provision resources & port code
 

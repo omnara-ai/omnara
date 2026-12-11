@@ -75,17 +75,18 @@
             "pages": [
               "introduction",
               "quickstart",
-              "concepts"
-            ]
-          },
-          {
-            "group": "Migrate",
-            "pages": [
-              "migrate/eve",
-              "migrate/mastra",
-              "migrate/claude-managed-agents",
-              "migrate/openai-agents",
-              "migrate/google-adk"
+              "concepts",
+              {
+                "group": "Migrate",
+                "icon": "arrow-right-arrow-left",
+                "pages": [
+                  "migrate/eve",
+                  "migrate/mastra",
+                  "migrate/claude-managed-agents",
+                  "migrate/openai-agents",
+                  "migrate/google-adk"
+                ]
+              }
             ]
           },
           {
@@ -95,6 +96,7 @@
               "examples/in-app-guide",
               {
                 "group": "GTM agents",
+                "icon": "bullhorn",
                 "pages": [
                   "examples/x-signal-agent",
                   "examples/reddit-signal-agent",
@@ -104,6 +106,7 @@
               },
               {
                 "group": "Engineering",
+                "icon": "code",
                 "pages": [
                   "examples/sre-agent",
                   "examples/slack-coding-agent",
@@ -115,6 +118,7 @@
               },
               {
                 "group": "Operations",
+                "icon": "gears",
                 "pages": [
                   "examples/browser-agent",
                   "examples/email-agent"
