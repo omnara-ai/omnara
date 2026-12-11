@@ -245,8 +245,8 @@ func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
 		return n
 	}
 	require.Equal(t, 1, countQuery(insertQueries, "LockAgentInProject"), "queries=%v", insertQueries)
-	require.Equal(t, 1, countQuery(insertQueries, "GetAgentInputByIdempotency"), "queries=%v", insertQueries)
-	require.Equal(t, 0, countQuery(insertQueries, "FindExecutionInput"), "queries=%v", insertQueries)
+	require.Equal(t, 1, countQuery(insertQueries, "FindExecutionInput"), "queries=%v", insertQueries)
+	require.Equal(t, 0, countQuery(insertQueries, "GetAgentInputByIdempotency"), "queries=%v", insertQueries)
 	require.Equal(t, 1, countQuery(insertQueries, "CountPendingExecutionContent"), "queries=%v", insertQueries)
 	require.Equal(t, 0, countQuery(insertQueries, "GetAgentInProject"), "queries=%v", insertQueries)
 
@@ -255,7 +255,7 @@ func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
 	require.Equal(t, []string{
 		"LoadExecutionScope",
 		"LockAgentInProject",
-		"GetAgentInputByIdempotency",
+		"FindExecutionInput",
 		"CountPendingExecutionContent",
 	}, rejectedQueries)
 }

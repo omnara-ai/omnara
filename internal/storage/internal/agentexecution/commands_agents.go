@@ -129,16 +129,12 @@ func (h *Handle) parentEffect(
 	if snapshot.View.State == AgentArchived {
 		return nil
 	}
-	_, err = executiondb.New().FindExecutionInput(ctx,
-		h.unit.DB(),
-		executiondb.FindExecutionInputParams{AgentID: parent.route.AgentID,
-			Scope: storeutil.TextFromEmpty("subagent_message"),
-			Key:   storeutil.TextFromEmpty(key)})
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	_, found, idemProof, err := parent.FindContentInput(ctx, "subagent_message", key)
+	if err != nil {
 		return err
+	}
+	if found {
+		return nil
 	}
 	principal, err := publicid.Encode(publicid.KindAgent, h.route.AgentID)
 	if err != nil {
@@ -211,16 +207,16 @@ func (h *Handle) parentEffect(
 	_, err = parent.ReceiveContent(
 		ctx,
 		ReceiveContentInput{
-			capacityExempt:       true,
-			SkipIdempotencyCheck: true,
-			ActorID:              actorID,
-			DeliveryMode:         "steering",
-			IdempotencyScope:     "subagent_message",
-			IdempotencyKey:       key,
-			Metadata:             data,
-			Content:              []Content{{Kind: "text", Text: body}},
-			SourceLinkKind:       sourceLinkKind,
-			SourceModelOutputID:  sourceModelOutputID,
+			capacityExempt:      true,
+			Idempotency:         idemProof,
+			ActorID:             actorID,
+			DeliveryMode:        "steering",
+			IdempotencyScope:    "subagent_message",
+			IdempotencyKey:      key,
+			Metadata:            data,
+			Content:             []Content{{Kind: "text", Text: body}},
+			SourceLinkKind:      sourceLinkKind,
+			SourceModelOutputID: sourceModelOutputID,
 		},
 	)
 	return err

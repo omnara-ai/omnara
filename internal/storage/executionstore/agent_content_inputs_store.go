@@ -68,7 +68,10 @@ func (s *Store) CreateAgentContentInput(
 		return AgentInputRecord{}, nil, false, err
 	}
 	if preflight.ExistingInputID != nil {
-		return s.loadReplayedAgentContentInput(ctx, input.ProjectID, input.AgentID, *preflight.ExistingInputID)
+		rec, blocks, err := loadReplayedAgentContentInput(
+			ctx, s.q, input.ProjectID, input.AgentID, *preflight.ExistingInputID,
+		)
+		return rec, blocks, false, err
 	}
 	if !input.CronTriggered && input.SourceScheduledFor == nil {
 		if preflight.State == string(AgentStateArchived) {
@@ -175,39 +178,29 @@ func admitAgentContentInputTx(
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
 	}
-	tx := unit.DB()
 	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
 	if err != nil {
 		return createAgentContentInputTxResult{}, fmt.Errorf("lock agent for content input: %w", err)
 	}
+	var idemProof *agentexecution.ContentIdempotency
 	if input.IdempotencyKey != "" {
-		existingInput, found, err := loadAgentInputByIdempotencyMaybeTx(
-			ctx,
-			tx,
-			input.ProjectID,
-			input.AgentID,
-			input.IdempotencyScope,
-			input.IdempotencyKey,
-		)
+		existingID, found, proof, err := h.FindContentInput(ctx, input.IdempotencyScope, input.IdempotencyKey)
 		if err != nil {
 			return createAgentContentInputTxResult{}, err
 		}
 		if found {
-			existingContentBlocksByInput, err := agentInputContentBlocks(
-				ctx,
-				qtx,
-				existingInput.ProjectID,
-				existingInput.AgentID,
-				[]uuid.UUID{existingInput.ID},
+			existingInput, existingBlocks, err := loadReplayedAgentContentInput(
+				ctx, qtx, input.ProjectID, input.AgentID, existingID,
 			)
 			if err != nil {
 				return createAgentContentInputTxResult{}, err
 			}
 			return createAgentContentInputTxResult{
 				agentInput:    existingInput,
-				contentBlocks: existingContentBlocksByInput[existingInput.ID],
+				contentBlocks: existingBlocks,
 			}, nil
 		}
+		idemProof = proof
 	}
 	if input.CronTriggered {
 		if err := requireCronTriggerWorkAllowedTx(ctx, qtx, dbsqlc.CronTriggerManagedWorkDeniedParams{
@@ -238,36 +231,37 @@ func admitAgentContentInputTx(
 	if state == agentexecution.AgentArchived {
 		return createAgentContentInputTxResult{}, fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
 	}
-	return createAgentContentInputTx(ctx, unit, qtx, input, contentBlocks, true)
+	return createAgentContentInputTx(ctx, unit, qtx, input, contentBlocks, idemProof)
 }
 
-func (s *Store) loadReplayedAgentContentInput(
+func loadReplayedAgentContentInput(
 	ctx context.Context,
+	q *dbsqlc.Queries,
 	projectID, agentID, inputID uuid.UUID,
-) (AgentInputRecord, json.RawMessage, bool, error) {
-	row, err := s.q.GetAgentInput(ctx, dbsqlc.GetAgentInputParams{
+) (AgentInputRecord, json.RawMessage, error) {
+	row, err := q.GetAgentInput(ctx, dbsqlc.GetAgentInputParams{
 		ProjectID: projectID,
 		AgentID:   agentID,
 		ID:        inputID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentInputRecord{}, nil, false, storeerr.ErrNotFound
+		return AgentInputRecord{}, nil, storeerr.ErrNotFound
 	}
 	if err != nil {
-		return AgentInputRecord{}, nil, false, fmt.Errorf("load replayed agent input: %w", err)
+		return AgentInputRecord{}, nil, fmt.Errorf("load replayed agent input: %w", err)
 	}
 	existingInput := agentInputRecordFromGetSQLC(row)
 	contentBlocksByInput, err := agentInputContentBlocks(
 		ctx,
-		s.q,
+		q,
 		existingInput.ProjectID,
 		existingInput.AgentID,
 		[]uuid.UUID{existingInput.ID},
 	)
 	if err != nil {
-		return AgentInputRecord{}, nil, false, err
+		return AgentInputRecord{}, nil, err
 	}
-	return existingInput, contentBlocksByInput[existingInput.ID], false, nil
+	return existingInput, contentBlocksByInput[existingInput.ID], nil
 }
 
 func createAgentContentInputTx(
@@ -276,7 +270,7 @@ func createAgentContentInputTx(
 	qtx *dbsqlc.Queries,
 	input CreateAgentContentInputInput,
 	contentBlocks []CreateContentBlockInput,
-	idempotencyChecked bool,
+	idemProof *agentexecution.ContentIdempotency,
 ) (createAgentContentInputTxResult, error) {
 	if input.IntegrationTargetID != uuid.Nil {
 		target, err := qtx.GetInteractionDestinationTarget(ctx, dbsqlc.GetInteractionDestinationTargetParams{
@@ -297,9 +291,9 @@ func createAgentContentInputTx(
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
 	}
-	capacityChecked := false
+	var capProof *agentexecution.ContentCapacity
 	stateVerified := false
-	if idempotencyChecked || input.IdempotencyKey == "" {
+	if idemProof != nil || input.IdempotencyKey == "" {
 		state, err := h.AgentState(ctx)
 		if err != nil {
 			return createAgentContentInputTxResult{}, err
@@ -319,10 +313,10 @@ func createAgentContentInputTx(
 		if err := agentexecution.ValidateObjectJSON(input.Metadata); err != nil {
 			return createAgentContentInputTxResult{}, err
 		}
-		if err := h.CheckContentCapacity(ctx, input.SourceScheduledFor != nil); err != nil {
+		capProof, err = h.CheckContentCapacity(ctx, input.SourceScheduledFor != nil)
+		if err != nil {
 			return createAgentContentInputTxResult{}, err
 		}
-		capacityChecked = true
 	}
 	actorID, err := resolveActorTx(
 		ctx,
@@ -351,9 +345,9 @@ func createAgentContentInputTx(
 		return createAgentContentInputTxResult{}, err
 	}
 	received, err := h.ReceiveContent(ctx, agentexecution.ReceiveContentInput{
-		SkipIdempotencyCheck: idempotencyChecked,
-		SkipCapacityCheck:    capacityChecked,
-		ActorID:              actorID, IntegrationTargetID: input.IntegrationTargetID,
+		Idempotency: idemProof,
+		Capacity:    capProof,
+		ActorID:     actorID, IntegrationTargetID: input.IntegrationTargetID,
 		DeliveryMode: string(input.DeliveryMode), IdempotencyScope: input.IdempotencyScope,
 		IdempotencyKey: input.IdempotencyKey, Metadata: input.Metadata, Content: parts,
 		SourceScheduledFor: input.SourceScheduledFor,

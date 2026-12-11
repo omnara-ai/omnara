@@ -92,10 +92,8 @@ func (s *Store) admitOriginContentTx(
 	input CreateAgentContentInputInput,
 	blocks []CreateContentBlockInput,
 	artifacts []artifactstore.PreparedArtifact,
-	idempotencyChecked bool,
 ) (InboxInputResult, error) {
 	tx := unit.DB()
-	checkedScope := input.IdempotencyScope
 	input, integration, err := s.resolveInputOriginTx(ctx, tx, input)
 	if err != nil {
 		return InboxInputResult{}, err
@@ -112,8 +110,7 @@ func (s *Store) admitOriginContentTx(
 	}
 	input.IntegrationTargetID = target.ID
 	input.PreparedArtifacts = artifacts
-	verifiedIdempotency := idempotencyChecked && checkedScope != "" && checkedScope == input.IdempotencyScope
-	created, err := createAgentContentInputTx(ctx, unit, dbsqlc.New(tx), input, blocks, verifiedIdempotency)
+	created, err := createAgentContentInputTx(ctx, unit, dbsqlc.New(tx), input, blocks, nil)
 	if err != nil {
 		return InboxInputResult{}, err
 	}

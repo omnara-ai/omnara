@@ -16,6 +16,7 @@ type Handle struct {
 	mutation        *executionMutation
 	identity        *dbsqlc.LockAgentInProjectRow
 	lockedRuntimeID uuid.UUID
+	inputVersion    uint64
 }
 
 func (u *Unit) Agent(route AgentRoute) (*Handle, error) {

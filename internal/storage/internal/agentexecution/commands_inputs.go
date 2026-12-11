@@ -14,21 +14,41 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
+// ContentIdempotency is a single-use proof from Handle.FindContentInput that no
+// input exists yet for (handle, scope, key) at the handle's current inputVersion.
+type ContentIdempotency struct {
+	handle  *Handle
+	version uint64
+	scope   string
+	key     string
+	used    bool
+}
+
+// ContentCapacity is a single-use proof from Handle.CheckContentCapacity that
+// the agent has backlog capacity for the checked delivery class at the handle's
+// current inputVersion.
+type ContentCapacity struct {
+	handle    *Handle
+	version   uint64
+	scheduled bool
+	used      bool
+}
+
 type ReceiveContentInput struct {
-	capacityExempt       bool
-	SkipIdempotencyCheck bool
-	SkipCapacityCheck    bool
-	ActorID              uuid.UUID
-	IntegrationTargetID  uuid.UUID
-	DeliveryMode         string
-	IdempotencyScope     string
-	IdempotencyKey       string
-	Metadata             json.RawMessage
-	Content              []Content
-	SourceScheduledFor   *time.Time
-	SourceLinkKind       string
-	SourceToolCallID     uuid.UUID
-	SourceModelOutputID  uuid.UUID
+	capacityExempt      bool
+	Idempotency         *ContentIdempotency
+	Capacity            *ContentCapacity
+	ActorID             uuid.UUID
+	IntegrationTargetID uuid.UUID
+	DeliveryMode        string
+	IdempotencyScope    string
+	IdempotencyKey      string
+	Metadata            json.RawMessage
+	Content             []Content
+	SourceScheduledFor  *time.Time
+	SourceLinkKind      string
+	SourceToolCallID    uuid.UUID
+	SourceModelOutputID uuid.UUID
 	// TraceParent is the normalized W3C traceparent of the request that sent
 	// the input.
 	TraceParent string
@@ -50,11 +70,69 @@ type InputAdmission struct {
 	Inputs []AdmittedContent
 }
 
-func (h *Handle) CheckContentCapacity(ctx context.Context, scheduled bool) error {
+func (h *Handle) FindContentInput(
+	ctx context.Context,
+	scope, key string,
+) (uuid.UUID, bool, *ContentIdempotency, error) {
 	if _, err := h.Route(); err != nil {
-		return err
+		return uuid.Nil, false, nil, err
 	}
-	return h.checkContentCapacity(ctx, scheduled)
+	if key == "" {
+		return uuid.Nil, false, nil, nil
+	}
+	if scope == "" {
+		return uuid.Nil, false, nil, errors.New("input idempotency key requires a scope")
+	}
+	id, err := executiondb.New().FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
+		ProjectID: h.route.ProjectID,
+		AgentID:   h.route.AgentID,
+		Scope:     scope,
+		Key:       key,
+	})
+	if err == nil {
+		return id, true, nil, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil, err
+	}
+	return uuid.Nil, false, &ContentIdempotency{
+		handle:  h,
+		version: h.inputVersion,
+		scope:   scope,
+		key:     key,
+	}, nil
+}
+
+func (h *Handle) CheckContentCapacity(ctx context.Context, scheduled bool) (*ContentCapacity, error) {
+	if _, err := h.Route(); err != nil {
+		return nil, err
+	}
+	if err := h.checkContentCapacity(ctx, scheduled); err != nil {
+		return nil, err
+	}
+	return &ContentCapacity{
+		handle:    h,
+		version:   h.inputVersion,
+		scheduled: scheduled,
+	}, nil
+}
+
+func (h *Handle) consumeIdempotencyProof(proof *ContentIdempotency, scope, key string) bool {
+	if proof == nil || proof.used || proof.handle != h || proof.version != h.inputVersion ||
+		proof.scope != scope || proof.key != key {
+		return false
+	}
+	proof.used = true
+	return true
+}
+
+func (h *Handle) consumeCapacityProof(proof *ContentCapacity, scheduled bool) bool {
+	if proof == nil || proof.used || proof.handle != h || proof.version != h.inputVersion ||
+		proof.scheduled != scheduled {
+		return false
+	}
+	proof.used = true
+	return true
 }
 
 func (h *Handle) checkContentCapacity(ctx context.Context, scheduled bool) error {
@@ -102,10 +180,12 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 			if input.IdempotencyScope == "" {
 				return ReceivedContent{}, errors.New("input idempotency key requires a scope")
 			}
-			if !input.SkipIdempotencyCheck {
+			if !h.consumeIdempotencyProof(input.Idempotency, input.IdempotencyScope, input.IdempotencyKey) {
 				id, err := q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
-					AgentID: h.route.AgentID,
-					Scope:   storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
+					ProjectID: h.route.ProjectID,
+					AgentID:   h.route.AgentID,
+					Scope:     input.IdempotencyScope,
+					Key:       input.IdempotencyKey,
 				})
 				if err == nil {
 					return ReceivedContent{ID: id}, nil
@@ -127,8 +207,9 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 		if err != nil {
 			return ReceivedContent{}, err
 		}
-		if !input.SkipCapacityCheck && (input.SourceScheduledFor != nil || !input.capacityExempt) {
-			if err := h.checkContentCapacity(ctx, input.SourceScheduledFor != nil); err != nil {
+		scheduled := input.SourceScheduledFor != nil
+		if (scheduled || !input.capacityExempt) && !h.consumeCapacityProof(input.Capacity, scheduled) {
+			if err := h.checkContentCapacity(ctx, scheduled); err != nil {
 				return ReceivedContent{}, err
 			}
 		}
@@ -146,6 +227,7 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 		if err != nil {
 			return ReceivedContent{}, err
 		}
+		h.inputVersion++
 		if err = h.writeContent(ctx, "agent_input", row.ID, input.Content); err != nil {
 			return ReceivedContent{}, err
 		}
@@ -179,6 +261,7 @@ func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (boo
 		if err != nil {
 			return false, err
 		}
+		h.inputVersion++
 		if m.loaded == nil {
 			m.changed()
 			return true, nil
