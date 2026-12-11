@@ -31,11 +31,20 @@ function fitInside(box: DOMRect, container: DOMRect) {
   )
 }
 
-function cornerRadius(element: HTMLElement, box: DOMRect) {
-  const radius = getComputedStyle(element).borderTopLeftRadius
+function cornerRadius(radius: string, box: DOMRect) {
   if (radius.endsWith('%')) return radius
   const pixels = Math.min(parseFloat(radius), box.width / 2, box.height / 2)
   return `${String((100 * pixels) / box.width)}% / ${String((100 * pixels) / box.height)}%`
+}
+
+function surfaceStyle(element: HTMLElement, box: DOMRect) {
+  const style = getComputedStyle(element)
+  return {
+    backgroundColor: style.backgroundColor,
+    borderRadius: cornerRadius(style.borderTopLeftRadius, box),
+    transformOrigin: '0 0',
+    visibility: 'visible',
+  }
 }
 
 function morphAnimations(
@@ -52,9 +61,8 @@ function morphAnimations(
     fill: 'both',
   } as const
   const meet = between(fitInside(home, start), home, handoff)
-  const common = { transformOrigin: '0 0', visibility: 'visible' }
-  const from = { ...common, borderRadius: cornerRadius(expanded, start) }
-  const to = { ...common, borderRadius: cornerRadius(collapsed, home) }
+  const from = surfaceStyle(expanded, start)
+  const to = surfaceStyle(collapsed, home)
   function surface(element: HTMLElement, fromOpacity: 0 | 1) {
     const frame = element.getBoundingClientRect()
     return element.animate(
