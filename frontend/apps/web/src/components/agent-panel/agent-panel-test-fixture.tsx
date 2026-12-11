@@ -36,10 +36,6 @@ import { AssistantPromptBar } from './AssistantPromptBar'
 
 export const dom = setupTestRoot()
 export const nextUserID = `usr_${'b'.repeat(26)}`
-interface PanelHistory {
-  inputKind: 'config_change' | 'control'
-  hasOlder: boolean
-}
 
 afterEach(() => {
   sessionStorage.clear()
@@ -48,7 +44,7 @@ afterEach(() => {
 export async function mountPanel({
   actorsUnavailable = false,
   archived = false,
-  history,
+  history = 'pending',
   canOperate = true,
   savedWindow,
   overview = false,
@@ -56,7 +52,7 @@ export async function mountPanel({
 }: {
   actorsUnavailable?: boolean
   archived?: boolean
-  history?: PanelHistory
+  history?: 'pending' | 'initial' | 'partial'
   canOperate?: boolean
   savedWindow?: string
   overview?: boolean
@@ -195,7 +191,7 @@ export async function mountPanel({
       path: historyPath,
       respond: () => {
         if (status.history !== 200) return jsonResponse({ error: 'Refresh failed' }, status.history)
-        return history == null
+        return history === 'pending'
           ? neverResponds()
           : jsonResponse({
               data: [
@@ -213,14 +209,14 @@ export async function mountPanel({
                   sequence: 5,
                   event_kind: 'agent_input',
                   agent_input_id: fakeId('ain'),
-                  input_kind: history.inputKind,
+                  input_kind: 'config_change',
                   content_blocks: [],
                   created_at: '2026-12-01T00:00:00Z',
                 },
               ],
               next_after_sequence: 5,
-              next_before_sequence: history.hasOlder ? 5 : null,
-              has_more: history.hasOlder,
+              next_before_sequence: history === 'partial' ? 5 : null,
+              has_more: history === 'partial',
             })
       },
     },
@@ -399,7 +395,6 @@ export async function mountPanel({
     membershipPath,
     otherAgent,
     historyRequests: () => api.requestsTo('GET', historyPath),
-    titles: () => [...dom.container.querySelectorAll('header p')].map((line) => line.textContent),
     button,
     router,
     setConnected,

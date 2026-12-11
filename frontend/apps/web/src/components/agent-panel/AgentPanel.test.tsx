@@ -49,7 +49,7 @@ it.each([undefined, 'agent', 'project'] as const)(
   'closes a local send after a detail refetch error (prior access denial: %s)',
   async (denied) => {
     const { api, agentPath, button, refreshPanel, open } = await mountPanel({
-      history: { inputKind: 'config_change', hasOlder: false },
+      history: 'initial',
     })
     await open()
     await waitForUI(() => {
@@ -86,21 +86,11 @@ it.each([undefined, 'agent', 'project'] as const)(
   },
 )
 
-it('loads the selected assistant and its project directly', async () => {
-  const { api, projectPath, projectsPath, titles, open } = await mountPanel()
-  await open()
-  await waitForUI(() => {
-    expect(titles()).toEqual(['Omnara assistant'])
-  })
-  expect(api.requestsTo('GET', projectPath)).toHaveLength(1)
-  expect(api.requestsTo('GET', projectsPath)).toHaveLength(0)
-})
-
 it('keeps the Overview draft until the member can operate the assistant and presses Send again', async () => {
   const { api, agentPath, button, project, refreshPanel } = await mountPanel({
     overview: true,
     canOperate: false,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'My question')
@@ -129,7 +119,7 @@ it.each(['project', 'agent'] as const)(
   'gates sending on the %s read and preserves the draft during a failed refresh',
   async (resource) => {
     const { status, button, refreshPanel, retry, open } = await mountPanel({
-      history: { inputKind: 'config_change', hasOlder: false },
+      history: 'initial',
     })
     status[resource] = 503
     await open()
@@ -272,22 +262,19 @@ it.each([
   },
 )
 
-it.each(['config_change', 'control'] as const)(
-  'shows pagination without starter prompts for a partial %s history',
-  async (inputKind) => {
-    const { button, open } = await mountPanel({ history: { inputKind, hasOlder: true } })
-    await open()
-    await waitForUI(() => {
-      expect(button('Load earlier messages')).toBeDefined()
-    })
-    expect(dom.container.textContent).not.toContain('How can I help?')
-  },
-)
+it('shows pagination without starter prompts for a partial history', async () => {
+  const { button, open } = await mountPanel({ history: 'partial' })
+  await open()
+  await waitForUI(() => {
+    expect(button('Load earlier messages')).toBeDefined()
+  })
+  expect(dom.container.textContent).not.toContain('How can I help?')
+})
 
 it('toggles chat from Overview with the keyboard into the composer and returns focus to the prompt', async () => {
   const { button, setConnected, refreshPanel } = await mountPanel({
     overview: true,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field } = overviewPrompt()
   const composer = () => dom.container.querySelector('textarea')
@@ -345,7 +332,7 @@ it('toggles chat from Overview with the keyboard into the composer and returns f
 it('sends only on a fresh submit after history recovers, using the page visible at that instant', async () => {
   const { api, agentPath, button, retry, status } = await mountPanel({
     overview: true,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field, form, send } = overviewPrompt()
   status.history = 404
@@ -401,7 +388,7 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   const { api, membershipPath, button, status } = await mountPanel({
     overview: true,
     welcome: true,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field, form, send } = overviewPrompt()
   act(() => {
@@ -467,7 +454,7 @@ it('dismisses welcome once when a send is accepted after Skip and membership fai
   const { api, button, delay, membershipPath, refreshPanel } = await mountPanel({
     overview: true,
     welcome: true,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field, form, send } = overviewPrompt()
   const accepted = createControlledPromise<undefined>()
@@ -632,7 +619,7 @@ it('retires the previous assistant when a welcome response arrives before a new 
   const panel = await mountPanel({
     overview: true,
     welcome: true,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'My first question')
@@ -667,7 +654,7 @@ it('retires the previous assistant when a welcome response arrives before a new 
 it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {
   const { api, agentPath, button, project, router } = await mountPanel({
     overview: true,
-    history: { inputKind: 'config_change', hasOlder: false },
+    history: 'initial',
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'Show my usage')
@@ -716,7 +703,7 @@ it.each([
   async (first, other) => {
     const { api, org, membershipPath, status, signInElsewhere, refreshPanel, retry } =
       await mountPanel({
-        history: { inputKind: 'config_change', hasOlder: false },
+        history: 'initial',
         savedWindow: JSON.stringify({
           open: true,
           position: null,
@@ -754,15 +741,23 @@ it.each([
   },
 )
 
-it('starts closed when the saved window is unreadable', async () => {
-  const { button } = await mountPanel({ savedWindow: '{"open":true' })
+it('waits for Open before loading the selected assistant when saved settings are unreadable', async () => {
+  const { api, projectPath, projectsPath, button, open } = await mountPanel({
+    savedWindow: '{"open":true',
+  })
   expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
+  expect(api.requests).toHaveLength(0)
+  await open()
+  await waitForUI(() => {
+    expect(dom.container.querySelector('header')?.textContent).toContain('Omnara assistant')
+  })
+  expect(api.requestsTo('GET', projectPath)).toHaveLength(1)
+  expect(api.requestsTo('GET', projectsPath)).toHaveLength(0)
 })
 
-it('loads chat only after opening and honors disconnect even when revalidation fails', async () => {
+it('honors disconnect even when revalidation fails', async () => {
   const panel = await mountPanel()
-  const { api, historyRequests, button, refreshPanel, open } = panel
-  expect(api.requests).toHaveLength(0)
+  const { historyRequests, button, refreshPanel, open } = panel
   await open()
   await waitForUI(() => {
     expect(historyRequests()).toHaveLength(1)
