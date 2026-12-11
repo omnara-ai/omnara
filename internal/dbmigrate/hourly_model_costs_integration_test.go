@@ -19,7 +19,7 @@ import (
 const (
 	queueModelCallCostsMigration = 85
 	hourlyModelCostsMigration    = 86
-	dropDailyModelCostsMigration = 88
+	dropQueueTriggerMigration    = 89
 )
 
 const dailyModelCostsUpsert = `
@@ -256,16 +256,18 @@ FROM pending_model_costs WHERE org_id = $1`, ids.OrgID, day)
 		"root b 84 true 0.1 0.1 4 4 - - 2 -",
 	}, queued, "the migration fills calls queued before it, the trigger queues calls, and it completes the "+
 		"partial rows old workers still write")
-	require.Equal(t, []string{"1.5 3"}, rows(`
+	const budgetUsage = `
 SELECT trim_scale(effective_cost_usd), (SELECT count(*) FROM pending_model_costs WHERE org_id = $1)
-FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`, ids.OrgID),
-		"budgets read the rebuilt hours plus the pending calls")
+FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`
+	beforeCleanup := rows(budgetUsage, ids.OrgID)
+	require.Equal(t, []string{"1.5 3"}, beforeCleanup, "budgets read the rebuilt hours plus the pending calls")
 
 	_, err := db.ExecContext(ctx, dailyModelCostsUpsert, ids.OrgID)
 	require.ErrorContains(t, err, "no unique or exclusion constraint matching the ON CONFLICT specification",
 		"an old merge fails after the cutover, so its calls stay pending")
 
-	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropDailyModelCostsMigration))
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropQueueTriggerMigration))
+	require.Equal(t, beforeCleanup, rows(budgetUsage, ids.OrgID), "cleanup preserves budget spend and pending calls")
 	require.Equal(t, []string{" "}, rows(`SELECT to_regclass('daily_model_costs'),
        to_regclass('model_call_contexts_org_usage_created_idx')`))
 	require.Equal(t, []string{"5 true"}, rows(`SELECT
