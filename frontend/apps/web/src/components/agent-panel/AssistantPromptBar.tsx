@@ -130,7 +130,7 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
           <Button
             type="submit"
             size="icon"
-            className="disabled:bg-muted disabled:text-muted-foreground rounded-full disabled:opacity-100"
+            className="rounded-full"
             aria-label="Send message"
             title="Send message"
             disabled={send == null || draft.trim() === ''}
