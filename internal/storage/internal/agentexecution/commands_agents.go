@@ -79,7 +79,6 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		return nil, err
 	}
 	h := u.handles[input.ID]
-	h.identity = &dbsqlc.LockAgentInProjectRow{ID: input.ID, OrgID: orgID, State: string(AgentActive)}
 	h.mutation = &executionMutation{head: ExecutionHead{AgentID: input.ID}, dirty: true, insertHead: true}
 	return h, nil
 }
@@ -129,12 +128,16 @@ func (h *Handle) parentEffect(
 	if snapshot.View.State == AgentArchived {
 		return nil
 	}
-	_, found, idemProof, err := parent.FindContentInput(ctx, "subagent_message", key)
-	if err != nil {
-		return err
-	}
-	if found {
+	_, err = executiondb.New().FindExecutionInput(ctx,
+		h.unit.DB(),
+		executiondb.FindExecutionInputParams{AgentID: parent.route.AgentID,
+			Scope: storeutil.TextFromEmpty("subagent_message"),
+			Key:   storeutil.TextFromEmpty(key)})
+	if err == nil {
 		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	principal, err := publicid.Encode(publicid.KindAgent, h.route.AgentID)
 	if err != nil {
@@ -208,7 +211,6 @@ func (h *Handle) parentEffect(
 		ctx,
 		ReceiveContentInput{
 			capacityExempt:      true,
-			Idempotency:         idemProof,
 			ActorID:             actorID,
 			DeliveryMode:        "steering",
 			IdempotencyScope:    "subagent_message",

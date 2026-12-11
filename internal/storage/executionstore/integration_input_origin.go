@@ -110,7 +110,7 @@ func (s *Store) admitOriginContentTx(
 	}
 	input.IntegrationTargetID = target.ID
 	input.PreparedArtifacts = artifacts
-	created, err := createAgentContentInputTx(ctx, unit, dbsqlc.New(tx), input, blocks, nil)
+	created, err := createAgentContentInputTx(ctx, unit, dbsqlc.New(tx), input, blocks)
 	if err != nil {
 		return InboxInputResult{}, err
 	}

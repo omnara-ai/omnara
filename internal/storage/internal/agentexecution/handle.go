@@ -1,10 +1,7 @@
 package agentexecution
 
 import (
-	"context"
-
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 )
@@ -16,7 +13,6 @@ type Handle struct {
 	mutation        *executionMutation
 	identity        *dbsqlc.LockAgentInProjectRow
 	lockedRuntimeID uuid.UUID
-	inputVersion    uint64
 }
 
 func (u *Unit) Agent(route AgentRoute) (*Handle, error) {
@@ -38,27 +34,6 @@ func (h *Handle) Route() (AgentRoute, error) {
 		return AgentRoute{}, err
 	}
 	return h.route, nil
-}
-
-func (h *Handle) AgentState(ctx context.Context) (AgentState, error) {
-	if _, err := h.Route(); err != nil {
-		return "", err
-	}
-	if h.identity != nil {
-		return AgentState(h.identity.State), nil
-	}
-	if h.created {
-		return AgentActive, nil
-	}
-	identity, err := executiondb.New().ReadExecutionAgentIdentity(
-		ctx,
-		h.unit.DB(),
-		executiondb.ReadExecutionAgentIdentityParams{ProjectID: h.route.ProjectID, ID: h.route.AgentID},
-	)
-	if err != nil {
-		return "", err
-	}
-	return AgentState(identity.State), nil
 }
 
 func (u *Unit) Handle(projectID, agentID uuid.UUID) (*Handle, error) {

@@ -219,11 +219,6 @@ func (h *Handle) Archive(ctx context.Context, actorID uuid.UUID) (bool, error) {
 		if n != 1 {
 			return false, storeerr.ErrStateTransitionConflict
 		}
-		if h.identity != nil {
-			h.identity.State = string(AgentArchived)
-		} else if h.created {
-			h.identity = &dbsqlc.LockAgentInProjectRow{ID: h.route.AgentID, State: string(AgentArchived)}
-		}
 		q := dbsqlc.New(h.unit.DB())
 		if err = q.DeleteAgentIntegrationSubscriptions(ctx,
 			dbsqlc.DeleteAgentIntegrationSubscriptionsParams{ProjectID: h.route.ProjectID,

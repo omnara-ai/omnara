@@ -14,30 +14,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-// ContentIdempotency is a single-use proof from Handle.FindContentInput that no
-// input exists yet for (handle, scope, key) at the handle's current inputVersion.
-type ContentIdempotency struct {
-	handle  *Handle
-	version uint64
-	scope   string
-	key     string
-	used    bool
-}
-
-// ContentCapacity is a single-use proof from Handle.CheckContentCapacity that
-// the agent has backlog capacity for the checked delivery class at the handle's
-// current inputVersion.
-type ContentCapacity struct {
-	handle    *Handle
-	version   uint64
-	scheduled bool
-	used      bool
-}
-
 type ReceiveContentInput struct {
 	capacityExempt      bool
-	Idempotency         *ContentIdempotency
-	Capacity            *ContentCapacity
 	ActorID             uuid.UUID
 	IntegrationTargetID uuid.UUID
 	DeliveryMode        string
@@ -70,109 +48,6 @@ type InputAdmission struct {
 	Inputs []AdmittedContent
 }
 
-func (h *Handle) FindContentInput(
-	ctx context.Context,
-	scope, key string,
-) (uuid.UUID, bool, *ContentIdempotency, error) {
-	if _, err := h.Route(); err != nil {
-		return uuid.Nil, false, nil, err
-	}
-	if key == "" {
-		return uuid.Nil, false, nil, nil
-	}
-	if scope == "" {
-		return uuid.Nil, false, nil, errors.New("input idempotency key requires a scope")
-	}
-	id, err := executiondb.New().FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
-		ProjectID: h.route.ProjectID,
-		AgentID:   h.route.AgentID,
-		Scope:     scope,
-		Key:       key,
-	})
-	if err == nil {
-		return id, true, nil, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, false, nil, err
-	}
-	return uuid.Nil, false, &ContentIdempotency{
-		handle:  h,
-		version: h.inputVersion,
-		scope:   scope,
-		key:     key,
-	}, nil
-}
-
-func (h *Handle) CheckContentCapacity(ctx context.Context, scheduled bool) (*ContentCapacity, error) {
-	if _, err := h.Route(); err != nil {
-		return nil, err
-	}
-	if err := h.checkContentCapacity(ctx, scheduled); err != nil {
-		return nil, err
-	}
-	return &ContentCapacity{
-		handle:    h,
-		version:   h.inputVersion,
-		scheduled: scheduled,
-	}, nil
-}
-
-func (h *Handle) consumeIdempotencyProof(proof *ContentIdempotency, scope, key string) bool {
-	if proof == nil || proof.used || proof.handle != h || proof.version != h.inputVersion ||
-		proof.scope != scope || proof.key != key {
-		return false
-	}
-	proof.used = true
-	return true
-}
-
-func (h *Handle) consumeCapacityProof(proof *ContentCapacity, scheduled bool) bool {
-	if proof == nil || proof.used || proof.handle != h || proof.version != h.inputVersion ||
-		proof.scheduled != scheduled {
-		return false
-	}
-	proof.used = true
-	return true
-}
-
-func (h *Handle) checkContentCapacity(ctx context.Context, scheduled bool) error {
-	q := executiondb.New()
-	if scheduled {
-		scheduledCount, err := q.CountScheduledExecutionContent(ctx, h.unit.DB(),
-			executiondb.CountScheduledExecutionContentParams{
-				AgentID: h.route.AgentID, Capacity: executionpolicy.MaxScheduledAgentContentInputs,
-			})
-		if err != nil {
-			return err
-		}
-		if scheduledCount >= executionpolicy.MaxScheduledAgentContentInputs {
-			return storeerr.ErrAgentScheduledInputsFull
-		}
-		// Released inputs free their scheduled slot, so bound what they can pile up as pending.
-		outstanding := int64(executionpolicy.MaxPendingAgentContentInputs + executionpolicy.MaxScheduledAgentContentInputs)
-		pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
-			AgentID: h.route.AgentID, Capacity: outstanding,
-		})
-		if err != nil {
-			return err
-		}
-		if pending+scheduledCount >= outstanding {
-			return storeerr.ErrAgentBacklogFull
-		}
-		return nil
-	}
-	pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
-		AgentID: h.route.AgentID, Capacity: executionpolicy.MaxPendingAgentContentInputs,
-	})
-	if err != nil {
-		return err
-	}
-	if pending >= executionpolicy.MaxPendingAgentContentInputs {
-		return storeerr.ErrAgentBacklogFull
-	}
-	return nil
-}
-
 func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) (ReceivedContent, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (ReceivedContent, error) {
 		q := executiondb.New()
@@ -180,19 +55,15 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 			if input.IdempotencyScope == "" {
 				return ReceivedContent{}, errors.New("input idempotency key requires a scope")
 			}
-			if !h.consumeIdempotencyProof(input.Idempotency, input.IdempotencyScope, input.IdempotencyKey) {
-				id, err := q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
-					ProjectID: h.route.ProjectID,
-					AgentID:   h.route.AgentID,
-					Scope:     input.IdempotencyScope,
-					Key:       input.IdempotencyKey,
-				})
-				if err == nil {
-					return ReceivedContent{ID: id}, nil
-				}
-				if !errors.Is(err, pgx.ErrNoRows) {
-					return ReceivedContent{}, err
-				}
+			id, err := q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
+				AgentID: h.route.AgentID,
+				Scope:   storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
+			})
+			if err == nil {
+				return ReceivedContent{ID: id}, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return ReceivedContent{}, err
 			}
 		}
 		if input.DeliveryMode != "queued" && input.DeliveryMode != "steering" {
@@ -207,10 +78,37 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 		if err != nil {
 			return ReceivedContent{}, err
 		}
-		scheduled := input.SourceScheduledFor != nil
-		if (scheduled || !input.capacityExempt) && !h.consumeCapacityProof(input.Capacity, scheduled) {
-			if err := h.checkContentCapacity(ctx, scheduled); err != nil {
+		if input.SourceScheduledFor != nil {
+			scheduled, err := q.CountScheduledExecutionContent(ctx, h.unit.DB(),
+				executiondb.CountScheduledExecutionContentParams{
+					AgentID: h.route.AgentID, Capacity: executionpolicy.MaxScheduledAgentContentInputs,
+				})
+			if err != nil {
 				return ReceivedContent{}, err
+			}
+			if scheduled >= executionpolicy.MaxScheduledAgentContentInputs {
+				return ReceivedContent{}, storeerr.ErrAgentScheduledInputsFull
+			}
+			// Released inputs free their scheduled slot, so bound what they can pile up as pending.
+			outstanding := int64(executionpolicy.MaxPendingAgentContentInputs + executionpolicy.MaxScheduledAgentContentInputs)
+			pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
+				AgentID: h.route.AgentID, Capacity: outstanding,
+			})
+			if err != nil {
+				return ReceivedContent{}, err
+			}
+			if pending+scheduled >= outstanding {
+				return ReceivedContent{}, storeerr.ErrAgentBacklogFull
+			}
+		} else if !input.capacityExempt {
+			pending, err := q.CountPendingExecutionContent(ctx, h.unit.DB(), executiondb.CountPendingExecutionContentParams{
+				AgentID: h.route.AgentID, Capacity: executionpolicy.MaxPendingAgentContentInputs,
+			})
+			if err != nil {
+				return ReceivedContent{}, err
+			}
+			if pending >= executionpolicy.MaxPendingAgentContentInputs {
+				return ReceivedContent{}, storeerr.ErrAgentBacklogFull
 			}
 		}
 		row, err := q.ReceiveExecutionInput(ctx, h.unit.DB(), executiondb.ReceiveExecutionInputParams{
@@ -227,7 +125,6 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 		if err != nil {
 			return ReceivedContent{}, err
 		}
-		h.inputVersion++
 		if err = h.writeContent(ctx, "agent_input", row.ID, input.Content); err != nil {
 			return ReceivedContent{}, err
 		}
@@ -261,7 +158,6 @@ func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (boo
 		if err != nil {
 			return false, err
 		}
-		h.inputVersion++
 		if m.loaded == nil {
 			m.changed()
 			return true, nil

@@ -72,46 +72,22 @@ func InsertPreparedArtifactsTx(
 		return nil, nil
 	}
 	q := dbsqlc.New(tx)
-	locked, err := q.LockAgentInProject(
+	if _, err := q.LockAgentInProject(
 		ctx,
 		dbsqlc.LockAgentInProjectParams{ProjectID: projectID, ID: agentID},
-	)
-	if err != nil {
+	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, storeerr.ErrNotFound
 		}
 		return nil, fmt.Errorf("lock prepared artifact agent: %w", err)
 	}
-	if locked.State != "active" {
-		return nil, storeerr.ErrStateTransitionConflict
-	}
-	return insertPreparedArtifactsValidatedTx(ctx, tx, q, projectID, agentID, artifacts)
-}
-
-// InsertPreparedArtifactsLockedTx inserts prepared artifacts when the caller
-// already holds the agent row lock in tx and has verified the agent is active.
-func InsertPreparedArtifactsLockedTx(
-	ctx context.Context,
-	tx dbsqlc.DBTX,
-	projectID, agentID uuid.UUID,
-	artifacts []PreparedArtifact,
-) ([]ArtifactRecord, error) {
-	if err := ValidatePreparedArtifacts(projectID, agentID, artifacts); err != nil {
+	agent, err := q.GetAgentInProject(ctx, dbsqlc.GetAgentInProjectParams{ProjectID: projectID, ID: agentID})
+	if err != nil {
 		return nil, err
 	}
-	if len(artifacts) == 0 {
-		return nil, nil
+	if agent.State != "active" {
+		return nil, storeerr.ErrStateTransitionConflict
 	}
-	return insertPreparedArtifactsValidatedTx(ctx, tx, dbsqlc.New(tx), projectID, agentID, artifacts)
-}
-
-func insertPreparedArtifactsValidatedTx(
-	ctx context.Context,
-	tx dbsqlc.DBTX,
-	q *dbsqlc.Queries,
-	projectID, agentID uuid.UUID,
-	artifacts []PreparedArtifact,
-) ([]ArtifactRecord, error) {
 	records := make([]ArtifactRecord, 0, len(artifacts))
 	for _, artifact := range artifacts {
 		record, err := loadArtifact(ctx, q, projectID, agentID, artifact.ID)

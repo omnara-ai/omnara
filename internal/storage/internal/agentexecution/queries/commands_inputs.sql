@@ -5,8 +5,8 @@ FROM agent_inputs WHERE agent_id=sqlc.arg(agent_id) AND
 
 -- name: FindExecutionInput :one
 SELECT id
-FROM agent_inputs WHERE project_id=sqlc.arg(project_id) AND agent_id=sqlc.arg(agent_id) AND
- idempotency_scope=sqlc.arg(scope)::text AND input_idempotency_key=sqlc.arg(key)::text;
+FROM agent_inputs WHERE agent_id=sqlc.arg(agent_id) AND
+ idempotency_scope=sqlc.narg(scope) AND input_idempotency_key=sqlc.narg(key);
 
 -- name: ReceiveExecutionInput :one
 INSERT INTO agent_inputs(id,project_id,agent_id,state,input_rank,actor_id,input_kind,delivery_mode,

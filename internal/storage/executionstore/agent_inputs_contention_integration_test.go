@@ -6,14 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/omnara-ai/omnara/internal/blobstore"
 	"github.com/omnara-ai/omnara/internal/executionpolicy"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -45,7 +42,7 @@ func TestCreateAgentContentInputFullBacklogAndReplaySkipAgentLock(t *testing.T) 
 	pool, store := newSeededIntegrationStore(t, ctx)
 	agentID := mustCreateAgent(t, ctx, store)
 	user := mustCreateProjectOperatorUser(t, ctx, store, "input-lock-skip@example.com", "Input Lock Skip")
-	actor := mustOrgAPIKeyActorParams(t, ctx, store, user.ID, "capto-burst-key")
+	actor := mustOrgAPIKeyActorParams(t, ctx, store, user.ID, "input-burst-key")
 	send := func(callCtx context.Context, in executionstore.CreateAgentContentInputInput) (
 		executionstore.AgentInputRecord, json.RawMessage, bool, error,
 	) {
@@ -166,98 +163,6 @@ func TestCreateAgentContentInputFullBacklogAndReplaySkipAgentLock(t *testing.T) 
 	require.Equal(t, last.ID, archivedReplay.ID)
 	require.Equal(t, "canceled", archivedReplay.State)
 	require.NoError(t, archivedBlocker.Commit(ctx))
-}
-
-func TestAdmitAgentContentInputTxMinimalLockedQueries(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool, store := newSeededIntegrationStore(t, ctx)
-	agentID := mustCreateAgent(t, ctx, store)
-	user := mustCreateProjectOperatorUser(t, ctx, store, "input-minimal-queries@example.com", "Input Minimal Queries")
-	actor := mustOrgAPIKeyActorParams(t, ctx, store, user.ID, "capto-traced-key")
-
-	for i := range executionpolicy.MaxPendingAgentContentInputs - 1 {
-		_, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-			ProjectID: testProjectID, AgentID: agentID, Actor: actor,
-			ContentBlocks:  json.RawMessage(fmt.Sprintf(`[{"type":"text","text":"seed-%d"}]`, i)),
-			IdempotencyKey: fmt.Sprintf("traced-seed-%d", i),
-		})
-		require.NoError(t, err)
-	}
-
-	var mu sync.Mutex
-	var queryNames []string
-	tracedConfig := pool.Config()
-	tracedConfig.ConnConfig.Tracer = &integrationdb.QueryTrace{OnQuery: func(sql string) {
-		if firstLine, _, _ := strings.Cut(sql, "\n"); strings.HasPrefix(firstLine, "-- name: ") {
-			mu.Lock()
-			queryNames = append(queryNames, strings.Fields(strings.TrimPrefix(firstLine, "-- name: "))[0])
-			mu.Unlock()
-		}
-	}}
-	tracedPool, err := pgxpool.NewWithConfig(ctx, tracedConfig)
-	require.NoError(t, err)
-	defer tracedPool.Close()
-	tracedStore := newIntegrationStore(tracedPool)
-
-	admitWithArtifact := func(key string) ([]string, error) {
-		artifactID, idErr := uuid.NewV7()
-		require.NoError(t, idErr)
-		raw := json.RawMessage(fmt.Sprintf(`[{"type":"media_ref","artifact_id":"%s"}]`, artifactID))
-		blocks, parseErr := executionstore.IntegrationParseAgentInputContentBlocks(raw)
-		require.NoError(t, parseErr)
-		mu.Lock()
-		queryNames = nil
-		mu.Unlock()
-		unit, beginErr := tracedStore.Execution().IntegrationBeginUnit(ctx)
-		require.NoError(t, beginErr)
-		defer func() { _ = unit.Rollback(ctx) }()
-		_, admitErr := executionstore.IntegrationCreateAgentContentInputTx(
-			ctx, unit, dbsqlc.New(unit.DB()),
-			executionstore.CreateAgentContentInputInput{
-				ProjectID: testProjectID, AgentID: agentID, Actor: actor,
-				ContentBlocks: raw, IdempotencyKey: key,
-				PreparedArtifacts: []artifactstore.PreparedArtifact{{
-					ID: artifactID, ContentType: "text/plain", Filename: "note.txt",
-					Digest: blobstore.ContentDigest([]byte("hello")), SizeBytes: 5,
-				}},
-			},
-			blocks,
-		)
-		if admitErr == nil {
-			require.NoError(t, unit.Commit(ctx, key))
-		}
-		mu.Lock()
-		out := append([]string(nil), queryNames...)
-		mu.Unlock()
-		return out, admitErr
-	}
-
-	insertQueries, err := admitWithArtifact("traced-slot-50")
-	require.NoError(t, err)
-	countQuery := func(names []string, target string) int {
-		n := 0
-		for _, name := range names {
-			if name == target {
-				n++
-			}
-		}
-		return n
-	}
-	require.Equal(t, 1, countQuery(insertQueries, "LockAgentInProject"), "queries=%v", insertQueries)
-	require.Equal(t, 1, countQuery(insertQueries, "FindExecutionInput"), "queries=%v", insertQueries)
-	require.Equal(t, 0, countQuery(insertQueries, "GetAgentInputByIdempotency"), "queries=%v", insertQueries)
-	require.Equal(t, 1, countQuery(insertQueries, "CountPendingExecutionContent"), "queries=%v", insertQueries)
-	require.Equal(t, 0, countQuery(insertQueries, "GetAgentInProject"), "queries=%v", insertQueries)
-
-	rejectedQueries, err := admitWithArtifact("traced-slot-51-overflow")
-	require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
-	require.Equal(t, []string{
-		"LoadExecutionScope",
-		"LockAgentInProject",
-		"FindExecutionInput",
-		"CountPendingExecutionContent",
-	}, rejectedQueries)
 }
 
 func TestAgentContentInputPreflightAndIdempotencyPlans(t *testing.T) {

@@ -215,7 +215,7 @@ func (t *toolCallTransaction) createScheduledMessage(
 		IdempotencyScope:   scheduledMessageIdempotencyScope,
 		IdempotencyKey:     "tool_call:" + t.input.ToolCallID.String(),
 		SourceScheduledFor: &scheduledFor,
-	}, contentBlocks, nil)
+	}, contentBlocks)
 	if err != nil {
 		return ScheduledMessage{}, fmt.Errorf("schedule message: %w", err)
 	}
