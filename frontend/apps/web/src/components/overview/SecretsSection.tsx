@@ -23,6 +23,9 @@ import { canManageOrg } from '@/lib/permissions'
 import { secretSubtitle } from '@/lib/secrets'
 import { useActiveOrg } from '@/lib/use-active-org'
 
+export const SECRETS_DESCRIPTION =
+  'Configure secret values to be used with LLM providers, sandbox providers, MCPs, and more.'
+
 export function SecretsSection({
   owner = { kind: 'org' },
   canRead: canReadOverride,
@@ -94,7 +97,7 @@ function SecretsList({
       <div className="flex flex-col gap-3">
         <SearchHeader
           title="Secrets"
-          description="Configure secret values to be used with LLM providers, sandbox providers, MCPs, and more."
+          description={SECRETS_DESCRIPTION}
           guide={guides.secrets}
           toolbar={
             <ResourceListToolbar
