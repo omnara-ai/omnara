@@ -19,7 +19,6 @@ import { cn } from '@/lib/utils'
 
 export function Overview() {
   const launch = use(AssistantLaunchContext)
-  if (launch?.fullPage) return null
   const welcome = launch?.welcome
   const setupWelcome = welcome?.shown === true && launch?.membership?.assistant == null
   return (

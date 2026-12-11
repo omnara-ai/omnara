@@ -26,11 +26,13 @@ import { afterEach, vi } from 'vitest'
 import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { useActiveOrg } from '@/lib/use-active-org'
+import { Overview } from '@/routes/Overview'
 import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
-import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
+import { currentUser, currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 
 import { AgentPanel } from './AgentPanel'
+import { AssistantPromptBar } from './AssistantPromptBar'
 
 export const dom = setupTestRoot()
 export const nextUserID = `usr_${'b'.repeat(26)}`
@@ -58,7 +60,7 @@ export async function mountPanel({
   canOperate?: boolean
   savedWindow?: string
   overview?: boolean
-  welcome?: boolean
+  welcome?: boolean | 'setup'
 } = {}) {
   const org = currentUserOrg()
   const otherOrg = currentUserOrg({ id: `org_${'b'.repeat(26)}`, name: 'Org 2' })
@@ -67,6 +69,16 @@ export async function mountPanel({
   if (savedWindow != null) sessionStorage.setItem(windowKey, savedWindow)
   const projectID = fakeId('proj')
   const agentID = fakeId('agt')
+  const agent = {
+    id: agentID,
+    name: 'Omnara assistant',
+    org_id: org.id,
+    project_id: projectID,
+    state: archived ? 'archived' : 'active',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+  const otherAgent = { ...agent, id: `agt_${'b'.repeat(26)}`, name: 'Another assistant' }
   const projectsPath = `/api/v1/orgs/${org.id}/projects`
   const projectPath = `${projectsPath}/${projectID}`
   const agentPath = `${projectPath}/agents/${agentID}`
@@ -91,10 +103,10 @@ export async function mountPanel({
     created_at: '2026-12-01T00:00:00Z',
     assistant: { agent_id: agentID, project_id: projectID },
     assistant_setup_pending: false,
-    welcome_pending: welcome,
+    welcome_pending: Boolean(welcome),
   }
   const disconnected = { ...connected, assistant: null }
-  let membership = connected
+  let membership = welcome === 'setup' ? disconnected : connected
   let signedIn = user
   const delay = {
     me: Promise.resolve(),
@@ -115,8 +127,21 @@ export async function mountPanel({
   const api = fakeApi([
     {
       method: 'GET',
+      path: `${projectPath}/model-grants`,
+      respond: () => jsonResponse({ data: [projectModelGrant()], next_cursor: null }),
+    },
+    {
+      method: 'POST',
+      path: `/api/v1/orgs/${org.id}/assistant-agents`,
+      respond: () => {
+        membership = connected
+        return jsonResponse({ agent_id: agentID })
+      },
+    },
+    {
+      method: 'GET',
       path: `/api/v1/orgs/${org.id}/agents`,
-      respond: () => jsonResponse({ data: [], next_cursor: null }),
+      respond: () => jsonResponse({ data: [otherAgent], next_cursor: null }),
     },
     {
       method: 'GET',
@@ -124,15 +149,7 @@ export async function mountPanel({
       respond: () =>
         status.agent === 200
           ? jsonResponse({
-              agent: {
-                id: agentID,
-                org_id: org.id,
-                project_id: projectID,
-                state: archived ? 'archived' : 'active',
-                name: 'Omnara assistant',
-                created_at: '2026-12-01T00:00:00Z',
-                updated_at: '2026-12-01T00:00:00Z',
-              },
+              agent,
               managed: true,
               machine_ids: [],
               mcp_connections: [],
@@ -255,10 +272,15 @@ export async function mountPanel({
         const update = schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
         if (update.welcome_pending === false && status.dismiss !== 200)
           return jsonResponse({ error: 'Could not save' }, status.dismiss)
-        membership =
-          update.welcome_pending === false
-            ? { ...membership, welcome_pending: false }
-            : disconnected
+        if (update.welcome_pending === false) membership = { ...membership, welcome_pending: false }
+        if (update.assistant_agent_id !== undefined)
+          membership = {
+            ...membership,
+            assistant:
+              update.assistant_agent_id == null
+                ? null
+                : { project_id: projectID, agent_id: update.assistant_agent_id },
+          }
         const response = jsonResponse(membership)
         await delay.patch
         return response
@@ -279,7 +301,7 @@ export async function mountPanel({
     agent: getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } }),
     project: getProjectQueryKey({ client, path: { orgID: org.id, projectID } }),
   }
-  cache.setQueryData(keys.membership, connected)
+  cache.setQueryData(keys.membership, membership)
   cache.setQueryData(keys.me, user)
   cache.setQueryData(['web-config'], {})
   const rootRoute = createRootRoute({
@@ -287,12 +309,8 @@ export async function mountPanel({
       const { activeOrg } = useActiveOrg()
       return (
         <AgentPanel key={activeOrg.id} org={activeOrg}>
-          {(overlay) => (
-            <>
-              <Outlet />
-              {overlay}
-            </>
-          )}
+          <Outlet />
+          <AssistantPromptBar />
         </AgentPanel>
       )
     },
@@ -300,7 +318,7 @@ export async function mountPanel({
   const page = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    component: AssistantSlot,
+    component: welcome ? Overview : AssistantSlot,
   })
   const agents = createRoute({
     getParentRoute: () => rootRoute,
@@ -379,6 +397,7 @@ export async function mountPanel({
     projectPath,
     projectsPath,
     membershipPath,
+    otherAgent,
     historyRequests: () => api.requestsTo('GET', historyPath),
     titles: () => [...dom.container.querySelectorAll('header p')].map((line) => line.textContent),
     button,

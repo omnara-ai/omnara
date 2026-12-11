@@ -1,12 +1,5 @@
 import { useRouter } from '@tanstack/react-router'
-import {
-  type KeyboardEvent,
-  type PointerEvent,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { z } from 'zod'
 
@@ -242,16 +235,6 @@ export function useFloatingWindow(
     if (!still()) motion.moveFrom(element, from)
   }, [shown, motion])
 
-  const dock = useCallback(() => {
-    const element = target.current
-    if (element == null) return
-    motion.cancel()
-    show(element, initial)
-    return () => {
-      show(element, latest.current)
-    }
-  }, [motion])
-
   function gestureBounds(element: HTMLElement) {
     if (motion.morphing) motion.cancel()
     return element.getBoundingClientRect()
@@ -317,7 +300,6 @@ export function useFloatingWindow(
     const element = target.current
     const anchor = home === 'bar' ? expandedLauncher : launcher.current
     const animate = element != null && anchor != null && !still()
-    const origin = animate && !open ? element.getBoundingClientRect() : null
     flushSync(() => {
       setLanding(!open && animate)
       setSaved({ ...latest.current, open })
@@ -328,7 +310,6 @@ export function useFloatingWindow(
       return
     }
     motion.morph(element, anchor, open, {
-      origin,
       done: open
         ? undefined
         : () => {
@@ -362,7 +343,6 @@ export function useFloatingWindow(
     open: saved.open && !hidden,
     shown,
     custom: saved.position != null || saved.size != null,
-    dock,
     openFrom: (from: HTMLElement | null) => {
       invoker.current = from
       setOpen(true)

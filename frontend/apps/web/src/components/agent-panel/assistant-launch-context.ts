@@ -25,7 +25,6 @@ export interface AssistantLaunch {
   setupBoundsRef: RefObject<DOMRect | null>
   setup: ReactNode
   welcome: ReturnType<typeof useWelcome>
-  fullPage: boolean
 }
 
 export const AssistantLaunchContext = createContext<AssistantLaunch | null>(null)
@@ -71,45 +70,25 @@ export function useWelcome(
   const overview = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath === '/' })
   const update = useUpdateCurrentOrgMembership(orgID)
   const welcomePending =
-    membership?.welcome_pending ?? (pending && creatingFromWelcome ? true : undefined)
-  const live = useRef<boolean>(undefined)
+    !update.isSuccess &&
+    (membership?.welcome_pending ?? (pending && creatingFromWelcome ? true : undefined))
+  const canDismiss = welcomePending === true && !update.isPending
+  const live = useRef(false)
   useLayoutEffect(() => {
-    live.current = welcomePending && !update.isPending
+    live.current = canDismiss
     return () => {
-      live.current = undefined
+      live.current = false
     }
-  })
+  }, [canDismiss, update.error])
 
   return {
-    shown: overview && !update.isSuccess && (welcomePending ?? (pending ? undefined : false)),
+    shown: overview && (welcomePending ?? (pending ? undefined : false)),
     saving: update.isPending,
     failed: update.isError,
     dismiss: () => {
-      if (!live.current) return false
+      if (!live.current) return
       live.current = false
       update.mutate({ welcome_pending: false })
-      return true
-    },
-  }
-}
-
-export function useFullPageChat(
-  open: boolean,
-  agentID: string | undefined,
-  welcome: ReturnType<typeof useWelcome>,
-) {
-  const overview = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath === '/' })
-  const activeAgent = overview ? agentID : undefined
-  const [visit, setVisit] = useState({ agentID: activeAgent, fullPage: false })
-  if (visit.agentID !== activeAgent || (visit.fullPage && !open)) {
-    setVisit({ agentID: activeAgent, fullPage: false })
-  }
-
-  return {
-    fullPage: visit.fullPage,
-    onSent: () => {
-      if (!welcome.dismiss() || activeAgent == null) return
-      setVisit((current) => (current === visit ? { ...visit, fullPage: true } : current))
     },
   }
 }

@@ -4,11 +4,11 @@ import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router
 import {
   lazy,
   type ReactNode,
+  type Ref,
   type RefObject,
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -22,14 +22,8 @@ import { cn } from '@/lib/utils'
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { AgentPanelHeader } from './AgentPanelHeader'
-import {
-  AssistantLaunchContext,
-  useFullPageChat,
-  useOverviewPrompt,
-  useWelcome,
-} from './assistant-launch-context'
+import { AssistantLaunchContext, useOverviewPrompt, useWelcome } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
-import { AssistantPromptBar } from './AssistantPromptBar'
 import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
 import { useAssistantSetup } from './useAssistantSetup'
@@ -85,7 +79,7 @@ function useOwnMembership(orgID: string) {
 
 interface PanelProps {
   org: CurrentUserOrg
-  children: (overlay: ReactNode) => ReactNode
+  children: ReactNode
 }
 
 export function AgentPanel(props: PanelProps) {
@@ -109,9 +103,9 @@ function Panel({
     prompt.home,
     actions.created,
   )
-  const { inline, promptVisible, setOverviewLauncher, setupBoundsRef } = floatingWindow
-  const { fullPage, onSent } = useFullPageChat(floatingWindow.open, assistant?.agent_id, welcome)
+  const { inline, promptVisible, orbVisible, setOverviewLauncher, setupBoundsRef } = floatingWindow
   const onCloseRef = useRef<(() => void) | null>(null)
+  const visible = floatingWindow.open
   const mounted = floatingWindow.shown || prompt.prepared
   const details = useAssistantDetails(org.id, mounted ? assistant : null, refetchMembership)
   const retry = recheck ?? details.retry
@@ -141,33 +135,14 @@ function Panel({
     floatingWindow.close()
   }
 
-  const overlay = (
-    <>
-      <AssistantPromptBar />
-      <PanelSurface
-        floatingWindow={floatingWindow}
-        fullPage={fullPage}
-        sized={assistant != null}
-        close={close}
-      >
-        <PanelContents
-          key={assistant?.agent_id}
-          mounted={mounted}
-          floatingWindow={floatingWindow}
-          fullPage={fullPage}
-          onAsk={prompt.setAsk}
-          onSent={onSent}
-          close={close}
-          setup={setup}
-          retry={retry}
-          membership={membership}
-          details={details}
-          org={org}
-          onCloseRef={onCloseRef}
-        />
-      </PanelSurface>
-    </>
-  )
+  const composerRef = useAssistantShortcut(!inline, (from) => {
+    if (visible) {
+      close()
+      return false
+    }
+    floatingWindow.openFrom(from)
+    return true
+  })
 
   return (
     <>
@@ -183,115 +158,93 @@ function Panel({
           creating: actions.creating,
           setup: inline && (!pending || actions.pending) ? setup : null,
           welcome,
-          fullPage,
         }}
       >
-        {children(overlay)}
+        {children}
       </AssistantLaunchContext>
+      <div
+        role="presentation"
+        data-assistant-surface
+        className="above-pinned-actions pointer-events-none fixed inset-x-3 top-3 z-40 flex flex-col items-end justify-end gap-3 *:pointer-events-auto sm:inset-x-4 sm:top-16"
+        onKeyDown={(event) => {
+          if (visible && event.key === 'Escape' && !event.defaultPrevented) {
+            event.preventDefault()
+            close()
+          }
+        }}
+      >
+        <dialog
+          open={floatingWindow.shown}
+          inert={!visible}
+          ref={floatingWindow.dialog}
+          tabIndex={-1}
+          id="agent-panel"
+          aria-label="Assistant"
+          className={cn(
+            'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background relative m-0 hidden max-h-[48rem] min-h-0 w-full max-w-xl min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-xs outline-none open:flex',
+            assistant != null && 'max-h-[40rem] flex-1 sm:max-h-[clamp(20rem,100svh-13rem,48rem)]',
+          )}
+          onCancel={(event) => {
+            event.preventDefault()
+            close()
+          }}
+        >
+          <ResizeHandles resize={floatingWindow.resize} />
+          {mounted && (
+            <div
+              role="presentation"
+              data-floating-content
+              className="flex min-h-0 flex-1 flex-col px-1 pointer-coarse:px-2"
+              onDragOver={containFileDrop}
+              onDrop={containFileDrop}
+            >
+              <PanelContents
+                key={assistant?.agent_id}
+                floatingWindow={floatingWindow}
+                onAsk={prompt.setAsk}
+                onSent={welcome.dismiss}
+                composerRef={composerRef}
+                close={close}
+                setup={setup}
+                retry={retry}
+                membership={membership}
+                details={details}
+                org={org}
+                onCloseRef={onCloseRef}
+              />
+            </div>
+          )}
+        </dialog>
+        {!inline && (
+          <Button
+            ref={floatingWindow.launcher}
+            data-floating-launcher
+            inert={!orbVisible}
+            size="icon"
+            className={cn('size-11 rounded-full shadow-lg', !orbVisible && 'invisible')}
+            title="Assistant"
+            aria-keyshortcuts={assistantShortcut}
+            aria-expanded={visible}
+            aria-controls="agent-panel"
+            onClick={(event) => {
+              floatingWindow.openFrom(event.currentTarget)
+            }}
+          >
+            <MessageCircleQuestion className="size-5" />
+            <span className="sr-only">Assistant</span>
+          </Button>
+        )}
+      </div>
       <AssistantCursor />
     </>
   )
 }
 
-function PanelSurface({
-  floatingWindow,
-  fullPage,
-  sized,
-  close,
-  children,
-}: {
-  floatingWindow: ReturnType<typeof useFloatingWindow>
-  fullPage: boolean
-  sized: boolean
-  close: () => void
-  children: ReactNode
-}) {
-  const { dock, open: visible, orbVisible } = floatingWindow
-  useLayoutEffect(() => (fullPage ? dock() : undefined), [dock, fullPage])
-
-  return (
-    <div
-      role="presentation"
-      data-assistant-surface
-      className={cn(
-        'z-40 flex flex-col',
-        fullPage
-          ? 'absolute inset-x-0 top-12 bottom-0'
-          : 'above-pinned-actions pointer-events-none fixed inset-x-3 top-3 items-end justify-end gap-3 *:pointer-events-auto sm:inset-x-4 sm:top-16',
-      )}
-      onKeyDown={(event) => {
-        if (visible && event.key === 'Escape' && !event.defaultPrevented) {
-          event.preventDefault()
-          close()
-        }
-      }}
-    >
-      <dialog
-        open={floatingWindow.shown}
-        inert={!visible}
-        ref={floatingWindow.dialog}
-        tabIndex={-1}
-        id="agent-panel"
-        aria-label="Assistant"
-        className={cn(
-          'relative m-0 hidden min-h-0 w-full min-w-0 flex-col overflow-hidden p-0 outline-none open:flex',
-          fullPage
-            ? 'bg-background flex-1'
-            : 'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background max-h-[48rem] max-w-xl rounded-2xl border shadow-xl backdrop-blur-xs',
-          !fullPage && sized && 'max-h-[40rem] flex-1 sm:max-h-[clamp(20rem,100svh-13rem,48rem)]',
-        )}
-        onCancel={(event) => {
-          event.preventDefault()
-          close()
-        }}
-      >
-        {!fullPage && <ResizeHandles resize={floatingWindow.resize} />}
-        <div
-          role="presentation"
-          data-floating-content
-          className={cn(
-            'flex min-h-0 flex-1 flex-col px-1 pointer-coarse:px-2',
-            fullPage && 'mx-auto w-full max-w-3xl',
-          )}
-          onDragOver={containFileDrop}
-          onDrop={containFileDrop}
-        >
-          {children}
-        </div>
-      </dialog>
-      {!floatingWindow.inline && (
-        <Button
-          ref={floatingWindow.launcher}
-          data-floating-launcher
-          inert={!orbVisible}
-          size="icon"
-          className={cn(
-            'size-11 rounded-full shadow-lg',
-            !orbVisible && 'invisible',
-            fullPage && 'hidden',
-          )}
-          title="Assistant"
-          aria-keyshortcuts={assistantShortcut}
-          aria-expanded={visible}
-          aria-controls="agent-panel"
-          onClick={(event) => {
-            floatingWindow.openFrom(event.currentTarget)
-          }}
-        >
-          <MessageCircleQuestion className="size-5" />
-          <span className="sr-only">Assistant</span>
-        </Button>
-      )}
-    </div>
-  )
-}
-
 function PanelContents({
-  mounted,
   floatingWindow,
-  fullPage,
   onAsk,
   onSent,
+  composerRef,
   close,
   setup,
   retry,
@@ -300,11 +253,10 @@ function PanelContents({
   org,
   onCloseRef,
 }: {
-  mounted: boolean
   onAsk: (ask: { send: Ask } | null) => void
   onSent: () => void
+  composerRef: Ref<HTMLTextAreaElement>
   floatingWindow: ReturnType<typeof useFloatingWindow>
-  fullPage: boolean
   close: () => void
   setup: ReactNode
   retry: () => void
@@ -319,19 +271,6 @@ function PanelContents({
   const assistant = membership?.assistant ?? null
   const [settings, setSettings] = useState(false)
   if (!floatingWindow.shown && settings) setSettings(false)
-  const composerRef = useAssistantShortcut(!floatingWindow.inline, (from) => {
-    if (fullPage) {
-      setSettings(false)
-      return true
-    }
-    if (floatingWindow.open) {
-      close()
-      return false
-    }
-    floatingWindow.openFrom(from)
-    return true
-  })
-  if (!mounted) return null
 
   function content() {
     if (membership == null) return <div className="p-4">{setup}</div>
@@ -385,8 +324,8 @@ function PanelContents({
         details={details}
         assistant={assistant}
         settings={settings}
-        custom={floatingWindow.custom && !fullPage}
-        dragHandle={fullPage ? undefined : floatingWindow.move}
+        custom={floatingWindow.custom}
+        dragHandle={floatingWindow.move}
         onReset={floatingWindow.reset}
         onClose={close}
         onSettings={() => {

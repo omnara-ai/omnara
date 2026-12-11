@@ -41,23 +41,33 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
     sdk.updateCurrentOrgMembership,
     { orgID },
     {
-      onMutate: () => cache.getQueryState(queryKey),
-      onSuccess: async (membership, _patch, before) => {
-        const current = cache.getQueryState(queryKey)
-        if (before?.data && cache.getQueryData(me.queryKey)?.user.id === before.data.user_id) {
-          if (membership.user_id !== before.data.user_id) {
+      onMutate: () => ({
+        userID: cache.getQueryData(me.queryKey)?.user.id,
+        membership: cache.getQueryState(queryKey),
+      }),
+      onSuccess: async (membership, patch, origin) => {
+        if (origin.userID && cache.getQueryData(me.queryKey)?.user.id === origin.userID) {
+          if (membership.user_id !== origin.userID) {
             await Promise.all([
               cache.resetQueries({ queryKey }),
               cache.resetQueries({ queryKey: me.queryKey }),
             ])
             return
           }
-          if (current?.data === before.data && current.dataUpdateCount === before.dataUpdateCount) {
-            if (current.errorUpdateCount === before.errorUpdateCount) {
+          const before = origin.membership
+          const current = cache.getQueryState(queryKey)
+          if (before?.data?.user_id === origin.userID && current?.data?.user_id === origin.userID) {
+            const sameRead =
+              current.data === before.data && current.dataUpdateCount === before.dataUpdateCount
+            const target = current.data.assistant?.agent_id
+            if (sameRead && current.errorUpdateCount === before.errorUpdateCount) {
               cache.setQueryData(queryKey, membership)
             } else if (
               !accessDenied(current.error) &&
-              current.data.assistant?.agent_id !== membership.assistant?.agent_id
+              target !== membership.assistant?.agent_id &&
+              (sameRead ||
+                (patch.assistant_agent_id !== undefined &&
+                  target === before.data.assistant?.agent_id))
             ) {
               await cache.resetQueries({ queryKey })
               return
