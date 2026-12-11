@@ -405,7 +405,7 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
 })
 
 it('centers the same Overview prompt for a pending welcome and keeps its draft after Skip', async () => {
-  const { api, membershipPath, button, project, router, status } = await mountPanel({
+  const { api, agentPath, membershipPath, button, project, router, status } = await mountPanel({
     overview: true,
     welcome: true,
   })
@@ -418,7 +418,14 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
   )
   expect(welcome()).toBe(false)
   await act(() => router.navigate({ to: '/' }))
-  fill(field, 'My draft')
+  const draft = 'I want to build a Slack bot that answers my team’s questions.'
+  act(() => {
+    button('Build a Slack bot').click()
+  })
+  expect(field.value).toBe(draft)
+  expect(document.activeElement).toBe(field)
+  expect(field.selectionStart).toBe(draft.length)
+  expect(welcome()).toBe(true)
   status.dismiss = 503
   act(() => {
     button('Skip to dashboard').click()
@@ -436,7 +443,8 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
   })
   expect(api.requestsTo('PATCH', membershipPath).at(-1)?.body).toEqual({ welcome_pending: false })
   expect(overviewPrompt().form).toBe(form)
-  expect(field.value).toBe('My draft')
+  expect(field.value).toBe(draft)
+  expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
 it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {

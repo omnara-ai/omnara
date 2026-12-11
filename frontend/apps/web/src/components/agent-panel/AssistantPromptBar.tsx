@@ -1,10 +1,12 @@
-import { use, useRef } from 'react'
+import { type RefObject, use, useRef } from 'react'
 
 import {
   type AssistantLaunch,
   AssistantLaunchContext,
 } from '@/components/agent-panel/assistant-launch-context'
+import { BrandMark } from '@/components/brand/OmnaraMark'
 import { ArrowUp, Sparkles } from '@/components/icons'
+import { IntegrationIcon } from '@/components/integrations/IntegrationIcon'
 import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,13 +15,38 @@ import { cn } from '@/lib/utils'
 
 import { assistantShortcut } from './useAssistantShortcut'
 
+const suggestions = [
+  {
+    label: 'What is Omnara?',
+    icon: <BrandMark className="size-5" />,
+    prompt: 'What is Omnara, and what can I build with it?',
+  },
+  {
+    label: 'Build a Slack bot',
+    icon: <IntegrationIcon integrationKind="slack_thread" className="size-5" />,
+    prompt: 'I want to build a Slack bot that answers my team’s questions.',
+  },
+  {
+    label: 'Build a GitHub PR reviewer',
+    icon: <IntegrationIcon integrationKind="github_pr" className="size-5" />,
+    prompt: 'I want to build a GitHub bot that reviews my pull requests.',
+  },
+  {
+    label: 'Build a Discord bot',
+    icon: <IntegrationIcon integrationKind="discord_thread" className="size-5" />,
+    prompt: 'I want to build a Discord bot for my community server.',
+  },
+]
+
 export function AssistantPromptBar() {
   const launch = use(AssistantLaunchContext)
+  const input = useRef<HTMLInputElement>(null)
   const assistant = launch?.membership?.assistant
   if (launch == null || assistant == null) return null
   const welcome = launch.welcome.shown === true
   return (
     <div
+      data-assistant-surface
       inert={!launch.promptVisible}
       className={cn(
         welcome
@@ -32,21 +59,28 @@ export function AssistantPromptBar() {
         {welcome && (
           <h1 className="type-title text-center text-balance">What would you like to build?</h1>
         )}
-        <PromptForm key={assistant.agent_id} launch={launch} centered={welcome} />
+        <PromptForm key={assistant.agent_id} launch={launch} input={input} centered={welcome} />
+        {welcome && <Suggestions input={input} />}
         {welcome && <SkipWelcome welcome={launch.welcome} />}
       </div>
     </div>
   )
 }
 
-function PromptForm({ launch, centered }: { launch: AssistantLaunch; centered: boolean }) {
-  const input = useRef<HTMLInputElement>(null)
+function PromptForm({
+  launch,
+  input,
+  centered,
+}: {
+  launch: AssistantLaunch
+  input: RefObject<HTMLInputElement | null>
+  centered: boolean
+}) {
   const { open, prepare, send, setOverviewLauncher } = launch
 
   return (
     <form
       ref={setOverviewLauncher}
-      data-assistant-surface
       className={cn(
         'bg-card text-card-foreground ring-ring/55 rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2',
         !centered &&
@@ -102,5 +136,29 @@ function PromptForm({ launch, centered }: { launch: AssistantLaunch; centered: b
         />
       </div>
     </form>
+  )
+}
+
+function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {suggestions.map(({ label, icon, prompt }) => (
+        <button
+          key={label}
+          type="button"
+          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex flex-col items-start gap-3 rounded-lg border p-3 text-left"
+          onClick={() => {
+            const field = input.current
+            if (field == null) return
+            field.value = prompt
+            field.focus()
+            field.setSelectionRange(prompt.length, prompt.length)
+          }}
+        >
+          {icon}
+          {label}
+        </button>
+      ))}
+    </div>
   )
 }
