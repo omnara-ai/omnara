@@ -111,7 +111,7 @@ func (definition Definition) ValidatePool(policy executionstore.MachinePoolProvi
 	); err != nil {
 		return err
 	}
-	if _, err := parseProviderOptions(policy.DefaultProvisioning.ProviderOptions); err != nil {
+	if err := validateSizeWithinPoolLimits(policy.DefaultProvisioning.ProviderOptions, policy.ResourceLimits); err != nil {
 		return err
 	}
 	_, err := parseProviderConfig(policy.ProviderConfig)
@@ -132,8 +132,31 @@ func (definition Definition) ValidateMachineProvisioning(
 	); err != nil {
 		return err
 	}
-	_, err := parseProviderOptions(machineProvisioning.ProviderOptions)
-	return err
+	return validateSizeWithinPoolLimits(machineProvisioning.ProviderOptions, policy.ResourceLimits)
+}
+
+func validateSizeWithinPoolLimits(rawOptions map[string]json.RawMessage, limits executionstore.MachineResourceLimits) error {
+	options, err := parseProviderOptions(rawOptions)
+	if err != nil {
+		return err
+	}
+	size := machineSizes[options.Size]
+	for _, resource := range []struct {
+		name     string
+		value    int
+		min, max *int
+	}{
+		{"cpu", size.cpu, limits.MinMachineCPU, limits.MaxMachineCPU},
+		{"memory_mb", size.memoryMB, limits.MinMachineMemoryMB, limits.MaxMachineMemoryMB},
+	} {
+		if resource.min != nil && resource.value < *resource.min {
+			return fmt.Errorf("bead size %q is below min_machine_%s", options.Size, resource.name)
+		}
+		if resource.max != nil && resource.value > *resource.max {
+			return fmt.Errorf("bead size %q exceeds max_machine_%s", options.Size, resource.name)
+		}
+	}
+	return nil
 }
 
 func (definition Definition) BuildMachineProvisioningIntent(

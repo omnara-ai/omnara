@@ -64,6 +64,32 @@ func TestBeadDefinitionSizeOptions(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestBeadDefinitionRejectsSizesOutsidePoolLimits(t *testing.T) {
+	definition := Definition{}
+	policy := testPolicy(t, nil, "small")
+	for _, test := range []struct {
+		name  string
+		size  string
+		limit func(*executionstore.MachineResourceLimits) **int
+		value int
+	}{
+		{"max_machine_cpu", "medium", func(l *executionstore.MachineResourceLimits) **int { return &l.MaxMachineCPU }, 2},
+		{"max_machine_memory_mb", "medium", func(l *executionstore.MachineResourceLimits) **int { return &l.MaxMachineMemoryMB }, 4096},
+		{"min_machine_cpu", "xs", func(l *executionstore.MachineResourceLimits) **int { return &l.MinMachineCPU }, 2},
+		{"min_machine_memory_mb", "xs", func(l *executionstore.MachineResourceLimits) **int { return &l.MinMachineMemoryMB }, 4096},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			withLimit := policy
+			*test.limit(&withLimit.ResourceLimits) = &test.value
+			machine := executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, test.size)}
+			_, err := definition.BuildMachineProvisioningIntent(withLimit, machine)
+			require.ErrorContains(t, err, test.name)
+			withLimit.DefaultProvisioning = machine
+			require.ErrorContains(t, definition.ValidatePool(withLimit), test.name)
+		})
+	}
+}
+
 func TestBeadPrepareProvisioningUsesDocumentedSizesOffline(t *testing.T) {
 	for _, test := range []struct {
 		size        string

@@ -29,9 +29,11 @@ import { providerOptionStrings } from '@/lib/provider-options'
 
 import {
   isMachinePoolProvider,
+  machinePoolCapacityDrafts,
   machinePoolCoreProviderOptions,
   type MachinePoolProvider,
   machinePoolProviderDefinitions,
+  savedMachinePoolCapacityDrafts,
 } from './machinePoolProviders'
 import {
   aggregateFitsInt32,
@@ -171,8 +173,9 @@ export function machinePoolFormAfterProviderChange(
 }
 
 export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateMachinePoolRequest {
-  const cpu = Number(values.cpu)
-  const memoryMb = memoryGbToMb(values.memoryGb)
+  const capacity = machinePoolCapacityDrafts(values)
+  const cpu = Number(capacity.cpu)
+  const memoryMb = memoryGbToMb(capacity.memoryGb)
   const maxMachines = Number(values.maxMachines)
   const common = {
     name: values.name,
@@ -273,14 +276,7 @@ export function machinePoolFormFromPool(pool: MachinePool): MachinePoolFormValue
   const provider = pool.provider
   const definition = machinePoolProviderDefinitions[provider]
   const options = providerOptionStrings(pool.default_machine_provider_options)
-  const cpuValue =
-    definition.resources.cpu === 'provider-resolved'
-      ? pool.max_machine_cpu
-      : pool.default_machine_cpu
-  const memoryValue =
-    definition.resources.memoryMb === 'provider-resolved'
-      ? pool.max_machine_memory_mb
-      : pool.default_machine_memory_mb
+  const image = options[definition.resource.key] ?? ''
   return {
     name: pool.name,
     description: pool.description,
@@ -289,17 +285,14 @@ export function machinePoolFormFromPool(pool: MachinePool): MachinePoolFormValue
       (definition.scope
         ? providerOptionStrings(pool.provider_config)[definition.scope.key]
         : undefined) ?? '',
-    image: options[definition.resource.key] ?? '',
+    image,
     location: definition.location ? (options[definition.location.key] ?? '') : '',
     startupScript: options.startup_script ?? '',
     cwd: pool.default_cwd,
     envRows: textRowsFromRecord(pool.default_machine_env),
     secretEnvRows: secretRowsFromRecord(pool.default_machine_secret_env),
-    cpu: numberDraft(cpuValue) || machinePoolFormDefaults.cpu,
-    memoryGb: memoryGbDraft(memoryValue) || machinePoolFormDefaults.memoryGb,
     maxMachines: numberDraft(pool.max_total_machines),
-    maxTotalCpu: numberDraft(pool.max_total_cpu),
-    maxTotalMemoryGb: memoryGbDraft(pool.max_total_memory_mb),
+    ...savedMachinePoolCapacityDrafts(pool, provider, image, machinePoolFormDefaults),
     minMachineCpu: numberDraft(pool.min_machine_cpu),
     minMachineMemoryGb: memoryGbDraft(pool.min_machine_memory_mb),
     maxMachineCpu:
@@ -338,12 +331,15 @@ export function machinePoolUpdateRequest(
   if (values.startupScript.trim() !== '') {
     defaultMachineProviderOptions.startup_script = values.startupScript
   }
-  const cpu = Number(values.cpu)
+  const capacity = machinePoolCapacityDrafts(values)
+  const cpu = Number(capacity.cpu)
   const originalMemoryMb =
     definition.resources.memoryMb === 'provider-resolved'
       ? pool.max_machine_memory_mb
       : pool.default_machine_memory_mb
-  const memoryMb = memoryMbFromDraft(values.memoryGb, originalMemoryMb)
+  const memoryMb =
+    optionalMemoryMbPreservingOriginal(values.memoryGb, originalMemoryMb) ??
+    memoryGbToMb(capacity.memoryGb)
   const maxMachines = Number(values.maxMachines)
   const common = {
     name: values.name,
@@ -438,12 +434,15 @@ function clusterMachinePoolUpdateRequest(
   values: MachinePoolFormValues,
 ): UpdateMachinePoolRequest {
   const definition = machinePoolProviderDefinitions[values.provider]
-  const cpu = Number(values.cpu)
+  const capacity = machinePoolCapacityDrafts(values)
+  const cpu = Number(capacity.cpu)
   const originalMemoryMb =
     definition.resources.memoryMb === 'provider-resolved'
       ? pool.max_machine_memory_mb
       : pool.default_machine_memory_mb
-  const memoryMb = memoryMbFromDraft(values.memoryGb, originalMemoryMb)
+  const memoryMb =
+    optionalMemoryMbPreservingOriginal(values.memoryGb, originalMemoryMb) ??
+    memoryGbToMb(capacity.memoryGb)
   const common = {
     default_machine_env: recordFromTextRows(values.envRows) ?? {},
     default_machine_secret_env: recordFromSecretRows(values.secretEnvRows) ?? {},

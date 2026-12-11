@@ -187,12 +187,12 @@ type liveTestAPI struct {
 	createdID string
 }
 
-func (a *liveTestAPI) CreateSandbox(ctx context.Context, key string, request createSandboxRequest) (sandbox, error) {
+func (a *liveTestAPI) CreateSandbox(ctx context.Context, key string, request createSandboxRequest) (string, error) {
 	request.Metadata[providercontract.LiveResourceLabel] = providercontract.LiveResourceValue
 	created, err := a.apiClient.CreateSandbox(ctx, key, request)
-	if created.SandboxID != "" {
-		a.createdID = created.SandboxID
-		a.t.Logf("created live sandbox %s", created.SandboxID)
+	if created != "" {
+		a.createdID = created
+		a.t.Logf("created live sandbox %s", created)
 	}
 	return created, err
 }

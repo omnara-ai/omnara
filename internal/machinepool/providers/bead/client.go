@@ -25,7 +25,7 @@ const (
 )
 
 type apiClient interface {
-	CreateSandbox(context.Context, string, createSandboxRequest) (sandbox, error)
+	CreateSandbox(context.Context, string, createSandboxRequest) (string, error)
 	FindSandboxes(ctx context.Context, metadata map[string]string) ([]sandbox, error)
 	GetSandbox(ctx context.Context, id string) (sandbox, bool, error)
 	DeleteSandbox(ctx context.Context, id string) error
@@ -93,11 +93,13 @@ func newRESTClient(apiBaseURL, token string, client, lifecycleClient *http.Clien
 	}
 }
 
-func (c *restClient) CreateSandbox(ctx context.Context, key string, input createSandboxRequest) (sandbox, error) {
-	var out sandbox
+func (c *restClient) CreateSandbox(ctx context.Context, key string, input createSandboxRequest) (string, error) {
+	var out struct {
+		SandboxID string `json:"sandboxID"`
+	}
 	headers := map[string]string{"Idempotency-Key": key}
 	_, err := c.doAPI(ctx, http.MethodPost, "/v2/sandboxes", headers, input, &out)
-	return out, err
+	return out.SandboxID, err
 }
 
 func (c *restClient) FindSandboxes(ctx context.Context, metadata map[string]string) ([]sandbox, error) {

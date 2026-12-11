@@ -1,12 +1,12 @@
 import { Minus, Plus } from '@/components/icons'
 import { Button } from '@/components/ui/button'
-import { Field, FieldError, RequiredFieldLabel } from '@/components/ui/field'
+import { Field, FieldError, FieldLabel, RequiredFieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 
 import { machinePoolMachineSizeLabel, machinePoolTotalLabel } from './machinePoolCreateSteps'
 import { type MachinePoolFormSetValue, type MachinePoolFormValues } from './MachinePoolDialogState'
 import { MachinePoolInputField } from './MachinePoolInputField'
-import { machinePoolProviderDefinitions } from './machinePoolProviders'
+import { beadMachineSize, machinePoolProviderDefinitions } from './machinePoolProviders'
 import { type MachinePoolFieldErrors, shownFieldError } from './machinePoolValidation'
 
 const maxPreviewMachines = 8
@@ -28,6 +28,7 @@ export function MachinePoolCapacityFields({
 }) {
   const definition = machinePoolProviderDefinitions[values.provider]
   const { cpu, memoryMb } = definition.resources
+  const beadSize = values.provider === 'bead' ? beadMachineSize(values.image) : undefined
   const sizeFields = [cpu !== 'unsupported', memoryMb !== 'unsupported', !clusterManaged].filter(
     Boolean,
   )
@@ -57,8 +58,9 @@ export function MachinePoolCapacityFields({
             id="mpool-cpu"
             label={cpu === 'provider-resolved' ? 'Max vCPU per machine' : 'vCPU per machine'}
             unit="vCPU"
-            min="1"
+            min={beadSize?.cpu ?? '1'}
             step="1"
+            placeholder={beadSize?.cpu}
             value={values.cpu}
             onValueChange={(value) => {
               setValue('cpu', value)
@@ -73,8 +75,9 @@ export function MachinePoolCapacityFields({
               memoryMb === 'provider-resolved' ? 'Max memory per machine' : 'Memory per machine'
             }
             unit="GB"
-            min="0"
+            min={beadSize?.memoryGb ?? '0'}
             step="any"
+            placeholder={beadSize?.memoryGb}
             value={values.memoryGb}
             onValueChange={(value) => {
               setValue('memoryGb', value)
@@ -102,6 +105,7 @@ function UnitInputField({
   label,
   unit,
   value,
+  placeholder,
   onValueChange,
   error,
   ...inputProps
@@ -112,20 +116,26 @@ function UnitInputField({
   value: string
   min: string
   step: string
+  placeholder?: string
   onValueChange: (value: string) => void
   error: string | undefined
 }) {
-  const shownError = shownFieldError(value, error)
+  const shownError = shownFieldError(value === '' ? (placeholder ?? '') : value, error)
   return (
     <Field>
-      <RequiredFieldLabel htmlFor={id}>{label}</RequiredFieldLabel>
+      {placeholder === undefined ? (
+        <RequiredFieldLabel htmlFor={id}>{label}</RequiredFieldLabel>
+      ) : (
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      )}
       <div className="relative">
         <Input
           {...inputProps}
           id={id}
           type="number"
-          required
+          required={placeholder === undefined}
           value={value}
+          placeholder={placeholder}
           aria-invalid={shownError !== undefined || undefined}
           className="[appearance:textfield] pr-14 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
           onChange={(event) => {

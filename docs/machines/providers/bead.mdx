@@ -13,7 +13,7 @@ icon: "/logo/providers/bead.svg"
     Follow bead’s [API key guide](https://docs.bead.run/api-key) and store the key as an org-owned [secret](/organization/secrets) in Omnara. A scoped key needs `compute:read` and `compute:write`. Check that your bead organization has enough prepaid credit for the sizes and number of machines you want to run.
   </Step>
   <Step title="Create the pool">
-    Open **Machines**, click **New pool**, and choose **bead**. Select the key secret and choose a [machine size](https://docs.bead.run/sandbox/sizes). The default is `small` (2 vCPU and 4 GiB memory). Set the per-machine and total pool limits to cover the selected size and the number of concurrent machines. You can add a startup script to run before the daemon starts.
+    Open **Machines**, click **New pool**, and choose **bead**. Select the key secret and choose a machine size. The default is `small` (2 vCPU and 4 GiB memory). Empty per-machine limits follow the size, and empty total limits use those limits and the maximum number of machines. You can add a startup script to run before the daemon starts. [Machine sizes](https://docs.bead.run/sandbox/sizes)
   </Step>
 </Steps>
 
@@ -42,6 +42,6 @@ Use these fields when you [create a pool](/machines/pools#create-a-pool).
 
 ## Machine lifecycle
 
-Omnara tags each sandbox with its allocation and checks that ownership before inspecting or deleting it. Provisioning retries reuse the same allocation and create key.
+Omnara tags each sandbox with its allocation and verifies ownership before launching the daemon or deleting an existing sandbox. If ownership verification fails after create, Omnara uses the ID from the create response to delete that sandbox. Provisioning retries reuse the same allocation and create key.
 
 A new machine starts with a 24-hour running window. At its deadline, bead pauses the machine. An authenticated preview, command, or file request to the machine [resumes it](https://docs.bead.run/sandbox/auto-resume) with a fresh 24-hour window. You can also run `bead resume MACHINE_ID --timeout 86400`, or [extend the deadline](https://docs.bead.run/sandbox#change-the-timeout-while-it-runs) while the machine is running. Bead reserves compute credit for the running window. Paused machines incur storage charges. Deleting an Omnara machine deletes its bead sandbox.

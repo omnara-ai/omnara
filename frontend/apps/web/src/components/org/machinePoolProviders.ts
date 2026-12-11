@@ -1,4 +1,6 @@
-import type { CreateMachinePoolRequest } from '@omnara/sdk'
+import type { CreateMachinePoolRequest, MachinePool } from '@omnara/sdk'
+
+import { memoryGbDraft, memoryGbToMb } from '@/lib/machine-memory'
 
 interface MachinePoolProviderDefinition {
   label: string
@@ -41,6 +43,69 @@ interface MachinePoolProviderDefinition {
 
 export type MachinePoolProvider = CreateMachinePoolRequest['provider']
 export type MachinePoolResourceMode = 'configured' | 'provider-resolved' | 'unsupported'
+
+const beadMachineSizes = new Map([
+  ['xs', { cpu: '1', memoryGb: '2' }],
+  ['small', { cpu: '2', memoryGb: '4' }],
+  ['medium', { cpu: '4', memoryGb: '8' }],
+  ['large', { cpu: '8', memoryGb: '16' }],
+  ['xlarge', { cpu: '16', memoryGb: '32' }],
+])
+
+export function beadMachineSize(value: string) {
+  return beadMachineSizes.get(value.trim() || 'small')
+}
+
+export function savedMachinePoolCapacityDrafts(
+  pool: MachinePool,
+  provider: MachinePoolProvider,
+  image: string,
+  defaults: { cpu: string; memoryGb: string },
+) {
+  const resources = machinePoolProviderDefinitions[provider].resources
+  const cpu =
+    resources.cpu === 'provider-resolved' ? pool.max_machine_cpu : pool.default_machine_cpu
+  const memoryMb =
+    resources.memoryMb === 'provider-resolved'
+      ? pool.max_machine_memory_mb
+      : pool.default_machine_memory_mb
+  const count = pool.max_total_machines
+  const size = provider === 'bead' ? beadMachineSize(image) : undefined
+  // Limits that match the old defaults can follow a size change. Repair undersized limits too.
+  return {
+    cpu: size && (cpu === null || cpu <= Number(size.cpu)) ? '' : String(cpu ?? defaults.cpu),
+    memoryGb:
+      size && (memoryMb === null || memoryMb <= memoryGbToMb(size.memoryGb))
+        ? ''
+        : memoryGbDraft(memoryMb) || defaults.memoryGb,
+    maxTotalCpu:
+      size && cpu !== null && pool.max_total_cpu === cpu * count
+        ? ''
+        : String(pool.max_total_cpu ?? ''),
+    maxTotalMemoryGb:
+      size && memoryMb !== null && pool.max_total_memory_mb === memoryMb * count
+        ? ''
+        : memoryGbDraft(pool.max_total_memory_mb),
+  }
+}
+
+export function machinePoolCapacityDrafts({
+  provider,
+  image,
+  cpu,
+  memoryGb,
+}: {
+  provider: MachinePoolProvider
+  image: string
+  cpu: string
+  memoryGb: string
+}) {
+  const size = provider === 'bead' ? beadMachineSize(image) : undefined
+  return {
+    cpu: size && cpu.trim() === '' ? size.cpu : cpu,
+    memoryGb: size && memoryGb.trim() === '' ? size.memoryGb : memoryGb,
+  }
+}
 
 export function machinePoolCoreProviderOptions(
   provider: MachinePoolProvider,
@@ -310,7 +375,7 @@ const bead: MachinePoolProviderDefinition = {
     placeholder: 'small',
     optional: true,
     description:
-      'Choose xs, small, medium, large, or xlarge. The default is small (2 vCPU, 4 GiB). Set the pool limits to cover the selected size.',
+      'Choose xs, small, medium, large, or xlarge. The default is small (2 vCPU, 4 GiB). Empty per-machine limits follow the selected size.',
     descriptionHref: 'https://docs.bead.run/sandbox/sizes',
   },
   scope: {
@@ -322,8 +387,8 @@ const bead: MachinePoolProviderDefinition = {
   resources: {
     cpu: 'provider-resolved',
     memoryMb: 'provider-resolved',
-    defaultCpu: '2',
-    defaultMemoryGb: '4',
+    defaultCpu: '',
+    defaultMemoryGb: '',
   },
 }
 

@@ -1,6 +1,7 @@
 package bead
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -239,6 +240,49 @@ func TestProvisionDeletesWrongSizedSandboxBeforeFailingPermanently(t *testing.T)
 	require.Empty(t, a.sandboxes)
 	require.Empty(t, a.starts)
 	require.Len(t, a.creates, 1)
+}
+
+func TestProvisionDeletesUnverifiedCreateByReturnedID(t *testing.T) {
+	for _, detailsID := range []string{"sbx1", "sbx-other"} {
+		t.Run(detailsID, func(t *testing.T) {
+			a := &unverifiedCreateAPI{detailsID: detailsID}
+			a.deleteErr = errors.New("delete unavailable")
+			p := testProvider(a)
+			installationID, machineID := uuid.New(), uuid.New()
+			config := testProvisioning(t)
+			result, err := p.ProvisionMachine(t.Context(), installationID, machineID, config, "token", nil, true)
+			require.ErrorContains(t, err, "ownership")
+			require.ErrorIs(t, err, a.deleteErr)
+			require.NotErrorIs(t, err, providers.ErrPermanent)
+			require.Equal(t, "sbx1", result.ProviderResourceID)
+
+			a.deleteErr = nil
+			result, err = p.ProvisionMachine(t.Context(), installationID, machineID, config, "token", nil, false)
+			require.ErrorIs(t, err, providers.ErrPermanent)
+			require.Equal(t, "sbx1", result.ProviderResourceID)
+			require.Equal(t, []string{"sbx1", "sbx1"}, a.deleted)
+			require.Empty(t, a.sandboxes)
+			require.Empty(t, a.starts)
+		})
+	}
+}
+
+type unverifiedCreateAPI struct {
+	fakeAPI
+	detailsID string
+}
+
+func (a *unverifiedCreateAPI) CreateSandbox(ctx context.Context, key string, request createSandboxRequest) (string, error) {
+	request.Metadata = nil
+	return a.fakeAPI.CreateSandbox(ctx, key, request)
+}
+
+func (a *unverifiedCreateAPI) GetSandbox(ctx context.Context, id string) (sandbox, bool, error) {
+	target, found, err := a.fakeAPI.GetSandbox(ctx, id)
+	if found {
+		target.SandboxID = a.detailsID
+	}
+	return target, found, err
 }
 
 func TestInspectAndDeleteCheckOwnership(t *testing.T) {

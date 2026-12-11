@@ -28,14 +28,14 @@ type fakeAPI struct {
 	deleteErr     error
 }
 
-func (f *fakeAPI) CreateSandbox(_ context.Context, key string, request createSandboxRequest) (sandbox, error) {
+func (f *fakeAPI) CreateSandbox(_ context.Context, key string, request createSandboxRequest) (string, error) {
 	f.creates = append(f.creates, request)
 	f.keys = append(f.keys, key)
 	if id := f.createdIDs[key]; id != "" {
-		return sandbox{SandboxID: id}, nil
+		return id, nil
 	}
 	if f.createErr != nil && !f.loseCreateResponse {
-		return sandbox{}, f.createErr
+		return "", f.createErr
 	}
 	memoryMB := request.CPUCount * 2048
 	if f.createdMemoryMB != 0 {
@@ -47,9 +47,9 @@ func (f *fakeAPI) CreateSandbox(_ context.Context, key string, request createSan
 	}
 	f.createdIDs[key] = created.SandboxID
 	if f.loseCreateResponse {
-		return sandbox{}, f.createErr
+		return "", f.createErr
 	}
-	return sandbox{SandboxID: created.SandboxID}, nil
+	return created.SandboxID, nil
 }
 
 func (f *fakeAPI) addSandbox(id string, metadata map[string]string, cpu, memoryMB int) sandbox {

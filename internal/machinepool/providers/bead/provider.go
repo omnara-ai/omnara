@@ -76,12 +76,13 @@ func (p *provider) ProvisionMachine(
 		*machineProvisioning.CPU != size.cpu || *machineProvisioning.MemoryMB != size.memoryMB {
 		return result, fmt.Errorf("bead machine resources must match the selected size: %w", providers.ErrPermanent)
 	}
-	id, found, err := p.InspectMachine(ctx, installationID, machineID, machineProvisioning, "")
+	id, existing, err := p.InspectMachine(ctx, installationID, machineID, machineProvisioning, "")
 	if err != nil {
 		return result, err
 	}
-	if !found {
-		created, err := p.api.CreateSandbox(ctx, metadata[allocationLabel], createSandboxRequest{
+	result.ProviderResourceID = id
+	if !existing {
+		createdID, err := p.api.CreateSandbox(ctx, metadata[allocationLabel], createSandboxRequest{
 			TemplateID: defaultTemplate,
 			CPUCount:   size.cpu,
 			MemoryMB:   size.memoryMB,
@@ -90,6 +91,7 @@ func (p *provider) ProvisionMachine(
 			AutoResume: sandboxAutoResumeConfig{Enabled: true},
 			Metadata:   metadata,
 		})
+		result.ProviderResourceID = createdID
 		if err != nil {
 			status := apiStatusCode(err)
 			if status >= 400 && status < 500 && status != http.StatusRequestTimeout &&
@@ -98,11 +100,9 @@ func (p *provider) ProvisionMachine(
 			}
 			return result, fmt.Errorf("create bead sandbox: %w", err)
 		}
-		id = created.SandboxID
 	}
-	result.ProviderResourceID = id
 	if result.ProviderResourceID == "" {
-		return providers.ProvisionMachineResult{}, errors.New("bead sandbox is missing its id")
+		return result, errors.New("bead sandbox is missing its id")
 	}
 	target, found, err := p.api.GetSandbox(ctx, result.ProviderResourceID)
 	if err != nil {
@@ -112,7 +112,12 @@ func (p *provider) ProvisionMachine(
 		return result, fmt.Errorf("bead sandbox %q was not found", result.ProviderResourceID)
 	}
 	if target.SandboxID != result.ProviderResourceID || !ownedBy(target, metadata) {
-		return providers.ProvisionMachineResult{}, fmt.Errorf("bead sandbox %q does not have the expected ownership metadata", target.SandboxID)
+		ownershipErr := fmt.Errorf("bead sandbox %q does not have the expected ownership metadata", result.ProviderResourceID)
+		if existing {
+			return providers.ProvisionMachineResult{}, ownershipErr
+		}
+		// The create response identifies this allocation even when the details fail verification.
+		return result, p.deleteRejectedSandbox(ctx, result.ProviderResourceID, ownershipErr)
 	}
 	if target.CPUCount != size.cpu || target.MemoryMB != size.memoryMB {
 		sizeErr := fmt.Errorf(
@@ -121,11 +126,7 @@ func (p *provider) ProvisionMachine(
 			target.CPUCount,
 			target.MemoryMB,
 		)
-		if err := p.api.DeleteSandbox(ctx, target.SandboxID); err != nil {
-			return result, fmt.Errorf("%w: delete wrong-sized bead sandbox: %w", sizeErr, err)
-		}
-		// Keep the ID so Omnara can finalize cleanup without rediscovering the deleted sandbox.
-		return result, fmt.Errorf("%w: %w", sizeErr, providers.ErrPermanent)
+		return result, p.deleteRejectedSandbox(ctx, result.ProviderResourceID, sizeErr)
 	}
 	if target.State == sandboxStatePaused || target.Domain == "" || target.EnvdAccessToken == "" {
 		target, err = p.api.ConnectSandbox(ctx, target.SandboxID)
@@ -149,6 +150,13 @@ func (p *provider) ProvisionMachine(
 		Tag:     daemonProcessTag,
 		Stdin:   false,
 	})
+}
+
+func (p *provider) deleteRejectedSandbox(ctx context.Context, id string, cause error) error {
+	if err := p.api.DeleteSandbox(ctx, id); err != nil {
+		return fmt.Errorf("%w: delete rejected bead sandbox: %w", cause, err)
+	}
+	return fmt.Errorf("%w: %w", cause, providers.ErrPermanent)
 }
 
 func daemonLauncherArgs() []string {

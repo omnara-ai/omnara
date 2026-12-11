@@ -59,7 +59,7 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 			assert.JSONEq(t, `{"templateID":"base","cpuCount":2,"memoryMB":4096,"timeout":86400,
 				"autoPause":true,"autoResume":{"enabled":true},"metadata":{"omnara-machine":"mch_x"}}`, readBody(t, r))
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","envdAccessToken":"envd-token"}`))
+			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","envdAccessToken":"envd-token","metadata":[]}`))
 		case "GET api.bead.test/v2/sandboxes":
 			assert.Equal(t, "running,paused", r.URL.Query().Get("state"))
 			assert.Equal(t, "2", r.URL.Query().Get("limit"))
@@ -108,7 +108,7 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 		Metadata:   map[string]string{"omnara-machine": "mch_x"},
 	})
 	require.NoError(t, err)
-	require.Equal(t, "sbx1", created.SandboxID)
+	require.Equal(t, "sbx1", created)
 	found, err := client.FindSandboxes(ctx, map[string]string{"omnara-machine": "mch_x"})
 	require.NoError(t, err)
 	require.Len(t, found, 2)
