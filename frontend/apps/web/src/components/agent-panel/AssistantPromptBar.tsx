@@ -18,22 +18,22 @@ import { assistantShortcut } from './useAssistantShortcut'
 const suggestions = [
   {
     label: 'What is Omnara?',
-    icon: <BrandMark className="size-5" />,
+    icon: <BrandMark className="size-6" />,
     prompt: 'What is Omnara, and what can I build with it?',
   },
   {
     label: 'Build a Slack bot',
-    icon: <IntegrationIcon integrationKind="slack_thread" className="size-5" />,
+    icon: <IntegrationIcon integrationKind="slack_thread" className="size-6" />,
     prompt: 'I want to build a Slack bot that answers my team’s questions.',
   },
   {
     label: 'Build a GitHub PR reviewer',
-    icon: <IntegrationIcon integrationKind="github_pr" className="size-5" />,
+    icon: <IntegrationIcon integrationKind="github_pr" className="size-6" />,
     prompt: 'I want to build a GitHub bot that reviews my pull requests.',
   },
   {
     label: 'Build a Discord bot',
-    icon: <IntegrationIcon integrationKind="discord_thread" className="size-5" />,
+    icon: <IntegrationIcon integrationKind="discord_thread" className="size-6" />,
     prompt: 'I want to build a Discord bot for my community server.',
   },
 ]
@@ -141,12 +141,12 @@ function PromptForm({
 
 function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
   return (
-    <div className="grid grid-cols-2 gap-2">
+    <div className="mx-auto grid w-full max-w-xs grid-cols-2 gap-3">
       {suggestions.map(({ label, icon, prompt }) => (
         <button
           key={label}
           type="button"
-          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex flex-col items-start gap-3 rounded-lg border p-3 text-left sm:min-h-14 sm:flex-row sm:items-center"
+          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-square flex-col items-center justify-center gap-3 rounded-lg border p-3 text-center text-balance"
           onClick={() => {
             const field = input.current
             if (field == null) return
