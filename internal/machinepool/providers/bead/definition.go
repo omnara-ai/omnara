@@ -142,18 +142,22 @@ func validateSizeWithinPoolLimits(rawOptions map[string]json.RawMessage, limits 
 	}
 	size := machineSizes[options.Size]
 	for _, resource := range []struct {
-		name     string
-		value    int
-		min, max *int
+		name            string
+		value           int
+		min, max, total *int
 	}{
-		{"cpu", size.cpu, limits.MinMachineCPU, limits.MaxMachineCPU},
-		{"memory_mb", size.memoryMB, limits.MinMachineMemoryMB, limits.MaxMachineMemoryMB},
+		{"cpu", size.cpu, limits.MinMachineCPU, limits.MaxMachineCPU, limits.MaxTotalCPU},
+		{"memory_mb", size.memoryMB, limits.MinMachineMemoryMB, limits.MaxMachineMemoryMB, limits.MaxTotalMemoryMB},
 	} {
 		if resource.min != nil && resource.value < *resource.min {
 			return fmt.Errorf("bead size %q is below min_machine_%s", options.Size, resource.name)
 		}
 		if resource.max != nil && resource.value > *resource.max {
 			return fmt.Errorf("bead size %q exceeds max_machine_%s", options.Size, resource.name)
+		}
+		// A zero total intentionally pauses capacity.
+		if resource.total != nil && *resource.total > 0 && resource.value > *resource.total {
+			return fmt.Errorf("bead size %q exceeds max_total_%s", options.Size, resource.name)
 		}
 	}
 	return nil

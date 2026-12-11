@@ -294,7 +294,6 @@ export function machinePoolFormFromPool(pool: MachinePool): MachinePoolFormValue
     maxMachines: numberDraft(pool.max_total_machines),
     ...savedMachinePoolCapacityDrafts(pool, provider, image, machinePoolFormDefaults),
     minMachineCpu: numberDraft(pool.min_machine_cpu),
-    minMachineMemoryGb: memoryGbDraft(pool.min_machine_memory_mb),
     maxMachineCpu:
       definition.resources.cpu === 'provider-resolved' ? '' : numberDraft(pool.max_machine_cpu),
     maxMachineMemoryGb:
@@ -333,14 +332,20 @@ export function machinePoolUpdateRequest(
   }
   const capacity = machinePoolCapacityDrafts(values)
   const cpu = Number(capacity.cpu)
+  const preserveMemory = values.provider !== 'bead'
   const originalMemoryMb =
     definition.resources.memoryMb === 'provider-resolved'
       ? pool.max_machine_memory_mb
       : pool.default_machine_memory_mb
   const memoryMb =
-    optionalMemoryMbPreservingOriginal(values.memoryGb, originalMemoryMb) ??
+    optionalMemoryMbPreservingOriginal(values.memoryGb, preserveMemory ? originalMemoryMb : null) ??
     memoryGbToMb(capacity.memoryGb)
   const maxMachines = Number(values.maxMachines)
+  const maxTotalMemoryMb =
+    optionalMemoryMbPreservingOriginal(
+      values.maxTotalMemoryGb,
+      preserveMemory ? pool.max_total_memory_mb : null,
+    ) ?? memoryMb * maxMachines
   const common = {
     name: values.name,
     description: values.description.trim(),
@@ -351,6 +356,11 @@ export function machinePoolUpdateRequest(
     provider_auth_secret_id: values.secretId,
     runtime_protection_enabled: values.runtimeProtectionEnabled,
     max_total_machines: maxMachines,
+    max_total_memory_mb: maxTotalMemoryMb,
+    min_machine_memory_mb: optionalMemoryMbOrNull(
+      values.minMachineMemoryGb,
+      preserveMemory ? pool.min_machine_memory_mb : null,
+    ),
     delete_after_idle_minutes: optionalIntOrNull(values.deleteAfterIdleMinutes),
   }
   switch (values.provider) {
@@ -367,14 +377,7 @@ export function machinePoolUpdateRequest(
         default_machine_cpu: cpu,
         default_machine_memory_mb: memoryMb,
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
-        max_total_memory_mb:
-          optionalMemoryMbPreservingOriginal(values.maxTotalMemoryGb, pool.max_total_memory_mb) ??
-          memoryMb * maxMachines,
         min_machine_cpu: optionalIntOrNull(values.minMachineCpu),
-        min_machine_memory_mb: optionalMemoryMbOrNull(
-          values.minMachineMemoryGb,
-          pool.min_machine_memory_mb,
-        ),
         max_machine_cpu: optionalInt(values.maxMachineCpu) ?? cpu,
         max_machine_memory_mb:
           optionalMemoryMbPreservingOriginal(
@@ -387,13 +390,6 @@ export function machinePoolUpdateRequest(
         ...common,
         default_machine_memory_mb: memoryMb,
         provider_config: scopedProviderConfig(values, pool.provider_config),
-        max_total_memory_mb:
-          optionalMemoryMbPreservingOriginal(values.maxTotalMemoryGb, pool.max_total_memory_mb) ??
-          memoryMb * maxMachines,
-        min_machine_memory_mb: optionalMemoryMbOrNull(
-          values.minMachineMemoryGb,
-          pool.min_machine_memory_mb,
-        ),
         max_machine_memory_mb:
           optionalMemoryMbPreservingOriginal(
             values.maxMachineMemoryGb,
@@ -411,14 +407,7 @@ export function machinePoolUpdateRequest(
         ...common,
         provider_config: scopedProviderConfig(values, pool.provider_config),
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
-        max_total_memory_mb:
-          optionalMemoryMbPreservingOriginal(values.maxTotalMemoryGb, pool.max_total_memory_mb) ??
-          memoryMb * maxMachines,
         min_machine_cpu: optionalIntOrNull(values.minMachineCpu),
-        min_machine_memory_mb: optionalMemoryMbOrNull(
-          values.minMachineMemoryGb,
-          pool.min_machine_memory_mb,
-        ),
         max_machine_cpu: optionalInt(values.maxMachineCpu) ?? cpu,
         max_machine_memory_mb:
           optionalMemoryMbPreservingOriginal(
@@ -436,12 +425,13 @@ function clusterMachinePoolUpdateRequest(
   const definition = machinePoolProviderDefinitions[values.provider]
   const capacity = machinePoolCapacityDrafts(values)
   const cpu = Number(capacity.cpu)
+  const preserveMemory = values.provider !== 'bead'
   const originalMemoryMb =
     definition.resources.memoryMb === 'provider-resolved'
       ? pool.max_machine_memory_mb
       : pool.default_machine_memory_mb
   const memoryMb =
-    optionalMemoryMbPreservingOriginal(values.memoryGb, originalMemoryMb) ??
+    optionalMemoryMbPreservingOriginal(values.memoryGb, preserveMemory ? originalMemoryMb : null) ??
     memoryGbToMb(capacity.memoryGb)
   const common = {
     default_machine_env: recordFromTextRows(values.envRows) ?? {},
@@ -449,7 +439,7 @@ function clusterMachinePoolUpdateRequest(
     delete_after_idle_minutes: optionalIntOrNull(values.deleteAfterIdleMinutes),
     min_machine_memory_mb: optionalMemoryMbOrNull(
       values.minMachineMemoryGb,
-      pool.min_machine_memory_mb,
+      preserveMemory ? pool.min_machine_memory_mb : null,
     ),
   }
   switch (values.provider) {

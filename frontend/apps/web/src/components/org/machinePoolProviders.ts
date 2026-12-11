@@ -71,13 +71,14 @@ export function savedMachinePoolCapacityDrafts(
       : pool.default_machine_memory_mb
   const count = pool.max_total_machines
   const size = provider === 'bead' ? beadMachineSize(image) : undefined
+  const memoryDraftOptions = { exact: provider === 'bead' }
   // Limits that match the old defaults can follow a size change. Repair undersized limits too.
   return {
     cpu: size && (cpu === null || cpu <= Number(size.cpu)) ? '' : String(cpu ?? defaults.cpu),
     memoryGb:
       size && (memoryMb === null || memoryMb <= memoryGbToMb(size.memoryGb))
         ? ''
-        : memoryGbDraft(memoryMb) || defaults.memoryGb,
+        : memoryGbDraft(memoryMb, memoryDraftOptions) || defaults.memoryGb,
     maxTotalCpu:
       size && cpu !== null && pool.max_total_cpu === cpu * count
         ? ''
@@ -85,7 +86,8 @@ export function savedMachinePoolCapacityDrafts(
     maxTotalMemoryGb:
       size && memoryMb !== null && pool.max_total_memory_mb === memoryMb * count
         ? ''
-        : memoryGbDraft(pool.max_total_memory_mb),
+        : memoryGbDraft(pool.max_total_memory_mb, memoryDraftOptions),
+    minMachineMemoryGb: memoryGbDraft(pool.min_machine_memory_mb, memoryDraftOptions),
   }
 }
 

@@ -53,6 +53,11 @@ func TestBeadDefinitionSizeOptions(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, intent.CPU)
 	require.Nil(t, intent.MemoryMB)
+	zero := 0
+	paused := policy
+	paused.ResourceLimits.MaxTotalCPU = &zero
+	paused.ResourceLimits.MaxTotalMemoryMB = &zero
+	require.NoError(t, definition.ValidatePool(paused))
 	for _, options := range []map[string]json.RawMessage{
 		testOptions(t, ""), testOptions(t, "other"), {"template": json.RawMessage(`"base"`)},
 		{"startup_script": json.RawMessage(`123`)},
@@ -77,6 +82,8 @@ func TestBeadDefinitionRejectsSizesOutsidePoolLimits(t *testing.T) {
 		{"max_machine_memory_mb", "medium", func(l *executionstore.MachineResourceLimits) **int { return &l.MaxMachineMemoryMB }, 4096},
 		{"min_machine_cpu", "xs", func(l *executionstore.MachineResourceLimits) **int { return &l.MinMachineCPU }, 2},
 		{"min_machine_memory_mb", "xs", func(l *executionstore.MachineResourceLimits) **int { return &l.MinMachineMemoryMB }, 4096},
+		{"max_total_cpu", "medium", func(l *executionstore.MachineResourceLimits) **int { return &l.MaxTotalCPU }, 3},
+		{"max_total_memory_mb", "medium", func(l *executionstore.MachineResourceLimits) **int { return &l.MaxTotalMemoryMB }, 8191},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			withLimit := policy

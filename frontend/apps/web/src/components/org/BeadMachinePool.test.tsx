@@ -11,7 +11,7 @@ import {
   machinePoolUpdateRequest,
 } from './MachinePoolDialogState'
 import { MachinePoolProviderLogo } from './MachinePoolProviderLogo'
-import { machinePoolFormValid } from './machinePoolValidation'
+import { machinePoolFieldErrors, machinePoolFormValid } from './machinePoolValidation'
 
 describe('bead machine pools', () => {
   it('defaults to small and sends an explicit size and API URL when configured', () => {
@@ -44,6 +44,33 @@ describe('bead machine pools', () => {
       max_total_cpu: 12,
       max_total_memory_mb: 24576,
     })
+  })
+
+  it('requires positive aggregate caps to fit one selected machine', () => {
+    const pool = machinePool({
+      provider: 'bead',
+      provider_auth_secret_id: 'sec_bead',
+      default_machine_provider_options: { size: 'small' },
+      max_total_machines: 3,
+      max_machine_cpu: 2,
+      max_machine_memory_mb: 4096,
+      max_total_cpu: 3,
+      max_total_memory_mb: 8191,
+    })
+    const values = machinePoolFormFromPool(pool)
+    if (!values) throw new Error('expected bead form values')
+    expect(machinePoolFormValid(values, 'tenant-edit')).toBe(true)
+    const larger = { ...values, image: 'medium' }
+    expect(Object.keys(machinePoolFieldErrors(larger, 'tenant-edit')).sort()).toEqual([
+      'maxTotalCpu',
+      'maxTotalMemoryGb',
+    ])
+    const corrected = { ...larger, maxTotalCpu: '4', maxTotalMemoryGb: '8' }
+    expect(machinePoolFormValid(corrected, 'tenant-edit')).toBe(true)
+    expect(machinePoolUpdateRequest(pool, corrected).max_total_memory_mb).toBe(8192)
+    expect(
+      machinePoolFormValid({ ...larger, maxTotalCpu: '0', maxTotalMemoryGb: '0' }, 'tenant-edit'),
+    ).toBe(true)
   })
 
   it('validates the size and explicit per-machine limits', () => {

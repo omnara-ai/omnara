@@ -141,14 +141,19 @@ export function machinePoolFieldErrors(
       errors.memoryGb = tooLargeForMachineCount
     }
   }
-  if (!clusterEdit && !optionalNonNegativeInt32Valid(values.maxTotalCpu)) {
-    errors.maxTotalCpu = 'Enter a whole number of 0 or more, or leave it empty.'
-  }
-  if (
-    !clusterEdit &&
-    !memoryGbDraftValid(values.maxTotalMemoryGb, { optional: true, allowZero: true })
-  ) {
-    errors.maxTotalMemoryGb = 'Enter 0 GB or more, or leave it empty.'
+  if (!clusterEdit) {
+    const totalCpu = Number(values.maxTotalCpu)
+    const totalMemoryMb = memoryGbToMb(values.maxTotalMemoryGb)
+    if (!optionalNonNegativeInt32Valid(values.maxTotalCpu)) {
+      errors.maxTotalCpu = 'Enter a whole number of 0 or more, or leave it empty.'
+    } else if (beadSize && totalCpu > 0 && totalCpu < Number(beadSize.cpu)) {
+      errors.maxTotalCpu = `Enter at least ${beadSize.cpu} vCPU for this size, or 0 to pause capacity.`
+    }
+    if (!memoryGbDraftValid(values.maxTotalMemoryGb, { optional: true, allowZero: true })) {
+      errors.maxTotalMemoryGb = 'Enter 0 GB or more, or leave it empty.'
+    } else if (beadSize && totalMemoryMb > 0 && totalMemoryMb < memoryGbToMb(beadSize.memoryGb)) {
+      errors.maxTotalMemoryGb = `Enter at least ${beadSize.memoryGb} GB for this size, or 0 to pause capacity.`
+    }
   }
   if (!optionalNonNegativeInt32Valid(values.minMachineCpu)) {
     errors.minMachineCpu = 'Enter a whole number of 0 or more, or leave it empty.'
