@@ -29,6 +29,7 @@ const provider = {
   auth_kind: 'bearer_token',
   auth_options: {},
   credential_secret_id: fakeId('sec'),
+  fallback_credential_secret_ids: [],
   headers: { 'X-Team': 'platform' },
   secret_headers: { 'X-Gateway-Key': gatewaySecretId },
   created_at: timestamp,
@@ -89,4 +90,242 @@ it('replaces provider headers with the edited rows', async () => {
       secret_headers: { 'X-Gateway-Key': gatewaySecretId },
     },
   ])
+})
+
+async function saveWithFallbacks(edit: () => Promise<void>) {
+  const withFallbacks = {
+    ...provider,
+    fallback_credential_secret_ids: [`sec_${'c'.repeat(26)}`, `sec_${'d'.repeat(26)}`],
+  } satisfies ModelProviderConfig
+  const api = fakeApi([
+    { method: 'PUT', path: providerPath, respond: () => jsonResponse(withFallbacks) },
+  ])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const onOpenChange = vi.fn()
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <EditModelProviderDialog
+            open
+            onOpenChange={onOpenChange}
+            orgId={provider.org_id}
+            provider={withFallbacks}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await Promise.resolve()
+  })
+  await edit()
+  await act(async () => {
+    button('Save changes').click()
+    await Promise.resolve()
+  })
+  await waitForUI(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+  return api.requestsTo('PUT', providerPath).map((request) => request.body)
+}
+
+it('leaves unchanged fallback keys out so a concurrent change is kept', async () => {
+  const bodies = await saveWithFallbacks(() => enter('Total request timeout (ms)', '90000'))
+  expect(bodies).toHaveLength(1)
+  expect(bodies[0]).toMatchObject({ request_timeout_ms: 90000 })
+  expect(bodies[0]).not.toHaveProperty('fallback_credential_secret_ids')
+})
+
+it('sends an empty list when every fallback key is removed', async () => {
+  const bodies = await saveWithFallbacks(async () => {
+    for (const label of ['Remove fallback 2', 'Remove fallback 1']) {
+      await act(async () => {
+        button(label).click()
+        await Promise.resolve()
+      })
+    }
+  })
+  expect(bodies).toMatchObject([{ fallback_credential_secret_ids: [] }])
+})
+
+it('saves the fallback keys in their listed order', async () => {
+  const firstFallbackId = `sec_${'c'.repeat(26)}`
+  const secondFallbackId = `sec_${'d'.repeat(26)}`
+  const withFallbacks = {
+    ...provider,
+    fallback_credential_secret_ids: [firstFallbackId, secondFallbackId],
+  } satisfies ModelProviderConfig
+  const api = fakeApi([
+    { method: 'PUT', path: providerPath, respond: () => jsonResponse(withFallbacks) },
+  ])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const onOpenChange = vi.fn()
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <EditModelProviderDialog
+            open
+            onOpenChange={onOpenChange}
+            orgId={provider.org_id}
+            provider={withFallbacks}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await Promise.resolve()
+  })
+
+  await act(async () => {
+    button('Add fallback').click()
+    await Promise.resolve()
+  })
+  expect(button('Save changes').disabled).toBe(true)
+  await act(async () => {
+    button('Remove fallback 3').click()
+    await Promise.resolve()
+  })
+  await act(async () => {
+    button('Remove fallback 1').click()
+    await Promise.resolve()
+  })
+  await act(async () => {
+    button('Save changes').click()
+    await Promise.resolve()
+  })
+
+  await waitForUI(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+  expect(api.requestsTo('PUT', providerPath).map((request) => request.body)).toMatchObject([
+    { fallback_credential_secret_ids: [secondFallbackId] },
+  ])
+})
+
+it('stops adding fallback keys at the API limit', async () => {
+  const atLimit = {
+    ...provider,
+    fallback_credential_secret_ids: Array.from(
+      { length: 10 },
+      (_, index) => `sec_${String.fromCharCode(99 + index).repeat(26)}`,
+    ),
+  } satisfies ModelProviderConfig
+  const api = fakeApi([])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <EditModelProviderDialog
+            open
+            onOpenChange={vi.fn()}
+            orgId={provider.org_id}
+            provider={atLimit}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await Promise.resolve()
+  })
+
+  expect(button('Add fallback').disabled).toBe(true)
+  await act(async () => {
+    button('Remove fallback 10').click()
+    await Promise.resolve()
+  })
+  expect(button('Add fallback').disabled).toBe(false)
+})
+
+it('picks only AWS credentials as fallbacks for an AWS-signed provider', async () => {
+  const secret = (id: string, name: string, kind: 'generic' | 'aws_credentials') => ({
+    id,
+    org_id: provider.org_id,
+    management_kind: 'tenant',
+    owner: { kind: 'org' },
+    name,
+    kind,
+    metadata: {},
+    current_version_number: 1,
+    payload_keys: kind === 'generic' ? ['value'] : ['access_key_id', 'secret_access_key'],
+    created_at: timestamp,
+    updated_at: timestamp,
+  })
+  const apiKey = secret(`sec_${'c'.repeat(26)}`, 'openai-api-key', 'generic')
+  const awsCredentials = secret(
+    `sec_${'e'.repeat(26)}`,
+    'backup-aws-credentials',
+    'aws_credentials',
+  )
+  const signed = {
+    ...provider,
+    auth_kind: 'sigv4',
+    auth_options: { region: 'us-east-1' },
+  } satisfies ModelProviderConfig
+  const secretsPath = `/api/v1/orgs/${provider.org_id}/secrets`
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: secretsPath,
+      respond: () => jsonResponse({ data: [apiKey, awsCredentials], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `${secretsPath}/${awsCredentials.id}`,
+      respond: () => jsonResponse(awsCredentials),
+    },
+    { method: 'PUT', path: providerPath, respond: () => jsonResponse(signed) },
+  ])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <EditModelProviderDialog
+            open
+            onOpenChange={vi.fn()}
+            orgId={provider.org_id}
+            provider={signed}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await Promise.resolve()
+  })
+
+  expect(document.body.textContent).toContain('Fallback AWS credentials')
+  await act(async () => {
+    button('Add fallback').click()
+    await Promise.resolve()
+  })
+  const label = [...document.querySelectorAll('label')].find(
+    (item) => item.textContent === 'Fallback 1',
+  )
+  const control = label && document.getElementById(label.htmlFor)
+  if (!control) throw new Error('Missing fallback picker')
+  await act(async () => {
+    control.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    await Promise.resolve()
+  })
+  let options: HTMLElement[] = []
+  await waitForUI(() => {
+    options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(options.map((option) => option.textContent)).toEqual([awsCredentials.name])
+  })
+  await act(async () => {
+    options[0]?.click()
+    await Promise.resolve()
+  })
+  await act(async () => {
+    button('Save changes').click()
+    await Promise.resolve()
+  })
+
+  await waitForUI(() => {
+    expect(api.requestsTo('PUT', providerPath).map((request) => request.body)).toMatchObject([
+      { fallback_credential_secret_ids: [awsCredentials.id] },
+    ])
+  })
 })

@@ -29,7 +29,7 @@ func (r Resolver) LookupGenerationUsage(
 			"model provider config %s does not report generation usage", providerConfig.ID,
 		)
 	}
-	auth, err := r.providerAuth(ctx, providerConfig)
+	auth, credentials, err := r.providerAuth(ctx, providerConfig)
 	if err != nil {
 		return model.GenerationUsage{}, err
 	}
@@ -40,6 +40,7 @@ func (r Resolver) LookupGenerationUsage(
 	return openaichatcompletions.Client{
 		ModelProviderConfigID: providerConfig.ID.String(),
 		Auth:                  auth,
+		Credentials:           credentials,
 		BaseURL:               providerConfig.BaseURL,
 		EndpointPath:          providerConfig.EndpointPath,
 		HTTPClient:            httpClient,

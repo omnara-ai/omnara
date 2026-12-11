@@ -771,6 +771,7 @@ export const zCreateModelProviderConfigRequest = z.object({
         region: z.string().min(1).max(64).optional()
     }).optional(),
     credential_secret_id: zSecretId,
+    fallback_credential_secret_ids: z.array(zSecretId).max(10).optional(),
     headers: z.record(z.string(), z.string()).optional(),
     secret_headers: z.record(z.string(), zSecretId).optional()
 });
@@ -790,6 +791,7 @@ export const zUpdateModelProviderConfigRequest = z.object({
         region: z.string().min(1).max(64).optional()
     }).optional(),
     credential_secret_id: zSecretId.optional(),
+    fallback_credential_secret_ids: z.array(zSecretId).max(10).optional(),
     headers: z.record(z.string(), z.string()).optional(),
     secret_headers: z.record(z.string(), zSecretId).optional()
 });
@@ -826,6 +828,7 @@ export const zModelProviderConfig = z.object({
         region: z.string().min(1).max(64).optional()
     }),
     credential_secret_id: zSecretId,
+    fallback_credential_secret_ids: z.array(zSecretId),
     headers: z.record(z.string(), z.string()),
     secret_headers: z.record(z.string(), zSecretId),
     created_at: zTimestamp,

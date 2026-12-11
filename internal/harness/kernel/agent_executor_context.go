@@ -34,8 +34,6 @@ const (
 	preSendErrorCodePrepareModelRequestFailed = "prepare_model_request_failed"
 )
 
-const minimumAffordableOutputTokens = 8_192
-
 type modelStep struct {
 	State               modelStepState
 	Context             executionstore.ModelCallContextRecord
@@ -287,6 +285,12 @@ func (e AgentExecutor) executeModelStep(
 				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID, generationID,
 			)
 		},
+		ClearGenerationID: func(ctx context.Context) (bool, error) {
+			return e.Store.Execution().ClearModelCallGenerationID(
+				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
+			)
+		},
+		ResendsWithAffordableOutput: true,
 	}
 	var streamSink *harnessStreamSink
 	if claim.Context.AttemptNumber == 1 {
@@ -312,22 +316,21 @@ func (e AgentExecutor) executeModelStep(
 	}
 	response, err := client.Respond(callCtx, request)
 	resent := false
-	if providerErr, ok := model.ClassifyError(err); ok && providerErr.AffordableOutputTokens != nil &&
-		*providerErr.AffordableOutputTokens >= minimumAffordableOutputTokens {
+	published := heldErrors != nil && heldErrors.output
+	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !published && !response.Billed() {
 		retryPolicy := policy
-		retryPolicy.MaxOutputTokens = *providerErr.AffordableOutputTokens
+		retryPolicy.MaxOutputTokens = affordableOutputTokens
 		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
 			Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
 		}); retryErr == nil {
-			callOpen, clearErr := e.Store.Execution().ClearModelCallGenerationID(
-				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
-			)
+			callOpen, clearErr := request.ClearGenerationID(ctx)
 			if clearErr != nil {
 				heldErrors.release(ctx)
 				return modelStep{}, clearErr
 			}
 			if callOpen {
 				prepared, request.ProviderRequest = retry, retry.Body
+				request.ResendsWithAffordableOutput = false
 				if heldErrors != nil {
 					request.DeltaSink = heldErrors.next
 				}

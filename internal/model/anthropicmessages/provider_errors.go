@@ -97,11 +97,15 @@ func anthropicProviderError(
 		payload.Error.Type,
 		payload.Type,
 	)
+	code := providererrors.UserFacingCode(errorType, message)
+	if errorType == "not_found_error" && strings.HasPrefix(message, "model:") {
+		code = providererrors.ModelNotFoundCode
+	}
 	return model.ProviderError{
 		Kind:       kind,
 		Source:     source,
 		StatusCode: statusCode,
-		Code:       providererrors.UserFacingCode(errorType, message),
+		Code:       code,
 		Message:    providererrors.UserFacingMessage(message),
 		RequestID: firstAnthropicNonEmpty(
 			model.RequestIDFromHeader(header),

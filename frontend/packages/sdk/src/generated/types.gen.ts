@@ -924,6 +924,10 @@ export type CreateModelProviderConfigRequest = {
     };
     credential_secret_id: SecretId;
     /**
+     * More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit.
+     */
+    fallback_credential_secret_ids?: Array<SecretId>;
+    /**
      * Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens.
      */
     headers?: {
@@ -976,6 +980,10 @@ export type UpdateModelProviderConfigRequest = {
         region?: string;
     };
     credential_secret_id?: SecretId;
+    /**
+     * More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit. Replaces all fallback credentials when provided.
+     */
+    fallback_credential_secret_ids?: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens. Replaces all headers when provided.
      */
@@ -1056,6 +1064,10 @@ export type ModelProviderConfig = {
      * Secret holding the credential Omnara sends to the provider.
      */
     credential_secret_id: SecretId;
+    /**
+     * Secrets holding more credentials, tried in order after credential_secret_id when the provider refuses a key.
+     */
+    fallback_credential_secret_ids: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider.
      */

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/providererrors"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
@@ -153,6 +154,85 @@ func (c Chain) Apply(req *http.Request) error {
 	return nil
 }
 
+func CredentialAuths(shared Auth, credentials []Auth) []Auth {
+	if len(credentials) == 0 {
+		return []Auth{shared}
+	}
+	auths := make([]Auth, len(credentials))
+	for i, credential := range credentials {
+		auths[i] = Chain{shared, credential}
+	}
+	return auths
+}
+
+type heldErrorSink struct {
+	next   model.StreamSink
+	output bool
+	errors []model.StreamEvent
+}
+
+func (s *heldErrorSink) Emit(ctx context.Context, event model.StreamEvent) {
+	if event.Kind == model.StreamEventError {
+		s.errors = append(s.errors, event)
+		return
+	}
+	s.output = true
+	if s.next != nil {
+		s.next.Emit(ctx, event)
+	}
+}
+
+type credentialAttempt struct {
+	response model.Response
+	err      error
+	sink     *heldErrorSink
+	record   *logent.ModelCallRecord
+}
+
+func (a credentialAttempt) releaseErrors(ctx context.Context) {
+	if a.sink.next != nil {
+		for _, event := range a.sink.errors {
+			a.sink.next.Emit(ctx, event)
+		}
+	}
+}
+
+func (a credentialAttempt) result(ctx context.Context) (model.Response, error) {
+	a.releaseErrors(ctx)
+	return a.response, a.err
+}
+
+func (a credentialAttempt) final() bool {
+	return a.sink.output || a.response.Billed()
+}
+
+func (a credentialAttempt) refused(resendsAffordable bool) bool {
+	if a.err == nil || a.final() || model.IsAmbiguousProviderOutcome(a.err) {
+		return false
+	}
+	if errors.As(a.err, &SetupError{}) {
+		return credentialUnavailable(a.err)
+	}
+	providerErr, ok := model.ClassifyError(a.err)
+	if !ok || providerErr.Retryable != nil && *providerErr.Retryable {
+		return false
+	}
+	if _, affordable := model.AffordableOutputTokens(a.err); affordable && resendsAffordable {
+		return false
+	}
+	switch providerErr.Kind {
+	case model.ErrorKindAuth, model.ErrorKindBillingAccount:
+		return true
+	default:
+		return providerErr.Code == providererrors.ModelNotFoundCode
+	}
+}
+
+func credentialUnavailable(err error) bool {
+	setupErr := SetupError{}
+	return errors.As(err, &setupErr) && setupErr.Kind == model.ErrorKindAuth
+}
+
 type HTTPTransport struct {
 	Client                *http.Client
 	IdleTimeout           time.Duration
@@ -284,6 +364,7 @@ type Client struct {
 	ModelCapabilities model.Capabilities
 	Endpoint          Endpoint
 	Auth              Auth
+	Credentials       []Auth
 	Transport         HTTPTransport
 	Protocol          Protocol
 }
@@ -350,7 +431,7 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 			return model.PreparedRequest{}, SetupError{Err: errors.New("model stream media type is required")}
 		}
 	}
-	if err := c.Transport.validateRequest(ctx, endpoint, body, c.Auth, streamMediaType); err != nil {
+	if err := c.validateWithCredentials(ctx, endpoint, body, streamMediaType); err != nil {
 		return model.PreparedRequest{}, err
 	}
 	renderedMedia := c.Protocol.ProjectRenderedMedia(input.Context)
@@ -361,12 +442,84 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 	}, nil
 }
 
+func (c Client) validateWithCredentials(
+	ctx context.Context,
+	endpoint string,
+	body json.RawMessage,
+	streamMediaType string,
+) error {
+	auths := CredentialAuths(c.Auth, c.Credentials)
+	err := c.Transport.validateRequest(ctx, endpoint, body, auths[0], streamMediaType)
+	if !credentialUnavailable(err) {
+		return err
+	}
+	for _, auth := range auths[1:] {
+		if ctx.Err() != nil {
+			break
+		}
+		if c.Transport.validateRequest(ctx, endpoint, body, auth, streamMediaType) == nil {
+			return nil
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
 func (c Client) RespondStream(ctx context.Context, input model.Request) (model.Response, error) {
+	auths := CredentialAuths(c.Auth, c.Credentials)
+	var primary *credentialAttempt
+	tried := 0
+	for _, auth := range auths {
+		tried++
+		sink := &heldErrorSink{next: input.DeltaSink}
+		attemptInput := input
+		attemptInput.DeltaSink = sink
+		c.Auth = auth
+		response, record, err := c.respondAttempt(ctx, attemptInput, tried-1, len(auths))
+		attempt := &credentialAttempt{response: response, err: err, sink: sink, record: record}
+		if !attempt.refused(input.ResendsWithAffordableOutput) {
+			return attempt.result(ctx)
+		}
+		if primary == nil {
+			primary = attempt
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if errors.As(err, &SetupError{}) && len(auths) > 1 {
+			logent.ModelCall(ctx, *record)
+		}
+		if len(auths) == 1 || input.ClearGenerationID == nil {
+			continue
+		}
+		open, clearErr := input.ClearGenerationID(ctx)
+		if clearErr != nil {
+			attempt.releaseErrors(ctx)
+			return model.Response{}, clearErr
+		}
+		if !open || ctx.Err() != nil {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return model.Response{}, err
+	}
+	if tried > 1 {
+		logent.ModelCall(ctx, *primary.record)
+	}
+	return primary.result(ctx)
+}
+
+func (c Client) respondAttempt(
+	ctx context.Context,
+	input model.Request,
+	credentialIndex int,
+	credentialCount int,
+) (model.Response, *logent.ModelCallRecord, error) {
 	attempt := &callAttempt{started: time.Now()}
 	response, err := c.respondStream(context.WithValue(ctx, callAttemptKey{}, attempt), input, attempt)
-	if setupErr := (SetupError{}); errors.As(err, &setupErr) {
-		return response, err
-	}
 	duration := time.Since(attempt.started)
 	outcome, providerErr := modelCallOutcome(ctx, err)
 	scope := model.CallScopeFromContext(ctx)
@@ -376,6 +529,8 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 		Purpose:                     string(scope.Purpose),
 		ModelCallContextID:          scope.ModelCallContextID,
 		Attempt:                     scope.Attempt,
+		CredentialIndex:             credentialIndex,
+		CredentialCount:             credentialCount,
 		SourceExcerptReductionCount: scope.SourceExcerptReductionCount,
 		APIFormat:                   string(c.APIFormat()),
 		APIVariant:                  string(c.ModelAPIVariant()),
@@ -395,6 +550,9 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 		TTFT:                        attempt.ttft,
 		StreamComplete:              attempt.streamComplete,
 		Duration:                    duration,
+	}
+	if setupErr := (SetupError{}); errors.As(err, &setupErr) {
+		return response, &record, err
 	}
 	logent.ModelCall(ctx, record)
 	if recorder, ok := ctx.Value(modelCallMetricsKey{}).(*metrics.ModelCallRecorder); ok {
@@ -418,7 +576,7 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 			Duration:          duration,
 		})
 	}
-	return response, err
+	return response, &record, err
 }
 
 func (c Client) respondStream(

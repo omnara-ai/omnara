@@ -15,3 +15,5 @@ type GenerationUsage struct {
 }
 
 type SaveGenerationIDFunc func(ctx context.Context, generationID string) error
+
+type ClearGenerationIDFunc func(ctx context.Context) (bool, error)

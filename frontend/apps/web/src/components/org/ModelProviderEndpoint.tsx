@@ -120,7 +120,7 @@ function BedrockProviderFields({
           onValueChange={(value) => {
             const option = bedrockAuthOptions.find((candidate) => candidate.value === value)
             if (!option) return
-            onChange({ bedrockAuth: option.value, secretId: '' })
+            onChange({ bedrockAuth: option.value, secretId: '', fallbackKeyRows: [] })
           }}
         >
           <SelectTrigger id="mp-bedrock-auth" className="w-full">

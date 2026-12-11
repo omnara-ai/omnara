@@ -172,6 +172,13 @@ func TestClassifyEvidencePrecedence(t *testing.T) {
 			want:       model.ErrorKindInvalidRequest,
 		},
 		{
+			name:       "guardrail block is a content refusal",
+			httpStatus: http.StatusForbidden,
+			message:    "Request blocked: prompt injection patterns detected",
+			codes:      []string{"403"},
+			want:       model.ErrorKindInvalidRequest,
+		},
+		{
 			name:       "canonical content policy beats lossy server code",
 			httpStatus: http.StatusBadGateway,
 			codes:      []string{"content_policy_violation", "server_error"},

@@ -100,7 +100,8 @@ WHERE model_provider_configs.org_id = $1
   )
 RETURNING id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
           request_timeout_ms, auth_kind, auth_options,
-          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+          fallback_credential_secret_ids
 `
 
 type DeleteModelProviderConfigParams struct {
@@ -131,6 +132,7 @@ func (q *Queries) DeleteModelProviderConfig(ctx context.Context, arg DeleteModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -695,7 +697,7 @@ const getModelProviderConfig = `-- name: GetModelProviderConfig :one
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = $1
   AND id = $2
@@ -729,6 +731,7 @@ func (q *Queries) GetModelProviderConfig(ctx context.Context, arg GetModelProvid
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -737,7 +740,7 @@ const getModelProviderConfigByName = `-- name: GetModelProviderConfigByName :one
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = $1
   AND name = $2
@@ -771,6 +774,7 @@ func (q *Queries) GetModelProviderConfigByName(ctx context.Context, arg GetModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -978,40 +982,42 @@ const insertModelProviderConfig = `-- name: InsertModelProviderConfig :one
 INSERT INTO model_provider_configs(
   org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
   request_timeout_ms, idle_timeout_ms, auth_kind, auth_options, credential_secret_id,
-  headers, secret_headers, created_at, updated_at
+  headers, secret_headers, fallback_credential_secret_ids, created_at, updated_at
 )
 SELECT org.id, $1, $2, $3, $4,
        $5, $6,
        $7, $8, $9, $10,
        $11, $12, $13,
-       transaction_timestamp(), transaction_timestamp()
+       $14::uuid[], transaction_timestamp(), transaction_timestamp()
 FROM orgs org
 JOIN secrets credential ON credential.org_id = org.id
   AND credential.id = $11
   AND credential.deleted_at IS NULL
   AND credential.management_kind = $1
   AND credential.owner_kind = 'org'
-WHERE org.id = $14
+WHERE org.id = $15
 RETURNING id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
           request_timeout_ms, auth_kind, auth_options,
-          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+          fallback_credential_secret_ids
 `
 
 type InsertModelProviderConfigParams struct {
-	ManagementKind     string
-	Name               string
-	ApiFormat          string
-	ApiVariant         string
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	IdleTimeoutMs      int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
-	OrgID              uuid.UUID
+	ManagementKind              string
+	Name                        string
+	ApiFormat                   string
+	ApiVariant                  string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	IdleTimeoutMs               int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
+	OrgID                       uuid.UUID
 }
 
 func (q *Queries) InsertModelProviderConfig(ctx context.Context, arg InsertModelProviderConfigParams) (ModelProviderConfig, error) {
@@ -1029,6 +1035,7 @@ func (q *Queries) InsertModelProviderConfig(ctx context.Context, arg InsertModel
 		arg.CredentialSecretID,
 		arg.Headers,
 		arg.SecretHeaders,
+		arg.FallbackCredentialSecretIds,
 		arg.OrgID,
 	)
 	var i ModelProviderConfig
@@ -1051,6 +1058,7 @@ func (q *Queries) InsertModelProviderConfig(ctx context.Context, arg InsertModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -1146,7 +1154,8 @@ func (q *Queries) InsertProjectModelGrant(ctx context.Context, arg InsertProject
 const listClusterManagedModelProviderConfigsByName = `-- name: ListClusterManagedModelProviderConfigsByName :many
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
-       credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+       fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE name = $1
   AND management_kind = 'cluster'
@@ -1186,6 +1195,7 @@ func (q *Queries) ListClusterManagedModelProviderConfigsByName(ctx context.Conte
 			&i.IdleTimeoutMs,
 			&i.Headers,
 			&i.SecretHeaders,
+			&i.FallbackCredentialSecretIds,
 		); err != nil {
 			return nil, err
 		}
@@ -1315,6 +1325,7 @@ WITH listed AS (
  SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
         request_timeout_ms, auth_kind, auth_options,
         credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+        fallback_credential_secret_ids,
         CASE $6::text
           WHEN 'name' THEN lower(name)
           WHEN 'created_at' THEN to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
@@ -1329,7 +1340,7 @@ WITH listed AS (
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
-       sort_key, sort_is_null
+       fallback_credential_secret_ids, sort_key, sort_is_null
 FROM listed
 WHERE $1::boolean = false
    OR ($2::boolean = false AND (sort_key, id) > ($3::text, $4::uuid))
@@ -1353,26 +1364,27 @@ type ListModelProviderConfigsParams struct {
 }
 
 type ListModelProviderConfigsRow struct {
-	ID                 uuid.UUID
-	OrgID              uuid.UUID
-	ManagementKind     string
-	Name               string
-	ApiFormat          string
-	ApiVariant         string
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	DeletedAt          *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	IdleTimeoutMs      int32
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
-	SortKey            string
-	SortIsNull         bool
+	ID                          uuid.UUID
+	OrgID                       uuid.UUID
+	ManagementKind              string
+	Name                        string
+	ApiFormat                   string
+	ApiVariant                  string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	DeletedAt                   *time.Time
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
+	IdleTimeoutMs               int32
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
+	SortKey                     string
+	SortIsNull                  bool
 }
 
 func (q *Queries) ListModelProviderConfigs(ctx context.Context, arg ListModelProviderConfigsParams) ([]ListModelProviderConfigsRow, error) {
@@ -1412,6 +1424,7 @@ func (q *Queries) ListModelProviderConfigs(ctx context.Context, arg ListModelPro
 			&i.IdleTimeoutMs,
 			&i.Headers,
 			&i.SecretHeaders,
+			&i.FallbackCredentialSecretIds,
 			&i.SortKey,
 			&i.SortIsNull,
 		); err != nil {
@@ -1794,7 +1807,7 @@ const lockModelProviderConfigForMutation = `-- name: LockModelProviderConfigForM
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = $1
   AND id = $2
@@ -1829,6 +1842,7 @@ func (q *Queries) LockModelProviderConfigForMutation(ctx context.Context, arg Lo
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -2131,12 +2145,13 @@ SET base_url = $1,
     credential_secret_id = $7,
     headers = $8,
     secret_headers = $9,
+    fallback_credential_secret_ids = $10::uuid[],
     updated_at = statement_timestamp()
 FROM secrets credential
-WHERE config.org_id = $10
-  AND config.id = $11
+WHERE config.org_id = $11
+  AND config.id = $12
   AND config.deleted_at IS NULL
-  AND config.management_kind = $12
+  AND config.management_kind = $13
   AND credential.org_id = config.org_id
   AND credential.id = $7
   AND credential.deleted_at IS NULL
@@ -2148,22 +2163,23 @@ RETURNING config.id, config.org_id, config.management_kind,
           config.request_timeout_ms, config.auth_kind,
           config.auth_options, config.credential_secret_id, config.deleted_at,
           config.created_at, config.updated_at, config.idle_timeout_ms,
-          config.headers, config.secret_headers
+          config.headers, config.secret_headers, config.fallback_credential_secret_ids
 `
 
 type UpdateModelProviderConfigParams struct {
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	IdleTimeoutMs      int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
-	OrgID              uuid.UUID
-	ID                 uuid.UUID
-	ManagementKind     string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	IdleTimeoutMs               int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
+	OrgID                       uuid.UUID
+	ID                          uuid.UUID
+	ManagementKind              string
 }
 
 func (q *Queries) UpdateModelProviderConfig(ctx context.Context, arg UpdateModelProviderConfigParams) (ModelProviderConfig, error) {
@@ -2177,6 +2193,7 @@ func (q *Queries) UpdateModelProviderConfig(ctx context.Context, arg UpdateModel
 		arg.CredentialSecretID,
 		arg.Headers,
 		arg.SecretHeaders,
+		arg.FallbackCredentialSecretIds,
 		arg.OrgID,
 		arg.ID,
 		arg.ManagementKind,
@@ -2201,6 +2218,7 @@ func (q *Queries) UpdateModelProviderConfig(ctx context.Context, arg UpdateModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
