@@ -84,12 +84,12 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 	}
 	require.Equal(t, "gpt-served", resp.ServedProviderModelSlug, "served provider model slug")
 	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "stop reason")
-	require.Equal(t, 100, resp.Usage.InputTokens, "usage not normalized: %+v", resp.Usage)
-	require.Equal(t, 60, resp.Usage.UncachedInputTokens, "usage not normalized: %+v", resp.Usage)
-	require.Equal(t, 20, resp.Usage.OutputTokens, "usage not normalized: %+v", resp.Usage)
-	require.Equal(t, 40, resp.Usage.CacheReadTokens, "usage not normalized: %+v", resp.Usage)
-	require.Equal(t, 0, resp.Usage.CacheWriteTokens, "usage not normalized: %+v", resp.Usage)
-	require.Equal(t, 5, resp.Usage.ReasoningTokens, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 100, resp.Usage.InputTokens.Count, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 60, resp.Usage.UncachedInputTokens.Count, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 20, resp.Usage.OutputTokens.Count, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 40, resp.Usage.CacheReadTokens.Count, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 0, resp.Usage.CacheWriteTokens.Count, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 5, resp.Usage.ReasoningTokens.Count, "usage not normalized: %+v", resp.Usage)
 	replayItem := resp.ProviderReplay
 	if !json.Valid(replayItem) || !strings.Contains(string(replayItem), `"id":"call_1"`) {
 		t.Fatalf("expected provider replay envelope to preserve raw tool call: %s", resp.ProviderReplay)
@@ -543,7 +543,7 @@ func TestRespondRejectsMalformedSuccessfulChatContent(t *testing.T) {
 			require.Equal(t, "malformed_success_response", providerErr.Code, "malformed content = %+v err=%v", providerErr, err)
 			require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed content = %+v err=%v", providerErr, err)
 			if response.ID != "chatcmpl_content" || response.ServedProviderModelSlug != "gpt-test" ||
-				response.Usage.InputTokens != 7 || response.Usage.OutputTokens != 3 {
+				response.Usage.InputTokens.Count != 7 || response.Usage.OutputTokens.Count != 3 {
 				t.Fatalf("safe response evidence = %+v", response)
 			}
 		})
@@ -613,15 +613,15 @@ func TestRespondTreatsLengthFinishAsSuccessfulMaxTokens(t *testing.T) {
 
 func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testing.T) {
 	usage := usageFromResponse(chatUsage{
-		PromptTokens:        1000,
-		CompletionTokens:    60,
-		PromptTokensDetails: chatTokenDetails{CachedTokens: reportedCount(100), CacheWriteTokens: 800},
+		PromptTokens:        modelenvelope.Reported(1000),
+		CompletionTokens:    modelenvelope.Reported(60),
+		PromptTokensDetails: chatTokenDetails{CachedTokens: modelenvelope.Reported(100), CacheWriteTokens: 800},
 	})
-	if usage.InputTokens != 1000 ||
-		usage.UncachedInputTokens != 100 ||
-		usage.CacheReadTokens != 100 ||
-		usage.CacheWriteTokens != 800 ||
-		usage.OutputTokens != 60 {
+	if usage.InputTokens.Count != 1000 ||
+		usage.UncachedInputTokens.Count != 100 ||
+		usage.CacheReadTokens.Count != 100 ||
+		usage.CacheWriteTokens.Count != 800 ||
+		usage.OutputTokens.Count != 60 {
 		t.Fatalf("usage = %+v, want cache details normalized as prompt token subsets", usage)
 	}
 	envelope, err := model.NewResponseEnvelopeForStorage("gpt-test", modelprotocol.APIFormatOpenAIChatCompletions,
@@ -632,11 +632,21 @@ func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testin
 	}
 
 	if got := usageFromResponse(chatUsage{
-		PromptTokens:        10,
-		PromptTokensDetails: chatTokenDetails{CachedTokens: reportedCount(2), CacheWriteTokens: 9},
-	}); got != (model.Usage{InputTokens: 10, UncachedInputTokens: 10}) {
-		t.Fatalf("impossible cache-write distribution = %+v, want totals kept and the breakdown dropped", got)
+		PromptTokens:        modelenvelope.Reported(10),
+		PromptTokensDetails: chatTokenDetails{CachedTokens: modelenvelope.Reported(2), CacheWriteTokens: 9},
+	}); got != (model.Usage{InputTokens: modelenvelope.Reported(10)}) {
+		t.Fatalf("impossible cache-write distribution = %+v, want the total kept and the breakdown unknown", got)
 	}
+}
+
+func TestUsageFromResponseKeepsCountsWithoutTheirTotals(t *testing.T) {
+	got := usageFromResponse(chatUsage{
+		PromptTokensDetails:     chatTokenDetails{CachedTokens: modelenvelope.Reported(5)},
+		CompletionTokensDetails: chatTokenDetails{ReasoningTokens: modelenvelope.Reported(7)},
+	})
+	require.Equal(t, model.Usage{
+		CacheReadTokens: modelenvelope.Reported(5), ReasoningTokens: modelenvelope.Reported(7),
+	}, got)
 }
 
 func TestParseResponseRecordsOpenRouterServedProvider(t *testing.T) {
@@ -659,7 +669,7 @@ func TestParseResponseRecordsOpenRouterServedProvider(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       malformed,
 	})
-	if err != nil || response.ProviderMetadata.OpenRouter.Provider != "" || response.Usage.InputTokens != 10 {
+	if err != nil || response.ProviderMetadata.OpenRouter.Provider != "" || response.Usage.InputTokens.Count != 10 {
 		t.Fatalf("malformed provider field: err=%v metadata=%+v usage=%+v, want parsed without metadata", err,
 			response.ProviderMetadata, response.Usage)
 	}
@@ -693,7 +703,7 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 			var usage chatUsage
 			require.NoError(t, json.Unmarshal([]byte(tc.body), &usage), "decode usage")
 			got := usageFromResponse(usage)
-			if got.InputTokens != 283 || got.CacheReadTokens != 256 || got.UncachedInputTokens != 27 {
+			if got.InputTokens.Count != 283 || got.CacheReadTokens.Count != 256 || got.UncachedInputTokens.Count != 27 {
 				t.Fatalf("usage = %+v, want 283 input with 256 cached", got)
 			}
 		})
@@ -708,12 +718,8 @@ func TestUsageFromResponseIgnoresMalformedCacheTelemetry(t *testing.T) {
 	} {
 		var usage chatUsage
 		require.NoError(t, json.Unmarshal([]byte(body), &usage), "decode usage")
-		if got := usageFromResponse(usage); got.InputTokens != 283 || got.CacheReadTokens != 0 || got.CacheReported {
+		if got := usageFromResponse(usage); got.InputTokens.Count != 283 || got.CacheReadTokens.Reported {
 			t.Fatalf("usage = %+v, want 283 input with cache usage unmeasured", got)
 		}
 	}
-}
-
-func reportedCount(count int) modelenvelope.ReportedCount {
-	return modelenvelope.ReportedCount{Count: count, Reported: true}
 }

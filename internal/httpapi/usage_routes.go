@@ -54,14 +54,9 @@ func (s strictOpenAPIServer) GetOrgUsage(
 			return slices.Contains(excludeProjectIDs, id)
 		})
 	}
-	// The store reads an empty project filter as every project, so a report
-	// scoped to no projects skips the query and reports nothing.
-	var records []executionstore.ModelUsageRecord
-	if projects.all || len(input.IncludeProjectIDs) > 0 {
-		records, err = s.server.store.Execution().SumOrgModelUsage(ctx, input)
-		if err != nil {
-			return nil, apierror.OrgScoped(err)
-		}
+	records, err := s.server.store.Execution().SumOrgModelUsage(ctx, input)
+	if err != nil {
+		return nil, apierror.OrgScoped(err)
 	}
 	report, err := usageReportResponse(records)
 	if err != nil {

@@ -3749,7 +3749,7 @@ export type ModelOutputBlockStopDelta = {
 };
 
 /**
- * Token counts the provider reported for one model call. Cache and reasoning counts are omitted when the provider reported none.
+ * Token counts for one model call, from the provider's reported usage. An unknown count is omitted; a known zero is included.
  */
 export type ModelUsage = {
     input_tokens_total?: number;
@@ -5869,7 +5869,7 @@ export type UsageTimeseries = {
 
 export type UsageTimeseriesSeries = {
     /**
-     * `no_profile` groups usage from agents launched without a profile; `other` folds together every group beyond `group_limit`.
+     * `profile` and `no_profile` follow the top-level agent's profile, so subagents count with the agent that launched them; `other` folds together every group beyond `group_limit`.
      */
     kind: 'all' | 'model' | 'profile' | 'no_profile' | 'other';
     /**
@@ -5899,7 +5899,7 @@ export type UsageTimeseriesSeries = {
 };
 
 /**
- * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. The input parts can add up to less than the input total when a provider doesn't report how a call's input splits.
+ * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. Each count sums only the calls where it's known, so a total and its parts can cover different calls.
  */
 export type UsageTokenTotals = {
     input_tokens_total: number;

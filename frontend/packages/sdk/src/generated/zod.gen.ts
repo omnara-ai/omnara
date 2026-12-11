@@ -2230,7 +2230,7 @@ export const zModelOutputBlockStopDelta = z.object({
 });
 
 /**
- * Token counts the provider reported for one model call. Cache and reasoning counts are omitted when the provider reported none.
+ * Token counts for one model call, from the provider's reported usage. An unknown count is omitted; a known zero is included.
  */
 export const zModelUsage = z.object({
     input_tokens_total: z.int().gte(0).optional(),
@@ -3550,7 +3550,7 @@ export const zUsageTimeseriesSeries = z.object({
 });
 
 /**
- * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. The input parts can add up to less than the input total when a provider doesn't report how a call's input splits.
+ * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. Each count sums only the calls where it's known, so a total and its parts can cover different calls.
  */
 export const zUsageTokenTotals = z.object({
     input_tokens_total: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),

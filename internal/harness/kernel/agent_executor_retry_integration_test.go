@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	integrationruntime "github.com/omnara-ai/omnara/internal/integration"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -378,7 +379,10 @@ func TestAgentExecutorBoundsProviderEvidenceAttachedToError(t *testing.T) {
 		errorResponses: []model.Response{{
 			ID:                      strings.Repeat("r", model.MaxProviderIdentityBytes+1),
 			ServedProviderModelSlug: "served-error-model",
-			Usage:                   model.Usage{InputTokens: 19, OutputTokens: 3},
+			Usage: model.Usage{
+				InputTokens:  modelenvelope.Reported(19),
+				OutputTokens: modelenvelope.Reported(3),
+			},
 		}},
 	}
 	executor := AgentExecutor{

@@ -48,7 +48,7 @@ func testTurn() Turn {
 			{ID: first, Operation: "normal", Attempt: 2, State: "succeeded", APIFormat: "anthropic-messages",
 				RequestModel: "claude", ResponseModel: "claude-served", ResponseID: "msg_1", StopReason: "tool_use",
 				CostUSD: "0.0125", StartedAt: at(2), CompletedAt: at(4),
-				InputTokens: 100, CacheReadTokens: new(int64(40)), OutputTokens: 20},
+				InputTokens: new(int64(100)), CacheReadTokens: new(int64(40)), OutputTokens: new(int64(20))},
 			{ID: second, Operation: "normal", Attempt: 1, State: "succeeded", APIFormat: "openai-responses",
 				RequestModel: "claude", StopReason: "end_turn", StartedAt: at(6), CompletedAt: at(8)},
 		},
@@ -234,11 +234,17 @@ func TestVariantSessionsAreTheAgentNotItsRoot(t *testing.T) {
 }
 
 func TestBuildOmitsUsageTheProviderDidNotReport(t *testing.T) {
-	chat := buildSpans(testTurn(), VariantOTel)[2]
-	for _, key := range []string{"gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.reasoning.output_tokens"} {
+	turn := testTurn()
+	turn.ModelCalls[1].InputTokens, turn.ModelCalls[1].OutputTokens = nil, new(int64(0))
+	chat := buildSpans(turn, VariantOTel)[2]
+	for _, key := range []string{"gen_ai.usage.input_tokens", "gen_ai.usage.cache_write.input_tokens",
+		"gen_ai.usage.reasoning.output_tokens"} {
 		_, ok := chat.Attributes().Get(key)
 		assert.False(t, ok, "%s was not reported, so it must not be exported as zero", key)
 	}
+	output, ok := chat.Attributes().Get("gen_ai.usage.output_tokens")
+	assert.True(t, ok, "a reported zero is exported")
+	assert.Equal(t, int64(0), output.Int())
 }
 
 func TestBuildDoesNotCloseTurnOnOutputThatCallsTools(t *testing.T) {

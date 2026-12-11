@@ -24,22 +24,21 @@ func createHTTPRuntimeAgent(
 	name string,
 ) executionstore.LaunchAgentResult {
 	t.Helper()
-	return createHTTPRuntimeAgentWithMachineSource(t, ctx, store, orgID, projectID, userID, name, "")
+	return launchHTTPRuntimeAgent(t, ctx, store, orgID, projectID, userID, name, "http-test", "")
 }
 
-func createHTTPRuntimeAgentWithMachineSource(
+func launchHTTPRuntimeAgent(
 	t *testing.T,
 	ctx context.Context,
 	store *storage.Store,
 	orgID, projectID, userID uuid.UUID,
-	name string,
-	machineName string,
+	name, model, machineName string,
 ) executionstore.LaunchAgentResult {
 	t.Helper()
 	sourceYAML := `instruction: HTTP integration test agent.
 model:
   provider_config: openai-prod
-  name: http-test
+  name: ` + model + `
 `
 	if machineName != "" {
 		sourceYAML += `machine_sources:

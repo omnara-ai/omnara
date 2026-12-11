@@ -115,9 +115,9 @@ func TestChatUsageCountsThinkingFromTotalTokens(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			resp := parseChatBody(t, `"usage":`+test.usage)
-			require.Equal(t, 35, resp.Usage.InputTokens)
-			require.Equal(t, test.output, resp.Usage.OutputTokens)
-			require.Equal(t, test.reasoning, resp.Usage.ReasoningTokens)
+			require.Equal(t, 35, resp.Usage.InputTokens.Count)
+			require.Equal(t, test.output, resp.Usage.OutputTokens.Count)
+			require.Equal(t, test.reasoning, resp.Usage.ReasoningTokens.Count)
 		})
 	}
 }
@@ -134,7 +134,7 @@ func TestChatStreamReadsTierAndXAICostFromFinalChunk(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, modelenvelope.OpenAIMetadata{ServiceTier: "flex"}, resp.ProviderMetadata.OpenAI)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00010435"), resp.ProviderReportedCostUSD)
-	require.Equal(t, 2, resp.Usage.OutputTokens)
+	require.Equal(t, 2, resp.Usage.OutputTokens.Count)
 }
 
 func TestChatStreamReadsCurrencySplitCostFromFinalChunk(t *testing.T) {

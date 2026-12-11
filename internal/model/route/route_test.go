@@ -816,7 +816,10 @@ func (p *keyTestProtocol) ConsumeStream(
 		partial.ProviderReportedCostUSD = modelenvelope.ProviderReportedCostUSD(fields[index+1])
 	}
 	if slices.Contains(fields, "tokens") {
-		partial.Usage = model.Usage{InputTokens: 17, OutputTokens: 3, Incomplete: slices.Contains(fields, "partial")}
+		partial.Usage = model.Usage{
+			InputTokens: modelenvelope.Reported(17), OutputTokens: modelenvelope.Reported(3),
+			Incomplete: slices.Contains(fields, "partial"),
+		}
 	}
 	if index := slices.Index(fields, "refuse"); index >= 0 {
 		emit.Error(ctx, "refused "+fields[index+1])

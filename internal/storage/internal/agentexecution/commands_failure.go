@@ -47,24 +47,24 @@ type ModelFailure struct {
 
 func normalizedUsage(usage modelenvelope.Usage) modelenvelope.Usage {
 	usage = modelenvelope.NormalizeUsage(usage)
-	for _, n := range []int{usage.InputTokens,
+	for _, n := range []modelenvelope.ReportedCount{usage.InputTokens,
 		usage.UncachedInputTokens,
 		usage.CacheReadTokens,
 		usage.CacheWriteTokens,
 		usage.OutputTokens,
 		usage.ReasoningTokens} {
-		if n > math.MaxInt32 {
+		if n.Count > math.MaxInt32 {
 			return modelenvelope.Usage{}
 		}
 	}
 	return usage
 }
 
-func tokenCount(n int) *int32 {
-	if n <= 0 {
+func tokenCount(n modelenvelope.ReportedCount) *int32 {
+	if !n.Reported {
 		return nil
 	}
-	value := int32(n)
+	value := int32(n.Count)
 	return &value
 }
 
@@ -207,11 +207,11 @@ func (h *Handle) effectiveCost(
 	evidence ModelEvidence,
 ) (*string, *string) {
 	usage := normalizedUsage(evidence.Usage)
-	hasTokens := usage.InputTokens > 0 || usage.OutputTokens > 0
-	if row.Pricing != nil && row.Pricing.Free() && (hasTokens || evidence.Cost != "") {
+	hasUsage := usage.InputTokens.Reported || usage.OutputTokens.Reported
+	if row.Pricing != nil && row.Pricing.Free() && (hasUsage || evidence.Cost != "") {
 		return costOfKind("0", "custom")
 	}
-	if row.Pricing != nil && hasTokens {
+	if row.Pricing != nil && hasUsage {
 		if cost := row.Pricing.Cost(usage); cost != "" {
 			return costOfKind(cost, "custom")
 		}
@@ -220,7 +220,7 @@ func (h *Handle) effectiveCost(
 		return costOfKind(evidence.Cost, "provider_reported")
 	}
 	estimator := h.unit.cell.costEstimator
-	if estimator == nil || !hasTokens {
+	if estimator == nil || !hasUsage {
 		return nil, nil
 	}
 	cost := estimator.Estimate(ctx, modelprice.Input{

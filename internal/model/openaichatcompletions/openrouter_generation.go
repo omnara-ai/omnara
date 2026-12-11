@@ -141,21 +141,17 @@ func (g openRouterGeneration) usage() (model.GenerationUsage, error) {
 		return model.GenerationUsage{}, model.ErrGenerationUsageNotFound
 	}
 	tokens := model.Usage{
-		InputTokens:     g.NativeTokensPrompt.count,
-		OutputTokens:    g.NativeTokensCompletion.count,
-		ReasoningTokens: g.NativeTokensReasoning.count,
-		Incomplete:      !g.NativeTokensPrompt.valid || !g.NativeTokensCompletion.valid,
+		InputTokens:     g.NativeTokensPrompt.reported(),
+		OutputTokens:    g.NativeTokensCompletion.reported(),
+		ReasoningTokens: g.NativeTokensReasoning.reported(),
 	}
-	if tokens.ReasoningTokens > tokens.OutputTokens {
-		tokens.ReasoningTokens = 0
+	if tokens.OutputTokens.Reported && tokens.ReasoningTokens.Count > tokens.OutputTokens.Count {
+		tokens.ReasoningTokens = modelenvelope.ReportedCount{}
 	}
-	if g.inputSplitUnknown() {
-		tokens.InputSplitUnknown = true
-		if g.NativeTokensCached.count > tokens.InputTokens {
-			tokens.Incomplete = true
-		} else {
-			tokens.CacheReadTokens = g.NativeTokensCached.count
-		}
+	if !g.inputSplitUnknown() {
+		tokens.CacheReadTokens, tokens.CacheWriteTokens = modelenvelope.Reported(0), modelenvelope.Reported(0)
+	} else if !tokens.InputTokens.Reported || g.NativeTokensCached.count <= tokens.InputTokens.Count {
+		tokens.CacheReadTokens = g.NativeTokensCached.reported()
 	}
 	return model.GenerationUsage{Usage: modelenvelope.NormalizeUsage(tokens), ProviderReportedCostUSD: cost}, nil
 }

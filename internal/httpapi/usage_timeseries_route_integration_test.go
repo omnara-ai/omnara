@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/stretchr/testify/require"
 )
@@ -37,14 +38,19 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 		"usage-series-first")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		first.Agent,
-		modelenvelope.Usage{InputTokens: 100, UncachedInputTokens: 60, CacheReadTokens: 40, OutputTokens: 20}, "0.0125")
+		modelenvelope.Usage{
+			InputTokens:         modelenvelope.Reported(100),
+			UncachedInputTokens: modelenvelope.Reported(60),
+			CacheReadTokens:     modelenvelope.Reported(40),
+			OutputTokens:        modelenvelope.Reported(20),
+		}, "0.0125")
 	second := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, secondProjectUUID, project.AdminUserUUID,
 		"usage-series-second")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, secondProjectUUID, project.AdminUserUUID, second.Agent,
-		modelenvelope.Usage{InputTokens: 50, UncachedInputTokens: 50, OutputTokens: 10}, "")
+		modeltest.UncachedUsage(50, 10), "")
 	child := spawnHTTPSubagentForTest(t, ctx, store, first.Agent, first.AgentConfig.ID, "usage-series-child", "worker")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
-		modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 2}, "")
+		modeltest.UncachedUsage(10, 2), "")
 	require.NoError(t, store.Execution().DeleteAgentProfile(ctx, secondProjectUUID, second.Agent.AgentProfileID, true),
 		"delete second profile")
 
@@ -106,12 +112,12 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 
 	byProfile := get(project.AdminToken, window(url.Values{"group_by": {"profile"}}), http.StatusOK)
 	assertUsageSeries(t, byProfile["series"], []usageSeriesExpectation{
-		{kind: "profile", id: firstProfileID, name: "usage-series-first", total: expectedTokens(firstOnly)},
+		{kind: "profile", id: firstProfileID, name: "usage-series-first",
+			total: expectedTokens(firstOnly) + expectedTokens(childOnly)},
 		{kind: "profile", id: secondProfileID, name: "usage-series-second", total: expectedTokens(secondOnly)},
-		{kind: "no_profile", total: expectedTokens(childOnly)},
 	})
 	profileSeries := testutil.RequireType[[]any](t, byProfile["series"])
-	for index, want := range []string{"Default", "Usage Series Second", ""} {
+	for index, want := range []string{"Default", "Usage Series Second"} {
 		item := testutil.RequireType[map[string]any](t, profileSeries[index])
 		if projectName, ok := item["project_name"]; want == "" && ok || want != "" && projectName != want {
 			t.Fatalf("profile series[%d] project_name = %v, want %q", index, projectName, want)
@@ -119,8 +125,9 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	}
 	limited := get(project.AdminToken, window(url.Values{"group_by": {"profile"}, "group_limit": {"1"}}), http.StatusOK)
 	assertUsageSeries(t, limited["series"], []usageSeriesExpectation{
-		{kind: "profile", id: firstProfileID, name: "usage-series-first", total: expectedTokens(firstOnly)},
-		{kind: "other", total: expectedTokens(secondOnly) + expectedTokens(childOnly)},
+		{kind: "profile", id: firstProfileID, name: "usage-series-first",
+			total: expectedTokens(firstOnly) + expectedTokens(childOnly)},
+		{kind: "other", total: expectedTokens(secondOnly)},
 	})
 	cost := get(project.AdminToken, window(url.Values{"metric": {"sum_cost"}, "group_by": {"profile"}}), http.StatusOK)
 	assertUsageSeries(t, cost["series"], []usageSeriesExpectation{
@@ -242,7 +249,7 @@ func TestUsageWindowsMustFallOnUTCHours(t *testing.T) {
 	agent := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		"usage-utc-hours")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
-		agent.Agent, modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}, "0.5")
+		agent.Agent, modeltest.UncachedUsage(10, 5), "0.5")
 	admin := authHeaders(project.AdminToken)
 	var hour time.Time
 	require.NoError(t, pool.QueryRow(ctx, `SELECT date_trunc('hour', created_at, 'UTC') FROM model_call_contexts

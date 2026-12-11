@@ -70,7 +70,11 @@ func TestLookupGenerationUsageNeedsNoProjectGrant(t *testing.T) {
 	usage, err := resolver.LookupGenerationUsage(ctx, created.Org.ID, openRouter.ID, "gen-1")
 	require.NoError(t, err)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.01"), usage.ProviderReportedCostUSD)
-	require.Equal(t, model.Usage{InputTokens: 10, UncachedInputTokens: 10}, usage.Usage)
+	require.Equal(t, model.Usage{
+		InputTokens: modelenvelope.Reported(10), UncachedInputTokens: modelenvelope.Reported(10),
+		OutputTokens: modelenvelope.Reported(0), CacheReadTokens: modelenvelope.Reported(0),
+		CacheWriteTokens: modelenvelope.Reported(0),
+	}, usage.Usage)
 
 	openAI := create("openai", modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIVariantDefault)
 	_, err = resolver.LookupGenerationUsage(ctx, created.Org.ID, openAI.ID, "gen-1")

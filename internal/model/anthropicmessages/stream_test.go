@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 )
 
 type recordingSink struct {
@@ -72,18 +73,22 @@ func TestAnthropicConsumeStreamParsesViaParseResponse(t *testing.T) {
 		[2]string{"content_block_delta", `{"index":2,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}`},
 		[2]string{"content_block_delta", `{"index":2,"delta":{"type":"input_json_delta","partial_json":"\"sf\"}"}}`},
 		[2]string{"content_block_stop", `{"index":2}`},
-		[2]string{"message_delta", `{"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":25}}`},
+		[2]string{
+			"message_delta",
+			`{"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":25,"output_tokens_details":{"thinking_tokens":12}}}`,
+		},
 		[2]string{"message_stop", `{}`},
 	)
 	sink := &recordingSink{}
 	resp, err := consumeAnthropicStream(t, stream, sink)
 	require.NoError(t, err, "ConsumeStream")
+	require.Equal(t, modelenvelope.Reported(12), resp.Usage.ReasoningTokens, "thinking tokens from the final delta")
 	require.Equal(t, "msg_1", resp.ID, "unexpected identity: %+v", resp)
 	require.Equal(t, "claude-test-served", resp.ServedProviderModelSlug, "unexpected identity: %+v", resp)
 	require.Equal(t, "Hello world", resp.Text(), "unexpected text")
 	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
-	require.Equal(t, 10, resp.Usage.InputTokens, "unexpected usage: %+v", resp.Usage)
-	require.Equal(t, 25, resp.Usage.OutputTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 10, resp.Usage.InputTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 25, resp.Usage.OutputTokens.Count, "unexpected usage: %+v", resp.Usage)
 	calls := resp.ToolCalls()
 	require.Equal(t, 1, len(calls), "expected one tool call")
 	call := calls[0]
@@ -134,7 +139,7 @@ func TestAnthropicConsumeStreamTruncatedIsError(t *testing.T) {
 	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
 	require.Equal(t, "msg_1", resp.ID, "truncated stream evidence = %+v", resp)
 	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "truncated stream evidence = %+v", resp)
-	require.Equal(t, 13, resp.Usage.InputTokens, "truncated stream evidence = %+v", resp)
+	require.Equal(t, 13, resp.Usage.InputTokens.Count, "truncated stream evidence = %+v", resp)
 	require.True(t, resp.Usage.Incomplete, "truncated stream evidence = %+v", resp)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
@@ -311,7 +316,7 @@ func TestAnthropicConsumeStreamClassifiesInStreamError(t *testing.T) {
 	require.False(t, model.IsAmbiguousProviderOutcome(err), "typed stream error must be explicit: %T %v", err, err)
 	require.Equal(t, "msg_1", resp.ID, "failed stream evidence = %+v", resp)
 	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "failed stream evidence = %+v", resp)
-	require.Equal(t, 19, resp.Usage.InputTokens, "failed stream evidence = %+v", resp)
+	require.Equal(t, 19, resp.Usage.InputTokens.Count, "failed stream evidence = %+v", resp)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
 

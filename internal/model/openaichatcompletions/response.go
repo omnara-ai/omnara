@@ -331,26 +331,26 @@ func reasoningTextFromDetails(details []json.RawMessage) string {
 }
 
 type chatUsage struct {
-	PromptTokens int `json:"prompt_tokens"`
+	PromptTokens modelenvelope.ReportedCount `json:"prompt_tokens,omitzero"`
 	// Cache reads on OpenAI-compatible hosts that predate prompt_tokens_details:
 	// https://api-docs.deepseek.com/guides/kv_cache (prompt_cache_hit_tokens) and
 	// https://platform.kimi.ai/docs/api/chat (cached_tokens).
-	PromptCacheHitTokens    lenientCount     `json:"prompt_cache_hit_tokens,omitzero"`
-	CachedTokens            lenientCount     `json:"cached_tokens,omitzero"`
-	CompletionTokens        int              `json:"completion_tokens"`
-	TotalTokens             lenientCount     `json:"total_tokens,omitzero"`
-	CostInUSDTicks          json.RawMessage  `json:"cost_in_usd_ticks,omitempty"`
-	OpenRouterCost          json.RawMessage  `json:"cost,omitempty"`
-	OpenRouterCostDetails   json.RawMessage  `json:"cost_details,omitempty"`
-	OpenRouterIsBYOK        json.RawMessage  `json:"is_byok,omitempty"`
-	PromptTokensDetails     chatTokenDetails `json:"prompt_tokens_details"`
-	CompletionTokensDetails chatTokenDetails `json:"completion_tokens_details"`
+	PromptCacheHitTokens    lenientCount                `json:"prompt_cache_hit_tokens,omitzero"`
+	CachedTokens            lenientCount                `json:"cached_tokens,omitzero"`
+	CompletionTokens        modelenvelope.ReportedCount `json:"completion_tokens,omitzero"`
+	TotalTokens             lenientCount                `json:"total_tokens,omitzero"`
+	CostInUSDTicks          json.RawMessage             `json:"cost_in_usd_ticks,omitempty"`
+	OpenRouterCost          json.RawMessage             `json:"cost,omitempty"`
+	OpenRouterCostDetails   json.RawMessage             `json:"cost_details,omitempty"`
+	OpenRouterIsBYOK        json.RawMessage             `json:"is_byok,omitempty"`
+	PromptTokensDetails     chatTokenDetails            `json:"prompt_tokens_details"`
+	CompletionTokensDetails chatTokenDetails            `json:"completion_tokens_details"`
 }
 
 type chatTokenDetails struct {
 	CachedTokens     modelenvelope.ReportedCount `json:"cached_tokens,omitzero"`
 	CacheWriteTokens int                         `json:"cache_write_tokens"`
-	ReasoningTokens  int                         `json:"reasoning_tokens"`
+	ReasoningTokens  modelenvelope.ReportedCount `json:"reasoning_tokens,omitzero"`
 	AudioTokens      lenientCount                `json:"audio_tokens,omitzero"`
 }
 
@@ -403,7 +403,7 @@ func textFromChatContent(raw json.RawMessage) (string, error) {
 }
 
 func usageFromResponse(usage chatUsage) model.Usage {
-	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 {
+	if usage.PromptTokens.Count < 0 || usage.CompletionTokens.Count < 0 {
 		return model.Usage{}
 	}
 	cache := usage.PromptTokensDetails
@@ -413,28 +413,31 @@ func usageFromResponse(usage chatUsage) model.Usage {
 	if cache.CachedTokens.Count == 0 {
 		cache.CachedTokens.Count = max(usage.PromptCacheHitTokens.count, usage.CachedTokens.count)
 	}
-	if cache.CachedTokens.Count < 0 || cache.CacheWriteTokens < 0 ||
-		cache.CachedTokens.Count > usage.PromptTokens ||
-		cache.CacheWriteTokens > usage.PromptTokens-cache.CachedTokens.Count {
-		cache = chatTokenDetails{}
+	writesKnown := usage.PromptTokens.Reported
+	if cache.CachedTokens.Count < 0 || cache.CacheWriteTokens < 0 || (usage.PromptTokens.Reported &&
+		(cache.CachedTokens.Count > usage.PromptTokens.Count ||
+			cache.CacheWriteTokens > usage.PromptTokens.Count-cache.CachedTokens.Count)) {
+		cache, writesKnown = chatTokenDetails{}, false
 	}
 	output := usage.CompletionTokens
-	if usage.TotalTokens.count-usage.PromptTokens > output {
-		output = usage.TotalTokens.count - usage.PromptTokens
+	if usage.TotalTokens.valid && usage.PromptTokens.Reported &&
+		usage.TotalTokens.count-usage.PromptTokens.Count > output.Count {
+		output = modelenvelope.Reported(usage.TotalTokens.count - usage.PromptTokens.Count)
 	}
 	reasoning := usage.CompletionTokensDetails.ReasoningTokens
-	if reasoning < 0 || reasoning > output {
-		reasoning = 0
+	if reasoning.Count < 0 || (output.Reported && reasoning.Count > output.Count) {
+		reasoning = modelenvelope.ReportedCount{}
 	}
-	return model.Usage{
-		InputTokens:         usage.PromptTokens,
-		UncachedInputTokens: usage.PromptTokens - cache.CachedTokens.Count - cache.CacheWriteTokens,
-		OutputTokens:        output,
-		ReasoningTokens:     reasoning,
-		CacheReadTokens:     cache.CachedTokens.Count,
-		CacheReported:       cache.CachedTokens.Reported && usage.PromptTokens > 0,
-		CacheWriteTokens:    cache.CacheWriteTokens,
+	out := model.Usage{
+		InputTokens:     usage.PromptTokens,
+		OutputTokens:    output,
+		ReasoningTokens: reasoning,
+		CacheReadTokens: cache.CachedTokens,
 	}
+	if writesKnown {
+		out.CacheWriteTokens = modelenvelope.Reported(cache.CacheWriteTokens)
+	}
+	return modelenvelope.NormalizeUsage(out)
 }
 
 func mapFinishReason(reason string) model.StopReason {

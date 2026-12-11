@@ -354,7 +354,7 @@ func TestToolCallsFromEnvelopePreservesContentOrder(t *testing.T) {
 }
 
 func TestResponseBilled(t *testing.T) {
-	complete := modelenvelope.Usage{InputTokens: 17, OutputTokens: 3}
+	complete := modelenvelope.Usage{InputTokens: modelenvelope.Reported(17), OutputTokens: modelenvelope.Reported(3)}
 	for _, tc := range []struct {
 		name     string
 		response Response
@@ -370,9 +370,20 @@ func TestResponseBilled(t *testing.T) {
 		{name: "complete usage without a cost", response: Response{Usage: complete}, want: true},
 		{
 			name:     "partial usage without a cost",
-			response: Response{Usage: modelenvelope.Usage{InputTokens: 17, Incomplete: true}},
+			response: Response{Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(17), Incomplete: true}},
 		},
-		{name: "invalid usage", response: Response{Usage: modelenvelope.Usage{InputTokens: 1, CacheReadTokens: 5}}},
+		{
+			name: "reported zero usage",
+			response: Response{Usage: modelenvelope.Usage{
+				InputTokens: modelenvelope.Reported(0), OutputTokens: modelenvelope.Reported(0),
+			}},
+		},
+		{
+			name: "invalid usage",
+			response: Response{Usage: modelenvelope.Usage{
+				InputTokens: modelenvelope.Reported(1), CacheReadTokens: modelenvelope.Reported(5),
+			}},
+		},
 		{name: "no usage or cost"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

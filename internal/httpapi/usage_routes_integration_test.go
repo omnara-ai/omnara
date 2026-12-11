@@ -13,12 +13,12 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
-	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 )
 
@@ -36,17 +36,20 @@ func TestUsageRoutes(t *testing.T) {
 	recordHTTPModelUsageForAgent(
 		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, parent,
 		modelenvelope.Usage{
-			InputTokens: 100, UncachedInputTokens: 60, CacheReadTokens: 30, CacheWriteTokens: 10,
-			OutputTokens: 20, ReasoningTokens: 5,
+			InputTokens:         modelenvelope.Reported(100),
+			UncachedInputTokens: modelenvelope.Reported(60),
+			CacheReadTokens:     modelenvelope.Reported(30),
+			CacheWriteTokens:    modelenvelope.Reported(10),
+			OutputTokens:        modelenvelope.Reported(20), ReasoningTokens: modelenvelope.Reported(5),
 		},
 		"0.0125",
 	)
 	child := spawnHTTPSubagentForTest(t, ctx, store, parent, parentLaunch.AgentConfig.ID, "usage-child", "worker")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
-		modelenvelope.Usage{InputTokens: 50, UncachedInputTokens: 50, OutputTokens: 10}, "")
+		modeltest.UncachedUsage(50, 10), "")
 	grandchild := spawnHTTPSubagentForTest(t, ctx, store, child, parentLaunch.AgentConfig.ID, "usage-grandchild", "helper")
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, grandchild,
-		modelenvelope.Usage{InputTokens: 7, UncachedInputTokens: 7, OutputTokens: 3}, "0.0005")
+		modeltest.UncachedUsage(7, 3), "0.0005")
 
 	parentOnly := expectedUsage{
 		modelCalls: 1, withCost: 1, cost: "0.0125",
@@ -216,6 +219,7 @@ func TestUsageRoutes(t *testing.T) {
 	}
 	viewer := memberToken("usage-viewer@example.com", project.ProjectUUID)
 	assertUsageReport(t, getAs(viewer, orgUsagePath, http.StatusOK), wholeTree)
+	assertUsageReport(t, getAs(viewer, orgUsagePath+"?exclude_project_ids="+project.ProjectID, http.StatusOK), nothing)
 	emptyViewer := memberToken("usage-empty-viewer@example.com", mustPublicHTTPID(t, publicid.KindProject, emptyProjectID))
 	assertUsageReport(t, getAs(emptyViewer, orgUsagePath, http.StatusOK), nothing)
 	getAs(emptyViewer, orgUsagePath+"?include_project_ids="+project.ProjectID, http.StatusNotFound)
@@ -304,10 +308,11 @@ func recordHTTPModelUsageForAgent(
 ) {
 	t.Helper()
 	runtime, modelCall := claimHTTPModelCallForAgent(t, ctx, store, orgID, projectID, userID, agent)
+	identity := loadModelCallProviderIdentityForHTTPTest(t, ctx, store, projectID, modelCall.Context)
 	providerResponse, err := model.NewResponseEnvelopeForStorage(
-		"http-test",
-		modelprotocol.APIFormatOpenAIResponses,
-		modelprotocol.APIVariantDefault,
+		identity.Slug,
+		identity.APIFormat,
+		identity.APIVariant,
 		model.Response{
 			ID:                      "resp_usage_" + agent.ID.String(),
 			StopReason:              model.StopReasonEndTurn,

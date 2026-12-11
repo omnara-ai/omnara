@@ -553,16 +553,12 @@ func assertLiveModelUsage(
 ) {
 	t.Helper()
 	var (
-		usage                   modelenvelope.Usage
+		counts                  liveUsageCounts
 		providerReportedCostUSD *string
 	)
 	require.NoError(t, env.db.QueryRow(ctx, `
-SELECT coalesce(context.input_tokens_total, 0),
-       coalesce(context.uncached_input_tokens, 0),
-       coalesce(context.cache_read_input_tokens, 0),
-       coalesce(context.cache_write_input_tokens, 0),
-       coalesce(context.output_tokens_total, 0),
-       coalesce(context.reasoning_output_tokens, 0),
+SELECT context.input_tokens_total, context.uncached_input_tokens, context.cache_read_input_tokens,
+       context.cache_write_input_tokens, context.output_tokens_total, context.reasoning_output_tokens,
        context.provider_reported_cost_usd::text
 FROM agent_events event
 JOIN agents agent ON agent.id = event.agent_id
@@ -583,10 +579,9 @@ WHERE agent.project_id = $1
   AND context.operation_kind = 'normal'
   AND context.state = 'succeeded'
 ORDER BY event.sequence DESC
-LIMIT 1`, projectID, agentID, outputContains).Scan(&usage.InputTokens, &usage.UncachedInputTokens,
-		&usage.CacheReadTokens, &usage.CacheWriteTokens, &usage.OutputTokens, &usage.ReasoningTokens,
-		&providerReportedCostUSD), "query live model usage")
-	assertLivePersistedModelUsage(t, "normal", usage, providerReportedCostUSD, requireProviderReportedCost)
+LIMIT 1`, projectID, agentID, outputContains).Scan(append(counts.targets(), &providerReportedCostUSD)...),
+		"query live model usage")
+	assertLivePersistedModelUsage(t, "normal", counts.usage(), providerReportedCostUSD, requireProviderReportedCost)
 }
 
 func assertLiveCompactionUsage(
@@ -598,27 +593,42 @@ func assertLiveCompactionUsage(
 ) {
 	t.Helper()
 	var (
-		usage                   modelenvelope.Usage
+		counts                  liveUsageCounts
 		providerReportedCostUSD *string
 	)
 	require.NoError(t, env.db.QueryRow(ctx, `
-SELECT coalesce(input_tokens_total, 0),
-       coalesce(uncached_input_tokens, 0),
-       coalesce(cache_read_input_tokens, 0),
-       coalesce(cache_write_input_tokens, 0),
-       coalesce(output_tokens_total, 0),
-       coalesce(reasoning_output_tokens, 0),
-       provider_reported_cost_usd::text
+SELECT input_tokens_total, uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+       output_tokens_total, reasoning_output_tokens, provider_reported_cost_usd::text
 FROM model_call_contexts
 WHERE project_id = $1
   AND agent_id = $2
   AND operation_kind = 'compaction'
   AND state = 'succeeded'
 ORDER BY created_at DESC, id DESC
-LIMIT 1`, projectID, agentID).Scan(&usage.InputTokens, &usage.UncachedInputTokens, &usage.CacheReadTokens,
-		&usage.CacheWriteTokens, &usage.OutputTokens, &usage.ReasoningTokens,
-		&providerReportedCostUSD), "query live compaction usage")
-	assertLivePersistedModelUsage(t, "compaction", usage, providerReportedCostUSD, requireProviderReportedCost)
+LIMIT 1`, projectID, agentID).Scan(append(counts.targets(), &providerReportedCostUSD)...),
+		"query live compaction usage")
+	assertLivePersistedModelUsage(t, "compaction", counts.usage(), providerReportedCostUSD, requireProviderReportedCost)
+}
+
+type liveUsageCounts struct {
+	input, uncached, cacheRead, cacheWrite, output, reasoning *int32
+}
+
+func (c *liveUsageCounts) targets() []any {
+	return []any{&c.input, &c.uncached, &c.cacheRead, &c.cacheWrite, &c.output, &c.reasoning}
+}
+
+func (c *liveUsageCounts) usage() modelenvelope.Usage {
+	count := func(value *int32) modelenvelope.ReportedCount {
+		if value == nil {
+			return modelenvelope.ReportedCount{}
+		}
+		return modelenvelope.Reported(int(*value))
+	}
+	return modelenvelope.Usage{
+		InputTokens: count(c.input), UncachedInputTokens: count(c.uncached), CacheReadTokens: count(c.cacheRead),
+		CacheWriteTokens: count(c.cacheWrite), OutputTokens: count(c.output), ReasoningTokens: count(c.reasoning),
+	}
 }
 
 func assertLivePersistedModelUsage(
@@ -629,8 +639,8 @@ func assertLivePersistedModelUsage(
 	requireProviderReportedCost bool,
 ) {
 	t.Helper()
-	require.NotEqual(t, 0, usage.InputTokens, "live %s model usage totals not persisted: %+v", operation, usage)
-	require.NotEqual(t, 0, usage.OutputTokens, "live %s model usage totals not persisted: %+v", operation, usage)
+	require.NotEqual(t, 0, usage.InputTokens.Count, "live %s model usage totals not persisted: %+v", operation, usage)
+	require.NotEqual(t, 0, usage.OutputTokens.Count, "live %s model usage totals not persisted: %+v", operation, usage)
 	if normalized := modelenvelope.NormalizeUsage(usage); normalized != usage {
 		t.Fatalf("live %s model usage is internally inconsistent: %+v", operation, usage)
 	}

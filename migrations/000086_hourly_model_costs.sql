@@ -3,6 +3,16 @@
 SELECT pg_advisory_xact_lock(hashtextextended('daily_model_costs', 0));
 SELECT pg_advisory_xact_lock(hashtextextended('hourly_model_costs', 0));
 
+UPDATE pending_model_costs pending
+SET configured_model_revision_id = call.configured_model_revision_id,
+    hour = date_trunc('hour', call.created_at, 'UTC'),
+    provider_reported_cost_usd = call.provider_reported_cost_usd,
+    input_tokens_total = call.input_tokens_total, uncached_input_tokens = call.uncached_input_tokens,
+    cache_read_input_tokens = call.cache_read_input_tokens, cache_write_input_tokens = call.cache_write_input_tokens,
+    output_tokens_total = call.output_tokens_total, reasoning_output_tokens = call.reasoning_output_tokens
+FROM model_call_contexts call
+WHERE call.id = pending.model_call_context_id AND pending.hour IS NULL;
+
 CREATE TABLE hourly_model_costs (
     org_id uuid NOT NULL,
     project_id uuid,
@@ -21,6 +31,7 @@ CREATE TABLE hourly_model_costs (
     cache_write_input_tokens bigint NOT NULL DEFAULT 0,
     output_tokens_total bigint NOT NULL DEFAULT 0,
     reasoning_output_tokens bigint NOT NULL DEFAULT 0,
+    CHECK (hour = date_trunc('hour', hour, 'UTC')),
     CHECK (
         effective_cost_usd <> 'NaN'::numeric AND effective_cost_usd <> 'Infinity'::numeric AND effective_cost_usd >= 0
         AND provider_reported_cost_usd <> 'NaN'::numeric AND provider_reported_cost_usd <> 'Infinity'::numeric
@@ -82,29 +93,35 @@ SELECT org_id, project_id, agent_profile_id, agent_id, configured_model_revision
        output_tokens_total, reasoning_output_tokens
 FROM hourly_model_costs
 UNION ALL
-SELECT scope.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id,
-       CASE WHEN scope.agent_id IS NOT NULL THEN call.configured_model_revision_id END,
-       date_trunc('hour', call.created_at, 'UTC'),
-       coalesce(call.effective_cost_usd, call.provider_reported_cost_usd, 0)::numeric,
-       coalesce(call.provider_reported_cost_usd, 0)::numeric, 1::bigint,
-       (coalesce(call.effective_cost_usd, call.provider_reported_cost_usd) IS NOT NULL)::integer::bigint,
-       (call.provider_reported_cost_usd IS NOT NULL)::integer::bigint,
-       coalesce(call.input_tokens_total, 0)::bigint, coalesce(call.uncached_input_tokens, 0)::bigint,
-       coalesce(call.cache_read_input_tokens, 0)::bigint, coalesce(call.cache_write_input_tokens, 0)::bigint,
-       coalesce(call.output_tokens_total, 0)::bigint, coalesce(call.reasoning_output_tokens, 0)::bigint
+SELECT org_id, project_id, agent_profile_id, agent_id, configured_model_revision_id, hour,
+       coalesce(effective_cost_usd, 0)::numeric, coalesce(provider_reported_cost_usd, 0)::numeric, 1::bigint,
+       (effective_cost_usd IS NOT NULL)::integer::bigint, (provider_reported_cost_usd IS NOT NULL)::integer::bigint,
+       coalesce(input_tokens_total, 0)::bigint, coalesce(uncached_input_tokens, 0)::bigint,
+       coalesce(cache_read_input_tokens, 0)::bigint, coalesce(cache_write_input_tokens, 0)::bigint,
+       coalesce(output_tokens_total, 0)::bigint, coalesce(reasoning_output_tokens, 0)::bigint
 FROM (
-    SELECT model_call_context_id, org_id, NULL::uuid AS project_id, NULL::uuid AS agent_profile_id,
-           NULL::uuid AS agent_id
+    SELECT org_id, NULL::uuid AS project_id, NULL::uuid AS agent_profile_id, NULL::uuid AS agent_id,
+           NULL::uuid AS configured_model_revision_id, hour, effective_cost_usd, provider_reported_cost_usd,
+           input_tokens_total, uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+           output_tokens_total, reasoning_output_tokens
     FROM pending_model_costs
     UNION ALL
-    SELECT model_call_context_id, org_id, project_id, NULL::uuid, NULL::uuid FROM pending_model_costs
+    SELECT org_id, project_id, NULL::uuid, NULL::uuid, NULL::uuid, hour, effective_cost_usd,
+           provider_reported_cost_usd, input_tokens_total, uncached_input_tokens, cache_read_input_tokens,
+           cache_write_input_tokens, output_tokens_total, reasoning_output_tokens
+    FROM pending_model_costs
     UNION ALL
-    SELECT model_call_context_id, org_id, project_id, agent_profile_id, NULL::uuid FROM pending_model_costs
+    SELECT org_id, project_id, agent_profile_id, NULL::uuid, NULL::uuid, hour, effective_cost_usd,
+           provider_reported_cost_usd, input_tokens_total, uncached_input_tokens, cache_read_input_tokens,
+           cache_write_input_tokens, output_tokens_total, reasoning_output_tokens
+    FROM pending_model_costs
     WHERE agent_profile_id IS NOT NULL
     UNION ALL
-    SELECT model_call_context_id, org_id, project_id, NULL::uuid, agent_id FROM pending_model_costs
-) scope
-JOIN model_call_contexts call ON call.id = scope.model_call_context_id;
+    SELECT org_id, project_id, NULL::uuid, agent_id, configured_model_revision_id, hour, effective_cost_usd,
+           provider_reported_cost_usd, input_tokens_total, uncached_input_tokens, cache_read_input_tokens,
+           cache_write_input_tokens, output_tokens_total, reasoning_output_tokens
+    FROM pending_model_costs
+) pending;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION budget_interval_cost(
@@ -117,24 +134,24 @@ AS $$
         WHEN p_agent_id IS NOT NULL THEN (
             SELECT sum(cost.effective_cost_usd) FROM agents family
             JOIN hourly_model_costs cost ON cost.org_id = p_org_id AND cost.project_id = family.project_id
-              AND cost.agent_profile_id IS NULL AND cost.agent_id = family.id AND cost.hour >= bounds.since_hour
+              AND cost.agent_profile_id IS NULL AND cost.agent_id = family.id AND cost.hour >= bounds.since
             WHERE family.project_id = p_project_id AND family.root_agent_id = p_agent_id
         )
         WHEN p_agent_profile_id IS NOT NULL THEN (
             SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs cost
             WHERE cost.org_id = p_org_id AND cost.project_id = p_project_id
               AND cost.agent_profile_id = p_agent_profile_id AND cost.agent_id IS NULL
-              AND cost.hour >= bounds.since_hour
+              AND cost.hour >= bounds.since
         )
         WHEN p_project_id IS NOT NULL THEN (
             SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs cost
             WHERE cost.org_id = p_org_id AND cost.project_id = p_project_id
-              AND cost.agent_profile_id IS NULL AND cost.agent_id IS NULL AND cost.hour >= bounds.since_hour
+              AND cost.agent_profile_id IS NULL AND cost.agent_id IS NULL AND cost.hour >= bounds.since
         )
         ELSE (
             SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs cost
             WHERE cost.org_id = p_org_id AND cost.project_id IS NULL
-              AND cost.agent_profile_id IS NULL AND cost.agent_id IS NULL AND cost.hour >= bounds.since_hour
+              AND cost.agent_profile_id IS NULL AND cost.agent_id IS NULL AND cost.hour >= bounds.since
         )
     END, 0) + coalesce((
         SELECT sum(pending.effective_cost_usd) FROM pending_model_costs pending
@@ -145,18 +162,15 @@ AS $$
               SELECT family.id FROM agents family
               WHERE family.project_id = p_project_id AND family.root_agent_id = p_agent_id
           ))
-          AND pending.day >= bounds.since
+          AND pending.hour >= bounds.since
     ), 0)
     FROM (
-        SELECT period.since, period.since::timestamp AT TIME ZONE 'UTC' AS since_hour
-        FROM (
-            SELECT CASE p_interval
-                WHEN 'day' THEN (statement_timestamp() AT TIME ZONE 'UTC')::date
-                WHEN 'week' THEN (date_trunc('week', statement_timestamp(), 'UTC') AT TIME ZONE 'UTC')::date
-                WHEN 'month' THEN (date_trunc('month', statement_timestamp(), 'UTC') AT TIME ZONE 'UTC')::date
-                ELSE '-infinity'::date
-            END AS since
-        ) period
+        SELECT CASE p_interval
+            WHEN 'day' THEN date_trunc('day', statement_timestamp(), 'UTC')
+            WHEN 'week' THEN date_trunc('week', statement_timestamp(), 'UTC')
+            WHEN 'month' THEN date_trunc('month', statement_timestamp(), 'UTC')
+            ELSE '-infinity'::timestamptz
+        END AS since
     ) bounds
 $$;
 -- +goose StatementEnd

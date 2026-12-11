@@ -10,7 +10,11 @@ import (
 
 func TestPricingCost(t *testing.T) {
 	cached := modelenvelope.Usage{
-		InputTokens: 3_400, UncachedInputTokens: 1_000, CacheReadTokens: 2_000, CacheWriteTokens: 400, OutputTokens: 500,
+		InputTokens:         modelenvelope.Reported(3_400),
+		UncachedInputTokens: modelenvelope.Reported(1_000),
+		CacheReadTokens:     modelenvelope.Reported(2_000),
+		CacheWriteTokens:    modelenvelope.Reported(400),
+		OutputTokens:        modelenvelope.Reported(500),
 	}
 	tests := []struct {
 		name    string
@@ -33,14 +37,29 @@ func TestPricingCost(t *testing.T) {
 		{
 			name:    "keeps sub-cent precision",
 			pricing: Pricing{Input: "0.000001", Output: "0"},
-			usage:   modelenvelope.Usage{InputTokens: 1, UncachedInputTokens: 1},
+			usage:   tokens(1, 0),
 			cost:    "0.000000000001",
+		},
+		{
+			name:    "an unknown input split prices the rest at the input rate",
+			pricing: Pricing{Input: "3", CacheRead: "0.3", CacheWrite: "3.75", Output: "15"},
+			usage: modelenvelope.Usage{
+				InputTokens:     modelenvelope.Reported(1_000),
+				CacheReadTokens: modelenvelope.Reported(200),
+				OutputTokens:    modelenvelope.Reported(100),
+			},
+			cost: "0.00396",
 		},
 		{name: "free prices cost 0", pricing: Pricing{Input: "0", Output: "0"}, usage: cached, cost: "0"},
 		{
 			name:    "incomplete usage",
 			pricing: Pricing{Input: "3", Output: "15"},
-			usage:   modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, Incomplete: true},
+			usage: modelenvelope.Usage{
+				InputTokens:         modelenvelope.Reported(10),
+				UncachedInputTokens: modelenvelope.Reported(10),
+				OutputTokens:        modelenvelope.Reported(1),
+				Incomplete:          true,
+			},
 		},
 		{
 			name:    "cost too large to store",
