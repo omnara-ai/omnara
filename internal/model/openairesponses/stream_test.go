@@ -69,8 +69,8 @@ func TestOpenAIConsumeStreamEmitsDeltasAndParsesTerminal(t *testing.T) {
 	require.Len(t, calls, 1, "unexpected tool calls")
 	require.Equal(t, "call_1", calls[0].ID, "unexpected tool calls")
 	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
-	require.Equal(t, 10, resp.Usage.InputTokens, "unexpected usage: %+v", resp.Usage)
-	require.Equal(t, 25, resp.Usage.OutputTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 10, resp.Usage.InputTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 25, resp.Usage.OutputTokens.Count, "unexpected usage: %+v", resp.Usage)
 	last := sink.events[len(sink.events)-1]
 	require.Equal(t, model.StreamEventMessageStop, last.Kind, "expected terminal message stop event")
 	deltas := 0
@@ -203,7 +203,7 @@ func TestOpenAIConsumeStreamFailedIsClassified(t *testing.T) {
 	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete response.failed event must be explicit: %T %v", err,
 		err)
 	if resp.ID != "resp_1" || resp.ServedProviderModelSlug != "gpt-test" ||
-		resp.Usage.InputTokens != 17 || resp.Usage.OutputTokens != 3 {
+		resp.Usage.InputTokens.Count != 17 || resp.Usage.OutputTokens.Count != 3 {
 		t.Fatalf("failed stream evidence = %+v", resp)
 	}
 	last := sink.events[len(sink.events)-1]
@@ -225,7 +225,7 @@ func TestOpenAIConsumeStreamTruncatedIsError(t *testing.T) {
 	require.Equal(t, model.ErrorKindTransient, providerErr.Kind, "expected transient provider error")
 	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
 	if resp.ID != "resp_partial" || resp.ServedProviderModelSlug != "gpt-partial" ||
-		resp.Usage.InputTokens != 23 || resp.Usage.OutputTokens != 2 || !resp.Usage.Incomplete {
+		resp.Usage.InputTokens.Count != 23 || resp.Usage.OutputTokens.Count != 2 || !resp.Usage.Incomplete {
 		t.Fatalf("truncated stream evidence = %+v", resp)
 	}
 }
@@ -239,7 +239,7 @@ func TestOpenAIConsumeStreamErrorEventKeepsUsageIncomplete(t *testing.T) {
 		[2]string{"error", `{"type":"error","code":"server_error","message":"upstream unavailable"}`},
 	)
 	resp, err := consumeOpenAIStream(t, stream, &recordingSink{})
-	if err == nil || resp.Usage.InputTokens != 23 || !resp.Usage.Incomplete {
+	if err == nil || resp.Usage.InputTokens.Count != 23 || !resp.Usage.Incomplete {
 		t.Fatalf("error event evidence = %+v err=%v", resp.Usage, err)
 	}
 }

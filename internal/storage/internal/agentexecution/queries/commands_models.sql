@@ -80,7 +80,8 @@ FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id
  AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
 RETURNING id;
 
--- name: FinishExecutionAttempt :execrows
+-- name: FinishExecutionAttempt :one
+WITH finished AS (
 UPDATE model_call_contexts c SET state=sqlc.arg(state),recovery_kind=sqlc.narg(recovery),
  retry_at=CASE WHEN sqlc.narg(retry_microseconds)::bigint IS NULL THEN NULL
  ELSE statement_timestamp()+sqlc.narg(retry_microseconds)::bigint*interval '1 microsecond' END,
@@ -99,7 +100,23 @@ UPDATE model_call_contexts c SET state=sqlc.arg(state),recovery_kind=sqlc.narg(r
  input_fingerprint=sqlc.narg(input_fingerprint)::text,completed_at=statement_timestamp()
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.state='started' AND c.runtime_lock_id=sqlc.arg(runtime_id)
  AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=c.agent_id
- AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp());
+ AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.configured_model_revision_id,c.created_at,c.effective_cost_usd,
+ c.provider_reported_cost_usd,c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
+ c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens
+), pending AS (
+INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,
+ configured_model_revision_id,hour,effective_cost_usd,provider_reported_cost_usd,input_tokens_total,
+ uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens_total,reasoning_output_tokens)
+SELECT f.id,f.org_id,f.project_id,root.agent_profile_id,f.agent_id,f.configured_model_revision_id,
+ date_trunc('hour',f.created_at,'UTC'),coalesce(f.effective_cost_usd,f.provider_reported_cost_usd),
+ f.provider_reported_cost_usd,f.input_tokens_total,f.uncached_input_tokens,f.cache_read_input_tokens,
+ f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens
+FROM finished f JOIN agents agent ON agent.project_id=f.project_id AND agent.id=f.agent_id
+JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
+WHERE num_nonnulls(f.input_tokens_total,f.output_tokens_total,f.provider_reported_cost_usd)>0
+)
+SELECT count(*)::bigint FROM finished;
 
 -- name: LatestExecutionAttempt :one
 SELECT id FROM model_call_contexts WHERE agent_id=sqlc.arg(agent_id) AND operation_kind=sqlc.arg(operation)
@@ -118,7 +135,8 @@ WHERE agent_id=sqlc.arg(agent_id) AND operation_kind=sqlc.arg(operation)
  AND input_event_sequence=sqlc.arg(watermark)
 ORDER BY source_event_sequence_end ASC,attempt_number DESC LIMIT 1;
 
--- name: WriteExecutionRecoveredUsage :execrows
+-- name: WriteExecutionRecoveredUsage :one
+WITH recovered AS (
 UPDATE model_call_contexts c SET provider_reported_cost_usd=sqlc.narg(cost)::text::numeric,
  input_tokens_total=sqlc.narg(input_tokens)::integer,uncached_input_tokens=sqlc.narg(uncached_tokens)::integer,
  cache_read_input_tokens=sqlc.narg(cache_read_tokens)::integer,cache_write_input_tokens=sqlc.narg(cache_write_tokens)::integer,
@@ -127,4 +145,20 @@ UPDATE model_call_contexts c SET provider_reported_cost_usd=sqlc.narg(cost)::tex
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.state IN ('failed','canceled')
  AND c.provider_response_id=sqlc.arg(response_id) AND c.provider_reported_cost_usd IS NULL
  AND num_nonnulls(c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
- c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens)=0;
+ c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens)=0
+RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.configured_model_revision_id,c.created_at,c.effective_cost_usd,
+ c.provider_reported_cost_usd,c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
+ c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens
+), pending AS (
+INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,
+ configured_model_revision_id,hour,effective_cost_usd,provider_reported_cost_usd,input_tokens_total,
+ uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens_total,reasoning_output_tokens)
+SELECT r.id,r.org_id,r.project_id,root.agent_profile_id,r.agent_id,r.configured_model_revision_id,
+ date_trunc('hour',r.created_at,'UTC'),coalesce(r.effective_cost_usd,r.provider_reported_cost_usd),
+ r.provider_reported_cost_usd,r.input_tokens_total,r.uncached_input_tokens,r.cache_read_input_tokens,
+ r.cache_write_input_tokens,r.output_tokens_total,r.reasoning_output_tokens
+FROM recovered r JOIN agents agent ON agent.project_id=r.project_id AND agent.id=r.agent_id
+JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
+WHERE num_nonnulls(r.input_tokens_total,r.output_tokens_total,r.provider_reported_cost_usd)>0
+)
+SELECT count(*)::bigint FROM recovered;

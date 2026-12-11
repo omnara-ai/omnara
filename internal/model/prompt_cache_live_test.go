@@ -128,18 +128,19 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 			var first, second model.Response
 			for attempt := range 3 {
 				first, second = liveConversationPair(t, client)
-				if second.Usage.CacheReadTokens > 0 {
+				if second.Usage.CacheReadTokens.Count > 0 {
 					break
 				}
 				if attempt < 2 {
 					time.Sleep(3 * time.Second) //nolint:omnaralint // provider cache propagation has no notification API
 				}
 			}
-			if r.writesCache && first.Usage.CacheWriteTokens == 0 {
+			if r.writesCache && first.Usage.CacheWriteTokens.Count == 0 {
 				t.Fatalf("first turn wrote nothing to the cache: %+v", first.Usage)
 			}
-			require.NotEqual(t, 0, second.Usage.CacheReadTokens, "second turn read nothing from the cache: %+v", second.Usage)
-			if r.writesCache && second.Usage.CacheReadTokens < first.Usage.CacheWriteTokens {
+			require.NotEqual(t, 0, second.Usage.CacheReadTokens.Count, "second turn read nothing from the cache: %+v",
+				second.Usage)
+			if r.writesCache && second.Usage.CacheReadTokens.Count < first.Usage.CacheWriteTokens.Count {
 				t.Fatalf("second turn reused less than the first turn's prefix: first=%+v second=%+v", first.Usage, second.Usage)
 			}
 			if client.ModelAPIVariant() == modelprotocol.APIVariantOpenRouter &&

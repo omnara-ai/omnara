@@ -190,11 +190,12 @@ type contentBlock struct {
 }
 
 type usage struct {
-	InputTokens              int                         `json:"input_tokens"`
-	OutputTokens             int                         `json:"output_tokens"`
+	InputTokens              modelenvelope.ReportedCount `json:"input_tokens,omitzero"`
+	OutputTokens             modelenvelope.ReportedCount `json:"output_tokens,omitzero"`
 	CacheCreationInputTokens int                         `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     modelenvelope.ReportedCount `json:"cache_read_input_tokens,omitzero"`
 	CacheCreation            *cacheCreation              `json:"cache_creation,omitempty"`
+	OutputTokensDetails      outputTokensDetails         `json:"output_tokens_details,omitzero"`
 	Speed                    string                      `json:"speed,omitempty"`
 	InferenceGeo             string                      `json:"inference_geo,omitempty"`
 	ServiceTier              string                      `json:"service_tier,omitempty"`
@@ -203,6 +204,10 @@ type usage struct {
 type cacheCreation struct {
 	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
 	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
+}
+
+type outputTokensDetails struct {
+	ThinkingTokens modelenvelope.ReportedCount `json:"thinking_tokens,omitzero"`
 }
 
 func mapStopReason(reason string) modelenvelope.StopReason {
@@ -227,13 +232,23 @@ func mapStopReason(reason string) modelenvelope.StopReason {
 }
 
 func usageFromResponse(value usage) modelenvelope.Usage {
-	if value.InputTokens < 0 ||
-		value.OutputTokens < 0 ||
-		value.CacheCreationInputTokens < 0 ||
-		value.CacheReadInputTokens.Count < 0 {
+	reasoning := value.OutputTokensDetails.ThinkingTokens
+	if reasoning.Count < 0 || (value.OutputTokens.Reported && reasoning.Count > value.OutputTokens.Count) {
+		reasoning = modelenvelope.ReportedCount{}
+	}
+	out := modelenvelope.Usage{
+		UncachedInputTokens: value.InputTokens,
+		OutputTokens:        value.OutputTokens,
+		ReasoningTokens:     reasoning,
+		CacheReadTokens:     value.CacheReadInputTokens,
+	}
+	if !value.InputTokens.Reported {
+		return modelenvelope.NormalizeUsage(out)
+	}
+	if value.InputTokens.Count < 0 || value.CacheCreationInputTokens < 0 || value.CacheReadInputTokens.Count < 0 {
 		return modelenvelope.Usage{}
 	}
-	remaining := math.MaxInt - value.InputTokens
+	remaining := math.MaxInt - value.InputTokens.Count
 	if value.CacheCreationInputTokens > remaining {
 		return modelenvelope.Usage{}
 	}
@@ -241,13 +256,9 @@ func usageFromResponse(value usage) modelenvelope.Usage {
 	if value.CacheReadInputTokens.Count > remaining {
 		return modelenvelope.Usage{}
 	}
-	inputTokens := value.InputTokens + value.CacheCreationInputTokens + value.CacheReadInputTokens.Count
-	return modelenvelope.Usage{
-		InputTokens:         inputTokens,
-		UncachedInputTokens: value.InputTokens,
-		OutputTokens:        value.OutputTokens,
-		CacheWriteTokens:    value.CacheCreationInputTokens,
-		CacheReadTokens:     value.CacheReadInputTokens.Count,
-		CacheReported:       value.CacheReadInputTokens.Reported && inputTokens > 0,
-	}
+	out.InputTokens = modelenvelope.Reported(
+		value.InputTokens.Count + value.CacheCreationInputTokens + value.CacheReadInputTokens.Count,
+	)
+	out.CacheWriteTokens = modelenvelope.Reported(value.CacheCreationInputTokens)
+	return modelenvelope.NormalizeUsage(out)
 }

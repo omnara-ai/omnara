@@ -16104,8 +16104,8 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        Token counts the provider reported for one model call. Cache and
-        reasoning counts are omitted when the provider reported none.
+        Token counts for one model call, from the provider's reported usage. An
+        unknown count is omitted; a known zero is included.
       properties:
         input_tokens_total:
           type: integer
@@ -19207,8 +19207,9 @@ components:
             - UsageTimeseriesSeriesKindNoProfile
             - UsageTimeseriesSeriesKindOther
           description: >-
-            `no_profile` groups usage from agents launched without a profile;
-            `other` folds together every group beyond `group_limit`.
+            `profile` and `no_profile` follow the top-level agent's profile, so
+            subagents count with the agent that launched them; `other` folds
+            together every group beyond `group_limit`.
         id:
           type: string
           description: Configured model ID for `model` series, agent profile ID for `profile` series.
@@ -19245,8 +19246,8 @@ components:
       description: >-
         Summed token counts across the tallied model calls. Input totals include
         uncached, cache-read, and cache-write tokens; output totals include
-        reasoning tokens. The input parts can add up to less than the input total
-        when a provider doesn't report how a call's input splits.
+        reasoning tokens. Each count sums only the calls where it's known, so a
+        total and its parts can cover different calls.
       required: [input_tokens_total, uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens, output_tokens_total, reasoning_output_tokens]
       properties:
         input_tokens_total:

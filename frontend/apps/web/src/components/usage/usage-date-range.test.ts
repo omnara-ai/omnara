@@ -1,4 +1,9 @@
+/** @vitest-environment happy-dom */
+
+import { act, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { setupTestRoot } from '@/test/react-act'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -60,6 +65,50 @@ describe('usageDateRange', () => {
     expect(range.interval).toBe('hour')
     expect(usage.isDefaultUsageRange(range)).toBe(false)
     expect(usage.usageDateRangeLabel(range)).toBe('Last 24 hours')
+  })
+
+  it('moves last-hours and last-days ranges to end now, leaving picked dates alone', () => {
+    const picked = new Date('2026-09-01T10:30:00Z')
+    const later = new Date('2026-09-02T11:30:00Z')
+    const hours = usage.currentUsageRange(usage.lastHoursUsageRange(24, picked), later)
+    expect(hours).toEqual(usage.lastHoursUsageRange(24, later))
+    expect(hours.window.since).toBe('2026-09-01T12:00:00.000Z')
+    const days = usage.currentUsageRange(usage.lastDaysUsageRange(7, picked), later)
+    expect(days).toEqual(usage.lastDaysUsageRange(7, later))
+    expect(days.window.since).toBe('2026-08-26T15:00:00.000Z')
+    const dates = usage.usageDateRange(new Date(2026, 7, 1), new Date(2026, 7, 3))
+    expect(usage.currentUsageRange(dates, later)).toBe(dates)
+  })
+})
+
+describe('useCurrentUsageRange', () => {
+  const mounted = setupTestRoot()
+
+  it('moves the range forward each hour and when the tab is shown again later', async () => {
+    vi.useFakeTimers({
+      now: new Date('2026-09-01T10:30:00Z'),
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
+    })
+    const { range } = await loadIn('UTC')
+    const picked = range.lastHoursUsageRange(24)
+    let since: string | undefined
+    function Probe() {
+      since = range.useCurrentUsageRange(picked).window.since
+      return null
+    }
+    act(() => {
+      mounted.root.render(createElement(Probe))
+    })
+    expect(since).toBe('2026-08-31T11:00:00.000Z')
+    act(() => {
+      vi.advanceTimersByTime(30 * 60 * 1000)
+    })
+    expect(since).toBe('2026-08-31T12:00:00.000Z')
+    vi.setSystemTime(new Date('2026-09-01T14:05:00Z'))
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(since).toBe('2026-08-31T15:00:00.000Z')
   })
 })
 

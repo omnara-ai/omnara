@@ -17,7 +17,7 @@ func TestUsageTotalsExceedOneCallsRange(t *testing.T) {
 		ProviderReportedCostUSD: modelenvelope.ProviderReportedCostUSD(largeTotal),
 		EffectiveCostUSD:        modelenvelope.ProviderReportedCostUSD(largeTotal),
 	}
-	totals, err := sumModelUsageTotals([]ModelUsageTotals{item, item})
+	totals, err := SumModelUsageTotals([]ModelUsageRecord{{Totals: item}, {Totals: item}})
 	require.NoError(t, err)
 	const want = "3999999999999999.999999999999996"
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD(want), totals.ProviderReportedCostUSD, "totals")

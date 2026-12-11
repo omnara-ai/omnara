@@ -82,7 +82,7 @@ func TestAnthropicStreamKeepsRateClassFromMessageStart(t *testing.T) {
 	require.Equal(t, modelenvelope.AnthropicMetadata{
 		Speed: "fast", InferenceGeo: "us", ServiceTier: "priority", CacheWrite1hInputTokens: oneHour(8582),
 	}, resp.ProviderMetadata.Anthropic)
-	require.Equal(t, 8582, resp.Usage.CacheWriteTokens)
+	require.Equal(t, 8582, resp.Usage.CacheWriteTokens.Count)
 	require.False(t, resp.Usage.Incomplete)
 }
 

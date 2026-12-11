@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	queueModelCallCostsMigration = 84
-	hourlyModelCostsMigration    = 85
-	dropDailyModelCostsMigration = 86
+	queueModelCallCostsMigration = 85
+	hourlyModelCostsMigration    = 86
+	dropDailyModelCostsMigration = 88
 )
 
 const dailyModelCostsUpsert = `
@@ -116,7 +116,7 @@ func TestHourlyModelCostsMigration(t *testing.T) {
 		splitUnknown                           bool
 	}
 	sequence := 0
-	record := func(c call) uuid.UUID {
+	start := func(c call) uuid.UUID {
 		sequence++
 		id := uuid.New()
 		exec(`INSERT INTO model_call_contexts(id,org_id,project_id,agent_id,operation_kind,attempt_number,
@@ -125,6 +125,10 @@ func TestHourlyModelCostsMigration(t *testing.T) {
 			VALUES($1,$2,$3,$4,'normal',1,$5,$6,$7,$8,'started',$9,$10,ARRAY[$11::uuid],1)`,
 			id, ids.OrgID, ids.ProjectID, c.agent, configID, c.revision, sequence, uuid.New(), c.at,
 			openings[c.agent][0], openings[c.agent][1])
+		return id
+	}
+	record := func(c call) uuid.UUID {
+		id := start(c)
 		exec(`UPDATE model_call_contexts SET state='failed',recovery_kind='retry',retry_at=now(),
 			error_kind='provider',error_message='cut off',
 			api_format='openai-chat-completions',api_variant='openai',input_tokens_total=$2,
@@ -158,6 +162,18 @@ func TestHourlyModelCostsMigration(t *testing.T) {
 	exec(`DELETE FROM pending_model_costs WHERE model_call_context_id = $1`, merged)
 	record(call{agent: root, revision: first, at: at(83, 0), input: 1, output: 1, cacheRead: 0, reasoningOut: 0,
 		cost: "0.05", kind: "estimated"})
+	exec(`WITH finished AS (
+UPDATE model_call_contexts SET state='failed',recovery_kind='retry',retry_at=now(),error_kind='provider',
+  error_message='cut off',api_format='openai-chat-completions',api_variant='openai',input_tokens_total=4,
+  uncached_input_tokens=4,output_tokens_total=2,provider_reported_cost_usd=0.1,effective_cost_usd=0.1,
+  effective_cost_kind='provider_reported',completed_at=created_at+interval '1 second'
+WHERE id=$1 RETURNING id,org_id,project_id,agent_id,created_at,effective_cost_usd
+), pending AS (
+INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,day,
+  effective_cost_usd)
+SELECT id,org_id,project_id,$2,agent_id,(created_at AT TIME ZONE 'UTC')::date,effective_cost_usd FROM finished
+)
+SELECT count(*) FROM finished`, start(call{agent: root, revision: second, at: at(84, 0)}), rootProfile)
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, hourlyModelCostsMigration))
 
@@ -225,7 +241,21 @@ SELECT count(*) FILTER (WHERE scope = 'org' AND (agent_hours.calls, agent_hours.
 FROM scope_hours FULL JOIN agent_hours USING (hour)`, ids.OrgID, rootProfile),
 		"org, project and root-profile rows hold the same hours and totals as the agent rows")
 	require.Equal(t, []string{"24"}, rows(`SELECT count(*) FROM hourly_model_costs WHERE org_id = $1`, ids.OrgID))
-	require.Equal(t, []string{"1.4 2"}, rows(`
+	queued := rows(`
+SELECT agent_id, configured_model_revision_id, extract(epoch FROM hour - $2::timestamptz)::int / 3600,
+       day IS NOT NULL, trim_scale(effective_cost_usd), coalesce(trim_scale(provider_reported_cost_usd)::text, '-'),
+       input_tokens_total, uncached_input_tokens, coalesce(cache_read_input_tokens::text, '-'),
+       coalesce(cache_write_input_tokens::text, '-'), output_tokens_total,
+       coalesce(reasoning_output_tokens::text, '-')
+FROM pending_model_costs WHERE org_id = $1`, ids.OrgID, day)
+	sort.Strings(queued)
+	require.Equal(t, []string{
+		"child a 66 true 0.3 - 8 8 0 - 2 0",
+		"root a 83 false 0.05 - 1 1 0 - 1 0",
+		"root b 84 true 0.1 0.1 4 4 - - 2 -",
+	}, queued, "the migration fills calls queued before it, the trigger queues calls, and it completes the "+
+		"partial rows old workers still write")
+	require.Equal(t, []string{"1.5 3"}, rows(`
 SELECT trim_scale(effective_cost_usd), (SELECT count(*) FROM pending_model_costs WHERE org_id = $1)
 FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`, ids.OrgID),
 		"budgets read the rebuilt hours plus the pending calls")
@@ -237,4 +267,8 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`, ids.OrgID),
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropDailyModelCostsMigration))
 	require.Equal(t, []string{" "}, rows(`SELECT to_regclass('daily_model_costs'),
        to_regclass('model_call_contexts_org_usage_created_idx')`))
+	require.Equal(t, []string{"5 true"}, rows(`SELECT
+       count(*) FILTER (WHERE conrelid = 'hourly_model_costs'::regclass AND contype = 'f' AND convalidated),
+       bool_or(conname = 'model_call_contexts_input_split' AND convalidated)
+FROM pg_constraint`))
 }

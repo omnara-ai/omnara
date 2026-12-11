@@ -19,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/interactionform"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -641,12 +642,12 @@ func TestWorkerRunOnceUsesRealKernelExecutor(t *testing.T) {
 		providerModelSlug: "worker-kernel-test",
 		text:              "kernel path complete",
 		usage: model.Usage{
-			InputTokens:         11,
-			UncachedInputTokens: 4,
-			OutputTokens:        7,
-			CacheReadTokens:     3,
-			CacheWriteTokens:    4,
-			ReasoningTokens:     2,
+			InputTokens:         modelenvelope.Reported(11),
+			UncachedInputTokens: modelenvelope.Reported(4),
+			OutputTokens:        modelenvelope.Reported(7),
+			CacheReadTokens:     modelenvelope.Reported(3),
+			CacheWriteTokens:    modelenvelope.Reported(4),
+			ReasoningTokens:     modelenvelope.Reported(2),
 		},
 	}
 	executor := kernel.AgentExecutor{

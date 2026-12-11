@@ -21,6 +21,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/webaccess"
 	"github.com/stretchr/testify/require"
 )
@@ -152,7 +153,7 @@ func TestLoadStoredModelPrices(t *testing.T) {
 	require.NotEqual(t, bundled, prices.Version(), "a valid stored copy must replace the bundled prices")
 	cost := prices.Estimate(t.Context(), modelprice.Input{
 		BaseURL: "https://api.openai.com/v1", ServedModel: "gpt-4o", CreatedAt: time.Now(),
-		Usage: modelenvelope.Usage{InputTokens: 1_000_000, UncachedInputTokens: 1_000_000, OutputTokens: 1_000_000},
+		Usage: modeltest.UncachedUsage(1_000_000, 1_000_000),
 	})
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("2"), cost, "estimate")
 }

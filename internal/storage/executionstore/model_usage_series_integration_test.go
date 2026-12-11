@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +22,7 @@ func TestModelUsageSeriesLeavesOutCallsBeforeItsFirstBucket(t *testing.T) {
 		executionstore.RecordRecoveredModelCallUsageInput{
 			ProjectID: testProjectID, AgentID: fixture.AgentID, ModelCallContextID: claim.Context.ID,
 			ProviderResponseID: "gen-1", ProviderReportedCostUSD: "0.5",
-			Usage: modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+			Usage: modeltest.UncachedUsage(10, 5),
 		})
 	require.NoError(t, err)
 	var hour time.Time

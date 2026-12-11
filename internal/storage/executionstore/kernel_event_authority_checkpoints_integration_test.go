@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -112,7 +112,7 @@ func TestContextCheckpointPublicationRecordsProviderCostAndRejectsReplay(t *test
 		ProviderRequestID:       "req_checkpoint_cost",
 		ProviderResponseID:      "resp_checkpoint_cost",
 		ProviderReportedCostUSD: "0.0000025",
-		Usage:                   modelenvelope.Usage{InputTokens: 11, UncachedInputTokens: 11, OutputTokens: 7},
+		Usage:                   modeltest.UncachedUsage(11, 7),
 	}
 	_, err := fixture.Store.Execution().PublishContextCheckpoint(ctx, input)
 	require.NoError(t, err, "publish checkpoint")

@@ -149,24 +149,18 @@ type ModelCallRecord struct {
 }
 
 func (r ModelCallRecord) UsageReported() bool {
-	return r.Usage.InputTokens > 0 || r.Usage.OutputTokens > 0
+	return r.Usage.InputTokens.Reported || r.Usage.OutputTokens.Reported
 }
 
 func (r ModelCallRecord) CacheRatio() (float64, bool) {
-	if !r.Usage.CacheReported || r.Usage.InputTokens <= 0 {
+	if !r.Usage.CacheReadTokens.Reported || r.Usage.InputTokens.Count <= 0 {
 		return 0, false
 	}
-	return float64(r.Usage.CacheReadTokens) / float64(r.Usage.InputTokens), true
+	return float64(r.Usage.CacheReadTokens.Count) / float64(r.Usage.InputTokens.Count), true
 }
 
 func ModelCall(ctx context.Context, r ModelCallRecord) {
-	var input, cached, cacheWrite, output, reasoning, cacheRatio any
-	if u := r.Usage; r.UsageReported() {
-		input, cacheWrite, output, reasoning = u.InputTokens, u.CacheWriteTokens, u.OutputTokens, u.ReasoningTokens
-		if u.CacheReported {
-			cached = u.CacheReadTokens
-		}
-	}
+	var cacheRatio any
 	if ratio, ok := r.CacheRatio(); ok {
 		cacheRatio = ratio
 	}
@@ -189,11 +183,11 @@ func ModelCall(ctx context.Context, r ModelCallRecord) {
 		"request_bytes":                  r.RequestBytes,
 		"cache_ratio":                    cacheRatio,
 		"usage.reported":                 r.UsageReported(),
-		"usage.input_tokens":             input,
-		"usage.cached_tokens":            cached,
-		"usage.cache_write_tokens":       cacheWrite,
-		"usage.output_tokens":            output,
-		"usage.reasoning_tokens":         reasoning,
+		"usage.input_tokens":             reportedCount(r.Usage.InputTokens),
+		"usage.cached_tokens":            reportedCount(r.Usage.CacheReadTokens),
+		"usage.cache_write_tokens":       reportedCount(r.Usage.CacheWriteTokens),
+		"usage.output_tokens":            reportedCount(r.Usage.OutputTokens),
+		"usage.reasoning_tokens":         reportedCount(r.Usage.ReasoningTokens),
 		"started_at":                     r.StartedAt.UTC(),
 		"headers_ms":                     optionalMilliseconds(r.Headers),
 		"ttft_ms":                        optionalMilliseconds(r.TTFT),
@@ -216,6 +210,13 @@ func ModelCall(ctx context.Context, r ModelCallRecord) {
 	if r.Outcome == ModelCallError {
 		log.Escalate(ctx, log.WarnLevel)
 	}
+}
+
+func reportedCount(count modelenvelope.ReportedCount) any {
+	if !count.Reported {
+		return nil
+	}
+	return count.Count
 }
 
 func optional[T comparable](value T) any {

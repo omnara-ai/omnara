@@ -62,10 +62,11 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 	require.Equal(t, "run_command", resp.ToolCalls()[0].Name, "unexpected response: %+v", resp)
 	require.Equal(t, "gpt-served", resp.ServedProviderModelSlug, "served provider model slug")
 	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "stop reason")
-	if resp.Usage.InputTokens != 100 || resp.Usage.UncachedInputTokens != 50 || resp.Usage.OutputTokens != 20 ||
-		resp.Usage.CacheReadTokens != 40 ||
-		resp.Usage.CacheWriteTokens != 10 ||
-		resp.Usage.ReasoningTokens != 5 {
+	if resp.Usage.InputTokens.Count != 100 || resp.Usage.UncachedInputTokens.Count != 50 ||
+		resp.Usage.OutputTokens.Count != 20 ||
+		resp.Usage.CacheReadTokens.Count != 40 ||
+		resp.Usage.CacheWriteTokens.Count != 10 ||
+		resp.Usage.ReasoningTokens.Count != 5 {
 		t.Fatalf("usage not normalized: %+v", resp.Usage)
 	}
 	replayItem := resp.ProviderReplay
@@ -86,12 +87,12 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 
 func TestUsageFromResponseDropsIncoherentTokenDetails(t *testing.T) {
 	for _, details := range []responsesTokenDetails{
-		{CachedTokens: reportedCount(11)},
-		{CachedTokens: reportedCount(6), CacheWriteTokens: 5},
+		{CachedTokens: modelenvelope.Reported(11)},
+		{CachedTokens: modelenvelope.Reported(6), CacheWriteTokens: 5},
 	} {
 		usage := usageFromResponse(responsesUsage{
-			InputTokens:        10,
-			OutputTokens:       3,
+			InputTokens:        modelenvelope.Reported(10),
+			OutputTokens:       modelenvelope.Reported(3),
 			InputTokensDetails: details,
 		})
 		if usage != (model.Usage{}) {
@@ -327,7 +328,7 @@ func TestRespondTreatsNonTerminalStatusAsAmbiguous(t *testing.T) {
 	defer server.Close()
 	client := testRespondClient(server)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	require.Equal(t, 7, resp.Usage.InputTokens, "nonterminal response usage = %+v", resp.Usage)
+	require.Equal(t, 7, resp.Usage.InputTokens.Count, "nonterminal response usage = %+v", resp.Usage)
 	require.True(t, resp.Usage.Incomplete, "nonterminal response usage = %+v", resp.Usage)
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindTransient || providerErr.Code != "in_progress" ||
@@ -762,8 +763,4 @@ func TestRespondRejectsNULInSuccessfulResponsesPayload(t *testing.T) {
 	if !ok || providerErr.Code != "malformed_success_response" || !model.IsAmbiguousProviderOutcome(err) {
 		t.Fatalf("NUL response = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-}
-
-func reportedCount(count int) modelenvelope.ReportedCount {
-	return modelenvelope.ReportedCount{Count: count, Reported: true}
 }

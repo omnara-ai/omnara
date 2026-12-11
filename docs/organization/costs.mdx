@@ -10,6 +10,8 @@ Usage pages and [budgets](/organization/budgets) show what model calls cost. Omn
 2. **The cost the provider reported.** Some providers, such as OpenRouter, report what each call cost.
 3. **An estimate from public list prices.** Otherwise Omnara estimates the cost from the call's tokens using public list prices from [genai-prices](https://github.com/pydantic/genai-prices), so it can be higher or lower than your provider's bill. When a call runs at a rate the price list doesn't cover, such as US-only inference, it counts at the model's standard price.
 
+Your own prices and estimates can be approximate when the provider leaves out part of a call's token breakdown, such as how much input was written to the cache or for how long: the unreported part counts at the input rate or the standard cache-write rate.
+
 ## Where the cost comes from
 
 - **Models paid with Omnara credits** run through OpenRouter, so they count the cost OpenRouter reports. Organization owners and admins can see what Omnara charged on the **Credits** page in the sidebar.

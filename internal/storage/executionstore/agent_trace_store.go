@@ -97,7 +97,7 @@ func (s *Store) loadTurnTrace(
 			ResponseID: call.ProviderResponseID, StopReason: call.StopReason, CostUSD: call.ProviderReportedCostUsd,
 			ErrorKind: call.ErrorKind, ErrorMessage: call.ErrorMessage,
 			StartedAt: call.CreatedAt, CompletedAt: storeutil.TimeOrZero(call.CompletedAt),
-			InputTokens: call.InputTokensTotal, OutputTokens: call.OutputTokensTotal,
+			InputTokens: tokenCount(call.InputTokensTotal), OutputTokens: tokenCount(call.OutputTokensTotal),
 			CacheReadTokens:  tokenCount(call.CacheReadInputTokens),
 			CacheWriteTokens: tokenCount(call.CacheWriteInputTokens),
 			ReasoningTokens:  tokenCount(call.ReasoningOutputTokens),

@@ -29,17 +29,14 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 	request openapi.GetOrgUsageTimeseriesRequestObject,
 ) (openapi.GetOrgUsageTimeseriesResponseObject, error) {
 	params := request.Params
-	if _, err := usageWindowFromParams(params.Since, params.Until); err != nil {
-		return nil, err
-	}
 	// Default until before comparing, so a since in the future is a bad request
 	// rather than a window the store rejects.
 	until := time.Now().Truncate(time.Hour).Add(time.Hour)
 	if params.Until != nil {
 		until = *params.Until
 	}
-	if params.Since != nil && !until.After(*params.Since) {
-		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "until must be after since")
+	if _, err := usageWindowFromParams(params.Since, &until); err != nil {
+		return nil, err
 	}
 	location, err := timezoneLocation(params.Timezone)
 	if err != nil {

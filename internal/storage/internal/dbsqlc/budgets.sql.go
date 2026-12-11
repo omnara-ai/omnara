@@ -368,7 +368,10 @@ WITH lock AS MATERIALIZED (
 ), calls AS (
     DELETE FROM pending_model_costs cost USING pending
     WHERE cost.model_call_context_id = pending.model_call_context_id
-    RETURNING cost.model_call_context_id, cost.org_id, cost.project_id, cost.agent_profile_id, cost.agent_id
+    RETURNING cost.org_id, cost.project_id, cost.agent_profile_id, cost.agent_id, cost.configured_model_revision_id,
+              cost.hour, cost.effective_cost_usd, cost.provider_reported_cost_usd, cost.input_tokens_total,
+              cost.uncached_input_tokens, cost.cache_read_input_tokens, cost.cache_write_input_tokens,
+              cost.output_tokens_total, cost.reasoning_output_tokens
 ), merged AS (
     INSERT INTO hourly_model_costs(
         org_id, project_id, agent_profile_id, agent_id, configured_model_revision_id, hour, effective_cost_usd,
@@ -377,25 +380,21 @@ WITH lock AS MATERIALIZED (
         output_tokens_total, reasoning_output_tokens
     )
     SELECT calls.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id, scope.configured_model_revision_id,
-           date_trunc('hour', call.created_at, 'UTC'),
-           coalesce(sum(coalesce(call.effective_cost_usd, call.provider_reported_cost_usd)), 0),
-           coalesce(sum(call.provider_reported_cost_usd), 0), count(*),
-           count(coalesce(call.effective_cost_usd, call.provider_reported_cost_usd)),
-           count(call.provider_reported_cost_usd),
-           coalesce(sum(call.input_tokens_total), 0), coalesce(sum(call.uncached_input_tokens), 0),
-           coalesce(sum(call.cache_read_input_tokens), 0), coalesce(sum(call.cache_write_input_tokens), 0),
-           coalesce(sum(call.output_tokens_total), 0), coalesce(sum(call.reasoning_output_tokens), 0)
+           calls.hour, coalesce(sum(calls.effective_cost_usd), 0), coalesce(sum(calls.provider_reported_cost_usd), 0),
+           count(*), count(calls.effective_cost_usd), count(calls.provider_reported_cost_usd),
+           coalesce(sum(calls.input_tokens_total), 0), coalesce(sum(calls.uncached_input_tokens), 0),
+           coalesce(sum(calls.cache_read_input_tokens), 0), coalesce(sum(calls.cache_write_input_tokens), 0),
+           coalesce(sum(calls.output_tokens_total), 0), coalesce(sum(calls.reasoning_output_tokens), 0)
     FROM calls
-    JOIN model_call_contexts call ON call.id = calls.model_call_context_id
     CROSS JOIN LATERAL (VALUES
         (NULL::uuid, NULL::uuid, NULL::uuid, NULL::uuid, true),
         (calls.project_id, NULL, NULL, NULL, true),
         (calls.project_id, calls.agent_profile_id, NULL, NULL, calls.agent_profile_id IS NOT NULL),
-        (calls.project_id, NULL, calls.agent_id, call.configured_model_revision_id, true)
+        (calls.project_id, NULL, calls.agent_id, calls.configured_model_revision_id, true)
     ) scope(project_id, agent_profile_id, agent_id, configured_model_revision_id, applies)
     WHERE scope.applies
     GROUP BY calls.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id, scope.configured_model_revision_id,
-             date_trunc('hour', call.created_at, 'UTC')
+             calls.hour
     ON CONFLICT (org_id, project_id, agent_profile_id, agent_id, hour, configured_model_revision_id) DO UPDATE
     SET effective_cost_usd = hourly_model_costs.effective_cost_usd + EXCLUDED.effective_cost_usd,
         provider_reported_cost_usd = hourly_model_costs.provider_reported_cost_usd + EXCLUDED.provider_reported_cost_usd,

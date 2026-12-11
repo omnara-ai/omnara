@@ -119,7 +119,7 @@ Usage and [budgets](/organization/budgets) count the cost the provider reports f
 
 In the dashboard, open the model's **Edit** dialog and expand **Advanced**. To go back to provider costs, clear the prices, or set `pricing` to `null` through the API.
 
-New prices apply to later calls, like other model settings. A call whose token usage is incomplete counts the provider-reported cost instead, if there is one, unless your prices are all 0.
+New prices apply to later calls, like other model settings. A call missing a final input or output token total counts the provider-reported cost instead, if there is one, unless your prices are all 0.
 
 ## Grant models to projects
 

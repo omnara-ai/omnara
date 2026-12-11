@@ -13,10 +13,10 @@ func TestModelCallRecordCacheRatio(t *testing.T) {
 		known bool
 	}{
 		{modelenvelope.Usage{}, 0, false},
-		{modelenvelope.Usage{OutputTokens: 3}, 0, false},
-		{modelenvelope.Usage{InputTokens: 10}, 0, false},
-		{modelenvelope.Usage{InputTokens: 10, CacheReported: true}, 0, true},
-		{modelenvelope.Usage{InputTokens: 10, CacheReadTokens: 4, CacheReported: true}, 0.4, true},
+		{modelenvelope.Usage{OutputTokens: modelenvelope.Reported(3)}, 0, false},
+		{modelenvelope.Usage{InputTokens: modelenvelope.Reported(10)}, 0, false},
+		{modelenvelope.Usage{InputTokens: modelenvelope.Reported(10), CacheReadTokens: modelenvelope.Reported(0)}, 0, true},
+		{modelenvelope.Usage{InputTokens: modelenvelope.Reported(10), CacheReadTokens: modelenvelope.Reported(4)}, 0.4, true},
 	} {
 		ratio, known := (ModelCallRecord{Usage: tc.usage}).CacheRatio()
 		if ratio != tc.ratio || known != tc.known {

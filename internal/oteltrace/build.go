@@ -51,9 +51,8 @@ type ModelCall struct {
 	StartedAt     time.Time
 	CompletedAt   time.Time
 
-	InputTokens, OutputTokens int64
 	// Nil when the provider did not report the count.
-	CacheReadTokens, CacheWriteTokens, ReasoningTokens *int64
+	InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens, ReasoningTokens *int64
 }
 
 type ToolCall struct {
@@ -409,12 +408,12 @@ func (call ModelCall) putAttributes(attributes pcommon.Map) {
 		attributes.PutEmptySlice("gen_ai.response.finish_reasons").AppendEmpty().SetStr(call.StopReason)
 	}
 	if call.State == "succeeded" {
-		attributes.PutInt("gen_ai.usage.input_tokens", call.InputTokens)
-		attributes.PutInt("gen_ai.usage.output_tokens", call.OutputTokens)
 		for _, usage := range []struct {
 			key    string
 			tokens *int64
 		}{
+			{"gen_ai.usage.input_tokens", call.InputTokens},
+			{"gen_ai.usage.output_tokens", call.OutputTokens},
 			{"gen_ai.usage.cache_read.input_tokens", call.CacheReadTokens},
 			{"gen_ai.usage.cache_write.input_tokens", call.CacheWriteTokens},
 			{"gen_ai.usage.reasoning.output_tokens", call.ReasoningTokens},

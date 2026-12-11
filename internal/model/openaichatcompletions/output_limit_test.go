@@ -123,7 +123,7 @@ func TestOutputLimitReasonsAndPerCallValidation(t *testing.T) {
 				require.JSONEq(t, "{}", string(response.Content[2].ToolInput))
 				require.NotEmpty(t, response.ProviderReplay)
 				require.Contains(t, response.Text(), "partial")
-				require.Equal(t, tc.output, response.Usage.OutputTokens)
+				require.Equal(t, tc.output, response.Usage.OutputTokens.Count)
 			})
 		}
 	}

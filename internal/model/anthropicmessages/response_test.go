@@ -16,6 +16,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
@@ -63,9 +64,10 @@ func TestRespondParsesToolUseStopReasonAndUsage(t *testing.T) {
 	require.Equal(t, "toolu_1", toolCalls[0].ID, "unexpected response: %+v", resp)
 	require.Equal(t, "run_command", toolCalls[0].Name, "unexpected response: %+v", resp)
 	require.Equal(t, "claude-served", resp.ServedProviderModelSlug, "served provider model slug")
-	if resp.Usage.InputTokens != 20 || resp.Usage.UncachedInputTokens != 10 || resp.Usage.OutputTokens != 5 ||
-		resp.Usage.CacheWriteTokens != 3 ||
-		resp.Usage.CacheReadTokens != 7 {
+	if resp.Usage.InputTokens.Count != 20 || resp.Usage.UncachedInputTokens.Count != 10 ||
+		resp.Usage.OutputTokens.Count != 5 ||
+		resp.Usage.CacheWriteTokens.Count != 3 ||
+		resp.Usage.CacheReadTokens.Count != 7 {
 		t.Fatalf("usage not normalized: %+v", resp.Usage)
 	}
 	batchRaw := resp.ProviderReplay
@@ -163,8 +165,8 @@ func TestRespondPreservesRedactedThinkingSignatureWithoutVisibleText(t *testing.
 
 func TestUsageFromResponseDropsNegativeTokenBuckets(t *testing.T) {
 	usage := usageFromResponse(usage{
-		InputTokens:              10,
-		OutputTokens:             3,
+		InputTokens:              modelenvelope.Reported(10),
+		OutputTokens:             modelenvelope.Reported(3),
 		CacheCreationInputTokens: -1,
 	})
 	if usage != (model.Usage{}) {
@@ -172,8 +174,27 @@ func TestUsageFromResponseDropsNegativeTokenBuckets(t *testing.T) {
 	}
 }
 
+func TestUsageFromResponseReadsThinkingTokens(t *testing.T) {
+	for name, tt := range map[string]struct {
+		details outputTokensDetails
+		want    modelenvelope.ReportedCount
+	}{
+		"reported zero":        {outputTokensDetails{ThinkingTokens: modelenvelope.Reported(0)}, modelenvelope.Reported(0)},
+		"reported thinking":    {outputTokensDetails{ThinkingTokens: modelenvelope.Reported(7)}, modelenvelope.Reported(7)},
+		"not reported":         {outputTokensDetails{}, modelenvelope.ReportedCount{}},
+		"more than the output": {outputTokensDetails{ThinkingTokens: modelenvelope.Reported(11)}, modelenvelope.ReportedCount{}},
+	} {
+		usage := usageFromResponse(usage{
+			InputTokens: modelenvelope.Reported(10), OutputTokens: modelenvelope.Reported(10),
+			OutputTokensDetails: tt.details,
+		})
+		require.Equal(t, tt.want, usage.ReasoningTokens, name)
+		require.Equal(t, modelenvelope.Reported(10), usage.OutputTokens, name)
+	}
+}
+
 func TestUsageFromResponseDropsOverflowingTokenTotal(t *testing.T) {
-	usage := usageFromResponse(usage{InputTokens: math.MaxInt, CacheCreationInputTokens: 1})
+	usage := usageFromResponse(usage{InputTokens: modelenvelope.Reported(math.MaxInt), CacheCreationInputTokens: 1})
 	if usage != (model.Usage{}) {
 		t.Fatalf("usage = %+v, want empty usage for overflowing input token total", usage)
 	}

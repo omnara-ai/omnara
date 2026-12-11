@@ -218,21 +218,23 @@ func NormalizeStopReason(reason StopReason, hasToolCalls bool) StopReason {
 
 type Usage struct {
 	// InputTokens includes uncached, cache-read, and cache-write input tokens.
-	InputTokens         int `json:"input_tokens_total,omitempty"`
-	UncachedInputTokens int `json:"uncached_input_tokens,omitempty"`
+	InputTokens         ReportedCount `json:"input_tokens_total,omitzero"`
+	UncachedInputTokens ReportedCount `json:"uncached_input_tokens,omitzero"`
 	// OutputTokens includes visible output and reasoning tokens.
-	OutputTokens      int  `json:"output_tokens_total,omitempty"`
-	ReasoningTokens   int  `json:"reasoning_output_tokens,omitempty"`
-	CacheReadTokens   int  `json:"cache_read_input_tokens,omitempty"`
-	CacheWriteTokens  int  `json:"cache_write_input_tokens,omitempty"`
-	CacheReported     bool `json:"-"`
-	Incomplete        bool `json:"-"`
-	InputSplitUnknown bool `json:"-"`
+	OutputTokens     ReportedCount `json:"output_tokens_total,omitzero"`
+	ReasoningTokens  ReportedCount `json:"reasoning_output_tokens,omitzero"`
+	CacheReadTokens  ReportedCount `json:"cache_read_input_tokens,omitzero"`
+	CacheWriteTokens ReportedCount `json:"cache_write_input_tokens,omitzero"`
+	Incomplete       bool          `json:"-"`
 }
 
 type ReportedCount struct {
 	Count    int
 	Reported bool
+}
+
+func Reported(count int) ReportedCount {
+	return ReportedCount{Count: count, Reported: true}
 }
 
 func (c *ReportedCount) UnmarshalJSON(data []byte) error {
@@ -255,46 +257,44 @@ func (c ReportedCount) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c.Count)
 }
 
-func OptionalCount(value int) *int {
-	if value <= 0 {
+func (c ReportedCount) Optional() *int {
+	if !c.Reported {
 		return nil
 	}
-	return &value
+	return &c.Count
 }
 
 // NormalizeUsage rejects usage that violates the token-accounting
-// invariants (negative counts, cache reads/writes exceeding input, or an
-// inconsistent uncached-input derivation) by zeroing it, and derives
-// UncachedInputTokens when the provider omitted it, unless the split of input
-// beyond cache reads is unknown.
+// invariants (negative counts, reasoning above output, cache reads and writes
+// beyond the input, or uncached input that does not fit the split) by
+// zeroing it, and derives UncachedInputTokens when input and both cache counts
+// were reported.
 func NormalizeUsage(usage Usage) Usage {
-	if usage.InputTokens < 0 ||
-		usage.UncachedInputTokens < 0 ||
-		usage.OutputTokens < 0 ||
-		usage.ReasoningTokens < 0 ||
-		usage.CacheReadTokens < 0 ||
-		usage.CacheWriteTokens < 0 ||
-		usage.ReasoningTokens > usage.OutputTokens {
-		return Usage{}
-	}
-	if usage.CacheReadTokens > usage.InputTokens ||
-		usage.CacheWriteTokens > usage.InputTokens-usage.CacheReadTokens {
-		return Usage{}
-	}
-	if usage.InputSplitUnknown {
-		if usage.UncachedInputTokens != 0 || usage.CacheWriteTokens != 0 {
+	for _, count := range []ReportedCount{usage.InputTokens, usage.UncachedInputTokens, usage.OutputTokens,
+		usage.ReasoningTokens, usage.CacheReadTokens, usage.CacheWriteTokens} {
+		if count.Count < 0 {
 			return Usage{}
 		}
-		if usage.InputTokens > usage.CacheReadTokens {
-			usage.Incomplete = true
-			return usage
+	}
+	if usage.OutputTokens.Reported && usage.ReasoningTokens.Count > usage.OutputTokens.Count {
+		return Usage{}
+	}
+	if !usage.InputTokens.Reported {
+		return usage
+	}
+	rest := usage.InputTokens.Count - usage.CacheReadTokens.Count
+	if rest < 0 || usage.CacheWriteTokens.Count > rest {
+		return Usage{}
+	}
+	rest -= usage.CacheWriteTokens.Count
+	if !usage.UncachedInputTokens.Reported {
+		if usage.CacheReadTokens.Reported && usage.CacheWriteTokens.Reported {
+			usage.UncachedInputTokens = Reported(rest)
 		}
-		usage.InputSplitUnknown = false
+		return usage
 	}
-	if usage.InputTokens > 0 && usage.UncachedInputTokens == 0 {
-		usage.UncachedInputTokens = usage.InputTokens - usage.CacheReadTokens - usage.CacheWriteTokens
-	}
-	if usage.UncachedInputTokens != usage.InputTokens-usage.CacheReadTokens-usage.CacheWriteTokens {
+	if usage.UncachedInputTokens.Count > rest ||
+		(usage.CacheReadTokens.Reported && usage.CacheWriteTokens.Reported && usage.UncachedInputTokens.Count != rest) {
 		return Usage{}
 	}
 	return usage

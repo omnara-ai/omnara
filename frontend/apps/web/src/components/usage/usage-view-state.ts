@@ -1,7 +1,11 @@
 import { useSyncExternalStore } from 'react'
 
 import type { UsageBreakdown, UsageMeasure } from '@/components/usage/usage-chart-data'
-import { defaultUsageRange, type UsageDateRange } from '@/components/usage/usage-date-range'
+import {
+  defaultUsageRange,
+  type UsageDateRange,
+  useCurrentUsageRange,
+} from '@/components/usage/usage-date-range'
 
 export interface UsageViewState {
   range: UsageDateRange
@@ -17,7 +21,9 @@ let state: UsageViewState = { range: defaultUsageRange(), measure: 'tokens', bre
 const listeners = new Set<() => void>()
 
 export function useUsageViewState() {
-  return useSyncExternalStore(subscribe, getSnapshot)
+  const view = useSyncExternalStore(subscribe, getSnapshot)
+  const range = useCurrentUsageRange(view.range)
+  return { ...view, range }
 }
 
 export function updateUsageViewState(patch: Partial<UsageViewState>) {

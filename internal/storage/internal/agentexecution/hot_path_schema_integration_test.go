@@ -571,13 +571,17 @@ SELECT $1,$2,$6,NULL::uuid,NULL::uuid,hour,1 FROM hours`,
 				read += int(node.Rows)
 			case "pending_model_costs":
 				examined += int((node.Rows + node.Removed) * node.Loops)
+			case "configured_model_revisions", "configured_models", "model_provider_configs", "projects", "agent_profiles":
+				if name == "SumModelCallUsageByBucket" {
+					require.Equal(t, float64(1), node.Loops, "%s looks up %s once: %s", name, node.Relation, raw)
+				}
 			}
 		})
 		require.Equal(t, want, read, "%s reads only the requested buckets in one scan: %s", name, raw)
 		require.Equal(t, queued, examined, "%s examines only the requested agents' pending calls: %s", name, raw)
 	}
 	org, projects := fmt.Sprintf("'%s'", f.org), fmt.Sprintf("ARRAY['%s']::uuid[]", f.project)
-	lastHour := "date_trunc('hour', now()),date_trunc('hour', now()) + interval '1 hour'"
+	lastHours := "date_trunc('hour', now()) - interval '1 hour',date_trunc('hour', now()) + interval '1 hour'"
 	plan("SumModelCallUsageByModel", fmt.Sprintf("%s,NULL,NULL,'%s',NULL,NULL,'%s',true,NULL", org, f.project, profile),
 		2*24, 0)
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
@@ -586,8 +590,9 @@ SELECT $1,$2,$6,NULL::uuid,NULL::uuid,hour,1 FROM hours`,
 		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 0)
 		plan("SumModelCallUsageByAgentProfile", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL", org, projects, profile),
 			24, 0)
-		plan("SumModelCallUsageByBucket", fmt.Sprintf("ARRAY[date_trunc('hour', now())],%s,%s,NULL,NULL,false", org,
-			lastHour), 2002, pending)
+		plan("SumModelCallUsageByBucket", fmt.Sprintf(
+			"ARRAY[date_trunc('hour', now()) - interval '1 hour',date_trunc('hour', now())],%s,%s,NULL,NULL,false",
+			org, lastHours), 2*2002, pending)
 	}
 }
 

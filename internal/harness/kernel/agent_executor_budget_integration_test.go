@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 )
 
 type fixedCostEstimator struct {
@@ -47,7 +48,7 @@ func budgetResponse(id string, cost modelenvelope.ProviderReportedCostUSD) model
 		Content:                 []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: id}},
 		StopReason:              model.StopReasonEndTurn,
 		ProviderReportedCostUSD: cost,
-		Usage:                   model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+		Usage:                   modeltest.UncachedUsage(10, 5),
 	}
 }
 
@@ -181,7 +182,7 @@ func TestAgentExecutorBudgetStopsTheRetryOfAFailedCallThatReachedIt(t *testing.T
 		errs:              []error{model.ProviderError{Kind: model.ErrorKindTransient, Source: "test", Message: "retry"}},
 		errorResponses: []model.Response{{
 			ID: "resp_failed", ServedProviderModelSlug: "budget-model-served", ProviderReportedCostUSD: "2",
-			Usage: model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+			Usage: modeltest.UncachedUsage(10, 5),
 		}},
 		responses: []model.Response{budgetResponse("resp_retry", "")},
 	}
@@ -507,7 +508,7 @@ FROM model_call_contexts WHERE project_id = $1 ORDER BY created_at`, kernelTestP
 	require.Equal(t, "budget-model", input.ConfiguredModel)
 	require.Equal(t, "https://api.openai.com/v1", input.BaseURL)
 	require.False(t, input.CreatedAt.IsZero())
-	require.Equal(t, 10, input.Usage.InputTokens)
+	require.Equal(t, 10, input.Usage.InputTokens.Count)
 }
 
 func servedModelsForKernelTest(t *testing.T, estimator *fixedCostEstimator) []string {
@@ -549,7 +550,7 @@ func TestAgentExecutorPassesServedModelOnRecoverableFailure(t *testing.T) {
 		errs:              []error{model.ProviderError{Kind: model.ErrorKindTransient, Source: "test", Message: "retry"}},
 		errorResponses: []model.Response{{
 			ID: "resp_retry", ServedProviderModelSlug: "served-retry",
-			Usage: model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+			Usage: modeltest.UncachedUsage(10, 5),
 		}},
 		responses: []model.Response{budgetResponse("resp_done", "")},
 	}
@@ -759,16 +760,13 @@ VALUES ($1, date_trunc('hour', statement_timestamp(), 'UTC'), 0)`, kernelTestOrg
 	require.NoError(t, hour.Rollback(ctx))
 	require.Zero(t, mergeHourlyModelCostsForKernelTest(t, ctx, f), "a merge must skip while another merge runs")
 	require.NoError(t, merging.Rollback(ctx))
-	_, err = f.Pool.Exec(ctx, `ALTER TABLE model_call_contexts DISABLE TRIGGER model_call_contexts_transition_guard`)
-	require.NoError(t, err)
 	_, err = f.Pool.Exec(ctx, `
-UPDATE model_call_contexts call SET created_at = cost.hour - CASE
-    WHEN call.id = (SELECT model_call_context_id FROM pending_model_costs WHERE org_id = $1 LIMIT 1)
-    THEN interval '1 hour' ELSE interval '0' END
+UPDATE pending_model_costs pending SET hour = cost.hour - CASE
+    WHEN pending.model_call_context_id = (
+        SELECT model_call_context_id FROM pending_model_costs WHERE org_id = $1 LIMIT 1
+    ) THEN interval '1 hour' ELSE interval '0' END
 FROM hourly_model_costs cost
-WHERE cost.org_id = $1 AND cost.project_id IS NULL AND call.org_id = $1`, kernelTestOrgID)
-	require.NoError(t, err)
-	_, err = f.Pool.Exec(ctx, `ALTER TABLE model_call_contexts ENABLE TRIGGER model_call_contexts_transition_guard`)
+WHERE cost.org_id = $1 AND cost.project_id IS NULL AND pending.org_id = $1`, kernelTestOrgID)
 	require.NoError(t, err)
 	require.Equal(t, int64(agents), mergeHourlyModelCostsForKernelTest(t, ctx, f))
 	require.Equal(t, [2]int{2, 0}, hourlyModelCostRowsForKernelTest(t, ctx, f),

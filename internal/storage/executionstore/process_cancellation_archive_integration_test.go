@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,7 +115,7 @@ func TestCancelAgentNoOpsTerminalTurnWithUncanceledRuntime(t *testing.T) {
 			ID:         providerResponseID,
 			Content:    []modelenvelope.ResponsePart{{Type: "text", Text: "done"}},
 			StopReason: modelenvelope.StopReasonEndTurn,
-			Usage:      modelenvelope.Usage{InputTokens: 1, UncachedInputTokens: 1, OutputTokens: 1},
+			Usage:      modeltest.UncachedUsage(1, 1),
 		},
 	}
 	_, err = fixture.Store.Execution().RecordModelOutputAndCompleteContext(

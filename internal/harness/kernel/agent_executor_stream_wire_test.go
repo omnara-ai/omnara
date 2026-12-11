@@ -4,11 +4,12 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/stretchr/testify/require"
 )
 
 func TestPublicStreamDeltaExactWireShapes(t *testing.T) {
-	usage := model.Usage{InputTokens: 12, OutputTokens: 3}
+	usage := model.Usage{InputTokens: modelenvelope.Reported(12), OutputTokens: modelenvelope.Reported(3)}
 	cases := []struct {
 		name  string
 		event model.StreamEvent

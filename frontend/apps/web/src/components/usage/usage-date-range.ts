@@ -2,6 +2,7 @@ import { tz } from '@date-fns/tz'
 import type { UsageWindow } from '@omnara/react'
 import type { UsageTimeseriesInterval } from '@omnara/sdk'
 import { addDays, format, startOfDay, startOfHour, subDays, subHours } from 'date-fns'
+import { useSyncExternalStore } from 'react'
 
 export interface UsageDateRange {
   from?: Date
@@ -49,14 +50,53 @@ export function usageDateRange(from?: Date, to?: Date): UsageDateRange {
   }
 }
 
-export function lastDaysUsageRange(days: number): UsageDateRange {
-  return { ...usageDateRange(subDays(new Date(), days - 1, inUsageTimeZone)), days }
+export function lastDaysUsageRange(days: number, now = new Date()): UsageDateRange {
+  return { ...usageDateRange(subDays(now, days - 1, inUsageTimeZone)), days }
 }
 
 /** The last `hours` whole hours, the current one included, in hourly buckets. */
-export function lastHoursUsageRange(hours: number): UsageDateRange {
-  const since = subHours(startOfHour(new Date(), { in: tz('UTC') }), hours - 1)
+export function lastHoursUsageRange(hours: number, now = new Date()): UsageDateRange {
+  const since = subHours(startOfHour(now, { in: tz('UTC') }), hours - 1)
   return { hours, interval: 'hour', window: { since: utcString(since) } }
+}
+
+export function currentUsageRange(range: UsageDateRange, now: Date) {
+  if (range.hours !== undefined) return lastHoursUsageRange(range.hours, now)
+  if (range.days !== undefined) return lastDaysUsageRange(range.days, now)
+  return range
+}
+
+export function useCurrentUsageRange(range: UsageDateRange) {
+  return currentUsageRange(range, new Date(useCurrentHour()))
+}
+
+export function useCurrentHour() {
+  return useSyncExternalStore(subscribeToHour, currentHour)
+}
+
+const hourMs = 60 * 60 * 1000
+
+function currentHour() {
+  return Math.floor(Date.now() / hourMs) * hourMs
+}
+
+function subscribeToHour(onStoreChange: () => void) {
+  let timer: ReturnType<typeof setTimeout>
+  function scheduleNextHour() {
+    timer = setTimeout(
+      () => {
+        onStoreChange()
+        scheduleNextHour()
+      },
+      hourMs - (Date.now() % hourMs),
+    )
+  }
+  scheduleNextHour()
+  document.addEventListener('visibilitychange', onStoreChange)
+  return () => {
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', onStoreChange)
+  }
 }
 
 export function defaultUsageRange() {
@@ -67,8 +107,8 @@ export function isDefaultUsageRange(range: UsageDateRange) {
   return range.days === defaultUsageDays
 }
 
-export function lastDaysUsageWindow(days: number) {
-  return lastDaysUsageRange(days).window
+export function useLastDaysUsageWindow(days: number) {
+  return lastDaysUsageRange(days, new Date(useCurrentHour())).window
 }
 
 export function usageDateRangeLabel(range: UsageDateRange) {

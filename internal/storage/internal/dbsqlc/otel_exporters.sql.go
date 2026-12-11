@@ -757,9 +757,8 @@ SELECT context.id, context.operation_kind, context.attempt_number, context.state
        coalesce(context.provider_response_id, '')::text AS provider_response_id,
        coalesce(context.provider_reported_cost_usd::text, '')::text AS provider_reported_cost_usd,
        context.error_kind, context.error_message,
-       coalesce(context.input_tokens_total, 0)::bigint AS input_tokens_total,
-       context.cache_read_input_tokens, context.cache_write_input_tokens,
-       coalesce(context.output_tokens_total, 0)::bigint AS output_tokens_total,
+       context.input_tokens_total, context.cache_read_input_tokens, context.cache_write_input_tokens,
+       context.output_tokens_total,
        context.reasoning_output_tokens,
        context.created_at, context.completed_at,
        revision.provider_model_slug,
@@ -793,10 +792,10 @@ type ListTurnTraceModelCallsRow struct {
 	ProviderReportedCostUsd string
 	ErrorKind               string
 	ErrorMessage            string
-	InputTokensTotal        int64
+	InputTokensTotal        *int32
 	CacheReadInputTokens    *int32
 	CacheWriteInputTokens   *int32
-	OutputTokensTotal       int64
+	OutputTokensTotal       *int32
 	ReasoningOutputTokens   *int32
 	CreatedAt               time.Time
 	CompletedAt             *time.Time

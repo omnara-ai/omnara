@@ -122,10 +122,10 @@ func TestChatCompletionsConsumeStreamEmitsDeltasAndParsesResponse(t *testing.T) 
 	require.Equal(t, "anthropic/claude-sonnet-4", resp.ServedProviderModelSlug, "unexpected response identity: %+v", resp)
 	require.Equal(t, "Hello world", resp.Text(), "unexpected response text")
 	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
-	require.Equal(t, 10, resp.Usage.InputTokens, "unexpected usage: %+v", resp.Usage)
-	require.Equal(t, 5, resp.Usage.OutputTokens, "unexpected usage: %+v", resp.Usage)
-	require.Equal(t, 2, resp.Usage.CacheReadTokens, "unexpected usage: %+v", resp.Usage)
-	require.Equal(t, 1, resp.Usage.ReasoningTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 10, resp.Usage.InputTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 5, resp.Usage.OutputTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 2, resp.Usage.CacheReadTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 1, resp.Usage.ReasoningTokens.Count, "unexpected usage: %+v", resp.Usage)
 	if resp.ProviderReportedCostUSD != "0.0000125" {
 		t.Fatalf("provider-reported cost = %q, want 0.0000125", resp.ProviderReportedCostUSD)
 	}
@@ -309,7 +309,7 @@ func TestChatCompletionsConsumeStreamTruncatedIsError(t *testing.T) {
 	require.Equal(t, model.ErrorKindTransient, providerErr.Kind, "expected transient provider error")
 	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
 	if resp.ID != "chatcmpl_partial" || resp.ServedProviderModelSlug != "gpt-test" ||
-		resp.Usage.InputTokens != 11 || resp.Usage.OutputTokens != 2 || !resp.Usage.Incomplete {
+		resp.Usage.InputTokens.Count != 11 || resp.Usage.OutputTokens.Count != 2 || !resp.Usage.Incomplete {
 		t.Fatalf("truncated stream evidence = %+v", resp)
 	}
 	assertChatStreamClosedBeforeError(t, sink)
@@ -323,7 +323,7 @@ func TestChatCompletionsConsumeStreamKeepsFinalUsageWithoutDone(t *testing.T) {
 	)
 	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
 	require.True(t, model.IsAmbiguousProviderOutcome(err), "stream without DONE = %T %v, want ambiguous outcome", err, err)
-	require.Equal(t, 4, resp.Usage.OutputTokens, "finished stream usage = %+v, want final usage", resp.Usage)
+	require.Equal(t, 4, resp.Usage.OutputTokens.Count, "finished stream usage = %+v, want final usage", resp.Usage)
 	require.False(t, resp.Usage.Incomplete, "finished stream usage = %+v, want final usage", resp.Usage)
 }
 
@@ -422,7 +422,7 @@ func TestChatCompletionsConsumeBedrockStreamAllowsCleanEOFAfterFinishAndUsage(t 
 	resp, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantBedrock)
 	require.NoError(t, err, "Bedrock stream")
 	if resp.Text() != "partial" || resp.StopReason != model.StopReasonMaxTokens ||
-		resp.Usage.InputTokens != 29 || resp.Usage.OutputTokens != 64 {
+		resp.Usage.InputTokens.Count != 29 || resp.Usage.OutputTokens.Count != 64 {
 		t.Fatalf("Bedrock stream response = %+v", resp)
 	}
 	if len(sink.events) == 0 || sink.events[len(sink.events)-1].Kind != model.StreamEventMessageStop {
@@ -480,7 +480,7 @@ func TestChatCompletionsConsumeStreamClassifiesOpenRouterMidStreamError(t *testi
 	require.Nil(t, providerErr.RetryAfter, "unexpected provider error: %+v", providerErr)
 	require.False(t, model.IsAmbiguousProviderOutcome(err), "typed mid-stream error must be explicit: %T %v", err, err)
 	if resp.ID != "chatcmpl_err" || resp.ServedProviderModelSlug != "openai/gpt-5" ||
-		resp.Usage.InputTokens != 29 || resp.Usage.OutputTokens != 4 ||
+		resp.Usage.InputTokens.Count != 29 || resp.Usage.OutputTokens.Count != 4 ||
 		resp.ProviderReportedCostUSD != "0.0000042" {
 		t.Fatalf("failed stream evidence = %+v", resp)
 	}

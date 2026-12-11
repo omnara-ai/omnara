@@ -238,7 +238,10 @@ func (p *Pricer) Estimate(ctx context.Context, input Input) modelenvelope.Provid
 }
 
 func (p *Pricer) Prices(input Input) bool {
-	input.Usage = modelenvelope.Usage{InputTokens: 1_000_000, UncachedInputTokens: 1_000_000, OutputTokens: 1_000_000}
+	input.Usage = modelenvelope.Usage{
+		InputTokens: modelenvelope.Reported(1_000_000), UncachedInputTokens: modelenvelope.Reported(1_000_000),
+		OutputTokens: modelenvelope.Reported(1_000_000),
+	}
 	input.CreatedAt = time.Now()
 	return estimate(p.current.Load().calculator, input).CostUSD != ""
 }
@@ -250,11 +253,8 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		}
 	}()
 	usage := input.Usage
-	if usage.Incomplete {
-		return Result{Reason: "incomplete_usage"}
-	}
-	if usage.InputTokens <= 0 && usage.OutputTokens <= 0 {
-		return Result{Reason: "no_usage"}
+	if reason := unpricedUsage(usage); reason != "" {
+		return Result{Reason: reason}
 	}
 	anthropic := input.Metadata.Anthropic
 	request := genai.PriceRequest{
@@ -266,22 +266,20 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 	} else {
 		request.ProviderAPIURL = input.BaseURL
 	}
-	if usage.CacheWriteTokens > 0 && input.APIFormat == modelprotocol.APIFormatAnthropicMessages &&
-		(bedrock || anthropicHost(input.BaseURL)) {
-		if oneHour := anthropic.CacheWrite1hInputTokens; oneHour != nil {
-			request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
-		} else {
-			request.Usage[genai.UsageCacheWrite1HTokens] = float64(usage.CacheWriteTokens)
-			result.Assumption = "cache_write_split_missing_priced_as_1h"
-		}
+	if oneHour := anthropic.CacheWrite1hInputTokens; oneHour != nil && usage.CacheWriteTokens.Count > 0 &&
+		input.APIFormat == modelprotocol.APIFormatAnthropicMessages && (bedrock || anthropicHost(input.BaseURL)) {
+		request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
 	}
-	if audio := min(input.Metadata.OpenAI.InputAudioTokens, usage.InputTokens); audio > 0 {
-		cachedAudio := max(audio-usage.UncachedInputTokens, 0)
-		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens)
+	if audio := min(input.Metadata.OpenAI.InputAudioTokens, usage.InputTokens.Count); audio > 0 {
+		cachedAudio := 0
+		if usage.UncachedInputTokens.Reported {
+			cachedAudio = max(audio-usage.UncachedInputTokens.Count, 0)
+		}
+		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens.Count)
 		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
 		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
 		request.Usage[genai.UsageCacheAudioWriteTokens] = float64(cachedAudio - cachedAudioRead)
-		if usage.CacheReadTokens+usage.CacheWriteTokens > 0 {
+		if usage.CacheReadTokens.Count+usage.CacheWriteTokens.Count > 0 {
 			result.Assumption = "cache_audio_split_missing_priced_as_uncached"
 		}
 	}
@@ -315,13 +313,30 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 	return Result{Reason: reason}
 }
 
-func genaiUsage(usage modelenvelope.Usage) genai.Usage {
-	return genai.Usage{
-		genai.UsageInputTokens:      float64(usage.InputTokens),
-		genai.UsageCacheReadTokens:  float64(usage.CacheReadTokens),
-		genai.UsageCacheWriteTokens: float64(usage.CacheWriteTokens),
-		genai.UsageOutputTokens:     float64(usage.OutputTokens),
+func unpricedUsage(usage modelenvelope.Usage) string {
+	switch {
+	case usage.Incomplete:
+		return "incomplete_usage"
+	case !usage.InputTokens.Reported && !usage.OutputTokens.Reported:
+		return "no_usage"
+	case !usage.InputTokens.Reported || !usage.OutputTokens.Reported:
+		return "incomplete_usage"
 	}
+	return ""
+}
+
+func genaiUsage(usage modelenvelope.Usage) genai.Usage {
+	out := genai.Usage{
+		genai.UsageInputTokens:  float64(usage.InputTokens.Count),
+		genai.UsageOutputTokens: float64(usage.OutputTokens.Count),
+	}
+	if usage.CacheReadTokens.Reported {
+		out[genai.UsageCacheReadTokens] = float64(usage.CacheReadTokens.Count)
+	}
+	if usage.CacheWriteTokens.Reported {
+		out[genai.UsageCacheWriteTokens] = float64(usage.CacheWriteTokens.Count)
+	}
+	return out
 }
 
 func priceContext(metadata modelenvelope.ProviderMetadata) map[string]string {

@@ -41,8 +41,9 @@ type ModelUsageSeries struct {
 	ActiveAgents int64
 }
 
-// ModelUsageSeriesRow is the usage of one configured model by agents of one
-// profile within one bucket. ProfileID is uuid.Nil for agents without a profile.
+// ModelUsageSeriesRow is the usage of one configured model by agents under
+// top-level agents of one profile within one bucket. ProfileID is uuid.Nil when
+// the top-level agent has no profile.
 type ModelUsageSeriesRow struct {
 	Bucket       int
 	ModelID      uuid.UUID
@@ -190,7 +191,7 @@ func (s *Store) SumModelUsageSeries(
 	}
 	series := ModelUsageSeries{BucketStarts: bucketStarts, Rows: []ModelUsageSeriesRow{}}
 	if filter.empty() {
-		totals, err := sumModelUsageTotals(nil)
+		totals, err := SumModelUsageTotals(nil)
 		series.Totals = totals
 		return series, err
 	}
@@ -206,7 +207,6 @@ func (s *Store) SumModelUsageSeries(
 	if err != nil {
 		return ModelUsageSeries{}, fmt.Errorf("sum model usage by bucket: %w", err)
 	}
-	totals := make([]ModelUsageTotals, 0, len(rows))
 	for _, row := range rows {
 		bucket := int(row.BucketNumber) - 1
 		if bucket < 0 || bucket >= len(bucketStarts) {
@@ -218,20 +218,6 @@ func (s *Store) SumModelUsageSeries(
 				"sum model usage by bucket: invalid cost totals %q, %q", row.ProviderReportedCostUsd, row.EffectiveCostUsd,
 			)
 		}
-		rowTotals := ModelUsageTotals{
-			ModelCalls:                  row.ModelCalls,
-			ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
-			ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
-			InputTokensTotal:            row.InputTokensTotal,
-			UncachedInputTokens:         row.UncachedInputTokens,
-			CacheReadInputTokens:        row.CacheReadInputTokens,
-			CacheWriteInputTokens:       row.CacheWriteInputTokens,
-			OutputTokensTotal:           row.OutputTokensTotal,
-			ReasoningOutputTokens:       row.ReasoningOutputTokens,
-			ProviderReportedCostUSD:     cost,
-			EffectiveCostUSD:            effective,
-		}
-		totals = append(totals, rowTotals)
 		series.Rows = append(series.Rows, ModelUsageSeriesRow{
 			Bucket:       bucket,
 			ModelID:      row.ConfiguredModelID,
@@ -240,10 +226,23 @@ func (s *Store) SumModelUsageSeries(
 			ProfileID:    storeutil.IDFromPtr(row.AgentProfileID),
 			ProfileName:  row.AgentProfileName,
 			ProjectName:  row.ProjectName,
-			Totals:       rowTotals,
+			Totals: ModelUsageTotals{
+				ModelCalls:                  row.ModelCalls,
+				ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
+				ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
+				InputTokensTotal:            row.InputTokensTotal,
+				UncachedInputTokens:         row.UncachedInputTokens,
+				CacheReadInputTokens:        row.CacheReadInputTokens,
+				CacheWriteInputTokens:       row.CacheWriteInputTokens,
+				OutputTokensTotal:           row.OutputTokensTotal,
+				ReasoningOutputTokens:       row.ReasoningOutputTokens,
+				ProviderReportedCostUSD:     cost,
+				EffectiveCostUSD:            effective,
+			},
 		})
 	}
-	series.Totals, err = sumModelUsageTotals(totals)
+	series.Totals, err = sumModelUsageTotals(series.Rows,
+		func(row ModelUsageSeriesRow) ModelUsageTotals { return row.Totals })
 	if err != nil {
 		return ModelUsageSeries{}, err
 	}
