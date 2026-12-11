@@ -25,12 +25,12 @@ import { afterEach, vi } from 'vitest'
 
 import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { ActiveOrgContext } from '@/lib/active-org-context'
+import { useActiveOrg } from '@/lib/use-active-org'
 import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 
 import { AgentPanel } from './AgentPanel'
-import { AssistantPromptBar } from './AssistantPromptBar'
 
 export const dom = setupTestRoot()
 export const nextUserID = `usr_${'b'.repeat(26)}`
@@ -61,7 +61,8 @@ export async function mountPanel({
   welcome?: boolean
 } = {}) {
   const org = currentUserOrg()
-  const user = currentUser([org])
+  const otherOrg = currentUserOrg({ id: `org_${'b'.repeat(26)}`, name: 'Org 2' })
+  const user = currentUser([org, otherOrg])
   const windowKey = `omnara:assistant-window:${user.user.id}:${org.id}`
   if (savedWindow != null) sessionStorage.setItem(windowKey, savedWindow)
   const projectID = fakeId('proj')
@@ -95,7 +96,12 @@ export async function mountPanel({
   const disconnected = { ...connected, assistant: null }
   let membership = connected
   let signedIn = user
-  const delay = { membership: Promise.resolve(), patch: Promise.resolve() }
+  const delay = {
+    me: Promise.resolve(),
+    membership: Promise.resolve(),
+    patch: Promise.resolve(),
+    input: Promise.resolve(),
+  }
   const status = {
     me: 200,
     membership: 200,
@@ -136,7 +142,8 @@ export async function mountPanel({
     {
       method: 'POST',
       path: `${agentPath}/inputs`,
-      respond: () => {
+      respond: async () => {
+        await delay.input
         if (status.input === 409)
           return jsonResponse({ code: 'agent_backlog_full', error: 'Backlog full' }, 409)
         return jsonResponse(
@@ -224,10 +231,12 @@ export async function mountPanel({
     {
       method: 'GET',
       path: '/api/v1/me',
-      respond: () =>
-        status.me === 200
+      respond: async () => {
+        await delay.me
+        return status.me === 200
           ? jsonResponse(signedIn)
-          : jsonResponse({ error: 'Refresh failed' }, status.me),
+          : jsonResponse({ error: 'Refresh failed' }, status.me)
+      },
     },
     {
       method: 'GET',
@@ -274,12 +283,19 @@ export async function mountPanel({
   cache.setQueryData(keys.me, user)
   cache.setQueryData(['web-config'], {})
   const rootRoute = createRootRoute({
-    component: () => (
-      <AgentPanel org={org}>
-        <Outlet />
-        <AssistantPromptBar />
-      </AgentPanel>
-    ),
+    component: function PanelRoute() {
+      const { activeOrg } = useActiveOrg()
+      return (
+        <AgentPanel key={activeOrg.id} org={activeOrg}>
+          {(overlay) => (
+            <>
+              <Outlet />
+              {overlay}
+            </>
+          )}
+        </AgentPanel>
+      )
+    },
   })
   const page = createRoute({
     getParentRoute: () => rootRoute,
@@ -307,11 +323,11 @@ export async function mountPanel({
     if (match == null) throw new Error(`Missing ${label}`)
     return match
   }
-  await act(async () => {
+  function render(activeOrg: typeof org) {
     dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={cache}>
-          <ActiveOrgContext value={{ activeOrg: org, orgs: [org], setActiveOrgId: vi.fn() }}>
+          <ActiveOrgContext value={{ activeOrg, orgs: user.orgs, setActiveOrgId: vi.fn() }}>
             <Suspense fallback={null}>
               <RouterProvider router={router} />
             </Suspense>
@@ -319,6 +335,9 @@ export async function mountPanel({
         </QueryClientProvider>
       </OmnaraClientProvider>,
     )
+  }
+  await act(async () => {
+    render(org)
     await router.load()
   })
   const setConnected = (selected: boolean) => {
@@ -344,6 +363,15 @@ export async function mountPanel({
   return {
     api,
     delay,
+    switchOrg: () => {
+      cache.setQueryData(
+        getCurrentOrgMembershipQueryKey({ client, path: { orgID: otherOrg.id } }),
+        { ...connected, org_id: otherOrg.id },
+      )
+      act(() => {
+        render(otherOrg)
+      })
+    },
     resetMembership: () => act(() => cache.resetQueries({ queryKey: keys.membership })),
     org,
     project,

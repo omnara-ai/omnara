@@ -11,6 +11,7 @@ import { expect, it, vi } from 'vitest'
 import { waitForUI } from '@/test/secret-editor'
 
 import { dom, mountPanel, nextUserID } from './agent-panel-test-fixture'
+import { assistantShortcut } from './useAssistantShortcut'
 
 function overviewPrompt() {
   const field = dom.container.querySelector<HTMLInputElement>(
@@ -21,8 +22,14 @@ function overviewPrompt() {
   return { field, form: field.form, send }
 }
 
+function chatLayout() {
+  const dialog = dom.container.querySelector('dialog')
+  if (!dialog?.open) return 'closed'
+  return dialog.querySelector('[aria-label="Move assistant"]') ? 'floating' : 'page'
+}
+
 function pressShortcut() {
-  const metaKey = overviewPrompt().field.getAttribute('aria-keyshortcuts') === 'Meta+K'
+  const metaKey = assistantShortcut === 'Meta+K'
   document.activeElement?.dispatchEvent(
     new KeyboardEvent('keydown', { key: 'k', bubbles: true, metaKey, ctrlKey: !metaKey }),
   )
@@ -90,7 +97,7 @@ it('loads the selected assistant and its project directly', async () => {
 })
 
 it('keeps the Overview draft until the member can operate the assistant and presses Send again', async () => {
-  const { api, agentPath, project, refreshPanel } = await mountPanel({
+  const { api, agentPath, button, project, refreshPanel } = await mountPanel({
     overview: true,
     canOperate: false,
     history: { inputKind: 'config_change', hasOlder: false },
@@ -103,6 +110,11 @@ it('keeps the Overview draft until the member can operate the assistant and pres
   expect(send.disabled).toBe(true)
   act(() => {
     form.requestSubmit()
+    button('Open chat').click()
+  })
+  expect(dom.container.querySelector('dialog[open] textarea:disabled')).not.toBeNull()
+  act(() => {
+    button('Close assistant').click()
   })
   project.access.can_operate = true
   await refreshPanel(200, 'project')
@@ -272,10 +284,14 @@ it.each(['config_change', 'control'] as const)(
   },
 )
 
-it('toggles chat from Overview with the keyboard and returns focus to the prompt', async () => {
-  const { button, setConnected, refreshPanel } = await mountPanel({ overview: true })
+it('toggles chat from Overview with the keyboard into the composer and returns focus to the prompt', async () => {
+  const { button, setConnected, refreshPanel } = await mountPanel({
+    overview: true,
+    history: { inputKind: 'config_change', hasOlder: false },
+  })
   const { field } = overviewPrompt()
-  expect(field.getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+K$/)
+  const composer = () => dom.container.querySelector('textarea')
+  expect(button('Open chat').getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+K$/)
   act(() => {
     field.focus()
     pressShortcut()
@@ -283,13 +299,41 @@ it('toggles chat from Overview with the keyboard and returns focus to the prompt
   const dialog = dom.container.querySelector('dialog')
   expect(dialog?.open).toBe(true)
   expect(overviewPrompt().form.closest('[inert]')).not.toBeNull()
+  await waitForUI(() => {
+    expect(document.activeElement).toBe(composer())
+  })
+  const toggleClosed = async (returnTo: HTMLElement = field) => {
+    act(() => {
+      pressShortcut()
+    })
+    await waitForUI(() => {
+      expect(dialog?.open).toBe(false)
+    })
+    expect(document.activeElement).toBe(returnTo)
+  }
+  await toggleClosed()
   act(() => {
     pressShortcut()
+  })
+  expect(document.activeElement).toBe(composer())
+  await toggleClosed()
+  await refreshPanel(503, 'agent')
+  act(() => {
+    pressShortcut()
+  })
+  act(() => {
+    button('Close assistant').click()
   })
   await waitForUI(() => {
     expect(dialog?.open).toBe(false)
   })
-  expect(document.activeElement).toBe(field)
+  act(() => {
+    button('Open chat').click()
+  })
+  await refreshPanel(200, 'agent')
+  expect(composer()?.disabled).toBe(false)
+  expect(document.activeElement).toBe(dialog)
+  await toggleClosed(button('Open chat'))
   setConnected(false)
   await refreshPanel(200)
   await waitForUI(() => {
@@ -347,6 +391,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
     expect(inputs()).toHaveLength(1)
     expect(field.value).toBe('')
   })
+  expect(chatLayout()).toBe('floating')
   const [context] = schemas.zCreateAgentInputRequest.parse(inputs()[0]?.body).content_blocks
   if (context?.type !== 'text') throw new Error('Missing page context')
   expect(context.text).toMatch(/Inspect current usage[^\n]*\[e\d+\]/)
@@ -416,7 +461,77 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   await waitForUI(() => {
     expect(dismissals().map((request) => request.body)).toEqual([{ welcome_pending: false }])
   })
+  expect(chatLayout()).toBe('page')
 })
+
+it.each(['stays', 'returns', 'closes', 'skips'] as const)(
+  'fills only the Overview visit where the first welcome send is accepted when the member %s',
+  async (scenario) => {
+    const { api, agentPath, membershipPath, button, delay, router, historyRequests } =
+      await mountPanel({
+        overview: true,
+        welcome: true,
+        history: { inputKind: 'config_change', hasOlder: false },
+        savedWindow: JSON.stringify({
+          open: false,
+          position: null,
+          size: { width: 360, height: 420 },
+        }),
+      })
+    const { field, form, send } = overviewPrompt()
+    fill(field, 'Help me build an agent')
+    await waitForUI(() => {
+      expect(send.disabled).toBe(false)
+    })
+    const composer = dom.container.querySelector('textarea')
+    const ack = createControlledPromise<undefined>()
+    delay.input = ack
+    act(() => {
+      form.requestSubmit()
+    })
+    expect(chatLayout()).toBe('floating')
+    if (scenario === 'returns') {
+      await act(() => router.navigate({ to: '/agents' }))
+      await act(() => router.navigate({ to: '/' }))
+    } else if (scenario !== 'stays') {
+      act(() => {
+        button('Close assistant').click()
+      })
+      await waitForUI(() => {
+        expect(chatLayout()).toBe('closed')
+      })
+      if (scenario === 'skips') {
+        act(() => {
+          button('Skip to dashboard').click()
+        })
+      }
+    }
+    ack.resolve(undefined)
+    await waitForUI(() => {
+      expect(field.value).toBe('')
+      expect(api.requestsTo('PATCH', membershipPath)).toHaveLength(1)
+    })
+    if (scenario === 'closes' || scenario === 'skips') {
+      expect(chatLayout()).toBe('closed')
+      act(() => {
+        button('Open chat').click()
+      })
+    }
+    expect(chatLayout()).toBe(scenario === 'stays' ? 'page' : 'floating')
+    expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(1)
+    if (scenario !== 'stays') return
+    const dialog = dom.container.querySelector('dialog')
+    expect(dialog?.style.height).toBe('')
+    await act(() => router.navigate({ to: '/agents' }))
+    expect(chatLayout()).toBe('floating')
+    expect(dialog?.style.height).toBe('420px')
+    expect(dom.container.querySelector('textarea')).toBe(composer)
+    expect(historyRequests()).toHaveLength(1)
+    expect(api.requestsTo('POST', `${agentPath}/cancel`)).toHaveLength(0)
+    await act(() => router.navigate({ to: '/' }))
+    expect(chatLayout()).toBe('floating')
+  },
+)
 
 it('centers the same Overview prompt for a pending welcome and keeps its draft after Skip', async () => {
   const { api, agentPath, membershipPath, button, project, router, status } = await mountPanel({
@@ -461,22 +576,27 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
-async function holdSkip(panel: Awaited<ReturnType<typeof mountPanel>>) {
+async function holdMembershipUpdate(
+  panel: Awaited<ReturnType<typeof mountPanel>>,
+  action = 'Skip to dashboard',
+) {
   const { api, button, delay, membershipPath } = panel
   const ack = createControlledPromise<undefined>()
   delay.patch = ack
   act(() => {
-    button('Skip to dashboard').click()
+    button(action).click()
   })
   await waitForUI(() => {
     expect(api.requestsTo('PATCH', membershipPath)).toHaveLength(1)
   })
   return async () => {
-    const reads = api.requestsTo('GET', membershipPath).length
+    const reads = () =>
+      api.requestsTo('GET', membershipPath).length + api.requestsTo('GET', '/api/v1/me').length
+    const previous = reads()
     delay.membership = createControlledPromise<undefined>()
     ack.resolve(undefined)
     await waitForUI(() => {
-      expect(api.requestsTo('GET', membershipPath).length).toBeGreaterThan(reads)
+      expect(reads()).toBeGreaterThan(previous)
     })
     await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
   }
@@ -487,7 +607,7 @@ it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
   async (scenario) => {
     const panel = await mountPanel({ overview: true, welcome: true })
     panel.setConnected(scenario === 'newer denial')
-    const release = await holdSkip(panel)
+    const release = await holdMembershipUpdate(panel)
     if (scenario === 'newer selection') {
       panel.setConnected(true)
       await panel.resetMembership()
@@ -510,8 +630,11 @@ it.each(['before Skip', 'while Skip is in flight'] as const)(
     const original = overviewPrompt().field
     fill(original, 'First account draft')
     if (when === 'before Skip') panel.signInElsewhere()
-    const release = await holdSkip(panel)
-    if (when === 'while Skip is in flight') {
+    const release = await holdMembershipUpdate(panel)
+    if (when === 'before Skip') {
+      panel.switchOrg()
+      fill(overviewPrompt().field, 'First account draft in another organization')
+    } else {
       panel.signInElsewhere()
       await panel.refreshPanel(200, 'me')
       await waitForUI(() => {
@@ -519,12 +642,14 @@ it.each(['before Skip', 'while Skip is in flight'] as const)(
       })
       fill(overviewPrompt().field, 'Second account draft')
     }
-    panel.status.me = 503
+    panel.delay.me = createControlledPromise<undefined>()
     await release()
     await waitForUI(() => {
       expect(original.isConnected).toBe(false)
       const field = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
-      expect(field?.value).toBe(when === 'before Skip' ? undefined : 'Second account draft')
+      expect(field?.checkVisibility() ? field.value : undefined).toBe(
+        when === 'before Skip' ? undefined : 'Second account draft',
+      )
       expect(panel.api.requestsTo('GET', '/api/v1/me').length).toBeGreaterThan(0)
     })
   },
@@ -626,7 +751,8 @@ it('starts closed when the saved window is unreadable', async () => {
 })
 
 it('loads chat only after opening and honors disconnect even when revalidation fails', async () => {
-  const { api, historyRequests, button, refreshPanel, open } = await mountPanel()
+  const panel = await mountPanel()
+  const { api, historyRequests, button, refreshPanel, open } = panel
   expect(api.requests).toHaveLength(0)
   await open()
   await waitForUI(() => {
@@ -641,9 +767,9 @@ it('loads chat only after opening and honors disconnect even when revalidation f
     expect(button('Disconnect')).toBeDefined()
   })
   await refreshPanel(503)
-  act(() => {
-    button('Disconnect').click()
-  })
+  const release = await holdMembershipUpdate(panel, 'Disconnect')
+  await refreshPanel(503)
+  await release()
   await waitForUI(() => {
     expect(historyRequests()[0]?.signal.aborted).toBe(true)
   })

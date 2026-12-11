@@ -21,7 +21,7 @@ export function AgentPanelHeader({
   assistant: MemberAssistant | null
   settings: boolean
   custom: boolean
-  dragHandle: HTMLAttributes<HTMLElement>
+  dragHandle: HTMLAttributes<HTMLElement> | undefined
   onReset: () => void
   onSettings: () => void
   onClose: () => void
@@ -40,15 +40,17 @@ export function AgentPanelHeader({
             {!details.isPending && (name == null || name === '' ? 'Your assistant' : name)}
           </p>
         )}
-        <button
-          ref={mover}
-          type="button"
-          aria-label="Move assistant"
-          title="Drag or use the arrow keys to move, double-click to reset"
-          className="focus-visible:ring-ring absolute inset-0 cursor-grab touch-none rounded-sm focus-visible:ring-2 active:cursor-grabbing"
-          {...dragHandle}
-          onDoubleClick={reset}
-        />
+        {dragHandle && (
+          <button
+            ref={mover}
+            type="button"
+            aria-label="Move assistant"
+            title="Drag or use the arrow keys to move, double-click to reset"
+            className="focus-visible:ring-ring absolute inset-0 cursor-grab touch-none rounded-sm focus-visible:ring-2 active:cursor-grabbing"
+            {...dragHandle}
+            onDoubleClick={reset}
+          />
+        )}
       </div>
       {custom && (
         <Tooltip>

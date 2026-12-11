@@ -95,16 +95,28 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
         }}
       >
         <div data-floating-content className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="rounded-full"
+            aria-label="Open chat"
+            aria-keyshortcuts={assistantShortcut}
+            title="Open chat"
+            icon={<BrandMark className="size-5" />}
+            onClick={(event) => {
+              open(event.currentTarget)
+            }}
+          />
           <Input
             ref={input}
             variant="embedded"
             name="message"
             aria-label="Ask Omnara assistant"
-            aria-keyshortcuts={assistantShortcut}
             placeholder="Ask Omnara assistant…"
             autoComplete="off"
             enterKeyHint="send"
-            className="flex-1 pr-1 pl-4"
+            className="flex-1 px-1"
             value={draft}
             onChange={(event) => {
               setDraft(event.target.value)
@@ -117,7 +129,7 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
           <Button
             type="submit"
             size="icon"
-            className="rounded-full"
+            className="disabled:bg-muted disabled:text-muted-foreground rounded-full disabled:opacity-100"
             aria-label="Send message"
             title="Send message"
             disabled={send == null || draft.trim() === ''}

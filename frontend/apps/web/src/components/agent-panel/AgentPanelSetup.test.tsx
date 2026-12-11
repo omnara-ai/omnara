@@ -132,7 +132,16 @@ async function render(
     const path = overview ? '/' : '/agents'
     cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
     const root = createRootRoute({
-      component: () => <AgentPanel org={org}>{overview && <AssistantSlot />}</AgentPanel>,
+      component: () => (
+        <AgentPanel org={org}>
+          {(overlay) => (
+            <>
+              {overview && <AssistantSlot />}
+              {overlay}
+            </>
+          )}
+        </AgentPanel>
+      ),
     })
     const router = createRouter({
       history: createMemoryHistory({ initialEntries: [path] }),

@@ -7,7 +7,14 @@ import {
   useMe,
 } from '@omnara/react'
 import type { MemberAssistant } from '@omnara/sdk'
-import { type RefObject, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type Ref,
+  type RefObject,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 
 import { AgentComposer, type Ask } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
@@ -32,6 +39,7 @@ export function AgentPanelChat({
   details,
   getContext,
   onCloseRef,
+  composerRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
   onSent: () => void
@@ -41,6 +49,7 @@ export function AgentPanelChat({
   details: ReturnType<typeof useAssistantDetails>
   getContext: (snapshot: () => string) => string
   onCloseRef: RefObject<(() => void) | null>
+  composerRef: Ref<HTMLTextAreaElement>
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
@@ -136,6 +145,7 @@ export function AgentPanelChat({
                 hidden={false}
                 variant="panel"
                 askRef={sender}
+                textareaRef={canAsk ? composerRef : null}
                 onBusyChange={setComposerBusy}
                 onSent={onSent}
               />

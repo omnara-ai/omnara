@@ -26,7 +26,7 @@ describe('dashboard page context', () => {
     })
     expect(context).toContain(
       JSON.stringify({
-        surface: 'assistant panel floating over the page',
+        surface: 'dashboard assistant',
         pathname: '/projects/project-other/agents/agent-other',
         route: '/projects/$projectId/agents/$agentId',
         viewed_organization: { id: 'org-home', name: 'Other' },

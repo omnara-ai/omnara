@@ -28,7 +28,7 @@ export function dashboardPageContext(input: {
     if (value != null) resources[key] = value
   }
   const scope = JSON.stringify({
-    surface: 'assistant panel floating over the page',
+    surface: 'dashboard assistant',
     pathname: pathname.split(/[?#]/, 1)[0],
     route,
     viewed_organization: { id: viewedOrg.id, name: viewedOrg.name },

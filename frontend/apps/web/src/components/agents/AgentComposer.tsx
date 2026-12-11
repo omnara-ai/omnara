@@ -172,6 +172,7 @@ export function AgentComposer({
   hidden,
   variant = 'page',
   askRef,
+  textareaRef,
   onBusyChange,
   onSent,
 }: {
@@ -185,6 +186,7 @@ export function AgentComposer({
   hidden: boolean
   variant?: keyof typeof composerLayouts
   askRef?: Ref<Ask>
+  textareaRef?: Ref<HTMLTextAreaElement>
   onBusyChange?: (busy: boolean) => void
   onSent?: () => void
 }) {
@@ -330,6 +332,7 @@ export function AgentComposer({
       </div>
       <div className={layout.body}>
         <Textarea
+          ref={textareaRef}
           variant="embedded"
           rows={layout.rows}
           value={text}
