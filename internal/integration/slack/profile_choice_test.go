@@ -34,7 +34,6 @@ func TestProfileChoicePromptNativeSelectRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, text, "Choose a profile before continuing")
 			require.Contains(t, text, "original request")
-			require.Contains(t, text, "Anyone with access to this conversation can choose")
 			require.Contains(t, text, "Available until 12:00 UTC.")
 			payload, err := PromptPayload(MessageTarget{Channel: "C123", ThreadTS: "123.456"}, text, blocks)
 			require.NoError(t, err)

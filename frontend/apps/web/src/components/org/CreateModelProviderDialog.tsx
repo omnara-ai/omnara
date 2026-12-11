@@ -32,6 +32,7 @@ import {
   modelProviderOption,
   providerSecretName,
 } from './CreateModelProviderDialogState'
+import { FallbackKeysEditor } from './FallbackKeysEditor'
 import { BedrockRegionField, ModelProviderEndpointSettings } from './ModelProviderEndpoint'
 import { ModelProviderTypeSelect } from './ModelProviderTypeSelect'
 
@@ -48,6 +49,10 @@ function modelProviderRequest(
   const common = {
     name: values.name,
     credential_secret_id: values.secretId,
+    fallback_credential_secret_ids:
+      values.fallbackKeyRows.length === 0
+        ? undefined
+        : values.fallbackKeyRows.map((row) => row.secretId),
     headers: recordFromTextRows(values.headerRows),
     secret_headers: recordFromSecretRows(values.secretHeaderRows),
   }
@@ -233,6 +238,7 @@ export function ModelProviderWizard({
                 ...modelProviderEndpointDefaults(nextProvider),
                 provider: nextProvider,
                 secretId: '',
+                fallbackKeyRows: [],
                 secretHeaderRows: [],
               }))
               if (nextProvider === 'custom') setAdvancedOpen(true)
@@ -288,6 +294,15 @@ export function ModelProviderWizard({
                 values={values}
                 onChange={(patch) => {
                   setValues((prev) => ({ ...prev, ...patch }))
+                }}
+              />
+              <FallbackKeysEditor
+                orgId={orgId}
+                enabled
+                kind={credential.kind}
+                rows={values.fallbackKeyRows}
+                onChange={(update) => {
+                  setValues((prev) => ({ ...prev, fallbackKeyRows: update(prev.fallbackKeyRows) }))
                 }}
               />
               <KeyValueEditor

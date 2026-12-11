@@ -27,9 +27,9 @@ export function useIntegrationDraft(
   async function ensureIntegration() {
     if (integration) return integration
     try {
-      return await create.mutateAsync(
-        profileIntegrationSetup({ integrationKind, name, launcher: false }),
-      )
+      const request = profileIntegrationSetup({ integrationKind, name, launcher: false })
+      if (integrationKind === 'slack_thread') request.settings.allow_external_users = true
+      return await create.mutateAsync(request)
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 409)
         throw new Error(

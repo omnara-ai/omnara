@@ -5,8 +5,10 @@ package modelprovider
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
@@ -73,4 +75,62 @@ func TestLookupGenerationUsageNeedsNoProjectGrant(t *testing.T) {
 	openAI := create("openai", modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIVariantDefault)
 	_, err = resolver.LookupGenerationUsage(ctx, created.Org.ID, openAI.ID, "gen-1")
 	require.ErrorContains(t, err, "does not report generation usage")
+}
+
+func TestLookupGenerationUsageTriesFallbackCredentials(t *testing.T) {
+	ctx := t.Context()
+	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
+	wrapper, err := secrets.NewLocalKeyWrapper(
+		"test", map[string][]byte{"test": []byte("0123456789abcdef0123456789abcdef")},
+	)
+	require.NoError(t, err)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(wrapper))
+	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
+		DisplayName: "Usage Tester", Email: "usage-fallback@example.test",
+	})
+	require.NoError(t, err)
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID: user.ID, Name: "Usage Org", IdempotencyKey: "usage-fallback-org",
+	})
+	require.NoError(t, err)
+	createSecret := func(value string) uuid.UUID {
+		secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID: created.Org.ID, OwnerKind: secretstore.SecretOwnerOrg, Name: value,
+			Material: secrets.GenericMaterial{Value: value}, Actor: modelProviderUserPrincipal(user.ID),
+		})
+		require.NoError(t, err)
+		return secret.ID
+	}
+	var keys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		key := strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer ")
+		keys = append(keys, key)
+		switch key {
+		case "revoked-key":
+			w.WriteHeader(http.StatusUnauthorized)
+		case "limited-key":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "other-account-key":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			_, _ = w.Write([]byte(`{"data":{"total_cost":0.01,"is_byok":false,"native_tokens_prompt":10}}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	provider, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+		OrgID: created.Org.ID, Name: "openrouter", APIFormat: modelprotocol.APIFormatOpenAIChatCompletions,
+		APIVariant: modelprotocol.APIVariantOpenRouter, BaseURL: server.URL + "/v1",
+		CredentialSecretID: createSecret("revoked-key"),
+		FallbackCredentialSecretIDs: []uuid.UUID{
+			createSecret("limited-key"), createSecret("other-account-key"), createSecret("serving-key"),
+			createSecret("unused-key"),
+		},
+	})
+	require.NoError(t, err)
+	resolver := Resolver{Models: store.Models(), Secrets: store.Secrets(), HTTPTransport: NewHTTPTransport(true, nil)}
+
+	usage, err := resolver.LookupGenerationUsage(ctx, created.Org.ID, provider.ID, "gen-1")
+	require.NoError(t, err)
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.01"), usage.ProviderReportedCostUSD)
+	require.Equal(t, []string{"revoked-key", "limited-key", "other-account-key", "serving-key"}, keys)
 }

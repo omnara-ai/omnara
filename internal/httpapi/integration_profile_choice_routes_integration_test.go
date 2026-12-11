@@ -313,6 +313,23 @@ func (f profileChoiceHTTPFixture) assertAccepted(
 	}
 }
 
+func TestSlackExternalProfileSelectionRequiresAccess(t *testing.T) {
+	t.Parallel()
+	f := newProfileChoiceHTTPFixture(t, integrationdefinition.ProviderSlack)
+	menu := f.menu(t, false)
+	selectProfile := func() *httptest.ResponseRecorder {
+		return f.callback(t, menu, menu.ID, "reviewer", "U_EXTERNAL", false, func(payload map[string]any) {
+			payload["user"] = map[string]string{"id": "U_EXTERNAL", "team_id": "TEXTERNAL"}
+		})
+	}
+	require.Equal(t, http.StatusForbidden, selectProfile().Code)
+	f.assertReceiptCount(t, menu.ID, 0)
+	setSlackExternalUsers(t, f.project, f.integration, true)
+	f.assertAccepted(t, selectProfile(), menu)
+	require.Equal(t, "U_EXTERNAL", f.readChoice(t, menu.ID).SelectedBy)
+	f.assertReceiptCount(t, menu.ID, 1)
+}
+
 func TestIntegrationProfileChoiceSignedCallbacksOnlyQueueOriginalRequest(t *testing.T) {
 	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{

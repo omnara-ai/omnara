@@ -928,6 +928,10 @@ export type CreateModelProviderConfigRequest = {
     };
     credential_secret_id: SecretId;
     /**
+     * More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit.
+     */
+    fallback_credential_secret_ids?: Array<SecretId>;
+    /**
      * Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens.
      */
     headers?: {
@@ -980,6 +984,10 @@ export type UpdateModelProviderConfigRequest = {
         region?: string;
     };
     credential_secret_id?: SecretId;
+    /**
+     * More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit. Replaces all fallback credentials when provided.
+     */
+    fallback_credential_secret_ids?: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens. Replaces all headers when provided.
      */
@@ -1060,6 +1068,10 @@ export type ModelProviderConfig = {
      * Secret holding the credential Omnara sends to the provider.
      */
     credential_secret_id: SecretId;
+    /**
+     * Secrets holding more credentials, tried in order after credential_secret_id when the provider refuses a key.
+     */
+    fallback_credential_secret_ids: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider.
      */
@@ -6122,7 +6134,7 @@ export type ListProjectMembershipGrantsResponse = {
 export type IntegrationId = string;
 
 /**
- * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. GitHub integrations use GitHubIntegrationSettings; Slack and Discord integrations use ChatIntegrationSettings.
+ * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses DiscordIntegrationSettings and GitHub uses GitHubIntegrationSettings.
  */
 export type IntegrationSettings = {
     [key: string]: unknown;
@@ -6152,7 +6164,17 @@ export type GitHubIntegrationLauncher = {
     repository_id?: string;
 };
 
-export type ChatIntegrationSettings = {
+export type SlackIntegrationSettings = {
+    launcher?: ChatIntegrationLauncher;
+    /**
+     * Allow external users
+     *
+     * Allow users outside the Slack workspace to interact with agents. Defaults to false.
+     */
+    allow_external_users?: boolean;
+};
+
+export type DiscordIntegrationSettings = {
     launcher?: ChatIntegrationLauncher;
 };
 

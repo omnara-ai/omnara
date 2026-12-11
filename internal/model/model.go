@@ -34,9 +34,11 @@ type Capabilities struct {
 }
 
 type Request struct {
-	ProviderRequest  json.RawMessage
-	DeltaSink        StreamSink
-	SaveGenerationID SaveGenerationIDFunc
+	ProviderRequest             json.RawMessage
+	DeltaSink                   StreamSink
+	SaveGenerationID            SaveGenerationIDFunc
+	ClearGenerationID           ClearGenerationIDFunc
+	ResendsWithAffordableOutput bool
 }
 
 type Client interface {

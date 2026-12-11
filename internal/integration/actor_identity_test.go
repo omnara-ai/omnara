@@ -27,9 +27,10 @@ func TestSlackActorIdentityAcrossBotsAndConversations(t *testing.T) {
 		integration.ProviderIdentity = json.RawMessage(`{"bot_user_id":"U_OTHER_BOT"}`)
 		envelope := map[string]any{
 			"type": "event_callback", "team_id": workspace, "api_app_id": integration.ProviderAccountRef,
-			"event_id":       "EvActor",
-			"authorizations": []slack.Authorization{{TeamID: workspace, UserID: "U_OTHER_BOT", IsBot: true}},
-			"event":          slack.Event{Type: "message", User: "U_PERSON", Channel: "C123", ThreadTS: "1.0", TS: "2.0", Text: "hello"},
+			"is_ext_shared_channel": false,
+			"event_id":              "EvActor",
+			"authorizations":        []slack.Authorization{{TeamID: workspace, UserID: "U_OTHER_BOT", IsBot: true}},
+			"event":                 slack.Event{Type: "message", User: "U_PERSON", Channel: "C123", ThreadTS: "1.0", TS: "2.0", Text: "hello"},
 		}
 		if i == 0 {
 			integration = first
@@ -39,7 +40,7 @@ func TestSlackActorIdentityAcrossBotsAndConversations(t *testing.T) {
 		}
 		raw, err := json.Marshal(envelope)
 		require.NoError(t, err)
-		event, ok, err := NormalizeSlackIntegrationEvent(integration, raw)
+		event, ok, err := normalizeSlackTestEvent(integration, raw)
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, "Slack", event.Actor.Metadata["source_label"])

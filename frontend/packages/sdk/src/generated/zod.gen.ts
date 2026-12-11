@@ -772,6 +772,7 @@ export const zCreateModelProviderConfigRequest = z.object({
         region: z.string().min(1).max(64).optional()
     }).optional(),
     credential_secret_id: zSecretId,
+    fallback_credential_secret_ids: z.array(zSecretId).max(10).optional(),
     headers: z.record(z.string(), z.string()).optional(),
     secret_headers: z.record(z.string(), zSecretId).optional()
 });
@@ -791,6 +792,7 @@ export const zUpdateModelProviderConfigRequest = z.object({
         region: z.string().min(1).max(64).optional()
     }).optional(),
     credential_secret_id: zSecretId.optional(),
+    fallback_credential_secret_ids: z.array(zSecretId).max(10).optional(),
     headers: z.record(z.string(), z.string()).optional(),
     secret_headers: z.record(z.string(), zSecretId).optional()
 });
@@ -827,6 +829,7 @@ export const zModelProviderConfig = z.object({
         region: z.string().min(1).max(64).optional()
     }),
     credential_secret_id: zSecretId,
+    fallback_credential_secret_ids: z.array(zSecretId),
     headers: z.record(z.string(), z.string()),
     secret_headers: z.record(z.string(), zSecretId),
     created_at: zTimestamp,
@@ -3830,7 +3833,7 @@ export const zListCronTriggersResponse = z.object({
 });
 
 /**
- * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. GitHub integrations use GitHubIntegrationSettings; Slack and Discord integrations use ChatIntegrationSettings.
+ * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses DiscordIntegrationSettings and GitHub uses GitHubIntegrationSettings.
  */
 export const zIntegrationSettings = z.record(z.string(), z.unknown());
 
@@ -3853,7 +3856,12 @@ export const zChatIntegrationLauncher = z.object({
     profiles: z.array(zAgentProfileId).min(1).max(16)
 });
 
-export const zChatIntegrationSettings = z.object({
+export const zSlackIntegrationSettings = z.object({
+    launcher: zChatIntegrationLauncher.optional(),
+    allow_external_users: z.boolean().optional()
+});
+
+export const zDiscordIntegrationSettings = z.object({
     launcher: zChatIntegrationLauncher.optional()
 });
 

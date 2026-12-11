@@ -10,6 +10,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 )
 
+const ModelNotFoundCode = "model_not_found"
+
 func CodeText(value any) string {
 	switch typed := value.(type) {
 	case string:
@@ -252,6 +254,7 @@ func hasBillingMarker(message string) bool {
 
 func hasModerationMarker(message string) bool {
 	return strings.Contains(message, "moderation") ||
+		strings.Contains(message, "request blocked") ||
 		strings.Contains(message, "content_filter") ||
 		strings.Contains(message, "content filter") ||
 		strings.Contains(message, "content policy") ||

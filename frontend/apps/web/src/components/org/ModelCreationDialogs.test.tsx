@@ -50,6 +50,7 @@ const provider = {
   auth_kind: 'bearer_token',
   auth_options: {},
   credential_secret_id: fakeId('sec'),
+  fallback_credential_secret_ids: [],
   headers: {},
   secret_headers: {},
   created_at: timestamp,
@@ -665,6 +666,11 @@ const credentialSecret = {
   created_at: timestamp,
   updated_at: timestamp,
 }
+const fallbackSecret = {
+  ...credentialSecret,
+  id: `sec_${'f'.repeat(26)}`,
+  name: 'openai-backup-key',
+}
 const providersPath = `/api/v1/orgs/${orgId}/model-provider-configs`
 
 function providerApi(modelCatalog: JsonValue = { status: 'ok', models: discoveredModels }) {
@@ -678,12 +684,18 @@ function providerApi(modelCatalog: JsonValue = { status: 'ok', models: discovere
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/secrets`,
-        respond: () => jsonResponse({ data: [credentialSecret], next_cursor: null }),
+        respond: () =>
+          jsonResponse({ data: [credentialSecret, fallbackSecret], next_cursor: null }),
       },
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/secrets/${credentialSecret.id}`,
         respond: () => jsonResponse(credentialSecret),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/secrets/${fallbackSecret.id}`,
+        respond: () => jsonResponse(fallbackSecret),
       },
       {
         method: 'POST',
@@ -768,6 +780,27 @@ it('edits a preset endpoint under Advanced without switching provider', async ()
       credential_secret_id: credentialSecret.id,
       api_format: 'openai-responses',
       base_url: 'https://llm-proxy.example.com/v1',
+    },
+  ])
+})
+
+it('sends fallback keys picked under Advanced', async () => {
+  const api = providerApi()
+  await render(api, <CreateModelProviderDialog open onOpenChange={vi.fn()} orgId={orgId} />)
+  await type('#mp-name', 'production-openai')
+  await selectOption(labeledControl('API key'), 'openai-api-key')
+  await clickButton('Advanced')
+  await clickButton('Add fallback')
+  expect(button('Add provider').disabled).toBe(true)
+  await selectOption(labeledControl('Fallback 1'), 'openai-backup-key')
+  await clickButton('Add provider')
+
+  expect(api.requestsTo('POST', providersPath).map((request) => request.body)).toEqual([
+    {
+      name: 'production-openai',
+      credential_secret_id: credentialSecret.id,
+      fallback_credential_secret_ids: [fallbackSecret.id],
+      preset: 'openai',
     },
   ])
 })

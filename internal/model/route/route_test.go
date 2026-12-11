@@ -1,21 +1,27 @@
 package route
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -756,4 +762,569 @@ func TestClientRespondStreamParsesFullyReadBodyDespiteCloseError(t *testing.T) {
 	require.NoError(t, err, "fully read response")
 	require.Equal(t, "parsed", resp.ID, "parsed response = %+v seen=%+v", resp, protocol.seen)
 	require.Equal(t, `{"ok":true}`, string(protocol.seen.Body), "parsed response = %+v seen=%+v", resp, protocol.seen)
+}
+
+type keyTestProtocol struct {
+	fakeProtocol
+}
+
+func (p *keyTestProtocol) ParseResponse(_ context.Context, response Response) (model.Response, error) {
+	if response.StatusCode < http.StatusBadRequest {
+		return model.Response{ID: "parsed"}, nil
+	}
+	providerErr := model.ProviderError{
+		Kind:       model.ErrorKindFromHTTPStatus(response.StatusCode),
+		StatusCode: response.StatusCode,
+		Message:    string(response.Body),
+	}
+	fields := strings.Fields(string(response.Body))
+	for i, field := range fields {
+		switch {
+		case field == "replay":
+			providerErr.Kind = model.ErrorKindReplayRejected
+		case strings.HasPrefix(field, "code="):
+			providerErr.Code = strings.TrimPrefix(field, "code=")
+		case field == "afford" && i+1 < len(fields):
+			affordable, err := strconv.Atoi(fields[i+1])
+			if err != nil {
+				return model.Response{}, err
+			}
+			providerErr.AffordableOutputTokens = &affordable
+		}
+	}
+	return model.Response{}, providerErr
+}
+
+func (p *keyTestProtocol) ConsumeStream(
+	ctx context.Context,
+	body io.Reader,
+	_ int,
+	_ http.Header,
+	sink model.StreamSink,
+) (model.Response, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return model.Response{}, err
+	}
+	emit := model.NewStreamEmitter(sink)
+	fields := strings.Fields(string(data))
+	if slices.Contains(fields, "output") {
+		emit.TextDelta(ctx, 0, "partial")
+	}
+	var partial model.Response
+	if index := slices.Index(fields, "cost"); index >= 0 {
+		partial.ProviderReportedCostUSD = modelenvelope.ProviderReportedCostUSD(fields[index+1])
+	}
+	if slices.Contains(fields, "tokens") {
+		partial.Usage = model.Usage{InputTokens: 17, OutputTokens: 3, Incomplete: slices.Contains(fields, "partial")}
+	}
+	if index := slices.Index(fields, "refuse"); index >= 0 {
+		emit.Error(ctx, "refused "+fields[index+1])
+		return partial, model.ProviderError{
+			Kind:       model.ErrorKindBillingAccount,
+			StatusCode: http.StatusPaymentRequired,
+			Message:    "refused " + fields[index+1],
+		}
+	}
+	return model.Response{ID: "streamed"}, nil
+}
+
+type keyResponse struct {
+	status      int
+	body        string
+	shouldRetry string
+}
+
+type recordedEvents []model.StreamEvent
+
+func (r *recordedEvents) Emit(_ context.Context, event model.StreamEvent) {
+	*r = append(*r, event)
+}
+
+var errClearFailed = errors.New("clear generation failed")
+
+type failingAuth struct{}
+
+func (failingAuth) Apply(*http.Request) error {
+	return errors.New("credential unavailable")
+}
+
+func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
+	refused := func(status int, key string) keyResponse {
+		return keyResponse{status: status, body: "refused " + key}
+	}
+	for _, tc := range []struct {
+		name           string
+		responses      map[string]keyResponse
+		credentials    []Auth
+		resends        bool
+		callClosed     bool
+		clearErr       error
+		wantSent       []string
+		wantClears     int
+		wantError      model.ErrorKind
+		wantMessage    string
+		wantEvents     []model.StreamEventKind
+		wantErr        error
+		wantAffordable int
+		wantLogged     map[string]any
+	}{
+		{
+			name:       "rejected key falls back",
+			responses:  map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.outcome": "success",
+				"model_call.agent_turn.status_code":               float64(http.StatusOK),
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusUnauthorized),
+				"model_call.agent_turn.credentials.0.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.outcome":     "success",
+			},
+		},
+		{
+			name:       "empty balance falls back",
+			responses:  map[string]keyResponse{"k1": refused(http.StatusPaymentRequired, "k1")},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "missing model access falls back",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusNotFound, body: "refused k1 code=model_not_found"},
+			},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "other not found errors do not change keys",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusNotFound, body: "refused k1 code=image_not_found"},
+			},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindInvalidRequest,
+			wantMessage: "refused k1 code=image_not_found",
+		},
+		{
+			name:        "replay rejection does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusBadRequest, body: "replay k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindReplayRejected,
+			wantMessage: "replay k1",
+		},
+		{
+			name:        "a refusal without fallbacks keeps its generation",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			credentials: []Auth{BearerToken{Token: "k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "refused k1",
+		},
+		{
+			name:        "rate limit stays on the key",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusTooManyRequests, "k1")},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindRateLimit,
+			wantMessage: "refused k1",
+			wantLogged: map[string]any{
+				"model_call.agent_turn.status_code":               float64(http.StatusTooManyRequests),
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusTooManyRequests),
+				"model_call.agent_turn.credentials.1.outcome":     nil,
+			},
+		},
+		{
+			name: "refusal the provider marks retryable stays on the key",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusPaymentRequired, body: "refused k1", shouldRetry: "true"},
+			},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+		},
+		{
+			name:           "affordable credit stays on the key for a smaller resend",
+			responses:      map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 9000"}},
+			resends:        true,
+			wantSent:       []string{"k1"},
+			wantError:      model.ErrorKindBillingAccount,
+			wantMessage:    "k1 afford 9000",
+			wantAffordable: 9000,
+		},
+		{
+			name:       "affordable credit falls back without a smaller resend",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 9000"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name:       "credit below the minimum output falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 100"}},
+			resends:    true,
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "main key refusal is returned when every key refuses",
+			responses: map[string]keyResponse{
+				"k1": refused(http.StatusPaymentRequired, "k1"),
+				"k2": refused(http.StatusForbidden, "k2"),
+				"k3": refused(http.StatusUnauthorized, "k3"),
+			},
+			wantSent:    []string{"k1", "k2", "k3"},
+			wantClears:  3,
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.error_kind": "billing_account",
+				"model_call.agent_turn.status_code":               float64(http.StatusPaymentRequired),
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusPaymentRequired),
+				"model_call.agent_turn.credentials.1.status_code": float64(http.StatusForbidden),
+				"model_call.agent_turn.credentials.2.status_code": float64(http.StatusUnauthorized),
+			},
+		},
+		{
+			name:        "provider failure does not change keys",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusInternalServerError, "k1")},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindProviderUnavailable,
+			wantMessage: "refused k1",
+		},
+		{
+			name:        "invalid request does not change keys",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusBadRequest, "k1")},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindInvalidRequest,
+			wantMessage: "refused k1",
+		},
+		{
+			name:       "refusal inside a stream before output falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "refuse k1"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name:        "refusal inside a stream after output does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "output refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventTextDelta, model.StreamEventError},
+		},
+		{
+			name:        "refusal inside a stream the provider billed does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "cost 0.02 refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name:        "refusal inside a stream with complete usage does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "tokens refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name:       "refusal inside a stream with partial usage falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "partial tokens refuse k1"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name:       "refusal inside a stream reporting zero cost falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "cost 0 refuse k1"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "main key stream refusal is returned with only its own errors",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusOK, body: "refuse k1"},
+				"k2": refused(http.StatusUnauthorized, "k2"),
+				"k3": {status: http.StatusOK, body: "refuse k3"},
+			},
+			wantSent:    []string{"k1", "k2", "k3"},
+			wantClears:  3,
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name: "returned refusal keeps only its own stream errors",
+			responses: map[string]keyResponse{
+				"k1": refused(http.StatusUnauthorized, "k1"),
+				"k2": {status: http.StatusOK, body: "refuse k2"},
+				"k3": refused(http.StatusTooManyRequests, "k3"),
+			},
+			wantSent:    []string{"k1", "k2", "k3"},
+			wantClears:  2,
+			wantError:   model.ErrorKindRateLimit,
+			wantMessage: "refused k3",
+		},
+		{
+			name:        "credential that cannot be applied is skipped",
+			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}},
+			wantSent:    []string{"k2"},
+			wantClears:  1,
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.outcome": "success",
+				"model_call.agent_turn.credentials.0.error_kind": "auth",
+				"model_call.agent_turn.credentials.1.outcome":    "success",
+			},
+		},
+		{
+			name:     "main key that serves logs only its own result",
+			wantSent: []string{"k1"},
+			wantLogged: map[string]any{
+				"level": "info", "model_call.agent_turn.credentials.0.outcome": "success",
+				"model_call.agent_turn.credentials.1.outcome": nil,
+			},
+		},
+		{
+			name:        "middle key that cannot sign is logged before the last key serves",
+			credentials: []Auth{BearerToken{Token: "k1"}, failingAuth{}, BearerToken{Token: "k3"}},
+			responses:   map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			wantSent:    []string{"k1", "k3"},
+			wantClears:  2,
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.outcome": "success",
+				"model_call.agent_turn.credentials.0.status_code": float64(http.StatusUnauthorized),
+				"model_call.agent_turn.credentials.1.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.status_code": nil,
+				"model_call.agent_turn.credentials.2.outcome":     "success",
+			},
+		},
+		{
+			name:        "first and last keys that cannot sign are logged around a refusal",
+			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}, failingAuth{}},
+			responses:   map[string]keyResponse{"k2": refused(http.StatusForbidden, "k2")},
+			wantSent:    []string{"k2"},
+			wantClears:  3,
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "credential unavailable",
+			wantLogged: map[string]any{
+				"level": "warn", "model_call.agent_turn.error_kind": "auth", "model_call.agent_turn.status_code": nil,
+				"model_call.agent_turn.credentials.0.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.status_code": float64(http.StatusForbidden),
+				"model_call.agent_turn.credentials.2.error_kind":  "auth",
+				"model_call.agent_turn.credentials.2.status_code": nil,
+			},
+		},
+		{
+			name:        "main key that cannot sign is returned when the backup refuses",
+			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}},
+			responses:   map[string]keyResponse{"k2": refused(http.StatusPaymentRequired, "k2")},
+			wantSent:    []string{"k2"},
+			wantClears:  2,
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "credential unavailable",
+			wantLogged: map[string]any{
+				"model_call.agent_turn.error_kind": "auth", "model_call.agent_turn.status_code": nil,
+				"model_call.agent_turn.credentials.0.error_kind":  "auth",
+				"model_call.agent_turn.credentials.1.status_code": float64(http.StatusPaymentRequired),
+			},
+		},
+		{
+			name:        "closed call stops before the next key",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			callClosed:  true,
+			wantSent:    []string{"k1"},
+			wantClears:  1,
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "refused k1",
+		},
+		{
+			name:       "failed clear stops with the clear error",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "refuse k1"}},
+			clearErr:   errClearFailed,
+			wantSent:   []string{"k1"},
+			wantClears: 1,
+			wantEvents: []model.StreamEventKind{model.StreamEventError},
+			wantErr:    errClearFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				sent = append(sent, key+":"+r.Header.Get("Anthropic-Version"))
+				response, ok := tc.responses[key]
+				if !ok {
+					response = keyResponse{status: http.StatusOK}
+				}
+				if response.shouldRetry != "" {
+					w.Header().Set("X-Should-Retry", response.shouldRetry)
+				}
+				if response.status == http.StatusOK {
+					w.Header().Set("Content-Type", ServerSentEventsMediaType)
+				}
+				w.WriteHeader(response.status)
+				_, _ = w.Write([]byte(response.body))
+			}))
+			defer server.Close()
+
+			credentials := tc.credentials
+			if credentials == nil {
+				credentials = []Auth{BearerToken{Token: "k1"}, BearerToken{Token: "k2"}, BearerToken{Token: "k3"}}
+			}
+			client := Client{
+				Endpoint:    StaticEndpoint{BaseURL: server.URL},
+				Auth:        Headers{"Anthropic-Version": "2023-06-01"},
+				Credentials: credentials,
+				Transport:   HTTPTransport{Client: server.Client()},
+				Protocol:    &keyTestProtocol{},
+			}
+			var events recordedEvents
+			clears := 0
+			var logs bytes.Buffer
+			ctx := log.WithLogger(t.Context(), slog.New(log.NewJSONHandler(&logs, nil)))
+			ctx, event := log.Start(model.WithCallScope(ctx, model.CallScope{Purpose: model.CallPurposeAgentTurn}), "test.call")
+			response, err := client.RespondStream(ctx, model.Request{
+				ProviderRequest: json.RawMessage(`{}`),
+				DeltaSink:       &events,
+				ClearGenerationID: func(context.Context) (bool, error) {
+					clears++
+					return !tc.callClosed, tc.clearErr
+				},
+				ResendsWithAffordableOutput: tc.resends,
+			})
+			event.Done(ctx)
+			var logged map[string]any
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &logged), "wide event")
+			for field, want := range tc.wantLogged {
+				require.Equal(t, want, logged[field], field)
+			}
+			want := make([]string, len(tc.wantSent))
+			for i, key := range tc.wantSent {
+				want[i] = key + ":2023-06-01"
+			}
+			require.Equal(t, want, sent)
+			require.Equal(t, tc.wantClears, clears, "generation clears")
+			kinds := make([]model.StreamEventKind, len(events))
+			for i, event := range events {
+				kinds[i] = event.Kind
+			}
+			if len(tc.wantEvents) == 0 {
+				require.Empty(t, kinds, "stream events")
+			} else {
+				require.Equal(t, tc.wantEvents, kinds, "stream events")
+			}
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			if tc.wantError == "" {
+				require.NoError(t, err)
+				require.Equal(t, "streamed", response.ID)
+				return
+			}
+			providerErr, ok := model.ClassifyError(err)
+			require.True(t, ok, "error = %v", err)
+			require.Equal(t, tc.wantError, providerErr.Kind)
+			require.Equal(t, tc.wantMessage, providerErr.Message)
+			if tc.wantAffordable == 0 {
+				require.Nil(t, providerErr.AffordableOutputTokens)
+			} else {
+				require.Equal(t, new(tc.wantAffordable), providerErr.AffordableOutputTokens)
+			}
+		})
+	}
+}
+
+func TestClientPrepareValidatesWithFirstUsableCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		credentials []Auth
+		wantErr     string
+	}{
+		{name: "first credential", credentials: []Auth{BearerToken{Token: "k1"}, failingAuth{}}},
+		{name: "unavailable primary", credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}}},
+		{
+			name:        "no credential is available",
+			credentials: []Auth{failingAuth{}, failingAuth{}},
+			wantErr:     "credential unavailable",
+		},
+		{
+			name:        "malformed primary",
+			credentials: []Auth{BearerToken{Token: "k1\n"}, BearerToken{Token: "k2"}},
+			wantErr:     "invalid value for model route header",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{
+				Endpoint:    StaticEndpoint{BaseURL: "https://example.test"},
+				Credentials: tc.credentials,
+				Protocol:    &fakeProtocol{buildBody: json.RawMessage(`{}`)},
+			}
+			_, err := client.Prepare(t.Context(), model.PrepareInput{})
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+type cancelingAuth struct {
+	cancel context.CancelFunc
+}
+
+func (a cancelingAuth) Apply(*http.Request) error {
+	a.cancel()
+	return context.Canceled
+}
+
+type recordingAuth struct {
+	applied *bool
+}
+
+func (a recordingAuth) Apply(*http.Request) error {
+	*a.applied = true
+	return nil
+}
+
+func TestClientStopsTryingCredentialsOnceTheCallIsCanceled(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		prepare       bool
+		cancelOnClear bool
+	}{
+		{name: "send canceled while the next key signs"},
+		{name: "send canceled while clearing the generation", cancelOnClear: true},
+		{name: "prepare canceled while the next key signs", prepare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			nextApplied := false
+			credentials := []Auth{failingAuth{}, cancelingAuth{cancel: cancel}, recordingAuth{applied: &nextApplied}}
+			if tc.cancelOnClear {
+				credentials = []Auth{failingAuth{}, recordingAuth{applied: &nextApplied}}
+			}
+			client := Client{
+				Endpoint:    StaticEndpoint{BaseURL: "https://example.test"},
+				Credentials: credentials,
+				Protocol:    &fakeProtocol{buildBody: json.RawMessage(`{}`)},
+			}
+			var err error
+			if tc.prepare {
+				_, err = client.Prepare(ctx, model.PrepareInput{})
+			} else {
+				_, err = client.RespondStream(ctx, model.Request{
+					ProviderRequest: json.RawMessage(`{}`),
+					ClearGenerationID: func(context.Context) (bool, error) {
+						if tc.cancelOnClear {
+							cancel()
+						}
+						return true, nil
+					},
+				})
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, nextApplied, "a canceled call does not try the next credential")
+		})
+	}
 }

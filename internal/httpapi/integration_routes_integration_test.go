@@ -103,6 +103,7 @@ func TestIntegrationHTTPCRUDAndPagination(t *testing.T) {
 	body = integrationHTTPBody("Alpha", "slack_thread")
 	updated := requestJSONWithHeaders(t, handler, http.MethodPut, path+"/"+alphaID,
 		`{"settings":{}}`, "", http.StatusOK, headers)
+	require.Equal(t, alpha["settings"], updated["settings"])
 	require.Equal(t, alpha["setup_revision"], updated["setup_revision"], "metadata edits do not restart provider sessions")
 	requestJSONWithHeaders(t, handler, http.MethodDelete, path+"/"+alphaID, "", "", http.StatusNoContent, headers)
 	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/"+alphaID, "", "", http.StatusNotFound, headers)

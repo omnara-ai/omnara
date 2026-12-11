@@ -234,6 +234,18 @@ type ReadOrgOwnedSecretPayloadInput struct {
 	Kind           secrets.Kind
 }
 
+type ReadOrgOwnedSecretPayloadsInput struct {
+	OrgID          uuid.UUID
+	SecretIDs      []uuid.UUID
+	ManagementKind management.Kind
+	Kind           secrets.Kind
+}
+
+type SecretPayloadRead struct {
+	Record SecretPayloadRecord
+	Err    error
+}
+
 type RotateProjectAvailableOAuthSecretInput struct {
 	ProjectID uuid.UUID
 	Lease     OAuthRefreshLeaseRecord

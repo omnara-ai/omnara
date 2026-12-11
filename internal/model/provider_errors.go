@@ -51,6 +51,8 @@ func ErrorKindFromHTTPStatus(statusCode int) ErrorKind {
 	}
 }
 
+const MinimumAffordableOutputTokens = 8_192
+
 type ProviderError struct {
 	Kind                   ErrorKind       `json:"kind"`
 	Source                 string          `json:"source,omitempty"`
@@ -202,4 +204,13 @@ func ClassifyError(err error) (ProviderError, bool) {
 		return providerErr, true
 	}
 	return ProviderError{}, false
+}
+
+func AffordableOutputTokens(err error) (int, bool) {
+	providerErr, ok := ClassifyError(err)
+	if !ok || providerErr.AffordableOutputTokens == nil ||
+		*providerErr.AffordableOutputTokens < MinimumAffordableOutputTokens {
+		return 0, false
+	}
+	return *providerErr.AffordableOutputTokens, true
 }

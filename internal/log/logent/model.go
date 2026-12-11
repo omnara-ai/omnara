@@ -2,6 +2,7 @@ package logent
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,19 @@ func ModelCatalogProbeFailed(ctx context.Context, modelProviderConfigID uuid.UUI
 		"model_catalog.model_provider_config_id": modelProviderConfigID,
 	})
 	log.Level(ctx, log.WarnLevel)
+}
+
+func ModelProviderFallbackCredentialSkipped(
+	ctx context.Context,
+	modelProviderConfigID, secretID uuid.UUID,
+	reason string,
+) {
+	log.Attach(ctx, log.Fields{
+		"model_provider.fallback_credential.skipped_secret_id": secretID,
+		"model_provider.fallback_credential.skip_reason":       reason,
+		"model_provider.model_provider_config_id":              modelProviderConfigID,
+	})
+	log.Escalate(ctx, log.WarnLevel)
 }
 
 func ModelContextMediaOmitted(ctx context.Context, count int, bytes int64, budget int64) {
@@ -110,6 +124,8 @@ type ModelCallRecord struct {
 	Purpose                     string
 	ModelCallContextID          string
 	Attempt                     int
+	CredentialIndex             int
+	CredentialCount             int
 	SourceExcerptReductionCount int
 	APIFormat                   string
 	APIVariant                  string
@@ -183,6 +199,14 @@ func ModelCall(ctx context.Context, r ModelCallRecord) {
 		"ttft_ms":                        optionalMilliseconds(r.TTFT),
 		"stream_complete_ms":             optionalMilliseconds(r.StreamComplete),
 		"duration_ms":                    r.Duration.Milliseconds(),
+	}
+	if r.CredentialCount > 1 {
+		prefix := fmt.Sprintf("credentials.%d.", r.CredentialIndex)
+		fields[prefix+"outcome"] = string(r.Outcome)
+		fields[prefix+"status_code"] = optional(r.StatusCode)
+		fields[prefix+"error_kind"] = optional(r.ErrorKind)
+		fields[prefix+"error_code"] = optional(r.ErrorCode)
+		fields[prefix+"provider_request_id"] = optional(r.ProviderRequestID)
 	}
 	prefixed := make(log.Fields, len(fields))
 	for key, value := range fields {

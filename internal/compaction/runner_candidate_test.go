@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
@@ -89,7 +90,7 @@ func TestRunnerReplansWhenPublishFindsUnsafeBoundary(t *testing.T) {
 	require.Len(t, client.requests, 2, "publish-time adjustment result=%+v", result)
 }
 
-func TestRunnerSavesEachProviderCallsGenerationUnderItsOwnClaim(t *testing.T) {
+func TestRunnerKeepsEachProviderCallsGenerationUnderItsOwnClaim(t *testing.T) {
 	store := &fakeStore{
 		events: []executionstore.CompactionSourceEventRecord{
 			textCompactionEvent(1, strings.Repeat("first closed event ", 20)),
@@ -110,11 +111,16 @@ func TestRunnerSavesEachProviderCallsGenerationUnderItsOwnClaim(t *testing.T) {
 	require.Len(t, store.claims, 2)
 	for i, generationID := range []string{"gen-first", "gen-replacement"} {
 		require.NoError(t, client.requests[i].SaveGenerationID(context.Background(), generationID))
+		open, err := client.requests[i].ClearGenerationID(context.Background())
+		require.NoError(t, err)
+		require.True(t, open)
 	}
 	require.Equal(t, []savedGeneration{
 		{store.claims[0].Context.ID, "gen-first"},
 		{store.claims[1].Context.ID, "gen-replacement"},
 	}, store.generations, "a replacement call saves its generation under its own claim")
+	require.Equal(t, []uuid.UUID{store.claims[0].Context.ID, store.claims[1].Context.ID}, store.clearedCalls,
+		"a replacement call clears its generation under its own claim")
 }
 
 func TestRunnerShrinksSourceWhenSerializedProviderRequestExceedsBudget(t *testing.T) {

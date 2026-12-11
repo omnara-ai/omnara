@@ -1,0 +1,116 @@
+---
+title: Migrate from Eve
+sidebarTitle: From Eve
+description: Port an Eve agent directory to Omnara configs, custom tools, MCP servers, and integrations
+icon: "arrow-right-arrow-left"
+---
+
+Move an [Eve](https://eve.dev) `agent/` directory onto Omnara's managed control plane while keeping configs in git and custom tools in your own backend.
+
+## Migrate with a coding agent
+
+Run this prompt in Claude Code, Codex, Cursor, or any coding agent inside your Eve repo. It follows the [`migrate-from-eve`](https://github.com/omnara-ai/omnara/tree/main/skills/migrate-from-eve/SKILL.md) skill, provisions Omnara resources, ports tools and callers, and verifies a test run without deleting your Eve files.
+
+```text
+Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from-eve/SKILL.md and follow it to migrate this Eve project to Omnara.
+```
+
+## Concept mapping
+
+| Eve | Omnara |
+| --- | --- |
+| `agent/instructions.md`, `agent/agent.ts` | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) (trusted system rules only; send `role: "user"` text as input) |
+| `agent/tools/<name>.ts` | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) or [MCP](/tools/mcp) |
+| `tool: "deferred"` + `eve__search` | [`deferred: true`](/agents/configuration#deferred-tools) + `tool_search` |
+| `approval` helpers | [Tool permissions](/tools/permissions) (`always_allow`, `always_ask`, `always_deny`) |
+| `agent/connections/<name>.ts` (MCP, app auth) | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`) |
+| `connections/` (`principalType: "user"`) | Per-launch derived `config_source` or backend [custom tools](/tools/custom) |
+| `defineOpenAPIConnection` | [MCP server](/tools/mcp) or [custom tools](/tools/custom) |
+| `agent/skills/` | [Skills](/tools/skills) (`skl_…`) |
+| `agent/subagents/<name>/`, built-in `agent` tool | [`subagents:`](/agents/configuration#subagents) (`type: profile`, `type: self`) |
+| `agent/sandbox/` + bash/file tools | [`machine_sources`](/machines/overview) (`default-pool`, custom pool, or BYO machine) |
+| `agent/memory/` | [Memory stores](/agents/configuration#memory-stores) (shared) or authorized [custom tools](/tools/custom) (per-user/per-tenant) |
+| `agent/channels/` (Slack, Discord, GitHub) | Native [integrations](/integrations/overview) (`slack_thread`, `discord_thread`, `github_pr`) |
+| `agent/channels/web.ts` (`useEveAgent`) | [Custom integrations](/integrations/custom-integrations) via `@omnara/sdk` |
+| `agent/schedules/` (`defineSchedule`) | [Cron triggers](/api-reference/endpoints/configs-and-profiles/create-cron-trigger) (create with `--no-enabled` until cutover) |
+| `agent/schedules/` (`defineDynamicSchedules`) | Keep creator-authorized callbacks in your backend; use [`create_scheduled_message`](/tools/built-in#scheduling) only for agent self-reminders |
+| `agent/hooks/`, `agent/instrumentation/` | App-boundary checks (blocking hooks), [event webhooks](/events/webhooks) (observers), & [OpenTelemetry traces](/events/traces) |
+
+## Example
+
+<CodeGroup>
+```yaml agent.yaml
+version: v1
+instruction: Help engineers triage bugs. Ask before mutating external state.
+model:
+  provider_config: omnara-openrouter
+  name: anthropic/claude-opus-5.5
+tools:
+  ask_question: {}
+  create_ticket:
+    type: custom
+    description: File a ticket in our internal tracker.
+    input_schema:
+      type: object
+      properties: { title: { type: string }, body: { type: string } }
+      required: [title]
+    permission: { mode: always_ask }
+mcp:
+  linear:
+    url: https://mcp.linear.app/mcp
+    auth: { type: bearer, secret_id: sec_7jehcyd5n6a2bfgik7mv4qtrwz }
+machine_sources:
+  - machine_pool_name: default-pool
+    cwd: /workspace
+subagents:
+  researcher: { type: profile, profile: researcher, description: Read-only investigation. }
+  fork: { type: self }
+```
+
+```typescript worker.ts (porting agent/tools/*.ts)
+import { bearerToken, createCustomToolWorker, createOmnaraClient, verifyEventWebhook } from '@omnara/sdk'
+import { tickets } from './lib/tickets'
+
+const client = createOmnaraClient({
+  auth: bearerToken(process.env.OMNARA_TOKEN!),
+})
+
+export const worker = createCustomToolWorker({
+  client,
+  path: { orgID: process.env.OMNARA_ORG_ID!, projectID: process.env.OMNARA_PROJECT_ID! },
+  tools: {
+    create_ticket: async ({ agentID, toolCallID, input, signal }) => {
+      const tenant = await authorizeAgent(agentID)
+      const ticket = await tickets.createOnce(toolCallID, tenant, input, { signal })
+      return { outcome: 'succeeded', content_blocks: [{ type: 'structured_data', value: ticket }] }
+    },
+  },
+})
+
+// Verify raw webhook bodies before calling worker.handle(payload.data),
+// and run periodic paginated worker.check() passes (see Custom tools).
+export async function handleWebhook(rawBody: string, headers: HeadersInit) {
+  const payload = await verifyEventWebhook({ body: rawBody, headers, signingSecret: process.env.WEBHOOK_SIGNING_SECRET! })
+  if (payload.event === 'tool_call_update') await worker.handle(payload.data)
+}
+```
+</CodeGroup>
+
+## Key differences
+
+- **Privilege boundaries:** Keep `role: "user"` instructions as inputs rather than `instruction:`, use a restricted `type: profile` subagent instead of `type: self` when any tool sets `availableInSubagents: false`, keep constrained script wrappers as custom tools instead of `run_command`, and keep blocking hook checks in your backend (webhooks are async observers).
+- **Approval modes:** Omnara enforces `always_allow`, `always_ask`, and `always_deny` per tool. Map `once()`, `auto()`, or custom predicates to `always_ask` or handler-side checks.
+- **Dynamic files & per-user auth:** Pass per-launch `config_source` (or [update config mid-conversation](/events/sending-input#change-the-config-mid-conversation)) for trusted dynamic system prompts or rotating credentials for the same principal. For per-user MCP credentials (`principalType: "user"`), never swap secrets mid-conversation on a shared agent—use one agent per user with per-launch `config_source`, or run user-scoped calls in backend custom tools.
+- **Workspace seed files (`sandbox/workspace/**`):** Use a custom pool image/startup script, [`git_credentials`](/agents/configuration#git-credentials), or a [memory store](/agents/configuration#memory-stores).
+- **Subagent machines & evals:** Omnara subagents share the parent's attached machines in separate timelines. Keep `evals/` targeting Omnara's API and export turns via [OpenTelemetry traces](/events/traces).
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Configs & profiles" icon="file-code" href="/agents/configuration">
+    YAML schema for models, tools, MCP, skills, subagents, and memory stores
+  </Card>
+  <Card title="Custom tools" icon="plug" href="/tools/custom">
+    Webhook verification, paginated recovery checks, and delivery errors
+  </Card>
+</CardGroup>

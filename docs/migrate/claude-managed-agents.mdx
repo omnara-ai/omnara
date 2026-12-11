@@ -1,0 +1,142 @@
+---
+title: Migrate from Claude Managed Agents
+sidebarTitle: From Claude Managed Agents
+description: Migrate Agents, Environments, Vaults, Skills, Memory stores, and Sessions from Claude Managed Agents to Omnara
+icon: "arrow-right-arrow-left"
+---
+
+Omnara is the open-source, multi-model, self-hostable alternative to [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview). Resources and event streams map nearly 1:1 while letting you run any model provider and [self-host](/self-hosting/deployment) under Apache 2.0.
+
+## Migrate with a coding agent
+
+Run this prompt in Claude Code, Codex, Cursor, or any coding agent inside your repo. It follows the [`migrate-from-claude-managed-agents`](https://github.com/omnara-ai/omnara/tree/main/skills/migrate-from-claude-managed-agents/SKILL.md) skill, provisions Omnara resources, rewrites client code, and verifies a test run without touching your existing setup.
+
+```text
+Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from-claude-managed-agents/SKILL.md and follow it to migrate this project from Claude Managed Agents to Omnara.
+```
+
+## Resource mapping
+
+| Claude Managed Agents | Omnara |
+| --- | --- |
+| Agent (`/v1/agents`) | [Agent config](/agents/configuration) (`acfg_…`) + [profile](/agents/configuration#profiles) (`aprf_…`) |
+| Environment (cloud / self-hosted) | [Machine pool](/machines/pools) (`default-pool` or custom) / [BYO machine](/machines/connect) (`omnarad`) |
+| Session (`/v1/sessions`) | [Agent](/agents/overview) (`agt_…`) |
+| Vault & Credentials (`/v1/vaults`) | [Secrets](/organization/secrets) (`generic` for bearer/env, `oauth_token_set` for MCP OAuth) + [grants](/concepts#grants) |
+| `agent_toolset_20260401` | [`machine_sources`](/agents/configuration#machines) + `web_search: {}` + `web_fetch: {}` |
+| `mcp_servers` + `mcp_toolset` | [`mcp:`](/tools/mcp) (defaults to `always_ask`) |
+| `tools: [{ type: "custom" }]` | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) |
+| Skills (`/v1/skills`) | [Skills](/tools/skills) (`skl_…`) |
+| Memory stores (`/mnt/memory/`) | [Memory stores](/agents/configuration#memory-stores) (`/memory/<store-name>/`) |
+| Multiagent (`predefined_agents`, `inline_agents`) | [`subagents:`](/agents/configuration#subagents) (`type: profile`, `type: self`) + peer [`agents:`](/agents/configuration#agent-messaging) |
+| Scheduled deployments | [Cron triggers](/api-reference/endpoints/configs-and-profiles/create-cron-trigger) & [`create_scheduled_message`](/tools/built-in#scheduling) |
+
+## Event mapping
+
+| Claude Managed Agents | Omnara |
+| --- | --- |
+| `POST /v1/sessions` | `POST /orgs/{orgID}/projects/{projectID}/agents` |
+| `user.message` | `POST /agents/{id}/inputs` (`delivery_mode: "queued" \| "steering"`) |
+| `user.interrupt` | `POST /agents/{id}/cancel` |
+| `user.custom_tool_result` | `POST /agents/{id}/tool-calls/{toolCallID}/result` |
+| `user.tool_confirmation` | `POST /agents/{id}/interactions/{interactionID}/resolve` |
+| `GET /v1/sessions/{id}/events/stream` | `GET /agents/{id}/events/stream?stream_deltas=true` / `openAgentEventStream` |
+| `agent.message` / deltas | `model_output` / `model_output_delta` |
+| `agent.*_tool_use` / `agent.*_tool_result` | Tool calls on `model_output` + `tool_call_update` / `tool_result` |
+| `agent.thread_context_compacted` | `context_checkpoint` |
+| `session.status_idle` (`requires_action`) | `GET /agents/{id}` (`activity.state`), `GET /agents/{id}/interactions?state=open`, `GET /agents/{id}/tool-calls?state=ready&type=custom` (add `&include_subagents=true` for multiagent sessions, resolving against each item's `agent_id`) |
+| Webhooks | [Event webhooks](/events/webhooks) |
+
+## Example
+
+<CodeGroup>
+```yaml agent.yaml
+version: v1
+instruction: Help engineers investigate production issues and file tickets.
+model:
+  provider_config: omnara-openrouter
+  name: anthropic/claude-opus-5.5
+tools:
+  web_search: {}
+  web_fetch: {}
+  lookup_customer:
+    type: custom
+    description: Fetch account details from the internal billing DB.
+    input_schema:
+      type: object
+      properties: { account_id: { type: string } }
+      required: [account_id]
+mcp:
+  linear:
+    url: https://mcp.linear.app/mcp
+    auth: { type: oauth, secret_id: sec_gik7mv4qtrwz3jehcyd5n6a2bf }
+machine_sources:
+  - machine_pool_name: default-pool
+    cwd: /workspace
+```
+
+```typescript client.ts (replacing client.beta.sessions)
+import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
+
+const client = createOmnaraClient({
+  auth: bearerToken(process.env.OMNARA_TOKEN!),
+})
+const path = { orgID, projectID }
+
+// Authorize from the trusted agentID, never from a model-supplied account_id alone.
+// Also run periodic paginated worker.check() passes (see Custom tools).
+const worker = createCustomToolWorker({
+  client,
+  path,
+  tools: {
+    lookup_customer: async ({ agentID, input }) => {
+      const tenant = await authorizeAgent(agentID)
+      const account = await lookupCustomerForTenant(tenant, input)
+      return { outcome: 'succeeded', content_blocks: [{ type: 'structured_data', value: account }] }
+    },
+  },
+})
+
+const { data } = await sdk.createAgent({
+  client,
+  path,
+  headers: { 'Idempotency-Key': 'incident-42' },
+  body: { profile: profileID, name: 'Incident 42', message: 'Check account acct_9' },
+})
+
+for await (const frame of openAgentEventStream({
+  client,
+  path: { ...path, agentID: data.agent.id },
+  query: { stream_deltas: true },
+})) {
+  if ('event_kind' in frame && frame.event_kind === 'model_output') {
+    replacePreviewWithFinal(frame)
+  } else if ('tool_call_id' in frame && 'state' in frame) {
+    await worker.handle(frame)
+  } else if ('event' in frame && frame.event.kind === 'text_delta') {
+    writeText(frame.event.delta)
+  }
+}
+```
+</CodeGroup>
+
+## Key differences
+
+<Warning>
+**Vault `environment_variable` vs. `secret_env_overlay`:** `secret_env_overlay` injects the real env var into machine processes rather than substituting a placeholder at an egress proxy. To keep credentials off machines entirely, use worker-side [MCP auth](/tools/mcp) (`auth.secret_id`) or backend [custom tools](/tools/custom). For GitHub, [`git_credentials`](/agents/configuration#git-credentials) provides short-lived, repo-scoped on-machine Git auth (the App private key stays on the control plane while `omnarad` supplies the installation token to Git).
+</Warning>
+
+- **Per-session vaults:** Omnara references secrets in `agent.yaml`. For per-user credentials, pass a derived `config_source` at launch or handle user-scoped calls in custom tools.
+- **Reconnecting streams & tool recovery:** Omnara replays missed saved events via `Last-Event-ID` (`openAgentEventStream` handles this automatically)—no manual history deduplication needed. Pair live `tool_call_update` handling with a [paginated periodic `worker.check()` loop](/tools/custom#schedule-finite-recovery-checks).
+- **Self-hosted sandboxes:** Install `omnarad` as a [BYO machine](/machines/connect) instead of writing a custom bash/file worker.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Model providers" icon="microchip-ai" href="/organization/model-providers">
+    Connect Anthropic, OpenAI, OpenRouter, Bedrock, or self-hosted endpoints
+  </Card>
+  <Card title="Self-hosting" icon="server" href="/self-hosting/deployment">
+    Run the Omnara control plane on your own infrastructure
+  </Card>
+</CardGroup>

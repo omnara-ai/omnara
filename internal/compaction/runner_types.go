@@ -53,6 +53,10 @@ type ExecutionStore interface {
 		agentID, runtimeLockID, modelCallContextID uuid.UUID,
 		generationID string,
 	) error
+	ClearModelCallGenerationID(
+		ctx context.Context,
+		agentID, runtimeLockID, modelCallContextID uuid.UUID,
+	) (bool, error)
 	PublishContextCheckpoint(
 		ctx context.Context,
 		input executionstore.PublishContextCheckpointInput,

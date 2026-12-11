@@ -18,7 +18,7 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 	pool := integrationdb.OpenUnmigratedPool(t, ctx)
 	db := stdlib.OpenDBFromPool(pool)
 	t.Cleanup(func() { _ = db.Close() })
-	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, 83))
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, 84))
 
 	orgID, userID, claim := uuid.New(), uuid.New(), uuid.New()
 	var seed pgx.Batch
@@ -33,7 +33,7 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 		VALUES($1,$2,2,$3,now() + interval '1 hour')`, orgID, userID, claim)
 	require.NoError(t, pool.SendBatch(ctx, &seed).Close())
 
-	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, 85))
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, 86))
 	var unselected, needsProvider, setupPending bool
 	var attempts int
 	var activeClaim uuid.UUID

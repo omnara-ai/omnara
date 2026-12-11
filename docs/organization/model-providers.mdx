@@ -67,6 +67,19 @@ Edit these settings in the provider dialog or through the API. Existing total de
 
 Use `headers` to send extra HTTP headers with every request to the provider, and `secret_headers` to take a header's value from a [secret](/organization/secrets); put keys and tokens in `secret_headers`. Set both in the provider dialog or through the API. If a referenced secret is deleted, requests omit that header.
 
+Use `fallback_credential_secret_ids` to give a provider more API keys, such as keys from other accounts. Every model call starts with `credential_secret_id`. If that key is rejected, lacks access to the model, or is out of credit, Omnara tries each fallback key in order until one is accepted. Set them under **Fallback API keys** in the provider dialog or through the API. If a fallback secret is deleted, calls skip that key.
+
+For example, these provider errors move a call to the next key:
+
+| Provider | Errors |
+| --- | --- |
+| OpenAI | `401 invalid_api_key`, `429 insufficient_quota`, `404 model_not_found`, and `credit_balance_exhausted` in the response stream |
+| Anthropic | `401 authentication_error`, `402 billing_error`, `403 permission_error` for a key without access, `400 invalid_request_error` with "Your credit balance is too low", and `404 not_found_error` for the model |
+| OpenRouter | `401`, `402` for insufficient credits, and `403` "Limit reached" for a key limit, workspace budget, or guardrail budget |
+| Amazon Bedrock | `403 AccessDeniedException`, and AWS credentials that can't sign the request |
+
+Authentication and credit errors from other providers move a call too. Rate limits, server errors, timeouts, OpenRouter's temporary in-flight credit limit, and errors the provider marks as retryable don't move a call; Omnara's usual retries handle them. A call also doesn't move once the provider has streamed output or reported a charge or complete token usage for it. If an OpenRouter key can still afford at least 8,192 output tokens, an agent turn first resends the call with fewer output tokens instead of moving to the next key.
+
 ## Configure models
 
 A configured model (`mdl_…`) gives a provider model a name and runtime settings. Agent configs use `name`; Omnara sends `provider_model_slug` to the provider. Keeping them separate lets you manage provider details centrally.

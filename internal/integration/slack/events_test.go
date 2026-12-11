@@ -20,6 +20,26 @@ func (panicRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 	panic("transport failure")
 }
 
+func TestSlackConnectSenderTeam(t *testing.T) {
+	e := EventsEnvelope{
+		TeamID: "T_HOST", IsExtSharedChannel: new(true),
+		Authorizations: []Authorization{{TeamID: "T_INSTALL", IsBot: true, UserID: "U_BOT"}},
+		Event:          Event{Type: "app_mention", Team: "T_HOST", SourceTeam: "T_INSTALL"},
+	}
+	require.Equal(t, "T_INSTALL", e.InstallationTeamID())
+	require.Empty(t, e.SenderTeamID(), "the installation alone cannot prove membership")
+	e.Event.UserTeam = "T_EXTERNAL"
+	require.Equal(t, "T_EXTERNAL", e.SenderTeamID())
+	require.Equal(t, "T_INSTALL", e.InstallationTeamID())
+
+	e.Event.UserTeam = ""
+	e.IsExtSharedChannel = nil
+	e.TeamID = "T_INSTALL"
+	require.Empty(t, e.SenderTeamID(), "an omitted sharing flag doesn't prove the source is the sender")
+	e.Event.SourceTeam, e.Event.Team = "", "T_INSTALL"
+	require.Empty(t, e.SenderTeamID(), "the channel's workspace doesn't identify the sender")
+}
+
 func TestModelInputTextPartsIncludeSlackContext(t *testing.T) {
 	tests := []struct {
 		name        string
