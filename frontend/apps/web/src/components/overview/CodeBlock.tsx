@@ -14,7 +14,7 @@ export interface CodeContent {
   language: CodeLanguage
 }
 
-export interface CodeTab {
+interface CodeTab {
   value: string
   label: string
   content: CodeContent
@@ -119,17 +119,9 @@ function Code({ content, className }: { content: CodeContent; className?: string
   )
 }
 
-export function CodeBlock({
-  content,
-  label,
-  className,
-}: {
-  content: CodeContent
-  label: string
-  className?: string
-}) {
+export function CodeBlock({ content, label }: { content: CodeContent; label: string }) {
   return (
-    <div className={cn(codePanelClass, className)}>
+    <div className={codePanelClass}>
       <CodePanelRing />
       <div className="absolute top-2 right-2.5">
         <CopyButton text={content.code} label={label} />
@@ -141,20 +133,12 @@ export function CodeBlock({
   )
 }
 
-export function CodeTabsBlock({
-  tabs,
-  label,
-  className,
-}: {
-  tabs: CodeTab[]
-  label: string
-  className?: string
-}) {
+export function CodeTabsBlock({ tabs, label }: { tabs: CodeTab[]; label: string }) {
   const [value, setValue] = useState(tabs[0]?.value ?? '')
   const active = tabs.find((tab) => tab.value === value) ?? tabs[0]
   const { ref: bodyRef, height: bodyHeight } = useMeasuredHeight()
   return (
-    <div className={cn(codePanelClass, className)}>
+    <div className={codePanelClass}>
       <CodePanelRing />
       <Tabs value={value} onValueChange={setValue}>
         <div className="flex flex-col items-stretch gap-2 py-2 pr-2.5 pl-2.5 sm:flex-row sm:items-center sm:justify-between">

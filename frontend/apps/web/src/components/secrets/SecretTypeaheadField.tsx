@@ -175,30 +175,11 @@ export function SecretSelect(props: SecretSelectProps) {
 }
 
 export function SecretTypeaheadField({
-  orgId,
-  projectId,
-  enabled,
-  value,
-  onChange,
   label,
-  placeholder = 'Search secrets…',
-  emptyDescription,
-  onCreateSecret,
-  knownSecret,
-  kind = 'generic',
   status,
-}: {
-  orgId: string
-  projectId?: string
-  enabled: boolean
-  value: string
-  onChange: (value: string) => void
+  ...select
+}: Omit<SecretSelectProps, 'inputId' | 'createWhenEmpty'> & {
   label: string
-  placeholder?: string
-  emptyDescription?: string
-  onCreateSecret?: () => void
-  knownSecret?: Secret
-  kind?: SecretKind
   status?: ReactNode
 }) {
   const inputId = useId()
@@ -206,18 +187,9 @@ export function SecretTypeaheadField({
     <Field>
       <FieldLabel htmlFor={inputId}>{label}</FieldLabel>
       <SecretSelect
+        {...select}
         inputId={inputId}
-        orgId={orgId}
-        projectId={projectId}
-        enabled={enabled}
-        value={value}
-        onChange={onChange}
-        placeholder={placeholder}
-        onCreateSecret={onCreateSecret}
-        knownSecret={knownSecret}
-        emptyDescription={emptyDescription}
-        createWhenEmpty={emptyDescription == null}
-        kind={kind}
+        createWhenEmpty={select.emptyDescription == null}
       />
       {status}
     </Field>

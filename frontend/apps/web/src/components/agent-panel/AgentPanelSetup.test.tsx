@@ -197,10 +197,7 @@ it.each([
 })
 
 it('keeps creation pending across reopening and retries a lost response with the original key', async () => {
-  let finish!: (response: Response) => void
-  const firstPost = new Promise<Response>((resolve) => {
-    finish = resolve
-  })
+  const firstPost = createControlledPromise<Response>()
   let createsStarted = 0
   const api = await render(
     [
@@ -214,7 +211,6 @@ it('keeps creation pending across reopening and retries a lost response with the
     org.role,
     'panel',
   )
-  expect(document.getElementById('panel-organization')).toBeNull()
   await waitForUI(() => {
     expect(document.getElementById('panel-project')?.textContent).toContain('Default')
     expect(button('Create assistant')?.disabled).toBe(false)
@@ -235,7 +231,9 @@ it('keeps creation pending across reopening and retries a lost response with the
     expect(button('Create assistant')?.disabled).toBe(true)
   })
   await act(async () => {
-    finish(jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503))
+    firstPost.resolve(
+      jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503),
+    )
     await firstPost
   })
   await waitForUI(() => {
@@ -450,10 +448,7 @@ it('prompts an operator without org management to request a model grant', async 
 it('clears a failed creation after connecting to an assistant from another project', async () => {
   const projectPath = `/api/v1/orgs/${org.id}/projects/${second.id}`
   const failure = 'Create failed'
-  let finish!: (response: Response) => void
-  const pending = new Promise<Response>((resolve) => {
-    finish = resolve
-  })
+  const pending = createControlledPromise<Response>()
   let createsStarted = 0
   const offline = () => jsonResponse({ code: 'service_unavailable', error: failure }, 503)
   const api = await render(
@@ -525,7 +520,7 @@ it('clears a failed creation after connecting to an assistant from another proje
     expect(button('Create assistant')?.disabled).toBe(true)
   })
   await act(async () => {
-    finish(offline())
+    pending.resolve(offline())
     await pending
   })
   await waitForUI(() => {
@@ -538,16 +533,8 @@ it('reports only the action in flight when creating then connecting both fail, a
   const otherModel = projectModelGrant({ id: `mdl_${'b'.repeat(26)}`, name: 'Another model' })
   grants = [grant, otherModel]
   const offline = (error: string) => jsonResponse({ code: 'service_unavailable', error }, 503)
-  let finish!: (response: Response) => void
-  const held = () =>
-    new Promise<Response>((resolve) => {
-      finish = resolve
-    })
-  const settle = (response: Response) =>
-    act(async () => {
-      finish(response)
-      await Promise.resolve()
-    })
+  const connecting = createControlledPromise<Response>()
+  const retrying = createControlledPromise<Response>()
   let creates = 0
   const api = await render([
     {
@@ -558,9 +545,9 @@ it('reports only the action in flight when creating then connecting both fail, a
     {
       method: 'POST',
       path: createPath,
-      respond: () => (++creates === 1 ? offline('Create failed') : held()),
+      respond: () => (++creates === 1 ? offline('Create failed') : retrying),
     },
-    { method: 'PATCH', path: membershipPath, respond: held },
+    { method: 'PATCH', path: membershipPath, respond: () => connecting },
   ])
   const alert = () => dom.container.querySelector('[role="alert"]')?.textContent
   await waitForUI(() => {
@@ -585,7 +572,7 @@ it('reports only the action in flight when creating then connecting both fail, a
     expect(button('Create assistant')?.disabled).toBe(true)
     expect(alert()).toBeUndefined()
   })
-  await settle(offline('Connect failed'))
+  connecting.resolve(offline('Connect failed'))
   await waitForUI(() => {
     expect(alert()).toBe('Connect failed')
   })
@@ -597,7 +584,7 @@ it('reports only the action in flight when creating then connecting both fail, a
   })
   const [original, retry] = createsSent()
   expect(retry?.headers.get('Idempotency-Key')).toBe(original?.headers.get('Idempotency-Key'))
-  await settle(offline('Create failed again'))
+  retrying.resolve(offline('Create failed again'))
   await waitForUI(() => {
     expect(alert()).toBe('Create failed again')
   })
@@ -605,10 +592,7 @@ it('reports only the action in flight when creating then connecting both fail, a
 
 it('shares settings pending state and shows a failed disconnect before allowing a retry', async () => {
   membership = connectedTo(first)
-  let finish!: (response: Response) => void
-  const pending = new Promise<Response>((resolve) => {
-    finish = resolve
-  })
+  const pending = createControlledPromise<Response>()
   let calls = 0
   const api = await render([
     {
@@ -627,8 +611,8 @@ it('shares settings pending state and shows a failed disconnect before allowing 
     expect(button('Create new')?.disabled).toBe(true)
   })
   await act(async () => {
-    finish(jsonResponse({ code: 'service_unavailable', error: 'Try again' }, 503))
-    await Promise.resolve()
+    pending.resolve(jsonResponse({ code: 'service_unavailable', error: 'Try again' }, 503))
+    await pending
   })
   await waitForUI(() => {
     expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe('Try again')

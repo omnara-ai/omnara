@@ -189,8 +189,8 @@ export function useAgentBuilderForm(
     locked: saved !== undefined,
     savedTools: saved ? (saved.tools ?? {}) : undefined,
     resolvedTools: tools.data?.tools,
-    toolsPending: saved === undefined && tools.isPending,
-    toolsError: saved === undefined && tools.isError,
+    toolsPending: tools.isPending,
+    toolsError: tools.isError,
     toolsErrorMessage: tools.errorMessage,
     retryTools: () => void tools.refetch(),
     reset: (config: BasicConfig | null) => {

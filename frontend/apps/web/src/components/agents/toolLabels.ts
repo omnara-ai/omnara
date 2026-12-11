@@ -179,7 +179,7 @@ function toolDef(name: string, source: ToolLabelSource): ToolDef {
   return { verbs: ['use', 'Using', 'Used'], target: () => humanize(name) }
 }
 
-export interface ToolDescription {
+interface ToolDescription {
   /** The muted verb phrase, e.g. "Ran" or "Couldn't read". */
   verb: string
   /** The emphasized object of the verb, e.g. "npm test". */
@@ -205,19 +205,19 @@ export function describeTool(
   return { verb, target: target(input) }
 }
 
-export interface ToolCallItem {
+interface ToolCallItem {
   kind: 'tool'
   source?: ToolLabelSource
   name: string
   input: ToolInput
   status: ToolStatus
 }
-export interface ReasoningItem {
+interface ReasoningItem {
   kind: 'reasoning'
   status: ToolStatus
 }
 /** One step of a run the chat collapses: a tool call or the model's reasoning between calls. */
-export type ActivityItem = ToolCallItem | ReasoningItem
+type ActivityItem = ToolCallItem | ReasoningItem
 
 export function describeReasoning(status: ToolStatus) {
   return status === 'running' ? 'Reasoning' : 'Reasoned'

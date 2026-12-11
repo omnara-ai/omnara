@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { inputCommands } from '@/components/overview/onboardingCli'
+import { inputCommands } from './inputCommands'
 
 describe('inputCommands', () => {
   it('uses the deployment API root in SDK and curl examples', () => {

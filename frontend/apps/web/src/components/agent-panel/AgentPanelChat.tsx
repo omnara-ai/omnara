@@ -7,14 +7,7 @@ import {
   useMe,
 } from '@omnara/react'
 import type { MemberAssistant } from '@omnara/sdk'
-import {
-  type Ref,
-  type RefObject,
-  useImperativeHandle,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { type Ref, type RefObject, useImperativeHandle, useRef, useState } from 'react'
 
 import { AgentComposer, type Ask } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
@@ -74,19 +67,18 @@ export function AgentPanelChat({
     [],
   )
   usePageActions(scope, chat, currentActorId, page, open && canOperate, setPointer)
-  useLayoutEffect(() => {
-    onCloseRef.current = () => {
+  useImperativeHandle(
+    onCloseRef,
+    () => () => {
       setPointer(null)
       page.inputs.clear()
       if (!hasOperateAccess) return
       void chat.localTurnInputKey().then((key) => {
         if (key != null) cancel.mutate({ for_input_idempotency_key: key })
       })
-    }
-    return () => {
-      onCloseRef.current = null
-    }
-  }, [hasOperateAccess, chat, cancel, onCloseRef, page.inputs])
+    },
+    [hasOperateAccess, chat, cancel, page.inputs],
+  )
   const canSendNow =
     canOperate &&
     interactions.data != null &&

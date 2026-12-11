@@ -30,7 +30,8 @@ export function AgentConversation({
   managedAssistant: boolean
   intro?: ReactNode
 }) {
-  const initialHistory =
+  const showIntro =
+    intro != null &&
     !chat.hasOlderMessages &&
     chat.messages.every((message) => message.metadata?.inputKind === 'config_change')
   return (
@@ -57,18 +58,16 @@ export function AgentConversation({
                 Try again
               </Button>
             </div>
-          ) : !chat.hasOlderMessages && chat.messages.length === 0 ? (
-            (intro ?? (
-              <div className="m-auto flex max-w-sm flex-col items-center py-16 text-center">
-                <div className="bg-muted mb-4 flex size-10 items-center justify-center rounded-full">
-                  <Bot className="size-5" />
-                </div>
-                <p className="font-medium">Start a conversation</p>
-                <p className="text-muted-foreground mt-1 text-sm">
-                  Send a message to give this agent its next task.
-                </p>
+          ) : intro == null && !chat.hasOlderMessages && chat.messages.length === 0 ? (
+            <div className="m-auto flex max-w-sm flex-col items-center py-16 text-center">
+              <div className="bg-muted mb-4 flex size-10 items-center justify-center rounded-full">
+                <Bot className="size-5" />
               </div>
-            ))
+              <p className="font-medium">Start a conversation</p>
+              <p className="text-muted-foreground mt-1 text-sm">
+                Send a message to give this agent its next task.
+              </p>
+            </div>
           ) : (
             <>
               {chat.hasOlderMessages && (
@@ -96,7 +95,7 @@ export function AgentConversation({
                   />
                 </MessageScrollerItem>
               ))}
-              {initialHistory && intro}
+              {showIntro && intro}
             </>
           )}
         </MessageScrollerContent>

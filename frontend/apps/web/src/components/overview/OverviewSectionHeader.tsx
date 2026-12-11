@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
 
-/** A quiet label over an overview panel, as onboarding labels its prompt, instead of a heading. */
 export function OverviewSectionHeader({
   title,
   subtitle,

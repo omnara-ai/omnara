@@ -152,6 +152,7 @@ function Panel({
           open: floatingWindow.openFrom,
           prepare: prompt.prepare,
           send: promptVisible ? prompt.send : null,
+          panelShown: floatingWindow.shown,
           promptVisible,
           setOverviewLauncher,
           setupBoundsRef,
@@ -276,46 +277,41 @@ function PanelContents({
     if (membership == null) return <div className="p-4">{setup}</div>
     if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
     if (details.agent == null || details.project == null)
-      return settings ? (
-        setup
-      ) : (
+      return settings ? null : (
         <div className="p-4">
           <AssistantStatusView pending={details.isPending} retry={retry} />
         </div>
       )
     return (
-      <>
-        <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-          <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
-            <Suspense
-              fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
-            >
-              <AgentPanelChat
-                onAsk={onAsk}
-                onSent={onSent}
-                open={floatingWindow.open}
-                orgID={org.id}
-                assistant={assistant}
-                details={details}
-                onCloseRef={onCloseRef}
-                composerRef={settings ? null : composerRef}
-                getContext={(snapshot) =>
-                  dashboardPageContext({
-                    pathname,
-                    route,
-                    params,
-                    snapshot,
-                    viewedOrg: org,
-                    assistantOrgID: membership.org_id,
-                    assistant,
-                  })
-                }
-              />
-            </Suspense>
-          </CatchBoundary>
-        </div>
-        {settings && setup}
-      </>
+      <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
+          <Suspense
+            fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
+          >
+            <AgentPanelChat
+              onAsk={onAsk}
+              onSent={onSent}
+              open={floatingWindow.open}
+              orgID={org.id}
+              assistant={assistant}
+              details={details}
+              onCloseRef={onCloseRef}
+              composerRef={settings ? null : composerRef}
+              getContext={(snapshot) =>
+                dashboardPageContext({
+                  pathname,
+                  route,
+                  params,
+                  snapshot,
+                  viewedOrg: org,
+                  assistantOrgID: membership.org_id,
+                  assistant,
+                })
+              }
+            />
+          </Suspense>
+        </CatchBoundary>
+      </div>
     )
   }
   return (
@@ -333,6 +329,7 @@ function PanelContents({
         }}
       />
       {content()}
+      {settings && setup}
     </>
   )
 }

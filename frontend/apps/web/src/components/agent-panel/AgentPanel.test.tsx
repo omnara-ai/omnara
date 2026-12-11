@@ -422,11 +422,13 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   act(() => {
     pressShortcut()
   })
+  expect(dom.container.querySelector('section h2')?.textContent).toBe('Usage')
   const composer = dom.container.querySelector('textarea')
   if (!composer) throw new Error('Missing composer')
   fill(composer, 'Separate draft')
   click(button('Close assistant'))
   await waitForUI(() => {
+    expect(dom.container.querySelector('section h2')).toBeNull()
     expect(send.disabled).toBe(false)
   })
   status.input = 409
@@ -642,7 +644,7 @@ it('retires the previous assistant when a welcome response arrives before a new 
   })
   click(panel.button('Assistant settings'))
   const alternative = () =>
-    dom.container.querySelector<HTMLButtonElement>('[aria-label="Assistant history"] button')
+    dom.container.querySelector<HTMLButtonElement>('[aria-label="Connect existing"] button')
   await waitForUI(() => {
     expect(alternative()?.textContent).toContain(panel.otherAgent.name)
   })
@@ -784,13 +786,17 @@ it('loads chat only after opening and honors disconnect even when revalidation f
   })
 })
 
-it('closes settings once the slot they were opened for has changed', async () => {
-  const { button, setConnected, refreshPanel, open } = await mountPanel()
+it('keeps settings while the same assistant loads and closes them when it changes', async () => {
+  const { button, setConnected, refreshPanel, open, status } = await mountPanel()
+  status.agent = 503
   await open()
-  act(() => {
-    button('Assistant settings').click()
+  click(button('Assistant settings'))
+  await waitForUI(() => {
+    expect(button('Create new')).toBeDefined()
   })
-  expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
+  click(button('Create new'))
+  await refreshPanel(200, 'agent')
+  expect(button('Create new').getAttribute('aria-pressed')).toBe('true')
   setConnected(false)
   await refreshPanel(200)
   await waitForUI(() => {
@@ -815,7 +821,7 @@ it('keeps the agent picker accessible when the selected conversation fails to lo
   await act(() => vi.dynamicImportSettled())
   await waitForUI(() => {
     expect(button('Connect existing').getAttribute('aria-pressed')).toBe('true')
-    expect(dom.container.querySelector('[aria-label="Assistant history"]')).not.toBeNull()
+    expect(dom.container.querySelector('[aria-label="Connect existing"]')).not.toBeNull()
   })
   expect(button('Disconnect')).toBeDefined()
 })

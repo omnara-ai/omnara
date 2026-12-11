@@ -21,6 +21,7 @@ export function Overview() {
   const launch = use(AssistantLaunchContext)
   const welcome = launch?.welcome
   const setupWelcome = welcome?.shown === true && launch?.membership?.assistant == null
+  const showDashboard = welcome?.shown === false || launch?.panelShown
   return (
     <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col">
       <OverviewBackdrop>
@@ -32,7 +33,7 @@ export function Overview() {
         >
           <AssistantSlot />
           {setupWelcome && <SkipWelcome welcome={welcome} />}
-          {welcome?.shown === false && <OverviewDashboard />}
+          {showDashboard && <OverviewDashboard />}
         </div>
       </OverviewBackdrop>
     </div>

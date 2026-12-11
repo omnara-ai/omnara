@@ -7,7 +7,6 @@ import { DataTable, type DataTableColumn } from '@/components/data-table/DataTab
 import { ArrowUpRight } from '@/components/icons'
 import { CodeTabsBlock, CopyButton, nodeHint, terminalHint } from '@/components/overview/CodeBlock'
 import { Highlighted } from '@/components/overview/highlight'
-import { inputCommands } from '@/components/overview/onboardingCli'
 import { Button } from '@/components/ui/button'
 import {
   MessageScroller,
@@ -19,6 +18,8 @@ import { docsUrl, guides } from '@/lib/docs'
 import { formatTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useWebConfig } from '@/lib/web-config'
+
+import { inputCommands } from './inputCommands'
 
 const kindClass: Record<AgentEvent['event_kind'], string> = {
   agent_input: 'text-sky-700 dark:text-sky-300',

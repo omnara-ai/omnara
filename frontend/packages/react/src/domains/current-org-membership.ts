@@ -65,9 +65,7 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
             } else if (
               !accessDenied(current.error) &&
               target !== membership.assistant?.agent_id &&
-              (sameRead ||
-                (patch.assistant_agent_id !== undefined &&
-                  target === before.data.assistant?.agent_id))
+              (sameRead || patch.assistant_agent_id !== undefined)
             ) {
               await cache.resetQueries({ queryKey })
               return

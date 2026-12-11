@@ -230,8 +230,7 @@
   }
 }
 
-.code-panel-ring,
-.static-panel-ring {
+.code-panel-ring {
   padding: 1px;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -241,24 +240,6 @@
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-}
-
-.static-panel-ring {
-  --ring-primary: 80%;
-  --ring-primary-soft: 35%;
-  background: conic-gradient(
-    from 200deg,
-    color-mix(in oklch, var(--primary) var(--ring-primary), transparent),
-    color-mix(in oklch, var(--border) 80%, transparent) 30%,
-    color-mix(in oklch, var(--primary) var(--ring-primary-soft), transparent) 55%,
-    color-mix(in oklch, var(--border) 80%, transparent) 75%,
-    color-mix(in oklch, var(--primary) var(--ring-primary), transparent)
-  );
-}
-
-.dark .static-panel-ring {
-  --ring-primary: 55%;
-  --ring-primary-soft: 20%;
 }
 
 .expanded-surface[data-state='open'] {

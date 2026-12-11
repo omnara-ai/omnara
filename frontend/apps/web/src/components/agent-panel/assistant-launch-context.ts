@@ -19,6 +19,7 @@ export interface AssistantLaunch {
   open: (invoker: HTMLElement) => void
   prepare: () => void
   send: Ask | null
+  panelShown: boolean
   promptVisible: boolean
   setOverviewLauncher: (form: HTMLFormElement | null) => void
   creating: boolean

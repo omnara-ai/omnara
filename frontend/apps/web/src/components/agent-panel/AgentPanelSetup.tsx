@@ -91,6 +91,15 @@ export function AgentPanelSetup({
       {creationFields()}
     </>
   )
+  const existing = (
+    <ExistingAssistants
+      orgID={org.id}
+      projects={projects}
+      selectedID={membership.assistant?.agent_id}
+      disabled={pending}
+      onSelect={select}
+    />
+  )
   const failure = error != null && (
     <p role="alert" className="text-destructive text-sm">
       {error.message}
@@ -101,13 +110,7 @@ export function AgentPanelSetup({
       <>
         {creation}
         {failure}
-        <AssistantHistory
-          orgID={org.id}
-          projects={projects}
-          disabled={pending}
-          onSelect={select}
-          heading="Connect existing"
-        />
+        {existing}
       </>
     )
   return (
@@ -130,17 +133,7 @@ export function AgentPanelSetup({
           </Button>
         ))}
       </div>
-      {creating ? (
-        creation
-      ) : (
-        <AssistantHistory
-          orgID={org.id}
-          projects={projects}
-          selectedID={membership.assistant?.agent_id}
-          disabled={pending}
-          onSelect={select}
-        />
-      )}
+      {creating ? creation : existing}
       <div className="border-t pt-3">
         <Button
           variant="outline"
@@ -158,20 +151,18 @@ export function AgentPanelSetup({
   )
 }
 
-function AssistantHistory({
+function ExistingAssistants({
   orgID,
   projects,
   selectedID,
   disabled,
   onSelect,
-  heading,
 }: {
   orgID: string
   projects: VisibleProject[]
   selectedID?: string
   disabled: boolean
   onSelect: (agentID: string) => void
-  heading?: string
 }) {
   const query = useOrgAgents(orgID, {
     filters: { omnara_assistants_only: true },
@@ -180,13 +171,14 @@ function AssistantHistory({
     preloadOnly: !use(AssistantSetupExpanded),
   })
   const agents = useInfiniteQueryItems(query)
-  if (heading != null && query.isSuccess && !query.hasNextPage && agents.length === 0) return null
+  const showHeading = selectedID == null
+  if (showHeading && query.isSuccess && !query.hasNextPage && agents.length === 0) return null
   return (
     <section
-      aria-label={heading ?? 'Assistant history'}
-      className={heading == null ? 'space-y-2' : 'mt-2 space-y-3 border-t pt-6 text-left'}
+      aria-label="Connect existing"
+      className={showHeading ? 'mt-2 space-y-3 border-t pt-6 text-left' : 'space-y-2'}
     >
-      {heading != null && <h2 className="type-label">{heading}</h2>}
+      {showHeading && <h2 className="type-label">Connect existing</h2>}
       {query.isPending && <p className="text-muted-foreground text-sm">Loading assistants…</p>}
       {query.isError && (
         <Button size="sm" variant="outline" onClick={() => void query.refetch()}>

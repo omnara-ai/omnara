@@ -18,12 +18,8 @@ export function registerViewOnlyControl(element: HTMLElement | null) {
   }
 }
 
-export function dashboardPath(href: string | undefined): string | undefined {
-  if (href == null || !href.startsWith('/') || href.startsWith('//')) return undefined
-  return href.split(/[?#]/, 1)[0]
-}
-
 export function isDashboardPage(router: PageRouter | undefined, href: string | undefined): boolean {
-  const path = dashboardPath(href)
-  return router != null && path != null && router.getMatchedRoutes(path)[2] != null
+  if (router == null || !href?.startsWith('/') || href.startsWith('//')) return false
+  const path = href.split(/[?#]/, 1)[0]
+  return path != null && router.getMatchedRoutes(path)[2] != null
 }

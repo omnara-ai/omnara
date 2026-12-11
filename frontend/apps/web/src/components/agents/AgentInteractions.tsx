@@ -5,7 +5,7 @@ import type {
   InteractionFormOption,
   ResolveAgentInteractionRequest,
 } from '@omnara/sdk'
-import { type SyntheticEvent, useState } from 'react'
+import { type SyntheticEvent, useId, useState } from 'react'
 
 import { KeyRound, MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -57,7 +57,7 @@ function PermissionActions({
   const [chosen, setChosen] = useState<number | null>(null)
   const options = interaction.request.questions[0]?.options ?? []
   const reasonIndex = options.findIndex((option) => option.allows_text === true)
-  const reasonId = `${interaction.id}-reason`
+  const reasonId = useId()
   const disabled = !canOperate || pending
 
   function answer(optionIndex: number) {
@@ -144,6 +144,7 @@ function InteractionFormCard({
   pending: boolean
   canOperate: boolean
 }) {
+  const formId = useId()
   const [selections, setSelections] = useState<Record<number, number[]>>({})
   const [responses, setResponses] = useState<Record<number, string>>({})
   const isPermission = interaction.interaction_kind === 'permission'
@@ -234,7 +235,7 @@ function InteractionFormCard({
                 (option) => option.allows_text === true,
               )
               const isLast = questionIndex === questions.length - 1
-              const responseId = `${interaction.id}-${questionIndex}-response`
+              const responseId = `${formId}-${questionIndex}-response`
               const responseLabel = isPermission ? 'Reason (optional)' : 'Details (optional)'
               return (
                 <fieldset key={questionIndex} className="grid min-w-0 gap-3">

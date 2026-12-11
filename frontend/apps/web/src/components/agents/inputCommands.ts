@@ -1,30 +1,16 @@
 import type { CodeContent } from '@/components/overview/CodeBlock'
 
-function shellLines(parts: string[]) {
-  return parts.join(' \\\n  ')
-}
-
-const chatMessage = 'Hi! What can you do?'
-
-interface ChatCommands {
-  cli: CodeContent
-  sdk: CodeContent
-  curl: CodeContent
-}
-
 export function inputCommands(input: {
   apiUrl: string
   orgId: string
   projectId: string
   agentId: string
-}): ChatCommands {
-  const message = chatMessage
-  const cli = shellLines([
-    `npx omnara agents input ${input.agentId}`,
-    `--org ${input.orgId}`,
-    `--project ${input.projectId}`,
-    `--message "${message}"`,
-  ])
+}): Record<'cli' | 'sdk' | 'curl', CodeContent> {
+  const message = 'Hi! What can you do?'
+  const cli = `npx omnara agents input ${input.agentId} \\
+  --org ${input.orgId} \\
+  --project ${input.projectId} \\
+  --message "${message}"`
   const sdk = `import { bearerToken, createOmnaraClient, sdk } from '@omnara/sdk'
 
 await sdk.createAgentInput({
