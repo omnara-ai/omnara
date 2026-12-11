@@ -11,7 +11,7 @@ import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { agentConfigModel } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 
-import { AgentComposer, type Ask } from './AgentComposer'
+import { AgentComposer, type Ask, type ComposerDraft } from './AgentComposer'
 
 const message =
   'This agent already has 50 pending messages. Wait for messages to be processed or cancel a pending message, then try again.'
@@ -24,7 +24,7 @@ interface InFlightSend {
 
 function Composer({ send, variant }: { send: Send; variant?: 'page' | 'panel' }) {
   const askRef = useRef<Ask | null>(null)
-  const [busy, setBusy] = useState(false)
+  const draft = useState<ComposerDraft>({ text: '', attachments: [] })
   const [error, setError] = useState<Error>()
   const chat: UseAgentChatResult = {
     events: [],
@@ -65,7 +65,7 @@ function Composer({ send, variant }: { send: Send; variant?: 'page' | 'panel' })
     <>
       <AssistantWelcome
         canAsk
-        disabled={busy}
+        disabled={draft[0].operation != null}
         ask={(text) => {
           askRef.current?.(text)
         }}
@@ -79,7 +79,7 @@ function Composer({ send, variant }: { send: Send; variant?: 'page' | 'panel' })
         hidden={false}
         variant={variant}
         askRef={askRef}
-        onBusyChange={setBusy}
+        draftState={draft}
       />
     </>
   )

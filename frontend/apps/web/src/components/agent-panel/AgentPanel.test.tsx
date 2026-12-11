@@ -28,6 +28,13 @@ function click(button: HTMLButtonElement) {
   })
 }
 
+function submit(form: HTMLFormElement | null | undefined) {
+  if (!form) throw new Error('Missing message form')
+  act(() => {
+    form.requestSubmit()
+  })
+}
+
 function pressShortcut() {
   const metaKey = assistantShortcut === 'Meta+K'
   document.activeElement?.dispatchEvent(
@@ -325,9 +332,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
     expect(dom.container.textContent).toContain('Conversation unavailable')
   })
   expect(send.disabled).toBe(true)
-  act(() => {
-    form.requestSubmit()
-  })
+  submit(form)
   act(pressShortcut)
   status.history = 200
   retry()
@@ -397,9 +402,7 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
     expect(send.disabled).toBe(false)
   })
   status.input = 409
-  act(() => {
-    form.requestSubmit()
-  })
+  submit(form)
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Backlog full')
     expect(dom.container.querySelector<HTMLTextAreaElement>('dialog[open] textarea')?.value).toBe(
@@ -441,9 +444,7 @@ it('dismisses welcome once when a send is accepted after Skip and membership fai
   await waitForUI(() => {
     expect(send.disabled).toBe(false)
   })
-  act(() => {
-    form.requestSubmit()
-  })
+  submit(form)
   click(button('Close assistant'))
   await waitForUI(() => {
     expect(form.closest('[inert]')).toBeNull()
@@ -500,44 +501,12 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
-async function holdMembershipUpdate(
-  panel: Awaited<ReturnType<typeof mountPanel>>,
-  action = () => {
-    panel.button('Skip to dashboard').click()
-  },
-) {
-  const { api, delay, membershipPath } = panel
-  const writes = () => api.requestsTo('PATCH', membershipPath)
-  const previousWrites = writes().length
-  const ack = createControlledPromise<undefined>()
-  delay.patch = ack
-  act(action)
-  await waitForUI(() => {
-    expect(writes()).toHaveLength(previousWrites + 1)
-  })
-  return async () => {
-    const reads = () =>
-      api.requestsTo('GET', membershipPath).length + api.requestsTo('GET', '/api/v1/me').length
-    const previous = reads()
-    const confirmation = createControlledPromise<undefined>()
-    delay.membership = confirmation
-    ack.resolve(undefined)
-    await waitForUI(() => {
-      expect(reads()).toBeGreaterThan(previous)
-    })
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
-    return () => {
-      confirmation.resolve(undefined)
-    }
-  }
-}
-
 it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
   'uses the latest membership observation after Skip with a %s',
   async (scenario) => {
     const panel = await mountPanel({ overview: true, welcome: true })
     panel.setConnected(scenario === 'newer denial')
-    const release = await holdMembershipUpdate(panel)
+    const release = await panel.holdMembershipUpdate()
     if (scenario === 'newer selection') {
       panel.setConnected(true)
       await panel.resetMembership()
@@ -572,7 +541,7 @@ it.each(['before Skip', 'while Skip is in flight', 'after Create before Skip'] a
     } else fill(overviewPrompt().field, 'First account draft')
     const original = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
     if (when !== 'while Skip is in flight') panel.signInElsewhere()
-    const release = await holdMembershipUpdate(panel)
+    const release = await panel.holdMembershipUpdate()
     if (when !== 'while Skip is in flight') {
       panel.switchOrg()
       fill(overviewPrompt().field, 'First account draft in another organization')
@@ -612,14 +581,14 @@ it('retires the previous assistant when a welcome response arrives before a new 
   await waitForUI(() => {
     expect(send.disabled).toBe(false)
   })
-  const welcome = await holdMembershipUpdate(panel, () => {
+  const welcome = await panel.holdMembershipUpdate(() => {
     form.requestSubmit()
   })
   click(panel.button('Assistant settings'))
   await waitForUI(() => {
     expect(existingAssistant()?.textContent).toContain(panel.otherAgent.name)
   })
-  const selection = await holdMembershipUpdate(panel, () => {
+  const selection = await panel.holdMembershipUpdate(() => {
     existingAssistant()?.click()
   })
   expect(panel.api.requestsTo('PATCH', panel.membershipPath).map(({ body }) => body)).toEqual([
@@ -641,7 +610,7 @@ it('withholds a disputed assistant and restores its drafts only after confirmati
   await waitForUI(() => {
     expect(existingAssistant()?.disabled).toBe(false)
   })
-  const release = await holdMembershipUpdate(panel, () => existingAssistant()?.click())
+  const release = await panel.holdMembershipUpdate(() => existingAssistant()?.click())
   panel.setConnected(true)
   await panel.refreshPanel(200)
   fill(overviewPrompt().field, 'Overview draft')
@@ -653,14 +622,55 @@ it('withholds a disputed assistant and restores its drafts only after confirmati
   const field = composer()
   if (!field) throw new Error('Missing composer')
   fill(field, 'Chat draft')
+  const file = new File(['note'], 'note.txt', { type: 'text/plain' })
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [file] } })
+  act(() => {
+    field.dispatchEvent(paste)
+  })
+  await waitForUI(() => {
+    expect(panel.button('Remove note.txt').disabled).toBe(false)
+  })
+  const inputs = () => panel.api.requestsTo('POST', `${panel.agentPath}/inputs`)
+  const response = createControlledPromise<undefined>()
+  panel.delay.input = response
+  panel.status.input = 503
+  submit(composer()?.form)
   const confirm = await release()
   expect(composer()).toBeNull()
   expect(dom.container.querySelector('input[name="message"]')).toBeNull()
   act(confirm)
   await waitForUI(() => {
     expect(overviewPrompt().field.value).toBe('Overview draft')
-    expect(composer()?.value).toBe('Chat draft')
+    expect(composer()?.disabled).toBe(false)
   })
+  expect(composer()?.readOnly).toBe(true)
+  response.resolve(undefined)
+  await vi.waitFor(
+    async () => {
+      await act(() => Promise.resolve())
+      expect(composer()?.value).toBe('Chat draft')
+    },
+    { timeout: 2500 },
+  )
+  await panel.resetMembership()
+  await waitForUI(() => {
+    expect(composer()?.value).toBe('Chat draft')
+    expect(panel.button('Remove note.txt').disabled).toBe(false)
+  })
+  panel.status.input = 201
+  submit(composer()?.form)
+  await waitForUI(() => {
+    expect(inputs()).toHaveLength(2)
+  })
+  const [first, retry] = inputs()
+  const blocks = schemas.zCreateAgentInputRequest.parse(first?.body).content_blocks
+  expect(blocks.slice(-2)).toMatchObject([
+    { type: 'text', text: 'Chat draft' },
+    { type: 'media', filename: 'note.txt' },
+  ])
+  expect(retry?.headers.get('Idempotency-Key')).toBe(first?.headers.get('Idempotency-Key'))
+  expect(retry?.body).toEqual(first?.body)
 })
 
 it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {
@@ -779,7 +789,7 @@ it('honors disconnect even when revalidation fails', async () => {
     expect(button('Disconnect')).toBeDefined()
   })
   await refreshPanel(503)
-  const release = await holdMembershipUpdate(panel, () => {
+  const release = await panel.holdMembershipUpdate(() => {
     button('Disconnect').click()
   })
   await refreshPanel(503)

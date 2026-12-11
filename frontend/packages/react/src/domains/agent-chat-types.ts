@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   AgentInput,
   AgentInputKind,
+  CreateAgentInputContentBlock,
   CreateAgentInputResponse,
   InlineMediaContentBlock,
   ModelOutputDelta,
@@ -14,6 +15,7 @@ import type {
 import type { QueryClient, QueryStatus } from '@tanstack/react-query'
 
 import type { OmnaraUIMessage } from './agent-chat-messages'
+import type { AgentChatRetry } from './agent-chat-transport'
 import type { AgentInputBacklogControls } from './agent-input-backlog'
 
 export interface AgentChatScope {
@@ -22,11 +24,11 @@ export interface AgentChatScope {
   agentID: string
 }
 
-export type AgentChatSource = 'web' | 'cli'
-
 export interface AgentChatOptions {
-  source: AgentChatSource
-  getContext?: (idempotencyKey: string) => string
+  retry?: AgentChatRetry
+  getContext?: (
+    idempotencyKey: string,
+  ) => readonly CreateAgentInputContentBlock[] | Promise<readonly CreateAgentInputContentBlock[]>
 }
 
 export type CreateAgentInputOptions = Parameters<typeof sdk.createAgentInput<true>>[0]
@@ -47,6 +49,7 @@ export interface AgentChatSessionOptions extends AgentChatScope {
   queryClient: QueryClient
   inputReconciliationDelayMs?: number
   traceInvalidationDelayMs?: number
+  retry?: AgentChatRetry
   transport?: AgentChatTransport
 }
 

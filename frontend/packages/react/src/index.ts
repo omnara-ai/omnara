@@ -9,7 +9,6 @@ export {
   type AgentChatScope,
   AgentChatSession,
   type AgentChatSessionOptions,
-  type AgentChatSource,
   type AgentChatStatus,
   type AgentChatTransport,
   type OmnaraMessageMetadata,
@@ -18,6 +17,7 @@ export {
   type UseAgentChatResult,
 } from './domains/agent-chat'
 export { agentEventsToMessages } from './domains/agent-chat-messages'
+export { AgentChatRetry } from './domains/agent-chat-transport'
 export type { ToolCallUpdateListener } from './domains/agent-chat-types'
 export { useAgentConfigTools } from './domains/agent-config-tools'
 export {

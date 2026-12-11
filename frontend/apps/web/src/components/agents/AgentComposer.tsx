@@ -166,9 +166,15 @@ function SelectedAttachment({
   )
 }
 
+export interface ComposerDraft {
+  operation?: 'attach' | 'send'
+  text: string
+  attachments: SelectedAgentAttachment[]
+}
+
 export function AgentComposer({
   chat,
-  textDraft,
+  draftState,
   model,
   onCancel,
   cancelPending,
@@ -179,11 +185,10 @@ export function AgentComposer({
   variant = 'page',
   askRef,
   textareaRef,
-  onBusyChange,
   onSent,
 }: {
   chat: UseAgentChatResult
-  textDraft?: readonly [string, (update: SetStateAction<string>) => void]
+  draftState?: readonly [ComposerDraft, (update: SetStateAction<ComposerDraft>) => void]
   model?: AgentConfigModel
   onCancel: () => Promise<void>
   cancelPending: boolean
@@ -194,15 +199,12 @@ export function AgentComposer({
   variant?: keyof typeof composerLayouts
   askRef?: Ref<Ask>
   textareaRef?: Ref<HTMLTextAreaElement>
-  onBusyChange?: (busy: boolean) => void
   onSent?: () => void
 }) {
   const { scrollToEnd } = useMessageScroller()
-  const localDraft = useState('')
-  const [text, setText] = textDraft ?? localDraft
-  const [attachments, setAttachments] = useState<SelectedAgentAttachment[]>([])
+  const localDraft = useState<ComposerDraft>({ text: '', attachments: [] })
+  const [{ text, attachments, operation }, setDraft] = draftState ?? localDraft
   const [attachmentError, setAttachmentError] = useState<string>()
-  const [operation, setOperation] = useState<'attach' | 'send' | null>(null)
   const busyRef = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
@@ -226,14 +228,13 @@ export function AgentComposer({
 
   function setBusy(next: typeof operation) {
     busyRef.current = next != null
-    setOperation(next)
-    onBusyChange?.(next != null)
+    setDraft((current) => ({ ...current, operation: next }))
   }
 
   function send(question?: string, clearSource?: () => void) {
     const draft = question ?? text
     const selected = question == null ? attachments : []
-    if (!ready || busyRef.current || !hasMessage(draft, selected)) return false
+    if (!canCompose || busyRef.current || !hasMessage(draft, selected)) return false
     void submit(draft, selected, question == null, clearSource)
     return true
   }
@@ -247,8 +248,7 @@ export function AgentComposer({
     setBusy('send')
     if (fromComposer) {
       setAttachmentError(undefined)
-      setText('')
-      setAttachments([])
+      setDraft((current) => ({ ...current, text: '', attachments: [] }))
     }
     try {
       scrollToEnd()
@@ -264,14 +264,16 @@ export function AgentComposer({
       clearSource?.()
     } catch {
       if (fromComposer) {
-        setText((current) => (current === '' ? draft : `${draft}\n${current}`))
-        setAttachments((current) => [...selected, ...current])
+        setDraft((current) => ({
+          text: current.text === '' ? draft : `${draft}\n${current.text}`,
+          attachments: selected,
+        }))
       } else if (clearSource == null && attachments.length === 0) {
-        setText((current) => current || draft)
+        setDraft((current) => ({ ...current, text: current.text || draft }))
       }
       return
     } finally {
-      setBusy(null)
+      setBusy(undefined)
     }
     onSent?.()
   }
@@ -279,7 +281,7 @@ export function AgentComposer({
   useImperativeHandle(askRef, () => send)
 
   async function addFiles(files: FileList | readonly File[] | null) {
-    if (files == null || files.length === 0 || model == null || busyRef.current) return
+    if (!acceptsFiles || files == null || files.length === 0 || busyRef.current) return
     const selectedFiles = Array.from(files)
     const selectionError = attachmentSelectionError(attachments, selectedFiles)
     if (selectionError !== undefined) {
@@ -293,16 +295,19 @@ export function AgentComposer({
       const selected = await Promise.all(
         selectedFiles.map((file) => selectAgentAttachment(file, model)),
       )
-      setAttachments((current) => [...current, ...selected])
+      setDraft((current) => ({ ...current, attachments: [...current.attachments, ...selected] }))
     } catch (error) {
       setAttachmentError(error instanceof Error ? error.message : 'Could not attach the file.')
     }
-    setBusy(null)
+    setBusy(undefined)
   }
 
   function removeAttachment(id: string) {
-    if (busyRef.current) return
-    setAttachments((current) => current.filter((attachment) => attachment.id !== id))
+    if (busy || busyRef.current) return
+    setDraft((current) => ({
+      ...current,
+      attachments: current.attachments.filter((attachment) => attachment.id !== id),
+    }))
   }
 
   function onFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -350,7 +355,8 @@ export function AgentComposer({
           disabled={!ready}
           readOnly={submitting}
           onChange={(event) => {
-            setText(event.target.value)
+            const text = event.target.value
+            setDraft((current) => ({ ...current, text }))
           }}
           onKeyDown={onKeyDown}
           onPaste={(event) => {

@@ -14,13 +14,14 @@ import { AgentConversation } from '@/components/agents/AgentConversation'
 import { AgentInputQueue } from '@/components/agents/AgentInputQueue'
 import { AgentInteractions } from '@/components/agents/AgentInteractions'
 import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
+import { webChatContext } from '@/components/agents/chat-context'
 import { Button } from '@/components/ui/button'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 
 import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
-import { useAssistantDraft } from './assistant-drafts'
+import { useAssistantDrafts } from './assistant-drafts'
 import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
 
@@ -48,11 +49,14 @@ export function AgentPanelChat({
   const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
   const sender = useRef<Ask | null>(null)
-  const draft = useAssistantDraft('chat')
-  const [composerBusy, setComposerBusy] = useState(false)
+  const { chat: draft, retry } = useAssistantDrafts()
+  const composerBusy = draft[0].operation != null
   const [pointer, setPointer] = useState<Pointer | null>(null)
   const page = useAssistantPage(getContext)
-  const chat = useAgentChat(scope, { source: 'web', getContext: page.context })
+  const chat = useAgentChat(scope, {
+    retry,
+    getContext: (key) => webChatContext(details.agent?.agent, page.context(key)),
+  })
   const config = useAgentConfig(orgID, projectID, details.agent?.agent.current_config_id)
   const interactions = useAgentInteractions(orgID, projectID, agentID)
   const cancel = useCancelAgent(orgID, projectID, agentID)
@@ -130,7 +134,7 @@ export function AgentPanelChat({
               />
               <AgentComposer
                 chat={chat}
-                textDraft={draft}
+                draftState={draft}
                 model={config.data?.model}
                 cancelPending={cancel.isPending}
                 cancelError={cancel.error}
@@ -141,7 +145,6 @@ export function AgentPanelChat({
                 variant="panel"
                 askRef={sender}
                 textareaRef={canAsk ? composerRef : null}
-                onBusyChange={setComposerBusy}
                 onSent={onSent}
               />
             </>

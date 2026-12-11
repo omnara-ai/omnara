@@ -13,6 +13,7 @@ import {
 } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createControlledPromise,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -21,15 +22,22 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense } from 'react'
-import { afterEach, vi } from 'vitest'
+import { afterEach, expect, vi } from 'vitest'
 
 import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { useActiveOrg } from '@/lib/use-active-org'
 import { Overview } from '@/routes/Overview'
 import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
-import { currentUser, currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
+import {
+  agentConfigModel,
+  currentUser,
+  currentUserOrg,
+  fakeId,
+  projectModelGrant,
+} from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
+import { waitForUI } from '@/test/secret-editor'
 
 import { AgentPanel } from './AgentPanel'
 import { AssistantPromptBar } from './AssistantPromptBar'
@@ -67,6 +75,7 @@ export async function mountPanel({
   const agentID = fakeId('agt')
   const agent = {
     id: agentID,
+    current_config_id: fakeId('acfg'),
     name: 'Omnara assistant',
     org_id: org.id,
     project_id: projectID,
@@ -123,6 +132,23 @@ export async function mountPanel({
   const api = fakeApi([
     {
       method: 'GET',
+      path: `${projectPath}/agent-configs/${agent.current_config_id}`,
+      respond: () =>
+        jsonResponse({
+          id: agent.current_config_id,
+          org_id: org.id,
+          project_id: projectID,
+          created_at: agent.created_at,
+          effective_definition_hash: 'hash',
+          model: agentConfigModel(),
+          compiled_definition: {
+            instruction: 'Help',
+            model: { configured_model_id: fakeId('mdl') },
+          },
+        }),
+    },
+    {
+      method: 'GET',
       path: `${projectPath}/model-grants`,
       respond: () => jsonResponse({ data: [projectModelGrant()], next_cursor: null }),
     },
@@ -157,6 +183,7 @@ export async function mountPanel({
       path: `${agentPath}/inputs`,
       respond: async () => {
         await delay.input
+        if (status.input === 503) return jsonResponse({ error: 'Response lost' }, 503)
         if (status.input === 409)
           return jsonResponse({ code: 'agent_backlog_full', error: 'Backlog full' }, 409)
         return jsonResponse(
@@ -370,6 +397,36 @@ export async function mountPanel({
     })
     await act(() => vi.dynamicImportSettled())
   }
+  async function holdMembershipUpdate(
+    action = () => {
+      button('Skip to dashboard').click()
+    },
+  ) {
+    const writes = () => api.requestsTo('PATCH', membershipPath)
+    const previousWrites = writes().length
+    const ack = createControlledPromise<undefined>()
+    delay.patch = ack
+    act(action)
+    await waitForUI(() => {
+      expect(writes()).toHaveLength(previousWrites + 1)
+    })
+    return async () => {
+      const reads = () =>
+        api.requestsTo('GET', membershipPath).length + api.requestsTo('GET', '/api/v1/me').length
+      const previous = reads()
+      const confirmation = createControlledPromise<undefined>()
+      delay.membership = confirmation
+      ack.resolve(undefined)
+      await waitForUI(() => {
+        expect(reads()).toBeGreaterThan(previous)
+      })
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+      return () => {
+        confirmation.resolve(undefined)
+      }
+    }
+  }
+
   const signInElsewhere = () => {
     signedIn = { ...user, user: { ...user.user, id: nextUserID } }
     membership = { ...connected, user_id: nextUserID }
@@ -397,6 +454,7 @@ export async function mountPanel({
     historyRequests: () => api.requestsTo('GET', historyPath),
     button,
     router,
+    holdMembershipUpdate,
     setConnected,
     signInElsewhere,
     status,

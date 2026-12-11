@@ -3,6 +3,7 @@ import { listCronTriggersQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, type QueryKey } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { AgentChatSession } from './agent-chat'
 import {
   acceptedInput,
   chatTransport,
@@ -21,7 +22,7 @@ import {
   userInputEvent,
   waitForSnapshot,
 } from './agent-chat-test-support'
-import { sourceHint } from './agent-chat-transport'
+import { AgentChatRetry } from './agent-chat-transport'
 import type { CreateAgentInputResult } from './agent-chat-types'
 import { agentInputBacklogQueryKey } from './agent-input-backlog'
 
@@ -257,28 +258,19 @@ describe('AgentChatSession input lifecycle', () => {
     session.disconnect()
   })
 
-  it('prepends the hidden source hint when one is given', async () => {
+  it('prepends hidden context blocks, preserving their order and metadata', async () => {
     const session = startSession()
     await connection(0)
-
-    await session.sendMessage({ text: 'Hello' }, 'conversation', () =>
-      Promise.resolve(sourceHint('cli')),
-    )
-
-    expect(transport.createAgentInput).toHaveBeenCalledWith(
-      expect.objectContaining({
-        body: {
-          content_blocks: [
-            {
-              type: 'text',
-              text: 'This message came from the Omnara CLI. Reply with normal assistant text unless explicitly asked to send a message through an integration.',
-              metadata: { omnara_hidden: 'true' },
-            },
-            { type: 'text', text: 'Hello' },
-          ],
-        },
-      }),
-    )
+    const context = [
+      { type: 'text', text: 'Source', metadata: { tag: 'origin' } },
+      { type: 'text', text: 'Scope' },
+    ] as const
+    await session.sendMessage({ text: 'Hello' }, 'conversation', () => context)
+    expect(transport.createAgentInput.mock.calls[0]?.[0].body.content_blocks).toEqual([
+      { type: 'text', text: 'Source', metadata: { tag: 'origin', omnara_hidden: 'true' } },
+      { type: 'text', text: 'Scope', metadata: { omnara_hidden: 'true' } },
+      { type: 'text', text: 'Hello' },
+    ])
     session.disconnect()
   })
 
@@ -555,32 +547,33 @@ describe('AgentChatSession input lifecycle', () => {
     },
   )
 
-  it('retries the exact hidden context after navigation and an ambiguous failure', async () => {
+  it('retries the original context after an ambiguous failure', async () => {
     vi.useFakeTimers()
     transport.createAgentInput.mockRejectedValueOnce(new Error('response lost'))
     const session = startSession([])
     await connection(0)
-    const originalHint = 'Dashboard context: org-one, project-one'
-    const firstHint = vi.fn().mockResolvedValue(originalHint)
-    const changedHint = vi.fn().mockResolvedValue('Dashboard context: org-two, project-two')
+    const original = { type: 'text' as const, text: 'Original context' }
+    const firstContext = vi.fn().mockResolvedValue([original])
+    const changedContext = vi.fn().mockResolvedValue([])
     try {
       const rejected = expect(
-        session.sendMessage({ text: 'Create it here' }, 'conversation', firstHint),
+        session.sendMessage({ text: 'Create it here' }, 'conversation', firstContext),
       ).rejects.toThrow('response lost')
       await vi.advanceTimersByTimeAsync(1)
       await rejected
-      await session.sendMessage({ text: 'Create it here' }, 'conversation', changedHint)
-      expect(changedHint).not.toHaveBeenCalled()
+      original.text = 'Edited after submission'
+      await session.sendMessage({ text: 'Create it here' }, 'conversation', changedContext)
+      expect(changedContext).not.toHaveBeenCalled()
       expect(sentIdempotencyKey(1)).toBe(sentIdempotencyKey(0))
       const first = transport.createAgentInput.mock.calls[0]?.[0]
       const second = transport.createAgentInput.mock.calls[1]?.[0]
       expect(second?.body).toEqual(first?.body)
       expect(second?.body.content_blocks[0]).toEqual({
         type: 'text',
-        text: originalHint,
+        text: 'Original context',
         metadata: { omnara_hidden: 'true' },
       })
-      expect(read(session).messages.flatMap(messageText)).not.toContain(originalHint)
+      expect(read(session).messages.flatMap(messageText)).not.toContain('Original context')
     } finally {
       session.disconnect()
       vi.useRealTimers()
@@ -600,11 +593,11 @@ describe('AgentChatSession input lifecycle', () => {
     session.start(0)
     const unsubscribe = session.subscribe(() => undefined)
     await connection(0)
-    const originalHint = vi.fn().mockResolvedValue('Original page context')
-    const changedHint = vi.fn().mockResolvedValue('Different page context')
+    const firstContext = vi.fn().mockResolvedValue([])
+    const changedContext = vi.fn().mockResolvedValue([{ type: 'text', text: 'New context' }])
     try {
       const rejected = expect(
-        session.sendMessage({ text: 'Keep this draft' }, 'conversation', originalHint),
+        session.sendMessage({ text: 'Keep this draft' }, 'conversation', firstContext),
       ).rejects.toThrow('response lost')
       const closing = session.localTurnInputKey([], false)
       await vi.advanceTimersByTimeAsync(0)
@@ -619,8 +612,8 @@ describe('AgentChatSession input lifecycle', () => {
       expect(read(session).error?.message).toBe('response lost')
 
       const stop = session.subscribe(() => undefined)
-      await session.sendMessage({ text: 'Keep this draft' }, 'conversation', changedHint)
-      expect(changedHint).not.toHaveBeenCalled()
+      await session.sendMessage({ text: 'Keep this draft' }, 'conversation', changedContext)
+      expect(changedContext).not.toHaveBeenCalled()
       expect(sentIdempotencyKey(1)).toBe(sentIdempotencyKey(0))
       expect(transport.createAgentInput.mock.calls[1]?.[0].body).toEqual(
         transport.createAgentInput.mock.calls[0]?.[0].body,
@@ -707,36 +700,58 @@ describe('AgentChatSession input lifecycle', () => {
     }
   })
 
-  it('resolves a send whose echo landed before its response failed, without an error', async () => {
-    let rejectSend!: (reason: Error) => void
-    transport.createAgentInput.mockImplementation(
-      () => new Promise((_resolve, reject) => (rejectSend = reject)),
-    )
-    const session = startSession()
-    const stream = await connection(0)
-
-    const send = session.sendMessage({ text: 'Hello' })
-    const closing = session.localTurnInputKey([], false)
-    const key = sentIdempotencyKey()
-    stream.push({
-      event: 'agent_input',
-      data: userInputEvent({ input_idempotency_key: key }),
-    })
-    await waitForSnapshot(session, (state) => state.messages.some((m) => m.id === 'input-event'))
-
-    rejectSend(new Error('response lost'))
-    await expect(send).resolves.toBeUndefined()
-    await expect(closing).resolves.toBe(key)
-    const settled = read(session)
-    expect(settled.error).toBeUndefined()
-    expect(settled.status).not.toBe('error')
-    expect(settled.messages.filter((message) => message.role === 'user')).toHaveLength(1)
-    session.disconnect()
-  })
+  it.each(['current stream', 'replacement stream', 'replacement backlog'])(
+    'accepts a send confirmed by the %s before the response is lost',
+    async (source) => {
+      const options = {
+        ...scope,
+        client: client(),
+        queryClient: new QueryClient(),
+        transport,
+        retry: new AgentChatRetry(),
+        inputReconciliationDelayMs: 1,
+      }
+      let rejectSend!: (error: Error) => void
+      transport.createAgentInput.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (rejectSend = reject)),
+      )
+      const original = new AgentChatSession(options)
+      const send = original.sendMessage({ text: 'Hello' })
+      const closing = original.localTurnInputKey([], false)
+      const key = sentIdempotencyKey()
+      const receiver = source === 'current stream' ? original : new AgentChatSession(options)
+      receiver.start(0)
+      const stop = receiver.subscribe(() => undefined)
+      try {
+        if (source === 'replacement backlog') {
+          receiver.confirmBacklogInputs([
+            { ...acceptedInput('input-1', 'Hello').data.agent_input, input_idempotency_key: key },
+          ])
+        } else {
+          const stream = await connection(0)
+          stream.push({
+            event: 'agent_input',
+            data: userInputEvent({ input_idempotency_key: key }),
+          })
+          const settled = await waitForSnapshot(receiver, (state) =>
+            state.messages.some((m) => m.id === 'input-event'),
+          )
+          expect(settled.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+        }
+        rejectSend(new Error('response lost'))
+        await expect(send).resolves.toBeUndefined()
+        await expect(closing).resolves.toBe(key)
+        expect(original.getData().localInputs).toEqual([])
+        expect(read(original).error).toBeUndefined()
+      } finally {
+        stop()
+      }
+    },
+  )
 
   it('clears a send error when its durable echo arrives after the confirmation grace', async () => {
     vi.useFakeTimers()
-    transport.createAgentInput.mockRejectedValue(new Error('response lost'))
+    transport.createAgentInput.mockRejectedValueOnce(new Error('response lost'))
     const session = startSession()
     const stream = await connection(0)
 
@@ -756,6 +771,8 @@ describe('AgentChatSession input lifecycle', () => {
 
       expect(recovered.status).not.toBe('error')
       expect(recovered.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+      await session.sendMessage({ text: 'Hello' })
+      expect(sentIdempotencyKey(1)).not.toBe(key)
     } finally {
       session.disconnect()
       vi.useRealTimers()

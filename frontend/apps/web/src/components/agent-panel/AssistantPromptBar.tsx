@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input'
 import { isImeComposing } from '@/lib/ime-composition'
 import { cn } from '@/lib/utils'
 
-import { useAssistantDraft } from './assistant-drafts'
+import { useAssistantDrafts } from './assistant-drafts'
 import { assistantShortcut } from './useAssistantShortcut'
 
 const suggestions = [
@@ -73,7 +73,7 @@ export function AssistantPromptBar() {
 function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean }) {
   const { open, prepare, send, setOverviewLauncher } = launch
   const input = useRef<HTMLInputElement>(null)
-  const [draft, setDraft] = useAssistantDraft('prompt')
+  const [draft, setDraft] = useAssistantDrafts().prompt
 
   return (
     <>

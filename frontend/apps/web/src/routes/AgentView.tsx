@@ -26,6 +26,7 @@ import {
   sidebarToggleActiveClass,
 } from '@/components/agents/AgentSidebar'
 import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
+import { webChatContext } from '@/components/agents/chat-context'
 import { hasPendingMcpBuilderOAuthOutcome } from '@/components/agents/pendingMcpBuilderOAuth'
 import { PillTabs } from '@/components/agents/PillTabs'
 import { AgentTraces } from '@/components/agents/traces/AgentTraces'
@@ -126,7 +127,7 @@ export function AgentView() {
   const agentId = params.agentId ?? ''
   const chat = useAgentChat(
     { orgID: activeOrg.id, projectID: projectId, agentID: agentId },
-    { source: 'web' },
+    { getContext: () => webChatContext(agent) },
   )
   const { data } = useAgent(activeOrg.id, projectId, agentId, {
     refetchInterval: (detail) =>

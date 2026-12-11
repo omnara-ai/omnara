@@ -1,10 +1,14 @@
+import { AgentChatRetry } from '@omnara/react'
 import { functionalUpdate } from '@tanstack/react-router'
 import { createContext, type SetStateAction, use, useState } from 'react'
+
+import type { ComposerDraft } from '../agents/AgentComposer'
 
 type Selection = string | null | undefined
 
 function emptyDrafts(agentID: Selection) {
-  return { owner: { agentID }, prompt: '', chat: '' }
+  const chat: ComposerDraft = { text: '', attachments: [] }
+  return { owner: { agentID, retry: new AgentChatRetry() }, prompt: '', chat }
 }
 
 export const DraftContext = createContext<ReturnType<typeof useDrafts> | null>(null)
@@ -15,18 +19,20 @@ export function useDrafts(agentID: Selection) {
   return { drafts, setDrafts }
 }
 
-export function useAssistantDraft(field: 'prompt' | 'chat') {
+export function useAssistantDrafts() {
   const context = use(DraftContext)
   if (!context) throw new Error('Missing assistant drafts')
   const { drafts, setDrafts } = context
-  return [
-    drafts[field],
-    (update: SetStateAction<string>) => {
-      setDrafts((current) => {
-        if (current.owner !== drafts.owner) return current
-        const text = functionalUpdate(update, current[field])
-        return { ...current, [field]: text }
-      })
-    },
-  ] as const
+  function fieldState<Field extends 'prompt' | 'chat'>(field: Field) {
+    return [
+      drafts[field],
+      (update: SetStateAction<(typeof drafts)[Field]>) => {
+        setDrafts((current) => {
+          if (current.owner !== drafts.owner) return current
+          return { ...current, [field]: functionalUpdate(update, current[field]) }
+        })
+      },
+    ] as const
+  }
+  return { prompt: fieldState('prompt'), chat: fieldState('chat'), retry: drafts.owner.retry }
 }
