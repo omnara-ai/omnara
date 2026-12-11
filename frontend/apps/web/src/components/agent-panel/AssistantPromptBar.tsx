@@ -141,12 +141,12 @@ function PromptForm({
 
 function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
   return (
-    <div className="mx-auto grid w-full max-w-xs grid-cols-2 gap-3">
+    <div className="grid grid-cols-2 gap-3">
       {suggestions.map(({ label, icon, prompt }) => (
         <button
           key={label}
           type="button"
-          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-square flex-col items-center justify-center gap-3 rounded-lg border p-3 text-center text-balance"
+          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-[9/4] min-h-24 w-full flex-col items-center justify-center gap-3 rounded-lg border p-3 text-center text-balance"
           onClick={() => {
             const field = input.current
             if (field == null) return
