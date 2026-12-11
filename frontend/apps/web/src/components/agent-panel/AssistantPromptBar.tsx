@@ -1,4 +1,4 @@
-import { type RefObject, use, useId, useRef } from 'react'
+import { use, useId, useRef, useState } from 'react'
 
 import {
   type AssistantLaunch,
@@ -44,7 +44,6 @@ const suggestions = [
 
 export function AssistantPromptBar() {
   const launch = use(AssistantLaunchContext)
-  const input = useRef<HTMLInputElement>(null)
   const assistant = launch?.membership?.assistant
   if (launch == null || assistant == null) return null
   const welcome = launch.welcome.shown === true
@@ -63,76 +62,83 @@ export function AssistantPromptBar() {
         {welcome && (
           <h1 className="type-title text-center text-balance">What would you like to build?</h1>
         )}
-        <PromptForm key={assistant.agent_id} launch={launch} input={input} centered={welcome} />
-        {welcome && <Suggestions input={input} />}
+        <Prompt key={assistant.agent_id} launch={launch} welcome={welcome} />
         {welcome && <SkipWelcome welcome={launch.welcome} />}
       </div>
     </div>
   )
 }
 
-function PromptForm({
-  launch,
-  input,
-  centered,
-}: {
-  launch: AssistantLaunch
-  input: RefObject<HTMLInputElement | null>
-  centered: boolean
-}) {
+function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean }) {
   const { open, prepare, send, setOverviewLauncher } = launch
+  const input = useRef<HTMLInputElement>(null)
+  const [draft, setDraft] = useState('')
 
   return (
-    <form
-      ref={setOverviewLauncher}
-      className={cn(
-        'bg-card text-card-foreground ring-ring/55 rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2',
-        !centered &&
-          'absolute inset-x-0 bottom-4 z-20 mx-auto w-[min(42rem,calc(100%-2rem))] sm:w-[min(42rem,calc(100%-3rem))]',
-      )}
-      onSubmit={(event) => {
-        event.preventDefault()
-        const form = event.currentTarget
-        const field = input.current
-        if (field == null) return
-        const text = field.value
-        const clearSent = () => {
-          if (field.value === text) form.reset()
-        }
-        if (send?.(text, clearSent) === true) open(field)
-      }}
-    >
-      <div data-floating-content className="flex items-center gap-1">
-        <Input
-          ref={input}
-          variant="embedded"
-          name="message"
-          aria-label="Ask Omnara assistant"
-          aria-keyshortcuts={assistantShortcut}
-          placeholder="Ask Omnara assistant…"
-          autoComplete="off"
-          enterKeyHint="send"
-          className="flex-1 pr-1 pl-4"
-          onFocus={prepare}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault()
+    <>
+      <form
+        ref={setOverviewLauncher}
+        className={cn(
+          'bg-card text-card-foreground ring-ring/55 rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2',
+          !welcome &&
+            'absolute inset-x-0 bottom-4 z-20 mx-auto w-[min(42rem,calc(100%-2rem))] sm:w-[min(42rem,calc(100%-3rem))]',
+        )}
+        onSubmit={(event) => {
+          event.preventDefault()
+          const field = input.current
+          if (field == null) return
+          const text = draft
+          const clearSent = () => {
+            setDraft((current) => (current === text ? '' : current))
+          }
+          if (send?.(text, clearSent) === true) open(field)
+        }}
+      >
+        <div data-floating-content className="flex items-center gap-1">
+          <Input
+            ref={input}
+            variant="embedded"
+            name="message"
+            aria-label="Ask Omnara assistant"
+            aria-keyshortcuts={assistantShortcut}
+            placeholder="Ask Omnara assistant…"
+            autoComplete="off"
+            enterKeyHint="send"
+            className="flex-1 pr-1 pl-4"
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value)
+            }}
+            onFocus={prepare}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault()
+            }}
+          />
+          <Button
+            type="submit"
+            size="icon"
+            className="rounded-full"
+            aria-label="Send message"
+            title="Send message"
+            disabled={send == null || draft.trim() === ''}
+            icon={<ArrowUp className="size-4.5 stroke-2" />}
+          />
+        </div>
+      </form>
+      {welcome && (
+        <Suggestions
+          onSelect={(prompt) => {
+            setDraft(prompt)
+            input.current?.focus()
+            input.current?.setSelectionRange(prompt.length, prompt.length)
           }}
         />
-        <Button
-          type="submit"
-          size="icon"
-          className="rounded-full"
-          aria-label="Send message"
-          title="Send message"
-          disabled={send == null}
-          icon={<ArrowUp className="size-4.5 stroke-2" />}
-        />
-      </div>
-    </form>
+      )}
+    </>
   )
 }
 
-function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
+function Suggestions({ onSelect }: { onSelect: (prompt: string) => void }) {
   const id = useId()
   return (
     <div className="mx-auto grid w-full max-w-xl grid-cols-2 gap-3">
@@ -144,11 +150,7 @@ function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
           aria-describedby={`${id}-${index}`}
           className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-[9/4] w-full flex-col items-center justify-center gap-3 self-stretch rounded-lg border p-3 text-center text-balance"
           onClick={() => {
-            const field = input.current
-            if (field == null) return
-            field.value = prompt
-            field.focus()
-            field.setSelectionRange(prompt.length, prompt.length)
+            onSelect(prompt)
           }}
         >
           {icon}

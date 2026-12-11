@@ -360,10 +360,23 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
     history: { inputKind: 'config_change', hasOlder: false },
   })
   const { field, form, send } = overviewPrompt()
-  fill(field, 'Overview question')
-  await waitForUI(() => {
-    expect(send.disabled).toBe(false)
+  act(() => {
+    field.focus()
   })
+  await waitForUI(() => {
+    expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
+  })
+  expect(send.disabled).toBe(true)
+  fill(field, '  ')
+  expect(send.disabled).toBe(true)
+  act(() => {
+    button('Build a Slack bot').click()
+  })
+  expect(send.disabled).toBe(false)
+  fill(field, '')
+  expect(send.disabled).toBe(true)
+  fill(field, 'Overview question')
+  expect(send.disabled).toBe(false)
   act(() => {
     pressShortcut()
   })
