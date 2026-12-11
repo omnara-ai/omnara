@@ -1,5 +1,5 @@
 const duration = 180
-const crossfade = 0.75
+const handoff = 0.5
 
 function px(value: number) {
   return `${String(value)}px`
@@ -8,6 +8,15 @@ function px(value: number) {
 function placed(box: DOMRect, layout: DOMRect) {
   const offset = `translate(${String(box.left - layout.left)}px, ${String(box.top - layout.top)}px)`
   return `${offset} scale(${String(box.width / layout.width)}, ${String(box.height / layout.height)})`
+}
+
+function between(from: DOMRect, to: DOMRect, progress: number) {
+  return new DOMRect(
+    from.x + (to.x - from.x) * progress,
+    from.y + (to.y - from.y) * progress,
+    from.width + (to.width - from.width) * progress,
+    from.height + (to.height - from.height) * progress,
+  )
 }
 
 function fitInside(box: DOMRect, container: DOMRect) {
@@ -36,41 +45,33 @@ function morphAnimations(
   start: DOMRect,
   home: DOMRect,
 ) {
-  const frame = expanded.getBoundingClientRect()
-  const collapsedFrame = collapsed.getBoundingClientRect()
   const timing = {
     duration,
     easing: 'ease-in-out',
     direction: expanding ? 'reverse' : 'normal',
     fill: 'both',
   } as const
-  function surface(element: HTMLElement, from: Keyframe, to: Keyframe, fromOpacity: 0 | 1) {
-    const common = { transformOrigin: '0 0', visibility: 'visible' }
+  const meet = between(fitInside(home, start), home, handoff)
+  const common = { transformOrigin: '0 0', visibility: 'visible' }
+  const from = { ...common, borderRadius: cornerRadius(expanded, start) }
+  const to = { ...common, borderRadius: cornerRadius(collapsed, home) }
+  function surface(element: HTMLElement, fromOpacity: 0 | 1) {
+    const frame = element.getBoundingClientRect()
     return element.animate(
       [
-        { ...common, ...from, opacity: fromOpacity },
-        { opacity: fromOpacity, offset: crossfade },
-        { ...common, ...to, opacity: 1 - fromOpacity },
+        { ...from, transform: placed(start, frame), opacity: fromOpacity },
+        { transform: placed(meet, frame), borderRadius: to.borderRadius, offset: handoff },
+        { opacity: fromOpacity, offset: handoff, easing: 'ease-in' },
+        { ...to, transform: placed(home, frame), opacity: 1 - fromOpacity },
       ],
       timing,
     )
   }
-  const effects = [
-    surface(
-      expanded,
-      { transform: placed(start, frame), borderRadius: cornerRadius(expanded, start) },
-      { transform: placed(home, frame), borderRadius: cornerRadius(collapsed, home) },
-      1,
-    ),
-    surface(
-      collapsed,
-      { transform: placed(fitInside(collapsedFrame, start), collapsedFrame) },
-      { transform: placed(home, collapsedFrame) },
-      0,
-    ),
-  ]
+  const effects = [surface(expanded, 1), surface(collapsed, 0)]
   const content = expanded.querySelector('[data-floating-content]')
-  if (content) effects.push(content.animate({ opacity: [1, 0, 0] }, timing))
+  if (content) {
+    effects.push(content.animate({ opacity: [1, 0, 0], offset: [0, handoff, 1] }, timing))
+  }
   return effects
 }
 
