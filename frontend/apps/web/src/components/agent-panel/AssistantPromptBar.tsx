@@ -5,7 +5,7 @@ import {
   AssistantLaunchContext,
 } from '@/components/agent-panel/assistant-launch-context'
 import { BrandMark } from '@/components/brand/OmnaraMark'
-import { ArrowUp, Sparkles } from '@/components/icons'
+import { ArrowUp } from '@/components/icons'
 import { IntegrationIcon } from '@/components/integrations/IntegrationIcon'
 import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { Button } from '@/components/ui/button'
@@ -106,7 +106,7 @@ function PromptForm({
           aria-label="Open assistant"
           aria-keyshortcuts={assistantShortcut}
           title="Open assistant"
-          icon={<Sparkles className="text-primary size-5" />}
+          icon={<BrandMark className="size-5" />}
           onClick={(event) => {
             open(event.currentTarget)
           }}
