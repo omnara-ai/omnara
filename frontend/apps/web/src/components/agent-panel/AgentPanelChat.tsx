@@ -20,6 +20,7 @@ import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
+import { useAssistantDraft } from './assistant-drafts'
 import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
 
@@ -47,6 +48,7 @@ export function AgentPanelChat({
   const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
   const sender = useRef<Ask | null>(null)
+  const draft = useAssistantDraft('chat')
   const [composerBusy, setComposerBusy] = useState(false)
   const [pointer, setPointer] = useState<Pointer | null>(null)
   const page = useAssistantPage(getContext)
@@ -128,6 +130,7 @@ export function AgentPanelChat({
               />
               <AgentComposer
                 chat={chat}
+                textDraft={draft}
                 model={config.data?.model}
                 cancelPending={cancel.isPending}
                 cancelError={cancel.error}

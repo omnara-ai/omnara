@@ -22,6 +22,7 @@ import { cn } from '@/lib/utils'
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { AgentPanelHeader } from './AgentPanelHeader'
+import { DraftContext, useDrafts } from './assistant-drafts'
 import { AssistantLaunchContext, useOverviewPrompt, useWelcome } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { ResizeHandles } from './ResizeHandles'
@@ -64,10 +65,12 @@ function useOwnMembership(orgID: string) {
       active = false
     }
   }, [otherUser, recheck])
-  const { data: readable } = useReadableAssistantData(query)
+  const { data: readable, accessLost } = useReadableAssistantData(query)
   const identified = identity != null && otherUser == null
   return {
     userID: me.user.id,
+    draftOwner:
+      !identified || accessLost ? null : readable && (readable.assistant?.agent_id ?? null),
     membership: identified ? readable : undefined,
     pending:
       query.isPending ||
@@ -84,7 +87,22 @@ interface PanelProps {
 
 export function AgentPanel(props: PanelProps) {
   const session = useOwnMembership(props.org.id)
-  return <Panel key={session.userID} {...props} session={session} />
+  return (
+    <AssistantDrafts key={session.userID} agentID={session.draftOwner}>
+      <Panel {...props} session={session} />
+    </AssistantDrafts>
+  )
+}
+
+function AssistantDrafts({
+  agentID,
+  children,
+}: {
+  agentID: string | null | undefined
+  children: ReactNode
+}) {
+  const drafts = useDrafts(agentID)
+  return <DraftContext value={drafts}>{children}</DraftContext>
 }
 
 function Panel({

@@ -151,11 +151,14 @@ function InlineNewSecretFields({
 
   return (
     <Field>
-      {/* A heading, not a <label>: it names the group of inputs below rather than one control. */}
       <span id={headingId} className="type-label">
         {label}
       </span>
-      <div role="group" aria-labelledby={headingId} className="grid gap-3 rounded-md border p-3">
+      <fieldset
+        aria-labelledby={headingId}
+        disabled={createSecret.isPending}
+        className="grid min-w-0 gap-3 rounded-md border p-3"
+      >
         <div
           className={kind === 'generic' ? 'grid gap-3 @lg/credentials:grid-cols-2' : 'grid gap-3'}
         >
@@ -213,7 +216,7 @@ function InlineNewSecretFields({
             <Button
               type="button"
               size="sm"
-              disabled={createSecret.isPending || !valid}
+              disabled={!valid}
               loading={createSecret.isPending}
               onClick={submit}
             >
@@ -221,7 +224,7 @@ function InlineNewSecretFields({
             </Button>
           </div>
         </div>
-      </div>
+      </fieldset>
     </Field>
   )
 }

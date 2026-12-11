@@ -5,6 +5,7 @@ import {
   type ChangeEvent,
   type KeyboardEvent,
   type Ref,
+  type SetStateAction,
   type SyntheticEvent,
   useImperativeHandle,
   useRef,
@@ -65,6 +66,10 @@ function attachmentSelectionError(
   return totalBytes > maxTotalAttachmentBytes
     ? 'Attachments exceed the 24 MB combined limit.'
     : undefined
+}
+
+function hasMessage(text: string, attachments: readonly SelectedAgentAttachment[]) {
+  return text.trim() !== '' || attachments.length > 0
 }
 
 function composerPlaceholder(
@@ -163,6 +168,7 @@ function SelectedAttachment({
 
 export function AgentComposer({
   chat,
+  textDraft,
   model,
   onCancel,
   cancelPending,
@@ -177,6 +183,7 @@ export function AgentComposer({
   onSent,
 }: {
   chat: UseAgentChatResult
+  textDraft?: readonly [string, (update: SetStateAction<string>) => void]
   model?: AgentConfigModel
   onCancel: () => Promise<void>
   cancelPending: boolean
@@ -191,7 +198,8 @@ export function AgentComposer({
   onSent?: () => void
 }) {
   const { scrollToEnd } = useMessageScroller()
-  const [text, setText] = useState('')
+  const localDraft = useState('')
+  const [text, setText] = textDraft ?? localDraft
   const [attachments, setAttachments] = useState<SelectedAgentAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState<string>()
   const [operation, setOperation] = useState<'attach' | 'send' | null>(null)
@@ -199,12 +207,13 @@ export function AgentComposer({
   const inputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const working = chat.isWorking
-  const ready = !disabled && canOperate && chat.historyStatus === 'success'
+  const canControl = !disabled && canOperate
+  const ready = canControl && chat.historyStatus === 'success'
   const busy = operation != null
   const submitting = operation === 'send'
   const canCompose = ready && !busy
   const acceptsFiles = canCompose && !hidden && model != null
-  const canSend = canCompose && (text.trim() !== '' || attachments.length > 0)
+  const canSend = canCompose && hasMessage(text, attachments)
   const panel = variant === 'panel'
   const layout = composerLayouts[variant]
   const dragging = useFileDrop(
@@ -224,7 +233,7 @@ export function AgentComposer({
   function send(question?: string, clearSource?: () => void) {
     const draft = question ?? text
     const selected = question == null ? attachments : []
-    if (!ready || busyRef.current || (draft.trim() === '' && selected.length === 0)) return false
+    if (!ready || busyRef.current || !hasMessage(draft, selected)) return false
     void submit(draft, selected, question == null, clearSource)
     return true
   }
@@ -384,7 +393,7 @@ export function AgentComposer({
                 size="sm"
                 className={layout.stop}
                 aria-label="Stop agent"
-                disabled={disabled || !canOperate || cancelPending}
+                disabled={!canControl || cancelPending}
                 loading={cancelPending}
                 icon={<Square className="size-3 fill-current" />}
                 onClick={() => void onCancel().catch(() => undefined)}
