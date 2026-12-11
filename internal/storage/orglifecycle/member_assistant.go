@@ -130,12 +130,12 @@ func (s *Service) UpdateCurrentOrgMembership(ctx context.Context, input UpdateCu
 		}
 	}
 	if input.DismissWelcome {
-		if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, input.Principal); err != nil {
-			return err
-		}
 		if err := dbsqlc.New(tx).DismissMemberWelcome(ctx, dbsqlc.DismissMemberWelcomeParams{
 			OrgID: input.OrgID, UserID: input.Principal.ID,
 		}); err != nil {
+			return err
+		}
+		if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, input.Principal); err != nil {
 			return err
 		}
 	}

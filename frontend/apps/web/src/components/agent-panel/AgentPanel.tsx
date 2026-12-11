@@ -54,10 +54,14 @@ function useOwnMembership(orgID: string) {
     [refetchUser, refetchMembership],
   )
   useEffect(() => {
-    if (otherUser != null)
-      void recheck().then(() => {
-        setSettled(otherUser)
-      })
+    if (otherUser == null) return
+    let active = true
+    void recheck().then(() => {
+      if (active) setSettled(otherUser)
+    })
+    return () => {
+      active = false
+    }
   }, [otherUser, recheck])
   const { data: readable } = useReadableAssistantData(query)
   const identified = identity != null && otherUser == null

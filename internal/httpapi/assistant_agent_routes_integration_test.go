@@ -94,7 +94,7 @@ func TestCreateAssistantAgentAndReplay(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"org_id": p.OrgID, "user_id": p.AdminUserID, "role": "owner", "created_at": empty["created_at"],
-		"assistant": nil, "assistant_setup_pending": false,
+		"assistant": nil, "assistant_setup_pending": false, "welcome_pending": true,
 	}, empty)
 	before := assistantCounts(t, pool)
 	var wg sync.WaitGroup

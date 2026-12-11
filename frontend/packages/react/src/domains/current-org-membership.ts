@@ -30,9 +30,19 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
     sdk.updateCurrentOrgMembership,
     { orgID },
     {
-      onSuccess: (membership) => {
-        const queryKey = getCurrentOrgMembershipQueryKey({ client, path: { orgID } })
-        cache.setQueryData(queryKey, membership)
+      onSuccess: (membership, patch) => {
+        const { queryKey } = getCurrentOrgMembershipOptions({ client, path: { orgID } })
+        cache.setQueryData(queryKey, (current) => {
+          if (current?.user_id !== membership.user_id) return undefined
+          return {
+            ...current,
+            ...(patch.welcome_pending === false && { welcome_pending: false }),
+            ...(patch.assistant_agent_id !== undefined && {
+              assistant: membership.assistant,
+              assistant_setup_pending: membership.assistant_setup_pending,
+            }),
+          }
+        })
         return cache.invalidateQueries({ queryKey })
       },
     },
