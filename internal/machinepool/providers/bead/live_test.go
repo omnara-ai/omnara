@@ -109,15 +109,7 @@ func TestBeadProviderLiveSmoke(t *testing.T) {
 	require.Equal(t, "pause", detail.Lifecycle.OnTimeout)
 	require.True(t, detail.Lifecycle.AutoResume)
 	t.Logf("live sandbox %s has a 24-hour deadline with auto-pause and auto-resume", created)
-	processes, err := liveAPI.ListProcesses(ctx, target)
-	require.NoError(t, err)
-	daemons := 0
-	for _, current := range processes {
-		if current.Tag == daemonProcessTag {
-			daemons++
-		}
-	}
-	require.Equal(t, 1, daemons, "processes = %+v", processes)
+	launcherPID := waitForSingleLiveLauncher(t, ctx, rest, target)
 	inspected, found, err := machineProvider.InspectMachine(ctx, installationID, machineID, provisioning, "")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -160,15 +152,7 @@ func TestBeadProviderLiveSmoke(t *testing.T) {
 	target, found, err = liveAPI.GetSandbox(ctx, created)
 	require.NoError(t, err)
 	require.True(t, found)
-	processes, err = liveAPI.ListProcesses(ctx, target)
-	require.NoError(t, err)
-	daemons = 0
-	for _, current := range processes {
-		if current.Tag == daemonProcessTag {
-			daemons++
-		}
-	}
-	require.Equal(t, 1, daemons, "daemon must remain present after pause/resume")
+	require.Equal(t, launcherPID, waitForSingleLiveLauncher(t, ctx, rest, target), "launcher must survive pause/resume")
 
 	require.Error(t, machineProvider.DeleteMachine(ctx, uuid.New(), machineID, provisioning, created))
 	require.Eventually(t, func() bool {
@@ -179,6 +163,34 @@ func TestBeadProviderLiveSmoke(t *testing.T) {
 		return err == nil && observation.State == providers.RuntimeStateTerminated
 	}, time.Minute, time.Second)
 	require.NoError(t, machineProvider.DeleteMachine(ctx, installationID, machineID, provisioning, created))
+}
+
+func waitForSingleLiveLauncher(t *testing.T, ctx context.Context, rest *restClient, target sandbox) uint32 {
+	t.Helper()
+	commandURL, err := target.commandURL("/process.Process/List")
+	require.NoError(t, err)
+	var pid uint32
+	require.Eventually(t, func() bool {
+		var result struct {
+			Processes []struct {
+				Tag string `json:"tag"`
+				PID uint32 `json:"pid"`
+			} `json:"processes"`
+		}
+		_, err := doJSON(ctx, rest.httpClient, http.MethodPost, commandURL, envdHeaders(target), struct{}{}, &result)
+		if err != nil {
+			return false
+		}
+		var count int
+		for _, process := range result.Processes {
+			if strings.HasPrefix(process.Tag, daemonProcessTag+"-") {
+				count++
+				pid = process.PID
+			}
+		}
+		return count == 1 && pid != 0
+	}, 10*time.Second, 100*time.Millisecond, "exactly one launcher remains active")
+	return pid
 }
 
 type liveTestAPI struct {

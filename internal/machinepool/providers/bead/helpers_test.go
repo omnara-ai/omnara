@@ -20,12 +20,10 @@ type fakeAPI struct {
 	hide               bool
 	findErr            error
 
-	starts        []startProcessRequest
-	startErr      error
-	startUnlisted bool
-	tags          map[string][]string
-	deleted       []string
-	deleteErr     error
+	starts    []startProcessRequest
+	startErr  error
+	deleted   []string
+	deleteErr error
 }
 
 func (f *fakeAPI) CreateSandbox(_ context.Context, key string, request createSandboxRequest) (string, error) {
@@ -96,23 +94,8 @@ func (f *fakeAPI) DeleteSandbox(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeAPI) ListProcesses(_ context.Context, target sandbox) ([]process, error) {
-	var processes []process
-	for _, tag := range f.tags[target.SandboxID] {
-		processes = append(processes, process{Tag: tag})
-	}
-	return processes, nil
-}
-
-func (f *fakeAPI) StartProcess(_ context.Context, target sandbox, request startProcessRequest) error {
+func (f *fakeAPI) StartProcess(_ context.Context, _ sandbox, request startProcessRequest) error {
 	f.starts = append(f.starts, request)
-	if f.startUnlisted {
-		return f.startErr
-	}
-	if f.tags == nil {
-		f.tags = map[string][]string{}
-	}
-	f.tags[target.SandboxID] = append(f.tags[target.SandboxID], request.Tag)
 	return f.startErr
 }
 

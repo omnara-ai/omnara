@@ -3,6 +3,7 @@ package bead
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -37,6 +38,10 @@ func connectFrame(flags byte, payload string) []byte {
 	frame[0] = flags
 	binary.BigEndian.PutUint32(frame[1:], uint32(len(payload)))
 	return append(frame, payload...)
+}
+
+func commandOutputFrame(output string) []byte {
+	return connectFrame(0, `{"event":{"data":{"stdout":"`+base64.StdEncoding.EncodeToString([]byte(output))+`"}}}`)
 }
 
 func TestRESTClientUsesBeadEndpoints(t *testing.T) {
@@ -78,15 +83,13 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		case "DELETE api.bead.test/sandboxes/sbx1":
 			w.WriteHeader(http.StatusNoContent)
-		case "POST 49983-sbx1.bead.run/process.Process/List":
-			_, _ = w.Write([]byte(`{"processes":[{"pid":7,"tag":"omnara-daemon","config":{"cmd":"/bin/sh"}}]}`))
 		case "POST 49983-sbx1.bead.run/process.Process/Start":
 			assert.Equal(t, "application/connect+json", r.Header.Get("Content-Type"))
 			raw, err := io.ReadAll(r.Body)
 			assert.NoError(t, err)
 			assert.Equal(t, uint32(len(raw)-5), binary.BigEndian.Uint32(raw[1:5]))
 			assert.NoError(t, json.Unmarshal(raw[5:], &startBody))
-			_, _ = w.Write(connectFrame(0, `{"event":{"start":{"pid":42}}}`))
+			_, _ = w.Write(append(connectFrame(0, `{"event":{"start":{"pid":42}}}`), commandOutputFrame("omnara-launcher-active\n")...))
 		default:
 			t.Errorf("unexpected request %s", route)
 			w.WriteHeader(http.StatusTeapot)
@@ -120,9 +123,6 @@ func TestRESTClientUsesBeadEndpoints(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 
-	processes, err := client.ListProcesses(ctx, target)
-	require.NoError(t, err)
-	require.Equal(t, []process{{Tag: daemonProcessTag}}, processes)
 	require.NoError(t, client.StartProcess(ctx, target, startProcessRequest{
 		Process: processConfig{Cmd: "/bin/sh", Args: []string{"-c", "true"}, Envs: map[string]string{"A": "b"}},
 		Tag:     daemonProcessTag,
@@ -140,10 +140,10 @@ func TestRESTClientUsesTheSandboxDomainForEnvd(t *testing.T) {
 		switch r.Host + r.URL.Path {
 		case "api.bead.test/v2/sandboxes/sbx1/connect":
 			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","domain":"sandbox.region.test","envdAccessToken":"envd-token"}`))
-		case "49983-sbx1.sandbox.region.test/process.Process/List":
+		case "49983-sbx1.sandbox.region.test/process.Process/Start":
 			assert.Equal(t, "envd-token", r.Header.Get("X-Access-Token"))
 			assert.Empty(t, r.Header.Get("X-API-Key"))
-			_, _ = w.Write([]byte(`{"processes":[]}`))
+			_, _ = w.Write(append(connectFrame(0, `{"event":{"start":{"pid":42}}}`), commandOutputFrame("omnara-launcher-active\n")...))
 		default:
 			t.Errorf("unexpected request to %s%s", r.Host, r.URL.Path)
 			w.WriteHeader(http.StatusTeapot)
@@ -151,7 +151,7 @@ func TestRESTClientUsesTheSandboxDomainForEnvd(t *testing.T) {
 	})
 	target, err := client.ConnectSandbox(t.Context(), "sbx1")
 	require.NoError(t, err)
-	_, err = client.ListProcesses(t.Context(), target)
+	err = client.StartProcess(t.Context(), target, startProcessRequest{})
 	require.NoError(t, err)
 }
 
@@ -173,8 +173,6 @@ func TestRESTClientDoesNotRedirectCredentialedRequests(t *testing.T) {
 	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "get")
 	_, err = client.ConnectSandbox(ctx, target.SandboxID)
 	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "connect")
-	_, err = client.ListProcesses(ctx, target)
-	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "process list")
 	err = client.StartProcess(ctx, target, startProcessRequest{})
 	assert.Equal(t, http.StatusTemporaryRedirect, apiStatusCode(err), "process start")
 }
@@ -199,7 +197,7 @@ func TestRESTClientRequiresBeadCommandEndpointAndToken(t *testing.T) {
 		{SandboxID: "sbx1", Domain: "*.bead.run", EnvdAccessToken: "envd-token"},
 		{SandboxID: "sbx1", Domain: strings.Repeat(strings.Repeat("a", 60)+".", 4) + "bead.run", EnvdAccessToken: "envd-token"},
 	} {
-		_, err := client.ListProcesses(t.Context(), target)
+		err := client.StartProcess(t.Context(), target, startProcessRequest{})
 		require.Error(t, err)
 	}
 }
@@ -221,8 +219,9 @@ func TestRESTClientDoesNotExposeErrorBodies(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, apiStatusCode(err))
 }
 
-func TestReadStartEvent(t *testing.T) {
+func TestReadLauncherConfirmation(t *testing.T) {
 	start := connectFrame(0, `{"event":{"start":{"pid":42}}}`)
+	confirmed := commandOutputFrame("omnara-launcher-active\n")
 	oversized := make([]byte, 5)
 	binary.BigEndian.PutUint32(oversized[1:], maxStartFrameBytes+1)
 	for _, test := range []struct {
@@ -230,17 +229,20 @@ func TestReadStartEvent(t *testing.T) {
 		stream []byte
 		want   string
 	}{
-		{name: "start", stream: start},
-		{name: "data then start", stream: append(connectFrame(0, `{"event":{"data":{"stdout":"aGk="}}}`), start...)},
+		{name: "confirmed", stream: bytes.Join([][]byte{start, confirmed}, nil)},
+		{name: "split confirmation", stream: bytes.Join([][]byte{start, commandOutputFrame("omnara-launcher-"), commandOutputFrame("active\nextra output")}, nil)},
+		{name: "shell start only", stream: start, want: "ended before the launcher confirmed"},
+		{name: "shell exits", stream: bytes.Join([][]byte{start, connectFrame(0, `{"event":{"end":{"exitCode":1}}}`)}, nil), want: "ended before the launcher confirmed"},
+		{name: "unrelated output", stream: bytes.Join([][]byte{start, commandOutputFrame("hello\n"), confirmed}, nil), want: "unexpected launcher output"},
 		{name: "end stream first", stream: connectFrame(connectEndStreamFlag, `{"error":{"code":"internal"}}`),
-			want: "ended before the process started"},
-		{name: "eof", stream: nil, want: "ended before the process started"},
-		{name: "truncated header", stream: start[:3], want: "ended before the process started"},
+			want: "ended before the launcher confirmed"},
+		{name: "eof", stream: nil, want: "ended before the launcher confirmed"},
+		{name: "truncated header", stream: start[:3], want: "ended before the launcher confirmed"},
 		{name: "truncated payload", stream: start[:len(start)-2], want: "truncated"},
 		{name: "oversized", stream: oversized, want: "exceeds"},
 		{name: "not json", stream: connectFrame(0, `nope`), want: "decode"},
 	} {
-		err := readStartEvent(bytes.NewReader(test.stream))
+		err := readLauncherConfirmation(bytes.NewReader(test.stream))
 		if test.want == "" {
 			require.NoError(t, err, test.name)
 			continue

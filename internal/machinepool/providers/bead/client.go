@@ -30,7 +30,6 @@ type apiClient interface {
 	GetSandbox(ctx context.Context, id string) (sandbox, bool, error)
 	DeleteSandbox(ctx context.Context, id string) error
 	ConnectSandbox(context.Context, string) (sandbox, error)
-	ListProcesses(context.Context, sandbox) ([]process, error)
 	StartProcess(context.Context, sandbox, startProcessRequest) error
 }
 
@@ -60,10 +59,6 @@ type sandboxAutoResumeConfig struct {
 
 type connectSandboxRequest struct {
 	Timeout int `json:"timeout"`
-}
-
-type process struct {
-	Tag string `json:"tag"`
 }
 
 type startProcessRequest struct {
@@ -152,26 +147,6 @@ func (c *restClient) DeleteSandbox(ctx context.Context, id string) error {
 	return err
 }
 
-func (c *restClient) ListProcesses(ctx context.Context, target sandbox) ([]process, error) {
-	commandURL, err := target.commandURL("/process.Process/List")
-	if err != nil {
-		return nil, err
-	}
-	var out struct {
-		Processes []process `json:"processes"`
-	}
-	_, err = doJSON(
-		ctx,
-		c.httpClient,
-		http.MethodPost,
-		commandURL,
-		envdHeaders(target),
-		map[string]any{},
-		&out,
-	)
-	return out.Processes, err
-}
-
 func (c *restClient) StartProcess(ctx context.Context, target sandbox, input startProcessRequest) error {
 	commandURL, err := target.commandURL("/process.Process/Start")
 	if err != nil {
@@ -208,14 +183,16 @@ func (c *restClient) StartProcess(ctx context.Context, target sandbox, input sta
 			providers.HTTPResponse{StatusCode: response.StatusCode, Header: response.Header},
 		)
 	}
-	return readStartEvent(response.Body)
+	return readLauncherConfirmation(response.Body)
 }
 
-func readStartEvent(stream io.Reader) error {
+func readLauncherConfirmation(stream io.Reader) error {
+	remaining := launcherConfirmation
+	started := false
 	for {
 		var header [5]byte
 		if _, err := io.ReadFull(stream, header[:]); err != nil {
-			return fmt.Errorf("bead process start ended before the process started: %w", err)
+			return fmt.Errorf("bead process stream ended before the launcher confirmed: %w", err)
 		}
 		length := binary.BigEndian.Uint32(header[1:])
 		if length > maxStartFrameBytes {
@@ -226,19 +203,33 @@ func readStartEvent(stream io.Reader) error {
 			return fmt.Errorf("bead process start frame is truncated: %w", err)
 		}
 		if header[0]&connectEndStreamFlag != 0 {
-			return errors.New("bead process start ended before the process started")
+			return errors.New("bead process stream ended before the launcher confirmed")
 		}
 		var frame struct {
 			Event struct {
-				Start *struct {
-					Pid uint32 `json:"pid"`
-				} `json:"start"`
+				Start *struct{} `json:"start"`
+				End   *struct{} `json:"end"`
+				Data  struct {
+					Stdout []byte `json:"stdout"`
+				} `json:"data"`
 			} `json:"event"`
 		}
 		if err := json.Unmarshal(payload, &frame); err != nil {
 			return fmt.Errorf("decode bead process start frame: %w", err)
 		}
 		if frame.Event.Start != nil {
+			started = true
+		}
+		if frame.Event.End != nil {
+			return errors.New("bead process ended before the launcher confirmed")
+		}
+		output := frame.Event.Data.Stdout
+		matched := min(len(remaining), len(output))
+		if string(output[:matched]) != remaining[:matched] {
+			return errors.New("unexpected launcher output from bead process")
+		}
+		remaining = remaining[matched:]
+		if started && remaining == "" {
 			return nil
 		}
 	}

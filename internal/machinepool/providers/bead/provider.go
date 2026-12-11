@@ -2,10 +2,10 @@ package bead
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,10 +19,14 @@ const (
 	sessionTimeoutSeconds = int(24 * time.Hour / time.Second)
 	daemonProcessTag      = "omnara-daemon"
 	launcherLockPath      = "/tmp/omnara-launcher.lock"
+	launcherConfirmation  = "omnara-launcher-active\n"
 	installationLabel     = "omnara-installation"
 	machineLabel          = "omnara-machine"
 	allocationLabel       = "omnara-allocation"
 )
+
+//go:embed launcher_guard.sh
+var launcherGuard string
 
 type provider struct {
 	api          apiClient
@@ -137,17 +141,10 @@ func (p *provider) ProvisionMachine(
 			return result, errors.New("bead connect returned a different sandbox id")
 		}
 	}
-	processes, err := p.api.ListProcesses(ctx, target)
-	if err != nil {
-		return result, fmt.Errorf("list bead sandbox processes: %w", err)
-	}
-	if slices.ContainsFunc(processes, func(current process) bool { return current.Tag == daemonProcessTag }) {
-		return result, nil
-	}
-	launcher := daemonLauncherArgs()
+	launcher := lockedLauncherArgs(launcherLockPath, providers.ManagedDaemonLauncherArgs())
 	return result, p.api.StartProcess(ctx, target, startProcessRequest{
 		Process: processConfig{Cmd: launcher[0], Args: launcher[1:], Envs: env},
-		Tag:     daemonProcessTag,
+		Tag:     daemonProcessTag + "-" + uuid.NewString(),
 		Stdin:   false,
 	})
 }
@@ -159,15 +156,8 @@ func (p *provider) deleteRejectedSandbox(ctx context.Context, id string, cause e
 	return fmt.Errorf("%w: %w", cause, providers.ErrPermanent)
 }
 
-func daemonLauncherArgs() []string {
-	args := providers.ManagedDaemonLauncherArgs()
-	args[2] = launcherGuard(launcherLockPath) + args[2]
-	return args
-}
-
-func launcherGuard(lockPath string) string {
-	return "l=" + lockPath + `;n=0;while ! ln -s $$ "$l.$n" 2>/dev/null;do p=$(readlink "$l.$n" 2>/dev/null)||exit 1;` +
-		`kill -0 "$p" 2>/dev/null&&exit 0;n=$((n+1));done;`
+func lockedLauncherArgs(lockPath string, command []string) []string {
+	return append([]string{"/bin/sh", "-c", launcherGuard, daemonProcessTag, lockPath, launcherConfirmation}, command...)
 }
 
 func (p *provider) InspectMachine(

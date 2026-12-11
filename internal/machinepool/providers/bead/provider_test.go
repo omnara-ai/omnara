@@ -3,11 +3,13 @@ package bead
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,115 +42,73 @@ func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 	start := a.starts[0]
 	launcher := providers.ManagedDaemonLauncherArgs()
 	require.Equal(t, launcher[0], start.Process.Cmd)
-	require.Equal(t, []string{launcher[1], launcherGuard(launcherLockPath) + launcher[2]}, start.Process.Args)
-	require.Equal(t, daemonProcessTag, start.Tag)
+	require.Equal(t, lockedLauncherArgs(launcherLockPath, launcher)[1:], start.Process.Args)
+	require.True(t, strings.HasPrefix(start.Tag, daemonProcessTag+"-"))
 	require.False(t, start.Stdin)
 	require.Equal(t, "machine-token", start.Process.Envs["OMNARA_MACHINE_TOKEN"])
 	require.Equal(t, "value", start.Process.Envs["USER_KEY"])
 	require.Equal(t, providers.ManagedBootScriptPayload(), start.Process.Envs[providers.ManagedBootstrapScriptEnvVar])
 }
 
-func TestProvisionAdoptsDaemonWhoseStartResponseWasLost(t *testing.T) {
+func TestProvisionRetriesLauncherWhenItsConfirmationWasLost(t *testing.T) {
 	a := &fakeAPI{startErr: errors.New("lost response")}
 	p := testProvider(a)
 	installationID, machineID := uuid.New(), uuid.New()
-	_, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
-	require.ErrorContains(t, err, "lost response")
-	a.startErr = nil
 	result, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
+	require.ErrorContains(t, err, "lost response")
+	require.Equal(t, "sbx1", result.ProviderResourceID)
+	a.startErr = nil
+	result, err = p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, false)
 	require.NoError(t, err)
 	require.Equal(t, "sbx1", result.ProviderResourceID)
 	require.Len(t, a.creates, 1)
-	require.Len(t, a.starts, 1)
+	require.Len(t, a.starts, 2)
+	require.Equal(t, a.starts[0].Process.Args, a.starts[1].Process.Args)
+	require.NotEqual(t, a.starts[0].Tag, a.starts[1].Tag)
 }
 
 func TestLauncherGuardAllowsOneBootstrapAtATime(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux process start times are required")
+	}
 	dir := t.TempDir()
-	run := func(lockPath, script string) (string, error) {
-		output, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", launcherGuard(lockPath)+script).Output()
+	lockPath, ready, release := filepath.Join(dir, "lock"), filepath.Join(dir, "ready"), filepath.Join(dir, "release")
+	run := func(lockPath, script string, args ...string) (string, error) {
+		launcher := lockedLauncherArgs(lockPath, append([]string{"/bin/sh", "-c", script, "bootstrap"}, args...))
+		output, err := exec.CommandContext(t.Context(), launcher[0], launcher[1:]...).Output()
 		return string(output), err
 	}
-	exited := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0")
-	require.NoError(t, exited.Run())
-	dead := strconv.Itoa(exited.Process.Pid)
-
-	stale := filepath.Join(dir, "stale")
-	for slot := range 10 {
-		require.NoError(t, os.Symlink(dead, stale+"."+strconv.Itoa(slot)))
-	}
-	output, err := run(stale, "echo ran")
+	// A live but unrelated PID and a reused PID must both allow a launch.
+	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	require.NoError(t, err)
-	require.Equal(t, "ran\n", output)
-	_, err = os.Readlink(stale + ".10")
+	require.NoError(t, os.Symlink(fmt.Sprint(os.Getpid()), lockPath+".0"))
+	require.NoError(t, os.Symlink(fmt.Sprintf("%d:0:%s", os.Getpid(), strings.TrimSpace(string(bootID))), lockPath+".1"))
+	first := make(chan error, 1)
+	go func() {
+		_, err := run(lockPath, `touch "$1"; while [ ! -e "$2" ]; do sleep 0.01; done`, ready, release)
+		first <- err
+	}()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	output, err := run(lockPath, "echo duplicate")
 	require.NoError(t, err)
-
-	held := filepath.Join(dir, "held")
-	require.NoError(t, os.Symlink(strconv.Itoa(os.Getpid()), held+".0"))
-	output, err = run(held, "echo ran")
-	require.NoError(t, err)
-	require.Empty(t, output)
-
-	notLink := filepath.Join(dir, "file")
-	require.NoError(t, os.WriteFile(notLink+".0", nil, 0o600))
-	for _, lockPath := range []string{notLink, filepath.Join(dir, "missing", "lock")} {
-		output, err = run(lockPath, "echo ran")
-		require.Error(t, err, lockPath)
-		require.Empty(t, output, lockPath)
-	}
-
-	race := func(lockPath string) {
-		release := lockPath + ".release"
-		type result struct {
-			output string
-			err    error
-		}
-		results := make(chan result, 4)
-		for range cap(results) {
-			go func() {
-				output, err := run(lockPath, "echo ran;while [ ! -e "+release+" ];do sleep 0.01;done")
-				results <- result{output: output, err: err}
-			}()
-		}
-		next := func() result {
-			select {
-			case current := <-results:
-				require.NoError(t, current.err)
-				return current
-			case <-time.After(10 * time.Second):
-				require.FailNow(t, "a launcher did not exit")
-				return result{}
-			}
-		}
-		for range cap(results) - 1 {
-			require.Empty(t, next().output)
-		}
-		require.NoError(t, os.WriteFile(release, nil, 0o600))
-		require.Equal(t, "ran\n", next().output)
-		output, err := run(lockPath, "echo ran")
+	require.Equal(t, "omnara-launcher-active\n", output)
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+	select {
+	case err := <-first:
 		require.NoError(t, err)
-		require.Equal(t, "ran\n", output)
+	case <-time.After(10 * time.Second):
+		t.Fatal("launcher did not release its lock")
 	}
-	race(filepath.Join(dir, "fresh"))
-	exited = exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit 0")
-	require.NoError(t, exited.Run())
-	recovering := filepath.Join(dir, "recovering")
-	require.NoError(t, os.Symlink(strconv.Itoa(exited.Process.Pid), recovering+".0"))
-	race(recovering)
-}
-
-func TestRetriedStartIsGuardedWhenTheFirstWasNeverListed(t *testing.T) {
-	a := &fakeAPI{startErr: errors.New("lost response"), startUnlisted: true}
-	p := testProvider(a)
-	installationID, machineID := uuid.New(), uuid.New()
-	_, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
-	require.ErrorContains(t, err, "lost response")
-	a.startErr, a.startUnlisted = nil, false
-	_, err = p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
+	output, err = run(lockPath, "echo ran")
 	require.NoError(t, err)
-	require.Len(t, a.starts, 2)
-	for _, start := range a.starts {
-		require.Equal(t, daemonLauncherArgs()[1:], start.Process.Args)
-	}
+	require.Equal(t, "omnara-launcher-active\nran\n", output)
+
+	output, err = run(filepath.Join(dir, "missing", "lock"), "echo unexpected")
+	require.Error(t, err)
+	require.Empty(t, output)
 }
 
 func TestLostCreateResponseReplaysSameKeyAcrossProviderInstances(t *testing.T) {
