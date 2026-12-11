@@ -1,4 +1,4 @@
-import { type RefObject, use, useRef } from 'react'
+import { type RefObject, use, useId, useRef } from 'react'
 
 import {
   type AssistantLaunch,
@@ -18,21 +18,25 @@ import { assistantShortcut } from './useAssistantShortcut'
 const suggestions = [
   {
     label: 'What is Omnara?',
+    description: 'Explore what you can build with agents.',
     icon: <BrandMark className="size-6" />,
     prompt: 'What is Omnara, and what can I build with it?',
   },
   {
     label: 'Build a Slack bot',
+    description: 'Answer your team’s questions in Slack.',
     icon: <IntegrationIcon integrationKind="slack_thread" className="size-6" />,
     prompt: 'I want to build a Slack bot that answers my team’s questions.',
   },
   {
     label: 'Build a GitHub PR reviewer',
+    description: 'Review code changes before you merge.',
     icon: <IntegrationIcon integrationKind="github_pr" className="size-6" />,
     prompt: 'I want to build a GitHub bot that reviews my pull requests.',
   },
   {
     label: 'Build a Discord bot',
+    description: 'Help members find answers in your server.',
     icon: <IntegrationIcon integrationKind="discord_thread" className="size-6" />,
     prompt: 'I want to build a Discord bot for my community server.',
   },
@@ -140,13 +144,16 @@ function PromptForm({
 }
 
 function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
+  const id = useId()
   return (
-    <div className="grid grid-cols-2 gap-3">
-      {suggestions.map(({ label, icon, prompt }) => (
+    <div className="mx-auto grid w-full max-w-xl grid-cols-2 gap-3">
+      {suggestions.map(({ label, description, icon, prompt }, index) => (
         <button
           key={label}
           type="button"
-          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-[9/4] min-h-24 w-full flex-col items-center justify-center gap-3 rounded-lg border p-3 text-center text-balance"
+          aria-label={label}
+          aria-describedby={`${id}-${index}`}
+          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-[9/4] w-full flex-col items-center justify-center gap-3 self-stretch rounded-lg border p-3 text-center text-balance"
           onClick={() => {
             const field = input.current
             if (field == null) return
@@ -156,7 +163,12 @@ function Suggestions({ input }: { input: RefObject<HTMLInputElement | null> }) {
           }}
         >
           {icon}
-          {label}
+          <span className="flex flex-col gap-0.5">
+            {label}
+            <span id={`${id}-${index}`} className="text-muted-foreground type-caption">
+              {description}
+            </span>
+          </span>
         </button>
       ))}
     </div>
