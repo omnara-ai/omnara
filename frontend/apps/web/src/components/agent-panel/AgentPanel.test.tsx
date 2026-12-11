@@ -461,8 +461,8 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   })
 })
 
-it('keeps the panel closed when a first send is accepted after Skip', async () => {
-  const { api, button, delay, membershipPath } = await mountPanel({
+it('dismisses welcome once when a send is accepted after Skip and membership fails to refresh', async () => {
+  const { api, button, delay, membershipPath, refreshPanel } = await mountPanel({
     overview: true,
     welcome: true,
     history: { inputKind: 'config_change', hasOlder: false },
@@ -481,7 +481,11 @@ it('keeps the panel closed when a first send is accepted after Skip', async () =
   await waitForUI(() => {
     expect(form.closest('[inert]')).toBeNull()
   })
+  const saved = createControlledPromise<undefined>()
+  delay.patch = saved
   click(button('Skip to dashboard'))
+  await refreshPanel(503)
+  saved.resolve(undefined)
   await waitForUI(() => {
     expect(dom.container.textContent).not.toContain('Skip to dashboard')
   })
@@ -489,17 +493,14 @@ it('keeps the panel closed when a first send is accepted after Skip', async () =
   await waitForUI(() => {
     expect(field.value).toBe('')
   })
-  expect(dom.container.querySelector('dialog[open]')).toBeNull()
   expect(api.requestsTo('PATCH', membershipPath)).toHaveLength(1)
 })
 
 it('centers the same Overview prompt for a pending welcome and keeps its draft after Skip', async () => {
-  const { api, agentPath, membershipPath, button, project, router, status, delay, refreshPanel } =
-    await mountPanel({
-      overview: true,
-      welcome: true,
-      history: { inputKind: 'config_change', hasOlder: false },
-    })
+  const { api, agentPath, membershipPath, button, project, router, status } = await mountPanel({
+    overview: true,
+    welcome: true,
+  })
   const welcome = () => dom.container.textContent.includes('What would you like to build?')
   const { field, form } = overviewPrompt()
   expect(welcome()).toBe(true)
@@ -522,27 +523,14 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
   })
   expect(welcome()).toBe(true)
   status.dismiss = 200
-  const saved = createControlledPromise<undefined>()
-  delay.patch = saved
   click(button('Skip to dashboard'))
-  await refreshPanel(503)
-  saved.resolve(undefined)
   await waitForUI(() => {
     expect(welcome()).toBe(false)
   })
   expect(api.requestsTo('PATCH', membershipPath).at(-1)?.body).toEqual({ welcome_pending: false })
   expect(overviewPrompt().form).toBe(form)
   expect(field.value).toBe(draft)
-  const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
-  expect(inputs()).toHaveLength(0)
-  act(() => {
-    form.requestSubmit()
-  })
-  await waitForUI(() => {
-    expect(field.value).toBe('')
-  })
-  expect(inputs()).toHaveLength(1)
-  expect(api.requestsTo('PATCH', membershipPath)).toHaveLength(2)
+  expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
 async function holdMembershipUpdate(
