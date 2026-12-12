@@ -19,7 +19,8 @@ import (
 const (
 	queueModelCallCostsMigration = 85
 	hourlyModelCostsMigration    = 86
-	dropQueueTriggerMigration    = 91
+	validateQueueFieldsMigration = 90
+	dropQueueTriggerMigration    = 92
 )
 
 const dailyModelCostsUpsert = `
@@ -265,6 +266,10 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`
 	_, err := db.ExecContext(ctx, dailyModelCostsUpsert, ids.OrgID)
 	require.ErrorContains(t, err, "no unique or exclusion constraint matching the ON CONFLICT specification",
 		"an old merge fails after the cutover, so its calls stay pending")
+
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, validateQueueFieldsMigration))
+	require.Equal(t, []string{"true"}, rows(`SELECT convalidated FROM pg_constraint
+WHERE conrelid = 'pending_model_costs'::regclass AND conname = 'pending_model_costs_hour_and_revision'`))
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropQueueTriggerMigration))
 	require.Equal(t, beforeCleanup, rows(budgetUsage, ids.OrgID), "cleanup preserves budget spend and pending calls")
