@@ -75,7 +75,7 @@ export function ConfiguredModelPickerList({
       <ul
         ref={listRef}
         aria-label="Models"
-        className="-mx-3 flex max-h-[min(50vh,28rem)] flex-col overflow-y-auto"
+        className="@container -mx-3 flex max-h-[min(50vh,28rem)] min-h-28 flex-col overflow-y-auto"
       >
         {loading ? (
           <ListStatus>

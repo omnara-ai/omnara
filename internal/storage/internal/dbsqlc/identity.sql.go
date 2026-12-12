@@ -87,17 +87,18 @@ func (q *Queries) AddProjectMembership(ctx context.Context, arg AddProjectMember
 }
 
 const addUserOrgMembership = `-- name: AddUserOrgMembership :one
-INSERT INTO org_memberships(org_id, user_id, role, created_at)
-VALUES ($1, $2::uuid, $3, transaction_timestamp())
+INSERT INTO org_memberships(org_id, user_id, role, welcome_pending, created_at)
+VALUES ($1, $2::uuid, $3, $4, transaction_timestamp())
 ON CONFLICT (org_id, user_id) WHERE user_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, user_id, role, created_at
 `
 
 type AddUserOrgMembershipParams struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
-	Role   string
+	OrgID          uuid.UUID
+	UserID         uuid.UUID
+	Role           string
+	WelcomePending bool
 }
 
 type AddUserOrgMembershipRow struct {
@@ -109,7 +110,12 @@ type AddUserOrgMembershipRow struct {
 }
 
 func (q *Queries) AddUserOrgMembership(ctx context.Context, arg AddUserOrgMembershipParams) (AddUserOrgMembershipRow, error) {
-	row := q.db.QueryRow(ctx, addUserOrgMembership, arg.OrgID, arg.UserID, arg.Role)
+	row := q.db.QueryRow(ctx, addUserOrgMembership,
+		arg.OrgID,
+		arg.UserID,
+		arg.Role,
+		arg.WelcomePending,
+	)
 	var i AddUserOrgMembershipRow
 	err := row.Scan(
 		&i.ID,
@@ -4121,6 +4127,23 @@ func (q *Queries) LockOrg(ctx context.Context, arg LockOrgParams) (uuid.UUID, er
 	return id, err
 }
 
+const lockOrgForKeyShare = `-- name: LockOrgForKeyShare :one
+SELECT id FROM orgs
+WHERE id = $1 AND deleted_at IS NULL
+FOR KEY SHARE
+`
+
+type LockOrgForKeyShareParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockOrgForKeyShare(ctx context.Context, arg LockOrgForKeyShareParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockOrgForKeyShare, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockOrgMembershipForPrincipal = `-- name: LockOrgMembershipForPrincipal :one
 SELECT id, role
 FROM org_memberships
@@ -4197,6 +4220,23 @@ func (q *Queries) LockUserEmailsByNormalizedEmail(ctx context.Context, arg LockU
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserForKeyShare = `-- name: LockUserForKeyShare :one
+SELECT id FROM users
+WHERE id = $1 AND deleted_at IS NULL
+FOR KEY SHARE
+`
+
+type LockUserForKeyShareParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockUserForKeyShare(ctx context.Context, arg LockUserForKeyShareParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUserForKeyShare, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockUserForUpdate = `-- name: LockUserForUpdate :one

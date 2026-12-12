@@ -1,6 +1,6 @@
 import { useCreateModelProvider, useDeleteModelProvider } from '@omnara/react'
 import type { CreateModelProviderConfigRequest, ModelProviderConfig } from '@omnara/sdk'
-import { type SyntheticEvent, useRef, useState } from 'react'
+import { type SyntheticEvent, useState } from 'react'
 
 import { KeyValueEditor } from '@/components/key-value/KeyValueEditor'
 import { recordFromSecretRows, recordFromTextRows } from '@/components/key-value/keyValueRows'
@@ -36,7 +36,7 @@ import { FallbackKeysEditor } from './FallbackKeysEditor'
 import { BedrockRegionField, ModelProviderEndpointSettings } from './ModelProviderEndpoint'
 import { ModelProviderTypeSelect } from './ModelProviderTypeSelect'
 
-type DialogPhase =
+type ProviderStep =
   | { step: 'provider' }
   | {
       step: 'models'
@@ -128,45 +128,63 @@ export function CreateModelProviderDialog({
   /** Projects the provider's first models are shared with unless deselected. */
   defaultProjectIds?: string[]
 }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-2xl">
+        <ModelProviderWizard
+          orgId={orgId}
+          defaultProjectIds={defaultProjectIds}
+          onDone={() => {
+            onOpenChange(false)
+          }}
+        />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function ModelProviderWizard({
+  orgId,
+  defaultProjectIds,
+  inline,
+  onDone,
+}: {
+  orgId: string
+  defaultProjectIds?: string[]
+  inline?: boolean
+  onDone: () => void
+}) {
   const createModelProvider = useCreateModelProvider(orgId)
   const deleteModelProvider = useDeleteModelProvider(orgId)
-  const [phase, setPhase] = useState<DialogPhase>({ step: 'provider' })
+  const [phase, setPhase] = useState<ProviderStep>({ step: 'provider' })
   const [values, setValues] = useState<CreateModelProviderFormValues>(
     createModelProviderFormDefaults,
   )
   const [status, setStatus] = useState<SubmitStatus>(idle)
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const providerSubmissionGeneration = useRef(0)
+  const providerPending = createModelProvider.isPending
+  const canSubmit = !providerPending && createModelProviderFormValid(values)
 
-  function handleOpenChange(nextOpen: boolean) {
-    if (!nextOpen) {
-      // Invalidate an in-flight submission so its late result cannot restore a stale phase.
-      providerSubmissionGeneration.current += 1
-      setPhase({ step: 'provider' })
-      setValues(createModelProviderFormDefaults)
-      setStatus(idle)
-      setAdvancedOpen(false)
-    }
-    onOpenChange(nextOpen)
-  }
-
-  function close() {
-    handleOpenChange(false)
+  function setHeaderSecret(rowId: string, secretId: string) {
+    setValues((prev) => ({
+      ...prev,
+      secretHeaderRows: prev.secretHeaderRows.map((row) =>
+        row.id === rowId ? { ...row, secretId } : row,
+      ),
+    }))
   }
 
   async function submitProvider(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
-    const submissionGeneration = ++providerSubmissionGeneration.current
+    if (!canSubmit) return
     setStatus(idle)
     try {
       const result = await createModelProvider.mutateAsync(modelProviderRequest(values))
-      if (submissionGeneration !== providerSubmissionGeneration.current) return
       setPhase({
         step: 'models',
         provider: result.config,
       })
     } catch (err) {
-      if (submissionGeneration !== providerSubmissionGeneration.current) return
       setStatus(submitError(err, 'Could not add provider'))
     }
   }
@@ -179,149 +197,150 @@ export function CreateModelProviderDialog({
 
   const provider = modelProviderOption(values.provider)
   const credential = credentialFieldCopy(values, provider)
-  const providerPending = createModelProvider.isPending
+
+  if (phase.step === 'models') {
+    return (
+      <AddConfiguredModelsView
+        orgId={orgId}
+        providers={[phase.provider]}
+        defaultProviderId={phase.provider.id}
+        defaultProjectIds={defaultProjectIds}
+        dismissLabel={inline ? 'Back' : 'Skip for now'}
+        inline={inline}
+        onDone={onDone}
+        onEditProvider={() => backToProviderSettings(phase.provider.id)}
+      />
+    )
+  }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
-        {phase.step === 'provider' ? (
-          <>
-            <DialogHeader>
-              <DialogTitle>Add model provider</DialogTitle>
-              <DialogDescription className="sr-only">
-                Connect OpenAI, OpenRouter, Anthropic, Amazon Bedrock, OpenLake, or a custom
-                endpoint.
-              </DialogDescription>
-            </DialogHeader>
-            <form
-              onSubmit={(event) => {
-                void submitProvider(event)
-              }}
-            >
-              <FieldGroup>
-                <ModelProviderTypeSelect
-                  value={values.provider}
-                  onValueChange={(nextProvider) => {
-                    setValues((prev) => ({
-                      ...prev,
-                      ...modelProviderEndpointDefaults(nextProvider),
-                      provider: nextProvider,
-                      secretId: '',
-                      fallbackKeyRows: [],
-                    }))
-                    if (nextProvider === 'custom') setAdvancedOpen(true)
-                  }}
-                />
-                <div className="grid items-start gap-4 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor="mp-name">Name</FieldLabel>
-                    <Input
-                      id="mp-name"
-                      required
-                      value={values.name}
-                      placeholder={`Production ${provider.label}`}
-                      onChange={(event) => {
-                        setValues((prev) => ({ ...prev, name: event.target.value }))
-                      }}
-                    />
-                    <ResourceNameFieldError value={values.name} />
-                  </Field>
-                  <CredentialSecretField
-                    key={`${values.provider}-${values.bedrockAuth}`}
-                    orgId={orgId}
-                    enabled={open}
-                    value={values.secretId}
-                    onChange={(secretId) => {
-                      setValues((prev) =>
-                        prev.provider === provider.value ? { ...prev, secretId } : prev,
-                      )
-                    }}
-                    label={credential.label}
-                    placeholder={credential.placeholder}
-                    emptyDescription={credential.emptyDescription}
-                    defaultSecretName={credential.defaultSecretName}
-                    secretValuePlaceholder={provider.keyPlaceholder}
-                    kind={credential.kind}
-                  />
-                  {values.provider === 'bedrock' && (
-                    <BedrockRegionField
-                      values={values}
-                      onChange={(patch) => {
-                        setValues((prev) => ({ ...prev, ...patch }))
-                      }}
-                    />
-                  )}
-                </div>
-                <OverridesCollapsible
-                  title="Advanced"
-                  open={advancedOpen}
-                  onOpenChange={setAdvancedOpen}
-                >
-                  <FieldGroup>
-                    <ModelProviderEndpointSettings
-                      values={values}
-                      onChange={(patch) => {
-                        setValues((prev) => ({ ...prev, ...patch }))
-                      }}
-                    />
-                    <FallbackKeysEditor
-                      key={`${values.provider}-${values.bedrockAuth}`}
-                      orgId={orgId}
-                      enabled={open}
-                      kind={credential.kind}
-                      rows={values.fallbackKeyRows}
-                      onChange={(fallbackKeyRows) => {
-                        setValues((prev) => ({ ...prev, fallbackKeyRows }))
-                      }}
-                    />
-                    <KeyValueEditor
-                      orgId={orgId}
-                      enabled={open}
-                      label="Headers"
-                      itemLabel="Header"
-                      keyPlaceholder="Header-Name"
-                      textRows={values.headerRows}
-                      secretRows={values.secretHeaderRows}
-                      onChange={({ textRows, secretRows }) => {
-                        setValues((prev) => ({
-                          ...prev,
-                          headerRows: textRows,
-                          secretHeaderRows: secretRows,
-                        }))
-                      }}
-                    />
-                  </FieldGroup>
-                </OverridesCollapsible>
-                {statusError(status) && (
-                  <p className="text-destructive text-sm">{statusError(status)}</p>
-                )}
-                <DialogFooter className="-mx-4 border-t px-4 pt-4 sm:-mx-6 sm:px-6">
-                  <Button type="button" variant="outline" onClick={close}>
-                    Cancel
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={providerPending || !createModelProviderFormValid(values)}
-                    loading={providerPending}
-                  >
-                    Add provider
-                  </Button>
-                </DialogFooter>
-              </FieldGroup>
-            </form>
-          </>
-        ) : (
-          <AddConfiguredModelsView
-            orgId={orgId}
-            providers={[phase.provider]}
-            defaultProviderId={phase.provider.id}
-            defaultProjectIds={defaultProjectIds}
-            dismissLabel="Skip for now"
-            onDone={close}
-            onEditProvider={() => backToProviderSettings(phase.provider.id)}
+    <>
+      {!inline && (
+        <DialogHeader>
+          <DialogTitle>Add model provider</DialogTitle>
+          <DialogDescription className="sr-only">
+            Connect OpenAI, OpenRouter, Anthropic, Amazon Bedrock, OpenLake, or a custom endpoint.
+          </DialogDescription>
+        </DialogHeader>
+      )}
+      <form
+        className="@container"
+        onSubmit={(event) => {
+          void submitProvider(event)
+        }}
+      >
+        <FieldGroup className={inline ? 'gap-4' : undefined}>
+          <ModelProviderTypeSelect
+            value={values.provider}
+            onValueChange={(nextProvider) => {
+              setValues((prev) => ({
+                ...prev,
+                ...modelProviderEndpointDefaults(nextProvider),
+                provider: nextProvider,
+                secretId: '',
+                fallbackKeyRows: [],
+                secretHeaderRows: [],
+              }))
+              if (nextProvider === 'custom') setAdvancedOpen(true)
+            }}
           />
-        )}
-      </DialogContent>
-    </Dialog>
+          <div
+            className={
+              inline
+                ? '@container/credentials grid gap-4'
+                : 'grid items-start gap-4 @lg:grid-cols-2'
+            }
+          >
+            <Field>
+              <FieldLabel htmlFor="mp-name">Name</FieldLabel>
+              <Input
+                id="mp-name"
+                required
+                value={values.name}
+                placeholder={`Production ${provider.label}`}
+                onChange={(event) => {
+                  setValues((prev) => ({ ...prev, name: event.target.value }))
+                }}
+              />
+              <ResourceNameFieldError value={values.name} />
+            </Field>
+            <CredentialSecretField
+              key={`${values.provider}-${values.bedrockAuth}`}
+              orgId={orgId}
+              enabled
+              value={values.secretId}
+              onChange={(secretId) => {
+                setValues((prev) => ({ ...prev, secretId }))
+              }}
+              label={credential.label}
+              placeholder={credential.placeholder}
+              emptyDescription={inline ? undefined : credential.emptyDescription}
+              defaultSecretName={credential.defaultSecretName}
+              secretValuePlaceholder={provider.keyPlaceholder}
+              kind={credential.kind}
+            />
+            {values.provider === 'bedrock' && (
+              <BedrockRegionField
+                values={values}
+                onChange={(patch) => {
+                  setValues((prev) => ({ ...prev, ...patch }))
+                }}
+              />
+            )}
+          </div>
+          <OverridesCollapsible title="Advanced" open={advancedOpen} onOpenChange={setAdvancedOpen}>
+            <FieldGroup>
+              <ModelProviderEndpointSettings
+                values={values}
+                onChange={(patch) => {
+                  setValues((prev) => ({ ...prev, ...patch }))
+                }}
+              />
+              <FallbackKeysEditor
+                orgId={orgId}
+                enabled
+                kind={credential.kind}
+                rows={values.fallbackKeyRows}
+                onChange={(update) => {
+                  setValues((prev) => ({ ...prev, fallbackKeyRows: update(prev.fallbackKeyRows) }))
+                }}
+              />
+              <KeyValueEditor
+                onInlineSecretChange={inline ? setHeaderSecret : undefined}
+                orgId={orgId}
+                enabled
+                label="Headers"
+                itemLabel="Header"
+                keyPlaceholder="Header-Name"
+                textRows={values.headerRows}
+                secretRows={values.secretHeaderRows}
+                onChange={({ textRows, secretRows }) => {
+                  setValues((prev) => ({
+                    ...prev,
+                    headerRows: textRows,
+                    secretHeaderRows: secretRows,
+                  }))
+                }}
+              />
+            </FieldGroup>
+          </OverridesCollapsible>
+          {statusError(status) && <p className="text-destructive text-sm">{statusError(status)}</p>}
+          <DialogFooter
+            className={
+              inline
+                ? 'flex-row justify-center sm:justify-center'
+                : '-mx-4 border-t px-4 pt-4 sm:-mx-6 sm:px-6'
+            }
+          >
+            <Button type="button" variant="outline" disabled={providerPending} onClick={onDone}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!canSubmit} loading={providerPending}>
+              Add provider
+            </Button>
+          </DialogFooter>
+        </FieldGroup>
+      </form>
+    </>
   )
 }

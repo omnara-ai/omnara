@@ -200,8 +200,8 @@ export function EditModelProviderDialog({
               enabled={open}
               kind={provider.auth_kind === 'sigv4' ? 'aws_credentials' : 'generic'}
               rows={state.fallbackKeyRows}
-              onChange={(fallbackKeyRows) => {
-                setState((prev) => ({ ...prev, fallbackKeyRows }))
+              onChange={(update) => {
+                setState((prev) => ({ ...prev, fallbackKeyRows: update(prev.fallbackKeyRows) }))
               }}
             />
             <KeyValueEditor

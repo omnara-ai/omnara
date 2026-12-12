@@ -16,20 +16,35 @@ import type { AgentBuilderForm } from '@/components/agents/useAgentBuilderForm'
 export function AgentConfigToolsSection({
   catalog,
   form,
+  configurationDirty,
+  readOnly = false,
 }: {
   catalog?: ToolCatalog
   form: AgentBuilderForm
+  configurationDirty: boolean
+  readOnly?: boolean
 }) {
   const [editing, setEditing] = useState<AdvancedConfigEntry | 'new' | null>(null)
+  if (form.savedTools)
+    return (
+      <AgentConfigToolsField
+        catalog={catalog}
+        tools={form.tools}
+        savedTools={form.savedTools}
+        readOnly
+        onToolsChange={form.setTools}
+      />
+    )
   return (
     <AgentConfigToolsField
       catalog={catalog}
       tools={form.tools}
       reservedNames={form.reservedToolNames}
       resolvedTools={form.resolvedTools}
+      readOnly={readOnly}
       onToolsChange={form.setTools}
       onAddCustomTool={
-        catalog
+        catalog && !readOnly
           ? () => {
               setEditing('new')
             }
@@ -44,6 +59,7 @@ export function AgentConfigToolsSection({
             entry={entry}
             form={form}
             catalog={catalog}
+            readOnly={readOnly}
             onEdit={() => {
               setEditing(entry)
             }}
@@ -52,7 +68,7 @@ export function AgentConfigToolsSection({
       {editing && (
         <CustomToolDialog
           entry={editing === 'new' ? undefined : editing}
-          configurationDirty={form.dirty}
+          configurationDirty={configurationDirty}
           format={form.sourceFormat}
           reservedNames={[...form.tools.map((tool) => tool.name), ...form.reservedToolNames]}
           onClose={() => {
@@ -86,11 +102,13 @@ function CustomToolRow({
   entry,
   form,
   catalog,
+  readOnly,
   onEdit,
 }: {
   entry: AdvancedConfigEntry
   form: AgentBuilderForm
   catalog?: ToolCatalog
+  readOnly: boolean
   onEdit: () => void
 }) {
   const [editError, setEditError] = useState<string | null>(null)
@@ -109,10 +127,10 @@ function CustomToolRow({
   }, [entry.source, form.sourceFormat])
   const tool = {
     name,
+    type: 'custom' as const,
+    description: definition?.description,
     enabled: definition?.enabled ?? undefined,
-    permission: definition?.permission
-      ? { mode: definition.permission.mode, parameters: {} }
-      : null,
+    permission: definition?.permission ?? null,
   }
   function update(updated: AdvancedConfigEntry) {
     setEditError(null)
@@ -122,16 +140,9 @@ function CustomToolRow({
     <div>
       <AgentConfigToolRow
         tool={tool}
-        entry={
-          catalog
-            ? {
-                name,
-                description: definition?.description ?? '',
-                ...catalog.custom_tool_permissions,
-              }
-            : undefined
-        }
-        onEdit={onEdit}
+        catalog={catalog}
+        readOnly={readOnly}
+        onEdit={readOnly ? undefined : onEdit}
         permissionDisabled={issues.length > 0 || !definition}
         onPermissionChange={(mode) => {
           try {

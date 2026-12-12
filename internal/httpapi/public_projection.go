@@ -191,6 +191,14 @@ func publicToolCallFromSummary(
 		response.Outcome = &outcome
 	}
 	response.CompletedAt = record.CompletedAt
+	if record.TimeoutSeconds != nil {
+		seconds := int(*record.TimeoutSeconds)
+		response.TimeoutSeconds = &seconds
+	}
+	if record.ExpiresIn != nil {
+		left := record.ExpiresIn.Milliseconds()
+		response.ExpiresInMs = &left
+	}
 	response.Caller = openapi.ToolCallCaller(record.Caller)
 	if record.ParentToolCallID != uuid.Nil {
 		parentID, err := publicID(publicid.KindToolCall, record.ParentToolCallID)

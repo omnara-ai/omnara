@@ -1,6 +1,5 @@
 import {
   isAgentActive,
-  isScheduledBacklogInput,
   useAgent,
   useAgentChat,
   useAgentConfig,
@@ -26,14 +25,19 @@ import {
   AgentSidebarToggle,
   sidebarToggleActiveClass,
 } from '@/components/agents/AgentSidebar'
+import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
+import { webChatContext } from '@/components/agents/chat-context'
 import { hasPendingMcpBuilderOAuthOutcome } from '@/components/agents/pendingMcpBuilderOAuth'
 import { PillTabs } from '@/components/agents/PillTabs'
 import { AgentTraces } from '@/components/agents/traces/AgentTraces'
 import { SettingsIcon } from '@/components/icons'
 import { PageBreadcrumb } from '@/components/layout/PageBreadcrumb'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
+import { NavigationLink } from '@/components/ui/navigation-link'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
 import type { CssVariables } from '@/lib/css'
 import { canManageOrg } from '@/lib/permissions'
@@ -67,6 +71,7 @@ function useAgentViewMode(): AgentViewMode {
 /** The agent's event log, chat or traces, whichever view the route names. */
 function AgentViewBody({
   view,
+  managedAssistant,
   chat,
   currentActorId,
   orgId,
@@ -77,6 +82,7 @@ function AgentViewBody({
   initialSpanId,
 }: {
   view: AgentViewMode
+  managedAssistant: boolean
   chat: ReturnType<typeof useAgentChat>
   currentActorId: ReturnType<typeof useCurrentActorId>
   orgId: string
@@ -101,6 +107,7 @@ function AgentViewBody({
     )
   return (
     <AgentConversation
+      managedAssistant={managedAssistant}
       chat={chat}
       currentActorId={currentActorId}
       orgID={orgId}
@@ -120,7 +127,7 @@ export function AgentView() {
   const agentId = params.agentId ?? ''
   const chat = useAgentChat(
     { orgID: activeOrg.id, projectID: projectId, agentID: agentId },
-    { source: 'web' },
+    { getContext: () => webChatContext(agent) },
   )
   const { data } = useAgent(activeOrg.id, projectId, agentId, {
     refetchInterval: (detail) =>
@@ -141,10 +148,11 @@ export function AgentView() {
   const search = useSearch({ strict: false })
   // The traces view puts its turn picker here, in line with the view tabs.
   const [tracesToolbar, setTracesToolbar] = useState<HTMLDivElement | null>(null)
-  const [configOpen, setConfigOpen] = useState(
-    () => search.config === true || hasPendingMcpBuilderOAuthOutcome(),
+  const [restoringOAuth, setRestoringOAuth] = useState(
+    () => search.config !== true && hasPendingMcpBuilderOAuthOutcome(),
   )
-  const configDirty = useRef(false)
+  const configOpen = search.config === true || restoringOAuth
+  const configDirty = useRef<boolean>(null)
   const canSendNow =
     canOperate &&
     interactions.data != null &&
@@ -152,39 +160,15 @@ export function AgentView() {
 
   function closeConfig() {
     configDirty.current = false
-    setConfigOpen(false)
+    setRestoringOAuth(false)
     if (search.config) {
       void navigate({
         to: viewPaths[view],
         params: { projectId, agentId },
-        search: {},
+        search: (previous) => ({ ...previous, config: undefined }),
         replace: true,
+        ignoreBlocker: true,
       })
-    }
-  }
-
-  function toggleConfig() {
-    if (!configOpen) {
-      setConfigOpen(true)
-      return
-    }
-    if (configDirty.current && !window.confirm(discardConfigEditsPrompt)) return
-    closeConfig()
-  }
-
-  async function cancelCurrent() {
-    const steeringInputIDs: string[] = []
-    for (const input of chat.inputBacklog.inputs) {
-      if (input.delivery_mode === 'steering' && !isScheduledBacklogInput(input)) {
-        steeringInputIDs.push(input.id)
-      }
-    }
-    const rollback = await chat.inputBacklog.beginCancellation(steeringInputIDs)
-    try {
-      await cancelAgent.mutateAsync()
-    } catch (error) {
-      rollback()
-      throw error
     }
   }
 
@@ -214,7 +198,7 @@ export function AgentView() {
                         {
                           id: 'profile',
                           label: profile.name,
-                          to: '/projects/$projectId/agent-profiles/$profileId' as const,
+                          to: '/projects/$projectId/agent-profiles/$profileId/configuration' as const,
                           params: { projectId, profileId: profile.id },
                           icon: (
                             <AgentIcon
@@ -248,15 +232,16 @@ export function AgentView() {
                   agentId={agentId}
                 />
                 {agent.current_config_id !== undefined && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Agent configuration"
-                    className={cn('text-muted-foreground', configOpen && sidebarToggleActiveClass)}
-                    onClick={toggleConfig}
-                  >
-                    <SettingsIcon />
-                  </Button>
+                  <AgentConfigToggle
+                    open={configOpen}
+                    view={view}
+                    projectId={projectId}
+                    agentId={agentId}
+                    onClose={() => {
+                      if (configDirty.current && !window.confirm(discardConfigEditsPrompt)) return
+                      closeConfig()
+                    }}
+                  />
                 )}
                 <AgentSidebarToggle />
               </div>
@@ -269,16 +254,16 @@ export function AgentView() {
                 orgId={activeOrg.id}
                 projectId={projectId}
                 agent={agent}
+                managed={data.managed}
                 canManage={project?.access.can_manage ?? false}
-                onDirtyChange={(dirty) => {
-                  configDirty.current = dirty
-                }}
+                dirtyRef={configDirty}
                 onClose={closeConfig}
               />
             </main>
           ) : (
             <main className="min-h-0 flex-1">
               <AgentViewBody
+                managedAssistant={data.managed}
                 view={view}
                 chat={chat}
                 currentActorId={currentActorId}
@@ -305,7 +290,7 @@ export function AgentView() {
             agentID={agentId}
             cancelPending={cancelAgent.isPending}
             cancelError={cancelAgent.error}
-            onCancel={cancelCurrent}
+            onCancel={() => cancelAgentChatTurn(chat, () => cancelAgent.mutateAsync())}
           />
         </div>
       </MessageScrollerProvider>
@@ -321,6 +306,55 @@ export function AgentView() {
         canManageBudget={canManageOrg(activeOrg.role)}
       />
     </SidebarProvider>
+  )
+}
+
+export function AgentConfigToggle({
+  open,
+  view,
+  projectId,
+  agentId,
+  onClose,
+}: {
+  open: boolean
+  view: AgentViewMode
+  projectId: string
+  agentId: string
+  onClose: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">
+          {open ? (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Agent configuration"
+              className={cn('text-muted-foreground', sidebarToggleActiveClass)}
+              onClick={onClose}
+            >
+              <SettingsIcon />
+            </Button>
+          ) : (
+            <NavigationLink
+              to={viewPaths[view]}
+              params={{ projectId, agentId }}
+              search={(previous) => ({ ...previous, config: true })}
+              replace
+              aria-label="Agent configuration"
+              className={cn(
+                buttonVariants({ variant: 'ghost', size: 'icon' }),
+                'text-muted-foreground',
+              )}
+            >
+              <SettingsIcon />
+            </NavigationLink>
+          )}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>Agent configuration</TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -382,7 +416,12 @@ function AgentDock({
 }) {
   const composerHidden = !composer || configOpen
   return (
-    <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-3 pt-3">
+    <div
+      className={cn(
+        'mx-auto grid w-full max-w-3xl shrink-0 gap-3 pt-3',
+        !configOpen && 'pinned-actions',
+      )}
+    >
       {!archived && !configOpen && (
         <AgentInteractions
           orgID={orgID}

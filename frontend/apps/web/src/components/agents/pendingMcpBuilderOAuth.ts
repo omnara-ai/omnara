@@ -50,8 +50,8 @@ export function hasPendingMcpBuilderOAuthOutcome() {
 
 let consumed: { search: string; restore: McpBuilderOAuthRestore | null } | null = null
 
-export function useMcpBuilderOAuthRestore() {
-  const [restore] = useState(takeMcpBuilderOAuthRestore)
+export function useMcpBuilderOAuthRestore(enabled = true) {
+  const [restore] = useState(() => (enabled ? takeMcpBuilderOAuthRestore() : null))
   useEffect(() => {
     if (consumed?.restore === restore) consumed = null
   }, [restore])

@@ -5,8 +5,9 @@ import { type ConfiguredModel, createOmnaraClient, type ModelProviderConfig } fr
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, type ReactNode, Suspense, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
+import { capturePage, SnapshotChanged } from '@/components/dashboard-actions/page-view'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import {
   type FakeApi,
@@ -625,6 +626,31 @@ it('Share model retains successful grants across partial failures', async () => 
     1, 2, 3,
   ])
   expect(document.querySelector('[role="dialog"]')).toBeNull()
+})
+
+it('withdraws guidance for Share model when the user selects a different project', async () => {
+  const layout = vi
+    .spyOn(Element.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 20, 20))
+  const log = document.createElement('p')
+  container.before(log)
+  onTestFinished(() => {
+    layout.mockRestore()
+    log.remove()
+  })
+  await render(
+    creationApi(),
+    <GrantConfiguredModelDialog open onOpenChange={vi.fn()} orgId={orgId} model={model} />,
+  )
+  await addProject('Alpha')
+  const page = capturePage(() => '/models')
+  const share = page.outline.split('\n').find((line) => line.startsWith('button "Share model"'))
+  if (!share) throw new Error('Missing Share model in the outline')
+  log.textContent = 'Agent replied'
+  expect(page.resolve(share, 'point')).toBe(button('Share model'))
+  await clickButton('Remove Alpha')
+  await addProject('Beta')
+  expect(() => page.resolve(share, 'point')).toThrow(SnapshotChanged)
 })
 
 const credentialSecret = {

@@ -1,6 +1,7 @@
 import {
   type Actor,
   type AgentEvent,
+  type CancelAgentRequest,
   type ListAgentInteractionsResponse,
   type OmnaraClient,
   sdk,
@@ -90,9 +91,10 @@ export function useResolveAgentInteraction(orgID: string, projectID: string, age
 export function useCancelAgent(orgID: string, projectID: string, agentID: string) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async () => {
+  const mutation = useMutation({
+    mutationFn: async (body?: CancelAgentRequest) => {
       const { data } = await sdk.cancelAgent({
+        body,
         client,
         path: { orgID, projectID, agentID },
       })
@@ -118,6 +120,16 @@ export function useCancelAgent(orgID: string, projectID: string, agentID: string
       ])
     },
   })
+  return {
+    ...mutation,
+    mutate: (body?: CancelAgentRequest, options?: Parameters<typeof mutation.mutate>[1]) => {
+      mutation.mutate(body, options)
+    },
+    mutateAsync: (
+      body?: CancelAgentRequest,
+      options?: Parameters<typeof mutation.mutateAsync>[1],
+    ) => mutation.mutateAsync(body, options),
+  }
 }
 
 function spawnsSubagent(

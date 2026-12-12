@@ -14,19 +14,48 @@ import (
 )
 
 const activateExecutionConfig = `-- name: ActivateExecutionConfig :execrows
-UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp()
-FROM agent_configs c WHERE a.id=$1 AND a.project_id=$2
- AND c.project_id=a.project_id AND c.id=$3
+UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
+ omnara_assistant_definition_version=coalesce($1::integer,a.omnara_assistant_definition_version)
+FROM agent_configs c WHERE a.id=$2 AND a.project_id=$3
+ AND c.project_id=a.project_id AND c.id=$4
+ AND ($1::integer IS NULL
+  OR a.omnara_assistant_definition_version<=$1::integer)
 `
 
 type ActivateExecutionConfigParams struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-	ConfigID  uuid.UUID
+	AssistantDefinitionVersion *int32
+	AgentID                    uuid.UUID
+	ProjectID                  uuid.UUID
+	ConfigID                   uuid.UUID
 }
 
 func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg ActivateExecutionConfigParams) (int64, error) {
-	result, err := db.Exec(ctx, activateExecutionConfig, arg.AgentID, arg.ProjectID, arg.ConfigID)
+	result, err := db.Exec(ctx, activateExecutionConfig,
+		arg.AssistantDefinitionVersion,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.ConfigID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const cancelPendingInputForActor = `-- name: CancelPendingInputForActor :execrows
+UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
+WHERE agent_id=$1 AND id=$2 AND actor_id=$3
+  AND state='received' AND input_kind='content'
+`
+
+type CancelPendingInputForActorParams struct {
+	AgentID uuid.UUID
+	InputID uuid.UUID
+	ActorID *uuid.UUID
+}
+
+func (q *Queries) CancelPendingInputForActor(ctx context.Context, db DBTX, arg CancelPendingInputForActorParams) (int64, error) {
+	result, err := db.Exec(ctx, cancelPendingInputForActor, arg.AgentID, arg.InputID, arg.ActorID)
 	if err != nil {
 		return 0, err
 	}
@@ -120,6 +149,36 @@ func (q *Queries) CountScheduledExecutionContent(ctx context.Context, db DBTX, a
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const executionTurnAnswersInput = `-- name: ExecutionTurnAnswersInput :one
+WITH turn_inputs AS (
+ SELECT i.id,i.actor_id,e.sequence
+ FROM agent_events e JOIN agent_inputs i ON i.id=e.agent_input_id AND i.agent_id=e.agent_id
+ WHERE e.agent_id=$3 AND e.turn_id=$4
+ AND i.input_kind <> 'config_change'
+)
+SELECT coalesce((SELECT id=$1::uuid FROM turn_inputs ORDER BY sequence DESC LIMIT 1),false)
+ AND NOT EXISTS (SELECT 1 FROM turn_inputs WHERE actor_id IS DISTINCT FROM $2::uuid) AS matches
+`
+
+type ExecutionTurnAnswersInputParams struct {
+	InputID uuid.UUID
+	ActorID uuid.UUID
+	AgentID uuid.UUID
+	TurnID  *uuid.UUID
+}
+
+func (q *Queries) ExecutionTurnAnswersInput(ctx context.Context, db DBTX, arg ExecutionTurnAnswersInputParams) (*bool, error) {
+	row := db.QueryRow(ctx, executionTurnAnswersInput,
+		arg.InputID,
+		arg.ActorID,
+		arg.AgentID,
+		arg.TurnID,
+	)
+	var matches *bool
+	err := row.Scan(&matches)
+	return matches, err
 }
 
 const findExecutionInput = `-- name: FindExecutionInput :one

@@ -1,5 +1,5 @@
 export { projectActorsQueryPredicate, useCurrentActorId } from './domains/actors'
-export { isAgentActive } from './domains/agent-activity'
+export { isAgentActive, latestAgentTurnID } from './domains/agent-activity'
 export {
   type AgentChatAttachmentInput,
   type AgentChatData,
@@ -9,7 +9,6 @@ export {
   type AgentChatScope,
   AgentChatSession,
   type AgentChatSessionOptions,
-  type AgentChatSource,
   type AgentChatStatus,
   type AgentChatTransport,
   type OmnaraMessageMetadata,
@@ -18,6 +17,8 @@ export {
   type UseAgentChatResult,
 } from './domains/agent-chat'
 export { agentEventsToMessages } from './domains/agent-chat-messages'
+export { AgentChatRetry } from './domains/agent-chat-transport'
+export type { ToolCallUpdateListener } from './domains/agent-chat-types'
 export { useAgentConfigTools } from './domains/agent-config-tools'
 export {
   abbreviate,
@@ -80,6 +81,11 @@ export {
   useRunCronTrigger,
   useUpdateCronTrigger,
 } from './domains/cron-triggers'
+export {
+  useCreateAssistantAgent,
+  useCurrentOrgMembership,
+  useUpdateCurrentOrgMembership,
+} from './domains/current-org-membership'
 export {
   useCreateEventWebhook,
   useDeleteEventWebhook,

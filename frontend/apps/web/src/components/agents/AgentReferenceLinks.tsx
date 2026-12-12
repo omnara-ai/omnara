@@ -1,8 +1,8 @@
 import { isAgentActive, useAgentQuery } from '@omnara/react'
 import type { Agent } from '@omnara/sdk'
-import { Link } from '@tanstack/react-router'
 
 import { AgentIcon } from '@/components/agents/AgentIcon'
+import { NavigationLink } from '@/components/ui/navigation-link'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
 import { cn } from '@/lib/utils'
 
@@ -21,21 +21,21 @@ export function ProfileReferenceLink({
   className?: string
 }) {
   return (
-    <Link
-      to="/projects/$projectId/agent-profiles/$profileId"
+    <NavigationLink
+      to="/projects/$projectId/agent-profiles/$profileId/configuration"
       params={{ projectId, profileId }}
       className={cn(referenceLinkClass, className)}
     >
       <AgentIcon icon={profileIcon(profileId)} className={referenceIconClass} />
       <span className="truncate">{name}</span>
-    </Link>
+    </NavigationLink>
   )
 }
 
 export function AgentReferenceLink({ agent, name }: { agent: Agent; name: string }) {
   return (
-    <Link
-      to="/projects/$projectId/agents/$agentId"
+    <NavigationLink
+      to="/projects/$projectId/agents/$agentId/events"
       params={{ projectId: agent.project_id, agentId: agent.id }}
       className={referenceLinkClass}
     >
@@ -45,7 +45,7 @@ export function AgentReferenceLink({ agent, name }: { agent: Agent; name: string
         className={referenceIconClass}
       />
       <span className="truncate">{name}</span>
-    </Link>
+    </NavigationLink>
   )
 }
 
@@ -61,13 +61,13 @@ export function FetchedAgentReferenceLink({
   const { data } = useAgentQuery(orgId, projectId, agentId)
   if (!data) {
     return (
-      <Link
-        to="/projects/$projectId/agents/$agentId"
+      <NavigationLink
+        to="/projects/$projectId/agents/$agentId/events"
         params={{ projectId, agentId }}
         className="truncate font-mono text-xs hover:underline"
       >
         {agentId}
-      </Link>
+      </NavigationLink>
     )
   }
   return <AgentReferenceLink agent={data.agent} name={data.agent.name || 'Agent'} />

@@ -38,7 +38,7 @@ export function UsageOverview({
 }) {
   // Drawn in a panel lit by the page's backdrop, under a quiet label.
   return (
-    <section className="flex flex-col gap-3 pb-10">
+    <section className="flex flex-col gap-3">
       <OverviewSectionHeader
         title="Usage"
         subtitle={`Last ${usageDays} days`}

@@ -438,6 +438,10 @@ export type AgentConfigDefinitionTool = {
      */
     permission?: AgentConfigDefinitionToolPermission;
     /**
+     * Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.
+     */
+    timeout_seconds?: number;
+    /**
      * built_in for an Omnara tool, custom for a tool your system runs.
      */
     type?: 'built_in' | 'custom';
@@ -1502,6 +1506,10 @@ export type ProjectModelGrantListItem = {
     grant: ProjectModelGrant;
     model: ConfiguredModelSummary;
     effective_reasoning: ProjectModelGrantEffectiveReasoning;
+    /**
+     * Whether the effective model after project overrides is valid and supports tool calls.
+     */
+    supports_tools: boolean;
 };
 
 /**
@@ -2502,6 +2510,7 @@ export type CompiledTool = {
     input_schema?: {
         [key: string]: unknown;
     };
+    timeout_seconds?: number;
 };
 
 export type CompiledIntegrationCapability = {
@@ -3053,6 +3062,10 @@ export type CurrentAgentResponse = {
 export type GetAgentResponse = {
     agent: Agent;
     /**
+     * True for an Omnara assistant. Omnara maintains the instruction and explicit tools. Project managers can edit the rest of the configuration, which upgrades preserve.
+     */
+    managed: boolean;
+    /**
      * Machines currently attached to the agent, in binding creation order.
      */
     machine_ids: Array<MachineId>;
@@ -3417,6 +3430,14 @@ export type ToolCall = {
     outcome?: ToolCallOutcome;
     completed_at?: Timestamp;
     created_at: Timestamp;
+    /**
+     * Seconds a custom call waits for its result once it is ready, as its tool was configured when the call was made. Absent when the call waits indefinitely.
+     */
+    timeout_seconds?: number;
+    /**
+     * Milliseconds left before a ready call with a timeout stops waiting, measured by the server when it produced this response. Absent for a call that waits indefinitely or is not ready.
+     */
+    expires_in_ms?: number;
 };
 
 /**
@@ -3863,6 +3884,10 @@ export type ListAgentTurnsResponse = {
 };
 
 export type CancelAgentRequest = {
+    /**
+     * The Idempotency-Key used to submit the requesting actor's input. Cancels that input while it is pending or stops the active turn if it is answering that input and all user inputs in it belong to that actor. Other pending inputs are preserved.
+     */
+    for_input_idempotency_key?: string;
     /**
      * External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
      */
@@ -5984,6 +6009,65 @@ export type ListOrganizationsResponse = {
     data: Array<CurrentUserOrg>;
 };
 
+export type CurrentOrgMembership = {
+    /**
+     * Organization the user belongs to.
+     */
+    org_id: OrganizationId;
+    /**
+     * User who holds this membership.
+     */
+    user_id: UserId;
+    /**
+     * The user's organization role, which sets what they can do in the org.
+     */
+    role: string;
+    /**
+     * When the user joined the organization; role changes do not update it.
+     */
+    created_at: Timestamp;
+    /**
+     * The selected assistant, or null when none is selected or accessible.
+     */
+    assistant: MemberAssistant | null;
+    /**
+     * Automatic assistant setup for this member is pending.
+     */
+    assistant_setup_pending: boolean;
+    /**
+     * Show the new organization welcome screen to this member.
+     */
+    welcome_pending: boolean;
+};
+
+export type MemberAssistant = {
+    agent_id: AgentId;
+    project_id: ProjectId;
+};
+
+export type UpdateCurrentOrgMembershipRequest = {
+    /**
+     * Pass false to dismiss the new organization welcome screen.
+     */
+    welcome_pending?: false;
+    /**
+     * Select this agent as your assistant, or pass null to disconnect.
+     */
+    assistant_agent_id?: AgentId | null;
+};
+
+export type CreateAssistantAgentRequest = {
+    project_id: ProjectId;
+    /**
+     * A tool-capable configured model granted to the selected project.
+     */
+    model_id: ConfiguredModelId;
+};
+
+export type CreateAssistantAgentResponse = {
+    agent_id: AgentId;
+};
+
 export type CurrentUser = {
     user: CurrentUserIdentity;
     orgs: Array<CurrentUserOrg>;
@@ -6289,6 +6373,11 @@ export type IntegrationDefinition = {
 export type ListIntegrationDefinitionsResponse = {
     data: Array<IntegrationDefinition>;
 };
+
+/**
+ * Only return agents eligible for selection as a member's Omnara assistant.
+ */
+export type OmnaraAssistantsOnly = boolean;
 
 /**
  * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
@@ -7709,6 +7798,82 @@ export type DeleteOrganizationResponses = {
 
 export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof DeleteOrganizationResponses];
 
+export type CreateAssistantAgentData = {
+    body: CreateAssistantAgentRequest;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/assistant-agents';
+};
+
+export type CreateAssistantAgentErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateAssistantAgentErrors];
+
+export type CreateAssistantAgentResponses = {
+    /**
+     * Assistant created.
+     */
+    200: CreateAssistantAgentResponse;
+};
+
+export type CreateAssistantAgentResponse2 = CreateAssistantAgentResponses[keyof CreateAssistantAgentResponses];
+
 export type DeleteCurrentUserData = {
     body?: never;
     path?: never;
@@ -8678,6 +8843,10 @@ export type ListOrgAgentsData = {
          */
         include_archived?: boolean;
         /**
+         * Only return agents eligible for selection as a member's Omnara assistant.
+         */
+        omnara_assistants_only?: boolean;
+        /**
          * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
          */
         activity_state?: AgentActivityState;
@@ -9138,7 +9307,7 @@ export type GetProjectResponses = {
     /**
      * The project.
      */
-    200: Project;
+    200: VisibleProject;
 };
 
 export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];
@@ -9371,6 +9540,142 @@ export type ListOrgMembersResponses = {
 };
 
 export type ListOrgMembersResponse2 = ListOrgMembersResponses[keyof ListOrgMembersResponses];
+
+export type GetCurrentOrgMembershipData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type GetCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetCurrentOrgMembershipError = GetCurrentOrgMembershipErrors[keyof GetCurrentOrgMembershipErrors];
+
+export type GetCurrentOrgMembershipResponses = {
+    /**
+     * The signed-in user's membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type GetCurrentOrgMembershipResponse = GetCurrentOrgMembershipResponses[keyof GetCurrentOrgMembershipResponses];
+
+export type UpdateCurrentOrgMembershipData = {
+    body: UpdateCurrentOrgMembershipRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type UpdateCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateCurrentOrgMembershipError = UpdateCurrentOrgMembershipErrors[keyof UpdateCurrentOrgMembershipErrors];
+
+export type UpdateCurrentOrgMembershipResponses = {
+    /**
+     * The updated membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type UpdateCurrentOrgMembershipResponse = UpdateCurrentOrgMembershipResponses[keyof UpdateCurrentOrgMembershipResponses];
 
 export type RemoveOrgMemberData = {
     body?: never;
@@ -15126,6 +15431,10 @@ export type ListAgentsData = {
          * Include archived agents. Defaults to false.
          */
         include_archived?: boolean;
+        /**
+         * Only return agents eligible for selection as a member's Omnara assistant.
+         */
+        omnara_assistants_only?: boolean;
         /**
          * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
          */

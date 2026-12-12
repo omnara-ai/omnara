@@ -22,6 +22,52 @@ describe('describeTool', () => {
     })
   })
 
+  it("describes the dashboard assistant's page actions", () => {
+    expect(
+      describeTool('dashboard_click', { target: 'link "Models"' }, 'done', 'assistant'),
+    ).toEqual({
+      verb: 'Clicked',
+      target: '"Models"',
+    })
+    expect(
+      describeTool('dashboard_click', { target: 'button "Remove" [e41]' }, 'done', 'assistant'),
+    ).toEqual({
+      verb: 'Clicked',
+      target: '"Remove"',
+    })
+    expect(describeTool('dashboard_click', { target: 'e41' }, 'done', 'assistant')).toEqual({
+      verb: 'Clicked',
+      target: 'something on the page',
+    })
+    expect(
+      describeTool('dashboard_point_at', { target: 'New model' }, 'done', 'assistant'),
+    ).toEqual({
+      verb: 'Pointed at',
+      target: '"New model"',
+    })
+    expect(
+      describeTool('dashboard_point_at', { target: 'link "Usage"' }, 'failed', 'assistant'),
+    ).toEqual({
+      verb: "Couldn't point at",
+      target: '"Usage"',
+    })
+  })
+
+  it.each([
+    ['"Models"', '"Models"'],
+    ['## Members [e42]', '"Members"'],
+    ['  row: Alpha | owner [e42]', '"Alpha | owner"'],
+    ['text: No machines [e87]', '"No machines"'],
+    ['link "Usage" href=/usage (off-screen) [e42]', '"Usage"'],
+    ['button [e42]', 'something on the page'],
+    ['combobox value="Default" [e42]', 'something on the page'],
+    ['[e42]', 'something on the page'],
+  ])('describes the visible target of %s in the conversation', (target, expected) => {
+    expect(describeTool('dashboard_point_at', { target }, 'done', 'assistant').target).toBe(
+      expected,
+    )
+  })
+
   it('says when a call was denied or canceled instead of describing it as done', () => {
     expect(describeTool('run_command', { command: 'rm -rf build' }, 'denied').verb).toBe(
       "Wasn't allowed to run",
@@ -75,9 +121,11 @@ describe('summarizeActivity', () => {
 
   it('keeps custom calls distinct from native commands', () => {
     const command = done('run_command', { command: 'ls' })
-    const external = { ...command, builtIn: false }
+    const external = { ...command, source: 'other' as const }
     expect(summarizeActivity([command, external])).toBe('Ran ls, used run command')
-    expect(describeTool(external.name, external.input, external.status, false).verb).toBe('Used')
+    for (const source of ['other', 'assistant'] as const) {
+      expect(describeTool(external.name, external.input, external.status, source).verb).toBe('Used')
+    }
   })
 
   it('joins up to three phrases before counting the rest', () => {

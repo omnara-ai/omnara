@@ -2,7 +2,7 @@ import { useAgentConfig, useOmnaraClient, useUpdateAgentConfig } from '@omnara/r
 import { type Agent, type AgentConfig, ApiError } from '@omnara/sdk'
 import { getAgentConfigGeneratedSourceOptions } from '@omnara/sdk/tanstack'
 import { useQuery } from '@tanstack/react-query'
-import { type SyntheticEvent, useState } from 'react'
+import { type RefObject, type SyntheticEvent, useState } from 'react'
 
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
@@ -20,46 +20,50 @@ export function AgentConfigPanel({
   orgId,
   projectId,
   agent,
+  managed,
   canManage,
-  onDirtyChange,
+  dirtyRef,
   onClose,
 }: {
   orgId: string
   projectId: string
   agent: Agent
+  managed: boolean
   canManage: boolean
-  onDirtyChange: (dirty: boolean) => void
+  dirtyRef: RefObject<boolean | null>
   onClose: () => void
 }) {
   const configQuery = useAgentConfig(orgId, projectId, agent.current_config_id)
   const [resetNonce, setResetNonce] = useState(0)
   const [preferredMode, setPreferredMode] = useState<AgentConfigMode>('builder')
-  const [snapshot, setSnapshot] = useState<AgentConfig | null>(null)
-  if (snapshot === null && configQuery.data !== undefined) {
-    setSnapshot(configQuery.data)
-  }
-  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, snapshot)
+  const [baseline, setBaseline] = useState<AgentConfig | null>(null)
+  const editable = canManage && agent.state !== 'archived'
+  const draftBaseline = editable ? (baseline ?? configQuery.data ?? null) : null
+  if (draftBaseline !== baseline) setBaseline(draftBaseline)
+  const config = editable ? draftBaseline : (configQuery.data ?? null)
+  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, config)
 
   return (
     <div className="flex min-h-full flex-col gap-4">
-      {snapshot !== null && source !== undefined ? (
+      {config !== null && source !== undefined ? (
         <AgentConfigPanelEditor
-          key={String(resetNonce)}
+          key={`${config.id}:${String(editable)}:${resetNonce}`}
           orgId={orgId}
           projectId={projectId}
           agent={agent}
-          configId={snapshot.id}
+          config={config}
           source={source}
-          sourceFormat={snapshot.source_format}
-          compiledDefinition={snapshot.compiled_definition}
-          canManage={canManage && agent.state !== 'archived'}
+          managed={managed}
+          canManage={editable}
           preferredMode={preferredMode}
           onModeChange={setPreferredMode}
-          onDirtyChange={onDirtyChange}
+          onDirtyChange={(dirty) => {
+            dirtyRef.current = dirty
+          }}
           onDiscard={() => {
-            setSnapshot(configQuery.data ?? null)
+            setBaseline(configQuery.data ?? null)
             setResetNonce((nonce) => nonce + 1)
-            onDirtyChange(false)
+            dirtyRef.current = false
           }}
           onClose={onClose}
         />
@@ -77,15 +81,15 @@ export function AgentConfigPanel({
               size="sm"
               variant="outline"
               onClick={() => {
-                void (snapshot === null ? configQuery.refetch() : refetchSource())
+                void (config === null ? configQuery.refetch() : refetchSource())
               }}
             >
               Retry
             </Button>
           </div>
-          <div className="mt-auto flex border-t py-3">
+          <div className="pinned-actions mt-auto flex border-t py-3">
             <Button type="button" variant="ghost" onClick={onClose}>
-              Cancel editing
+              Close
             </Button>
           </div>
         </>
@@ -116,10 +120,9 @@ function AgentConfigPanelEditor({
   orgId,
   projectId,
   agent,
-  configId,
+  config,
   source,
-  sourceFormat,
-  compiledDefinition,
+  managed,
   canManage,
   preferredMode,
   onModeChange,
@@ -130,10 +133,9 @@ function AgentConfigPanelEditor({
   orgId: string
   projectId: string
   agent: Agent
-  configId: string
+  config: AgentConfig
   source: string
-  sourceFormat?: AgentConfig['source_format']
-  compiledDefinition: AgentConfig['compiled_definition']
+  managed: boolean
   canManage: boolean
   preferredMode: AgentConfigMode
   onModeChange: (mode: AgentConfigMode) => void
@@ -146,7 +148,8 @@ function AgentConfigPanelEditor({
     orgId,
     projectId,
     source,
-    sourceFormat: sourceFormat ?? 'yaml',
+    sourceFormat: config.source_format ?? 'yaml',
+    saved: canManage ? undefined : config,
     canManage,
     preferredMode,
     onModeChange,
@@ -154,39 +157,36 @@ function AgentConfigPanelEditor({
   })
   const [error, setError] = useState<ConfigSubmitError>(noConfigError)
 
-  async function submit(event: SyntheticEvent<HTMLFormElement>) {
+  function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(noConfigError)
     if (!editor.saveCheck.check()) return
-    try {
-      await updateConfig.mutateAsync({
+    updateConfig.mutate(
+      {
         source: editor.yaml,
         source_format: editor.sourceFormat,
-        expected_current_config_id: configId,
-      })
-      onClose()
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setError({
-          message:
-            'The agent’s configuration changed while you were editing. Discard your changes to load the latest version, then reapply them.',
-          issues: [],
-        })
-        return
-      }
-      setError(configSubmitError(err, 'Could not update the agent config'))
-    }
+        expected_current_config_id: config.id,
+      },
+      {
+        onSuccess: onClose,
+        onError: (err) => {
+          if (err instanceof ApiError && err.code === 'state_transition_conflict') {
+            setError({
+              message:
+                'The agent’s configuration changed while you were editing. Discard your changes to load the latest version, then reapply them.',
+              issues: [],
+            })
+            return
+          }
+          setError(configSubmitError(err, 'Could not update the agent config'))
+        },
+      },
+    )
   }
 
   return (
-    <form
-      noValidate
-      className="mx-auto flex w-full max-w-3xl flex-1 flex-col"
-      onSubmit={(event) => {
-        void submit(event)
-      }}
-    >
-      <FieldGroup className="pb-6">
+    <form noValidate className="mx-auto flex w-full max-w-3xl flex-1 flex-col" onSubmit={submit}>
+      <FieldGroup className="before-pinned-actions:floating-launcher:pb-20 pb-6">
         <AgentConfigEditorFields
           agent={agent}
           editor={editor}
@@ -196,10 +196,13 @@ function AgentConfigPanelEditor({
           yamlFieldId="agent-config-panel-yaml"
           yamlFieldClassName="h-[24rem]"
           issues={error.issues}
+          omnaraManaged={managed}
         />
-        {editor.mode.mode === 'yaml' && <AgentCompiledConfig definition={compiledDefinition} />}
+        {editor.mode.mode === 'yaml' && (
+          <AgentCompiledConfig definition={config.compiled_definition} />
+        )}
       </FieldGroup>
-      <div className="bg-background sticky bottom-0 z-10 mt-auto flex flex-col gap-2 border-t py-3">
+      <div className="bg-background pinned-actions sticky bottom-0 z-10 mt-auto flex flex-col gap-2 border-t py-3">
         <SubmitCheckFeedback
           problems={editor.saveCheck.problems}
           unchanged={editor.saveCheck.unchanged}
@@ -214,7 +217,7 @@ function AgentConfigPanelEditor({
               onClose()
             }}
           >
-            Cancel editing
+            {canManage ? 'Cancel editing' : 'Close'}
           </Button>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
             {error.message && (

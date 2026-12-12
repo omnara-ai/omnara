@@ -90,13 +90,14 @@ type AgentConfigMachineSource struct {
 }
 
 type AgentConfigToolSource struct {
-	Type        string                    `json:"type,omitempty"`
-	Enabled     *bool                     `json:"enabled,omitempty"`
-	Permission  *toolpermission.Selection `json:"permission,omitempty"`
-	Deferred    bool                      `json:"deferred,omitempty"`
-	CodeMode    *bool                     `json:"code_mode,omitempty"`
-	Description string                    `json:"description,omitempty"`
-	InputSchema json.RawMessage           `json:"input_schema,omitempty"`
+	Type           string                    `json:"type,omitempty"`
+	Enabled        *bool                     `json:"enabled,omitempty"`
+	Permission     *toolpermission.Selection `json:"permission,omitempty"`
+	Deferred       bool                      `json:"deferred,omitempty"`
+	CodeMode       *bool                     `json:"code_mode,omitempty"`
+	Description    string                    `json:"description,omitempty"`
+	InputSchema    json.RawMessage           `json:"input_schema,omitempty"`
+	TimeoutSeconds *int                      `json:"timeout_seconds,omitempty"`
 }
 
 type AgentConfigMCPSource struct {

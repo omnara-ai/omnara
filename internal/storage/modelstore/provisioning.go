@@ -23,6 +23,7 @@ const (
 )
 
 type DefaultModelProviderTemplate struct {
+	AssistantModel       string                           `json:"-"`
 	Provisioner          string                           `json:"provisioner"`
 	Name                 string                           `json:"name"`
 	CredentialSecretName string                           `json:"credential_secret_name"`
@@ -67,6 +68,10 @@ func PrepareDefaultModelProviderTemplate(
 		"credential secret name",
 		template.CredentialSecretName,
 	)
+	if err != nil {
+		return DefaultModelProviderTemplate{}, err
+	}
+	template.AssistantModel, err = resourcename.CanonicalizeAllowEmpty("assistant_model", template.AssistantModel)
 	if err != nil {
 		return DefaultModelProviderTemplate{}, err
 	}
@@ -165,6 +170,9 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 			return fmt.Errorf("model name %q is duplicated", model.Name)
 		}
 		seen[model.Name] = struct{}{}
+		if model.Name == template.AssistantModel && !boolPtrDefault(model.SupportsTools, true) {
+			return fmt.Errorf("assistant_model %q must support tools", model.Name)
+		}
 		input := configuredModelInputFromDefaultTemplate(model)
 		if err := validateConfiguredModelOptions(
 			apiFormat,
@@ -175,6 +183,9 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 		if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
 			return err
 		}
+	}
+	if _, found := seen[template.AssistantModel]; template.AssistantModel != "" && !found {
+		return fmt.Errorf("assistant_model %q must name a configured model in models", template.AssistantModel)
 	}
 	return nil
 }
@@ -235,13 +246,13 @@ func (s *Store) ProvisionDefaultTx(
 	tx pgx.Tx,
 	orgID, defaultProjectID, createdByUserID, credentialSecretID uuid.UUID,
 	template DefaultModelProviderTemplate,
-) error {
+) (uuid.UUID, error) {
 	if orgID == uuid.Nil || defaultProjectID == uuid.Nil || createdByUserID == uuid.Nil || credentialSecretID == uuid.Nil {
-		return errors.New("org, default project, creator, and credential are required")
+		return uuid.Nil, errors.New("org, default project, creator, and credential are required")
 	}
 	prepared, err := PrepareDefaultModelProviderTemplate(template, s.endpointAllowlist)
 	if err != nil {
-		return fmt.Errorf("default model provider %q: %w", template.Name, err)
+		return uuid.Nil, fmt.Errorf("default model provider %q: %w", template.Name, err)
 	}
 	qtx := s.q.WithTx(tx)
 	provider, err := s.createModelProviderConfigTx(ctx, tx, qtx, CreateModelProviderConfigInput{
@@ -259,7 +270,7 @@ func (s *Store) ProvisionDefaultTx(
 		managementKind:     management.Cluster,
 	})
 	if err != nil {
-		return fmt.Errorf("create default model provider: %w", err)
+		return uuid.Nil, fmt.Errorf("create default model provider: %w", err)
 	}
 	for _, modelTemplate := range prepared.Models {
 		modelInput := configuredModelInputFromDefaultTemplate(modelTemplate)
@@ -273,7 +284,7 @@ func (s *Store) ProvisionDefaultTx(
 			management.Cluster,
 		)
 		if err != nil {
-			return fmt.Errorf("create default configured model %q: %w", modelTemplate.Name, err)
+			return uuid.Nil, fmt.Errorf("create default configured model %q: %w", modelTemplate.Name, err)
 		}
 		if err := grantDefaultConfiguredModelToProjectTx(
 			ctx,
@@ -283,10 +294,10 @@ func (s *Store) ProvisionDefaultTx(
 			prepared.APIFormat,
 			model,
 		); err != nil {
-			return err
+			return uuid.Nil, err
 		}
 	}
-	return nil
+	return provider.ID, nil
 }
 
 func grantDefaultConfiguredModelToProjectTx(

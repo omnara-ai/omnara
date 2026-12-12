@@ -81,6 +81,8 @@ func (s *Store) GetToolCallSummary(
 		Name: row.Name, Input: row.Input, Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State),
 		Outcome: ToolResultOutcome(row.Outcome), CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 		Caller: row.Caller, ParentToolCallID: storeutil.IDFromPtr(row.ParentToolCallID),
+		TimeoutSeconds: row.TimeoutSeconds,
+		ExpiresIn:      toolCallExpiresIn(ToolCallState(row.State), row.ExpiresAt, row.ReadAt),
 	}, nil
 }
 
@@ -163,6 +165,8 @@ func (s *Store) ListToolCalls(
 			Name: row.Name, Input: row.Input, Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State),
 			Outcome: ToolResultOutcome(row.Outcome), CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 			Caller: row.Caller, ParentToolCallID: storeutil.IDFromPtr(row.ParentToolCallID),
+			TimeoutSeconds: row.TimeoutSeconds,
+			ExpiresIn:      toolCallExpiresIn(ToolCallState(row.State), row.ExpiresAt, row.ReadAt),
 		})
 	}
 	return toolCallsPage(calls, input.Limit), nil
@@ -209,6 +213,8 @@ func (s *Store) ListUnfinishedProjectToolCalls(
 			Name: row.Name, Input: row.Input, Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State),
 			Outcome: ToolResultOutcome(row.Outcome), CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 			Caller: row.Caller, ParentToolCallID: storeutil.IDFromPtr(row.ParentToolCallID),
+			TimeoutSeconds: row.TimeoutSeconds,
+			ExpiresIn:      toolCallExpiresIn(ToolCallState(row.State), row.ExpiresAt, row.ReadAt),
 		})
 	}
 	return toolCallsPage(calls, input.Limit), nil

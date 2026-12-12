@@ -49,18 +49,21 @@ func (s strictOpenAPIServer) cancelAgent(
 	if !ok || principal.ID == uuid.Nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeUnauthorized, "unauthorized")
 	}
+	var inputKey *string
 	var actorParams *openapi.ExternalActorParams
 	if request.Body != nil {
 		actorParams = request.Body.Actor
+		inputKey = request.Body.ForInputIdempotencyKey
 	}
 	actor, err := requestActorParams(project, principal, actorParams)
 	if err != nil {
 		return nil, err
 	}
 	cancelResult, err := s.server.store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
-		ProjectID: project.ID,
-		AgentID:   agent.ID,
-		Actor:     actor,
+		ForInputIdempotencyKey: inputKey,
+		ProjectID:              project.ID,
+		AgentID:                agent.ID,
+		Actor:                  actor,
 	})
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)

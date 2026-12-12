@@ -25,6 +25,8 @@ export function AgentConfigBasicForm({
   orgId,
   projectId,
   form,
+  configurationDirty = form.dirty,
+  omnaraManaged = false,
   agent,
   agentName,
   onBeforeOAuthRedirect,
@@ -34,6 +36,8 @@ export function AgentConfigBasicForm({
   orgId: string
   projectId: string
   form: AgentBuilderForm
+  configurationDirty?: boolean
+  omnaraManaged?: boolean
   agent?: Agent
   agentName?: string
   onBeforeOAuthRedirect?: () => void
@@ -55,6 +59,7 @@ export function AgentConfigBasicForm({
             value={form.instruction}
             placeholder="You are a research assistant. When given a topic, gather sources and produce a short summary with citations."
             className="max-h-96 min-h-20 resize-y"
+            readOnly={form.locked || omnaraManaged}
             onChange={(event) => {
               form.setInstruction(event.target.value)
             }}
@@ -66,79 +71,96 @@ export function AgentConfigBasicForm({
           <Separator className="flex-1" />
           <span className="text-muted-foreground shrink-0 text-xs">Optional</span>
         </div>
-        <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3">
           {form.isManaged('machine_sources') && (
-            <AgentConfigMachineSourcesField
-              orgId={orgId}
-              projectId={projectId}
-              sources={form.machineSources}
-              onSourcesChange={form.setMachineSources}
-              onUnavailableIdsChange={form.reportUnavailableSourceIds}
-            />
+            <fieldset disabled={form.locked} className="min-w-0">
+              <AgentConfigMachineSourcesField
+                orgId={orgId}
+                projectId={projectId}
+                sources={form.machineSources}
+                onSourcesChange={form.setMachineSources}
+                onUnavailableIdsChange={form.reportUnavailableSourceIds}
+              />
+            </fieldset>
           )}
           {form.isManaged('tools') && (
-            <AgentConfigToolsSection catalog={toolCatalog.data} form={form} />
-          )}
-          {Object.keys(form.interactionHandlers).length > 0 && (
-            <AgentConfigSectionCard title="Integration capabilities" action={null}>
-              <div className="space-y-2 px-4 pb-4 text-sm sm:px-5">
-                <p>Interaction handlers: {Object.keys(form.interactionHandlers).join(', ')}</p>
-                <p className="text-muted-foreground">
-                  Edit interaction settings in YAML. Sending tools are configured separately.
-                </p>
-              </div>
-            </AgentConfigSectionCard>
-          )}
-          {form.toolsPending && (
-            <p className="text-muted-foreground text-sm">Loading built-in tools…</p>
-          )}
-          {form.toolsError && (
-            <p className="text-destructive text-sm" role="alert">
-              {form.toolsErrorMessage}{' '}
-              <button type="button" className="underline" onClick={form.retryTools}>
-                Retry
-              </button>
-            </p>
-          )}
-          {form.isManaged('skills') && (
-            <AgentConfigSkillsField
-              orgId={orgId}
-              projectId={projectId}
-              selectedIds={form.skillIds}
-              onSelectedIdsChange={form.setSkillIds}
-              onUnavailableIdsChange={form.reportUnavailableSkillIds}
+            <AgentConfigToolsSection
+              catalog={toolCatalog.data}
+              form={form}
+              configurationDirty={configurationDirty}
+              readOnly={omnaraManaged}
             />
           )}
-          <AgentRelationshipFields agent={agent} form={form} orgId={orgId} projectId={projectId} />
-          {form.isManaged('mcp') && (
-            <AgentConfigMcpServersField
+          <fieldset disabled={form.locked} className="flex min-w-0 flex-col gap-3 empty:hidden">
+            {Object.keys(form.interactionHandlers).length > 0 && (
+              <AgentConfigSectionCard title="Integration capabilities" action={null}>
+                <div className="space-y-2 px-4 pb-4 text-sm sm:px-5">
+                  <p>Interaction handlers: {Object.keys(form.interactionHandlers).join(', ')}</p>
+                  <p className="text-muted-foreground">
+                    Edit interaction settings in YAML. Sending tools are configured separately.
+                  </p>
+                </div>
+              </AgentConfigSectionCard>
+            )}
+            {form.toolsPending && (
+              <p className="text-muted-foreground text-sm">Loading built-in tools…</p>
+            )}
+            {form.toolsError && (
+              <p className="text-destructive text-sm" role="alert">
+                {form.toolsErrorMessage}{' '}
+                <button type="button" className="underline" onClick={form.retryTools}>
+                  Retry
+                </button>
+              </p>
+            )}
+            {form.isManaged('skills') && (
+              <AgentConfigSkillsField
+                orgId={orgId}
+                projectId={projectId}
+                selectedIds={form.skillIds}
+                onSelectedIdsChange={form.setSkillIds}
+                onUnavailableIdsChange={form.reportUnavailableSkillIds}
+              />
+            )}
+            <AgentRelationshipFields
+              agent={agent}
+              form={form}
               orgId={orgId}
               projectId={projectId}
-              permissionProfile={toolCatalog.data?.mcp_tool_permissions}
-              servers={form.mcpServers}
-              onServersChange={form.setMcpServers}
-              builderDraft={form.draft}
-              agentName={agentName}
-              budget={budget}
-              onBeforeOAuthRedirect={onBeforeOAuthRedirect}
             />
-          )}
-          {form.isManaged('memory_stores') && (
-            <AgentConfigMemoryField
-              orgId={orgId}
-              projectId={projectId}
-              stores={form.memoryStores}
-              onChange={form.setMemoryStores}
-            />
-          )}
-          <Collapsible className="pt-2">
-            <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring group flex items-center gap-1.5 rounded-sm py-1 text-left text-sm focus-visible:ring-2 focus-visible:ring-offset-2">
-              <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-              Advanced
-            </CollapsibleTrigger>
-            <CollapsibleContent
-              forceMount
-              className="flex flex-col gap-3 pt-4 data-[state=closed]:hidden"
+            {form.isManaged('mcp') && (
+              <AgentConfigMcpServersField
+                orgId={orgId}
+                projectId={projectId}
+                permissionProfile={toolCatalog.data?.mcp_tool_permissions}
+                servers={form.mcpServers}
+                onServersChange={form.setMcpServers}
+                builderDraft={form.draft}
+                agentName={agentName}
+                budget={budget}
+                onBeforeOAuthRedirect={onBeforeOAuthRedirect}
+                locked={form.locked}
+              />
+            )}
+            {form.isManaged('memory_stores') && (
+              <AgentConfigMemoryField
+                orgId={orgId}
+                projectId={projectId}
+                stores={form.memoryStores}
+                onChange={form.setMemoryStores}
+              />
+            )}
+          </fieldset>
+        </div>
+        <Collapsible className="pt-1">
+          <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring group flex items-center gap-1.5 rounded-sm py-1 text-left text-sm focus-visible:ring-2 focus-visible:ring-offset-2">
+            <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+            Advanced
+          </CollapsibleTrigger>
+          <CollapsibleContent asChild forceMount>
+            <fieldset
+              disabled={form.locked}
+              className="flex min-w-0 flex-col gap-3 pt-4 data-[state=closed]:hidden"
             >
               {advanced}
               {form.isManaged('git_credentials') && (
@@ -152,9 +174,9 @@ export function AgentConfigBasicForm({
               {form.isManaged('code_mode') && (
                 <AgentConfigCodeModeField value={form.codeMode} onChange={form.setCodeMode} />
               )}
-            </CollapsibleContent>
-          </Collapsible>
-        </div>
+            </fieldset>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
     </FieldGroup>
   )

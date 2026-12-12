@@ -4,7 +4,10 @@ import type { ReactNode } from 'react'
 import { AgentConfigBasicForm } from '@/components/agents/AgentConfigBasicForm'
 import { AgentConfigDiagnostics } from '@/components/agents/AgentConfigDiagnostics'
 import { AgentConfigIssueList } from '@/components/agents/AgentConfigIssueList'
-import { AgentConfigModelField } from '@/components/agents/AgentConfigModelField'
+import {
+  AgentConfigModelField,
+  AgentConfigModelSelect,
+} from '@/components/agents/AgentConfigModelField'
 import { AgentConfigYamlField } from '@/components/agents/AgentConfigYamlField'
 import { ConfirmDiscardYamlDialog } from '@/components/agents/ConfirmDiscardYamlDialog'
 import { PillTabs } from '@/components/agents/PillTabs'
@@ -19,6 +22,7 @@ export function AgentConfigEditorFields({
   yamlFieldId,
   yamlFieldClassName,
   issues,
+  omnaraManaged,
 }: {
   editor: AgentConfigEditorState
   agent?: Agent
@@ -28,45 +32,48 @@ export function AgentConfigEditorFields({
   yamlFieldId: string
   yamlFieldClassName: string
   issues?: readonly AgentConfigErrorIssue[]
+  omnaraManaged?: boolean
 }) {
-  const { builderSession, canManage, dispatchMode, mode, showBuilder } = editor
+  const { builderSession, canManage, dispatchMode, mode, saved, showBuilder } = editor
   return (
     <>
-      {(header != null || canManage) && (
-        <div
-          className={
-            header != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'
-          }
-        >
-          {header}
-          {canManage && (
-            <PillTabs
-              value={mode.mode}
-              onValueChange={editor.switchMode}
-              tabs={[
-                { value: 'builder', label: 'Builder' },
-                { value: 'yaml', label: editor.sourceFormat.toUpperCase() },
-              ]}
-            />
-          )}
-        </div>
+      <EditorHeader editor={editor}>{header}</EditorHeader>
+      {omnaraManaged && canManage && (
+        <p className="text-muted-foreground text-sm">
+          Omnara manages this assistant’s instructions and tools.
+        </p>
       )}
       {builderSession != null && (
         <div className={showBuilder ? 'flex flex-col gap-5' : 'hidden'}>
-          {editor.form.isManaged('model') && (
-            <AgentConfigModelField
-              orgId={orgId}
-              projectId={projectId}
-              value={editor.form.model}
-              onChange={editor.form.setModel}
-              onUnavailableChange={editor.form.reportModelUnavailable}
-            />
-          )}
+          {editor.form.isManaged('model') &&
+            (saved ? (
+              <AgentConfigModelSelect
+                items={[]}
+                value={null}
+                placeholder={`${saved.model.name} · ${saved.model.provider_config}`}
+                clearable={false}
+                disabled
+                effort={saved.compiled_definition.model.reasoning?.effort ?? ''}
+                pricingPending={false}
+                onValueChange={() => undefined}
+              />
+            ) : (
+              <AgentConfigModelField
+                orgId={orgId}
+                projectId={projectId}
+                value={editor.form.model}
+                requiresTools={omnaraManaged}
+                onChange={editor.form.setModel}
+                onUnavailableChange={editor.form.reportModelUnavailable}
+              />
+            ))}
           <AgentConfigBasicForm
             agent={agent}
             orgId={orgId}
             projectId={projectId}
             form={editor.form}
+            configurationDirty={editor.dirty}
+            omnaraManaged={omnaraManaged}
             onBeforeOAuthRedirect={editor.suppressUnsavedChangesWarning}
           />
           <AgentConfigIssueList issues={issues ?? []} />
@@ -100,5 +107,30 @@ export function AgentConfigEditorFields({
         }}
       />
     </>
+  )
+}
+
+function EditorHeader({
+  editor,
+  children,
+}: {
+  editor: AgentConfigEditorState
+  children?: ReactNode
+}) {
+  if (!editor.canManage && editor.builderSession == null) return children
+  return (
+    <div
+      className={children != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'}
+    >
+      {children}
+      <PillTabs
+        value={editor.mode.mode}
+        onValueChange={editor.switchMode}
+        tabs={[
+          { value: 'builder', label: 'Builder' },
+          { value: 'yaml', label: editor.sourceFormat.toUpperCase() },
+        ]}
+      />
+    </div>
   )
 }

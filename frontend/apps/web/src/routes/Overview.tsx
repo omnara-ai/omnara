@@ -1,13 +1,14 @@
 import { useOrgOverview } from '@omnara/react'
-import type { OrgOverviewResponse } from '@omnara/sdk'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { use } from 'react'
 
+import { AssistantLaunchContext } from '@/components/agent-panel/assistant-launch-context'
 import { ArrowRight } from '@/components/icons'
-import { AgentOnboarding } from '@/components/overview/AgentOnboarding'
+import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { panelHintClass } from '@/components/overview/CodeBlock'
 import { OverviewBackdrop } from '@/components/overview/OverviewBackdrop'
 import { OverviewSummary } from '@/components/overview/OverviewSummary'
+import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { UsageOverview } from '@/components/overview/UsageOverview'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -17,71 +18,42 @@ import { useActiveOrg } from '@/lib/use-active-org'
 import { cn } from '@/lib/utils'
 
 export function Overview() {
-  const { activeOrg } = useActiveOrg()
-  const overviewQuery = useOrgOverview(activeOrg.id)
-  const onboarding = useOverviewOnboarding(activeOrg.id, overviewQuery.data)
-
+  const launch = use(AssistantLaunchContext)
+  const welcome = launch?.welcome
+  const setupWelcome = welcome?.shown === true && launch?.membership?.assistant == null
+  const showDashboard = welcome?.shown === false || launch?.panelShown
   return (
-    <div className="mx-auto flex h-full w-full max-w-5xl flex-col gap-12">
-      {overviewQuery.isPending ? (
-        <Skeleton className="h-28 rounded-xl" />
-      ) : onboarding || overviewQuery.data ? (
-        <OverviewBackdrop>
-          {onboarding ? (
-            <AgentOnboarding
-              key={onboarding.key}
-              orgId={activeOrg.id}
-              project={onboarding.project}
-              onAgentLaunched={onboarding.finish}
-            />
-          ) : (
-            overviewQuery.data && (
-              <OverviewContent orgId={activeOrg.id} overview={overviewQuery.data} />
-            )
+    <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col">
+      <OverviewBackdrop>
+        <div
+          className={cn(
+            'flex w-full min-w-0 flex-col gap-14 sm:gap-16',
+            setupWelcome && 'm-auto max-w-2xl gap-6 sm:gap-6',
           )}
-        </OverviewBackdrop>
-      ) : (
-        <OverviewError
-          error={overviewQuery.error}
-          onRetry={() => {
-            void overviewQuery.refetch()
-          }}
-        />
-      )}
+        >
+          <AssistantSlot />
+          {setupWelcome && <SkipWelcome welcome={welcome} />}
+          {showDashboard && <OverviewDashboard />}
+        </div>
+      </OverviewBackdrop>
     </div>
   )
 }
 
-/**
- * The project to onboard in, while the org has no agents yet. Once a profile shows up
- * during onboarding it stays up, so creating the profile doesn't close it before launch.
- * `finish` closes it once an agent is launched, leaving the overview.
- */
-function useOverviewOnboarding(orgId: string, overview: OrgOverviewResponse | undefined) {
-  const project = overview && onboardingProject(overview)
-  const needsOnboarding = project != null && overview?.recent_agents.length === 0
-
-  // Keyed by org and project so a profile seen during one org's onboarding doesn't keep
-  // onboarding up after switching to another org.
-  const key = project && `${orgId}:${project.id}`
-  const [profileSeenKey, setProfileSeenKey] = useState<string>()
-  const profileSeen = key !== undefined && profileSeenKey === key
-  if (needsOnboarding && !profileSeen && overview.recent_agent_profiles.length > 0) {
-    setProfileSeenKey(key)
-  }
-  const finish = () => {
-    setProfileSeenKey(undefined)
-  }
-  return project && (needsOnboarding || profileSeen) ? { project, key, finish } : undefined
-}
-
-function OverviewContent({ orgId, overview }: { orgId: string; overview: OrgOverviewResponse }) {
+function OverviewDashboard() {
   const { activeOrg } = useActiveOrg()
+  const overviewQuery = useOrgOverview(activeOrg.id)
   return (
-    <div className="flex w-full min-w-0 flex-col gap-14 sm:gap-16">
-      <OverviewSummary overview={overview} />
+    <>
+      {overviewQuery.data ? (
+        <OverviewSummary overview={overviewQuery.data} />
+      ) : overviewQuery.isPending ? (
+        <Skeleton className="h-28 rounded-xl" />
+      ) : (
+        <OverviewError error={overviewQuery.error} onRetry={() => void overviewQuery.refetch()} />
+      )}
       <UsageOverview
-        orgId={orgId}
+        orgId={activeOrg.id}
         reportLink={
           canManageOrg(activeOrg.role) && (
             <Link to="/usage" className={cn(panelHintClass, 'inline-flex hover:underline')}>
@@ -91,7 +63,7 @@ function OverviewContent({ orgId, overview }: { orgId: string; overview: OrgOver
           )
         }
       />
-    </div>
+    </>
   )
 }
 
@@ -106,20 +78,4 @@ function OverviewError({ error, onRetry }: { error: unknown; onRetry: () => void
       </Button>
     </div>
   )
-}
-
-/**
- * The project onboarding runs in: the one with the latest edited profile, so a profile
- * already made is where the first agent launches, or else the oldest project the caller
- * manages, which is the org's first. Projects are listed by activity, not creation.
- */
-function onboardingProject(overview: OrgOverviewResponse) {
-  const manageable = overview.projects.filter((project) => project.access.can_manage)
-  const started = overview.recent_agent_profiles.find((profile) =>
-    manageable.some((project) => project.id === profile.project_id),
-  )
-  if (started) return manageable.find((project) => project.id === started.project_id)
-  return manageable
-    .slice()
-    .sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at))[0]
 }

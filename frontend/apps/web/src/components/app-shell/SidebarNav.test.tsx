@@ -16,6 +16,7 @@ import { expect, it } from 'vitest'
 
 import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { isViewOnlyControl } from '@/lib/dashboard-page'
 import { webConfigQuery } from '@/lib/web-config'
 import { jsonResponse } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
@@ -140,8 +141,11 @@ it.each([
         ]),
       )
     })
-    const active = dom.container.querySelector('[data-active="true"]')
+    const active = dom.container.querySelector(
+      'a[data-slot="sidebar-menu-button"][data-active="true"]',
+    )
     expect(active?.textContent).toBe(label)
+    expect(active && isViewOnlyControl(active)).toBe(true)
   },
 )
 

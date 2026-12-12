@@ -1,13 +1,13 @@
 import { use } from 'react'
 import type { DecorationItem, HighlighterCore } from 'shiki/core'
 
-export type CodeLanguage = 'shell' | 'typescript' | 'json' | 'text'
+export type CodeLanguage = 'shell' | 'typescript' | 'json'
 
 const shikiLanguage = {
   shell: 'bash',
   typescript: 'typescript',
   json: 'json',
-} satisfies Record<Exclude<CodeLanguage, 'text'>, string>
+} satisfies Record<CodeLanguage, string>
 
 let highlighterPromise: Promise<HighlighterCore> | undefined
 
@@ -47,7 +47,6 @@ function cliDecorations(code: string, language: CodeLanguage): DecorationItem[] 
 }
 
 export function Highlighted({ code, language }: { code: string; language: CodeLanguage }) {
-  if (language === 'text') return code
   const highlighter = use(loadHighlighter())
   const html = highlighter.codeToHtml(code, {
     lang: shikiLanguage[language],

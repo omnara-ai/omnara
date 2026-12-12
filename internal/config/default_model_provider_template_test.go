@@ -22,6 +22,7 @@ func TestLoadDefaultModelProviderTemplate(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(`
 provisioner: " openrouter "
 name: "omnara-openrouter"
+assistant_model: "claude-sonnet-4.5"
 credential_secret_name: "omnara-openrouter-key"
 api_format: " openai-chat-completions "
 api_variant: " openrouter "
@@ -56,10 +57,36 @@ models:
 		template.IdleTimeoutMS != int(modelstore.DefaultModelProviderIdleTimeoutMS) {
 		t.Fatalf("unexpected template: %+v", template)
 	}
+	require.Equal(t, "claude-sonnet-4.5", template.AssistantModel)
 	require.Len(t, template.Models, 1, "unexpected models")
 	require.Equal(t, "anthropic/claude-sonnet-4.5", template.Models[0].ProviderModelSlug, "unexpected models")
 	require.Equal(t, "https://saas.example.test/private", cfg.HostedAPIURL, "unexpected hosted API config")
 	require.Equal(t, testHostedAPIToken, cfg.HostedAPIToken, "unexpected hosted API config")
+}
+
+func TestDefaultAssistantModelMustNameAToolCapableModel(t *testing.T) {
+	for _, test := range []struct{ name, want string }{
+		{"provider/model", "must name a configured model"},
+		{"local", "must support tools"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeDefaultModelProviderTemplateTestFile(t, fmt.Sprintf(`
+provisioner: test
+name: provider
+credential_secret_name: key
+api_format: openai-chat-completions
+base_url: https://models.example.test/v1
+assistant_model: %s
+models:
+  - name: local
+    provider_model_slug: provider/model
+    context_window_tokens: 4096
+    supports_tools: false
+`, test.name))
+			_, err := loadDefaultModelProviderTemplate(path, nil)
+			require.ErrorContains(t, err, test.want)
+		})
+	}
 }
 
 func TestLoadDefaultModelProviderTemplateWithPrivateEndpoint(t *testing.T) {

@@ -1,5 +1,6 @@
 import type { CreatedResourceListSort, ResourceListSort } from '@omnara/sdk'
 import { zCreatedResourceListSort, zResourceListSort } from '@omnara/sdk/zod'
+import type { QueryStatus } from '@tanstack/react-query'
 
 /** Query controls owned by cursor pagination rather than the caller. */
 type PaginationControls = 'cursor' | 'limit' | 'sort'
@@ -38,14 +39,19 @@ export interface PaginatedListOptions<TData extends { query?: unknown }> {
   sort?: ListSort<TData>
   pageSize?: number
   enabled?: boolean
+  preloadOnly?: boolean
 }
 
 export const DEFAULT_LIST_PAGE_SIZE = 15
+
+function initialLoad(query: { state: { status: QueryStatus } }) {
+  return query.state.status === 'pending'
+}
 
 export function paginatedListOptions<TData extends { query?: unknown }>(
   options: PaginatedListOptions<TData> | undefined,
 ) {
   const { filters, sort, pageSize = DEFAULT_LIST_PAGE_SIZE, enabled = true } = options ?? {}
   const query = { ...filters, limit: pageSize, sort }
-  return { query, enabled }
+  return { query, enabled: enabled && options?.preloadOnly ? initialLoad : enabled }
 }

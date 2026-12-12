@@ -677,21 +677,10 @@
     "AgentConfigDefinitionTool": {
       "additionalProperties": false,
       "else": {
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "description"
-              ],
-              "type": "object"
-            },
-            {
-              "required": [
-                "input_schema"
-              ],
-              "type": "object"
-            }
-          ]
+        "properties": {
+          "description": false,
+          "input_schema": false,
+          "timeout_seconds": false
         }
       },
       "if": {
@@ -745,6 +734,12 @@
         "permission": {
           "$ref": "#/$defs/AgentConfigDefinitionToolPermission",
           "description": "Overrides the tool's default permission. GET /tool-catalog lists defaults and modes."
+        },
+        "timeout_seconds": {
+          "description": "Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
         },
         "type": {
           "description": "built_in for an Omnara tool, custom for a tool your system runs.",

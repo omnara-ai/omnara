@@ -47,7 +47,11 @@ export type AgentListOptions = PaginatedListOptions<ListAgentsData> & {
   poll?: boolean
 }
 
-function agentListRefetchInterval(activityState: AgentListFilters['activity_state']) {
+export type OrgAgentListOptions = PaginatedListOptions<ListOrgAgentsData> & { poll?: boolean }
+
+function agentListRefetchInterval(options?: AgentListOptions | OrgAgentListOptions) {
+  if (options?.poll === false) return false
+  const activityState = options?.filters?.activity_state
   const filtersOnLiveStatus = activityState !== undefined && activityState !== 'archived'
   return activeAgentsRefetchInterval(
     (data: { pages: { data: Agent[] }[] } | undefined) =>
@@ -78,12 +82,9 @@ export function useAgents(orgID: string, projectID: string, options?: AgentListO
     ),
     enabled: list.enabled,
     placeholderData: keepPreviousData,
-    refetchInterval:
-      options?.poll === false ? false : agentListRefetchInterval(options?.filters?.activity_state),
+    refetchInterval: agentListRefetchInterval(options),
   })
 }
-
-export type OrgAgentListOptions = PaginatedListOptions<ListOrgAgentsData>
 
 export function useOrgAgents(orgID: string, options?: OrgAgentListOptions) {
   const client = useOmnaraClient()
@@ -98,7 +99,7 @@ export function useOrgAgents(orgID: string, options?: OrgAgentListOptions) {
     ),
     enabled: list.enabled,
     placeholderData: keepPreviousData,
-    refetchInterval: agentListRefetchInterval(options?.filters?.activity_state),
+    refetchInterval: agentListRefetchInterval(options),
   })
 }
 
