@@ -31,6 +31,14 @@ jobs:
         run: make openapi-generate docs-openapi web-generate
       - name: Static checks
         run: make verify-static
+      - name: Prettier
+        run: |
+          cd frontend
+          pnpm exec prettier --write \
+            apps/web/src/components/org/MachinePoolDialogState.ts \
+            apps/web/src/components/org/MachinePoolProviderLogo.tsx \
+            apps/web/src/components/org/machinePoolProviders.test.ts \
+            apps/web/src/components/org/machinePoolProviders.ts
       - name: Frontend static checks
         run: make web-static-check
       - name: Test provider
