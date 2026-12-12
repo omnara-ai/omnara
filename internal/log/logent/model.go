@@ -149,7 +149,7 @@ type ModelCallRecord struct {
 }
 
 func (r ModelCallRecord) UsageReported() bool {
-	return r.Usage.InputTokens.Reported || r.Usage.OutputTokens.Reported
+	return r.Usage.HasReportedTokens()
 }
 
 func (r ModelCallRecord) CacheRatio() (float64, bool) {

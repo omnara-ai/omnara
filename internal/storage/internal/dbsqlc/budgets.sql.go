@@ -382,9 +382,12 @@ WITH lock AS MATERIALIZED (
     SELECT calls.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id, scope.configured_model_revision_id,
            calls.hour, coalesce(sum(calls.effective_cost_usd), 0), coalesce(sum(calls.provider_reported_cost_usd), 0),
            count(*), count(calls.effective_cost_usd), count(calls.provider_reported_cost_usd),
-           coalesce(sum(calls.input_tokens_total), 0), coalesce(sum(calls.uncached_input_tokens), 0),
+           sum(coalesce(calls.input_tokens_total, coalesce(calls.uncached_input_tokens, 0)::bigint
+               + coalesce(calls.cache_read_input_tokens, 0) + coalesce(calls.cache_write_input_tokens, 0))),
+           coalesce(sum(calls.uncached_input_tokens), 0),
            coalesce(sum(calls.cache_read_input_tokens), 0), coalesce(sum(calls.cache_write_input_tokens), 0),
-           coalesce(sum(calls.output_tokens_total), 0), coalesce(sum(calls.reasoning_output_tokens), 0)
+           sum(coalesce(calls.output_tokens_total, calls.reasoning_output_tokens, 0)),
+           coalesce(sum(calls.reasoning_output_tokens), 0)
     FROM calls
     CROSS JOIN LATERAL (VALUES
         (NULL::uuid, NULL::uuid, NULL::uuid, NULL::uuid, true),

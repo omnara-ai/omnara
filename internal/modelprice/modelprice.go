@@ -271,10 +271,8 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
 	}
 	if audio := min(input.Metadata.OpenAI.InputAudioTokens, usage.InputTokens.Count); audio > 0 {
-		cachedAudio := 0
-		if usage.UncachedInputTokens.Reported {
-			cachedAudio = max(audio-usage.UncachedInputTokens.Count, 0)
-		}
+		maxUncached := usage.InputTokens.Count - usage.CacheReadTokens.Count - usage.CacheWriteTokens.Count
+		cachedAudio := max(audio-maxUncached, 0)
 		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens.Count)
 		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
 		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
@@ -317,7 +315,7 @@ func unpricedUsage(usage modelenvelope.Usage) string {
 	switch {
 	case usage.Incomplete:
 		return "incomplete_usage"
-	case !usage.InputTokens.Reported && !usage.OutputTokens.Reported:
+	case !usage.HasReportedTokens():
 		return "no_usage"
 	case !usage.InputTokens.Reported || !usage.OutputTokens.Reported:
 		return "incomplete_usage"

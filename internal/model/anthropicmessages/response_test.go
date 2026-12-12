@@ -163,11 +163,26 @@ func TestRespondPreservesRedactedThinkingSignatureWithoutVisibleText(t *testing.
 		"redacted_thinking data dropped from batch replay: %s", batchRaw)
 }
 
+func TestAnthropicInputTotalNeedsAllThreeCounts(t *testing.T) {
+	for body, want := range map[string]model.Usage{
+		`{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":null}`: {
+			UncachedInputTokens: modelenvelope.Reported(10), CacheReadTokens: modelenvelope.Reported(5),
+		},
+		`{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":0}`: {
+			InputTokens: modelenvelope.Reported(15), UncachedInputTokens: modelenvelope.Reported(10),
+			CacheReadTokens: modelenvelope.Reported(5), CacheWriteTokens: modelenvelope.Reported(0),
+		},
+		`{"cache_creation_input_tokens":3}`: {CacheWriteTokens: modelenvelope.Reported(3)},
+	} {
+		require.Equal(t, want, parseAnthropicUsage(t, body).Usage, body)
+	}
+}
+
 func TestUsageFromResponseDropsNegativeTokenBuckets(t *testing.T) {
 	usage := usageFromResponse(usage{
 		InputTokens:              modelenvelope.Reported(10),
 		OutputTokens:             modelenvelope.Reported(3),
-		CacheCreationInputTokens: -1,
+		CacheCreationInputTokens: modelenvelope.Reported(-1),
 	})
 	if usage != (model.Usage{}) {
 		t.Fatalf("usage = %+v, want empty usage for impossible cache creation token count", usage)
@@ -194,7 +209,10 @@ func TestUsageFromResponseReadsThinkingTokens(t *testing.T) {
 }
 
 func TestUsageFromResponseDropsOverflowingTokenTotal(t *testing.T) {
-	usage := usageFromResponse(usage{InputTokens: modelenvelope.Reported(math.MaxInt), CacheCreationInputTokens: 1})
+	usage := usageFromResponse(usage{
+		InputTokens: modelenvelope.Reported(math.MaxInt), CacheReadInputTokens: modelenvelope.Reported(0),
+		CacheCreationInputTokens: modelenvelope.Reported(1),
+	})
 	if usage != (model.Usage{}) {
 		t.Fatalf("usage = %+v, want empty usage for overflowing input token total", usage)
 	}

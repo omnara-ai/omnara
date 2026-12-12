@@ -10,7 +10,7 @@ Usage pages and [budgets](/organization/budgets) show what model calls cost. Omn
 2. **The cost the provider reported.** Some providers, such as OpenRouter, report what each call cost.
 3. **An estimate from public list prices.** Otherwise Omnara estimates the cost from the call's tokens using public list prices from [genai-prices](https://github.com/pydantic/genai-prices), so it can be higher or lower than your provider's bill. When a call runs at a rate the price list doesn't cover, such as US-only inference, it counts at the model's standard price.
 
-Your own prices and estimates can be approximate when the provider leaves out part of a call's token breakdown, such as how much input was written to the cache or for how long: the unreported part counts at the input rate or the standard cache-write rate.
+Costs based on your own prices or public list prices can be approximate when the provider omits cache details. Input tokens with no cache breakdown count at the regular input rate, and cache writes of unknown duration count at the standard cache-write rate. With Anthropic Messages, Omnara can price the reported input even when some cache counts are missing.
 
 ## Where the cost comes from
 

@@ -228,6 +228,11 @@ type Usage struct {
 	Incomplete       bool          `json:"-"`
 }
 
+func (u Usage) HasReportedTokens() bool {
+	return u.InputTokens.Reported || u.UncachedInputTokens.Reported || u.CacheReadTokens.Reported ||
+		u.CacheWriteTokens.Reported || u.OutputTokens.Reported || u.ReasoningTokens.Reported
+}
+
 type ReportedCount struct {
 	Count    int
 	Reported bool

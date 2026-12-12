@@ -43,11 +43,16 @@ $$;
 -- +goose StatementEnd
 
 CREATE TRIGGER model_call_contexts_queue_cost
-    AFTER UPDATE OF input_tokens_total, output_tokens_total, provider_reported_cost_usd ON model_call_contexts
+    AFTER UPDATE OF input_tokens_total, uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+        output_tokens_total, reasoning_output_tokens, provider_reported_cost_usd ON model_call_contexts
     FOR EACH ROW
     WHEN (
-        num_nonnulls(OLD.input_tokens_total, OLD.output_tokens_total, OLD.provider_reported_cost_usd) = 0
-        AND num_nonnulls(NEW.input_tokens_total, NEW.output_tokens_total, NEW.provider_reported_cost_usd) > 0
+        num_nonnulls(OLD.input_tokens_total, OLD.uncached_input_tokens, OLD.cache_read_input_tokens,
+            OLD.cache_write_input_tokens, OLD.output_tokens_total, OLD.reasoning_output_tokens,
+            OLD.provider_reported_cost_usd) = 0
+        AND num_nonnulls(NEW.input_tokens_total, NEW.uncached_input_tokens, NEW.cache_read_input_tokens,
+            NEW.cache_write_input_tokens, NEW.output_tokens_total, NEW.reasoning_output_tokens,
+            NEW.provider_reported_cost_usd) > 0
     )
     EXECUTE FUNCTION queue_model_call_cost();
 

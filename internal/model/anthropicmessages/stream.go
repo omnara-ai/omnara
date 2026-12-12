@@ -488,14 +488,12 @@ func (a *anthropicStreamAccumulator) responseBody() (json.RawMessage, error) {
 func mergeAnthropicUsage(into, delta usage) usage {
 	into.InputTokens = mergeReportedCount(into.InputTokens, delta.InputTokens)
 	into.OutputTokens = mergeReportedCount(into.OutputTokens, delta.OutputTokens)
-	if delta.CacheCreationInputTokens > into.CacheCreationInputTokens {
-		into.CacheCreationInputTokens = delta.CacheCreationInputTokens
-	}
+	into.CacheCreationInputTokens = mergeReportedCount(into.CacheCreationInputTokens, delta.CacheCreationInputTokens)
 	into.CacheReadInputTokens = mergeReportedCount(into.CacheReadInputTokens, delta.CacheReadInputTokens)
 	into.OutputTokensDetails.ThinkingTokens = mergeReportedCount(
 		into.OutputTokensDetails.ThinkingTokens, delta.OutputTokensDetails.ThinkingTokens,
 	)
-	if delta.CacheCreation != nil {
+	if delta.CacheCreation.Ephemeral1hInputTokens.Reported {
 		into.CacheCreation = delta.CacheCreation
 	}
 	if delta.Speed != "" {
@@ -511,5 +509,8 @@ func mergeAnthropicUsage(into, delta usage) usage {
 }
 
 func mergeReportedCount(into, delta modelenvelope.ReportedCount) modelenvelope.ReportedCount {
-	return modelenvelope.ReportedCount{Count: max(into.Count, delta.Count), Reported: into.Reported || delta.Reported}
+	if delta.Reported {
+		return delta
+	}
+	return into
 }

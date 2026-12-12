@@ -7,6 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/omnara-ai/omnara/internal/modelprice"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
@@ -171,4 +174,47 @@ func TestEvidenceKeepsReportedZerosApartFromUnreportedCounts(t *testing.T) {
 	require.EqualValues(t, 0, *columns.OutputTokens, "a reported zero is stored as 0")
 	require.EqualValues(t, 0, *columns.CacheReadTokens)
 	require.Nil(t, columns.ReasoningTokens, "an unreported count is stored as NULL")
+}
+
+func TestEffectiveCostWithPartialCacheUsage(t *testing.T) {
+	pricer, err := modelprice.New()
+	require.NoError(t, err)
+	h := Handle{unit: &Unit{cell: &AgentCell{costEstimator: pricer}}}
+	row := executiondb.ReadExecutionAttemptRow{
+		ProviderModelSlug: "claude-sonnet-4-5-20250929",
+		Pricing:           &modelprice.Pricing{Input: "2", CacheRead: "0.5", Output: "5"},
+	}
+	evidence := ModelEvidence{
+		APIFormat: modelprotocol.APIFormatAnthropicMessages, APIVariant: modelprotocol.APIVariantDefault,
+		BaseURL: "https://api.anthropic.com/v1",
+		Usage: modelenvelope.Usage{
+			UncachedInputTokens: modelenvelope.Reported(200), CacheReadTokens: modelenvelope.Reported(800),
+			OutputTokens: modelenvelope.Reported(100),
+		},
+	}
+	cost, kind := h.effectiveCost(t.Context(), row, evidence)
+	require.Equal(t, "custom", storeutil.ValueOrZero(kind))
+	require.Equal(t, "0.0013", storeutil.ValueOrZero(cost))
+	columns, err := evidenceParams(evidence)
+	require.NoError(t, err)
+	require.Nil(t, columns.InputTokens)
+	require.Nil(t, columns.CacheWriteTokens)
+
+	evidence.Usage.CacheReadTokens = modelenvelope.Reported(math.MaxInt32)
+	cost, _ = h.effectiveCost(t.Context(), row, evidence)
+	require.Nil(t, cost, "the combined input exceeds the token limit")
+
+	evidence.Usage.CacheReadTokens = modelenvelope.ReportedCount{}
+	chat := ModelEvidence{
+		APIFormat: modelprotocol.APIFormatOpenAIChatCompletions, APIVariant: modelprotocol.APIVariantOpenRouter,
+		Usage: evidence.Usage, Cost: "0.05",
+	}
+	cost, kind = h.effectiveCost(t.Context(), row, chat)
+	require.Equal(t, "provider_reported", storeutil.ValueOrZero(kind))
+	require.EqualValues(t, chat.Cost, storeutil.ValueOrZero(cost))
+
+	row.Pricing = nil
+	cost, kind = h.effectiveCost(t.Context(), row, evidence)
+	require.Equal(t, "estimated", storeutil.ValueOrZero(kind))
+	require.Equal(t, "0.0021", storeutil.ValueOrZero(cost))
 }

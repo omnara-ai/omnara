@@ -144,6 +144,7 @@ func TestHourlyModelCostsMigration(t *testing.T) {
 	record(call{agent: root, revision: first, at: at(23, 30), input: 10, output: 5, cacheRead: 0,
 		reasoningOut: 0, cost: "0", kind: "custom"})
 	record(call{agent: root, revision: first, at: at(25, 0), input: 7, output: 3, cacheRead: 0, reasoningOut: 0})
+	record(call{agent: root, revision: first, at: at(25, 10), cacheRead: 5, reasoningOut: 7})
 	record(call{agent: root, revision: second, at: at(36, 0), input: 50, output: 10, cacheRead: 0,
 		reasoningOut: 4, reported: "0.25", cost: "0.25", kind: "provider_reported"})
 	record(call{agent: child, revision: first, at: at(53, 0), input: 5, output: 5, cacheRead: 0, reasoningOut: 0,
@@ -217,7 +218,7 @@ FROM hourly_model_costs WHERE org_id = $1 AND agent_id IS NOT NULL`, ids.OrgID, 
 		"child a 53 1 1 5 5 0 0 5 0 0.1 1 0.1",
 		"root a 10 1 1 100 60 40 0 20 0 0.5 0 0",
 		"root a 23 1 1 10 10 0 0 5 0 0 0 0",
-		"root a 25 1 0 7 7 0 0 3 0 0 0 0",
+		"root a 25 2 0 12 7 5 0 10 7 0 0 0",
 		"root a 82 1 1 100 0 30 0 10 0 0.2 1 0.2",
 		"root b 36 1 1 50 50 0 0 10 4 0.25 1 0.25",
 	}, agents, "the rebuild puts each call in the UTC hour it started, counts calls without a cost, keeps a "+

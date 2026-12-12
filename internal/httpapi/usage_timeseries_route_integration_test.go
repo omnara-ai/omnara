@@ -39,7 +39,6 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		first.Agent,
 		modelenvelope.Usage{
-			InputTokens:         modelenvelope.Reported(100),
 			UncachedInputTokens: modelenvelope.Reported(60),
 			CacheReadTokens:     modelenvelope.Reported(40),
 			OutputTokens:        modelenvelope.Reported(20),
@@ -109,6 +108,10 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 		t.Fatalf("model series = %+v (%v), want http-test", model, err)
 	}
 	assertUsageSeriesValues(t, model, 30, expectedTokens(all))
+
+	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), merged)
 
 	byProfile := get(project.AdminToken, window(url.Values{"group_by": {"profile"}}), http.StatusOK)
 	assertUsageSeries(t, byProfile["series"], []usageSeriesExpectation{
