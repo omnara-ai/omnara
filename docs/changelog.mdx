@@ -6,6 +6,35 @@ mode: "center"
 ---
 
 <Update
+  label="Unreleased"
+  rss={{
+    title: "Omnara assistant",
+    description: "A dashboard assistant to help you build agents, with upgrade and rollback instructions for self-hosted deployments."
+  }}
+>
+
+## Omnara assistant
+
+The Omnara assistant can answer questions about the dashboard, point out controls, and walk you through building your first agent.
+
+### Self-hosting
+
+Follow the [database upgrade instructions](/self-hosting/deployment#production-database-upgrades) before restarting services.
+
+After migration 86, upgrade the workers before the new API or maintenance service can create assistants or accept agent configs with custom-tool `timeout_seconds`. Older workers reject compiled configs with that field. During a rollback, keep a worker version that supports timeouts for as long as agents using them can run.
+
+If you configure a cluster-managed default model provider, drain the previous API and maintenance processes before starting their replacements. Both services can claim provisioning jobs. An older provisioner can rotate the credential of a provider already installed by the new release.
+
+To roll these services back, pause organization creation, let the new services finish pending provider setups, and stop them. Before starting the older API and maintenance, verify this query returns zero. If any rows remain, finish those jobs on the new release first.
+
+```sql
+SELECT count(*) FROM default_model_provider_provisioning_jobs
+WHERE installed_provider_id IS NOT NULL;
+```
+
+</Update>
+
+<Update
   label="December 5, 2026"
   rss={{
     title: "Code mode, budgets, and OpenTelemetry traces",

@@ -35,7 +35,7 @@ func TestAssistantPreset(t *testing.T) {
 
 func TestShippedAssistantVersion(t *testing.T) {
 	require.EqualValues(t, 1, AssistantDefinitionVersion)
-	require.Equal(t, "69858264551c3cde0111cd859d32053f2bc06cadeaadb90008aac5aae919e576",
+	require.Equal(t, "2f9591fd7f1c7c51db3603b6db9196b0f33166a41b12dca4286128706fd4b558",
 		fmt.Sprintf("%x", sha256.Sum256([]byte(assistantPreset))),
 		"update the template digest and bump the version if the previous definition has shipped")
 }
