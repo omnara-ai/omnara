@@ -660,6 +660,14 @@ func TestValidateTenantModelOnClusterProvider(t *testing.T) {
 	}
 }
 
+func TestTenantModelSlugAllowed(t *testing.T) {
+	hosted := ModelProviderConfigRecord{ManagementKind: management.Cluster, APIVariant: modelprotocol.APIVariantOpenRouter}
+	own := ModelProviderConfigRecord{ManagementKind: management.Tenant, APIVariant: modelprotocol.APIVariantOpenRouter}
+	require.False(t, TenantModelSlugAllowed(hosted, "qwen/qwen3-coder-plus:free"))
+	require.True(t, TenantModelSlugAllowed(hosted, "qwen/qwen3-coder-plus"))
+	require.True(t, TenantModelSlugAllowed(own, "qwen/qwen3-coder-plus:free"))
+}
+
 func TestReconciliationOutputCapacityComparisonRemainsStrict(t *testing.T) {
 	input := normalizeCreateConfiguredModelInput(CreateConfiguredModelInput{
 		ModelProviderConfigID: uuid.New(),

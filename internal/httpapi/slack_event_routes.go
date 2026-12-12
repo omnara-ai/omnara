@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
@@ -19,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const slackEventsPath = "/api/integrations/slack/events"
@@ -27,6 +29,9 @@ func (s *Server) slackEventsRoute(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), integrationIntakeTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if retry, err := strconv.Atoi(r.Header.Get("X-Slack-Retry-Num")); err == nil {
+		logpkg.Attach(ctx, logpkg.Fields{"integration_delivery.retry_num": retry})
+	}
 	raw, ok := readIntegrationCallbackBody(w, r)
 	if !ok {
 		return

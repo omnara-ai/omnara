@@ -10,11 +10,13 @@ import (
 	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/textutil"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const integrationIntakeTimeout = 5 * time.Second
 const integrationIngressPageSize = 100
+const integrationDeliveryIdentityLogRunes = 128
 
 type integrationFanoutResult struct {
 	Matched  int
@@ -37,6 +39,15 @@ func fanoutIntegrations(
 	accept func(context.Context, integrationstore.IntegrationRecord) (bool, error),
 ) (integrationFanoutResult, error) {
 	var result integrationFanoutResult
+	defer func() {
+		log.Attach(ctx, log.Fields{
+			"integration.provider":             provider,
+			"integration.provider_tenant_id":   textutil.TruncateRunes(tenant, integrationDeliveryIdentityLogRunes),
+			"integration.provider_account_ref": textutil.TruncateRunes(account, integrationDeliveryIdentityLogRunes),
+			"integration_delivery.matched":     result.Matched,
+			"integration_delivery.verified":    result.Verified,
+		})
+	}()
 	var retryErr error
 	var disconnectedVerificationErr error
 	after := uuid.Nil

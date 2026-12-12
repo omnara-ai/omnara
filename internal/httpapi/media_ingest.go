@@ -18,12 +18,12 @@ import (
 )
 
 const (
-	maxAttachmentBytes         = 10 * 1024 * 1024
+	bytesPerMiB                = 1024 * 1024
+	maxAttachmentBytes         = 10 * bytesPerMiB
 	maxAttachmentsPerInput     = 20
-	maxAttachmentFilenameBytes = 255
 	maxAttachmentFilenameRunes = 255
 	maxTotalAttachmentBytes    = int(modelcontext.MaxResolvedMediaBytes)
-	maxContentBlockBytes       = 1024 * 1024
+	maxContentBlockBytes       = bytesPerMiB
 )
 
 type mediaIngestError struct {
@@ -170,9 +170,10 @@ func ingestInlineMedia(
 		if len(content) > maxAttachmentBytes {
 			return nil, mediaIngestError{
 				fmt.Sprintf(
-					"content block %d: attachment exceeds %d bytes",
+					"content block %d: attachment is %d bytes, over the %d MiB limit",
 					ordinal,
-					maxAttachmentBytes,
+					len(content),
+					maxAttachmentBytes/bytesPerMiB,
 				),
 			}
 		}
@@ -183,7 +184,7 @@ func ingestInlineMedia(
 		}
 		if len(pending) == maxAttachmentsPerInput {
 			return nil, mediaIngestError{
-				fmt.Sprintf("too many attachments: limit is %d per input", maxAttachmentsPerInput),
+				fmt.Sprintf("too many attachments: limit is %d per request", maxAttachmentsPerInput),
 			}
 		}
 		if utf8.RuneCountInString(block.Filename) > maxAttachmentFilenameRunes {
@@ -203,7 +204,12 @@ func ingestInlineMedia(
 		totalBytes += len(content)
 		if totalBytes > maxTotalAttachmentBytes {
 			return nil, mediaIngestError{
-				fmt.Sprintf("attachments exceed %d bytes combined", maxTotalAttachmentBytes),
+				fmt.Sprintf(
+					"content block %d: attachments total %d bytes, over the %d MiB combined limit",
+					ordinal,
+					totalBytes,
+					maxTotalAttachmentBytes/bytesPerMiB,
+				),
 			}
 		}
 		pending[ordinal] = pendingAttachment{
@@ -217,8 +223,10 @@ func ingestInlineMedia(
 	if nonAttachmentBytes > maxContentBlockBytes {
 		return nil, mediaIngestError{
 			fmt.Sprintf(
-				"content blocks exceed %d bytes excluding attachments",
-				maxContentBlockBytes,
+				"non-media blocks and media metadata use %d bytes of JSON, over the %d MiB limit; "+
+					"shorten the content or attach long text as a text/plain file",
+				nonAttachmentBytes,
+				maxContentBlockBytes/bytesPerMiB,
 			),
 		}
 	}

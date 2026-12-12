@@ -66,9 +66,11 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls?state=ready&
 {
   "data": [
     {
-      "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtr",
+      "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtq",
+      "agent_id": "agt_v4qtrwz3jehcyd5n6a2bfgik7m",
       "turn_id": "trn_trwz3jehcyd5n6a2bfgik7mv4q",
       "provider_call_id": "call_9f3k",
+      "caller": "model",
       "name": "create_ticket",
       "input": { "title": "Flaky retry logic in payments worker", "priority": "normal" },
       "type": "custom",
@@ -203,10 +205,10 @@ A call from a command stays `ready` until you submit its result, even after the 
 
 ## Submit the result
 
-Post the outcome with content blocks — text, inline media, or structured data:
+Set `$TOOL_CALL_ID` to the `id` of the ready call. Submit one result per call using text, inline media, or structured data.
 
 ```bash
-curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcyd5n6a2bfgik7mv4qtr/result" \
+curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/$TOOL_CALL_ID/result" \
   -H "Authorization: Bearer $OMNARA_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -217,12 +219,12 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcy
   }'
 ```
 
-`201` returns both the completed call and the durable `tool_result` event now in the agent's timeline:
+For calls from the model, the `201` response includes the completed call and the `tool_result` event recorded in the agent's timeline.
 
 ```json
 {
   "tool_call": {
-    "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtr",
+    "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtq",
     "name": "create_ticket",
     "type": "custom",
     "state": "completed",
@@ -231,9 +233,9 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcy
     "...": "..."
   },
   "tool_result": {
-    "event_id": "evt_5n6a2bfgik7mv4qtrwz3jehcyd",
+    "event_id": "evt_5n6a2bfgik7mv4qtrwz3jehcye",
     "agent_id": "agt_v4qtrwz3jehcyd5n6a2bfgik7m",
-    "tool_call_id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtr",
+    "tool_call_id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtq",
     "outcome": "succeeded",
     "content_blocks": [ { "type": "structured_data", "value": { "ticket_id": "ENG-4212", "...": "..." } } ],
     "created_at": "2026-08-03T20:15:31Z"
@@ -241,19 +243,31 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcy
 }
 ```
 
-The agent wakes and continues its turn with your result in context. If your system failed, submit `outcome: "failed"` with a text block explaining why — a failed tool call is information the model can act on, not an error you should swallow.
+The agent continues its turn with your result. If your system failed, submit `outcome: "failed"` with a text block explaining why.
 
 Result text, structured-data string keys and values, and metadata must not contain U+0000.
 
-**The first result wins.** Only `ready` custom calls accept results. Submitting to a call that has already finished returns `409` with code `tool_call_already_completed`, including when the call was canceled:
+**Large results.** Text blocks, structured data, and media metadata share a 1 MiB JSON limit. See [attachment limits](/events/sending-input#attach-files-and-images) and [how Omnara previews large results](/tools/built-in#large-tool-results).
 
-```json
-{ "error": "custom tool call is already completed", "code": "tool_call_already_completed" }
+To include a long diagnostic report, use this request instead of the one above. Send a short summary and attach the full report as a UTF-8 `text/plain` file.
+
+```bash
+jq -n --rawfile report report.txt '{
+  outcome: "succeeded",
+  content_blocks: [
+    { type: "text", text: "Created ENG-4212 for flaky retries in the payments worker." },
+    { type: "media", media_type: "text/plain", filename: "report.txt", data: ($report | @base64) }
+  ]
+}' |
+curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/$TOOL_CALL_ID/result" \
+  -H "Authorization: Bearer $OMNARA_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data-binary @-
 ```
 
-A result for a call that isn't ready, or for a built-in or MCP call, returns `409` with code `conflict`.
+**The first result wins.** If you receive `409` with code `tool_call_already_completed`, stop retrying. The call has ended, but the code doesn't tell you whose result was accepted or whether the call was canceled.
 
-That makes result submission safe when several workers race for the same call: the losers get a clean `409`, not a corrupted timeline. The specific `tool_call_already_completed` code means no further submission is needed. It does not establish whose result was accepted or whether the call was canceled.
+Submitting a result for a custom call that isn't ready yet, a built-in call, or an MCP call returns `409` with code `conflict`.
 
 <Info>
 Full schema and playground: [List tool calls](/api-reference/endpoints/agents/list-tool-calls) · [Get a tool call](/api-reference/endpoints/agents/get-a-tool-call) · [List unfinished tool calls across agents](/api-reference/endpoints/agents/list-unfinished-tool-calls-across-agents) · [Submit a result](/api-reference/endpoints/agents/submit-a-result-for-a-ready-custom-tool-call).
