@@ -20,9 +20,9 @@ function overviewPrompt() {
   return { field, form: field.form, send }
 }
 
-function waitForSendEnabled(send: HTMLButtonElement) {
+function waitForEnabled(control: HTMLButtonElement | HTMLTextAreaElement | null) {
   return waitForUI(() => {
-    expect(send.disabled).toBe(false)
+    expect(control?.disabled).toBe(false)
   })
 }
 
@@ -97,19 +97,19 @@ it('restores the Overview draft when the member can message the assistant again'
   const panel = await mountPanel({ overview: true, history: 'initial' })
   const { field, send } = overviewPrompt()
   fill(field, 'My question')
-  await waitForSendEnabled(send)
+  await waitForEnabled(send)
   panel.project.access.can_operate = false
   await panel.refreshPanel(200, 'project')
   expect(field.disabled).toBe(true)
   expect(field.placeholder).toContain('read-only')
   expect(field.value).toBe('')
   expect(send.disabled).toBe(true)
-  click(panel.button('Open chat'))
-  expect(dom.container.querySelector('dialog[open] textarea:disabled')).not.toBeNull()
-  click(panel.button('Close assistant'))
   panel.project.access.can_operate = true
-  await panel.refreshPanel(200, 'project')
-  await waitForSendEnabled(send)
+  await panel.expireProject()
+  click(panel.button('Open chat'))
+  await waitForEnabled(dom.container.querySelector('dialog[open] textarea'))
+  click(panel.button('Close assistant'))
+  await waitForEnabled(send)
   expect(field.value).toBe('My question')
   expect(panel.api.requestsTo('POST', `${panel.agentPath}/inputs`)).toHaveLength(0)
 })
@@ -349,7 +349,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
     expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
   })
   click(button('Close assistant'))
-  await waitForSendEnabled(send)
+  await waitForEnabled(send)
   const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
   expect(inputs()).toHaveLength(0)
   expect(field.value).toBe('Explain this page')
@@ -448,7 +448,7 @@ it('dismisses welcome once when a send is accepted after Skip and membership fai
   const accepted = createControlledPromise<undefined>()
   delay.input = accepted
   fill(field, 'Help me build an agent')
-  await waitForSendEnabled(send)
+  await waitForEnabled(send)
   submit(form)
   click(button('Close assistant'))
   await waitForUI(() => {
@@ -583,7 +583,7 @@ it('retires the previous assistant when a welcome response arrives before a new 
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'My first question')
-  await waitForSendEnabled(send)
+  await waitForEnabled(send)
   const welcome = await panel.holdMembershipUpdate(() => {
     form.requestSubmit()
   })
@@ -683,7 +683,7 @@ it('keeps the Overview draft when a submit overlaps navigation and restores it o
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'Show my usage')
-  await waitForSendEnabled(send)
+  await waitForEnabled(send)
   const routeReady = createControlledPromise<undefined>()
   router.routesByPath['/agents'].updateLoader({ loader: () => routeReady })
   await act(async () => {

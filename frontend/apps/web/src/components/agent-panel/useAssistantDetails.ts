@@ -1,7 +1,7 @@
 import { useAgentQuery, type useCurrentOrgMembership, useOmnaraClient } from '@omnara/react'
 import type { GetAgentResponse, MemberAssistant, VisibleProject } from '@omnara/sdk'
-import { getProjectOptions } from '@omnara/sdk/tanstack'
-import { useQuery } from '@tanstack/react-query'
+import { getAgentQueryKey, getProjectOptions } from '@omnara/sdk/tanstack'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
 import { useReadableAssistantData } from './useReadableAssistantData'
@@ -20,13 +20,12 @@ export function useAssistantDetails(
   refreshMembership: ReturnType<typeof useCurrentOrgMembership>['refetch'],
 ) {
   const client = useOmnaraClient()
+  const queryClient = useQueryClient()
   const projectID = assistant?.project_id ?? ''
   const agentID = assistant?.agent_id
   const agentQuery = useAgentQuery(orgID, projectID, agentID)
-  const projectQuery = useQuery({
-    ...getProjectOptions({ client, path: { orgID, projectID } }),
-    enabled: assistant != null,
-  })
+  const projectOptions = getProjectOptions({ client, path: { orgID, projectID } })
+  const projectQuery = useQuery({ ...projectOptions, enabled: assistant != null })
   const agent = useReadableAssistantData(agentQuery)
   const project = useReadableAssistantData(projectQuery)
   const lost = agent.accessLost || project.accessLost
@@ -40,6 +39,16 @@ export function useAssistantDetails(
     access: assistantAccess(agent.data, project.data),
     isPending: !failed && (agentQuery.isPending || projectQuery.isPending),
     failed,
+    revalidate: () => {
+      if (agentID == null) return
+      const agentKey = getAgentQueryKey({ client, path: { orgID, projectID, agentID } })
+      for (const queryKey of [agentKey, projectOptions.queryKey]) {
+        void queryClient.refetchQueries(
+          { queryKey, exact: true, stale: true },
+          { cancelRefetch: false },
+        )
+      }
+    },
     retry: () => {
       void refreshMembership({ cancelRefetch: false })
       if (assistant == null) return

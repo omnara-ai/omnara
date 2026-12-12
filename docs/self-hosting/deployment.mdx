@@ -27,6 +27,8 @@ Open `http://localhost:8000` and sign up — the local email driver is `console`
 
 ## Production database upgrades
 
+Check the [changelog](/changelog) for any extra upgrade or rollback steps for your release.
+
 Run the release's one-shot `migrate` image before starting its API, worker, and
 maintenance services. Connect the migrator directly to the PostgreSQL writer;
 do not use RDS Proxy or transaction-pooling PgBouncer. Long-running services

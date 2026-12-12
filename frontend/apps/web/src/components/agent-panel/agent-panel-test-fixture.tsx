@@ -441,6 +441,8 @@ export async function mountPanel({
         render(otherOrg)
       })
     },
+    expireProject: () =>
+      act(() => cache.invalidateQueries({ queryKey: keys.project, refetchType: 'none' })),
     resetMembership: () => act(() => cache.resetQueries({ queryKey: keys.membership })),
     org,
     project,

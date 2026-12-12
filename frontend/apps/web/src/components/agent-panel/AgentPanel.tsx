@@ -152,6 +152,11 @@ function Panel({
       </CatchBoundary>
     )
 
+  function open(from: HTMLElement | null) {
+    details.revalidate()
+    floatingWindow.openFrom(from)
+  }
+
   function close() {
     onCloseRef.current?.()
     floatingWindow.close()
@@ -162,7 +167,7 @@ function Panel({
       close()
       return false
     }
-    floatingWindow.openFrom(from)
+    open(from)
     return true
   })
 
@@ -171,8 +176,11 @@ function Panel({
       <AssistantLaunchContext
         value={{
           membership,
-          open: floatingWindow.openFrom,
-          prepare: prompt.prepare,
+          open,
+          prepare: () => {
+            details.revalidate()
+            prompt.prepare()
+          },
           access: details.access,
           send: promptVisible ? prompt.send : null,
           panelShown: floatingWindow.shown,
@@ -251,7 +259,7 @@ function Panel({
             aria-expanded={visible}
             aria-controls="agent-panel"
             onClick={(event) => {
-              floatingWindow.openFrom(event.currentTarget)
+              open(event.currentTarget)
             }}
           >
             <MessageCircleQuestion className="size-5" />
