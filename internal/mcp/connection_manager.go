@@ -137,7 +137,7 @@ func (m Manager) refreshReadyOrMarkFailed(
 	if err == nil || errors.As(err, &initErr) {
 		return result, err
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, false)
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, conn.SessionDeferred)
 }
 
 func (m Manager) initializePending(
@@ -153,10 +153,9 @@ func (m Manager) initializePending(
 	if !changed {
 		return ConnectionResult{}, nil
 	}
-	// A connection that failed or expired reconnects in full, so a server that is down is
-	// reported when the turn starts instead of on the first tool call.
-	deferSession := conn.State == executionstore.MCPConnectionStateInitializing
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, deferSession)
+	// Only defer a new connection. A later generation can be an interrupted reconnect.
+	canDefer := conn.State == executionstore.MCPConnectionStateInitializing && begun.Generation == 1
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, canDefer)
 	result.Changed = true
 	return result, err
 }
@@ -199,11 +198,9 @@ func (m Manager) initializeOrMarkFailed(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
-	deferSession bool,
+	canDefer bool,
 ) (ConnectionResult, error) {
-	ready, cause := retryConnectionAttempt(ctx, m, conn.EndpointURL, func() (executionstore.MCPConnectionRecord, error) {
-		return m.initialize(ctx, orgID, projectID, agentID, conn, server, deferSession)
-	})
+	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server, canDefer)
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
@@ -264,22 +261,21 @@ func sanitizeInitializationError(value string) string {
 	return textutil.TruncateRunes(strings.TrimSpace(value), maxInitializationErrorRunes)
 }
 
-// retryConnectionAttempt runs one way of connecting to a server until it succeeds, fails in a
-// way that retrying cannot fix, or runs out of attempts.
-func retryConnectionAttempt[T any](
+func (m Manager) initializeWithRetry(
 	ctx context.Context,
-	m Manager,
-	endpointURL string,
-	connect func() (T, error),
-) (T, error) {
+	orgID, projectID, agentID uuid.UUID,
+	conn executionstore.MCPConnectionRecord,
+	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
+) (executionstore.MCPConnectionRecord, error) {
 	var cause error
 	for attempt := 1; attempt <= InitializeMaxAttempts; attempt++ {
-		connected, err := connect()
+		ready, err := m.initialize(ctx, orgID, projectID, agentID, conn, server, canDefer)
 		cause = err
 		if cause == nil {
-			return connected, nil
+			return ready, nil
 		}
-		cause = ClarifyTransportError(cause, endpointURL)
+		cause = ClarifyTransportError(cause, conn.EndpointURL)
 		if attempt == InitializeMaxAttempts || !IsRetryableConnectionFailure(cause) {
 			break
 		}
@@ -298,8 +294,7 @@ func retryConnectionAttempt[T any](
 			break
 		}
 	}
-	var none T
-	return none, cause
+	return executionstore.MCPConnectionRecord{}, cause
 }
 
 func (m Manager) readyConnectionByID(
@@ -347,7 +342,7 @@ func (m Manager) initialize(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
-	deferSession bool,
+	canDefer bool,
 ) (executionstore.MCPConnectionRecord, error) {
 	wireConn, identity, err := m.Connection(ctx, orgID, projectID, conn, server, "", "")
 	if err != nil {
@@ -362,13 +357,13 @@ func (m Manager) initialize(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, nil),
 		)
 	}
-	if deferSession && catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
-		// Another connection with this endpoint and credential listed the tools recently. The
-		// connection serves them now and opens its own session when a tool is first called.
-		return m.bindCatalog(ctx, projectID, agentID, conn, server, catalogBinding{
-			ProtocolVersion: catalog.ProtocolVersion,
-			SessionDeferred: true,
-		}, catalog)
+	if catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
+		if canDefer {
+			return m.bindCatalog(ctx, projectID, agentID, conn, server, "", "", catalog)
+		}
+		if conn.SessionDeferred {
+			return m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
+		}
 	}
 	probe, err := m.probeServer(ctx, wireConn)
 	if err != nil {

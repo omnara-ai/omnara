@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -113,22 +112,6 @@ func TestEnsureConnectionLeavesConnectionsAloneWhenNothingIsDue(t *testing.T) {
 				CatalogID: &catalogID,
 			},
 		},
-		"resume does not open a deferred session": {
-			trigger: TriggerTurnResume,
-			conn: executionstore.MCPConnectionRecord{
-				State:           executionstore.MCPConnectionStateReady,
-				CatalogID:       &catalogID,
-				SessionDeferred: true,
-			},
-		},
-		"continue does not open a deferred session": {
-			trigger: TriggerTurnContinue,
-			conn: executionstore.MCPConnectionRecord{
-				State:           executionstore.MCPConnectionStateReady,
-				CatalogID:       &catalogID,
-				SessionDeferred: true,
-			},
-		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -170,77 +153,5 @@ func TestManagerConnectionRefusesRowOfAnotherConfig(t *testing.T) {
 		context.Background(), uuid.New(), uuid.New(), rowB, unauthenticated, "", "")
 	if err != nil || conn.EndpointURL != configB.URL {
 		t.Fatalf("connection for its own config = %+v, %v", conn, err)
-	}
-}
-
-func TestRetryConnectionAttempt(t *testing.T) {
-	retryable := &HTTPError{Status: 503}
-	fatal := &HTTPError{Status: 401}
-	tests := map[string]struct {
-		failures     []error
-		wantAttempts int
-		wantErr      error
-	}{
-		"succeeds at once":                    {wantAttempts: 1},
-		"retries a failure that may pass":     {failures: []error{retryable, retryable}, wantAttempts: 3},
-		"stops when the attempts are used up": {failures: []error{retryable, retryable, retryable}, wantAttempts: 3, wantErr: retryable},
-		"does not retry a lasting failure":    {failures: []error{fatal}, wantAttempts: 1, wantErr: fatal},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			attempts := 0
-			manager := Manager{Backoff: func(int) time.Duration { return 0 }}
-			got, err := retryConnectionAttempt(context.Background(), manager, "https://example.com/mcp",
-				func() (string, error) {
-					attempts++
-					if attempts <= len(tt.failures) {
-						return "", tt.failures[attempts-1]
-					}
-					return "connected", nil
-				})
-			require.Equal(t, tt.wantAttempts, attempts, "attempts")
-			if tt.wantErr != nil {
-				require.ErrorIs(t, err, tt.wantErr)
-				require.Empty(t, got)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, "connected", got)
-		})
-	}
-}
-
-func TestSessionOpenedElsewhere(t *testing.T) {
-	deferred := executionstore.MCPConnectionRecord{
-		ServerKey: "docs", State: executionstore.MCPConnectionStateReady, SessionDeferred: true,
-	}
-	_, done, err := sessionOpenedElsewhere(deferred)
-	require.NoError(t, err)
-	require.False(t, done, "a deferred session is still this caller's to open")
-
-	opened := deferred
-	opened.SessionDeferred = false
-	got, done, err := sessionOpenedElsewhere(opened)
-	require.NoError(t, err)
-	require.True(t, done, "a session without an id counts as opened")
-	require.Equal(t, opened, got)
-
-	failed := deferred
-	failed.State = executionstore.MCPConnectionStateFailed
-	failed.InitializeError = "token revoked"
-	_, done, err = sessionOpenedElsewhere(failed)
-	require.True(t, done)
-	require.True(t, InitializationRecorded(err), "a recorded failure is reported as one: %v", err)
-	require.EqualError(t, InitializationCause(err), "token revoked")
-
-	for _, state := range []executionstore.MCPConnectionState{
-		executionstore.MCPConnectionStateInitializing, executionstore.MCPConnectionStateExpired, "",
-	} {
-		reconnecting := deferred
-		reconnecting.State = state
-		_, done, err = sessionOpenedElsewhere(reconnecting)
-		require.True(t, done, "state %q", state)
-		require.ErrorContains(t, err, `mcp server "docs" is not ready`, "state %q", state)
-		require.False(t, InitializationRecorded(err), "state %q", state)
 	}
 }

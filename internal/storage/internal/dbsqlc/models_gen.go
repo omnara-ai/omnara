@@ -132,8 +132,6 @@ type AgentMcpConnection struct {
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
 	CatalogID                 *uuid.UUID
-	SessionDeferred           bool
-	SessionOpenOwnerToken     *uuid.UUID
 	SessionOpenLeaseExpiresAt *time.Time
 }
 

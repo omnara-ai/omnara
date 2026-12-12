@@ -5,57 +5,50 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 type ToolCallInput struct {
-	OrgID      uuid.UUID
-	ProjectID  uuid.UUID
-	AgentID    uuid.UUID
-	Conn       executionstore.MCPConnectionRecord
-	Server     agentconfig.RuntimeMCPServer
-	Name       string
-	Arguments  json.RawMessage
+	OrgID     uuid.UUID
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+	Conn      executionstore.MCPConnectionRecord
+	Server    agentconfig.RuntimeMCPServer
+	Name      string
+	Arguments json.RawMessage
+	// BeforeSend checks authority for session setup as well as tools/call.
 	BeforeSend func(context.Context) error
+	// OnSend marks the actual tools/call attempt, after any session setup.
+	OnSend func()
 }
 
 func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.CallToolResult, error) {
-	conn := input.Conn
-	if conn.State != executionstore.MCPConnectionStateReady {
-		return nil, fmt.Errorf("mcp server %q is not ready", conn.ServerKey)
+	if input.Conn.State != executionstore.MCPConnectionStateReady {
+		return nil, fmt.Errorf("mcp server %q is not ready", input.Conn.ServerKey)
 	}
-	if conn.SessionDeferred {
-		if err := m.beforeSend(ctx, input); err != nil {
-			return nil, err
-		}
-		openCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		opened, err := m.openDeferredSession(openCtx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server)
-		cancel()
-		if err != nil {
-			return nil, err
-		}
-		conn = opened
-	}
-	result, err := m.callTool(ctx, input, conn)
+	result, err := m.callTool(ctx, &input)
 	var rpcErr *RPCError
 	switch {
 	case errors.Is(err, ErrSessionExpired):
-		if err := m.beforeSend(ctx, input); err != nil {
+		if err := input.checkAuthority(ctx); err != nil {
 			return nil, err
 		}
 		refreshCtx, cancel := context.WithTimeout(ctx, operationTimeout)
 		refresh, refreshErr := m.refreshExpired(
-			refreshCtx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server,
+			refreshCtx, input.OrgID, input.ProjectID, input.AgentID, input.Conn, input.Server,
 		)
 		cancel()
 		if refreshErr != nil {
 			return nil, refreshErr
 		}
-		result, err = m.callTool(ctx, input, refresh.Conn)
+		input.Conn = refresh.Conn
+		result, err = m.callTool(ctx, &input)
 		if !errors.Is(err, ErrSessionExpired) {
 			return result, err
 		}
@@ -63,30 +56,36 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 			ctx,
 			input.ProjectID,
 			input.AgentID,
-			refresh.Conn.ID,
-			refresh.Conn.Generation,
+			input.Conn.ID,
+			input.Conn.Generation,
 		); expireErr != nil {
 			return nil, expireErr
 		}
 		return nil, &InitializationError{Cause: err, Recorded: true, Err: err}
 	case errors.As(err, &rpcErr) && rpcErr.Code == CodeHeaderMismatch:
 		refreshed, refreshErr := m.refreshCatalogNow(
-			ctx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server,
+			ctx, input.OrgID, input.ProjectID, input.AgentID, input.Conn, input.Server,
 		)
 		if refreshErr != nil || !refreshed.Ready {
 			return nil, err
 		}
-		return m.callTool(ctx, input, refreshed.Conn)
+		input.Conn = refreshed.Conn
+		return m.callTool(ctx, &input)
 	default:
 		return result, err
 	}
 }
 
-func (m Manager) callTool(
-	ctx context.Context,
-	input ToolCallInput,
-	conn executionstore.MCPConnectionRecord,
-) (*sdkmcp.CallToolResult, error) {
+func (m Manager) callTool(ctx context.Context, input *ToolCallInput) (*sdkmcp.CallToolResult, error) {
+	// A retry can also pick up a deferred connection from a concurrent refresh.
+	if input.Conn.SessionDeferred {
+		opened, err := m.openDeferredSession(ctx, *input)
+		if err != nil {
+			return nil, err
+		}
+		input.Conn = opened
+	}
+	conn := input.Conn
 	call := ToolCall{Name: input.Name, Arguments: input.Arguments}
 	requestID := NextStatelessRequestID()
 	sessionID := ""
@@ -110,13 +109,65 @@ func (m Manager) callTool(
 	if err != nil {
 		return nil, err
 	}
-	if err := m.beforeSend(ctx, input); err != nil {
+	if err := input.checkAuthority(ctx); err != nil {
 		return nil, err
+	}
+	if input.OnSend != nil {
+		input.OnSend()
 	}
 	return m.Client.CallTool(ctx, wireConn, requestID, call)
 }
 
-func (m Manager) beforeSend(ctx context.Context, input ToolCallInput) error {
+// Wait long enough to take over an abandoned lease. The winner gets its own
+// initialization budget, leaving the tool call on its original deadline.
+func (m Manager) openDeferredSession(
+	ctx context.Context, input ToolCallInput,
+) (executionstore.MCPConnectionRecord, error) {
+	conn := input.Conn
+	if err := input.checkAuthority(ctx); err != nil {
+		return conn, err
+	}
+	const leaseTTL = operationTimeout + catalogRefreshOwnerHeadroom
+	waitCtx, cancel := context.WithTimeout(ctx, leaseTTL+time.Second)
+	defer cancel()
+	for delay := 25 * time.Millisecond; ; delay = min(2*delay, 250*time.Millisecond) {
+		current, claimed, err := m.Execution.ClaimDeferredMCPSession(waitCtx, input.ProjectID, input.AgentID, conn, leaseTTL)
+		if err != nil {
+			return conn, err
+		}
+		conn = current
+		switch {
+		case claimed:
+			openCtx, stop := context.WithTimeout(ctx, operationTimeout)
+			result, err := m.initializeOrMarkFailed(
+				openCtx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server, false,
+			)
+			stop()
+			if err != nil && !InitializationRecorded(err) {
+				cleanup, done := failureRecordContext(ctx)
+				_ = m.Execution.ReleaseDeferredMCPSession(cleanup, input.ProjectID, input.AgentID, conn)
+				done()
+				// Another generation won. Read its session before sending the tool.
+				if errors.Is(err, storeerr.ErrStateTransitionConflict) {
+					continue
+				}
+			}
+			return result.Conn, err
+		case conn.State == executionstore.MCPConnectionStateFailed:
+			cause := errors.New(conn.InitializeError)
+			return conn, &InitializationError{Cause: cause, Recorded: true, Err: cause}
+		case conn.State != executionstore.MCPConnectionStateReady:
+			return conn, fmt.Errorf("mcp server %q is not ready", conn.ServerKey)
+		case !conn.SessionDeferred:
+			return conn, nil
+		}
+		if err := sleepBackoff(waitCtx, delay); err != nil {
+			return conn, leaseWaitFailure(err, "the mcp session to open")
+		}
+	}
+}
+
+func (input ToolCallInput) checkAuthority(ctx context.Context) error {
 	if input.BeforeSend == nil {
 		return nil
 	}

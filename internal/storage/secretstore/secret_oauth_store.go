@@ -114,17 +114,6 @@ func (s *Store) RotateProjectAvailableOAuthSecret(
 	); err != nil {
 		return SecretRecord{}, fmt.Errorf("set secret current version: %w", err)
 	}
-	// A refreshed access token belongs to the same grant, so the MCP catalogs cached for the
-	// previous version stay valid. A version the user stores is a new credential and starts
-	// without them.
-	if err := qtx.MoveMCPServerCatalogsToSecretVersion(ctx, dbsqlc.MoveMCPServerCatalogsToSecretVersionParams{
-		SecretVersionID:         versionID,
-		OrgID:                   input.Lease.OrgID,
-		SecretID:                input.Lease.SecretID,
-		PreviousSecretVersionID: input.Lease.ExpectedCurrentVersionID,
-	}); err != nil {
-		return SecretRecord{}, fmt.Errorf("move mcp server catalogs to refreshed oauth secret version: %w", err)
-	}
 	if metadata, ok := mirroredStoredMetadata(secret, material.Payload[secrets.KeyMCPURL]); ok {
 		if _, err := qtx.UpdateSecretMetadata(ctx, dbsqlc.UpdateSecretMetadataParams{
 			OrgID:    input.Lease.OrgID,

@@ -237,102 +237,6 @@ func TestMCPServerCatalogIdentityFollowsSecretVersion(t *testing.T) {
 	}
 }
 
-func TestMCPServerCatalogFollowsRefreshedOAuthToken(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newSecretIntegrationStore(pool)
-	user := createSecretTestUser(t, ctx, store, "MCP Catalog OAuth Admin", "admin")
-	material := oauthSecretMaterialForTest("access-1", "refresh-1", secrets.FixedOAuthAccessTokenLifetime(time.Hour))
-	secret, version, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
-		OrgID:          testOrgID,
-		OwnerKind:      secretstore.SecretOwnerProject,
-		OwnerProjectID: testProjectID,
-		Name:           "mcp-catalog-oauth",
-		Material:       material,
-		Actor:          userPrincipal(user.ID),
-	})
-	require.NoError(t, err, "create oauth secret")
-	identityFor := func(endpoint string, versionID uuid.UUID) executionstore.MCPServerCatalogIdentity {
-		return executionstore.MCPServerCatalogIdentity{
-			OrgID:       testOrgID,
-			EndpointURL: endpoint,
-			Credential:  &executionstore.MCPServerCatalogCredential{SecretID: secret.ID, SecretVersionID: versionID},
-		}
-	}
-	fetchCatalog := func(identity executionstore.MCPServerCatalogIdentity) executionstore.MCPServerCatalogRecord {
-		t.Helper()
-		owner := uuid.New()
-		record, acquired := acquireCatalogLease(t, ctx, store, identity, owner)
-		require.True(t, acquired, "acquire lease for %s", identity.EndpointURL)
-		fetched, err := store.Execution().MarkMCPServerCatalogFetched(ctx, executionstore.MarkMCPServerCatalogFetchedInput{
-			OrgID:           testOrgID,
-			ID:              record.ID,
-			OwnerToken:      owner,
-			ProtocolVersion: "2025-11-25",
-			ToolsSnapshot:   json.RawMessage(`[{"name":"greet"}]`),
-			ToolsFreshFor:   time.Hour,
-		})
-		require.NoError(t, err, "mark fetched for %s", identity.EndpointURL)
-		return fetched
-	}
-	first := fetchCatalog(identityFor("https://example.com/oauth-one", version.ID))
-	second := fetchCatalog(identityFor("https://example.com/oauth-two", version.ID))
-	refreshing := uuid.New()
-	_, acquired := acquireCatalogLease(t, ctx, store, identityFor("https://example.com/oauth-two", version.ID), refreshing)
-	require.True(t, acquired, "hold a refresh lease across the token refresh")
-
-	lease, acquired, err := store.Secrets().AcquireProjectOAuthRefreshLease(ctx,
-		secretstore.AcquireProjectOAuthRefreshLeaseInput{
-			OrgID: testOrgID, ProjectID: testProjectID, SecretID: secret.ID, TTL: 30 * time.Second,
-		})
-	require.NoError(t, err, "acquire oauth refresh lease")
-	require.True(t, acquired, "acquire oauth refresh lease")
-	refreshed, err := store.Secrets().RotateProjectAvailableOAuthSecret(ctx,
-		secretstore.RotateProjectAvailableOAuthSecretInput{
-			ProjectID: testProjectID,
-			Lease:     lease,
-			Material: oauthSecretMaterialForTest("access-2", "refresh-2",
-				secrets.FixedOAuthAccessTokenLifetime(time.Hour)),
-		})
-	require.NoError(t, err, "refresh oauth token")
-	require.NotEqual(t, version.ID, refreshed.CurrentVersionID, "refresh did not store a new version")
-
-	for _, catalog := range []executionstore.MCPServerCatalogRecord{first, second} {
-		moved, found, err := store.Execution().GetMCPServerCatalog(ctx,
-			identityFor(catalog.EndpointURL, refreshed.CurrentVersionID))
-		require.NoError(t, err, "load catalog for the refreshed token")
-		require.True(t, found, "catalog for %s did not follow the refreshed token", catalog.EndpointURL)
-		require.Equal(t, catalog.ID, moved.ID, "a token refresh must keep the catalog connections are bound to")
-		require.Equal(t, catalog.Revision, moved.Revision, "a token refresh must not count as a fetch")
-		require.True(t, moved.ToolsFreshAt(time.Now()), "a token refresh must keep the catalog fresh")
-		_, found, err = store.Execution().GetMCPServerCatalog(ctx, identityFor(catalog.EndpointURL, version.ID))
-		require.NoError(t, err, "load catalog for the replaced token")
-		require.False(t, found, "catalog for %s stayed with the replaced token", catalog.EndpointURL)
-	}
-	_, err = store.Execution().MarkMCPServerCatalogFetched(ctx, executionstore.MarkMCPServerCatalogFetchedInput{
-		OrgID:           testOrgID,
-		ID:              second.ID,
-		OwnerToken:      refreshing,
-		ProtocolVersion: "2025-11-25",
-		ToolsSnapshot:   json.RawMessage(`[{"name":"greet"},{"name":"wave"}]`),
-		ToolsFreshFor:   time.Hour,
-	})
-	require.NoError(t, err, "a refresh in flight must still be stored after the token refresh")
-
-	_, reauthorized, err := store.Secrets().CreateSecretVersion(ctx, secretstore.CreateSecretVersionInput{
-		OrgID:    testOrgID,
-		SecretID: secret.ID,
-		Material: oauthSecretMaterialForTest("access-3", "refresh-3", secrets.FixedOAuthAccessTokenLifetime(time.Hour)),
-		Actor:    userPrincipal(user.ID),
-	})
-	require.NoError(t, err, "store a new oauth grant")
-	_, found, err := store.Execution().GetMCPServerCatalog(ctx, identityFor(first.EndpointURL, reauthorized.ID))
-	require.NoError(t, err, "load catalog for the new grant")
-	require.False(t, found, "a credential the user replaced must start without a cached catalog")
-}
-
 func TestAgentMCPConnectionReadsToolsFromCatalog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -423,12 +327,12 @@ mcp:
 	}
 
 	_, err = store.Execution().SetMCPConnectionCatalog(ctx, executionstore.SetMCPConnectionCatalogInput{
-		ProjectID:              testProjectID,
-		AgentID:                launch.Agent.ID,
-		ID:                     conn.ID,
-		GenerationObserved:     conn.Generation + 1,
-		CatalogProtocolVersion: "2026-07-28",
-		CatalogID:              catalog.ID,
+		ProjectID:          testProjectID,
+		AgentID:            launch.Agent.ID,
+		ID:                 conn.ID,
+		GenerationObserved: conn.Generation + 1,
+		ProtocolVersion:    "2026-07-28",
+		CatalogID:          catalog.ID,
 	})
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stale generation rebind error")
 

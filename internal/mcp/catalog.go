@@ -19,8 +19,6 @@ import (
 
 const (
 	DefaultCatalogMinFreshness = 5 * time.Minute
-	// MaxCatalogFreshness bounds how long a server can ask for its catalog to be kept.
-	MaxCatalogFreshness = 24 * time.Hour
 
 	operationTimeout              = 15 * time.Second
 	catalogRefreshOwnerHeadroom   = 2 * time.Second
@@ -84,74 +82,38 @@ type catalogFetch func(
 ) (catalogContents, error)
 
 func (m Manager) statelessCatalogFetch(wireConn Conn, discover *DiscoverResult) catalogFetch {
-	return func(ctx context.Context, current executionstore.MCPServerCatalogRecord) (catalogContents, error) {
-		if discover != nil {
-			return m.listStatelessCatalog(ctx, wireConn, *discover, m.catalogFreshFor(discover.Cache))
-		}
-		if cached, freshFor, ok := m.cachedDiscover(current); ok {
-			contents, err := m.listStatelessCatalog(ctx, wireConn, cached, freshFor)
-			if err == nil || (!IsStatelessProtocolError(err) && !IndicatesLegacyServer(err)) {
-				return contents, err
+	return func(ctx context.Context, _ executionstore.MCPServerCatalogRecord) (catalogContents, error) {
+		if discover == nil {
+			probe, err := m.probeServer(ctx, wireConn)
+			if err != nil {
+				return catalogContents{}, err
 			}
+			if !probe.Stateless {
+				return catalogContents{}, fmt.Errorf(
+					"mcp server %s no longer speaks a stateless protocol version",
+					wireConn.EndpointURL,
+				)
+			}
+			discover = &probe.Discover
 		}
-		probe, err := m.probeServer(ctx, wireConn)
+		wireConn.ProtocolVersion = discover.ProtocolVersion
+		wireConn.MCPSessionID = ""
+		listing, err := listAllTools(ctx, m.Client, wireConn, func(context.Context) (int64, error) {
+			return NextStatelessRequestID(), nil
+		})
 		if err != nil {
-			return catalogContents{}, err
+			return catalogContents{}, fmt.Errorf("list mcp tools for %s: %w", wireConn.EndpointURL, err)
 		}
-		if !probe.Stateless {
-			return catalogContents{}, fmt.Errorf(
-				"mcp server %s no longer speaks a stateless protocol version",
-				wireConn.EndpointURL,
-			)
-		}
-		return m.listStatelessCatalog(ctx, wireConn, probe.Discover, m.catalogFreshFor(probe.Discover.Cache))
+		return catalogContents{
+			ProtocolVersion:    discover.ProtocolVersion,
+			ServerCapabilities: discover.ServerCapabilities,
+			ServerInfo:         discover.ServerInfo,
+			Instructions:       discover.Instructions,
+			Discover:           discover.Cache,
+			DiscoverFreshFor:   m.catalogFreshFor(discover.Cache),
+			Listing:            listing,
+		}, nil
 	}
-}
-
-// cachedDiscover returns the server/discover result stored with a stateless catalog, and how
-// much longer it stays fresh, so that refreshing the tools does not ask for it again early.
-func (m Manager) cachedDiscover(
-	current executionstore.MCPServerCatalogRecord,
-) (DiscoverResult, time.Duration, bool) {
-	if !catalogUsable(current, true) || current.RefreshError != "" || current.DiscoverExpiresAt == nil {
-		return DiscoverResult{}, 0, false
-	}
-	freshFor := current.DiscoverExpiresAt.Sub(m.now())
-	if freshFor <= 0 {
-		return DiscoverResult{}, 0, false
-	}
-	return DiscoverResult{
-		ProtocolVersion:    current.ProtocolVersion,
-		ServerCapabilities: current.ServerCapabilities,
-		ServerInfo:         current.ServerInfo,
-		Instructions:       current.Instructions,
-		Cache:              CacheHint{TTLMs: int(current.Discover.TTLMs), CacheScope: current.Discover.Scope},
-	}, freshFor, true
-}
-
-func (m Manager) listStatelessCatalog(
-	ctx context.Context,
-	wireConn Conn,
-	discover DiscoverResult,
-	discoverFreshFor time.Duration,
-) (catalogContents, error) {
-	wireConn.ProtocolVersion = discover.ProtocolVersion
-	wireConn.MCPSessionID = ""
-	listing, err := listAllTools(ctx, m.Client, wireConn, func(context.Context) (int64, error) {
-		return NextStatelessRequestID(), nil
-	})
-	if err != nil {
-		return catalogContents{}, fmt.Errorf("list mcp tools for %s: %w", wireConn.EndpointURL, err)
-	}
-	return catalogContents{
-		ProtocolVersion:    discover.ProtocolVersion,
-		ServerCapabilities: discover.ServerCapabilities,
-		ServerInfo:         discover.ServerInfo,
-		Instructions:       discover.Instructions,
-		Discover:           discover.Cache,
-		DiscoverFreshFor:   discoverFreshFor,
-		Listing:            listing,
-	}, nil
 }
 
 type legacySession struct {
@@ -247,9 +209,7 @@ func (m Manager) initializeStateless(
 		}
 		catalog = refreshed
 	}
-	return m.bindCatalog(ctx, projectID, agentID, conn, server, catalogBinding{
-		ProtocolVersion: catalog.ProtocolVersion,
-	}, catalog)
+	return m.bindCatalog(ctx, projectID, agentID, conn, server, "", catalog.ProtocolVersion, catalog)
 }
 
 func (m Manager) initializeLegacy(
@@ -287,10 +247,7 @@ func (m Manager) initializeLegacy(
 		catalog = refreshed
 	}
 	mcpSessionID, protocolVersion := boundSession(catalog, session.MCPSessionID, session.ProtocolVersion)
-	return m.bindCatalog(ctx, projectID, agentID, conn, server, catalogBinding{
-		MCPSessionID:    mcpSessionID,
-		ProtocolVersion: protocolVersion,
-	}, catalog)
+	return m.bindCatalog(ctx, projectID, agentID, conn, server, mcpSessionID, protocolVersion, catalog)
 }
 
 func boundSession(
@@ -303,21 +260,12 @@ func boundSession(
 	return mcpSessionID, protocolVersion
 }
 
-// catalogBinding is how a connection speaks to the server whose catalog it is bound to.
-// SessionDeferred makes a session-based connection ready without a session; ProtocolVersion
-// is then the version the catalog was listed with, until the session negotiates its own.
-type catalogBinding struct {
-	MCPSessionID    string
-	ProtocolVersion string
-	SessionDeferred bool
-}
-
 func (m Manager) bindCatalog(
 	ctx context.Context,
 	projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
-	binding catalogBinding,
+	mcpSessionID, protocolVersion string,
 	catalog executionstore.MCPServerCatalogRecord,
 ) (executionstore.MCPConnectionRecord, error) {
 	tools, err := decodeToolsSnapshot(catalog.ToolsSnapshot)
@@ -328,13 +276,13 @@ func (m Manager) bindCatalog(
 		return executionstore.MCPConnectionRecord{}, fmt.Errorf("validate mcp tools for %q: %w", conn.ServerKey, err)
 	}
 	ready, err := m.Execution.MarkMCPConnectionReady(ctx, executionstore.MarkMCPConnectionReadyInput{
+		DeferSession:       protocolVersion == "",
 		ProjectID:          projectID,
 		AgentID:            agentID,
 		ID:                 conn.ID,
 		GenerationObserved: conn.Generation,
-		MCPSessionID:       binding.MCPSessionID,
-		SessionDeferred:    binding.SessionDeferred,
-		ProtocolVersion:    binding.ProtocolVersion,
+		MCPSessionID:       mcpSessionID,
+		ProtocolVersion:    protocolVersion,
 		CatalogID:          catalog.ID,
 	})
 	if err != nil {
@@ -560,13 +508,16 @@ func (m Manager) refreshReadyCatalog(
 	if err != nil {
 		return ConnectionResult{}, err
 	}
+	if conn.SessionDeferred {
+		if conn.CatalogID != nil && *conn.CatalogID == catalog.ID &&
+			catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
+			return ConnectionResult{Conn: conn, Ready: true}, nil
+		}
+		// A changed credential, stale catalog or protocol upgrade needs normal initialization.
+		return m.refreshExpired(ctx, orgID, projectID, agentID, conn, server)
+	}
 	stateless := session.Stateless() || catalogUsable(catalog, true)
 	if !catalogUsable(catalog, stateless) || !catalog.ToolsFreshAt(m.now()) {
-		if conn.SessionDeferred && !stateless {
-			// Listing a session-based server's tools needs a session, and this connection has
-			// not opened one. Reconnecting in full opens it, or finds the server now stateless.
-			return m.refreshExpired(ctx, orgID, projectID, agentID, conn, server)
-		}
 		wireConn := session.withoutSession()
 		fetch := m.statelessCatalogFetch(wireConn, nil)
 		if !stateless {
@@ -651,13 +602,15 @@ func (m Manager) rebindCatalog(
 	if IsStatelessProtocolVersion(conn.ProtocolVersion) && !IsStatelessProtocolVersion(catalog.ProtocolVersion) {
 		return ConnectionResult{}, errors.New("mcp: refusing to downgrade a stateless connection to legacy")
 	}
+	mcpSessionID, protocolVersion := boundSession(catalog, conn.MCPSessionID, conn.ProtocolVersion)
 	updated, err := m.Execution.SetMCPConnectionCatalog(ctx, executionstore.SetMCPConnectionCatalogInput{
-		ProjectID:              projectID,
-		AgentID:                agentID,
-		ID:                     conn.ID,
-		GenerationObserved:     conn.Generation,
-		CatalogProtocolVersion: catalog.ProtocolVersion,
-		CatalogID:              catalog.ID,
+		ProjectID:          projectID,
+		AgentID:            agentID,
+		ID:                 conn.ID,
+		GenerationObserved: conn.Generation,
+		MCPSessionID:       mcpSessionID,
+		ProtocolVersion:    protocolVersion,
+		CatalogID:          catalog.ID,
 	})
 	if errors.Is(err, storeerr.ErrStateTransitionConflict) {
 		ready, err := m.readyConnectionByID(ctx, projectID, agentID, conn.ID)
@@ -703,16 +656,12 @@ func catalogCacheHint(hint CacheHint) executionstore.MCPServerCatalogCacheHint {
 	return executionstore.MCPServerCatalogCacheHint{Scope: hint.CacheScope, TTLMs: int32(min(hint.TTLMs, math.MaxInt32))}
 }
 
-// catalogFreshFor is how long a fetched catalog is served before it is fetched again: the
-// time the server asked for, but not less than the configured minimum, which also applies
-// when the server asks for none, and not more than MaxCatalogFreshness.
 func (m Manager) catalogFreshFor(hint CacheHint) time.Duration {
 	floor := m.CatalogMinFreshness
 	if floor <= 0 {
 		floor = DefaultCatalogMinFreshness
 	}
-	requested := time.Duration(min(max(hint.TTLMs, 0), int(MaxCatalogFreshness/time.Millisecond))) * time.Millisecond
-	return max(requested, floor)
+	return max(time.Duration(hint.TTLMs)*time.Millisecond, floor)
 }
 
 func (m Manager) now() time.Time {

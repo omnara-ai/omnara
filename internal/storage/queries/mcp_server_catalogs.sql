@@ -118,13 +118,3 @@ SET refresh_error = sqlc.arg(refresh_error),
 WHERE catalog.org_id = sqlc.arg(org_id)
   AND catalog.id = sqlc.arg(id)
   AND catalog.refresh_owner_token = sqlc.arg(owner_token)::uuid;
-
--- name: MoveMCPServerCatalogsToSecretVersion :exec
--- Refreshing an OAuth access token stores a new secret version for the same grant, so the
--- catalogs fetched with the previous version still describe what the credential can see.
-UPDATE mcp_server_catalogs catalog
-SET secret_version_id = sqlc.arg(secret_version_id)::uuid,
-    updated_at = statement_timestamp()
-WHERE catalog.org_id = sqlc.arg(org_id)
-  AND catalog.secret_id = sqlc.arg(secret_id)::uuid
-  AND catalog.secret_version_id = sqlc.arg(previous_secret_version_id)::uuid;
