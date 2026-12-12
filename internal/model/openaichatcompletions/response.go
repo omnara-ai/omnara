@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/log/logent"
@@ -408,22 +409,32 @@ func usageFromResponse(usage chatUsage) model.Usage {
 		return model.Usage{}
 	}
 	cache := usage.PromptTokensDetails
-	if usage.PromptCacheHitTokens.valid || usage.CachedTokens.valid {
-		cache.CachedTokens.Reported = true
+	hits, misses := usage.PromptCacheHitTokens, usage.PromptCacheMissTokens
+	if cache.CachedTokens.Count == 0 && (hits.valid || usage.CachedTokens.valid) {
+		legacy := max(hits.count, usage.CachedTokens.count)
+		remaining := usage.PromptTokens.Count - legacy
+		if !cache.CachedTokens.Reported || (usage.PromptTokens.Reported && remaining >= cache.CacheWriteTokens.Count &&
+			(!misses.valid || remaining == misses.count)) {
+			cache.CachedTokens = modelenvelope.Reported(legacy)
+		}
 	}
-	if cache.CachedTokens.Count == 0 {
-		cache.CachedTokens.Count = max(usage.PromptCacheHitTokens.count, usage.CachedTokens.count)
+	reads, writes := cache.CachedTokens.Count, cache.CacheWriteTokens.Count
+	if hits.valid && hits.count != reads {
+		misses = lenientCount{}
 	}
-	uncached := usage.PromptCacheMissTokens.reported()
-	if cache.CachedTokens.Count < 0 || cache.CacheWriteTokens.Count < 0 || (usage.PromptTokens.Reported &&
-		(cache.CachedTokens.Count > usage.PromptTokens.Count ||
-			cache.CacheWriteTokens.Count > usage.PromptTokens.Count-cache.CachedTokens.Count)) {
+	if !usage.PromptTokens.Reported && misses.valid && cache.CachedTokens.Reported &&
+		reads >= 0 && reads <= math.MaxInt32-misses.count {
+		usage.PromptTokens = modelenvelope.Reported(reads + misses.count)
+	}
+	var uncached modelenvelope.ReportedCount
+	if reads < 0 || writes < 0 || (misses.valid && writes > misses.count) ||
+		(usage.PromptTokens.Reported && writes > usage.PromptTokens.Count-reads) {
 		cache = chatTokenDetails{}
-		uncached = modelenvelope.ReportedCount{}
-	} else if uncached.Reported && usage.PromptTokens.Reported {
-		remaining := usage.PromptTokens.Count - cache.CachedTokens.Count - cache.CacheWriteTokens.Count
-		if uncached.Count > remaining || (cache.CachedTokens.Reported && uncached.Count != remaining) {
-			uncached = modelenvelope.ReportedCount{}
+	} else if misses.valid {
+		remaining := usage.PromptTokens.Count - reads
+		if !usage.PromptTokens.Reported || misses.count == remaining ||
+			(!cache.CachedTokens.Reported && misses.count < remaining) {
+			uncached = modelenvelope.Reported(misses.count - writes)
 		}
 	}
 	output := usage.CompletionTokens
