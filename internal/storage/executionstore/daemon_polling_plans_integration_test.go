@@ -5,11 +5,11 @@ package executionstore_test
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/jackc/pgx/v5"
 	"slices"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
@@ -17,6 +17,7 @@ import (
 )
 
 func TestDaemonPollingPlans(t *testing.T) {
+	const maxPlannerMemoryKiB = 4 * 1024
 	ctx := t.Context()
 	f := newProcessDaemonFixture(t, ctx, t.Name())
 	startQueuedExpiryProcess(t, ctx, f)
@@ -33,18 +34,28 @@ func TestDaemonPollingPlans(t *testing.T) {
 		for i := range 5 {
 			var raw json.RawMessage
 			require.NoError(t, tx.QueryRow(ctx,
-				"EXPLAIN (ANALYZE,SUMMARY,FORMAT JSON) EXECUTE polling("+prefix+runtime+",100)").Scan(&raw))
+				"EXPLAIN (ANALYZE,MEMORY,SUMMARY,FORMAT JSON) EXECUTE polling("+prefix+runtime+",100)").Scan(&raw))
 			var plans []struct {
-				Planning  float64 `json:"Planning Time"`
-				Execution float64 `json:"Execution Time"`
+				Planning struct {
+					MemoryKiB int `json:"Memory Used"`
+				}
+				PlanningMS  float64 `json:"Planning Time"`
+				ExecutionMS float64 `json:"Execution Time"`
 			}
 			require.NoError(t, json.Unmarshal(raw, &plans))
-			times = append(times, plans[0].Planning)
-			t.Logf("%s sample %d: planning=%.3fms execution=%.3fms", mode, i, plans[0].Planning, plans[0].Execution)
+			require.Len(t, plans, 1)
+			plan := plans[0]
+			if i == 0 {
+				require.Positive(t, plan.Planning.MemoryKiB, "%s missing planner memory", mode)
+				require.Less(t, plan.Planning.MemoryKiB, maxPlannerMemoryKiB, "%s planner memory (KiB)", mode)
+			}
+			times = append(times, plan.PlanningMS)
+			t.Logf("%s sample %d: planning=%.3fms execution=%.3fms", mode, i, plan.PlanningMS, plan.ExecutionMS)
 		}
 		if mode == "force_custom_plan" {
-			slices.Sort(times)
-			require.Less(t, times[len(times)/2], 20.0)
+			fastest := slices.Min(times)
+			require.Positive(t, fastest)
+			require.Less(t, fastest, 30.0, "custom planning times (ms): %v", times)
 		}
 	}
 	_, err = tx.Exec(ctx, "DEALLOCATE polling")

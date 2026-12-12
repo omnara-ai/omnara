@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -177,16 +178,22 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func testClientWithCachedTokens(t *testing.T) *Client {
+	t.Helper()
+	client, _ := testClient(t, nil)
+	client.tokens[0] = cachedToken{
+		repositoryID: testScope().RepositoryID,
+		token:        "cached", expiresAt: time.Now().Add(time.Hour),
+	}
+	client.tokens[1] = client.tokens[0]
+	return client
+}
+
 func TestContextBudgetAndAmbiguousTransportFailure(t *testing.T) {
 	for _, write := range []bool{false, true} {
 		t.Run(fmt.Sprint(write), func(t *testing.T) {
 			var calls int
-			client, _ := testClient(t, nil)
-			client.tokens[0] = cachedToken{
-				repositoryID: testScope().RepositoryID,
-				token:        "cached", expiresAt: time.Now().Add(time.Hour),
-			}
-			client.tokens[1] = client.tokens[0]
+			client := testClientWithCachedTokens(t)
 			client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if body := preparationJSON(r); write && body != "" {
 					return fixtureResponse(r, body), nil
@@ -210,27 +217,39 @@ func TestContextBudgetAndAmbiguousTransportFailure(t *testing.T) {
 			}
 			require.NotContains(t, err.Error(), "secret", "transport error disclosed private content")
 			require.NotContains(t, fmt.Sprintf("%+v", err), "cached", "transport error disclosed private content")
-			calls = 0
-			client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				if body := preparationJSON(r); body != "" {
-					return fixtureResponse(r, body), nil
-				}
-				calls++
-				<-r.Context().Done()
-				return nil, r.Context().Err()
-			})
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
-			defer cancel()
-			_, err = client.CreateDiscussionComment(ctx, testScope(), "body")
-			requireAPIError(t, err, DeliveryUnknown)
-			require.ErrorIs(t, err, context.DeadlineExceeded, "context deadline was lost")
-			require.Equal(t, 1, calls, "context deadline was lost")
-			calls = 0
-			_, err = client.CreateDiscussionComment(ctx, testScope(), "body")
-			require.ErrorIs(t, err, context.DeadlineExceeded, "canceled call attempted I/O")
-			require.Equal(t, 0, calls, "canceled call attempted I/O")
 		})
 	}
+}
+
+func TestDiscussionCommentDeadline(t *testing.T) {
+	client := testClientWithCachedTokens(t)
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if body := preparationJSON(r); body != "" {
+				return fixtureResponse(r, body), nil
+			}
+			calls++
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		const timeout = 5 * time.Millisecond
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		_, err := client.CreateDiscussionComment(ctx, testScope(), "body")
+		requireAPIError(t, err, DeliveryUnknown)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 1, calls, "retried ambiguous POST")
+		require.Equal(t, timeout, time.Since(start))
+
+		client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Errorf("canceled call attempted %s %s", r.Method, r.URL.Path)
+			return nil, ctx.Err()
+		})
+		_, err = client.CreateDiscussionComment(ctx, testScope(), "body")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 type countingBody struct {
@@ -310,20 +329,30 @@ func TestSafeRetrySuccessAndCancellation(t *testing.T) {
 		t.Fatalf("safe retry failed: %v", err)
 	}
 	count.Store(0)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	_, err := client.GetPullRequest(ctx, testScope())
-	require.ErrorIs(t, err, context.DeadlineExceeded, "retry backoff ignored deadline")
-	require.Equal(t, int32(1), count.Load(), "retry backoff ignored deadline")
-	count.Store(0)
+	header := http.Header{}
 	client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/installation/repositories" {
+			return fixtureResponse(r, testRepositoryListing), nil
+		}
 		count.Add(1)
-		return &http.Response{
-			StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"90"}},
-			Body: io.NopCloser(strings.NewReader("")), Request: r,
-		}, nil
+		resp := fixtureResponse(r, "")
+		resp.StatusCode = http.StatusServiceUnavailable
+		resp.Header = header
+		return resp, nil
 	})
-	_, err = client.GetPullRequest(t.Context(), testScope())
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 10 * time.Millisecond
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), timeout)
+		defer cancel()
+		_, err := client.GetPullRequest(ctx, testScope())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, int32(1), count.Load())
+		require.Equal(t, timeout, time.Since(start))
+	})
+	count.Store(0)
+	header.Set("Retry-After", "90")
+	_, err := client.GetPullRequest(t.Context(), testScope())
 	apiErr := requireAPIError(t, err, TransientFailure)
 	if count.Load() != 1 || apiErr.RetryAfter != 90*time.Second {
 		t.Fatal("slept or retried before provider Retry-After")

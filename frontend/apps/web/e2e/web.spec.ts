@@ -504,9 +504,8 @@ test('turns on code mode with the Builder', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Advanced' }).click()
   await page.getByLabel('Code mode', { exact: true }).check()
-  const save = page.getByRole('button', { name: 'Save revision' })
-  await save.click()
-  await expect(save).toBeDisabled()
+  await page.getByRole('button', { name: 'Save revision' }).click()
+  await expect(page.getByText('Version 2', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'YAML' }).click()
   const editor = page.locator('.monaco-editor')
