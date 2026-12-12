@@ -267,8 +267,6 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.session_open_lease_expires_at;
 
 -- name: ClaimDeferredMCPSession :one
--- A bound catalog makes tools available while the session is still initializing.
--- Advancing the generation fences both success and failure from a previous opener.
 UPDATE agent_mcp_connections connection
 SET generation = generation + 1,
     session_open_lease_expires_at = statement_timestamp() + sqlc.arg(ttl_ms)::bigint * interval '1 millisecond'

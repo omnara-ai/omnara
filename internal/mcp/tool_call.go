@@ -15,17 +15,15 @@ import (
 )
 
 type ToolCallInput struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	Conn      executionstore.MCPConnectionRecord
-	Server    agentconfig.RuntimeMCPServer
-	Name      string
-	Arguments json.RawMessage
-	// BeforeSend checks authority for session setup as well as tools/call.
+	OrgID      uuid.UUID
+	ProjectID  uuid.UUID
+	AgentID    uuid.UUID
+	Conn       executionstore.MCPConnectionRecord
+	Server     agentconfig.RuntimeMCPServer
+	Name       string
+	Arguments  json.RawMessage
 	BeforeSend func(context.Context) error
-	// OnSend marks the actual tools/call attempt, after any session setup.
-	OnSend func()
+	OnSend     func()
 }
 
 func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.CallToolResult, error) {
@@ -77,7 +75,6 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 }
 
 func (m Manager) callTool(ctx context.Context, input *ToolCallInput) (*sdkmcp.CallToolResult, error) {
-	// A retry can also pick up a deferred connection from a concurrent refresh.
 	if input.Conn.SessionDeferred {
 		opened, err := m.openDeferredSession(ctx, *input)
 		if err != nil {
@@ -118,8 +115,6 @@ func (m Manager) callTool(ctx context.Context, input *ToolCallInput) (*sdkmcp.Ca
 	return m.Client.CallTool(ctx, wireConn, requestID, call)
 }
 
-// Wait long enough to take over an abandoned lease. The winner gets its own
-// initialization budget, leaving the tool call on its original deadline.
 func (m Manager) openDeferredSession(
 	ctx context.Context, input ToolCallInput,
 ) (executionstore.MCPConnectionRecord, error) {
@@ -147,7 +142,6 @@ func (m Manager) openDeferredSession(
 				cleanup, done := failureRecordContext(ctx)
 				_ = m.Execution.ReleaseDeferredMCPSession(cleanup, input.ProjectID, input.AgentID, conn)
 				done()
-				// Another generation won. Read its session before sending the tool.
 				if errors.Is(err, storeerr.ErrStateTransitionConflict) {
 					continue
 				}

@@ -63,9 +63,6 @@ func (r MCPConnectionRecord) withCatalog(catalogs map[uuid.UUID]MCPServerCatalog
 		r.ToolsSnapshot = json.RawMessage(`[]`)
 		return r
 	}
-	// The model can use a bound catalog before the connection negotiates its protocol.
-	// Keep the row initializing so the normal completion and failure guards still apply.
-	// A negotiated session may have an empty MCP session ID.
 	if r.State == MCPConnectionStateInitializing && r.ProtocolVersion == "" {
 		r.State = MCPConnectionStateReady
 		r.SessionDeferred = true
@@ -281,8 +278,6 @@ func (s *Store) GetMCPConnectionByID(
 	return record, true, nil
 }
 
-// ClaimDeferredMCPSession returns the generation that owns initialization. While another
-// worker is opening the session, poll just the connection row without loading tool snapshots.
 func (s *Store) ClaimDeferredMCPSession(
 	ctx context.Context, projectID, agentID uuid.UUID, conn MCPConnectionRecord, ttl time.Duration,
 ) (MCPConnectionRecord, bool, error) {

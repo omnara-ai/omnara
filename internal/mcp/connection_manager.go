@@ -153,7 +153,6 @@ func (m Manager) initializePending(
 	if !changed {
 		return ConnectionResult{}, nil
 	}
-	// Only defer a new connection. A later generation can be an interrupted reconnect.
 	canDefer := conn.State == executionstore.MCPConnectionStateInitializing && begun.Generation == 1
 	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, canDefer)
 	result.Changed = true

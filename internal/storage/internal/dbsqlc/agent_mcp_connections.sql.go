@@ -97,8 +97,6 @@ type ClaimDeferredMCPSessionParams struct {
 	GenerationObserved int64
 }
 
-// A bound catalog makes tools available while the session is still initializing.
-// Advancing the generation fences both success and failure from a previous opener.
 func (q *Queries) ClaimDeferredMCPSession(ctx context.Context, arg ClaimDeferredMCPSessionParams) (int64, error) {
 	row := q.db.QueryRow(ctx, claimDeferredMCPSession,
 		arg.TtlMs,

@@ -513,7 +513,6 @@ func (m Manager) refreshReadyCatalog(
 			catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
 			return ConnectionResult{Conn: conn, Ready: true}, nil
 		}
-		// A changed credential, stale catalog or protocol upgrade needs normal initialization.
 		return m.refreshExpired(ctx, orgID, projectID, agentID, conn, server)
 	}
 	stateless := session.Stateless() || catalogUsable(catalog, true)
