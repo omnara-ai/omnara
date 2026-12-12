@@ -1,10 +1,18 @@
 import { useAgentQuery, type useCurrentOrgMembership, useOmnaraClient } from '@omnara/react'
-import type { MemberAssistant } from '@omnara/sdk'
+import type { GetAgentResponse, MemberAssistant, VisibleProject } from '@omnara/sdk'
 import { getProjectOptions } from '@omnara/sdk/tanstack'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
 
 import { useReadableAssistantData } from './useReadableAssistantData'
+
+export type AssistantAccess = 'operate' | 'read-only' | 'archived' | undefined
+
+function assistantAccess(agent?: GetAgentResponse, project?: VisibleProject): AssistantAccess {
+  if (agent?.agent.state === 'archived') return 'archived'
+  if (agent?.managed === false || project?.access.can_operate === false) return 'read-only'
+  return agent?.managed && project?.access.can_operate ? 'operate' : undefined
+}
 
 export function useAssistantDetails(
   orgID: string,
@@ -29,10 +37,7 @@ export function useAssistantDetails(
   return {
     agent: agent.data,
     project: project.data,
-    hasOperateAccess:
-      project.data?.access.can_operate === true &&
-      agent.data?.managed === true &&
-      agent.data.agent.state !== 'archived',
+    access: assistantAccess(agent.data, project.data),
     isPending: !failed && (agentQuery.isPending || projectQuery.isPending),
     failed,
     retry: () => {

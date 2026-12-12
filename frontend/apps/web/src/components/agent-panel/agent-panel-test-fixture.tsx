@@ -53,7 +53,6 @@ export async function mountPanel({
   actorsUnavailable = false,
   archived = false,
   history = 'pending',
-  canOperate = true,
   savedWindow,
   overview = false,
   welcome = false,
@@ -61,7 +60,6 @@ export async function mountPanel({
   actorsUnavailable?: boolean
   archived?: boolean
   history?: 'pending' | 'initial' | 'partial'
-  canOperate?: boolean
   savedWindow?: string
   overview?: boolean
   welcome?: boolean | 'setup'
@@ -98,7 +96,7 @@ export async function mountPanel({
       can_read: true,
       can_manage: true,
       can_manage_access: true,
-      can_operate: canOperate,
+      can_operate: true,
     },
   }
   const connected: CurrentOrgMembership = {

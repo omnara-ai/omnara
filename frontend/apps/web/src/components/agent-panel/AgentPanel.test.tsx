@@ -14,12 +14,16 @@ import { dom, mountPanel, nextUserID } from './agent-panel-test-fixture'
 import { assistantShortcut } from './useAssistantShortcut'
 
 function overviewPrompt() {
-  const field = dom.container.querySelector<HTMLInputElement>(
-    'input[placeholder="Ask Omnara assistant…"]',
-  )
+  const field = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
   const send = field?.form?.querySelector<HTMLButtonElement>('button[type="submit"]')
   if (!field?.form || !send) throw new Error('Missing Overview assistant form')
   return { field, form: field.form, send }
+}
+
+function waitForSendEnabled(send: HTMLButtonElement) {
+  return waitForUI(() => {
+    expect(send.disabled).toBe(false)
+  })
 }
 
 function click(button: HTMLButtonElement) {
@@ -89,31 +93,25 @@ it.each([undefined, 'agent', 'project'] as const)(
   },
 )
 
-it('keeps the Overview draft until the member can operate the assistant and presses Send again', async () => {
-  const { api, agentPath, button, project, refreshPanel } = await mountPanel({
-    overview: true,
-    canOperate: false,
-    history: 'initial',
-  })
-  const { field, form, send } = overviewPrompt()
+it('restores the Overview draft when the member can message the assistant again', async () => {
+  const panel = await mountPanel({ overview: true, history: 'initial' })
+  const { field, send } = overviewPrompt()
   fill(field, 'My question')
-  await waitForUI(() => {
-    expect(dom.container.querySelector('textarea')?.placeholder).toContain('permission')
-  })
+  await waitForSendEnabled(send)
+  panel.project.access.can_operate = false
+  await panel.refreshPanel(200, 'project')
+  expect(field.disabled).toBe(true)
+  expect(field.placeholder).toContain('read-only')
+  expect(field.value).toBe('')
   expect(send.disabled).toBe(true)
-  act(() => {
-    form.requestSubmit()
-    button('Open chat').click()
-  })
+  click(panel.button('Open chat'))
   expect(dom.container.querySelector('dialog[open] textarea:disabled')).not.toBeNull()
-  click(button('Close assistant'))
-  project.access.can_operate = true
-  await refreshPanel(200, 'project')
-  await waitForUI(() => {
-    expect(send.disabled).toBe(false)
-  })
+  click(panel.button('Close assistant'))
+  panel.project.access.can_operate = true
+  await panel.refreshPanel(200, 'project')
+  await waitForSendEnabled(send)
   expect(field.value).toBe('My question')
-  expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
+  expect(panel.api.requestsTo('POST', `${panel.agentPath}/inputs`)).toHaveLength(0)
 })
 
 it.each(['project', 'agent'] as const)(
@@ -152,14 +150,25 @@ it.each(['project', 'agent'] as const)(
   },
 )
 
-it('keeps the history of an archived assistant available', async () => {
-  const { historyRequests, open } = await mountPanel({ archived: true })
-  await open()
+it('disables the Overview prompt for an archived assistant but still opens chat', async () => {
+  const panel = await mountPanel({ overview: true, welcome: true, archived: true })
+  const { field } = overviewPrompt()
+  await waitForUI(() => {
+    expect(field.disabled).toBe(true)
+  })
+  expect(field.placeholder).toContain('archived')
+  expect(panel.button('Build a Slack bot').disabled).toBe(true)
+  expect(panel.historyRequests()).toHaveLength(0)
+  act(pressShortcut)
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('This agent is archived.')
-    expect(historyRequests()).toHaveLength(1)
+    expect(panel.historyRequests()).toHaveLength(1)
   })
   expect(dom.container.querySelector('textarea')).toBeNull()
+  act(pressShortcut)
+  await waitForUI(() => {
+    expect(document.activeElement).toBe(panel.button('Open chat'))
+  })
 })
 
 it.each([
@@ -340,9 +349,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
     expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
   })
   click(button('Close assistant'))
-  await waitForUI(() => {
-    expect(send.disabled).toBe(false)
-  })
+  await waitForSendEnabled(send)
   const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
   expect(inputs()).toHaveLength(0)
   expect(field.value).toBe('Explain this page')
@@ -441,9 +448,7 @@ it('dismisses welcome once when a send is accepted after Skip and membership fai
   const accepted = createControlledPromise<undefined>()
   delay.input = accepted
   fill(field, 'Help me build an agent')
-  await waitForUI(() => {
-    expect(send.disabled).toBe(false)
-  })
+  await waitForSendEnabled(send)
   submit(form)
   click(button('Close assistant'))
   await waitForUI(() => {
@@ -578,9 +583,7 @@ it('retires the previous assistant when a welcome response arrives before a new 
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'My first question')
-  await waitForUI(() => {
-    expect(send.disabled).toBe(false)
-  })
+  await waitForSendEnabled(send)
   const welcome = await panel.holdMembershipUpdate(() => {
     form.requestSubmit()
   })
@@ -680,9 +683,7 @@ it('keeps the Overview draft when a submit overlaps navigation and restores it o
   })
   const { field, form, send } = overviewPrompt()
   fill(field, 'Show my usage')
-  await waitForUI(() => {
-    expect(send.disabled).toBe(false)
-  })
+  await waitForSendEnabled(send)
   const routeReady = createControlledPromise<undefined>()
   router.routesByPath['/agents'].updateLoader({ loader: () => routeReady })
   await act(async () => {

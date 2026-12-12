@@ -125,7 +125,11 @@ function Panel({
   const onCloseRef = useRef<(() => void) | null>(null)
   const visible = floatingWindow.open
   const mounted = floatingWindow.shown || prompt.prepared
-  const details = useAssistantDetails(org.id, mounted ? assistant : null, refetchMembership)
+  const details = useAssistantDetails(
+    org.id,
+    mounted || promptVisible ? assistant : null,
+    refetchMembership,
+  )
   const retry = recheck ?? details.retry
   const { projectId } = useParams({ strict: false })
   const setup =
@@ -169,6 +173,7 @@ function Panel({
           membership,
           open: floatingWindow.openFrom,
           prepare: prompt.prepare,
+          access: details.access,
           send: promptVisible ? prompt.send : null,
           panelShown: floatingWindow.shown,
           promptVisible,

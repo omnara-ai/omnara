@@ -12,9 +12,12 @@ import {
 
 import type { Ask } from '@/components/agents/AgentComposer'
 
+import type { AssistantAccess } from './useAssistantDetails'
+
 export const AssistantSetupExpanded = createContext(true)
 
 export interface AssistantLaunch {
+  access: AssistantAccess
   membership: CurrentOrgMembership | undefined
   open: (invoker: HTMLElement) => void
   prepare: () => void

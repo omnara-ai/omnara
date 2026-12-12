@@ -62,9 +62,9 @@ export function AgentPanelChat({
   const cancel = useCancelAgent(orgID, projectID, agentID)
   const { data: me } = useMe()
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
-  const archived = details.agent?.agent.state === 'archived'
+  const archived = details.access === 'archived'
   const managed = details.agent?.managed === true
-  const { hasOperateAccess } = details
+  const hasOperateAccess = details.access === 'operate'
   const canOperate = hasOperateAccess && !details.failed
   const canAsk = canOperate && chat.historyStatus === 'success'
   useImperativeHandle(

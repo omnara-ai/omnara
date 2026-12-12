@@ -71,7 +71,14 @@ export function AssistantPromptBar() {
 }
 
 function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean }) {
-  const { open, prepare, send, setOverviewLauncher } = launch
+  const { access, open, prepare, send, setOverviewLauncher } = launch
+  const disabledReason =
+    access === 'archived'
+      ? 'This assistant is archived'
+      : access === 'read-only'
+        ? 'You have read-only access'
+        : undefined
+  const disabled = disabledReason != null
   const input = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useAssistantDrafts().prompt
 
@@ -114,11 +121,13 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
             variant="embedded"
             name="message"
             aria-label="Ask Omnara assistant"
-            placeholder="Ask Omnara assistant…"
+            aria-description={disabledReason}
+            placeholder={disabledReason ?? 'Ask Omnara assistant…'}
+            disabled={disabled}
             autoComplete="off"
             enterKeyHint="send"
-            className="flex-1 px-1"
-            value={draft}
+            className="flex-1 px-1 disabled:opacity-100"
+            value={disabled ? '' : draft}
             onChange={(event) => {
               setDraft(event.target.value)
             }}
@@ -140,6 +149,7 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
       </form>
       {welcome && (
         <Suggestions
+          disabled={disabled}
           onSelect={(prompt) => {
             setDraft(prompt)
             input.current?.focus()
@@ -151,7 +161,13 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
   )
 }
 
-function Suggestions({ onSelect }: { onSelect: (prompt: string) => void }) {
+function Suggestions({
+  disabled,
+  onSelect,
+}: {
+  disabled: boolean
+  onSelect: (prompt: string) => void
+}) {
   const id = useId()
   return (
     <div className="mx-auto grid w-full max-w-xl grid-cols-2 gap-3">
@@ -159,9 +175,10 @@ function Suggestions({ onSelect }: { onSelect: (prompt: string) => void }) {
         <button
           key={label}
           type="button"
+          disabled={disabled}
           aria-label={label}
           aria-describedby={`${id}-${index}`}
-          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-[9/4] w-full flex-col items-center justify-center gap-3 self-stretch rounded-lg border p-3 text-center text-balance"
+          className="bg-card text-card-foreground hover:bg-accent hover:text-accent-foreground control-focus control-transition type-control flex aspect-[9/4] w-full flex-col items-center justify-center gap-3 self-stretch rounded-lg border p-3 text-center text-balance disabled:pointer-events-none disabled:opacity-50"
           onClick={() => {
             onSelect(prompt)
           }}

@@ -327,8 +327,9 @@ export function useFloatingWindow(
     const returnTo = [
       invoker.current,
       expandedLauncher?.querySelector('input'),
+      expandedLauncher?.querySelector<HTMLButtonElement>('button[type="button"]'),
       launcher.current,
-    ].find((element) => element?.isConnected && element.closest('[inert]') == null)
+    ].find((element) => element?.isConnected && element.closest('[inert], :disabled') == null)
     returnTo?.focus()
   }
 
