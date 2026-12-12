@@ -2,6 +2,8 @@ package oteltrace
 
 import (
 	"encoding/json"
+	"math"
+	"strconv"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 )
@@ -13,11 +15,12 @@ const (
 	VariantLangfuse   Variant = "langfuse"
 	VariantBraintrust Variant = "braintrust"
 	VariantLangSmith  Variant = "langsmith"
+	VariantTraceRoot  Variant = "traceroot"
 )
 
 func ParseVariant(value string) (Variant, bool) {
 	switch variant := Variant(value); variant {
-	case VariantOTel, VariantLangfuse, VariantBraintrust, VariantLangSmith:
+	case VariantOTel, VariantLangfuse, VariantBraintrust, VariantLangSmith, VariantTraceRoot:
 		return variant, true
 	case "":
 		return VariantOTel, true
@@ -30,7 +33,8 @@ func ParseVariant(value string) (Variant, bool) {
 // exported into the caller's trace. The vendor backends are not where the
 // caller's spans are: without them LangSmith drops the turn and Braintrust
 // hides it, and with them Langfuse renames the caller's trace after the agent.
-// Their turns stay their own traces.
+// traceroot groups an agent's turns by session rather than by the caller's
+// trace. Their turns stay their own traces.
 func (variant Variant) joinsCallerTrace() bool {
 	return variant == VariantOTel
 }
@@ -118,6 +122,15 @@ func (variant Variant) putAttributes(
 		}
 		if output != "" {
 			attributes.PutStr("gen_ai.completion", output)
+		}
+	case VariantTraceRoot:
+		spanType := [...]string{spanRoleAgent: "AGENT", spanRoleModel: "LLM", spanRoleTool: "TOOL"}[role]
+		attributes.PutStr("traceroot.span.type", spanType)
+		attributes.PutStr("traceroot.trace.session_id", turn.AgentID)
+		// traceroot reads a reported cost only as a number and otherwise
+		// prices the call from its token counts.
+		if cost, err := strconv.ParseFloat(costUSD, 64); err == nil && cost >= 0 && !math.IsInf(cost, 1) {
+			attributes.PutDouble("llm.cost.total", cost)
 		}
 	}
 }

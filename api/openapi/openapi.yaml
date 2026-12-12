@@ -11357,7 +11357,7 @@ components:
       pattern: '^otx_[a-z2-7]{26}$'
     OtelTraceVariant:
       type: string
-      enum: [otel, langfuse, braintrust, langsmith]
+      enum: [otel, langfuse, braintrust, langsmith, traceroot]
       description: Which backend-specific attributes are added on top of the GenAI semantic conventions. otel adds none.
     OtelExporterEncoding:
       type: string

@@ -4,7 +4,7 @@ description: "Export agent turns as OpenTelemetry traces to OTLP/HTTP endpoints"
 icon: "wave-pulse"
 ---
 
-Omnara renders every agent turn as one OpenTelemetry trace following the GenAI semantic conventions. You can inspect traces in the agent's **Traces** tab, fetch a single turn on demand as OTLP/JSON, or configure exporters to push finished turns to an OTLP/HTTP collector or hosted tracing backend (Langfuse, Braintrust, or LangSmith).
+Omnara renders every agent turn as one OpenTelemetry trace following the GenAI semantic conventions. You can inspect traces in the agent's **Traces** tab, fetch a single turn on demand as OTLP/JSON, or configure exporters to push finished turns to an OTLP/HTTP collector or hosted tracing backend (Langfuse, Braintrust, LangSmith, or traceroot).
 
 ## Trace structure
 
@@ -26,7 +26,7 @@ curl "$BASE/agents/$AGENT/inputs" \
   -d '{"content_blocks": [{"type": "text", "text": "Summarize the incident"}]}'
 ```
 
-A turn opened by several inputs joins the trace of the first one sent with a `traceparent`. A malformed `traceparent` is ignored, and `tracestate` is not carried over. Only the `otel` variant joins your trace: the Langfuse, Braintrust and LangSmith variants keep each turn as its own trace, because those backends do not hold your calling spans. Subagent turns stay their own traces, connected by the links below. The header's sampled flag is passed through on the spans but does not change which turns an exporter sends; that is still decided by `sample_percent`.
+A turn opened by several inputs joins the trace of the first one sent with a `traceparent`. A malformed `traceparent` is ignored, and `tracestate` is not carried over. Only the `otel` variant joins your trace: the Langfuse, Braintrust, LangSmith and traceroot variants keep each turn as its own trace, because those backends do not hold your calling spans. Subagent turns stay their own traces, connected by the links below. The header's sampled flag is passed through on the spans but does not change which turns an exporter sends; that is still decided by `sample_percent`.
 
 Cross-agent activity (subagent spawns, messages, and results) is connected with OTLP span links (`spawned_by`, `message_from`, `result_from`, `spawned`, `message_to`) and mirrored in the `omnara.links` attribute for backends that drop span links on ingestion.
 
@@ -34,7 +34,7 @@ Very large turns are bounded before export so every request stays within collect
 
 ## Fetch a turn trace
 
-Use `GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns/{turnID}/trace` to fetch one turn as OTLP/JSON, ready to POST to any OTLP/HTTP endpoint that accepts JSON. Pass `variant=otel`, `langfuse`, `braintrust`, or `langsmith` to include vendor-specific attributes on top of the GenAI semantic conventions. A running turn returns the spans finished so far.
+Use `GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns/{turnID}/trace` to fetch one turn as OTLP/JSON, ready to POST to any OTLP/HTTP endpoint that accepts JSON. Pass `variant=otel`, `langfuse`, `braintrust`, `langsmith`, or `traceroot` to include vendor-specific attributes on top of the GenAI semantic conventions. A running turn returns the spans finished so far.
 
 ## Configure exporters
 
@@ -70,7 +70,7 @@ A project's exporters are additive, so a turn is sent to each of them. A project
 ### Sampling and encoding
 
 - **`sample_percent`** (`0`–`100`, default `100`): deterministic per-turn sampling decided once when a turn finishes, so a trace is exported whole or not at all.
-- **`encoding`** (`protobuf` or `json`, default `protobuf`): `protobuf` sends `application/x-protobuf` and is accepted by all variants. `json` sends `application/json` and is supported by `otel` and `langfuse` only (Braintrust and LangSmith require `protobuf`).
+- **`encoding`** (`protobuf` or `json`, default `protobuf`): `protobuf` sends `application/x-protobuf` and is accepted by all variants. `json` sends `application/json` and is supported by `otel` and `langfuse` only (Braintrust, LangSmith and traceroot require `protobuf`).
 
 ### Authentication and headers
 
@@ -93,6 +93,7 @@ A secret used as `credential_secret_id` cannot be deleted while an exporter refe
 - **Langfuse (`langfuse`)**: endpoint `https://cloud.langfuse.com/api/public/otel/v1/traces` for the EU region, `https://us.cloud.langfuse.com/api/public/otel/v1/traces` for the US region, or your self-hosted URL, `auth_kind: "basic"`, `auth_options.username` set to your Langfuse Public Key (`pk-lf-...`), `credential_secret_id` storing your Langfuse Secret Key (`sk-lf-...`), and plain header `x-langfuse-ingestion-version: 4`.
 - **Braintrust (`braintrust`)**: endpoint `https://api.braintrust.dev/otel/v1/traces`, `encoding: "protobuf"`, `auth_kind: "bearer_token"`, `credential_secret_id` storing your Braintrust API key, and plain header `x-bt-parent: project_id:<your-project-id>` (or `project_name:<name>`).
 - **LangSmith (`langsmith`)**: endpoint `https://api.smith.langchain.com/otel/v1/traces`, `encoding: "protobuf"`, `auth_kind: "api_key_header"`, `auth_options.header_name: "x-api-key"`, and `credential_secret_id` storing your LangSmith API key.
+- **traceroot (`traceroot`)**: endpoint `https://app.traceroot.ai/api/v1/public/traces`, `encoding: "protobuf"`, `auth_kind: "bearer_token"`, and `credential_secret_id` storing your traceroot project API key. Each agent's turns are grouped into one traceroot session, and the provider-reported cost is kept on each model call.
 
 ## Delivery and retries
 
