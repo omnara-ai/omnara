@@ -64,6 +64,8 @@ func TestOpenRouterRetryEndsWithConfigurationUpdate(t *testing.T) {
 			effort: "high", retries: 1, wantEffort: "medium"},
 		{name: "gpt 6.2 astra one level down", client: Client{ProviderModelSlug: "openai/gpt-6.2-astra"},
 			effort: "high", retries: 1, wantEffort: "medium"},
+		{name: "gpt 6.3 astra one level down", client: Client{ProviderModelSlug: "openai/gpt-6.3-astra"},
+			effort: "high", retries: 1, wantEffort: "medium"},
 		{name: "gpt 6.2 sol one level down", client: Client{ProviderModelSlug: "openai/gpt-6.2-sol"},
 			effort: "high", retries: 1, wantEffort: "medium"},
 		{name: "gpt 6.2 sol pro unsupported", client: Client{ProviderModelSlug: "openai/gpt-6.2-sol-pro"},
