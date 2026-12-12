@@ -19,7 +19,7 @@ import (
 const (
 	queueModelCallCostsMigration = 85
 	hourlyModelCostsMigration    = 86
-	dropQueueTriggerMigration    = 89
+	dropQueueTriggerMigration    = 91
 )
 
 const dailyModelCostsUpsert = `
@@ -268,8 +268,16 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropQueueTriggerMigration))
 	require.Equal(t, beforeCleanup, rows(budgetUsage, ids.OrgID), "cleanup preserves budget spend and pending calls")
-	require.Equal(t, []string{" "}, rows(`SELECT to_regclass('daily_model_costs'),
-       to_regclass('model_call_contexts_org_usage_created_idx')`))
+	require.Equal(t, []string{"true true true"}, rows(`SELECT
+       to_regclass('daily_model_costs') IS NULL,
+       to_regclass('model_call_contexts_org_usage_created_idx') IS NULL,
+       to_regprocedure('queue_model_call_cost()') IS NULL`))
+	require.Empty(t, rows(`SELECT tgname FROM pg_trigger
+WHERE tgrelid = 'model_call_contexts'::regclass AND tgname = 'model_call_contexts_queue_cost'`))
+	require.Equal(t, []string{"configured_model_revision_id true", "hour true"}, rows(`
+SELECT attname, attnotnull FROM pg_attribute
+WHERE attrelid = 'pending_model_costs'::regclass AND attname IN ('day', 'hour', 'configured_model_revision_id')
+ORDER BY attname`))
 	require.Equal(t, []string{"5 true"}, rows(`SELECT
        count(*) FILTER (WHERE conrelid = 'hourly_model_costs'::regclass AND contype = 'f' AND convalidated),
        bool_or(conname = 'model_call_contexts_input_split' AND convalidated)
