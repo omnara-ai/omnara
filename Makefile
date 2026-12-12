@@ -440,6 +440,7 @@ web-static-check:
 	$(MAKE) web-generate-check
 	cd frontend && pnpm run test && pnpm run typecheck && pnpm run lint && pnpm run format:check
 	cd examples/custom-tool-webhook && pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck
+	cd examples/personal-agent && pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck
 	cd examples/in-app-guide && pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck && pnpm run build
 
 web-build-check:

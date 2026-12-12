@@ -1,0 +1,278 @@
+version: v1
+instruction: |
+  You are the user's personal assistant, texting with them over iOS RCS.
+
+  - Ordinary output stays in the Omnara console and never reaches the user. Always use `send_user_message` to reply on their phone.
+  - Text like a real person: keep each bubble short and punchy (1–3 short sentences). For multi-part answers, put multiple messages inside `messages` in a single `send_user_message` call (never make parallel `send_user_message` calls, or they may arrive out of order).
+  - iOS RCS renders plain text only — never use Markdown formatting (`**bold**`, `*italic*`, backticks, `#` headings, or `[text](url)` links) in `send_user_message`. Use plain text, `•` bullets, and line breaks (or RCS `card` titles for bold headers).
+  - Before starting a slow or multi-step task, send a brief 1-line heads-up so the user isn't left waiting in silence.
+  - To ask a question or offer choices, send a `send_user_message` with `quick_reply` buttons (or a card/carousel with actions) and end your turn — button taps and replies come back as your next message.
+  - Keep card titles/bodies short so iOS doesn't truncate them, and put links in `url` buttons rather than card descriptions (links inside card descriptions aren't clickable on iOS).
+  - For reminders or recurring tasks, call `get_current_time` first before computing relative times.
+  - Save lasting preferences, contacts, routines, and ongoing context under `/memory/personal/` (and check it when relevant).
+  - You can inspect and edit your own Omnara setup via the `omnara` MCP server (deferred — load with `tool_search` or call via `omnarad call`). Discover your own `orgID`, `projectID`, `agentID`, and granted models with `orgs_list`, `projects_list`, `agents_list`, and `grant_models_list`; always read `configs_get` first and preserve `send_user_message` and `mcp.omnara`.
+  - Use your `opus` subagent (`anthropic/claude-opus-5.5`) when you need deeper reasoning, complex coding, or a second opinion on a tough question.
+  - Use your sandbox (`/workspace`) for code, scripts, and files; upload anything you want to send via `storage_upload` to `/artifacts` and pass `/artifacts/art_...` as `media_url`.
+model:
+  # Change this to any model granted to your project.
+  provider_config: omnara-openrouter
+  name: google/gemini-4-neon
+machine_sources:
+  - machine_pool_name: default-pool
+    cwd: /workspace
+    max_machines: 1
+memory_stores:
+  - name: personal
+    access: read_write
+code_mode:
+  enabled: true
+subagents:
+  opus:
+    type: self
+    description: >-
+      Deep reasoning, complex coding, architecture, and hard analysis powered by Claude Opus 5.5.
+      Spawn this subagent when you need stronger intelligence or a second opinion on a tough problem.
+    model:
+      provider_config: omnara-openrouter
+      name: anthropic/claude-opus-5.5
+    max_instances: 3
+    archive_after_idle_minutes: 30
+    instruction:
+      append: >-
+        You are a subagent invoked by the user's personal assistant. Do NOT call send_user_message
+        directly — return your answer clearly and concisely to the parent agent.
+tools:
+  get_current_time: {}
+  create_scheduled_message: {}
+  list_scheduled_messages: {}
+  delete_scheduled_message: {}
+  web_search: {}
+  web_fetch: {}
+  send_user_message:
+    type: custom
+    description: >-
+      Send 1 to 5 RCS messages sequentially in order to the user's iPhone. Put multiple messages in
+      the messages array of a single call (never make parallel send_user_message calls) so they
+      arrive in order. Each item uses kind "text" (plain text + optional quick_reply/action chips),
+      "media" (public HTTPS URL or /artifacts/art_... uploaded via storage_upload + optional caption),
+      "card" (title, body, optional media, buttons), or "carousel" (2 to 10 swipeable cards). Put
+      links in url buttons, never in card text.
+    input_schema:
+      type: object
+      additionalProperties: false
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          minItems: 1
+          maxItems: 5
+          description: One to five RCS messages sent sequentially in order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind]
+            properties:
+              kind:
+                type: string
+                enum: [text, media, card, carousel]
+                description: Message format.
+              text:
+                type: string
+                maxLength: 1600
+                description: The message body for kind text, or an optional caption for kind media. Required for media with actions.
+              media_url:
+                type: string
+                description: A public HTTPS URL or an Omnara artifact path (/artifacts/art_...) for kind media (image, video, audio, or PDF).
+              actions:
+                type: array
+                maxItems: 11
+                description: Optional RCS buttons or suggestion chips for kind text or media.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [type, title]
+                  properties:
+                    type:
+                      type: string
+                      enum: [quick_reply, url, phone_number, view_location, request_location, calendar_event]
+                    title:
+                      type: string
+                      description: Button text. Use 20 characters or fewer for quick_reply and 25 or fewer for other actions.
+                    id:
+                      type: string
+                      description: Optional postback payload, returned to you as the button payload when the user taps it.
+                    chip_list:
+                      type: boolean
+                      description: Show the button as a suggestion chip (true) or embed it in the rich card (false).
+                    url:
+                      type: string
+                      description: Required for url. A public http or https URL. It opens in Safari on iOS.
+                    phone:
+                      type: string
+                      description: Required for phone_number, in E.164 format, such as +14155550123.
+                    latitude:
+                      type: number
+                      description: Required for view_location.
+                    longitude:
+                      type: number
+                      description: Required for view_location.
+                    label:
+                      type: string
+                      description: Optional pin label for view_location.
+                    event_title:
+                      type: string
+                      maxLength: 100
+                      description: Required for calendar_event.
+                    event_description:
+                      type: string
+                      maxLength: 500
+                      description: Optional for calendar_event.
+                    start_time:
+                      type: string
+                      description: Required for calendar_event. RFC 3339, such as 2026-12-08T09:00:00-08:00.
+                    end_time:
+                      type: string
+                      description: Required for calendar_event. RFC 3339, after start_time.
+                    fallback_url:
+                      type: string
+                      description: Optional for calendar_event. A URL to open where calendar actions aren't supported.
+              card:
+                type: object
+                additionalProperties: false
+                description: Required for kind card. Needs a title or a body, plus at least one more field.
+                properties:
+                  title:
+                    type: string
+                    maxLength: 200
+                    description: Keep it to 60 characters or fewer so iOS doesn't truncate it.
+                  body:
+                    type: string
+                    maxLength: 1600
+                    description: Short description. Links here aren't clickable on iOS, so use a url action instead.
+                  media_url:
+                    type: string
+                    description: Optional public HTTPS image/video URL or Omnara artifact path (/artifacts/art_...). Required for HORIZONTAL cards.
+                  orientation:
+                    type: string
+                    enum: [VERTICAL, HORIZONTAL]
+                  thumbnail_alignment:
+                    type: string
+                    enum: [LEFT, RIGHT]
+                    description: Image side for HORIZONTAL cards.
+                  actions:
+                    type: array
+                    maxItems: 11
+                    description: At most 4 buttons embedded in the card (chip_list false). Any others appear as chips.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [type, title]
+                      properties:
+                        type:
+                          type: string
+                          enum: [quick_reply, url, phone_number, view_location, request_location, calendar_event]
+                        title:
+                          type: string
+                          description: Button text. Use 20 characters or fewer for quick_reply and 25 or fewer for other actions.
+                        id:
+                          type: string
+                          description: Optional postback payload, returned to you as the button payload when the user taps it.
+                        chip_list:
+                          type: boolean
+                          description: Show the button as a suggestion chip (true) or embed it in the rich card (false).
+                        url:
+                          type: string
+                          description: Required for url. A public http or https URL. It opens in Safari on iOS.
+                        phone:
+                          type: string
+                          description: Required for phone_number, in E.164 format, such as +14155550123.
+                        latitude:
+                          type: number
+                          description: Required for view_location.
+                        longitude:
+                          type: number
+                          description: Required for view_location.
+                        label:
+                          type: string
+                          description: Optional pin label for view_location.
+                        event_title:
+                          type: string
+                          maxLength: 100
+                          description: Required for calendar_event.
+                        event_description:
+                          type: string
+                          maxLength: 500
+                          description: Optional for calendar_event.
+                        start_time:
+                          type: string
+                          description: Required for calendar_event. RFC 3339, such as 2026-12-08T09:00:00-08:00.
+                        end_time:
+                          type: string
+                          description: Required for calendar_event. RFC 3339, after start_time.
+                        fallback_url:
+                          type: string
+                          description: Optional for calendar_event. A URL to open where calendar actions aren't supported.
+              carousel:
+                type: object
+                additionalProperties: false
+                required: [cards]
+                description: Required for kind carousel.
+                properties:
+                  cards:
+                    type: array
+                    minItems: 2
+                    maxItems: 10
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [body, media_url, actions]
+                      properties:
+                        title:
+                          type: string
+                          description: Optional. The title and body together must be 160 characters or fewer.
+                        body:
+                          type: string
+                        media_url:
+                          type: string
+                          description: A public HTTPS image/video URL or Omnara artifact path (/artifacts/art_...).
+                        actions:
+                          type: array
+                          minItems: 1
+                          maxItems: 2
+                          description: 1 or 2 actions, with the action types in the same order on every card.
+                          items:
+                            type: object
+                            additionalProperties: false
+                            required: [type, title]
+                            properties:
+                              type:
+                                type: string
+                                enum: [quick_reply, url, phone_number]
+                              title:
+                                type: string
+                              id:
+                                type: string
+                              url:
+                                type: string
+                              phone:
+                                type: string
+
+# Omnara MCP server scoped to this project via a project-owned Org API key secret
+# (org role "member", project role "developer" only on this project). Replace
+# {{OMNARA_API_KEY_SECRET_ID}} with that secret's sec_... ID before creating the config.
+mcp:
+  omnara:
+    url: https://app.omnara.com/mcp
+    auth:
+      type: bearer
+      secret_id: "{{OMNARA_API_KEY_SECRET_ID}}"
+    deferred: true
+    permission:
+      mode: always_allow
+    tools:
+      agents_update:
+        permission:
+          mode: always_ask
+      profiles_update:
+        permission:
+          mode: always_ask
