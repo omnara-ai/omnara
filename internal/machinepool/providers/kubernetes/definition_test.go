@@ -80,7 +80,7 @@ func TestKubernetesProviderDaemonAPIURL(t *testing.T) {
 	daemonURL := "http://omnara-api.omnara.svc:8080/api/v1"
 	for raw, want := range map[string]string{
 		fmt.Sprintf(`{"api_base_url": %q, "daemon_api_url": %q}`, apiBase, daemonURL): daemonURL,
-		fmt.Sprintf(`{"api_base_url": %q}`, apiBase):                                   "",
+		fmt.Sprintf(`{"api_base_url": %q}`, apiBase):                                  "",
 	} {
 		var config providerConfig
 		require.NoError(t, json.Unmarshal(json.RawMessage(raw), &config))

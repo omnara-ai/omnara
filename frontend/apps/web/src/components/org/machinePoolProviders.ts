@@ -361,12 +361,14 @@ const kubernetes: MachinePoolProviderDefinition = {
     label: 'Kubernetes API URL',
     placeholder: 'https://k8s-api:6443',
     required: true,
-    description: "The cluster API server's HTTPS address. Kubernetes pools are for demos and testing only.",
+    description:
+      "The cluster API server's HTTPS address. Kubernetes pools are for demos and testing only.",
   },
   credential: {
     label: 'Kubernetes credentials',
     placeholder: 'Search secrets for your Kubernetes credentials…',
-    emptyDescription: 'No secrets yet — use New secret to store the cluster CA and ServiceAccount token.',
+    emptyDescription:
+      'No secrets yet — use New secret to store the cluster CA and ServiceAccount token.',
     defaultSecretName: 'kubernetes-service-account',
     secretValuePlaceholder: '{"ca":"-----BEGIN CERTIFICATE-----...","token":"..."}',
   },

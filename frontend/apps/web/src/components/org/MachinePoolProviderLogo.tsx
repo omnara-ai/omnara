@@ -111,9 +111,7 @@ const logoMarks: Record<MachinePoolProvider, LogoMark> = {
   },
   kubernetes: {
     viewBox: '0 0 24 24',
-    paths: [
-      'M12 2L20.66 7L20.66 17L12 22L3.34 17L3.34 7Z',
-    ],
+    paths: ['M12 2L20.66 7L20.66 17L12 22L3.34 17L3.34 7Z'],
   },
   tenki: {
     viewBox: '-4.225 0 168 168',

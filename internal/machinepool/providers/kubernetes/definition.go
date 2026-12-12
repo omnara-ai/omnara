@@ -156,7 +156,7 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		}
 		if parsed.Scheme == "http" && !clusterLocalHost(parsed.Hostname()) {
 			return providerConfig{}, errors.New(
-				"kubernetes provider config daemon_api_url may use plain http only for "+
+				"kubernetes provider config daemon_api_url may use plain http only for " +
 					"cluster-local hosts such as *.svc, *.svc.cluster.local, or localhost",
 			)
 		}
