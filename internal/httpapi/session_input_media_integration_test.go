@@ -250,6 +250,6 @@ func TestSessionInputAttachmentSizeLimit(t *testing.T) {
 	response := requestJSONWithHeaders(t, handler, http.MethodPost, inputsPath,
 		`{"content_blocks":[{"type":"media","media_type":"image/png","data":"`+oversized+`"}]}`, "",
 		http.StatusBadRequest, authHeaders(project.AdminToken))
-	require.Contains(t, testutil.RequireType[string](t, response["error"]), "attachment exceeds",
+	require.Contains(t, testutil.RequireType[string](t, response["error"]), "over the 10 MiB limit",
 		"unexpected error: %+v", response)
 }

@@ -900,6 +900,51 @@ func TestCreateModelProviderConfigRunsModelDiscovery(t *testing.T) {
 		authHeaders(project.AdminToken))
 }
 
+func TestOpenRouterCatalogAndManualModelEligibility(t *testing.T) {
+	t.Parallel()
+	pool := openIntegrationDB(t, t.Context())
+	template := testDefaultOpenRouterTemplate()
+	handler := newIntegrationServer(pool, WithDefaultModelProvider(&template),
+		WithHostedCredentialProvisioner(hostedCredentialProvisionerFunc(func(
+			context.Context, modelprovider.HostedCredentialRequest,
+		) (modelprovider.ProvisionHostedCredentialResponse, error) {
+			return modelprovider.ProvisionHostedCredentialResponse{CredentialValue: "test-hosted-key"}, nil
+		})),
+		WithModelDiscoverer(func(
+			context.Context, modelstore.ModelProviderConfigRecord, string, map[string]string,
+		) ([]modelprovider.DiscoveredModel, error) {
+			return []modelprovider.DiscoveredModel{
+				{Slug: "vendor/model:free"}, {Slug: "vendor/model"}, {Slug: "openrouter/free"},
+				{Slug: "vendor/model:online"}, {Slug: "@preset/test"},
+			}, nil
+		}))
+	project := bootstrapPublicHTTPProject(t, handler, "openrouter-catalog")
+	hosted, err := project.Store.Models().GetModelProviderConfigByName(t.Context(), project.OrgUUID, template.Name)
+	require.NoError(t, err)
+	org := "/api/v1/orgs/" + project.OrgID
+	providers := org + "/model-provider-configs"
+	request := func(method, path, body string, status int) map[string]any {
+		return requestJSONWithHeaders(t, handler, method, path, body, "", status, authHeaders(project.AdminToken))
+	}
+	secret := request(http.MethodPost, org+"/secrets",
+		`{"owner":{"kind":"org"},"name":"my-key","material":{"kind":"generic","value":"test-own-key"}}`, http.StatusCreated)
+	own := request(http.MethodPost, providers, fmt.Sprintf(
+		`{"name":"my-openrouter","preset":"openrouter","credential_secret_id":%q}`, secret["id"]), http.StatusCreated)
+	ownPath := providers + "/" + testutil.RequireType[string](t, createdModelProviderConfig(t, own)["id"])
+	hostedPath := providers + "/" + testPublicID(t, publicid.KindModelProviderConfig, hosted.ID)
+	catalog := request(http.MethodGet, hostedPath+"/model-catalog", "", http.StatusOK)
+	require.Equal(t, "ok", catalog["status"])
+	require.Equal(t, []any{map[string]any{"slug": "vendor/model"}}, catalog["models"])
+	ownCatalog := request(http.MethodGet, ownPath+"/model-catalog", "", http.StatusOK)
+	require.Len(t, testutil.RequireType[[]any](t, ownCatalog["models"]), 5)
+
+	const model = `{"name":"free","provider_model_slug":"vendor/model:free","context_window_tokens":8192}`
+	rejected := request(http.MethodPost, hostedPath+"/models", model, http.StatusBadRequest)
+	require.Equal(t, "invalid_request", rejected["code"])
+	require.Contains(t, rejected["error"], "your own API key")
+	request(http.MethodPost, ownPath+"/models", model, http.StatusCreated)
+}
+
 func TestGetModelCatalog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -45,7 +45,7 @@ func TestWriteOpenAPIRequestErrorClassifiesOversizedBody(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/test", nil)
-			writeOpenAPIRequestError(recorder, req, tt.err)
+			writeOpenAPIRequestError(recorder, req, tt.err, "")
 			require.Equal(t, tt.wantStatus, recorder.Code, "status")
 			var response openapi.Error
 			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response), "decode response")

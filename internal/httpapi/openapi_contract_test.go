@@ -638,88 +638,217 @@ func assertJSONResponseSchemaRef(t *testing.T, paths map[string]any, path string
 
 func TestOpenAPIRequestValidatorRejectsUnknownV1Routes(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
+	org := "/orgs/" + testPublicID(t, publicid.KindOrganization, httpTestOrgID)
+	project := org + "/projects/" + testPublicID(t, publicid.KindProject, httpTestProjectID)
+	agent := project + "/agents/" + testPublicID(t, publicid.KindAgent, httpTestAgentID)
+	machine := org + "/machines/" + testPublicID(t, publicid.KindMachine, httpTestAgentID)
+	key := org + "/api-keys/" + testPublicID(t, publicid.KindOrgAPIKey, testHTTPID(1))
+	member := org + "/members/" + testPublicID(t, publicid.KindUser, testHTTPID(2))
 	for _, tc := range []struct {
-		name   string
-		method string
-		path   string
-		body   string
-		status int
-		error  string
+		method, path string
+		want         []string
+		allow        string
 	}{
-		{name: "path", method: http.MethodGet, path: "/api/v1/not-a-route", status: http.StatusNotFound, error: "not found"},
-		{name: "method", method: http.MethodPut, path: "/api/v1/orgs", status: http.StatusNotFound, error: "not found"},
+		{http.MethodGet, "/not-a-route", []string{"GET /not-a-route", "most routes are under /orgs/{orgID}/"}, ""},
+		{http.MethodGet, "/api/openapi.yaml", []string{"GET /api/openapi.yaml"}, ""},
+		{http.MethodPut, "/orgs", []string{"PUT /orgs is not supported", "GET, POST"}, "GET, POST"},
+		{http.MethodGet, "/projects", []string{"GET /orgs/{orgID}/projects"}, ""},
+		{http.MethodGet, "/agents",
+			[]string{"GET /orgs/{orgID}/agents", "GET /orgs/{orgID}/projects/{projectID}/agents"}, ""},
+		{http.MethodPost, org + "/agents",
+			[]string{"supports GET", "did you mean POST /orgs/{orgID}/projects/{projectID}/agents?"}, "GET"},
+		{http.MethodPost, org + "/agent_profiles/",
+			[]string{"did you mean POST /orgs/{orgID}/projects/{projectID}/agent-profiles?"}, ""},
+		{http.MethodPost, "/invitations", []string{"did you mean POST /orgs/{orgID}/invitations?"}, "GET"},
+		{http.MethodGet, org + "/api_keys/", []string{"GET /orgs/{orgID}/api-keys"}, ""},
+		{http.MethodGet, org + "/budget", []string{"GET /orgs/{orgID}/budgets"}, ""},
+		{http.MethodPost, org + "/budget", nil, ""},
+		{http.MethodGet, key + "/project-roles", []string{"GET /orgs/{orgID}/api-keys/{keyID}/projects"}, ""},
+		{http.MethodGet, member + "/project_roles", []string{"GET /orgs/{orgID}/members/{userID}/projects"}, ""},
+		{http.MethodGet, org + "/project-roles", nil, ""},
+		{http.MethodGet, project + "/machine-pools",
+			[]string{"GET /orgs/{orgID}/projects/{projectID}/machine-pool-grants", "GET /orgs/{orgID}/machine-pools"}, ""},
+		{http.MethodGet, strings.TrimPrefix(project, org) + "/machine_pools/",
+			[]string{"GET /orgs/{orgID}/projects/{projectID}/machine-pool-grants"}, ""},
+		{http.MethodGet, project + "/members", []string{"organization members", "GET /orgs/{orgID}/members"}, ""},
+		{http.MethodGet, project + "/api-keys", []string{"organization API keys", "GET /orgs/{orgID}/api-keys"}, ""},
+		{http.MethodPost, project + "/machine-pools", nil, ""},
+		{http.MethodDelete, project + "/secrets/" + testPublicID(t, publicid.KindSecret, testHTTPID(3)), nil, "GET"},
+		{http.MethodGet, org + strings.TrimPrefix(agent, project), []string{"GET " + agentRoute}, ""},
+		{http.MethodGet, "/models",
+			[]string{"/model-provider-configs", "/model-catalog", "/{modelProviderConfigID}/models", "/model-grants"}, ""},
+		{http.MethodGet, project + "/models", []string{"GET /orgs/{orgID}/projects/{projectID}/model-grants"}, ""},
+		{http.MethodGet, org + "/providers", []string{"GET /orgs/{orgID}/model-provider-configs"}, ""},
+		{http.MethodGet, "/users/me", []string{"GET /me"}, ""},
+		{http.MethodPost, agent + "/send_message", []string{"POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodPost, agent + "/messages", []string{"POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodGet, agent + "/messages", []string{"GET " + agentRoute + "/events"}, ""},
+		{http.MethodGet, agent + "/inputs", []string{"supports POST", "GET " + agentRoute + "/inputs/backlog"}, "POST"},
+		{http.MethodGet, agent + "/inputs/", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
+		{http.MethodGet, agent + "/inputs/waiting", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
+		{http.MethodGet, org + "/billing", []string{"hosted Omnara", creditsDocsURL}, ""},
+		{http.MethodGet, org + "/invoices", nil, ""},
+		{http.MethodGet, "/saas/subscription", nil, ""},
+		{http.MethodPost, "/embeddings", nil, ""},
+		{http.MethodPost, "/chat/completions",
+			[]string{"no OpenAI- or Anthropic-compatible", "POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodPatch, machine + "/config", nil, ""},
+		{http.MethodGet, org + "/credentials", nil, ""},
+		{http.MethodGet, project + "/integration_subscriptions", nil, ""},
+		{http.MethodGet, "/version", nil, ""},
+		{http.MethodDelete, "/agents", nil, ""},
+		{http.MethodGet, "/overview", nil, ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-			req.Header.Set("Content-Type", "application/json")
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-
-			handler.ServeHTTP(rec, req)
-
-			require.Equal(t, tc.status, rec.Code, "status body=%s", rec.Body.String())
-			require.Equal(t, "application/json", rec.Header().Get("Content-Type"), "Content-Type")
+			handler.ServeHTTP(rec, httptest.NewRequest(tc.method, openAPIBasePath+tc.path, nil))
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			require.Equal(t, tc.allow, rec.Header().Get("Allow"))
 			var body map[string]string
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "decode validation error body")
-			require.Equal(t, tc.error, body["error"], "validation error")
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, "not_found", body["code"])
+			require.Contains(t, body["error"], openAPITestSpecURL)
+			for _, want := range tc.want {
+				require.Contains(t, body["error"], want)
+			}
+			if tc.want == nil {
+				require.NotContains(t, body["error"], "did you mean")
+				require.NotContains(t, body["error"], creditsDocsURL)
+				require.NotContains(t, body["error"], "GET "+orgRoute)
+				require.NotContains(t, body["error"], agentRoute+"/inputs")
+			}
 		})
+	}
+}
+
+func TestOpenAPIHintsPreserveOperation(t *testing.T) {
+	spec, err := openapi.GetSpec()
+	require.NoError(t, err)
+	handler := newOpenAPIValidatorTestHandler(t)
+	verbs := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	swap := strings.NewReplacer("-", "_", "_", "-")
+	for path, item := range spec.Paths.Map() {
+		concrete := concreteOpenAPIPath(t, path, item)
+		variants := []string{concrete + "/"}
+		parts := strings.Split(concrete, "/")
+		for i, part := range strings.Split(path, "/") {
+			if strings.HasPrefix(part, "{") || !strings.ContainsAny(part, "-_") {
+				continue
+			}
+			parts[i] = swap.Replace(part)
+			variants = append(variants, strings.Join(parts, "/"))
+			parts[i] = part
+		}
+		var methods []string
+		for method, op := range item.Operations() {
+			methods = append(methods, method)
+			for _, variant := range variants {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(method, openAPIBasePath+variant, nil))
+				require.Equal(t, http.StatusNotFound, rec.Code, "%s %s", method, variant)
+				require.Empty(t, rec.Header().Get("Allow"), "%s %s", method, variant)
+				if op.Extensions["x-hidden"] == true {
+					require.NotContains(t, rec.Body.String(), "did you mean", "%s %s", method, variant)
+				} else {
+					require.Contains(t, rec.Body.String(), "did you mean "+method+" "+path+"?", "%s %s", method, variant)
+				}
+			}
+		}
+		slices.Sort(methods)
+		for _, method := range verbs {
+			if slices.Contains(methods, method) {
+				continue
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(method, openAPIBasePath+concrete, nil))
+			require.Equal(t, http.StatusNotFound, rec.Code, "%s %s", method, path)
+			require.Equal(t, strings.Join(methods, ", "), rec.Header().Get("Allow"), "%s %s", method, path)
+		}
 	}
 }
 
 func TestOpenAPIRequestValidatorRejectsUndeclaredQueryParams(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
-	orgPath := testPublicID(t, publicid.KindOrganization, httpTestOrgID)
-	tests := []struct {
-		name      string
-		path      string
-		want      int
-		wantError string
-	}{
-		{
-			name: "ordinary list allows declared params",
-			path: "/api/v1/personal-access-tokens?limit=10&cursor=abc",
-			want: http.StatusNoContent,
-		},
-		{
-			name:      "ordinary list rejects undeclared param",
-			path:      "/api/v1/personal-access-tokens?foo=bar",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: foo",
-		},
-		{
-			name:      "route without params rejects query",
-			path:      "/api/v1/me?foo=bar",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: foo",
-		},
-		{
-			name: "deep object metadata filter allows bracketed key",
-			path: "/api/v1/orgs/" + orgPath + "/secrets?metadata[label]=owner",
-			want: http.StatusNoContent,
-		},
-		{
-			name:      "deep object metadata filter rejects bare key",
-			path:      "/api/v1/orgs/" + orgPath + "/secrets?metadata=owner",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: metadata",
-		},
-		{
-			name:      "deep object route still rejects unrelated query",
-			path:      "/api/v1/orgs/" + orgPath + "/secrets?metadata[label]=owner&foo=bar",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: foo",
-		},
+	org := "/orgs/" + testPublicID(t, publicid.KindOrganization, httpTestOrgID)
+	project := org + "/projects/" + testPublicID(t, publicid.KindProject, httpTestProjectID)
+	agents := project + "/agents"
+	agent := agents + "/" + testPublicID(t, publicid.KindAgent, httpTestAgentID)
+	turnEvents := agent + "/turns/" + testPublicID(t, publicid.KindAgentTurn, httpTestAgentID) + "/events"
+	store := project + "/memory-stores/" + testPublicID(t, publicid.KindMemoryStore, httpTestAgentID)
+	for _, path := range []string{"/personal-access-tokens?limit=10&cursor=abc", org + "/secrets?metadata[label]=owner"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, openAPIBasePath+path, nil))
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+
+	for _, tc := range []struct {
+		path, query, suggestion, accepts string
+	}{
+		{"/personal-access-tokens", "foo", "", "cursor, limit"},
+		{"/personal-access-tokens", "limt", "limit", ""},
+		{"/personal-access-tokens", "limti", "limit", ""},
+		{"/personal-access-tokens", "limitt", "limit", ""},
+		{"/personal-access-tokens", "limet", "limit", ""},
+		{"/me", "foo", "", "no query parameters"},
+		{org + "/secrets", "metadata", "metadata[...]", ""},
+		{org + "/secrets", "metadata[label]=owner&foo", "", "metadata[...]"},
+		{agents, "includeArchived", "include_archived", ""},
+		{agents, "include-usage", "include_usage", ""},
+		{agents, "agent_profile", "agent_profile_id", ""},
+		{agents, "after_sequence", "", "activity_state"},
+		{agents, "exclude_archived", "", "include_archived"},
+		{agents, "exclude_subagents", "", "include_subagents"},
+		{agents, "start", "", "sort"},
+		{agent + "/turns", "after_turn_sequence", "", "before_turn_sequence, limit"},
+		{agent + "/turns", "before_sequence", "", "before_turn_sequence, limit"},
+		{agent + "/events", "cursor", "", "after_sequence, before_sequence, limit"},
+		{agent + "/events", "afterSequence", "after_sequence", ""},
+		{agent + "/events", "bfore_sequence", "before_sequence", ""},
+		{store, "path", "", "no query parameters"},
+		{org + "/usage", "niclude_project_ids", "include_project_ids", ""},
+		{org + "/usage", "enclude_project_ids", "", "exclude_project_ids, include_project_ids"},
+		{"/mcp-servers", "_", "", "cursor, limit, q, remote_url"},
+		{turnEvents, "after_sequence", "", ""},
+		{turnEvents, "afterSequence", "", ""},
+	} {
+		t.Run(tc.path+"?"+tc.query, func(t *testing.T) {
 			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, openAPIBasePath+tc.path+"?"+tc.query+"=5", nil)
 			handler.ServeHTTP(rec, req)
-			require.Equal(t, tt.want, rec.Code, "status body=%s", rec.Body.String())
-			if tt.wantError != "" && !strings.Contains(rec.Body.String(), tt.wantError) {
-				t.Fatalf("body %q does not contain %q", rec.Body.String(), tt.wantError)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, "validation_failed", body["code"])
+			message := body["error"]
+			require.Contains(t, message, openAPITestSpecURL)
+			require.Contains(t, message, "unsupported query parameter")
+			if tc.accepts == "" {
+				require.NotContains(t, message, "this route accepts")
+			} else {
+				require.Contains(t, message, tc.accepts)
+			}
+			if tc.suggestion == "" {
+				require.NotContains(t, message, "did you mean")
+			} else {
+				require.Contains(t, message, "did you mean "+tc.suggestion+"?")
+			}
+			if tc.path == turnEvents {
+				require.Contains(t, message, "; use before_sequence for earlier events in this turn")
+				require.Contains(t, message, "across all turns")
+				require.Contains(t, message, "GET "+agentRoute+"/events with after_sequence")
+			} else {
+				require.NotContains(t, message, "GET /")
 			}
 		})
 	}
+	rec := httptest.NewRecorder()
+	key := strings.Repeat("a", 8192)
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, openAPIBasePath+agents+"?"+key+"=5", nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.NotContains(t, rec.Body.String(), key)
+	require.Contains(t, rec.Body.String(), "…")
+	require.Contains(t, rec.Body.String(), "this route accepts")
 }
 
 func TestOpenAPIRequestValidatorAllowsFlatSkillUpload(t *testing.T) {
@@ -1166,7 +1295,7 @@ func TestOpenAPIRequestValidatorRejectsNoBodyOperationBodies(t *testing.T) {
 			if operationRequiresNonPathParam(item, op) {
 				continue
 			}
-			concrete := concreteOpenAPIPath(openAPIBasePath + path)
+			concrete := concreteOpenAPIPath(t, openAPIBasePath+path, item)
 			req := httptest.NewRequest(method, concrete, strings.NewReader(`{"unexpected":true}`))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -1177,7 +1306,7 @@ func TestOpenAPIRequestValidatorRejectsNoBodyOperationBodies(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("%s %s: decode error body: %v; body=%s", method, concrete, err, rec.Body.String())
 			}
-			require.NotEmpty(t, body["error"], "%s %s: expected validation error body, got %+v", method, concrete, body)
+			require.Contains(t, body["error"], "request body is not allowed", "%s %s", method, concrete)
 			checked++
 		}
 	}
@@ -1198,27 +1327,19 @@ func operationRequiresNonPathParam(item *openapi3.PathItem, op *openapi3.Operati
 	return false
 }
 
-// concreteOpenAPIPath replaces every {param} placeholder with a routable, non-empty
-// segment. The generated parameter binder accepts any string for path parameters
-// (public-ID shape is validated later inside the strict method), so the no-body
-// check is reached regardless of the placeholder value.
-func concreteOpenAPIPath(pathTemplate string) string {
-	var b strings.Builder
-	for {
-		open := strings.IndexByte(pathTemplate, '{')
-		if open < 0 {
-			b.WriteString(pathTemplate)
-			return b.String()
+func concreteOpenAPIPath(t *testing.T, path string, item *openapi3.PathItem) string {
+	t.Helper()
+	for _, ref := range item.Parameters {
+		p := ref.Value
+		if p.In != openapi3.ParameterInPath {
+			continue
 		}
-		closeIdx := strings.IndexByte(pathTemplate[open:], '}')
-		if closeIdx < 0 {
-			b.WriteString(pathTemplate)
-			return b.String()
-		}
-		b.WriteString(pathTemplate[:open])
-		b.WriteString("placeholder")
-		pathTemplate = pathTemplate[open+closeIdx+1:]
+		prefix, _, _ := strings.Cut(strings.TrimPrefix(p.Schema.Value.Pattern, "^"), "_")
+		id := prefix + "_aaaaaaaaaaaaaaaaaaaaaaaaae"
+		require.Regexp(t, p.Schema.Value.Pattern, id, path)
+		path = strings.ReplaceAll(path, "{"+p.Name+"}", id)
 	}
+	return path
 }
 
 // TestUnauthenticatedRequestRejectedBeforeBodyValidation locks in the stack
@@ -1347,7 +1468,7 @@ func (*trackingReadCloser) Close() error {
 
 func TestOpenAPIRequestValidatorDoesNotPreReadDaemonFileBody(t *testing.T) {
 	t.Parallel()
-	validator, err := newOpenAPIRequestValidator()
+	validator, err := newOpenAPIRequestValidator("")
 	require.NoError(t, err, "create openapi request validator")
 	body := []byte{0, 1, 2, 3, 255}
 	source := &trackingReadCloser{reader: bytes.NewReader(body)}
@@ -1396,9 +1517,22 @@ func TestOpenAPIValidationErrorsOmitRequestValues(t *testing.T) {
 	require.NotContains(t, rec.Body.String(), sentinel, "validation error echoed the request value")
 }
 
+const openAPITestSpecURL = "https://api.omnara.test/api/openapi.yaml"
+
+func TestOpenAPIRequestValidatorOmitsSpecLinkWithoutPublicAPIURL(t *testing.T) {
+	validator, err := newOpenAPIRequestValidator("")
+	require.NoError(t, err, "create openapi request validator")
+	rec := httptest.NewRecorder()
+	validator(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/not-a-route", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code, "status body=%s", rec.Body.String())
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "decode error body")
+	require.Equal(t, "not found: no route for GET /not-a-route; most routes are under /orgs/{orgID}/", body["error"])
+}
+
 func newOpenAPIValidatorTestHandler(t *testing.T) http.Handler {
 	t.Helper()
-	validator, err := newOpenAPIRequestValidator()
+	validator, err := newOpenAPIRequestValidator("https://api.omnara.test")
 	require.NoError(t, err, "create openapi request validator")
 	return validator(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

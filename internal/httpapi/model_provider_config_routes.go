@@ -458,6 +458,9 @@ func (s strictOpenAPIServer) providerModelCatalog(
 	}
 	discovered := make([]openapigen.DiscoveredProviderModel, 0, len(models))
 	for _, model := range models {
+		if !modelstore.TenantModelSlugAllowed(record, model.Slug) {
+			continue
+		}
 		entry := openapigen.DiscoveredProviderModel{Slug: model.Slug}
 		if model.DisplayName != "" {
 			displayName := model.DisplayName
