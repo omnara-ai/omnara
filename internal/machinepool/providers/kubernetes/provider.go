@@ -615,8 +615,10 @@ func pendingMessage(pod podObject) string {
 	for _, container := range pod.Status.ContainerStatuses {
 		if waiting := container.State.Waiting; waiting != nil {
 			switch waiting.Reason {
-			case "ContainerCreating", "PodInitializing", "ImagePullBackOff", "ErrImagePull",
-				"CreateContainerConfigError", "CreateContainerError", "InvalidImageName":
+			case "ContainerCreating", "PodInitializing":
+				continue
+			case "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
+				"CreateContainerError", "InvalidImageName":
 				if waiting.Message != "" {
 					return waiting.Reason + ": " + waiting.Message
 				}
