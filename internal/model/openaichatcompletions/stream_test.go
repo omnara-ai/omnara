@@ -327,6 +327,46 @@ func TestChatCompletionsConsumeStreamKeepsFinalUsageWithoutDone(t *testing.T) {
 	require.False(t, resp.Usage.Incomplete, "finished stream usage = %+v, want final usage", resp.Usage)
 }
 
+func TestChatCompletionsConsumeStreamSeparatesOpenRouterGeminiCacheWritesFromReads(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		details string
+		want    model.Usage
+	}{
+		{
+			name: "cold write", details: `{"cached_tokens":2161,"cache_write_tokens":2161}`,
+			want: model.Usage{
+				InputTokens: 2168, UncachedInputTokens: 7, OutputTokens: 4, CacheWriteTokens: 2161, CacheReported: true,
+			},
+		},
+		{
+			name: "warm read", details: `{"cached_tokens":2161,"cache_write_tokens":0}`,
+			want: model.Usage{
+				InputTokens: 2168, UncachedInputTokens: 7, OutputTokens: 4, CacheReadTokens: 2161, CacheReported: true,
+			},
+		},
+	} {
+		chunks := []string{
+			`{"id":"gen_gemini","model":"google/gemini-2.5-flash","choices":[{"index":0,"delta":{"content":"done"}}]}`,
+			`{"id":"gen_gemini","model":"google/gemini-2.5-flash",` +
+				`"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],` +
+				`"usage":{"prompt_tokens":2168,"completion_tokens":4,"prompt_tokens_details":` + tc.details + `}}`,
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := consumeChatCompletionsStream(t, chatCompletionsSSE(append(chunks, "[DONE]")...),
+				&chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resp.Usage)
+		})
+		t.Run(tc.name+" without done", func(t *testing.T) {
+			resp, err := consumeChatCompletionsStream(t, chatCompletionsSSE(chunks...),
+				&chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "stream without DONE = %T %v", err, err)
+			require.Equal(t, tc.want, resp.Usage)
+		})
+	}
+}
+
 func TestChatCompletionsConsumeMalformedStreamClosesOpenBlock(t *testing.T) {
 	stream := chatCompletionsSSE(
 		`{"id":"chatcmpl_partial","model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial"}}]}`,

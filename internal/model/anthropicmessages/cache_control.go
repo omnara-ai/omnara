@@ -8,7 +8,7 @@ type CacheControl struct {
 }
 
 func CacheControlFor(plan model.PromptCachePlan) *CacheControl {
-	if !plan.Explicit {
+	if plan.Breakpoints == model.CacheBreakpointsNone {
 		return nil
 	}
 	control := &CacheControl{Type: "ephemeral"}

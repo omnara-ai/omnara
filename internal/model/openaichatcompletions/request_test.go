@@ -871,6 +871,159 @@ func TestPrepareMarksOpenRouterCacheBreakpointsOnSystemAndLastMessage(t *testing
 	}
 }
 
+func TestPrepareMarksOnlyTheSystemPromptForOpenRouterGemini(t *testing.T) {
+	userTurn := modelcontext.Bundle{
+		SystemPrompt: "system prompt",
+		Messages: []modelcontext.Message{
+			{Role: modelprotocol.RoleUser, Sequence: 10, Content: json.RawMessage(`[{"type":"text","text":"start"}]`)},
+		},
+	}
+	toolTurn := userTurn
+	toolTurn.Messages = []modelcontext.Message{
+		userTurn.Messages[0],
+		messageAtSequence(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 20),
+	}
+	toolTurn.ToolResults = []modelcontext.ToolResultRef{{
+		ToolCallID:          "tcl_1",
+		ModelCallContextID:  "mcc_1",
+		ProviderCallID:      "call_1",
+		Name:                "run_command",
+		Input:               json.RawMessage(`{}`),
+		ContentParts:        json.RawMessage(`[{"type":"text","text":"done"}]`),
+		SourceEventSequence: 20,
+		ResultEventSequence: 30,
+	}}
+	mediaTurn := userTurn
+	mediaTurn.Messages = []modelcontext.Message{{
+		Role: modelprotocol.RoleUser, Sequence: 10, Content: json.RawMessage(`[
+			{"type":"text","text":"what is this?"},
+			{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}
+		]`),
+	}}
+	mediaTurn.ResolvedMedia = mediaTestResolved()
+	withoutSystem := func(bundle modelcontext.Bundle) modelcontext.Bundle {
+		bundle.SystemPrompt = ""
+		return bundle
+	}
+	systemOnly := []cacheControlMark{{
+		role: "system", index: 0, control: anthropicmessages.CacheControl{Type: "ephemeral"},
+	}}
+	const gemini = "google/gemini-3.1-flash-lite"
+	for _, tc := range []struct {
+		name   string
+		slug   string
+		bundle modelcontext.Bundle
+		want   []cacheControlMark
+	}{
+		{name: "user turn", slug: gemini, bundle: userTurn, want: systemOnly},
+		{name: "tool turn on a routing variant", slug: gemini + ":nitro", bundle: toolTurn, want: systemOnly},
+		{name: "media turn", slug: gemini, bundle: mediaTurn, want: systemOnly},
+		{name: "user turn without a system prompt", slug: gemini, bundle: withoutSystem(userTurn)},
+		{name: "tool turn without a system prompt", slug: gemini, bundle: withoutSystem(toolTurn)},
+		{name: "media turn without a system prompt", slug: gemini, bundle: withoutSystem(mediaTurn)},
+		{name: "implicit-only gemini", slug: "google/gemini-4-hydrogen", bundle: userTurn},
+		{name: "gemma", slug: "google/gemma-4-31b-it", bundle: userTurn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{
+				EndpointPath:      testEndpointPath,
+				ProviderModelSlug: tc.slug,
+				APIVariant:        modelprotocol.APIVariantOpenRouter,
+			}
+			prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+				Context: tc.bundle,
+				Policy:  model.RequestPolicy{CacheRetention: model.CacheRetentionLong},
+			})
+			require.NoError(t, err, "prepare")
+			require.Equal(t, tc.want, cacheControlMarks(t, prepared.Body), "cache_control marks: %s", prepared.Body)
+		})
+	}
+}
+
+func TestPrepareIntersectsCacheBreakpointsAcrossOpenRouterFallbackModels(t *testing.T) {
+	mark := func(role string, index int, ttl string) cacheControlMark {
+		return cacheControlMark{
+			role: role, index: index, control: anthropicmessages.CacheControl{Type: "ephemeral", TTL: ttl},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		primary  string
+		fallback string
+		want     []cacheControlMark
+	}{
+		{
+			name: "claude to claude", primary: "anthropic/claude-sonnet-5", fallback: "anthropic/claude-haiku-5.5",
+			want: []cacheControlMark{mark("system", 0, "1h"), mark("user", 1, "1h")},
+		},
+		{
+			name: "claude to gemini 3", primary: "anthropic/claude-sonnet-5", fallback: "google/gemini-3.8-flash",
+			want: []cacheControlMark{mark("system", 0, "")},
+		},
+		{name: "gemini 3 to gemini 4", primary: "google/gemini-3.8-flash", fallback: "google/gemini-4-hydrogen"},
+		{name: "gemini 3 to openai", primary: "google/gemini-3.8-flash", fallback: "openai/gpt-6-luna"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{
+				EndpointPath:      testEndpointPath,
+				ProviderModelSlug: tc.primary,
+				APIVariant:        modelprotocol.APIVariantOpenRouter,
+				APIVariantOptions: json.RawMessage(`{"models":["` + tc.fallback + `"]}`),
+			}
+			prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+				Context: modelcontext.Bundle{
+					SystemPrompt: "system prompt",
+					Messages: []modelcontext.Message{
+						{Role: modelprotocol.RoleUser, Sequence: 10, Content: json.RawMessage(`[{"type":"text","text":"start"}]`)},
+					},
+				},
+				Policy: model.RequestPolicy{CacheRetention: model.CacheRetentionLong},
+			})
+			require.NoError(t, err, "prepare")
+			require.Equal(t, tc.want, cacheControlMarks(t, prepared.Body), "cache_control marks: %s", prepared.Body)
+			var payload struct {
+				Models []string `json:"models"`
+			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+			require.Equal(t, []string{tc.fallback}, payload.Models)
+		})
+	}
+}
+
+func TestPrepareMarksTextRatherThanMediaForOpenRouterCacheBreakpoint(t *testing.T) {
+	client := Client{
+		EndpointPath:      testEndpointPath,
+		ProviderModelSlug: "anthropic/claude-sonnet-4",
+		APIVariant:        modelprotocol.APIVariantOpenRouter,
+	}
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
+		SystemPrompt: "system prompt",
+		Messages: []modelcontext.Message{{Role: modelprotocol.RoleUser, Sequence: 10, Content: json.RawMessage(`[
+			{"type":"text","text":"what is this?"},
+			{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}
+		]`)}},
+		ResolvedMedia: mediaTestResolved(),
+	}})
+	require.NoError(t, err, "prepare")
+	var payload struct {
+		Messages []struct {
+			Content []struct {
+				Type         string                          `json:"type"`
+				CacheControl *anthropicmessages.CacheControl `json:"cache_control"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Len(t, payload.Messages, 2)
+	content := payload.Messages[1].Content
+	require.Len(t, content, 3)
+	require.Nil(t, content[0].CacheControl)
+	require.Equal(t, "text", content[1].Type)
+	require.NotNil(t, content[1].CacheControl, "last text block is not marked: %s", prepared.Body)
+	require.Equal(t, "image_url", content[2].Type)
+	require.Nil(t, content[2].CacheControl, "media block is marked: %s", prepared.Body)
+}
+
 func TestPrepareWalksPastTrailingReplayedAssistantForOpenRouterCacheBreakpoint(t *testing.T) {
 	client := Client{
 		ModelProviderConfigID: testModelProviderConfigID,

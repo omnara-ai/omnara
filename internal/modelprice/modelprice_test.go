@@ -1,11 +1,13 @@
 package modelprice
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -268,6 +270,120 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			require.Equal(t, test.cost, result.CostUSD)
 			require.Equal(t, test.model, result.Model)
 			require.Equal(t, test.assumption, result.Assumption)
+		})
+	}
+}
+
+func TestEstimateAddsCachedReadToOpenRouterGeminiCacheWrites(t *testing.T) {
+	tiered := func(base, long float64) map[string]any {
+		return map[string]any{"base": base, "tiers": []map[string]any{{"start": 200_000, "price": long}}}
+	}
+	storageOnly := map[string]any{
+		"input_mtok": 0.5, "cache_write_mtok": 0.125, "cache_read_mtok": 0.0625, "output_mtok": 2,
+	}
+	models := []map[string]any{}
+	for id, prices := range map[string]map[string]any{
+		"google/gemini-storage":   storageOnly,
+		"anthropic/claude":        storageOnly,
+		"google/gemini-inclusive": {"input_mtok": 0.5, "cache_write_mtok": 0.625, "cache_read_mtok": 0.0625, "output_mtok": 2},
+		"google/gemini-unpriced":  {"input_mtok": 0.5, "cache_read_mtok": 0.0625, "output_mtok": 2},
+		"google/gemini-tiered": {
+			"input_mtok": tiered(1, 2), "cache_write_mtok": 0.25, "cache_read_mtok": tiered(0.125, 0.5), "output_mtok": 2,
+		},
+	} {
+		models = append(models, map[string]any{"id": id, "match": map[string]string{"equals": id}, "prices": prices})
+	}
+	data, err := json.Marshal([]map[string]any{{
+		"id": "openrouter", "name": "OpenRouter", "api_pattern": `https://openrouter\.ai`, "models": models,
+	}})
+	require.NoError(t, err)
+	calculator, err := genai.NewCalculatorFromJSON(data)
+	require.NoError(t, err)
+
+	coldWrite := modelenvelope.Usage{
+		InputTokens: 100_000, UncachedInputTokens: 20_000, CacheWriteTokens: 80_000, OutputTokens: 1_000,
+	}
+	warmRead := modelenvelope.Usage{
+		InputTokens: 100_000, UncachedInputTokens: 20_000, CacheReadTokens: 80_000, OutputTokens: 1_000,
+	}
+	longWrite := modelenvelope.Usage{InputTokens: 400_000, UncachedInputTokens: 100_000, CacheWriteTokens: 300_000}
+	nearTierWrite := modelenvelope.Usage{InputTokens: 160_000, UncachedInputTokens: 40_000, CacheWriteTokens: 120_000}
+	for _, test := range []struct {
+		name        string
+		model       string
+		variant     modelprotocol.APIVariant
+		usage       modelenvelope.Usage
+		audioTokens int
+		cost        float64
+		assumption  string
+	}{
+		{name: "cold write", model: "google/gemini-storage", usage: coldWrite, cost: 0.01 + 0.01 + 0.005 + 0.002},
+		{name: "warm read", model: "google/gemini-storage", usage: warmRead, cost: 0.01 + 0.005 + 0.002},
+		{
+			name: "cold write with audio", model: "google/gemini-storage", usage: coldWrite, audioTokens: 30_000,
+			cost: 0.01 + 0.01 + 0.005 + 0.002, assumption: "cache_audio_split_missing_priced_as_uncached",
+		},
+		{name: "tier follows the real prompt size", model: "google/gemini-tiered", usage: nearTierWrite,
+			cost: 0.04 + 0.03 + 0.015},
+		{name: "long-context tier", model: "google/gemini-tiered", usage: longWrite, cost: 0.2 + 0.075 + 0.15},
+		{name: "write price that includes inference", model: "google/gemini-inclusive", usage: coldWrite,
+			cost: 0.01 + 0.05 + 0.002},
+		{name: "no write price", model: "google/gemini-unpriced", usage: coldWrite, cost: 0.01 + 0.04 + 0.002},
+		{name: "other model", model: "anthropic/claude", usage: coldWrite, cost: 0.01 + 0.01 + 0.002},
+		{name: "other API variant", model: "google/gemini-storage", variant: modelprotocol.APIVariantDefault,
+			usage: coldWrite, cost: 0.01 + 0.01 + 0.002},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := estimate(calculator, Input{
+				BaseURL: openRouter, APIFormat: modelprotocol.APIFormatOpenAIChatCompletions,
+				APIVariant:  cmp.Or(test.variant, modelprotocol.APIVariantOpenRouter),
+				ServedModel: test.model, Usage: test.usage, CreatedAt: callTime,
+				Metadata: modelenvelope.ProviderMetadata{
+					OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: test.audioTokens},
+				},
+			})
+			require.Empty(t, result.Reason)
+			require.Equal(t, test.assumption, result.Assumption)
+			cost, err := strconv.ParseFloat(string(result.CostUSD), 64)
+			require.NoError(t, err)
+			require.InDelta(t, test.cost, cost, 1e-12)
+		})
+	}
+
+	t.Run("custom pricing is unchanged", func(t *testing.T) {
+		pricing := Pricing{Input: "0.5", CacheWrite: "0.125", CacheRead: "0.0625", Output: "2"}
+		require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.022"), pricing.Cost(coldWrite))
+		require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.017"), pricing.Cost(warmRead))
+	})
+}
+
+func TestEstimateMatchesRecordedOpenRouterGeminiCosts(t *testing.T) {
+	calculator := builtin(t)
+	for _, test := range []struct {
+		name  string
+		usage modelenvelope.Usage
+		cost  float64
+	}{
+		{
+			name: "cold write", cost: 0.0004970133333333333,
+			usage: modelenvelope.Usage{
+				InputTokens: 2168, UncachedInputTokens: 7, CacheWriteTokens: 2161, OutputTokens: 100,
+			},
+		},
+		{
+			name: "warm read", cost: 0.00031413,
+			usage: modelenvelope.Usage{InputTokens: 2167, UncachedInputTokens: 6, CacheReadTokens: 2161, OutputTokens: 99},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := estimate(calculator, Input{
+				BaseURL: openRouter, APIFormat: modelprotocol.APIFormatOpenAIChatCompletions,
+				APIVariant: modelprotocol.APIVariantOpenRouter, ServedModel: "google/gemini-2.5-flash",
+				Usage: test.usage, CreatedAt: callTime,
+			})
+			cost, err := strconv.ParseFloat(string(result.CostUSD), 64)
+			require.NoError(t, err, "%+v", result)
+			require.InDelta(t, test.cost, cost, 1e-12)
 		})
 	}
 }

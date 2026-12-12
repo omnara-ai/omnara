@@ -2,6 +2,7 @@ package openaichatcompletions
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
@@ -20,50 +21,53 @@ func applyPromptCachePlan(payload *chatCompletionsRequest, plan model.PromptCach
 	if control == nil {
 		return
 	}
-	payload.Messages = markCacheBreakpoints(payload.Messages, control)
+	if plan.Breakpoints == model.CacheBreakpointsSystem {
+		markSystemCacheBreakpoint(payload.Messages, control)
+		return
+	}
+	markSystemAndTailCacheBreakpoints(payload.Messages, control)
 }
 
-func markCacheBreakpoints(messages []chatMessage, control *anthropicmessages.CacheControl) []chatMessage {
-	if len(messages) == 0 {
-		return messages
+func markSystemCacheBreakpoint(messages []chatMessage, control *anthropicmessages.CacheControl) {
+	if len(messages) == 0 || messages[0].Role != chatRoleSystem {
+		return
 	}
-	for i, message := range messages {
-		if text, ok := message.Content.(string); ok && message.Role != chatRoleAssistant && text != "" {
-			messages[i].Content = []any{map[string]any{"type": "text", "text": text}}
-		}
+	messages[0] = withTextBlocks(messages[0])
+	markLastTextBlock(messages[0], control)
+}
+
+func markSystemAndTailCacheBreakpoints(messages []chatMessage, control *anthropicmessages.CacheControl) {
+	for i := range messages {
+		messages[i] = withTextBlocks(messages[i])
 	}
 	tail := len(messages) - 1
-	for tail > 0 && (messages[tail].Role == chatRoleAssistant ||
-		!acceptsCacheBreakpoint(messages[tail])) {
+	for tail >= 0 && (messages[tail].Role == chatRoleAssistant || !markLastTextBlock(messages[tail], control)) {
 		tail--
 	}
-	if acceptsCacheBreakpoint(messages[tail]) {
-		messages[tail] = withCacheBreakpoint(messages[tail], control)
+	if tail > 0 && messages[0].Role == chatRoleSystem {
+		markLastTextBlock(messages[0], control)
 	}
-	if tail != 0 && messages[0].Role == chatRoleSystem && acceptsCacheBreakpoint(messages[0]) {
-		messages[0] = withCacheBreakpoint(messages[0], control)
-	}
-	return messages
 }
 
-func acceptsCacheBreakpoint(message chatMessage) bool {
+func withTextBlocks(message chatMessage) chatMessage {
+	if text, ok := message.Content.(string); ok && message.Role != chatRoleAssistant && text != "" {
+		message.Content = []any{map[string]any{"type": "text", "text": text}}
+	}
+	return message
+}
+
+func markLastTextBlock(message chatMessage, control *anthropicmessages.CacheControl) bool {
 	if len(message.ProviderReplay) != 0 {
 		return false
 	}
-	content, ok := message.Content.([]any)
-	if !ok || len(content) == 0 {
-		return false
-	}
-	_, ok = content[len(content)-1].(map[string]any)
-	return ok
-}
-
-func withCacheBreakpoint(message chatMessage, control *anthropicmessages.CacheControl) chatMessage {
 	content, _ := message.Content.([]any)
-	if block, ok := content[len(content)-1].(map[string]any); ok {
-		marked := maps.Clone(block)
-		marked["cache_control"] = control
-		content[len(content)-1] = marked
+	for i, part := range slices.Backward(content) {
+		if block, ok := part.(map[string]any); ok && block["type"] == "text" {
+			marked := maps.Clone(block)
+			marked["cache_control"] = control
+			content[i] = marked
+			return true
+		}
 	}
-	return message
+	return false
 }

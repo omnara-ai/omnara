@@ -1,6 +1,7 @@
 package openaichatcompletions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,10 +157,12 @@ func (p protocol) chatResponseEvidence(
 	ctx context.Context,
 	response chatCompletionsResponse,
 ) model.Response {
+	readsIncludeWrites := p.client.compat().geminiCacheReadsIncludeWrite &&
+		model.IsOpenRouterGeminiModel(cmp.Or(response.Model, p.client.RequestedProviderModelSlug()))
 	out := model.Response{
 		ID:                      response.ID,
 		ServedProviderModelSlug: response.Model,
-		Usage:                   usageFromResponse(response.Usage),
+		Usage:                   usageFromResponse(response.Usage, readsIncludeWrites),
 	}
 	out.ProviderMetadata.OpenAI.ServiceTier = string(response.ServiceTier)
 	out.ProviderMetadata.OpenAI.InputAudioTokens = response.Usage.PromptTokensDetails.AudioTokens.count
@@ -402,7 +405,7 @@ func textFromChatContent(raw json.RawMessage) (string, error) {
 	return b.String(), nil
 }
 
-func usageFromResponse(usage chatUsage) model.Usage {
+func usageFromResponse(usage chatUsage, readsIncludeWrites bool) model.Usage {
 	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 {
 		return model.Usage{}
 	}
@@ -412,6 +415,10 @@ func usageFromResponse(usage chatUsage) model.Usage {
 	}
 	if cache.CachedTokens.Count == 0 {
 		cache.CachedTokens.Count = max(usage.PromptCacheHitTokens.count, usage.CachedTokens.count)
+	}
+	if readsIncludeWrites && cache.CacheWriteTokens > 0 &&
+		cache.CacheWriteTokens <= cache.CachedTokens.Count && cache.CachedTokens.Count <= usage.PromptTokens {
+		cache.CachedTokens.Count -= cache.CacheWriteTokens
 	}
 	if cache.CachedTokens.Count < 0 || cache.CacheWriteTokens < 0 ||
 		cache.CachedTokens.Count > usage.PromptTokens ||

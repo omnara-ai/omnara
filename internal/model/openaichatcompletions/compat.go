@@ -36,6 +36,7 @@ type compat struct {
 	parsesPDFDocuments           bool
 	routesFallbackModels         bool
 	acceptsM4AAndFLACAudio       bool
+	geminiCacheReadsIncludeWrite bool
 }
 
 func compatFor(route model.ProviderRoute) compat {
@@ -53,6 +54,7 @@ func compatFor(route model.ProviderRoute) compat {
 			parsesPDFDocuments:           true,
 			routesFallbackModels:         true,
 			acceptsM4AAndFLACAudio:       true,
+			geminiCacheReadsIncludeWrite: true,
 		}
 	case modelprotocol.APIVariantBedrock:
 		return compat{
