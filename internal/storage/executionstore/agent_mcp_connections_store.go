@@ -33,6 +33,7 @@ type MCPConnectionRecord struct {
 	State              MCPConnectionState `json:"state"`
 	ProtocolVersion    string             `json:"protocol_version"`
 	MCPSessionID       string             `json:"mcp_session_id"`
+	SessionDeferred    bool               `json:"session_deferred,omitempty"`
 	ServerCapabilities json.RawMessage    `json:"server_capabilities"`
 	ServerInfo         json.RawMessage    `json:"server_info"`
 	ToolsSnapshot      json.RawMessage    `json:"tools_snapshot"`
@@ -61,6 +62,11 @@ func (r MCPConnectionRecord) withCatalog(catalogs map[uuid.UUID]MCPServerCatalog
 		r.InitializeError = catalog.RefreshError
 		r.ToolsSnapshot = json.RawMessage(`[]`)
 		return r
+	}
+	if r.State == MCPConnectionStateInitializing && r.ProtocolVersion == "" {
+		r.State = MCPConnectionStateReady
+		r.SessionDeferred = true
+		r.ProtocolVersion = catalog.ProtocolVersion
 	}
 	r.ServerCapabilities = catalog.ServerCapabilities
 	r.ServerInfo = catalog.ServerInfo
@@ -272,7 +278,49 @@ func (s *Store) GetMCPConnectionByID(
 	return record, true, nil
 }
 
+func (s *Store) ClaimDeferredMCPSession(
+	ctx context.Context, projectID, agentID uuid.UUID, conn MCPConnectionRecord, ttl time.Duration,
+) (MCPConnectionRecord, bool, error) {
+	if !conn.SessionDeferred || ttl < time.Millisecond {
+		return MCPConnectionRecord{}, false, errors.New("a deferred session and positive lease duration are required")
+	}
+	generation, err := s.q.ClaimDeferredMCPSession(ctx, dbsqlc.ClaimDeferredMCPSessionParams{
+		ProjectID: projectID, AgentID: agentID, ID: conn.ID, GenerationObserved: conn.Generation, TtlMs: ttl.Milliseconds(),
+	})
+	if err == nil {
+		conn.Generation = generation
+		return conn, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return MCPConnectionRecord{}, false, fmt.Errorf("claim deferred mcp session: %w", err)
+	}
+	row, err := s.q.GetMCPConnectionByID(ctx, dbsqlc.GetMCPConnectionByIDParams{
+		ProjectID: projectID, AgentID: agentID, ID: conn.ID,
+	})
+	if err != nil {
+		return MCPConnectionRecord{}, false, fmt.Errorf("reload mcp session: %w", err)
+	}
+	if row.ConfigHash != conn.ConfigHash {
+		return MCPConnectionRecord{}, false, storeerr.ErrStateTransitionConflict
+	}
+	if row.SessionOpenLeaseExpiresAt != nil && row.State == string(MCPConnectionStateInitializing) {
+		conn.Generation = row.Generation
+		return conn, false, nil
+	}
+	current, err := s.attachMCPConnectionCatalog(ctx, projectID, agentID, mcpConnectionRecordFromSQLC(row))
+	return current, false, err
+}
+
+func (s *Store) ReleaseDeferredMCPSession(
+	ctx context.Context, projectID, agentID uuid.UUID, conn MCPConnectionRecord,
+) error {
+	return s.q.ReleaseDeferredMCPSession(ctx, dbsqlc.ReleaseDeferredMCPSessionParams{
+		ProjectID: projectID, AgentID: agentID, ID: conn.ID, GenerationObserved: conn.Generation,
+	})
+}
+
 type MarkMCPConnectionReadyInput struct {
+	DeferSession       bool
 	ProjectID          uuid.UUID
 	AgentID            uuid.UUID
 	ID                 uuid.UUID
@@ -292,10 +340,14 @@ func (s *Store) MarkMCPConnectionReady(
 	if input.GenerationObserved <= 0 {
 		return MCPConnectionRecord{}, errors.New("observed generation must be positive")
 	}
-	if input.CatalogID == uuid.Nil || input.ProtocolVersion == "" {
-		return MCPConnectionRecord{}, errors.New("catalog id and protocol version are required")
+	if input.CatalogID == uuid.Nil || (input.ProtocolVersion == "") != input.DeferSession {
+		return MCPConnectionRecord{}, errors.New("catalog id and a negotiated protocol or deferred session are required")
+	}
+	if input.DeferSession && input.MCPSessionID != "" {
+		return MCPConnectionRecord{}, errors.New("a deferred session cannot have a session id")
 	}
 	row, err := s.q.MarkMCPConnectionReady(ctx, dbsqlc.MarkMCPConnectionReadyParams{
+		DeferSession:       input.DeferSession,
 		ProjectID:          input.ProjectID,
 		AgentID:            input.AgentID,
 		ID:                 input.ID,

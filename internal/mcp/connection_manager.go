@@ -137,7 +137,7 @@ func (m Manager) refreshReadyOrMarkFailed(
 	if err == nil || errors.As(err, &initErr) {
 		return result, err
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, false)
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, conn.SessionDeferred)
 }
 
 func (m Manager) initializePending(
@@ -153,7 +153,8 @@ func (m Manager) initializePending(
 	if !changed {
 		return ConnectionResult{}, nil
 	}
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server)
+	canDefer := conn.State == executionstore.MCPConnectionStateInitializing && begun.Generation == 1
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, canDefer)
 	result.Changed = true
 	return result, err
 }
@@ -186,7 +187,7 @@ func (m Manager) refreshExpired(
 		ready, err := m.readyConnectionByID(ctx, projectID, agentID, conn.ID)
 		return ConnectionResult{Conn: ready, Ready: true}, err
 	}
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server)
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, false)
 	result.Changed = true
 	return result, err
 }
@@ -196,8 +197,9 @@ func (m Manager) initializeOrMarkFailed(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
 ) (ConnectionResult, error) {
-	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server)
+	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server, canDefer)
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
@@ -263,10 +265,11 @@ func (m Manager) initializeWithRetry(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
 ) (executionstore.MCPConnectionRecord, error) {
 	var cause error
 	for attempt := 1; attempt <= InitializeMaxAttempts; attempt++ {
-		ready, err := m.initialize(ctx, orgID, projectID, agentID, conn, server)
+		ready, err := m.initialize(ctx, orgID, projectID, agentID, conn, server, canDefer)
 		cause = err
 		if cause == nil {
 			return ready, nil
@@ -338,6 +341,7 @@ func (m Manager) initialize(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
 ) (executionstore.MCPConnectionRecord, error) {
 	wireConn, identity, err := m.Connection(ctx, orgID, projectID, conn, server, "", "")
 	if err != nil {
@@ -351,6 +355,14 @@ func (m Manager) initialize(
 		return m.initializeStateless(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, nil),
 		)
+	}
+	if catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
+		if canDefer {
+			return m.bindCatalog(ctx, projectID, agentID, conn, server, "", "", catalog)
+		}
+		if conn.SessionDeferred {
+			return m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
+		}
 	}
 	probe, err := m.probeServer(ctx, wireConn)
 	if err != nil {

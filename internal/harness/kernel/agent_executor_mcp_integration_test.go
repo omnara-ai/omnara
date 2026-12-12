@@ -19,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
@@ -910,14 +911,14 @@ mcp:
       mode: always_allow
 `
 	mcpClient := &fakeKernelMCPClient{
-		agentID:            "shared-session",
+		callToolResult:     &sdkmcp.CallToolResult{},
 		initializeAgentIDs: []string{"session-a", "session-b"},
 		protocolVersion:    mcp.LegacyProtocolVersion,
 		tools: []*sdkmcp.Tool{{
 			Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"},
 		}},
 	}
-	runAgent := func(name, key string, at time.Duration) executionstore.MCPConnectionRecord {
+	runAgent := func(t *testing.T, name, key string, at time.Duration) executionstore.MCPConnectionRecord {
 		t.Helper()
 		agent := fixture.createConfigAndProfileBookmark(t, ctx, name, key, sourceYAML)
 		launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
@@ -955,15 +956,16 @@ mcp:
 		require.True(t, found, "load %s", name)
 		return conn
 	}
-	first := runAgent("Kernel MCP Legacy A", "kernel-mcp-legacy-a", 2*time.Millisecond)
-	second := runAgent("Kernel MCP Legacy B", "kernel-mcp-legacy-b", 4*time.Millisecond)
+	first := runAgent(t, "Kernel MCP Legacy A", "kernel-mcp-legacy-a", 2*time.Millisecond)
+	second := runAgent(t, "Kernel MCP Legacy B", "kernel-mcp-legacy-b", 4*time.Millisecond)
 
-	require.Equal(t, 2, mcpClient.discoverCount, "unexpected mcp calls")
-	require.Equal(t, 2, mcpClient.initializeCount, "unexpected mcp calls")
-	require.Equal(t, 2, mcpClient.notifyCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.discoverCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.initializeCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.notifyCount, "unexpected mcp calls")
 	require.Equal(t, 1, mcpClient.listToolsCount, "unexpected mcp calls")
 	require.Equal(t, "session-a", first.MCPSessionID, "each agent must keep its own session")
-	require.Equal(t, "session-b", second.MCPSessionID, "each agent must keep its own session")
+	require.True(t, second.SessionDeferred)
+	require.Empty(t, second.MCPSessionID)
 	if !first.UsesCatalog() || !second.UsesCatalog() || *first.CatalogID != *second.CatalogID {
 		t.Fatalf("agents did not share the catalog: first=%+v second=%+v", first, second)
 	}
@@ -1002,6 +1004,75 @@ mcp:
 			mcp.TriggerTurnStart)
 	}
 
+	call := func(conn executionstore.MCPConnectionRecord) error {
+		_, err := manager.CallTool(ctx, mcp.ToolCallInput{
+			OrgID: kernelTestOrgID, ProjectID: kernelTestProjectID, AgentID: conn.AgentID,
+			Conn: conn, Server: server, Name: "greet",
+		})
+		return err
+	}
+
+	t.Run("concurrent first calls use one session", func(t *testing.T) {
+		result, err := ensure(ctx, second)
+		require.NoError(t, err)
+		require.True(t, result.Conn.SessionDeferred)
+		require.Equal(t, 1, mcpClient.initializeCount)
+		errs := make(chan error, 6)
+		for range cap(errs) {
+			go func() { errs <- call(second) }()
+		}
+		for range cap(errs) {
+			require.NoError(t, <-errs)
+		}
+		require.NoError(t, call(second), "stale snapshot after another call opened the session")
+		require.Equal(t, 2, mcpClient.initializeCount)
+		require.Equal(t, 2, mcpClient.notifyCount)
+		require.Equal(t, 1, mcpClient.discoverCount)
+		require.Equal(t, 1, mcpClient.listToolsCount)
+		require.Len(t, mcpClient.callToolConns, cap(errs)+1)
+		for _, conn := range mcpClient.callToolConns {
+			require.Equal(t, "session-b", conn.MCPSessionID)
+		}
+	})
+
+	t.Run("an expired opener cannot fail the session that replaced it", func(t *testing.T) {
+		conn := runAgent(t, "No session ID", "kernel-mcp-no-id", 6*time.Millisecond)
+		store := fixture.Store.Execution()
+		old, claimed, err := store.ClaimDeferredMCPSession(ctx, kernelTestProjectID, conn.AgentID, conn, time.Minute)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		_, err = fixture.Pool.Exec(ctx, `UPDATE agent_mcp_connections
+			SET session_open_lease_expires_at = statement_timestamp() WHERE id = $1`, conn.ID)
+		require.NoError(t, err)
+		mcpClient.initializeAgentIDs = []string{""}
+		before := mcpClient.initializeCount
+		require.NoError(t, call(conn))
+		_, err = store.MarkMCPConnectionInitializationFailed(ctx, kernelTestProjectID,
+			conn.AgentID, conn.ID, old.Generation, "late failure")
+		require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
+		require.NoError(t, call(conn))
+		require.Equal(t, before+1, mcpClient.initializeCount)
+		opened, found, err := store.GetMCPConnectionByID(ctx, kernelTestProjectID, conn.AgentID, conn.ID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, executionstore.MCPConnectionStateReady, opened.State)
+		require.False(t, opened.SessionDeferred)
+		require.Empty(t, opened.MCPSessionID)
+	})
+
+	t.Run("a rejected handshake fails only its own connection", func(t *testing.T) {
+		conn := runAgent(t, "Rejected", "kernel-mcp-rejected", 8*time.Millisecond)
+		before := mcpClient.callToolCount
+		mcpClient.failInitializeEndpoints = map[string]error{
+			conn.EndpointURL: &mcp.HTTPError{Status: http.StatusUnauthorized},
+		}
+		defer func() { mcpClient.failInitializeEndpoints = nil }()
+		require.True(t, mcp.InitializationRecorded(call(conn)))
+		require.True(t, mcp.InitializationRecorded(call(conn)))
+		require.Equal(t, before, mcpClient.callToolCount)
+		require.Empty(t, catalogRefreshError(t))
+	})
+
 	t.Run("expired session during a turn-start refresh reopens the session", func(t *testing.T) {
 		expireCatalogTools(t)
 		mcpClient.initializeAgentIDs = []string{"session-a2"}
@@ -1035,6 +1106,18 @@ mcp:
 		result, err := ensure(ctx, second)
 		require.NoError(t, err, "other agent after canceled refresh: %+v", result)
 		require.True(t, result.Ready, "other agent after canceled refresh: %+v", result)
+	})
+
+	t.Run("first call adopts a stateless upgrade from another agent", func(t *testing.T) {
+		conn := runAgent(t, "Upgrade", "kernel-mcp-upgrade", 10*time.Millisecond)
+		require.True(t, conn.SessionDeferred)
+		mcpClient.stateless = true
+		before := mcpClient.initializeCount
+		_, err := manager.DiscoverTools(ctx, kernelTestOrgID, kernelTestProjectID, conn.EndpointURL, nil)
+		require.NoError(t, err)
+		require.NoError(t, call(conn))
+		require.Equal(t, before, mcpClient.initializeCount)
+		require.True(t, mcpClient.callToolConns[len(mcpClient.callToolConns)-1].Stateless())
 	})
 }
 

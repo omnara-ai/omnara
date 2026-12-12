@@ -276,6 +276,7 @@ func (m Manager) bindCatalog(
 		return executionstore.MCPConnectionRecord{}, fmt.Errorf("validate mcp tools for %q: %w", conn.ServerKey, err)
 	}
 	ready, err := m.Execution.MarkMCPConnectionReady(ctx, executionstore.MarkMCPConnectionReadyInput{
+		DeferSession:       protocolVersion == "",
 		ProjectID:          projectID,
 		AgentID:            agentID,
 		ID:                 conn.ID,
@@ -506,6 +507,13 @@ func (m Manager) refreshReadyCatalog(
 	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
 	if err != nil {
 		return ConnectionResult{}, err
+	}
+	if conn.SessionDeferred {
+		if conn.CatalogID != nil && *conn.CatalogID == catalog.ID &&
+			catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
+			return ConnectionResult{Conn: conn, Ready: true}, nil
+		}
+		return m.refreshExpired(ctx, orgID, projectID, agentID, conn, server)
 	}
 	stateless := session.Stateless() || catalogUsable(catalog, true)
 	if !catalogUsable(catalog, stateless) || !catalog.ToolsFreshAt(m.now()) {

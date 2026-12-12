@@ -1,0 +1,3 @@
+-- +goose Up
+
+ALTER TABLE agent_mcp_connections ADD COLUMN session_open_lease_expires_at timestamptz;

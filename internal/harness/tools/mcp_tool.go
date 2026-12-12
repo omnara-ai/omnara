@@ -81,12 +81,9 @@ func (e Executor) dispatchMCPTool(
 		Name:      remoteName,
 		Arguments: call.Input,
 		BeforeSend: func(ctx context.Context) error {
-			if err := turn.toolAuthority().ensureActive(ctx, e, turn); err != nil {
-				return err
-			}
-			turn.markStarted()
-			return nil
+			return turn.toolAuthority().ensureActive(ctx, e, turn)
 		},
+		OnSend: turn.markStarted,
 	})
 	if cause := mcp.InitializationCause(err); cause != nil && mcp.InitializationRecorded(err) {
 		failed, resultErr := mcpConnectionFailedToolResult(serverKey, remoteName, cause)
