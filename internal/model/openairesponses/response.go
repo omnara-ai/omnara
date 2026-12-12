@@ -264,17 +264,17 @@ type responsesIncompleteDetails struct {
 }
 
 type responsesUsage struct {
-	InputTokens         int                   `json:"input_tokens"`
-	OutputTokens        int                   `json:"output_tokens"`
-	OutputTokensDetails responsesTokenDetails `json:"output_tokens_details"`
-	InputTokensDetails  responsesTokenDetails `json:"input_tokens_details"`
-	CostInUSDTicks      json.RawMessage       `json:"cost_in_usd_ticks"`
+	InputTokens         modelenvelope.ReportedCount `json:"input_tokens,omitzero"`
+	OutputTokens        modelenvelope.ReportedCount `json:"output_tokens,omitzero"`
+	OutputTokensDetails responsesTokenDetails       `json:"output_tokens_details"`
+	InputTokensDetails  responsesTokenDetails       `json:"input_tokens_details"`
+	CostInUSDTicks      json.RawMessage             `json:"cost_in_usd_ticks"`
 }
 
 type responsesTokenDetails struct {
 	CachedTokens     modelenvelope.ReportedCount `json:"cached_tokens,omitzero"`
-	CacheWriteTokens int                         `json:"cache_write_tokens"`
-	ReasoningTokens  int                         `json:"reasoning_tokens"`
+	CacheWriteTokens modelenvelope.ReportedCount `json:"cache_write_tokens,omitzero"`
+	ReasoningTokens  modelenvelope.ReportedCount `json:"reasoning_tokens,omitzero"`
 }
 
 type responsesOutputItem struct {
@@ -325,29 +325,13 @@ func reasoningSummaryText(item responsesOutputItem) string {
 }
 
 func usageFromResponse(usage responsesUsage) modelenvelope.Usage {
-	if usage.InputTokens < 0 ||
-		usage.InputTokensDetails.CachedTokens.Count < 0 ||
-		usage.InputTokensDetails.CacheWriteTokens < 0 ||
-		usage.OutputTokens < 0 ||
-		usage.OutputTokensDetails.ReasoningTokens < 0 ||
-		usage.InputTokensDetails.CachedTokens.Count > usage.InputTokens ||
-		usage.InputTokensDetails.CacheWriteTokens >
-			usage.InputTokens-usage.InputTokensDetails.CachedTokens.Count ||
-		usage.OutputTokensDetails.ReasoningTokens > usage.OutputTokens {
-		return modelenvelope.Usage{}
-	}
-	uncachedInputTokens := usage.InputTokens -
-		usage.InputTokensDetails.CachedTokens.Count -
-		usage.InputTokensDetails.CacheWriteTokens
-	return modelenvelope.Usage{
-		InputTokens:         usage.InputTokens,
-		UncachedInputTokens: uncachedInputTokens,
-		OutputTokens:        usage.OutputTokens,
-		ReasoningTokens:     usage.OutputTokensDetails.ReasoningTokens,
-		CacheReadTokens:     usage.InputTokensDetails.CachedTokens.Count,
-		CacheReported:       usage.InputTokensDetails.CachedTokens.Reported && usage.InputTokens > 0,
-		CacheWriteTokens:    usage.InputTokensDetails.CacheWriteTokens,
-	}
+	return modelenvelope.NormalizeUsage(modelenvelope.Usage{
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		ReasoningTokens:  usage.OutputTokensDetails.ReasoningTokens,
+		CacheReadTokens:  usage.InputTokensDetails.CachedTokens,
+		CacheWriteTokens: usage.InputTokensDetails.CacheWriteTokens,
+	})
 }
 
 func stopReasonFromResponse(response responsesResponse) modelenvelope.StopReason {

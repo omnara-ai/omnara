@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 )
 
 type fixedCostEstimator struct {
@@ -47,7 +48,7 @@ func budgetResponse(id string, cost modelenvelope.ProviderReportedCostUSD) model
 		Content:                 []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: id}},
 		StopReason:              model.StopReasonEndTurn,
 		ProviderReportedCostUSD: cost,
-		Usage:                   model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+		Usage:                   modeltest.UncachedUsage(10, 5),
 	}
 }
 
@@ -181,7 +182,7 @@ func TestAgentExecutorBudgetStopsTheRetryOfAFailedCallThatReachedIt(t *testing.T
 		errs:              []error{model.ProviderError{Kind: model.ErrorKindTransient, Source: "test", Message: "retry"}},
 		errorResponses: []model.Response{{
 			ID: "resp_failed", ServedProviderModelSlug: "budget-model-served", ProviderReportedCostUSD: "2",
-			Usage: model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+			Usage: modeltest.UncachedUsage(10, 5),
 		}},
 		responses: []model.Response{budgetResponse("resp_retry", "")},
 	}
@@ -205,7 +206,7 @@ func TestAgentExecutorBudgetStopsTheRetryOfAFailedCallThatReachedIt(t *testing.T
 	require.Equal(t, 1, notices)
 	assertDurableModelErrorForKernelTest(t, ctx, f, agentID, turn.TurnID,
 		string(modelprotocol.ErrorKindRuntime), storeerr.BudgetReachedCode)
-	require.Equal(t, "2.000000000000000", dailyModelCostForKernelTest(t, ctx, f), "the failed call counts")
+	require.Equal(t, "2.000000000000000", hourlyModelCostForKernelTest(t, ctx, f), "the failed call counts")
 }
 
 func TestAgentExecutorBudgetLetsAStoppedAgentRunAgain(t *testing.T) {
@@ -462,7 +463,7 @@ func TestAgentExecutorBudgetLetsModelsPricedAtZeroRun(t *testing.T) {
 			f.Now.Add(time.Duration(3+i)*time.Minute), response, nil)
 		require.Equal(t, 1, turn.responded, response.ID)
 	}
-	require.Equal(t, "2.000000000000000", dailyModelCostForKernelTest(t, ctx, f), "calls priced at 0 add no spend")
+	require.Equal(t, "2.000000000000000", hourlyModelCostForKernelTest(t, ctx, f), "calls priced at 0 add no spend")
 }
 
 func TestAgentExecutorRecordsEffectiveCosts(t *testing.T) {
@@ -507,7 +508,7 @@ FROM model_call_contexts WHERE project_id = $1 ORDER BY created_at`, kernelTestP
 	require.Equal(t, "budget-model", input.ConfiguredModel)
 	require.Equal(t, "https://api.openai.com/v1", input.BaseURL)
 	require.False(t, input.CreatedAt.IsZero())
-	require.Equal(t, 10, input.Usage.InputTokens)
+	require.Equal(t, 10, input.Usage.InputTokens.Count)
 }
 
 func servedModelsForKernelTest(t *testing.T, estimator *fixedCostEstimator) []string {
@@ -549,7 +550,7 @@ func TestAgentExecutorPassesServedModelOnRecoverableFailure(t *testing.T) {
 		errs:              []error{model.ProviderError{Kind: model.ErrorKindTransient, Source: "test", Message: "retry"}},
 		errorResponses: []model.Response{{
 			ID: "resp_retry", ServedProviderModelSlug: "served-retry",
-			Usage: model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5},
+			Usage: modeltest.UncachedUsage(10, 5),
 		}},
 		responses: []model.Response{budgetResponse("resp_done", "")},
 	}
@@ -607,7 +608,7 @@ FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2`,
 	require.Equal(t, 1, deniedCompactions)
 }
 
-func dailyModelCostForKernelTest(t *testing.T, ctx context.Context, f kernelFixture) string {
+func hourlyModelCostForKernelTest(t *testing.T, ctx context.Context, f kernelFixture) string {
 	t.Helper()
 	var cost string
 	require.NoError(t, f.Pool.QueryRow(ctx,
@@ -616,7 +617,7 @@ func dailyModelCostForKernelTest(t *testing.T, ctx context.Context, f kernelFixt
 	return cost
 }
 
-func TestDailyModelCostsAddEachFinishedCallOnce(t *testing.T) {
+func TestHourlyModelCostsAddEachFinishedCallOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	estimator := &fixedCostEstimator{cost: "0.5"}
@@ -632,19 +633,18 @@ func TestDailyModelCostsAddEachFinishedCallOnce(t *testing.T) {
 	runBudgetTurn(t, ctx, f, agentID, userID, "unpriced", f.Now.Add(3*time.Second),
 		budgetResponse("resp_unpriced", ""), nil)
 
-	cost := dailyModelCostForKernelTest(t, ctx, f)
+	cost := hourlyModelCostForKernelTest(t, ctx, f)
 	require.Equal(t, "2.500000000000000", cost)
 	var raw string
 	require.NoError(t, f.Pool.QueryRow(ctx, `
 SELECT coalesce(sum(effective_cost_usd), 0)::text FROM model_call_contexts WHERE project_id = $1`,
 		kernelTestProjectID).Scan(&raw))
 	require.Equal(t, raw, cost)
-	mergeDailyModelCostsForKernelTest(t, ctx, f)
-	require.Equal(t, [2]int{1, 0}, dailyModelCostRowsForKernelTest(t, ctx, f))
-	require.Equal(t, cost, dailyModelCostForKernelTest(t, ctx, f))
+	require.Equal(t, int64(3), mergeHourlyModelCostsForKernelTest(t, ctx, f))
+	require.Equal(t, cost, hourlyModelCostForKernelTest(t, ctx, f))
 }
 
-func TestDailyModelCostsMergeInBatches(t *testing.T) {
+func TestHourlyModelCostsMergeInBatches(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newKernelFixture(t, ctx)
@@ -655,11 +655,10 @@ func TestDailyModelCostsMergeInBatches(t *testing.T) {
 			budgetResponse(id, "1"), nil)
 	}
 	merge := func() int64 {
-		merged, err := f.Store.Identity().MergeDailyModelCosts(ctx, 2)
+		merged, err := f.Store.Identity().MergeHourlyModelCosts(ctx, 2)
 		require.NoError(t, err)
 		return merged
 	}
-	require.Equal(t, [2]int{0, 3}, dailyModelCostRowsForKernelTest(t, ctx, f))
 	pending := func(limit int32) int64 {
 		count, err := f.Store.Identity().CountPendingModelCosts(ctx, limit)
 		require.NoError(t, err)
@@ -668,60 +667,59 @@ func TestDailyModelCostsMergeInBatches(t *testing.T) {
 	require.Equal(t, int64(3), pending(10))
 	require.Equal(t, int64(2), pending(2), "the backlog count stops at its ceiling")
 	require.Equal(t, int64(2), merge())
-	require.Equal(t, [2]int{1, 1}, dailyModelCostRowsForKernelTest(t, ctx, f))
+	require.Equal(t, int64(1), pending(10))
 	require.Equal(t, int64(1), merge())
-	require.Equal(t, [2]int{1, 0}, dailyModelCostRowsForKernelTest(t, ctx, f))
 	require.Zero(t, pending(10))
-	require.Equal(t, "3.000000000000000", dailyModelCostForKernelTest(t, ctx, f))
+	require.Equal(t, "3.000000000000000", hourlyModelCostForKernelTest(t, ctx, f))
 }
 
-func mergeDailyModelCostsForKernelTest(t *testing.T, ctx context.Context, f kernelFixture) int64 {
+func mergeHourlyModelCostsForKernelTest(t *testing.T, ctx context.Context, f kernelFixture) int64 {
 	t.Helper()
-	merged, err := f.Store.Identity().MergeDailyModelCosts(ctx, 10_000)
+	merged, err := f.Store.Identity().MergeHourlyModelCosts(ctx, 10_000)
 	require.NoError(t, err)
 	return merged
 }
 
-func dailyModelCostRowsForKernelTest(t *testing.T, ctx context.Context, f kernelFixture) [2]int {
+func hourlyModelCostRowsForKernelTest(t *testing.T, ctx context.Context, f kernelFixture) [2]int {
 	t.Helper()
 	var rows [2]int
 	require.NoError(t, f.Pool.QueryRow(ctx, `
-SELECT (SELECT count(*) FROM daily_model_costs WHERE org_id = $1 AND project_id IS NULL),
+SELECT (SELECT count(*) FROM hourly_model_costs WHERE org_id = $1 AND project_id IS NULL),
        (SELECT count(*) FROM pending_model_costs WHERE org_id = $1)`,
 		kernelTestOrgID).Scan(&rows[0], &rows[1]))
 	return rows
 }
 
-func TestDailyModelCostsRejectInvalidRows(t *testing.T) {
+func TestHourlyModelCostsRejectInvalidRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newKernelFixture(t, ctx)
 	for _, cost := range []string{"NaN", "Infinity", "-1"} {
 		_, err := f.Pool.Exec(ctx, `
-INSERT INTO daily_model_costs(org_id, day, effective_cost_usd)
-VALUES ($1, current_date, $2::numeric)`, kernelTestOrgID, cost)
+INSERT INTO hourly_model_costs(org_id, hour, effective_cost_usd)
+VALUES ($1, date_trunc('hour', now(), 'UTC'), $2::numeric)`, kernelTestOrgID, cost)
 		require.Error(t, err, cost)
 	}
 }
 
-func TestDailyModelCostsSumConcurrentFinishes(t *testing.T) {
+func TestHourlyModelCostsSumConcurrentFinishes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newKernelFixture(t, ctx)
 	_, err := f.Pool.Exec(ctx, `
-INSERT INTO daily_model_costs(org_id, day, effective_cost_usd)
-VALUES ($1, (statement_timestamp() AT TIME ZONE 'UTC')::date, 0)`, kernelTestOrgID)
+INSERT INTO hourly_model_costs(org_id, hour, effective_cost_usd)
+VALUES ($1, date_trunc('hour', statement_timestamp(), 'UTC'), 0)`, kernelTestOrgID)
 	require.NoError(t, err)
-	day, err := f.Pool.Begin(ctx)
+	hour, err := f.Pool.Begin(ctx)
 	require.NoError(t, err)
-	defer func() { _ = day.Rollback(ctx) }()
-	_, err = day.Exec(ctx, `SELECT 1 FROM daily_model_costs WHERE org_id = $1 AND project_id IS NULL FOR UPDATE`,
+	defer func() { _ = hour.Rollback(ctx) }()
+	_, err = hour.Exec(ctx, `SELECT 1 FROM hourly_model_costs WHERE org_id = $1 AND project_id IS NULL FOR UPDATE`,
 		kernelTestOrgID)
 	require.NoError(t, err)
 	merging, err := f.Pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = merging.Rollback(ctx) }()
-	_, err = merging.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('daily_model_costs', 0))`)
+	_, err = merging.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('hourly_model_costs', 0))`)
 	require.NoError(t, err)
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -756,23 +754,26 @@ VALUES ($1, (statement_timestamp() AT TIME ZONE 'UTC')::date, 0)`, kernelTestOrg
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		require.NoError(t, err, "a finishing call must not wait on the day's merged row")
+		require.NoError(t, err, "a finishing call must not wait on the hour's merged row")
 	}
-	require.Equal(t, [2]int{1, agents}, dailyModelCostRowsForKernelTest(t, ctx, f))
-	require.NoError(t, day.Rollback(ctx))
-	require.Zero(t, mergeDailyModelCostsForKernelTest(t, ctx, f), "a merge must skip while another merge runs")
+	require.Equal(t, [2]int{1, agents}, hourlyModelCostRowsForKernelTest(t, ctx, f))
+	require.NoError(t, hour.Rollback(ctx))
+	require.Zero(t, mergeHourlyModelCostsForKernelTest(t, ctx, f), "a merge must skip while another merge runs")
 	require.NoError(t, merging.Rollback(ctx))
 	_, err = f.Pool.Exec(ctx, `
-UPDATE pending_model_costs SET day = day - 1
-WHERE model_call_context_id = (SELECT model_call_context_id FROM pending_model_costs WHERE org_id = $1 LIMIT 1)`,
-		kernelTestOrgID)
+UPDATE pending_model_costs pending SET hour = cost.hour - CASE
+    WHEN pending.model_call_context_id = (
+        SELECT model_call_context_id FROM pending_model_costs WHERE org_id = $1 LIMIT 1
+    ) THEN interval '1 hour' ELSE interval '0' END
+FROM hourly_model_costs cost
+WHERE cost.org_id = $1 AND cost.project_id IS NULL AND pending.org_id = $1`, kernelTestOrgID)
 	require.NoError(t, err)
-	require.Equal(t, int64(agents), mergeDailyModelCostsForKernelTest(t, ctx, f))
-	require.Equal(t, [2]int{2, 0}, dailyModelCostRowsForKernelTest(t, ctx, f),
-		"a merge must fold leftovers from earlier days into their own day")
+	require.Equal(t, int64(agents), mergeHourlyModelCostsForKernelTest(t, ctx, f))
+	require.Equal(t, [2]int{2, 0}, hourlyModelCostRowsForKernelTest(t, ctx, f),
+		"a merge must fold leftovers from earlier hours into their own hour")
 	var buckets int
-	require.NoError(t, f.Pool.QueryRow(ctx, `SELECT count(*) FROM daily_model_costs WHERE org_id = $1`,
+	require.NoError(t, f.Pool.QueryRow(ctx, `SELECT count(*) FROM hourly_model_costs WHERE org_id = $1`,
 		kernelTestOrgID).Scan(&buckets))
 	require.Equal(t, 4+2*agents, buckets, "each call adds to its org, project, profile, and agent totals")
-	require.Equal(t, "6.000000000000000", dailyModelCostForKernelTest(t, ctx, f))
+	require.Equal(t, "6.000000000000000", hourlyModelCostForKernelTest(t, ctx, f))
 }

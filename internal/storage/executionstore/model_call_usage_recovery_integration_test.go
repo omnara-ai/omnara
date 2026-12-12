@@ -143,7 +143,23 @@ func TestRecoveredModelCallUsageIsWrittenOnce(t *testing.T) {
 	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "generation_recovered_usage")
 	execution := fixture.Store.Execution()
 	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-1")
-	cancelAgent(t, ctx, fixture)
+	_, err := execution.RecordRetryableModelCallFailure(ctx, executionstore.RecordRecoverableModelCallFailureInput{
+		ProjectID: testProjectID, AgentID: fixture.AgentID, ModelCallContextID: claim.Context.ID,
+		RuntimeLockID: fixture.Lock.ID, ErrorKind: modelprotocol.ErrorKindTransient, ErrorMessage: "stream interrupted",
+		APIFormat: modelprotocol.APIFormatOpenAIChatCompletions, APIVariant: modelprotocol.APIVariantOpenRouter,
+		Usage: modelenvelope.Usage{
+			InputTokens: modelenvelope.Reported(0), OutputTokens: modelenvelope.Reported(0), Incomplete: true,
+		},
+	})
+	require.NoError(t, err)
+	merged, err := fixture.Store.Identity().MergeHourlyModelCosts(ctx, 10)
+	require.NoError(t, err)
+	require.Zero(t, merged)
+	due, _, _, err := execution.ListModelUsageRecoveries(ctx, executionstore.ModelUsageRecoveryCursor{},
+		time.Hour, 10, []time.Duration{0})
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	require.Equal(t, "gen-1", due[0].GenerationID)
 	recoverUsage := func(responseID string, cost modelenvelope.ProviderReportedCostUSD, usage modelenvelope.Usage) bool {
 		t.Helper()
 		recorded, err := execution.RecordRecoveredModelCallUsage(ctx, executionstore.RecordRecoveredModelCallUsageInput{
@@ -154,11 +170,21 @@ func TestRecoveredModelCallUsageIsWrittenOnce(t *testing.T) {
 		return recorded
 	}
 	recovered := modelenvelope.Usage{
-		InputTokens: 5253, UncachedInputTokens: 4253, CacheReadTokens: 1000, OutputTokens: 257, ReasoningTokens: 111,
+		InputTokens:         modelenvelope.Reported(5253),
+		UncachedInputTokens: modelenvelope.Reported(4253),
+		CacheReadTokens:     modelenvelope.Reported(1000),
+		OutputTokens:        modelenvelope.Reported(257),
+		ReasoningTokens:     modelenvelope.Reported(111),
 	}
-	require.False(t, recoverUsage("gen-other", "1", modelenvelope.Usage{InputTokens: 1, OutputTokens: 1}))
+	require.False(t, recoverUsage("gen-other", "1", modelenvelope.Usage{
+		InputTokens:  modelenvelope.Reported(1),
+		OutputTokens: modelenvelope.Reported(1),
+	}))
 	require.True(t, recoverUsage("gen-1", "0.012806", recovered))
-	require.False(t, recoverUsage("gen-1", "9", modelenvelope.Usage{InputTokens: 9, OutputTokens: 9}))
+	require.False(t, recoverUsage("gen-1", "9", modelenvelope.Usage{
+		InputTokens:  modelenvelope.Reported(9),
+		OutputTokens: modelenvelope.Reported(9),
+	}))
 
 	row := loadModelCallContext(t, ctx, fixture, claim.Context.ID)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.012806"), row.ProviderReportedCostUSD)
@@ -171,12 +197,21 @@ JOIN pending_model_costs pending ON pending.model_call_context_id = context.id
 WHERE context.id = $1`, claim.Context.ID).Scan(&effectiveCost, &effectiveKind, &pendingCost))
 	require.Equal(t, "provider_reported", effectiveKind)
 	require.Equal(t, effectiveCost, pendingCost)
-	_, err := fixture.Store.pool.Exec(ctx, `UPDATE model_call_contexts SET provider_reported_cost_usd = 2 WHERE id = $1`,
+	merged, err = fixture.Store.Identity().MergeHourlyModelCosts(ctx, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, merged)
+	records, err := execution.SumOrgModelUsage(ctx, executionstore.SumOrgModelUsageInput{OrgID: testOrgID})
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.EqualValues(t, 1, records[0].Totals.ModelCalls)
+	require.EqualValues(t, 5253, records[0].Totals.InputTokensTotal)
+	require.Equal(t, row.ProviderReportedCostUSD, records[0].Totals.EffectiveCostUSD)
+	_, err = fixture.Store.pool.Exec(ctx, `UPDATE model_call_contexts SET provider_reported_cost_usd = 2 WHERE id = $1`,
 		claim.Context.ID)
 	assertPgErrorMessage(t, err, "25006", "terminal model_call_contexts are immutable")
 }
 
-func TestRecoveredUsageUsesCustomPricesOnlyWhenComplete(t *testing.T) {
+func TestRecoveredUsageUsesCustomPricesOnceFinal(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]struct {
 		usage  modelenvelope.Usage
@@ -185,12 +220,37 @@ func TestRecoveredUsageUsesCustomPricesOnlyWhenComplete(t *testing.T) {
 		cost   string
 	}{
 		"complete usage": {
-			modelenvelope.Usage{InputTokens: 1000, OutputTokens: 100},
-			modelenvelope.Usage{InputTokens: 1000, UncachedInputTokens: 1000, OutputTokens: 100}, "custom", "0.0035",
+			modelenvelope.Usage{InputTokens: modelenvelope.Reported(1000), CacheReadTokens: modelenvelope.Reported(0),
+				CacheWriteTokens: modelenvelope.Reported(0), OutputTokens: modelenvelope.Reported(100)},
+			modelenvelope.Usage{InputTokens: modelenvelope.Reported(1000), UncachedInputTokens: modelenvelope.Reported(1000),
+				CacheReadTokens: modelenvelope.Reported(0), CacheWriteTokens: modelenvelope.Reported(0),
+				OutputTokens: modelenvelope.Reported(100)}, "custom", "0.0035",
 		},
-		"incomplete usage": {
-			modelenvelope.Usage{OutputTokens: 100, Incomplete: true},
-			modelenvelope.Usage{OutputTokens: 100}, "provider_reported", "0.05",
+		"missing input total": {
+			modelenvelope.Usage{OutputTokens: modelenvelope.Reported(100)},
+			modelenvelope.Usage{OutputTokens: modelenvelope.Reported(100)}, "provider_reported", "0.05",
+		},
+		"unknown input split": {
+			modelenvelope.Usage{
+				InputTokens:     modelenvelope.Reported(1000),
+				CacheReadTokens: modelenvelope.Reported(200),
+				OutputTokens:    modelenvelope.Reported(100),
+			},
+			modelenvelope.Usage{
+				InputTokens: modelenvelope.Reported(1000), CacheReadTokens: modelenvelope.Reported(200),
+				OutputTokens: modelenvelope.Reported(100),
+			}, "custom", "0.0035",
+		},
+		"uncached input without a cache split": {
+			modelenvelope.Usage{
+				InputTokens:         modelenvelope.Reported(1000),
+				UncachedInputTokens: modelenvelope.Reported(600),
+				OutputTokens:        modelenvelope.Reported(100),
+			},
+			modelenvelope.Usage{
+				InputTokens: modelenvelope.Reported(1000), UncachedInputTokens: modelenvelope.Reported(600),
+				OutputTokens: modelenvelope.Reported(100),
+			}, "custom", "0.0035",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

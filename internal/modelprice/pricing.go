@@ -37,10 +37,11 @@ func (p Pricing) Normalized() (Pricing, error) {
 		normalized, _ := modelenvelope.ParseCostTotalUSD(*price)
 		*price = string(normalized)
 	}
+	most := modelenvelope.Reported(math.MaxInt32)
 	for _, usage := range []modelenvelope.Usage{
-		{InputTokens: math.MaxInt32, OutputTokens: math.MaxInt32},
-		{InputTokens: math.MaxInt32, CacheReadTokens: math.MaxInt32, OutputTokens: math.MaxInt32},
-		{InputTokens: math.MaxInt32, CacheWriteTokens: math.MaxInt32, OutputTokens: math.MaxInt32},
+		{InputTokens: most, OutputTokens: most},
+		{InputTokens: most, CacheReadTokens: most, OutputTokens: most},
+		{InputTokens: most, CacheWriteTokens: most, OutputTokens: most},
 	} {
 		if p.Cost(usage) == "" {
 			return Pricing{}, errors.New("prices are too large to compute a call's cost")
@@ -55,7 +56,7 @@ func (p Pricing) Free() bool {
 }
 
 func (p Pricing) Cost(usage modelenvelope.Usage) modelenvelope.ProviderReportedCostUSD {
-	if usage.Incomplete {
+	if unpricedUsage(usage) != "" {
 		return ""
 	}
 	prices := map[string]json.Number{"input_mtok": json.Number(p.Input), "output_mtok": json.Number(p.Output)}

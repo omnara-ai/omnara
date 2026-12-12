@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
@@ -526,8 +527,10 @@ WHERE agent.id = $1`, lt.agentID).Scan(&model.ConfiguredModelRevisionID, &model.
 		}
 		toolUse := output("output1", base+1, "context1", base, modelenvelope.StopReasonToolUse, toolParts...)
 		toolUse.InputFingerprint = strings.Repeat("a", 64)
-		toolUse.Usage = modelenvelope.Usage{InputTokens: 100 + turn, UncachedInputTokens: 100 + turn,
-			OutputTokens: 10, ReasoningTokens: 5}
+		toolUse.Usage = modelenvelope.Usage{
+			InputTokens: modelenvelope.Reported(100 + turn), UncachedInputTokens: modelenvelope.Reported(100 + turn),
+			OutputTokens: modelenvelope.Reported(10), ReasoningTokens: modelenvelope.Reported(5),
+		}
 		if turn%2 == 0 {
 			toolUse.ProviderReplay = canonicalJSON(t, map[string]any{"turn": turn})
 		}
@@ -544,7 +547,7 @@ WHERE agent.id = $1`, lt.agentID).Scan(&model.ConfiguredModelRevisionID, &model.
 		}
 		if answer.StopReason != modelenvelope.StopReasonError {
 			answer.InputFingerprint = strings.Repeat("b", 64)
-			answer.Usage = modelenvelope.Usage{InputTokens: 200 + turn, UncachedInputTokens: 200 + turn, OutputTokens: 10}
+			answer.Usage = modeltest.UncachedUsage(200+turn, 10)
 		}
 		events = append(events, opening, toolUse, answer)
 		if turn%2 == 0 {

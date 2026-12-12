@@ -556,6 +556,7 @@ func (c Client) respondAttempt(
 	}
 	logent.ModelCall(ctx, record)
 	if recorder, ok := ctx.Value(modelCallMetricsKey{}).(*metrics.ModelCallRecorder); ok {
+		_, cacheReported := record.CacheRatio()
 		recorder.Observe(metrics.ModelCallSample{
 			APIFormat:         record.APIFormat,
 			APIVariant:        record.APIVariant,
@@ -566,12 +567,12 @@ func (c Client) respondAttempt(
 			ErrorKind:         record.ErrorKind,
 			RequestBytes:      record.RequestBytes,
 			UsageReported:     record.UsageReported(),
-			InputTokens:       response.Usage.InputTokens,
-			CachedInputTokens: response.Usage.CacheReadTokens,
-			CacheWriteTokens:  response.Usage.CacheWriteTokens,
-			CacheReported:     response.Usage.CacheReported,
-			OutputTokens:      response.Usage.OutputTokens,
-			ReasoningTokens:   response.Usage.ReasoningTokens,
+			InputTokens:       response.Usage.InputTokens.Count,
+			CachedInputTokens: response.Usage.CacheReadTokens.Count,
+			CacheWriteTokens:  response.Usage.CacheWriteTokens.Count,
+			CacheReported:     cacheReported,
+			OutputTokens:      response.Usage.OutputTokens.Count,
+			ReasoningTokens:   response.Usage.ReasoningTokens.Count,
 			TTFT:              attempt.ttft,
 			Duration:          duration,
 		})

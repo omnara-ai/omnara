@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -53,14 +54,9 @@ func (s strictOpenAPIServer) GetOrgUsage(
 			return slices.Contains(excludeProjectIDs, id)
 		})
 	}
-	// The store reads an empty project filter as every project, so a report
-	// scoped to no projects skips the query and reports nothing.
-	var records []executionstore.ModelUsageRecord
-	if projects.all || len(input.IncludeProjectIDs) > 0 {
-		records, err = s.server.store.Execution().SumOrgModelUsage(ctx, input)
-		if err != nil {
-			return nil, apierror.OrgScoped(err)
-		}
+	records, err := s.server.store.Execution().SumOrgModelUsage(ctx, input)
+	if err != nil {
+		return nil, apierror.OrgScoped(err)
 	}
 	report, err := usageReportResponse(records)
 	if err != nil {
@@ -166,12 +162,21 @@ func (s strictOpenAPIServer) GetAgentUsage(
 }
 
 func usageWindowFromParams(since *openapi.UsageSince, until *openapi.UsageUntil) (executionstore.UsageWindow, error) {
+	if since != nil && !onUTCHour(*since) || until != nil && !onUTCHour(*until) {
+		return executionstore.UsageWindow{}, apierror.FromCode(
+			openapi.ErrorCodeInvalidRequest, "since and until must fall on a UTC hour",
+		)
+	}
 	if since != nil && until != nil && !until.After(*since) {
 		return executionstore.UsageWindow{}, apierror.FromCode(
 			openapi.ErrorCodeInvalidRequest, "until must be after since",
 		)
 	}
 	return executionstore.UsageWindow{Since: since, Until: until}, nil
+}
+
+func onUTCHour(at time.Time) bool {
+	return at.Equal(at.Truncate(time.Hour))
 }
 
 func usageReportResponse(records []executionstore.ModelUsageRecord) (openapi.UsageReport, error) {

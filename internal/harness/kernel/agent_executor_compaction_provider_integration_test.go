@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -231,7 +232,7 @@ func TestAgentExecutorCompactsAndRetriesAfterProviderContextWindow(t *testing.T)
 			ID:         "resp_first",
 			Content:    []model.ResponsePart{{Type: "text", Text: "first turn accepted"}},
 			StopReason: model.StopReasonEndTurn,
-			Usage:      model.Usage{InputTokens: 10, OutputTokens: 4},
+			Usage:      model.Usage{InputTokens: modelenvelope.Reported(10), OutputTokens: modelenvelope.Reported(4)},
 		}},
 	}
 	firstTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "seed history before overflow",
@@ -254,19 +255,19 @@ func TestAgentExecutorCompactsAndRetriesAfterProviderContextWindow(t *testing.T)
 				ID:         "resp_context_window",
 				Content:    []model.ResponsePart{{Type: "text", Text: "context window exceeded"}},
 				StopReason: model.StopReasonContextWindow,
-				Usage:      model.Usage{InputTokens: 128000},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(128000)},
 			},
 			{
 				ID:         "resp_summary",
 				Content:    []model.ResponsePart{{Type: "text", Text: "The earlier turn established seed history."}},
 				StopReason: model.StopReasonEndTurn,
-				Usage:      model.Usage{InputTokens: 20, OutputTokens: 8},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(20), OutputTokens: modelenvelope.Reported(8)},
 			},
 			{
 				ID:         "resp_after_compaction",
 				Content:    []model.ResponsePart{{Type: "text", Text: "continued after compaction"}},
 				StopReason: model.StopReasonEndTurn,
-				Usage:      model.Usage{InputTokens: 12, OutputTokens: 5},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(12), OutputTokens: modelenvelope.Reported(5)},
 			},
 		},
 	}
@@ -408,13 +409,13 @@ func TestAgentExecutorReplaysOverflowWhenPlanningIsInterruptedBeforeHandoff(t *t
 				ID:         "resp_overflow_before_interrupted_handoff",
 				Content:    []model.ResponsePart{{Type: "text", Text: "context window exceeded before handoff"}},
 				StopReason: model.StopReasonContextWindow,
-				Usage:      model.Usage{InputTokens: 128000},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(128000)},
 			},
 			{
 				ID:         "resp_overflow_after_ambiguous_replay",
 				Content:    []model.ResponsePart{{Type: "text", Text: "context window exceeded on replay"}},
 				StopReason: model.StopReasonContextWindow,
-				Usage:      model.Usage{InputTokens: 128000},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(128000)},
 			},
 			{
 				ID: "resp_summary_after_ambiguous_replay",
@@ -1110,7 +1111,7 @@ func TestAgentExecutorRecordsErrorWhenModelGrantDisappearsBeforeCompaction(t *te
 				ID:         "resp_context_window_then_revoke",
 				Content:    []model.ResponsePart{{Type: "text", Text: "context window exceeded"}},
 				StopReason: model.StopReasonContextWindow,
-				Usage:      model.Usage{InputTokens: 128000},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(128000)},
 			},
 			{
 				ID:         "resp_compaction_should_not_send",

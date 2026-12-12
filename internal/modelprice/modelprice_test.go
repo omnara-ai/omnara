@@ -36,16 +36,20 @@ func intPointer(value int) *int {
 }
 
 func tokens(input, output int) modelenvelope.Usage {
-	return modelenvelope.Usage{InputTokens: input, UncachedInputTokens: input, OutputTokens: output}
+	return modelenvelope.Usage{
+		InputTokens:         modelenvelope.Reported(input),
+		UncachedInputTokens: modelenvelope.Reported(input),
+		OutputTokens:        modelenvelope.Reported(output),
+	}
 }
 
 func anthropicCacheUsage() modelenvelope.Usage {
 	return modelenvelope.Usage{
-		InputTokens:         10_000,
-		UncachedInputTokens: 4_000,
-		CacheReadTokens:     2_000,
-		CacheWriteTokens:    4_000,
-		OutputTokens:        1_000,
+		InputTokens:         modelenvelope.Reported(10_000),
+		UncachedInputTokens: modelenvelope.Reported(4_000),
+		CacheReadTokens:     modelenvelope.Reported(2_000),
+		CacheWriteTokens:    modelenvelope.Reported(4_000),
+		OutputTokens:        modelenvelope.Reported(1_000),
 	}
 }
 
@@ -141,12 +145,11 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "claude-sonnet-4-5",
 		},
 		{
-			name: "anthropic missing split prices writes at the 1-hour rate",
+			name: "anthropic missing split prices writes at the standard rate",
 			input: Input{BaseURL: anthropicURL, APIFormat: modelprotocol.APIFormatAnthropicMessages,
 				ServedModel: "claude-sonnet-4-5-20250929", Usage: anthropicCacheUsage()},
-			cost:       "0.0516",
-			model:      "claude-sonnet-4-5",
-			assumption: "cache_write_split_missing_priced_as_1h",
+			cost:  "0.0426",
+			model: "claude-sonnet-4-5",
 		},
 		{
 			name: "haiku 5.5 below the long-context threshold",
@@ -181,13 +184,12 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "regional.anthropic.claude-haiku-4-5-20251001-v1:0",
 		},
 		{
-			name: "bedrock missing split prices writes at the 1-hour rate",
+			name: "bedrock missing split prices writes at the standard rate",
 			input: Input{BaseURL: mantleURL, APIVariant: modelprotocol.APIVariantBedrock,
 				APIFormat: modelprotocol.APIFormatAnthropicMessages, ServedModel: "claude-sonnet-4-5-20250929",
 				Usage: anthropicCacheUsage()},
-			cost:       "0.05676",
-			model:      "regional.anthropic.claude-sonnet-4-5-20250929-v1:0",
-			assumption: "cache_write_split_missing_priced_as_1h",
+			cost:  "0.04686",
+			model: "regional.anthropic.claude-sonnet-4-5-20250929-v1:0",
 		},
 		{
 			name:  "gemini through the OpenAI-compatible endpoint",
@@ -210,9 +212,11 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "gpt-audio",
 		},
 		{
-			name: "cached audio beyond the uncached input",
+			name: "cached audio when cache writes are unknown",
 			input: Input{BaseURL: geminiURL, ServedModel: "gemini-2.5-flash",
-				Usage:    modelenvelope.Usage{InputTokens: 1_000, UncachedInputTokens: 200, CacheReadTokens: 800},
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
 				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: 500}}},
 			cost:       "0.000245",
 			model:      "gemini-2.5-flash",
@@ -254,7 +258,10 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 		{
 			name: "incomplete usage",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-4o", Usage: modelenvelope.Usage{
-				InputTokens: 1_000, UncachedInputTokens: 1_000, OutputTokens: 1, Incomplete: true,
+				InputTokens:         modelenvelope.Reported(1_000),
+				UncachedInputTokens: modelenvelope.Reported(1_000),
+				OutputTokens:        modelenvelope.Reported(1),
+				Incomplete:          true,
 			}},
 			reason: "incomplete_usage",
 		},

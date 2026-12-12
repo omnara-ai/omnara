@@ -45,7 +45,7 @@ func applyRequestInputMeasurement(
 		return
 	}
 	usage := modelenvelope.NormalizeUsage(source.Usage)
-	if usage.InputTokens <= 0 {
+	if usage.InputTokens.Count <= 0 {
 		return
 	}
 	if projector, ok := client.(modelcontext.MediaProjector); ok &&
@@ -117,10 +117,10 @@ func applyRequestInputMeasurement(
 	}
 	outputTokens := 0
 	if inputHasReasoning(items) {
-		if usage.OutputTokens <= 0 {
+		if usage.OutputTokens.Count <= 0 {
 			return
 		}
-		outputTokens = usage.OutputTokens
+		outputTokens = usage.OutputTokens.Count
 	}
 	var newItems []json.RawMessage
 	for _, raw := range items {
@@ -159,10 +159,10 @@ func applyRequestInputMeasurement(
 		}
 		newTokens = modelcontext.EstimatePreparedRequest(raw, rendered.RenderedMedia)
 	}
-	if outputTokens > math.MaxInt-newTokens || usage.InputTokens > math.MaxInt-outputTokens-newTokens {
+	if outputTokens > math.MaxInt-newTokens || usage.InputTokens.Count > math.MaxInt-outputTokens-newTokens {
 		return
 	}
-	prepared.InputTokenEstimate = usage.InputTokens + outputTokens + newTokens
+	prepared.InputTokenEstimate = usage.InputTokens.Count + outputTokens + newTokens
 	prepared.UsesProviderInputUsage = true
 }
 

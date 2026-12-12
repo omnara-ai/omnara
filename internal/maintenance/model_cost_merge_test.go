@@ -17,7 +17,7 @@ func TestModelCostMergeJobReportsBatchesAndCounts(t *testing.T) {
 	set := metrics.New()
 	var next int64
 	var nextErr error
-	run := mergeDailyModelCosts(slog.New(slog.DiscardHandler), func(_ context.Context, limit int32) (int64, error) {
+	run := mergeHourlyModelCosts(slog.New(slog.DiscardHandler), func(_ context.Context, limit int32) (int64, error) {
 		require.Equal(t, int32(modelCostMergeBatch), limit)
 		return next, nextErr
 	}, metrics.NewJobRecorder(set, metrics.SubsystemMaintenance))
@@ -26,7 +26,7 @@ func TestModelCostMergeJobReportsBatchesAndCounts(t *testing.T) {
 		set.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		return response.Body.String()
 	}
-	require.Contains(t, items(), `omnara_maintenance_job_items_total{job="merge_daily_model_costs",outcome="merged"} 0`)
+	require.Contains(t, items(), `omnara_maintenance_job_items_total{job="merge_hourly_model_costs",outcome="merged"} 0`)
 
 	next, nextErr = modelCostMergeBatch, nil
 	require.Equal(t, maintenanceResult{worked: true, more: true}, run(t.Context()), "a full batch drains again")
@@ -34,7 +34,8 @@ func TestModelCostMergeJobReportsBatchesAndCounts(t *testing.T) {
 	require.Equal(t, maintenanceResult{worked: true}, run(t.Context()))
 	next = 0
 	require.Equal(t, maintenanceResult{}, run(t.Context()))
-	require.Contains(t, items(), `omnara_maintenance_job_items_total{job="merge_daily_model_costs",outcome="merged"} 1003`)
+	require.Contains(t, items(),
+		`omnara_maintenance_job_items_total{job="merge_hourly_model_costs",outcome="merged"} 1003`)
 
 	failure := errors.New("store failed")
 	next, nextErr = modelCostMergeBatch, failure
@@ -45,5 +46,6 @@ func TestModelCostMergeJobReportsBatchesAndCounts(t *testing.T) {
 	cancel()
 	next, nextErr = modelCostMergeBatch, context.Canceled
 	require.Equal(t, maintenanceResult{}, run(canceled), "an interrupted batch is neither counted nor a failure")
-	require.Contains(t, items(), `omnara_maintenance_job_items_total{job="merge_daily_model_costs",outcome="merged"} 1003`)
+	require.Contains(t, items(),
+		`omnara_maintenance_job_items_total{job="merge_hourly_model_costs",outcome="merged"} 1003`)
 }

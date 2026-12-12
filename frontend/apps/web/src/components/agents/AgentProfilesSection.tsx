@@ -30,7 +30,7 @@ import { ResourceListToolbar } from '@/components/data-table/ResourceListToolbar
 import { TriangleAlert, Users } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { CostInfo } from '@/components/usage/CostInfo'
-import { defaultUsageDays, lastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { defaultUsageDays, useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
 import { UsageCost } from '@/components/usage/UsageCost'
 import { type PaginationControls, usePagedQuery } from '@/hooks/use-paged-query'
 import { useProjectDirectory } from '@/hooks/use-project-directory'
@@ -58,8 +58,9 @@ export function AgentProfilesSection({
   canManage: boolean
 }) {
   const list = useResourceList<AgentProfileListSort>('-updated_at')
+  const statsFilters = useProfileStatsFilters()
   const query = useAgentProfiles(orgId, projectId, {
-    filters: { ...list.apiFilters, ...profileStatsFilters() },
+    filters: { ...list.apiFilters, ...statsFilters },
     sort: list.sort,
   })
   const paged = usePagedQuery(query, list.queryKey)
@@ -82,8 +83,9 @@ export function AgentProfilesSection({
 
 export function OrgAgentProfilesSection({ orgId }: { orgId: string }) {
   const list = useResourceList<AgentProfileListSort>('-updated_at')
+  const statsFilters = useProfileStatsFilters()
   const query = useOrgAgentProfiles(orgId, {
-    filters: { ...list.apiFilters, ...profileStatsFilters() },
+    filters: { ...list.apiFilters, ...statsFilters },
     sort: list.sort,
   })
   const paged = usePagedQuery(query, list.queryKey)
@@ -267,8 +269,8 @@ const recentAgentLimit = 5
  * Card stats come with the list rather than a request per card, over the same window
  * and subagent default as the profile's Usage tab so the numbers match.
  */
-function profileStatsFilters() {
-  return { include_stats: true, stats_since: lastDaysUsageWindow(defaultUsageDays).since }
+function useProfileStatsFilters() {
+  return { include_stats: true, stats_since: useLastDaysUsageWindow(defaultUsageDays).since }
 }
 
 function ProfileCard({

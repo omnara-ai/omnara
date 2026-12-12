@@ -28,7 +28,8 @@ func (r Response) Billed() bool {
 		return true
 	}
 	usage := modelenvelope.NormalizeUsage(r.Usage)
-	return !r.Usage.Incomplete && (usage.InputTokens > 0 || usage.OutputTokens > 0)
+	return !usage.Incomplete && max(usage.InputTokens.Count, usage.UncachedInputTokens.Count, usage.CacheReadTokens.Count,
+		usage.CacheWriteTokens.Count, usage.OutputTokens.Count, usage.ReasoningTokens.Count) > 0
 }
 
 func (r Response) ToolCalls() []ToolCall {

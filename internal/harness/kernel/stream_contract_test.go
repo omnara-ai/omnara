@@ -11,6 +11,7 @@ import (
 
 	openapispec "github.com/omnara-ai/omnara/api/openapi"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/publicid"
 )
 
@@ -65,12 +66,12 @@ func TestPublishedStreamDeltaFramesMatchOpenAPISchema(t *testing.T) {
 	}
 	for _, reason := range stopReasons {
 		emitter.MessageStop(ctx, reason, model.Usage{
-			InputTokens:         100,
-			UncachedInputTokens: 40,
-			OutputTokens:        20,
-			ReasoningTokens:     5,
-			CacheReadTokens:     60,
-			CacheWriteTokens:    10,
+			InputTokens:         modelenvelope.Reported(100),
+			UncachedInputTokens: modelenvelope.Reported(40),
+			OutputTokens:        modelenvelope.Reported(20),
+			ReasoningTokens:     modelenvelope.Reported(5),
+			CacheReadTokens:     modelenvelope.Reported(60),
+			CacheWriteTokens:    modelenvelope.Reported(10),
 		})
 	}
 	emitter.MessageStop(ctx, model.StopReasonEndTurn, model.Usage{})

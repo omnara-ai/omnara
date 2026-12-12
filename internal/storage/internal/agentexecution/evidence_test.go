@@ -7,6 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/omnara-ai/omnara/internal/modelprice"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
@@ -92,19 +95,19 @@ func TestBindToolCallsRejectsInvalidToolInput(t *testing.T) {
 
 func TestModelUsageForStorageNormalizesProviderUsage(t *testing.T) {
 	usage := normalizedUsage(modelenvelope.Usage{
-		InputTokens:      20,
-		OutputTokens:     7,
-		ReasoningTokens:  3,
-		CacheReadTokens:  8,
-		CacheWriteTokens: 2,
+		InputTokens:      modelenvelope.Reported(20),
+		OutputTokens:     modelenvelope.Reported(7),
+		ReasoningTokens:  modelenvelope.Reported(3),
+		CacheReadTokens:  modelenvelope.Reported(8),
+		CacheWriteTokens: modelenvelope.Reported(2),
 	})
 	if usage != (modelenvelope.Usage{
-		InputTokens:         20,
-		UncachedInputTokens: 10,
-		OutputTokens:        7,
-		ReasoningTokens:     3,
-		CacheReadTokens:     8,
-		CacheWriteTokens:    2,
+		InputTokens:         modelenvelope.Reported(20),
+		UncachedInputTokens: modelenvelope.Reported(10),
+		OutputTokens:        modelenvelope.Reported(7),
+		ReasoningTokens:     modelenvelope.Reported(3),
+		CacheReadTokens:     modelenvelope.Reported(8),
+		CacheWriteTokens:    modelenvelope.Reported(2),
 	}) {
 		t.Fatalf("normalized usage = %+v", usage)
 	}
@@ -112,10 +115,11 @@ func TestModelUsageForStorageNormalizesProviderUsage(t *testing.T) {
 
 func TestModelUsageForStorageDropsInvalidOrUnrepresentableUsage(t *testing.T) {
 	tests := []modelenvelope.Usage{
-		{InputTokens: -1},
-		{InputTokens: math.MaxInt32 + 1},
-		{InputTokens: 10, OutputTokens: 2, ReasoningTokens: 3},
-		{InputTokens: 10, CacheReadTokens: 11},
+		{InputTokens: modelenvelope.Reported(-1)},
+		{InputTokens: modelenvelope.Reported(math.MaxInt32 + 1)},
+		{InputTokens: modelenvelope.Reported(10), OutputTokens: modelenvelope.Reported(2),
+			ReasoningTokens: modelenvelope.Reported(3)},
+		{InputTokens: modelenvelope.Reported(10), CacheReadTokens: modelenvelope.Reported(11)},
 	}
 	for _, usage := range tests {
 		if got := normalizedUsage(usage); got != (modelenvelope.Usage{}) {
@@ -127,7 +131,7 @@ func TestEvidenceIdentityAndCost(t *testing.T) {
 	for _, e := range []ModelEvidence{{RequestID: "req"},
 		{ResponseID: "response"},
 		{Cost: "0.01"},
-		{Usage: modelenvelope.Usage{InputTokens: 1}},
+		{Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1)}},
 		{APIFormat: "openai-responses"},
 		{APIFormat: "openai-responses",
 			APIVariant: "default",
@@ -140,7 +144,11 @@ func TestEvidenceIdentityAndCost(t *testing.T) {
 			APIFormat:  "openai-responses",
 			APIVariant: "default",
 			Cost:       cost,
-			Usage:      modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 4},
+			Usage: modelenvelope.Usage{
+				InputTokens:         modelenvelope.Reported(10),
+				UncachedInputTokens: modelenvelope.Reported(10),
+				OutputTokens:        modelenvelope.Reported(4),
+			},
 		})
 		require.NoError(t, err)
 		require.EqualValues(t, cost, storeutil.ValueOrZero(columns.Cost))
@@ -151,4 +159,62 @@ func TestEvidenceIdentityAndCost(t *testing.T) {
 		require.Nil(t, columns.CacheWriteTokens)
 		require.Nil(t, columns.ReasoningTokens)
 	}
+}
+
+func TestEvidenceKeepsReportedZerosApartFromUnreportedCounts(t *testing.T) {
+	columns, err := evidenceParams(ModelEvidence{
+		APIFormat:  "openai-responses",
+		APIVariant: "default",
+		Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(5000), OutputTokens: modelenvelope.Reported(0),
+			CacheReadTokens: modelenvelope.Reported(0), CacheWriteTokens: modelenvelope.Reported(0)},
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 5000, *columns.InputTokens)
+	require.EqualValues(t, 5000, *columns.UncachedTokens)
+	require.EqualValues(t, 0, *columns.OutputTokens, "a reported zero is stored as 0")
+	require.EqualValues(t, 0, *columns.CacheReadTokens)
+	require.Nil(t, columns.ReasoningTokens, "an unreported count is stored as NULL")
+}
+
+func TestEffectiveCostWithPartialCacheUsage(t *testing.T) {
+	pricer, err := modelprice.New()
+	require.NoError(t, err)
+	h := Handle{unit: &Unit{cell: &AgentCell{costEstimator: pricer}}}
+	row := executiondb.ReadExecutionAttemptRow{
+		ProviderModelSlug: "claude-sonnet-4-5-20250929",
+		Pricing:           &modelprice.Pricing{Input: "2", CacheRead: "0.5", Output: "5"},
+	}
+	evidence := ModelEvidence{
+		APIFormat: modelprotocol.APIFormatAnthropicMessages, APIVariant: modelprotocol.APIVariantDefault,
+		BaseURL: "https://api.anthropic.com/v1",
+		Usage: modelenvelope.Usage{
+			UncachedInputTokens: modelenvelope.Reported(200), CacheReadTokens: modelenvelope.Reported(800),
+			OutputTokens: modelenvelope.Reported(100),
+		},
+	}
+	cost, kind := h.effectiveCost(t.Context(), row, evidence)
+	require.Equal(t, "custom", storeutil.ValueOrZero(kind))
+	require.Equal(t, "0.0013", storeutil.ValueOrZero(cost))
+	columns, err := evidenceParams(evidence)
+	require.NoError(t, err)
+	require.Nil(t, columns.InputTokens)
+	require.Nil(t, columns.CacheWriteTokens)
+
+	evidence.Usage.CacheReadTokens = modelenvelope.Reported(math.MaxInt32)
+	cost, _ = h.effectiveCost(t.Context(), row, evidence)
+	require.Nil(t, cost, "the combined input exceeds the token limit")
+
+	evidence.Usage.CacheReadTokens = modelenvelope.ReportedCount{}
+	chat := ModelEvidence{
+		APIFormat: modelprotocol.APIFormatOpenAIChatCompletions, APIVariant: modelprotocol.APIVariantOpenRouter,
+		Usage: evidence.Usage, Cost: "0.05",
+	}
+	cost, kind = h.effectiveCost(t.Context(), row, chat)
+	require.Equal(t, "provider_reported", storeutil.ValueOrZero(kind))
+	require.EqualValues(t, chat.Cost, storeutil.ValueOrZero(cost))
+
+	row.Pricing = nil
+	cost, kind = h.effectiveCost(t.Context(), row, evidence)
+	require.Equal(t, "estimated", storeutil.ValueOrZero(kind))
+	require.Equal(t, "0.0021", storeutil.ValueOrZero(cost))
 }

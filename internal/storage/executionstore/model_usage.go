@@ -13,18 +13,18 @@ func modelUsageFromSQLC(
 	reasoningTokens *int32,
 ) modelenvelope.Usage {
 	return modelenvelope.NormalizeUsage(modelenvelope.Usage{
-		InputTokens:         intFromSQLCPtr(inputTokens),
-		UncachedInputTokens: intFromSQLCPtr(uncachedInputTokens),
-		CacheReadTokens:     intFromSQLCPtr(cacheReadTokens),
-		CacheWriteTokens:    intFromSQLCPtr(cacheWriteTokens),
-		OutputTokens:        intFromSQLCPtr(outputTokens),
-		ReasoningTokens:     intFromSQLCPtr(reasoningTokens),
+		InputTokens:         countFromSQLC(inputTokens),
+		UncachedInputTokens: countFromSQLC(uncachedInputTokens),
+		CacheReadTokens:     countFromSQLC(cacheReadTokens),
+		CacheWriteTokens:    countFromSQLC(cacheWriteTokens),
+		OutputTokens:        countFromSQLC(outputTokens),
+		ReasoningTokens:     countFromSQLC(reasoningTokens),
 	})
 }
 
-func intFromSQLCPtr(value *int32) int {
+func countFromSQLC(value *int32) modelenvelope.ReportedCount {
 	if value == nil {
-		return 0
+		return modelenvelope.ReportedCount{}
 	}
-	return int(*value)
+	return modelenvelope.Reported(int(*value))
 }

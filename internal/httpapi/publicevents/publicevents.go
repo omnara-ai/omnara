@@ -347,12 +347,12 @@ func ModelUsage(usage modelenvelope.Usage) *openapi.ModelUsage {
 		return nil
 	}
 	return &openapi.ModelUsage{
-		InputTokensTotal:      &usage.InputTokens,
-		UncachedInputTokens:   &usage.UncachedInputTokens,
-		CacheReadInputTokens:  modelenvelope.OptionalCount(usage.CacheReadTokens),
-		CacheWriteInputTokens: modelenvelope.OptionalCount(usage.CacheWriteTokens),
-		OutputTokensTotal:     &usage.OutputTokens,
-		ReasoningOutputTokens: modelenvelope.OptionalCount(usage.ReasoningTokens),
+		InputTokensTotal:      usage.InputTokens.Optional(),
+		UncachedInputTokens:   usage.UncachedInputTokens.Optional(),
+		CacheReadInputTokens:  usage.CacheReadTokens.Optional(),
+		CacheWriteInputTokens: usage.CacheWriteTokens.Optional(),
+		OutputTokensTotal:     usage.OutputTokens.Optional(),
+		ReasoningOutputTokens: usage.ReasoningTokens.Optional(),
 	}
 }
 

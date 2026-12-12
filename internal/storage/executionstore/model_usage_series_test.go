@@ -102,14 +102,13 @@ func TestUsageBucketStartsRejectTooManyBuckets(t *testing.T) {
 func TestModelUsageSeriesFilterValidation(t *testing.T) {
 	until := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
 	for name, filter := range map[string]ModelUsageSeriesFilter{
-		"projects without orgs": {ProjectIDs: []uuid.UUID{uuid.New()}, Until: until},
-		"missing until":         {OrgIDs: []uuid.UUID{uuid.New()}},
-		"since not before end":  {OrgIDs: []uuid.UUID{uuid.New()}, Since: &until, Until: until},
+		"missing until":        {OrgID: uuid.New()},
+		"since not before end": {OrgID: uuid.New(), Since: &until, Until: until},
 	} {
 		require.Error(t, filter.validate(), "%s: expected validation error", name)
 	}
-	require.NoError(t, (ModelUsageSeriesFilter{OrgIDs: []uuid.UUID{uuid.New()}, Until: until}).validate(), "valid filter")
-	// A caller without memberships has no orgs and no projects: an empty, valid scope.
+	require.NoError(t, (ModelUsageSeriesFilter{OrgID: uuid.New(), Until: until}).validate(), "valid filter")
+	// A caller without memberships has no projects: an empty, valid scope.
 	require.NoError(t, (ModelUsageSeriesFilter{Until: until}).validate(), "empty scope")
 }
 
@@ -125,14 +124,12 @@ func TestUsageBucketStartsKeepHoursWholeAcrossDaylightSaving(t *testing.T) {
 	)
 }
 
-func TestUsageBucketStartsAlignHoursToTheLocalHour(t *testing.T) {
-	kolkata := loadUsageSeriesLocation(t, "Asia/Kolkata")
+func TestUsageBucketStartsAlignHoursToUTCHours(t *testing.T) {
+	lordHowe := loadUsageSeriesLocation(t, "Australia/Lord_Howe")
 	assertUsageBucketStarts(
-		t, usageBucketStarts(t, time.Date(2026, 9, 21, 10, 15, 0, 0, time.UTC),
-			time.Date(2026, 9, 21, 11, 45, 0, 0, time.UTC), UsageIntervalHour, kolkata),
-		time.Date(2026, 9, 21, 9, 30, 0, 0, time.UTC),
-		time.Date(2026, 9, 21, 10, 30, 0, 0, time.UTC),
-		time.Date(2026, 9, 21, 11, 30, 0, 0, time.UTC),
+		t, usageBucketStarts(t, time.Date(2026, 4, 4, 15, 0, 0, 0, time.UTC),
+			time.Date(2026, 4, 4, 15, 10, 0, 0, time.UTC), UsageIntervalHour, lordHowe),
+		time.Date(2026, 4, 4, 15, 0, 0, 0, time.UTC),
 	)
 }
 

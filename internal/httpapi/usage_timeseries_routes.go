@@ -29,9 +29,9 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 	request openapi.GetOrgUsageTimeseriesRequestObject,
 ) (openapi.GetOrgUsageTimeseriesResponseObject, error) {
 	params := request.Params
-	// Default until before validating, so a since in the future is a bad request
+	// Default until before comparing, so a since in the future is a bad request
 	// rather than a window the store rejects.
-	until := time.Now()
+	until := time.Now().Truncate(time.Hour).Add(time.Hour)
 	if params.Until != nil {
 		until = *params.Until
 	}
@@ -70,7 +70,7 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 		return nil, err
 	}
 	filter := executionstore.ModelUsageSeriesFilter{
-		OrgIDs:                  []uuid.UUID{org.ID},
+		OrgID:                   org.ID,
 		ProjectIDs:              projects.projectIDs,
 		AllProjects:             projects.all,
 		AgentProfileIDs:         profileIDs,
@@ -91,6 +91,12 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 			openapi.ErrorCodeInvalidRequest,
 			fmt.Sprintf("window spans more than %d %s buckets", usageTimeseriesMaxBuckets, interval),
 		)
+	}
+	if slices.ContainsFunc(bucketStarts, func(start time.Time) bool {
+		_, offset := start.In(location).Zone()
+		return offset%3600 != 0
+	}) {
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "timezone must be a whole number of hours from UTC")
 	}
 	series, err := s.server.store.Execution().SumModelUsageSeries(ctx, filter, bucketStarts)
 	if err != nil {

@@ -2,6 +2,7 @@ package modelenvelope
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -37,6 +38,63 @@ func TestNormalizeToolInput(t *testing.T) {
 			require.NoError(t, ValidateToolInput(got), "normalized tool input is not canonical")
 		})
 	}
+}
+
+func TestNormalizeUsageKeepsUnknownCountsUnknown(t *testing.T) {
+	for name, tt := range map[string]struct{ usage, want Usage }{
+		"an unknown split stays unsplit": {
+			Usage{InputTokens: Reported(5253), CacheReadTokens: Reported(1000), OutputTokens: Reported(257)},
+			Usage{InputTokens: Reported(5253), CacheReadTokens: Reported(1000), OutputTokens: Reported(257)},
+		},
+		"a known split derives the uncached input": {
+			Usage{InputTokens: Reported(100), CacheReadTokens: Reported(30), CacheWriteTokens: Reported(10)},
+			Usage{InputTokens: Reported(100), UncachedInputTokens: Reported(60), CacheReadTokens: Reported(30),
+				CacheWriteTokens: Reported(10)},
+		},
+		"reported zeros stay reported": {
+			Usage{InputTokens: Reported(5000), CacheReadTokens: Reported(0), CacheWriteTokens: Reported(0),
+				OutputTokens: Reported(0)},
+			Usage{InputTokens: Reported(5000), UncachedInputTokens: Reported(5000), CacheReadTokens: Reported(0),
+				CacheWriteTokens: Reported(0), OutputTokens: Reported(0)},
+		},
+		"uncached input that contradicts the split is rejected": {
+			Usage{InputTokens: Reported(100), UncachedInputTokens: Reported(60), CacheReadTokens: Reported(0),
+				CacheWriteTokens: Reported(0)},
+			Usage{},
+		},
+		"uncached input without a cache split leaves the rest unknown": {
+			Usage{InputTokens: Reported(100), UncachedInputTokens: Reported(60), OutputTokens: Reported(5)},
+			Usage{InputTokens: Reported(100), UncachedInputTokens: Reported(60), OutputTokens: Reported(5)},
+		},
+		"uncached input beyond what the known cache counts leave is rejected": {
+			Usage{InputTokens: Reported(100), UncachedInputTokens: Reported(60), CacheReadTokens: Reported(50)},
+			Usage{},
+		},
+		"cache reads beyond the input are rejected": {
+			Usage{InputTokens: Reported(10), CacheReadTokens: Reported(11)},
+			Usage{},
+		},
+		"cache counts too large to subtract are rejected": {
+			Usage{InputTokens: Reported(1), CacheReadTokens: Reported(math.MaxInt), CacheWriteTokens: Reported(math.MaxInt)},
+			Usage{},
+		},
+		"reasoning beyond the output is rejected": {
+			Usage{OutputTokens: Reported(2), ReasoningTokens: Reported(3)},
+			Usage{},
+		},
+	} {
+		require.Equal(t, tt.want, NormalizeUsage(tt.usage), name)
+	}
+}
+
+func TestReportedCountJSONKeepsZerosAndOmitsUnknowns(t *testing.T) {
+	encoded, err := json.Marshal(Usage{InputTokens: Reported(5000), OutputTokens: Reported(0)})
+	require.NoError(t, err)
+	require.JSONEq(t, `{"input_tokens_total":5000,"output_tokens_total":0}`, string(encoded))
+	var decoded Usage
+	require.NoError(t, json.Unmarshal([]byte(`{"input_tokens_total":5000,"output_tokens_total":0,
+		"cache_read_input_tokens":null}`), &decoded))
+	require.Equal(t, Usage{InputTokens: Reported(5000), OutputTokens: Reported(0)}, decoded)
 }
 
 func TestResponseEnvelopeValidationRejectsInvalidReplayPayload(t *testing.T) {

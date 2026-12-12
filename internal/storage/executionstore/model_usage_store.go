@@ -86,8 +86,8 @@ func (s *Store) SumOrgModelUsage(ctx context.Context, input SumOrgModelUsageInpu
 	}
 	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
 		OrgID:             input.OrgID,
-		IncludeProjectIds: nilIfEmpty(input.IncludeProjectIDs),
-		ExcludeProjectIds: nilIfEmpty(input.ExcludeProjectIDs),
+		IncludeProjectIds: input.IncludeProjectIDs,
+		ExcludeProjectIds: input.ExcludeProjectIDs,
 		Since:             input.Window.Since,
 		Until:             input.Window.Until,
 	})
@@ -147,13 +147,6 @@ func (s *Store) SumAgentsModelUsage(ctx context.Context, input SumAgentsModelUsa
 	})
 }
 
-func nilIfEmpty(ids []uuid.UUID) []uuid.UUID {
-	if len(ids) == 0 {
-		return nil
-	}
-	return ids
-}
-
 func (s *Store) sumModelUsage(
 	ctx context.Context,
 	params dbsqlc.SumModelCallUsageByModelParams,
@@ -194,20 +187,17 @@ func (s *Store) sumModelUsage(
 }
 
 func SumModelUsageTotals(records []ModelUsageRecord) (ModelUsageTotals, error) {
-	totals := make([]ModelUsageTotals, 0, len(records))
-	for _, record := range records {
-		totals = append(totals, record.Totals)
-	}
-	return sumModelUsageTotals(totals)
+	return sumModelUsageTotals(records, func(record ModelUsageRecord) ModelUsageTotals { return record.Totals })
 }
 
-func sumModelUsageTotals(items []ModelUsageTotals) (ModelUsageTotals, error) {
+func sumModelUsageTotals[T any](items []T, totalsOf func(T) ModelUsageTotals) (ModelUsageTotals, error) {
 	var totals ModelUsageTotals
 	costs := make([]string, 0, len(items)+1)
 	costs = append(costs, "0")
 	effectiveCosts := make([]string, 0, len(items)+1)
 	effectiveCosts = append(effectiveCosts, "0")
-	for _, item := range items {
+	for _, each := range items {
+		item := totalsOf(each)
 		totals.ModelCalls += item.ModelCalls
 		totals.ModelCallsWithReportedCost += item.ModelCallsWithReportedCost
 		totals.ModelCallsWithEffectiveCost += item.ModelCallsWithEffectiveCost
@@ -247,6 +237,7 @@ func usageCosts(reported, effective string) (
 }
 
 type AgentProfileStatsInput struct {
+	OrgID           uuid.UUID
 	ProjectIDs      []uuid.UUID
 	AgentProfileIDs []uuid.UUID
 	// Window.Since starts the usage window; nil tallies from the earliest call.
@@ -267,7 +258,7 @@ func (s *Store) AgentProfileStats(
 	ctx context.Context,
 	input AgentProfileStatsInput,
 ) (map[uuid.UUID]AgentProfileStats, error) {
-	noUsage, err := sumModelUsageTotals(nil)
+	noUsage, err := SumModelUsageTotals(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +281,8 @@ func (s *Store) AgentProfileStats(
 		stats[row.AgentProfileID] = entry
 	}
 	usage, err := s.q.SumModelCallUsageByAgentProfile(ctx, dbsqlc.SumModelCallUsageByAgentProfileParams{
-		ProjectIds: input.ProjectIDs, AgentProfileIds: input.AgentProfileIDs, Since: input.Window.Since,
+		OrgID: input.OrgID, ProjectIds: input.ProjectIDs, AgentProfileIds: input.AgentProfileIDs,
+		Since: input.Window.Since,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sum model usage by profile: %w", err)
@@ -321,6 +313,7 @@ func (s *Store) AgentProfileStats(
 }
 
 type AgentUsageTotalsInput struct {
+	OrgID      uuid.UUID
 	ProjectIDs []uuid.UUID
 	AgentIDs   []uuid.UUID
 }
@@ -332,7 +325,7 @@ func (s *Store) AgentUsageTotals(
 	ctx context.Context,
 	input AgentUsageTotalsInput,
 ) (map[uuid.UUID]ModelUsageTotals, error) {
-	noUsage, err := sumModelUsageTotals(nil)
+	noUsage, err := SumModelUsageTotals(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +337,7 @@ func (s *Store) AgentUsageTotals(
 		return totals, nil
 	}
 	rows, err := s.q.SumModelCallUsageByAgentTree(ctx, dbsqlc.SumModelCallUsageByAgentTreeParams{
-		ProjectIds: input.ProjectIDs, AgentIds: input.AgentIDs,
+		OrgID: input.OrgID, ProjectIds: input.ProjectIDs, AgentIds: input.AgentIDs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sum model usage by agent: %w", err)

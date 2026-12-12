@@ -27,6 +27,7 @@ import {
   defaultUsageDays,
   defaultUsageRange,
   isDefaultUsageRange,
+  useCurrentUsageRange,
 } from '@/components/usage/usage-date-range'
 import { UsageDateRangeMenu } from '@/components/usage/UsageDateRangeMenu'
 import { UsageReportView } from '@/components/usage/UsageReport'
@@ -258,7 +259,8 @@ function ProfileUsageTab({
   canManageBudget: boolean
   emptyAction: ReactNode
 }) {
-  const [range, setRange] = useState(defaultUsageRange)
+  const [selectedRange, setSelectedRange] = useState(defaultUsageRange)
+  const range = useCurrentUsageRange(selectedRange)
   // Subagents launched by the profile's agents count toward its usage, as on its card.
   const [includeSubagents, setIncludeSubagents] = useState(true)
   const query = useAgentProfileUsage(orgId, projectId, profileId, {
@@ -268,7 +270,7 @@ function ProfileUsageTab({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex justify-end gap-2">
-        <UsageDateRangeMenu value={range} onChange={setRange} />
+        <UsageDateRangeMenu value={range} onChange={setSelectedRange} />
         <FiltersMenu subagents={{ checked: includeSubagents, onChange: setIncludeSubagents }} />
       </div>
       <UsageReportView
