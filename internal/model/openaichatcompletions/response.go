@@ -332,10 +332,11 @@ func reasoningTextFromDetails(details []json.RawMessage) string {
 
 type chatUsage struct {
 	PromptTokens modelenvelope.ReportedCount `json:"prompt_tokens,omitzero"`
-	// Cache reads on OpenAI-compatible hosts that predate prompt_tokens_details:
-	// https://api-docs.deepseek.com/guides/kv_cache (prompt_cache_hit_tokens) and
+	// Cache counts on OpenAI-compatible hosts that predate prompt_tokens_details:
+	// https://api-docs.deepseek.com/guides/kv_cache (prompt_cache_hit_tokens, prompt_cache_miss_tokens) and
 	// https://platform.kimi.ai/docs/api/chat (cached_tokens).
 	PromptCacheHitTokens    lenientCount                `json:"prompt_cache_hit_tokens,omitzero"`
+	PromptCacheMissTokens   lenientCount                `json:"prompt_cache_miss_tokens,omitzero"`
 	CachedTokens            lenientCount                `json:"cached_tokens,omitzero"`
 	CompletionTokens        modelenvelope.ReportedCount `json:"completion_tokens,omitzero"`
 	TotalTokens             lenientCount                `json:"total_tokens,omitzero"`
@@ -349,7 +350,7 @@ type chatUsage struct {
 
 type chatTokenDetails struct {
 	CachedTokens     modelenvelope.ReportedCount `json:"cached_tokens,omitzero"`
-	CacheWriteTokens int                         `json:"cache_write_tokens"`
+	CacheWriteTokens modelenvelope.ReportedCount `json:"cache_write_tokens,omitzero"`
 	ReasoningTokens  modelenvelope.ReportedCount `json:"reasoning_tokens,omitzero"`
 	AudioTokens      lenientCount                `json:"audio_tokens,omitzero"`
 }
@@ -413,31 +414,37 @@ func usageFromResponse(usage chatUsage) model.Usage {
 	if cache.CachedTokens.Count == 0 {
 		cache.CachedTokens.Count = max(usage.PromptCacheHitTokens.count, usage.CachedTokens.count)
 	}
-	writesKnown := usage.PromptTokens.Reported
-	if cache.CachedTokens.Count < 0 || cache.CacheWriteTokens < 0 || (usage.PromptTokens.Reported &&
+	uncached := usage.PromptCacheMissTokens.reported()
+	if cache.CachedTokens.Count < 0 || cache.CacheWriteTokens.Count < 0 || (usage.PromptTokens.Reported &&
 		(cache.CachedTokens.Count > usage.PromptTokens.Count ||
-			cache.CacheWriteTokens > usage.PromptTokens.Count-cache.CachedTokens.Count)) {
-		cache, writesKnown = chatTokenDetails{}, false
+			cache.CacheWriteTokens.Count > usage.PromptTokens.Count-cache.CachedTokens.Count)) {
+		cache = chatTokenDetails{}
+		uncached = modelenvelope.ReportedCount{}
+	} else if uncached.Reported && usage.PromptTokens.Reported {
+		remaining := usage.PromptTokens.Count - cache.CachedTokens.Count - cache.CacheWriteTokens.Count
+		if uncached.Count > remaining || (cache.CachedTokens.Reported && uncached.Count != remaining) {
+			uncached = modelenvelope.ReportedCount{}
+		}
 	}
 	output := usage.CompletionTokens
-	if usage.TotalTokens.valid && usage.PromptTokens.Reported &&
-		usage.TotalTokens.count-usage.PromptTokens.Count > output.Count {
-		output = modelenvelope.Reported(usage.TotalTokens.count - usage.PromptTokens.Count)
-	}
 	reasoning := usage.CompletionTokensDetails.ReasoningTokens
+	if usage.TotalTokens.valid && usage.PromptTokens.Reported {
+		derived := usage.TotalTokens.count - usage.PromptTokens.Count
+		if (output.Reported && derived > output.Count) || (!output.Reported && derived >= max(0, reasoning.Count)) {
+			output = modelenvelope.Reported(derived)
+		}
+	}
 	if reasoning.Count < 0 || (output.Reported && reasoning.Count > output.Count) {
 		reasoning = modelenvelope.ReportedCount{}
 	}
-	out := model.Usage{
-		InputTokens:     usage.PromptTokens,
-		OutputTokens:    output,
-		ReasoningTokens: reasoning,
-		CacheReadTokens: cache.CachedTokens,
-	}
-	if writesKnown {
-		out.CacheWriteTokens = modelenvelope.Reported(cache.CacheWriteTokens)
-	}
-	return modelenvelope.NormalizeUsage(out)
+	return modelenvelope.NormalizeUsage(model.Usage{
+		InputTokens:         usage.PromptTokens,
+		UncachedInputTokens: uncached,
+		OutputTokens:        output,
+		ReasoningTokens:     reasoning,
+		CacheReadTokens:     cache.CachedTokens,
+		CacheWriteTokens:    cache.CacheWriteTokens,
+	})
 }
 
 func mapFinishReason(reason string) model.StopReason {

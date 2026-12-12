@@ -448,7 +448,8 @@ SELECT $1,org_id,configured_model_id,model_provider_config_id,'other',context_wi
 		input: 100, cacheRead: 30, output: 10, splitUnknown: true})
 	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 5, at: &first, reported: &reported, input: 4,
 		output: 2})
-	full.sequence, full.at = 6, &second
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 6, at: &first, cacheRead: 5, cacheWrite: 3, reasoning: 7})
+	full.sequence, full.at = 7, &second
 	finishCall(t, tx, f, agent, opening, full)
 	spent := func() string {
 		var cost string
@@ -480,9 +481,9 @@ FROM `+relation+` WHERE org_id=$1 AND (project_id IS NULL OR project_id=$2) GROU
 		return byScope
 	}
 	want := map[string]string{
-		"org first":                    "5 4 221 71 70 10 40 5 0.8 3 0.8",
-		f.project.String() + " first":  "5 4 221 71 70 10 40 5 0.8 3 0.8",
-		"agent first":                  "4 3 214 64 70 10 37 5 0.8 3 0.8",
+		"org first":                    "6 4 229 71 75 13 47 12 0.8 3 0.8",
+		f.project.String() + " first":  "6 4 229 71 75 13 47 12 0.8 3 0.8",
+		"agent first":                  "5 3 222 64 75 13 44 12 0.8 3 0.8",
 		"agent other first":            "1 1 7 7 0 0 3 0 0 0 0",
 		"org second":                   "1 1 100 50 40 10 20 5 0.5 1 0.5",
 		f.project.String() + " second": "1 1 100 50 40 10 20 5 0.5 1 0.5",
@@ -490,7 +491,7 @@ FROM `+relation+` WHERE org_id=$1 AND (project_id IS NULL OR project_id=$2) GROU
 	}
 	require.Equal(t, "1.300000000000000", spent())
 	require.Equal(t, want, totals("hourly_model_costs_with_pending"), "pending calls read as if already merged")
-	merge(5)
+	merge(6)
 	require.Equal(t, "1.300000000000000", spent(), "merging doesn't change budget spend")
 	require.Equal(t, want, totals("hourly_model_costs"), "each call lands in the UTC hour it started; an unpriced "+
 		"call adds tokens and a call but not a priced call; a call with only a reported cost is priced at it; a "+

@@ -160,6 +160,10 @@ CROSS JOIN LATERAL (
     AND context.provider_reported_cost_usd IS NULL
     AND context.input_tokens_total IS NULL
     AND context.output_tokens_total IS NULL
+    AND context.uncached_input_tokens IS NULL
+    AND context.cache_read_input_tokens IS NULL
+    AND context.cache_write_input_tokens IS NULL
+    AND context.reasoning_output_tokens IS NULL
     AND (context.completed_at, context.id) > (bounds.start_at, bounds.start_id)
     AND context.completed_at <= sqlc.arg(until)::timestamptz - bounds.delay
   ORDER BY context.completed_at, context.id

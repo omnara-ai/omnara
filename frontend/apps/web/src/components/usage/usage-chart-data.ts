@@ -58,7 +58,6 @@ export interface UsageChartData {
   interval: UsageTimeseriesInterval
   series: UsageSeries[]
   columns: UsageColumn[]
-  /** Shown over an empty chart: no usage, or calls that couldn't be priced. */
   emptyMessage: string
 }
 
@@ -124,6 +123,8 @@ export function usageChartData(timeseries: UsageTimeseries, measure: UsageMeasur
     emptyMessage = `${formatCount(unpriced)} ${unpriced === 1 ? 'call' : 'calls'} couldn't be priced`
   } else if (measure === 'cost' && totals.model_calls > 0) {
     emptyMessage = `${formatCount(totals.model_calls)} ${totals.model_calls === 1 ? 'call' : 'calls'} cost $0`
+  } else if (measure === 'tokens' && totals.model_calls > 0) {
+    emptyMessage = 'No tokens to plot'
   }
   return { measure, interval: timeseries.interval, series, columns, emptyMessage }
 }

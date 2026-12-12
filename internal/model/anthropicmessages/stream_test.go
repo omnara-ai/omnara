@@ -87,7 +87,9 @@ func TestAnthropicConsumeStreamParsesViaParseResponse(t *testing.T) {
 	require.Equal(t, "claude-test-served", resp.ServedProviderModelSlug, "unexpected identity: %+v", resp)
 	require.Equal(t, "Hello world", resp.Text(), "unexpected text")
 	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
-	require.Equal(t, 10, resp.Usage.InputTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, modelenvelope.Reported(10), resp.Usage.UncachedInputTokens)
+	require.False(t, resp.Usage.CacheWriteTokens.Reported)
+	require.False(t, resp.Usage.InputTokens.Reported)
 	require.Equal(t, 25, resp.Usage.OutputTokens.Count, "unexpected usage: %+v", resp.Usage)
 	calls := resp.ToolCalls()
 	require.Equal(t, 1, len(calls), "expected one tool call")
@@ -139,7 +141,7 @@ func TestAnthropicConsumeStreamTruncatedIsError(t *testing.T) {
 	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
 	require.Equal(t, "msg_1", resp.ID, "truncated stream evidence = %+v", resp)
 	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "truncated stream evidence = %+v", resp)
-	require.Equal(t, 13, resp.Usage.InputTokens.Count, "truncated stream evidence = %+v", resp)
+	require.Equal(t, modelenvelope.Reported(13), resp.Usage.UncachedInputTokens)
 	require.True(t, resp.Usage.Incomplete, "truncated stream evidence = %+v", resp)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
@@ -316,7 +318,7 @@ func TestAnthropicConsumeStreamClassifiesInStreamError(t *testing.T) {
 	require.False(t, model.IsAmbiguousProviderOutcome(err), "typed stream error must be explicit: %T %v", err, err)
 	require.Equal(t, "msg_1", resp.ID, "failed stream evidence = %+v", resp)
 	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "failed stream evidence = %+v", resp)
-	require.Equal(t, 19, resp.Usage.InputTokens.Count, "failed stream evidence = %+v", resp)
+	require.Equal(t, modelenvelope.Reported(19), resp.Usage.UncachedInputTokens)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
 

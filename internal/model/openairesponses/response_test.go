@@ -85,10 +85,23 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 	require.Equal(t, "function_call,message", strings.Join(types, ","), "function-call/message replay order = %v", types)
 }
 
+func TestUsageFromResponseKeepsReportedCacheWrites(t *testing.T) {
+	for body, want := range map[string]modelenvelope.ReportedCount{
+		`{"input_tokens":10}`: {},
+		`{"input_tokens":10,"input_tokens_details":{"cache_write_tokens":null}}`: {},
+		`{"input_tokens":10,"input_tokens_details":{"cache_write_tokens":0}}`:    modelenvelope.Reported(0),
+		`{"input_tokens_details":{"cache_write_tokens":3}}`:                      modelenvelope.Reported(3),
+	} {
+		var usage responsesUsage
+		require.NoError(t, json.Unmarshal([]byte(body), &usage))
+		require.Equal(t, want, usageFromResponse(usage).CacheWriteTokens, body)
+	}
+}
+
 func TestUsageFromResponseDropsIncoherentTokenDetails(t *testing.T) {
 	for _, details := range []responsesTokenDetails{
 		{CachedTokens: modelenvelope.Reported(11)},
-		{CachedTokens: modelenvelope.Reported(6), CacheWriteTokens: 5},
+		{CachedTokens: modelenvelope.Reported(6), CacheWriteTokens: modelenvelope.Reported(5)},
 	} {
 		usage := usageFromResponse(responsesUsage{
 			InputTokens:        modelenvelope.Reported(10),

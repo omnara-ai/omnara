@@ -821,6 +821,9 @@ func (p *keyTestProtocol) ConsumeStream(
 			Incomplete: slices.Contains(fields, "partial"),
 		}
 	}
+	if slices.Contains(fields, "reasoning") {
+		partial.Usage.ReasoningTokens = modelenvelope.Reported(37)
+	}
 	if index := slices.Index(fields, "refuse"); index >= 0 {
 		emit.Error(ctx, "refused "+fields[index+1])
 		return partial, model.ProviderError{
@@ -1024,6 +1027,14 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 		{
 			name:        "refusal inside a stream with complete usage does not change keys",
 			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "tokens refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name:        "refusal with only final reasoning tokens does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "reasoning refuse k1"}},
 			wantSent:    []string{"k1"},
 			wantError:   model.ErrorKindBillingAccount,
 			wantMessage: "refused k1",

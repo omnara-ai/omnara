@@ -60,9 +60,12 @@ SELECT call.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id, sc
        coalesce(sum(call.provider_reported_cost_usd), 0),
        count(*), count(coalesce(call.effective_cost_usd, call.provider_reported_cost_usd)),
        count(call.provider_reported_cost_usd),
-       coalesce(sum(call.input_tokens_total), 0), coalesce(sum(call.uncached_input_tokens), 0),
+       sum(coalesce(call.input_tokens_total, coalesce(call.uncached_input_tokens, 0)::bigint
+           + coalesce(call.cache_read_input_tokens, 0) + coalesce(call.cache_write_input_tokens, 0))),
+       coalesce(sum(call.uncached_input_tokens), 0),
        coalesce(sum(call.cache_read_input_tokens), 0), coalesce(sum(call.cache_write_input_tokens), 0),
-       coalesce(sum(call.output_tokens_total), 0), coalesce(sum(call.reasoning_output_tokens), 0)
+       sum(coalesce(call.output_tokens_total, call.reasoning_output_tokens, 0)),
+       coalesce(sum(call.reasoning_output_tokens), 0)
 FROM model_call_contexts call
 JOIN agents agent ON agent.project_id = call.project_id AND agent.id = call.agent_id
 JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
@@ -73,7 +76,9 @@ CROSS JOIN LATERAL (VALUES
     (call.project_id, NULL, call.agent_id, call.configured_model_revision_id, true)
 ) scope(project_id, agent_profile_id, agent_id, configured_model_revision_id, applies)
 WHERE scope.applies
-  AND num_nonnulls(call.input_tokens_total, call.output_tokens_total, call.provider_reported_cost_usd) > 0
+  AND num_nonnulls(call.input_tokens_total, call.uncached_input_tokens, call.cache_read_input_tokens,
+      call.cache_write_input_tokens, call.output_tokens_total, call.reasoning_output_tokens,
+      call.provider_reported_cost_usd) > 0
   AND NOT EXISTS (SELECT 1 FROM pending_model_costs pending WHERE pending.model_call_context_id = call.id)
 GROUP BY call.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id, scope.configured_model_revision_id,
          date_trunc('hour', call.created_at, 'UTC');
@@ -96,9 +101,11 @@ UNION ALL
 SELECT org_id, project_id, agent_profile_id, agent_id, configured_model_revision_id, hour,
        coalesce(effective_cost_usd, 0)::numeric, coalesce(provider_reported_cost_usd, 0)::numeric, 1::bigint,
        (effective_cost_usd IS NOT NULL)::integer::bigint, (provider_reported_cost_usd IS NOT NULL)::integer::bigint,
-       coalesce(input_tokens_total, 0)::bigint, coalesce(uncached_input_tokens, 0)::bigint,
+       coalesce(input_tokens_total, coalesce(uncached_input_tokens, 0)::bigint
+           + coalesce(cache_read_input_tokens, 0) + coalesce(cache_write_input_tokens, 0)),
+       coalesce(uncached_input_tokens, 0)::bigint,
        coalesce(cache_read_input_tokens, 0)::bigint, coalesce(cache_write_input_tokens, 0)::bigint,
-       coalesce(output_tokens_total, 0)::bigint, coalesce(reasoning_output_tokens, 0)::bigint
+       coalesce(output_tokens_total, reasoning_output_tokens, 0)::bigint, coalesce(reasoning_output_tokens, 0)::bigint
 FROM (
     SELECT org_id, NULL::uuid AS project_id, NULL::uuid AS agent_profile_id, NULL::uuid AS agent_id,
            NULL::uuid AS configured_model_revision_id, hour, effective_cost_usd, provider_reported_cost_usd,

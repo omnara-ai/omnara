@@ -121,6 +121,10 @@ func (h *Handle) finishAttempt(
 		}
 		return false, nil
 	}
+	if state == ContextFailed && evidence.APIVariant == modelprotocol.APIVariantOpenRouter &&
+		evidence.Usage.Incomplete && evidence.Cost == "" && (row.ProviderResponseID != "" || evidence.ResponseID != "") {
+		evidence.Usage = modelenvelope.Usage{}
+	}
 	args, err := evidenceParams(evidence)
 	if err != nil {
 		return false, err
@@ -207,9 +211,17 @@ func (h *Handle) effectiveCost(
 	evidence ModelEvidence,
 ) (*string, *string) {
 	usage := normalizedUsage(evidence.Usage)
-	hasUsage := usage.InputTokens.Reported || usage.OutputTokens.Reported
+	hasUsage := usage.HasReportedTokens()
 	if row.Pricing != nil && row.Pricing.Free() && (hasUsage || evidence.Cost != "") {
 		return costOfKind("0", "custom")
+	}
+	if evidence.APIFormat == modelprotocol.APIFormatAnthropicMessages && !usage.Incomplete &&
+		!usage.InputTokens.Reported && usage.UncachedInputTokens.Reported && usage.OutputTokens.Reported {
+		uncached := usage.UncachedInputTokens.Count
+		reads, writes := usage.CacheReadTokens.Count, usage.CacheWriteTokens.Count
+		if uncached <= math.MaxInt32-reads-writes {
+			usage.InputTokens = modelenvelope.Reported(uncached + reads + writes)
+		}
 	}
 	if row.Pricing != nil && hasUsage {
 		if cost := row.Pricing.Cost(usage); cost != "" {

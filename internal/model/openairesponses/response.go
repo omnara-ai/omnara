@@ -273,7 +273,7 @@ type responsesUsage struct {
 
 type responsesTokenDetails struct {
 	CachedTokens     modelenvelope.ReportedCount `json:"cached_tokens,omitzero"`
-	CacheWriteTokens int                         `json:"cache_write_tokens"`
+	CacheWriteTokens modelenvelope.ReportedCount `json:"cache_write_tokens,omitzero"`
 	ReasoningTokens  modelenvelope.ReportedCount `json:"reasoning_tokens,omitzero"`
 }
 
@@ -325,16 +325,13 @@ func reasoningSummaryText(item responsesOutputItem) string {
 }
 
 func usageFromResponse(usage responsesUsage) modelenvelope.Usage {
-	out := modelenvelope.Usage{
-		InputTokens:     usage.InputTokens,
-		OutputTokens:    usage.OutputTokens,
-		ReasoningTokens: usage.OutputTokensDetails.ReasoningTokens,
-		CacheReadTokens: usage.InputTokensDetails.CachedTokens,
-	}
-	if usage.InputTokens.Reported {
-		out.CacheWriteTokens = modelenvelope.Reported(usage.InputTokensDetails.CacheWriteTokens)
-	}
-	return modelenvelope.NormalizeUsage(out)
+	return modelenvelope.NormalizeUsage(modelenvelope.Usage{
+		InputTokens:      usage.InputTokens,
+		OutputTokens:     usage.OutputTokens,
+		ReasoningTokens:  usage.OutputTokensDetails.ReasoningTokens,
+		CacheReadTokens:  usage.InputTokensDetails.CachedTokens,
+		CacheWriteTokens: usage.InputTokensDetails.CacheWriteTokens,
+	})
 }
 
 func stopReasonFromResponse(response responsesResponse) modelenvelope.StopReason {

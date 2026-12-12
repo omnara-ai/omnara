@@ -114,7 +114,8 @@ SELECT f.id,f.org_id,f.project_id,root.agent_profile_id,f.agent_id,f.configured_
  f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens
 FROM finished f JOIN agents agent ON agent.project_id=f.project_id AND agent.id=f.agent_id
 JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
-WHERE num_nonnulls(f.input_tokens_total,f.output_tokens_total,f.provider_reported_cost_usd)>0
+WHERE num_nonnulls(f.input_tokens_total,f.uncached_input_tokens,f.cache_read_input_tokens,
+ f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens,f.provider_reported_cost_usd)>0
 )
 SELECT count(*)::bigint FROM finished;
 
@@ -159,6 +160,5 @@ SELECT r.id,r.org_id,r.project_id,root.agent_profile_id,r.agent_id,r.configured_
  r.cache_write_input_tokens,r.output_tokens_total,r.reasoning_output_tokens
 FROM recovered r JOIN agents agent ON agent.project_id=r.project_id AND agent.id=r.agent_id
 JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
-WHERE num_nonnulls(r.input_tokens_total,r.output_tokens_total,r.provider_reported_cost_usd)>0
 )
 SELECT count(*)::bigint FROM recovered;

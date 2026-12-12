@@ -189,9 +189,16 @@ describe('usageChartData', () => {
       },
     }
     expect(usageChartData(free, 'cost').emptyMessage).toBe('10 calls cost $0')
-    expect(usageChartData(unreported, 'tokens').emptyMessage).toBe('No usage')
     const idle = { ...unreported, totals: totals(0, 0, '0', 0) }
     expect(usageChartData(idle, 'cost').emptyMessage).toBe('No usage')
+  })
+
+  it('distinguishes calls with zero tokens to plot from no calls', () => {
+    const empty = timeseries([])
+    empty.totals = totals(0, 0, '0', 1)
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No tokens to plot')
+    empty.totals = totals(0, 0, '0', 0)
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No usage')
   })
 })
 

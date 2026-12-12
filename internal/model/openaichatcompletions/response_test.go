@@ -29,7 +29,7 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 		`{"role":"assistant","content":"done","tool_calls":[{"id":"call_1","type":"function",` +
 		`"function":{"name":"run_command","arguments":"{\"command\":\"cat a.txt\"}"}}]},` +
 		`"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":20,` +
-		`"prompt_tokens_details":{"cached_tokens":40},` +
+		`"prompt_tokens_details":{"cached_tokens":40,"cache_write_tokens":0},` +
 		`"completion_tokens_details":{"reasoning_tokens":5}}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-key" {
@@ -88,7 +88,7 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 	require.Equal(t, 60, resp.Usage.UncachedInputTokens.Count, "usage not normalized: %+v", resp.Usage)
 	require.Equal(t, 20, resp.Usage.OutputTokens.Count, "usage not normalized: %+v", resp.Usage)
 	require.Equal(t, 40, resp.Usage.CacheReadTokens.Count, "usage not normalized: %+v", resp.Usage)
-	require.Equal(t, 0, resp.Usage.CacheWriteTokens.Count, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, modelenvelope.Reported(0), resp.Usage.CacheWriteTokens)
 	require.Equal(t, 5, resp.Usage.ReasoningTokens.Count, "usage not normalized: %+v", resp.Usage)
 	replayItem := resp.ProviderReplay
 	if !json.Valid(replayItem) || !strings.Contains(string(replayItem), `"id":"call_1"`) {
@@ -613,9 +613,11 @@ func TestRespondTreatsLengthFinishAsSuccessfulMaxTokens(t *testing.T) {
 
 func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testing.T) {
 	usage := usageFromResponse(chatUsage{
-		PromptTokens:        modelenvelope.Reported(1000),
-		CompletionTokens:    modelenvelope.Reported(60),
-		PromptTokensDetails: chatTokenDetails{CachedTokens: modelenvelope.Reported(100), CacheWriteTokens: 800},
+		PromptTokens:     modelenvelope.Reported(1000),
+		CompletionTokens: modelenvelope.Reported(60),
+		PromptTokensDetails: chatTokenDetails{
+			CachedTokens: modelenvelope.Reported(100), CacheWriteTokens: modelenvelope.Reported(800),
+		},
 	})
 	if usage.InputTokens.Count != 1000 ||
 		usage.UncachedInputTokens.Count != 100 ||
@@ -632,20 +634,28 @@ func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testin
 	}
 
 	if got := usageFromResponse(chatUsage{
-		PromptTokens:        modelenvelope.Reported(10),
-		PromptTokensDetails: chatTokenDetails{CachedTokens: modelenvelope.Reported(2), CacheWriteTokens: 9},
+		PromptTokens: modelenvelope.Reported(10),
+		PromptTokensDetails: chatTokenDetails{
+			CachedTokens: modelenvelope.Reported(2), CacheWriteTokens: modelenvelope.Reported(9),
+		},
 	}); got != (model.Usage{InputTokens: modelenvelope.Reported(10)}) {
 		t.Fatalf("impossible cache-write distribution = %+v, want the total kept and the breakdown unknown", got)
 	}
 }
 
 func TestUsageFromResponseKeepsCountsWithoutTheirTotals(t *testing.T) {
+	misses := parseChatBody(t, `"usage":{"prompt_cache_miss_tokens":0}`).Usage
+	require.Equal(t, model.Usage{UncachedInputTokens: modelenvelope.Reported(0)}, misses)
+
 	got := usageFromResponse(chatUsage{
-		PromptTokensDetails:     chatTokenDetails{CachedTokens: modelenvelope.Reported(5)},
+		PromptTokensDetails: chatTokenDetails{
+			CachedTokens: modelenvelope.Reported(5), CacheWriteTokens: modelenvelope.Reported(2),
+		},
 		CompletionTokensDetails: chatTokenDetails{ReasoningTokens: modelenvelope.Reported(7)},
 	})
 	require.Equal(t, model.Usage{
-		CacheReadTokens: modelenvelope.Reported(5), ReasoningTokens: modelenvelope.Reported(7),
+		CacheReadTokens: modelenvelope.Reported(5), CacheWriteTokens: modelenvelope.Reported(2),
+		ReasoningTokens: modelenvelope.Reported(7),
 	}, got)
 }
 
@@ -686,16 +696,27 @@ func TestParseResponseRecordsOpenRouterServedProvider(t *testing.T) {
 
 func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		body string
+		name     string
+		body     string
+		uncached modelenvelope.ReportedCount
 	}{
 		{
 			name: "openai details",
 			body: `{"prompt_tokens":283,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":256}}`,
 		},
 		{
-			name: "deepseek",
-			body: `{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":256,"prompt_cache_miss_tokens":27}`,
+			name: "null writes",
+			body: `{"prompt_tokens":283,"completion_tokens":2,` +
+				`"prompt_tokens_details":{"cached_tokens":256,"cache_write_tokens":null}}`,
+		},
+		{
+			name:     "deepseek",
+			body:     `{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":256,"prompt_cache_miss_tokens":27}`,
+			uncached: modelenvelope.Reported(27),
+		},
+		{
+			name: "inconsistent deepseek misses",
+			body: `{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":256,"prompt_cache_miss_tokens":26}`,
 		},
 		{name: "moonshot", body: `{"prompt_tokens":283,"completion_tokens":2,"cached_tokens":256}`},
 	} {
@@ -703,9 +724,10 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 			var usage chatUsage
 			require.NoError(t, json.Unmarshal([]byte(tc.body), &usage), "decode usage")
 			got := usageFromResponse(usage)
-			if got.InputTokens.Count != 283 || got.CacheReadTokens.Count != 256 || got.UncachedInputTokens.Count != 27 {
-				t.Fatalf("usage = %+v, want 283 input with 256 cached", got)
-			}
+			require.Equal(t, model.Usage{
+				InputTokens: modelenvelope.Reported(283), CacheReadTokens: modelenvelope.Reported(256),
+				UncachedInputTokens: tc.uncached, OutputTokens: modelenvelope.Reported(2),
+			}, got)
 		})
 	}
 }

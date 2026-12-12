@@ -125,6 +125,8 @@ func TestChatCompletionsConsumeStreamEmitsDeltasAndParsesResponse(t *testing.T) 
 	require.Equal(t, 10, resp.Usage.InputTokens.Count, "unexpected usage: %+v", resp.Usage)
 	require.Equal(t, 5, resp.Usage.OutputTokens.Count, "unexpected usage: %+v", resp.Usage)
 	require.Equal(t, 2, resp.Usage.CacheReadTokens.Count, "unexpected usage: %+v", resp.Usage)
+	require.False(t, resp.Usage.CacheWriteTokens.Reported)
+	require.False(t, resp.Usage.UncachedInputTokens.Reported)
 	require.Equal(t, 1, resp.Usage.ReasoningTokens.Count, "unexpected usage: %+v", resp.Usage)
 	if resp.ProviderReportedCostUSD != "0.0000125" {
 		t.Fatalf("provider-reported cost = %q, want 0.0000125", resp.ProviderReportedCostUSD)

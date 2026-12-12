@@ -122,6 +122,24 @@ func TestChatUsageCountsThinkingFromTotalTokens(t *testing.T) {
 	}
 }
 
+func TestChatUsageDerivesMissingOutput(t *testing.T) {
+	for _, tc := range []struct {
+		usage             string
+		output, reasoning modelenvelope.ReportedCount
+	}{
+		{usage: `{"prompt_tokens":5000,"total_tokens":5000}`, output: modelenvelope.Reported(0)},
+		{usage: `{"prompt_tokens":5000,"total_tokens":4999}`},
+		{
+			usage:     `{"prompt_tokens":0,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":37}}`,
+			reasoning: modelenvelope.Reported(37),
+		},
+	} {
+		got := parseChatBody(t, `"usage":`+tc.usage).Usage
+		require.Equal(t, tc.output, got.OutputTokens, tc.usage)
+		require.Equal(t, tc.reasoning, got.ReasoningTokens, tc.usage)
+	}
+}
+
 func TestChatStreamReadsTierAndXAICostFromFinalChunk(t *testing.T) {
 	stream := chatCompletionsSSE(
 		`{"id":"chatcmpl_1","model":"grok-test","service_tier":"flex","choices":[{"index":0,"delta":{"content":"ok"}}]}`,
