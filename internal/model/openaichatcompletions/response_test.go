@@ -732,6 +732,51 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 	}
 }
 
+func TestUsageFromResponseChecksLegacyHitsAgainstPromptTotal(t *testing.T) {
+	placeholder := parseChatBody(t, `"usage":{"prompt_tokens":6650,"prompt_cache_hit_tokens":6400,`+
+		`"prompt_tokens_details":{"cached_tokens":0}}`).Usage
+	require.Equal(t, modelenvelope.Reported(6400), placeholder.CacheReadTokens)
+
+	allMisses := parseChatBody(t, `"usage":{"prompt_tokens":6,"prompt_cache_hit_tokens":4,`+
+		`"prompt_cache_miss_tokens":6,"prompt_tokens_details":{"cached_tokens":0}}`).Usage
+	require.Equal(t, modelenvelope.Reported(0), allMisses.CacheReadTokens)
+}
+
+func TestUsageFromResponseSplitsCacheWritesOutOfMisses(t *testing.T) {
+	got := parseChatBody(t, `"usage":{"prompt_cache_hit_tokens":4,"prompt_cache_miss_tokens":6,`+
+		`"prompt_tokens_details":{"cache_write_tokens":2},"total_tokens":13}`).Usage
+	require.Equal(t, model.Usage{
+		InputTokens: modelenvelope.Reported(10), OutputTokens: modelenvelope.Reported(3),
+		CacheReadTokens: modelenvelope.Reported(4), CacheWriteTokens: modelenvelope.Reported(2),
+		UncachedInputTokens: modelenvelope.Reported(4),
+	}, got)
+
+	partial := parseChatBody(t, `"usage":{"prompt_cache_miss_tokens":6,`+
+		`"prompt_tokens_details":{"cache_write_tokens":2}}`).Usage
+	require.Equal(t, model.Usage{
+		UncachedInputTokens: modelenvelope.Reported(4), CacheWriteTokens: modelenvelope.Reported(2),
+	}, partial)
+
+	allWrites := parseChatBody(t, `"usage":{"prompt_cache_hit_tokens":4,"prompt_cache_miss_tokens":6,`+
+		`"prompt_tokens_details":{"cache_write_tokens":6}}`).Usage
+	require.Equal(t, modelenvelope.Reported(0), allWrites.UncachedInputTokens)
+
+	invalid := parseChatBody(t, `"usage":{"prompt_cache_hit_tokens":4,"prompt_cache_miss_tokens":6,`+
+		`"prompt_tokens_details":{"cache_write_tokens":7}}`).Usage
+	require.Equal(t, model.Usage{InputTokens: modelenvelope.Reported(10)}, invalid)
+
+	invalidPartial := parseChatBody(t, `"usage":{"prompt_cache_miss_tokens":6,"completion_tokens":3,`+
+		`"prompt_tokens_details":{"cache_write_tokens":7}}`).Usage
+	require.Equal(t, model.Usage{OutputTokens: modelenvelope.Reported(3)}, invalidPartial)
+
+	conflict := parseChatBody(t, `"usage":{"prompt_cache_hit_tokens":4,"prompt_cache_miss_tokens":6,`+
+		`"prompt_tokens_details":{"cached_tokens":0}}`).Usage
+	require.Equal(t, model.Usage{CacheReadTokens: modelenvelope.Reported(0)}, conflict)
+
+	overflow := parseChatBody(t, `"usage":{"prompt_cache_hit_tokens":2147483647,"prompt_cache_miss_tokens":1}`).Usage
+	require.False(t, overflow.InputTokens.Reported)
+}
+
 func TestUsageFromResponseIgnoresMalformedCacheTelemetry(t *testing.T) {
 	for _, body := range []string{
 		`{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":"unknown","cached_tokens":{"n":1}}`,

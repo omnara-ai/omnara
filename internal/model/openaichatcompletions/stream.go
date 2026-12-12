@@ -195,6 +195,7 @@ type chatStreamAccumulator struct {
 	usage          chatUsage
 	cost           json.RawMessage
 	usageReceived  bool
+	earlyUsage     bool
 	completed      bool
 	streamErr      error
 }
@@ -208,7 +209,10 @@ func (a *chatStreamAccumulator) partialResponse(ctx context.Context) model.Respo
 		Usage:       a.usage,
 		Cost:        a.cost,
 	})
-	out.Usage.Incomplete = out.Usage != (model.Usage{}) && !a.hasCompleteTerminalOutcome()
+	out.Usage.Incomplete = out.Usage.HasReportedTokens() && (a.earlyUsage || !a.hasCompleteTerminalOutcome())
+	if a.earlyUsage && out.ID != "" && out.ProviderReportedCostUSD == "0" {
+		out.ProviderReportedCostUSD = ""
+	}
 	return out
 }
 
@@ -325,6 +329,7 @@ func (a *chatStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) e
 	if chunk.Usage != nil {
 		a.usage = *chunk.Usage
 		a.usageReceived = true
+		a.earlyUsage = a.protocol.client.compat().looksUpGenerationUsage
 	}
 	if chunk.Cost != nil {
 		a.cost = *chunk.Cost
@@ -360,6 +365,9 @@ func (a *chatStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) e
 		if err := a.handleChoice(ctx, choice); err != nil {
 			return err
 		}
+	}
+	if chunk.Usage != nil && a.earlyUsage && a.streamErr == nil && a.hasCompleteTerminalOutcome() {
+		a.earlyUsage = false
 	}
 	return nil
 }

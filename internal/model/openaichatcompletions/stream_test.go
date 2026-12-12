@@ -329,6 +329,52 @@ func TestChatCompletionsConsumeStreamKeepsFinalUsageWithoutDone(t *testing.T) {
 	require.False(t, resp.Usage.Incomplete, "finished stream usage = %+v, want final usage", resp.Usage)
 }
 
+func TestOpenRouterUsageFinalityWithoutDone(t *testing.T) {
+	const start = `{"id":"gen-1","choices":[{"index":0,"delta":{"content":"ok"}}],`
+	const early = start + `"usage":{"prompt_tokens":0,"completion_tokens":0}}`
+	const zero = start + `"usage":{"prompt_tokens":0,"completion_tokens":0,"cost":0}}`
+	const finish = `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`
+	const usage = `"usage":{"prompt_tokens":11,"completion_tokens":4,"cost":0}`
+	consume := func(frames ...string) model.Response {
+		t.Helper()
+		stream := chatCompletionsSSE(frames...)
+		resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
+		require.True(t, model.IsAmbiguousProviderOutcome(err))
+		require.Equal(t, "gen-1", resp.ID)
+		return resp
+	}
+
+	for _, first := range []string{early, zero} {
+		provisional := consume(first, finish)
+		require.True(t, provisional.Usage.InputTokens.Reported)
+		require.True(t, provisional.Usage.Incomplete)
+		require.Empty(t, provisional.ProviderReportedCostUSD)
+	}
+
+	for _, final := range []model.Response{
+		consume(zero, `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],`+usage+`}`),
+		consume(zero, finish, `{"choices":[],`+usage+`}`),
+	} {
+		require.Equal(t, 4, final.Usage.OutputTokens.Count)
+		require.False(t, final.Usage.Incomplete)
+		require.EqualValues(t, "0", final.ProviderReportedCostUSD)
+	}
+}
+
+func TestOpenRouterStreamErrorKeepsZeroUsageProvisional(t *testing.T) {
+	for _, failure := range []string{
+		`"error":{"code":502,"message":"Disconnected"}`,
+		`"choices":[{"index":0,"delta":{},"finish_reason":"error"}]`,
+	} {
+		stream := chatCompletionsSSE(`{"id":"gen-1","usage":{"prompt_tokens":0,"completion_tokens":0,"cost":0},` +
+			failure + `}`)
+		resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
+		require.Error(t, err)
+		require.True(t, resp.Usage.Incomplete)
+		require.Empty(t, resp.ProviderReportedCostUSD)
+	}
+}
+
 func TestChatCompletionsConsumeMalformedStreamClosesOpenBlock(t *testing.T) {
 	stream := chatCompletionsSSE(
 		`{"id":"chatcmpl_partial","model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial"}}]}`,
