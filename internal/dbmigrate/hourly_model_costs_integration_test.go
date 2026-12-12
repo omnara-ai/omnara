@@ -20,7 +20,8 @@ const (
 	queueModelCallCostsMigration = 85
 	hourlyModelCostsMigration    = 86
 	dropDailyModelCostsMigration = 88
-	dropQueueTriggerMigration    = 91
+	validateQueueFieldsMigration = 90
+	dropQueueTriggerMigration    = 92
 )
 
 const dailyModelCostsUpsert = `
@@ -276,6 +277,10 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropDailyModelCostsMigration))
 	require.Equal(t, []string{"true true"}, rows(`SELECT to_regclass('daily_model_costs') IS NULL,
        to_regclass('model_call_contexts_org_usage_created_idx') IS NOT NULL`))
+
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, validateQueueFieldsMigration))
+	require.Equal(t, []string{"true"}, rows(`SELECT convalidated FROM pg_constraint
+WHERE conrelid = 'pending_model_costs'::regclass AND conname = 'pending_model_costs_hour_and_revision'`))
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropQueueTriggerMigration))
 	require.Equal(t, beforeCleanup, rows(budgetUsage, ids.OrgID), "cleanup preserves budget spend and pending calls")
