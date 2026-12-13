@@ -293,9 +293,97 @@ func podMatchesSpec(actual, desired podObject) bool {
 		actualContainer.Image == desiredContainer.Image &&
 		reflect.DeepEqual(actualContainer.Command, desiredContainer.Command) &&
 		reflect.DeepEqual(actualContainer.EnvFrom, desiredContainer.EnvFrom) &&
-		reflect.DeepEqual(actualContainer.Resources.Requests, desiredContainer.Resources.Requests) &&
-		reflect.DeepEqual(actualContainer.Resources.Limits, desiredContainer.Resources.Limits) &&
+		resourceRequirementsEqual(actualContainer.Resources, desiredContainer.Resources) &&
 		reflect.DeepEqual(actualContainer.SecurityContext, desiredContainer.SecurityContext)
+}
+
+func resourceRequirementsEqual(actual, desired resourceRequirements) bool {
+	return stringQuantityMapEqual(actual.Requests, desired.Requests) &&
+		stringQuantityMapEqual(actual.Limits, desired.Limits)
+}
+
+func stringQuantityMapEqual(actual, desired map[string]string) bool {
+	if len(actual) != len(desired) {
+		return false
+	}
+	for key, desiredValue := range desired {
+		actualValue, ok := actual[key]
+		if !ok || !quantityEqual(key, actualValue, desiredValue) {
+			return false
+		}
+	}
+	return true
+}
+
+func quantityEqual(resource, a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) {
+		return true
+		switch resource {
+		case "cpu":
+			av, aerr := parseCPU(a)
+			bv, berr := parseCPU(b)
+			return aerr == nil && berr == nil && av == bv
+	case "memory":
+			av, aerr := parseMemory(a)
+			bv, berr := parseMemory(b)
+			return aerr == nil && berr == nil && av == bv
+		}
+	return false
+}
+
+// parseCPU parses the decimalSI CPU forms the API server returns
+// ("1000m", "1", "1.5") into millicores.
+func parseCPU(value string) (int64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, errors.New("empty cpu quantity")
+	}
+	if strings.HasSuffix(value, "m") {
+		var millis int64
+		if _, err := fmt.Sscanf(strings.TrimSuffix(value, "m"), "%d", &millis); err != nil {
+			return 0, fmt.Errorf("invalid cpu quantity %q", value)
+		}
+		return millis, nil
+	}
+	var cores float64
+	if _, err := fmt.Sscanf(value, "%f", &cores); err != nil {
+		return 0, fmt.Errorf("invalid cpu quantity %q", value)
+	}
+	return int64(cores * 1000), nil
+}
+
+// parseMemory parses binarySI/decimalSI memory forms the API server returns
+// ("1024Mi", "1Gi", "1073741824") into bytes.
+func parseMemory(value string) (int64, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, errors.New("empty memory quantity")
+	}
+	multipliers := []struct {
+		suffix string
+		factor int64
+	}{
+		{"Ki", 1024},
+		{"Mi", 1024 * 1024},
+		{"Gi", 1024 * 1024 * 1024},
+		{"k", 1000},
+		{"M", 1000 * 1000},
+		{"G", 1000 * 1000 * 1000},
+	}
+	for _, multiplier := range multipliers {
+		if strings.HasSuffix(value, multiplier.suffix) {
+			var amount float64
+			if _, err := fmt.Sscanf(strings.TrimSuffix(value, multiplier.suffix), "%f", &amount); err != nil {
+				return 0, fmt.Errorf("invalid memory quantity %q", value)
+			}
+			return int64(amount * float64(multiplier.factor)), nil
+		}
+	}
+	var bytes int64
+	if _, err := fmt.Sscanf(value, "%d", &bytes); err != nil {
+		return 0, fmt.Errorf("invalid memory quantity %q", value)
+	}
+	return bytes, nil
 }
 
 func boolPtrEqual(actual, desired *bool) bool {
