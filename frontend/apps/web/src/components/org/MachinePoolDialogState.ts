@@ -34,9 +34,6 @@ import {
   machinePoolProviderDefinitions,
 } from './machinePoolProviders'
 import {
-  machinePoolCreatableProviders,
-  machinePoolProviderLabel,
-  machinePoolProviders,
   scopedProviderConfig,
 } from './machinePoolProviderCatalog'
 import {
