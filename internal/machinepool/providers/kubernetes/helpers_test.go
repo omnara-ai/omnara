@@ -2,10 +2,12 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -58,12 +60,21 @@ func (f *fakeAPI) CreateSecret(_ context.Context, secret secretObject) error {
 		return apiError{StatusCode: http.StatusConflict}
 	}
 	f.secretCreates = append(f.secretCreates, secret)
-	// Emulate the API server: stringData is write-only and comes back as data.
+	// Emulate the API server: stringData is write-only and comes back as
+	// base64-encoded data.
 	stored := secret
-	stored.Data = secret.StringData
+	stored.Data = encodeSecretData(secret.StringData)
 	stored.StringData = nil
 	f.secrets[name] = stored
 	return nil
+}
+
+func encodeSecretData(data map[string]string) map[string]string {
+	encoded := make(map[string]string, len(data))
+	for key, value := range data {
+		encoded[key] = base64.StdEncoding.EncodeToString([]byte(value))
+	}
+	return encoded
 }
 
 func (f *fakeAPI) InspectSecret(_ context.Context, name string) (secretObject, bool, error) {
@@ -82,6 +93,7 @@ func (f *fakeAPI) PutSecretOwner(_ context.Context, secret secretObject, owner o
 	}
 	existing.Metadata.OwnerReferences = []ownerReference{owner}
 	existing.Metadata.ResourceVersion = secret.Metadata.ResourceVersion
+	existing.Data = secret.Data
 	f.secrets[name] = existing
 	return nil
 }
@@ -155,10 +167,10 @@ func (f *fakeAPI) ListPods(_ context.Context, _ string) ([]podObject, error) {
 
 func newTestProvider(api apiClient) *provider {
 	return &provider{
-		api:              api,
-		namespace:        "test-ns",
-		omnaraAPIURL:     "https://api.omnara.test/v1",
-		installerBaseURL: "https://api.omnara.test/v1",
+		api:           api,
+		namespace:     "test-ns",
+		omnaraAPIURL:  "https://api.omnara.test/v1",
+		startupWindow: 10 * time.Millisecond,
 	}
 }
 

@@ -2,7 +2,6 @@ package kubernetes
 
 import (
 	"encoding/json"
-	"fmt"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
@@ -66,6 +65,8 @@ func TestKubernetesProviderConfigValidation(t *testing.T) {
 		`{"api_base_url": "http://192.0.2.1:6443"}`:                           "must use https",
 		`{"api_base_url": "https://192.0.2.1:6443/api"}`:                      "must not include",
 		`{"api_base_url": "https://192.0.2.1:6443", "namespace": "Bad_Name"}`: "must be a DNS label",
+		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "Bad_Name"}`: "runtime class name",
+		`{"api_base_url": "https://192.0.2.1:6443", "kubeconfig": "x"}`:                    "decode kubernetes provider config",
 	} {
 		_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{
 			OmnaraAPIURL:      "https://api.omnara.test/v1",
@@ -75,34 +76,12 @@ func TestKubernetesProviderConfigValidation(t *testing.T) {
 	}
 }
 
-func TestKubernetesProviderDaemonAPIURL(t *testing.T) {
-	apiBase := "https://192.0.2.1:6443"
-	daemonURL := "http://omnara-api.omnara.svc:8080/api/v1"
-	for raw, want := range map[string]string{
-		fmt.Sprintf(`{"api_base_url": %q, "daemon_api_url": %q}`, apiBase, daemonURL): daemonURL,
-		fmt.Sprintf(`{"api_base_url": %q}`, apiBase):                                  "",
-	} {
-		var config providerConfig
-		require.NoError(t, json.Unmarshal(json.RawMessage(raw), &config))
-		parsed, err := parseProviderConfig(json.RawMessage(raw))
-		require.NoError(t, err)
-		require.Equal(t, want, parsed.DaemonAPIURL, "config %s", raw)
-	}
-	for _, raw := range []string{
-		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "notaurl"}`,
-		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "ftp://x/"}`,
-		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "http://10.0.0.5:8080/api/v1"}`,
-	} {
-		_, err := parseProviderConfig(json.RawMessage(raw))
-		require.Error(t, err, "config %s", raw)
-	}
-}
-
 func TestKubernetesProviderCredentialValidation(t *testing.T) {
 	for credential, message := range map[string]string{
 		``:                     "credentials are required",
 		`{`:                    "must be JSON",
 		`{"ca": "not-a-cert"}`: "must be a PEM certificate",
+		`{"ca": "not-a-cert", "token": "x", "kubeconfig": "x"}`: "must be JSON",
 	} {
 		raw := credential
 		_, err := newProvider(testProviderConfig("test-ns"), providers.RuntimeConfig{

@@ -2,10 +2,12 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -23,14 +25,11 @@ const (
 	containerName         = "machine"
 	secretNameSuffix      = "-env"
 	seccompRuntimeDefault = "RuntimeDefault"
+	defaultStartupWindow  = 90 * time.Second
+	podStartPollInterval  = 500 * time.Millisecond
 )
 
 var errNotThisMachine = errors.New("kubernetes resource does not belong to this machine")
-
-var (
-	podStartTimeout      = 20 * time.Second
-	podStartPollInterval = 1 * time.Second
-)
 
 var (
 	_ providers.Provider        = (*provider)(nil)
@@ -42,10 +41,9 @@ type provider struct {
 	namespace        string
 	runtimeClassName string
 	omnaraAPIURL     string
-	// installerBaseURL derives OMNARA_INSTALLER_URL. It stays on the public
-	// URL: the /install/omnarad.sh route is only served there (cluster-local
-	// Service address 404s). Only OMNARA_API_URL uses the daemon override.
-	installerBaseURL string
+	// startupWindow bounds how long provisioning watches a fresh Pod for
+	// scheduler or image-pull failures. Zero skips the watch (unit tests).
+	startupWindow time.Duration
 }
 
 type machineLimits struct {
@@ -71,7 +69,17 @@ func (*provider) PrepareProvisioning(
 	}, nil
 }
 
-func (*provider) ValidateMachineConfig(executionstore.MachineProvisioningConfig, map[string]string) error {
+var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func (*provider) ValidateMachineConfig(_ executionstore.MachineProvisioningConfig, machineEnv map[string]string) error {
+	for key := range machineEnv {
+		if !envNamePattern.MatchString(key) {
+			return fmt.Errorf(
+				"machine environment variable %q is not a valid Kubernetes environment variable name",
+				key,
+			)
+		}
+	}
 	return nil
 }
 
@@ -91,13 +99,10 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
-	env, err := providers.BuildManagedMachineEnv(p.installerBaseURL, machineToken, options.StartupScript, machineEnv)
+	env, err := providers.BuildManagedMachineEnv(p.omnaraAPIURL, machineToken, options.StartupScript, machineEnv)
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
-	// Daemon callbacks use the (possibly cluster-local) override; the
-	// installer download stays on the public URL it was derived from.
-	env["OMNARA_API_URL"] = p.omnaraAPIURL
 	env[providers.ManagedBootstrapScriptEnvVar] = providers.ManagedBootScriptPayload()
 	secretName := name + secretNameSuffix
 	result := providers.ProvisionMachineResult{ProviderResourceID: name}
@@ -135,11 +140,11 @@ func (p *provider) ensureSecret(
 		return nil
 	}
 	if !isConflict(err) {
-		return fmt.Errorf("create kubernetes secret %q: %w", secretName, err)
+		return fmt.Errorf("create kubernetes secret %q: %w", secretName, markPermanent(err))
 	}
 	existing, found, inspectErr := p.api.InspectSecret(ctx, secretName)
 	if inspectErr != nil {
-		return fmt.Errorf("inspect kubernetes secret %q: %w", secretName, inspectErr)
+		return fmt.Errorf("inspect kubernetes secret %q: %w", secretName, markPermanent(inspectErr))
 	}
 	if !found {
 		return fmt.Errorf("kubernetes secret %q conflicted but was not found", secretName)
@@ -147,7 +152,39 @@ func (p *provider) ensureSecret(
 	if !ownedBy(existing.Metadata.Labels, labels) {
 		return fmt.Errorf("%w: secret %s", errSecretNotMachine, secretName)
 	}
+	if !secretDataMatches(existing.Data, env) {
+		return fmt.Errorf(
+			"kubernetes secret %q already exists with different data: %w",
+			secretName,
+			providers.ErrPermanent,
+		)
+	}
 	return nil
+}
+
+func secretDataMatches(existing, env map[string]string) bool {
+	if len(existing) != len(env) {
+		return false
+	}
+	for key, value := range env {
+		if existing[key] != base64.StdEncoding.EncodeToString([]byte(value)) {
+			return false
+		}
+	}
+	return true
+}
+
+func markPermanent(err error) error {
+	if err == nil || errors.Is(err, providers.ErrPermanent) {
+		return err
+	}
+	if status, ok := providers.HTTPStatus(err); ok &&
+		status >= 400 && status < 500 &&
+		status != http.StatusRequestTimeout &&
+		status != http.StatusTooManyRequests {
+		return fmt.Errorf("%w: %w", err, providers.ErrPermanent)
+	}
+	return err
 }
 
 func (p *provider) ownSecret(
@@ -161,7 +198,7 @@ func (p *provider) ownSecret(
 	}
 	existing, found, err := p.api.InspectSecret(ctx, secretName)
 	if err != nil {
-		return fmt.Errorf("inspect kubernetes secret %q: %w", secretName, err)
+		return fmt.Errorf("inspect kubernetes secret %q: %w", secretName, markPermanent(err))
 	}
 	if !found {
 		return fmt.Errorf("kubernetes secret %q was not found after pod creation", secretName)
@@ -176,7 +213,7 @@ func (p *provider) ownSecret(
 	}
 	owner := ownerReference{APIVersion: "v1", Kind: "Pod", Name: existingPodName(secretName), UID: podUID}
 	if err := p.api.PutSecretOwner(ctx, existing, owner); err != nil {
-		return fmt.Errorf("adopt kubernetes secret %q: %w", secretName, err)
+		return fmt.Errorf("adopt kubernetes secret %q: %w", secretName, markPermanent(err))
 	}
 	return nil
 }
@@ -203,13 +240,6 @@ func (p *provider) resumeExistingPod(
 	if !ownedBy(existing.Metadata.Labels, labels) {
 		return fmt.Errorf("%w: pod %s", errNotThisMachine, name)
 	}
-	if got := limitsOf(existing); got != limits {
-		return fmt.Errorf(
-			"kubernetes pod %q does not have the machine's resource limits: %w",
-			name,
-			providers.ErrPermanent,
-		)
-	}
 	if !podMatchesSpec(existing, p.podObject(name, labels, secretName, limits.image, limits)) {
 		return fmt.Errorf(
 			"kubernetes pod %q does not have the machine's hardened pod spec: %w",
@@ -227,7 +257,10 @@ func (p *provider) resumeExistingPod(
 	case "Running":
 		return nil
 	case "Pending":
-		return pendingError(existing)
+		if err := pendingError(existing); err != nil {
+			return err
+		}
+		return p.waitForPodStart(ctx, name, labels)
 	case "Succeeded", "Failed":
 		if err := p.deleteOwnedPod(ctx, name, labels); err != nil {
 			return err
@@ -247,8 +280,8 @@ func (p *provider) resumeExistingPod(
 
 func podMatchesSpec(actual, desired podObject) bool {
 	if actual.Spec.RestartPolicy != desired.Spec.RestartPolicy ||
-		boolValue(actual.Spec.ShareProcessNamespace) != boolValue(desired.Spec.ShareProcessNamespace) ||
-		boolValue(actual.Spec.AutomountServiceAccountToken) != boolValue(desired.Spec.AutomountServiceAccountToken) ||
+		!boolPtrEqual(actual.Spec.ShareProcessNamespace, desired.Spec.ShareProcessNamespace) ||
+		!boolPtrEqual(actual.Spec.AutomountServiceAccountToken, desired.Spec.AutomountServiceAccountToken) ||
 		!reflect.DeepEqual(actual.Spec.SecurityContext, desired.Spec.SecurityContext) ||
 		!reflect.DeepEqual(actual.Spec.RuntimeClassName, desired.Spec.RuntimeClassName) ||
 		len(actual.Spec.Containers) != 1 || len(desired.Spec.Containers) != 1 {
@@ -260,11 +293,16 @@ func podMatchesSpec(actual, desired podObject) bool {
 		actualContainer.Image == desiredContainer.Image &&
 		reflect.DeepEqual(actualContainer.Command, desiredContainer.Command) &&
 		reflect.DeepEqual(actualContainer.EnvFrom, desiredContainer.EnvFrom) &&
+		reflect.DeepEqual(actualContainer.Resources.Requests, desiredContainer.Resources.Requests) &&
+		reflect.DeepEqual(actualContainer.Resources.Limits, desiredContainer.Resources.Limits) &&
 		reflect.DeepEqual(actualContainer.SecurityContext, desiredContainer.SecurityContext)
 }
 
-func boolValue(value *bool) bool {
-	return value != nil && *value
+func boolPtrEqual(actual, desired *bool) bool {
+	if actual == nil || desired == nil {
+		return actual == desired
+	}
+	return *actual == *desired
 }
 
 func (p *provider) podObject(
@@ -318,74 +356,6 @@ func limitsFor(machineProvisioning executionstore.MachineProvisioningConfig, ima
 		memoryBytes: int64(*machineProvisioning.MemoryMB) * 1024 * 1024,
 		image:       image,
 	}
-}
-
-func limitsOf(pod podObject) machineLimits {
-	limits := machineLimits{}
-	if len(pod.Spec.Containers) == 0 {
-		return limits
-	}
-	container := pod.Spec.Containers[0]
-	limits.image = container.Image
-	limits.cpuMillis, _ = parseCPU(container.Resources.Requests["cpu"])
-	limits.memoryBytes, _ = parseMemory(container.Resources.Requests["memory"])
-	return limits
-}
-
-// parseCPU parses the decimalSI/both CPU forms the API server returns
-// ("1000m", "1", "1.5") into millicores. Unknown or empty values parse as
-// zero, which never matches a positive provisioning request.
-func parseCPU(value string) (int64, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0, errors.New("empty cpu quantity")
-	}
-	if strings.HasSuffix(value, "m") {
-		var millis int64
-		if _, err := fmt.Sscanf(strings.TrimSuffix(value, "m"), "%d", &millis); err != nil {
-			return 0, fmt.Errorf("invalid cpu quantity %q", value)
-		}
-		return millis, nil
-	}
-	var cores float64
-	if _, err := fmt.Sscanf(value, "%f", &cores); err != nil {
-		return 0, fmt.Errorf("invalid cpu quantity %q", value)
-	}
-	return int64(cores * 1000), nil
-}
-
-// parseMemory parses the binarySI/decimalSI memory forms the API server
-// returns ("1024Mi", "1Gi", "1073741824") into bytes.
-func parseMemory(value string) (int64, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return 0, errors.New("empty memory quantity")
-	}
-	multipliers := []struct {
-		suffix string
-		factor int64
-	}{
-		{"Ki", 1024},
-		{"Mi", 1024 * 1024},
-		{"Gi", 1024 * 1024 * 1024},
-		{"k", 1000},
-		{"M", 1000 * 1000},
-		{"G", 1000 * 1000 * 1000},
-	}
-	for _, multiplier := range multipliers {
-		if strings.HasSuffix(value, multiplier.suffix) {
-			var amount float64
-			if _, err := fmt.Sscanf(strings.TrimSuffix(value, multiplier.suffix), "%f", &amount); err != nil {
-				return 0, fmt.Errorf("invalid memory quantity %q", value)
-			}
-			return int64(amount * float64(multiplier.factor)), nil
-		}
-	}
-	var bytes int64
-	if _, err := fmt.Sscanf(value, "%d", &bytes); err != nil {
-		return 0, fmt.Errorf("invalid memory quantity %q", value)
-	}
-	return bytes, nil
 }
 
 func cpuMillisString(millis int64) string {
@@ -505,7 +475,7 @@ func (p *provider) deleteOwnedSecret(ctx context.Context, secretName string, lab
 	if !ownedBy(existing.Metadata.Labels, labels) {
 		return fmt.Errorf("%w: secret %s", errSecretNotMachine, secretName)
 	}
-	return p.api.DeleteSecret(ctx, secretName)
+	return markPermanent(p.api.DeleteSecret(ctx, secretName))
 }
 
 func machineIdentity(installationID, machineID uuid.UUID) (string, map[string]string, error) {
@@ -545,12 +515,15 @@ func pendingError(pod podObject) error {
 	return err
 }
 
-// waitForPodStart waits briefly for the Pod to leave Pending so scheduler and
+// waitForPodStart waits for the Pod to leave Pending so scheduler and
 // image-pull failures are reported from the provisioning attempt instead of
-// leaving the machine in a silent transitional state. A Pod that is still
-// Pending after the grace period is left to runtime reconciliation.
+// leaving the machine in a silent transitional state.
 func (p *provider) waitForPodStart(ctx context.Context, name string, labels map[string]string) error {
-	deadline := time.Now().Add(podStartTimeout)
+	window := p.startupWindow
+	if window <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(window)
 	ticker := time.NewTicker(podStartPollInterval)
 	defer ticker.Stop()
 	for {
@@ -579,11 +552,19 @@ func (p *provider) waitForPodStart(ctx context.Context, name string, labels map[
 			}
 		}
 		if time.Now().After(deadline) {
-			return nil
+			return fmt.Errorf(
+				"kubernetes pod %q did not start within %s; check the image, scheduling, and cluster events",
+				name,
+				window,
+			)
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf(
+				"kubernetes pod %q did not start before the provisioning timeout: %w",
+				name,
+				ctx.Err(),
+			)
 		case <-ticker.C:
 		}
 	}

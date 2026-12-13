@@ -2,11 +2,14 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,35 +78,10 @@ func TestKubernetesProvisionCreatesPodWithSecretAndHardenedSpec(t *testing.T) {
 	require.Len(t, stored.Metadata.OwnerReferences, 1)
 	// The API server only returns data, never stringData: adopting the Secret
 	// must not wipe the machine environment.
-	require.Equal(t, "machine-token", stored.Data["OMNARA_MACHINE_TOKEN"])
-	require.Equal(t, "test", stored.Data["APP_ENV"])
+	require.Equal(t, "machine-token", decodeSecretValue(t, stored.Data["OMNARA_MACHINE_TOKEN"]))
+	require.Equal(t, "test", decodeSecretValue(t, stored.Data["APP_ENV"]))
 	require.Equal(t, "Pod", stored.Metadata.OwnerReferences[0].Kind)
 	require.Equal(t, "uid-"+name, stored.Metadata.OwnerReferences[0].UID)
-}
-
-func TestKubernetesProvisionKeepsInstallerPublicWithDaemonOverride(t *testing.T) {
-	api := newFakeAPI()
-	p := &provider{api: api, namespace: "test-ns",
-		omnaraAPIURL:     "http://api-trial.omnara.svc:8080/api/v1",
-		installerBaseURL: "https://api.omnara.test/v1",
-	}
-	installationID, machineID := uuid.New(), uuid.New()
-	_, err := p.ProvisionMachine(
-		context.Background(),
-		installationID,
-		machineID,
-		testMachineProvisioning(t, testImage, 2, 4096),
-		"machine-token",
-		map[string]string{"APP_ENV": "test"},
-		true,
-	)
-	require.NoError(t, err)
-	require.Len(t, api.secretCreates, 1)
-	secret := api.secretCreates[0]
-	// Daemon callbacks go cluster-local; the installer still downloads
-	// from the public URL (the internal Service 404s /install/omnarad.sh).
-	require.Equal(t, "http://api-trial.omnara.svc:8080/api/v1", secret.StringData["OMNARA_API_URL"])
-	require.Equal(t, "https://api.omnara.test/install/omnarad.sh", secret.StringData["OMNARA_INSTALLER_URL"])
 }
 
 func TestKubernetesProvisionSetsRuntimeClassName(t *testing.T) {
@@ -310,4 +288,112 @@ func TestKubernetesProvisionNeverAdoptsPodWithWeakenedSecurity(t *testing.T) {
 	_, err = provision(t, api, installationID, machineID)
 	require.ErrorIs(t, err, providers.ErrPermanent)
 	require.ErrorContains(t, err, "hardened pod spec")
+}
+
+func TestKubernetesProvisionNeverAdoptsPodWithDroppedLimitsOnly(t *testing.T) {
+	api := newFakeAPI()
+	api.losePodCreate = true
+	installationID, machineID := uuid.New(), uuid.New()
+	_, err := provision(t, api, installationID, machineID)
+	require.Error(t, err)
+
+	name, _, err := machineIdentity(installationID, machineID)
+	require.NoError(t, err)
+	weakened := api.pods[name]
+	weakened.Spec.Containers[0].Resources.Limits["cpu"] = "100m"
+	api.pods[name] = weakened
+
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorIs(t, err, providers.ErrPermanent)
+	require.ErrorContains(t, err, "hardened pod spec")
+}
+
+func TestKubernetesProvisionNeverAdoptsPodWithImplicitAutomount(t *testing.T) {
+	api := newFakeAPI()
+	api.losePodCreate = true
+	installationID, machineID := uuid.New(), uuid.New()
+	_, err := provision(t, api, installationID, machineID)
+	require.Error(t, err)
+
+	name, _, err := machineIdentity(installationID, machineID)
+	require.NoError(t, err)
+	weakened := api.pods[name]
+	weakened.Spec.AutomountServiceAccountToken = nil
+	api.pods[name] = weakened
+
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorIs(t, err, providers.ErrPermanent)
+	require.ErrorContains(t, err, "hardened pod spec")
+}
+
+func TestKubernetesValidateMachineConfigRejectsInvalidEnvNames(t *testing.T) {
+	p := newTestProvider(newFakeAPI())
+	require.NoError(t, p.ValidateMachineConfig(
+		executionstore.MachineProvisioningConfig{}, map[string]string{"GOOD_NAME": "1"},
+	))
+	err := p.ValidateMachineConfig(executionstore.MachineProvisioningConfig{}, map[string]string{"BAD.NAME": "1"})
+	require.ErrorContains(t, err, "BAD.NAME")
+}
+
+func TestKubernetesSecretConflictWithDifferentDataFails(t *testing.T) {
+	api := newFakeAPI()
+	p := newTestProvider(api)
+	labels := map[string]string{installationLabel: "inst_1", machineLabel: "mch_1"}
+	require.NoError(t, p.ensureSecret(context.Background(), "machine-env", labels, map[string]string{"A": "1"}))
+	err := p.ensureSecret(context.Background(), "machine-env", labels, map[string]string{"A": "2"})
+	require.ErrorIs(t, err, providers.ErrPermanent)
+	require.ErrorContains(t, err, "different data")
+}
+
+func TestKubernetesSecretCreatePermissionIsPermanent(t *testing.T) {
+	api := newFakeAPI()
+	api.createSecretErr = transportStatusError(http.StatusForbidden, "forbidden")
+	_, err := provision(t, api, uuid.New(), uuid.New())
+	require.ErrorIs(t, err, providers.ErrPermanent)
+}
+
+func TestKubernetesWaitForPodStartReturnsWhenRunning(t *testing.T) {
+	api := newFakeAPI()
+	p := newTestProvider(api)
+	p.startupWindow = time.Second
+	name, labels, secretName := pendingPodWith(t, api, p, uuid.New(), uuid.New())
+	pod := api.pods[name]
+	pod.Status = podStatus{Phase: "Running"}
+	api.pods[name] = pod
+	require.NoError(t, p.waitForPodStart(context.Background(), name, labels))
+	require.NotEmpty(t, secretName)
+}
+
+func TestKubernetesWaitForPodStartReportsPendingTimeout(t *testing.T) {
+	api := newFakeAPI()
+	p := newTestProvider(api)
+	p.startupWindow = 10 * time.Millisecond
+	name, labels, _ := pendingPodWith(t, api, p, uuid.New(), uuid.New())
+	err := p.waitForPodStart(context.Background(), name, labels)
+	require.ErrorContains(t, err, "did not start")
+}
+
+func pendingPodWith(
+	t *testing.T, api *fakeAPI, p *provider, installationID, machineID uuid.UUID,
+) (string, map[string]string, string) {
+	t.Helper()
+	name, labels, err := machineIdentity(installationID, machineID)
+	require.NoError(t, err)
+	secretName := name + secretNameSuffix
+	api.secrets[secretName] = secretObject{
+		Metadata: objectMeta{Name: secretName, Labels: labels},
+		Data:     encodeSecretData(map[string]string{"OMNARA_MACHINE_TOKEN": "machine-token"}),
+	}
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+	pod := p.podObject(name, labels, secretName, testImage, limits)
+	pod.Metadata.UID = "uid-" + name
+	api.pods[name] = pod
+	return name, labels, secretName
+}
+
+func decodeSecretValue(t *testing.T, value string) string {
+	t.Helper()
+	decoded, err := base64.StdEncoding.DecodeString(value)
+	require.NoError(t, err)
+	return string(decoded)
 }
