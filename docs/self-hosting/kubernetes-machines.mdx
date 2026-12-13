@@ -12,7 +12,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 
 ## Requirements
 
-- Kubernetes 1.29 or newer is recommended. The provider uses namespaced Pods and Secrets, `shareProcessNamespace`, `RuntimeDefault` seccomp, and projected ServiceAccount tokens; older clusters may work but are not tested.
+- Kubernetes 1.29 or newer is recommended. The provider uses namespaced Pods and Secrets, `shareProcessNamespace`, and `RuntimeDefault` seccomp; machine Pods do not mount a ServiceAccount token. Older clusters may work but are not tested.
 - If you rely on the NetworkPolicy examples below for isolation, use a CNI that enforces NetworkPolicy (for example Calico or Cilium). Flannel does not enforce it.
 
 ## Set up a Kubernetes pool
@@ -93,9 +93,76 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 
     - `api_base_url`: the API server's HTTPS address, such as `https://192.0.2.1:6443` — a bare host, never a kubeconfig file. Cloud kubeconfigs (EKS, GKE) sign in through `exec` plugins that would run commands on Omnara's servers, so they are not accepted.
     - credential secret: the JSON from the previous step, in an organization-owned secret. Never use in-cluster credentials: every organization on the deployment would share Omnara's own cluster access.
-    - optional `namespace` (default `default`) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
-    - optional `daemon_api_url`: overrides the Omnara API URL baked into the machine environment (daemon callbacks only — the installer still downloads from the public URL). Only needed when machines cannot reach the public API URL, e.g. a cluster without hairpin access: point it at a cluster-local address such as `http://omnara-api.omnara.svc:8080/api/v1`. Plain `http` is accepted for `*.svc` / `*.svc.cluster.local` hosts.
+    - optional `namespace` (default `default`; use a dedicated namespace such as `omnara-machines`) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
     - `allowed_images` and the machine `image`, as with the other providers.
+  </Step>
+
+  <Step title="Block metadata and cluster access">
+    Machines can reach your network, including the cloud metadata service and other workloads in the cluster. On a cluster that only runs Omnara machines, block both with NetworkPolicy. Blocking metadata is straightforward:
+
+    ```yaml
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: block-metadata
+      namespace: omnara-machines
+    spec:
+      podSelector: {}
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except: [169.254.169.254/32]
+    ```
+
+    To also block other cluster workloads while allowing DNS and the public Omnara API, allow only DNS and non-private destinations. Adjust the private CIDRs for your cluster and keep the Omnara API address reachable:
+
+    ```yaml
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: machines-egress
+      namespace: omnara-machines
+    spec:
+      podSelector: {}
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+          ports:
+            - {protocol: UDP, port: 53}
+            - {protocol: TCP, port: 53}
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except:
+                  - 10.0.0.0/8
+                  - 172.16.0.0/12
+                  - 192.168.0.0/16
+                  - 169.254.169.254/32
+    ```
+
+    The second policy also blocks a private Omnara API; if Omnara is not reachable over the public internet, add its address to the allowed egress. These policies only work on a CNI that enforces NetworkPolicy; Flannel does not.
+  </Step>
+
+  <Step title="Cap disk and processes">
+    Disk is shared with the node. Cap it with a namespace `LimitRange`, and set a Pod PID limit on the nodes (`podPidsLimit`). `kubectl drain` needs `--force` for machine Pods, and namespaces that enforce the `restricted` Pod Security profile reject them.
+
+    ```yaml
+    apiVersion: v1
+    kind: LimitRange
+    metadata:
+      name: machine-ephemeral-storage
+      namespace: omnara-machines
+    spec:
+      limits:
+        - type: Container
+          defaultRequest: {ephemeral-storage: 1Gi}
+          default: {ephemeral-storage: 10Gi}
+    ```
   </Step>
 </Steps>
 
@@ -105,65 +172,5 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 - **Environment lives in a Secret.** The machine's environment — including the daemon token and the org's secret values, which Pod readers must not see — goes into a per-machine Secret loaded with `envFrom`. The Pod owns the Secret, so deleting the Pod deletes it.
 - **Hardened Pod spec.** Every machine Pod runs with `shareProcessNamespace: true` (so the pause container, not `omnarad`, stays PID 1 and reaps orphans), `automountServiceAccountToken: false`, `NET_RAW` dropped, a `RuntimeDefault` seccomp profile, `restartPolicy: Never`, and CPU and memory requests equal to limits.
 - **Unschedulable or unpullable images surface clearly.** A Pod stuck without nodes or failing to pull its image reports the scheduler or image reason instead of hanging silently. If the API server itself can't be reached, the machine is never reported as gone.
-- **Machines share your nodes.** A machine can fill a node's disk and every machine on it feels it. Cap disk with a namespace `LimitRange`, and set a Pod PID limit on the nodes (`podPidsLimit`). `kubectl drain` needs `--force` for machine Pods, and namespaces that enforce the `restricted` Pod Security profile reject them.
-- **Machines can reach your network,** including the cloud metadata service and other workloads in the cluster. On a cluster that only runs Omnara machines, block both with NetworkPolicy. Blocking metadata is straightforward:
-
-  ```yaml
-  apiVersion: networking.k8s.io/v1
-  kind: NetworkPolicy
-  metadata:
-    name: block-metadata
-    namespace: omnara-machines
-  spec:
-    podSelector: {}
-    policyTypes: [Egress]
-    egress:
-      - to:
-          - ipBlock:
-              cidr: 0.0.0.0/0
-              except: [169.254.169.254/32]
-  ```
-
-  To also block other cluster workloads while allowing DNS and the public Omnara API, allow only DNS and non-private destinations. Adjust the private CIDRs for your cluster and keep the Omnara API address reachable:
-
-  ```yaml
-  apiVersion: networking.k8s.io/v1
-  kind: NetworkPolicy
-  metadata:
-    name: machines-egress
-    namespace: omnara-machines
-  spec:
-    podSelector: {}
-    policyTypes: [Egress]
-    egress:
-      - to:
-          - namespaceSelector:
-              matchLabels:
-                kubernetes.io/metadata.name: kube-system
-        ports:
-          - {protocol: UDP, port: 53}
-          - {protocol: TCP, port: 53}
-      - to:
-          - ipBlock:
-              cidr: 0.0.0.0/0
-              except:
-                - 10.0.0.0/8
-                - 172.16.0.0/12
-                - 192.168.0.0/16
-                - 169.254.169.254/32
-  ```
-
-  The second policy also blocks a private Omnara API; if Omnara is not reachable over the public internet, add its address to the allowed egress. Disk is shared too: cap it with a namespace `LimitRange`, for example:
-
-  ```yaml
-  apiVersion: v1
-  kind: LimitRange
-  metadata:
-    name: machine-ephemeral-storage
-    namespace: omnara-machines
-  spec:
-    limits:
-      - type: Container
-        defaultRequest: {ephemeral-storage: 1Gi}
-        default: {ephemeral-storage: 10Gi}
-  ```
+- **Machines share your nodes.** A machine can fill a node's disk and every machine on it feels it. The setup steps above cover the namespace `LimitRange`, the node `podPidsLimit`, `kubectl drain --force`, and the `restricted` Pod Security profile.
+- **Machines can reach your network,** including the cloud metadata service and other workloads in the cluster. Use the NetworkPolicy examples in the setup steps, and only rely on them with a CNI that enforces NetworkPolicy.
