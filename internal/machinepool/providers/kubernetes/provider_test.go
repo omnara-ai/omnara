@@ -357,11 +357,11 @@ func TestKubernetesPodSpecAcceptsCanonicalQuantities(t *testing.T) {
 	labels := map[string]string{installationLabel: "inst_1", machineLabel: "mch_1"}
 	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
 	desired := p.podObject("machine", labels, "machine-env", testImage, limits)
-	actual := desired
+	actual := p.podObject("machine", labels, "machine-env", testImage, limits)
 	actual.Spec.Containers[0].Resources.Requests = map[string]string{"cpu": "2", "memory": "4Gi"}
 	actual.Spec.Containers[0].Resources.Limits = map[string]string{"cpu": "2", "memory": "4Gi"}
 	require.True(t, podMatchesSpec(actual, desired))
-	actual.Spec.Containers[0].Resources.Limits["cpu"] = "100m"
+	actual.Spec.Containers[0].Resources.Limits = map[string]string{"cpu": "100m", "memory": "4Gi"}
 	require.False(t, podMatchesSpec(actual, desired))
 }
 
