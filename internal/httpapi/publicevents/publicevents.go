@@ -25,8 +25,6 @@ func publicID(kind publicid.Kind, id uuid.UUID) (string, error) {
 	return encoded, nil
 }
 
-// The generated From methods reparse JSON to add a discriminator we already set.
-// The typed helpers below keep each union's allowed variants checked at compile time.
 func setVariant(dst json.Unmarshaler, variant any) error {
 	raw, err := json.Marshal(variant)
 	if err != nil {
