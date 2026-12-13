@@ -15,7 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
-const defaultNamespace = "default"
+const defaultNamespace = "omnara-machines"
 
 var (
 	namespacePattern    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)

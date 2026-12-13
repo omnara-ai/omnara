@@ -153,13 +153,21 @@ func (p *provider) ensureSecret(
 		return fmt.Errorf("%w: secret %s", errSecretNotMachine, secretName)
 	}
 	if !secretDataMatches(existing.Data, env) {
-		return fmt.Errorf(
-			"kubernetes secret %q already exists with different data: %w",
-			secretName,
-			providers.ErrPermanent,
-		)
+		existing.Data = encodeSecretMap(env)
+		existing.StringData = nil
+		if err := p.api.UpdateSecret(ctx, existing); err != nil {
+			return fmt.Errorf("update kubernetes secret %q: %w", secretName, markPermanent(err))
+		}
 	}
 	return nil
+}
+
+func encodeSecretMap(data map[string]string) map[string]string {
+	encoded := make(map[string]string, len(data))
+	for key, value := range data {
+		encoded[key] = base64.StdEncoding.EncodeToString([]byte(value))
+	}
+	return encoded
 }
 
 func secretDataMatches(existing, env map[string]string) bool {
@@ -303,9 +311,6 @@ func resourceRequirementsEqual(actual, desired resourceRequirements) bool {
 }
 
 func stringQuantityMapEqual(actual, desired map[string]string) bool {
-	if len(actual) != len(desired) {
-		return false
-	}
 	for key, desiredValue := range desired {
 		actualValue, ok := actual[key]
 		if !ok || !quantityEqual(key, actualValue, desiredValue) {

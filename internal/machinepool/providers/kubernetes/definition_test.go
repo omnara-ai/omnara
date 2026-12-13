@@ -56,7 +56,7 @@ func TestKubernetesProviderDefaultsNamespace(t *testing.T) {
 		ProviderAuthToken: testCredential(t),
 	})
 	require.NoError(t, err)
-	require.Equal(t, "default", machineProvider.namespace)
+	require.Equal(t, "omnara-machines", machineProvider.namespace)
 }
 
 func TestKubernetesProviderConfigValidation(t *testing.T) {

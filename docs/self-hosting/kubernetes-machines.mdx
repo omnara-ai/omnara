@@ -93,7 +93,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 
     - `api_base_url`: the API server's HTTPS address, such as `https://192.0.2.1:6443` — a bare host, never a kubeconfig file. Cloud kubeconfigs (EKS, GKE) sign in through `exec` plugins that would run commands on Omnara's servers, so they are not accepted.
     - credential secret: the JSON from the previous step, in an organization-owned secret. Never use in-cluster credentials: every organization on the deployment would share Omnara's own cluster access.
-    - optional `namespace` (default `default`; use a dedicated namespace such as `omnara-machines`) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
+    - optional `namespace` (default `omnara-machines`; create it with least-privilege RBAC) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
     - `allowed_images` and the machine `image`, as with the other providers.
   </Step>
 

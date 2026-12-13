@@ -34,44 +34,31 @@ import {
   machinePoolProviderDefinitions,
 } from './machinePoolProviders'
 import {
+  machinePoolCreatableProviders,
+  machinePoolProviderLabel,
+  machinePoolProviders,
+  scopedProviderConfig,
+} from './machinePoolProviderCatalog'
+import {
   aggregateFitsInt32,
   memoryAggregateFitsInt32,
   nonNegativeInt32,
   positiveInt32,
 } from './machinePoolValidation'
 
-export const machinePoolProviders = Object.entries(machinePoolProviderDefinitions)
-  .map(([value, definition]) => ({ value, label: definition.label }))
-  .sort((a, b) => a.label.localeCompare(b.label))
-
-export function machinePoolCreatableProviders(
-  dockerPoolsEnabled: boolean,
-  kubernetesPoolsEnabled = false,
-) {
-  return machinePoolProviders.filter(
-    (option) =>
-      (dockerPoolsEnabled || option.value !== 'docker') &&
-      (kubernetesPoolsEnabled || option.value !== 'kubernetes'),
-  )
-}
-
-function scopedProviderConfig(
-  values: MachinePoolFormValues,
-  saved?: MachinePool['provider_config'],
-) {
-  const scope = machinePoolProviderDefinitions[values.provider].scope
-  return scope ? { ...saved, [scope.key]: values.providerScope.trim() } : undefined
-}
-
-export function machinePoolProviderLabel(provider: string) {
-  return machinePoolProviders.find((option) => option.value === provider)?.label ?? provider
-}
+export {
+  machinePoolCreatableProviders,
+  machinePoolProviderLabel,
+  machinePoolProviders,
+} from './machinePoolProviderCatalog'
 
 export interface MachinePoolFormValues {
   name: string
   description: string
   provider: MachinePoolProvider
   providerScope: string
+  providerNamespace: string
+  providerRuntimeClass: string
   image: string
   location: string
   startupScript: string
@@ -107,6 +94,8 @@ export const machinePoolFormDefaults: MachinePoolFormValues = {
   description: '',
   provider: 'blaxel',
   providerScope: '',
+  providerNamespace: '',
+  providerRuntimeClass: '',
   image: '',
   location: machinePoolProviderDefinitions.blaxel.location?.defaultValue ?? '',
   startupScript: '',
@@ -153,6 +142,8 @@ export function machinePoolFormAfterProviderChange(
     ...values,
     provider,
     providerScope: '',
+    providerNamespace: '',
+    providerRuntimeClass: '',
     image: '',
     location: nextDefinition.location?.defaultValue ?? '',
     cpu:
@@ -294,6 +285,14 @@ export function machinePoolFormFromPool(pool: MachinePool): MachinePoolFormValue
     providerScope:
       (definition.scope
         ? providerOptionStrings(pool.provider_config)[definition.scope.key]
+        : undefined) ?? '',
+    providerNamespace:
+      (definition.namespace
+        ? providerOptionStrings(pool.provider_config)[definition.namespace.key]
+        : undefined) ?? '',
+    providerRuntimeClass:
+      (definition.runtimeClassName
+        ? providerOptionStrings(pool.provider_config)[definition.runtimeClassName.key]
         : undefined) ?? '',
     image: options[definition.resource.key] ?? '',
     location: definition.location ? (options[definition.location.key] ?? '') : '',

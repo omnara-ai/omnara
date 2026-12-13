@@ -335,14 +335,16 @@ func TestKubernetesValidateMachineConfigRejectsInvalidEnvNames(t *testing.T) {
 	require.ErrorContains(t, err, "BAD.NAME")
 }
 
-func TestKubernetesSecretConflictWithDifferentDataFails(t *testing.T) {
+func TestKubernetesSecretConflictWithDifferentDataUpdates(t *testing.T) {
 	api := newFakeAPI()
 	p := newTestProvider(api)
 	labels := map[string]string{installationLabel: "inst_1", machineLabel: "mch_1"}
 	require.NoError(t, p.ensureSecret(context.Background(), "machine-env", labels, map[string]string{"A": "1"}))
-	err := p.ensureSecret(context.Background(), "machine-env", labels, map[string]string{"A": "2"})
-	require.ErrorIs(t, err, providers.ErrPermanent)
-	require.ErrorContains(t, err, "different data")
+	require.NoError(t, p.ensureSecret(context.Background(), "machine-env", labels, map[string]string{"A": "2"}))
+	secret, found, err := api.InspectSecret(context.Background(), "machine-env")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "2", decodeSecretValue(t, secret.Data["A"]))
 }
 
 func TestKubernetesSecretCreatePermissionIsPermanent(t *testing.T) {
@@ -358,10 +360,16 @@ func TestKubernetesPodSpecAcceptsCanonicalQuantities(t *testing.T) {
 	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
 	desired := p.podObject("machine", labels, "machine-env", testImage, limits)
 	actual := p.podObject("machine", labels, "machine-env", testImage, limits)
-	actual.Spec.Containers[0].Resources.Requests = map[string]string{"cpu": "2", "memory": "4Gi"}
-	actual.Spec.Containers[0].Resources.Limits = map[string]string{"cpu": "2", "memory": "4Gi"}
+	actual.Spec.Containers[0].Resources.Requests = map[string]string{
+		"cpu": "2", "memory": "4Gi", "ephemeral-storage": "1Gi",
+	}
+	actual.Spec.Containers[0].Resources.Limits = map[string]string{
+		"cpu": "2", "memory": "4Gi", "ephemeral-storage": "10Gi",
+	}
 	require.True(t, podMatchesSpec(actual, desired))
-	actual.Spec.Containers[0].Resources.Limits = map[string]string{"cpu": "100m", "memory": "4Gi"}
+	actual.Spec.Containers[0].Resources.Limits = map[string]string{
+		"cpu": "100m", "memory": "4Gi", "ephemeral-storage": "10Gi",
+	}
 	require.False(t, podMatchesSpec(actual, desired))
 }
 

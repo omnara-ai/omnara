@@ -77,6 +77,19 @@ func encodeSecretData(data map[string]string) map[string]string {
 	return encoded
 }
 
+func (f *fakeAPI) UpdateSecret(_ context.Context, secret secretObject) error {
+	if f.putSecretErr != nil {
+		return f.putSecretErr
+	}
+	name := secret.Metadata.Name
+	if _, found := f.secrets[name]; !found {
+		return apiError{StatusCode: http.StatusNotFound}
+	}
+	secret.StringData = nil
+	f.secrets[name] = secret
+	return nil
+}
+
 func (f *fakeAPI) InspectSecret(_ context.Context, name string) (secretObject, bool, error) {
 	secret, found := f.secrets[name]
 	return secret, found, nil

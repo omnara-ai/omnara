@@ -19,6 +19,7 @@ import (
 type apiClient interface {
 	CheckConnection(context.Context) error
 	CreateSecret(context.Context, secretObject) error
+	UpdateSecret(context.Context, secretObject) error
 	InspectSecret(context.Context, string) (secretObject, bool, error)
 	PutSecretOwner(context.Context, secretObject, ownerReference) error
 	DeleteSecret(context.Context, string) error
@@ -164,6 +165,10 @@ func (c *restClient) CheckConnection(ctx context.Context) error {
 
 func (c *restClient) CreateSecret(ctx context.Context, secret secretObject) error {
 	return c.do(ctx, http.MethodPost, c.namespacePath("/secrets"), nil, secret, nil)
+}
+
+func (c *restClient) UpdateSecret(ctx context.Context, secret secretObject) error {
+	return c.do(ctx, http.MethodPut, c.namespacePath("/secrets/"+url.PathEscape(secret.Metadata.Name)), nil, secret, nil)
 }
 
 func (c *restClient) InspectSecret(ctx context.Context, name string) (secretObject, bool, error) {
