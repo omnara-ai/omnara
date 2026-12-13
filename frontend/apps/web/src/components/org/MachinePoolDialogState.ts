@@ -27,15 +27,13 @@ import {
 } from '@/lib/machine-memory'
 import { providerOptionStrings } from '@/lib/provider-options'
 
+import { scopedProviderConfig } from './machinePoolProviderCatalog'
 import {
   isMachinePoolProvider,
   machinePoolCoreProviderOptions,
   type MachinePoolProvider,
   machinePoolProviderDefinitions,
 } from './machinePoolProviders'
-import {
-  scopedProviderConfig,
-} from './machinePoolProviderCatalog'
 import {
   aggregateFitsInt32,
   memoryAggregateFitsInt32,
