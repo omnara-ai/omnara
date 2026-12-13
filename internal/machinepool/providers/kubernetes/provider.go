@@ -318,16 +318,17 @@ func stringQuantityMapEqual(actual, desired map[string]string) bool {
 func quantityEqual(resource, a, b string) bool {
 	if strings.TrimSpace(a) == strings.TrimSpace(b) {
 		return true
-		switch resource {
-		case "cpu":
-			av, aerr := parseCPU(a)
-			bv, berr := parseCPU(b)
-			return aerr == nil && berr == nil && av == bv
+	}
+	switch resource {
+	case "cpu":
+		av, aerr := parseCPU(a)
+		bv, berr := parseCPU(b)
+		return aerr == nil && berr == nil && av == bv
 	case "memory":
-			av, aerr := parseMemory(a)
-			bv, berr := parseMemory(b)
-			return aerr == nil && berr == nil && av == bv
-		}
+		av, aerr := parseMemory(a)
+		bv, berr := parseMemory(b)
+		return aerr == nil && berr == nil && av == bv
+	}
 	return false
 }
 
