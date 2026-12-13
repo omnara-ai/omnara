@@ -62,11 +62,11 @@ func TestKubernetesProviderDefaultsNamespace(t *testing.T) {
 func TestKubernetesProviderConfigValidation(t *testing.T) {
 	for raw, message := range map[string]string{
 		`{}`: "requires api_base_url",
-		`{"api_base_url": "http://192.0.2.1:6443"}`:                           "must use https",
-		`{"api_base_url": "https://192.0.2.1:6443/api"}`:                      "must not include",
-		`{"api_base_url": "https://192.0.2.1:6443", "namespace": "Bad_Name"}`: "must be a DNS label",
+		`{"api_base_url": "http://192.0.2.1:6443"}`:                                    "must use https",
+		`{"api_base_url": "https://192.0.2.1:6443/api"}`:                               "must not include",
+		`{"api_base_url": "https://192.0.2.1:6443", "namespace": "Bad_Name"}`:          "must be a DNS label",
 		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "Bad_Name"}`: "runtime class name",
-		`{"api_base_url": "https://192.0.2.1:6443", "kubeconfig": "x"}`:                    "decode kubernetes provider config",
+		`{"api_base_url": "https://192.0.2.1:6443", "kubeconfig": "x"}`:                "decode kubernetes provider config",
 	} {
 		_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{
 			OmnaraAPIURL:      "https://api.omnara.test/v1",
