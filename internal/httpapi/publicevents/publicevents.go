@@ -25,6 +25,42 @@ func publicID(kind publicid.Kind, id uuid.UUID) (string, error) {
 	return encoded, nil
 }
 
+// The generated From methods reparse JSON to add a discriminator we already set.
+// The typed helpers below keep each union's allowed variants checked at compile time.
+func setVariant(dst json.Unmarshaler, variant any) error {
+	raw, err := json.Marshal(variant)
+	if err != nil {
+		return err
+	}
+	return dst.UnmarshalJSON(raw)
+}
+
+func encodeEvent[T openapi.AgentInputEvent | openapi.ModelOutputEvent |
+	openapi.ToolResultEvent | openapi.ContextCheckpointEvent](v T) (openapi.AgentEvent, error) {
+	var event openapi.AgentEvent
+	err := setVariant(&event, v)
+	return event, err
+}
+
+func setInputBlock[T openapi.TextContentBlock | openapi.MediaRefContentBlock](
+	dst *openapi.AgentInputContentBlock, v T,
+) error {
+	return setVariant(dst, v)
+}
+
+func setOutputBlock[T openapi.TextContentBlock | openapi.MediaRefContentBlock |
+	openapi.ReasoningContentBlock | openapi.ModelToolCallContentBlock | openapi.ErrorContentBlock](
+	dst *openapi.ModelOutputContentBlock, v T,
+) error {
+	return setVariant(dst, v)
+}
+
+func setResultBlock[T openapi.TextContentBlock | openapi.MediaRefContentBlock | openapi.StructuredDataContentBlock](
+	dst *openapi.ToolResultContentBlock, v T,
+) error {
+	return setVariant(dst, v)
+}
+
 func EventFromReadRecord(record executionstore.AgentEventReadRecord) (openapi.AgentEvent, error) {
 	id, err := publicID(publicid.KindAgentEvent, record.ID)
 	if err != nil {
@@ -72,6 +108,7 @@ func publicContextCheckpointEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.ContextCheckpointEvent{
+		EventKind:                      openapi.ContextCheckpointEventEventKindContextCheckpoint,
 		AgentProfileId:                 agent.profileID,
 		ParentAgentId:                  agent.parentID,
 		RootAgentId:                    agent.rootID,
@@ -88,11 +125,7 @@ func publicContextCheckpointEvent(
 		Summary:                        record.CheckpointSummary,
 		CreatedAt:                      record.CreatedAt,
 	}
-	var response openapi.AgentEvent
-	if err := response.FromContextCheckpointEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func publicAgentInputEvent(
@@ -113,6 +146,7 @@ func publicAgentInputEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.AgentInputEvent{
+		EventKind:      openapi.AgentInputEventEventKindAgentInput,
 		AgentProfileId: agent.profileID,
 		ParentAgentId:  agent.parentID,
 		RootAgentId:    agent.rootID,
@@ -160,11 +194,7 @@ func publicAgentInputEvent(
 		}
 		event.AgentConfigId = &agentConfigID
 	}
-	var response openapi.AgentEvent
-	if err := response.FromAgentInputEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func publicModelOutputEvent(
@@ -194,6 +224,7 @@ func publicModelOutputEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.ModelOutputEvent{
+		EventKind:          openapi.ModelOutputEventEventKindModelOutput,
 		AgentProfileId:     agent.profileID,
 		ParentAgentId:      agent.parentID,
 		RootAgentId:        agent.rootID,
@@ -218,11 +249,7 @@ func publicModelOutputEvent(
 		}
 		event.ProviderMetadata = providerMetadata
 	}
-	var response openapi.AgentEvent
-	if err := response.FromModelOutputEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func publicToolResultEvent(
@@ -246,6 +273,7 @@ func publicToolResultEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.ToolResultEvent{
+		EventKind:      openapi.ToolResultEventEventKindToolResult,
 		AgentProfileId: agent.profileID,
 		ParentAgentId:  agent.parentID,
 		RootAgentId:    agent.rootID,
@@ -262,11 +290,7 @@ func publicToolResultEvent(
 		ContentBlocks:  blocks,
 		CreatedAt:      record.CreatedAt,
 	}
-	var response openapi.AgentEvent
-	if err := response.FromToolResultEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func ToolCallOutcome(
@@ -490,7 +514,7 @@ func AgentInputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromTextContentBlock(text); err != nil {
+			if err := setInputBlock(&public, text); err != nil {
 				return nil, err
 			}
 		case "media_ref":
@@ -498,7 +522,7 @@ func AgentInputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromMediaRefContentBlock(media); err != nil {
+			if err := setInputBlock(&public, media); err != nil {
 				return nil, err
 			}
 		default:
@@ -533,7 +557,7 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromTextContentBlock(text); err != nil {
+			if err := setOutputBlock(&public, text); err != nil {
 				return nil, err
 			}
 		case "media_ref":
@@ -541,7 +565,7 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromMediaRefContentBlock(media); err != nil {
+			if err := setOutputBlock(&public, media); err != nil {
 				return nil, err
 			}
 		case "reasoning":
@@ -549,7 +573,8 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromReasoningContentBlock(openapi.ReasoningContentBlock{
+			if err := setOutputBlock(&public, openapi.ReasoningContentBlock{
+				Type:     openapi.Reasoning,
 				Text:     reasoning,
 				Metadata: metadata,
 			}); err != nil {
@@ -560,7 +585,7 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromModelToolCallContentBlock(toolCall); err != nil {
+			if err := setOutputBlock(&public, toolCall); err != nil {
 				return nil, err
 			}
 		case "error":
@@ -568,7 +593,8 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromErrorContentBlock(openapi.ErrorContentBlock{
+			if err := setOutputBlock(&public, openapi.ErrorContentBlock{
+				Type:     openapi.ErrorContentBlockTypeError,
 				Text:     errorText,
 				Metadata: metadata,
 			}); err != nil {
@@ -606,7 +632,7 @@ func ToolResultContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromTextContentBlock(text); err != nil {
+			if err := setResultBlock(&public, text); err != nil {
 				return nil, err
 			}
 		case "media_ref":
@@ -614,7 +640,7 @@ func ToolResultContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromMediaRefContentBlock(media); err != nil {
+			if err := setResultBlock(&public, media); err != nil {
 				return nil, err
 			}
 		case "structured_data":
@@ -636,7 +662,8 @@ func ToolResultContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromStructuredDataContentBlock(openapi.StructuredDataContentBlock{
+			if err := setResultBlock(&public, openapi.StructuredDataContentBlock{
+				Type:     openapi.StructuredData,
 				Value:    value,
 				Metadata: stored.Metadata,
 			}); err != nil {
@@ -662,7 +689,7 @@ func publicTextContentBlock(
 	if err != nil {
 		return openapi.TextContentBlock{}, err
 	}
-	return openapi.TextContentBlock{Text: text, Metadata: metadata}, nil
+	return openapi.TextContentBlock{Type: openapi.TextContentBlockTypeText, Text: text, Metadata: metadata}, nil
 }
 
 func decodeStoredTextContentBlock(
@@ -715,6 +742,7 @@ func publicMediaRefContentBlock(
 		return openapi.MediaRefContentBlock{}, err
 	}
 	return openapi.MediaRefContentBlock{
+		Type:                    openapi.MediaRef,
 		ArtifactId:              artifactID,
 		ExcludeFromModelContext: block.ExcludeFromModelContext,
 		Metadata:                block.Metadata,
@@ -769,6 +797,7 @@ func publicModelToolCallContentBlock(
 		return openapi.ModelToolCallContentBlock{}, err
 	}
 	return openapi.ModelToolCallContentBlock{
+		Type:       openapi.ModelToolCallContentBlockTypeToolCall,
 		Input:      input,
 		Metadata:   block.Metadata,
 		Name:       block.Name,
