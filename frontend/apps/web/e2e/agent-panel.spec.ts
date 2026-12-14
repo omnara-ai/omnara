@@ -205,9 +205,9 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await submit.scrollIntoViewIfNeeded()
   await expect(launcher).toBeInViewport()
   await expect(submit).toBeInViewport({ ratio: 1 })
-  const action = await box(submit)
+  const actions = await box(page.locator('.pinned-actions').filter({ has: submit }))
   const orb = await box(launcher)
-  expect(action.y + action.height <= orb.y || action.x + action.width <= orb.x).toBe(true)
+  expect(orb.y + orb.height).toBeLessThanOrEqual(actions.y)
   await page.setViewportSize(desktop)
   for (const path of ['/user/account', '/device']) {
     await page.goto(path)
