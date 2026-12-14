@@ -23,7 +23,7 @@ SELECT sqlc.arg(id),a.project_id,a.id,
  sqlc.narg(source_link_kind),sqlc.narg(source_tool_call_id),sqlc.narg(source_model_output_id),
  sqlc.narg(trace_parent)
 FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id) AND a.state='active'
-RETURNING id,queued_at;
+RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, integration_target_id, coalesce(idempotency_scope, '') AS idempotency_scope, coalesce(input_idempotency_key, '') AS input_idempotency_key, queued_at, admitted_event_id, admitted_at, canceled_at, delivery_mode, coalesce(control_type, '') AS control_type, target_interaction_id, agent_config_id, resolved_at, metadata, scheduled_for;
 
 -- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (

@@ -345,13 +345,13 @@ SELECT EXISTS (
 );
 
 -- name: LockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE;
 
 -- name: TryLockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE SKIP LOCKED;

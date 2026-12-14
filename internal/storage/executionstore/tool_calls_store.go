@@ -326,10 +326,6 @@ func completeCustomToolCallTx(
 	unit *agentexecution.Unit,
 	input CompleteCustomToolCallInput,
 ) (CompleteCustomToolCallResult, error) {
-	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
-	if err != nil {
-		return CompleteCustomToolCallResult{}, err
-	}
 	blocks, err := parseToolResultContentBlocks(input.ContentBlocks)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
@@ -338,19 +334,9 @@ func completeCustomToolCallTx(
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
 	}
-	existing, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
+	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
-	}
-	if existing.Caller == "program" {
-		if _, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts); err != nil {
-			return CompleteCustomToolCallResult{}, err
-		}
-		record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
-		if err != nil {
-			return CompleteCustomToolCallResult{}, err
-		}
-		return CompleteCustomToolCallResult{ToolCall: record, ContentBlocks: record.ResultContentParts}, nil
 	}
 	completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
 	if err != nil {
@@ -359,6 +345,9 @@ func completeCustomToolCallTx(
 	record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
+	}
+	if record.Caller == "program" {
+		return CompleteCustomToolCallResult{ToolCall: record, ContentBlocks: record.ResultContentParts}, nil
 	}
 	return CompleteCustomToolCallResult{ToolCall: record, Event: TypedAgentEventRecord{
 		Event: executionEvent(

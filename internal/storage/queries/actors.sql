@@ -1,3 +1,12 @@
+-- name: GetOrgAPIKeyActor :one
+SELECT coalesce(k.name, '')::text AS key_name, a.id AS actor_id, a.display_name
+FROM projects p
+LEFT JOIN org_api_keys k ON k.org_id = p.org_id AND k.id = sqlc.arg(key_id)
+LEFT JOIN actors a ON a.project_id = p.id AND a.provider = 'omnara'
+  AND a.provider_tenant_id = sqlc.arg(tenant_id)::text
+  AND a.provider_user_id = sqlc.arg(user_id)::text
+WHERE p.id = sqlc.arg(project_id) AND p.deleted_at IS NULL;
+
 -- name: UpsertActorIdentity :one
 INSERT INTO actors(project_id, provider, provider_tenant_id, provider_user_id, display_name, metadata, created_at, updated_at)
 VALUES (

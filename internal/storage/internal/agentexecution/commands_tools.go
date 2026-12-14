@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
@@ -217,14 +218,28 @@ func (h *Handle) CompleteCustomTool(
 	outcome string,
 	content []Content,
 ) (CompletedTool, error) {
-	return executeCommand(ctx, h, func(m *executionMutation) (CompletedTool, error) {
-		row, err := h.tool(ctx, id)
+	if _, err := h.Route(); err != nil {
+		return CompletedTool{}, err
+	}
+	// ReadExecutionTool joins the model output. Program calls have no model
+	// output and use their own locking and completion rules.
+	row, err := h.tool(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		tool, err := h.CompleteProgramCustomTool(ctx, id, outcome, content)
 		if err != nil {
 			return CompletedTool{}, err
 		}
-		if row.Type == "custom" && row.State == "completed" {
-			return CompletedTool{}, storeerr.ErrToolCallCompleted
-		}
+		return CompletedTool{ID: tool.ID, ResultID: tool.ResultID, Changed: tool.Applied}, nil
+	}
+	if err != nil {
+		h.unit.aborted = true
+		return CompletedTool{}, err
+	}
+	if row.Type == "custom" && row.State == "completed" {
+		h.unit.aborted = true
+		return CompletedTool{}, storeerr.ErrToolCallCompleted
+	}
+	return executeCommand(ctx, h, func(m *executionMutation) (CompletedTool, error) {
 		if row.Type != "custom" || row.State != "ready" || (outcome != "succeeded" && outcome != "failed") {
 			return CompletedTool{}, storeerr.ErrStateTransitionConflict
 		}

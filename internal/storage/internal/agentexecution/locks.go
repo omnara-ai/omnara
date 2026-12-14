@@ -160,6 +160,32 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 	return true, nil
 }
 
+// LockAgent obtains the route from the locked row when there is no other
+// agent to order it against. Expanded retries still use the full lock plan.
+func (u *Unit) LockAgent(ctx context.Context, projectID, agentID uuid.UUID) error {
+	if err := u.active(); err != nil {
+		return err
+	}
+	if len(u.handles) != 0 || len(u.expanded.agents) != 0 || u.runtimeLocked {
+		return u.LockAgentRefs(ctx, []lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: agentID}}, nil)
+	}
+	identity, err := dbsqlc.New(u.DB()).LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
+		ProjectID: projectID, ID: agentID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	route := AgentRoute{ProjectID: projectID, AgentID: agentID, RootAgentID: identity.RootAgentID}
+	if projectID == uuid.Nil || agentID == uuid.Nil || route.RootAgentID == uuid.Nil {
+		return fmt.Errorf("%w: invalid agent route", ErrLockPlan)
+	}
+	u.handles[agentID] = &Handle{unit: u, route: route, identity: &identity}
+	return nil
+}
+
 func (u *Unit) LockAgentRefs(ctx context.Context, refs []lifecyclelock.AgentRef, authority *RuntimeAuthority) error {
 	plan, err := u.PlanAgents(ctx, refs, authority)
 	if err != nil {

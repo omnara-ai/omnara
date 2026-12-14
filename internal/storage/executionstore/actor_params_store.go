@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -70,48 +71,55 @@ func OmnaraActorParams(orgID uuid.UUID, principal identitystore.PrincipalRecord)
 	}, nil
 }
 
-func omnaraActorDisplayNameTx(
+func lookupOmnaraActorTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,
 	projectID uuid.UUID,
-	providerUserID string,
-) (string, error) {
+	params *ActorParams,
+) (string, uuid.UUID, error) {
+	providerUserID := params.ProviderUserID
 	if userID, err := publicid.Decode(publicid.KindUser, providerUserID); err == nil {
 		user, err := qtx.GetUser(ctx, dbsqlc.GetUserParams{ID: userID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return "", uuid.Nil, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("load omnara actor user: %w", err)
+			return "", uuid.Nil, fmt.Errorf("load omnara actor user: %w", err)
 		}
-		return user.DisplayName, nil
+		return user.DisplayName, uuid.Nil, nil
 	}
 	if agentID, err := publicid.Decode(publicid.KindAgent, providerUserID); err == nil {
 		agent, err := qtx.GetAgentInProject(ctx, dbsqlc.GetAgentInProjectParams{ProjectID: projectID, ID: agentID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return "", uuid.Nil, nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("load omnara actor agent: %w", err)
+			return "", uuid.Nil, fmt.Errorf("load omnara actor agent: %w", err)
 		}
-		return subagentDisplayName(agentRecordFromProjectSQLC(agent)), nil
+		return subagentDisplayName(agentRecordFromProjectSQLC(agent)), uuid.Nil, nil
 	}
 	keyID, err := publicid.Decode(publicid.KindOrgAPIKey, providerUserID)
 	if err != nil {
-		return "", fmt.Errorf("decode omnara actor principal: %w", err)
+		return "", uuid.Nil, fmt.Errorf("decode omnara actor principal: %w", err)
 	}
-	project, err := loadProjectTx(ctx, qtx, projectID)
+	row, err := qtx.GetOrgAPIKeyActor(ctx, dbsqlc.GetOrgAPIKeyActorParams{
+		ProjectID: projectID, KeyID: keyID, TenantID: params.ProviderTenantID, UserID: providerUserID,
+	})
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, fmt.Errorf("load omnara actor org api key: %w", err)
 	}
-	key, err := qtx.GetOrgAPIKey(ctx, dbsqlc.GetOrgAPIKeyParams{OrgID: project.OrgID, ID: keyID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	// Keep the normal upsert path for new keys, name changes and metadata merges.
+	name := strings.TrimSpace(row.KeyName)
+	if row.ActorID != nil && len(params.Metadata) == 0 && (name == "" || stringFromSQLCText(row.DisplayName) == name) {
+		if _, _, _, _, err := validateUpsertActorIdentityInput(UpsertActorIdentityInput{
+			ProjectID: projectID, Provider: params.Provider, ProviderTenantID: params.ProviderTenantID,
+			ProviderUserID: providerUserID, DisplayName: row.KeyName,
+		}); err != nil {
+			return "", uuid.Nil, err
+		}
+		return row.KeyName, *row.ActorID, nil
 	}
-	if err != nil {
-		return "", fmt.Errorf("load omnara actor org api key: %w", err)
-	}
-	return key.Name, nil
+	return row.KeyName, uuid.Nil, nil
 }
 
 func validateActorParams(projectID uuid.UUID, params *ActorParams) error {
@@ -187,9 +195,10 @@ func resolveActorTx(
 			displayName = *params.DisplayName
 		}
 		if displayName == "" && params.Provider == ActorProviderOmnara {
-			displayName, err = omnaraActorDisplayNameTx(ctx, qtx, projectID, params.ProviderUserID)
-			if err != nil {
-				return uuid.Nil, err
+			var existing uuid.UUID
+			displayName, existing, err = lookupOmnaraActorTx(ctx, qtx, projectID, params)
+			if err != nil || existing != uuid.Nil {
+				return existing, err
 			}
 		}
 		actor, err = upsertActorIdentityTx(ctx, qtx, UpsertActorIdentityInput{

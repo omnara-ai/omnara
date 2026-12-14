@@ -818,7 +818,7 @@ func (q *Queries) ListRecentAgentsForProjects(ctx context.Context, arg ListRecen
 }
 
 const lockAgentInProject = `-- name: LockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE
@@ -830,15 +830,21 @@ type LockAgentInProjectParams struct {
 }
 
 type LockAgentInProjectRow struct {
-	ID    uuid.UUID
-	OrgID uuid.UUID
-	State string
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	State       string
+	RootAgentID uuid.UUID
 }
 
 func (q *Queries) LockAgentInProject(ctx context.Context, arg LockAgentInProjectParams) (LockAgentInProjectRow, error) {
 	row := q.db.QueryRow(ctx, lockAgentInProject, arg.ProjectID, arg.ID)
 	var i LockAgentInProjectRow
-	err := row.Scan(&i.ID, &i.OrgID, &i.State)
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.State,
+		&i.RootAgentID,
+	)
 	return i, err
 }
 
@@ -862,7 +868,7 @@ func (q *Queries) LockAgentLaunchIdempotencyKey(ctx context.Context, arg LockAge
 }
 
 const tryLockAgentInProject = `-- name: TryLockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE SKIP LOCKED
@@ -874,14 +880,20 @@ type TryLockAgentInProjectParams struct {
 }
 
 type TryLockAgentInProjectRow struct {
-	ID    uuid.UUID
-	OrgID uuid.UUID
-	State string
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	State       string
+	RootAgentID uuid.UUID
 }
 
 func (q *Queries) TryLockAgentInProject(ctx context.Context, arg TryLockAgentInProjectParams) (TryLockAgentInProjectRow, error) {
 	row := q.db.QueryRow(ctx, tryLockAgentInProject, arg.ProjectID, arg.ID)
 	var i TryLockAgentInProjectRow
-	err := row.Scan(&i.ID, &i.OrgID, &i.State)
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.State,
+		&i.RootAgentID,
+	)
 	return i, err
 }

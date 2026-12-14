@@ -80,6 +80,41 @@ func (q *Queries) GetActorByIdentity(ctx context.Context, arg GetActorByIdentity
 	return i, err
 }
 
+const getOrgAPIKeyActor = `-- name: GetOrgAPIKeyActor :one
+SELECT coalesce(k.name, '')::text AS key_name, a.id AS actor_id, a.display_name
+FROM projects p
+LEFT JOIN org_api_keys k ON k.org_id = p.org_id AND k.id = $1
+LEFT JOIN actors a ON a.project_id = p.id AND a.provider = 'omnara'
+  AND a.provider_tenant_id = $2::text
+  AND a.provider_user_id = $3::text
+WHERE p.id = $4 AND p.deleted_at IS NULL
+`
+
+type GetOrgAPIKeyActorParams struct {
+	KeyID     uuid.UUID
+	TenantID  string
+	UserID    string
+	ProjectID uuid.UUID
+}
+
+type GetOrgAPIKeyActorRow struct {
+	KeyName     string
+	ActorID     *uuid.UUID
+	DisplayName *string
+}
+
+func (q *Queries) GetOrgAPIKeyActor(ctx context.Context, arg GetOrgAPIKeyActorParams) (GetOrgAPIKeyActorRow, error) {
+	row := q.db.QueryRow(ctx, getOrgAPIKeyActor,
+		arg.KeyID,
+		arg.TenantID,
+		arg.UserID,
+		arg.ProjectID,
+	)
+	var i GetOrgAPIKeyActorRow
+	err := row.Scan(&i.KeyName, &i.ActorID, &i.DisplayName)
+	return i, err
+}
+
 const listActorDisplayNames = `-- name: ListActorDisplayNames :many
 SELECT provider_user_id, coalesce(display_name, '') AS display_name
 FROM actors
