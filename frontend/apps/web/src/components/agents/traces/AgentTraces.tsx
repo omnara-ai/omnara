@@ -1,6 +1,5 @@
 import { useAgentTurns, useTurnTrace } from '@omnara/react'
 import { useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -41,7 +40,7 @@ function TraceToolbar({
   const activeTurn = turns.find((item) => item.id === activeTurnId)
   const label = activeTurn ? `Turn ${String(activeTurn.turn_sequence)}` : 'Linked turn'
   return (
-    <>
+    <div className="flex shrink-0 flex-wrap items-center gap-2">
       {activeTurnId && (
         <Select value={activeTurnId} onValueChange={onSelect}>
           <SelectTrigger aria-label="Turn" size="sm" className="w-auto shrink-0">
@@ -79,7 +78,7 @@ function TraceToolbar({
         Refresh
       </Button>
       {trace && <SpanCount trace={trace} />}
-    </>
+    </div>
   )
 }
 
@@ -88,12 +87,9 @@ export function AgentTraces({
   orgID,
   projectID,
   agentID,
-  toolbar,
   initialTurnId,
   initialSpanId,
 }: Scope & {
-  /** Where the turn picker goes: the page header, beside the view tabs. */
-  toolbar: HTMLElement | null
   /** Turn ID requested via URL search (e.g. from a linked agent trace). */
   initialTurnId?: string
   /** Span ID requested via URL search (e.g. from a linked agent trace). */
@@ -123,18 +119,14 @@ export function AgentTraces({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col gap-3">
-      {toolbar &&
-        createPortal(
-          <TraceToolbar
-            activeTurnId={activeTurnId}
-            turnsQuery={turnsQuery}
-            loadingTrace={query.fetchStatus !== 'idle'}
-            onSelect={selectTurn}
-            onRefresh={refresh}
-            trace={trace}
-          />,
-          toolbar,
-        )}
+      <TraceToolbar
+        activeTurnId={activeTurnId}
+        turnsQuery={turnsQuery}
+        loadingTrace={query.fetchStatus !== 'idle'}
+        onSelect={selectTurn}
+        onRefresh={refresh}
+        trace={trace}
+      />
       {turnsQuery.isSuccess && !activeTurnId && (
         <p className="text-muted-foreground text-sm">This agent has no turns yet.</p>
       )}

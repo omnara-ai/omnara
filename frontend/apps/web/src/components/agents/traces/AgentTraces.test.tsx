@@ -27,6 +27,7 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
     updated_at: '2026-01-01T00:00:00Z',
   }
   const second = { ...first, id: `trn_${'b'.repeat(26)}`, turn_sequence: 2 }
+  const third = { ...first, id: `trn_${'c'.repeat(26)}`, turn_sequence: 3 }
   const turns: (typeof first)[] = []
   const span = {
     traceId: 'a'.repeat(32),
@@ -42,7 +43,7 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
       path,
       respond: () => Response.json({ data: turns, next_before_turn_sequence: null }),
     },
-    ...[first, second].map((turn) => ({
+    ...[first, second, third].map((turn) => ({
       method: 'GET',
       path: `${path}/${turn.id}/trace`,
       respond: () => Response.json(snapshot),
@@ -53,7 +54,7 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
       button('Refresh').click()
     })
   }
-  const inspector = <AgentTraces {...scope} toolbar={document.body} />
+  const inspector = <AgentTraces {...scope} />
   const { rerender } = renderIntegration(view.root, api, inspector)
   await waitForUI(() => {
     expect(view.container.textContent).toContain('no turns yet')
@@ -76,9 +77,10 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
 
   snapshot = { resourceSpans: [{ scopeSpans: 'invalid' }] }
   rerender(null)
+  turns.unshift(third)
   rerender(inspector)
   await waitForUI(() => {
-    expect(button('Turn').textContent).toBe('Turn 2')
+    expect(button('Turn').textContent).toBe('Turn 3')
     expect(view.container.textContent).toContain('Could not load')
     expect(button('Refresh').disabled).toBe(false)
   })
@@ -87,10 +89,10 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
   await waitForUI(() => {
     expect(view.container.textContent).toContain('Nothing in this turn')
   })
-  rerender(<AgentTraces {...scope} toolbar={document.body} initialTurnId={first.id} />)
+  rerender(<AgentTraces {...scope} initialTurnId={first.id} />)
   await waitForUI(() => {
     expect(button('Turn').textContent).toBe('Turn 1')
     expect(api.requestsTo('GET', `${path}/${first.id}/trace`)).toHaveLength(3)
   })
-  expect(api.requestsTo('GET', `${path}/${second.id}/trace`)).toHaveLength(2)
+  expect(api.requestsTo('GET', `${path}/${third.id}/trace`)).toHaveLength(2)
 })
