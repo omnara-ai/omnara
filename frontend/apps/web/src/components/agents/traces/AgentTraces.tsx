@@ -27,6 +27,7 @@ function TurnPicker({
   activeTurnId,
   turns,
   hasNextPage,
+  isFetching,
   isFetchingNextPage,
   onSelect,
   onLoadOlder,
@@ -34,6 +35,7 @@ function TurnPicker({
   activeTurnId: string
   turns: AgentTurn[]
   hasNextPage: boolean
+  isFetching: boolean
   isFetchingNextPage: boolean
   onSelect: (turnId: string) => void
   onLoadOlder: () => void
@@ -60,6 +62,7 @@ function TurnPicker({
           size="sm"
           variant="outline"
           className="shrink-0"
+          disabled={isFetching}
           loading={isFetchingNextPage}
           onClick={onLoadOlder}
         >
@@ -132,12 +135,13 @@ export function AgentTraces({
               activeTurnId={activeTurnId}
               turns={turns}
               hasNextPage={turnsQuery.hasNextPage}
+              isFetching={turnsQuery.isFetching}
               isFetchingNextPage={turnsQuery.isFetchingNextPage}
               onSelect={(turnId) => {
                 setPicked({ forInitial: initialTurnId, turnId })
               }}
               onLoadOlder={() => {
-                void turnsQuery.fetchNextPage()
+                void turnsQuery.fetchNextPage({ cancelRefetch: false })
               }}
             />
           }

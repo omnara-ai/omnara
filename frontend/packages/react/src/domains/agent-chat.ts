@@ -381,7 +381,6 @@ export class AgentChatSession {
   disconnect = (): void => {
     this.runController?.abort()
     this.runController = null
-    this.traceInvalidator.cancel()
     this.toolCallQueries.cancel()
   }
 

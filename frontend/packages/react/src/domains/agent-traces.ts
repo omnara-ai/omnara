@@ -12,7 +12,7 @@ export function agentTurnsQueryKey({ orgID, projectID, agentID }: AgentChatScope
   return ['agent-turns', orgID, projectID, agentID] as const
 }
 
-export function turnTraceQueryPredicate(scope: AgentChatScope, turnID?: string) {
+function turnTraceQueryPredicate(scope: AgentChatScope, turnIDs?: ReadonlySet<string>) {
   return (query: Query) => {
     const entry = generatedQueryKey(query)
     if (entry?._id !== 'getTurnTrace') return false
@@ -25,29 +25,23 @@ export function turnTraceQueryPredicate(scope: AgentChatScope, turnID?: string) 
     ) {
       return false
     }
-    return turnID === undefined || path.turnID === turnID
+    return turnIDs === undefined || (path.turnID !== undefined && turnIDs.has(path.turnID))
   }
 }
 
-/**
- * Coalesces trace and turn-list query invalidations while an agent streams
- * durable events, so rapid tool/model events trigger one refresh per window.
- */
 export class TraceInvalidationCoalescer {
-  private readonly queryClient: QueryClient
-  private readonly scope: AgentChatScope
-  private readonly delayMs: number
-  private seenTurnIDs = new Set<string>()
+  private readonly seenTurnIDs = new Set<string>()
   private pendingTurns = false
   private pendingAllTraces = false
-  private pendingTurnIDs = new Set<string>()
-  private timer: ReturnType<typeof setTimeout> | null = null
+  private readonly pendingTurnIDs = new Set<string>()
+  private readonly waiting = new Map<Query, Promise<unknown>>()
+  private scheduled = false
 
-  constructor(queryClient: QueryClient, scope: AgentChatScope, delayMs: number) {
-    this.queryClient = queryClient
-    this.scope = scope
-    this.delayMs = delayMs
-  }
+  constructor(
+    private readonly queryClient: QueryClient,
+    private readonly scope: AgentChatScope,
+    private readonly delayMs: number,
+  ) {}
 
   onEvent(turnID: string | undefined, isOpening: boolean): void {
     if (turnID) {
@@ -68,43 +62,53 @@ export class TraceInvalidationCoalescer {
     this.schedule()
   }
 
-  cancel(): void {
-    if (this.timer !== null) {
-      clearTimeout(this.timer)
-      this.timer = null
-    }
-    this.pendingTurns = false
-    this.pendingAllTraces = false
-    this.pendingTurnIDs.clear()
-  }
-
   private schedule(): void {
-    if (this.timer !== null) return
-    this.timer = setTimeout(() => {
-      this.timer = null
-      this.flush()
-    }, this.delayMs)
+    if (this.scheduled) return
+    this.scheduled = true
+    setTimeout(this.flush, this.delayMs)
   }
 
-  private flush(): void {
-    const invalidateTurns = this.pendingTurns
-    const invalidateAll = this.pendingAllTraces
-    const turnIDs = [...this.pendingTurnIDs]
+  private flush = (): void => {
+    this.scheduled = false
+    const cache = this.queryClient.getQueryCache()
+    const queries = new Set(this.waiting.keys())
+    if (this.pendingTurns) {
+      const turns = cache.find({ queryKey: agentTurnsQueryKey(this.scope) })
+      if (turns) queries.add(turns)
+    }
+    if (this.pendingAllTraces || this.pendingTurnIDs.size > 0) {
+      const predicate = turnTraceQueryPredicate(
+        this.scope,
+        this.pendingAllTraces ? undefined : this.pendingTurnIDs,
+      )
+      for (const trace of cache.findAll({ predicate })) queries.add(trace)
+    }
     this.pendingTurns = false
     this.pendingAllTraces = false
     this.pendingTurnIDs.clear()
-    if (invalidateTurns) {
-      void this.queryClient.invalidateQueries({ queryKey: agentTurnsQueryKey(this.scope) })
+
+    for (const query of queries) {
+      const request = query.promise
+      if (request) {
+        queries.delete(query)
+        this.refreshAfter(query, request)
+      } else {
+        this.waiting.delete(query)
+      }
     }
-    if (invalidateAll) {
-      void this.queryClient.invalidateQueries({ predicate: turnTraceQueryPredicate(this.scope) })
-      return
+    if (queries.size > 0) {
+      void this.queryClient.invalidateQueries({ predicate: (query) => queries.has(query) })
     }
-    for (const turnID of turnIDs) {
-      void this.queryClient.invalidateQueries({
-        predicate: turnTraceQueryPredicate(this.scope, turnID),
-      })
+  }
+
+  private refreshAfter(query: Query, request: Promise<unknown>): void {
+    if (this.waiting.get(query) === request) return
+    this.waiting.set(query, request)
+    const settled = () => {
+      // A pending batch will include this query and any newer events in one refresh.
+      if (!this.scheduled && this.waiting.get(query) === request) this.flush()
     }
+    void request.then(settled, settled)
   }
 }
 
