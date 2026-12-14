@@ -1,12 +1,9 @@
 import { CreateAgentForm } from '@/components/agents/CreateAgentForm'
 import { ProjectNotFound } from '@/components/projects/ProjectNotFound'
-import { FullPageSpinner } from '@/components/ui/spinner'
 import { useProjectPage } from '@/lib/use-project-page'
 
 export function CreateAgentPage() {
-  const { project, isPending } = useProjectPage()
-
-  if (isPending) return <FullPageSpinner />
+  const { project } = useProjectPage()
 
   if (!project) return <ProjectNotFound />
 

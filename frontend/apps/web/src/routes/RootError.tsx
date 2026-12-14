@@ -3,7 +3,7 @@ import { useQueryErrorResetBoundary } from '@tanstack/react-query'
 import type { ErrorComponentProps } from '@tanstack/react-router'
 import { use } from 'react'
 
-import { ProjectInOtherOrg } from '@/components/projects/ProjectNotFound'
+import { ProjectNotFound } from '@/components/projects/ProjectNotFound'
 import { Button } from '@/components/ui/button'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 
@@ -34,16 +34,22 @@ export function RootError({ error, reset }: ErrorComponentProps) {
     </div>
   )
 
-  if (!activeOrgContext || !(error instanceof ApiError) || error.status !== 404) return page
+  if (
+    !activeOrgContext ||
+    activeOrgContext.orgs.length < 2 ||
+    !(error instanceof ApiError) ||
+    error.status !== 404
+  )
+    return page
 
   return (
-    <ProjectInOtherOrg
+    <ProjectNotFound
       onSwitch={() => {
         resetQueryErrors()
         reset()
       }}
     >
       {page}
-    </ProjectInOtherOrg>
+    </ProjectNotFound>
   )
 }
