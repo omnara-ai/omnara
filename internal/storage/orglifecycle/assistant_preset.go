@@ -14,30 +14,41 @@ const AssistantDefinitionVersion int32 = 1
 //go:embed assistant_preset.yaml
 var assistantPreset string
 
-func applyAssistantPreset(format agentconfig.SourceFormat, source string) (agentconfig.EditResult, error) {
+func editAssistantSource(
+	format agentconfig.SourceFormat, source string, model modelstore.ConfiguredModelSummaryRecord,
+	edits ...agentconfig.Edit,
+) (agentconfig.EditResult, error) {
+	provider, err := json.Marshal(model.ProviderConfigName)
+	if err != nil {
+		return agentconfig.EditResult{}, err
+	}
+	name, err := json.Marshal(model.Name)
+	if err != nil {
+		return agentconfig.EditResult{}, err
+	}
+	return agentconfig.ApplyEdits(format, source, append(edits,
+		agentconfig.Edit{Type: "set", Path: "/model/provider_config", Value: provider},
+		agentconfig.Edit{Type: "set", Path: "/model/name", Value: name},
+	))
+}
+
+func applyAssistantPreset(
+	format agentconfig.SourceFormat, source string, model modelstore.ConfiguredModelSummaryRecord,
+) (agentconfig.EditResult, error) {
 	fields, _, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormatYAML, []byte(assistantPreset))
 	if err != nil {
 		return agentconfig.EditResult{}, err
 	}
-	return agentconfig.ApplyEdits(format, source, []agentconfig.Edit{
-		{Type: "set", Path: "/instruction", Value: fields["instruction"]},
-		{Type: "set", Path: "/tools", Value: fields["tools"]},
-	})
+	return editAssistantSource(format, source, model,
+		agentconfig.Edit{Type: "set", Path: "/instruction", Value: fields["instruction"]},
+		agentconfig.Edit{Type: "set", Path: "/tools", Value: fields["tools"]},
+	)
 }
 
 func compileAssistantPreset(
 	model modelstore.ConfiguredModelSummaryRecord,
 ) (agentconfig.Result, error) {
-	selected, err := json.Marshal(agentconfig.AgentConfigModelSource{
-		ProviderConfig: model.ProviderConfigName,
-		Name:           model.Name,
-	})
-	if err != nil {
-		return agentconfig.Result{}, err
-	}
-	edited, err := agentconfig.ApplyEdits(agentconfig.SourceFormatYAML, assistantPreset, []agentconfig.Edit{
-		{Type: "set", Path: "/model", Value: selected},
-	})
+	edited, err := editAssistantSource(agentconfig.SourceFormatYAML, assistantPreset, model)
 	if err != nil {
 		return agentconfig.Result{}, err
 	}

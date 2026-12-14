@@ -36,7 +36,7 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	other := requestJSONWithHeaders(t, handler, "POST", modelsPath,
 		`{"name":"other","provider_model_slug":"other","context_window_tokens":128000,"max_output_tokens":8192,"default_max_output_tokens":4096}`,
 		"", 201, headers)
-	requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/model-grants",
+	grantedOther := requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/model-grants",
 		fmt.Sprintf(`{"configured_model_id":%q}`, other["id"]), "", 201, headers)
 	created := requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents",
 		fmt.Sprintf(`{"project_id":%q,"model_id":%q}`, project.ProjectID, model["id"]), "", 200, headers)
@@ -159,11 +159,16 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	upgrade := func() (orglifecycle.AssistantUpdateResult, error) {
 		return maintenance.UpdateAssistants(ctx, project.Store, agentconfig.CompileOptions{}, 100, uuid.Nil)
 	}
+	requestJSONWithHeaders(t, handler, "PUT", modelsPath+"/"+otherID,
+		`{"name":"renamed"}`, "", http.StatusOK, headers)
+	requestJSONWithHeaders(t, handler, "PUT", modelsPath+"/"+testutil.RequireType[string](t, model["id"]),
+		`{"name":"other"}`, "", http.StatusOK, headers)
 	pass, err = upgrade()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, pass.Updated)
 	upgraded, compiled, version := current()
-	require.YAMLEq(t, editSource(wantSource, userEdit), upgraded)
+	rename := agentconfig.Edit{Type: "set", Path: "/model/name", Value: []byte(`"renamed"`)}
+	require.YAMLEq(t, editSource(wantSource, userEdit, rename), upgraded)
 	wantCompiled.Model.DefaultMaxOutputTokens = new(3072)
 	require.Equal(t, wantCompiled, compiled)
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
@@ -177,17 +182,13 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
 
-	requestJSONWithHeaders(t, handler, "PUT", modelsPath+"/"+otherID,
-		`{"name":"renamed"}`, "", http.StatusOK, headers)
+	grant := testutil.RequireType[map[string]any](t, grantedOther["grant"])
+	requestJSONWithHeaders(t, handler, "DELETE", project.ProjectPath+"/model-grants/"+
+		testutil.RequireType[string](t, grant["id"]), "", "", http.StatusNoContent, headers)
 	_, err = pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=$2 WHERE id=$1`, agentUUID, version-1)
 	require.NoError(t, err)
 	pass, err = upgrade()
 	require.NoError(t, err)
-	require.Zero(t, pass.Updated)
-	requestJSONWithHeaders(t, handler, "PUT", modelsPath+"/"+testutil.RequireType[string](t, model["id"]),
-		`{"name":"other"}`, "", http.StatusOK, headers)
-	pass, err = upgrade()
-	require.ErrorContains(t, err, "would change another configured resource")
 	require.Zero(t, pass.Updated)
 	stored, compiled, storedVersion := current()
 	require.Equal(t, upgraded, stored)

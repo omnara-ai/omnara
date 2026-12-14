@@ -68,8 +68,12 @@ func (s *Service) updateAssistant(
 	if err != nil || !found {
 		return false, err
 	}
+	model, found, err := assistantModel(ctx, s.q, assistant.OrgID, assistant.ProjectID, current.ConfiguredModelID)
+	if err != nil || !found {
+		return false, err
+	}
 	format := agentconfig.SourceFormat(current.SourceFormat)
-	merged, err := applyAssistantPreset(format, current.Source)
+	merged, err := applyAssistantPreset(format, current.Source, model)
 	if err != nil {
 		return false, err
 	}
