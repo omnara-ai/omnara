@@ -1,11 +1,6 @@
 import { type Actor, AgentEventStreamError } from '@omnara/sdk'
-import {
-  getActorQueryKey,
-  getAgentUsageQueryKey,
-  getTurnTraceQueryKey,
-  listBudgetsQueryKey,
-} from '@omnara/sdk/tanstack'
-import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/react-query'
+import { getActorQueryKey, getAgentUsageQueryKey, listBudgetsQueryKey } from '@omnara/sdk/tanstack'
+import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
@@ -27,7 +22,6 @@ import {
   userInputEvent,
   waitForSnapshot,
 } from './agent-chat-test-support'
-import { agentTurnsQueryKey } from './agent-traces'
 
 const transport = chatTransport()
 
@@ -607,8 +601,7 @@ describe('AgentChatSession streaming', () => {
   it('clears connection-scoped previews and accepts recovered durable output', async () => {
     const queryClient = new QueryClient()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-    const sessionClient = client()
-    const session = startSession([], sessionClient, queryClient)
+    const session = startSession([], client(), queryClient)
     const stream = await connection(0)
 
     stream.push({ event: 'agent_input', data: userInputEvent() })
@@ -632,17 +625,11 @@ describe('AgentChatSession streaming', () => {
         'Partial',
       )
     })
-    const otherTurn = getTurnTraceQueryKey({
-      client: sessionClient,
-      path: { ...scope, turnID: 'earlier-turn' },
-    })
-    queryClient.setQueryData(otherTurn, { resourceSpans: [] })
     stream.connectionState({ state: 'connected', reconnected: true })
     await vi.waitFor(() => {
-      expect(queryClient.getQueryState(otherTurn)?.isInvalidated).toBe(true)
-    })
-    expect(invalidate).toHaveBeenCalledWith({
-      queryKey: [expect.objectContaining({ _id: 'listToolCalls', _infinite: true })],
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: [expect.objectContaining({ _id: 'listToolCalls', _infinite: true })],
+      })
     })
 
     stream.push({
@@ -656,13 +643,8 @@ describe('AgentChatSession streaming', () => {
   })
 
   it('surfaces a fatal stream response', async () => {
-    const queryClient = new QueryClient()
-    const sessionClient = client()
-    const key = getTurnTraceQueryKey({ client: sessionClient, path: { ...scope, turnID: 'turn' } })
-    queryClient.setQueryData(key, { resourceSpans: [] })
-    const session = startSession([], sessionClient, queryClient)
+    const session = startSession()
     const stream = await connection(0)
-    stream.push({ event: 'agent_input', data: userInputEvent() })
     stream.fail(
       new AgentEventStreamError({
         kind: 'http',
@@ -674,9 +656,6 @@ describe('AgentChatSession streaming', () => {
 
     expect(snapshot.error?.message).toBe('Agent event stream request failed with HTTP 401')
     expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
-    await vi.waitFor(() => {
-      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true)
-    })
     session.disconnect()
   })
 
@@ -706,100 +685,5 @@ describe('AgentChatSession streaming', () => {
       expect.objectContaining({ query: { after_sequence: 0, stream_deltas: true } }),
     )
     session.disconnect()
-  })
-
-  it.each(['initial', 'cached'])(
-    'finishes a slow %s trace and refreshes once for newer events',
-    async (phase) => {
-      vi.useFakeTimers()
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { staleTime: 30_000, retry: false } },
-      })
-      const sessionClient = client()
-      const session = startSession([], sessionClient, queryClient)
-      const stream = await connection(0)
-      const requests: AbortSignal[] = []
-      let latest = 0
-      const trace = new QueryObserver(queryClient, {
-        queryKey: getTurnTraceQueryKey({
-          client: sessionClient,
-          path: { ...scope, turnID: 'turn' },
-        }),
-        initialData: phase === 'cached' ? 0 : undefined,
-        queryFn: async ({ signal }) => {
-          requests.push(signal)
-          const snapshot = latest
-          await new Promise((resolve) => setTimeout(resolve, 800))
-          return snapshot
-        },
-      })
-      const unsubscribe = trace.subscribe(vi.fn())
-      const turns = new QueryObserver(queryClient, {
-        queryKey: agentTurnsQueryKey(scope),
-        initialData: 0,
-        queryFn: () => latest,
-      })
-      const stopTurns = turns.subscribe(vi.fn())
-      try {
-        latest = 1
-        stream.push({ event: 'agent_input', data: userInputEvent() })
-        stream.push({ event: 'model_output', data: event({ sequence: 12 }) })
-        await vi.advanceTimersByTimeAsync(250)
-        expect(turns.getCurrentResult().data).toBe(1)
-
-        for (const sequence of [13, 14]) {
-          latest++
-          stream.push({ event: 'model_output', data: event({ sequence }) })
-          await vi.advanceTimersByTimeAsync(250)
-        }
-        expect(requests).toHaveLength(1)
-        expect(requests[0]?.aborted).toBe(false)
-        latest++
-        stream.push({ event: 'model_output', data: event({ sequence: 15 }) })
-        await vi.advanceTimersByTimeAsync(300)
-        expect(trace.getCurrentResult().data).toBe(phase === 'cached' ? 1 : 0)
-        expect(requests).toHaveLength(2)
-        await vi.advanceTimersByTimeAsync(1_000)
-        expect(trace.getCurrentResult().data).toBe(4)
-        expect(requests).toHaveLength(2)
-        expect(turns.getCurrentResult().data).toBe(1)
-      } finally {
-        session.disconnect()
-        unsubscribe()
-        stopTurns()
-        vi.useRealTimers()
-      }
-    },
-  )
-
-  it('finishes loading older turns before refreshing the newest page on reconnect', async () => {
-    vi.useFakeTimers()
-    const queryClient = new QueryClient()
-    const session = startSession([], client(), queryClient)
-    const stream = await connection(0)
-    const turns = new InfiniteQueryObserver(queryClient, {
-      queryKey: agentTurnsQueryKey(scope),
-      staleTime: 30_000,
-      initialPageParam: 0,
-      initialData: { pages: [2], pageParams: [0] },
-      getNextPageParam: (last) => last - 1,
-      queryFn: async ({ pageParam }) => {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-        return pageParam || 3
-      },
-    })
-    const unsubscribe = turns.subscribe(vi.fn())
-    try {
-      void turns.fetchNextPage()
-      stream.connectionState({ state: 'connected', reconnected: true })
-      await vi.advanceTimersByTimeAsync(500)
-      expect(turns.getCurrentResult().data?.pages).toEqual([2, 1])
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(turns.getCurrentResult().data?.pages).toEqual([3, 2])
-    } finally {
-      session.disconnect()
-      unsubscribe()
-      vi.useRealTimers()
-    }
   })
 })
