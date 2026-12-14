@@ -177,8 +177,8 @@ github.com/prometheus/common v0.72.0 h1:tAYsE+sPJxIncDAobm4H5aQjmox9ZxEIIqPbiffa
 github.com/prometheus/common v0.72.0/go.mod h1:77NWqAQ2tXT7BIK40qjJdw5Acrsrg1TlHAnsQi3i6mk=
 github.com/prometheus/procfs v0.22.0 h1:6q9+/JL9IKAPbCmBrv9n5O5Ty3NKnciV5X7YGw0oics=
 github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyWMQLHCHab58=
-github.com/pydantic/genai-prices/packages/go v0.2.5 h1:Rei36XJEC23bIGGbhMgizH4kdNvavr43E35SZugFlHk=
-github.com/pydantic/genai-prices/packages/go v0.2.5/go.mod h1:ueaSzJGAeYLAGOmYLQb4I9DFmB/EEs2DmHa1rNwIBKk=
+github.com/pydantic/genai-prices/packages/go v0.3.0 h1:MZK1yqZ4+/bjX49dB278fRNIZfjcEkRG73Fzmt/DC7g=
+github.com/pydantic/genai-prices/packages/go v0.3.0/go.mod h1:ueaSzJGAeYLAGOmYLQb4I9DFmB/EEs2DmHa1rNwIBKk=
 github.com/redis/go-redis/v9 v9.24.1 h1:WZ9a1QO2mkLFLYyQ1IPFvS4xBuCuZy9eXtIxppdj/Z0=
 github.com/redis/go-redis/v9 v9.24.1/go.mod h1:ted97kpLnB4S2KJkTkw+7GzRjgkFnU909IIrksu+ut4=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
