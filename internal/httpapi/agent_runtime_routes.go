@@ -883,19 +883,22 @@ func (s *Server) streamEventBatch(
 ) (*streamBatch, error) {
 	return buildHistory(ctx, replay, func(queryCtx context.Context) ([]executionstore.AgentEventReadRecord, error) {
 		return s.store.Execution().ListAgentEventsForRead(queryCtx, projectID, agentID, after, defaultEventPageLimit+1)
-	}, func(records []executionstore.AgentEventReadRecord) (*streamBatch, error) {
-		return encodeStreamBatch(records, completed)
+	}, func(ctx context.Context, records []executionstore.AgentEventReadRecord) (*streamBatch, error) {
+		return encodeStreamBatch(ctx, records, completed)
 	})
 }
 
 func encodeStreamBatch(
-	records []executionstore.AgentEventReadRecord, completed map[string]struct{},
+	ctx context.Context, records []executionstore.AgentEventReadRecord, completed map[string]struct{},
 ) (*streamBatch, error) {
 	batch := &streamBatch{hasMore: len(records) > int(defaultEventPageLimit)}
 	if batch.hasMore {
 		records = records[:defaultEventPageLimit]
 	}
 	for _, record := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		event, err := publicevents.EventFromReadRecord(record)
 		id := strconv.FormatInt(record.Sequence, 10)
 		if err != nil || !writeSSEJSONFrame(&batch.frames, record.EventKind, id, event) {

@@ -187,13 +187,7 @@ func withMCPDelivery(next http.Handler) http.Handler {
 func (d *mcpDelivery) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 func (d *mcpDelivery) Write(data []byte) (int, error) {
-	d.mu.Lock()
-	hasHistory := len(d.reads) > 0
-	d.mu.Unlock()
-	if hasHistory {
-		return writeHistory(d.ResponseWriter, data)
-	}
-	return d.ResponseWriter.Write(data)
+	return writeHistory(d.ResponseWriter, data)
 }
 
 func (d *mcpDelivery) hold(read *historyRead) {

@@ -15,7 +15,7 @@ import (
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
-const historyQueryTimeout = 10 * time.Second
+const historyBuildTimeout = 10 * time.Second
 
 func (s *Server) eventQueue(next, after, before int64, limit int32) (*historyQueue, int32) {
 	last := next - 1
@@ -36,7 +36,7 @@ func (p historyPage) VisitListTurnsResponse(w http.ResponseWriter) error      { 
 
 func buildHistory[Row, Result any](
 	ctx context.Context, read *historyRead,
-	fetch func(context.Context) ([]Row, error), encode func([]Row) (*Result, error),
+	fetch func(context.Context) ([]Row, error), encode func(context.Context, []Row) (*Result, error),
 ) (*Result, error) {
 	if read != nil {
 		if err := read.acquire(ctx); err != nil {
@@ -45,36 +45,34 @@ func buildHistory[Row, Result any](
 		defer read.yield()
 	}
 
-	queryCtx, cancel := context.WithTimeout(ctx, historyQueryTimeout)
-	rows, err := fetch(queryCtx)
-	timedOut := queryCtx.Err() != nil
-	cancel()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		if timedOut {
-			if read != nil {
-				read.stats.rejected = "query_timeout"
-			}
-			return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
-				"history query timed out, retry after "+historyQueryTimeout.String()).WithCause(context.DeadlineExceeded)
-		}
-		return nil, err
-	}
-
-	if read != nil {
+	buildCtx, cancel := context.WithTimeout(ctx, historyBuildTimeout)
+	defer cancel()
+	rows, err := fetch(buildCtx)
+	if err == nil && read != nil {
 		select {
 		case read.queue.encoder <- struct{}{}:
 			defer func() { <-read.queue.encoder }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-buildCtx.Done():
+		}
+	}
+	if err == nil && buildCtx.Err() == nil {
+		var result *Result
+		result, err = encode(buildCtx, rows)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return result, err
 		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return encode(rows)
+	if buildCtx.Err() != nil {
+		if read != nil {
+			read.stats.rejected = "build_timeout"
+		}
+		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
+			"history read timed out, retry after "+historyBuildTimeout.String()).WithCause(context.DeadlineExceeded)
+	}
+	return nil, err
 }
 
 func historyJSON[
@@ -105,9 +103,12 @@ func historyJSON[
 				read.release()
 			}
 		}()
-		data, err := buildHistory(ctx, read, fetch, func(rows []Row) (*bytes.Buffer, error) {
+		data, err := buildHistory(ctx, read, fetch, func(ctx context.Context, rows []Row) (*bytes.Buffer, error) {
 			page, err := project(rows)
 			if err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			var buf bytes.Buffer
@@ -149,7 +150,7 @@ func historyError(ctx context.Context, w http.ResponseWriter, err error) error {
 func setHistoryRetry(w http.ResponseWriter, err error) {
 	seconds := historyRetrySeconds
 	if errors.Is(err, context.DeadlineExceeded) {
-		seconds = strconv.Itoa(int(historyQueryTimeout / time.Second))
+		seconds = strconv.Itoa(int(historyBuildTimeout / time.Second))
 	}
 	w.Header().Set("Retry-After", seconds)
 }

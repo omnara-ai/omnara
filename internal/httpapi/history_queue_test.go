@@ -131,18 +131,22 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 		})
 		go func() { done <- slow(httptest.NewRecorder()) }()
 		synctest.Wait()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		fetched := false
 		waiting := historyJSON(ctx, q, uuid.New(), func(ctx context.Context) ([]int, error) {
 			fetched = true
 			return fetch(ctx)
 		}, project)
-		err := waiting(httptest.NewRecorder())
+		w = httptest.NewRecorder()
+		err := waiting(w)
+		synctest.Wait()
+		close(unblock)
 		require.True(t, fetched)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		close(unblock)
-		require.NoError(t, <-done)
+		require.NoError(t, ctx.Err(), "the server must bound the wait for encoding")
+		require.Equal(t, "10", w.Header().Get("Retry-After"))
+		require.ErrorIs(t, <-done, context.DeadlineExceeded)
 		require.NoError(t, next(httptest.NewRecorder()))
 		require.Zero(t, q.outstanding)
 	})
@@ -185,12 +189,12 @@ func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {
 	fetch := func(context.Context) ([]executionstore.AgentEventReadRecord, error) {
 		return nil, errors.New("database unavailable")
 	}
-	encode := func(rows []executionstore.AgentEventReadRecord) (*streamBatch, error) {
-		return encodeStreamBatch(rows, nil)
+	encode := func(ctx context.Context, rows []executionstore.AgentEventReadRecord) (*streamBatch, error) {
+		return encodeStreamBatch(ctx, rows, nil)
 	}
 	_, readErr := buildHistory(t.Context(), nil, fetch, encode)
 	require.Error(t, readErr)
-	_, encodeErr := encode([]executionstore.AgentEventReadRecord{{}})
+	_, encodeErr := encode(t.Context(), []executionstore.AgentEventReadRecord{{}})
 	require.Error(t, encodeErr)
 	for _, started := range []bool{false, true} {
 		w := httptest.NewRecorder()

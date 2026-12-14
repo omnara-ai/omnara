@@ -107,10 +107,15 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Contains(t, batch.Body.String(), "next_after_sequence")
 	require.Equal(t, strconv.Itoa(batch.Body.Len()), batch.Result().Header.Get("Content-Length"))
 	listen := `{"jsonrpc":"2.0","id":2,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`
-	mixed := performRequest(handler, mcpRequest("["+historyCall+","+listen+"]"))
+	first := holdHistoryRead(t, server.smallHistory, uuid.New())
+	second := holdHistoryRead(t, server.smallHistory, uuid.New())
+	mixed, finishBatch := blockHistoryFlush(t, server.Handler(), mcpRequest("["+listen+","+historyCall+"]"))
+	require.Contains(t, mixed.Body.String(), "-32601")
+	first.release()
+	second.release()
+	finishBatch()
 	require.NoError(t, ctx.Err())
 	require.Contains(t, mixed.Body.String(), "next_after_sequence")
-	require.Contains(t, mixed.Body.String(), "-32601")
 	require.Empty(t, mixed.Result().Header.Get("Content-Length"))
 
 	writer, resume := blockHistoryFlush(t, server.Handler(), mcpRequest(historyCall))
