@@ -72,7 +72,6 @@ function AgentViewBody({
   orgId,
   projectId,
   agentId,
-  tracesToolbar,
   initialTurnId,
   initialSpanId,
 }: {
@@ -82,7 +81,6 @@ function AgentViewBody({
   orgId: string
   projectId: string
   agentId: string
-  tracesToolbar: HTMLElement | null
   initialTurnId?: string
   initialSpanId?: string
 }) {
@@ -94,7 +92,6 @@ function AgentViewBody({
         orgID={orgId}
         projectID={projectId}
         agentID={agentId}
-        toolbar={tracesToolbar}
         initialTurnId={initialTurnId}
         initialSpanId={initialSpanId}
       />
@@ -139,8 +136,6 @@ export function AgentView() {
   const currentActorId = useCurrentActorId(activeOrg.id, projectId, me.user.id)
   const canOperate = project?.access.can_operate ?? false
   const search = useSearch({ strict: false })
-  // The traces view puts its turn picker here, in line with the view tabs.
-  const [tracesToolbar, setTracesToolbar] = useState<HTMLDivElement | null>(null)
   const [configOpen, setConfigOpen] = useState(
     () => search.config === true || hasPendingMcpBuilderOAuthOutcome(),
   )
@@ -238,8 +233,6 @@ export function AgentView() {
                   },
                 ]}
               />
-              {/* Padded so the picker's focus ring is not clipped by the page column. */}
-              <div ref={setTracesToolbar} className="flex min-w-0 items-center gap-3 py-1" />
               <div className="ml-auto flex shrink-0 items-center gap-2">
                 <AgentViewTabs
                   hidden={configOpen}
@@ -285,7 +278,6 @@ export function AgentView() {
                 orgId={activeOrg.id}
                 projectId={projectId}
                 agentId={agentId}
-                tracesToolbar={tracesToolbar}
                 initialTurnId={search.turn}
                 initialSpanId={search.span}
               />

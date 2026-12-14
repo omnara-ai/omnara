@@ -44,7 +44,6 @@ export interface AgentChatSessionOptions extends AgentChatScope {
   client: OmnaraClient
   queryClient: QueryClient
   inputReconciliationDelayMs?: number
-  traceInvalidationDelayMs?: number
   transport?: AgentChatTransport
 }
 
