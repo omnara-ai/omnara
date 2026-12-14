@@ -215,7 +215,8 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	turnData := testutil.RequireType[[]any](t, turns["data"])
 	require.Len(t, turnData, 1)
 	newest := testutil.RequireType[map[string]any](t, turnData[0])
-	tracePath := path + "/turns/" + testutil.RequireType[string](t, newest["id"]) + "/trace"
+	turnPath := "/turns/" + testutil.RequireType[string](t, newest["id"])
+	tracePath := path + turnPath + "/trace"
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	get := func(url string) *http.Request {
@@ -227,11 +228,14 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, limited.Code)
 	require.Equal(t, "1", limited.Header().Get("Retry-After"))
 	for _, suffix := range []string{
-		"/events?limit=500", "/events?before_sequence=0&limit=500", "/turns?limit=50", "/events/stream",
+		"/events?limit=500", "/events?before_sequence=0&limit=500", "/events/stream",
+		"/turns?limit=50", turnPath + "/events?limit=500",
 	} {
 		requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusTooManyRequests, headers)
 	}
-	for _, suffix := range []string{"/events?limit=500&after_sequence=2", "/events?limit=500&before_sequence=101"} {
+	for _, suffix := range []string{
+		"/events?limit=500&after_sequence=2", "/events?limit=500&before_sequence=101", turnPath + "/events?limit=100",
+	} {
 		requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusOK, headers)
 	}
 	held.release()
