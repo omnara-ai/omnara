@@ -110,10 +110,18 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
-	outboundPolicy := modalsdk.NewExperimentalOutboundPolicy(modalsdk.ExperimentalOutboundPolicyHeaderReplacement{
-		Domain:  host,
-		Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken},
-	})
+	outboundPolicy := modalsdk.OutboundPolicy{
+		AllowTLSDecryption: true,
+		Routes: []modalsdk.OutboundRoute{
+			modalsdk.OutboundRouteHTTPS{
+				Domains: []string{host},
+				HeaderReplacements: []modalsdk.OutboundHeaderReplacement{
+					{Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken}},
+				},
+			},
+			modalsdk.OutboundRouteAny{},
+		},
+	}
 	env, err := providers.BuildManagedMachineEnv(
 		p.omnaraAPIURL,
 		daemonprotocol.ProviderInjectedMachineToken,
@@ -142,7 +150,7 @@ func (p *provider) ProvisionMachine(
 		app,
 		client.Images.FromRegistry(options.Image, nil),
 		&modalsdk.SandboxCreateParams{
-			CPU:                        cpu,
+			CPU:            cpu,
 			CPULimit:                   cpu,
 			MemoryMiB:                  *machineProvisioning.MemoryMB,
 			MemoryLimitMiB:             *machineProvisioning.MemoryMB,
@@ -152,7 +160,7 @@ func (p *provider) ProvisionMachine(
 			Regions:                    regions,
 			Name:                       name,
 			Tags:                       tags,
-			ExperimentalOutboundPolicy: &outboundPolicy,
+			OutboundPolicy: &outboundPolicy,
 		},
 	)
 	if err != nil {
