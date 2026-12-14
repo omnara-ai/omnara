@@ -99,49 +99,63 @@ it('reuses the original project, eligible model and key after closing setup duri
   expect(retry?.headers.get('Idempotency-Key')).toBe(original?.headers.get('Idempotency-Key'))
 })
 
-it('opens chat on the dashboard as soon as manual setup succeeds', async () => {
-  const create = createControlledPromise<Response>()
-  const { button, setConnected } = await mountPanel({
+async function openOverviewSetup(
+  respond: () => Response | Promise<Response> = () => jsonResponse({ agent_id: fakeId('agt') }),
+) {
+  const panel = await mountPanel({
     overview: true,
     welcome: 'setup',
     history: 'initial',
-    routes: [
-      {
-        method: 'POST',
-        path: createPath,
-        respond: () => create,
-      },
-    ],
+    routes: [{ method: 'POST', path: createPath, respond }],
   })
-  await click(button('Set up assistant'))
+  await click(panel.button('Set up assistant'))
   await waitForUI(() => {
-    expect(button('Create assistant').disabled).toBe(false)
+    expect(panel.button('Create assistant').disabled).toBe(false)
   })
+  return panel
+}
+
+it.each(['immediate', 'delayed'])(
+  'opens chat over the dashboard with %s membership confirmation',
+  async (timing) => {
+    const { button, setConnected, delay } = await openOverviewSetup()
+    const confirmation = timing === 'delayed' ? createControlledPromise<undefined>() : null
+    if (confirmation) delay.membership = confirmation
+    setConnected(true)
+    await click(button('Create assistant'))
+    if (confirmation) {
+      await waitForUI(() => {
+        expect(dom.container.textContent).toContain('Finishing setup…')
+      })
+      confirmation.resolve(undefined)
+    }
+    await waitForUI(() => {
+      expect(
+        dom.container.querySelector<HTMLTextAreaElement>('dialog[open] textarea')?.disabled,
+      ).toBe(false)
+      expect(dom.container.querySelector('section h2')?.textContent).toBe('Usage')
+    })
+  },
+)
+
+it('does not open chat for a selection that arrives after an unconfirmed creation', async () => {
+  const { button, setConnected, refreshPanel, api, membershipPath } = await openOverviewSetup()
   await click(button('Create assistant'))
   await waitForUI(() => {
-    expect(button('Create assistant').disabled).toBe(true)
+    expect(api.requestsTo('GET', membershipPath)).toHaveLength(1)
+    expect(button('Create assistant').disabled).toBe(false)
   })
   setConnected(true)
-  create.resolve(jsonResponse({ agent_id: fakeId('agt') }))
+  await refreshPanel(200)
   await waitForUI(() => {
-    expect(
-      dom.container.querySelector<HTMLTextAreaElement>('dialog[open] textarea')?.disabled,
-    ).toBe(false)
-    expect(dom.container.querySelector('section h2')?.textContent).toBe('Usage')
+    expect(button('Open chat')).toBeDefined()
   })
+  expect(dom.container.querySelector('dialog')?.open).toBe(false)
 })
 
 it('keeps setup private after a denial even if creation finishes late', async () => {
   const create = createControlledPromise<Response>()
-  const { button, refreshPanel, delay, api, membershipPath } = await mountPanel({
-    overview: true,
-    welcome: 'setup',
-    routes: [{ method: 'POST', path: createPath, respond: () => create }],
-  })
-  await click(button('Set up assistant'))
-  await waitForUI(() => {
-    expect(button('Create assistant').disabled).toBe(false)
-  })
+  const { button, refreshPanel, delay, api, membershipPath } = await openOverviewSetup(() => create)
   await click(button('Create assistant'))
   await refreshPanel(403)
   await waitForUI(() => {

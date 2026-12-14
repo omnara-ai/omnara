@@ -13,6 +13,7 @@ import {
 import type { Ask } from '@/components/agents/AgentComposer'
 
 import type { AssistantAccess } from './useAssistantDetails'
+import type { SetupOrigin } from './useFloatingWindow'
 
 export const AssistantSetupExpanded = createContext(true)
 
@@ -26,7 +27,7 @@ export interface AssistantLaunch {
   promptVisible: boolean
   setOverviewLauncher: (form: HTMLFormElement | null) => void
   creating: boolean
-  setupBoundsRef: RefObject<DOMRect | null>
+  activeSetupRef: RefObject<SetupOrigin | null>
   setup: ReactNode
   welcome: ReturnType<typeof useWelcome>
 }

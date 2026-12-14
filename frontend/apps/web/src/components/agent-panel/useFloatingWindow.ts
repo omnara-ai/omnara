@@ -25,6 +25,9 @@ const savedWindow = z.object({
 type SavedWindow = z.infer<typeof savedWindow>
 type Layout = Omit<SavedWindow, 'open'>
 type Frame = z.infer<typeof windowFrame>
+export interface SetupOrigin {
+  bounds?: DOMRect
+}
 interface Anchor {
   right: number
   bottom: number
@@ -151,8 +154,8 @@ export function useFloatingWindow(
   const target = useRef<HTMLDialogElement>(null)
   const launcher = useRef<HTMLButtonElement>(null)
   const invoker = useRef<HTMLElement>(null)
-  const setupBoundsRef = useRef<DOMRect>(null)
-  const glideFrom = useRef<DOMRect>(null)
+  const activeSetupRef = useRef<SetupOrigin>(null)
+  const openingFromSetup = useRef<SetupOrigin>(null)
   const [expandedLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
@@ -183,7 +186,7 @@ export function useFloatingWindow(
     () =>
       router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
         if (!hrefChanged) return
-        setupBoundsRef.current = null
+        activeSetupRef.current = null
         const origin = previousHome.current === 'bar' ? expandedLauncher : launcher.current
         departure.current =
           latest.current.open || motion.morphing ? null : (origin?.getBoundingClientRect() ?? null)
@@ -207,10 +210,12 @@ export function useFloatingWindow(
       return
     }
     if (previous !== 'orb' && previous !== 'bar') {
-      glideFrom.current =
-        home === 'bar' && created && router.state.status === 'idle' ? setupBoundsRef.current : null
-      setupBoundsRef.current = null
-      if (glideFrom.current != null) setSaved({ ...latest.current, open: true })
+      const setup = activeSetupRef.current
+      activeSetupRef.current = null
+      if (setup && created && home === 'bar' && router.state.status === 'idle') {
+        openingFromSetup.current = setup
+        setSaved({ ...latest.current, open: true })
+      }
       return
     }
     if (
@@ -227,12 +232,12 @@ export function useFloatingWindow(
   }, [home, hidden, landing, motion, expandedLauncher, saved.open, created, router])
 
   useLayoutEffect(() => {
-    const from = glideFrom.current
+    const setup = openingFromSetup.current
     const element = target.current
-    glideFrom.current = null
-    if (!shown || from == null || element == null) return
+    openingFromSetup.current = null
+    if (!shown || !setup || element == null) return
     element.focus()
-    if (!still()) motion.moveFrom(element, from)
+    if (setup.bounds && !still()) motion.moveFrom(element, setup.bounds)
   }, [shown, motion])
 
   function gestureBounds(element: HTMLElement) {
@@ -337,7 +342,7 @@ export function useFloatingWindow(
     dialog: target,
     launcher,
     setOverviewLauncher,
-    setupBoundsRef,
+    activeSetupRef,
     inline: hidden,
     promptVisible: home === 'bar' && !shown,
     orbVisible: home === 'orb' && !shown,

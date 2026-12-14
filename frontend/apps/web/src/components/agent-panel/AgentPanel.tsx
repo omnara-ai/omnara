@@ -39,8 +39,7 @@ const AgentPanelSetup = lazy(async () => ({
   default: (await import('./AgentPanelSetup')).AgentPanelSetup,
 }))
 
-function useOwnMembership(orgID: string) {
-  const userQuery = useMe()
+function useOwnMembership(orgID: string, userQuery: ReturnType<typeof useMe>) {
   const { data: me, isFetching: fetchingUser, refetch: refetchUser } = userQuery
   const { data: identity } = useReadableAssistantData(userQuery)
   const query = useCurrentOrgMembership(orgID)
@@ -86,12 +85,8 @@ interface PanelProps {
 }
 
 export function AgentPanel(props: PanelProps) {
-  const session = useOwnMembership(props.org.id)
-  return (
-    <AssistantDrafts key={session.userID} agentID={session.draftOwner}>
-      <Panel {...props} session={session} />
-    </AssistantDrafts>
-  )
+  const user = useMe()
+  return <Panel key={user.data.user.id} {...props} user={user} />
 }
 
 function AssistantDrafts({
@@ -105,11 +100,8 @@ function AssistantDrafts({
   return <DraftContext value={drafts}>{children}</DraftContext>
 }
 
-function Panel({
-  org,
-  children,
-  session,
-}: PanelProps & { session: ReturnType<typeof useOwnMembership> }) {
+function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof useMe> }) {
+  const session = useOwnMembership(org.id, user)
   const { userID, pending, refetchMembership, recheck } = session
   const actions = useAssistantSetup(org.id, session.membership)
   const { membership } = actions
@@ -121,7 +113,7 @@ function Panel({
     prompt.home,
     actions.created,
   )
-  const { inline, promptVisible, orbVisible, setOverviewLauncher, setupBoundsRef } = floatingWindow
+  const { inline, promptVisible, orbVisible, setOverviewLauncher, activeSetupRef } = floatingWindow
   const onCloseRef = useRef<(() => void) | null>(null)
   const visible = floatingWindow.open
   const mounted = floatingWindow.shown || prompt.prepared
@@ -172,7 +164,7 @@ function Panel({
   })
 
   return (
-    <>
+    <AssistantDrafts agentID={session.draftOwner}>
       <AssistantLaunchContext
         value={{
           membership,
@@ -186,7 +178,7 @@ function Panel({
           panelShown: floatingWindow.shown,
           promptVisible,
           setOverviewLauncher,
-          setupBoundsRef,
+          activeSetupRef,
           creating: actions.creating,
           setup: inline && (!pending || actions.pending) ? setup : null,
           welcome,
@@ -268,7 +260,7 @@ function Panel({
         )}
       </div>
       <AssistantCursor />
-    </>
+    </AssistantDrafts>
   )
 }
 
