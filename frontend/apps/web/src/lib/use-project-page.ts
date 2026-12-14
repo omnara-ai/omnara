@@ -13,17 +13,18 @@ export function useProjectPage() {
     (candidate) => candidate.id === projectId,
   )
   const { fetchNextPage, hasNextPage, fetchStatus, isError } = projectsQuery
-  const pending = Boolean(projectId && !project && hasNextPage && !isError)
+  const nextCursor =
+    projectId && !project && !isError ? projectsQuery.data.pages.at(-1)?.next_cursor : null
 
   useEffect(() => {
-    if (pending && fetchStatus === 'idle') void fetchNextPage({ cancelRefetch: false })
-  }, [fetchNextPage, fetchStatus, pending])
+    if (nextCursor && fetchStatus === 'idle') void fetchNextPage({ cancelRefetch: false })
+  }, [fetchNextPage, fetchStatus, nextCursor])
 
   return {
     activeOrg,
     projectId,
     project,
-    isPending: pending && fetchStatus !== 'paused',
+    isPending: Boolean(nextCursor) && fetchStatus !== 'paused',
     listUnavailable: isError || fetchStatus === 'paused',
     isRefreshing: projectsQuery.isRefetching,
     isMissing:

@@ -3,9 +3,9 @@ import { ProjectNotFound } from '@/components/projects/ProjectNotFound'
 import { useProjectPage } from '@/lib/use-project-page'
 
 export function CreateAgentPage() {
-  const { project } = useProjectPage()
+  const { project, projectId } = useProjectPage()
 
-  if (!project) return <ProjectNotFound />
+  if (!project) return <ProjectNotFound key={projectId} />
 
   if (!project.access.can_manage) {
     return (

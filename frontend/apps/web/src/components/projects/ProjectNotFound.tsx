@@ -64,7 +64,7 @@ export function ProjectNotFound({
       <Button
         className="max-w-full"
         onClick={() => {
-          void queryClient.invalidateQueries({ queryKey: listKey(org.id) })
+          void queryClient.invalidateQueries({ queryKey: listKey(org.id), refetchType: 'all' })
           setActiveOrgId(org.id)
           onSwitch?.()
         }}

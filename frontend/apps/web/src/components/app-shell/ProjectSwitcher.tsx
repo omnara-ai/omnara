@@ -68,7 +68,7 @@ export function ProjectSwitcher() {
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="text-muted-foreground text-xs">Projects</DropdownMenuLabel>
-          {projects.length === 0 && (
+          {projects.length === 0 && !projectsQuery.isRefetchError && (
             <p className="text-muted-foreground px-2 py-1.5 text-xs">No projects yet</p>
           )}
           {projects.map((project) => (
@@ -88,7 +88,7 @@ export function ProjectSwitcher() {
               {project.id === projectId && <Check className="size-4 shrink-0" />}
             </DropdownMenuItem>
           ))}
-          {projectsQuery.hasNextPage && (
+          {(projectsQuery.hasNextPage || projectsQuery.isRefetchError) && (
             <DropdownMenuItem
               disabled={projectsQuery.fetchStatus !== 'idle'}
               onSelect={(event) => {

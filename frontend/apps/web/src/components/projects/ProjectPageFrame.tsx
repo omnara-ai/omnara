@@ -14,7 +14,7 @@ export function ProjectPageFrame({
 }) {
   const context = useProjectPage()
 
-  if (!context.project) return <ProjectNotFound />
+  if (!context.project) return <ProjectNotFound key={context.projectId} />
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
