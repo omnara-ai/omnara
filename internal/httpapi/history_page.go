@@ -28,15 +28,16 @@ func (s *Server) eventQueue(next, after, before int64, limit int32) (*historyQue
 	return s.smallHistory, min(limit, defaultEventPageLimit)
 }
 
-type historyPage func(http.ResponseWriter) error
+type historyResponse func(http.ResponseWriter) error
 
-func (p historyPage) VisitListEventsResponse(w http.ResponseWriter) error     { return p(w) }
-func (p historyPage) VisitListTurnEventsResponse(w http.ResponseWriter) error { return p(w) }
-func (p historyPage) VisitListTurnsResponse(w http.ResponseWriter) error      { return p(w) }
+func (p historyResponse) VisitListEventsResponse(w http.ResponseWriter) error     { return p(w) }
+func (p historyResponse) VisitListTurnEventsResponse(w http.ResponseWriter) error { return p(w) }
+func (p historyResponse) VisitListTurnsResponse(w http.ResponseWriter) error      { return p(w) }
+func (p historyResponse) VisitGetTurnTraceResponse(w http.ResponseWriter) error   { return p(w) }
 
-func buildHistory[Row, Result any](
+func buildHistory[Data, Result any](
 	ctx context.Context, read *historyRead,
-	fetch func(context.Context) ([]Row, error), encode func(context.Context, []Row) (*Result, error),
+	fetch func(context.Context) (Data, error), encode func(context.Context, Data) (*Result, error),
 ) (*Result, error) {
 	if read != nil {
 		if err := read.acquire(ctx); err != nil {
@@ -47,7 +48,7 @@ func buildHistory[Row, Result any](
 
 	buildCtx, cancel := context.WithTimeout(ctx, historyBuildTimeout)
 	defer cancel()
-	rows, err := fetch(buildCtx)
+	data, err := fetch(buildCtx)
 	if err == nil && read != nil {
 		select {
 		case read.queue.encoder <- struct{}{}:
@@ -57,7 +58,7 @@ func buildHistory[Row, Result any](
 	}
 	if err == nil && buildCtx.Err() == nil {
 		var result *Result
-		result, err = encode(buildCtx, rows)
+		result, err = encode(buildCtx, data)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			return result, err
 		}
@@ -80,7 +81,24 @@ func historyJSON[
 ](
 	parent context.Context, q *historyQueue, org uuid.UUID,
 	fetch func(context.Context) ([]Row, error), project func([]Row) (*T, error),
-) historyPage {
+) historyResponse {
+	return serveHistory(parent, q, org, fetch, func(ctx context.Context, rows []Row) (*bytes.Buffer, error) {
+		page, err := project(rows)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var buf bytes.Buffer
+		return &buf, json.NewEncoder(&buf).Encode(page)
+	})
+}
+
+func serveHistory[Data any](
+	parent context.Context, q *historyQueue, org uuid.UUID,
+	fetch func(context.Context) (Data, error), encode func(context.Context, Data) (*bytes.Buffer, error),
+) historyResponse {
 	return func(w http.ResponseWriter) error {
 		ctx := parent
 		delivery, _ := ctx.Value(mcpDeliveryKey{}).(*mcpDelivery)
@@ -103,17 +121,7 @@ func historyJSON[
 				read.release()
 			}
 		}()
-		data, err := buildHistory(ctx, read, fetch, func(ctx context.Context, rows []Row) (*bytes.Buffer, error) {
-			page, err := project(rows)
-			if err != nil {
-				return nil, err
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			var buf bytes.Buffer
-			return &buf, json.NewEncoder(&buf).Encode(page)
-		})
+		data, err := buildHistory(ctx, read, fetch, encode)
 		if err != nil || ctx.Err() != nil {
 			return historyError(ctx, w, err)
 		}

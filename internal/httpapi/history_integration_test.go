@@ -185,7 +185,7 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Equal(t, http.StatusOK, get("/events").Code)
 }
 
-func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
+func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	t.Parallel()
 	pool := openIntegrationDB(t, t.Context())
 	store := newIntegrationStore(pool)
@@ -211,6 +211,21 @@ func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
 	held, err := server.bulkHistory.reserve(&historyStats{}, project.OrgUUID)
 	require.NoError(t, err)
 	checkGrowingHistory(t, server, project, agentID)
+	turns := requestJSONWithHeaders(t, handler, http.MethodGet, path+"/turns?limit=1", "", "", http.StatusOK, headers)
+	turnData := testutil.RequireType[[]any](t, turns["data"])
+	require.Len(t, turnData, 1)
+	newest := testutil.RequireType[map[string]any](t, turnData[0])
+	tracePath := path + "/turns/" + testutil.RequireType[string](t, newest["id"]) + "/trace"
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	get := func(url string) *http.Request {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		r.Header.Set("Authorization", "Bearer "+project.AdminToken)
+		return r
+	}
+	limited := performRequest(handler, get(tracePath))
+	require.Equal(t, http.StatusTooManyRequests, limited.Code)
+	require.Equal(t, "1", limited.Header().Get("Retry-After"))
 	for _, suffix := range []string{
 		"/events?limit=500", "/events?before_sequence=0&limit=500", "/turns?limit=50", "/events/stream",
 	} {
@@ -220,28 +235,27 @@ func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
 		requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusOK, headers)
 	}
 	held.release()
+	trace, finishTrace := blockHistoryFlush(t, server.Handler(), get(tracePath))
+	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/events?limit=500", "", "",
+		http.StatusTooManyRequests, headers)
+	finishTrace()
+	require.Equal(t, http.StatusOK, trace.Code)
+	require.Contains(t, trace.Body.String(), "resourceSpans")
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	stream := func() *http.Request {
-		r := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/events/stream", nil)
-		r.Header.Set("Authorization", "Bearer "+project.AdminToken)
-		return r
-	}
 	holdBoth := func() func() {
 		first := holdHistoryRead(t, server.bulkHistory, uuid.New())
 		second := holdHistoryRead(t, server.bulkHistory, uuid.New())
 		return func() { first.release(); second.release() }
 	}
 	release := holdBoth()
-	busy := performRequest(handler, stream())
+	busy := performRequest(handler, get(path+"/events/stream"))
 	require.Equal(t, http.StatusServiceUnavailable, busy.Code)
 	require.Equal(t, "1", busy.Header().Get("Retry-After"))
 	require.Contains(t, busy.Body.String(), `"code":"service_unavailable"`)
 	require.NotContains(t, busy.Body.String(), ": ok")
 	release()
 
-	interrupted, resume := blockHistoryFlush(t, server.Handler(), stream())
+	interrupted, resume := blockHistoryFlush(t, server.Handler(), get(path+"/events/stream"))
 	release = holdBoth()
 	resume()
 	require.Equal(t, http.StatusOK, interrupted.Code)
