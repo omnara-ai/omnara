@@ -183,12 +183,13 @@ function mount({ loseFirstResult = false } = {}) {
     )
     return <button onClick={clicked}>Inspect</button>
   }
-  const { rerender } = renderIntegration(dom.root, api, <Panel events={[asked]} />)
+  const { rerender, router } = renderIntegration(dom.root, api, <Panel events={[asked]} />)
   function render(events: AgentEvent[], options: RenderOptions = {}) {
     rerender(<Panel events={events} {...options} />)
   }
   return {
     api,
+    router,
     render,
     clicked,
     reports: (id = toolCallID) => api.requestsTo('POST', `${callsPath}/${id}/result`),
@@ -261,6 +262,19 @@ it('ignores a hidden notification, unrelated tools and calls outside the assista
   await page.announce(nextID)
   await expect.poll(() => page.reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
   expect(page.clicked).toHaveBeenCalledOnce()
+})
+
+it('rejects a click from an earlier visit to the same URL', async () => {
+  const page = mount()
+  page.render([asked, proposed])
+  const { history } = page.router
+  const original = history.location.href
+  history.push('/models')
+  history.back()
+  expect(history.location.href).toBe(original)
+  await page.announce()
+  await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'failed' })
+  expect(page.clicked).not.toHaveBeenCalled()
 })
 
 it('leaves a live call from a different tab’s input unanswered', async () => {

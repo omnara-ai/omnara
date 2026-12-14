@@ -43,6 +43,7 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const page = capturePage(location)
   const scope = new AbortController()
   const point = vi.fn()
+  const findOwner = vi.fn()
   const read = vi.fn<Surroundings['read']>(() =>
     Promise.resolve().then(() => {
       approaching?.()
@@ -52,7 +53,10 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const tools = createPageTools(
     pageActionHost({
       router,
-      page: () => page,
+      page: () => {
+        findOwner()
+        return page
+      },
       whose: () => ({ kind: 'ours', key: 'input' }),
       loadEarlierConversation: vi.fn(),
       read,
@@ -63,6 +67,7 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   return {
     point,
     read,
+    findOwner,
     outline: page.outline,
     call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) => {
       const toolCallID = String(++callID)
@@ -150,14 +155,21 @@ it.each(['ready', 'changed', 'covered', 'unconfirmed', 'expired', 'navigated'] a
       <button onPointerDown={pressed}>Pause</button>
     ))
     const answerBy = new Date(Date.now() + 5000)
-    const { call, outline } = capture(() => {
+    const { call, findOwner, outline } = capture(() => {
       if (reason === 'navigated') router.history.push('/models')
       if (reason === 'changed')
         dom.container.querySelector('button')?.setAttribute('aria-label', 'Resume')
       if (reason === 'covered')
         vi.spyOn(document, 'elementFromPoint').mockReturnValue(document.body)
       if (reason === 'unconfirmed') throw new Error('offline')
-      if (reason === 'expired') vi.spyOn(Date, 'now').mockReturnValue(answerBy.getTime())
+      if (reason === 'expired') {
+        vi.spyOn(document, 'elementFromPoint').mockImplementation(() => {
+          findOwner.mockImplementationOnce(() => {
+            vi.spyOn(Date, 'now').mockReturnValue(answerBy.getTime())
+          })
+          return dom.container.querySelector('button')
+        })
+      }
     })
     const result = await call(clickTool, targetLine(outline, 'Pause'), answerBy)
     if (reason === 'ready') {

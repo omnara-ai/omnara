@@ -400,6 +400,26 @@ it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
   },
 )
 
+it('keeps the new account’s selection and draft when the previous account’s Skip finishes', async () => {
+  const panel = await mountPanel({ overview: true, welcome: true })
+  fill(overviewPrompt().field, 'First account')
+  panel.setConnected(false)
+  const release = await panel.holdMembershipUpdate()
+  panel.signInElsewhere()
+  await panel.refreshPanel(200, 'me')
+  await waitForUI(() => {
+    expect(overviewPrompt().field.value).toBe('')
+  })
+  fill(overviewPrompt().field, 'Second account')
+  const confirm = await release()
+  expect(overviewPrompt().field.value).toBe('Second account')
+  act(confirm)
+  await waitForUI(() => {
+    expect(panel.button('Skip to dashboard')).toBeDefined()
+    expect(overviewPrompt().field.value).toBe('Second account')
+  })
+})
+
 function existingAssistant() {
   return dom.container.querySelector<HTMLButtonElement>('[aria-label="Connect existing"] button')
 }
