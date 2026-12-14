@@ -36,15 +36,16 @@ func GeneratedQuery(t testing.TB, path, name string) string {
 }
 
 type PlanNode struct {
-	Relation string     `json:"Relation Name"`
-	Index    string     `json:"Index Name"`
-	Type     string     `json:"Node Type"`
-	Rows     float64    `json:"Actual Rows"`
-	Removed  float64    `json:"Rows Removed by Filter"`
-	Loops    float64    `json:"Actual Loops"`
-	Hit      int        `json:"Shared Hit Blocks"`
-	Read     int        `json:"Shared Read Blocks"`
-	Plans    []PlanNode `json:"Plans"`
+	Relation    string     `json:"Relation Name"`
+	Index       string     `json:"Index Name"`
+	Type        string     `json:"Node Type"`
+	Rows        float64    `json:"Actual Rows"`
+	Removed     float64    `json:"Rows Removed by Filter"`
+	JoinRemoved float64    `json:"Rows Removed by Join Filter"`
+	Loops       float64    `json:"Actual Loops"`
+	Hit         int        `json:"Shared Hit Blocks"`
+	Read        int        `json:"Shared Read Blocks"`
+	Plans       []PlanNode `json:"Plans"`
 }
 
 func ReadPlan(t testing.TB, raw []byte) PlanNode {

@@ -121,10 +121,6 @@ function AgentUsageDetails({ report }: { report: UsageReport }) {
           items={[
             { label: 'Calls', value: formatCount(report.totals.model_calls) },
             {
-              label: 'Uncached',
-              value: formatCount(report.totals.tokens.uncached_input_tokens),
-            },
-            {
               label: 'Cache read',
               value: formatCount(report.totals.tokens.cache_read_input_tokens),
             },

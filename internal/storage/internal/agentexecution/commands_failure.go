@@ -47,24 +47,24 @@ type ModelFailure struct {
 
 func normalizedUsage(usage modelenvelope.Usage) modelenvelope.Usage {
 	usage = modelenvelope.NormalizeUsage(usage)
-	for _, n := range []int{usage.InputTokens,
+	for _, n := range []modelenvelope.ReportedCount{usage.InputTokens,
 		usage.UncachedInputTokens,
 		usage.CacheReadTokens,
 		usage.CacheWriteTokens,
 		usage.OutputTokens,
 		usage.ReasoningTokens} {
-		if n > math.MaxInt32 {
+		if n.Count > math.MaxInt32 {
 			return modelenvelope.Usage{}
 		}
 	}
 	return usage
 }
 
-func tokenCount(n int) *int32 {
-	if n <= 0 {
+func tokenCount(n modelenvelope.ReportedCount) *int32 {
+	if !n.Reported {
 		return nil
 	}
-	value := int32(n)
+	value := int32(n.Count)
 	return &value
 }
 
@@ -121,11 +121,15 @@ func (h *Handle) finishAttempt(
 		}
 		return false, nil
 	}
+	if state == ContextFailed && evidence.APIVariant == modelprotocol.APIVariantOpenRouter &&
+		evidence.Usage.Incomplete && evidence.Cost == "" && (row.ProviderResponseID != "" || evidence.ResponseID != "") {
+		evidence.Usage = modelenvelope.Usage{}
+	}
 	args, err := evidenceParams(evidence)
 	if err != nil {
 		return false, err
 	}
-	args.EffectiveCost, args.EffectiveCostKind = h.effectiveCost(ctx, row, evidence)
+	args.EffectiveCost, args.EffectiveCostKind = h.costColumns(ctx, row, evidence)
 	details, err := objectJSON(failure.ErrorDetails)
 	if err != nil {
 		return false, err
@@ -183,7 +187,7 @@ func (h *Handle) RecordRecoveredUsage(ctx context.Context, contextID uuid.UUID, 
 	}
 	evidence.APIFormat = modelprotocol.APIFormat(row.ApiFormat)
 	evidence.APIVariant = modelprotocol.APIVariant(row.ApiVariant)
-	effectiveCost, effectiveCostKind := h.effectiveCost(ctx, row, evidence)
+	effectiveCost, effectiveCostKind := h.costColumns(ctx, row, evidence)
 	n, err := q.WriteExecutionRecoveredUsage(ctx, h.unit.DB(), executiondb.WriteExecutionRecoveredUsageParams{
 		Cost:              storeutil.TextFromEmpty(string(evidence.Cost)),
 		InputTokens:       tokenCount(usage.InputTokens),
@@ -201,47 +205,22 @@ func (h *Handle) RecordRecoveredUsage(ctx context.Context, contextID uuid.UUID, 
 	return n > 0, err
 }
 
-func (h *Handle) effectiveCost(
+func (h *Handle) costColumns(
 	ctx context.Context,
 	row executiondb.ReadExecutionAttemptRow,
 	evidence ModelEvidence,
 ) (*string, *string) {
-	usage := normalizedUsage(evidence.Usage)
-	hasTokens := usage.InputTokens > 0 || usage.OutputTokens > 0
-	if row.Pricing != nil && row.Pricing.Free() && (hasTokens || evidence.Cost != "") {
-		return costOfKind("0", "custom")
-	}
-	if row.Pricing != nil && hasTokens {
-		if cost := row.Pricing.Cost(usage); cost != "" {
-			return costOfKind(cost, "custom")
-		}
-	}
-	if evidence.Cost != "" {
-		return costOfKind(evidence.Cost, "provider_reported")
-	}
-	estimator := h.unit.cell.costEstimator
-	if estimator == nil || !hasTokens {
-		return nil, nil
-	}
-	cost := estimator.Estimate(ctx, modelprice.Input{
+	cost, kind := modelprice.EffectiveCost(ctx, h.unit.cell.costEstimator, row.Pricing, evidence.Cost, modelprice.Input{
 		BaseURL:         evidence.BaseURL,
 		APIFormat:       evidence.APIFormat,
 		APIVariant:      evidence.APIVariant,
 		ConfiguredModel: row.ProviderModelSlug,
 		ServedModel:     evidence.ServedModel,
-		Usage:           usage,
+		Usage:           normalizedUsage(evidence.Usage),
 		Metadata:        evidence.Metadata,
 		CreatedAt:       row.CreatedAt,
 	})
-	if cost == "" {
-		return nil, nil
-	}
-	return costOfKind(cost, "estimated")
-}
-
-func costOfKind(cost modelenvelope.ProviderReportedCostUSD, kind string) (*string, *string) {
-	value := string(cost)
-	return &value, &kind
+	return storeutil.TextFromEmpty(string(cost)), storeutil.TextFromEmpty(kind)
 }
 
 func (h *Handle) FailModel(ctx context.Context, input ModelFailure) (bool, error) {
