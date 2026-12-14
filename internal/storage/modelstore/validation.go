@@ -614,7 +614,8 @@ func validateTenantModelOnClusterProvider(
 	providerModelSlug string,
 	apiVariantOptions json.RawMessage,
 ) error {
-	if modelKind != management.Tenant || !isSharedOpenRouter(providerKind, apiVariant) {
+	if modelKind != management.Tenant || providerKind != management.Cluster ||
+		apiVariant != modelprotocol.APIVariantOpenRouter {
 		return nil
 	}
 	if reachesSharedOpenRouterPool(providerModelSlug) {
@@ -650,14 +651,6 @@ func validateTenantModelOnClusterProvider(
 		}
 	}
 	return nil
-}
-
-func TenantModelSlugAllowed(provider ModelProviderConfigRecord, slug string) bool {
-	return !isSharedOpenRouter(provider.ManagementKind, provider.APIVariant) || !reachesSharedOpenRouterPool(slug)
-}
-
-func isSharedOpenRouter(kind management.Kind, variant modelprotocol.APIVariant) bool {
-	return kind == management.Cluster && variant == modelprotocol.APIVariantOpenRouter
 }
 
 func sharedOpenRouterSlugError(field, slug string) error {

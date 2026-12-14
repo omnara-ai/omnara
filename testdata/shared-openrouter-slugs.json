@@ -1,0 +1,19 @@
+{
+  "allowed": [
+    "vendor/model",
+    "vendor/model:nitro",
+    "vendor/model:freedom",
+    "openrouter/auto",
+    "~anthropic/claude-sonnet-latest"
+  ],
+  "restricted": [
+    "vendor/model:free",
+    "vendor/model:online",
+    " vendor/model:NITRO:FREE ",
+    "vendor/model:online:fast",
+    "openrouter/free",
+    "~openrouter/free:fast",
+    "@preset/shared",
+    "vendor/model@preset/shared"
+  ]
+}

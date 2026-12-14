@@ -243,13 +243,13 @@ For calls from the model, the `201` response includes the completed call and the
 }
 ```
 
-The agent continues its turn with your result. If your system failed, submit `outcome: "failed"` with a text block explaining why.
+If your system failed, submit `outcome: "failed"` with a text block explaining why.
 
 Result text, structured-data string keys and values, and metadata must not contain U+0000.
 
-**Large results.** Text blocks, structured data, and media metadata share a 1 MiB JSON limit. See [attachment limits](/events/sending-input#attach-files-and-images) and [how Omnara previews large results](/tools/built-in#large-tool-results).
+**Large results.** Text blocks, structured data, and media metadata share a 1 MiB JSON limit. Omnara [previews large inline results](/tools/built-in#large-tool-results) after replacing [attachments](/events/sending-input#attach-files-and-images) with references.
 
-To include a long diagnostic report, use this request instead of the one above. Send a short summary and attach the full report as a UTF-8 `text/plain` file.
+For a long diagnostic report, attach a UTF-8 `text/plain` file and include a summary that stands on its own. Depending on the provider, the model may receive the full report or just a file reference.
 
 ```bash
 jq -n --rawfile report report.txt '{

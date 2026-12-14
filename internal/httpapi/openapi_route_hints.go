@@ -3,6 +3,7 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,17 +14,15 @@ import (
 )
 
 const (
-	orgRoute       = "/orgs/{orgID}"
-	projectRoute   = "/projects/{projectID}"
-	agentRoute     = orgRoute + projectRoute + "/agents/{agentID}"
-	creditsDocsURL = "https://docs.omnara.com/organization/costs#check-remaining-omnara-credits"
+	orgRoute     = "/orgs/{orgID}"
+	projectRoute = "/projects/{projectID}"
+	agentRoute   = orgRoute + projectRoute + "/agents/{agentID}"
 )
 
 type routeHints []routeTemplate
 
 type routeTemplate struct {
 	path          string
-	allow         string
 	publicMethods []string
 	parts         []string
 	params        map[string]*regexp.Regexp
@@ -35,15 +34,12 @@ func newRouteHints(spec *openapi3.T) (routeHints, error) {
 	for _, path := range spec.Paths.InMatchingOrder() {
 		item := spec.Paths.Value(path)
 		route := routeTemplate{path: path, parts: strings.Split(path, "/"), params: make(map[string]*regexp.Regexp)}
-		var methods []string
 		for method, op := range item.Operations() {
-			methods = append(methods, method)
 			if op.Extensions["x-hidden"] != true {
 				route.publicMethods = append(route.publicMethods, method)
 			}
 		}
-		slices.Sort(methods)
-		route.allow = strings.Join(methods, ", ")
+		slices.Sort(route.publicMethods)
 		for _, ref := range item.Parameters {
 			param := ref.Value
 			if param.In != openapi3.ParameterInPath {
@@ -64,6 +60,14 @@ func newRouteHints(spec *openapi3.T) (routeHints, error) {
 	return hints, nil
 }
 
+var shortPublicIDToken = regexp.MustCompile(`^[a-z2-7]{1,25}$`)
+
+func abbreviatedID(value string, pattern *regexp.Regexp) bool {
+	prefix, _ := pattern.LiteralPrefix()
+	token, ok := strings.CutPrefix(value, prefix)
+	return ok && strings.HasSuffix(prefix, "_") && shortPublicIDToken.MatchString(token)
+}
+
 func (h routeHints) match(path string, exact bool) *routeTemplate {
 	parts := strings.Split(path, "/")
 routes:
@@ -75,7 +79,11 @@ routes:
 		for j, want := range route.parts {
 			got := parts[j]
 			if pattern := route.params[want]; pattern != nil {
-				if (!exact && got == want) || pattern.MatchString(got) {
+				value, err := url.PathUnescape(got)
+				if err != nil {
+					continue routes
+				}
+				if value == want || pattern.MatchString(value) || (j < len(parts)-1 && abbreviatedID(value, pattern)) {
 					continue
 				}
 			} else if got == want || (!exact && strings.ReplaceAll(got, "_", "-") == strings.ReplaceAll(want, "_", "-")) {
@@ -94,17 +102,18 @@ func (h routeHints) notFound(method, requestPath string, wrongMethod bool) (deta
 	if shown != path {
 		shown += "…"
 	}
-	if len(path) > 512 {
-		return fmt.Sprintf("no route for %s %s", method, shown), ""
+	detail = fmt.Sprintf("no route for %s %s", method, shown)
+	if len(path) > 512 || strings.Contains(path, "%2F") || strings.Contains(path, "%2f") {
+		return detail, ""
 	}
 	if wrongMethod {
 		if route := h.match(path, true); route != nil {
-			allow = route.allow
+			if len(route.publicMethods) == 0 {
+				return detail, ""
+			}
+			allow = strings.Join(route.publicMethods, ", ")
 			detail = fmt.Sprintf("%s %s is not supported; this path supports %s", method, shown, allow)
 		}
-	}
-	if allow == "" {
-		detail = fmt.Sprintf("no route for %s %s", method, shown)
 	}
 	if hint := h.suggest(method, strings.TrimSuffix(path, "/")); hint != "" {
 		detail += "; " + hint
@@ -202,10 +211,6 @@ func discoveryHint(method, path string) string {
 		_, path, _ = strings.Cut(rest, "/")
 		path = "/" + path
 	}
-	switch strings.TrimPrefix(path, "/saas") {
-	case "/billing", "/credit", "/credits", "/balance", "/wallet":
-		return "to check remaining Omnara credits on hosted Omnara, see " + creditsDocsURL
-	}
 	const grants = "for models available to a project use GET " + orgRoute + projectRoute + "/model-grants"
 	const providers = "list providers with GET " + orgRoute + "/model-provider-configs"
 	if rest, ok := strings.CutPrefix(path, "/projects/"); ok {
@@ -226,7 +231,7 @@ func discoveryHint(method, path string) string {
 	}
 	switch path {
 	case "/models", "/model-catalog", "/model_catalog":
-		return providers + "; append /{modelProviderConfigID}/model-catalog for available models or " +
+		return providers + "; append /{modelProviderConfigID}/model-catalog for models advertised by the provider or " +
 			"/{modelProviderConfigID}/models for configured models; " + grants
 	}
 	return ""

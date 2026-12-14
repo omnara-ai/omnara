@@ -26,6 +26,7 @@ export function ConfiguredModelPickerList({
   availableModels,
   addedModels,
   customSlug,
+  restricted,
   canAddCustom,
   disabled,
   onToggleExpanded,
@@ -50,6 +51,7 @@ export function ConfiguredModelPickerList({
   /** Slugs the provider already has or that are picked, which can be configured again with other settings. */
   addedModels: DiscoveredProviderModel[]
   customSlug: string
+  restricted: boolean
   canAddCustom: boolean
   disabled: boolean
   onToggleExpanded: (id: string) => void
@@ -133,7 +135,13 @@ export function ConfiguredModelPickerList({
                 }}
               />
             ))}
-            {empty && <ListStatus>{emptyMessage(catalog, search)}</ListStatus>}
+            {restricted ? (
+              <ListStatus>
+                This model requires an OpenRouter provider with your own API key.
+              </ListStatus>
+            ) : (
+              empty && <ListStatus>{emptyMessage(catalog, search)}</ListStatus>
+            )}
           </>
         )}
       </ul>

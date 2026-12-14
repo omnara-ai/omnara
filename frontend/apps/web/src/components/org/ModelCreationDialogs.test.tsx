@@ -4,8 +4,7 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { type ConfiguredModel, createOmnaraClient, type ModelProviderConfig } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, type ReactNode, Suspense, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import {
@@ -23,8 +22,8 @@ import {
   openProjectMenu,
   projectOptions,
 } from '@/test/project-share-chips'
-import { enableReactActEnvironment } from '@/test/react-act'
-import { waitForUI } from '@/test/secret-editor'
+import { setupTestRoot } from '@/test/react-act'
+import { button, waitForUI } from '@/test/secret-editor'
 
 import { AddConfiguredModelsView } from './AddConfiguredModelsView'
 import { CreateConfiguredModelDialog } from './CreateConfiguredModelDialog'
@@ -104,33 +103,18 @@ const modelsPath = `/api/v1/orgs/${orgId}/model-provider-configs/${provider.id}/
 const catalogPath = `/api/v1/orgs/${orgId}/model-provider-configs/${provider.id}/model-catalog`
 const grantPath = (projectId: string) => `/api/v1/orgs/${orgId}/projects/${projectId}/model-grants`
 
-let container: HTMLDivElement
-let root: Root
 let queryClient: QueryClient
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-afterAll(() => {
-  restoreActEnvironment()
-})
 beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 })
 afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
   queryClient.clear()
-  container.remove()
 })
+const dom = setupTestRoot()
 
 function creationApi({
   createModel = () => jsonResponse(model, 201),
+  configured = existingModel,
   catalog = { status: 'ok', models: discoveredModels },
   failingProjects = new Map([
     ['Beta', 1],
@@ -139,6 +123,7 @@ function creationApi({
   extraRoutes = [],
 }: {
   createModel?: FakeRoute['respond']
+  configured?: JsonValue
   catalog?: JsonValue
   failingProjects?: Map<string, number>
   extraRoutes?: FakeRoute[]
@@ -149,7 +134,7 @@ function creationApi({
     {
       method: 'GET',
       path: modelsPath,
-      respond: () => jsonResponse({ data: [existingModel], next_cursor: null }),
+      respond: () => jsonResponse({ data: [configured], next_cursor: null }),
     },
     {
       method: 'GET',
@@ -197,7 +182,7 @@ async function interact(action: () => void) {
 async function render(api: FakeApi, content: ReactNode) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   await interact(() => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <Suspense fallback={null}>{content}</Suspense>
@@ -220,14 +205,6 @@ function labeledControl(text: string): HTMLElement {
   const control = label?.control
   if (!(control instanceof HTMLElement)) throw new Error(`Missing labeled control: ${text}`)
   return control
-}
-
-function button(label: string): HTMLButtonElement {
-  const match = [...document.querySelectorAll('button')].find(
-    (candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent) === label,
-  )
-  if (!match) throw new Error(`Missing button: ${label}`)
-  return match
 }
 
 async function clickButton(label: string) {
@@ -275,17 +252,62 @@ async function selectOption(control: HTMLElement, label: string) {
   })
 }
 
-function AddModelsDialog() {
+function AddModelsDialog({ config = provider }: { config?: ModelProviderConfig }) {
   const [open, setOpen] = useState(true)
   return (
     <CreateConfiguredModelDialog
       open={open}
       onOpenChange={setOpen}
       orgId={orgId}
-      providers={[provider]}
+      providers={[config]}
     />
   )
 }
+
+const openRouter = {
+  ...provider,
+  api_format: 'openai-chat-completions',
+  api_variant: 'openrouter',
+} satisfies ModelProviderConfig
+
+it.each(['ok', 'failed'])(
+  'filters shared OpenRouter choices when discovery is %s',
+  async (status) => {
+    const slug = 'vendor/model:free'
+    const models: JsonValue[] = [
+      { slug },
+      { slug: 'vendor/model:online' },
+      { slug: 'vendor/model:freedom', context_window_tokens: 8000 },
+    ]
+    const api = creationApi({
+      configured: { ...model, management_kind: 'cluster', provider_model_slug: slug },
+      catalog: status === 'ok' ? { status, models } : { status, error: 'unavailable' },
+    })
+    await render(api, <AddModelsDialog config={{ ...openRouter, management_kind: 'cluster' }} />)
+    await waitForUI(() => {
+      expect(modelRows()).toEqual(
+        status === 'ok' ? ['vendor/model:freedom8K'] : ['Enter a model slug above to add one.'],
+      )
+    })
+    for (const search of [slug, '@preset/other']) {
+      await type('[aria-label="Search models"]', search)
+      expect(modelRows().join(' ')).toContain('your own API key')
+      await press('Enter')
+      expect(element('[aria-label="Search models"]')).toHaveProperty('value', search)
+    }
+    await type('[aria-label="Search models"]', 'vendor/custom')
+    expect(modelRows()).toContain('Add vendor/custom as a custom model')
+  },
+)
+
+it('allows restricted variants with a tenant OpenRouter key', async () => {
+  const api = creationApi({ catalog: { status: 'ok', models: [{ slug: 'vendor/model:free' }] } })
+  await render(api, <AddModelsDialog config={openRouter} />)
+  await waitForUI(() => {
+    expect(modelRows()).toContain('vendor/model:freeNo limits')
+  })
+  expect(api.requestsTo('GET', catalogPath)[0]?.url.search).toBe('')
+})
 
 it('lists catalog models, marks configured ones added, and creates the edited selection', async () => {
   const api = creationApi({ failingProjects: new Map() })

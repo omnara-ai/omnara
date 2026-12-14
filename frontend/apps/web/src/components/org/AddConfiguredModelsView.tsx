@@ -49,6 +49,7 @@ export function AddConfiguredModelsView({
     catalog,
     catalogError,
     customSlug,
+    restricted,
     canAddCustom,
     availableModels,
     addedModels,
@@ -57,7 +58,7 @@ export function AddConfiguredModelsView({
     empty,
   } = useModelPickerOptions({
     orgId,
-    providerId,
+    provider,
     drafts,
     search,
   })
@@ -101,6 +102,7 @@ export function AddConfiguredModelsView({
       setSearch((current) => (key === 'Backspace' ? current.slice(0, -1) : current + key))
     },
     onSearchEnter: () => {
+      if (restricted) return
       // An exact slug wins over others it is a prefix of, like gpt-5 over gpt-5-mini.
       const matches = [...availableModels, ...addedModels]
       const [onlyMatch, ...others] = matches
@@ -174,6 +176,7 @@ export function AddConfiguredModelsView({
         availableModels={availableModels}
         addedModels={addedModels}
         customSlug={customSlug}
+        restricted={restricted}
         canAddCustom={canAddCustom}
         disabled={locked}
         onToggleExpanded={(id) => {

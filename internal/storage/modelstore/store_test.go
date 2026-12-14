@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"testing"
 
@@ -660,12 +661,22 @@ func TestValidateTenantModelOnClusterProvider(t *testing.T) {
 	}
 }
 
-func TestTenantModelSlugAllowed(t *testing.T) {
-	hosted := ModelProviderConfigRecord{ManagementKind: management.Cluster, APIVariant: modelprotocol.APIVariantOpenRouter}
-	own := ModelProviderConfigRecord{ManagementKind: management.Tenant, APIVariant: modelprotocol.APIVariantOpenRouter}
-	require.False(t, TenantModelSlugAllowed(hosted, "qwen/qwen3-coder-plus:free"))
-	require.True(t, TenantModelSlugAllowed(hosted, "qwen/qwen3-coder-plus"))
-	require.True(t, TenantModelSlugAllowed(own, "qwen/qwen3-coder-plus:free"))
+func TestSharedOpenRouterSlugs(t *testing.T) {
+	body, err := os.ReadFile("../../../testdata/shared-openrouter-slugs.json")
+	require.NoError(t, err)
+	var cases struct{ Allowed, Restricted []string }
+	require.NoError(t, json.Unmarshal(body, &cases))
+	validate := func(slug string) error {
+		return validateTenantModelOnClusterProvider(
+			management.Tenant, management.Cluster, modelprotocol.APIVariantOpenRouter, slug, nil,
+		)
+	}
+	for _, slug := range cases.Allowed {
+		require.NoError(t, validate(slug), slug)
+	}
+	for _, slug := range cases.Restricted {
+		require.ErrorContains(t, validate(slug), "your own API key", slug)
+	}
 }
 
 func TestReconciliationOutputCapacityComparisonRemainsStrict(t *testing.T) {

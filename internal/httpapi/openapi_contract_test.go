@@ -652,6 +652,14 @@ func TestOpenAPIRequestValidatorRejectsUnknownV1Routes(t *testing.T) {
 		{http.MethodGet, "/not-a-route", []string{"GET /not-a-route", "most routes are under /orgs/{orgID}/"}, ""},
 		{http.MethodGet, "/api/openapi.yaml", []string{"GET /api/openapi.yaml"}, ""},
 		{http.MethodPut, "/orgs", []string{"PUT /orgs is not supported", "GET, POST"}, "GET, POST"},
+		{http.MethodPut, "/orgs/%7borgID%7d/projects", nil, "GET, POST"},
+		{http.MethodPut, "/orgs/org_abc/projects", nil, "GET, POST"},
+		{http.MethodGet, "/orgs/org_members", nil, ""},
+		{http.MethodGet, "/orgs/agt_abc/api_keys", nil, ""},
+		{http.MethodPost, project + "/agents/agt_abc/messages", []string{"POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodGet, org + "%2Fprojects", nil, ""},
+		{http.MethodGet, org + "%2fprojects/models", nil, ""},
+		{http.MethodPost, org + "/machines/%63onnect", nil, ""},
 		{http.MethodGet, "/projects", []string{"GET /orgs/{orgID}/projects"}, ""},
 		{http.MethodGet, "/agents",
 			[]string{"GET /orgs/{orgID}/agents", "GET /orgs/{orgID}/projects/{projectID}/agents"}, ""},
@@ -686,9 +694,8 @@ func TestOpenAPIRequestValidatorRejectsUnknownV1Routes(t *testing.T) {
 		{http.MethodGet, agent + "/inputs", []string{"supports POST", "GET " + agentRoute + "/inputs/backlog"}, "POST"},
 		{http.MethodGet, agent + "/inputs/", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
 		{http.MethodGet, agent + "/inputs/waiting", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
-		{http.MethodGet, org + "/billing", []string{"hosted Omnara", creditsDocsURL}, ""},
+		{http.MethodGet, org + "/billing", nil, ""},
 		{http.MethodGet, org + "/invoices", nil, ""},
-		{http.MethodGet, "/saas/subscription", nil, ""},
 		{http.MethodPost, "/embeddings", nil, ""},
 		{http.MethodPost, "/chat/completions",
 			[]string{"no OpenAI- or Anthropic-compatible", "POST " + agentRoute + "/inputs"}, ""},
@@ -714,7 +721,7 @@ func TestOpenAPIRequestValidatorRejectsUnknownV1Routes(t *testing.T) {
 			}
 			if tc.want == nil {
 				require.NotContains(t, body["error"], "did you mean")
-				require.NotContains(t, body["error"], creditsDocsURL)
+				require.NotContains(t, body["error"], "hosted Omnara")
 				require.NotContains(t, body["error"], "GET "+orgRoute)
 				require.NotContains(t, body["error"], agentRoute+"/inputs")
 			}
@@ -742,7 +749,9 @@ func TestOpenAPIHintsPreserveOperation(t *testing.T) {
 		}
 		var methods []string
 		for method, op := range item.Operations() {
-			methods = append(methods, method)
+			if op.Extensions["x-hidden"] != true {
+				methods = append(methods, method)
+			}
 			for _, variant := range variants {
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, httptest.NewRequest(method, openAPIBasePath+variant, nil))
@@ -757,7 +766,7 @@ func TestOpenAPIHintsPreserveOperation(t *testing.T) {
 		}
 		slices.Sort(methods)
 		for _, method := range verbs {
-			if slices.Contains(methods, method) {
+			if item.GetOperation(method) != nil {
 				continue
 			}
 			rec := httptest.NewRecorder()
@@ -770,6 +779,14 @@ func TestOpenAPIHintsPreserveOperation(t *testing.T) {
 
 func TestOpenAPIRequestValidatorRejectsUndeclaredQueryParams(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
+	for _, query := range []string{"foo", "stgae"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, openAPIBasePath+"/daemon/failures?"+query+"=1", nil)
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "unsupported query parameter")
+		require.NotContains(t, rec.Body.String(), "stage")
+	}
 	org := "/orgs/" + testPublicID(t, publicid.KindOrganization, httpTestOrgID)
 	project := org + "/projects/" + testPublicID(t, publicid.KindProject, httpTestProjectID)
 	agents := project + "/agents"

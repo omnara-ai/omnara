@@ -29,7 +29,7 @@ func (s *Server) slackEventsRoute(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), integrationIntakeTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
-	if retry, err := strconv.Atoi(r.Header.Get("X-Slack-Retry-Num")); err == nil {
+	if retry, err := strconv.Atoi(r.Header.Get("X-Slack-Retry-Num")); err == nil && retry >= 0 {
 		logpkg.Attach(ctx, logpkg.Fields{"integration_delivery.retry_num": retry})
 	}
 	raw, ok := readIntegrationCallbackBody(w, r)
