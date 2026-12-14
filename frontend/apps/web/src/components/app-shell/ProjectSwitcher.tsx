@@ -90,13 +90,19 @@ export function ProjectSwitcher() {
           ))}
           {projectsQuery.hasNextPage && (
             <DropdownMenuItem
-              disabled={projectsQuery.isFetchingNextPage}
+              disabled={projectsQuery.fetchStatus !== 'idle'}
               onSelect={(event) => {
                 event.preventDefault()
-                void projectsQuery.fetchNextPage()
+                void (projectsQuery.isRefetchError
+                  ? projectsQuery.refetch()
+                  : projectsQuery.fetchNextPage({ cancelRefetch: false }))
               }}
             >
-              {projectsQuery.isFetchingNextPage ? 'Loading…' : 'Load more projects'}
+              {projectsQuery.isFetching
+                ? 'Loading…'
+                : projectsQuery.isError
+                  ? 'Retry projects'
+                  : 'Load more projects'}
             </DropdownMenuItem>
           )}
           {canManage && (
