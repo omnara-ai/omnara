@@ -217,12 +217,12 @@ func (h *Handle) CompleteCustomTool(
 	id uuid.UUID,
 	outcome string,
 	content []Content,
-) (CompletedTool, error) {
+) (result CompletedTool, err error) {
 	if _, err := h.Route(); err != nil {
 		return CompletedTool{}, err
 	}
-	// ReadExecutionTool joins the model output. Program calls have no model
-	// output and use their own locking and completion rules.
+	defer h.unit.abortOnCommandError(&err)
+	// Program calls have no model output for ReadExecutionTool to join.
 	row, err := h.tool(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		tool, err := h.CompleteProgramCustomTool(ctx, id, outcome, content)
@@ -232,11 +232,9 @@ func (h *Handle) CompleteCustomTool(
 		return CompletedTool{ID: tool.ID, ResultID: tool.ResultID, Changed: tool.Applied}, nil
 	}
 	if err != nil {
-		h.unit.aborted = true
 		return CompletedTool{}, err
 	}
 	if row.Type == "custom" && row.State == "completed" {
-		h.unit.aborted = true
 		return CompletedTool{}, storeerr.ErrToolCallCompleted
 	}
 	return executeCommand(ctx, h, func(m *executionMutation) (CompletedTool, error) {

@@ -10,7 +10,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 )
 
-// Only send delivery references to PostgreSQL, never the tool input or event body.
 type webhookDelivery struct {
 	AgentID           uuid.UUID                             `json:"agent_id"`
 	EventType         string                                `json:"event_type"`

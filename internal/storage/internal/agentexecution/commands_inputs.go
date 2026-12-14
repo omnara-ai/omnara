@@ -55,16 +55,15 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 		func() (ReceiveContentInput, error) { return input, nil })
 }
 
-// ReceiveContentOnce checks for replays under the agent lock before any
-// admission checks or actor and artifact writes. The callback only runs on a
-// miss, and the insert always uses the exact scope and key checked here.
+// ReceiveContentOnce calls prepare only when the locked replay check misses.
 func (h *Handle) ReceiveContentOnce(
 	ctx context.Context, scope, key string, prepare func() (ReceiveContentInput, error),
-) (ReceivedContent, error) {
+) (result ReceivedContent, err error) {
 	route, err := h.Route()
 	if err != nil {
 		return ReceivedContent{}, err
 	}
+	defer h.unit.abortOnCommandError(&err)
 	if key != "" {
 		if scope == "" {
 			return ReceivedContent{}, errors.New("input idempotency key requires a scope")
