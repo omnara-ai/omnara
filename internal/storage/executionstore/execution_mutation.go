@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
+	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -38,7 +39,7 @@ func lockExecution(ctx context.Context, unit *agentexecution.Unit, projectID, ag
 			err = unit.LockAgents(ctx, plan)
 		}
 	} else {
-		err = unit.LockAgent(ctx, projectID, agentID)
+		err = unit.LockAgentRefs(ctx, []lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: agentID}}, nil)
 	}
 	if err != nil {
 		if runtimeID != uuid.Nil && errors.Is(err, storeerr.ErrNotFound) {

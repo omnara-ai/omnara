@@ -113,6 +113,6 @@ func (u *Unit) Rollback(ctx context.Context) error {
 
 func (u *Unit) orderedHandles() []*Handle {
 	handles := slices.Collect(maps.Values(u.handles))
-	slices.SortFunc(handles, func(a, b *Handle) int { return compareRoutes(a.route, b.route) })
+	slices.SortFunc(handles, func(a, b *Handle) int { return compareAgentRefs(a.route.ref(), b.route.ref()) })
 	return handles
 }
