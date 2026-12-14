@@ -404,8 +404,8 @@ const agentChatRoute = createRoute({
 })
 
 const agentTracesSearch = z.object({
-  turn: z.string().optional().catch(undefined),
-  span: z.string().optional().catch(undefined),
+  turn: z.string().trim().min(1).optional().catch(undefined),
+  span: z.string().trim().min(1).optional().catch(undefined),
 })
 
 const agentTracesRoute = createRoute({
