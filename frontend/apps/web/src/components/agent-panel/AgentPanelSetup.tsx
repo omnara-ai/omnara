@@ -42,7 +42,6 @@ export function AgentPanelSetup({
     },
   })
   const project = choice.value
-  const error = update.isIdle && (!connected || creating) ? create.error : update.error
   const provisioning = !connected && membership.assistant_setup_pending
   function select(agentID: string | null) {
     update.mutate({ assistant_agent_id: agentID })
@@ -76,6 +75,9 @@ export function AgentPanelSetup({
         project={project}
         projectField={projectField}
         modelID={attempt?.model_id ?? draft.modelID}
+        onAddModel={() => {
+          setDraft({ projectID: project.id, modelID: undefined })
+        }}
         onModelChange={(modelID) => {
           setDraft({ projectID: project.id, modelID })
           create.reset()
@@ -100,9 +102,9 @@ export function AgentPanelSetup({
       onSelect={select}
     />
   )
-  const failure = error != null && (
+  const failure = update.error != null && (
     <p role="alert" className="text-destructive text-sm">
-      {error.message}
+      {update.error.message}
     </p>
   )
   if (!connected)

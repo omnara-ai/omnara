@@ -528,6 +528,7 @@ it('preserves a reopened ordinary editor when the previous save finishes', async
   click('Save config')
   await waitForUI(() => {
     expect(api.requestsTo('POST', updatePath)).toHaveLength(1)
+    expect(instructions()?.closest('[inert]')).toBeTruthy()
   })
   rerender(null)
   rerender(panel)
@@ -557,6 +558,7 @@ it('preserves a reopened ordinary editor when the previous save finishes', async
     )
   })
   expect(onClose).not.toHaveBeenCalled()
+  expect(instructions()?.closest('[inert]')).toBeNull()
   expect(instructions()?.value).toBe('New draft.')
 })
 

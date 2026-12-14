@@ -317,7 +317,7 @@ it.each([
     grants = [...models]
     visible = [first]
     membership = { ...disconnected, assistant_setup_pending: pending }
-    await render([], 'admin')
+    const api = await render([], 'admin')
     await waitForUI(() => {
       expect(document.getElementById('panel-project')?.textContent).toContain(first.name)
       expect(button(action)?.disabled).toBe(false)
@@ -333,6 +333,8 @@ it.each([
         expect(button('Add provider')).toBeDefined()
         expect(document.querySelector('[role="dialog"]')).toBeNull()
       })
+      visible = [second, first]
+      await act(() => api.cache.refetchQueries({ type: 'active' }))
       await click(button('Cancel'))
       expect(document.getElementById('panel-project')?.textContent).toContain(first.name)
       expect(button(action)?.disabled).toBe(false)
@@ -536,7 +538,7 @@ it('reports only the action in flight when creating then connecting both fail, a
   const connecting = createControlledPromise<Response>()
   const retrying = createControlledPromise<Response>()
   let creates = 0
-  const api = await render([
+  const routes: FakeRoute[] = [
     {
       method: 'GET',
       path: `/api/v1/orgs/${org.id}/agents`,
@@ -548,7 +550,8 @@ it('reports only the action in flight when creating then connecting both fail, a
       respond: () => (++creates === 1 ? offline('Create failed') : retrying),
     },
     { method: 'PATCH', path: membershipPath, respond: () => connecting },
-  ])
+  ]
+  const api = await render(routes, 'admin')
   const alert = () => dom.container.querySelector('[role="alert"]')?.textContent
   await waitForUI(() => {
     expect(button('Create assistant')?.disabled).toBe(false)
@@ -557,10 +560,24 @@ it('reports only the action in flight when creating then connecting both fail, a
   await waitForUI(() => {
     expect(alert()).toBe('Create failed')
   })
+  grants = []
+  await act(() => api.cache.refetchQueries({ type: 'active' }))
+  await waitForUI(() => {
+    expect(button('Add a model')?.disabled).toBe(false)
+  })
+  await click(button('Add a model'))
+  expect(alert()).toBeUndefined()
+  await click(button('Cancel'))
+  grants = [otherModel]
+  await act(() => api.cache.refetchQueries({ type: 'active' }))
+  await waitForUI(() => {
+    expect(document.getElementById('panel-model')?.textContent).toContain('Choose model')
+  })
   grants = [otherModel, grant]
   await act(() => api.cache.refetchQueries({ type: 'active' }))
   await waitForUI(() => {
     expect(document.getElementById('panel-model')?.textContent).toContain(grant.model.name)
+    expect(alert()).toBe('Create failed')
   })
   visible = [second, first]
   await act(() => api.cache.refetchQueries({ type: 'active' }))

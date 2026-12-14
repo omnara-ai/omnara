@@ -186,7 +186,10 @@ function AgentConfigPanelEditor({
 
   return (
     <form noValidate className="mx-auto flex w-full max-w-3xl flex-1 flex-col" onSubmit={submit}>
-      <FieldGroup className="before-pinned-actions:floating-launcher:pb-20 pb-6">
+      <FieldGroup
+        inert={updateConfig.isPending}
+        className="before-pinned-actions:floating-launcher:pb-20 pb-6"
+      >
         <AgentConfigEditorFields
           agent={agent}
           editor={editor}

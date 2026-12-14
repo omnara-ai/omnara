@@ -19,6 +19,7 @@ export function AssistantCreateForm({
   project,
   projectField,
   modelID,
+  onAddModel,
   onModelChange,
   actions,
   quiet,
@@ -27,11 +28,12 @@ export function AssistantCreateForm({
   project: VisibleProject
   projectField: ReactNode
   modelID?: string
-  onModelChange: (id?: string) => void
+  onAddModel: () => void
+  onModelChange: (id: string) => void
   actions: ReturnType<typeof useAssistantSetup>
   quiet?: boolean
 }) {
-  const { create, pending, createAssistant } = actions
+  const { create, update, pending, createAssistant } = actions
   const expanded = use(AssistantSetupExpanded)
   const query = useProjectModelGrants(org.id, project.id, {
     sort: 'created_at',
@@ -96,7 +98,7 @@ export function AssistantCreateForm({
       <Button
         disabled={pending || !creation.canStart}
         onClick={() => {
-          onModelChange()
+          onAddModel()
           creation.start()
         }}
       >
@@ -123,6 +125,11 @@ export function AssistantCreateForm({
         >
           Create assistant
         </Button>
+      )}
+      {model != null && update.isIdle && create.error != null && (
+        <p role="alert" className="text-destructive text-sm">
+          {create.error.message}
+        </p>
       )}
     </>
   )
