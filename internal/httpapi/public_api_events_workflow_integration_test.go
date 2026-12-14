@@ -839,6 +839,7 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	firstEventPage := requestJSONWithHeaders(t, handler, http.MethodGet,
 		project.ProjectPath+"/agents/"+agentPublicID+"/events?limit=2", "", "", http.StatusOK,
 		authHeaders(project.AdminToken))
+	require.NotContains(t, firstEventPage, "next_before_sequence")
 	firstEventData := testutil.RequireType[[]any](t, firstEventPage["data"])
 	if len(firstEventData) != 2 || firstEventPage["has_more"] != true ||
 		jsonInt64(t, firstEventPage["next_after_sequence"]) != eventSequence(firstEventData[1]) {

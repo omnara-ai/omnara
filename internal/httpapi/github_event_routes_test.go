@@ -408,7 +408,7 @@ func TestGitHubHTTPIntakePingIsSignedAndIntegrationScoped(t *testing.T) {
 func TestGitHubHTTPIntakeBoundsAndWiring(t *testing.T) {
 	t.Parallel()
 	f := newGitHubIntakeFixture()
-	h := maxBody(requestBodyLimit, uploadBudget)(
+	h := maxBody(requestBodyLimit, transferBudget)(
 		&githubIntakeHandler{store: f, secrets: f, credentialIntegrations: f.credentialIntegrations},
 	)
 	for _, tc := range []struct {

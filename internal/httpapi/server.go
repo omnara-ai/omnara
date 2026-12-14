@@ -44,6 +44,8 @@ type Server struct {
 	skills                              *skillstore.Store
 	authLimiter                         httpauth.RateLimiter
 	apiRateLimit                        *apiRateLimit
+	smallHistory                        *historyQueue
+	bulkHistory                         *historyQueue
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -408,6 +410,8 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
+		smallHistory:                      newHistoryQueue("small", 12, 16, 250*time.Millisecond),
+		bulkHistory:                       newHistoryQueue("bulk", 16, 20, 600*time.Millisecond),
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
@@ -562,7 +566,7 @@ func (s *Server) Handler() http.Handler {
 	apiDispatch := chain(mux, s.apiDispatchMiddlewares(mux)...)
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
-		maxBody(requestBodyLimit, uploadBudget),
+		maxBody(requestBodyLimit, transferBudget),
 		requestEvents(s.log, s.recorder, mux),
 		rejectCanceledRequests,
 		s.publicHostGuard,

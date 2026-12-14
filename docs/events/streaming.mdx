@@ -103,6 +103,8 @@ When the completed `model_output` event arrives, replace the preview with it. De
 
 ### Resuming after a disconnect
 
+If the server returns `429` or `503` before the stream opens, wait at least `Retry-After` seconds when provided, add a random delay, and reconnect with the same cursor.
+
 Raw HTTP clients should reconnect after a network failure or an unexpected end of the response. Set `Last-Event-ID` to the last saved sequence you processed. You can also pass the same value as `after_sequence`:
 
 ```bash

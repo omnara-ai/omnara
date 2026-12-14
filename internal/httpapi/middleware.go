@@ -42,12 +42,12 @@ const maxAttachmentRequestBodyBytes int64 = 2 * modelcontext.MaxResolvedMediaByt
 const maxSkillUploadRequestBodyBytes int64 = int64(skills.MaxArchiveBytes) + 1024*1024
 
 const (
-	uploadBaseTime          = 30 * time.Second
-	uploadMinBytesPerSecond = 64 * 1024
+	transferBaseTime          = 30 * time.Second
+	transferMinBytesPerSecond = 64 * 1024
 )
 
-func uploadBudget(limitBytes int64) time.Duration {
-	return uploadBaseTime + time.Duration(limitBytes/uploadMinBytesPerSecond)*time.Second
+func transferBudget(limitBytes int64) time.Duration {
+	return transferBaseTime + time.Duration(limitBytes/transferMinBytesPerSecond)*time.Second
 }
 
 func requestBodyLimit(r *http.Request) int64 {
