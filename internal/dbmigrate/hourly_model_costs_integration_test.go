@@ -279,7 +279,8 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`
        to_regclass('model_call_contexts_org_usage_created_idx') IS NOT NULL`))
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, validateQueueFieldsMigration))
-	require.Equal(t, []string{"true"}, rows(`SELECT convalidated FROM pg_constraint
+	require.Equal(t, []string{"true true"}, rows(`SELECT convalidated,
+       to_regclass('model_call_contexts_org_usage_created_idx') IS NULL FROM pg_constraint
 WHERE conrelid = 'pending_model_costs'::regclass AND conname = 'pending_model_costs_hour_and_revision'`))
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropQueueTriggerMigration))
