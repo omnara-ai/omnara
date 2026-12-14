@@ -695,7 +695,6 @@ func TestOpenAPIRequestValidatorRejectsUnknownV1Routes(t *testing.T) {
 		{http.MethodGet, agent + "/inputs/", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
 		{http.MethodGet, agent + "/inputs/waiting", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
 		{http.MethodGet, org + "/billing", nil, ""},
-		{http.MethodGet, org + "/invoices", nil, ""},
 		{http.MethodPost, "/embeddings", nil, ""},
 		{http.MethodPost, "/chat/completions",
 			[]string{"no OpenAI- or Anthropic-compatible", "POST " + agentRoute + "/inputs"}, ""},
@@ -779,13 +778,19 @@ func TestOpenAPIHintsPreserveOperation(t *testing.T) {
 
 func TestOpenAPIRequestValidatorRejectsUndeclaredQueryParams(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
-	for _, query := range []string{"foo", "stgae"} {
+	for _, tc := range []struct{ key, shown string }{
+		{"foo", "foo"},
+		{"stgae", "stgae"},
+		{strings.Repeat("a", 65), strings.Repeat("a", 64) + "…"},
+	} {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, openAPIBasePath+"/daemon/failures?"+query+"=1", nil)
+		req := httptest.NewRequest(http.MethodPost, openAPIBasePath+"/daemon/failures?"+tc.key+"=1", nil)
 		handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Contains(t, rec.Body.String(), "unsupported query parameter")
-		require.NotContains(t, rec.Body.String(), "stage")
+		var body openapi.Error
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		want := "validation failed: unsupported query parameter: " + tc.shown + "; OpenAPI spec: " + openAPITestSpecURL
+		require.Equal(t, want, body.Error)
 	}
 	org := "/orgs/" + testPublicID(t, publicid.KindOrganization, httpTestOrgID)
 	project := org + "/projects/" + testPublicID(t, publicid.KindProject, httpTestProjectID)

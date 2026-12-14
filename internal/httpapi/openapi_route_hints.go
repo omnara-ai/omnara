@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/routers"
 	"github.com/omnara-ai/omnara/internal/textutil"
 )
 
@@ -269,7 +270,7 @@ func (p queryParameter) display() string {
 	return p.name
 }
 
-func unsupportedQuery(method, path, key string, accepted []queryParameter) string {
+func unsupportedQuery(route *routers.Route, key string, accepted []queryParameter) string {
 	shown := textutil.TruncateRunes(key, 64)
 	name := ""
 	if shown == key {
@@ -278,7 +279,10 @@ func unsupportedQuery(method, path, key string, accepted []queryParameter) strin
 		shown += "…"
 	}
 	message := "unsupported query parameter: " + shown
-	if method == http.MethodGet && path == agentRoute+"/turns/{turnID}/events" && name == "after_sequence" {
+	if route.Operation.Extensions["x-hidden"] == true {
+		return message
+	}
+	if route.Method == http.MethodGet && route.Path == agentRoute+"/turns/{turnID}/events" && name == "after_sequence" {
 		return message + "; use before_sequence for earlier events in this turn or GET " +
 			agentRoute + "/events with after_sequence to page forward across all turns"
 	}

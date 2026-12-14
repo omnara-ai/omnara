@@ -247,9 +247,9 @@ If your system failed, submit `outcome: "failed"` with a text block explaining w
 
 Result text, structured-data string keys and values, and metadata must not contain U+0000.
 
-**Large results.** Text blocks, structured data, and media metadata share a 1 MiB JSON limit. Omnara [previews large inline results](/tools/built-in#large-tool-results) after replacing [attachments](/events/sending-input#attach-files-and-images) with references.
+**Large results.** Send text and structured data inline when they fit within the 1 MiB JSON limit shared with media metadata. If a result contains text or structured data and exceeds 50 KiB when serialized, Omnara saves the oversized content as an artifact and returns a [preview and the artifact path](/tools/built-in#large-tool-results).
 
-For a long diagnostic report, attach a UTF-8 `text/plain` file and include a summary that stands on its own. Depending on the provider, the model may receive the full report or just a file reference.
+If a report exceeds the JSON limit, [attach it](/events/sending-input#attach-files-and-images) as a UTF-8 `text/plain` file and include a summary that stands on its own. File contents don't count toward the 50 KiB threshold. Depending on the provider, the model may receive the full report or just a file reference.
 
 ```bash
 jq -n --rawfile report report.txt '{

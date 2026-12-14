@@ -78,15 +78,13 @@ export function ModelDialogs({
           provider={dialog.provider}
         />
       )}
-      {providers.length > 0 && (
-        <CreateConfiguredModelDialog
-          open={dialog?.kind === 'create-model'}
-          onOpenChange={onOpenChange}
-          orgId={orgId}
-          providers={providers}
-          defaultProviderId={dialog?.kind === 'create-model' ? dialog.providerId : undefined}
-        />
-      )}
+      <CreateConfiguredModelDialog
+        open={dialog?.kind === 'create-model'}
+        onOpenChange={onOpenChange}
+        orgId={orgId}
+        providers={providers}
+        defaultProviderId={dialog?.kind === 'create-model' ? dialog.providerId : undefined}
+      />
       {dialog?.kind === 'edit-model' && (
         <EditConfiguredModelDialog
           open

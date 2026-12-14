@@ -214,5 +214,8 @@ function ListStatus({ children }: { children: ReactNode }) {
 function emptyMessage(catalog: ModelCatalog | undefined, search: string) {
   if (catalog?.status !== 'ok') return 'Enter a model slug above to add one.'
   if (search.trim() !== '') return 'No models match your search.'
+  if (catalog.models?.length) {
+    return 'All models in this catalog require your own OpenRouter API key. Enter a different model slug above.'
+  }
   return 'This provider didn’t report any models. Enter a model slug above to add one.'
 }

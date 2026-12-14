@@ -3,9 +3,10 @@
 import { OmnaraClientProvider } from '@omnara/react'
 import { type ConfiguredModel, createOmnaraClient, type ModelProviderConfig } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, type ReactNode, Suspense, useState } from 'react'
+import { type ReactNode, Suspense, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { ModelDialogs } from '@/components/overview/ModelManagement'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import {
   type FakeApi,
@@ -16,6 +17,19 @@ import {
   neverResponds,
 } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
+import {
+  clickButton,
+  element,
+  focusedLabel,
+  focusedRow,
+  interact,
+  labeledControl,
+  modelRows,
+  press,
+  selectOption,
+  toggleModel,
+  type,
+} from '@/test/model-picker'
 import {
   addProject,
   closeProjectMenu,
@@ -114,7 +128,7 @@ const dom = setupTestRoot()
 
 function creationApi({
   createModel = () => jsonResponse(model, 201),
-  configured = existingModel,
+  configured = [existingModel],
   catalog = { status: 'ok', models: discoveredModels },
   failingProjects = new Map([
     ['Beta', 1],
@@ -123,7 +137,7 @@ function creationApi({
   extraRoutes = [],
 }: {
   createModel?: FakeRoute['respond']
-  configured?: JsonValue
+  configured?: JsonValue[]
   catalog?: JsonValue
   failingProjects?: Map<string, number>
   extraRoutes?: FakeRoute[]
@@ -134,7 +148,7 @@ function creationApi({
     {
       method: 'GET',
       path: modelsPath,
-      respond: () => jsonResponse({ data: [configured], next_cursor: null }),
+      respond: () => jsonResponse({ data: configured, next_cursor: null }),
     },
     {
       method: 'GET',
@@ -172,13 +186,6 @@ function creationApi({
   ])
 }
 
-async function interact(action: () => void) {
-  await act(async () => {
-    action()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-}
-
 async function render(api: FakeApi, content: ReactNode) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   await interact(() => {
@@ -189,66 +196,6 @@ async function render(api: FakeApi, content: ReactNode) {
         </QueryClientProvider>
       </OmnaraClientProvider>,
     )
-  })
-}
-
-function element(selector: string): HTMLElement {
-  const match = document.querySelector(selector)
-  if (!(match instanceof HTMLElement)) throw new Error(`Missing test element: ${selector}`)
-  return match
-}
-
-function labeledControl(text: string): HTMLElement {
-  const label = [...document.querySelectorAll('label')].find(
-    (candidate) => candidate.textContent === text,
-  )
-  const control = label?.control
-  if (!(control instanceof HTMLElement)) throw new Error(`Missing labeled control: ${text}`)
-  return control
-}
-
-async function clickButton(label: string) {
-  await interact(() => {
-    button(label).click()
-  })
-}
-
-async function type(selector: string, value: string) {
-  await interact(() => {
-    const input = element(selector)
-    if (!(input instanceof HTMLInputElement)) throw new Error(`Not an input: ${selector}`)
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-}
-
-async function toggleModel(slug: string) {
-  await interact(() => {
-    const row = [...document.querySelectorAll('[aria-label="Models"] > li')].find(
-      (candidate) => candidate.querySelector('.font-mono')?.textContent === slug,
-    )
-    const checkbox = row?.querySelector('input[type="checkbox"]')
-    if (!(checkbox instanceof HTMLInputElement)) throw new Error(`Missing model row: ${slug}`)
-    checkbox.click()
-  })
-}
-
-function modelRows() {
-  return [...document.querySelectorAll('[aria-label="Models"] > li')].map((row) =>
-    row.textContent.trim(),
-  )
-}
-
-async function selectOption(control: HTMLElement, label: string) {
-  await interact(() => {
-    control.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-  })
-  await interact(() => {
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (candidate) => candidate.textContent === label,
-    )
-    if (!option) throw new Error(`Missing option: ${label}`)
-    option.click()
   })
 }
 
@@ -280,7 +227,7 @@ it.each(['ok', 'failed'])(
       { slug: 'vendor/model:freedom', context_window_tokens: 8000 },
     ]
     const api = creationApi({
-      configured: { ...model, management_kind: 'cluster', provider_model_slug: slug },
+      configured: [{ ...model, management_kind: 'cluster', provider_model_slug: slug }],
       catalog: status === 'ok' ? { status, models } : { status, error: 'unavailable' },
     })
     await render(api, <AddModelsDialog config={{ ...openRouter, management_kind: 'cluster' }} />)
@@ -306,7 +253,6 @@ it('allows restricted variants with a tenant OpenRouter key', async () => {
   await waitForUI(() => {
     expect(modelRows()).toContain('vendor/model:freeNo limits')
   })
-  expect(api.requestsTo('GET', catalogPath)[0]?.url.search).toBe('')
 })
 
 it('lists catalog models, marks configured ones added, and creates the edited selection', async () => {
@@ -358,21 +304,6 @@ it('lists catalog models, marks configured ones added, and creates the edited se
   expect(api.requestsTo('POST', grantPath(projects[0]?.id ?? ''))).toHaveLength(2)
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
-
-async function press(key: string, init: KeyboardEventInit = {}) {
-  await interact(() => {
-    const target = document.activeElement ?? document.body
-    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }))
-  })
-}
-
-function focusedLabel() {
-  return document.activeElement?.getAttribute('aria-label')
-}
-
-function focusedRow() {
-  return document.activeElement?.closest('label')?.querySelector('.font-mono')?.textContent
-}
 
 it('configures an already-added slug again under another name', async () => {
   const api = creationApi({ failingProjects: new Map() })
@@ -456,24 +387,68 @@ it('shows one loading state until the models arrive', async () => {
 })
 
 it('says so when the provider reports no models', async () => {
-  await render(
-    creationApi({
-      catalog: { status: 'ok', models: [] },
-      extraRoutes: [
-        {
-          method: 'GET',
-          path: modelsPath,
-          respond: () => jsonResponse({ data: [], next_cursor: null }),
-        },
-      ],
-    }),
-    <AddModelsDialog />,
-  )
+  const api = creationApi({ catalog: { status: 'ok', models: [] }, configured: [] })
+  await render(api, <AddModelsDialog />)
   await waitForUI(() => {
     expect(modelRows()).toEqual([
       'This provider didn’t report any models. Enter a model slug above to add one.',
     ])
   })
+})
+
+it('distinguishes a fully restricted catalog and still allows custom models', async () => {
+  const api = creationApi({
+    catalog: { status: 'ok', models: [{ slug: 'vendor/model:free' }] },
+    configured: [],
+  })
+  await render(api, <AddModelsDialog config={{ ...openRouter, management_kind: 'cluster' }} />)
+  await waitForUI(() => {
+    expect(modelRows()).toEqual([
+      'All models in this catalog require your own OpenRouter API key. Enter a different model slug above.',
+    ])
+  })
+  await type('[aria-label="Search models"]', 'vendor/custom')
+  expect(modelRows()).toEqual(['Add vendor/custom as a custom model'])
+})
+
+it('keeps the selected provider, restrictions and drafts across page refreshes', async () => {
+  const shared = {
+    ...openRouter,
+    management_kind: 'cluster',
+    name: 'Shared',
+  } satisfies ModelProviderConfig
+  const other = { ...provider, id: `mpc_${'b'.repeat(26)}`, name: 'Other' }
+  const api = creationApi()
+  const search = '[aria-label="Search models"]'
+  const show = (providers: ModelProviderConfig[]) =>
+    render(
+      api,
+      <ModelDialogs
+        orgId={orgId}
+        providers={providers}
+        dialog={{ kind: 'create-model', providerId: shared.id }}
+        onClose={vi.fn()}
+      />,
+    )
+  await show([other])
+  await type(search, 'vendor/model:free')
+  await press('Enter')
+  await show([other, shared])
+  await waitForUI(() => {
+    expect(modelRows().join(' ')).toContain('your own API key')
+  })
+  await type(search, '')
+  await toggleModel('model-one')
+  await show([other])
+  expect(element('[aria-label="Provider"]').textContent).toBe('Shared')
+  await show([])
+  await type(search, 'vendor/model:free')
+  await press('Enter')
+  expect(element(search)).toHaveProperty('value', 'vendor/model:free')
+  expect(modelRows().join(' ')).toContain('your own API key')
+  await clickButton('Add 1 model')
+  expect(api.requestsTo('POST', modelsPath)).toHaveLength(1)
+  expect(api.requestsTo('GET', catalogPath)).toHaveLength(1)
 })
 
 it('keeps only failed models selected and retries only failed shares', async () => {

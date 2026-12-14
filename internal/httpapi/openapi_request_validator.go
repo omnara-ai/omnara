@@ -221,10 +221,7 @@ func rejectUndeclaredOpenAPIQueryParams(r *http.Request, route *routers.Route) e
 	sort.Strings(keys)
 	for _, key := range keys {
 		if !slices.ContainsFunc(accepted, func(p queryParameter) bool { return p.accepts(key) }) {
-			if route.Operation.Extensions["x-hidden"] == true {
-				return errors.New("unsupported query parameter")
-			}
-			return errors.New(unsupportedQuery(r.Method, route.Path, key, accepted))
+			return errors.New(unsupportedQuery(route, key, accepted))
 		}
 	}
 	return nil
