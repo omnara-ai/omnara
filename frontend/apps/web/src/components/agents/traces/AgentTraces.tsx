@@ -1,6 +1,7 @@
 import { useAgentTurns, useTurnTrace } from '@omnara/react'
 import { useMemo, useState } from 'react'
 
+import { LoaderCircleIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -9,6 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 import { parseTrace, type Trace } from './otlpTrace'
 import { SpanDetails } from './SpanDetails'
@@ -56,6 +58,21 @@ function TraceToolbar({
           </SelectContent>
         </Select>
       )}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="text-muted-foreground size-9 disabled:aria-busy:opacity-100"
+            aria-label="Refresh"
+            icon={<LoaderCircleIcon />}
+            disabled={busy}
+            loading={busy && !turnsQuery.isFetchingNextPage}
+            onClick={onRefresh}
+          />
+        </TooltipTrigger>
+        <TooltipContent>Refresh</TooltipContent>
+      </Tooltip>
       {turnsQuery.hasNextPage && (
         <Button
           size="sm"
@@ -68,15 +85,6 @@ function TraceToolbar({
           Load older turns
         </Button>
       )}
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={busy}
-        loading={busy && !turnsQuery.isFetchingNextPage}
-        onClick={onRefresh}
-      >
-        Refresh
-      </Button>
       {trace && <SpanCount trace={trace} />}
     </div>
   )
