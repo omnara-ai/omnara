@@ -465,12 +465,10 @@ func (s strictOpenAPIServer) ListEvents(
 	if backwards {
 		after, before = 0, cursor
 	}
-	queue := s.server.eventQueue(agent.NextEventSequence, after, before, limit)
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) (*openapi.ListAgentEventsResponse, error) {
-		events, err := load(ctx, scope.project.ID, agent.ID, cursor, limit+1)
-		if err != nil {
-			return nil, apierror.ProjectScoped(err)
-		}
+	queue, limit := s.server.eventQueue(agent.NextEventSequence, after, before, limit)
+	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentEventReadRecord, error) {
+		return load(ctx, scope.project.ID, agent.ID, cursor, limit+1)
+	}, func(events []executionstore.AgentEventReadRecord) (*openapi.ListAgentEventsResponse, error) {
 		page := &openapi.ListAgentEventsResponse{NextAfterSequence: cursor, HasMore: len(events) > int(limit)}
 		if backwards {
 			var nextBefore *int64
@@ -482,7 +480,8 @@ func (s strictOpenAPIServer) ListEvents(
 		if len(events) > 0 {
 			page.NextAfterSequence = events[len(events)-1].Sequence
 		}
-		page.Data, err = publicevents.EventsFromReadRecords(events)
+		data, err := publicevents.EventsFromReadRecords(events)
+		page.Data = data
 		return page, err
 	}), nil
 }
@@ -508,11 +507,9 @@ func (s strictOpenAPIServer) ListTurns(
 	if limit > defaultTurnPageLimit {
 		queue = s.server.bulkHistory
 	}
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) (*openapi.ListAgentTurnsResponse, error) {
-		turns, err := s.server.store.Execution().ListAgentTurnsForRead(ctx, project.ID, agent.ID, beforeTurnSequence, limit+1)
-		if err != nil {
-			return nil, apierror.ProjectScoped(err)
-		}
+	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentTurnReadRecord, error) {
+		return s.server.store.Execution().ListAgentTurnsForRead(ctx, project.ID, agent.ID, beforeTurnSequence, limit+1)
+	}, func(turns []executionstore.AgentTurnReadRecord) (*openapi.ListAgentTurnsResponse, error) {
 		hasMore := len(turns) > int(limit)
 		if hasMore {
 			turns = turns[:limit]
@@ -553,19 +550,10 @@ func (s strictOpenAPIServer) ListTurnEvents(
 	if err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	queue := s.server.eventQueue(agent.NextEventSequence, 0, beforeSequence, limit)
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) (*openapi.ListTurnEventsResponse, error) {
-		events, err := s.server.store.Execution().ListTurnEventsForRead(
-			ctx,
-			project.ID,
-			agent.ID,
-			turnID,
-			beforeSequence,
-			limit+1,
-		)
-		if err != nil {
-			return nil, apierror.ProjectScoped(err)
-		}
+	queue, limit := s.server.eventQueue(agent.NextEventSequence, 0, beforeSequence, limit)
+	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentEventReadRecord, error) {
+		return s.server.store.Execution().ListTurnEventsForRead(ctx, project.ID, agent.ID, turnID, beforeSequence, limit+1)
+	}, func(events []executionstore.AgentEventReadRecord) (*openapi.ListTurnEventsResponse, error) {
 		events, nextBeforeSequence := publicevents.TrimEventsBeforePage(events, limit)
 		response, err := publicevents.EventsFromReadRecords(events)
 		if err != nil {
@@ -663,13 +651,15 @@ func (s *Server) streamAgentEvents(
 		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "streaming unsupported")
 		return
 	}
+	var stats historyStats
+	defer stats.log(r.Context())
 	var replay *historyRead
 	if agent.NextEventSequence-1 > after {
-		queue := s.eventQueue(agent.NextEventSequence, after, 0, maxEventPageLimit)
+		queue, _ := s.eventQueue(agent.NextEventSequence, after, 0, maxEventPageLimit)
 		var err error
-		replay, err = queue.reserve(r.Context(), agent.OrgID)
+		replay, err = queue.reserve(&stats, agent.OrgID)
 		if err != nil {
-			apierror.WriteError(w, retryHistory(w, err))
+			writeAPIError(w, r, historyError(r.Context(), w, err))
 			return
 		}
 	}
@@ -771,29 +761,44 @@ func (s *Server) streamAgentEvents(
 		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "event stream temporarily unavailable")
 		return
 	}
+	completedModelCallContexts := map[string]struct{}{}
+	nextBatch := func() (*streamBatch, error) {
+		return s.streamEventBatch(streamCtx, replay, project.ID, agent.ID, after, completedModelCallContexts)
+	}
+	var batch *streamBatch
+	var err error
+	if replay != nil {
+		batch, err = nextBatch()
+		if streamCtx.Err() != nil {
+			writeAPIError(w, r, historyError(streamCtx, w, err))
+			return
+		}
+		if err != nil {
+			writeStreamBatchError(streamCtx, w, err, false)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	heartbeat := s.timer.Ticker(agentEventStreamHeartbeatInterval)
 	defer heartbeat.Stop()
-	if !writeStreamBatch(w, flusher, []byte(": ok\n\n")) {
+	if _, err := writeHistory(w, []byte(": ok\n\n")); err != nil {
 		return
 	}
-	completedModelCallContexts := map[string]struct{}{}
-	for {
-		if streamCtx.Err() != nil {
-			return
-		}
-		batch, err := s.streamEventBatch(streamCtx, replay, project.ID, agent.ID, after, completedModelCallContexts)
-		if err != nil {
-			if streamCtx.Err() == nil {
-				writeStreamBatchError(w, flusher, err)
+	for ; streamCtx.Err() == nil; batch = nil {
+		if batch == nil {
+			batch, err = nextBatch()
+			if err != nil {
+				if streamCtx.Err() == nil {
+					writeStreamBatchError(streamCtx, w, err, true)
+				}
+				return
 			}
-			return
 		}
 		if batch.last > 0 {
-			if !writeStreamBatch(w, flusher, batch.frames.Bytes()) {
+			if _, err := writeHistory(w, batch.frames.Bytes()); err != nil {
 				return
 			}
 			after = batch.last
@@ -804,9 +809,9 @@ func (s *Server) streamAgentEvents(
 				if replay != nil {
 					replay.release()
 				}
-				replay, err = s.bulkHistory.reserve(streamCtx, agent.OrgID)
+				replay, err = s.bulkHistory.reserve(&stats, agent.OrgID)
 				if err != nil {
-					writeStreamBatchError(w, flusher, err)
+					writeStreamBatchError(streamCtx, w, err, true)
 					return
 				}
 			}
@@ -876,20 +881,16 @@ type streamBatch struct {
 func (s *Server) streamEventBatch(
 	ctx context.Context, replay *historyRead, projectID, agentID uuid.UUID, after int64, completed map[string]struct{},
 ) (*streamBatch, error) {
-	if replay != nil {
-		if err := replay.acquire(ctx); err != nil {
-			return nil, err
-		}
-		defer replay.yield()
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, historyQueryTimeout)
-	defer cancel()
-	records, err := s.store.Execution().ListAgentEventsForRead(
-		queryCtx, projectID, agentID, after, defaultEventPageLimit+1,
-	)
-	if err != nil {
-		return nil, err
-	}
+	return buildHistory(ctx, replay, func(queryCtx context.Context) ([]executionstore.AgentEventReadRecord, error) {
+		return s.store.Execution().ListAgentEventsForRead(queryCtx, projectID, agentID, after, defaultEventPageLimit+1)
+	}, func(records []executionstore.AgentEventReadRecord) (*streamBatch, error) {
+		return encodeStreamBatch(records, completed)
+	})
+}
+
+func encodeStreamBatch(
+	records []executionstore.AgentEventReadRecord, completed map[string]struct{},
+) (*streamBatch, error) {
 	batch := &streamBatch{hasMore: len(records) > int(defaultEventPageLimit)}
 	if batch.hasMore {
 		records = records[:defaultEventPageLimit]
@@ -912,24 +913,28 @@ func (s *Server) streamEventBatch(
 	return batch, nil
 }
 
-func writeStreamBatch(w http.ResponseWriter, flusher http.Flusher, data []byte) bool {
-	defer historyWriteDeadline(w, len(data))()
-	if _, err := w.Write(data); err != nil {
-		return false
-	}
-	flusher.Flush()
-	return true
-}
-
-func writeStreamBatchError(w http.ResponseWriter, flusher http.Flusher, err error) {
-	defer historyWriteDeadline(w, 0)()
-	body := apierror.Body(openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
+func writeStreamBatchError(ctx context.Context, w http.ResponseWriter, err error, started bool) {
 	var response apierror.ResponseError
-	if errors.As(err, &response) && response.Code == openapi.ErrorCodeInternalError {
-		body = apierror.Body(response.Code)
+	if errors.As(err, &response) && response.Code == openapi.ErrorCodeRateLimited {
+		logpkg.Escalate(ctx, logpkg.WarnLevel)
+	} else {
+		logpkg.Error(ctx, err)
 	}
+	body := apierror.Body(openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
+	if response.Code == openapi.ErrorCodeInternalError {
+		// The SDK retries HTTP 5xx responses, but an invalid event is terminal.
+		if !started {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		body = apierror.Body(response.Code)
+	} else if !started {
+		setHistoryRetry(w, err)
+		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
+		return
+	}
+	defer historyWriteDeadline(w, 0)()
 	if writeSSEJSONFrame(w, "error", "", body) {
-		flusher.Flush()
+		_ = http.NewResponseController(w).Flush()
 	}
 }
 

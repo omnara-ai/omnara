@@ -122,12 +122,10 @@ func (r *ResponseRecorder) Write(body []byte) (int, error) {
 	return n, err
 }
 
-func (r *ResponseRecorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-		return
-	}
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
+func (r *ResponseRecorder) Flush() { _ = r.FlushError() }
+
+func (r *ResponseRecorder) FlushError() error {
+	return http.NewResponseController(r.ResponseWriter).Flush()
 }
 
 func (r *ResponseRecorder) Started() bool { return r.status != 0 }

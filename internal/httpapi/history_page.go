@@ -4,25 +4,28 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const historyQueryTimeout = 10 * time.Second
 
-func (s *Server) eventQueue(next, after, before int64, limit int32) *historyQueue {
+func (s *Server) eventQueue(next, after, before int64, limit int32) (*historyQueue, int32) {
 	last := next - 1
 	if before > 0 {
 		last = min(last, before-1)
 	}
 	if min(int64(limit), last-after) > int64(defaultEventPageLimit) {
-		return s.bulkHistory
+		return s.bulkHistory, limit
 	}
-	return s.smallHistory
+	return s.smallHistory, min(limit, defaultEventPageLimit)
 }
 
 type historyPage func(http.ResponseWriter) error
@@ -31,8 +34,54 @@ func (p historyPage) VisitListEventsResponse(w http.ResponseWriter) error     { 
 func (p historyPage) VisitListTurnEventsResponse(w http.ResponseWriter) error { return p(w) }
 func (p historyPage) VisitListTurnsResponse(w http.ResponseWriter) error      { return p(w) }
 
-func historyJSON[T openapi.ListAgentEventsResponse | openapi.ListTurnEventsResponse | openapi.ListAgentTurnsResponse](
-	parent context.Context, q *historyQueue, org uuid.UUID, load func(context.Context) (*T, error),
+func buildHistory[Row, Result any](
+	ctx context.Context, read *historyRead,
+	fetch func(context.Context) ([]Row, error), encode func([]Row) (*Result, error),
+) (*Result, error) {
+	if read != nil {
+		if err := read.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer read.yield()
+	}
+
+	queryCtx, cancel := context.WithTimeout(ctx, historyQueryTimeout)
+	rows, err := fetch(queryCtx)
+	timedOut := queryCtx.Err() != nil
+	cancel()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		if timedOut {
+			if read != nil {
+				read.stats.rejected = "query_timeout"
+			}
+			return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
+				"history query timed out, retry after "+historyQueryTimeout.String()).WithCause(context.DeadlineExceeded)
+		}
+		return nil, err
+	}
+
+	if read != nil {
+		select {
+		case read.queue.encoder <- struct{}{}:
+			defer func() { <-read.queue.encoder }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return encode(rows)
+}
+
+func historyJSON[
+	Row any, T openapi.ListAgentEventsResponse | openapi.ListTurnEventsResponse | openapi.ListAgentTurnsResponse,
+](
+	parent context.Context, q *historyQueue, org uuid.UUID,
+	fetch func(context.Context) ([]Row, error), project func([]Row) (*T, error),
 ) historyPage {
 	return func(w http.ResponseWriter) error {
 		ctx := parent
@@ -45,57 +94,76 @@ func historyJSON[T openapi.ListAgentEventsResponse | openapi.ListTurnEventsRespo
 			stop := context.AfterFunc(delivery.request.Context(), cancel)
 			defer stop()
 		}
-		read, err := q.reserve(ctx, org)
+		var stats historyStats
+		defer stats.log(ctx)
+		read, err := q.reserve(&stats, org)
 		if err != nil {
-			return retryHistory(w, err)
+			return historyError(ctx, w, err)
 		}
 		defer func() {
 			if read != nil {
 				read.release()
 			}
 		}()
-		if err = read.acquire(ctx); err != nil {
-			if ctx.Err() != nil {
-				return nil
+		data, err := buildHistory(ctx, read, fetch, func(rows []Row) (*bytes.Buffer, error) {
+			page, err := project(rows)
+			if err != nil {
+				return nil, err
 			}
-			return retryHistory(w, err)
+			var buf bytes.Buffer
+			return &buf, json.NewEncoder(&buf).Encode(page)
+		})
+		if err != nil || ctx.Err() != nil {
+			return historyError(ctx, w, err)
 		}
-		queryCtx, cancel := context.WithTimeout(ctx, historyQueryTimeout)
-		defer cancel()
-		page, err := load(queryCtx)
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err != nil {
-			if queryCtx.Err() != nil {
-				logpkg.Attach(ctx, logpkg.Fields{"history.rejected": "query_timeout"})
-				return retryHistory(w, historyBusy())
-			}
-			return err
-		}
-		var data bytes.Buffer
-		if err := json.NewEncoder(&data).Encode(page); err != nil {
-			return err
-		}
-		read.yield()
 
+		w.Header().Set("Content-Type", "application/json")
 		if delivery != nil {
 			delivery.hold(read)
 			read = nil
+			_, err = data.WriteTo(w)
 		} else {
-			defer historyWriteDeadline(w, data.Len())()
+			_, err = writeHistory(w, data.Bytes())
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if _, err = data.WriteTo(w); err != nil {
+		if err != nil {
 			logpkg.Error(ctx, err)
 		}
 		return nil
 	}
 }
 
-func retryHistory(w http.ResponseWriter, err error) error {
-	w.Header().Set("Retry-After", historyRetrySeconds)
+func historyError(ctx context.Context, w http.ResponseWriter, err error) error {
+	if ctx.Err() != nil {
+		return apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "").WithCause(ctx.Err())
+	}
+	var response apierror.ResponseError
+	if !errors.As(err, &response) {
+		return apierror.ProjectScoped(err)
+	}
+	if response.Status == http.StatusTooManyRequests || response.Status == http.StatusServiceUnavailable {
+		setHistoryRetry(w, err)
+	}
 	return err
+}
+
+func setHistoryRetry(w http.ResponseWriter, err error) {
+	seconds := historyRetrySeconds
+	if errors.Is(err, context.DeadlineExceeded) {
+		seconds = strconv.Itoa(int(historyQueryTimeout / time.Second))
+	}
+	w.Header().Set("Retry-After", seconds)
+}
+
+func writeHistory(w http.ResponseWriter, data []byte) (int, error) {
+	defer historyWriteDeadline(w, len(data))()
+	if w.Header().Get("Content-Type") == "application/json" {
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	}
+	n, err := w.Write(data)
+	if err != nil {
+		return n, err
+	}
+	return n, http.NewResponseController(w).Flush()
 }
 
 func historyWriteDeadline(w http.ResponseWriter, size int) func() {

@@ -410,7 +410,7 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
-		smallHistory:                      newHistoryQueue("small", 12, 16, 250*time.Millisecond),
+		smallHistory:                      newHistoryQueue("small", 12, 32, 250*time.Millisecond),
 		bulkHistory:                       newHistoryQueue("bulk", 16, 20, 600*time.Millisecond),
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,

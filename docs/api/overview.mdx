@@ -94,7 +94,7 @@ Two rules worth internalizing:
 
 Requests count against two allowances per user, or per org for org API keys: 100,000 reads (`GET`) and 50,000 other requests per hour, refilling continuously, with bursts of up to 1,000. Over a limit, requests fail with `429`, code `rate_limited`, and a `Retry-After` header; MCP tool calls return a tool error with the same code. Use the [event stream](/events/streaming) or an [event webhook](/events/webhooks) instead of polling. Self-hosted deployments can [change these limits](/self-hosting/configuration#api-rate-limits).
 
-Concurrent history reads share a limit across callers in the organization that owns the agent. For large exports, follow each agent's pagination cursors in order and limit the number of agents you read in parallel.
+Concurrent history reads share a limit across callers in the organization that owns the agent. A page can contain fewer events than the requested limit even when more are available. Follow each agent's pagination cursors in order and limit the number of agents you read in parallel.
 
 If you receive `429` or `503`, respect the `Retry-After` header and retry with exponential backoff and jitter.
 

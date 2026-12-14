@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,24 +16,58 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
+	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
 type blockedHistoryWriter struct {
 	*httptest.ResponseRecorder
-	started chan struct{}
-	resume  chan struct{}
+	started  chan struct{}
+	resume   chan struct{}
+	deadline time.Time
 }
 
-func (w *blockedHistoryWriter) Write(data []byte) (int, error) {
+func (w *blockedHistoryWriter) SetWriteDeadline(t time.Time) error {
+	w.deadline = t
+	return nil
+}
+
+func (w *blockedHistoryWriter) FlushError() error {
 	select {
 	case <-w.started:
 	default:
 		close(w.started)
 		<-w.resume
 	}
-	return w.ResponseRecorder.Write(data)
+	w.ResponseRecorder.Flush()
+	return nil
+}
+
+func blockHistoryFlush(t *testing.T, handler http.Handler, r *http.Request) (*blockedHistoryWriter, func()) {
+	t.Helper()
+	w := &blockedHistoryWriter{
+		ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), resume: make(chan struct{}),
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(w, r)
+	}()
+	resume := sync.OnceFunc(func() { close(w.resume); <-done })
+	t.Cleanup(resume)
+	select {
+	case <-w.started:
+	case <-done:
+		t.Fatalf("response ended before flush: %s", w.Body)
+	case <-r.Context().Done():
+		t.Fatal("response did not flush")
+	}
+	require.False(t, w.deadline.IsZero())
+	return w, resume
 }
 
 func TestHistoryAdmissionAcrossTransports(t *testing.T) {
@@ -40,7 +75,7 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	pool := openIntegrationDB(t, t.Context())
 	store := newIntegrationStore(pool)
 	server := mustNewServer(t, store)
-	server.smallHistory = newHistoryQueue("small", 1, 2, time.Minute)
+	server.smallHistory = newHistoryQueue("small", 1, 3, time.Minute)
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "history")
 	launch := launchPublicHTTPAgent(t, handler, project, "history", project.AdminToken, http.StatusCreated)
@@ -56,10 +91,10 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		}
 		return performRequest(handler, r)
 	}
-	mcpRequest := func() *http.Request {
-		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+	historyCall := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
 			"name":"agents_events_list","arguments":{"orgID":%q,"projectID":%q,"agentID":%q}}}`,
-			project.OrgID, project.ProjectID, agentID)
+		project.OrgID, project.ProjectID, agentID)
+	mcpRequest := func(body string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, apimcp.Path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Accept", "application/json, text/event-stream")
@@ -67,19 +102,18 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		return r
 	}
 
-	writer := &blockedHistoryWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		handler.ServeHTTP(writer, mcpRequest())
-	}()
-	resume := sync.OnceFunc(func() { close(writer.resume); <-done })
-	defer resume()
-	select {
-	case <-writer.started:
-	case <-ctx.Done():
-		t.Fatal("MCP delivery never started")
-	}
+	ping := `{"jsonrpc":"2.0","id":2,"method":"ping"}`
+	batch := performRequest(handler, mcpRequest("["+historyCall+","+ping+"]"))
+	require.Contains(t, batch.Body.String(), "next_after_sequence")
+	require.Equal(t, strconv.Itoa(batch.Body.Len()), batch.Result().Header.Get("Content-Length"))
+	listen := `{"jsonrpc":"2.0","id":2,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`
+	mixed := performRequest(handler, mcpRequest("["+historyCall+","+listen+"]"))
+	require.NoError(t, ctx.Err())
+	require.Contains(t, mixed.Body.String(), "next_after_sequence")
+	require.Contains(t, mixed.Body.String(), "-32601")
+	require.Empty(t, mixed.Result().Header.Get("Content-Length"))
+
+	writer, resume := blockHistoryFlush(t, server.Handler(), mcpRequest(historyCall))
 
 	for _, suffix := range []string{"/events?limit=500", "/turns", "/events/stream"} {
 		rec := get(suffix)
@@ -87,27 +121,37 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		require.Equal(t, "1", rec.Header().Get("Retry-After"))
 		require.Contains(t, rec.Body.String(), `"rate_limited"`)
 	}
-	limited := performRequest(handler, mcpRequest())
+	liveCtx, closeLive := context.WithCancel(ctx)
+	defer closeLive()
+	tail := httptest.NewRequestWithContext(liveCtx, http.MethodGet, path+"/events/stream?after_sequence=1", nil)
+	tail.Header.Set("Authorization", "Bearer "+project.AdminToken)
+	live, resumeLive := blockHistoryFlush(t, server.Handler(), tail)
+	require.Equal(t, ": ok\n\n", live.Body.String())
+	closeLive()
+	resumeLive()
+
+	limited := performRequest(handler, mcpRequest(historyCall))
 	require.Contains(t, limited.Body.String(), "rate_limited")
 	require.Contains(t, limited.Body.String(), "retry after 1s")
 	require.Equal(t, http.StatusOK, get("").Code)
 	require.Equal(t, http.StatusBadRequest, get("/events?limit=501").Code)
 
-	other, err := server.smallHistory.reserve(ctx, uuid.New())
-	require.NoError(t, err)
-	require.NoError(t, other.acquire(ctx), "a slow client must not hold the build slot")
+	other := holdHistoryRead(t, server.smallHistory, uuid.New())
+	third := holdHistoryRead(t, server.smallHistory, uuid.New())
 	resume()
+	require.True(t, writer.deadline.IsZero())
+	require.Equal(t, strconv.Itoa(writer.Body.Len()), writer.Result().Header.Get("Content-Length"))
 	require.Contains(t, writer.Body.String(), "next_after_sequence")
-	third, err := server.smallHistory.reserve(ctx, uuid.New())
+	last, err := server.smallHistory.reserve(&historyStats{}, uuid.New())
 	require.NoError(t, err)
 	full := get("/events")
 	require.Equal(t, http.StatusServiceUnavailable, full.Code)
 	require.Equal(t, "1", full.Header().Get("Retry-After"))
-	third.release()
+	last.release()
 
 	disconnected, disconnect := context.WithCancel(ctx)
 	defer disconnect()
-	req := mcpRequest().WithContext(disconnected)
+	req := mcpRequest(historyCall).WithContext(disconnected)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -116,7 +160,7 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Eventually(t, func() bool {
 		server.smallHistory.mu.Lock()
 		defer server.smallHistory.mu.Unlock()
-		return len(server.smallHistory.rotation) == 2
+		return len(server.smallHistory.rotation) == 1
 	}, 5*time.Second, time.Millisecond)
 	disconnect()
 	select {
@@ -125,6 +169,14 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		t.Fatal("detached MCP call kept waiting for the build slot after disconnect")
 	}
 	other.release()
+	third.release()
+	rest := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/events", nil)
+	rest.Header.Set("Authorization", "Bearer "+project.AdminToken)
+	page, resumePage := blockHistoryFlush(t, server.Handler(), rest)
+	require.Equal(t, http.StatusTooManyRequests, get("/events").Code)
+	resumePage()
+	require.True(t, page.deadline.IsZero())
+	require.Equal(t, strconv.Itoa(page.Body.Len()), page.Result().Header.Get("Content-Length"))
 	require.Equal(t, http.StatusOK, get("/events").Code)
 }
 
@@ -133,14 +185,15 @@ func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
 	pool := openIntegrationDB(t, t.Context())
 	store := newIntegrationStore(pool)
 	server := mustNewServer(t, store)
-	server.bulkHistory = newHistoryQueue("bulk", 1, 2, 10*time.Millisecond)
+	server.bulkHistory = newHistoryQueue("bulk", 1, 3, 10*time.Millisecond)
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "replay")
 	launch := launchPublicHTTPAgent(t, handler, project, "replay", project.AdminToken, http.StatusCreated)
 	agent := testutil.RequireType[map[string]any](t, launch["agent"])
-	path := project.ProjectPath + "/agents/" + testutil.RequireType[string](t, agent["id"])
+	agentID := testutil.RequireType[string](t, agent["id"])
+	path := project.ProjectPath + "/agents/" + agentID
 	config := agent["current_config_id"]
-	for i := range defaultEventPageLimit {
+	for i := range defaultEventPageLimit + 1 {
 		source := fmt.Sprintf("instruction: Step %d\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n", i)
 		body := integrationHTTPJSON(t, map[string]any{
 			"source_format": "yaml", "source": source, "expected_current_config_id": config,
@@ -150,28 +203,47 @@ func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
 		config = testutil.RequireType[map[string]any](t, updated["agent_config"])["id"]
 	}
 	headers := authHeaders(project.AdminToken)
-	held, err := server.bulkHistory.reserve(t.Context(), project.OrgUUID)
+	held, err := server.bulkHistory.reserve(&historyStats{}, project.OrgUUID)
 	require.NoError(t, err)
-	for _, suffix := range []string{"/events?limit=500", "/events?before_sequence=0&limit=500", "/turns?limit=50"} {
+	checkGrowingHistory(t, server, project, agentID)
+	for _, suffix := range []string{
+		"/events?limit=500", "/events?before_sequence=0&limit=500", "/turns?limit=50", "/events/stream",
+	} {
 		requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusTooManyRequests, headers)
 	}
-	for _, suffix := range []string{"/events?limit=500&after_sequence=1", "/events?limit=500&before_sequence=101"} {
+	for _, suffix := range []string{"/events?limit=500&after_sequence=2", "/events?limit=500&before_sequence=101"} {
 		requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusOK, headers)
 	}
 	held.release()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	other, err := server.bulkHistory.reserve(ctx, uuid.New())
-	require.NoError(t, err)
-	require.NoError(t, other.acquire(ctx))
-	stream := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/events/stream", nil)
-	stream.Header.Set("Authorization", "Bearer "+project.AdminToken)
-	interrupted := performRequest(handler, stream)
+	stream := func() *http.Request {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/events/stream", nil)
+		r.Header.Set("Authorization", "Bearer "+project.AdminToken)
+		return r
+	}
+	holdBoth := func() func() {
+		first := holdHistoryRead(t, server.bulkHistory, uuid.New())
+		second := holdHistoryRead(t, server.bulkHistory, uuid.New())
+		return func() { first.release(); second.release() }
+	}
+	release := holdBoth()
+	busy := performRequest(handler, stream())
+	require.Equal(t, http.StatusServiceUnavailable, busy.Code)
+	require.Equal(t, "1", busy.Header().Get("Retry-After"))
+	require.Contains(t, busy.Body.String(), `"code":"service_unavailable"`)
+	require.NotContains(t, busy.Body.String(), ": ok")
+	release()
+
+	interrupted, resume := blockHistoryFlush(t, server.Handler(), stream())
+	release = holdBoth()
+	resume()
 	require.Equal(t, http.StatusOK, interrupted.Code)
+	require.Contains(t, interrupted.Body.String(), "id: 100\n")
 	require.Contains(t, interrupted.Body.String(), "event: error\n")
 	require.Contains(t, interrupted.Body.String(), `"code":"service_unavailable"`)
-	other.release()
+	release()
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
@@ -183,7 +255,7 @@ func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
 	defer res.Body.Close()
 	require.Equal(t, http.StatusOK, res.StatusCode)
 	scanner := bufio.NewScanner(res.Body)
-	for i := 1; i <= int(defaultEventPageLimit)+1; i++ {
+	for i := 1; i <= int(defaultEventPageLimit)+2; i++ {
 		for scanner.Scan() && !strings.HasPrefix(scanner.Text(), "id: ") {
 		}
 		require.NoError(t, scanner.Err())
@@ -195,4 +267,40 @@ func TestHistoryStreamReleasesCapacityAtLiveTail(t *testing.T) {
 		return server.bulkHistory.outstanding == 0
 	}, time.Second, time.Millisecond)
 	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/events?limit=500", "", "", http.StatusOK, headers)
+}
+
+func checkGrowingHistory(t *testing.T, server *Server, project publicHTTPProject, id string) {
+	t.Helper()
+	agentID := mustPublicHTTPID(t, publicid.KindAgent, id)
+	parent, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	owner := identitystore.ProjectRecord{ID: project.ProjectUUID}
+	agent := executionstore.AgentRecord{ID: agentID, OrgID: project.OrgUUID, NextEventSequence: 2}
+	ctx := withAgentScope(parent, identitystore.OrgRecord{ID: project.OrgUUID}, owner, agent)
+	api := strictOpenAPIServer{server: server}
+	limit := int32(500)
+	forward, err := api.ListEvents(ctx, openapi.ListEventsRequestObject{Params: openapi.ListEventsParams{Limit: &limit}})
+	require.NoError(t, err)
+	backward, err := api.ListEvents(ctx, openapi.ListEventsRequestObject{
+		Params: openapi.ListEventsParams{Limit: &limit, BeforeSequence: int64Ptr(0)},
+	})
+	require.NoError(t, err)
+	check := func(visit func(http.ResponseWriter) error, cursor string, want float64) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		require.NoError(t, visit(w))
+		body := decodeJSONBody(t, w)
+		require.Len(t, body["data"], int(defaultEventPageLimit))
+		require.True(t, testutil.RequireType[bool](t, body["has_more"]))
+		require.Equal(t, want, body[cursor])
+	}
+	check(forward.VisitListEventsResponse, "next_after_sequence", 100)
+	check(backward.VisitListEventsResponse, "next_before_sequence", 3)
+
+	stream := httptest.NewRecorder()
+	server.streamAgentEvents(stream, httptest.NewRequestWithContext(ctx, http.MethodGet, "/events/stream", nil),
+		owner, agent, 0, false)
+	require.Contains(t, stream.Body.String(), "id: 100\n")
+	require.NotContains(t, stream.Body.String(), "id: 101\n")
+	require.Contains(t, stream.Body.String(), "service_unavailable", "subsequent batches need bulk capacity")
 }

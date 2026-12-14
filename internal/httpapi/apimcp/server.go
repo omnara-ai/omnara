@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	protocol "github.com/omnara-ai/omnara/internal/mcp"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -137,10 +138,22 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 			Annotations:  annotationsFor(tool, compiled.method),
 		}, compiled.handle)
 	}
+	server.AddReceivingMiddleware(requireSubscriptionProtocol)
 	if options.Grants != nil {
 		server.AddReceivingMiddleware(grantMiddleware(options.Grants, operationByTool))
 	}
 	return server, nil
+}
+
+// A legacy batch must not keep unrelated tool responses open behind a subscription.
+func requireSubscriptionProtocol(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
+		if extra := request.GetExtra(); method == "subscriptions/listen" && extra != nil &&
+			!protocol.IsStatelessProtocolVersion(extra.Header.Get("Mcp-Protocol-Version")) {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "subscriptions require stateless MCP"}
+		}
+		return next(ctx, method, request)
+	}
 }
 
 func NewHandler(server *mcp.Server) http.Handler {

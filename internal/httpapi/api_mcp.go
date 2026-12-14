@@ -191,7 +191,7 @@ func (d *mcpDelivery) Write(data []byte) (int, error) {
 	hasHistory := len(d.reads) > 0
 	d.mu.Unlock()
 	if hasHistory {
-		defer historyWriteDeadline(d.ResponseWriter, len(data))()
+		return writeHistory(d.ResponseWriter, data)
 	}
 	return d.ResponseWriter.Write(data)
 }
