@@ -12,6 +12,12 @@ import type { RequestObservation, RequestPolicyOptions } from './request-policy-
 import { responseWithStreamLifetime, streamWithLifetime } from './response-stream'
 import { abortableDelay, retryAfterMaximumDelayMs, retryDelay } from './retry'
 
+// 204/205/304 responses cannot carry a body; rebuilding them with a wrap stream
+// throws "Response with null body status cannot have body" in the browser.
+function responseCarriesBody(status: number): boolean {
+  return status !== 204 && status !== 205 && status !== 304
+}
+
 function validateRequestPolicy(options: RequestPolicyOptions): void {
   for (const name of ['maxRetries', 'timeoutMs'] as const) {
     const value = options[name]
@@ -243,6 +249,7 @@ export async function requestWithPolicy<T>(
     ) {
       handoff = result.response === lastResponse ? 'response' : 'none'
       if (
+        responseCarriesBody(result.response.status) &&
         result.response.body !== null &&
         'data' in result &&
         result.data === result.response.body
