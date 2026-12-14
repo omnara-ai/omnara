@@ -94,9 +94,9 @@ Two rules worth internalizing:
 
 Requests count against two allowances per user, or per org for org API keys: 100,000 reads (`GET`) and 50,000 other requests per hour, refilling continuously, with bursts of up to 1,000. Over a limit, requests fail with `429`, code `rate_limited`, and a `Retry-After` header; MCP tool calls return a tool error with the same code. Use the [event stream](/events/streaming) or an [event webhook](/events/webhooks) instead of polling. Self-hosted deployments can [change these limits](/self-hosting/configuration#api-rate-limits).
 
-Concurrent event and turn history reads also share capacity across all callers in the organization that owns the agent. This includes MCP tools and event streams while they catch up. Each API replica limits small and large reads separately. Reads of up to 100 events or 25 turns use the small queue. A higher event limit can also use the small queue when the cursor is near the end of the requested range. A live stream waiting for new events uses no history capacity.
+Concurrent history reads share a limit across callers in the organization that owns the agent. For large exports, follow each agent's pagination cursors in order and limit the number of agents you read in parallel.
 
-If your organization reaches its concurrency limit, the API returns `429` with `rate_limited`. If the replica is full or a read times out, it returns `503` with `service_unavailable`. For either response, wait at least `Retry-After` seconds and add a random delay before retrying. For exports, follow each agent's page cursors in order and limit the number of agents you read in parallel. If an open stream ends with `service_unavailable`, [resume from the last saved event](/events/streaming#resuming-after-a-disconnect).
+If you receive `429` or `503`, respect the `Retry-After` header and retry with exponential backoff and jitter.
 
 ## Request size limits
 
