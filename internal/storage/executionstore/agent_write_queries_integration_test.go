@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	webhookconfig "github.com/omnara-ai/omnara/internal/eventwebhook/config"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -47,7 +48,11 @@ func TestAgentInputWriteQueries(t *testing.T) {
 		require.Equal(t, wantCreated, created)
 		return record
 	}
+	actor.Metadata = resourcemeta.Metadata{"source": "test", "extra": "kept"}
 	first := write("first", true)
+	require.EqualValues(t, 13, trace.Statements.Load())
+	actor.ProviderTenantID = "  " + actor.ProviderTenantID + "  "
+	actor.Metadata = resourcemeta.Metadata{"source": "test"}
 	next := write("next", true)
 	require.Equal(t, first.ActorID, next.ActorID)
 	require.EqualValues(t, 12, trace.Statements.Load())
@@ -62,9 +67,22 @@ func TestAgentInputWriteQueries(t *testing.T) {
 	require.NoError(t, err)
 	renamed := write("renamed", true)
 	require.Equal(t, first.ActorID, renamed.ActorID)
-	current, err := store.GetActor(ctx, testProjectID, renamed.ActorID)
+	require.EqualValues(t, 13, trace.Statements.Load())
+	actor.Metadata = resourcemeta.Metadata{"source": "updated"}
+	updated := write("updated", true)
+	require.Equal(t, first.ActorID, updated.ActorID)
+	require.EqualValues(t, 13, trace.Statements.Load())
+	current, err := store.GetActor(ctx, testProjectID, updated.ActorID)
 	require.NoError(t, err)
 	require.Equal(t, "renamed-key", current.DisplayName)
+	require.JSONEq(t, `{"source":"updated","extra":"kept"}`, string(current.Metadata))
+
+	actor.ProviderTenantID = "bad\x00tenant"
+	_, _, _, err = store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID: testProjectID, AgentID: id, Actor: actor, IdempotencyKey: "invalid-tenant",
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`),
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidActorRequest)
 }
 
 func TestToolResultWriteQueries(t *testing.T) {

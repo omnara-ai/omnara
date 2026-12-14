@@ -1,5 +1,6 @@
 -- name: GetOrgAPIKeyActor :one
-SELECT coalesce(k.name, '')::text AS key_name, a.id AS actor_id, a.display_name
+SELECT coalesce(k.name, '')::text AS key_name, a.id AS actor_id, a.display_name,
+       a.metadata, a.created_at, a.updated_at
 FROM projects p
 LEFT JOIN org_api_keys k ON k.org_id = p.org_id AND k.id = sqlc.arg(key_id)
 LEFT JOIN actors a ON a.project_id = p.id AND a.provider = 'omnara'

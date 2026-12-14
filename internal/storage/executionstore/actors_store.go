@@ -80,19 +80,22 @@ func upsertActorIdentityTx(
 	if err != nil {
 		return ActorRecord{}, err
 	}
-	displayName := strings.TrimSpace(input.DisplayName)
 	identity := dbsqlc.GetActorByIdentityParams{
 		ProjectID:        input.ProjectID,
 		Provider:         string(provider),
 		ProviderTenantID: storeutil.TextFromEmpty(providerTenantID),
 		ProviderUserID:   providerUserID,
 	}
-	row, err := qtx.GetActorByIdentity(ctx, identity)
-	if err == nil && (displayName == "" || stringFromSQLCText(row.DisplayName) == displayName) {
+	existing, displayName, err := lookupActorForUpsertTx(ctx, qtx, identity, input.DisplayName)
+	if err != nil {
+		return ActorRecord{}, err
+	}
+	displayName = strings.TrimSpace(displayName)
+	if existing != nil && (displayName == "" || stringFromSQLCText(existing.DisplayName) == displayName) {
 		unchanged := true
 		if len(input.Metadata) > 0 {
 			var stored resourcemeta.Metadata
-			if err := json.Unmarshal(row.Metadata, &stored); err != nil {
+			if err := json.Unmarshal(existing.Metadata, &stored); err != nil {
 				return ActorRecord{}, fmt.Errorf("decode actor metadata: %w", err)
 			}
 			for key, value := range input.Metadata {
@@ -103,17 +106,14 @@ func upsertActorIdentityTx(
 			}
 		}
 		if unchanged {
-			return actorRecordFromSQLC(row), nil
+			return actorRecordFromSQLC(*existing), nil
 		}
 	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return ActorRecord{}, fmt.Errorf("upsert actor: %w", err)
-	}
-	row, err = qtx.UpsertActorIdentity(ctx, dbsqlc.UpsertActorIdentityParams{
-		ProjectID:        input.ProjectID,
-		Provider:         string(provider),
-		ProviderTenantID: storeutil.TextFromEmpty(providerTenantID),
-		ProviderUserID:   providerUserID,
+	row, err := qtx.UpsertActorIdentity(ctx, dbsqlc.UpsertActorIdentityParams{
+		ProjectID:        identity.ProjectID,
+		Provider:         identity.Provider,
+		ProviderTenantID: identity.ProviderTenantID,
+		ProviderUserID:   identity.ProviderUserID,
 		DisplayName:      displayName,
 		Metadata:         metadata,
 	})

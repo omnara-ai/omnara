@@ -81,7 +81,8 @@ func (q *Queries) GetActorByIdentity(ctx context.Context, arg GetActorByIdentity
 }
 
 const getOrgAPIKeyActor = `-- name: GetOrgAPIKeyActor :one
-SELECT coalesce(k.name, '')::text AS key_name, a.id AS actor_id, a.display_name
+SELECT coalesce(k.name, '')::text AS key_name, a.id AS actor_id, a.display_name,
+       a.metadata, a.created_at, a.updated_at
 FROM projects p
 LEFT JOIN org_api_keys k ON k.org_id = p.org_id AND k.id = $1
 LEFT JOIN actors a ON a.project_id = p.id AND a.provider = 'omnara'
@@ -101,6 +102,9 @@ type GetOrgAPIKeyActorRow struct {
 	KeyName     string
 	ActorID     *uuid.UUID
 	DisplayName *string
+	Metadata    *json.RawMessage
+	CreatedAt   *time.Time
+	UpdatedAt   *time.Time
 }
 
 func (q *Queries) GetOrgAPIKeyActor(ctx context.Context, arg GetOrgAPIKeyActorParams) (GetOrgAPIKeyActorRow, error) {
@@ -111,7 +115,14 @@ func (q *Queries) GetOrgAPIKeyActor(ctx context.Context, arg GetOrgAPIKeyActorPa
 		arg.ProjectID,
 	)
 	var i GetOrgAPIKeyActorRow
-	err := row.Scan(&i.KeyName, &i.ActorID, &i.DisplayName)
+	err := row.Scan(
+		&i.KeyName,
+		&i.ActorID,
+		&i.DisplayName,
+		&i.Metadata,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
