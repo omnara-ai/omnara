@@ -23,9 +23,16 @@ interface Scope {
 }
 
 function turnListError(query: ReturnType<typeof useAgentTurns>) {
+  if (query.fetchStatus !== 'idle' || !query.isError) return undefined
   if (query.isFetchNextPageError) return 'Could not load older turns.'
   if (query.isRefetchError) return 'Could not refresh turns. New turns may be missing.'
   return 'Could not load turns.'
+}
+
+function turnTraceError(query: ReturnType<typeof useTurnTrace>, trace: Trace | undefined) {
+  if (query.fetchStatus !== 'idle' || query.isPending) return undefined
+  if (!trace) return 'Could not load this turn’s trace.'
+  return query.isError ? 'Could not refresh the trace. Showing the previous snapshot.' : undefined
 }
 
 function TraceToolbar({
@@ -118,6 +125,8 @@ export function AgentTraces({
   const linkedSpanId = activeTurnId === initialTurnId ? initialSpanId : undefined
   const query = useTurnTrace(scope, activeTurnId)
   const trace = useMemo(() => (query.data ? parseTrace(query.data) : undefined), [query.data])
+  const listError = turnListError(turnsQuery)
+  const traceError = turnTraceError(query, trace)
 
   function selectTurn(turnId: string) {
     setPicked({ forInitial: initialTurnId, turnId })
@@ -144,17 +153,14 @@ export function AgentTraces({
       {turnsQuery.isSuccess && !activeTurnId && (
         <p className="text-muted-foreground text-sm">This agent has no turns yet.</p>
       )}
-      {turnsQuery.fetchStatus === 'idle' && turnsQuery.isError && (
+      {listError && (
         <p role="alert" className="text-destructive text-sm">
-          {turnListError(turnsQuery)}
+          {listError}
         </p>
       )}
-
-      {query.fetchStatus === 'idle' && (query.isError || (query.isSuccess && !trace)) && (
+      {traceError && (
         <p role="alert" className="text-destructive text-sm">
-          {trace
-            ? 'Could not refresh the trace. Showing the previous snapshot.'
-            : 'Could not load this turn’s trace.'}
+          {traceError}
         </p>
       )}
       {trace && (
