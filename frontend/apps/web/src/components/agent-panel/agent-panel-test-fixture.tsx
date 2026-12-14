@@ -1,17 +1,13 @@
-import { OmnaraClientProvider } from '@omnara/react'
-import {
-  createOmnaraClient,
-  type CurrentOrgMembership,
-  schemas,
-  type VisibleProject,
-} from '@omnara/sdk'
+// The chat import starts after the detail queries resolve, potentially after dynamicImportSettled.
+import './AgentPanelChat'
+
+import { type CurrentOrgMembership, schemas, type VisibleProject } from '@omnara/sdk'
 import {
   getAgentQueryKey,
   getCurrentOrgMembershipQueryKey,
   getCurrentUserQueryKey,
   getProjectQueryKey,
 } from '@omnara/sdk/tanstack'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createControlledPromise,
   createMemoryHistory,
@@ -28,7 +24,7 @@ import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { useActiveOrg } from '@/lib/use-active-org'
 import { Overview } from '@/routes/Overview'
-import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
+import { fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
 import {
   agentConfigModel,
   currentUser,
@@ -36,6 +32,7 @@ import {
   fakeId,
   projectModelGrant,
 } from '@/test/fixtures'
+import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
@@ -50,23 +47,20 @@ afterEach(() => {
 })
 
 export async function mountPanel({
-  actorsUnavailable = false,
-  archived = false,
+  routes = [],
   history = 'pending',
   savedWindow,
   overview = false,
   welcome = false,
 }: {
-  actorsUnavailable?: boolean
-  archived?: boolean
-  history?: 'pending' | 'initial' | 'partial'
+  routes?: FakeRoute[]
+  history?: 'pending' | 'initial'
   savedWindow?: string
   overview?: boolean
-  welcome?: boolean | 'setup'
+  welcome?: boolean | 'setup' | 'provisioning'
 } = {}) {
   const org = currentUserOrg()
-  const otherOrg = currentUserOrg({ id: `org_${'b'.repeat(26)}`, name: 'Org 2' })
-  const user = currentUser([org, otherOrg])
+  const user = currentUser([org])
   const windowKey = `omnara:assistant-window:${user.user.id}:${org.id}`
   if (savedWindow != null) sessionStorage.setItem(windowKey, savedWindow)
   const projectID = fakeId('proj')
@@ -77,7 +71,7 @@ export async function mountPanel({
     name: 'Omnara assistant',
     org_id: org.id,
     project_id: projectID,
-    state: archived ? 'archived' : 'active',
+    state: 'active',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
   }
@@ -108,11 +102,14 @@ export async function mountPanel({
     assistant_setup_pending: false,
     welcome_pending: Boolean(welcome),
   }
-  const disconnected = { ...connected, assistant: null }
-  let membership = welcome === 'setup' ? disconnected : connected
+  const disconnected = {
+    ...connected,
+    assistant: null,
+    assistant_setup_pending: welcome === 'provisioning',
+  }
+  let membership = welcome === 'setup' || welcome === 'provisioning' ? disconnected : connected
   let signedIn = user
   const delay = {
-    me: Promise.resolve(),
     membership: Promise.resolve(),
     patch: Promise.resolve(),
     input: Promise.resolve(),
@@ -128,6 +125,7 @@ export async function mountPanel({
   }
   const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
+    ...routes,
     {
       method: 'GET',
       path: `${projectPath}/agent-configs/${agent.current_config_id}`,
@@ -149,14 +147,6 @@ export async function mountPanel({
       method: 'GET',
       path: `${projectPath}/model-grants`,
       respond: () => jsonResponse({ data: [projectModelGrant()], next_cursor: null }),
-    },
-    {
-      method: 'POST',
-      path: `/api/v1/orgs/${org.id}/assistant-agents`,
-      respond: () => {
-        membership = connected
-        return jsonResponse({ agent_id: agentID })
-      },
     },
     {
       method: 'GET',
@@ -240,18 +230,15 @@ export async function mountPanel({
                 },
               ],
               next_after_sequence: 5,
-              next_before_sequence: history === 'partial' ? 5 : null,
-              has_more: history === 'partial',
+              next_before_sequence: null,
+              has_more: false,
             })
       },
     },
     {
       method: 'GET',
       path: `${projectPath}/actors`,
-      respond: () =>
-        actorsUnavailable
-          ? jsonResponse({ code: 'forbidden', message: 'Project access lost' }, 403)
-          : jsonResponse({ data: [], next_cursor: null }),
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
     {
       method: 'GET',
@@ -269,12 +256,10 @@ export async function mountPanel({
     {
       method: 'GET',
       path: '/api/v1/me',
-      respond: async () => {
-        await delay.me
-        return status.me === 200
+      respond: () =>
+        status.me === 200
           ? jsonResponse(signedIn)
-          : jsonResponse({ error: 'Refresh failed' }, status.me)
-      },
+          : jsonResponse({ error: 'Refresh failed' }, status.me),
     },
     {
       method: 'GET',
@@ -308,14 +293,7 @@ export async function mountPanel({
       },
     },
   ])
-  const client = createOmnaraClient({
-    baseUrl: 'https://omnara.test/api/v1',
-    maxRetries: 0,
-    fetch: api.fetch,
-  })
-  const cache = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  })
+  const { client, cache, rerender } = renderIntegration(dom.root, api, null)
   const keys = {
     me: getCurrentUserQueryKey({ client }),
     membership: getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
@@ -324,7 +302,6 @@ export async function mountPanel({
   }
   cache.setQueryData(keys.membership, membership)
   cache.setQueryData(keys.me, user)
-  cache.setQueryData(['web-config'], {})
   const rootRoute = createRootRoute({
     component: function PanelRoute() {
       const { activeOrg } = useActiveOrg()
@@ -362,23 +339,14 @@ export async function mountPanel({
     if (match == null) throw new Error(`Missing ${label}`)
     return match
   }
-  function render(activeOrg: typeof org) {
-    dom.root.render(
-      <OmnaraClientProvider client={client}>
-        <QueryClientProvider client={cache}>
-          <ActiveOrgContext value={{ activeOrg, orgs: user.orgs, setActiveOrgId: vi.fn() }}>
-            <Suspense fallback={null}>
-              <RouterProvider router={router} />
-            </Suspense>
-          </ActiveOrgContext>
-        </QueryClientProvider>
-      </OmnaraClientProvider>,
-    )
-  }
-  await act(async () => {
-    render(org)
-    await router.load()
-  })
+  rerender(
+    <ActiveOrgContext value={{ activeOrg: org, orgs: user.orgs, setActiveOrgId: vi.fn() }}>
+      <Suspense fallback={null}>
+        <RouterProvider router={router} />
+      </Suspense>
+    </ActiveOrgContext>,
+  )
+  await act(() => router.load())
   const setConnected = (selected: boolean) => {
     membership = selected ? connected : disconnected
   }
@@ -431,26 +399,15 @@ export async function mountPanel({
   }
   return {
     api,
+    cache,
     delay,
-    switchOrg: () => {
-      cache.setQueryData(
-        getCurrentOrgMembershipQueryKey({ client, path: { orgID: otherOrg.id } }),
-        { ...connected, org_id: otherOrg.id },
-      )
-      act(() => {
-        render(otherOrg)
-      })
-    },
     expireProject: () =>
       act(() => cache.invalidateQueries({ queryKey: keys.project, refetchType: 'none' })),
     resetMembership: () => act(() => cache.resetQueries({ queryKey: keys.membership })),
     org,
     project,
     agentPath,
-    projectPath,
-    projectsPath,
     membershipPath,
-    otherAgent,
     historyRequests: () => api.requestsTo('GET', historyPath),
     button,
     router,

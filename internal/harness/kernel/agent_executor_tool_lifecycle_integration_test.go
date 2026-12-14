@@ -636,12 +636,23 @@ tools:
       required: [email]
   notify_sales:
     type: custom
+    timeout_seconds: 30
     permission:
       mode: always_allow
       parameters: {}
     description: Notify sales about a customer lookup.
     input_schema:
       type: object
+  announce:
+    type: custom
+    description: Show a notice.
+    input_schema: {type: object}
+    timeout_seconds: 0
+  await_reply:
+    type: custom
+    description: Wait briefly for a reply.
+    input_schema: {type: object}
+    timeout_seconds: 30
 `
 	compiled := fixture.compileAgentYAMLResolved(t, ctx, sourceYAML)
 	config, err := fixture.Store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
@@ -683,6 +694,8 @@ tools:
 					},
 					{ID: "call_notify_sales", Name: "notify_sales", Input: json.RawMessage(`{}`)},
 					{ID: "call_run_command", Name: "run_command", Input: json.RawMessage(`{}`)},
+					{ID: "call_announce", Name: "announce", Input: json.RawMessage(`{}`)},
+					{ID: "call_reply", Name: "await_reply", Input: json.RawMessage(`{}`)},
 				}),
 			},
 			{
@@ -785,8 +798,19 @@ WHERE call.project_id = $1
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Sales notified."}]`),
 	})
 	require.NoError(t, err, "complete fallback custom tool call")
+	_, err = fixture.Pool.Exec(ctx, `
+UPDATE tool_calls SET expires_at = statement_timestamp() - interval '1 second'
+WHERE agent_id = $1 AND expires_at IS NOT NULL`, runtimeAgent.ID)
+	require.NoError(t, err)
+	expired, _, err := fixture.Store.Execution().ExpireCustomToolCalls(ctx, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, expired)
 	executeNextModelWork(t, ctx, fixture, executor, turn)
 	require.Equal(t, 2, modelClient.preparedCount(), "prepared")
+	request := string(modelClient.prepared[1].ProviderRequest)
+	require.Contains(t, request, "No result was submitted within 30 seconds.")
+	require.Contains(t, request, "Sent. This tool does not wait for a result.")
+	require.Contains(t, request, "Sales notified.")
 	var finalOutputs int
 	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)

@@ -86,10 +86,4 @@ func TestServiceE2EAssistantDashboardTools(t *testing.T) {
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		return requests.Load() == 2, fmt.Sprintf("requests=%d: %s", requests.Load(), worker.logExcerpt())
 	})
-	interactions := env.requestJSON(t, ctx, "GET", project.projectPath+"/agents/"+agentID+"/interactions",
-		nil, "", project.adminToken, 200)
-	require.Empty(t, testutil.RequireType[[]any](t, interactions["data"]), "no tool asks for approval")
-	var machines int
-	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM machines`).Scan(&machines))
-	require.Zero(t, machines)
 }

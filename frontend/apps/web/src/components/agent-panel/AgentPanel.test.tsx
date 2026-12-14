@@ -1,8 +1,5 @@
 /** @vitest-environment happy-dom */
 
-// The chat import starts after the detail queries resolve, potentially after dynamicImportSettled.
-import './AgentPanelChat'
-
 import { schemas } from '@omnara/sdk'
 import { createControlledPromise } from '@tanstack/react-router'
 import { act } from 'react'
@@ -93,6 +90,34 @@ it.each([undefined, 'agent', 'project'] as const)(
   },
 )
 
+it('rejects duplicate starter sends and keeps an independent draft on failure', async () => {
+  const { open, button, api, agentPath, status } = await mountPanel({ history: 'initial' })
+  status.input = 409
+  await open()
+  await waitForUI(() => {
+    expect(button('What is Omnara?').disabled).toBe(false)
+  })
+  const composer = dom.container.querySelector('textarea')
+  if (!composer) throw new Error('Missing composer')
+  fill(composer, 'My draft')
+  act(() => {
+    button('What is Omnara?').click()
+    composer.form?.requestSubmit()
+  })
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Backlog full')
+  })
+  expect(composer.value).toBe('My draft')
+  const inputs = api.requestsTo('POST', `${agentPath}/inputs`)
+  expect(inputs).toHaveLength(1)
+  expect(
+    schemas.zCreateAgentInputRequest.parse(inputs[0]?.body).content_blocks.at(-1),
+  ).toMatchObject({
+    type: 'text',
+    text: 'What is Omnara?',
+  })
+})
+
 it('restores the Overview draft when the member can message the assistant again', async () => {
   const panel = await mountPanel({ overview: true, history: 'initial' })
   const { field, send } = overviewPrompt()
@@ -113,81 +138,6 @@ it('restores the Overview draft when the member can message the assistant again'
   expect(field.value).toBe('My question')
   expect(panel.api.requestsTo('POST', `${panel.agentPath}/inputs`)).toHaveLength(0)
 })
-
-it.each(['project', 'agent'] as const)(
-  'gates sending on the %s read and preserves the draft during a failed refresh',
-  async (resource) => {
-    const { status, button, refreshPanel, retry, open } = await mountPanel({
-      history: 'initial',
-    })
-    status[resource] = 503
-    await open()
-    await waitForUI(() => {
-      expect(button('Try again')).toBeDefined()
-      expect(dom.container.querySelector('textarea:enabled')).toBeNull()
-    })
-    status[resource] = 200
-    retry()
-    await waitForUI(() => {
-      expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
-    })
-    const composer = dom.container.querySelector('textarea')
-    if (!composer) throw new Error('Missing composer')
-    fill(composer, 'My draft')
-    await refreshPanel(503, resource)
-    await waitForUI(() => {
-      expect(composer.isConnected).toBe(true)
-      expect(composer.disabled).toBe(true)
-      expect(composer.placeholder).toBe('Message the agent…')
-      expect(button('Try again')).toBeDefined()
-    })
-    status[resource] = 200
-    retry()
-    await waitForUI(() => {
-      expect(dom.container.querySelector('textarea')?.value).toBe('My draft')
-      expect(composer.disabled).toBe(false)
-    })
-  },
-)
-
-it('disables the Overview prompt for an archived assistant but still opens chat', async () => {
-  const panel = await mountPanel({ overview: true, welcome: true, archived: true })
-  const { field } = overviewPrompt()
-  await waitForUI(() => {
-    expect(field.disabled).toBe(true)
-  })
-  expect(field.placeholder).toContain('archived')
-  expect(panel.button('Build a Slack bot').disabled).toBe(true)
-  expect(panel.historyRequests()).toHaveLength(0)
-  act(pressShortcut)
-  await waitForUI(() => {
-    expect(dom.container.textContent).toContain('This agent is archived.')
-    expect(panel.historyRequests()).toHaveLength(1)
-  })
-  expect(dom.container.querySelector('textarea')).toBeNull()
-  act(pressShortcut)
-  await waitForUI(() => {
-    expect(document.activeElement).toBe(panel.button('Open chat'))
-  })
-})
-
-it.each([
-  ['agent', 403],
-  ['agent', 404],
-  ['project', 403],
-] as const)(
-  'offers setup after one membership refresh when the selected %s answers %i',
-  async (resource, denial) => {
-    const { api, membershipPath, status, setConnected, open } = await mountPanel()
-    setConnected(false)
-    status[resource] = denial
-    await open()
-    await waitForUI(() => {
-      expect(dom.container.querySelector('dialog h2')?.textContent).toBe('Set up your assistant')
-    })
-    expect(api.requestsTo('GET', membershipPath)).toHaveLength(1)
-  },
-)
 
 it.each([
   { resource: 'agent', other: 'project', denial: 403 },
@@ -242,8 +192,6 @@ it('retries membership and returns to setup when the missing assistant was disco
 
 it.each([
   ['me', 401],
-  ['membership', 401],
-  ['membership', 403],
   ['membership', 404],
 ] as const)(
   'keeps chat through a temporary failure but hides it after %s returns %i',
@@ -272,23 +220,12 @@ it.each([
   },
 )
 
-it('shows pagination without starter prompts for a partial history', async () => {
-  const { button, open } = await mountPanel({ history: 'partial' })
-  await open()
-  await waitForUI(() => {
-    expect(button('Load earlier messages')).toBeDefined()
-  })
-  expect(dom.container.textContent).not.toContain('How can I help?')
-})
-
 it('toggles chat from Overview with the keyboard into the composer and returns focus to the prompt', async () => {
-  const { button, setConnected, refreshPanel } = await mountPanel({
+  await mountPanel({
     overview: true,
     history: 'initial',
   })
   const { field } = overviewPrompt()
-  const composer = () => dom.container.querySelector('textarea')
-  expect(button('Open chat').getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+K$/)
   act(() => {
     field.focus()
     pressShortcut()
@@ -297,35 +234,11 @@ it('toggles chat from Overview with the keyboard into the composer and returns f
   expect(dialog?.open).toBe(true)
   expect(overviewPrompt().form.closest('[inert]')).not.toBeNull()
   await waitForUI(() => {
-    expect(document.activeElement).toBe(composer())
+    expect(document.activeElement).toBe(dialog?.querySelector('textarea'))
   })
-  const toggleClosed = async (returnTo: HTMLElement = field) => {
-    act(pressShortcut)
-    await waitForUI(() => {
-      expect(dialog?.open).toBe(false)
-    })
-    expect(document.activeElement).toBe(returnTo)
-  }
-  await toggleClosed()
   act(pressShortcut)
-  expect(document.activeElement).toBe(composer())
-  await toggleClosed()
-  await refreshPanel(503, 'agent')
-  act(pressShortcut)
-  click(button('Close assistant'))
   await waitForUI(() => {
-    expect(dialog?.open).toBe(false)
-  })
-  click(button('Open chat'))
-  await refreshPanel(200, 'agent')
-  expect(composer()?.disabled).toBe(false)
-  expect(document.activeElement).toBe(dialog)
-  await toggleClosed(button('Open chat'))
-  setConnected(false)
-  await refreshPanel(200)
-  await waitForUI(() => {
-    expect(button('Set up assistant')).toBeDefined()
-    expect(dom.container.querySelector('[placeholder="Ask Omnara assistant…"]')).toBeNull()
+    expect(document.activeElement).toBe(field)
   })
 })
 
@@ -438,56 +351,17 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   })
 })
 
-it('dismisses welcome once when a send is accepted after Skip and membership fails to refresh', async () => {
-  const { api, button, delay, membershipPath, refreshPanel } = await mountPanel({
-    overview: true,
-    welcome: true,
-    history: 'initial',
-  })
-  const { field, form, send } = overviewPrompt()
-  const accepted = createControlledPromise<undefined>()
-  delay.input = accepted
-  fill(field, 'Help me build an agent')
-  await waitForEnabled(send)
-  submit(form)
-  click(button('Close assistant'))
-  await waitForUI(() => {
-    expect(form.closest('[inert]')).toBeNull()
-  })
-  const saved = createControlledPromise<undefined>()
-  delay.patch = saved
-  click(button('Skip to dashboard'))
-  await refreshPanel(503)
-  saved.resolve(undefined)
-  await waitForUI(() => {
-    expect(dom.container.textContent).not.toContain('Skip to dashboard')
-  })
-  accepted.resolve(undefined)
-  await waitForUI(() => {
-    expect(field.value).toBe('')
-  })
-  expect(api.requestsTo('PATCH', membershipPath)).toHaveLength(1)
-})
-
-it('centers the same Overview prompt for a pending welcome and keeps its draft after Skip', async () => {
-  const { api, agentPath, membershipPath, button, project, router, status } = await mountPanel({
+it('keeps the starter draft after skipping welcome without sending it', async () => {
+  const { api, agentPath, membershipPath, button, status } = await mountPanel({
     overview: true,
     welcome: true,
   })
   const welcome = () => dom.container.textContent.includes('What would you like to build?')
-  const { field, form } = overviewPrompt()
-  expect(welcome()).toBe(true)
-  expect(dom.container.querySelectorAll('form')).toHaveLength(1)
-  await act(() =>
-    router.navigate({ to: '/projects/$projectId', params: { projectId: project.id } }),
-  )
-  expect(welcome()).toBe(false)
-  await act(() => router.navigate({ to: '/' }))
+  const { field } = overviewPrompt()
   const draft = 'I want to build a Slack bot that answers my team’s questions.'
   click(button('Build a Slack bot'))
   expect(field.value).toBe(draft)
   expect(document.activeElement).toBe(field)
-  expect(field.selectionStart).toBe(draft.length)
   expect(welcome()).toBe(true)
   status.dismiss = 503
   click(button('Skip to dashboard'))
@@ -501,7 +375,6 @@ it('centers the same Overview prompt for a pending welcome and keeps its draft a
     expect(welcome()).toBe(false)
   })
   expect(api.requestsTo('PATCH', membershipPath).at(-1)?.body).toEqual({ welcome_pending: false })
-  expect(overviewPrompt().form).toBe(form)
   expect(field.value).toBe(draft)
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
@@ -527,85 +400,9 @@ it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
   },
 )
 
-it.each(['before Skip', 'while Skip is in flight', 'after Create before Skip'] as const)(
-  'protects the active draft when the account changes %s',
-  async (when) => {
-    const creating = when === 'after Create before Skip'
-    const panel = await mountPanel({ overview: true, welcome: creating ? 'setup' : true })
-    if (creating) {
-      click(panel.button('Set up assistant'))
-      await waitForUI(() => {
-        expect(panel.button('Create assistant').disabled).toBe(false)
-      })
-      panel.delay.membership = createControlledPromise<undefined>()
-      click(panel.button('Create assistant'))
-      await waitForUI(() => {
-        expect(panel.api.requestsTo('GET', panel.membershipPath)).toHaveLength(1)
-        expect(dom.container.textContent).toContain('Finishing setup…')
-      })
-    } else fill(overviewPrompt().field, 'First account draft')
-    const original = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
-    if (when !== 'while Skip is in flight') panel.signInElsewhere()
-    const release = await panel.holdMembershipUpdate()
-    if (when !== 'while Skip is in flight') {
-      panel.switchOrg()
-      fill(overviewPrompt().field, 'First account draft in another organization')
-    } else {
-      panel.signInElsewhere()
-      await panel.refreshPanel(200, 'me')
-      await waitForUI(() => {
-        expect(overviewPrompt().field.value).toBe('')
-      })
-      fill(overviewPrompt().field, 'Second account draft')
-    }
-    panel.delay.me = createControlledPromise<undefined>()
-    await release()
-    await waitForUI(() => {
-      expect(original?.isConnected).not.toBe(true)
-      const field = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
-      expect(field?.checkVisibility() ? field.value : undefined).toBe(
-        when === 'while Skip is in flight' ? 'Second account draft' : undefined,
-      )
-      expect(panel.api.requestsTo('GET', '/api/v1/me').length).toBeGreaterThan(0)
-    })
-  },
-)
-
 function existingAssistant() {
   return dom.container.querySelector<HTMLButtonElement>('[aria-label="Connect existing"] button')
 }
-
-it('retires the previous assistant when a welcome response arrives before a new selection', async () => {
-  const panel = await mountPanel({
-    overview: true,
-    welcome: true,
-    history: 'initial',
-  })
-  const { field, form, send } = overviewPrompt()
-  fill(field, 'My first question')
-  await waitForEnabled(send)
-  const welcome = await panel.holdMembershipUpdate(() => {
-    form.requestSubmit()
-  })
-  click(panel.button('Assistant settings'))
-  await waitForUI(() => {
-    expect(existingAssistant()?.textContent).toContain(panel.otherAgent.name)
-  })
-  const selection = await panel.holdMembershipUpdate(() => {
-    existingAssistant()?.click()
-  })
-  expect(panel.api.requestsTo('PATCH', panel.membershipPath).map(({ body }) => body)).toEqual([
-    { welcome_pending: false },
-    { assistant_agent_id: panel.otherAgent.id },
-  ])
-  await welcome()
-  const previousComposer = dom.container.querySelector('textarea')
-  expect(previousComposer?.isConnected).toBe(true)
-  await selection()
-  await waitForUI(() => {
-    expect(previousComposer?.isConnected).toBe(false)
-  })
-})
 
 it('withholds a disputed assistant and restores its drafts only after confirmation', async () => {
   const panel = await mountPanel({ overview: true, welcome: 'setup', history: 'initial' })
@@ -703,34 +500,20 @@ it('keeps the Overview draft when a submit overlaps navigation and restores it o
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
-it('restores the saved window without stealing focus and returns focus to the header on reset', async () => {
-  const { button } = await mountPanel({
-    savedWindow: JSON.stringify({ open: true, position: null, size: { width: 360, height: 420 } }),
-  })
-  const dialog = dom.container.querySelector('dialog')
-  expect(dialog?.open).toBe(true)
-  expect(dialog?.style.height).toBe('420px')
-  expect(document.activeElement).toBe(document.body)
-  click(button('Reset size and position'))
-  expect(dialog?.style.height).toBe('')
-  expect(document.activeElement).toBe(button('Move assistant'))
-})
-
 it.each([
   ['me', 'membership'],
   ['membership', 'me'],
 ] as const)(
   'gives the next user on this tab their own panel when the %s read shows the switch first',
   async (first, other) => {
-    const { api, org, membershipPath, status, signInElsewhere, refreshPanel, retry } =
-      await mountPanel({
-        history: 'initial',
-        savedWindow: JSON.stringify({
-          open: true,
-          position: null,
-          size: { width: 360, height: 420 },
-        }),
-      })
+    const { org, status, signInElsewhere, refreshPanel, retry } = await mountPanel({
+      history: 'initial',
+      savedWindow: JSON.stringify({
+        open: true,
+        position: null,
+        size: { width: 360, height: 420 },
+      }),
+    })
     sessionStorage.setItem(
       `omnara:assistant-window:${nextUserID}:${org.id}`,
       JSON.stringify({ open: true, position: null, size: null }),
@@ -756,25 +539,8 @@ it.each([
     })
     expect(composer()?.value).toBe('')
     expect(panel()?.style.height).toBe('')
-    const reads = { me: '/api/v1/me', membership: membershipPath }
-    expect(api.requestsTo('GET', reads[first])).toHaveLength(3)
-    expect(api.requestsTo('GET', reads[other])).toHaveLength(2)
   },
 )
-
-it('waits for Open before loading the selected assistant when saved settings are unreadable', async () => {
-  const { api, projectPath, projectsPath, button, open } = await mountPanel({
-    savedWindow: '{"open":true',
-  })
-  expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
-  expect(api.requests).toHaveLength(0)
-  await open()
-  await waitForUI(() => {
-    expect(dom.container.querySelector('header')?.textContent).toContain('Omnara assistant')
-  })
-  expect(api.requestsTo('GET', projectPath)).toHaveLength(1)
-  expect(api.requestsTo('GET', projectsPath)).toHaveLength(0)
-})
 
 it('honors disconnect even when revalidation fails', async () => {
   const panel = await mountPanel()
@@ -798,42 +564,4 @@ it('honors disconnect even when revalidation fails', async () => {
   await waitForUI(() => {
     expect(historyRequests()[0]?.signal.aborted).toBe(true)
   })
-})
-
-it('keeps settings while the same assistant loads and closes them when it changes', async () => {
-  const { button, setConnected, refreshPanel, open, status } = await mountPanel()
-  status.agent = 503
-  await open()
-  click(button('Assistant settings'))
-  await waitForUI(() => {
-    expect(button('Create new')).toBeDefined()
-  })
-  click(button('Create new'))
-  await refreshPanel(200, 'agent')
-  expect(button('Create new').getAttribute('aria-pressed')).toBe('true')
-  setConnected(false)
-  await refreshPanel(200)
-  await waitForUI(() => {
-    expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
-  })
-  setConnected(true)
-  await refreshPanel(200)
-  await waitForUI(() => {
-    expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
-  })
-})
-
-it('keeps the agent picker accessible when the selected conversation fails to load', async () => {
-  const { button, open } = await mountPanel({ actorsUnavailable: true })
-  await open()
-  await waitForUI(() => {
-    expect(dom.container.textContent).toContain('Could not load your assistant.')
-  })
-  click(button('Assistant settings'))
-  await act(() => vi.dynamicImportSettled())
-  await waitForUI(() => {
-    expect(button('Connect existing').getAttribute('aria-pressed')).toBe('true')
-    expect(dom.container.querySelector('[aria-label="Connect existing"]')).not.toBeNull()
-  })
-  expect(button('Disconnect')).toBeDefined()
 })

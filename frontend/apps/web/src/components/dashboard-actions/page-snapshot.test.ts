@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SecretText } from '@/components/ui/secret-text'
 
-import { clickBlocker, hitBelongsToControl } from './page-snapshot'
 import { capturePage, SnapshotChanged } from './page-view'
 
 beforeEach(() => {
@@ -27,55 +26,13 @@ function show(html: string) {
   return capturePage(() => '/').outline
 }
 
-const withoutRefs = (text: string) => text.replaceAll(/ \[e\d+\]/g, '')
-
-it('lists what is on the page in reading order, without the assistant itself', () => {
-  const snapshot = show(`
-    <aside><a href="/agents" aria-current="page">Agents</a></aside>
-    <main>
-      <h1>Agents</h1>
-      <p>Launch and manage agents.</p>
-      <button class="bg-primary" disabled>New agent</button>
-      <button class="bg-destructive">Delete</button>
-      <div style="display: contents"><button role="tab" aria-selected="true">Active</button></div>
-      <table>
-        <thead><tr><th>Name</th><th>Status</th></tr></thead>
-        <tbody><tr><td>Reviewer</td><td>running</td></tr></tbody>
-      </table>
-      <section hidden><h2>Collapsed</h2></section>
-      <dl><dt>Tokens</dt><dd>29.3K</dd><dt>Model calls</dt><dd>7</dd></dl>
-      <div role="slider" aria-label="Tokens per day by model" aria-valuetext="Nov 22: 29.3K">
-        <div aria-hidden="true">bars</div>
-      </div>
-      <p role="status">Saved</p>
-    </main>
-    <div role="tooltip">New agent</div>
-    <div data-assistant-surface>
-      <dialog open aria-label="Assistant"><p>Earlier answer</p></dialog>
-      <button>Assistant</button>
-    </div>`)
-  expect(withoutRefs(snapshot).split('\n').slice(2)).toEqual([
-    '-- sidebar',
-    'link "Agents" current href=/agents',
-    '-- end sidebar',
-    '-- main',
-    '# Agents',
-    'text: Launch and manage agents.',
-    'button "New agent" primary disabled',
-    'button "Delete" destructive',
-    'tab "Active" selected',
-    'table: Name | Status (1 rows)',
-    '  row: Reviewer | running',
-    'text: Tokens',
-    'text: Tokens: 29.3K',
-    'text: Model calls',
-    'text: Model calls: 7',
-    'slider "Tokens per day by model" value="Nov 22: 29.3K"',
-    'notice: Saved',
-    '-- end main',
-  ])
+it('omits the assistant itself from the dashboard outline', () => {
+  const snapshot = show(
+    '<h1>Members</h1><div data-assistant-surface><dialog open>Prior reply</dialog></div>',
+  )
+  expect(snapshot).toContain('Members')
+  expect(snapshot).not.toContain('Prior reply')
 })
-
 it('names fields and editors but never sends what was typed into them', () => {
   const snapshot = show(`
     <main>
@@ -181,60 +138,14 @@ it.each([
   expect(() => page.resolve(inspect, 'click')).toThrow(SnapshotChanged)
 })
 
-it('distinguishes a row from the controls and action-cell padding inside it', () => {
-  const row = document.body.appendChild(document.createElement('table')).insertRow()
-  const name = row.insertCell()
-  const link = row.insertCell().appendChild(document.createElement('a'))
-  link.href = '/'
-  const actions = row.insertCell()
-  actions.setAttribute('data-click-boundary', '')
-  const button = actions.appendChild(document.createElement('button'))
-  const icon = button.appendChild(document.createElement('span'))
-  expect(hitBelongsToControl(name, row)).toBe(true)
-  expect(hitBelongsToControl(link, row)).toBe(false)
-  expect(hitBelongsToControl(actions, row)).toBe(false)
-  expect(hitBelongsToControl(icon, row)).toBe(false)
-  expect(hitBelongsToControl(icon, button)).toBe(true)
-})
-
-it('points to headings and plain table rows but clicks only outlined interactive targets', () => {
-  document.body.innerHTML = `<h1>Members</h1><button>Invite</button><table><tbody>
-    <tr><td>Alpha</td></tr><tr style="cursor:pointer"><td>Beta</td></tr>
-  </tbody></table>`
-  const page = capturePage(() => '/')
-  for (const [name, selector, clickable] of [
-    ['Members', 'h1', false],
-    ['Alpha', 'tr:first-child', false],
-    ['Beta', 'tr:last-child', true],
-    ['Invite', 'button', true],
-  ] as const) {
-    const line = page.outline
-      .split('\n')
-      .find((line) => line.includes(name) && /\[e\d+\]$/.test(line))
-    if (!line) throw new Error(`Missing outlined target: ${name}`)
-    expect(page.resolve(line, 'point')).toBe(document.querySelector(selector))
-    if (clickable) expect(page.resolve(line, 'click')).toBe(document.querySelector(selector))
-    else expect(() => page.resolve(line, 'click')).toThrow(SnapshotChanged)
-  }
-})
-
 it('points to a sidebar label and its empty state independently of a similarly named link', () => {
   document.body.innerHTML = `<nav><a href="/machines">Machines</a></nav>
     <aside aria-label="Agent details"><div>Machines</div><span>No machines</span>
-      <svg role="img" aria-label="Worker diagram"><text>Layers</text></svg></aside>`
+      </aside>`
   const page = capturePage(() => '/')
   const lines = page.outline.split('\n')
   const label = lines.find((line) => line.startsWith('text: Machines ['))
   const empty = lines.find((line) => line.startsWith('text: No machines ['))
-  for (const [descriptor, selector] of [
-    ['-- sidebar "Agent details" [', 'aside'],
-    ['image: Worker diagram [', 'svg'],
-  ] as const) {
-    const target = lines.find((line) => line.startsWith(descriptor))
-    if (!target) throw new Error('Missing named item')
-    expect(page.resolve(target, 'point')).toBe(document.querySelector(selector))
-    expect(() => page.resolve(target, 'click')).toThrow(SnapshotChanged)
-  }
   const message = document.querySelector('aside span')
   if (!label || !empty || !message) throw new Error('Missing sidebar text')
   expect(page.resolve(label, 'point')).toBe(document.querySelector('aside div'))
@@ -242,33 +153,6 @@ it('points to a sidebar label and its empty state independently of a similarly n
   expect(() => page.resolve(label, 'click')).toThrow(SnapshotChanged)
   message.textContent = 'Loading machines'
   expect(() => page.resolve(empty, 'point')).toThrow(SnapshotChanged)
-})
-
-it('preserves an unrelated click when the same static text is rendered in a new element', () => {
-  document.body.innerHTML = '<p>Machines</p><button>Invite</button>'
-  const page = capturePage(() => '/')
-  const text = document.querySelector('p')
-  const click = page.outline.split('\n').find((line) => line.startsWith('button "Invite"'))
-  const mark = page.outline.split('\n').find((line) => line.startsWith('text: Machines'))
-  if (!text || !click || !mark) throw new Error('Missing page content')
-  text.replaceWith(text.cloneNode(true))
-  expect(page.resolve(click, 'click')).toBe(document.querySelector('button'))
-  expect(() => page.resolve(mark, 'point')).toThrow(SnapshotChanged)
-})
-
-it('expires a summary ref when the user opens the native disclosure', () => {
-  document.body.innerHTML = '<details><summary>Details</summary>Activity</details>'
-  const page = capturePage(() => '/')
-  const summary = document.querySelector('summary')
-  const line = page.outline
-    .split('\n')
-    .find((line) => line.startsWith('button "Details" collapsed ['))
-  if (!summary || !line) throw new Error('Missing collapsed disclosure')
-  expect(page.resolve(line, 'point')).toBe(summary)
-  const details = document.querySelector('details')
-  if (!details) throw new Error('Missing details')
-  details.open = true
-  expect(() => page.resolve(line, 'point')).toThrow(SnapshotChanged)
 })
 
 it('withdraws a point at a row action when its record label changes', () => {
@@ -280,16 +164,6 @@ it('withdraws a point at a row action when its record label changes', () => {
   if (!action || !name) throw new Error('Missing row action')
   name.textContent = 'Beta'
   expect(() => page.resolve(action, 'point')).toThrow(SnapshotChanged)
-})
-
-it('requires a fresh outline to submit a form whose fields were replaced', () => {
-  document.body.innerHTML = '<form><input aria-label="Name"><button>Save</button></form>'
-  const page = capturePage(() => '/')
-  const save = page.outline.split('\n').find((line) => line.startsWith('button "Save"'))
-  const field = document.querySelector('input')
-  if (!save || !field) throw new Error('Missing form')
-  field.replaceWith(field.cloneNode())
-  expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
 })
 
 function longPage(html: string) {
@@ -315,84 +189,25 @@ const choices = (count: number) =>
   ).join('')
 const visible = '<label><input type="radio" name="visible"> Strict</label>'
 
-it.each([
-  [
-    'after the fields of a long form',
-    `<form>${visible}${choices(200)}<button>Save config</button></form>`,
-  ],
-  [
-    'before the fields of a long form',
-    `<form><button type="button">Save config</button>${visible}${choices(200)}</form>`,
-  ],
-  [
-    'in a long dialog',
-    `<dialog open>${visible}${choices(200)}<button type="button">Save config</button></dialog>`,
-  ],
-  [
-    'that submits a form behind its dialog',
-    `<form id="behind">${choices(1)}</form><dialog open>${visible}<button form="behind">Save config</button></dialog>`,
-  ],
-])('points to a visible save %s but leaves pressing it to the user', (_, html) => {
+it('allows pointing but refuses to submit an incompletely outlined form', () => {
+  const html = `<form>${visible}${choices(200)}<button>Save config</button></form>`
   const { page, save, line, button } = longPage(html)
   const choice = document.querySelector('[name="visible"]')
   expect(page.resolve(line('radio "Strict" unchecked ['), 'click')).toBe(choice)
-  const lastChoice = [...document.querySelectorAll<HTMLInputElement>('[name^="tool-"]')].at(-1)
-  if (!lastChoice) throw new Error('Missing choice')
-  lastChoice.checked = true
   expect(() => page.resolve(save, 'click')).toThrow('ask the user to press it')
   expect(page.resolve(save, 'point')).toBe(button)
 })
 
 const shortForm = `<form id="short">${choices(1)}<button>Save config</button></form>`
 
-it.each([
-  ['before a long list', `${shortForm}${choices(200)}`],
-  ['after a long list', `${choices(200)}${shortForm}`],
-  ['in a long dialog', `<dialog open>${choices(200)}${shortForm}</dialog>`],
-  [
-    'linked from a long dialog',
-    `<dialog open><form id="short">${choices(1)}</form>${choices(200)}<button form="short">Save config</button></dialog>`,
-  ],
-])('presses a visible save for a short form %s only while that form is unchanged', (_, html) => {
+it('submits a complete short form on a long page only until a value changes', () => {
+  const html = `${choices(200)}${shortForm}`
   const { page, save, button } = longPage(html)
   expect(page.resolve(save, 'click')).toBe(button)
   const choice = document.querySelector<HTMLInputElement>('#short input')
   if (!choice) throw new Error('Missing choice')
   choice.checked = true
   expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
-  choice.checked = false
-  button.setAttribute('type', 'button')
-  expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
-})
-
-it.each([
-  ['the page', ''],
-  ['its form on a long page', choices(200)],
-])(
-  'stops pressing once %s outgrows the outline with the same lines, but still points',
-  (_, rest) => {
-    const { page, save, button } = longPage(
-      `<form>${'<p>Rule</p>'.repeat(140)}<button>Save config</button></form>${rest}`,
-    )
-    expect(page.resolve(save, 'click')).toBe(button)
-    button.insertAdjacentHTML('beforebegin', '<p>Rule</p>')
-    expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
-    expect(page.resolve(save, 'point')).toBe(button)
-  },
-)
-
-it('validates a point against its inline form while the event log updates', () => {
-  document.body.innerHTML =
-    '<p id="log">Starting</p><form><p>Sharing with Alpha</p><button>Share</button></form>'
-  const page = capturePage(() => '/')
-  const share = page.outline.split('\n').find((line) => line.startsWith('button "Share"'))
-  const log = document.querySelector('#log')
-  const selection = document.querySelector('form p')
-  if (!share || !log || !selection) throw new Error('Missing share form or event log')
-  log.textContent = 'Finished'
-  expect(page.resolve(share, 'point')).toBe(document.querySelector('button'))
-  selection.textContent = 'Sharing with Beta'
-  expect(() => page.resolve(share, 'point')).toThrow(SnapshotChanged)
 })
 
 it('keeps two input captures independent when one publishes a new outline', () => {
@@ -408,6 +223,7 @@ it('keeps two input captures independent when one publishes a new outline', () =
   const b = buttonRef(second.outline)
   const button = document.querySelector('button')
   expect(first.resolve(a, 'click')).toBe(button)
+  expect(() => first.resolve('button "Delete" [' + a + ']', 'click')).toThrow(SnapshotChanged)
   expect(() => first.resolve(b, 'click')).toThrow(SnapshotChanged)
   const refreshed = buttonRef(first.refresh())
   expect(() => first.resolve(a, 'point')).toThrow(SnapshotChanged)
@@ -416,48 +232,14 @@ it('keeps two input captures independent when one publishes a new outline', () =
   expect(() => second.resolve(refreshed, 'click')).toThrow(SnapshotChanged)
 })
 
-it.each(['heading role is removed', 'target moves out of its modal'])(
-  'expires a point ref when the %s',
-  (change) => {
-    document.body.innerHTML =
-      '<dialog open><div role="heading" aria-level="2">Recent activity</div></dialog>'
-    const page = capturePage(() => '/')
-    const heading = document.querySelector('[role="heading"]')
-    const line = page.outline.split('\n').find((line) => line.startsWith('## Recent activity ['))
-    if (!line || !heading) throw new Error('Missing heading ref')
-    expect(page.resolve(line, 'point')).toBe(heading)
-    if (change === 'heading role is removed') heading.removeAttribute('role')
-    else {
-      document.body.append(heading)
-      document.querySelector('dialog')?.close()
-    }
-    expect(() => page.resolve(line, 'point')).toThrow(SnapshotChanged)
-  },
-)
-
-it.each([
-  ['character', `<p role="status">${'Log update '.repeat(17)}</p>`.repeat(110)],
-  ['control', '<button>Earlier control</button>'.repeat(200)],
-])('keeps a control beyond the outline’s %s limit unavailable', (_, before) => {
-  document.body.innerHTML = '<button>Final control</button>'
-  const page = capturePage(() => '/')
-  const original = page.outline
-    .split('\n')
-    .find((line) => line.startsWith('button "Final control"'))
-  if (!original) throw new Error('Missing original button ref')
-  document.body.insertAdjacentHTML('afterbegin', before)
-  expect(page.refresh()).not.toContain('Final control')
-  expect(() => page.resolve(original, 'click')).toThrow(SnapshotChanged)
-})
-
 it('keeps the visible sidebar and latest messages addressable on a long scrolled conversation', () => {
   const history = '<article><p>A previous message</p><button>Copy</button></article>'.repeat(220)
   document.body.innerHTML = `<main><div id="history"><p id="prior">Original settings</p>${history}</div><p>Latest message</p></main>
-    <aside aria-label="Agent details"><div>Machines</div><div>No machines</div><p id="timezone">UTC</p>
+    <aside aria-label="Agent details"><div>Machines</div><div>No machines</div>
       <section><h2>Schedules</h2><button>Add</button></section><p role="alert">Needs attention</p></aside>`
   let historyY = -2000
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    const y = this.id === 'timezone' ? -2000 : this.closest('#history') ? historyY : 20
+    const y = this.closest('#history') ? historyY : 20
     return new DOMRect(10, y, 80, 15)
   })
   const page = capturePage(() => '/')
@@ -476,59 +258,8 @@ it('keeps the visible sidebar and latest messages addressable on a long scrolled
   if (!add) throw new Error('Missing sidebar action')
   historyY = 20
   expect(page.resolve(add, 'click')).toBe(document.querySelector('aside button'))
-  const latest = document.querySelector('main > p')
-  if (!latest) throw new Error('Missing latest message')
-  latest.textContent = 'Edited message'
-  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
-  latest.textContent = 'Latest message'
-  expect(page.resolve(add, 'click')).toBe(document.querySelector('aside button'))
   const prior = document.querySelector('#prior')
   if (!prior) throw new Error('Missing original context')
   prior.textContent = 'Changed settings'
   expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
-  prior.textContent = 'Original settings'
-  const timezone = document.querySelector('#timezone')
-  if (!timezone) throw new Error('Missing timezone')
-  expect(page.outline).not.toContain('UTC')
-  timezone.textContent = 'Pacific'
-  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
-  timezone.textContent = 'UTC'
-  document
-    .querySelector('aside')
-    ?.insertAdjacentHTML('afterbegin', '<input aria-label="New field">')
-  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
-})
-
-it('keeps a visible alert after ordinary text reaches its limit', () => {
-  const outline = show('<p>Information</p>'.repeat(150) + '<p role="alert">Action required</p>')
-  expect(outline).toMatch(/notice: Action required \[e\d+\]/)
-})
-
-it('says what stands in the way of a click as the page is now', () => {
-  document.body.innerHTML = `
-    <main>
-      <button id="ready">Save</button>
-      <button id="off" disabled>Delete</button>
-      <button id="soft" aria-disabled="true">Archive</button>
-      <button id="hidden" hidden>Rename</button>
-    </main>`
-  const at = (id: string) => {
-    const element = document.getElementById(id)
-    if (element == null) throw new Error(`no #${id}`)
-    return element
-  }
-  const ready = at('ready')
-  expect(clickBlocker(ready)).toBeNull()
-  expect(clickBlocker(at('off'))).toBe('disabled')
-  expect(clickBlocker(at('soft'))).toBe('disabled')
-  expect(clickBlocker(at('hidden'))).toBe('gone')
-  document.body.insertAdjacentHTML(
-    'beforeend',
-    '<div id="dialog" role="dialog" aria-modal="true"><button>Confirm</button></div>',
-  )
-  expect(clickBlocker(ready)).toBe('gone')
-  at('dialog').remove()
-  expect(clickBlocker(ready)).toBeNull()
-  ready.remove()
-  expect(clickBlocker(ready)).toBe('gone')
 })

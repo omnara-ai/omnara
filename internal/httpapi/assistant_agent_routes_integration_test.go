@@ -69,16 +69,17 @@ func assistantProjectViewer(
 	return user, member.adminBrowserAuthHeaders()
 }
 
-func assistantBody(t *testing.T, pool *pgxpool.Pool, project publicHTTPProject) string {
+func assistantModelID(t *testing.T, pool *pgxpool.Pool, project publicHTTPProject) string {
 	t.Helper()
 	var model uuid.UUID
 	const query = "SELECT configured_model_id FROM project_model_grants WHERE project_id=$1"
 	require.NoError(t, pool.QueryRow(t.Context(), query, project.ProjectUUID).Scan(&model))
-	return fmt.Sprintf(
-		`{"project_id":%q,"model_id":%q}`,
-		project.ProjectID,
-		testPublicID(t, publicid.KindConfiguredModel, model),
-	)
+	return testPublicID(t, publicid.KindConfiguredModel, model)
+}
+
+func assistantBody(t *testing.T, pool *pgxpool.Pool, project publicHTTPProject) string {
+	t.Helper()
+	return fmt.Sprintf(`{"project_id":%q,"model_id":%q}`, project.ProjectID, assistantModelID(t, pool, project))
 }
 
 func TestCreateAssistantAgentAndReplay(t *testing.T) {
@@ -226,25 +227,28 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 404, owner)
 }
 
-func TestCreateAssistantAgentQuotaRollback(t *testing.T) {
+func TestAssistantCreationRejectsUnavailableResources(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	pool, handler, p := assistantFixture(t)
+	foreign := bootstrapPublicHTTPProject(t, handler, "foreign-assistant")
+	headers := p.adminBrowserAuthHeaders()
+	path := "/api/v1/orgs/" + p.OrgID + "/assistant-agents"
 	before := assistantCounts(t, pool)
-	_, err := pool.Exec(
-		t.Context(),
-		`INSERT INTO org_resource_limit_overrides(org_id,max_active_agents_per_project) VALUES($1,0)`,
-		p.OrgUUID,
-	)
+	body := assistantBody(t, pool, p)
+	foreignBody := fmt.Sprintf(`{"project_id":%q,"model_id":%q}`, p.ProjectID, assistantModelID(t, pool, foreign))
+	requestJSONWithHeaders(t, handler, "POST", path, foreignBody, "", 409, headers)
+	_, err := pool.Exec(ctx, `UPDATE project_model_grants SET supports_tools=false WHERE project_id=$1`, p.ProjectUUID)
 	require.NoError(t, err)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs/"+p.OrgID+"/assistant-agents",
-		assistantBody(t, pool, p),
-		"",
-		409,
-		p.adminBrowserAuthHeaders(),
-	)
+	requestJSONWithHeaders(t, handler, "POST", path, body, "", 409, headers)
+	grants := requestJSONWithHeaders(t, handler, "GET", p.ProjectPath+"/model-grants", "", "", 200, headers)
+	grant := testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, grants["data"])[0])
+	require.Equal(t, false, grant["supports_tools"])
+	_, err = pool.Exec(ctx, `UPDATE project_model_grants SET supports_tools=true WHERE project_id=$1`, p.ProjectUUID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO org_resource_limit_overrides(org_id,max_active_agents_per_project) VALUES($1,0)`, p.OrgUUID)
+	require.NoError(t, err)
+	requestJSONWithHeaders(t, handler, "POST", path, body, "", 409, headers)
 	require.Equal(t, before, assistantCounts(t, pool))
 }

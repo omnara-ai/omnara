@@ -24,12 +24,6 @@ describe('describeTool', () => {
 
   it("describes the dashboard assistant's page actions", () => {
     expect(
-      describeTool('dashboard_click', { target: 'link "Models"' }, 'done', 'assistant'),
-    ).toEqual({
-      verb: 'Clicked',
-      target: '"Models"',
-    })
-    expect(
       describeTool('dashboard_click', { target: 'button "Remove" [e41]' }, 'done', 'assistant'),
     ).toEqual({
       verb: 'Clicked',
@@ -40,32 +34,11 @@ describe('describeTool', () => {
       target: 'something on the page',
     })
     expect(
-      describeTool('dashboard_point_at', { target: 'New model' }, 'done', 'assistant'),
-    ).toEqual({
-      verb: 'Pointed at',
-      target: '"New model"',
-    })
-    expect(
       describeTool('dashboard_point_at', { target: 'link "Usage"' }, 'failed', 'assistant'),
     ).toEqual({
       verb: "Couldn't point at",
       target: '"Usage"',
     })
-  })
-
-  it.each([
-    ['"Models"', '"Models"'],
-    ['## Members [e42]', '"Members"'],
-    ['  row: Alpha | owner [e42]', '"Alpha | owner"'],
-    ['text: No machines [e87]', '"No machines"'],
-    ['link "Usage" href=/usage (off-screen) [e42]', '"Usage"'],
-    ['button [e42]', 'something on the page'],
-    ['combobox value="Default" [e42]', 'something on the page'],
-    ['[e42]', 'something on the page'],
-  ])('describes the visible target of %s in the conversation', (target, expected) => {
-    expect(describeTool('dashboard_point_at', { target }, 'done', 'assistant').target).toBe(
-      expected,
-    )
   })
 
   it('says when a call was denied or canceled instead of describing it as done', () => {

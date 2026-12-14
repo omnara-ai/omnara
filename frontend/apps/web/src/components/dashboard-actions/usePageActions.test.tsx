@@ -1,21 +1,18 @@
 /** @vitest-environment happy-dom */
 
-import { OmnaraClientProvider, type ToolCallUpdateListener } from '@omnara/react'
-import { type AgentEvent, createOmnaraClient, schemas, type ToolCallUpdate } from '@omnara/sdk'
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterContextProvider,
-} from '@tanstack/react-router'
+import type { ToolCallUpdateListener } from '@omnara/react'
+import { type AgentEvent, schemas, type ToolCallUpdate } from '@omnara/sdk'
 import { act, useEffect, useEffectEvent } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
+import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
 
-import { clickTool } from './page-actions'
+import { clickTool, whoseCall } from './page-actions'
+import { capturePage, releasePreviousPages } from './page-view'
+import { giveElementsALayout } from './test-layout'
 import { useAssistantPage, usePageActions } from './usePageActions'
 
 const scope = { orgID: fakeId('org'), projectID: fakeId('proj'), agentID: fakeId('agt') }
@@ -83,24 +80,6 @@ const lateResult: AgentEvent = {
 
 type Subscribe = (listener: ToolCallUpdateListener) => () => void
 
-function giveElementsALayout() {
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
-  Element.prototype.checkVisibility = () => true
-  vi.spyOn(document, 'elementFromPoint').mockImplementation(() =>
-    dom.container.querySelector('button'),
-  )
-  vi.stubGlobal(
-    'IntersectionObserver',
-    class {
-      constructor(private readonly notify: (entries: { intersectionRect: DOMRect }[]) => void) {}
-      observe(element: Element) {
-        this.notify([{ intersectionRect: element.getBoundingClientRect() }])
-      }
-      disconnect = vi.fn()
-    },
-  )
-}
-
 function setVisibility(state: DocumentVisibilityState) {
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
   document.dispatchEvent(new Event('visibilitychange'))
@@ -108,15 +87,8 @@ function setVisibility(state: DocumentVisibilityState) {
 
 const dom = setupTestRoot()
 
-afterEach(() => {
-  vi.restoreAllMocks()
-  vi.unstubAllGlobals()
-})
-
 function mount({ loseFirstResult = false } = {}) {
   giveElementsALayout()
-  const root = createRootRoute()
-  const router = createRouter({ routeTree: root, history: createMemoryHistory() })
   const clicked = vi.fn()
   let target = ''
   const api = fakeApi(
@@ -164,11 +136,6 @@ function mount({ loseFirstResult = false } = {}) {
       ]
     }),
   )
-  const client = createOmnaraClient({
-    baseUrl: 'https://omnara.test/api/v1',
-    maxRetries: 0,
-    fetch: api.fetch,
-  })
   let announce: ToolCallUpdateListener | undefined
   const subscribe: Subscribe = (listener) => {
     announce = listener
@@ -216,18 +183,10 @@ function mount({ loseFirstResult = false } = {}) {
     )
     return <button onClick={clicked}>Inspect</button>
   }
+  const { rerender } = renderIntegration(dom.root, api, <Panel events={[asked]} />)
   function render(events: AgentEvent[], options: RenderOptions = {}) {
-    act(() => {
-      dom.root.render(
-        <OmnaraClientProvider client={client}>
-          <RouterContextProvider router={router}>
-            <Panel events={events} {...options} />
-          </RouterContextProvider>
-        </OmnaraClientProvider>,
-      )
-    })
+    rerender(<Panel events={events} {...options} />)
   }
-  render([asked])
   return {
     api,
     render,
@@ -375,4 +334,27 @@ it('never repeats a click or its failed result submission when the listener reop
   await expect.poll(() => page.reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
   expect(page.reports()).toHaveLength(1)
   expect(page.clicked).toHaveBeenCalledTimes(2)
+})
+
+it('rejects calls from a mixed-actor turn or before the local input', () => {
+  const asker = { actorID, sent: (key?: string) => key === 'sent-here' }
+  const ref = { turnID, toolCallID }
+  const foreign = { ...asked, actor_id: fakeId('usr'), input_idempotency_key: 'other' }
+  const local = { ...asked, sequence: 2, is_opening_event: false }
+  expect(whoseCall([foreign, local, dashboardOutput(3)], ref, asker, false)).toEqual({
+    kind: 'another',
+  })
+  expect(whoseCall([proposed, { ...local, sequence: 3 }], ref, asker, false)).toEqual({
+    kind: 'another',
+  })
+})
+
+it('releases the previous turn’s page without losing queued inputs', () => {
+  const pages = new Map(['old', 'sent-here', 'queued'].map((key) => [key, capturePage(() => '/')]))
+  releasePreviousPages(pages, [
+    { ...asked, turn_id: 'previous-turn', turn_sequence: 1, input_idempotency_key: 'old' },
+    asked,
+    lateResult,
+  ])
+  expect([...pages.keys()]).toEqual(['sent-here', 'queued'])
 })

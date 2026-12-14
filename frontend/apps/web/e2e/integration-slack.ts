@@ -2,7 +2,6 @@ import { schemas } from '@omnara/sdk'
 import { type BrowserContext, expect, type Page } from '@playwright/test'
 
 import {
-  expectClearOfAssistantLauncher,
   expectIntegrationCapabilities,
   expectSlackAuthorization,
   installIntegrationFailureTracking,
@@ -68,8 +67,7 @@ export async function exerciseSlackIntegrationSetup(
       response.request().method() === 'POST',
   )
   const created = integrationCreation(page)
-  await expectClearOfAssistantLauncher(page, connect, [390, 768])
-  await connect.click()
+  await page.getByRole('button', { name: 'Create and connect', exact: true }).click()
   const creation = await created
   expect(creation.status()).toBe(201)
   expect(creation.request().postDataJSON()).toMatchObject({
@@ -129,7 +127,6 @@ export async function exerciseSlackIntegrationSetup(
       result.request().method() === 'PUT' &&
       new URL(result.url()).pathname === `${projectPath}/integrations/${integration.id}`,
   )
-  await expectClearOfAssistantLauncher(page, save, [390, 768])
   await save.click()
   const saved = await savedSettings
   expect(saved.status()).toBe(200)

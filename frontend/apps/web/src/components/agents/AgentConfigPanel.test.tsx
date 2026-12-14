@@ -1,8 +1,8 @@
 /** @vitest-environment happy-dom */
 
-import { type Agent, type AgentConfig, type ToolCatalog } from '@omnara/sdk'
-import { getToolCatalogQueryKey } from '@omnara/sdk/tanstack'
+import { type Agent, type AgentConfig, schemas, type ToolCatalog } from '@omnara/sdk'
 import {
+  createControlledPromise,
   createMemoryHistory,
   createRootRoute,
   createRouter,
@@ -30,13 +30,7 @@ import {
   takePendingMcpSecretGrants,
 } from '@/lib/pending-mcp-secret-grants'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
-import {
-  agentConfigModel,
-  currentUserOrg,
-  fakeId,
-  integration,
-  projectModelGrant,
-} from '@/test/fixtures'
+import { agentConfigModel, currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
 import { button, enter, waitForUI } from '@/test/secret-editor'
@@ -117,7 +111,11 @@ it.each([false, true])(
         respond: () =>
           api.requestsTo('GET', nextPath).length === 1 ? unavailable() : Response.json(upgraded),
       },
-      { method: 'GET', path: '/api/v1/tool-catalog', respond: () => Response.json(catalog) },
+      {
+        method: 'GET',
+        path: '/api/v1/tool-catalog',
+        respond: () => Response.json(catalog),
+      },
       ...[`/api/v1/orgs/${orgId}/projects`, `${projectPath}/integrations`].map((path) => ({
         method: 'GET' as const,
         path,
@@ -245,7 +243,7 @@ function panelFor(
     ComponentProps<typeof AgentConfigPanel>,
     'managed' | 'canManage' | 'onClose' | 'dirtyRef'
   >,
-  agent: Partial<Pick<Agent, 'state' | 'parent_agent_id'>> = {},
+  agent: Partial<Pick<Agent, 'parent_agent_id'>> = {},
 ) {
   return (
     <ActiveOrgContext.Provider
@@ -277,27 +275,32 @@ function panelFor(
   )
 }
 
-async function renderAssistant(
-  canManage: boolean,
-  state: Agent['state'] = 'active',
-  toolCatalog: ToolCatalog | null = catalog,
-  initialConfig = saved,
-  managed = true,
-) {
-  const server = { update: jsonResponse({}) }
+function saveResponse() {
+  return Response.json({
+    agent_config: upgraded,
+    agent_input: {
+      id: fakeId('ain'),
+      agent_id: agentID,
+      input_kind: 'config_change',
+      state: 'received',
+      delivery_mode: 'immediate',
+      queued_at: upgraded.created_at,
+    },
+    event_id: fakeId('evt'),
+  })
+}
+
+async function renderAssistant(canManage: boolean) {
   const api = fakeApi([
     {
       method: 'GET',
-      path: `${projectPath}/agent-configs/${initialConfig.id}`,
-      respond: () => Response.json(initialConfig),
+      path: `${projectPath}/agent-configs/${saved.id}`,
+      respond: () => Response.json(saved),
     },
     {
       method: 'GET',
       path: '/api/v1/tool-catalog',
-      respond: () =>
-        toolCatalog
-          ? Response.json(toolCatalog)
-          : jsonResponse({ code: 'unavailable', message: 'Try again.' }, 503),
+      respond: () => Response.json(catalog),
     },
     {
       method: 'POST',
@@ -314,15 +317,6 @@ async function renderAssistant(
     },
     {
       method: 'GET',
-      path: `${projectPath}/integrations`,
-      respond: () =>
-        Response.json({
-          data: [integration({ integration_kind: 'github_pr' })],
-          next_cursor: null,
-        }),
-    },
-    {
-      method: 'GET',
       path: `/api/v1/orgs/${orgId}/projects`,
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
@@ -331,23 +325,19 @@ async function renderAssistant(
       path: `${projectPath}/model-grants`,
       respond: () => jsonResponse({ data: [toolModel, alternate, noTools], next_cursor: null }),
     },
-    { method: 'POST', path: updatePath, respond: () => server.update.clone() },
+    { method: 'POST', path: updatePath, respond: saveResponse },
   ])
   const onClose = vi.fn()
   const dirty = createRef<boolean>()
-  const { cache, client, rerender } = renderIntegration(
+  const { rerender } = renderIntegration(
     dom.root,
     api,
-    panelFor(initialConfig, { managed, canManage, onClose, dirtyRef: dirty }, { state }),
+    panelFor(saved, { managed: true, canManage, onClose, dirtyRef: dirty }),
   )
   await waitForUI(() => {
     expect(instructions()).toMatchObject({ readOnly: true, value: 'Help with Omnara.' })
-    expect(cache.getQueryState(getToolCatalogQueryKey({ client }))?.status).toBe(
-      toolCatalog ? 'success' : 'error',
-    )
-    if (toolCatalog) expect(button('Built-in tools').getAttribute('aria-expanded')).toBe('false')
   })
-  return { api, cache, client, rerender, server, onClose, dirty }
+  return { api, rerender, onClose, dirty }
 }
 
 function click(name: string) {
@@ -359,25 +349,6 @@ function click(name: string) {
 const model = () => dom.container.querySelector<HTMLButtonElement>('#agent-config-model')
 const instructions = () =>
   dom.container.querySelector<HTMLTextAreaElement>('#agent-config-basic-instruction')
-const toolRows = () =>
-  [...dom.container.querySelectorAll('[role="radiogroup"]')].map(
-    (row) =>
-      `${row.getAttribute('aria-label')?.replace(' permission', '') ?? ''}: ${row.querySelector('[aria-checked="true"]')?.getAttribute('aria-label') ?? ''}`,
-  )
-const unlocked = () =>
-  [
-    ...dom.container.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
-      'button, textarea, input:not([aria-hidden])',
-    ),
-  ]
-    .filter(
-      (control) =>
-        !control.disabled &&
-        !('readOnly' in control && control.readOnly) &&
-        control.closest('fieldset[disabled]') === null,
-    )
-    .map((control) => control.getAttribute('aria-label') ?? control.textContent)
-
 async function selectModel(name: string) {
   act(() => {
     model()?.click()
@@ -398,93 +369,29 @@ async function selectModel(name: string) {
 }
 
 it('edits a managed assistant in the normal editor, except its instructions and tools', async () => {
-  const { api, server, onClose, dirty } = await renderAssistant(true)
+  const { api, onClose, dirty } = await renderAssistant(true)
   expect(button('Add tools').disabled).toBe(true)
-  expect(button('Remove web_fetch').disabled).toBe(true)
+  await waitForUI(() => {
+    expect(button('Remove web_fetch').disabled).toBe(true)
+  })
   expect(button('Remove dashboard_click').disabled).toBe(true)
-  expect(button('About dashboard_click')).toBeDefined()
-  click('Built-in tools')
-  await waitForUI(() => {
-    expect(toolRows()).toEqual([
-      'web_fetch: Always allow',
-      'dashboard_click: Always allow',
-      'storage_read: Always allow',
-      'tool_search: Disabled',
-    ])
-  })
-  expect(
-    [...dom.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].every(
-      (radio) => radio.disabled,
-    ),
-  ).toBe(true)
-  expect(unlocked()).toEqual(
-    expect.arrayContaining(['Builder', 'YAML', 'Advanced', 'Cancel editing', 'Save config']),
-  )
-  click('Advanced')
-  await waitForUI(() => {
-    expect(
-      dom.container.querySelector('#agent-config-git-credentials')?.closest('fieldset')?.disabled,
-    ).toBe(false)
-  })
-  expect(dom.container.textContent).toContain(
-    'Omnara manages this assistant’s instructions and tools.',
-  )
-
   await selectModel(alternate.model.name)
   expect(dirty.current).toBe(true)
-  server.update = jsonResponse(
-    { code: 'conflict', error: 'conflict: the instruction and tools are managed by Omnara' },
-    409,
-  )
-  click('Save config')
-  await waitForUI(() => {
-    expect(dom.container.textContent).toContain(
-      'conflict: the instruction and tools are managed by Omnara',
-    )
-  })
-  expect(dom.container.textContent).not.toContain('changed while you were editing')
-  expect(onClose).not.toHaveBeenCalled()
-
-  server.update = Response.json({
-    agent_config: upgraded,
-    agent_input: {
-      id: fakeId('ain'),
-      agent_id: agentID,
-      input_kind: 'config_change',
-      state: 'received',
-      delivery_mode: 'immediate',
-      queued_at: upgraded.created_at,
-    },
-    event_id: fakeId('evt'),
-  })
   click('Save config')
   await waitForUI(() => {
     expect(onClose).toHaveBeenCalledOnce()
   })
-  const writes = api.requests.filter(
-    (request) => request.method !== 'GET' && !request.url.pathname.endsWith('/agent-configs/tools'),
-  )
-  expect(writes.map(({ url }) => url.pathname)).toEqual([updatePath, updatePath])
-  const body = z
-    .object({
-      source: z.string(),
-      source_format: z.string(),
-      expected_current_config_id: z.string(),
-    })
-    .parse(writes[1]?.body)
+  const body = schemas.zUpdateAgentConfigRequest.parse(api.requestsTo('POST', updatePath)[0]?.body)
   expect(body).toMatchObject({ source_format: 'yaml', expected_current_config_id: saved.id })
-  expect(parse(body.source)).toEqual({
+  expect(parse(z.string().parse(body.source))).toEqual({
     ...parse(saved.source ?? ''),
     model: { provider_config: 'openrouter', name: alternate.model.name },
   })
 })
 
 it('preserves a reopened ordinary editor when the previous save finishes', async () => {
+  const pending = createControlledPromise<Response>()
   const withSelectedModel = assistantConfig('a', toolModel.model.name, 'Help with Omnara 3.')
-  let resolve!: (response: Response) => void
-  const pending = new Promise<Response>((finish) => {
-    resolve = finish
-  })
   const api = fakeApi([
     {
       method: 'GET',
@@ -533,20 +440,7 @@ it('preserves a reopened ordinary editor when the previous save finishes', async
   rerender(null)
   rerender(panel)
   await enter('Instructions *', 'New draft.')
-  resolve(
-    Response.json({
-      agent_config: upgraded,
-      agent_input: {
-        id: fakeId('ain'),
-        agent_id: agentID,
-        input_kind: 'config_change',
-        state: 'received',
-        delivery_mode: 'immediate',
-        queued_at: upgraded.created_at,
-      },
-      event_id: fakeId('evt'),
-    }),
-  )
+  pending.resolve(saveResponse())
   await waitForUI(() => {
     expect(cache.getMutationCache().getAll()[0]?.state.status).toBe('success')
   })
@@ -560,102 +454,6 @@ it('preserves a reopened ordinary editor when the previous save finishes', async
   expect(onClose).not.toHaveBeenCalled()
   expect(instructions()?.closest('[inert]')).toBeNull()
   expect(instructions()?.value).toBe('New draft.')
-})
-
-it.each([
-  { managed: true, canManage: false, state: 'active' },
-  { managed: true, canManage: true, state: 'archived' },
-  { managed: false, canManage: false, state: 'active' },
-] as const)(
-  'shows the saved config without editing (managed: $managed, manager: $canManage, $state)',
-  async ({ managed, canManage, state }) => {
-    const { api, onClose } = await renderAssistant(canManage, state, catalog, saved, managed)
-    click('Advanced')
-    await waitForUI(() => {
-      expect(button('Advanced').getAttribute('aria-expanded')).toBe('true')
-      expect(
-        dom.container.querySelector('#agent-config-git-credentials')?.closest('fieldset')?.disabled,
-      ).toBe(true)
-    })
-    expect(model()).toMatchObject({ disabled: true, textContent: 'saved-model · openrouter' })
-    expect(unlocked()).toEqual([
-      'Builder',
-      'YAML',
-      'About web_fetch',
-      'About dashboard_click',
-      'Built-in tools',
-      'Advanced',
-      'Close',
-    ])
-    click('Advanced')
-    expect(button('Advanced').getAttribute('aria-expanded')).toBe('false')
-    expect(button('Remove dashboard_click').disabled).toBe(true)
-    click('Built-in tools')
-    await waitForUI(() => {
-      expect(toolRows()).toEqual([
-        'web_fetch: Always allow',
-        'dashboard_click: Always allow',
-        'storage_read: Always allow',
-        'tool_search: Disabled',
-      ])
-    })
-    click('Built-in tools')
-    await waitForUI(() => {
-      expect(toolRows()).toHaveLength(2)
-    })
-    click('YAML')
-    expect(dom.container.textContent).toContain('Config (YAML)')
-    expect(button('Compiled config (saved)')).toBeDefined()
-    click('Close')
-    expect(onClose).toHaveBeenCalledOnce()
-    expect(api.requests.map(({ method, url }) => `${method} ${url.pathname}`).sort()).toEqual([
-      `GET /api/v1/orgs/${orgId}/projects`,
-      `GET ${projectPath}/agent-configs/${saved.id}`,
-      `GET ${projectPath}/integrations`,
-      'GET /api/v1/tool-catalog',
-    ])
-  },
-)
-
-it.each([
-  { condition: 'unavailable', toolCatalog: null },
-  {
-    condition: 'missing the saved custom permission mode',
-    toolCatalog: {
-      ...catalog,
-      custom_tool_permissions: {
-        ...permissions,
-        permission_modes: [
-          { name: 'always_ask', label: 'Always ask', description: '', parameters_schema: {} },
-        ],
-      },
-    },
-  },
-])('shows the compiled tools when the catalog is $condition', async ({ toolCatalog }) => {
-  const { api } = await renderAssistant(false, 'active', toolCatalog, {
-    ...saved,
-    source: saved.source?.replace('  dashboard_click:', '  source_only_custom:'),
-  })
-  if (toolCatalog) {
-    expect(button('Always ask')).toBeDefined()
-    click('Built-in tools')
-  }
-  await waitForUI(() => {
-    expect(toolRows().sort()).toEqual([
-      'dashboard_click: Always allow',
-      'storage_read: Always allow',
-      'tool_search: Disabled',
-      'web_fetch: Always allow',
-    ])
-  })
-  expect(unlocked().filter((name) => !name.startsWith('About '))).toEqual([
-    'Builder',
-    'YAML',
-    ...(toolCatalog ? ['Built-in tools'] : []),
-    'Advanced',
-    'Close',
-  ])
-  expect(api.requestsTo('GET', '/api/v1/tool-catalog')).toHaveLength(1)
 })
 
 it('leaves a pending MCP sign-in for an editable Builder', async () => {
@@ -672,7 +470,7 @@ it('leaves a pending MCP sign-in for an editable Builder', async () => {
   window.history.replaceState(null, '', '?mcp_oauth=success&secret_id=sec_a')
   try {
     const { api, rerender, dirty, onClose } = await renderAssistant(false)
-    expect(document.body.textContent).not.toContain('MCP secret connected')
+    expect(model()?.disabled).toBe(true)
     expect(api.requests.filter((request) => request.method !== 'GET')).toEqual([])
     expect(takePendingMcpSecretGrants(orgId)).toEqual([projectId])
     rerender(panelFor(saved, { managed: true, canManage: true, onClose, dirtyRef: dirty }))

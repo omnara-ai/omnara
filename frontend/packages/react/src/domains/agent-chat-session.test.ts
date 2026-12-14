@@ -547,39 +547,6 @@ describe('AgentChatSession input lifecycle', () => {
     },
   )
 
-  it('retries the original context after an ambiguous failure', async () => {
-    vi.useFakeTimers()
-    transport.createAgentInput.mockRejectedValueOnce(new Error('response lost'))
-    const session = startSession([])
-    await connection(0)
-    const original = { type: 'text' as const, text: 'Original context' }
-    const firstContext = vi.fn().mockResolvedValue([original])
-    const changedContext = vi.fn().mockResolvedValue([])
-    try {
-      const rejected = expect(
-        session.sendMessage({ text: 'Create it here' }, 'conversation', firstContext),
-      ).rejects.toThrow('response lost')
-      await vi.advanceTimersByTimeAsync(1)
-      await rejected
-      original.text = 'Edited after submission'
-      await session.sendMessage({ text: 'Create it here' }, 'conversation', changedContext)
-      expect(changedContext).not.toHaveBeenCalled()
-      expect(sentIdempotencyKey(1)).toBe(sentIdempotencyKey(0))
-      const first = transport.createAgentInput.mock.calls[0]?.[0]
-      const second = transport.createAgentInput.mock.calls[1]?.[0]
-      expect(second?.body).toEqual(first?.body)
-      expect(second?.body.content_blocks[0]).toEqual({
-        type: 'text',
-        text: 'Original context',
-        metadata: { omnara_hidden: 'true' },
-      })
-      expect(read(session).messages.flatMap(messageText)).not.toContain('Original context')
-    } finally {
-      session.disconnect()
-      vi.useRealTimers()
-    }
-  })
-
   it('retains the closing key and retry identity when the last subscriber leaves before a response is lost', async () => {
     vi.useFakeTimers()
     let rejectSend!: (reason: Error) => void
@@ -593,7 +560,8 @@ describe('AgentChatSession input lifecycle', () => {
     session.start(0)
     const unsubscribe = session.subscribe(() => undefined)
     await connection(0)
-    const firstContext = vi.fn().mockResolvedValue([])
+    const original = { type: 'text' as const, text: 'Original context' }
+    const firstContext = vi.fn().mockResolvedValue([original])
     const changedContext = vi.fn().mockResolvedValue([{ type: 'text', text: 'New context' }])
     try {
       const rejected = expect(
@@ -611,6 +579,7 @@ describe('AgentChatSession input lifecycle', () => {
       expect(read(session).messages).toEqual([])
       expect(read(session).error?.message).toBe('response lost')
 
+      original.text = 'Edited after submission'
       const stop = session.subscribe(() => undefined)
       await session.sendMessage({ text: 'Keep this draft' }, 'conversation', changedContext)
       expect(changedContext).not.toHaveBeenCalled()
@@ -618,6 +587,11 @@ describe('AgentChatSession input lifecycle', () => {
       expect(transport.createAgentInput.mock.calls[1]?.[0].body).toEqual(
         transport.createAgentInput.mock.calls[0]?.[0].body,
       )
+      expect(transport.createAgentInput.mock.calls[1]?.[0].body.content_blocks[0]).toEqual({
+        type: 'text',
+        text: 'Original context',
+        metadata: { omnara_hidden: 'true' },
+      })
       stop()
     } finally {
       session.disconnect()

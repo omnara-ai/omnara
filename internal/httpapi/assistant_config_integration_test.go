@@ -83,6 +83,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 		return result.Source
 	}
 	source, compiled, version := current()
+	requested := testutil.RequireType[string](t, model["id"])
+	require.Equal(t, mustPublicHTTPID(t, publicid.KindConfiguredModel, requested), compiled.Model.ConfiguredModelID)
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
 	require.NotContains(t, compiled.Tools, "run_command")
 	setRole("operator")

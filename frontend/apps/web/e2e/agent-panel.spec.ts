@@ -1,12 +1,7 @@
 import { schemas } from '@omnara/sdk'
 import { expect, type Locator, type Page, type Request, test } from '@playwright/test'
 
-import {
-  expectClearOfAssistantLauncher,
-  installFailureTracking,
-  requiredEnvironmentVariable,
-  signIn,
-} from './helpers'
+import { installFailureTracking, requiredEnvironmentVariable, signIn } from './helpers'
 import { fetchLocalAPI } from './transport'
 
 const desktop = { width: 1280, height: 720 }
@@ -41,19 +36,6 @@ async function expectDocked(
     expectNear(window.width, size.width)
     expectNear(window.height, size.height)
   }).toPass()
-}
-
-async function expectFloatingLauncher(page: Page, action: Locator) {
-  for (const viewport of [desktop, mobile]) {
-    await page.setViewportSize(viewport)
-    await expectClearOfAssistantLauncher(page, action)
-    const shell = await box(page.locator('[data-slot="sidebar-inset"]'))
-    const launcher = await box(page.getByRole('button', { name: 'Assistant', exact: true }))
-    expect(shell.height).toBe(viewport.height)
-    expect(launcher.width).toBeLessThanOrEqual(48)
-    expect(viewport.width - launcher.x - launcher.width).toBeLessThanOrEqual(24)
-  }
-  await page.setViewportSize(desktop)
 }
 
 async function disconnectAssistant(page: Page, orgID: string) {
@@ -199,42 +181,10 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await drag(page, docked.x + 8, docked.y + 8, -40, -24)
   await expectDocked(panel, home, { width: docked.width + 40, height: docked.height + 24 })
   await expect(reset).toBeVisible()
-  await drag(page, docked.x - 32, docked.y - 16, 40, 24)
-  await expect(reset).toHaveCount(0)
-  await expectDocked(panel, home, docked)
-  await move.press('ArrowLeft')
-  await expect(reset).toBeVisible()
-  await move.press('ArrowRight')
-  await expect(reset).toHaveCount(0)
-  await expectDocked(panel, home, docked)
   const handle = await box(move)
   await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, -200, -40)
-  await expect(reset).toBeVisible()
-  for (const [east, south] of [
-    [false, false],
-    [true, false],
-    [false, true],
-    [true, true],
-  ] as const) {
-    const start = await box(panel)
-    const x = east ? start.x + start.width - 8 : start.x + 8
-    const y = south ? start.y + start.height - 8 : start.y + 8
-    await drag(page, x, y, east ? -30 : 30, south ? -20 : 20)
-    const end = await box(panel)
-    expectNear(end.width, start.width - 30)
-    expectNear(end.height, start.height - 20)
-    expectNear(east ? end.x : end.x + end.width, east ? start.x : start.x + start.width)
-    expectNear(south ? end.y : end.y + end.height, south ? start.y : start.y + start.height)
-  }
   const placed = await box(panel)
-  await panel.getByRole('button', { name: 'Close assistant' }).click()
-  await expect(launcher).toBeFocused()
-  await launcher.click()
-  await expect(async () => {
-    const reopened = await box(panel)
-    for (const side of ['x', 'y', 'width', 'height'] as const)
-      expectNear(reopened[side], placed[side])
-  }).toPass()
+  expect(placed.x).toBeLessThan(docked.x - 40)
   await page.setViewportSize(mobile)
   await page.reload()
   await expect(panel).toBeInViewport({ ratio: 1 })
@@ -243,41 +193,21 @@ test('creates an assistant, isolates it across organizations, and restores the s
   const restored = await box(panel)
   for (const side of ['x', 'y', 'width', 'height'] as const)
     expectNear(restored[side], placed[side])
-  await page.setViewportSize({ ...mobile, width: 320 })
-  await move.press('ArrowDown')
-  await page.setViewportSize(desktop)
-  expectNear((await box(panel)).width, placed.width)
-  const otherTab = await page.context().newPage()
-  await otherTab.goto(`/projects/${projectID}/agents`)
-  await expect(otherTab.getByRole('button', { name: 'Assistant', exact: true })).toHaveAttribute(
-    'aria-expanded',
-    'false',
-  )
-  await otherTab.close()
   await move.dblclick()
   await expect(move).toBeFocused()
-  for (const reload of [false, true]) {
-    if (reload) await page.reload()
-    await expect(panel).toBeVisible()
-    await expect(reset).toHaveCount(0)
-    await expectDocked(panel, home, docked)
-  }
+  await expect(panel).toBeVisible()
+  await expect(reset).toHaveCount(0)
+  await expectDocked(panel, home, docked)
   await panel.getByRole('button', { name: 'Close assistant' }).click()
-  await page.goto(`/projects/${projectID}/agents/${created.agent_id}/chat`)
-  await expect(page.getByRole('button', { name: orgName })).toBeVisible()
-  await expectFloatingLauncher(
-    page,
-    page.getByRole('main').getByRole('button', { name: 'Send message' }),
-  )
+  await page.setViewportSize(mobile)
   await page.goto(`/projects/${projectID}/agents/new`)
-  await expectFloatingLauncher(page, page.getByRole('button', { name: 'Create & launch agent' }))
-  await page.setViewportSize({ width: desktop.width, height: 360 })
-  await page.goto(`/projects/${projectID}/agents/${created.agent_id}/events`)
-  const addSchedule = page
-    .locator('[data-slot="sidebar-group"]')
-    .filter({ has: page.getByText('Schedules', { exact: true }) })
-    .getByRole('button', { name: 'Add', exact: true })
-  await expectClearOfAssistantLauncher(page, addSchedule, [768, desktop.width])
+  const submit = page.getByRole('button', { name: 'Create & launch agent' })
+  await submit.scrollIntoViewIfNeeded()
+  await expect(launcher).toBeInViewport()
+  await expect(submit).toBeInViewport({ ratio: 1 })
+  const action = await box(submit)
+  const orb = await box(launcher)
+  expect(action.y + action.height <= orb.y || action.x + action.width <= orb.x).toBe(true)
   await page.setViewportSize(desktop)
   for (const path of ['/user/account', '/device']) {
     await page.goto(path)

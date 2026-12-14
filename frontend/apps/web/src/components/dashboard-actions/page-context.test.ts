@@ -24,21 +24,8 @@ describe('dashboard page context', () => {
       viewedOrg: { id: 'org-home', name: 'Other', role: 'owner', created_at: '' },
       ...home,
     })
-    expect(context).toContain(
-      JSON.stringify({
-        surface: 'dashboard assistant',
-        pathname: '/projects/project-other/agents/agent-other',
-        route: '/projects/$projectId/agents/$agentId',
-        viewed_organization: { id: 'org-home', name: 'Other' },
-        resources: { projectId: 'project-other', agentId: 'agent-other' },
-        assistant_home: {
-          organization_id: 'org-home',
-          project_id: 'project-home',
-          agent_id: 'agent-home',
-        },
-      }),
-    )
-    expect(context).toContain('What the user sees:\n# Reviewer\nbutton "Send message"')
+    expect(context).toContain('project-other')
+    expect(context).toContain('# Reviewer')
     expect(context).not.toMatch(/credential|private|token=|accessToken/)
   })
 

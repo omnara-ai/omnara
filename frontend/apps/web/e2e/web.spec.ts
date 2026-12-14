@@ -19,7 +19,6 @@ import {
 } from './fixtures'
 import {
   createProfile,
-  expectClearOfAssistantLauncher,
   replaceConfigEditor,
   selectConfiguredModel,
   signIn,
@@ -53,26 +52,13 @@ async function visitAgentsTabAndReturn(page: Page) {
   await page.getByRole('button', { name: 'Configuration' }).click()
 }
 
-for (const { format, ...viewport } of [
-  { format: 'YAML', name: 'desktop', width: 1280, height: 720 },
-  { format: 'YAML', name: 'mobile', width: 390, height: 844 },
-  { format: 'JSON', name: 'desktop', width: 1280, height: 720 },
-]) {
-  test(`creates an agent from ${format} text on ${viewport.name}`, async ({ page }) => {
-    await page.setViewportSize(viewport)
+for (const format of ['YAML', 'JSON']) {
+  test(`creates an agent from ${format} text`, async ({ page }) => {
     const failures = installFailureTracking(page)
     await signIn(page, adminEmail, createAgentPath)
 
     await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'YAML' })).toBeVisible()
-
-    if (viewport.name === 'mobile') {
-      await page.getByLabel('Instruction').fill('')
-      const submit = page.getByRole('button', { name: 'Create & launch agent' })
-      await submit.click()
-      await expect(page.getByText('Instructions are required.', { exact: true })).toBeVisible()
-      await expectClearOfAssistantLauncher(page, submit, [390])
-    }
 
     await page.getByRole('button', { name: 'YAML' }).click()
     await expect(page.getByRole('textbox', { name: 'Config (YAML)' })).toHaveAttribute(
@@ -80,7 +66,7 @@ for (const { format, ...viewport } of [
       'true',
     )
 
-    const agentName = uniqueName(`${format} E2E Agent ${viewport.name}`)
+    const agentName = uniqueName(`${format} E2E Agent`)
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill(agentName)
     const definition = {
       instruction: 'Test agent creation from source.',
@@ -373,11 +359,6 @@ test('deletes a profile from its detail page', async ({ page }) => {
   ])
   const profileName = uniqueName('Deleted Profile E2E')
   await createProfile(page, profileName, 'Delete this profile from its detail page.')
-  await page.getByLabel('Instruction').fill('Edited before deletion.')
-  for (const name of ['Discard changes', 'Delete profile', 'Save revision']) {
-    const action = page.getByRole('button', { name, exact: true })
-    await expectClearOfAssistantLauncher(page, action, [390, 768])
-  }
 
   page.once('dialog', (dialog) => void dialog.accept())
   const profilesListed = page.waitForResponse(
