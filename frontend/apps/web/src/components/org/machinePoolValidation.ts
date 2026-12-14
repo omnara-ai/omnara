@@ -8,7 +8,11 @@ import { memoryGbDraftValid, memoryGbToMb } from '@/lib/machine-memory'
 import { resourceNameError, resourceNameValid } from '@/lib/resource-name'
 
 import type { MachinePoolFormMode, MachinePoolFormValues } from './MachinePoolDialogState'
-import { machinePoolProviderDefinitions } from './machinePoolProviders'
+import {
+  beadMachineSize,
+  machinePoolCapacityDrafts,
+  machinePoolProviderDefinitions,
+} from './machinePoolProviders'
 
 const maxInt32 = 2_147_483_647
 
@@ -84,6 +88,8 @@ export function machinePoolFieldErrors(
   mode: MachinePoolFormMode = 'create',
 ): MachinePoolFieldErrors {
   const provider = machinePoolProviderDefinitions[values.provider]
+  const beadSize = values.provider === 'bead' ? beadMachineSize(values.image) : undefined
+  const capacity = machinePoolCapacityDrafts(values)
   const clusterEdit = mode === 'cluster-edit'
   const errors: MachinePoolFieldErrors = {}
   if (!clusterEdit) {
@@ -93,6 +99,9 @@ export function machinePoolFieldErrors(
     if (values.secretId === '') errors.secretId = 'Choose a credential.'
     if (provider.resource.optional !== true && values.image.trim() === '') {
       errors.image = `${provider.resource.label} is required.`
+    }
+    if (values.provider === 'bead' && !beadSize) {
+      errors.image = 'Enter xs, small, medium, large, or xlarge.'
     }
     if (provider.scope?.required && values.providerScope.trim() === '') {
       errors.providerScope = `${provider.scope.label} is required.`
@@ -107,41 +116,58 @@ export function machinePoolFieldErrors(
   // Without an explicit total cap, the derived total (size × max machines) must fit too.
   const checkDerivedTotals = !clusterEdit && errors.maxMachines === undefined
   if (provider.resources.cpu !== 'unsupported') {
-    if (!positiveInt32(values.cpu)) {
+    if (!positiveInt32(capacity.cpu)) {
       errors.cpu = 'Enter a whole number of 1 or more.'
+    } else if (beadSize && Number(capacity.cpu) < Number(beadSize.cpu)) {
+      errors.cpu = `Enter at least ${beadSize.cpu} vCPU for this size.`
     } else if (
       checkDerivedTotals &&
       values.maxTotalCpu.trim() === '' &&
-      !aggregateFitsInt32(values.cpu, values.maxMachines)
+      !aggregateFitsInt32(capacity.cpu, values.maxMachines)
     ) {
       errors.cpu = tooLargeForMachineCount
     }
   }
   if (provider.resources.memoryMb !== 'unsupported') {
-    if (!memoryGbDraftValid(values.memoryGb)) {
+    if (!memoryGbDraftValid(capacity.memoryGb)) {
       errors.memoryGb = 'Enter a size greater than 0 GB.'
+    } else if (beadSize && memoryGbToMb(capacity.memoryGb) < memoryGbToMb(beadSize.memoryGb)) {
+      errors.memoryGb = `Enter at least ${beadSize.memoryGb} GB for this size.`
     } else if (
       checkDerivedTotals &&
       values.maxTotalMemoryGb.trim() === '' &&
-      !memoryAggregateFitsInt32(values.memoryGb, values.maxMachines)
+      !memoryAggregateFitsInt32(capacity.memoryGb, values.maxMachines)
     ) {
       errors.memoryGb = tooLargeForMachineCount
     }
   }
-  if (!clusterEdit && !optionalNonNegativeInt32Valid(values.maxTotalCpu)) {
-    errors.maxTotalCpu = 'Enter a whole number of 0 or more, or leave it empty.'
-  }
-  if (
-    !clusterEdit &&
-    !memoryGbDraftValid(values.maxTotalMemoryGb, { optional: true, allowZero: true })
-  ) {
-    errors.maxTotalMemoryGb = 'Enter 0 GB or more, or leave it empty.'
+  if (!clusterEdit) {
+    const totalCpu = Number(values.maxTotalCpu)
+    const totalMemoryMb = memoryGbToMb(values.maxTotalMemoryGb)
+    if (!optionalNonNegativeInt32Valid(values.maxTotalCpu)) {
+      errors.maxTotalCpu = 'Enter a whole number of 0 or more, or leave it empty.'
+    } else if (beadSize && totalCpu > 0 && totalCpu < Number(beadSize.cpu)) {
+      errors.maxTotalCpu = `Enter at least ${beadSize.cpu} vCPU for this size, or 0 to pause capacity.`
+    }
+    if (!memoryGbDraftValid(values.maxTotalMemoryGb, { optional: true, allowZero: true })) {
+      errors.maxTotalMemoryGb = 'Enter 0 GB or more, or leave it empty.'
+    } else if (beadSize && totalMemoryMb > 0 && totalMemoryMb < memoryGbToMb(beadSize.memoryGb)) {
+      errors.maxTotalMemoryGb = `Enter at least ${beadSize.memoryGb} GB for this size, or 0 to pause capacity.`
+    }
   }
   if (!optionalNonNegativeInt32Valid(values.minMachineCpu)) {
     errors.minMachineCpu = 'Enter a whole number of 0 or more, or leave it empty.'
+  } else if (beadSize && Number(values.minMachineCpu) > Number(beadSize.cpu)) {
+    errors.minMachineCpu = `Enter at most ${beadSize.cpu} vCPU for this size.`
   }
   if (!memoryGbDraftValid(values.minMachineMemoryGb, { optional: true, allowZero: true })) {
     errors.minMachineMemoryGb = 'Enter 0 GB or more, or leave it empty.'
+  } else if (
+    beadSize &&
+    values.minMachineMemoryGb.trim() !== '' &&
+    memoryGbToMb(values.minMachineMemoryGb) > memoryGbToMb(beadSize.memoryGb)
+  ) {
+    errors.minMachineMemoryGb = `Enter at most ${beadSize.memoryGb} GB for this size.`
   }
   if (!optionalPositiveInt32Valid(values.maxMachineCpu)) {
     errors.maxMachineCpu = 'Enter a whole number of 1 or more, or leave it empty.'

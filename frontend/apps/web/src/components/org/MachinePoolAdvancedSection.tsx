@@ -10,7 +10,7 @@ import {
   type MachinePoolFormValues,
 } from './MachinePoolDialogState'
 import { MachinePoolInputField } from './MachinePoolInputField'
-import { machinePoolProviderDefinitions } from './machinePoolProviders'
+import { machinePoolCapacityDrafts, machinePoolProviderDefinitions } from './machinePoolProviders'
 import { type MachinePoolFieldErrors, type MachinePoolFieldKey } from './machinePoolValidation'
 
 const advancedFieldKeys = [
@@ -41,6 +41,7 @@ export function MachinePoolAdvancedSection({
   const invalid = advancedFieldKeys.some((key) => errors[key] !== undefined)
   const [open, setOpen] = useState(invalid)
   const resources = machinePoolProviderDefinitions[values.provider].resources
+  const capacity = machinePoolCapacityDrafts(values)
   return (
     <OverridesCollapsible
       title="Advanced"
@@ -85,7 +86,7 @@ export function MachinePoolAdvancedSection({
                   min="0"
                   step="1"
                   value={values.maxTotalCpu}
-                  placeholder={derivedTotalCapPlaceholder(values.cpu, values.maxMachines)}
+                  placeholder={derivedTotalCapPlaceholder(capacity.cpu, values.maxMachines)}
                   onValueChange={(value) => {
                     setValue('maxTotalCpu', value)
                   }}
@@ -133,7 +134,7 @@ export function MachinePoolAdvancedSection({
                   step="any"
                   value={values.maxTotalMemoryGb}
                   placeholder={derivedMemoryTotalCapPlaceholder(
-                    values.memoryGb,
+                    capacity.memoryGb,
                     values.maxMachines,
                   )}
                   onValueChange={(value) => {

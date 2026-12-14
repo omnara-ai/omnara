@@ -3,7 +3,11 @@ import {
   derivedTotalCapPlaceholder,
   type MachinePoolFormValues,
 } from './MachinePoolDialogState'
-import { machinePoolProviderDefinitions } from './machinePoolProviders'
+import {
+  beadMachineSize,
+  machinePoolCapacityDrafts,
+  machinePoolProviderDefinitions,
+} from './machinePoolProviders'
 import {
   type MachinePoolFieldGroup,
   machinePoolFieldGroups,
@@ -29,13 +33,15 @@ export function machinePoolCreateStepValid(
 /** The size of each machine, e.g. "2 vCPU · 4 GB"; undefined while a size input is invalid. */
 export function machinePoolMachineSizeLabel(values: MachinePoolFormValues) {
   const { cpu, memoryMb } = machinePoolProviderDefinitions[values.provider].resources
+  const size = values.provider === 'bead' ? beadMachineSize(values.image) : values
+  if (!size) return undefined
   const parts: string[] = []
   if (cpu !== 'unsupported') {
-    if (derivedTotalCapPlaceholder(values.cpu, '1') === undefined) return undefined
-    parts.push(`${Number(values.cpu)} vCPU`)
+    if (derivedTotalCapPlaceholder(size.cpu, '1') === undefined) return undefined
+    parts.push(`${Number(size.cpu)} vCPU`)
   }
   if (memoryMb !== 'unsupported') {
-    const memoryGb = derivedMemoryTotalCapPlaceholder(values.memoryGb, '1')
+    const memoryGb = derivedMemoryTotalCapPlaceholder(size.memoryGb, '1')
     if (memoryGb === undefined) return undefined
     parts.push(`${memoryGb} GB`)
   }
@@ -45,16 +51,17 @@ export function machinePoolMachineSizeLabel(values: MachinePoolFormValues) {
 /** Pool-wide totals, e.g. "6 vCPU · 3 GB total", honoring any total caps set in Advanced. */
 export function machinePoolTotalLabel(values: MachinePoolFormValues) {
   const { cpu, memoryMb } = machinePoolProviderDefinitions[values.provider].resources
+  const capacity = machinePoolCapacityDrafts(values)
   const parts: string[] = []
   if (cpu !== 'unsupported') {
     const total =
-      values.maxTotalCpu.trim() || derivedTotalCapPlaceholder(values.cpu, values.maxMachines)
+      values.maxTotalCpu.trim() || derivedTotalCapPlaceholder(capacity.cpu, values.maxMachines)
     if (total) parts.push(`${total} vCPU`)
   }
   if (memoryMb !== 'unsupported') {
     const total =
       values.maxTotalMemoryGb.trim() ||
-      derivedMemoryTotalCapPlaceholder(values.memoryGb, values.maxMachines)
+      derivedMemoryTotalCapPlaceholder(capacity.memoryGb, values.maxMachines)
     if (total) parts.push(`${total} GB`)
   }
   return parts.length > 0 ? `${parts.join(' · ')} total` : undefined

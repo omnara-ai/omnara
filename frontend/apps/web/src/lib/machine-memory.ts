@@ -15,8 +15,9 @@ export function formatMemoryGb(memoryMb: number | null | undefined) {
   return `${memoryGbFormatter.format(memoryMb / memoryMbPerGb)} GB`
 }
 
-export function memoryGbDraft(memoryMb: number | null | undefined) {
+export function memoryGbDraft(memoryMb: number | null | undefined, { exact = false } = {}) {
   if (memoryMb == null) return ''
+  if (exact) return String(memoryMb / memoryMbPerGb)
   const rounded = roundedMemoryGb(memoryMb)
   const roundedMemoryMb = Math.round(rounded * memoryMbPerGb)
   if ((memoryMb > 0 && rounded === 0) || roundedMemoryMb > maxInt32) {
