@@ -12,7 +12,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,10 +26,11 @@ import (
 )
 
 const (
-	FetchTimeout    = 30 * time.Second
-	maxDataBytes    = 16 * 1024 * 1024
-	builtinSource   = "builtin"
-	minPricedModels = 50
+	FetchTimeout     = 30 * time.Second
+	maxDataBytes     = 16 * 1024 * 1024
+	builtinSource    = "builtin"
+	minPricedModels  = 50
+	priceCheckTokens = 1_000_000
 )
 
 // genai-prices prices mistral-large-latest as legacy Mistral Large ($2/$6), but Mistral points it at
@@ -53,6 +53,40 @@ type Input struct {
 type Estimator interface {
 	Estimate(ctx context.Context, input Input) modelenvelope.ProviderReportedCostUSD
 	Prices(input Input) bool
+}
+
+func CanPrice(estimator Estimator, pricing *Pricing, input Input) bool {
+	return pricing != nil || input.APIVariant == modelprotocol.APIVariantOpenRouter ||
+		(estimator != nil && estimator.Prices(input))
+}
+
+func EffectiveCost(
+	ctx context.Context,
+	estimator Estimator,
+	pricing *Pricing,
+	reported modelenvelope.ProviderReportedCostUSD,
+	input Input,
+) (modelenvelope.ProviderReportedCostUSD, string) {
+	if !input.Usage.HasReportedTokens() && reported == "" {
+		return "", ""
+	}
+	if pricing != nil {
+		if pricing.Free() {
+			return "0", "custom"
+		}
+		if cost := pricing.Cost(input); cost != "" {
+			return cost, "custom"
+		}
+	}
+	if reported != "" {
+		return reported, "provider_reported"
+	}
+	if estimator != nil {
+		if cost := estimator.Estimate(ctx, input); cost != "" {
+			return cost, "estimated"
+		}
+	}
+	return "", ""
 }
 
 type Result struct {
@@ -204,7 +238,7 @@ func countPricedModels(calculator *genai.Calculator, data []byte) (int, error) {
 	if err := json.Unmarshal(data, &providers); err != nil {
 		return 0, err
 	}
-	usage := genai.Usage{genai.UsageInputTokens: 1_000_000, genai.UsageOutputTokens: 1_000_000}
+	usage := priceCheckUsage()
 	now := time.Now()
 	count := 0
 	for _, provider := range providers {
@@ -237,11 +271,13 @@ func (p *Pricer) Estimate(ctx context.Context, input Input) modelenvelope.Provid
 	return result.CostUSD
 }
 
+func priceCheckUsage() genai.Usage {
+	return genai.Usage{genai.UsageInputTokens: priceCheckTokens, genai.UsageOutputTokens: priceCheckTokens}
+}
+
 func (p *Pricer) Prices(input Input) bool {
-	input.Usage = modelenvelope.Usage{
-		InputTokens: modelenvelope.Reported(1_000_000), UncachedInputTokens: modelenvelope.Reported(1_000_000),
-		OutputTokens: modelenvelope.Reported(1_000_000),
-	}
+	count := modelenvelope.Reported(priceCheckTokens)
+	input.Usage = modelenvelope.Usage{InputTokens: count, UncachedInputTokens: count, OutputTokens: count}
 	input.CreatedAt = time.Now()
 	return estimate(p.current.Load().calculator, input).CostUSD != ""
 }
@@ -252,26 +288,25 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 			result = Result{Reason: "price_lookup_panic"}
 		}
 	}()
-	usage := input.Usage
-	if reason := unpricedUsage(usage); reason != "" {
+	counts, reason := genaiUsage(input)
+	if reason != "" {
 		return Result{Reason: reason}
 	}
-	anthropic := input.Metadata.Anthropic
+	usage := input.Usage
 	request := genai.PriceRequest{
-		Timestamp: input.CreatedAt, PriceContext: priceContext(input.Metadata), Usage: genaiUsage(usage),
+		Timestamp: input.CreatedAt, PriceContext: priceContext(input.Metadata), Usage: counts,
 	}
-	bedrock := input.APIVariant == modelprotocol.APIVariantBedrock
-	if bedrock {
+	if input.APIVariant == modelprotocol.APIVariantBedrock {
 		request.ProviderID = "aws"
 	} else {
 		request.ProviderAPIURL = input.BaseURL
 	}
-	if oneHour := anthropic.CacheWrite1hInputTokens; oneHour != nil && usage.CacheWriteTokens.Count > 0 &&
-		input.APIFormat == modelprotocol.APIFormatAnthropicMessages && (bedrock || anthropicHost(input.BaseURL)) {
+	if oneHour := input.Metadata.Anthropic.CacheWrite1hInputTokens; oneHour != nil && usage.CacheWriteTokens.Count > 0 {
 		request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
 	}
-	if audio := min(input.Metadata.OpenAI.InputAudioTokens, usage.InputTokens.Count); audio > 0 {
-		maxUncached := usage.InputTokens.Count - usage.CacheReadTokens.Count - usage.CacheWriteTokens.Count
+	total := int(counts[genai.UsageInputTokens])
+	if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {
+		maxUncached := total - usage.CacheReadTokens.Count - usage.CacheWriteTokens.Count
 		cachedAudio := max(audio-maxUncached, 0)
 		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens.Count)
 		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
@@ -282,7 +317,7 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		}
 	}
 
-	reason := "unknown_model"
+	reason = "unknown_model"
 	for _, name := range candidateNames(input) {
 		if knownBadAliases[name] {
 			reason = "known_bad_alias"
@@ -300,6 +335,15 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 			return Result{Reason: "price_lookup_error"}
 		}
 		cost, ok := decimalCost(calculation.TotalPrice)
+		if calculation.TotalPrice == 0 && usage.InputTokens == modelenvelope.Reported(0) &&
+			usage.OutputTokens == modelenvelope.Reported(0) {
+			request.Usage = priceCheckUsage()
+			probe, err := calculator.Calculate(request)
+			if err != nil {
+				return Result{Reason: "price_lookup_error"}
+			}
+			cost, ok = "0", validPrice(probe.TotalPrice)
+		}
 		if !ok {
 			return Result{Reason: "zero_price"}
 		}
@@ -311,21 +355,29 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 	return Result{Reason: reason}
 }
 
-func unpricedUsage(usage modelenvelope.Usage) string {
-	switch {
-	case usage.Incomplete:
-		return "incomplete_usage"
-	case !usage.HasReportedTokens():
-		return "no_usage"
-	case !usage.InputTokens.Reported || !usage.OutputTokens.Reported:
-		return "incomplete_usage"
+func genaiUsage(input Input) (genai.Usage, string) {
+	usage := input.Usage
+	if usage.Incomplete {
+		return nil, "incomplete_usage"
 	}
-	return ""
-}
-
-func genaiUsage(usage modelenvelope.Usage) genai.Usage {
+	if !usage.HasReportedTokens() {
+		return nil, "no_usage"
+	}
+	if !usage.OutputTokens.Reported {
+		return nil, "incomplete_usage"
+	}
+	total := usage.InputTokens.Count
+	if !usage.InputTokens.Reported {
+		uncached := usage.UncachedInputTokens
+		reads, writes := usage.CacheReadTokens.Count, usage.CacheWriteTokens.Count
+		if input.APIFormat != modelprotocol.APIFormatAnthropicMessages || !uncached.Reported ||
+			uncached.Count > math.MaxInt32-reads-writes {
+			return nil, "incomplete_usage"
+		}
+		total = uncached.Count + reads + writes
+	}
 	out := genai.Usage{
-		genai.UsageInputTokens:  float64(usage.InputTokens.Count),
+		genai.UsageInputTokens:  float64(total),
 		genai.UsageOutputTokens: float64(usage.OutputTokens.Count),
 	}
 	if usage.CacheReadTokens.Reported {
@@ -334,7 +386,10 @@ func genaiUsage(usage modelenvelope.Usage) genai.Usage {
 	if usage.CacheWriteTokens.Reported {
 		out[genai.UsageCacheWriteTokens] = float64(usage.CacheWriteTokens.Count)
 	}
-	return out
+	if usage.ReasoningTokens.Reported {
+		out[genai.UsageOutputReasoningTokens] = float64(usage.ReasoningTokens.Count)
+	}
+	return out, ""
 }
 
 func priceContext(metadata modelenvelope.ProviderMetadata) map[string]string {
@@ -383,13 +438,4 @@ func decimalCost(value float64) (modelenvelope.ProviderReportedCostUSD, bool) {
 		return "", false
 	}
 	return cost, true
-}
-
-func anthropicHost(baseURL string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(parsed.Hostname())
-	return host == "api.anthropic.com" || strings.HasSuffix(host, ".api.anthropic.com")
 }

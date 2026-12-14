@@ -140,37 +140,28 @@ AS $$
     SELECT coalesce(CASE
         WHEN p_agent_id IS NOT NULL THEN (
             SELECT sum(cost.effective_cost_usd) FROM agents family
-            JOIN hourly_model_costs cost ON cost.org_id = p_org_id AND cost.project_id = family.project_id
-              AND cost.agent_profile_id IS NULL AND cost.agent_id = family.id AND cost.hour >= bounds.since
+            JOIN hourly_model_costs_with_pending cost ON cost.org_id = p_org_id AND cost.project_id = family.project_id
+              AND cost.agent_profile_id IS NULL AND cost.agent_id IS NOT NULL
+              AND cost.agent_id = family.id AND cost.hour >= bounds.since
             WHERE family.project_id = p_project_id AND family.root_agent_id = p_agent_id
         )
         WHEN p_agent_profile_id IS NOT NULL THEN (
-            SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs cost
+            SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs_with_pending cost
             WHERE cost.org_id = p_org_id AND cost.project_id = p_project_id
               AND cost.agent_profile_id = p_agent_profile_id AND cost.agent_id IS NULL
               AND cost.hour >= bounds.since
         )
         WHEN p_project_id IS NOT NULL THEN (
-            SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs cost
+            SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs_with_pending cost
             WHERE cost.org_id = p_org_id AND cost.project_id = p_project_id
               AND cost.agent_profile_id IS NULL AND cost.agent_id IS NULL AND cost.hour >= bounds.since
         )
         ELSE (
-            SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs cost
+            SELECT sum(cost.effective_cost_usd) FROM hourly_model_costs_with_pending cost
             WHERE cost.org_id = p_org_id AND cost.project_id IS NULL
               AND cost.agent_profile_id IS NULL AND cost.agent_id IS NULL AND cost.hour >= bounds.since
         )
-    END, 0) + coalesce((
-        SELECT sum(pending.effective_cost_usd) FROM pending_model_costs pending
-        WHERE pending.org_id = p_org_id
-          AND (p_project_id IS NULL OR pending.project_id = p_project_id)
-          AND (p_agent_profile_id IS NULL OR pending.agent_profile_id = p_agent_profile_id)
-          AND (p_agent_id IS NULL OR pending.agent_id IN (
-              SELECT family.id FROM agents family
-              WHERE family.project_id = p_project_id AND family.root_agent_id = p_agent_id
-          ))
-          AND pending.hour >= bounds.since
-    ), 0)
+    END, 0)
     FROM (
         SELECT CASE p_interval
             WHEN 'day' THEN date_trunc('day', statement_timestamp(), 'UTC')

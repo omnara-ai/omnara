@@ -59,7 +59,56 @@ ORDER BY provider_config.name, configured_model.name, revision.provider_model_sl
 -- @sqlc-vet-disable configured-models-deleted-at agent-profiles-deleted-at model-provider-configs-deleted-at projects-deleted-at
 -- Usage must still resolve when its model, provider config, profile, or project is soft deleted.
 -- Provider and project names tell apart same-named models and profiles.
-WITH usage_rollup AS MATERIALIZED (
+WITH candidates AS NOT MATERIALIZED (
+SELECT src.project_id, src.agent_id, src.configured_model_revision_id, src.hour, src.model_calls,
+       src.model_calls_with_reported_cost, src.model_calls_with_effective_cost, src.input_tokens_total,
+       src.uncached_input_tokens, src.cache_read_input_tokens, src.cache_write_input_tokens,
+       src.output_tokens_total, src.reasoning_output_tokens, src.provider_reported_cost_usd,
+       src.effective_cost_usd
+FROM hourly_model_costs_with_pending src
+WHERE src.org_id = sqlc.arg(org_id)
+  AND src.agent_profile_id IS NULL
+  AND src.agent_id IS NOT NULL
+  AND src.hour >= sqlc.arg(since)::timestamptz
+  AND src.hour < sqlc.arg(until)::timestamptz
+  AND (sqlc.narg(project_ids)::uuid[] IS NULL OR src.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
+), scoped AS (
+SELECT project_id, agent_id, configured_model_revision_id, hour, model_calls,
+       model_calls_with_reported_cost, model_calls_with_effective_cost, input_tokens_total,
+       uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+       output_tokens_total, reasoning_output_tokens, provider_reported_cost_usd,
+       effective_cost_usd
+FROM candidates
+WHERE sqlc.narg(agent_profile_ids)::uuid[] IS NULL
+UNION ALL
+SELECT u.project_id, u.agent_id, u.configured_model_revision_id, u.hour, u.model_calls,
+       u.model_calls_with_reported_cost, u.model_calls_with_effective_cost, u.input_tokens_total,
+       u.uncached_input_tokens, u.cache_read_input_tokens, u.cache_write_input_tokens,
+       u.output_tokens_total, u.reasoning_output_tokens, u.provider_reported_cost_usd,
+       u.effective_cost_usd
+FROM agents root
+JOIN projects project ON project.id = root.project_id AND project.org_id = sqlc.arg(org_id)
+CROSS JOIN LATERAL (
+    SELECT a.id FROM agents a
+    WHERE a.project_id = root.project_id AND a.root_agent_id = root.id
+      AND (sqlc.arg(include_profile_subagents)::boolean OR a.id = root.id)
+    ORDER BY a.id
+) member
+CROSS JOIN LATERAL (
+    SELECT c.project_id, c.agent_id, c.configured_model_revision_id, c.hour, c.model_calls,
+           c.model_calls_with_reported_cost, c.model_calls_with_effective_cost,
+           c.input_tokens_total, c.uncached_input_tokens, c.cache_read_input_tokens,
+           c.cache_write_input_tokens, c.output_tokens_total, c.reasoning_output_tokens,
+           c.provider_reported_cost_usd, c.effective_cost_usd
+    FROM candidates c
+    WHERE c.project_id = root.project_id AND c.agent_id = member.id
+    ORDER BY c.hour
+) u
+WHERE sqlc.narg(agent_profile_ids)::uuid[] IS NOT NULL
+  AND root.parent_agent_id IS NULL
+  AND root.agent_profile_id = ANY(sqlc.narg(agent_profile_ids)::uuid[])
+  AND (sqlc.narg(project_ids)::uuid[] IS NULL OR root.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
+), usage_rollup AS MATERIALIZED (
 SELECT width_bucket(usage.hour, sqlc.arg(bucket_starts)::timestamptz[])::integer AS bucket_number,
        usage.project_id,
        usage.agent_id,
@@ -75,31 +124,13 @@ SELECT width_bucket(usage.hour, sqlc.arg(bucket_starts)::timestamptz[])::integer
        sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
        sum(usage.provider_reported_cost_usd) AS provider_reported_cost_usd,
        sum(usage.effective_cost_usd) AS effective_cost_usd
-FROM hourly_model_costs_with_pending usage
-WHERE usage.org_id = sqlc.arg(org_id)
-  AND usage.agent_profile_id IS NULL
-  AND usage.agent_id IS NOT NULL
-  AND usage.hour >= sqlc.arg(since)::timestamptz
-  AND usage.hour < sqlc.arg(until)::timestamptz
-  AND (sqlc.narg(project_ids)::uuid[] IS NULL OR usage.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
-  AND (
-    sqlc.narg(agent_profile_ids)::uuid[] IS NULL
-    OR usage.agent_id = ANY(ARRAY(
-      SELECT member.id
-      FROM agents root
-      JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
-      WHERE (sqlc.narg(project_ids)::uuid[] IS NULL OR root.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
-        AND root.agent_profile_id = ANY(sqlc.narg(agent_profile_ids)::uuid[])
-        AND root.parent_agent_id IS NULL
-        AND (sqlc.arg(include_profile_subagents)::boolean OR member.id = root.id)
-    ))
-  )
+FROM scoped usage
 GROUP BY 1, 2, 3, 4
 ), agent_scope AS MATERIALIZED (
 SELECT agent.id AS agent_id, agent.parent_agent_id IS NULL AS top_level, root.agent_profile_id
 FROM agents agent
 JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
-WHERE agent.id = ANY(ARRAY(SELECT DISTINCT rollup.agent_id FROM usage_rollup rollup))
+WHERE agent.id IN (SELECT rollup.agent_id FROM usage_rollup rollup)
 ), profile_names AS MATERIALIZED (
 SELECT profile.id AS agent_profile_id, profile.name AS agent_profile_name
 FROM agent_profiles profile

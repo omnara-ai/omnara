@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -512,10 +513,6 @@ VALUES($3,$2,$1,1,$4,now())`, profile, f.project, version, f.config)
 	require.NoError(t, err)
 	root := f.createWithProfile(t, uuid.New(), uuid.Nil, profile)
 	family := []uuid.UUID{root, f.create(t, uuid.New(), root)}
-	type bystander struct {
-		agent   uuid.UUID
-		opening [2]uuid.UUID
-	}
 	rows, err := f.pool.Query(ctx, `WITH profile AS (
 INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at)
 SELECT gen_random_uuid(),$1,'bystander-'||n,gen_random_uuid(),now(),now() FROM generate_series(1,50) n
@@ -525,20 +522,26 @@ SELECT current_version_id,$1,id,1,$2,now() FROM profile RETURNING profile_id`, f
 	require.NoError(t, err)
 	bystanderProfiles, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	require.NoError(t, err)
-	bystanders := make([]bystander, len(bystanderProfiles))
+	bystanders := make([]uuid.UUID, len(bystanderProfiles))
 	for index, bystanderProfile := range bystanderProfiles {
-		agent := f.createWithProfile(t, uuid.New(), uuid.Nil, bystanderProfile)
+		bystanders[index] = f.createWithProfile(t, uuid.New(), uuid.Nil, bystanderProfile)
+	}
+	openings := make(map[uuid.UUID][2]uuid.UUID)
+	for _, agent := range slices.Concat(bystanders, family) {
 		turn, input := f.opening(t, agent, 1, uuid.Nil, "content")
-		bystanders[index] = bystander{agent: agent, opening: [2]uuid.UUID{turn, input}}
+		openings[agent] = [2]uuid.UUID{turn, input}
 	}
 	tx, err := f.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
 	const pending = 1000
 	for index := range pending {
-		queued := bystanders[index%len(bystanders)]
-		finishCall(t, tx, f, queued.agent, queued.opening,
+		agent := bystanders[index%len(bystanders)]
+		finishCall(t, tx, f, agent, openings[agent],
 			finishedCall{sequence: int64(index/len(bystanders)) + 1, input: 10})
+	}
+	for _, agent := range family {
+		finishCall(t, tx, f, agent, openings[agent], finishedCall{sequence: 1, input: 10})
 	}
 	_, err = tx.Exec(ctx, `
 WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1,2000)),
@@ -554,22 +557,30 @@ UNION ALL
 SELECT $1,$2,$6,NULL::uuid,NULL::uuid,hour,1 FROM hours`,
 		f.org, f.project, f.config, family, f.revision, profile)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `ANALYZE agents; ANALYZE hourly_model_costs; ANALYZE pending_model_costs`)
+	_, err = tx.Exec(ctx, `ANALYZE agents, hourly_model_costs, pending_model_costs, projects, agent_profiles,
+configured_models, configured_model_revisions, model_provider_configs`)
 	require.NoError(t, err)
-	plan := func(name, args string, want, queued int) {
+	plan := func(name, args string, want, queued, maxScans int) {
 		t.Helper()
 		_, err := tx.Exec(ctx, "PREPARE "+name+" AS "+integrationdb.GeneratedQuery(t, "../dbsqlc/model_usage.sql.go", name))
 		require.NoError(t, err)
 		defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE "+name) }()
 		var raw []byte
 		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE "+name+"("+args+")").Scan(&raw))
-		read, examined := 0, 0
+		read, examined, scans := 0, 0, 0
 		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Loops == 0 {
+				return
+			}
+			if name == "SumModelCallUsageByBucket" {
+				require.LessOrEqual(t, node.JoinRemoved*node.Loops, float64(100*(want+queued)),
+					"chart joins should not compare every bucket with every agent: %s", raw)
+			}
 			switch node.Relation {
 			case "hourly_model_costs":
-				require.Equal(t, float64(1), node.Loops, "%s %s", name, raw)
+				scans += int(node.Loops)
 				require.Zero(t, node.Removed, "%s %s", name, raw)
-				read += int(node.Rows)
+				read += int(node.Rows * node.Loops)
 			case "pending_model_costs":
 				examined += int((node.Rows + node.Removed) * node.Loops)
 			case "configured_model_revisions", "configured_models", "model_provider_configs", "projects", "agent_profiles":
@@ -578,22 +589,28 @@ SELECT $1,$2,$6,NULL::uuid,NULL::uuid,hour,1 FROM hours`,
 				}
 			}
 		})
-		require.Equal(t, want, read, "%s reads only the requested buckets in one scan: %s", name, raw)
+		require.LessOrEqual(t, scans, maxScans, "%s hourly scans: %s", name, raw)
+		require.Equal(t, want, read, "%s reads only the requested buckets: %s", name, raw)
 		require.Equal(t, queued, examined, "%s examines only the requested agents' pending calls: %s", name, raw)
 	}
 	org, projects := fmt.Sprintf("'%s'", f.org), fmt.Sprintf("ARRAY['%s']::uuid[]", f.project)
-	lastHours := "date_trunc('hour', now()) - interval '1 hour',date_trunc('hour', now()) + interval '1 hour'"
+	lastHours := "date_trunc('hour', now()) - interval '1 hour'"
+	lastDay := "date_trunc('hour', now()) - interval '23 hours'"
+	until := "date_trunc('hour', now()) + interval '1 hour'"
 	plan("SumModelCallUsageByModel", fmt.Sprintf("%s,NULL,NULL,'%s',NULL,NULL,'%s',true,NULL", org, f.project, profile),
-		2*24, 0)
+		2*24, 2, 1)
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
-		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 0)
+		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 2, 1)
 		plan("SumModelCallUsageByAgentProfile", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL", org, projects, profile),
-			24, 0)
-		plan("SumModelCallUsageByBucket", fmt.Sprintf(
-			"ARRAY[date_trunc('hour', now()) - interval '1 hour',date_trunc('hour', now())],%s,%s,NULL,NULL,false",
-			org, lastHours), 2*2002, pending)
+			24, 2, 1)
+		for _, scope := range []string{"NULL", projects} {
+			plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s,date_trunc('hour', now())]",
+				org, lastHours, until, scope, lastHours), 2*2002, pending+2, 1)
+		}
+		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
+			org, lastDay, until, projects, profile, lastDay), 2*24, 2, 2)
 	}
 }
 

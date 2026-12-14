@@ -98,6 +98,19 @@ func TestUsageFromResponseKeepsReportedCacheWrites(t *testing.T) {
 	}
 }
 
+func TestUsageFromResponseDropsOnlyInvalidReasoning(t *testing.T) {
+	for _, reasoning := range []int{-1, 6} {
+		got := usageFromResponse(responsesUsage{
+			InputTokens:         modelenvelope.Reported(100),
+			OutputTokens:        modelenvelope.Reported(5),
+			OutputTokensDetails: responsesTokenDetails{ReasoningTokens: modelenvelope.Reported(reasoning)},
+		})
+		require.Equal(t, model.Usage{
+			InputTokens: modelenvelope.Reported(100), OutputTokens: modelenvelope.Reported(5),
+		}, got)
+	}
+}
+
 func TestUsageFromResponseDropsIncoherentTokenDetails(t *testing.T) {
 	for _, details := range []responsesTokenDetails{
 		{CachedTokens: modelenvelope.Reported(11)},

@@ -222,14 +222,16 @@ func TestAgentExecutorBudgetLetsAStoppedAgentRunAgain(t *testing.T) {
 	budgetID := createBudgetForKernelTest(t, ctx, f, agentID,
 		kernelTestBudget{project: true, interval: "month", amount: "2"})
 	require.Zero(t, turn("stopped", 2, ""))
+	require.Equal(t, int64(1), mergeHourlyModelCostsForKernelTest(t, ctx, f))
+	require.Zero(t, turn("after_merge", 3, ""), "merging spend keeps the agent blocked")
 
 	_, err := f.Store.Identity().UpdateBudgetAmount(ctx, kernelTestOrgID, budgetID, "5")
 	require.NoError(t, err)
-	require.Equal(t, 1, turn("raised", 3, "3"), "a new message runs once the budget is raised")
-	require.Zero(t, turn("stopped_again", 4, ""))
+	require.Equal(t, 1, turn("raised", 4, "3"), "a new message runs once the budget is raised")
+	require.Zero(t, turn("stopped_again", 5, ""))
 
 	require.NoError(t, f.Store.Identity().DeleteBudget(ctx, kernelTestOrgID, budgetID))
-	require.Equal(t, 1, turn("removed", 5, ""), "a new message runs once the budget is removed")
+	require.Equal(t, 1, turn("removed", 6, ""), "a new message runs once the budget is removed")
 }
 
 func TestAgentExecutorBudgetScopes(t *testing.T) {

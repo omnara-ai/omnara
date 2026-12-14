@@ -1,6 +1,7 @@
 package openaichatcompletions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -408,14 +409,29 @@ func usageFromResponse(usage chatUsage) model.Usage {
 	if usage.PromptTokens.Count < 0 || usage.CompletionTokens.Count < 0 {
 		return model.Usage{}
 	}
+	out := inputUsage(usage)
+	output := usage.CompletionTokens
+	reasoning := usage.CompletionTokensDetails.ReasoningTokens
+	if usage.TotalTokens.valid && out.InputTokens.Reported {
+		derived := usage.TotalTokens.count - out.InputTokens.Count
+		if (output.Reported && derived > output.Count) || (!output.Reported && derived >= max(0, reasoning.Count)) {
+			output = modelenvelope.Reported(derived)
+		}
+	}
+	out.OutputTokens = output
+	out.ReasoningTokens = reasoning
+	return model.NormalizeProviderUsage(out)
+}
+
+func inputUsage(usage chatUsage) model.Usage {
 	cache := usage.PromptTokensDetails
 	hits, misses := usage.PromptCacheHitTokens, usage.PromptCacheMissTokens
-	if cache.CachedTokens.Count == 0 && (hits.valid || usage.CachedTokens.valid) {
-		legacy := max(hits.count, usage.CachedTokens.count)
-		remaining := usage.PromptTokens.Count - legacy
+	legacy := cmp.Or(hits.reported(), usage.CachedTokens.reported())
+	if cache.CachedTokens.Count == 0 && legacy.Reported {
+		remaining := usage.PromptTokens.Count - legacy.Count
 		if !cache.CachedTokens.Reported || (usage.PromptTokens.Reported && remaining >= cache.CacheWriteTokens.Count &&
 			(!misses.valid || remaining == misses.count)) {
-			cache.CachedTokens = modelenvelope.Reported(legacy)
+			cache.CachedTokens = legacy
 		}
 	}
 	reads, writes := cache.CachedTokens.Count, cache.CacheWriteTokens.Count
@@ -426,36 +442,21 @@ func usageFromResponse(usage chatUsage) model.Usage {
 		reads >= 0 && reads <= math.MaxInt32-misses.count {
 		usage.PromptTokens = modelenvelope.Reported(reads + misses.count)
 	}
-	var uncached modelenvelope.ReportedCount
+	out := model.Usage{InputTokens: usage.PromptTokens}
 	if reads < 0 || writes < 0 || (misses.valid && writes > misses.count) ||
 		(usage.PromptTokens.Reported && writes > usage.PromptTokens.Count-reads) {
-		cache = chatTokenDetails{}
-	} else if misses.valid {
+		return out
+	}
+	out.CacheReadTokens = cache.CachedTokens
+	out.CacheWriteTokens = cache.CacheWriteTokens
+	if misses.valid {
 		remaining := usage.PromptTokens.Count - reads
 		if !usage.PromptTokens.Reported || misses.count == remaining ||
 			(!cache.CachedTokens.Reported && misses.count < remaining) {
-			uncached = modelenvelope.Reported(misses.count - writes)
+			out.UncachedInputTokens = modelenvelope.Reported(misses.count - writes)
 		}
 	}
-	output := usage.CompletionTokens
-	reasoning := usage.CompletionTokensDetails.ReasoningTokens
-	if usage.TotalTokens.valid && usage.PromptTokens.Reported {
-		derived := usage.TotalTokens.count - usage.PromptTokens.Count
-		if (output.Reported && derived > output.Count) || (!output.Reported && derived >= max(0, reasoning.Count)) {
-			output = modelenvelope.Reported(derived)
-		}
-	}
-	if reasoning.Count < 0 || (output.Reported && reasoning.Count > output.Count) {
-		reasoning = modelenvelope.ReportedCount{}
-	}
-	return modelenvelope.NormalizeUsage(model.Usage{
-		InputTokens:         usage.PromptTokens,
-		UncachedInputTokens: uncached,
-		OutputTokens:        output,
-		ReasoningTokens:     reasoning,
-		CacheReadTokens:     cache.CachedTokens,
-		CacheWriteTokens:    cache.CacheWriteTokens,
-	})
+	return out
 }
 
 func mapFinishReason(reason string) model.StopReason {

@@ -129,7 +129,7 @@ func (h *Handle) finishAttempt(
 	if err != nil {
 		return false, err
 	}
-	args.EffectiveCost, args.EffectiveCostKind = h.effectiveCost(ctx, row, evidence)
+	args.EffectiveCost, args.EffectiveCostKind = h.costColumns(ctx, row, evidence)
 	details, err := objectJSON(failure.ErrorDetails)
 	if err != nil {
 		return false, err
@@ -187,7 +187,7 @@ func (h *Handle) RecordRecoveredUsage(ctx context.Context, contextID uuid.UUID, 
 	}
 	evidence.APIFormat = modelprotocol.APIFormat(row.ApiFormat)
 	evidence.APIVariant = modelprotocol.APIVariant(row.ApiVariant)
-	effectiveCost, effectiveCostKind := h.effectiveCost(ctx, row, evidence)
+	effectiveCost, effectiveCostKind := h.costColumns(ctx, row, evidence)
 	n, err := q.WriteExecutionRecoveredUsage(ctx, h.unit.DB(), executiondb.WriteExecutionRecoveredUsageParams{
 		Cost:              storeutil.TextFromEmpty(string(evidence.Cost)),
 		InputTokens:       tokenCount(usage.InputTokens),
@@ -205,55 +205,22 @@ func (h *Handle) RecordRecoveredUsage(ctx context.Context, contextID uuid.UUID, 
 	return n > 0, err
 }
 
-func (h *Handle) effectiveCost(
+func (h *Handle) costColumns(
 	ctx context.Context,
 	row executiondb.ReadExecutionAttemptRow,
 	evidence ModelEvidence,
 ) (*string, *string) {
-	usage := normalizedUsage(evidence.Usage)
-	hasUsage := usage.HasReportedTokens()
-	if row.Pricing != nil && row.Pricing.Free() && (hasUsage || evidence.Cost != "") {
-		return costOfKind("0", "custom")
-	}
-	if evidence.APIFormat == modelprotocol.APIFormatAnthropicMessages && !usage.Incomplete &&
-		!usage.InputTokens.Reported && usage.UncachedInputTokens.Reported && usage.OutputTokens.Reported {
-		uncached := usage.UncachedInputTokens.Count
-		reads, writes := usage.CacheReadTokens.Count, usage.CacheWriteTokens.Count
-		if uncached <= math.MaxInt32-reads-writes {
-			usage.InputTokens = modelenvelope.Reported(uncached + reads + writes)
-		}
-	}
-	if row.Pricing != nil && hasUsage {
-		if cost := row.Pricing.Cost(usage); cost != "" {
-			return costOfKind(cost, "custom")
-		}
-	}
-	if evidence.Cost != "" {
-		return costOfKind(evidence.Cost, "provider_reported")
-	}
-	estimator := h.unit.cell.costEstimator
-	if estimator == nil || !hasUsage {
-		return nil, nil
-	}
-	cost := estimator.Estimate(ctx, modelprice.Input{
+	cost, kind := modelprice.EffectiveCost(ctx, h.unit.cell.costEstimator, row.Pricing, evidence.Cost, modelprice.Input{
 		BaseURL:         evidence.BaseURL,
 		APIFormat:       evidence.APIFormat,
 		APIVariant:      evidence.APIVariant,
 		ConfiguredModel: row.ProviderModelSlug,
 		ServedModel:     evidence.ServedModel,
-		Usage:           usage,
+		Usage:           normalizedUsage(evidence.Usage),
 		Metadata:        evidence.Metadata,
 		CreatedAt:       row.CreatedAt,
 	})
-	if cost == "" {
-		return nil, nil
-	}
-	return costOfKind(cost, "estimated")
-}
-
-func costOfKind(cost modelenvelope.ProviderReportedCostUSD, kind string) (*string, *string) {
-	value := string(cost)
-	return &value, &kind
+	return storeutil.TextFromEmpty(string(cost)), storeutil.TextFromEmpty(kind)
 }
 
 func (h *Handle) FailModel(ctx context.Context, input ModelFailure) (bool, error) {

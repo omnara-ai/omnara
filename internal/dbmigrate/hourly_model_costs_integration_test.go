@@ -144,7 +144,7 @@ func TestHourlyModelCostsMigration(t *testing.T) {
 	record(call{agent: root, revision: first, at: at(23, 30), input: 10, output: 5, cacheRead: 0,
 		reasoningOut: 0, cost: "0", kind: "custom"})
 	record(call{agent: root, revision: first, at: at(25, 0), input: 7, output: 3, cacheRead: 0, reasoningOut: 0})
-	record(call{agent: root, revision: first, at: at(25, 10), cacheRead: 5, reasoningOut: 7})
+	unpriced := record(call{agent: root, revision: first, at: at(25, 10), cacheRead: 5, reasoningOut: 7})
 	record(call{agent: root, revision: second, at: at(36, 0), input: 50, output: 10, cacheRead: 0,
 		reasoningOut: 4, reported: "0.25", cost: "0.25", kind: "provider_reported"})
 	record(call{agent: child, revision: first, at: at(53, 0), input: 5, output: 5, cacheRead: 0, reasoningOut: 0,
@@ -242,6 +242,12 @@ SELECT count(*) FILTER (WHERE scope = 'org' AND (agent_hours.calls, agent_hours.
 FROM scope_hours FULL JOIN agent_hours USING (hour)`, ids.OrgID, rootProfile),
 		"org, project and root-profile rows hold the same hours and totals as the agent rows")
 	require.Equal(t, []string{"24"}, rows(`SELECT count(*) FROM hourly_model_costs WHERE org_id = $1`, ids.OrgID))
+
+	_, updateErr := db.ExecContext(ctx, `UPDATE model_call_contexts SET provider_reported_cost_usd = 1 WHERE id = $1`,
+		unpriced)
+	require.ErrorContains(t, updateErr, "terminal model_call_contexts are immutable",
+		"adding a cost after usage was aggregated would leave the hourly totals out of sync")
+
 	queued := rows(`
 SELECT agent_id, configured_model_revision_id, extract(epoch FROM hour - $2::timestamptz)::int / 3600,
        day IS NOT NULL, trim_scale(effective_cost_usd), coalesce(trim_scale(provider_reported_cost_usd)::text, '-'),
@@ -266,8 +272,8 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`, ids.OrgID),
 		"an old merge fails after the cutover, so its calls stay pending")
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropDailyModelCostsMigration))
-	require.Equal(t, []string{" "}, rows(`SELECT to_regclass('daily_model_costs'),
-       to_regclass('model_call_contexts_org_usage_created_idx')`))
+	require.Equal(t, []string{"true true"}, rows(`SELECT to_regclass('daily_model_costs') IS NULL,
+       to_regclass('model_call_contexts_org_usage_created_idx') IS NOT NULL`))
 	require.Equal(t, []string{"5 true"}, rows(`SELECT
        count(*) FILTER (WHERE conrelid = 'hourly_model_costs'::regclass AND contype = 'f' AND convalidated),
        bool_or(conname = 'model_call_contexts_input_split' AND convalidated)

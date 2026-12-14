@@ -43,7 +43,7 @@ func (p Pricing) Normalized() (Pricing, error) {
 		{InputTokens: most, CacheReadTokens: most, OutputTokens: most},
 		{InputTokens: most, CacheWriteTokens: most, OutputTokens: most},
 	} {
-		if p.Cost(usage) == "" {
+		if p.Cost(Input{Usage: usage}) == "" {
 			return Pricing{}, errors.New("prices are too large to compute a call's cost")
 		}
 	}
@@ -55,8 +55,9 @@ func (p Pricing) Free() bool {
 		(p.CacheRead == "" || p.CacheRead == "0") && (p.CacheWrite == "" || p.CacheWrite == "0")
 }
 
-func (p Pricing) Cost(usage modelenvelope.Usage) modelenvelope.ProviderReportedCostUSD {
-	if unpricedUsage(usage) != "" {
+func (p Pricing) Cost(input Input) modelenvelope.ProviderReportedCostUSD {
+	counts, reason := genaiUsage(input)
+	if reason != "" {
 		return ""
 	}
 	prices := map[string]json.Number{"input_mtok": json.Number(p.Input), "output_mtok": json.Number(p.Output)}
@@ -80,7 +81,7 @@ func (p Pricing) Cost(usage modelenvelope.Usage) modelenvelope.ProviderReportedC
 		return ""
 	}
 	calculation, err := calculator.Calculate(genai.PriceRequest{
-		ProviderID: customProvider, Model: customProvider, Usage: genaiUsage(usage),
+		ProviderID: customProvider, Model: customProvider, Usage: counts,
 	})
 	if err != nil {
 		return ""

@@ -102,8 +102,11 @@ func TestUsageBucketStartsRejectTooManyBuckets(t *testing.T) {
 func TestModelUsageSeriesFilterValidation(t *testing.T) {
 	until := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
 	for name, filter := range map[string]ModelUsageSeriesFilter{
-		"missing until":        {OrgID: uuid.New()},
-		"since not before end": {OrgID: uuid.New(), Since: &until, Until: until},
+		"project without org":      {ProjectIDs: []uuid.UUID{uuid.New()}, Until: until},
+		"all projects without org": {AllProjects: true, Until: until},
+		"missing until":            {OrgID: uuid.New()},
+		"partial hour":             {OrgID: uuid.New(), Until: until.Add(time.Minute)},
+		"since not before end":     {OrgID: uuid.New(), Since: &until, Until: until},
 	} {
 		require.Error(t, filter.validate(), "%s: expected validation error", name)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -78,6 +79,23 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "gpt-4o",
 		},
 		{
+			name:  "reported zero tokens on a priced model",
+			input: Input{BaseURL: openAIURL, ServedModel: "gpt-4o", Usage: tokens(0, 0)},
+			cost:  "0",
+			model: "gpt-4o",
+		},
+		{
+			name:   "reported zero tokens without list prices",
+			input:  Input{BaseURL: geminiURL, ServedModel: "gemma-3", Usage: tokens(0, 0)},
+			reason: "zero_price",
+		},
+		{
+			name:  "reported zero tokens still incur a per-request fee",
+			input: Input{BaseURL: "https://api.perplexity.ai", ServedModel: "sonar", Usage: tokens(0, 0)},
+			cost:  "0.012",
+			model: "sonar",
+		},
+		{
 			name:  "configured model when the response has no model",
 			input: Input{BaseURL: openAIURL, ConfiguredModel: "gpt-4o", Usage: tokens(1_000, 1_000)},
 			cost:  "0.0125",
@@ -128,6 +146,17 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			name: "anthropic mixed 5-minute and 1-hour writes",
 			input: Input{BaseURL: anthropicURL, APIFormat: modelprotocol.APIFormatAnthropicMessages,
 				ServedModel: "claude-sonnet-4-5-20250929", Usage: anthropicCacheUsage(),
+				Metadata: modelenvelope.ProviderMetadata{Anthropic: modelenvelope.AnthropicMetadata{
+					CacheWrite1hInputTokens: intPointer(1_000),
+				}}},
+			cost:  "0.04485",
+			model: "claude-sonnet-4-5",
+		},
+		{
+			name: "vertex mixed 5-minute and 1-hour writes",
+			input: Input{BaseURL: "https://us-east5-aiplatform.googleapis.com",
+				APIFormat: modelprotocol.APIFormatAnthropicMessages, ServedModel: "claude-sonnet-4-5",
+				Usage: anthropicCacheUsage(),
 				Metadata: modelenvelope.ProviderMetadata{Anthropic: modelenvelope.AnthropicMetadata{
 					CacheWrite1hInputTokens: intPointer(1_000),
 				}}},
@@ -196,6 +225,17 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			input: Input{BaseURL: geminiURL, ServedModel: "gemini-2.5-flash", Usage: tokens(1_000, 1_000)},
 			cost:  "0.0028",
 			model: "gemini-2.5-flash",
+		},
+		{
+			name: "perplexity prices reasoning separately within the output total",
+			input: Input{BaseURL: "https://api.perplexity.ai", ServedModel: "sonar-deep-research",
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(1_000),
+					OutputTokens:    modelenvelope.Reported(1_000),
+					ReasoningTokens: modelenvelope.Reported(800),
+				}},
+			cost:  "0.006",
+			model: "sonar-deep-research",
 		},
 		{
 			name: "audio input at the audio price",
@@ -435,12 +475,48 @@ func TestValidateRejectsPriceDataThatShrinksByMoreThanHalf(t *testing.T) {
 	require.Equal(t, 100, pricedModels)
 }
 
-func TestPricesReportsWhetherTheCatalogPricesAModel(t *testing.T) {
+func TestCanPrice(t *testing.T) {
 	pricer, err := New()
 	require.NoError(t, err)
-	require.True(t, pricer.Prices(Input{BaseURL: openAIURL, ConfiguredModel: "gpt-4o"}))
-	require.False(t, pricer.Prices(Input{BaseURL: openAIURL, ConfiguredModel: "self-hosted-model"}))
-	require.False(t, pricer.Prices(Input{BaseURL: "https://models.example.test/v1", ConfiguredModel: "gpt-4o"}))
+	listed := Input{BaseURL: openAIURL, ConfiguredModel: "gpt-4o"}
+	require.True(t, CanPrice(pricer, nil, listed))
+	require.False(t, CanPrice(nil, nil, listed))
+	require.False(t, CanPrice(pricer, nil, Input{BaseURL: openAIURL, ConfiguredModel: "self-hosted-model"}))
+	require.False(t, CanPrice(pricer, nil, Input{BaseURL: "https://models.example.test/v1", ConfiguredModel: "gpt-4o"}))
+	require.True(t, CanPrice(nil, &Pricing{Input: "1", Output: "2"}, Input{}))
+	require.True(t, CanPrice(nil, nil, Input{APIVariant: modelprotocol.APIVariantOpenRouter}))
+}
+
+func TestEffectiveCostWithPartialCacheUsage(t *testing.T) {
+	pricer, err := New()
+	require.NoError(t, err)
+	pricing := &Pricing{Input: "2", CacheRead: "0.5", Output: "5"}
+	input := Input{
+		APIFormat: modelprotocol.APIFormatAnthropicMessages, BaseURL: anthropicURL,
+		ConfiguredModel: "claude-sonnet-4-5-20250929", CreatedAt: callTime,
+		Usage: modelenvelope.Usage{
+			UncachedInputTokens: modelenvelope.Reported(200), CacheReadTokens: modelenvelope.Reported(800),
+			OutputTokens: modelenvelope.Reported(100),
+		},
+	}
+	cost, kind := EffectiveCost(t.Context(), pricer, pricing, "0.05", input)
+	require.Equal(t, "custom", kind)
+	require.EqualValues(t, "0.0013", cost)
+
+	input.Usage.CacheReadTokens = modelenvelope.Reported(math.MaxInt32)
+	cost, kind = EffectiveCost(t.Context(), pricer, pricing, "", input)
+	require.Empty(t, cost, "the combined input exceeds the token limit")
+	require.Empty(t, kind)
+
+	input.Usage.CacheReadTokens = modelenvelope.ReportedCount{}
+	cost, kind = EffectiveCost(t.Context(), pricer, nil, "", input)
+	require.Equal(t, "estimated", kind)
+	require.EqualValues(t, "0.0021", cost)
+
+	input.APIFormat = modelprotocol.APIFormatOpenAIChatCompletions
+	cost, kind = EffectiveCost(t.Context(), pricer, pricing, "0.05", input)
+	require.Equal(t, "provider_reported", kind)
+	require.EqualValues(t, "0.05", cost)
 }
 
 func TestLoadRacesWithEstimates(t *testing.T) {

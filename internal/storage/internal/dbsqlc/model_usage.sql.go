@@ -230,8 +230,57 @@ func (q *Queries) SumModelCallUsageByAgentTree(ctx context.Context, arg SumModel
 }
 
 const sumModelCallUsageByBucket = `-- name: SumModelCallUsageByBucket :many
-WITH usage_rollup AS MATERIALIZED (
-SELECT width_bucket(usage.hour, $1::timestamptz[])::integer AS bucket_number,
+WITH candidates AS NOT MATERIALIZED (
+SELECT src.project_id, src.agent_id, src.configured_model_revision_id, src.hour, src.model_calls,
+       src.model_calls_with_reported_cost, src.model_calls_with_effective_cost, src.input_tokens_total,
+       src.uncached_input_tokens, src.cache_read_input_tokens, src.cache_write_input_tokens,
+       src.output_tokens_total, src.reasoning_output_tokens, src.provider_reported_cost_usd,
+       src.effective_cost_usd
+FROM hourly_model_costs_with_pending src
+WHERE src.org_id = $1
+  AND src.agent_profile_id IS NULL
+  AND src.agent_id IS NOT NULL
+  AND src.hour >= $2::timestamptz
+  AND src.hour < $3::timestamptz
+  AND ($4::uuid[] IS NULL OR src.project_id = ANY($4::uuid[]))
+), scoped AS (
+SELECT project_id, agent_id, configured_model_revision_id, hour, model_calls,
+       model_calls_with_reported_cost, model_calls_with_effective_cost, input_tokens_total,
+       uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+       output_tokens_total, reasoning_output_tokens, provider_reported_cost_usd,
+       effective_cost_usd
+FROM candidates
+WHERE $5::uuid[] IS NULL
+UNION ALL
+SELECT u.project_id, u.agent_id, u.configured_model_revision_id, u.hour, u.model_calls,
+       u.model_calls_with_reported_cost, u.model_calls_with_effective_cost, u.input_tokens_total,
+       u.uncached_input_tokens, u.cache_read_input_tokens, u.cache_write_input_tokens,
+       u.output_tokens_total, u.reasoning_output_tokens, u.provider_reported_cost_usd,
+       u.effective_cost_usd
+FROM agents root
+JOIN projects project ON project.id = root.project_id AND project.org_id = $1
+CROSS JOIN LATERAL (
+    SELECT a.id FROM agents a
+    WHERE a.project_id = root.project_id AND a.root_agent_id = root.id
+      AND ($6::boolean OR a.id = root.id)
+    ORDER BY a.id
+) member
+CROSS JOIN LATERAL (
+    SELECT c.project_id, c.agent_id, c.configured_model_revision_id, c.hour, c.model_calls,
+           c.model_calls_with_reported_cost, c.model_calls_with_effective_cost,
+           c.input_tokens_total, c.uncached_input_tokens, c.cache_read_input_tokens,
+           c.cache_write_input_tokens, c.output_tokens_total, c.reasoning_output_tokens,
+           c.provider_reported_cost_usd, c.effective_cost_usd
+    FROM candidates c
+    WHERE c.project_id = root.project_id AND c.agent_id = member.id
+    ORDER BY c.hour
+) u
+WHERE $5::uuid[] IS NOT NULL
+  AND root.parent_agent_id IS NULL
+  AND root.agent_profile_id = ANY($5::uuid[])
+  AND ($4::uuid[] IS NULL OR root.project_id = ANY($4::uuid[]))
+), usage_rollup AS MATERIALIZED (
+SELECT width_bucket(usage.hour, $7::timestamptz[])::integer AS bucket_number,
        usage.project_id,
        usage.agent_id,
        usage.configured_model_revision_id,
@@ -246,31 +295,13 @@ SELECT width_bucket(usage.hour, $1::timestamptz[])::integer AS bucket_number,
        sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
        sum(usage.provider_reported_cost_usd) AS provider_reported_cost_usd,
        sum(usage.effective_cost_usd) AS effective_cost_usd
-FROM hourly_model_costs_with_pending usage
-WHERE usage.org_id = $2
-  AND usage.agent_profile_id IS NULL
-  AND usage.agent_id IS NOT NULL
-  AND usage.hour >= $3::timestamptz
-  AND usage.hour < $4::timestamptz
-  AND ($5::uuid[] IS NULL OR usage.project_id = ANY($5::uuid[]))
-  AND (
-    $6::uuid[] IS NULL
-    OR usage.agent_id = ANY(ARRAY(
-      SELECT member.id
-      FROM agents root
-      JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
-      WHERE ($5::uuid[] IS NULL OR root.project_id = ANY($5::uuid[]))
-        AND root.agent_profile_id = ANY($6::uuid[])
-        AND root.parent_agent_id IS NULL
-        AND ($7::boolean OR member.id = root.id)
-    ))
-  )
+FROM scoped usage
 GROUP BY 1, 2, 3, 4
 ), agent_scope AS MATERIALIZED (
 SELECT agent.id AS agent_id, agent.parent_agent_id IS NULL AS top_level, root.agent_profile_id
 FROM agents agent
 JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
-WHERE agent.id = ANY(ARRAY(SELECT DISTINCT rollup.agent_id FROM usage_rollup rollup))
+WHERE agent.id IN (SELECT rollup.agent_id FROM usage_rollup rollup)
 ), profile_names AS MATERIALIZED (
 SELECT profile.id AS agent_profile_id, profile.name AS agent_profile_name
 FROM agent_profiles profile
@@ -319,13 +350,13 @@ ORDER BY usage.bucket_number, model.configured_model_id, scope.agent_profile_id
 `
 
 type SumModelCallUsageByBucketParams struct {
-	BucketStarts            []time.Time
 	OrgID                   uuid.UUID
 	Since                   time.Time
 	Until                   time.Time
 	ProjectIds              []uuid.UUID
 	AgentProfileIds         []uuid.UUID
 	IncludeProfileSubagents bool
+	BucketStarts            []time.Time
 }
 
 type SumModelCallUsageByBucketRow struct {
@@ -355,13 +386,13 @@ type SumModelCallUsageByBucketRow struct {
 // Provider and project names tell apart same-named models and profiles.
 func (q *Queries) SumModelCallUsageByBucket(ctx context.Context, arg SumModelCallUsageByBucketParams) ([]SumModelCallUsageByBucketRow, error) {
 	rows, err := q.db.Query(ctx, sumModelCallUsageByBucket,
-		arg.BucketStarts,
 		arg.OrgID,
 		arg.Since,
 		arg.Until,
 		arg.ProjectIds,
 		arg.AgentProfileIds,
 		arg.IncludeProfileSubagents,
+		arg.BucketStarts,
 	)
 	if err != nil {
 		return nil, err

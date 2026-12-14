@@ -227,10 +227,10 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 		{"metric": {"sum_everything"}},
 		{"interval": {"minute"}},
 		{"since": {since.Format(time.RFC3339)}, "interval": {"hour"}},
-		{"since": {now.Format(time.RFC3339)}, "until": {now.Add(-time.Hour).Format(time.RFC3339)}},
-		// until defaults to now, so a future since is a bad request too.
-		{"since": {now.Add(24 * time.Hour).Format(time.RFC3339)}},
-		{"since": {now.AddDate(-2, 0, 0).Format(time.RFC3339)}, "interval": {"day"}},
+		{"since": {hourStart.Add(-30 * time.Minute).Format(time.RFC3339)}},
+		{"since": {hourStart.Format(time.RFC3339)}, "until": {hourStart.Add(-time.Hour).Format(time.RFC3339)}},
+		{"since": {hourStart.Add(24 * time.Hour).Format(time.RFC3339)}},
+		{"since": {hourStart.AddDate(-2, 0, 0).Format(time.RFC3339)}, "interval": {"day"}},
 		{"project_ids": {"not-a-project"}},
 	} {
 		get(project.AdminToken, query, http.StatusBadRequest)

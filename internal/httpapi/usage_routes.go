@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -46,7 +45,7 @@ func (s strictOpenAPIServer) GetOrgUsage(
 	if err != nil {
 		return nil, err
 	}
-	input := executionstore.SumOrgModelUsageInput{OrgID: org.ID, Window: window}
+	input := executionstore.SumOrgModelUsageInput{OrgID: org.ID, Window: window, AllProjects: projects.all}
 	if projects.all {
 		input.ExcludeProjectIDs = excludeProjectIDs
 	} else {
@@ -162,21 +161,11 @@ func (s strictOpenAPIServer) GetAgentUsage(
 }
 
 func usageWindowFromParams(since *openapi.UsageSince, until *openapi.UsageUntil) (executionstore.UsageWindow, error) {
-	if since != nil && !onUTCHour(*since) || until != nil && !onUTCHour(*until) {
-		return executionstore.UsageWindow{}, apierror.FromCode(
-			openapi.ErrorCodeInvalidRequest, "since and until must fall on a UTC hour",
-		)
+	window := executionstore.UsageWindow{Since: since, Until: until}
+	if err := window.Validate(); err != nil {
+		return executionstore.UsageWindow{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	if since != nil && until != nil && !until.After(*since) {
-		return executionstore.UsageWindow{}, apierror.FromCode(
-			openapi.ErrorCodeInvalidRequest, "until must be after since",
-		)
-	}
-	return executionstore.UsageWindow{Since: since, Until: until}, nil
-}
-
-func onUTCHour(at time.Time) bool {
-	return at.Equal(at.Truncate(time.Hour))
+	return window, nil
 }
 
 func usageReportResponse(records []executionstore.ModelUsageRecord) (openapi.UsageReport, error) {

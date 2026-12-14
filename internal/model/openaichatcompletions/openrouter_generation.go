@@ -1,7 +1,6 @@
 package openaichatcompletions
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,8 +24,6 @@ type openRouterGeneration struct {
 	TotalCost              json.RawMessage `json:"total_cost"`
 	UpstreamInferenceCost  json.RawMessage `json:"upstream_inference_cost"`
 	IsBYOK                 json.RawMessage `json:"is_byok"`
-	Canceled               json.RawMessage `json:"cancelled"`
-	CacheDiscount          json.RawMessage `json:"cache_discount"`
 	NativeTokensPrompt     lenientCount    `json:"native_tokens_prompt"`
 	NativeTokensCached     lenientCount    `json:"native_tokens_cached"`
 	NativeTokensCompletion lenientCount    `json:"native_tokens_completion"`
@@ -145,22 +142,10 @@ func (g openRouterGeneration) usage() (model.GenerationUsage, error) {
 		OutputTokens:    g.NativeTokensCompletion.reported(),
 		ReasoningTokens: g.NativeTokensReasoning.reported(),
 	}
-	if tokens.OutputTokens.Reported && tokens.ReasoningTokens.Count > tokens.OutputTokens.Count {
-		tokens.ReasoningTokens = modelenvelope.ReportedCount{}
-	}
-	if !g.inputSplitUnknown() {
-		tokens.CacheReadTokens, tokens.CacheWriteTokens = modelenvelope.Reported(0), modelenvelope.Reported(0)
-	} else if !tokens.InputTokens.Reported || g.NativeTokensCached.count <= tokens.InputTokens.Count {
+	if !tokens.InputTokens.Reported || g.NativeTokensCached.count <= tokens.InputTokens.Count {
 		tokens.CacheReadTokens = g.NativeTokensCached.reported()
 	}
-	return model.GenerationUsage{Usage: modelenvelope.NormalizeUsage(tokens), ProviderReportedCostUSD: cost}, nil
-}
-
-func (g openRouterGeneration) inputSplitUnknown() bool {
-	canceled, valid := optionalProviderBool(g.Canceled)
-	return !valid || canceled == nil || !*canceled ||
-		!bytes.Equal(bytes.TrimSpace(g.CacheDiscount), []byte("null")) ||
-		!g.NativeTokensCached.valid || g.NativeTokensCached.count != 0
+	return model.GenerationUsage{Usage: model.NormalizeProviderUsage(tokens), ProviderReportedCostUSD: cost}, nil
 }
 
 func (g openRouterGeneration) cost() modelenvelope.ProviderReportedCostUSD {

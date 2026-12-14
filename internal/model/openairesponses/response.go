@@ -325,7 +325,7 @@ func reasoningSummaryText(item responsesOutputItem) string {
 }
 
 func usageFromResponse(usage responsesUsage) modelenvelope.Usage {
-	return modelenvelope.NormalizeUsage(modelenvelope.Usage{
+	return model.NormalizeProviderUsage(model.Usage{
 		InputTokens:      usage.InputTokens,
 		OutputTokens:     usage.OutputTokens,
 		ReasoningTokens:  usage.OutputTokensDetails.ReasoningTokens,

@@ -121,16 +121,16 @@ func usageDayStart(year int, month time.Month, day int, location *time.Location)
 }
 
 func (filter ModelUsageSeriesFilter) validate() error {
+	if !filter.empty() && filter.OrgID == uuid.Nil {
+		return errors.New("org is required")
+	}
 	if filter.AllProjects && len(filter.ProjectIDs) > 0 {
 		return errors.New("usage series cannot combine all projects with project ids")
 	}
 	if filter.Until.IsZero() {
 		return errors.New("usage series until is required")
 	}
-	if filter.Since != nil && !filter.Until.After(*filter.Since) {
-		return errors.New("usage series until must be after since")
-	}
-	return nil
+	return UsageWindow{Since: filter.Since, Until: &filter.Until}.Validate()
 }
 
 // empty reports whether the filter can match nothing, so the store skips the query.

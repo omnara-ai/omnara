@@ -1,7 +1,7 @@
 import { tz } from '@date-fns/tz'
 import type { UsageWindow } from '@omnara/react'
 import type { UsageTimeseriesInterval } from '@omnara/sdk'
-import { addDays, format, startOfDay, startOfHour, subDays, subHours } from 'date-fns'
+import { addDays, format, startOfDay, subDays } from 'date-fns'
 import { useSyncExternalStore } from 'react'
 
 export interface UsageDateRange {
@@ -56,8 +56,8 @@ export function lastDaysUsageRange(days: number, now = new Date()): UsageDateRan
 
 /** The last `hours` whole hours, the current one included, in hourly buckets. */
 export function lastHoursUsageRange(hours: number, now = new Date()): UsageDateRange {
-  const since = subHours(startOfHour(now, { in: tz('UTC') }), hours - 1)
-  return { hours, interval: 'hour', window: { since: utcString(since) } }
+  const since = new Date(currentHour(now.getTime()) - (hours - 1) * hourMs).toISOString()
+  return { hours, interval: 'hour', window: { since } }
 }
 
 export function currentUsageRange(range: UsageDateRange, now: Date) {
@@ -76,8 +76,8 @@ export function useCurrentHour() {
 
 const hourMs = 60 * 60 * 1000
 
-function currentHour() {
-  return Math.floor(Date.now() / hourMs) * hourMs
+function currentHour(now = Date.now()) {
+  return Math.floor(now / hourMs) * hourMs
 }
 
 function subscribeToHour(onStoreChange: () => void) {

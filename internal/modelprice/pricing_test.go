@@ -69,7 +69,7 @@ func TestPricingCost(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			require.Equal(t, test.cost, test.pricing.Cost(test.usage))
+			require.Equal(t, test.cost, test.pricing.Cost(Input{Usage: test.usage}))
 		})
 	}
 }

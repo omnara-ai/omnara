@@ -184,6 +184,7 @@ func ModelCall(ctx context.Context, r ModelCallRecord) {
 		"cache_ratio":                    cacheRatio,
 		"usage.reported":                 r.UsageReported(),
 		"usage.input_tokens":             reportedCount(r.Usage.InputTokens),
+		"usage.uncached_input_tokens":    reportedCount(r.Usage.UncachedInputTokens),
 		"usage.cached_tokens":            reportedCount(r.Usage.CacheReadTokens),
 		"usage.cache_write_tokens":       reportedCount(r.Usage.CacheWriteTokens),
 		"usage.output_tokens":            reportedCount(r.Usage.OutputTokens),

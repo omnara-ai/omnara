@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -583,7 +582,8 @@ func (s strictOpenAPIServer) listAgentProfiles(
 	if err != nil {
 		return openapi.ListAgentProfilesResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	if params.StatsSince != nil && !onUTCHour(*params.StatsSince) {
+	window := executionstore.UsageWindow{Since: params.StatsSince}
+	if err := window.Validate(); err != nil {
 		return openapi.ListAgentProfilesResponse{}, apierror.FromCode(
 			openapi.ErrorCodeInvalidRequest, "stats_since must fall on a UTC hour",
 		)
@@ -616,7 +616,7 @@ func (s strictOpenAPIServer) listAgentProfiles(
 		data = append(data, response)
 	}
 	if valueOrZero(params.IncludeStats) {
-		if err := s.addAgentProfileStats(ctx, scope.orgID, page.Profiles, params.StatsSince, data); err != nil {
+		if err := s.addAgentProfileStats(ctx, scope.orgID, page.Profiles, window, data); err != nil {
 			return openapi.ListAgentProfilesResponse{}, err
 		}
 	}
@@ -635,7 +635,7 @@ func (s strictOpenAPIServer) addAgentProfileStats(
 	ctx context.Context,
 	orgID uuid.UUID,
 	profiles []executionstore.AgentProfileRecord,
-	since *time.Time,
+	window executionstore.UsageWindow,
 	data []openapi.AgentProfileSummary,
 ) error {
 	projectIDs := make([]uuid.UUID, 0, len(profiles))
@@ -648,7 +648,7 @@ func (s strictOpenAPIServer) addAgentProfileStats(
 	}
 	stats, err := s.server.store.Execution().AgentProfileStats(ctx, executionstore.AgentProfileStatsInput{
 		OrgID: orgID, ProjectIDs: projectIDs, AgentProfileIDs: profileIDs,
-		Window: executionstore.UsageWindow{Since: since},
+		Window: window,
 	})
 	if err != nil {
 		return apierror.ProjectScoped(err)

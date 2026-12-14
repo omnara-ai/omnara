@@ -81,17 +81,15 @@ WHERE org_id = sqlc.arg(org_id) AND project_id = sqlc.arg(project_id)::uuid
 DELETE FROM budgets WHERE org_id = sqlc.arg(org_id);
 
 -- name: MergeHourlyModelCosts :one
-WITH lock AS MATERIALIZED (
-    SELECT pg_try_advisory_xact_lock(hashtextextended('hourly_model_costs', 0)) AS held
-), pending AS (
+WITH pending AS (
     SELECT pending.model_call_context_id
-    FROM pending_model_costs pending CROSS JOIN lock
-    WHERE lock.held
+    FROM pending_model_costs pending
     ORDER BY pending.model_call_context_id
     LIMIT sqlc.arg(limit_count)
 ), calls AS (
     DELETE FROM pending_model_costs cost USING pending
-    WHERE cost.model_call_context_id = pending.model_call_context_id
+    WHERE (SELECT pg_try_advisory_xact_lock(hashtextextended('hourly_model_costs', 0)))
+      AND cost.model_call_context_id = pending.model_call_context_id
     RETURNING cost.org_id, cost.project_id, cost.agent_profile_id, cost.agent_id, cost.configured_model_revision_id,
               cost.hour, cost.effective_cost_usd, cost.provider_reported_cost_usd, cost.input_tokens_total,
               cost.uncached_input_tokens, cost.cache_read_input_tokens, cost.cache_write_input_tokens,

@@ -230,24 +230,20 @@ func mapStopReason(reason string) modelenvelope.StopReason {
 }
 
 func usageFromResponse(value usage) modelenvelope.Usage {
-	reasoning := value.OutputTokensDetails.ThinkingTokens
-	if reasoning.Count < 0 || (value.OutputTokens.Reported && reasoning.Count > value.OutputTokens.Count) {
-		reasoning = modelenvelope.ReportedCount{}
-	}
 	out := modelenvelope.Usage{
 		UncachedInputTokens: value.InputTokens,
 		OutputTokens:        value.OutputTokens,
-		ReasoningTokens:     reasoning,
+		ReasoningTokens:     value.OutputTokensDetails.ThinkingTokens,
 		CacheReadTokens:     value.CacheReadInputTokens,
 		CacheWriteTokens:    value.CacheCreationInputTokens,
 	}
 	if !out.UncachedInputTokens.Reported || !out.CacheReadTokens.Reported || !out.CacheWriteTokens.Reported {
-		return modelenvelope.NormalizeUsage(out)
+		return model.NormalizeProviderUsage(out)
 	}
 	uncached, reads, writes := out.UncachedInputTokens.Count, out.CacheReadTokens.Count, out.CacheWriteTokens.Count
 	if min(uncached, reads, writes) < 0 || reads > math.MaxInt-uncached || writes > math.MaxInt-uncached-reads {
 		return modelenvelope.Usage{}
 	}
 	out.InputTokens = modelenvelope.Reported(uncached + reads + writes)
-	return modelenvelope.NormalizeUsage(out)
+	return model.NormalizeProviderUsage(out)
 }

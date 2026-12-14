@@ -259,7 +259,7 @@ func (c ReportedCount) IsZero() bool {
 }
 
 func (c ReportedCount) MarshalJSON() ([]byte, error) {
-	return json.Marshal(c.Count)
+	return json.Marshal(c.Optional())
 }
 
 func (c ReportedCount) Optional() *int {

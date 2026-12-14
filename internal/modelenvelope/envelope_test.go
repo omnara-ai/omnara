@@ -88,6 +88,10 @@ func TestNormalizeUsageKeepsUnknownCountsUnknown(t *testing.T) {
 }
 
 func TestReportedCountJSONKeepsZerosAndOmitsUnknowns(t *testing.T) {
+	unknown, err := json.Marshal(ReportedCount{})
+	require.NoError(t, err)
+	require.Equal(t, "null", string(unknown))
+
 	encoded, err := json.Marshal(Usage{InputTokens: Reported(5000), OutputTokens: Reported(0)})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"input_tokens_total":5000,"output_tokens_total":0}`, string(encoded))

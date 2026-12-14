@@ -705,6 +705,15 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 			body: `{"prompt_tokens":283,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":256}}`,
 		},
 		{
+			name: "details take precedence over legacy hits",
+			body: `{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":270,` +
+				`"prompt_tokens_details":{"cached_tokens":256}}`,
+		},
+		{
+			name: "prompt cache hits take precedence over top-level cached tokens",
+			body: `{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":256,"cached_tokens":270}`,
+		},
+		{
 			name: "null writes",
 			body: `{"prompt_tokens":283,"completion_tokens":2,` +
 				`"prompt_tokens_details":{"cached_tokens":256,"cache_write_tokens":null}}`,
@@ -733,6 +742,9 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 }
 
 func TestUsageFromResponseChecksLegacyHitsAgainstPromptTotal(t *testing.T) {
+	zero := parseChatBody(t, `"usage":{"prompt_tokens":6,"prompt_cache_hit_tokens":0,"cached_tokens":4}`).Usage
+	require.Equal(t, modelenvelope.Reported(0), zero.CacheReadTokens)
+
 	placeholder := parseChatBody(t, `"usage":{"prompt_tokens":6650,"prompt_cache_hit_tokens":6400,`+
 		`"prompt_tokens_details":{"cached_tokens":0}}`).Usage
 	require.Equal(t, modelenvelope.Reported(6400), placeholder.CacheReadTokens)

@@ -71,9 +71,9 @@ func TestLookupGenerationUsageNeedsNoProjectGrant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.01"), usage.ProviderReportedCostUSD)
 	require.Equal(t, model.Usage{
-		InputTokens: modelenvelope.Reported(10), UncachedInputTokens: modelenvelope.Reported(10),
-		OutputTokens: modelenvelope.Reported(0), CacheReadTokens: modelenvelope.Reported(0),
-		CacheWriteTokens: modelenvelope.Reported(0),
+		InputTokens:     modelenvelope.Reported(10),
+		OutputTokens:    modelenvelope.Reported(0),
+		CacheReadTokens: modelenvelope.Reported(0),
 	}, usage.Usage)
 
 	openAI := create("openai", modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIVariantDefault)

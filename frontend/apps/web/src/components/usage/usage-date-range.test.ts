@@ -130,6 +130,14 @@ describe('usage time zone', () => {
     expect(chart.formatBucketLabel(new Date('2026-09-01T00:00:00Z'), 'hour')).toBe('12 AM')
   })
 
+  it('keeps hourly and daily presets aligned to UTC across the half-hour DST change on Lord Howe', async () => {
+    const { range } = await loadIn('Australia/Lord_Howe')
+    const now = new Date('2026-10-04T02:00:00Z')
+    expect(range.lastHoursUsageRange(24, now).window.since).toBe('2026-10-03T03:00:00.000Z')
+    const later = new Date('2026-11-02T02:00:00Z')
+    expect(range.lastDaysUsageRange(30, later).window.since).toBe('2026-10-04T00:00:00.000Z')
+  })
+
   it('covers exactly 24 hours in the repeated hour when clocks fall back', async () => {
     vi.useFakeTimers({ now: new Date('2026-11-01T09:35:00Z') })
     const { range } = await loadIn('America/Los_Angeles')
