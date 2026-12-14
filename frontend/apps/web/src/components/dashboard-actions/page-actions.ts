@@ -8,7 +8,7 @@ import type {
 } from '@omnara/sdk'
 import * as z from 'zod'
 
-import { type CapturedPage, PageChanged, SnapshotChanged } from './page-view'
+import { ActionRefused, type CapturedPage, PageChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
 export const pointAtTool = 'dashboard_point_at'
@@ -18,8 +18,10 @@ const pointInput = z.object({ target: z.string().min(1), note: z.string().option
 
 const answerDeliveryMs = 500
 
-export type PageClick =
-  { outcome: 'clicked'; what: string; opened: string | null } | { outcome: 'refused'; why: string }
+export interface PageClick {
+  what: string
+  opened: string | null
+}
 
 export interface PagePointer {
   element: Element
@@ -34,7 +36,7 @@ export interface PageActionLimits {
   stillWaiting: () => Promise<boolean>
 }
 
-export interface Asker {
+interface Asker {
   actorID: string | undefined
   sent: (idempotencyKey: string | undefined) => boolean
 }
@@ -88,7 +90,7 @@ export interface PageActionHost {
   ) => Promise<boolean>
   read: (
     call: CustomToolCallRef,
-    limits: Pick<PageActionLimits, 'signal' | 'deadline'>,
+    signal: AbortSignal,
   ) => Promise<{ ready: boolean; leftMs: number | undefined }>
   click: (target: string, limits: PageActionLimits) => Promise<PageClick>
   point: (target: string, note: string | undefined, limits: PageActionLimits) => Promise<string>
@@ -141,8 +143,6 @@ export function createPageTools(host: PageActionHost) {
     if (!input.success)
       return { outcome: 'failed', text: 'Use the reference of a control from the latest outline.' }
     const done = await host.click(input.data.target, limits)
-    if (done.outcome === 'refused')
-      return { outcome: 'failed', text: done.why, includeOutline: true }
     const opened = done.opened == null ? '' : ` It opened ${done.opened}.`
     return { outcome: 'succeeded', text: `Clicked ${done.what}.${opened}`, includeOutline: true }
   }
@@ -194,7 +194,7 @@ export function createPageTools(host: PageActionHost) {
         },
         stillWaiting: async () => {
           const asked = Date.now()
-          const now = await host.read(call, within).catch(() => null)
+          const now = await host.read(call, within.signal).catch(() => null)
           if (now == null || !now.ready) return false
           return now.leftMs == null || asked + now.leftMs - answerDeliveryMs > Date.now()
         },
@@ -212,7 +212,7 @@ export function createPageTools(host: PageActionHost) {
           try {
             result = await carryOut(call, limits)
           } catch (error) {
-            if (!(error instanceof SnapshotChanged)) throw error
+            if (!(error instanceof ActionRefused)) throw error
             result = { outcome: 'failed', text: error.message, includeOutline: true }
           }
           const page = limits.page()

@@ -40,8 +40,7 @@ export function useAgentConfigEditor({
   const [session, setSession] = useState(() =>
     createBasicConfigSession(restored?.draft.originalSource ?? source, sourceFormat),
   )
-  const builderSession =
-    (canManage || saved !== undefined) && session.initialDraft != null ? session : null
+  const builderAvailable = (canManage || saved !== undefined) && session.initialDraft != null
   const restoredSource = restored?.draft.savedSource ?? restored?.draft.originalSource
   const restoreProblem =
     restoredSource !== undefined && restoredSource !== source
@@ -61,8 +60,8 @@ export function useAgentConfigEditor({
     setSession,
     form,
     source,
-    builderAvailable: builderSession != null,
-    initialMode: builderSession ? preferredMode : 'yaml',
+    builderAvailable,
+    initialMode: builderAvailable ? preferredMode : 'yaml',
   })
   const { mode, yaml } = controller
   const dirty = yaml !== source || form.dirty
@@ -79,7 +78,6 @@ export function useAgentConfigEditor({
   }, [dirty, onDirtyChange])
 
   return {
-    source,
     ...controller,
     problems,
     compatibility: restoreProblem
@@ -95,7 +93,7 @@ export function useAgentConfigEditor({
       : controller.compatibility,
     canManage,
     saved,
-    builderSession,
+    builderAvailable,
     form,
     dirty,
     suppressUnsavedChangesWarning,

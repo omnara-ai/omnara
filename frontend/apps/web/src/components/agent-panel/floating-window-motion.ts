@@ -1,7 +1,7 @@
 const duration = 180
 const handoff = 0.5
 
-function px(value: number) {
+export function px(value: number) {
   return `${String(value)}px`
 }
 
@@ -10,7 +10,7 @@ function placed(box: DOMRect, layout: DOMRect) {
   return `${offset} scale(${String(box.width / layout.width)}, ${String(box.height / layout.height)})`
 }
 
-function clamp(value: number, min: number, max: number) {
+export function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
 }
 

@@ -9,12 +9,11 @@ import {
   getCurrentOrgMembershipQueryKey,
   getCurrentUserOptions,
   getOrgOverviewQueryKey,
-  listAgentsQueryKey,
-  listOrgAgentsQueryKey,
 } from '@omnara/sdk/tanstack'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
+import { invalidateAgentLists } from './agents'
 import { useScopedMutation } from './scoped-mutation'
 
 function accessDenied(error: GetCurrentOrgMembershipError | null) {
@@ -98,10 +97,7 @@ export function useCreateAssistantAgent(orgID: string) {
       await cache.resetQueries({
         queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
       })
-      void cache.invalidateQueries({
-        queryKey: listAgentsQueryKey({ client, path: { orgID, projectID } }),
-      })
-      void cache.invalidateQueries({ queryKey: listOrgAgentsQueryKey({ client, path: { orgID } }) })
+      void invalidateAgentLists(cache, client, orgID, projectID)
       void cache.invalidateQueries({
         queryKey: getOrgOverviewQueryKey({ client, path: { orgID } }),
       })

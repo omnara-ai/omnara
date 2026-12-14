@@ -76,13 +76,9 @@ function isRendered(element: Element): boolean {
   )
 }
 
-function isVisible(element: Element): boolean {
+function hasBox(element: Element): boolean {
   const rect = element.getBoundingClientRect()
-  return (rect.width > 0 || rect.height > 0) && isRendered(element)
-}
-
-function isHiddenFromUser(element: Element): boolean {
-  return element.getAttribute('aria-hidden') === 'true' || element.hasAttribute('inert')
+  return rect.width > 0 || rect.height > 0
 }
 
 const typedContent =
@@ -195,16 +191,6 @@ function rowCells(row: Element): string {
     .join(' | ')
 }
 
-function isDropdown(element: Element): boolean {
-  return roleOf(element) === 'combobox' && !(element instanceof HTMLInputElement)
-}
-
-function controlName(element: Element): string {
-  return isDropdown(element)
-    ? clean(element.getAttribute('aria-label'), maxName) || labelText(element)
-    : accessibleName(element)
-}
-
 function isControl(element: Element): boolean {
   return isViewOnlyControl(element) || element.matches(interactive) || isLooseClickable(element)
 }
@@ -217,16 +203,19 @@ export function hitBelongsToControl(hit: Element, control: Element): boolean {
   return false
 }
 
-function controlLabel(element: Element): string {
+function controlLabel(element: Element, role: string, dropdown: boolean): string {
   if (element.tagName === 'TR') return `row "${clean(rowCells(element), 160)}" (clickable)`
-  const name = controlName(element)
-  const role = roleOf(element)
+  const name = dropdown
+    ? clean(element.getAttribute('aria-label'), maxName) || labelText(element)
+    : accessibleName(element)
   return name === '' ? role : `${role} "${name}"`
 }
 
 function describeControl(element: Element): string {
-  const parts = [controlLabel(element)]
-  if (isDropdown(element)) parts.push(`value="${clean(shownText(element), 60)}"`)
+  const role = roleOf(element)
+  const dropdown = role === 'combobox' && !(element instanceof HTMLInputElement)
+  const parts = [controlLabel(element, role, dropdown)]
+  if (dropdown) parts.push(`value="${clean(shownText(element), 60)}"`)
   if (element instanceof HTMLSelectElement) {
     parts.push(`selected="${clean(element.selectedOptions[0]?.label, 40)}"`)
   }
@@ -280,6 +269,10 @@ export function describeOnPage(element: Element): string {
   if (element.tagName === 'TR') return describeRow(element)
   if (element.matches(heading)) return describeHeading(element)
   if (element.matches(landmark)) return describeLandmark(element, ariaName(element))
+  return describeText(element)
+}
+
+function describeText(element: Element) {
   if (element.matches(graphic)) {
     const name = ariaName(element) || clean(element.getAttribute('alt'), maxName)
     return name === '' ? '' : `image: ${name}`
@@ -311,7 +304,7 @@ export function pageRoot(): Element {
 }
 
 function isShown(element: Element): boolean {
-  return element.closest(excluded) == null && isVisible(element)
+  return element.closest(excluded) == null && hasBox(element) && isRendered(element)
 }
 
 export function isOnPage(element: Element, root = pageRoot()): boolean {
@@ -409,11 +402,11 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
     add(
       text,
       element,
-      isVisible(element) ? { element, clickable: false, offScreen: false } : undefined,
+      hasBox(element) ? { element, clickable: false, offScreen: false } : undefined,
     )
   }
   function addControl(element: Element) {
-    if (!isVisible(element) || skip?.(element)) return
+    if (!hasBox(element) || skip?.(element)) return
     controls++
     if (controls > maxControls) return
     add(describeControl(element), element, {
@@ -449,11 +442,11 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
   function walk(node: Element, text: 'unwritten' | 'written') {
     for (const child of node.children) {
       if (room < 0) return
-      if (skippedTags.has(child.tagName) || child.matches(notPage) || child.matches(secret)) {
+      if (skippedTags.has(child.tagName) || child.matches(excluded)) {
         continue
       }
       if (child instanceof SVGElement && !child.matches('svg[role="img"]')) continue
-      if (!isRendered(child) || isHiddenFromUser(child)) continue
+      if (!isRendered(child)) continue
       if (child.matches(interactive)) {
         addControl(child)
       } else if (isLooseClickable(child)) {
@@ -481,7 +474,7 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
         hasOwnText(child)
       ) {
         if (!skip?.(child)) {
-          const description = describeOnPage(child)
+          const description = describeText(child)
           if (description && (child.matches(notice) || ++textLines <= maxTextLines))
             addPointable(child, description)
         }
@@ -514,5 +507,5 @@ export function readPage(root: Element, skip?: (element: Element, area?: Area) =
 }
 
 export function actionRegion(element: Element) {
-  return guidanceScope(element) ?? element.closest(landmark) ?? element.parentElement
+  return element.closest(landmark) ?? element.parentElement
 }

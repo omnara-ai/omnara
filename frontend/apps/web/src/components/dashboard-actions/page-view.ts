@@ -18,7 +18,7 @@ import {
 
 export class PageChanged extends Error {}
 
-export class SnapshotChanged extends Error {
+export class ActionRefused extends Error {
   constructor(why = 'The target changed. Choose a fresh reference from the outline below.') {
     super(why)
   }
@@ -84,16 +84,17 @@ function publish() {
   const byRef = new Map<string, Target>()
   const full = readPage(root)
   const whole = captureContext(root, full)
-  const fullControls = new Set(
-    full.lines.flatMap(({ target }) => (target?.clickable ? [target.element] : [])),
-  )
-  const viewport = full.truncated ? outsideViewportWhenFirstRead() : undefined
+  const fullControls = full.truncated
+    ? new Set(full.lines.flatMap(({ target }) => (target?.clickable ? [target.element] : [])))
+    : null
+  const viewport = fullControls ? outsideViewportWhenFirstRead() : undefined
   const shown = viewport ? readPage(root, viewport) : full
   const page = viewport ? [whole, captureContext(root, shown, viewport)] : [whole]
   const regions = new WeakMap<Element, { unchanged: PageContext; complete: boolean }>()
-  function checksFor(element: Element, form: HTMLFormElement | null) {
+  function checksFor(element: Element, form: HTMLFormElement | null, scope?: Element) {
     if (form != null && !root.contains(form)) return { unchanged: page, pressable: false }
-    const owner = full.truncated ? (form ?? guidanceScope(element)) : null
+    if (fullControls == null) return { unchanged: page, pressable: true }
+    const owner = form ?? scope
     const region = owner ?? (fullControls.has(element) ? null : actionRegion(element))
     const independent = owner == null || isNativeChoice(element)
     if (region == null || region === root) return { unchanged: page, pressable: independent }
@@ -121,7 +122,8 @@ function publish() {
       clickable,
       href: hrefOf(element),
       row: rowContext(element),
-      checks: clickable && !isViewOnlyControl(element) ? checksFor(element, form) : undefined,
+      checks:
+        clickable && !isViewOnlyControl(element) ? checksFor(element, form, scope) : undefined,
     })
     return line
   })
@@ -160,21 +162,21 @@ export function capturePage(location: () => string) {
       const wanted = request.trim()
       const ref = /^e\d+$/.test(wanted) ? wanted : /\[(e\d+)\]$/.exec(wanted)?.[1]
       if (ref == null)
-        throw new SnapshotChanged('Copy the target’s reference from the outline below.')
+        throw new ActionRefused('Copy the target’s reference from the outline below.')
       const target = view.byRef.get(ref)
-      if (target == null) throw new SnapshotChanged()
+      if (target == null) throw new ActionRefused()
       if (![ref, `[${ref}]`, target.line].includes(wanted)) {
-        throw new SnapshotChanged('Copy the whole line exactly, or use the reference alone.')
+        throw new ActionRefused('Copy the whole line exactly, or use the reference alone.')
       }
       if (how === 'click' && !target.clickable) {
-        throw new SnapshotChanged(
+        throw new ActionRefused(
           'This item can be highlighted. Choose a control from the outline below to click.',
         )
       }
       const element = target.element.deref()
       const root = pageRoot()
       if (!element || root !== view.root.deref() || !isOnPage(element, root)) {
-        throw new SnapshotChanged()
+        throw new ActionRefused()
       }
       const viewOnly = isViewOnlyControl(element)
       if (
@@ -184,23 +186,23 @@ export function capturePage(location: () => string) {
           (target.form ? target.form.deref() : null) !== submittedForm(element)) ||
         (!viewOnly && rowContext(element) !== target.row)
       ) {
-        throw new SnapshotChanged()
+        throw new ActionRefused()
       }
       const scope = guidanceScope(element)
       if (!viewOnly && (target.scope ? target.scope.deref() : null) !== scope) {
-        throw new SnapshotChanged()
+        throw new ActionRefused()
       }
       const pointingInForm = how === 'point' && target.clickable && scope != null
       if (!viewOnly && (how === 'click' || pointingInForm)) {
-        if (target.checks == null) throw new SnapshotChanged()
+        if (target.checks == null) throw new ActionRefused()
         if (how === 'click' && !target.checks.pressable) {
-          throw new SnapshotChanged(
+          throw new ActionRefused(
             'This form could not be checked in full before pressing. Point to the control and ask the user to press it.',
           )
         }
         const checkedScope = pointingInForm ? scope : undefined
         if (!target.checks.unchanged.every((unchanged) => unchanged(checkedScope))) {
-          throw new SnapshotChanged(
+          throw new ActionRefused(
             pointingInForm
               ? 'The form changed. Check the current selection before guiding the user.'
               : 'The surrounding page changed. Choose the control again below. If the page keeps changing, point to it for the user.',

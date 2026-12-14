@@ -25,7 +25,7 @@ export interface AssistantLaunch {
   send: Ask | null
   panelShown: boolean
   promptVisible: boolean
-  setOverviewLauncher: (form: HTMLFormElement | null) => void
+  overviewLauncher: RefObject<HTMLFormElement | null>
   creating: boolean
   activeSetupRef: RefObject<SetupOrigin | null>
   setup: ReactNode

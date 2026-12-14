@@ -21,10 +21,10 @@ afterEach(() => {
 it('isolates two composers, clears scoped drags, and preserves accepted drops with the global guard', () => {
   const mainDrop = vi.fn()
   const panelDrop = vi.fn()
-  function Targets() {
+  function Targets({ enabled = true }: { enabled?: boolean }) {
     const scope = useRef<HTMLDivElement>(null)
     const mainDragging = useFileDrop(true, mainDrop)
-    const panelDragging = useFileDrop(true, panelDrop, scope)
+    const panelDragging = useFileDrop(enabled, panelDrop, scope)
     return (
       <>
         <div id="main-drop" data-dragging={mainDragging} />
@@ -67,7 +67,14 @@ it('isolates two composers, clears scoped drags, and preserves accepted drops wi
   dispatch('panel-drop', 'drop')
   expect(panelDrop).toHaveBeenCalledTimes(1)
   expect(mainDrop).toHaveBeenCalledTimes(1)
+  dispatch('panel-drop', 'dragover')
+  act(() => {
+    dom.root.render(<Targets enabled={false} />)
+  })
   dispatch('panel-header', 'drop')
+  act(() => {
+    dom.root.render(<Targets />)
+  })
   expect(mainDrop).toHaveBeenCalledTimes(1)
   expect(panelDrop).toHaveBeenCalledTimes(1)
   expect(dom.container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('false')

@@ -2,7 +2,6 @@ import { type OmnaraUIMessage, useOmnaraClient } from '@omnara/react'
 import { getActorOptions } from '@omnara/sdk/tanstack'
 import { useQuery } from '@tanstack/react-query'
 import { Streamdown } from 'streamdown'
-import * as z from 'zod'
 
 import { AgentArtifactCard } from '@/components/agents/AgentArtifactCard'
 import {
@@ -53,10 +52,7 @@ function ActorLabel({
   )
 }
 
-const zMessageLink = z.object({
-  href: z.string().optional().catch(undefined),
-  title: z.string().optional().catch(undefined),
-})
+const markdownComponents = { a: MessageLink }
 
 function AssistantMarkdown({ children }: { children: string }) {
   return (
@@ -64,11 +60,7 @@ function AssistantMarkdown({ children }: { children: string }) {
       className="type-body-small leading-prose max-w-3xl py-0.5 text-pretty"
       codeBlockMaxHeight={0}
       tableMaxHeight={0}
-      components={{
-        a: ({ children: linkChildren, ...props }) => (
-          <MessageLink {...zMessageLink.parse(props)}>{linkChildren}</MessageLink>
-        ),
-      }}
+      components={markdownComponents}
     >
       {children}
     </Streamdown>

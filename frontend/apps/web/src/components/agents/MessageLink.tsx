@@ -1,7 +1,7 @@
 import { useRouter } from '@tanstack/react-router'
 import type { MouseEvent, ReactNode } from 'react'
 
-import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
+import { isDashboardPage } from '@/lib/dashboard-page'
 
 export function MessageLink({
   href,
@@ -10,11 +10,9 @@ export function MessageLink({
 }: {
   href?: string
   title?: string
-  children: ReactNode
+  children?: ReactNode
 }) {
-  // SAFETY: without a RouterProvider (tests, embeds) the hook returns undefined at runtime,
-  // which its declared type omits.
-  const router = useRouter({ warn: false }) as PageRouter | undefined
+  const router = useRouter({ warn: false })
   const page = isDashboardPage(router, href)
 
   if (href === 'streamdown:incomplete-link') return children
@@ -23,7 +21,7 @@ export function MessageLink({
       return
     }
     event.preventDefault()
-    if (href != null) router?.history.push(href)
+    if (href != null) router.history.push(href)
   }
   return (
     <a

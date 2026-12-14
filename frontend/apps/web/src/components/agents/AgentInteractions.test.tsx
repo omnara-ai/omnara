@@ -1,12 +1,12 @@
 /** @vitest-environment happy-dom */
 
-import { OmnaraClientProvider } from '@omnara/react'
+import { OmnaraClientProvider, useAgentInteractions } from '@omnara/react'
 import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 
-import { capturePage, SnapshotChanged } from '@/components/dashboard-actions/page-view'
+import { ActionRefused, capturePage } from '@/components/dashboard-actions/page-view'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
@@ -17,6 +17,13 @@ import { AgentInteractions } from './AgentInteractions'
 const orgId = fakeId('org')
 const projectId = fakeId('proj')
 const agentId = fakeId('agt')
+const scope = { orgID: orgId, projectID: projectId, agentID: agentId }
+
+function Requests() {
+  const query = useAgentInteractions(orgId, projectId, agentId)
+  return <AgentInteractions scope={scope} query={query} canOperate />
+}
+
 const interaction = {
   id: fakeId('int'),
   org_id: orgId,
@@ -66,7 +73,7 @@ async function render(record: AgentInteraction = interaction) {
     dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
-          <AgentInteractions orgID={orgId} projectID={projectId} agentID={agentId} canOperate />
+          <Requests />
         </QueryClientProvider>
       </OmnaraClientProvider>,
     )
@@ -135,7 +142,7 @@ it('withdraws a point at Submit when the selected answer changes', async ({ onTe
     button('East').click()
   })
   expect(button('Submit').disabled).toBe(false)
-  expect(() => page.resolve(submit, 'point')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(submit, 'point')).toThrow(ActionRefused)
   expect(button('East').getAttribute('aria-pressed')).toBe('true')
   expect(api.requestsTo('POST', resolvePath)).toHaveLength(0)
   act(() => {

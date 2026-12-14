@@ -71,7 +71,7 @@ export function AssistantPromptBar() {
 }
 
 function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean }) {
-  const { access, open, prepare, send, setOverviewLauncher } = launch
+  const { access, open, prepare, send, overviewLauncher } = launch
   const disabledReason =
     access === 'archived'
       ? 'This assistant is archived'
@@ -85,7 +85,7 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
   return (
     <>
       <form
-        ref={setOverviewLauncher}
+        ref={overviewLauncher}
         className={cn(
           'bg-card text-card-foreground ring-ring/55 rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2',
           !welcome &&

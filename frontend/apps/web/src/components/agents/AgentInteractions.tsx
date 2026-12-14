@@ -1,4 +1,8 @@
-import { useAgentInteractions, useResolveAgentInteraction } from '@omnara/react'
+import {
+  type AgentChatScope,
+  type useAgentInteractions,
+  useResolveAgentInteraction,
+} from '@omnara/react'
 import type {
   AgentInteraction,
   InteractionAnswer,
@@ -16,10 +20,7 @@ import { isImeComposing } from '@/lib/ime-composition'
 import { errorMessage } from '@/lib/submit-status'
 import { cn } from '@/lib/utils'
 
-type Resolve = (
-  interaction: AgentInteraction,
-  body: ResolveAgentInteractionRequest,
-) => Promise<void>
+type Resolve = (interaction: AgentInteraction, body: ResolveAgentInteractionRequest) => void
 
 function selectedOptions(
   options: InteractionFormOption[],
@@ -52,8 +53,7 @@ function PermissionActions({
   pending: boolean
   canOperate: boolean
 }) {
-  const [reason, setReason] = useState('')
-  const [reasonOpen, setReasonOpen] = useState(false)
+  const [reason, setReason] = useState<string>()
   const [chosen, setChosen] = useState<number | null>(null)
   const options = interaction.request.questions[0]?.options ?? []
   const reasonIndex = options.findIndex((option) => option.allows_text === true)
@@ -61,16 +61,16 @@ function PermissionActions({
   const disabled = !canOperate || pending
 
   function answer(optionIndex: number) {
-    const text = reason.trim()
+    const text = reason?.trim()
     const selection: InteractionAnswer = { option_indices: [optionIndex] }
-    if (optionIndex === reasonIndex && text !== '') selection.text = text
+    if (optionIndex === reasonIndex && text) selection.text = text
     setChosen(optionIndex)
-    void resolve(interaction, { answers: [selection] }).catch(() => undefined)
+    resolve(interaction, { answers: [selection] })
   }
 
   return (
     <div className="grid min-w-0 gap-2">
-      {reasonOpen && reasonIndex !== -1 && (
+      {reason != null && reasonIndex !== -1 && (
         <>
           <Label htmlFor={reasonId} className="sr-only">
             Reason for denying (optional)
@@ -95,13 +95,13 @@ function PermissionActions({
         </>
       )}
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-        {reasonIndex !== -1 && !reasonOpen && (
+        {reasonIndex !== -1 && reason == null && (
           <button
             type="button"
             className="text-muted-foreground hover:text-foreground mr-auto text-xs underline-offset-2 hover:underline disabled:opacity-50"
             disabled={disabled}
             onClick={() => {
-              setReasonOpen(true)
+              setReason('')
             }}
           >
             Add a reason
@@ -175,9 +175,7 @@ function InteractionFormCard({
       }
       answers.push(answer)
     }
-    void resolve(interaction, {
-      answers,
-    }).catch(() => undefined)
+    resolve(interaction, { answers })
   }
 
   return (
@@ -325,25 +323,22 @@ function InteractionFormCard({
 }
 
 export function AgentInteractions({
-  orgID,
-  projectID,
-  agentID,
+  scope,
+  query,
   canOperate,
 }: {
-  orgID: string
-  projectID: string
-  agentID: string
+  scope: AgentChatScope
+  query: ReturnType<typeof useAgentInteractions>
   canOperate: boolean
 }) {
-  const interactionsQuery = useAgentInteractions(orgID, projectID, agentID)
+  const { orgID, projectID, agentID } = scope
   const resolveInteraction = useResolveAgentInteraction(orgID, projectID, agentID)
-  const interactions = interactionsQuery.data?.data ?? []
-  const loadError =
-    interactionsQuery.error != null ? errorMessage(interactionsQuery.error, 'Unknown error') : null
+  const interactions = query.data?.data ?? []
+  const loadError = query.error != null ? errorMessage(query.error, 'Unknown error') : null
   const error = resolveInteraction.error
   const pending = resolveInteraction.isPending
-  const onResolve: Resolve = async (interaction, body) => {
-    await resolveInteraction.mutateAsync({
+  const onResolve: Resolve = (interaction, body) => {
+    resolveInteraction.mutate({
       interactionID: interaction.id,
       body,
       targetAgentID: interaction.agent_id,

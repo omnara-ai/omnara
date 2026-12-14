@@ -5,7 +5,7 @@ import { z } from 'zod'
 
 import { readSession, writeSession } from '@/lib/storage'
 
-import { FloatingWindowMotion } from './floating-window-motion'
+import { clamp, FloatingWindowMotion, px } from './floating-window-motion'
 
 const inset = 12
 const arrowSteps = new Map<string, [number, number]>([
@@ -35,10 +35,6 @@ interface Anchor {
 type Edges = 'n' | 'e' | 's' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
 const initial: Layout = { position: null, size: null }
 
-function px(value: number) {
-  return `${String(value)}px`
-}
-
 function load(key: string): SavedWindow {
   try {
     return savedWindow.parse(JSON.parse(readSession(key) ?? ''))
@@ -51,10 +47,6 @@ function anchorOf(launcher: HTMLElement): Anchor {
   const { right, top } = launcher.getBoundingClientRect()
   const gap = parseFloat(getComputedStyle(launcher.parentElement ?? launcher).rowGap)
   return { right, bottom: top - gap }
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max)
 }
 
 function still() {
@@ -156,7 +148,7 @@ export function useFloatingWindow(
   const invoker = useRef<HTMLElement>(null)
   const activeSetupRef = useRef<SetupOrigin>(null)
   const openingFromSetup = useRef<SetupOrigin>(null)
-  const [expandedLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
+  const overviewLauncher = useRef<HTMLFormElement>(null)
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
   const latest = useRef(saved)
@@ -187,11 +179,11 @@ export function useFloatingWindow(
       router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
         if (!hrefChanged) return
         activeSetupRef.current = null
-        const origin = previousHome.current === 'bar' ? expandedLauncher : launcher.current
+        const origin = previousHome.current === 'bar' ? overviewLauncher.current : launcher.current
         departure.current =
           latest.current.open || motion.morphing ? null : (origin?.getBoundingClientRect() ?? null)
       }),
-    [router, expandedLauncher, motion],
+    [router, motion],
   )
 
   useLayoutEffect(() => {
@@ -221,15 +213,15 @@ export function useFloatingWindow(
     if (
       !saved.open &&
       !landing &&
-      expandedLauncher != null &&
+      overviewLauncher.current != null &&
       launcher.current != null &&
       !still()
     ) {
-      motion.morph(expandedLauncher, launcher.current, home === 'bar', {
+      motion.morph(overviewLauncher.current, launcher.current, home === 'bar', {
         origin: departure.current,
       })
     }
-  }, [home, hidden, landing, motion, expandedLauncher, saved.open, created, router])
+  }, [home, hidden, landing, motion, saved.open, created, router])
 
   useLayoutEffect(() => {
     const setup = openingFromSetup.current
@@ -303,7 +295,7 @@ export function useFloatingWindow(
   function setOpen(open: boolean, done?: () => void) {
     if (open === latest.current.open) return
     const element = target.current
-    const anchor = home === 'bar' ? expandedLauncher : launcher.current
+    const anchor = home === 'bar' ? overviewLauncher.current : launcher.current
     const animate = element != null && anchor != null && !still()
     flushSync(() => {
       setLanding(!open && animate)
@@ -331,8 +323,8 @@ export function useFloatingWindow(
     if (focused !== document.body && !target.current?.contains(focused)) return
     const returnTo = [
       invoker.current,
-      expandedLauncher?.querySelector('input'),
-      expandedLauncher?.querySelector<HTMLButtonElement>('button[type="button"]'),
+      overviewLauncher.current?.querySelector('input'),
+      overviewLauncher.current?.querySelector<HTMLButtonElement>('button[type="button"]'),
       launcher.current,
     ].find((element) => element?.isConnected && element.closest('[inert], :disabled') == null)
     returnTo?.focus()
@@ -341,7 +333,7 @@ export function useFloatingWindow(
   return {
     dialog: target,
     launcher,
-    setOverviewLauncher,
+    overviewLauncher,
     activeSetupRef,
     inline: hidden,
     promptVisible: home === 'bar' && !shown,

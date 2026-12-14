@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SecretText } from '@/components/ui/secret-text'
 
-import { capturePage, SnapshotChanged } from './page-view'
+import { ActionRefused, capturePage } from './page-view'
 
 beforeEach(() => {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
@@ -132,10 +132,10 @@ it.each([
   expect(page.resolve(inspect, 'click')).toBe(document.querySelector('tr:last-child button'))
   const firstCell = document.querySelector('tr:first-child td')
   firstCell?.replaceChildren('Different first task')
-  expect(() => page.resolve(inspect, 'click')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(inspect, 'click')).toThrow(ActionRefused)
   firstCell?.replaceChildren('Task 1')
   document.querySelector('tr:last-child td')?.replaceChildren('Different task')
-  expect(() => page.resolve(inspect, 'click')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(inspect, 'click')).toThrow(ActionRefused)
 })
 
 it('points to a sidebar label and its empty state independently of a similarly named link', () => {
@@ -150,9 +150,9 @@ it('points to a sidebar label and its empty state independently of a similarly n
   if (!label || !empty || !message) throw new Error('Missing sidebar text')
   expect(page.resolve(label, 'point')).toBe(document.querySelector('aside div'))
   expect(page.resolve(empty, 'point')).toBe(message)
-  expect(() => page.resolve(label, 'click')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(label, 'click')).toThrow(ActionRefused)
   message.textContent = 'Loading machines'
-  expect(() => page.resolve(empty, 'point')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(empty, 'point')).toThrow(ActionRefused)
 })
 
 it('withdraws a point at a row action when its record label changes', () => {
@@ -163,7 +163,7 @@ it('withdraws a point at a row action when its record label changes', () => {
   const name = document.querySelector('td')
   if (!action || !name) throw new Error('Missing row action')
   name.textContent = 'Beta'
-  expect(() => page.resolve(action, 'point')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(action, 'point')).toThrow(ActionRefused)
 })
 
 function longPage(html: string) {
@@ -207,7 +207,7 @@ it('submits a complete short form on a long page only until a value changes', ()
   const choice = document.querySelector<HTMLInputElement>('#short input')
   if (!choice) throw new Error('Missing choice')
   choice.checked = true
-  expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(save, 'click')).toThrow(ActionRefused)
 })
 
 it('keeps two input captures independent when one publishes a new outline', () => {
@@ -223,13 +223,13 @@ it('keeps two input captures independent when one publishes a new outline', () =
   const b = buttonRef(second.outline)
   const button = document.querySelector('button')
   expect(first.resolve(a, 'click')).toBe(button)
-  expect(() => first.resolve('button "Delete" [' + a + ']', 'click')).toThrow(SnapshotChanged)
-  expect(() => first.resolve(b, 'click')).toThrow(SnapshotChanged)
+  expect(() => first.resolve('button "Delete" [' + a + ']', 'click')).toThrow(ActionRefused)
+  expect(() => first.resolve(b, 'click')).toThrow(ActionRefused)
   const refreshed = buttonRef(first.refresh())
-  expect(() => first.resolve(a, 'point')).toThrow(SnapshotChanged)
+  expect(() => first.resolve(a, 'point')).toThrow(ActionRefused)
   expect(first.resolve(refreshed, 'click')).toBe(button)
   expect(second.resolve(b, 'click')).toBe(button)
-  expect(() => second.resolve(refreshed, 'click')).toThrow(SnapshotChanged)
+  expect(() => second.resolve(refreshed, 'click')).toThrow(ActionRefused)
 })
 
 it('keeps the visible sidebar and latest messages addressable on a long scrolled conversation', () => {
@@ -261,5 +261,5 @@ it('keeps the visible sidebar and latest messages addressable on a long scrolled
   const prior = document.querySelector('#prior')
   if (!prior) throw new Error('Missing original context')
   prior.textContent = 'Changed settings'
-  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(add, 'click')).toThrow(ActionRefused)
 })

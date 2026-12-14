@@ -15,7 +15,7 @@ function setup() {
     ours: vi.fn<PageActionHost['ours']>(() => Promise.resolve(true)),
     read: vi.fn<PageActionHost['read']>(() => Promise.resolve({ ready: true, leftMs: 4000 })),
     click: vi.fn<PageActionHost['click']>(() =>
-      Promise.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: '/models' }),
+      Promise.resolve({ what: 'link "Models" [e1]', opened: '/models' }),
     ),
     point: vi.fn<PageActionHost['point']>(() => Promise.resolve('button "New provider"')),
     page: () => captured,
@@ -62,7 +62,7 @@ it('reports a press to the server even if the browser resumes after its deadline
     host.click.mockImplementation((_target, limits) => {
       limits.pressed('Create')
       vi.setSystemTime(Date.now() + 6000)
-      return Promise.resolve({ outcome: 'clicked', what: 'Create', opened: null })
+      return Promise.resolve({ what: 'Create', opened: null })
     })
     const result = await click('e4').result
     expect(result?.outcome).toBe('succeeded')
@@ -80,7 +80,7 @@ it('leaves a call alone when the user looked away while it waited its turn', asy
   const second = click('e3', 'tcl_2')
   await idle()
   attention.abort()
-  clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
+  clicking.resolve({ what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toEqual({ outcome: 'deferred' })
   await expect(second.result).resolves.toEqual({ outcome: 'deferred' })
   expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
@@ -114,7 +114,7 @@ it('never carries out a call that was called off while it waited for the one bef
   const called = expect(second.result).rejects.toThrow('called off')
   await idle()
   second.cancel.abort(new Error('called off'))
-  clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
+  clicking.resolve({ what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
   await called
   expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())

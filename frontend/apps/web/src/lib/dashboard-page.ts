@@ -1,8 +1,6 @@
-export interface PageRouter {
-  getMatchedRoutes: (pathname: string) => readonly [unknown, unknown, unknown]
-  history: { location: { href: string; pathname: string }; push: (href: string) => void }
-  state: { isLoading: boolean }
-}
+import type { AnyRoute, Router } from '@tanstack/react-router'
+
+export type PageRouter = Pick<Router<AnyRoute>, 'getMatchedRoutes' | 'history' | 'state'>
 
 const viewOnlyControls = new WeakSet<Element>()
 

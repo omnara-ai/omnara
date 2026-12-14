@@ -9,6 +9,7 @@ export function useFileDrop(
 ): boolean {
   const [dragging, setDragging] = useState(false)
   const dropFiles = useEffectEvent(onFiles)
+  if (dragging && !acceptsFiles) setDragging(false)
 
   useEffect(() => {
     if (!acceptsFiles) return

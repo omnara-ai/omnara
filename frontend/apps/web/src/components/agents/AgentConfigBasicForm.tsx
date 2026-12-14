@@ -45,6 +45,7 @@ export function AgentConfigBasicForm({
   advanced?: ReactNode
 }) {
   const toolCatalog = useToolCatalog()
+  const presetReadOnly = form.locked || omnaraManaged
 
   return (
     <FieldGroup className="gap-5">
@@ -59,7 +60,7 @@ export function AgentConfigBasicForm({
             value={form.instruction}
             placeholder="You are a research assistant. When given a topic, gather sources and produce a short summary with citations."
             className="max-h-96 min-h-20 resize-y"
-            readOnly={form.locked || omnaraManaged}
+            readOnly={presetReadOnly}
             onChange={(event) => {
               form.setInstruction(event.target.value)
             }}
@@ -88,7 +89,7 @@ export function AgentConfigBasicForm({
               catalog={toolCatalog.data}
               form={form}
               configurationDirty={configurationDirty}
-              readOnly={omnaraManaged}
+              readOnly={presetReadOnly}
             />
           )}
           <fieldset disabled={form.locked} className="flex min-w-0 flex-col gap-3 empty:hidden">

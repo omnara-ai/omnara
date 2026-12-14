@@ -13,13 +13,12 @@ import { act, type ReactNode } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 
 import { MessageLink } from '@/components/agents/MessageLink'
-import { NavigationLink } from '@/components/ui/navigation-link'
-import type { PageRouter } from '@/lib/dashboard-page'
+import { type PageRouter, registerViewOnlyControl } from '@/lib/dashboard-page'
 import { setupTestRoot } from '@/test/react-act'
 
 import { cursorID } from './assistant-cursor'
 import { clickTool, createPageTools, pointAtTool } from './page-actions'
-import { capturePage, SnapshotChanged } from './page-view'
+import { ActionRefused, capturePage } from './page-view'
 import { giveElementsALayout } from './test-layout'
 import { pageActionHost, type Surroundings } from './usePageActions'
 
@@ -121,8 +120,12 @@ it('routes dashboard links from chat locally and opens outside links separately'
 it('selects the right duplicate link even as the log grows', async () => {
   const { router, capture } = await renderDashboard(() => (
     <>
-      <NavigationLink to="/">Review</NavigationLink>
-      <NavigationLink to="/models">Review</NavigationLink>
+      <Link ref={registerViewOnlyControl} to="/">
+        Review
+      </Link>
+      <Link ref={registerViewOnlyControl} to="/models">
+        Review
+      </Link>
     </>
   ))
   const { call, point, outline } = capture()
@@ -140,11 +143,15 @@ it('selects the right duplicate link even as the log grows', async () => {
 })
 
 it('rejects a stale navigation target even when the label stays the same', async () => {
-  await renderDashboard(() => <NavigationLink to="/models">Models</NavigationLink>)
+  await renderDashboard(() => (
+    <Link ref={registerViewOnlyControl} to="/models">
+      Models
+    </Link>
+  ))
   const page = capturePage(() => '/')
   const target = targetLine(page.outline, 'Models')
   dom.container.querySelector('a')?.setAttribute('href', '/members')
-  expect(() => page.resolve(target, 'click')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(target, 'click')).toThrow(ActionRefused)
 })
 
 it.each(['ready', 'changed', 'covered', 'unconfirmed', 'expired', 'navigated'] as const)(

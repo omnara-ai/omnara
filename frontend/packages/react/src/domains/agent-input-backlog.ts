@@ -15,14 +15,9 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tansta
 
 import { useOmnaraClient } from '../omnara-client'
 import { isHiddenContentBlock } from './agent-chat-messages'
+import type { AgentChatScope } from './agent-chat-types'
 
 const backlogQuery = { limit: 100 } as const
-
-interface AgentInputBacklogScope {
-  orgID: string
-  projectID: string
-  agentID: string
-}
 
 export type AgentInputBacklogItem =
   AgentInput | { id: string; delivery_mode: 'optimistic'; text: string; attachmentCount: number }
@@ -122,14 +117,14 @@ export function agentInputBacklogControls(
   }
 }
 
-export function agentInputBacklogQueryKey(client: OmnaraClient, path: AgentInputBacklogScope) {
+export function agentInputBacklogQueryKey(client: OmnaraClient, path: AgentChatScope) {
   return listQueuedBacklogInputsQueryKey({ path, query: backlogQuery, client })
 }
 
 export function cacheAgentInputBacklog(
   queryClient: QueryClient,
   client: OmnaraClient,
-  path: AgentInputBacklogScope,
+  path: AgentChatScope,
   input: AgentInput,
 ): void {
   if (input.state !== 'received') return
@@ -182,7 +177,7 @@ export function optimisticBacklogUpdate<Variables>(
 
 const scheduledInputRefetchIntervalMs = 30_000
 
-export function useAgentInputBacklog(path: AgentInputBacklogScope) {
+export function useAgentInputBacklog(path: AgentChatScope) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
   const queryKey = agentInputBacklogQueryKey(client, path)
@@ -260,7 +255,7 @@ const schedulingToolNames = new Set(['create_scheduled_message', 'delete_schedul
 export function invalidateBacklogOnEvent(
   queryClient: QueryClient,
   client: OmnaraClient,
-  scope: AgentInputBacklogScope,
+  scope: AgentChatScope,
   event: AgentEvent,
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
 ): void {

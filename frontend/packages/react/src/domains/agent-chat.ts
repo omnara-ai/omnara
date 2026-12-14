@@ -479,19 +479,26 @@ export function useAgentChat(
     session.confirmBacklogInputs(authoritativeBacklogInputs)
   }, [authoritativeBacklogInputs, session])
   const hasOlderEvents = history.status !== 'success' || history.hasNextPage
-  const data = useMemo(
-    () => ({
-      ...sessionData,
-      events: [
-        ...(history.data?.events ?? []),
-        ...eventsAfterSequence(sessionData.events, newestLoadedSequence),
-      ],
-      backlogInputs: authoritativeBacklogInputs,
-      hasOlderEvents,
-    }),
-    [authoritativeBacklogInputs, history.data, hasOlderEvents, newestLoadedSequence, sessionData],
+  const events = useMemo(
+    () => [
+      ...(history.data?.pages
+        .slice()
+        .reverse()
+        .flatMap((page) => page.data) ?? []),
+      ...eventsAfterSequence(sessionData.events, newestLoadedSequence),
+    ],
+    [history.data, newestLoadedSequence, sessionData.events],
   )
-  const projected = useMemo(() => projectAgentChat(data), [data])
+  const projected = useMemo(
+    () =>
+      projectAgentChat({
+        ...sessionData,
+        events,
+        backlogInputs: authoritativeBacklogInputs,
+        hasOlderEvents,
+      }),
+    [sessionData, events, authoritativeBacklogInputs, hasOlderEvents],
+  )
   const inputPlacement =
     projected.isWorking ||
     projected.backlogInputs.some((input) => !isScheduledBacklogInput(input)) ||
@@ -500,12 +507,12 @@ export function useAgentChat(
       : 'conversation'
 
   return {
-    events: data.events,
+    events,
     messages: projected.messages,
     status: projected.status,
     isWorking: projected.isWorking,
-    error: data.error,
-    streamError: data.streamError,
+    error: sessionData.error,
+    streamError: sessionData.streamError,
     historyStatus: history.status,
     historyError: history.error,
     retryHistory: () => void history.refetch(),
@@ -516,7 +523,7 @@ export function useAgentChat(
     sendMessage: (message) => session.sendMessage(message, inputPlacement, getContext),
     subscribeToolCallUpdates: session.toolCallUpdates.subscribe,
     sentInput: session.sentInput,
-    localTurnInputKey: () => session.localTurnInputKey(data.events, projected.isWorking),
+    localTurnInputKey: () => session.localTurnInputKey(events, projected.isWorking),
     inputBacklog: agentInputBacklogControls(
       inputBacklog,
       projected.backlogInputs,

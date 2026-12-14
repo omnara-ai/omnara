@@ -1,24 +1,24 @@
 import {
   useAgentChat,
   useAgentConfig,
-  useAgentInteractions,
   useCancelAgent,
   useCurrentActorId,
   useMe,
 } from '@omnara/react'
 import type { MemberAssistant } from '@omnara/sdk'
+import { useParams, useRouterState } from '@tanstack/react-router'
 import { type Ref, type RefObject, useImperativeHandle, useRef, useState } from 'react'
 
-import { AgentComposer, type Ask } from '@/components/agents/AgentComposer'
+import type { Ask } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
-import { AgentInputQueue } from '@/components/agents/AgentInputQueue'
-import { AgentInteractions } from '@/components/agents/AgentInteractions'
-import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
+import { AgentDock } from '@/components/agents/AgentDock'
 import { webChatContext } from '@/components/agents/chat-context'
 import { Button } from '@/components/ui/button'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
+import { useActiveOrg } from '@/lib/use-active-org'
 
 import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
+import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
 import { useAssistantDrafts } from './assistant-drafts'
@@ -29,40 +29,51 @@ export function AgentPanelChat({
   onAsk,
   onSent,
   open,
-  orgID,
+  assistantOrgID,
   assistant,
   details,
-  getContext,
   onCloseRef,
   composerRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
   onSent: () => void
   open: boolean
-  orgID: string
+  assistantOrgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
-  getContext: (snapshot: () => string) => string
   onCloseRef: RefObject<(() => void) | null>
   composerRef: Ref<HTMLTextAreaElement>
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
+  const { activeOrg } = useActiveOrg()
+  const orgID = activeOrg.id
   const scope = { orgID, projectID, agentID }
   const sender = useRef<Ask | null>(null)
   const { chat: draft, retry } = useAssistantDrafts()
   const composerBusy = draft[0].operation != null
   const [pointer, setPointer] = useState<Pointer | null>(null)
-  const page = useAssistantPage(getContext)
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
+  const params = useParams({ strict: false })
+  const page = useAssistantPage((snapshot) =>
+    dashboardPageContext({
+      pathname,
+      route,
+      params,
+      snapshot,
+      viewedOrg: activeOrg,
+      assistantOrgID,
+      assistant,
+    }),
+  )
   const chat = useAgentChat(scope, {
     retry,
     getContext: (key) => webChatContext(details.agent?.agent, page.context(key)),
   })
   const config = useAgentConfig(orgID, projectID, details.agent?.agent.current_config_id)
-  const interactions = useAgentInteractions(orgID, projectID, agentID)
   const cancel = useCancelAgent(orgID, projectID, agentID)
   const { data: me } = useMe()
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
-  const archived = details.access === 'archived'
   const managed = details.agent?.managed === true
   const hasOperateAccess = details.access === 'operate'
   const canOperate = hasOperateAccess && !details.failed
@@ -85,10 +96,6 @@ export function AgentPanelChat({
     },
     [hasOperateAccess, chat, cancel, page.inputs],
   )
-  const canSendNow =
-    canOperate &&
-    interactions.data != null &&
-    !interactions.data.data.some((interaction) => interaction.agent_id === agentID)
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <MessageScrollerProvider autoScroll>
@@ -120,35 +127,21 @@ export function AgentPanelChat({
           />
         </div>
         <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto p-3">
-          {!archived && <AgentInteractions {...scope} canOperate={canOperate} />}
-          {archived ? (
-            <p className="text-muted-foreground text-sm">
-              This agent is archived. Choose another agent to send messages.
-            </p>
-          ) : (
-            <>
-              <AgentInputQueue
-                backlog={chat.inputBacklog}
-                canOperate={canOperate}
-                canSendNow={canSendNow}
-              />
-              <AgentComposer
-                chat={chat}
-                draftState={draft}
-                model={config.data?.model}
-                cancelPending={cancel.isPending}
-                cancelError={cancel.error}
-                onCancel={() => cancelAgentChatTurn(chat, () => cancel.mutateAsync())}
-                canOperate={hasOperateAccess}
-                disabled={details.failed}
-                hidden={false}
-                variant="panel"
-                askRef={sender}
-                textareaRef={canAsk ? composerRef : null}
-                onSent={onSent}
-              />
-            </>
-          )}
+          <AgentDock
+            archived={details.access === 'archived'}
+            scope={scope}
+            cancel={cancel}
+            chat={chat}
+            draftState={draft}
+            model={config.data?.model}
+            canOperate={hasOperateAccess}
+            disabled={details.failed}
+            hidden={false}
+            variant="panel"
+            askRef={sender}
+            textareaRef={canAsk ? composerRef : null}
+            onSent={onSent}
+          />
         </div>
       </MessageScrollerProvider>
       <PagePointer

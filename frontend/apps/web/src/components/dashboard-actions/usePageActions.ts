@@ -1,4 +1,4 @@
-import { type UseAgentChatResult, useOmnaraClient } from '@omnara/react'
+import { type AgentChatScope, type UseAgentChatResult, useOmnaraClient } from '@omnara/react'
 import { createCustomToolWorker, sdk } from '@omnara/sdk'
 import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
@@ -20,18 +20,17 @@ import {
   createPageTools,
   type PageActionHost,
   type PageActionLimits,
-  type PageClick,
   type PagePointer,
   pointAtTool,
   whoseCall,
 } from './page-actions'
 import { clickBlocker, describeOnPage, hitBelongsToControl } from './page-snapshot'
 import {
+  ActionRefused,
   type CapturedPage,
   capturePage,
   PageChanged,
   releasePreviousPages,
-  SnapshotChanged,
 } from './page-view'
 
 const pollMs = 150
@@ -99,10 +98,7 @@ export interface Surroundings {
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
   page: PageActionHost['page']
   loadEarlierConversation: () => void
-  read: (
-    call: Parameters<PageActionHost['read']>[0],
-    signal: AbortSignal,
-  ) => ReturnType<PageActionHost['read']>
+  read: PageActionHost['read']
   point: (pointer: PagePointer) => void
 }
 
@@ -184,9 +180,9 @@ async function exposedSpot(
       if (hit === 'assistant') underAssistant = true
     }
   }
-  if (underAssistant) throw new SnapshotChanged(covered.assistant)
+  if (underAssistant) throw new ActionRefused(covered.assistant)
   if (block === 'nearest') return exposedSpot(element, how, signal, 'center')
-  throw new SnapshotChanged(covered.other)
+  throw new ActionRefused(covered.other)
 }
 
 export function pageActionHost(around: Surroundings): PageActionHost {
@@ -205,46 +201,42 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       )
       return whose === 'ours'
     },
-    read: (call, { signal }) => around.read(call, signal),
+    read: around.read,
     click: async (target, limits) => {
       const { signal, deadline, stillWaiting } = limits
       const element = limits.page().resolve(target, 'click')
       const what = describeOnPage(element)
-      if (router == null) return { outcome: 'refused', why: 'Nothing can be clicked here.' }
+      if (router == null) throw new ActionRefused('Nothing can be clicked here.')
       const link = element.closest<HTMLAnchorElement>('a[href]')
-      const blocked = (): PageClick | null => {
+      function assertClickable() {
         const blocker = clickBlocker(element)
         if (blocker === 'disabled') {
-          return { outcome: 'refused', why: `${what} is disabled, so nothing was clicked.` }
+          throw new ActionRefused(`${what} is disabled, so nothing was clicked.`)
         }
         if (blocker === 'gone') {
-          const why = `${what} was no longer on the user's screen when the cursor reached it, so nothing was clicked.`
-          return { outcome: 'refused', why }
+          throw new ActionRefused(
+            `${what} was no longer on the user's screen when the cursor reached it, so nothing was clicked.`,
+          )
         }
         if (link != null) {
           if (link.origin !== window.location.origin || !isDashboardPage(router, link.pathname)) {
-            return {
-              outcome: 'refused',
-              why: `${what} leaves the dashboard. Give the user the link instead.`,
-            }
+            throw new ActionRefused(`${what} leaves the dashboard. Give the user the link instead.`)
           }
           const target =
             link.getAttribute('target') ??
             document.querySelector<HTMLBaseElement>('base[target]')?.target
           if ((target && target.toLowerCase() !== '_self') || link.hasAttribute('download')) {
-            return {
-              outcome: 'refused',
-              why: `${what} opens outside the current page. Ask the user to click it.`,
-            }
+            throw new ActionRefused(
+              `${what} opens outside the current page. Ask the user to click it.`,
+            )
           }
         }
-        return null
       }
-      const blockedBeforeTravel = blocked()
-      if (blockedBeforeTravel != null) return blockedBeforeTravel
+      assertClickable()
       if (deadline - Date.now() < cursorClickMs + clickTakesEffectMs) {
-        const why = `There was no time left to click ${what}, so it was not clicked. Ask for it again.`
-        return { outcome: 'refused', why }
+        throw new ActionRefused(
+          `There was no time left to click ${what}, so it was not clicked. Ask for it again.`,
+        )
       }
       const spot = await exposedSpot(element, 'click', signal)
       const from = router.history.location
@@ -253,14 +245,14 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
         if (!waiting || Date.now() >= deadline) {
-          const why = `Could not confirm the request was still active, so ${what} was not clicked.`
-          return { outcome: 'refused', why }
+          throw new ActionRefused(
+            `Could not confirm the request was still active, so ${what} was not clicked.`,
+          )
         }
-        const blockedAfterTravel = blocked()
-        if (blockedAfterTravel != null) return blockedAfterTravel
+        assertClickable()
         limits.page().resolve(target, 'click')
         const hit = hitAt(element, spot, 'click')
-        if (hit !== 'target') throw new SnapshotChanged(covered[hit])
+        if (hit !== 'target') throw new ActionRefused(covered[hit])
         limits.page().click(() => {
           const destination = link == null ? null : link.pathname + link.search + link.hash
           if (link == null) press(element, spot)
@@ -272,7 +264,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         })
         const opened = router.history.location.pathname
         await pageSettlesAfterClick(router, limits)
-        return { outcome: 'clicked', what, opened: opened === from.pathname ? null : opened }
+        return { what, opened: opened === from.pathname ? null : opened }
       } finally {
         releaseCursor()
       }
@@ -283,7 +275,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       try {
         await pointWithCursor(spot, limits.signal)
         if (!(await limits.stillWaiting())) {
-          throw new SnapshotChanged(
+          throw new ActionRefused(
             'Could not confirm the request was still active, so nothing was highlighted.',
           )
         }
@@ -292,7 +284,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           : undefined
         limits.page().resolve(target, 'point')
         const hit = hitAt(element, spot, 'point', visible)
-        if (hit !== 'target') throw new SnapshotChanged(covered[hit])
+        if (hit !== 'target') throw new ActionRefused(covered[hit])
         limits.page()
         around.point({ element, note })
         return describeOnPage(element)
@@ -330,7 +322,7 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
 }
 
 export function usePageActions(
-  scope: { orgID: string; projectID: string; agentID: string },
+  scope: AgentChatScope,
   chat: Pick<
     UseAgentChatResult,
     | 'events'
@@ -364,7 +356,8 @@ export function usePageActions(
   const { events, subscribeToolCallUpdates } = chat
   const seen = useRef(new Set<string>())
   useLayoutEffect(() => {
-    releasePreviousPages(inputs, events)
+    if (inputs.size !== 0) releasePreviousPages(inputs, events)
+    if (seen.current.size === 0) return
     for (const event of events) {
       if (event.event_kind === 'tool_result') seen.current.delete(event.tool_call_id)
     }

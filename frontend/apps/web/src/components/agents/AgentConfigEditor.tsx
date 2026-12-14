@@ -34,7 +34,7 @@ export function AgentConfigEditorFields({
   issues?: readonly AgentConfigErrorIssue[]
   omnaraManaged?: boolean
 }) {
-  const { builderSession, canManage, dispatchMode, mode, saved, showBuilder } = editor
+  const { builderAvailable, canManage, dispatchMode, mode, saved, showBuilder } = editor
   return (
     <>
       <EditorHeader editor={editor}>{header}</EditorHeader>
@@ -43,7 +43,7 @@ export function AgentConfigEditorFields({
           Omnara manages this assistant’s instructions and tools.
         </p>
       )}
-      {builderSession != null && (
+      {builderAvailable && (
         <div className={showBuilder ? 'flex flex-col gap-5' : 'hidden'}>
           {editor.form.isManaged('model') &&
             (saved ? (
@@ -117,7 +117,7 @@ function EditorHeader({
   editor: AgentConfigEditorState
   children?: ReactNode
 }) {
-  if (!editor.canManage && editor.builderSession == null) return children
+  if (!editor.canManage && !editor.builderAvailable) return children
   return (
     <div
       className={children != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'}

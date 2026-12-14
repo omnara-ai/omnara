@@ -1,26 +1,14 @@
 import { useCurrentOrgMembership, useMe } from '@omnara/react'
-import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
-import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
-import {
-  lazy,
-  type ReactNode,
-  type Ref,
-  type RefObject,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react'
+import type { CurrentUserOrg, MemberAssistant } from '@omnara/sdk'
+import { CatchBoundary, useParams } from '@tanstack/react-router'
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
-import type { Ask } from '@/components/agents/AgentComposer'
 import { MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { containFileDrop } from '@/lib/file-drop-guard'
 import { cn } from '@/lib/utils'
 
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
-import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { DraftContext, useDrafts } from './assistant-drafts'
 import { AssistantLaunchContext, useOverviewPrompt, useWelcome } from './assistant-launch-context'
@@ -113,7 +101,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
     prompt.home,
     actions.created,
   )
-  const { inline, promptVisible, orbVisible, setOverviewLauncher, activeSetupRef } = floatingWindow
+  const { inline, promptVisible, orbVisible, overviewLauncher, activeSetupRef } = floatingWindow
   const onCloseRef = useRef<(() => void) | null>(null)
   const visible = floatingWindow.open
   const mounted = floatingWindow.shown || prompt.prepared
@@ -163,6 +151,37 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
     return true
   })
 
+  function content(settings: boolean) {
+    if (membership == null) return <div className="p-4">{setup}</div>
+    if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
+    if (details.agent == null || details.project == null)
+      return settings ? null : (
+        <div className="p-4">
+          <AssistantStatusView pending={details.isPending} retry={retry} />
+        </div>
+      )
+    return (
+      <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
+          <Suspense
+            fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
+          >
+            <AgentPanelChat
+              onAsk={prompt.setAsk}
+              onSent={welcome.dismiss}
+              open={floatingWindow.open}
+              assistantOrgID={membership.org_id}
+              assistant={assistant}
+              details={details}
+              onCloseRef={onCloseRef}
+              composerRef={settings ? null : composerRef}
+            />
+          </Suspense>
+        </CatchBoundary>
+      </div>
+    )
+  }
+
   return (
     <AssistantDrafts agentID={session.draftOwner}>
       <AssistantLaunchContext
@@ -177,7 +196,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
           send: promptVisible ? prompt.send : null,
           panelShown: floatingWindow.shown,
           promptVisible,
-          setOverviewLauncher,
+          overviewLauncher,
           activeSetupRef,
           creating: actions.creating,
           setup: inline && (!pending || actions.pending) ? setup : null,
@@ -189,6 +208,8 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
       <div
         role="presentation"
         data-assistant-surface
+        onDragOver={containFileDrop}
+        onDrop={containFileDrop}
         className="above-pinned-actions pointer-events-none fixed inset-x-3 top-3 z-40 flex flex-col items-end justify-end gap-3 *:pointer-events-auto sm:inset-x-4 sm:top-16"
         onKeyDown={(event) => {
           if (visible && event.key === 'Escape' && !event.defaultPrevented) {
@@ -219,23 +240,17 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
               role="presentation"
               data-floating-content
               className="flex min-h-0 flex-1 flex-col px-1 pointer-coarse:px-2"
-              onDragOver={containFileDrop}
-              onDrop={containFileDrop}
             >
               <PanelContents
                 key={assistant?.agent_id}
                 floatingWindow={floatingWindow}
-                onAsk={prompt.setAsk}
-                onSent={welcome.dismiss}
-                composerRef={composerRef}
                 close={close}
                 setup={setup}
-                retry={retry}
-                membership={membership}
+                assistant={assistant}
                 details={details}
-                org={org}
-                onCloseRef={onCloseRef}
-              />
+              >
+                {content}
+              </PanelContents>
             </div>
           )}
         </dialog>
@@ -266,77 +281,21 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
 
 function PanelContents({
   floatingWindow,
-  onAsk,
-  onSent,
-  composerRef,
   close,
   setup,
-  retry,
-  membership,
+  assistant,
   details,
-  org,
-  onCloseRef,
+  children,
 }: {
-  onAsk: (ask: { send: Ask } | null) => void
-  onSent: () => void
-  composerRef: Ref<HTMLTextAreaElement>
   floatingWindow: ReturnType<typeof useFloatingWindow>
   close: () => void
   setup: ReactNode
-  retry: () => void
-  membership: CurrentOrgMembership | undefined
+  assistant: MemberAssistant | null
   details: ReturnType<typeof useAssistantDetails>
-  org: CurrentUserOrg
-  onCloseRef: RefObject<(() => void) | null>
+  children: (settings: boolean) => ReactNode
 }) {
-  const pathname = useRouterState({ select: (state) => state.location.pathname })
-  const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
-  const params = useParams({ strict: false })
-  const assistant = membership?.assistant ?? null
   const [settings, setSettings] = useState(false)
   if (!floatingWindow.shown && settings) setSettings(false)
-
-  function content() {
-    if (membership == null) return <div className="p-4">{setup}</div>
-    if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
-    if (details.agent == null || details.project == null)
-      return settings ? null : (
-        <div className="p-4">
-          <AssistantStatusView pending={details.isPending} retry={retry} />
-        </div>
-      )
-    return (
-      <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
-          <Suspense
-            fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
-          >
-            <AgentPanelChat
-              onAsk={onAsk}
-              onSent={onSent}
-              open={floatingWindow.open}
-              orgID={org.id}
-              assistant={assistant}
-              details={details}
-              onCloseRef={onCloseRef}
-              composerRef={settings ? null : composerRef}
-              getContext={(snapshot) =>
-                dashboardPageContext({
-                  pathname,
-                  route,
-                  params,
-                  snapshot,
-                  viewedOrg: org,
-                  assistantOrgID: membership.org_id,
-                  assistant,
-                })
-              }
-            />
-          </Suspense>
-        </CatchBoundary>
-      </div>
-    )
-  }
   return (
     <>
       <AgentPanelHeader
@@ -351,7 +310,7 @@ function PanelContents({
           setSettings(!settings)
         }}
       />
-      {content()}
+      {children(settings)}
       {settings && setup}
     </>
   )
@@ -368,29 +327,29 @@ function AssistantStatusView({
 }) {
   if (creating) return <AssistantStatus>Finishing setup…</AssistantStatus>
   if (pending) return <p className="text-muted-foreground text-sm">Loading assistant…</p>
-  return (
-    <div className="flex flex-col items-center gap-3 text-center">
-      <p role="alert">Could not load your assistant.</p>
-      <Button variant="outline" onClick={retry}>
-        Try again
-      </Button>
-    </div>
-  )
+  return <AssistantError retry={retry} />
+}
+
+function reloadPage() {
+  window.location.reload()
 }
 
 function PanelContentError() {
   return (
-    <div className="flex flex-col items-center gap-3 p-4 text-center">
-      <p role="alert" className="text-destructive text-sm">
+    <div className="p-4">
+      <AssistantError />
+    </div>
+  )
+}
+
+function AssistantError({ retry }: { retry?: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-3 text-center">
+      <p role="alert" className={retry ? undefined : 'text-destructive text-sm'}>
         Could not load your assistant.
       </p>
-      <Button
-        variant="outline"
-        onClick={() => {
-          window.location.reload()
-        }}
-      >
-        Reload page
+      <Button variant="outline" onClick={retry ?? reloadPage}>
+        {retry ? 'Try again' : 'Reload page'}
       </Button>
     </div>
   )

@@ -25,20 +25,11 @@ export function AgentConfigToolsSection({
   readOnly?: boolean
 }) {
   const [editing, setEditing] = useState<AdvancedConfigEntry | 'new' | null>(null)
-  if (form.savedTools)
-    return (
-      <AgentConfigToolsField
-        catalog={catalog}
-        tools={form.tools}
-        savedTools={form.savedTools}
-        readOnly
-        onToolsChange={form.setTools}
-      />
-    )
   return (
     <AgentConfigToolsField
       catalog={catalog}
       tools={form.tools}
+      savedTools={form.savedTools}
       reservedNames={form.reservedToolNames}
       resolvedTools={form.resolvedTools}
       readOnly={readOnly}
@@ -51,20 +42,21 @@ export function AgentConfigToolsSection({
           : undefined
       }
     >
-      {form.advancedEntries
-        .filter((entry) => entry.kind === 'custom' && !entry.removed)
-        .map((entry) => (
-          <CustomToolRow
-            key={configPath(entry.path)}
-            entry={entry}
-            form={form}
-            catalog={catalog}
-            readOnly={readOnly}
-            onEdit={() => {
-              setEditing(entry)
-            }}
-          />
-        ))}
+      {!form.savedTools &&
+        form.advancedEntries
+          .filter((entry) => entry.kind === 'custom' && !entry.removed)
+          .map((entry) => (
+            <CustomToolRow
+              key={configPath(entry.path)}
+              entry={entry}
+              form={form}
+              catalog={catalog}
+              readOnly={readOnly}
+              onEdit={() => {
+                setEditing(entry)
+              }}
+            />
+          ))}
       {editing && (
         <CustomToolDialog
           entry={editing === 'new' ? undefined : editing}

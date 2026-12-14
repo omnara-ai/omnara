@@ -7,7 +7,7 @@ import { act, type ReactNode, Suspense, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
-import { capturePage, SnapshotChanged } from '@/components/dashboard-actions/page-view'
+import { ActionRefused, capturePage } from '@/components/dashboard-actions/page-view'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import {
   type FakeApi,
@@ -650,7 +650,7 @@ it('withdraws guidance for Share model when the user selects a different project
   expect(page.resolve(share, 'point')).toBe(button('Share model'))
   await clickButton('Remove Alpha')
   await addProject('Beta')
-  expect(() => page.resolve(share, 'point')).toThrow(SnapshotChanged)
+  expect(() => page.resolve(share, 'point')).toThrow(ActionRefused)
 })
 
 const credentialSecret = {
