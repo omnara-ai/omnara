@@ -72,7 +72,6 @@ function AgentViewBody({
   chat,
   currentActorId,
   scope,
-  tracesToolbar,
   initialTurnId,
   initialSpanId,
 }: {
@@ -81,7 +80,6 @@ function AgentViewBody({
   chat: ReturnType<typeof useAgentChat>
   currentActorId: ReturnType<typeof useCurrentActorId>
   scope: AgentChatScope
-  tracesToolbar: HTMLElement | null
   initialTurnId?: string
   initialSpanId?: string
 }) {
@@ -89,14 +87,7 @@ function AgentViewBody({
   if (view === 'events')
     return <AgentEventLog chat={chat} orgId={orgID} projectId={projectID} agentId={agentID} />
   if (view === 'traces')
-    return (
-      <AgentTraces
-        {...scope}
-        toolbar={tracesToolbar}
-        initialTurnId={initialTurnId}
-        initialSpanId={initialSpanId}
-      />
-    )
+    return <AgentTraces {...scope} initialTurnId={initialTurnId} initialSpanId={initialSpanId} />
   return (
     <AgentConversation
       managedAssistant={managedAssistant}
@@ -132,8 +123,6 @@ export function AgentView() {
   const currentActorId = useCurrentActorId(activeOrg.id, projectId, me.user.id)
   const canOperate = project?.access.can_operate ?? false
   const search = useSearch({ strict: false })
-  // The traces view puts its turn picker here, in line with the view tabs.
-  const [tracesToolbar, setTracesToolbar] = useState<HTMLDivElement | null>(null)
   const [restoringOAuth, setRestoringOAuth] = useState(
     () => search.config !== true && hasPendingMcpBuilderOAuthOutcome(),
   )
@@ -203,8 +192,6 @@ export function AgentView() {
                   },
                 ]}
               />
-              {/* Padded so the picker's focus ring is not clipped by the page column. */}
-              <div ref={setTracesToolbar} className="flex min-w-0 items-center gap-3 py-1" />
               <div className="ml-auto flex shrink-0 items-center gap-2">
                 <AgentViewTabs
                   hidden={configOpen}
@@ -249,7 +236,6 @@ export function AgentView() {
                 chat={chat}
                 currentActorId={currentActorId}
                 scope={scope}
-                tracesToolbar={tracesToolbar}
                 initialTurnId={search.turn}
                 initialSpanId={search.span}
               />

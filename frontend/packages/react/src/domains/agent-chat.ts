@@ -47,7 +47,6 @@ import {
   useAgentInputBacklog,
 } from './agent-input-backlog'
 import { invalidateSubagentList, openAgentInteractionsQueryKey } from './agent-interactions'
-import { TraceInvalidationCoalescer } from './agent-traces'
 import { invalidateBudgetQueries } from './budgets'
 import { ToolCallQueryRefresher } from './program-tool-calls'
 import { agentUsageQueryPredicate } from './usage'
@@ -75,7 +74,6 @@ export class AgentChatSession {
   private readonly scope: AgentChatScope
   private readonly queryClient: QueryClient
   private readonly inputReconciliationDelayMs: number
-  private readonly traceInvalidator: TraceInvalidationCoalescer
   private readonly toolCallQueries: ToolCallQueryRefresher
 
   private listeners: (() => void)[] = []
@@ -109,7 +107,6 @@ export class AgentChatSession {
     projectID,
     agentID,
     inputReconciliationDelayMs = 1000,
-    traceInvalidationDelayMs = 250,
     retry = new AgentChatRetry(),
     transport = sdkAgentChatTransport,
   }: AgentChatSessionOptions) {
@@ -119,11 +116,6 @@ export class AgentChatSession {
     this.scope = { orgID, projectID, agentID }
     this.queryClient = queryClient
     this.inputReconciliationDelayMs = inputReconciliationDelayMs
-    this.traceInvalidator = new TraceInvalidationCoalescer(
-      queryClient,
-      this.scope,
-      traceInvalidationDelayMs,
-    )
     this.toolCallQueries = new ToolCallQueryRefresher(queryClient, client, this.scope)
   }
 
@@ -352,7 +344,6 @@ export class AgentChatSession {
     const hasEvent = this.hasLoadedEvent.bind(this)
     invalidateBacklogOnEvent(this.queryClient, this.client, this.scope, event, hasEvent)
     void invalidateSubagentList(this.queryClient, this.client, this.scope, event, hasEvent)
-    this.traceInvalidator.onEvent(event.turn_id, event.is_opening_event)
     this.notify()
   }
 
@@ -389,10 +380,7 @@ export class AgentChatSession {
       this.notify()
       return
     }
-    if (state.reconnected) {
-      this.traceInvalidator.onReconnect()
-      this.toolCallQueries.refresh()
-    }
+    if (state.reconnected) this.toolCallQueries.refresh()
   }
 
   disconnect = (): void => {
@@ -402,7 +390,6 @@ export class AgentChatSession {
       this.deltas = []
       this.notify()
     }
-    this.traceInvalidator.cancel()
     this.toolCallQueries.cancel()
   }
 
