@@ -320,7 +320,9 @@ Use `storage_upload` to copy a file from an attached machine into Omnara. Upload
 
 Files may be up to 10 MiB. Artifacts must be non-empty; memory files may be empty. The upload process has a 30-second execution timeout.
 
-On success, an artifact appears in the conversation and the durable tool result contains its `path` and a `media_ref` that clients can use to display or download it. The returned `path` can be passed directly to `storage_download`; `source` and `destination` refer to paths on the selected machine. The artifact's contents are not added to later model context unless `view` is true and the file is a PNG, JPEG, GIF, or WebP image; set `view` to look at a screenshot or other image in the same call. Other files uploaded with `view` succeed with a note that they weren't shown. To deliver artifacts through an integration, use its qualified posting tool, such as `int__engineering__post_message`, and follow its attachment schema.
+On success, an artifact appears in the conversation and the durable tool result contains its `path` and a `media_ref` that clients can use to display or download it. Pass the returned `path` directly to `storage_download`. Both `source` and `destination` refer to paths on the selected machine.
+
+Set `view` to `true` to show the model a PNG, JPEG, GIF, WebP, HEIC, or HEIF image in the same call. By default, the file stays out of model context. Other files uploaded with `view` succeed with a note that they weren't shown. To deliver artifacts through an integration, use its qualified posting tool, such as `int__engineering__post_message`, and follow its attachment schema.
 
 A memory upload requires write access and returns its `path`. Replacing an existing file requires the agent to have read, written, uploaded, or downloaded it since its last change, like `storage_write`; `force: true` skips that check. On conflict, read or download the latest file and reapply your changes before retrying. Uploading identical contents always succeeds without changing the file. Artifact uploads do not accept `force`, and memory uploads do not accept `view`.
 
@@ -334,7 +336,9 @@ The download process has a 120-second execution timeout.
 
 ### `storage_read`
 
-Reads a text or image file at `/artifacts/<artifact_id>` or `/memory/<store-name>/<file-path>`. Text must be UTF-8 without NUL bytes. Artifacts may be up to 48 MiB; memory files may be up to 10 MiB. Readability is determined from the file's bytes, regardless of its declared content type. PNG, JPEG, GIF, and WebP images are returned for the model to view, with `path`, `content_type`, and `size_bytes` instead of paging fields; paging inputs are still validated but don't apply to images.
+Reads a text or image file at `/artifacts/<artifact_id>` or `/memory/<store-name>/<file-path>`. Text must be UTF-8 without NUL bytes. Artifacts may be up to 48 MiB and memory files up to 10 MiB. Readability is determined from the file's bytes, regardless of its declared content type.
+
+The model can view PNG, JPEG, GIF, WebP, HEIC, and HEIF images. For [HEIC and HEIF photos](/events/sending-input#attach-files-and-images), the model receives a JPEG. The result includes the original file's `path`, `content_type`, and `size_bytes`. Paging inputs are still validated but don't apply to images.
 
 Memory images are preserved as immutable artifacts when read and appear in the agent's artifact listings.
 

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image/jpeg"
+	"os"
 	"testing"
 	"time"
 
@@ -130,6 +132,75 @@ func mediaRefContent(t *testing.T, ids ...uuid.UUID) json.RawMessage {
 	body, err := json.Marshal(parts)
 	require.NoError(t, err, "marshal media parts")
 	return body
+}
+
+func TestResolveHEIFAsJPEG(t *testing.T) {
+	// A 2304x144 tiled swatch from macOS sips with a quarter-turn irot property.
+	photo, err := os.ReadFile("../../testdata/red.heic")
+	require.NoError(t, err)
+	id := testIDN(211)
+	for _, mediaType := range []string{"image/heic", "image/heif"} {
+		t.Run(mediaType, func(t *testing.T) {
+			require.True(t, IsViewableImage(mediaType, photo))
+			require.False(t, IsViewableImage(mediaType, photo[:len(photo)-8]))
+			store := &fakeContextStore{
+				artifacts:       []artifactstore.ArtifactRecord{mediaTestArtifact(id, mediaType, int64(len(photo)))},
+				artifactContent: map[string][]byte{id.String(): photo},
+			}
+			bundle := Bundle{
+				ProjectID: testProjectID, AgentID: testAgentID,
+				OpeningInputIDs: []uuid.UUID{testInputID},
+				Messages:        []Message{{AgentInputID: testInputID.String(), Content: mediaRefContent(t, id)}},
+				ToolResults:     []ToolResultRef{{ContentParts: mediaRefContent(t, id)}},
+			}
+			require.NoError(t, (Builder{Store: store}).resolveMedia(t.Context(), &bundle, imageOnlyMediaProjector{}, 0))
+			require.Equal(t, []uuid.UUID{id}, store.artifactBlobReads)
+			require.Len(t, ResolvedMediaOccurrences(bundle), 2)
+			media := bundle.ResolvedMedia[id.String()]
+			require.Equal(t, AttachmentKindImage, media.Kind)
+			require.Equal(t, "image/jpeg", media.MediaType)
+			require.Equal(t, int64(len(media.Data)), media.SizeBytes)
+			img, err := jpeg.Decode(bytes.NewReader(media.Data))
+			require.NoError(t, err)
+			require.Equal(t, 128, img.Bounds().Dx())
+			require.Equal(t, 2048, img.Bounds().Dy())
+			r, g, b, _ := img.At(64, 1024).RGBA()
+			require.Greater(t, r, uint32(60000))
+			require.Less(t, g+b, uint32(5000))
+		})
+	}
+}
+
+func TestResolveHEIFAccountsForJPEGExpansion(t *testing.T) {
+	photo, err := os.ReadFile("../../testdata/red.heic")
+	require.NoError(t, err)
+	first, second := testIDN(212), testIDN(213)
+	store := &fakeContextStore{
+		artifacts: []artifactstore.ArtifactRecord{
+			mediaTestArtifact(first, "image/png", MaxResolvedMediaBytes-int64(len(photo))),
+			mediaTestArtifact(second, "image/heic", int64(len(photo))),
+		},
+		artifactContent: map[string][]byte{second.String(): photo},
+	}
+	bundle := Bundle{
+		ProjectID: testProjectID, AgentID: testAgentID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Messages:        []Message{{AgentInputID: testInputID.String(), Content: mediaRefContent(t, first, second)}},
+	}
+	err = (Builder{Store: store}).resolveMedia(t.Context(), &bundle, nil, 0)
+	require.ErrorIs(t, err, ErrOpeningMediaBudgetExceeded)
+}
+
+func TestResolveInvalidHEIFKeepsArtifactReference(t *testing.T) {
+	id := testIDN(214)
+	store := &fakeContextStore{artifacts: []artifactstore.ArtifactRecord{mediaTestArtifact(id, "image/heif", 20)}}
+	bundle := Bundle{
+		ProjectID: testProjectID, AgentID: testAgentID,
+		Messages: []Message{{Content: mediaRefContent(t, id)}},
+	}
+	require.NoError(t, (Builder{Store: store}).resolveMedia(t.Context(), &bundle, nil, 0))
+	require.Empty(t, bundle.ResolvedMedia)
+	require.Contains(t, string(bundle.Messages[0].Content), ArtifactPublicID(id.String()))
 }
 
 func TestBuildResolvesMediaMetadata(t *testing.T) {

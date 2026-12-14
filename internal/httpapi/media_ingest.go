@@ -227,6 +227,12 @@ func ingestInlineMedia(
 	}
 	for ordinal, raw := range rawBlocks {
 		if attachment, ok := pending[ordinal]; ok {
+			if modelcontext.IsHEIFMediaType(attachment.mediaType) &&
+				!modelcontext.IsViewableImage(attachment.mediaType, attachment.content) {
+				return nil, mediaIngestError{
+					fmt.Sprintf("content block %d: expected a decodable HEIC/HEIF photo up to 40 megapixels", ordinal),
+				}
+			}
 			raw = attachment.metadata
 		}
 		if len(raw) == 0 {

@@ -97,7 +97,7 @@ const (
 		"Changing an existing file fails unless you read, wrote, uploaded, or downloaded its current content. " +
 		"Returns path."
 	storageReadToolDescription = "Read a text or image file stored in Omnara. " +
-		"PNG, JPEG, GIF, and WebP images are returned for you to view; paging inputs don't apply to images. " +
+		"PNG, JPEG, GIF, WebP, HEIC, and HEIF images are returned for you to view. Paging inputs don't apply to images. " +
 		"Reads text by lines by default; supply offset_char or limit_chars to read by character. " +
 		"For large files, call again with the next position returned in the result."
 	storageSearchToolDescription = "Search text in Omnara files. " +
@@ -837,7 +837,8 @@ func storageUploadTool(machineID map[string]any) (Entry, error) {
 			"view": map[string]any{
 				"type": "boolean",
 				"description": "Load the uploaded file into your context so you can see it, " +
-					"when it is a PNG, JPEG, GIF, or WebP image. Defaults to false. Artifacts only: path must be /artifacts.",
+					"when it is a PNG, JPEG, GIF, WebP, HEIC, or HEIF image. Defaults to false. " +
+					"Use only when path is /artifacts.",
 			},
 		},
 		tooloutput.StorageUploadSchema,

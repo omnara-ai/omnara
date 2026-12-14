@@ -85,8 +85,9 @@ function SelectedAttachment({
   disabled: boolean
   onRemove: () => void
 }) {
+  const [previewFailed, setPreviewFailed] = useState(false)
   const previewURL =
-    attachment.kind === 'image'
+    attachment.kind === 'image' && !previewFailed
       ? `data:${attachment.mediaType};base64,${attachment.data}`
       : undefined
 
@@ -97,7 +98,14 @@ function SelectedAttachment({
           <File className="text-muted-foreground size-4.5" />
         </span>
       ) : (
-        <img src={previewURL} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
+        <img
+          src={previewURL}
+          alt=""
+          className="size-9 shrink-0 rounded-md border object-cover"
+          onError={() => {
+            setPreviewFailed(true)
+          }}
+        />
       )}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs font-medium">{attachment.file.name}</span>

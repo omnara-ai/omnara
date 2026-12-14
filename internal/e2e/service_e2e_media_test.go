@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -156,9 +157,12 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 
 	uploadedBytes := []byte("uploaded png bytes")
 	uploadedBase64 := base64.StdEncoding.EncodeToString(uploadedBytes)
+	photo, err := os.ReadFile("../../testdata/red.heic")
+	require.NoError(t, err)
 	const modelText = "the image shows uploaded png bytes"
 
 	var sawExpandedImage atomic.Bool
+	var sawJPEG atomic.Bool
 	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/responses" {
 			http.NotFound(w, r)
@@ -173,6 +177,9 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 		body := string(data)
 		if strings.Contains(body, `"type":"input_image"`) && strings.Contains(body, "data:image/png;base64,"+uploadedBase64) {
 			sawExpandedImage.Store(true)
+		}
+		if strings.Contains(body, "data:image/jpeg;base64,/9j/") && !strings.Contains(body, "data:image/heic") {
+			sawJPEG.Store(true)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"resp_service_e2e_media","status":"completed","output":[` +
@@ -189,11 +196,14 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 		"content_blocks": []map[string]any{
 			{"type": "text", "text": "what is in this image?"},
 			{"type": "media", "media_type": "image/png", "filename": "upload.png", "data": uploadedBase64},
+			{"type": "media", "media_type": "image/heic", "filename": "photo.HEIC",
+				"data": base64.StdEncoding.EncodeToString(photo)},
 		},
 	}, "idem-"+agentID+"-media-input", project.adminToken, http.StatusCreated)
 	inputBlocks := testutil.RequireType[[]any](t,
 		testutil.RequireType[map[string]any](t, created["agent_input"])["content_blocks"])
-	require.Len(t, inputBlocks, 2, "expected 2 content blocks")
+	require.Len(t, inputBlocks, 3)
+	photoID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, inputBlocks[2])["artifact_id"])
 	uploadedArtifactID, _ := testutil.RequireType[map[string]any](t, inputBlocks[1])["artifact_id"].(string)
 	if !strings.HasPrefix(uploadedArtifactID, "art_") {
 		t.Fatalf("expected uploaded artifact id, got %+v", inputBlocks[1])
@@ -219,12 +229,17 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 		return text == modelText, "model output text does not match"
 	})
 	require.True(t, sawExpandedImage.Load(), "provider request did not contain the inline input_image data URL")
+	require.True(t, sawJPEG.Load(), "provider request did not contain a JPEG for the HEIC attachment")
 
 	for _, download := range []struct {
 		name       string
 		artifactID string
+		mediaType  string
 		want       []byte
-	}{{name: "uploaded", artifactID: uploadedArtifactID, want: uploadedBytes}} {
+	}{
+		{name: "uploaded", artifactID: uploadedArtifactID, mediaType: "image/png", want: uploadedBytes},
+		{name: "photo", artifactID: photoID, mediaType: "image/heic", want: photo},
+	} {
 		req, err := env.newAPIRequest(ctx, http.MethodGet,
 			project.projectPath+"/agents/"+agentID+"/artifacts/"+download.artifactID+"/content", nil)
 		require.NoError(t, err, "new download request")
@@ -237,6 +252,6 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode, "%s body=%s", download.name, content)
 		require.Equal(t, string(download.want), string(content), "%s artifact content mismatch: got %d bytes", download.name,
 			len(content))
-		require.Equal(t, "image/png", resp.Header.Get("Content-Type"), "%s", download.name)
+		require.Equal(t, download.mediaType, resp.Header.Get("Content-Type"), "%s", download.name)
 	}
 }

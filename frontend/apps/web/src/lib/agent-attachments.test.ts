@@ -213,6 +213,18 @@ describe('selectAgentAttachment', () => {
     }
   })
 
+  it.each([
+    ['IMG_0001.HEIC', 'image/heic'],
+    ['photo.heif', 'image/heif'],
+  ])('accepts %s without a browser-provided MIME type', async (filename, mediaType) => {
+    const file = new File([new Uint8Array([0xff])], filename)
+    const selected = await selectAgentAttachment(file, model({ input_modalities: ['image'] }))
+    expect(selected).toMatchObject({ kind: 'image', mediaType, data: '/w==' })
+    await expect(
+      selectAgentAttachment(file, model({ input_modalities: ['text'] })),
+    ).rejects.toThrow("not supported by this agent's model")
+  })
+
   it('honors explicit image modality restrictions', async () => {
     await expect(
       selectAgentAttachment(

@@ -202,6 +202,15 @@ func TestSessionInputRejectedAttachmentLeavesNoArtifacts(t *testing.T) {
 	inputsPath := project.ProjectPath + "/agents/" + agentPublicID + "/inputs"
 
 	pngBase64 := base64.StdEncoding.EncodeToString(testPNGBytes)
+	for _, mediaType := range []string{"image/heic", "image/heif"} {
+		rejected := requestJSONWithHeaders(t, handler, http.MethodPost, inputsPath,
+			`{"content_blocks":[`+
+				`{"type":"media","media_type":"image/png","data":"`+pngBase64+`"},`+
+				`{"type":"media","media_type":"`+mediaType+`","data":"`+pngBase64+`"}`+
+				`]}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
+		require.Equal(t, "invalid_request", rejected["code"])
+		require.Contains(t, rejected["error"], "HEIC/HEIF")
+	}
 	requestJSONWithHeaders(t, handler, http.MethodPost, inputsPath,
 		`{"content_blocks":[`+
 			`{"type":"media","media_type":"image/png","data":"`+pngBase64+`"},`+

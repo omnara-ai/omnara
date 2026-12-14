@@ -1888,7 +1888,7 @@ export const zTextContentBlock = z.object({
 });
 
 /**
- * Files that pass validation are stored as artifacts. Model input always includes the artifact ID, whether or not the file contents can be sent directly. Text media must contain valid UTF-8 and is sent as text. Images and PDFs are sent directly when supported by the configured provider and model; unsupported combinations are rejected. Other binary documents are sent directly only to OpenAI Responses models with file input support. Chat Completions and Anthropic Messages receive the artifact ID and the filename, if provided, instead of the contents of those documents. Audio (WAV, MP3, M4A, FLAC) is sent directly only to Chat Completions models whose input modalities explicitly include audio, and M4A and FLAC only through OpenRouter; otherwise the model receives the artifact ID and the filename.
+ * Files that pass validation are stored as artifacts. Model input always includes the artifact ID, whether or not the file contents can be sent directly. Text media must contain valid UTF-8 and is sent as text. Images and PDFs are sent directly when supported by the configured provider and model. Unsupported combinations are rejected. For HEVC-encoded HEIC and HEIF photos up to 40 megapixels, Omnara stores the original file and sends the model a JPEG of the primary image, scaled down if its longest side exceeds 2048 pixels. Other binary documents are sent directly only to OpenAI Responses models with file input support. Chat Completions and Anthropic Messages receive the artifact ID and the filename, if provided, instead of the contents of those documents. Audio (WAV, MP3, M4A, FLAC) is sent directly only to Chat Completions models whose input modalities explicitly include audio, and M4A and FLAC only through OpenRouter; otherwise the model receives the artifact ID and the filename.
  */
 export const zInlineMediaContentBlock = z.object({
     type: z.enum(['media']),
@@ -1897,6 +1897,8 @@ export const zInlineMediaContentBlock = z.object({
         'image/jpeg',
         'image/gif',
         'image/webp',
+        'image/heic',
+        'image/heif',
         'audio/wav',
         'audio/mpeg',
         'audio/mp4',

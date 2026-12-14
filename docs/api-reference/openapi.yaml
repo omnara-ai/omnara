@@ -15079,7 +15079,10 @@ components:
         includes the artifact ID, whether or not the file contents can be sent
         directly. Text media must contain valid UTF-8 and is sent as text. Images
         and PDFs are sent directly when supported by the configured provider and
-        model; unsupported combinations are rejected. Other binary documents are
+        model. Unsupported combinations are rejected. For HEVC-encoded HEIC
+        and HEIF photos up to 40 megapixels, Omnara stores the original file
+        and sends the model a JPEG of the primary image, scaled down if its
+        longest side exceeds 2048 pixels. Other binary documents are
         sent directly only to OpenAI Responses models with file input support.
         Chat Completions and Anthropic Messages receive the artifact ID and the
         filename, if provided, instead of the contents of those documents. Audio
@@ -15103,6 +15106,8 @@ components:
             - image/jpeg
             - image/gif
             - image/webp
+            - image/heic
+            - image/heif
             - audio/wav
             - audio/mpeg
             - audio/mp4

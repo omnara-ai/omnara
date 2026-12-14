@@ -25,6 +25,8 @@ const mediaByExtension = new Map<string, AttachmentMediaType>([
   ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   ['flac', 'audio/flac'],
   ['gif', 'image/gif'],
+  ['heic', 'image/heic'],
+  ['heif', 'image/heif'],
   ['iif', 'text/x-iif'],
   ['iwork', 'application/vnd.apple.iwork'],
   ['jpeg', 'image/jpeg'],
@@ -143,7 +145,14 @@ export async function selectAgentAttachment(
   if (!supportsAttachment(model, kind, mediaType)) {
     throw new Error(`${file.name} is not supported by this agent's model.`)
   }
-  if (kind === 'image' && model.api_format === 'anthropic-messages' && file.size > 7_500_000) {
+  // For HEIC and HEIF, the provider limit applies to the server-generated JPEG.
+  if (
+    kind === 'image' &&
+    mediaType !== 'image/heic' &&
+    mediaType !== 'image/heif' &&
+    model.api_format === 'anthropic-messages' &&
+    file.size > 7_500_000
+  ) {
     throw new Error(`${file.name} exceeds Anthropic's image limit.`)
   }
 

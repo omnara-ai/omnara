@@ -19,6 +19,8 @@ const (
 	mediaTypeImageJPEG = "image/jpeg"
 	mediaTypeImageGIF  = "image/gif"
 	mediaTypeImageWebP = "image/webp"
+	mediaTypeImageHEIC = "image/heic"
+	mediaTypeImageHEIF = "image/heif"
 
 	mediaTypeAudioWAV  = "audio/wav"
 	mediaTypeAudioMPEG = "audio/mpeg"
@@ -49,6 +51,8 @@ var attachmentMediaTypes = map[string]mediaTypeInfo{
 	mediaTypeImageJPEG:          {Kind: AttachmentKindImage, Extension: ".jpg"},
 	mediaTypeImageGIF:           {Kind: AttachmentKindImage, Extension: ".gif"},
 	mediaTypeImageWebP:          {Kind: AttachmentKindImage, Extension: ".webp"},
+	mediaTypeImageHEIC:          {Kind: AttachmentKindImage, Extension: ".heic"},
+	mediaTypeImageHEIF:          {Kind: AttachmentKindImage, Extension: ".heif"},
 	mediaTypeAudioWAV:           {Kind: AttachmentKindAudio, Extension: ".wav"},
 	mediaTypeAudioMPEG:          {Kind: AttachmentKindAudio, Extension: ".mp3"},
 	mediaTypeAudioMP4:           {Kind: AttachmentKindAudio, Extension: ".m4a"},
@@ -135,6 +139,10 @@ func MediaFilename(filename, mediaType string) string {
 		return "attachment" + info.Extension
 	}
 	return "attachment"
+}
+
+func IsHEIFMediaType(mediaType string) bool {
+	return mediaType == mediaTypeImageHEIC || mediaType == mediaTypeImageHEIF
 }
 
 func IsTextDocumentMediaType(mediaType string) bool {

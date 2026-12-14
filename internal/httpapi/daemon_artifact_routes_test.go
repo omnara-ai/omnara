@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"os"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
@@ -13,6 +14,8 @@ import (
 )
 
 func TestUploadedArtifactContentTypePrefersDetectedImageType(t *testing.T) {
+	heicContent, err := os.ReadFile("../../testdata/red.heic")
+	require.NoError(t, err)
 	var pngContent bytes.Buffer
 	require.NoError(t, png.Encode(&pngContent, image.NewGray(image.Rect(0, 0, 1, 1))))
 	for _, test := range []struct {
@@ -21,6 +24,8 @@ func TestUploadedArtifactContentTypePrefersDetectedImageType(t *testing.T) {
 		want     string
 	}{
 		{filename: "screenshot.jpg", content: pngContent.Bytes(), want: "image/png"},
+		{filename: "photo.jpg", content: heicContent, want: "image/heic"},
+		{filename: "photo.heic", content: heicContent[:len(heicContent)-8], want: "application/octet-stream"},
 		{filename: "screenshot.png", content: []byte("png bytes"), want: "text/plain; charset=utf-8"},
 		{filename: "screenshot.png", content: pngContent.Bytes()[:pngContent.Len()-4], want: "application/octet-stream"},
 		{filename: "diagram.svg", content: []byte("<svg/>"), want: "image/svg+xml"},

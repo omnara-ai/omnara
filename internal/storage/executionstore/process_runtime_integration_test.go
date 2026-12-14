@@ -1179,7 +1179,7 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 					contentPrefix = metadataPart + `,` + mediaPart
 					wantModelContent = []byte(`[` + metadataPart + `,` + mediaPart + `]`)
 				case "viewed_non_image":
-					notePart := `{"type":"text","text":"not shown: image/svg+xml is not a PNG, JPEG, GIF, or WebP image"}`
+					notePart := `{"type":"text","text":"not shown: image/svg+xml is not a PNG, JPEG, GIF, WebP, HEIC, or HEIF image"}`
 					contentPrefix = metadataPart + `,` + notePart + `,` + excludedMediaPart
 					wantModelContent = []byte(`[` + metadataPart + `,` + notePart + `]`)
 				}

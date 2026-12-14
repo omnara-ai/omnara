@@ -42,7 +42,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		routeParsed := compat.parsesPDFDocuments && item.MediaType == "application/pdf"
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if servesClaude && !occurrence.Opening &&
+			if servesClaude && !occurrence.Opening && !modelcontext.IsHEIFMediaType(item.MediaType) &&
 				base64.StdEncoding.EncodedLen(int(item.SizeBytes)) > claudeImageBase64Limit {
 				continue
 			}

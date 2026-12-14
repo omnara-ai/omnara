@@ -93,7 +93,7 @@ func fileTransferToolResultContentParts(
 			if view && !viewableImageTypes[artifact.ContentType] {
 				view = false
 				parts = append(parts, map[string]any{"type": "text", "text": fmt.Sprintf(
-					"not shown: %s is not a PNG, JPEG, GIF, or WebP image", artifact.ContentType)})
+					"not shown: %s is not a PNG, JPEG, GIF, WebP, HEIC, or HEIF image", artifact.ContentType)})
 			}
 			parts = append(parts, map[string]any{
 				"type": "media_ref", "artifact_id": artifact.ID.String(), "exclude_from_model_context": !view,
@@ -120,7 +120,10 @@ func fileTransferToolResultContentParts(
 }
 
 // viewableImageTypes matches the image types modelcontext sends to models inline.
-var viewableImageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
+var viewableImageTypes = map[string]bool{
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
+	"image/heic": true, "image/heif": true,
+}
 
 func UploadArtifactIdempotencyKey(toolCallID uuid.UUID) string {
 	return "upload-artifact:" + toolCallID.String()

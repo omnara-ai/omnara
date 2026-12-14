@@ -7,7 +7,14 @@ import { Download, FileArchive } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { attachmentSize } from '@/lib/agent-attachments'
 
-const previewContentTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const previewContentTypes = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+])
 
 function displayFilename(primary: string | undefined, fallback: string | undefined): string {
   const preferred = primary?.trim()

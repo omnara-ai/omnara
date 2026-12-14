@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"path"
 	"strings"
 	"time"
@@ -101,7 +100,7 @@ func runStorageReadAsync(
 		if note, err = call.Executor.memoryReadNote(ctx, call.Turn, input.Path, file); err != nil {
 			return nil, err
 		}
-		contentType = http.DetectContentType(content)
+		contentType = modelcontext.DetectMediaType(content)
 	} else {
 		artifactID, err = resolveArtifactPath(input.Path)
 		if err != nil {
@@ -134,7 +133,7 @@ func runStorageReadAsync(
 	}
 	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 		return nil, errors.New(
-			"file must contain UTF-8 text without NUL bytes, or be a PNG, JPEG, GIF, or WebP image",
+			"file must contain UTF-8 text without NUL bytes, or be a PNG, JPEG, GIF, WebP, HEIC, or HEIF image",
 		)
 	}
 	part, err := structuredToolResultPart(storageTextPage(content, input, contentType))

@@ -93,9 +93,6 @@ func (b Builder) resolveMedia(
 	}
 
 	resolved := make(map[string]ResolvedMedia, len(byID))
-	selectedRecords := make(map[uuid.UUID]artifactstore.ArtifactRecord, len(byID))
-	selectedIDs := make([]uuid.UUID, 0, len(byID))
-	loadData := make(map[uuid.UUID]bool, len(byID))
 	var totalBytes int64
 	var omittedCount int
 	var omittedBytes int64
@@ -106,7 +103,8 @@ func (b Builder) resolveMedia(
 			return nil
 		}
 		projection, rendered := projectedByOccurrence[occurrence.ref()]
-		if !rendered || projection.Media.ArtifactID != record.ID.String() {
+		key := record.ID.String()
+		if !rendered || projection.Media.ArtifactID != key {
 			return nil
 		}
 		switch projection.Representation {
@@ -114,10 +112,30 @@ func (b Builder) resolveMedia(
 		default:
 			return nil
 		}
-		size := int64(0)
-		if record.SizeBytes != nil {
-			size = *record.SizeBytes
+		size := metadata[key].SizeBytes
+		media, loaded := resolved[key]
+		if !loaded && totalBytes+size <= MaxResolvedMediaBytes {
+			media = metadata[key]
+			content, _, err := b.Store.GetArtifactBlob(ctx, bundle.ProjectID, record.AgentID, record.ID)
+			if err != nil {
+				return fmt.Errorf("load media artifact %s content: %w", record.ID, err)
+			}
+			if IsHEIFMediaType(media.MediaType) {
+				jpegData, ok := heifModelJPEG(content)
+				if !ok {
+					// Integrations can supply unvalidated files. Keep the artifact
+					// reference without sending undecodable data to the provider.
+					return nil
+				}
+				content = jpegData
+				media.MediaType = mediaTypeImageJPEG
+				media.SizeBytes = int64(len(content))
+			}
+			media.Data = content
 		}
+		// Charge each occurrence for at least the stored bytes, and for the
+		// full JPEG if conversion expanded the image.
+		size = max(size, media.SizeBytes)
 		if totalBytes+size > MaxResolvedMediaBytes {
 			if occurrence.opening {
 				return fmt.Errorf(
@@ -132,11 +150,7 @@ func (b Builder) resolveMedia(
 		}
 		occurrence.selected = true
 		totalBytes += size
-		if _, selected := selectedRecords[record.ID]; !selected {
-			selectedRecords[record.ID] = record
-			selectedIDs = append(selectedIDs, record.ID)
-		}
-		loadData[record.ID] = true
+		resolved[key] = media
 		return nil
 	}
 	for index := range occurrences {
@@ -157,30 +171,6 @@ func (b Builder) resolveMedia(
 	}
 	if err := rewriteOmittedMediaOccurrences(bundle, occurrences, byID); err != nil {
 		return err
-	}
-	for _, id := range selectedIDs {
-		record := selectedRecords[id]
-		var content []byte
-		if loadData[id] {
-			var err error
-			content, _, err = b.Store.GetArtifactBlob(ctx, bundle.ProjectID, record.AgentID, record.ID)
-			if err != nil {
-				return fmt.Errorf("load media artifact %s content: %w", record.ID, err)
-			}
-		}
-		kind, _ := AttachmentKindForMediaType(record.ContentType)
-		size := int64(0)
-		if record.SizeBytes != nil {
-			size = *record.SizeBytes
-		}
-		resolved[record.ID.String()] = ResolvedMedia{
-			ArtifactID: record.ID.String(),
-			Kind:       kind,
-			MediaType:  record.ContentType,
-			Filename:   record.Filename,
-			SizeBytes:  size,
-			Data:       content,
-		}
 	}
 	if len(resolved) > 0 {
 		bundle.ResolvedMedia = resolved

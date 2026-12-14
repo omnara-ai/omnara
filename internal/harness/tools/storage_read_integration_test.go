@@ -5,6 +5,7 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -256,9 +257,11 @@ func TestReadMemoryImageSnapshots(t *testing.T) {
 	store, err := fixture.Store.Memories().Resolve(ctx, scope.ProjectID, "engineering")
 	require.NoError(t, err)
 	images := testImages(t)
+	images["image/heic"], err = os.ReadFile("../../../testdata/red.heic")
+	require.NoError(t, err)
 	snapshots := make(map[uuid.UUID][]byte)
 	var expectedDigest *string
-	for _, contentType := range []string{"image/png", "image/jpeg", "image/gif", "image/webp"} {
+	for _, contentType := range []string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/heic"} {
 		content := images[contentType]
 		written, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: scope, StoreID: store.ID, Path: "nested/image.png", Content: content, ExpectedDigest: expectedDigest,

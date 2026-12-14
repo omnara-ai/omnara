@@ -195,7 +195,7 @@ func (s strictOpenAPIServer) DownloadDaemonFile(
 // uploadedArtifactContentType gives model-viewable image types only to intact images: storage_upload's view
 // sends the artifact to the model by its type, and a damaged image makes the provider reject the request.
 func uploadedArtifactContentType(filename string, content []byte) string {
-	detected := http.DetectContentType(content)
+	detected := modelcontext.DetectMediaType(content)
 	if modelcontext.IsViewableImage(detected, content) {
 		return detected
 	}
