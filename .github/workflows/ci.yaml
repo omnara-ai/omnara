@@ -362,7 +362,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version-file: .node-version
 
@@ -395,7 +395,7 @@ jobs:
           key: go-build-${{ runner.os }}-${{ runner.arch }}-frontend-${{ hashFiles('**/go.mod', '**/go.sum') }}
           restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-frontend-
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version-file: .node-version
 
@@ -472,7 +472,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep sed libcap2-bin
           make install-chroot-sandbox
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         if: matrix.target == 'test-integration-httpapi'
         with:
           node-version-file: .node-version
