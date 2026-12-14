@@ -319,6 +319,15 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 	}
 }
 
+func TestEstimateFreeInputWithPaidOutput(t *testing.T) {
+	data := priceData(t, 1, map[string]any{"input_mtok": 0, "output_mtok": 5})
+	calculator, err := genai.NewCalculatorFromJSON(data)
+	require.NoError(t, err)
+
+	result := estimate(calculator, Input{BaseURL: openAIURL, ServedModel: "gpt-4o", Usage: tokens(120, 0)})
+	require.EqualValues(t, "0", result.CostUSD)
+}
+
 type panickingCalculator struct{}
 
 func (panickingCalculator) Calculate(genai.PriceRequest) (genai.PriceCalculation, error) {

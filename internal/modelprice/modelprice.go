@@ -335,8 +335,7 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 			return Result{Reason: "price_lookup_error"}
 		}
 		cost, ok := decimalCost(calculation.TotalPrice)
-		if calculation.TotalPrice == 0 && usage.InputTokens == modelenvelope.Reported(0) &&
-			usage.OutputTokens == modelenvelope.Reported(0) {
+		if calculation.TotalPrice == 0 {
 			request.Usage = priceCheckUsage()
 			probe, err := calculator.Calculate(request)
 			if err != nil {
