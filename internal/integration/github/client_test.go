@@ -180,7 +180,10 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func testClientWithCachedTokens(t *testing.T) *Client {
 	t.Helper()
-	client, _ := testClient(t, nil)
+	client, err := NewClient(Config{
+		Credentials: testCredentials(t), InstallationID: 456, HTTPClient: &http.Client{},
+	})
+	require.NoError(t, err)
 	client.tokens[0] = cachedToken{
 		repositoryID: testScope().RepositoryID,
 		token:        "cached", expiresAt: time.Now().Add(time.Hour),
@@ -222,8 +225,8 @@ func TestContextBudgetAndAmbiguousTransportFailure(t *testing.T) {
 }
 
 func TestDiscussionCommentDeadline(t *testing.T) {
-	client := testClientWithCachedTokens(t)
 	synctest.Test(t, func(t *testing.T) {
+		client := testClientWithCachedTokens(t)
 		var calls int
 		client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if body := preparationJSON(r); body != "" {

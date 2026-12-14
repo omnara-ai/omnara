@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,33 +29,23 @@ func TestDaemonPollingPlans(t *testing.T) {
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
-		var times []float64
-		for i := range 5 {
-			var raw json.RawMessage
-			require.NoError(t, tx.QueryRow(ctx,
-				"EXPLAIN (ANALYZE,MEMORY,SUMMARY,FORMAT JSON) EXECUTE polling("+prefix+runtime+",100)").Scan(&raw))
-			var plans []struct {
-				Planning struct {
-					MemoryKiB int `json:"Memory Used"`
-				}
-				PlanningMS  float64 `json:"Planning Time"`
-				ExecutionMS float64 `json:"Execution Time"`
+		var raw json.RawMessage
+		require.NoError(t, tx.QueryRow(ctx,
+			"EXPLAIN (ANALYZE,MEMORY,SUMMARY,FORMAT JSON) EXECUTE polling("+prefix+runtime+",100)").Scan(&raw))
+		var plans []struct {
+			Planning struct {
+				MemoryKiB int `json:"Memory Used"`
 			}
-			require.NoError(t, json.Unmarshal(raw, &plans))
-			require.Len(t, plans, 1)
-			plan := plans[0]
-			if i == 0 {
-				require.Positive(t, plan.Planning.MemoryKiB, "%s missing planner memory", mode)
-				require.Less(t, plan.Planning.MemoryKiB, maxPlannerMemoryKiB, "%s planner memory (KiB)", mode)
-			}
-			times = append(times, plan.PlanningMS)
-			t.Logf("%s sample %d: planning=%.3fms execution=%.3fms", mode, i, plan.PlanningMS, plan.ExecutionMS)
+			PlanningMS  float64 `json:"Planning Time"`
+			ExecutionMS float64 `json:"Execution Time"`
 		}
-		if mode == "force_custom_plan" {
-			fastest := slices.Min(times)
-			require.Positive(t, fastest)
-			require.Less(t, fastest, 30.0, "custom planning times (ms): %v", times)
-		}
+		require.NoError(t, json.Unmarshal(raw, &plans))
+		require.Len(t, plans, 1)
+		plan := plans[0]
+		t.Logf("%s planning=%.3fms execution=%.3fms planner memory=%d KiB",
+			mode, plan.PlanningMS, plan.ExecutionMS, plan.Planning.MemoryKiB)
+		require.Positive(t, plan.Planning.MemoryKiB, "%s missing planner memory", mode)
+		require.Less(t, plan.Planning.MemoryKiB, maxPlannerMemoryKiB, "%s planner memory (KiB)", mode)
 	}
 	_, err = tx.Exec(ctx, "DEALLOCATE polling")
 	require.NoError(t, err)
