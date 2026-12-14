@@ -66,12 +66,13 @@ func TestAgentInputRechecksLastSlotAfterPreflightHTTP(t *testing.T) {
 					http.StatusCreated, authHeaders(project.AdminToken))
 			}
 
-			// Queue both requests behind the same row lock so neither can fill
+			// Use separate API replicas so both reach the row lock before either can fill
 			// the last slot before the other has finished its unlocked preflight.
 			blocker := integrationdb.BeginTx(t, ctx, pool)
 			_, err = blocker.Exec(ctx, "SELECT id FROM agents WHERE id=$1 FOR UPDATE", agentID)
 			require.NoError(t, err)
-			submit := func(key, text string) <-chan integrationdb.AsyncResult[*httptest.ResponseRecorder] {
+			replica := mediaHandlerForPool(t, ctx, pool)
+			submit := func(handler http.Handler, key, text string) <-chan integrationdb.AsyncResult[*httptest.ResponseRecorder] {
 				body := fmt.Sprintf(`{"content_blocks":[{"type":"text","text":%q}]}`, text)
 				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
@@ -81,9 +82,9 @@ func TestAgentInputRechecksLastSlotAfterPreflightHTTP(t *testing.T) {
 					return performRequest(handler, req), nil
 				})
 			}
-			first := submit("first", "original")
+			first := submit(handler, "first", "original")
 			integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
-			second := submit(tc.secondKey, "different")
+			second := submit(replica, tc.secondKey, "different")
 			integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 2)
 			require.NoError(t, blocker.Commit(ctx))
 

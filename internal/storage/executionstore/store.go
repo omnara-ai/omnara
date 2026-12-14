@@ -14,9 +14,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 )
 
 type Config struct {
+	WriteQueueRecorder    *metrics.AgentWriteQueueRecorder
 	PostCommitPublisher   notifications.PostCommitPublisher
 	ModelCallRetryBackoff func(int, string) time.Duration
 	ModelCostEstimator    modelprice.Estimator
@@ -29,6 +31,7 @@ type Config struct {
 }
 
 type Store struct {
+	writes               agentWriteQueue
 	cell                 *agentexecution.AgentCell
 	pool                 *storeutil.Pool
 	q                    *dbsqlc.Queries
@@ -43,6 +46,7 @@ type Store struct {
 func New(pool *pgxpool.Pool, config Config) *Store {
 	db := storeutil.WrapPool(pool)
 	return &Store{
+		writes: agentWriteQueue{recorder: config.WriteQueueRecorder},
 		cell: agentexecution.NewCell(
 			pool,
 			config.PostCommitPublisher,

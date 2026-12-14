@@ -146,6 +146,7 @@ func main() {
 		os.Exit(1)
 	}
 	storeOpts := []storage.Option{
+		storage.WithAgentWriteQueueRecorder(metrics.NewAgentWriteQueueRecorder(metricSet)),
 		storage.WithPostCommitPublisher(publisher),
 		storage.WithSecretKeyWrapper(secretKeyWrapper),
 		storage.WithMachinePoolProviders(machinepool.DefaultCatalog()),

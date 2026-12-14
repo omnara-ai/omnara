@@ -50,6 +50,7 @@ var (
 		"This agent already has %d pending messages. "+
 			"Wait for messages to be processed or cancel a pending message, then try again.",
 		executionpolicy.MaxPendingAgentContentInputs)
+	ErrAgentWriteQueueFull          = errors.New("agent write queue full")
 	ErrAgentBacklogFull             = errors.New(AgentBacklogFullMessage)
 	AgentScheduledInputsFullMessage = fmt.Sprintf(
 		"This agent already has %d scheduled messages. "+

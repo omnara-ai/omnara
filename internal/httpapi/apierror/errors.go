@@ -67,6 +67,7 @@ type sentinelMapping struct {
 // authorization failures; the authentication middleware maps the same sentinel
 // to 401/unauthorized before requests reach handlers.
 var sentinelCodes = []sentinelMapping{
+	{storeerr.ErrAgentWriteQueueFull, openapi.ErrorCodeRateLimited, true},
 	{storeerr.ErrAgentBacklogFull, openapi.ErrorCodeAgentBacklogFull, true},
 	{storeerr.ErrAgentScheduledInputsFull, openapi.ErrorCodeAgentBacklogFull, true},
 	{storeerr.ErrNotFound, openapi.ErrorCodeNotFound, false},

@@ -37,11 +37,16 @@ func newMediaIntegrationHandler(
 ) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
 	pool := openIntegrationDB(t, ctx)
+	return mediaHandlerForPool(t, ctx, pool), pool
+}
+
+func mediaHandlerForPool(t *testing.T, ctx context.Context, pool *pgxpool.Pool) http.Handler {
+	t.Helper()
 	keyWrapper := integrationKeyWrapper()
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper),
 		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	handler := mustNewServer(t, store, WithSecretKeyWrapper(keyWrapper)).Handler()
-	return newIntegrationHTTPHandler(handler, pool, store), pool
+	return newIntegrationHTTPHandler(handler, pool, store)
 }
 
 func TestSessionInputInlineMediaUploadAndDownload(t *testing.T) {

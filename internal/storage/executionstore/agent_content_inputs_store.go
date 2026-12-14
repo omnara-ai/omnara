@@ -93,6 +93,12 @@ func (s *Store) CreateAgentContentInput(
 		}
 		return AgentInputRecord{}, nil, false, storeerr.ErrAgentBacklogFull
 	}
+	release, err := s.writes.acquire(ctx, input.ProjectID, input.AgentID)
+	if err != nil {
+		return AgentInputRecord{}, nil, false, err
+	}
+	defer release()
+
 	type transactionResult struct {
 		input         AgentInputRecord
 		contentBlocks json.RawMessage

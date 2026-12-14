@@ -301,6 +301,12 @@ func (s *Store) CompleteCustomToolCall(
 		return CompleteCustomToolCallResult{}, err
 	}
 	input.ContentBlocks = parts
+	release, err := s.writes.acquire(ctx, input.ProjectID, input.AgentID)
+	if err != nil {
+		return CompleteCustomToolCallResult{}, err
+	}
+	defer release()
+
 	return agentexecution.Retry(ctx,
 		"complete_custom_tool_call",
 		func(ctx context.Context) (CompleteCustomToolCallResult, error) {

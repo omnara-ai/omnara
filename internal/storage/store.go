@@ -38,6 +38,7 @@ type Store struct {
 }
 
 type storeConfig struct {
+	writeQueueRecorder    *metrics.AgentWriteQueueRecorder
 	postCommitPublisher   notifications.PostCommitPublisher
 	secretKeyWrapper      secrets.KeyWrapper
 	blobs                 blobstore.Store
@@ -72,6 +73,12 @@ func WithBlobStore(blobs blobstore.Store) Option {
 func WithMemoryFilesystem(files *memorystore.Filesystem) Option {
 	return func(config *storeConfig) {
 		config.memoryFS = files
+	}
+}
+
+func WithAgentWriteQueueRecorder(recorder *metrics.AgentWriteQueueRecorder) Option {
+	return func(config *storeConfig) {
+		config.writeQueueRecorder = recorder
 	}
 }
 
@@ -118,6 +125,7 @@ func NewStore(pool *pgxpool.Pool, opts ...Option) *Store {
 		PostCommitPublisher: config.postCommitPublisher,
 	})
 	store.execution = executionstore.New(pool, executionstore.Config{
+		WriteQueueRecorder:    config.writeQueueRecorder,
 		PostCommitPublisher:   config.postCommitPublisher,
 		ModelCallRetryBackoff: config.modelCallRetryBackoff,
 		ModelCostEstimator:    config.modelCostEstimator,

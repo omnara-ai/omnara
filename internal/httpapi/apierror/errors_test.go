@@ -277,3 +277,9 @@ func TestAgentBacklogFullError(t *testing.T) {
 	require.Equal(t, openapi.ErrorCodeAgentBacklogFull, got.Code)
 	require.Equal(t, storeerr.AgentBacklogFullMessage, got.Message)
 }
+
+func TestAgentWriteQueueFullError(t *testing.T) {
+	got := ProjectScoped(fmt.Errorf("submit tool result: %w", storeerr.ErrAgentWriteQueueFull))
+	require.Equal(t, http.StatusTooManyRequests, got.Status)
+	require.Equal(t, openapi.ErrorCodeRateLimited, got.Code)
+}
