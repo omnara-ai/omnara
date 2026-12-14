@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import type { OtelTrace } from '@omnara/sdk'
+import type { ListAgentTurnsResponse, OtelTrace } from '@omnara/sdk'
 import { act } from 'react'
 import { expect, it } from 'vitest'
 
@@ -37,16 +37,20 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
     endTimeUnixNano: '2000000000',
   }
   let snapshot: OtelTrace = { resourceSpans: [] }
+  let unavailable = false
+  function respond(data: ListAgentTurnsResponse | OtelTrace) {
+    return unavailable ? new Response(null, { status: 503 }) : Response.json(data)
+  }
   const api = fakeApi([
     {
       method: 'GET',
       path,
-      respond: () => Response.json({ data: turns, next_before_turn_sequence: null }),
+      respond: () => respond({ data: turns, next_before_turn_sequence: null }),
     },
     ...[first, second, third].map((turn) => ({
       method: 'GET',
       path: `${path}/${turn.id}/trace`,
-      respond: () => Response.json(snapshot),
+      respond: () => respond(snapshot),
     })),
   ])
   function refresh() {
@@ -75,6 +79,17 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
   expect(button('Turn').textContent).toBe('Turn 1')
   expect(api.requestsTo('GET', `${path}/${second.id}/trace`)).toHaveLength(0)
 
+  unavailable = true
+  refresh()
+  await waitForUI(() => {
+    expect(view.container.textContent).toContain('Could not refresh turns')
+    expect(view.container.textContent).toContain('Showing the previous snapshot')
+    expect(view.container.textContent).toContain(span.name)
+    expect(button('Turn').textContent).toBe('Turn 1')
+    expect(button('Refresh').disabled).toBe(false)
+  })
+  unavailable = false
+
   snapshot = { resourceSpans: [{ scopeSpans: 'invalid' }] }
   rerender(null)
   turns.unshift(third)
@@ -92,7 +107,7 @@ it('keeps the inspected turn on refresh and loads the newest turn when reopened'
   rerender(<AgentTraces {...scope} initialTurnId={first.id} />)
   await waitForUI(() => {
     expect(button('Turn').textContent).toBe('Turn 1')
-    expect(api.requestsTo('GET', `${path}/${first.id}/trace`)).toHaveLength(3)
+    expect(api.requestsTo('GET', `${path}/${first.id}/trace`)).toHaveLength(4)
   })
   expect(api.requestsTo('GET', `${path}/${third.id}/trace`)).toHaveLength(2)
 })

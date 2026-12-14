@@ -22,6 +22,12 @@ interface Scope {
   agentID: string
 }
 
+function turnListError(query: ReturnType<typeof useAgentTurns>) {
+  if (query.isFetchNextPageError) return 'Could not load older turns.'
+  if (query.isRefetchError) return 'Could not refresh turns. New turns may be missing.'
+  return 'Could not load turns.'
+}
+
 function TraceToolbar({
   activeTurnId,
   turnsQuery,
@@ -138,15 +144,17 @@ export function AgentTraces({
       {turnsQuery.isSuccess && !activeTurnId && (
         <p className="text-muted-foreground text-sm">This agent has no turns yet.</p>
       )}
-      {turnsQuery.isError && (
+      {turnsQuery.fetchStatus === 'idle' && turnsQuery.isError && (
         <p role="alert" className="text-destructive text-sm">
-          Could not load turns.
+          {turnListError(turnsQuery)}
         </p>
       )}
 
-      {(query.isError || (query.isSuccess && !trace)) && (
+      {query.fetchStatus === 'idle' && (query.isError || (query.isSuccess && !trace)) && (
         <p role="alert" className="text-destructive text-sm">
-          Could not load this turn&rsquo;s trace.
+          {trace
+            ? 'Could not refresh the trace. Showing the previous snapshot.'
+            : 'Could not load this turn’s trace.'}
         </p>
       )}
       {trace && (
