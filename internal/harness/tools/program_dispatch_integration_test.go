@@ -287,6 +287,7 @@ func TestProgramMCPPreparesDeferredSessionBeforeAcceptingDirectCall(t *testing.T
 	failure := prepare("docs").Unready["docs"]
 	require.True(t, failure.Retryable)
 	require.Contains(t, failure.Diagnostic, "503")
+	require.True(t, prepare("docs").Unready["docs"].Retryable)
 	require.Zero(t, client.callToolCount.Load())
 }
 
@@ -662,6 +663,7 @@ func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {
 	attempts := client.initializeCount.Load()
 	cooling := prepare()["docs"]
 	require.True(t, cooling.CoolingDown, "a server that just failed is not retried on every call")
+	require.False(t, cooling.Retryable)
 	require.Contains(t, cooling.Diagnostic, "not configured yet", "the recorded failure explains why")
 	require.Equal(t, attempts, client.initializeCount.Load())
 

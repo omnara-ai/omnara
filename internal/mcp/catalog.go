@@ -146,7 +146,7 @@ func (m Manager) connectionRequestIDs(
 	return func(ctx context.Context) (int64, error) {
 		seq, err := m.Execution.NextMCPRequestSequence(ctx, projectID, agentID, connectionID)
 		if err != nil {
-			return 0, fmt.Errorf("allocate mcp request sequence: %w", err)
+			return 0, internalFailure(fmt.Errorf("allocate mcp request sequence: %w", err))
 		}
 		return seq, nil
 	}
@@ -226,7 +226,7 @@ func (m Manager) initializeLegacy(
 	}
 	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
 	if err != nil {
-		return executionstore.MCPConnectionRecord{}, err
+		return executionstore.MCPConnectionRecord{}, internalFailure(err)
 	}
 	if catalogUsable(catalog, true) {
 		return m.initializeStateless(
@@ -286,7 +286,9 @@ func (m Manager) bindCatalog(
 		CatalogID:          catalog.ID,
 	})
 	if err != nil {
-		return executionstore.MCPConnectionRecord{}, fmt.Errorf("mark mcp connection %q ready: %w", conn.ServerKey, err)
+		return executionstore.MCPConnectionRecord{}, internalFailure(
+			fmt.Errorf("mark mcp connection %q ready: %w", conn.ServerKey, err),
+		)
 	}
 	return ready, nil
 }
@@ -483,30 +485,29 @@ func (m Manager) markCatalogRefreshFailed(
 	owner uuid.UUID,
 	cause error,
 ) error {
+	message, retryable := InitializationDiagnostic(cause)
+	if message == "" {
+		return nil
+	}
 	ctx, cancel := failureRecordContext(ctx)
 	defer cancel()
-	err := m.Execution.MarkMCPServerCatalogRefreshFailed(
-		ctx, identity.OrgID, current.ID, owner, sanitizeInitializationError(cause.Error()),
-	)
+	err := m.Execution.MarkMCPServerCatalogRefreshFailed(ctx, identity.OrgID, current.ID, owner, message, retryable)
 	if err != nil && !errors.Is(err, storeerr.ErrStateTransitionConflict) {
 		return internalFailure(fmt.Errorf("mark mcp catalog refresh failed for %s: %w", identity.EndpointURL, err))
 	}
 	return nil
 }
 
-func (m Manager) deferredCatalogFresh(ctx context.Context, input ToolCallInput) (bool, error) {
+func (m Manager) deferredCatalogFresh(ctx context.Context, input ToolCallInput) bool {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	_, identity, err := m.Connection(ctx, input.OrgID, input.ProjectID, input.Conn, input.Server, "", "")
 	if err != nil {
-		return false, err
+		return false
 	}
 	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
-	if err != nil {
-		return false, err
-	}
-	return input.Conn.CatalogID != nil && *input.Conn.CatalogID == catalog.ID &&
-		catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()), nil
+	return err == nil && input.Conn.CatalogID != nil && *input.Conn.CatalogID == catalog.ID &&
+		catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now())
 }
 
 func (m Manager) refreshReadyCatalog(
@@ -521,7 +522,7 @@ func (m Manager) refreshReadyCatalog(
 	}
 	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
 	if err != nil {
-		return ConnectionResult{}, err
+		return ConnectionResult{}, internalFailure(err)
 	}
 	stateless := session.Stateless() || catalogUsable(catalog, true)
 	if !catalogUsable(catalog, stateless) || !catalog.ToolsFreshAt(m.now()) {

@@ -28,8 +28,7 @@ type ToolCallInput struct {
 
 func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.CallToolResult, error) {
 	for retry := false; ; retry = true {
-		deferred := input.Conn.SessionDeferred
-		if deferred {
+		if input.Conn.SessionDeferred {
 			opened, err := m.openDeferredSession(ctx, input, false)
 			if err != nil {
 				if errors.Is(err, context.DeadlineExceeded) && !InitializationRecorded(err) {
@@ -42,7 +41,7 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 		if input.Conn.State != executionstore.MCPConnectionStateReady || input.Conn.SessionDeferred {
 			return nil, fmt.Errorf("mcp server %q is not ready", input.Conn.ServerKey)
 		}
-		result, err := m.callTool(ctx, input, deferred || retry)
+		result, err := m.callTool(ctx, input)
 		var rpcErr *RPCError
 		switch {
 		case errors.Is(err, ErrSessionExpired):
@@ -80,22 +79,18 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 	}
 }
 
-func (m Manager) callTool(
-	ctx context.Context, input ToolCallInput, refreshed bool,
-) (*sdkmcp.CallToolResult, error) {
+func (m Manager) callTool(ctx context.Context, input ToolCallInput) (*sdkmcp.CallToolResult, error) {
 	conn := input.Conn
 	call := ToolCall{Name: input.Name, Arguments: input.Arguments}
 	requestID := NextStatelessRequestID()
 	sessionID := ""
 	stateless := IsStatelessProtocolVersion(conn.ProtocolVersion)
-	if stateless || refreshed {
+	if stateless || conn.UsesCatalog() {
 		headers, err := catalogToolHeaders(conn, input.Name)
 		if err != nil {
 			return nil, err
 		}
-		if stateless {
-			call.Headers = headers
-		}
+		call.Headers = headers
 	}
 	if !stateless {
 		seq, err := m.Execution.NextMCPRequestSequence(ctx, input.ProjectID, input.AgentID, conn.ID)
@@ -133,8 +128,7 @@ func (m Manager) openDeferredSession(
 		}
 		if !claimed {
 			if conn.State == executionstore.MCPConnectionStateFailed {
-				cause := &recordedInitializationError{message: conn.InitializeError, retryable: conn.InitRetryable}
-				return ConnectionResult{Conn: conn}, &InitializationError{Cause: cause, Recorded: true, Err: cause}
+				return recordedConnectionFailure(conn)
 			}
 			if conn.State != executionstore.MCPConnectionStateReady {
 				return ConnectionResult{}, fmt.Errorf("mcp server %q is not ready", conn.ServerKey)
@@ -144,11 +138,9 @@ func (m Manager) openDeferredSession(
 		var result ConnectionResult
 		authorityErr := input.checkAuthority(ctx)
 		if authorityErr == nil {
-			openCtx, stop := context.WithTimeout(ctx, operationTimeout)
 			result, err = m.initializeOrMarkFailed(
-				openCtx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server, canDefer,
+				ctx, input.OrgID, input.ProjectID, input.AgentID, conn, input.Server, canDefer,
 			)
-			stop()
 			if err == nil || InitializationRecorded(err) {
 				result.Changed = true
 				return result, err
@@ -197,6 +189,9 @@ func catalogToolHeaders(conn executionstore.MCPConnectionRecord, remoteName stri
 	}
 	for _, tool := range tools {
 		if tool != nil && tool.Name == remoteName {
+			if !IsStatelessProtocolVersion(conn.ProtocolVersion) {
+				return nil, nil
+			}
 			return ToolHeaders(tool)
 		}
 	}

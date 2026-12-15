@@ -1098,7 +1098,7 @@ mcp:
 		require.Equal(t, before+1, mcpClient.initializeCount)
 	})
 
-	t.Run("authority loss and timeout leave the session available to another caller", func(t *testing.T) {
+	t.Run("authority loss and caller timeout leave the session available to another caller", func(t *testing.T) {
 		conn := runAgent(t, "Released", "kernel-mcp-released", 8*time.Millisecond)
 		before := mcpClient.initializeCount
 		checks := 0
@@ -1115,8 +1115,15 @@ mcp:
 		})
 		require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
 		require.Equal(t, before, mcpClient.initializeCount)
+		caller, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		slow := manager
+		slow.Backoff = func(int) time.Duration { return time.Second }
 		mcpClient.failInitializeEndpoints = map[string]error{conn.EndpointURL: context.DeadlineExceeded}
-		err = call(conn)
+		_, err = slow.CallTool(caller, mcp.ToolCallInput{
+			OrgID: kernelTestOrgID, ProjectID: kernelTestProjectID, AgentID: conn.AgentID,
+			Conn: conn, Server: server, Name: "greet",
+		})
 		mcpClient.failInitializeEndpoints = nil
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.False(t, mcp.InitializationRecorded(err))
@@ -1131,14 +1138,20 @@ mcp:
 		{"unauthorized", &mcp.HTTPError{Status: http.StatusUnauthorized}, false},
 		{"unavailable", &mcp.HTTPError{Status: http.StatusServiceUnavailable}, true},
 		{"expired", mcp.ErrSessionExpired, false},
+		{"timeout", context.DeadlineExceeded, true},
 	} {
 		t.Run("opener and waiter agree on "+tc.name, func(t *testing.T) {
 			conn := runAgent(t, tc.name, "kernel-mcp-"+tc.name, 9*time.Millisecond)
 			before := mcpClient.callToolCount
 			mcpClient.failInitializeEndpoints = map[string]error{conn.EndpointURL: tc.cause}
 			defer func() { mcpClient.failInitializeEndpoints = nil }()
-			for range 2 {
-				message, retryable, recorded := mcp.RecordedInitializationFailure(call(conn))
+			openerErr := call(conn)
+			waiter, waiterErr := manager.EnsureConnection(ctx, kernelTestOrgID, kernelTestProjectID, conn.AgentID,
+				conn, server, mcp.TriggerSessionOpen)
+			require.True(t, waiter.Changed)
+			require.Equal(t, executionstore.MCPConnectionStateFailed, waiter.Conn.State)
+			for _, err := range []error{openerErr, waiterErr} {
+				message, retryable, recorded := mcp.RecordedInitializationFailure(err)
 				require.True(t, recorded)
 				require.Contains(t, message, tc.cause.Error())
 				require.Equal(t, tc.retryable, retryable)
@@ -1147,6 +1160,39 @@ mcp:
 			require.Empty(t, catalogRefreshError(t))
 		})
 	}
+
+	t.Run("internal diagnostics stay private on replay", func(t *testing.T) {
+		conn := runAgent(t, "Private", "kernel-mcp-private", 9*time.Millisecond)
+		mcpClient.failInitializeEndpoints = map[string]error{
+			conn.EndpointURL: errors.Join(mcp.ErrInternal, errors.New("private store error")),
+		}
+		defer func() { mcpClient.failInitializeEndpoints = nil }()
+		require.ErrorIs(t, call(conn), mcp.ErrInternal)
+		result, err := manager.EnsureConnection(ctx, kernelTestOrgID, kernelTestProjectID, conn.AgentID,
+			conn, server, mcp.TriggerSessionOpen)
+		require.ErrorIs(t, err, mcp.ErrInternal)
+		require.Empty(t, result.Conn.InitializeError)
+		require.True(t, result.Conn.InitRetryable)
+		_, _, public := mcp.RecordedInitializationFailure(err)
+		require.False(t, public)
+	})
+
+	t.Run("missing credentials invalidate deferred tools", func(t *testing.T) {
+		conn := runAgent(t, "Revoked", "kernel-mcp-revoked", 9*time.Millisecond)
+		revoked := server
+		revoked.Auth = &agentconfig.RuntimeMCPAuth{Type: agentconfig.MCPAuthTypeBearer, SecretID: uuid.New()}
+		hash, err := executionstore.MCPServerConfigHash(revoked)
+		require.NoError(t, err)
+		conn.ConfigHash = hash
+		_, err = fixture.Pool.Exec(ctx, "UPDATE agent_mcp_connections SET config_hash = $2 WHERE id = $1", conn.ID, hash)
+		require.NoError(t, err)
+		result, err := manager.EnsureConnection(ctx, kernelTestOrgID, kernelTestProjectID, conn.AgentID,
+			conn, revoked, mcp.TriggerTurnStart)
+		require.True(t, mcp.InitializationRecorded(err))
+		require.Equal(t, executionstore.MCPConnectionStateFailed, result.Conn.State)
+		require.False(t, result.Conn.UsesCatalog())
+		require.Contains(t, result.Conn.InitializeError, "read mcp auth secret")
+	})
 
 	t.Run("expired session during a turn-start refresh reopens the session", func(t *testing.T) {
 		expireCatalogTools(t)
@@ -1183,6 +1229,28 @@ mcp:
 		require.True(t, result.Ready, "other agent after canceled refresh: %+v", result)
 	})
 
+	t.Run("a shared catalog failure still requires a session lease", func(t *testing.T) {
+		conn := runAgent(t, "Recovery", "kernel-mcp-recovery", 10*time.Millisecond)
+		mcpClient.listToolsErrors = []error{&mcp.HTTPError{Status: http.StatusServiceUnavailable}}
+		_, err := manager.DiscoverTools(ctx, kernelTestOrgID, kernelTestProjectID, conn.EndpointURL, nil)
+		require.Error(t, err)
+		store := fixture.Store.Execution()
+		failed, found, err := store.GetMCPConnectionByID(ctx, kernelTestProjectID, conn.AgentID, conn.ID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, executionstore.MCPConnectionStateFailed, failed.State)
+		require.True(t, failed.SessionDeferred)
+		require.True(t, failed.InitRetryable)
+		_, changed, err := store.BeginMCPConnectionInitialization(ctx, kernelTestProjectID, conn.AgentID, conn.ID)
+		require.NoError(t, err)
+		require.False(t, changed)
+		recovered, err := ensure(ctx, failed)
+		require.NoError(t, err)
+		require.True(t, recovered.Ready)
+		require.Greater(t, recovered.Conn.Generation, conn.Generation)
+		require.False(t, recovered.Conn.InitRetryable)
+	})
+
 	t.Run("turn refresh waits for the opener and a removed tool is never dispatched", func(t *testing.T) {
 		conn := runAgent(t, "Refresh", "kernel-mcp-refresh", 10*time.Millisecond)
 		store := fixture.Store.Execution()
@@ -1208,6 +1276,11 @@ mcp:
 		err = call(conn)
 		mcpClient.tools = original
 		require.ErrorContains(t, err, "no longer available")
+		sibling, found, err := store.GetMCPConnectionByID(ctx, kernelTestProjectID, conn.AgentID, conn.ID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.False(t, sibling.SessionDeferred)
+		require.ErrorContains(t, call(sibling), "no longer available")
 		require.Equal(t, calls, mcpClient.callToolCount)
 		_, err = manager.DiscoverTools(ctx, kernelTestOrgID, kernelTestProjectID, conn.EndpointURL, nil)
 		require.NoError(t, err)

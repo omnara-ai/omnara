@@ -407,6 +407,7 @@ type McpServerCatalog struct {
 	RefreshError          string
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	RefreshRetryable      bool
 }
 
 type MemoryStore struct {

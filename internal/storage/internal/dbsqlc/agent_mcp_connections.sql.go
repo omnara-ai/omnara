@@ -30,7 +30,7 @@ WHERE agent.project_id = $1
        OR connection.session_open_lease_expires_at <= statement_timestamp())
   AND (connection.state IN ('failed', 'expired')
        OR (connection.state = 'initializing' AND (connection.catalog_id IS NULL OR connection.protocol_version <> ''))
-       OR (connection.state IN ('initializing', 'ready') AND EXISTS (
+       OR (connection.state = 'ready' AND EXISTS (
            SELECT 1 FROM mcp_server_catalogs catalog
            WHERE catalog.id = connection.catalog_id AND catalog.refresh_error <> ''
        )))

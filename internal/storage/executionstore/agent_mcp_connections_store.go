@@ -58,16 +58,17 @@ func (r MCPConnectionRecord) withCatalog(catalogs map[uuid.UUID]MCPServerCatalog
 	if !found {
 		return r
 	}
-	if catalog.RefreshError != "" {
-		r.State = MCPConnectionStateFailed
-		r.InitializeError = catalog.RefreshError
-		r.ToolsSnapshot = json.RawMessage(`[]`)
-		return r
-	}
 	if r.State == MCPConnectionStateInitializing && r.ProtocolVersion == "" {
 		r.State = MCPConnectionStateReady
 		r.SessionDeferred = true
 		r.ProtocolVersion = catalog.ProtocolVersion
+	}
+	if catalog.RefreshError != "" {
+		r.State = MCPConnectionStateFailed
+		r.InitializeError = catalog.RefreshError
+		r.InitRetryable = catalog.RefreshRetryable
+		r.ToolsSnapshot = json.RawMessage(`[]`)
+		return r
 	}
 	r.ServerCapabilities = catalog.ServerCapabilities
 	r.ServerInfo = catalog.ServerInfo
