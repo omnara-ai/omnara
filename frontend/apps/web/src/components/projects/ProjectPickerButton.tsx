@@ -12,14 +12,12 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useProjectDirectory } from '@/hooks/use-project-directory'
 
-/** Project-scoped pages an org-wide button can lead to. */
-export type ProjectPickerPath =
-  | '/projects/$projectId/agents/new'
-  | '/projects/$projectId/integrations/new'
-  | '/projects/$projectId/secrets'
+/** Project-scoped creation pages an org-wide button can lead to. */
+export type ProjectCreatePath =
+  '/projects/$projectId/agents/new' | '/projects/$projectId/integrations/new'
 
 /**
- * Navigates to a project-scoped page from an org-wide page: links straight to
+ * Starts creating something that lives in a project from an org-wide page: links straight to
  * the only manageable project, asks which one when there are several, and can offer to create
  * a project when there are none.
  */
@@ -30,7 +28,7 @@ export function ProjectPickerButton({
   offerNewProject = false,
 }: {
   orgId: string
-  to: ProjectPickerPath
+  to: ProjectCreatePath
   label: string
   /**
    * Offer to create a project when the viewer can't manage any; otherwise render nothing.
