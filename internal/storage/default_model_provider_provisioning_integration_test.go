@@ -312,7 +312,7 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			`)
 			require.NoError(t, err)
 
-			var manualID uuid.UUID
+			var manual orglifecycle.MemberAssistant
 			wantModel := preferred.Name
 			switch scenario {
 			case "manual", "archived":
@@ -323,13 +323,13 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 					"SELECT id FROM configured_models WHERE name=$1", wantModel).Scan(&modelID))
 				runAssistantDuringRoleChange(t, store, orgID, userID, func() error {
 					var createErr error
-					manualID, createErr = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+					manual, createErr = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
 						Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: modelID,
 					})
 					return createErr
 				})
 				if scenario == "archived" {
-					_, _, err = store.Execution().ArchiveAgent(ctx, projectID, manualID, principal)
+					_, _, err = store.Execution().ArchiveAgent(ctx, projectID, manual.AgentID, principal)
 					require.NoError(t, err)
 				}
 				member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
@@ -376,8 +376,8 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			}
 			require.NotNil(t, member.Assistant)
 			require.Equal(t, projectID, member.Assistant.ProjectID)
-			if manualID != uuid.Nil {
-				require.Equal(t, manualID, member.Assistant.AgentID)
+			if manual.AgentID != uuid.Nil {
+				require.Equal(t, manual.AgentID, member.Assistant.AgentID)
 			}
 			agent, err := store.Execution().GetAgentInProject(ctx, projectID, member.Assistant.AgentID)
 			require.NoError(t, err)

@@ -27,62 +27,54 @@ func (q *Queries) DismissMemberWelcome(ctx context.Context, arg DismissMemberWel
 	return err
 }
 
-const getAssistantInOrg = `-- name: GetAssistantInOrg :one
-SELECT agent.id, agent.project_id
-FROM agents agent
-WHERE agent.org_id = $1 AND agent.id = $2
-    AND agent.state = 'active' AND agent.omnara_assistant_definition_version IS NOT NULL
-`
-
-type GetAssistantInOrgParams struct {
-	OrgID   uuid.UUID
-	AgentID uuid.UUID
-}
-
-type GetAssistantInOrgRow struct {
-	ID        uuid.UUID
-	ProjectID uuid.UUID
-}
-
-func (q *Queries) GetAssistantInOrg(ctx context.Context, arg GetAssistantInOrgParams) (GetAssistantInOrgRow, error) {
-	row := q.db.QueryRow(ctx, getAssistantInOrg, arg.OrgID, arg.AgentID)
-	var i GetAssistantInOrgRow
-	err := row.Scan(&i.ID, &i.ProjectID)
-	return i, err
-}
-
 const getMemberAssistant = `-- name: GetMemberAssistant :one
-SELECT membership.role, membership.created_at, membership.welcome_pending, membership.omnara_assistant_agent_id,
+WITH roles AS NOT MATERIALIZED (
+    SELECT project_id, role FROM principal_project_authorization_roles
+    WHERE org_id = $2 AND user_id = $3::uuid
+)
+SELECT membership.role, membership.created_at, membership.welcome_pending,
+    agent.id AS assistant_id, agent.project_id AS assistant_project_id,
+    ARRAY(SELECT role FROM roles WHERE project_id = agent.project_id)::text[] AS assistant_roles,
+    ARRAY(SELECT role FROM roles WHERE project_id = $1::uuid)::text[] AS requested_roles,
     EXISTS (
         SELECT 1 FROM default_model_provider_provisioning_jobs job
         WHERE membership.omnara_assistant_agent_id IS NULL
           AND job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
     ) AS setup_pending
 FROM org_memberships membership
-WHERE membership.org_id = $1 AND membership.user_id = $2::uuid
+LEFT JOIN agents agent ON agent.org_id = membership.org_id AND agent.id = membership.omnara_assistant_agent_id
+    AND agent.state = 'active' AND agent.omnara_assistant_definition_version IS NOT NULL
+WHERE membership.org_id = $2 AND membership.user_id = $3::uuid
 `
 
 type GetMemberAssistantParams struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
+	RequestedProjectID *uuid.UUID
+	OrgID              uuid.UUID
+	UserID             uuid.UUID
 }
 
 type GetMemberAssistantRow struct {
-	Role                   string
-	CreatedAt              time.Time
-	WelcomePending         bool
-	OmnaraAssistantAgentID *uuid.UUID
-	SetupPending           bool
+	Role               string
+	CreatedAt          time.Time
+	WelcomePending     bool
+	AssistantID        *uuid.UUID
+	AssistantProjectID *uuid.UUID
+	AssistantRoles     []string
+	RequestedRoles     []string
+	SetupPending       bool
 }
 
 func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistantParams) (GetMemberAssistantRow, error) {
-	row := q.db.QueryRow(ctx, getMemberAssistant, arg.OrgID, arg.UserID)
+	row := q.db.QueryRow(ctx, getMemberAssistant, arg.RequestedProjectID, arg.OrgID, arg.UserID)
 	var i GetMemberAssistantRow
 	err := row.Scan(
 		&i.Role,
 		&i.CreatedAt,
 		&i.WelcomePending,
-		&i.OmnaraAssistantAgentID,
+		&i.AssistantID,
+		&i.AssistantProjectID,
+		&i.AssistantRoles,
+		&i.RequestedRoles,
 		&i.SetupPending,
 	)
 	return i, err

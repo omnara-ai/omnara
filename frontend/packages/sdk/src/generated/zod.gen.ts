@@ -3678,10 +3678,6 @@ export const zCreateAssistantAgentRequest = z.object({
     model_id: zConfiguredModelId
 });
 
-export const zCreateAssistantAgentResponse = z.object({
-    agent_id: zAgentId
-});
-
 export const zCurrentUser = z.object({
     user: zCurrentUserIdentity,
     orgs: z.array(zCurrentUserOrg)
@@ -4522,7 +4518,7 @@ export const zCreateAssistantAgentPath = z.object({
 /**
  * Your existing or newly created assistant.
  */
-export const zCreateAssistantAgentResponse2 = zCreateAssistantAgentResponse;
+export const zCreateAssistantAgentResponse = zMemberAssistant;
 
 /**
  * Account deleted.

@@ -45,37 +45,21 @@ func (s *Service) GetCurrentOrgMembership(
 	if err != nil {
 		return CurrentOrgMembership{}, err
 	}
-	membership := CurrentOrgMembership{
-		Role: member.Role, CreatedAt: member.CreatedAt, AssistantSetupPending: member.SetupPending,
-		WelcomePending: member.WelcomePending,
-	}
-	assistant, found, err := currentAssistant(ctx, s.q, principal, orgID, member.OmnaraAssistantAgentID)
-	if found {
-		membership.Assistant = &assistant
-	}
-	return membership, err
+	return CurrentOrgMembership{
+		Role:                  member.Role,
+		CreatedAt:             member.CreatedAt,
+		Assistant:             readableAssistant(member),
+		AssistantSetupPending: member.SetupPending,
+		WelcomePending:        member.WelcomePending,
+	}, nil
 }
 
-func currentAssistant(
-	ctx context.Context, q *dbsqlc.Queries, principal identitystore.PrincipalRecord, orgID uuid.UUID, id *uuid.UUID,
-) (MemberAssistant, bool, error) {
-	if id == nil {
-		return MemberAssistant{}, false, nil
+func readableAssistant(member dbsqlc.GetMemberAssistantRow) *MemberAssistant {
+	if member.AssistantID == nil || member.AssistantProjectID == nil ||
+		!identitystore.ProjectRolesAllow(member.AssistantRoles, identitystore.AgentActionRead) {
+		return nil
 	}
-	agent, err := q.GetAssistantInOrg(ctx, dbsqlc.GetAssistantInOrgParams{OrgID: orgID, AgentID: *id})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return MemberAssistant{}, false, nil
-	}
-	if err != nil {
-		return MemberAssistant{}, false, err
-	}
-	readable, err := identitystore.AuthorizeProject(ctx, q, identitystore.AuthorizeProjectInput{
-		Principal: principal, OrgID: orgID, ProjectID: agent.ProjectID, Action: identitystore.AgentActionRead,
-	})
-	if err != nil || !readable {
-		return MemberAssistant{}, false, err
-	}
-	return MemberAssistant{AgentID: agent.ID, ProjectID: agent.ProjectID}, true, nil
+	return &MemberAssistant{AgentID: *member.AssistantID, ProjectID: *member.AssistantProjectID}
 }
 
 func lockAssistantMember(ctx context.Context, q *dbsqlc.Queries, orgID, userID uuid.UUID) (*uuid.UUID, error) {
@@ -112,13 +96,13 @@ type CreateAssistantAgentInput struct {
 	OrgID, ProjectID, ModelID uuid.UUID
 }
 
-func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistantAgentInput) (uuid.UUID, error) {
+func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistantAgentInput) (MemberAssistant, error) {
 	if input.Principal.Type != identitystore.PrincipalTypeUser || input.Principal.ID == uuid.Nil ||
 		input.Principal.BrowserSessionID == uuid.Nil {
-		return uuid.Nil, storeerr.ErrUnauthorized
+		return MemberAssistant{}, storeerr.ErrUnauthorized
 	}
 	if input.ModelID == uuid.Nil || input.ProjectID == uuid.Nil || input.OrgID == uuid.Nil {
-		return uuid.Nil, storeerr.InvalidRequest(errors.New("organization, project and model are required"))
+		return MemberAssistant{}, storeerr.InvalidRequest(errors.New("organization, project and model are required"))
 	}
 	return s.ensureAssistant(ctx, input, nil)
 }
@@ -131,90 +115,89 @@ type assistantDefaults struct {
 
 func (s *Service) ensureAssistant(
 	ctx context.Context, input CreateAssistantAgentInput, defaults *assistantDefaults,
-) (uuid.UUID, error) {
-	return agentexecution.Retry(ctx, "create assistant", func(ctx context.Context) (uuid.UUID, error) {
+) (MemberAssistant, error) {
+	return agentexecution.Retry(ctx, "create assistant", func(ctx context.Context) (MemberAssistant, error) {
 		unit, err := s.cell.Begin(ctx)
 		if err != nil {
-			return uuid.Nil, err
+			return MemberAssistant{}, err
 		}
 		defer func() { _ = unit.Rollback(ctx) }()
 		if err := lifecyclelock.EnterActiveProject(ctx, unit.DB(), input.OrgID, input.ProjectID); err != nil {
-			return uuid.Nil, err
+			return MemberAssistant{}, err
 		}
 		q := dbsqlc.New(unit.DB())
 		if defaults != nil && defaults.claim != nil {
 			if err := lockDefaultModelProviderClaim(ctx, q, *defaults.claim); err != nil {
-				return uuid.Nil, err
+				return MemberAssistant{}, err
 			}
 		}
-		id, err := s.ensureAssistantInUnit(ctx, unit, input, defaults)
+		assistant, err := s.ensureAssistantInUnit(ctx, unit, input, defaults)
 		if err != nil {
-			return uuid.Nil, err
+			return MemberAssistant{}, err
 		}
 		if defaults != nil && defaults.claim != nil {
 			if err := completeDefaultModelProviderProvisioningJob(ctx, q, *defaults.claim); err != nil {
-				return uuid.Nil, err
+				return MemberAssistant{}, err
 			}
 		}
-		return id, unit.Commit(ctx, "create assistant agent")
+		return assistant, unit.Commit(ctx, "create assistant agent")
 	})
 }
 
 func (s *Service) ensureAssistantInUnit(
 	ctx context.Context, unit *agentexecution.Unit, input CreateAssistantAgentInput, defaults *assistantDefaults,
-) (uuid.UUID, error) {
+) (MemberAssistant, error) {
 	orgID, projectID, principal := input.OrgID, input.ProjectID, input.Principal
 	q := dbsqlc.New(unit.DB())
 	assigned, err := lockAssistantMember(ctx, q, orgID, principal.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, storeerr.ErrNotFound
+		return MemberAssistant{}, storeerr.ErrNotFound
 	}
 	if err != nil {
-		return uuid.Nil, err
+		return MemberAssistant{}, err
 	}
-	roles, err := identitystore.ProjectRoles(ctx, q, principal, orgID, projectID)
+	if defaults != nil && assigned != nil {
+		return MemberAssistant{}, nil
+	}
+	member, err := q.GetMemberAssistant(ctx, dbsqlc.GetMemberAssistantParams{
+		OrgID: orgID, UserID: principal.ID, RequestedProjectID: &projectID,
+	})
 	if err != nil {
-		return uuid.Nil, err
+		return MemberAssistant{}, err
 	}
-	if !identitystore.ProjectRolesAllow(roles, identitystore.AgentActionOperate) {
+	if !identitystore.ProjectRolesAllow(member.RequestedRoles, identitystore.AgentActionOperate) {
 		if defaults != nil {
-			return uuid.Nil, nil
+			return MemberAssistant{}, nil
 		}
-		if !identitystore.ProjectRolesAllow(roles, identitystore.ProjectActionRead) {
-			return uuid.Nil, storeerr.ErrNotFound
+		if !identitystore.ProjectRolesAllow(member.RequestedRoles, identitystore.ProjectActionRead) {
+			return MemberAssistant{}, storeerr.ErrNotFound
 		}
-		return uuid.Nil, storeerr.ErrUnauthorized
+		return MemberAssistant{}, storeerr.ErrUnauthorized
 	}
 	models := modelstore.ListProjectModelGrantsInput{OrgID: orgID, ProjectID: projectID}
 	var order map[string]int
 	if defaults != nil {
-		if assigned != nil {
-			return uuid.Nil, nil
-		}
 		models.ClusterProviderFilter = &defaults.providerID
 		order = defaults.order
 	} else {
 		if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, unit.DB(), principal); err != nil {
-			return uuid.Nil, err
+			return MemberAssistant{}, err
 		}
-		current, found, err := currentAssistant(ctx, q, principal, orgID, assigned)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if found {
-			return current.AgentID, nil
+		if current := readableAssistant(member); current != nil {
+			return *current, nil
 		}
 		models.ConfiguredModelFilter = &input.ModelID
 	}
 	model, found, err := findAssistantModel(ctx, q, models, order)
 	if err != nil {
-		return uuid.Nil, err
+		return MemberAssistant{}, err
 	}
 	if !found {
 		if defaults != nil {
-			return uuid.Nil, nil
+			return MemberAssistant{}, nil
 		}
-		return uuid.Nil, storeerr.Tag(storeerr.ErrConflict, errors.New("select a tool-capable model granted to this project"))
+		return MemberAssistant{}, storeerr.Tag(storeerr.ErrConflict,
+			errors.New("select a tool-capable model granted to this project"))
 	}
 	return s.launchAssistant(ctx, unit, input, model)
 }
@@ -222,10 +205,10 @@ func (s *Service) ensureAssistantInUnit(
 func (s *Service) launchAssistant(
 	ctx context.Context, unit *agentexecution.Unit, input CreateAssistantAgentInput,
 	model modelstore.ConfiguredModelSummaryRecord,
-) (uuid.UUID, error) {
+) (MemberAssistant, error) {
 	compiled, err := compileAssistantPreset(model)
 	if err != nil {
-		return uuid.Nil, err
+		return MemberAssistant{}, err
 	}
 	name := "Omnara assistant"
 	launched, err := s.execution.LaunchAgentInUnit(ctx, unit, executionstore.LaunchAgentInput{
@@ -244,13 +227,13 @@ func (s *Service) launchAssistant(
 		AssistantDefinitionVersion: AssistantDefinitionVersion,
 	})
 	if err != nil {
-		return uuid.Nil, err
+		return MemberAssistant{}, err
 	}
 	err = dbsqlc.New(unit.DB()).SetMemberAssistant(
 		ctx,
 		dbsqlc.SetMemberAssistantParams{OrgID: input.OrgID, UserID: input.Principal.ID, AgentID: launched.Agent.ID},
 	)
-	return launched.Agent.ID, err
+	return MemberAssistant{AgentID: launched.Agent.ID, ProjectID: input.ProjectID}, err
 }
 
 func assistantModel(

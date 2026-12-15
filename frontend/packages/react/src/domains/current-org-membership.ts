@@ -35,22 +35,25 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
     sdk.updateCurrentOrgMembership,
     { orgID },
     {
-      onMutate: () => cache.getQueryState(queryKey),
-      onSuccess: async (membership, _, before) => {
-        const current = cache.getQueryState(queryKey)
-        if (
-          before?.data &&
-          before.data === current?.data &&
-          before.dataUpdateCount === current.dataUpdateCount
-        ) {
-          if (membership.user_id !== before.data.user_id) {
+      onMutate: () => ({
+        userID: cache.getQueryData(me.queryKey)?.user.id,
+        membership: cache.getQueryState(queryKey),
+      }),
+      onSuccess: async (membership, _, origin) => {
+        if (origin.userID && cache.getQueryData(me.queryKey)?.user.id === origin.userID) {
+          if (membership.user_id !== origin.userID) {
             await Promise.all([
               cache.resetQueries({ queryKey }),
               cache.resetQueries({ queryKey: me.queryKey }),
             ])
             return
           }
+          const before = origin.membership
+          const current = cache.getQueryState(queryKey)
           if (
+            before?.data?.user_id === origin.userID &&
+            before.data === current?.data &&
+            before.dataUpdateCount === current.dataUpdateCount &&
             !accessDenied(current.error) &&
             before.data.assistant?.agent_id !== membership.assistant?.agent_id
           ) {
@@ -71,7 +74,7 @@ export function useCreateAssistantAgent(orgID: string) {
     sdk.createAssistantAgent,
     { orgID },
     {
-      onSuccess: async (_, { project_id: projectID }) => {
+      onSuccess: async ({ project_id: projectID }) => {
         await cache.resetQueries({
           queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
         })

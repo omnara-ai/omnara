@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
@@ -182,8 +183,10 @@ func (s strictOpenAPIServer) answerInvitation(
 		return identitystore.OrgInvitationWithOrgNameRecord{}, &apiErr
 	}
 	if accept && s.server.defaultModelProvider != nil {
+		setupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
 		if err := s.server.store.Organizations().SetupInvitedAssistant(
-			ctx, invitation.OrgID, principal.ID, *s.server.defaultModelProvider,
+			setupCtx, invitation.OrgID, principal.ID, *s.server.defaultModelProvider,
 		); err != nil {
 			s.server.log.Warn("set up invited member assistant", "invitation_id", invitationIDRaw, "error", err)
 		}

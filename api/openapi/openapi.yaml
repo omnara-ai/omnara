@@ -858,7 +858,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CreateAssistantAgentResponse'
+                $ref: '#/components/schemas/MemberAssistant'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -19624,13 +19624,6 @@ components:
         model_id:
           description: A tool-capable configured model granted to the selected project.
           $ref: '#/components/schemas/ConfiguredModelID'
-    CreateAssistantAgentResponse:
-      type: object
-      additionalProperties: false
-      required: [agent_id]
-      properties:
-        agent_id:
-          $ref: '#/components/schemas/AgentID'
     CurrentUser:
       type: object
       additionalProperties: false

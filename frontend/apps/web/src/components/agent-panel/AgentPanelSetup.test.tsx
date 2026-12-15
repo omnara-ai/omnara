@@ -11,6 +11,7 @@ import { waitForUI } from '@/test/secret-editor'
 import { dom, mountPanel } from './agent-panel-test-fixture'
 
 const orgPath = `/api/v1/orgs/${fakeId('org')}`
+const assistant = { agent_id: fakeId('agt'), project_id: fakeId('proj') }
 const createPath = `${orgPath}/assistant-agents`
 const grantsPath = `${orgPath}/projects/${fakeId('proj')}/model-grants`
 
@@ -46,7 +47,7 @@ it('keeps the selected project and eligible model after closing setup during a l
       {
         method: 'POST',
         path: createPath,
-        respond: () => (++attempts === 1 ? firstPost : jsonResponse({ agent_id: fakeId('agt') })),
+        respond: () => (++attempts === 1 ? firstPost : jsonResponse(assistant)),
       },
     ],
   })
@@ -98,7 +99,7 @@ it('keeps the selected project and eligible model after closing setup during a l
 })
 
 async function openOverviewSetup(
-  respond: () => Response | Promise<Response> = () => jsonResponse({ agent_id: fakeId('agt') }),
+  respond: () => Response | Promise<Response> = () => jsonResponse(assistant),
 ) {
   const panel = await mountPanel({
     overview: true,
@@ -136,6 +137,22 @@ it.each(['immediate', 'delayed'])(
   },
 )
 
+it('refreshes the account when Skip identifies a different user during creation confirmation', async () => {
+  const panel = await openOverviewSetup()
+  const confirmation = createControlledPromise<undefined>()
+  panel.delay.membership = confirmation
+  await click(panel.button('Create assistant'))
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Finishing setup…')
+  })
+  panel.signInElsewhere()
+  await click(panel.button('Skip to dashboard'))
+  await waitForUI(() => {
+    expect(panel.api.requestsTo('GET', '/api/v1/me')).toHaveLength(1)
+  })
+  confirmation.resolve(undefined)
+})
+
 it('does not open chat for an assignment that arrives after an unconfirmed creation', async () => {
   const { button, setHasAssistant, refreshPanel, api, membershipPath } = await openOverviewSetup()
   await click(button('Create assistant'))
@@ -160,7 +177,7 @@ it('keeps setup private after a denial even if creation finishes late', async ()
     expect(document.getElementById('panel-project')).toBeNull()
   })
   delay.membership = createControlledPromise<undefined>()
-  create.resolve(jsonResponse({ agent_id: fakeId('agt') }))
+  create.resolve(jsonResponse(assistant))
   await waitForUI(() => {
     expect(api.requestsTo('GET', membershipPath)).toHaveLength(2)
     expect(dom.container.textContent).toContain('Finishing setup…')
@@ -171,7 +188,10 @@ it('keeps setup private after a denial even if creation finishes late', async ()
 it('shows a newly provisioned assistant without reloading or opening chat', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   try {
-    const { setHasAssistant, button } = await mountPanel({ overview: true, welcome: 'provisioning' })
+    const { setHasAssistant, button } = await mountPanel({
+      overview: true,
+      welcome: 'provisioning',
+    })
     expect(button('Set up assistant')).toBeDefined()
     setHasAssistant(true)
     await act(() => vi.advanceTimersByTimeAsync(5000))

@@ -28,15 +28,11 @@ func (s strictOpenAPIServer) currentOrgMembershipResponse(
 	}
 	var assistant *openapi.MemberAssistant
 	if member.Assistant != nil {
-		agentID, err := publicID(publicid.KindAgent, member.Assistant.AgentID)
+		response, err := memberAssistantResponse(*member.Assistant)
 		if err != nil {
 			return openapi.CurrentOrgMembership{}, err
 		}
-		projectID, err := publicID(publicid.KindProject, member.Assistant.ProjectID)
-		if err != nil {
-			return openapi.CurrentOrgMembership{}, err
-		}
-		assistant = &openapi.MemberAssistant{AgentId: agentID, ProjectId: projectID}
+		assistant = &response
 	}
 	return openapi.CurrentOrgMembership{
 		OrgId: org, UserId: user, Role: member.Role, CreatedAt: member.CreatedAt,
@@ -104,15 +100,27 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid model_id")
 	}
-	agentID, err := s.server.store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+	assistant, err := s.server.store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
 		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID,
 	})
 	if err != nil {
 		return nil, apierror.OrgScoped(err)
 	}
-	publicAgent, err := publicID(publicid.KindAgent, agentID)
+	response, err := memberAssistantResponse(assistant)
 	if err != nil {
 		return nil, err
 	}
-	return openapi.CreateAssistantAgent200JSONResponse{AgentId: publicAgent}, nil
+	return openapi.CreateAssistantAgent200JSONResponse(response), nil
+}
+
+func memberAssistantResponse(assistant orglifecycle.MemberAssistant) (openapi.MemberAssistant, error) {
+	agentID, err := publicID(publicid.KindAgent, assistant.AgentID)
+	if err != nil {
+		return openapi.MemberAssistant{}, err
+	}
+	projectID, err := publicID(publicid.KindProject, assistant.ProjectID)
+	if err != nil {
+		return openapi.MemberAssistant{}, err
+	}
+	return openapi.MemberAssistant{AgentId: agentID, ProjectId: projectID}, nil
 }

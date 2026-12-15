@@ -6060,10 +6060,6 @@ export type CreateAssistantAgentRequest = {
     model_id: ConfiguredModelId;
 };
 
-export type CreateAssistantAgentResponse = {
-    agent_id: AgentId;
-};
-
 export type CurrentUser = {
     user: CurrentUserIdentity;
     orgs: Array<CurrentUserOrg>;
@@ -7854,10 +7850,10 @@ export type CreateAssistantAgentResponses = {
     /**
      * Your existing or newly created assistant.
      */
-    200: CreateAssistantAgentResponse;
+    200: MemberAssistant;
 };
 
-export type CreateAssistantAgentResponse2 = CreateAssistantAgentResponses[keyof CreateAssistantAgentResponses];
+export type CreateAssistantAgentResponse = CreateAssistantAgentResponses[keyof CreateAssistantAgentResponses];
 
 export type DeleteCurrentUserData = {
     body?: never;
