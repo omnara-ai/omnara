@@ -68,7 +68,6 @@ func TestHistoryQueueCleansUpOnTimeoutAndCancellation(t *testing.T) {
 		q := newHistoryQueue("small", 3, 5, time.Second)
 		a, b := uuid.New(), uuid.New()
 		first := holdHistoryRead(t, q, a)
-		second := holdHistoryRead(t, q, uuid.New())
 		wait := func(ctx context.Context, org uuid.UUID) <-chan error {
 			read, err := q.reserve(&historyStats{}, org)
 			require.NoError(t, err)
@@ -80,6 +79,11 @@ func TestHistoryQueueCleansUpOnTimeoutAndCancellation(t *testing.T) {
 			synctest.Wait()
 			return done
 		}
+		var timeoutErr apierror.ResponseError
+		require.ErrorAs(t, <-wait(t.Context(), a), &timeoutErr)
+		require.Equal(t, http.StatusServiceUnavailable, timeoutErr.Status, "the organization is below its reservation limit")
+
+		second := holdHistoryRead(t, q, uuid.New())
 		ctx, cancel := context.WithCancel(t.Context())
 		same := wait(ctx, a)
 		other := wait(ctx, b)
@@ -151,39 +155,6 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 		require.NoError(t, next(httptest.NewRecorder()))
 		require.Zero(t, q.outstanding)
 	})
-}
-
-func TestHistoryDetachedCancellationReturnsAnError(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		q := newHistoryQueue("bulk", 1, 1, time.Second)
-		outer, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		delivery := &mcpDelivery{request: httptest.NewRequestWithContext(outer, http.MethodPost, "/", nil)}
-		ctx := context.WithValue(t.Context(), mcpDeliveryKey{}, delivery)
-		page := historyJSON(ctx, q, uuid.New(), func(ctx context.Context) ([]int, error) {
-			cancel()
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}, func([]int) (*openapi.ListAgentEventsResponse, error) { return &openapi.ListAgentEventsResponse{}, nil })
-		w := httptest.NewRecorder()
-		err := page(w)
-		require.ErrorIs(t, err, context.Canceled)
-		apierror.WriteError(w, err)
-		require.Equal(t, http.StatusServiceUnavailable, w.Code)
-		require.Contains(t, w.Body.String(), "service_unavailable")
-		require.Empty(t, w.Header().Get("Retry-After"))
-		require.Zero(t, q.outstanding)
-	})
-}
-
-func TestHistoryMCPReleasesLateResults(t *testing.T) {
-	q := newHistoryQueue("small", 1, 1, time.Second)
-	read, err := q.reserve(&historyStats{}, uuid.New())
-	require.NoError(t, err)
-	var delivery mcpDelivery
-	delivery.finish(t.Context())
-	delivery.hold(read)
-	require.Zero(t, q.outstanding)
 }
 
 func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {

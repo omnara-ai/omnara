@@ -65,18 +65,20 @@ func TestHandlerCountsFirstWriteFailureWithoutChangingStatus(t *testing.T) {
 	}{{"disconnect", syscall.EPIPE}, {"timeout", nil}} {
 		t.Run(tc.reason, func(t *testing.T) {
 			var logs bytes.Buffer
+			var flushErr error
 			set := metrics.New()
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte("data"))
-				_ = http.NewResponseController(w).Flush()
+				flushErr = http.NewResponseController(w).Flush()
 			})
 			handler := Handler(Config{
 				Logger: testLogger(&logs), Metrics: metrics.NewHTTPRecorder(set, metrics.SubsystemAPI),
 			}, mux)
 			request := httptest.NewRequest(http.MethodGet, "/items/123", nil)
 			handler.ServeHTTP(failingWriter{httptest.NewRecorder(), tc.err}, request)
+			require.ErrorIs(t, flushErr, context.DeadlineExceeded)
 			event := oneLogRecord(t, &logs)
 			require.Equal(t, float64(http.StatusOK), event["http.status_code"])
 			require.Equal(t, tc.reason, event["http.response_write_failure"])

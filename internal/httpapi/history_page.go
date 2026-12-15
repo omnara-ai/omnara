@@ -173,12 +173,12 @@ func (r *historyRead) write(w http.ResponseWriter, data []byte) error {
 			r.stats.delivery += time.Since(start)
 		}()
 	}
-	_, err := writeHistory(w, data)
+	_, err := writeBufferedResponse(w, data)
 	return err
 }
 
-func writeHistory(w http.ResponseWriter, data []byte) (int, error) {
-	defer historyWriteDeadline(w, len(data))()
+func writeBufferedResponse(w http.ResponseWriter, data []byte) (int, error) {
+	defer responseWriteDeadline(w, len(data))()
 	if w.Header().Get("Content-Type") == "application/json" {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	}
@@ -189,7 +189,7 @@ func writeHistory(w http.ResponseWriter, data []byte) (int, error) {
 	return n, http.NewResponseController(w).Flush()
 }
 
-func historyWriteDeadline(w http.ResponseWriter, size int) func() {
+func responseWriteDeadline(w http.ResponseWriter, size int) func() {
 	controller := http.NewResponseController(w)
 	_ = controller.SetWriteDeadline(time.Now().Add(transferBudget(int64(size))))
 	return func() { _ = controller.SetWriteDeadline(time.Time{}) }

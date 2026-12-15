@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/authz"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
@@ -16,7 +15,7 @@ import (
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
-func (s *Server) newAPIMCPServer() (*mcp.Server, error) {
+func (s *Server) newAPIMCPHandler() (http.Handler, error) {
 	spec, err := openapi.GetSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load generated openapi spec: %w", err)
@@ -24,11 +23,21 @@ func (s *Server) newAPIMCPServer() (*mcp.Server, error) {
 	if spec.Info != nil {
 		s.apiMCPVersion = spec.Info.Version
 	}
-	return apimcp.NewServer(spec, apimcp.Tools, apimcp.Options{
+	server, err := apimcp.NewServer(spec, apimcp.Tools, apimcp.Options{
 		Dispatch:    http.HandlerFunc(s.dispatchAPIRequest),
 		APIBasePath: openAPIBasePath,
 		Grants:      s.apiMCPGrants,
 	})
+	if err != nil {
+		return nil, err
+	}
+	handler := apimcp.NewHandler(server)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		delivery := &mcpDelivery{ResponseWriter: w, request: r}
+		defer delivery.finish(r.Context())
+		ctx := context.WithValue(r.Context(), mcpDeliveryKey{}, delivery)
+		handler.ServeHTTP(delivery, r.WithContext(ctx))
+	}), nil
 }
 
 func (s *Server) dispatchAPIRequest(w http.ResponseWriter, r *http.Request) {
@@ -170,26 +179,17 @@ type mcpDelivery struct {
 	http.ResponseWriter
 	request   *http.Request
 	mu        sync.Mutex
-	finished  bool
 	reads     []*historyRead
 	writeTime time.Duration
 }
 
 type mcpDeliveryKey struct{}
 
-func withMCPDelivery(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		delivery := &mcpDelivery{ResponseWriter: w, request: r}
-		defer delivery.finish(r.Context())
-		next.ServeHTTP(delivery, r.WithContext(context.WithValue(r.Context(), mcpDeliveryKey{}, delivery)))
-	})
-}
-
 func (d *mcpDelivery) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 func (d *mcpDelivery) Write(data []byte) (int, error) {
 	start := time.Now()
-	n, err := writeHistory(d.ResponseWriter, data)
+	n, err := writeBufferedResponse(d.ResponseWriter, data)
 	d.writeTime += time.Since(start)
 	return n, err
 }
@@ -197,18 +197,11 @@ func (d *mcpDelivery) Write(data []byte) (int, error) {
 func (d *mcpDelivery) hold(read *historyRead) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.finished {
-		read.release()
-		return
-	}
 	read.queue.recorder.StartDelivery()
 	d.reads = append(d.reads, read)
 }
 
 func (d *mcpDelivery) finish(ctx context.Context) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.finished = true
 	if d.writeTime > 0 {
 		logpkg.Attach(ctx, logpkg.Fields{"mcp.response_write_ms": d.writeTime.Milliseconds()})
 	}

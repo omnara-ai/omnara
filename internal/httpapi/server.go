@@ -13,7 +13,6 @@ import (
 
 	"github.com/benbjohnson/clock"
 	"github.com/google/uuid"
-	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/authn"
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
@@ -97,7 +96,7 @@ type Server struct {
 	mcpRegistry                         *mcpregistry.Registry
 	openAPIRequestValidator             middleware
 	openAPIAuthorizer                   operationAuthorizer
-	apiMCP                              *mcpsdk.Server
+	apiMCP                              http.Handler
 	apiMCPVersion                       string
 	apiDispatch                         atomic.Pointer[http.Handler]
 	webAssets                           fs.FS
@@ -432,7 +431,7 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		return nil, fmt.Errorf("create openapi operation authorizer: %w", err)
 	}
 	server.openAPIAuthorizer = openAPIAuthorizer
-	server.apiMCP, err = server.newAPIMCPServer()
+	server.apiMCP, err = server.newAPIMCPHandler()
 	if err != nil {
 		return nil, fmt.Errorf("create api mcp server: %w", err)
 	}

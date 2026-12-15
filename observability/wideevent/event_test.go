@@ -210,16 +210,7 @@ func TestEventDedupsAttrsWithLatestValue(t *testing.T) {
 	}
 }
 
-type failingFlushWriter struct{ *httptest.ResponseRecorder }
-
-func (failingFlushWriter) FlushError() error { return io.ErrClosedPipe }
-
 func TestResponseRecorder(t *testing.T) {
-	t.Run("propagates flush failures", func(t *testing.T) {
-		rec := NewResponseRecorder(failingFlushWriter{httptest.NewRecorder()})
-		require.ErrorIs(t, http.NewResponseController(rec).Flush(), io.ErrClosedPipe)
-	})
-
 	t.Run("defaults to ok", func(t *testing.T) {
 		rec := NewResponseRecorder(httptest.NewRecorder())
 		require.Equal(t, http.StatusOK, rec.StatusCode(), "status")

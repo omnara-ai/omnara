@@ -935,7 +935,7 @@ func writeStreamBatchError(ctx context.Context, w http.ResponseWriter, err error
 		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
 		return
 	}
-	defer historyWriteDeadline(w, 0)()
+	defer responseWriteDeadline(w, 0)()
 	if writeSSEJSONFrame(w, "error", "", body) {
 		_ = http.NewResponseController(w).Flush()
 	}

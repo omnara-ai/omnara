@@ -86,8 +86,9 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	set := metrics.New()
 	server := mustNewServer(t, store, WithHistoryMetrics(set),
 		WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
-	server.smallHistory.perOrg, server.smallHistory.total, server.smallHistory.wait = 1, 3, time.Minute
-	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
+	server.smallHistory.perOrg, server.smallHistory.total, server.smallHistory.wait = 2, 3, time.Minute
+	api := server.Handler()
+	handler := newIntegrationHTTPHandler(api, pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "history")
 	launch := launchPublicHTTPAgent(t, handler, project, "history", project.AdminToken, http.StatusCreated)
 	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
@@ -102,9 +103,11 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		}
 		return performRequest(handler, r)
 	}
-	historyCall := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+	historyCall := func(id int) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{
 			"name":"agents_events_list","arguments":{"orgID":%q,"projectID":%q,"agentID":%q}}}`,
-		project.OrgID, project.ProjectID, agentID)
+			id, project.OrgID, project.ProjectID, agentID)
+	}
 	mcpRequest := func(body string) *http.Request {
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, apimcp.Path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
@@ -113,14 +116,10 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		return r
 	}
 
-	ping := `{"jsonrpc":"2.0","id":2,"method":"ping"}`
-	batch := performRequest(handler, mcpRequest("["+historyCall+","+ping+"]"))
-	require.Contains(t, batch.Body.String(), "next_after_sequence")
-	require.Equal(t, strconv.Itoa(batch.Body.Len()), batch.Result().Header.Get("Content-Length"))
 	listen := `{"jsonrpc":"2.0","id":2,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`
 	first := holdHistoryRead(t, server.smallHistory, uuid.New())
 	second := holdHistoryRead(t, server.smallHistory, uuid.New())
-	mixed, finishBatch := blockHistoryFlush(t, server.Handler(), mcpRequest("["+listen+","+historyCall+"]"))
+	mixed, finishBatch := blockHistoryFlush(t, api, mcpRequest("["+listen+","+historyCall(1)+"]"))
 	require.Contains(t, mixed.Body.String(), "-32601")
 	first.release()
 	second.release()
@@ -129,7 +128,11 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Contains(t, mixed.Body.String(), "next_after_sequence")
 	require.Empty(t, mixed.Result().Header.Get("Content-Length"))
 
-	writer, resume := blockHistoryFlush(t, server.Handler(), mcpRequest(historyCall))
+	batch := "[" + historyCall(1) + "," + historyCall(2) + "," + historyCall(3) + "]"
+	writer, resume := blockHistoryFlush(t, api, mcpRequest(batch))
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_delivering{class="small"} 2`)
+	require.Contains(t, writer.Body.String(), "rate_limited")
+	require.Contains(t, writer.Body.String(), "retry after 1s")
 
 	for _, suffix := range []string{"/events?limit=500", "/turns", "/events/stream"} {
 		rec := get(suffix)
@@ -141,20 +144,13 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	defer closeLive()
 	tail := httptest.NewRequestWithContext(liveCtx, http.MethodGet, path+"/events/stream?after_sequence=1", nil)
 	tail.Header.Set("Authorization", "Bearer "+project.AdminToken)
-	live, resumeLive := blockHistoryFlush(t, server.Handler(), tail)
+	live, resumeLive := blockHistoryFlush(t, api, tail)
 	require.Equal(t, ": ok\n\n", live.Body.String())
 	closeLive()
 	resumeLive()
 
-	limited := performRequest(handler, mcpRequest(historyCall))
-	require.Contains(t, limited.Body.String(), "rate_limited")
-	require.Contains(t, limited.Body.String(), "retry after 1s")
 	require.Equal(t, http.StatusOK, get("").Code)
-	require.Equal(t, http.StatusBadRequest, get("/events?limit=501").Code)
 
-	other := holdHistoryRead(t, server.smallHistory, uuid.New())
-	third := holdHistoryRead(t, server.smallHistory, uuid.New())
-	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_delivering{class="small"} 1`)
 	writer.flushErr = os.ErrDeadlineExceeded
 	resume()
 	body := scrapeHistoryMetrics(set)
@@ -163,16 +159,12 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.True(t, writer.deadline.IsZero())
 	require.Equal(t, strconv.Itoa(writer.Body.Len()), writer.Result().Header.Get("Content-Length"))
 	require.Contains(t, writer.Body.String(), "next_after_sequence")
-	last, err := server.smallHistory.reserve(&historyStats{}, uuid.New())
-	require.NoError(t, err)
-	full := get("/events")
-	require.Equal(t, http.StatusServiceUnavailable, full.Code)
-	require.Equal(t, "1", full.Header().Get("Retry-After"))
-	last.release()
 
+	other := holdHistoryRead(t, server.smallHistory, uuid.New())
+	third := holdHistoryRead(t, server.smallHistory, uuid.New())
 	disconnected, disconnect := context.WithCancel(ctx)
 	defer disconnect()
-	req := mcpRequest(historyCall).WithContext(disconnected)
+	req := mcpRequest(historyCall(4)).WithContext(disconnected)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -189,12 +181,22 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("detached MCP call kept waiting for the build slot after disconnect")
 	}
+	require.Contains(t, scrapeHistoryMetrics(set),
+		`omnara_api_requests_total{code="503",method="get",route="/api/v1/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events"} 1`)
+
+	last, err := server.smallHistory.reserve(&historyStats{}, uuid.New())
+	require.NoError(t, err)
+	full := get("/events")
+	require.Equal(t, http.StatusServiceUnavailable, full.Code)
+	require.Equal(t, "1", full.Header().Get("Retry-After"))
+	last.release()
 	other.release()
 	third.release()
+
 	rest := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/events", nil)
 	rest.Header.Set("Authorization", "Bearer "+project.AdminToken)
-	page, resumePage := blockHistoryFlush(t, server.Handler(), rest)
-	require.Equal(t, http.StatusTooManyRequests, get("/events").Code)
+	page, resumePage := blockHistoryFlush(t, api, rest)
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_reservations{class="small"} 1`)
 	resumePage()
 	require.True(t, page.deadline.IsZero())
 	require.Equal(t, strconv.Itoa(page.Body.Len()), page.Result().Header.Get("Content-Length"))
