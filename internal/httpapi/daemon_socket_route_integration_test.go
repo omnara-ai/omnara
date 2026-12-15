@@ -1503,9 +1503,10 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 			wait(trafficDone)
 			require.Empty(t, publisher.started, "message handler started after writer stopped")
 			event := decodeRequestEvent(t, buf)
-			require.Equal(t, "ListDaemonProcessOffers", event["db.queries.2.name"])
-			require.Equal(t, "context_canceled", event["db.queries.2.error_kind"])
-			require.Equal(t, tt.source, event["db.queries.2.cancel_source"])
+			query := requestQueryDetail(t, event, 2)
+			require.Equal(t, "ListDaemonProcessOffers", query["name"])
+			require.Equal(t, "context_canceled", query["error_kind"])
+			require.Equal(t, tt.source, query["cancel_source"])
 			require.Equal(t, float64(1), event["db.queries.error_count"])
 		})
 	}

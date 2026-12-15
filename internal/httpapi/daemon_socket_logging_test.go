@@ -80,15 +80,12 @@ func TestDaemonSocketExitAppearsInRequestLog(t *testing.T) {
 				t.Fatal("socket handler did not finish")
 			}
 			event := decodeRequestEvent(t, buf)
-			if event["db.queries.0.cancel_source"] != tt.want {
-				t.Fatalf("source = %v, want %q", event["db.queries.0.cancel_source"], tt.want)
-			}
+			query := requestQueryDetail(t, event, 0)
+			require.Equal(t, tt.want, query["cancel_source"])
 			if event["http.status_code"] != float64(http.StatusSwitchingProtocols) {
 				t.Fatal("socket status changed")
 			}
-			if event["db.queries.0.error_kind"] != "context_canceled" {
-				t.Fatal("DB error classification changed")
-			}
+			require.Equal(t, "context_canceled", query["error_kind"])
 		})
 	}
 }
