@@ -10,17 +10,18 @@ import (
 
 func TestOrgUsageRequiresExplicitProjectScope(t *testing.T) {
 	store := &Store{}
-	input := SumOrgModelUsageInput{OrgID: uuid.New()}
-	records, err := store.SumOrgModelUsage(t.Context(), input)
+	input := SumOrgUsageInput{OrgID: uuid.New()}
+	report, err := store.SumOrgUsage(t.Context(), input)
 	require.NoError(t, err)
-	require.Empty(t, records)
+	require.Empty(t, report.Models)
+	require.Empty(t, report.MachinePools)
 
 	input.ExcludeProjectIDs = []uuid.UUID{uuid.New()}
-	_, err = store.SumOrgModelUsage(t.Context(), input)
+	_, err = store.SumOrgUsage(t.Context(), input)
 	require.Error(t, err)
 
-	input = SumOrgModelUsageInput{OrgID: input.OrgID, AllProjects: true, IncludeProjectIDs: []uuid.UUID{uuid.New()}}
-	_, err = store.SumOrgModelUsage(t.Context(), input)
+	input = SumOrgUsageInput{OrgID: input.OrgID, AllProjects: true, IncludeProjectIDs: []uuid.UUID{uuid.New()}}
+	_, err = store.SumOrgUsage(t.Context(), input)
 	require.Error(t, err)
 }
 
@@ -51,7 +52,7 @@ func TestUsageTotalsExceedOneCallsRange(t *testing.T) {
 		ProviderReportedCostUSD: modelenvelope.ProviderReportedCostUSD(largeTotal),
 		EffectiveCostUSD:        modelenvelope.ProviderReportedCostUSD(largeTotal),
 	}
-	totals, err := SumModelUsageTotals([]ModelUsageRecord{{Totals: item}, {Totals: item}})
+	totals, err := UsageReport{Models: []ModelUsageRecord{{Totals: item}, {Totals: item}}}.Totals()
 	require.NoError(t, err)
 	const want = "3999999999999999.999999999999996"
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD(want), totals.ProviderReportedCostUSD, "totals")

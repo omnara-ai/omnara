@@ -677,7 +677,7 @@ SELECT $1,$3,2,'model_output',id,now() FROM output`, agent, call, turn)
 	}
 	first := func(projects, profiles []uuid.UUID, children bool, end, want time.Time) {
 		t.Helper()
-		got, ok, err := store.FirstModelUsageAt(ctx, executionstore.ModelUsageSeriesFilter{
+		got, ok, err := store.FirstUsageAt(ctx, executionstore.UsageSeriesFilter{
 			OrgID: f.org, AllProjects: projects == nil, ProjectIDs: projects, AgentProfileIDs: profiles,
 			IncludeProfileSubagents: children, Until: end,
 		})
@@ -896,12 +896,12 @@ configured_models, configured_model_revisions, model_provider_configs`)
 		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 2, 1)
 		plan("SumModelCallUsageByAgentProfile", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL", org, projects, profile),
 			24, 2, 1)
-		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s]",
+		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s],'model'",
 			org, thisHour, until, projects, thisHour), hourly, pending, 1)
 		for _, scope := range []string{"NULL", projects} {
-			plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s,%s]",
+			plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s,%s],'model'",
 				org, lastHours, until, scope, lastHours, thisHour), 2*hourly, pending, 1)
-			sparsePlan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],false,ARRAY[%s]",
+			sparsePlan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],false,ARRAY[%s],'profile'",
 				org, lastDay, until, scope, idle, lastDay), 0, 1)
 			sparsePlan("FirstModelUsageAtForProfileRoots", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],%s",
 				org, until, childFirst, scope), 2, 3)
@@ -909,7 +909,7 @@ configured_models, configured_model_revisions, model_provider_configs`)
 			sparsePlan("FirstModelUsageAtForProfileRoots", idleArgs, 0, 1)
 			sparsePlan("FirstModelUsageAtForProfiles", idleArgs, 0, 1)
 		}
-		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
+		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s],'profile'",
 			org, lastDay, until, projects, profile, lastDay), 2*24, 2, 2)
 		plan("FirstModelUsageAtForOrg", fmt.Sprintf("%s,%s", org, until), 1, pending, 1)
 		for _, tc := range []struct {
@@ -922,7 +922,7 @@ configured_models, configured_model_revisions, model_provider_configs`)
 			{sparseProject.String() + "," + emptyProject.String(), 1, 2},
 		} {
 			scope := fmt.Sprintf("'{%s}'::uuid[]", tc.projects)
-			sparsePlan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s]",
+			sparsePlan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s],'model'",
 				org, lastDay, until, scope, lastDay), tc.want, 1)
 			sparsePlan("FirstModelUsageAtForProjects", fmt.Sprintf("%s,%s,%s", scope, org, until),
 				tc.want, tc.scans)

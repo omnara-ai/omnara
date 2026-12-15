@@ -28,8 +28,13 @@ export interface UsageChartSelection {
   breakdown: UsageBreakdown
 }
 
-const breakdowns: { value: UsageBreakdown; label: string }[] = [
+const modelBreakdowns: { value: UsageBreakdown; label: string }[] = [
   { value: 'model', label: 'Model' },
+  { value: 'profile', label: 'Profile' },
+]
+
+const machineBreakdowns: { value: UsageBreakdown; label: string }[] = [
+  { value: 'machine_pool', label: 'Pool' },
   { value: 'profile', label: 'Profile' },
 ]
 
@@ -37,6 +42,7 @@ const measures: { value: UsageMeasure; label: string }[] = [
   { value: 'tokens', label: 'Tokens' },
   { value: 'cost', label: 'Cost' },
   { value: 'calls', label: 'Calls' },
+  { value: 'awake', label: 'Awake hours' },
 ]
 
 export function UsageTimeseriesPanel({
@@ -60,7 +66,10 @@ export function UsageTimeseriesPanel({
     measure: 'tokens',
     breakdown: 'model',
   })
-  const { measure, breakdown } = selection ?? localSelection
+  const { measure, breakdown: selectedBreakdown } = selection ?? localSelection
+  const breakdowns = measure === 'awake' ? machineBreakdowns : modelBreakdowns
+  const breakdown: UsageBreakdown =
+    selectedBreakdown === 'profile' ? 'profile' : measure === 'awake' ? 'machine_pool' : 'model'
   function select(patch: Partial<UsageChartSelection>) {
     if (onSelectionChange) onSelectionChange(patch)
     else setLocalSelection((current) => ({ ...current, ...patch }))
@@ -122,7 +131,7 @@ export function UsageTimeseriesPanel({
         >
           <UsageChart
             data={usageChartData(timeseries, shownMeasure)}
-            label={`${measureLabel} per ${timeseries.interval} by ${shownBreakdown}`}
+            label={`${measureLabel} per ${timeseries.interval} by ${shownBreakdown.replace('_', ' ')}`}
           />
         </div>
       </div>

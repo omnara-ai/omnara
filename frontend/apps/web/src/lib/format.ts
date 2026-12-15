@@ -34,6 +34,34 @@ export function formatCompactCount(value: number) {
   return compactCountFormatter.format(value)
 }
 
+function durationFormatter(unit: string) {
+  return new Intl.NumberFormat(undefined, {
+    style: 'unit',
+    unit,
+    unitDisplay: 'short',
+    notation: unit === 'hour' ? 'compact' : 'standard',
+    maximumSignificantDigits: 3,
+  })
+}
+
+const hoursFormatter = durationFormatter('hour')
+const minutesFormatter = durationFormatter('minute')
+const subHourUnits = [
+  { limit: 1000, formatter: durationFormatter('millisecond') },
+  { limit: 60, formatter: durationFormatter('second') },
+  { limit: 60, formatter: minutesFormatter },
+]
+
+export function formatDurationMs(ms: number) {
+  if (ms === 0) return minutesFormatter.format(0)
+  let value = ms
+  for (const { limit, formatter } of subHourUnits) {
+    if (value < limit && Number(value.toPrecision(3)) < limit) return formatter.format(value)
+    value = Math.max(1, value / limit)
+  }
+  return hoursFormatter.format(value)
+}
+
 const usdPerMillionFormatter = new Intl.NumberFormat(undefined, {
   style: 'currency',
   currency: 'USD',

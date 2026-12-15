@@ -99,9 +99,15 @@ func (q *Queries) ApplyProviderRuntimeInactiveObservation(ctx context.Context, a
 }
 
 const claimProviderRuntimeMismatchDeletion = `-- name: ClaimProviderRuntimeMismatchDeletion :one
+WITH exited AS (
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = statement_timestamp(),
+    active_ended_at = CASE
+      WHEN machine.source_kind = 'pool' AND machine.lifecycle_state = 'active'
+        THEN greatest(statement_timestamp(), machine.active_started_at)
+      ELSE machine.active_ended_at
+    END,
     lifecycle_version = machine.lifecycle_version + 1,
     lifecycle_reason_code = 'provider_runtime_mismatch',
     lifecycle_reason_message = 'provider remained running after the Omnara daemon became inactive',
@@ -157,7 +163,30 @@ RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_ki
           machine.provision_attempts, machine.delete_attempts, machine.metadata,
           machine.deleted_at, machine.created_at, machine.updated_at,
           machine.lifecycle_changed_at, machine.lifecycle_version,
-          false AS can_finalize_missing_provider_resource
+          false AS can_finalize_missing_provider_resource,
+          old.lifecycle_state::text AS previous_lifecycle_state,
+          old.asleep_since::timestamptz AS previous_asleep_since,
+          machine.active_started_at, machine.active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT id, org_id, machine_pool_id, source_kind, display_name, description, provider,
+       lifecycle_state, provider_resource_id, provider_provision_attempted_at, connection_state,
+       last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, idempotency_key,
+       lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts,
+       delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at,
+       lifecycle_version, can_finalize_missing_provider_resource
+FROM exited
 `
 
 type ClaimProviderRuntimeMismatchDeletionParams struct {
@@ -264,9 +293,15 @@ func (q *Queries) ClaimProviderRuntimeMismatchDeletion(ctx context.Context, arg 
 }
 
 const claimProviderRuntimeTerminatedDeletion = `-- name: ClaimProviderRuntimeTerminatedDeletion :one
+WITH exited AS (
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = statement_timestamp(),
+    active_ended_at = CASE
+      WHEN machine.source_kind = 'pool' AND machine.lifecycle_state = 'active'
+        THEN greatest(statement_timestamp(), machine.active_started_at)
+      ELSE machine.active_ended_at
+    END,
     lifecycle_version = machine.lifecycle_version + 1,
     lifecycle_reason_code = 'provider_runtime_terminated',
     lifecycle_reason_message = 'provider resource is terminated or no longer exists',
@@ -320,7 +355,30 @@ RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_ki
           machine.provision_attempts, machine.delete_attempts, machine.metadata,
           machine.deleted_at, machine.created_at, machine.updated_at,
           machine.lifecycle_changed_at, machine.lifecycle_version,
-          false AS can_finalize_missing_provider_resource
+          false AS can_finalize_missing_provider_resource,
+          old.lifecycle_state::text AS previous_lifecycle_state,
+          old.asleep_since::timestamptz AS previous_asleep_since,
+          machine.active_started_at, machine.active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT id, org_id, machine_pool_id, source_kind, display_name, description, provider,
+       lifecycle_state, provider_resource_id, provider_provision_attempted_at, connection_state,
+       last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, idempotency_key,
+       lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts,
+       delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at,
+       lifecycle_version, can_finalize_missing_provider_resource
+FROM exited
 `
 
 type ClaimProviderRuntimeTerminatedDeletionParams struct {

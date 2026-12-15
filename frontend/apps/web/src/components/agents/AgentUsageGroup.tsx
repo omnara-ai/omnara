@@ -15,8 +15,9 @@ import {
 } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { CostInfo } from '@/components/usage/CostInfo'
+import { machineUsageStats } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
-import { formatCompactCount, formatCount } from '@/lib/format'
+import { formatCompactCount, formatCount, formatDurationMs } from '@/lib/format'
 import { errorMessage } from '@/lib/submit-status'
 import { cn } from '@/lib/utils'
 
@@ -53,12 +54,12 @@ export function AgentUsageGroup({
           <p className="text-destructive py-1.5 text-sm">
             {errorMessage(query.error, 'Could not load usage.')}
           </p>
-        ) : query.data.totals.model_calls === 0 ? (
+        ) : query.data.totals.model_calls === 0 && query.data.by_machine_pool.length === 0 ? (
           // All-time usage, so "yet" holds here unlike the 30-day usage pages.
           <p className="text-muted-foreground py-1.5 text-sm">
             {includeSubagents
-              ? "This agent and its subagents haven't used a model yet."
-              : "This agent hasn't used a model yet."}
+              ? 'No usage yet for this agent or its subagents.'
+              : 'No usage yet for this agent.'}
           </p>
         ) : (
           <AgentUsageDetails report={query.data} />
@@ -100,13 +101,25 @@ function AgentUsageDetails({ report }: { report: UsageReport }) {
           aria-label={expanded ? 'Hide usage details' : 'Show usage details'}
         >
           <span className="truncate tabular-nums">
-            <UsageCost modelCalls={report.totals.model_calls} cost={report.totals.cost} />
-            <span className="text-muted-foreground">
-              {' · '}
-              {formatCompactCount(report.totals.tokens.input_tokens_total)} in
-              {' · '}
-              {formatCompactCount(report.totals.tokens.output_tokens_total)} out
-            </span>
+            {report.totals.model_calls === 0 ? (
+              <>
+                {formatDurationMs(report.totals.machines.awake_ms)} awake
+                <span className="text-muted-foreground">
+                  {' · '}
+                  {formatDurationMs(report.totals.machines.asleep_ms)} asleep
+                </span>
+              </>
+            ) : (
+              <>
+                <UsageCost modelCalls={report.totals.model_calls} cost={report.totals.cost} />
+                <span className="text-muted-foreground">
+                  {' · '}
+                  {formatCompactCount(report.totals.tokens.input_tokens_total)} in
+                  {' · '}
+                  {formatCompactCount(report.totals.tokens.output_tokens_total)} out
+                </span>
+              </>
+            )}
           </span>
           <ChevronDown
             className={cn(
@@ -132,6 +145,7 @@ function AgentUsageDetails({ report }: { report: UsageReport }) {
               label: 'Reasoning',
               value: formatCount(report.totals.tokens.reasoning_output_tokens),
             },
+            ...machineUsageStats(report.totals.machines),
           ]}
         />
         {report.by_model.length > 1 && (

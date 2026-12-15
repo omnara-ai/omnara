@@ -49,6 +49,11 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 	if params.GroupBy != nil && !params.GroupBy.Valid() {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid group_by")
 	}
+	groupBy, machineMetric := valueOrZero(params.GroupBy), usageMachineMetric(metric)
+	if groupBy == openapi.UsageTimeseriesGroupByModel && machineMetric ||
+		groupBy == openapi.UsageTimeseriesGroupByMachinePool && !machineMetric {
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "metric can't be grouped by "+string(groupBy))
+	}
 	if params.Interval != nil && !params.Interval.Valid() {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid interval")
 	}
@@ -69,12 +74,14 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 	if err != nil {
 		return nil, err
 	}
-	filter := executionstore.ModelUsageSeriesFilter{
+	filter := executionstore.UsageSeriesFilter{
 		OrgID:                   org.ID,
 		ProjectIDs:              projects.projectIDs,
 		AllProjects:             projects.all,
 		AgentProfileIDs:         profileIDs,
 		IncludeProfileSubagents: profileIDs != nil && valueOrZero(params.IncludeSubagents),
+		IncludeMachineRows:      machineMetric,
+		GroupBy:                 string(groupBy),
 		Since:                   params.Since,
 		Until:                   until,
 	}
@@ -98,7 +105,7 @@ func (s strictOpenAPIServer) GetOrgUsageTimeseries(
 	}) {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "timezone must be a whole number of hours from UTC")
 	}
-	series, err := s.server.store.Execution().SumModelUsageSeries(ctx, filter, bucketStarts)
+	series, err := s.server.store.Execution().SumUsageSeries(ctx, filter, bucketStarts)
 	if err != nil {
 		return nil, apierror.OrgScoped(err)
 	}
@@ -169,12 +176,12 @@ func (s strictOpenAPIServer) usageReadableProjects(
 // otherwise the earliest matching usage, or just before until when there is none.
 func (s strictOpenAPIServer) usageTimeseriesStart(
 	ctx context.Context,
-	filter executionstore.ModelUsageSeriesFilter,
+	filter executionstore.UsageSeriesFilter,
 ) (time.Time, error) {
 	if filter.Since != nil {
 		return *filter.Since, nil
 	}
-	first, ok, err := s.server.store.Execution().FirstModelUsageAt(ctx, filter)
+	first, ok, err := s.server.store.Execution().FirstUsageAt(ctx, filter)
 	if err != nil {
 		return time.Time{}, apierror.OrgScoped(err)
 	}
@@ -230,8 +237,45 @@ type usageTimeseriesGroup struct {
 	values []float64
 }
 
+func usageMachineMetric(metric openapi.UsageTimeseriesMetric) bool {
+	return metric == openapi.UsageTimeseriesMetricSumMachineAwakeMs ||
+		metric == openapi.UsageTimeseriesMetricSumMachineAsleepMs
+}
+
+func visitUsagePoints(
+	series executionstore.UsageSeries,
+	metric openapi.UsageTimeseriesMetric,
+	groupBy *openapi.UsageTimeseriesGroupBy,
+	visit func(bucket int, value float64, key usageTimeseriesGroupKey, name, parent string),
+) error {
+	if usageMachineMetric(metric) {
+		for _, row := range series.MachineRows {
+			value := float64(row.Totals.AsleepMs)
+			if metric == openapi.UsageTimeseriesMetricSumMachineAwakeMs {
+				value = float64(row.Totals.AwakeMs())
+			}
+			if value > 0 {
+				key, name, parent := usageTimeseriesMachineRowGroup(row, groupBy)
+				visit(row.Bucket, value, key, name, parent)
+			}
+		}
+		return nil
+	}
+	for _, row := range series.Rows {
+		value, err := usageMetricValue(metric, row.Totals)
+		if err != nil {
+			return err
+		}
+		if value > 0 {
+			key, name, parent := usageTimeseriesRowGroup(row, groupBy)
+			visit(row.Bucket, value, key, name, parent)
+		}
+	}
+	return nil
+}
+
 func usageTimeseriesResponse(
-	series executionstore.ModelUsageSeries,
+	series executionstore.UsageSeries,
 	metric openapi.UsageTimeseriesMetric,
 	groupBy *openapi.UsageTimeseriesGroupBy,
 	groupLimit int,
@@ -239,22 +283,18 @@ func usageTimeseriesResponse(
 	buckets := len(series.BucketStarts)
 	groups := map[usageTimeseriesGroupKey]*usageTimeseriesGroup{}
 	order := []*usageTimeseriesGroup{}
-	for _, row := range series.Rows {
-		value, err := usageMetricValue(metric, row.Totals)
-		if err != nil {
-			return openapi.UsageTimeseries{}, err
-		}
-		key, name, parent := usageTimeseriesRowGroup(row, groupBy)
-		group, ok := groups[key]
-		if !ok {
-			group = &usageTimeseriesGroup{key: key, name: name, parent: parent, values: make([]float64, buckets)}
+	addTotal := func(_ int, value float64, key usageTimeseriesGroupKey, name, parent string) {
+		group := groups[key]
+		if group == nil {
+			group = &usageTimeseriesGroup{key: key, name: name, parent: parent}
 			groups[key] = group
 			order = append(order, group)
 		}
 		group.total += value
-		group.values[row.Bucket] += value
 	}
-	order = slices.DeleteFunc(order, func(group *usageTimeseriesGroup) bool { return group.total <= 0 })
+	if err := visitUsagePoints(series, metric, groupBy, addTotal); err != nil {
+		return openapi.UsageTimeseries{}, err
+	}
 	slices.SortStableFunc(order, func(left, right *usageTimeseriesGroup) int {
 		return cmp.Or(
 			cmp.Compare(right.total, left.total),
@@ -264,20 +304,27 @@ func usageTimeseriesResponse(
 	})
 	if groupBy == nil && len(order) == 0 {
 		order = append(order, &usageTimeseriesGroup{
-			key: usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindAll}, values: make([]float64, buckets),
+			key: usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindAll},
 		})
 	}
 	if groupBy != nil && len(order) > groupLimit {
 		other := &usageTimeseriesGroup{
-			key: usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindOther}, values: make([]float64, buckets),
+			key: usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindOther},
 		}
 		for _, group := range order[groupLimit:] {
 			other.total += group.total
-			for index, value := range group.values {
-				other.values[index] += value
-			}
+			groups[group.key] = other
 		}
 		order = append(order[:groupLimit], other)
+	}
+	for _, group := range order {
+		group.values = make([]float64, buckets)
+	}
+	addValue := func(bucket int, value float64, key usageTimeseriesGroupKey, _, _ string) {
+		groups[key].values[bucket] += value
+	}
+	if err := visitUsagePoints(series, metric, groupBy, addValue); err != nil {
+		return openapi.UsageTimeseries{}, err
 	}
 	responseSeries := make([]openapi.UsageTimeseriesSeries, 0, len(order))
 	for _, group := range order {
@@ -295,6 +342,7 @@ func usageTimeseriesResponse(
 		case openapi.UsageTimeseriesSeriesKindProfile:
 			item.ProjectName = new(group.parent)
 		case openapi.UsageTimeseriesSeriesKindAll,
+			openapi.UsageTimeseriesSeriesKindMachinePool,
 			openapi.UsageTimeseriesSeriesKindNoProfile,
 			openapi.UsageTimeseriesSeriesKindOther:
 			// These series have no parent to name.
@@ -325,18 +373,42 @@ func usageTimeseriesRowGroup(
 	case *groupBy == openapi.UsageTimeseriesGroupByModel:
 		return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindModel, id: row.ModelID},
 			row.ModelName, row.ProviderName
-	case row.ProfileID == uuid.Nil:
-		return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindNoProfile}, "", ""
 	default:
-		return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindProfile, id: row.ProfileID},
-			row.ProfileName, row.ProjectName
+		return usageTimeseriesProfileGroup(row.ProfileID, row.ProfileName, row.ProjectName)
 	}
+}
+
+func usageTimeseriesMachineRowGroup(
+	row executionstore.MachineUsageSeriesRow,
+	groupBy *openapi.UsageTimeseriesGroupBy,
+) (key usageTimeseriesGroupKey, name, parent string) {
+	switch {
+	case groupBy == nil:
+		return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindAll}, "", ""
+	case *groupBy == openapi.UsageTimeseriesGroupByMachinePool:
+		return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindMachinePool, id: row.MachinePoolID},
+			row.MachinePoolName, ""
+	default:
+		return usageTimeseriesProfileGroup(row.ProfileID, row.ProfileName, row.ProjectName)
+	}
+}
+
+func usageTimeseriesProfileGroup(
+	profileID uuid.UUID,
+	profileName, projectName string,
+) (key usageTimeseriesGroupKey, name, parent string) {
+	if profileID == uuid.Nil {
+		return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindNoProfile}, "", ""
+	}
+	return usageTimeseriesGroupKey{kind: openapi.UsageTimeseriesSeriesKindProfile, id: profileID}, profileName, projectName
 }
 
 func usageTimeseriesPublicIDKind(kind openapi.UsageTimeseriesSeriesKind) (publicid.Kind, bool) {
 	switch kind {
 	case openapi.UsageTimeseriesSeriesKindModel:
 		return publicid.KindConfiguredModel, true
+	case openapi.UsageTimeseriesSeriesKindMachinePool:
+		return publicid.KindMachinePool, true
 	case openapi.UsageTimeseriesSeriesKindProfile:
 		return publicid.KindAgentProfile, true
 	default:

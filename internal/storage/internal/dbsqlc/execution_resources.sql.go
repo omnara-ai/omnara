@@ -17,30 +17,49 @@ const claimExpiredIdlePoolMachineDeletion = `-- name: ClaimExpiredIdlePoolMachin
 WITH candidate AS MATERIALIZED (
   SELECT machine_id AS id
   FROM expired_idle_pool_machine_candidates
-  WHERE org_id = $2
-    AND machine_id = $3
-)
+  WHERE org_id = $1::uuid
+    AND machine_id = $2::uuid
+), exited AS (
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = statement_timestamp(),
+    active_ended_at = CASE
+      WHEN machine.source_kind = 'pool' AND machine.lifecycle_state = 'active'
+        THEN greatest(statement_timestamp(), machine.active_started_at)
+      ELSE machine.active_ended_at
+    END,
     lifecycle_version = machine.lifecycle_version + 1,
     lifecycle_reason_code = 'idle_timeout',
     lifecycle_reason_message = 'machine exceeded its idle deletion policy',
-    next_reconcile_after = statement_timestamp() + $1::bigint * interval '1 second',
+    next_reconcile_after = statement_timestamp() + $3::bigint * interval '1 second',
     delete_attempts = machine.delete_attempts + 1,
     provider_runtime_mismatch_since = NULL,
     wake_attempt_expires_at = NULL,
     updated_at = statement_timestamp()
 FROM candidate
-WHERE machine.org_id = $2
+WHERE machine.org_id = $1
   AND machine.id = candidate.id
-RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, machine.display_name, machine.description, machine.provider, machine.lifecycle_state, machine.provider_resource_id, machine.provider_provision_attempted_at, 'offline'::text AS connection_state, machine.last_observed_at, machine.cpu, machine.memory_mb, machine.cwd, machine.env, machine.secret_env, machine.provider_options, coalesce(machine.idempotency_key, '') AS idempotency_key, coalesce(machine.lifecycle_reason_code, '') AS lifecycle_reason_code, machine.lifecycle_reason_message, machine.next_reconcile_after, machine.provision_attempts, machine.delete_attempts, machine.metadata, machine.deleted_at, machine.created_at, machine.updated_at, machine.lifecycle_changed_at, machine.lifecycle_version, false AS can_finalize_missing_provider_resource
+RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, machine.display_name, machine.description, machine.provider, machine.lifecycle_state, machine.provider_resource_id, machine.provider_provision_attempted_at, 'offline'::text AS connection_state, machine.last_observed_at, machine.cpu, machine.memory_mb, machine.cwd, machine.env, machine.secret_env, machine.provider_options, coalesce(machine.idempotency_key, '') AS idempotency_key, coalesce(machine.lifecycle_reason_code, '') AS lifecycle_reason_code, machine.lifecycle_reason_message, machine.next_reconcile_after, machine.provision_attempts, machine.delete_attempts, machine.metadata, machine.deleted_at, machine.created_at, machine.updated_at, machine.lifecycle_changed_at, machine.lifecycle_version, false AS can_finalize_missing_provider_resource, old.lifecycle_state::text AS previous_lifecycle_state, old.asleep_since::timestamptz AS previous_asleep_since, machine.active_started_at, machine.active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT id, org_id, machine_pool_id, source_kind, display_name, description, provider, lifecycle_state, provider_resource_id, provider_provision_attempted_at, connection_state, last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, idempotency_key, lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts, delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at, lifecycle_version, can_finalize_missing_provider_resource FROM exited
 `
 
 type ClaimExpiredIdlePoolMachineDeletionParams struct {
-	ClaimTimeoutSeconds int64
 	OrgID               uuid.UUID
 	ID                  uuid.UUID
+	ClaimTimeoutSeconds int64
 }
 
 type ClaimExpiredIdlePoolMachineDeletionRow struct {
@@ -78,7 +97,7 @@ type ClaimExpiredIdlePoolMachineDeletionRow struct {
 }
 
 func (q *Queries) ClaimExpiredIdlePoolMachineDeletion(ctx context.Context, arg ClaimExpiredIdlePoolMachineDeletionParams) (ClaimExpiredIdlePoolMachineDeletionRow, error) {
-	row := q.db.QueryRow(ctx, claimExpiredIdlePoolMachineDeletion, arg.ClaimTimeoutSeconds, arg.OrgID, arg.ID)
+	row := q.db.QueryRow(ctx, claimExpiredIdlePoolMachineDeletion, arg.OrgID, arg.ID, arg.ClaimTimeoutSeconds)
 	var i ClaimExpiredIdlePoolMachineDeletionRow
 	err := row.Scan(
 		&i.ID,
@@ -124,7 +143,7 @@ WITH candidate AS MATERIALIZED (
              AND candidate_machine.lifecycle_state = 'delete_failed'
              AND candidate_machine.lifecycle_reason_code = 'provider_resource_not_found'
              AND candidate_machine.delete_attempts >= 3
-             AND candidate_machine.provider_provision_attempted_at <= statement_timestamp() - $5::bigint * interval '1 second'
+             AND candidate_machine.provider_provision_attempted_at <= statement_timestamp() - $1::bigint * interval '1 second'
              THEN true
            ELSE false
          END AS can_finalize_missing_provider_resource,
@@ -142,21 +161,21 @@ WITH candidate AS MATERIALIZED (
            ELSE false
          END AS can_abandon_provider_resource
   FROM machines candidate_machine
-  WHERE candidate_machine.org_id = $4
-    AND candidate_machine.id = $6
+  WHERE candidate_machine.org_id = $2
+    AND candidate_machine.id = $3
     AND candidate_machine.source_kind = 'pool'
     AND candidate_machine.deleted_at IS NULL
-    AND candidate_machine.lifecycle_version = $7::bigint
+    AND candidate_machine.lifecycle_version = $4::bigint
     AND (
       (
         candidate_machine.lifecycle_state = 'active'
         AND candidate_machine.provider_resource_id IS NOT NULL
-        AND candidate_machine.lifecycle_changed_at <= statement_timestamp() - $8::bigint * interval '1 second'
+        AND candidate_machine.lifecycle_changed_at <= statement_timestamp() - $5::bigint * interval '1 second'
         AND candidate_machine.current_daemon_runtime_id IS NULL
       )
       OR (
         candidate_machine.lifecycle_state = 'provisioning'
-        AND candidate_machine.provision_attempts >= $9::integer
+        AND candidate_machine.provision_attempts >= $6::integer
         AND candidate_machine.next_reconcile_after <= statement_timestamp()
       )
       OR (
@@ -164,20 +183,25 @@ WITH candidate AS MATERIALIZED (
         AND candidate_machine.next_reconcile_after <= statement_timestamp()
       )
     )
-)
+), exited AS (
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = statement_timestamp(),
+    active_ended_at = CASE
+      WHEN machine.source_kind = 'pool' AND machine.lifecycle_state = 'active'
+        THEN greatest(statement_timestamp(), machine.active_started_at)
+      ELSE machine.active_ended_at
+    END,
     lifecycle_version = machine.lifecycle_version + 1,
     lifecycle_reason_code = CASE
       WHEN machine.lifecycle_state IN ('deleting', 'delete_failed') THEN machine.lifecycle_reason_code
-      ELSE $1::text
+      ELSE $7::text
     END,
     lifecycle_reason_message = CASE
       WHEN machine.lifecycle_state IN ('deleting', 'delete_failed') THEN machine.lifecycle_reason_message
-      ELSE $2::text
+      ELSE $8::text
     END,
-    next_reconcile_after = statement_timestamp() + $3::bigint * interval '1 second',
+    next_reconcile_after = statement_timestamp() + $9::bigint * interval '1 second',
     delete_attempts = machine.delete_attempts + 1,
     provider_runtime_mismatch_since = CASE
       WHEN machine.lifecycle_state IN ('deleting', 'delete_failed')
@@ -187,21 +211,35 @@ SET lifecycle_state = 'deleting',
     wake_attempt_expires_at = NULL,
     updated_at = statement_timestamp()
 FROM candidate
-WHERE machine.org_id = $4
+WHERE machine.org_id = $2
   AND machine.id = candidate.id
-RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, machine.display_name, machine.description, machine.provider, machine.lifecycle_state, machine.provider_resource_id, machine.provider_provision_attempted_at, 'offline'::text AS connection_state, machine.last_observed_at, machine.cpu, machine.memory_mb, machine.cwd, machine.env, machine.secret_env, machine.provider_options, coalesce(machine.idempotency_key, '') AS idempotency_key, coalesce(machine.lifecycle_reason_code, '') AS lifecycle_reason_code, machine.lifecycle_reason_message, machine.next_reconcile_after, machine.provision_attempts, machine.delete_attempts, machine.metadata, machine.deleted_at, machine.created_at, machine.updated_at, machine.lifecycle_changed_at, machine.lifecycle_version, candidate.can_finalize_missing_provider_resource, candidate.can_abandon_provider_resource
+RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, machine.display_name, machine.description, machine.provider, machine.lifecycle_state, machine.provider_resource_id, machine.provider_provision_attempted_at, 'offline'::text AS connection_state, machine.last_observed_at, machine.cpu, machine.memory_mb, machine.cwd, machine.env, machine.secret_env, machine.provider_options, coalesce(machine.idempotency_key, '') AS idempotency_key, coalesce(machine.lifecycle_reason_code, '') AS lifecycle_reason_code, machine.lifecycle_reason_message, machine.next_reconcile_after, machine.provision_attempts, machine.delete_attempts, machine.metadata, machine.deleted_at, machine.created_at, machine.updated_at, machine.lifecycle_changed_at, machine.lifecycle_version, candidate.can_finalize_missing_provider_resource, candidate.can_abandon_provider_resource, old.lifecycle_state::text AS previous_lifecycle_state, old.asleep_since::timestamptz AS previous_asleep_since, machine.active_started_at, machine.active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT id, org_id, machine_pool_id, source_kind, display_name, description, provider, lifecycle_state, provider_resource_id, provider_provision_attempted_at, connection_state, last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, idempotency_key, lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts, delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at, lifecycle_version, can_finalize_missing_provider_resource, can_abandon_provider_resource FROM exited
 `
 
 type ClaimPoolMachineDeletionParams struct {
-	LifecycleReasonCode               *string
-	LifecycleReasonMessage            string
-	ClaimTimeoutSeconds               int64
-	OrgID                             uuid.UUID
 	MissingResourceFinalityAgeSeconds int64
+	OrgID                             uuid.UUID
 	ID                                uuid.UUID
 	ExpectedLifecycleVersion          int64
 	StaleBootstrapAgeSeconds          int64
 	MaxProvisionAttempts              int32
+	LifecycleReasonCode               *string
+	LifecycleReasonMessage            string
+	ClaimTimeoutSeconds               int64
 }
 
 type ClaimPoolMachineDeletionRow struct {
@@ -241,15 +279,15 @@ type ClaimPoolMachineDeletionRow struct {
 
 func (q *Queries) ClaimPoolMachineDeletion(ctx context.Context, arg ClaimPoolMachineDeletionParams) (ClaimPoolMachineDeletionRow, error) {
 	row := q.db.QueryRow(ctx, claimPoolMachineDeletion,
-		arg.LifecycleReasonCode,
-		arg.LifecycleReasonMessage,
-		arg.ClaimTimeoutSeconds,
-		arg.OrgID,
 		arg.MissingResourceFinalityAgeSeconds,
+		arg.OrgID,
 		arg.ID,
 		arg.ExpectedLifecycleVersion,
 		arg.StaleBootstrapAgeSeconds,
 		arg.MaxProvisionAttempts,
+		arg.LifecycleReasonCode,
+		arg.LifecycleReasonMessage,
+		arg.ClaimTimeoutSeconds,
 	)
 	var i ClaimPoolMachineDeletionRow
 	err := row.Scan(
@@ -450,6 +488,7 @@ const completePoolMachineProvisioning = `-- name: CompletePoolMachineProvisionin
 UPDATE machines
 SET lifecycle_state = 'active',
     lifecycle_changed_at = statement_timestamp(),
+    active_started_at = statement_timestamp(),
     lifecycle_version = lifecycle_version + 1,
     sandbox_url = $1,
     lifecycle_reason_code = NULL,
@@ -2665,9 +2704,15 @@ func (q *Queries) MarkMachineDeleteFailed(ctx context.Context, arg MarkMachineDe
 }
 
 const markMachinePoolMachinesDeleting = `-- name: MarkMachinePoolMachinesDeleting :many
+WITH exited AS (
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = pool.deleted_at,
+    active_ended_at = CASE
+      WHEN machine.source_kind = 'pool' AND machine.lifecycle_state = 'active'
+        THEN greatest(pool.deleted_at, machine.active_started_at)
+      ELSE machine.active_ended_at
+    END,
     lifecycle_version = machine.lifecycle_version + 1,
     lifecycle_reason_code = $1,
     lifecycle_reason_message = $2,
@@ -2684,7 +2729,21 @@ WHERE pool.org_id = $3
   AND machine.source_kind = 'pool'
   AND machine.deleted_at IS NULL
   AND machine.lifecycle_state NOT IN ('deleting', 'delete_failed', 'deleted')
-RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, machine.display_name, machine.description, machine.provider, machine.lifecycle_state, machine.provider_resource_id, machine.provider_provision_attempted_at, 'offline'::text AS connection_state, machine.last_observed_at, machine.cpu, machine.memory_mb, machine.cwd, machine.env, machine.secret_env, machine.provider_options, coalesce(machine.idempotency_key, '') AS idempotency_key, coalesce(machine.lifecycle_reason_code, '') AS lifecycle_reason_code, machine.lifecycle_reason_message, machine.next_reconcile_after, machine.provision_attempts, machine.delete_attempts, machine.metadata, machine.deleted_at, machine.created_at, machine.updated_at, machine.lifecycle_changed_at, machine.lifecycle_version
+RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, machine.display_name, machine.description, machine.provider, machine.lifecycle_state, machine.provider_resource_id, machine.provider_provision_attempted_at, 'offline'::text AS connection_state, machine.last_observed_at, machine.cpu, machine.memory_mb, machine.cwd, machine.env, machine.secret_env, machine.provider_options, coalesce(machine.idempotency_key, '') AS idempotency_key, coalesce(machine.lifecycle_reason_code, '') AS lifecycle_reason_code, machine.lifecycle_reason_message, machine.next_reconcile_after, machine.provision_attempts, machine.delete_attempts, machine.metadata, machine.deleted_at, machine.created_at, machine.updated_at, machine.lifecycle_changed_at, machine.lifecycle_version, old.lifecycle_state::text AS previous_lifecycle_state, old.asleep_since::timestamptz AS previous_asleep_since, machine.active_started_at, machine.active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT id, org_id, machine_pool_id, source_kind, display_name, description, provider, lifecycle_state, provider_resource_id, provider_provision_attempted_at, connection_state, last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, idempotency_key, lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts, delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at, lifecycle_version FROM exited
 `
 
 type MarkMachinePoolMachinesDeletingParams struct {
@@ -2784,9 +2843,15 @@ func (q *Queries) MarkMachinePoolMachinesDeleting(ctx context.Context, arg MarkM
 }
 
 const markManagedWorkDeniedPoolMachineDeleting = `-- name: MarkManagedWorkDeniedPoolMachineDeleting :execrows
+WITH exited AS (
 UPDATE machines machine
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = statement_timestamp(),
+    active_ended_at = CASE
+      WHEN machine.source_kind = 'pool' AND machine.lifecycle_state = 'active'
+        THEN greatest(statement_timestamp(), machine.active_started_at)
+      ELSE machine.active_ended_at
+    END,
     lifecycle_version = machine.lifecycle_version + 1,
     lifecycle_reason_code = 'managed_work_admission_denied',
     lifecycle_reason_message = 'organization was denied managed work past its machine deletion delay',
@@ -2804,6 +2869,21 @@ WHERE machine.org_id = $1
   AND NOT admission.new_managed_work_allowed
   AND admission.admission_changed_at <= statement_timestamp()
     - make_interval(mins => admission.delete_machines_after_minutes)
+RETURNING machine.id, machine.org_id, machine.machine_pool_id, machine.source_kind, old.lifecycle_state::text AS previous_lifecycle_state, old.asleep_since::timestamptz AS previous_asleep_since, machine.active_started_at, machine.active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT FROM exited
 `
 
 type MarkManagedWorkDeniedPoolMachineDeletingParams struct {
@@ -2821,9 +2901,15 @@ func (q *Queries) MarkManagedWorkDeniedPoolMachineDeleting(ctx context.Context, 
 }
 
 const markPoolMachineDeleting = `-- name: MarkPoolMachineDeleting :one
+WITH exited AS (
 UPDATE machines
 SET lifecycle_state = 'deleting',
     lifecycle_changed_at = statement_timestamp(),
+    active_ended_at = CASE
+      WHEN source_kind = 'pool' AND lifecycle_state = 'active'
+        THEN greatest(statement_timestamp(), active_started_at)
+      ELSE active_ended_at
+    END,
     lifecycle_version = lifecycle_version + 1,
     lifecycle_reason_code = $1,
     lifecycle_reason_message = $2,
@@ -2831,13 +2917,27 @@ SET lifecycle_state = 'deleting',
     provider_runtime_mismatch_since = NULL,
     wake_attempt_expires_at = NULL,
     updated_at = statement_timestamp()
-WHERE org_id = $3
-  AND id = $4
+WHERE org_id = $3::uuid
+  AND id = $4::uuid
   AND source_kind = 'pool'
   AND deleted_at IS NULL
   AND lifecycle_version = $5::bigint
   AND lifecycle_state NOT IN ('deleting', 'delete_failed', 'deleted')
-RETURNING id, org_id, machine_pool_id, source_kind, display_name, description, provider, lifecycle_state, provider_resource_id, provider_provision_attempted_at, 'offline'::text AS connection_state, last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, coalesce(idempotency_key, '') AS idempotency_key, coalesce(lifecycle_reason_code, '') AS lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts, delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at, lifecycle_version
+RETURNING id, org_id, machine_pool_id, source_kind, display_name, description, provider, lifecycle_state, provider_resource_id, provider_provision_attempted_at, 'offline'::text AS connection_state, last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, coalesce(idempotency_key, '') AS idempotency_key, coalesce(lifecycle_reason_code, '') AS lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts, delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at, lifecycle_version, old.lifecycle_state::text AS previous_lifecycle_state, old.asleep_since::timestamptz AS previous_asleep_since, active_started_at, active_ended_at
+), queued AS (
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM exited
+CROSS JOIN LATERAL machine_usage_periods(
+  exited.org_id, exited.id, exited.machine_pool_id, exited.active_started_at, exited.active_ended_at,
+  exited.previous_asleep_since, exited.active_ended_at
+) usage
+WHERE exited.source_kind = 'pool' AND exited.previous_lifecycle_state = 'active'
+)
+SELECT id, org_id, machine_pool_id, source_kind, display_name, description, provider, lifecycle_state, provider_resource_id, provider_provision_attempted_at, connection_state, last_observed_at, cpu, memory_mb, cwd, env, secret_env, provider_options, idempotency_key, lifecycle_reason_code, lifecycle_reason_message, next_reconcile_after, provision_attempts, delete_attempts, metadata, deleted_at, created_at, updated_at, lifecycle_changed_at, lifecycle_version FROM exited
 `
 
 type MarkPoolMachineDeletingParams struct {

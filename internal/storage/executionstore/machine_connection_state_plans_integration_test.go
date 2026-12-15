@@ -65,12 +65,13 @@ INSERT INTO machine_pools(id, org_id, name, management_kind, provider, provider_
 VALUES (md5('connection-pool')::uuid, md5('connection-org')::uuid, 'connection-pool', 'cluster', 'test.provider',
         'TEST_PROVIDER_TOKEN', 100, statement_timestamp(), statement_timestamp());
 INSERT INTO machines(id, org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-                     lifecycle_changed_at, provider_resource_id, cpu, memory_mb, provider_options, asleep_since,
-                     deleted_at, created_at, updated_at)
+                     lifecycle_changed_at, active_started_at, provider_resource_id, cpu, memory_mb, provider_options,
+                     asleep_since, deleted_at, created_at, updated_at)
 SELECT md5('connection-machine-' || name)::uuid, md5('connection-org')::uuid,
        CASE WHEN pool THEN md5('connection-pool')::uuid END,
        CASE WHEN pool THEN 'pool' ELSE 'byo' END,
        name, CASE WHEN pool THEN 'test.provider' ELSE 'byo' END, lifecycle_state, statement_timestamp(),
+       CASE WHEN pool AND lifecycle_state = 'active' THEN statement_timestamp() - interval '2 hours' END,
        CASE WHEN pool THEN 'resource-' || name END,
        CASE WHEN pool THEN 1 END, CASE WHEN pool THEN 1024 END, CASE WHEN pool THEN '{}'::jsonb END,
        CASE WHEN asleep THEN statement_timestamp() - interval '1 hour' END,

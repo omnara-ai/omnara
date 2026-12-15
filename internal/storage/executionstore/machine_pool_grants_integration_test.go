@@ -117,12 +117,12 @@ func TestMachinePoolRuntimeProtectionDefaultsOffAndToggleClearsMarkers(t *testin
 	_, err = pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
-    lifecycle_state, lifecycle_changed_at, provider_resource_id,
+    lifecycle_state, lifecycle_changed_at, active_started_at, provider_resource_id,
     provider_provision_attempted_at, cpu, memory_mb, cwd, env, secret_env,
     provider_options, provider_runtime_mismatch_since, metadata, created_at, updated_at
 ) VALUES (
     $1, $2, $3, 'pool', 'runtime protection marker', $4,
-    'active', $5, 'provider-resource', $5, 1, 1024, '', '{}'::jsonb, '{}'::jsonb,
+    'active', $5, $5, 'provider-resource', $5, 1, 1024, '', '{}'::jsonb, '{}'::jsonb,
     '{}'::jsonb, $5, '{}'::jsonb, $5, $5
 )
 `, machineID, testOrgID, protected.ID, protected.Provider, now)
@@ -2084,16 +2084,16 @@ func TestMachinePoolListSupportsServerSideSearchSortAndPagination(t *testing.T) 
 	_, err := pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, provider, display_name, lifecycle_state,
-    lifecycle_changed_at, provider_resource_id, cpu, memory_mb, provider_options,
+    lifecycle_changed_at, active_started_at, provider_resource_id, cpu, memory_mb, provider_options,
     deleted_at, created_at, updated_at
 ) VALUES
-    ($1, $2, $3, 'pool', 'test', 'list-alpha-active', 'active', $4, 'list-alpha-active', 3, 2048, '{}'::jsonb, NULL,
+    ($1, $2, $3, 'pool', 'test', 'list-alpha-active', 'active', $4, $4, 'list-alpha-active', 3, 2048, '{}'::jsonb, NULL,
         $4, $4),
-    ($5, $2, $3, 'pool', 'test', 'list-alpha-deleted', 'deleted', $4, 'list-alpha-deleted', 8, 8192, '{}'::jsonb,
+    ($5, $2, $3, 'pool', 'test', 'list-alpha-deleted', 'deleted', $4, NULL, 'list-alpha-deleted', 8, 8192, '{}'::jsonb,
         $4, $4, $4),
-    ($6, $2, $7, 'pool', 'test', 'list-beta-known', 'active', $4, 'list-beta-known', 2, 2048, '{}'::jsonb, NULL, $4,
+    ($6, $2, $7, 'pool', 'test', 'list-beta-known', 'active', $4, $4, 'list-beta-known', 2, 2048, '{}'::jsonb, NULL, $4,
         $4),
-    ($8, $2, $7, 'pool', 'test', 'list-beta-resolved', 'active', $4, 'list-beta-resolved', NULL, 1024, '{}'::jsonb,
+    ($8, $2, $7, 'pool', 'test', 'list-beta-resolved', 'active', $4, $4, 'list-beta-resolved', NULL, 1024, '{}'::jsonb,
         NULL, $4, $4)
 `,
 		testID("list_alpha_active"),

@@ -33,6 +33,10 @@ An `active` machine can be `offline`, for example when someone closes a laptop. 
 
 A machine is available to an agent only when its binding is attached, its project grant still exists, its lifecycle is `active`, and its daemon is `online` or the machine is asleep and can be woken. The [`inspect_machine`](/tools/built-in#list_machines--inspect_machine) tool reports this as `executable`.
 
+Usage pages and the usage API count how long each pool machine was `active`, split into **asleep** (its `connection_state` was `asleep`) and **awake** (the rest of the time, connected or not). When an agent shares a machine with subagents, its time counts once, toward the agent that created it. BYO machines aren't counted.
+
+For machines that predate usage tracking, reports include only the history Omnara can recover. Sleep times reconstructed from past daemon connections are approximate.
+
 ## Who may use a machine
 
 Machines and pools are **org-level** resources; projects get access through explicit grants:

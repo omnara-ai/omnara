@@ -45,7 +45,7 @@ func (s strictOpenAPIServer) GetOrgUsage(
 	if err != nil {
 		return nil, err
 	}
-	input := executionstore.SumOrgModelUsageInput{OrgID: org.ID, Window: window, AllProjects: projects.all}
+	input := executionstore.SumOrgUsageInput{OrgID: org.ID, Window: window, AllProjects: projects.all}
 	if projects.all {
 		input.ExcludeProjectIDs = excludeProjectIDs
 	} else {
@@ -53,11 +53,11 @@ func (s strictOpenAPIServer) GetOrgUsage(
 			return slices.Contains(excludeProjectIDs, id)
 		})
 	}
-	records, err := s.server.store.Execution().SumOrgModelUsage(ctx, input)
+	usage, err := s.server.store.Execution().SumOrgUsage(ctx, input)
 	if err != nil {
 		return nil, apierror.OrgScoped(err)
 	}
-	report, err := usageReportResponse(records)
+	report, err := usageReportResponse(usage)
 	if err != nil {
 		return nil, err
 	}
@@ -76,13 +76,13 @@ func (s strictOpenAPIServer) GetProjectUsage(
 	if err != nil {
 		return nil, err
 	}
-	records, err := s.server.store.Execution().SumProjectModelUsage(ctx, executionstore.SumProjectModelUsageInput{
+	usage, err := s.server.store.Execution().SumProjectUsage(ctx, executionstore.SumProjectUsageInput{
 		OrgID: scope.org.ID, ProjectID: scope.project.ID, Window: window,
 	})
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
-	report, err := usageReportResponse(records)
+	report, err := usageReportResponse(usage)
 	if err != nil {
 		return nil, err
 	}
@@ -108,8 +108,8 @@ func (s strictOpenAPIServer) GetAgentProfileUsage(
 	if err != nil {
 		return nil, err
 	}
-	records, err := s.server.store.Execution().SumAgentProfileModelUsage(
-		ctx, executionstore.SumAgentProfileModelUsageInput{
+	usage, err := s.server.store.Execution().SumAgentProfileUsage(
+		ctx, executionstore.SumAgentProfileUsageInput{
 			OrgID:            scope.org.ID,
 			ProjectID:        scope.project.ID,
 			AgentProfileID:   profileID,
@@ -120,7 +120,7 @@ func (s strictOpenAPIServer) GetAgentProfileUsage(
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
-	report, err := usageReportResponse(records)
+	report, err := usageReportResponse(usage)
 	if err != nil {
 		return nil, err
 	}
@@ -147,13 +147,13 @@ func (s strictOpenAPIServer) GetAgentUsage(
 		}
 		agentIDs = append(agentIDs, descendants...)
 	}
-	records, err := s.server.store.Execution().SumAgentsModelUsage(ctx, executionstore.SumAgentsModelUsageInput{
+	usage, err := s.server.store.Execution().SumAgentsUsage(ctx, executionstore.SumAgentsUsageInput{
 		OrgID: scope.org.ID, ProjectID: scope.project.ID, AgentIDs: agentIDs, Window: window,
 	})
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
-	report, err := usageReportResponse(records)
+	report, err := usageReportResponse(usage)
 	if err != nil {
 		return nil, err
 	}
@@ -168,9 +168,9 @@ func usageWindowFromParams(since *openapi.UsageSince, until *openapi.UsageUntil)
 	return window, nil
 }
 
-func usageReportResponse(records []executionstore.ModelUsageRecord) (openapi.UsageReport, error) {
-	byModel := make([]openapi.ModelUsageTotals, 0, len(records))
-	for _, record := range records {
+func usageReportResponse(usage executionstore.UsageReport) (openapi.UsageReport, error) {
+	byModel := make([]openapi.ModelUsageTotals, 0, len(usage.Models))
+	for _, record := range usage.Models {
 		configuredModelID, err := publicID(publicid.KindConfiguredModel, record.ConfiguredModelID)
 		if err != nil {
 			return openapi.UsageReport{}, err
@@ -192,26 +192,39 @@ func usageReportResponse(records []executionstore.ModelUsageRecord) (openapi.Usa
 			Cost:       usageCostTotalsResponse(record.Totals),
 		})
 	}
-	totals, err := executionstore.SumModelUsageTotals(records)
+	byMachinePool := make([]openapi.MachinePoolUsageTotals, 0, len(usage.MachinePools))
+	for _, record := range usage.MachinePools {
+		machinePoolID, err := publicID(publicid.KindMachinePool, record.MachinePoolID)
+		if err != nil {
+			return openapi.UsageReport{}, err
+		}
+		byMachinePool = append(byMachinePool, openapi.MachinePoolUsageTotals{
+			MachinePool: openapi.UsageMachinePool{MachinePoolId: machinePoolID, Name: record.MachinePoolName},
+			Machines:    machineUsageTotalsResponse(record.Totals),
+		})
+	}
+	totals, err := usage.Totals()
 	if err != nil {
 		return openapi.UsageReport{}, err
 	}
 	return openapi.UsageReport{
-		Totals: openapi.UsageTotals{
-			ModelCalls: totals.ModelCalls,
-			Tokens:     usageTokenTotalsResponse(totals),
-			Cost:       usageCostTotalsResponse(totals),
-		},
-		ByModel: byModel,
+		Totals:        usageTotalsResponse(totals),
+		ByModel:       byModel,
+		ByMachinePool: byMachinePool,
 	}, nil
 }
 
-func usageTotalsResponse(totals executionstore.ModelUsageTotals) openapi.UsageTotals {
+func usageTotalsResponse(totals executionstore.UsageTotals) openapi.UsageTotals {
 	return openapi.UsageTotals{
 		ModelCalls: totals.ModelCalls,
-		Tokens:     usageTokenTotalsResponse(totals),
-		Cost:       usageCostTotalsResponse(totals),
+		Tokens:     usageTokenTotalsResponse(totals.ModelUsageTotals),
+		Cost:       usageCostTotalsResponse(totals.ModelUsageTotals),
+		Machines:   machineUsageTotalsResponse(totals.Machines),
 	}
+}
+
+func machineUsageTotalsResponse(totals executionstore.MachineUsageTotals) openapi.MachineUsageTotals {
+	return openapi.MachineUsageTotals{AwakeMs: totals.AwakeMs(), AsleepMs: totals.AsleepMs}
 }
 
 func usageTokenTotalsResponse(totals executionstore.ModelUsageTotals) openapi.UsageTokenTotals {

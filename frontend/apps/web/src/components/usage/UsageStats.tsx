@@ -17,7 +17,8 @@ export function UsageStats({ stats, plain = false }: { stats: UsageStat[]; plain
   return (
     <dl
       className={cn(
-        'grid grid-cols-2 sm:grid-cols-4',
+        'grid grid-cols-2',
+        stats.length > 4 ? 'sm:grid-cols-3' : 'sm:grid-cols-4',
         plain
           ? 'border-foreground/[0.06] gap-x-6 gap-y-4 border-t pt-5'
           : 'bg-border gap-px overflow-hidden rounded-xl border',

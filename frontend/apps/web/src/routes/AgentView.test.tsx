@@ -99,8 +99,10 @@ const emptyUsage: UsageReport = {
       effective_usd: '0',
       model_calls_with_effective_cost: 0,
     },
+    machines: { awake_ms: 0, asleep_ms: 0 },
   },
   by_model: [],
+  by_machine_pool: [],
 }
 
 const dom = setupTestRoot()

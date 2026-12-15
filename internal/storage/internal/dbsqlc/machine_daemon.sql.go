@@ -197,14 +197,27 @@ func (q *Queries) ClaimMachineWakeRequest(ctx context.Context, arg ClaimMachineW
 }
 
 const clearMachineSleep = `-- name: ClearMachineSleep :exec
+WITH woke AS (
 UPDATE machines
 SET asleep_since = NULL,
     wake_attempt_expires_at = NULL,
     updated_at = statement_timestamp()
-WHERE org_id = $1
-  AND id = $2
+WHERE org_id = $1::uuid
+  AND id = $2::uuid
   AND deleted_at IS NULL
   AND asleep_since IS NOT NULL
+RETURNING org_id, id, machine_pool_id, source_kind, lifecycle_state, old.asleep_since::timestamptz AS asleep_since
+)
+INSERT INTO pending_machine_usage(
+  machine_id, asleep, started_at, ended_at, org_id, project_id, machine_pool_id, agent_id, agent_profile_id
+)
+SELECT usage.machine_id, usage.asleep, usage.started_at, usage.ended_at, usage.org_id, usage.project_id,
+       usage.machine_pool_id, usage.agent_id, usage.agent_profile_id
+FROM woke
+CROSS JOIN LATERAL machine_usage_periods(
+  woke.org_id, woke.id, woke.machine_pool_id, NULL, NULL, woke.asleep_since, statement_timestamp()
+) usage
+WHERE woke.source_kind = 'pool' AND woke.lifecycle_state = 'active'
 `
 
 type ClearMachineSleepParams struct {

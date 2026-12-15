@@ -29,9 +29,9 @@ func TestModelUsageSeriesLeavesOutCallsBeforeItsFirstBucket(t *testing.T) {
 	require.NoError(t, fixture.Store.pool.QueryRow(ctx,
 		`SELECT date_trunc('hour', created_at, 'UTC') FROM model_call_contexts WHERE id = $1`,
 		claim.Context.ID).Scan(&hour))
-	filter := executionstore.ModelUsageSeriesFilter{OrgID: testOrgID, AllProjects: true, Until: hour.Add(2 * time.Hour)}
+	filter := executionstore.UsageSeriesFilter{OrgID: testOrgID, AllProjects: true, Until: hour.Add(2 * time.Hour)}
 	for start, calls := range map[time.Time]int64{hour: 1, hour.Add(time.Hour): 0} {
-		series, err := fixture.Store.Execution().SumModelUsageSeries(ctx, filter, []time.Time{start})
+		series, err := fixture.Store.Execution().SumUsageSeries(ctx, filter, []time.Time{start})
 		require.NoError(t, err, "a call before the first bucket")
 		require.Equal(t, calls, series.Totals.ModelCalls, "%s", start)
 	}
