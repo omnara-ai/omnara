@@ -13,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
@@ -39,7 +40,11 @@ func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) 
 			),
 			Content:    []model.ResponsePart{{Type: "text", Text: "short visible truncated response"}},
 			StopReason: model.StopReasonMaxTokens,
-			Usage:      model.Usage{InputTokens: 1_450, OutputTokens: 5_000, ReasoningTokens: 4_990},
+			Usage: model.Usage{
+				InputTokens:     modelenvelope.Reported(1_450),
+				OutputTokens:    modelenvelope.Reported(5_000),
+				ReasoningTokens: modelenvelope.Reported(4_990),
+			},
 		}},
 	}
 	firstTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID,

@@ -114,6 +114,50 @@ func omnaraActorDisplayNameTx(
 	return key.Name, nil
 }
 
+func validateActorParams(projectID uuid.UUID, params *ActorParams) error {
+	if projectID == uuid.Nil {
+		return errors.New("project id is required for input actor")
+	}
+	if params == nil {
+		return nil
+	}
+	switch params.Provider {
+	case ActorProviderExternal:
+		return validatePutActorInput(PutActorInput{
+			ProjectID:        projectID,
+			ProviderTenantID: params.ProviderTenantID,
+			ProviderUserID:   params.ProviderUserID,
+			DisplayName:      params.DisplayName,
+			Metadata:         params.Metadata,
+		})
+	default:
+		displayName := ""
+		if params.DisplayName != nil {
+			displayName = *params.DisplayName
+		}
+		if _, _, _, _, err := validateUpsertActorIdentityInput(UpsertActorIdentityInput{
+			ProjectID:        projectID,
+			Provider:         params.Provider,
+			ProviderTenantID: params.ProviderTenantID,
+			ProviderUserID:   params.ProviderUserID,
+			DisplayName:      displayName,
+			Metadata:         params.Metadata,
+		}); err != nil {
+			return err
+		}
+		if displayName == "" && params.Provider == ActorProviderOmnara {
+			if _, err := publicid.Decode(publicid.KindUser, params.ProviderUserID); err != nil {
+				if _, err := publicid.Decode(publicid.KindAgent, params.ProviderUserID); err != nil {
+					if _, err := publicid.Decode(publicid.KindOrgAPIKey, params.ProviderUserID); err != nil {
+						return fmt.Errorf("decode omnara actor principal: %w", err)
+					}
+				}
+			}
+		}
+		return nil
+	}
+}
+
 func resolveActorTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,

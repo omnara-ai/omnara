@@ -150,7 +150,7 @@ error to the code behind it and cite the exact lines. Ask which repository
 ## 5. Pick the model (and machine pool)
 
 1. `npx omnara grant models list --json`: each item has `model.provider_config`
-   and `model.name`. Use `openai/gpt-6.2-astra` on `omnara-openrouter` if it's
+   and `model.name`. Use `openai/gpt-6.3-astra` on `omnara-openrouter` if it's
    granted (the instruction was tested with `openai/gpt-6-astra`), otherwise
    the strongest reasoning model on the list. The choice gives
    `MODEL_PROVIDER_CONFIG` and `MODEL_NAME`.

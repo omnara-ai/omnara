@@ -1,6 +1,10 @@
 package openaichatcompletions
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
+)
 
 type lenientCount struct {
 	count int
@@ -34,4 +38,11 @@ func (s *lenientString) UnmarshalJSON(data []byte) error {
 	}
 	*s = lenientString(value)
 	return nil
+}
+
+func (n lenientCount) reported() modelenvelope.ReportedCount {
+	if !n.valid {
+		return modelenvelope.ReportedCount{}
+	}
+	return modelenvelope.Reported(n.count)
 }

@@ -47,14 +47,15 @@ func TestLiveOpenRouterReportedCostMatchesTheEstimate(t *testing.T) {
 			var first, second model.Response
 			for attempt := range 3 {
 				first, second = liveConversationPair(t, client)
-				if second.Usage.CacheReadTokens > 0 {
+				if second.Usage.CacheReadTokens.Count > 0 {
 					break
 				}
 				if attempt < 2 {
 					time.Sleep(3 * time.Second) //nolint:omnaralint // provider cache propagation has no notification API
 				}
 			}
-			require.NotEqual(t, 0, second.Usage.CacheReadTokens, "second call read nothing from the cache: %+v", second.Usage)
+			require.NotEqual(t, 0, second.Usage.CacheReadTokens.Count, "second call read nothing from the cache: %+v",
+				second.Usage)
 			for name, response := range map[string]model.Response{"uncached": first, "cached": second} {
 				reported, err := strconv.ParseFloat(string(response.ProviderReportedCostUSD), 64)
 				require.NoError(t, err, "%s call reported no cost: %q", name, response.ProviderReportedCostUSD)

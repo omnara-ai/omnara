@@ -193,8 +193,8 @@ func (s *Store) DeleteBudget(ctx context.Context, orgID, id uuid.UUID) error {
 	return nil
 }
 
-func (s *Store) MergeDailyModelCosts(ctx context.Context, limit int32) (int64, error) {
-	return s.q.MergeDailyModelCosts(ctx, dbsqlc.MergeDailyModelCostsParams{LimitCount: limit})
+func (s *Store) MergeHourlyModelCosts(ctx context.Context, limit int32) (int64, error) {
+	return s.q.MergeHourlyModelCosts(ctx, dbsqlc.MergeHourlyModelCostsParams{LimitCount: limit})
 }
 
 func (s *Store) CountPendingModelCosts(ctx context.Context, limit int32) (int64, error) {

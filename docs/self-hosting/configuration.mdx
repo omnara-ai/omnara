@@ -280,7 +280,7 @@ Set these on the maintenance process:
 | Variable | Purpose | Default | Required |
 | --- | --- | --- | --- |
 | `OMNARA_MODEL_PRICES_REFRESH_ENABLED` | Download fresh prices. Set `0` to stop downloading, for example without internet access; workers then keep the last stored copy, or the bundled prices if there is none | `1` | No |
-| `OMNARA_MODEL_PRICES_URL` | URL of the genai-prices `data.json` maintenance downloads. Point it at a mirror if maintenance can't reach GitHub | `https://raw.githubusercontent.com/pydantic/genai-prices/main/prices/new_data/v2/data.json` | No |
+| `OMNARA_MODEL_PRICES_URL` | URL of the genai-prices feed maintenance downloads. Point it at a mirror if maintenance can't reach the upstream price feed | `https://genai-prices.pydantic.dev/v1/prices` | No |
 
 ## Blob storage
 

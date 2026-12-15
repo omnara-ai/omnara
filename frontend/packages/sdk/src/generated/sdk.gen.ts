@@ -720,7 +720,7 @@ export const getOrgUsage = <ThrowOnError extends boolean = true>(options: Option
 /**
  * Get usage timeseries
  *
- * Buckets model usage over time for one metric, optionally broken down by configured model or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are calendar days, weeks (starting Monday), or months in `timezone`.
+ * Buckets model usage over time for one metric, optionally broken down by configured model or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are hours, calendar days, weeks (starting Monday), or months in `timezone`.
  */
 export const getOrgUsageTimeseries = <ThrowOnError extends boolean = true>(options: Options<GetOrgUsageTimeseriesData, ThrowOnError>): RequestResult<GetOrgUsageTimeseriesResponses, GetOrgUsageTimeseriesErrors, ThrowOnError> => (options.client ?? client).get<GetOrgUsageTimeseriesResponses, GetOrgUsageTimeseriesErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetOrgUsageTimeseriesResponse),

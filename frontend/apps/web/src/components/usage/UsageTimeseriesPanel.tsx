@@ -12,6 +12,7 @@ import {
   usageMeasureForMetric,
   usageMeasureMetrics,
 } from '@/components/usage/usage-chart-data'
+import { usageTimeZone } from '@/components/usage/usage-date-range'
 import { UsageChart } from '@/components/usage/UsageChart'
 import { UsageStatsSkeleton } from '@/components/usage/UsageStats'
 import { errorMessage } from '@/lib/submit-status'
@@ -26,8 +27,6 @@ export interface UsageChartSelection {
   measure: UsageMeasure
   breakdown: UsageBreakdown
 }
-
-const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 const breakdowns: { value: UsageBreakdown; label: string }[] = [
   { value: 'model', label: 'Model' },
@@ -68,7 +67,7 @@ export function UsageTimeseriesPanel({
   }
   const query = useUsageTimeseries(orgId, {
     ...filters,
-    timezone: browserTimezone,
+    timezone: usageTimeZone,
     metric: usageMeasureMetrics[measure],
     groupBy: breakdown,
   })

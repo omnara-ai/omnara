@@ -98,7 +98,7 @@ function UsageByModelTable({ rows }: { rows: ModelUsageTotals[] }) {
           <TableRow>
             <TableHead>Model</TableHead>
             <TableHead className="text-right">Calls</TableHead>
-            <TableHead className="text-right">Uncached input</TableHead>
+            <TableHead className="text-right">Input</TableHead>
             <TableHead className="text-right">Cache read</TableHead>
             <TableHead className="text-right">Cache write</TableHead>
             <TableHead className="text-right">Output</TableHead>
@@ -126,7 +126,7 @@ function UsageByModelTable({ rows }: { rows: ModelUsageTotals[] }) {
                 {formatCount(row.model_calls)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
-                {formatCount(row.tokens.uncached_input_tokens)}
+                {formatCount(row.tokens.input_tokens_total)}
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {formatCount(row.tokens.cache_read_input_tokens)}
