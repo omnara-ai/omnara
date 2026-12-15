@@ -20,8 +20,8 @@ const (
 	queueModelCallCostsMigration = 85
 	hourlyModelCostsMigration    = 86
 	dropDailyModelCostsMigration = 88
-	validateQueueFieldsMigration = 90
-	dropQueueTriggerMigration    = 92
+	validateQueueFieldsMigration = 93
+	dropQueueTriggerMigration    = 95
 )
 
 const dailyModelCostsUpsert = `
@@ -279,12 +279,16 @@ FROM budget_interval_cost($1, NULL, NULL, NULL, 'lifetime')`
        to_regclass('model_call_contexts_org_usage_created_idx') IS NOT NULL`))
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, validateQueueFieldsMigration))
-	require.Equal(t, []string{"true true"}, rows(`SELECT convalidated,
+	require.Equal(t, []string{"2 true"}, rows(`SELECT count(*) FILTER (WHERE convalidated),
        to_regclass('model_call_contexts_org_usage_created_idx') IS NULL FROM pg_constraint
-WHERE conrelid = 'pending_model_costs'::regclass AND conname = 'pending_model_costs_hour_and_revision'`))
+WHERE conrelid = 'pending_model_costs'::regclass
+  AND conname IN ('pending_model_costs_hour_and_revision', 'pending_model_costs_hour_check')`))
 
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropQueueTriggerMigration))
 	require.Equal(t, beforeCleanup, rows(budgetUsage, ids.OrgID), "cleanup preserves budget spend and pending calls")
+	_, updateErr = db.ExecContext(ctx, `UPDATE pending_model_costs SET hour = hour + interval '1 minute'
+WHERE model_call_context_id = $1`, pending)
+	require.ErrorContains(t, updateErr, "pending_model_costs_hour_check")
 	require.Equal(t, []string{"true"}, rows(`SELECT to_regprocedure('queue_model_call_cost()') IS NULL`))
 	require.Empty(t, rows(`SELECT tgname FROM pg_trigger
 WHERE tgrelid = 'model_call_contexts'::regclass AND tgname = 'model_call_contexts_queue_cost'`))
