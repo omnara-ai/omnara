@@ -60,7 +60,10 @@ func AttachHTTPRequest(ctx context.Context, record HTTPRequestTraceRecord) {
 	event.attachHTTPRequest(record)
 }
 
-const maxTraceRecords = 25
+const (
+	maxDBTraceRecords   = 128
+	maxHTTPTraceRecords = 25
+)
 
 type traceStats struct {
 	count      int
@@ -79,11 +82,11 @@ func (s *traceStats) add(duration time.Duration, failed bool) {
 	s.msMax = max(s.msMax, ms)
 }
 
-// keepDBQuery bounds the kept queries at maxTraceRecords. Once full, a failure
+// keepDBQuery bounds the kept queries at maxDBTraceRecords. Once full, a failure
 // replaces the most recent kept success, so failures win while the earliest
 // successes and chronological order survive.
 func keepDBQuery(queries []DBQueryTraceRecord, record DBQueryTraceRecord) []DBQueryTraceRecord {
-	if len(queries) < maxTraceRecords {
+	if len(queries) < maxDBTraceRecords {
 		return append(queries, record)
 	}
 	if !record.Failed {
@@ -124,7 +127,7 @@ func (e *Event) attachHTTPRequest(record HTTPRequestTraceRecord) {
 		return
 	}
 	e.httpStats.add(record.Duration, record.Error != "")
-	if len(e.httpReqs) < maxTraceRecords {
+	if len(e.httpReqs) < maxHTTPTraceRecords {
 		e.httpReqs = append(e.httpReqs, record)
 	}
 }

@@ -76,7 +76,8 @@ func TestTracingCapsFlattenedRecordsAndKeepsAggregates(t *testing.T) {
 	event := NewEvent(ctx, "test.event")
 	ctx = WithEvent(ctx, event)
 
-	for i := range 75 {
+	const total = maxDBTraceRecords + 50
+	for i := range total {
 		AttachDBQuery(ctx, DBQueryTraceRecord{
 			Name:     "Query",
 			Start:    event.started.Add(time.Duration(i) * time.Millisecond),
@@ -89,17 +90,17 @@ func TestTracingCapsFlattenedRecordsAndKeepsAggregates(t *testing.T) {
 	record := oneRecord(t, &buf)
 
 	for key, want := range map[string]any{
-		"db.queries.count":           75,
+		"db.queries.count":           total,
 		"db.queries.truncated_count": 50,
-		"db.queries.duration_ms_sum": int64(2850),
-		"db.queries.duration_ms_max": int64(75),
-		"db.queries.rows_sum":        int64(75),
+		"db.queries.duration_ms_sum": int64(total * (total + 1) / 2),
+		"db.queries.duration_ms_max": int64(total),
+		"db.queries.rows_sum":        int64(total),
 	} {
 		assertDecodedField(t, record, key, want)
 	}
-	_, ok := record["db.queries.24.name"]
+	_, ok := record[fmt.Sprintf("db.queries.%d.name", maxDBTraceRecords-1)]
 	require.True(t, ok, "expected last emitted query field in %+v", record)
-	_, ok = record["db.queries.25.name"]
+	_, ok = record[fmt.Sprintf("db.queries.%d.name", maxDBTraceRecords)]
 	require.False(t, ok, "query past emission cap was logged: %+v", record)
 }
 
@@ -155,15 +156,16 @@ func assertDecodedField(t *testing.T, record map[string]any, key string, want an
 }
 
 func TestDBTracingPrioritizesFailuresWithinCap(t *testing.T) {
-	for _, failureCount := range []int{1, 3, 30} {
+	const successCount = maxDBTraceRecords + 5
+	for _, failureCount := range []int{1, 3, maxDBTraceRecords + 1} {
 		t.Run(fmt.Sprint(failureCount), func(t *testing.T) {
 			var buf bytes.Buffer
 			ctx := WithLogger(t.Context(), testLogger(&buf))
 			event := NewEvent(ctx, "test.event")
 			ctx = WithEvent(ctx, event)
-			for i := range 30 + failureCount {
+			for i := range successCount + failureCount {
 				record := DBQueryTraceRecord{Name: fmt.Sprintf("Query%d", i), Duration: time.Millisecond}
-				if i >= 30 {
+				if i >= successCount {
 					record.Failed = true
 					record.ErrorKind = "postgres"
 					record.SQLState = "23505"
@@ -172,19 +174,19 @@ func TestDBTracingPrioritizesFailuresWithinCap(t *testing.T) {
 			}
 			event.Done(ctx)
 			record := oneRecord(t, &buf)
-			assertDecodedField(t, record, "db.queries.count", 30+failureCount)
+			assertDecodedField(t, record, "db.queries.count", successCount+failureCount)
 			assertDecodedField(t, record, "db.queries.error_count", failureCount)
 			assertDecodedField(t, record, "db.queries.truncated_count", 5+failureCount)
-			assertDecodedField(t, record, "db.queries.duration_ms_sum", int64(30+failureCount))
-			successes := maxTraceRecords - min(failureCount, maxTraceRecords)
-			for i := range maxTraceRecords {
+			assertDecodedField(t, record, "db.queries.duration_ms_sum", int64(successCount+failureCount))
+			successes := maxDBTraceRecords - min(failureCount, maxDBTraceRecords)
+			for i := range maxDBTraceRecords {
 				query := i
 				if i >= successes {
-					query = 30 + i - successes
+					query = successCount + i - successes
 				}
 				assertDecodedField(t, record, fmt.Sprintf("db.queries.%d.name", i), fmt.Sprintf("Query%d", query))
 			}
-			_, ok := record["db.queries.25.name"]
+			_, ok := record[fmt.Sprintf("db.queries.%d.name", maxDBTraceRecords)]
 			require.False(t, ok, "query cap exceeded")
 		})
 	}
@@ -244,8 +246,8 @@ func TestTracingBuffersAtMostCapRecords(t *testing.T) {
 		AttachDBQuery(ctx, DBQueryTraceRecord{Name: fmt.Sprintf("Query%d", i), Rows: 1, Failed: i%100 == 99})
 		AttachHTTPRequest(ctx, HTTPRequestTraceRecord{Method: "GET", Path: fmt.Sprintf("/%d", i)})
 	}
-	require.Len(t, event.dbQueries, maxTraceRecords, "kept db")
-	require.Len(t, event.httpReqs, maxTraceRecords, "kept db")
+	require.Len(t, event.dbQueries, maxDBTraceRecords, "kept db")
+	require.Len(t, event.httpReqs, maxHTTPTraceRecords, "kept http")
 
 	event.Done(ctx)
 
@@ -253,7 +255,7 @@ func TestTracingBuffersAtMostCapRecords(t *testing.T) {
 	assertDecodedField(t, record, "db.queries.count", 1000)
 	assertDecodedField(t, record, "db.queries.error_count", 10)
 	assertDecodedField(t, record, "db.queries.rows_sum", int64(1000))
-	assertDecodedField(t, record, "db.queries.24.name", "Query999")
+	assertDecodedField(t, record, fmt.Sprintf("db.queries.%d.name", maxDBTraceRecords-1), "Query999")
 	assertDecodedField(t, record, "http.subrequests.count", 1000)
-	assertDecodedField(t, record, "http.subrequests.truncated_count", 1000-maxTraceRecords)
+	assertDecodedField(t, record, "http.subrequests.truncated_count", 1000-maxHTTPTraceRecords)
 }
