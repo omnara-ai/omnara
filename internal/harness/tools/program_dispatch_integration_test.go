@@ -264,6 +264,32 @@ func TestProgramToolCallsRunUnderPermissionModes(t *testing.T) {
 	require.Equal(t, "program", listed.Caller)
 }
 
+func TestProgramMCPPreparesDeferredSessionBeforeAcceptingDirectCall(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProgramToolFixture(t, ctx, "program-mcp-prepare", true)
+	_, err := f.Pool.Exec(ctx, `UPDATE agent_mcp_connections
+		SET state = 'initializing', protocol_version = '', mcp_session_id = '' WHERE agent_id = $1`, f.Agent.ID)
+	require.NoError(t, err)
+	client := &ownedMCPToolClient{initialize: func() error {
+		return &mcp.HTTPError{Status: http.StatusServiceUnavailable}
+	}}
+	executor := Executor{Store: f.Store, MCP: client, MCPInitializationBackoff: func(int) time.Duration { return 0 }}
+	prepare := func(key string) ProgramMCPReadiness {
+		t.Helper()
+		readiness, err := executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, f.Agent.ID, f.AgentConfig.ID, key)
+		require.NoError(t, err)
+		return readiness
+	}
+	require.Empty(t, prepare("").Unready)
+	require.Zero(t, client.initializeCount.Load())
+	failure := prepare("docs").Unready["docs"]
+	require.True(t, failure.Retryable)
+	require.Contains(t, failure.Diagnostic, "503")
+	require.Zero(t, client.callToolCount.Load())
+}
+
 func TestProgramMCPInterruptedDuringHandshakeIsRequeued(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

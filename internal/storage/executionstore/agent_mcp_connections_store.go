@@ -38,6 +38,7 @@ type MCPConnectionRecord struct {
 	ServerInfo         json.RawMessage    `json:"server_info"`
 	ToolsSnapshot      json.RawMessage    `json:"tools_snapshot"`
 	Instructions       string             `json:"instructions"`
+	InitRetryable      bool               `json:"-"`
 	InitializeError    string             `json:"initialize_error"`
 	Generation         int64              `json:"generation"`
 	RequestSequence    int64              `json:"request_sequence"`
@@ -303,7 +304,8 @@ func (s *Store) ClaimDeferredMCPSession(
 	if row.ConfigHash != conn.ConfigHash {
 		return MCPConnectionRecord{}, false, storeerr.ErrStateTransitionConflict
 	}
-	if row.SessionOpenLeaseExpiresAt != nil && row.State == string(MCPConnectionStateInitializing) {
+	if row.SessionOpenLeaseExpiresAt != nil && row.State == string(MCPConnectionStateInitializing) &&
+		row.CatalogID != nil && row.ProtocolVersion == "" {
 		conn.Generation = row.Generation
 		return conn, false, nil
 	}
@@ -440,8 +442,9 @@ func (s *Store) MarkMCPConnectionFailed(
 	projectID, agentID, id uuid.UUID,
 	generationObserved int64,
 	initializeError string,
+	retryable bool,
 ) (MCPConnectionRecord, error) {
-	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, false)
+	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, retryable, false)
 }
 
 func (s *Store) MarkMCPConnectionInitializationFailed(
@@ -449,8 +452,9 @@ func (s *Store) MarkMCPConnectionInitializationFailed(
 	projectID, agentID, id uuid.UUID,
 	generationObserved int64,
 	initializeError string,
+	retryable bool,
 ) (MCPConnectionRecord, error) {
-	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, true)
+	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, retryable, true)
 }
 
 func (s *Store) markMCPConnectionFailed(
@@ -458,6 +462,7 @@ func (s *Store) markMCPConnectionFailed(
 	projectID, agentID, id uuid.UUID,
 	generationObserved int64,
 	initializeError string,
+	retryable bool,
 	initializingOnly bool,
 ) (MCPConnectionRecord, error) {
 	if projectID == uuid.Nil || agentID == uuid.Nil || id == uuid.Nil {
@@ -469,12 +474,13 @@ func (s *Store) markMCPConnectionFailed(
 	row, err := s.q.MarkMCPConnectionFailed(
 		ctx,
 		dbsqlc.MarkMCPConnectionFailedParams{
-			ProjectID:          projectID,
-			AgentID:            agentID,
-			ID:                 id,
-			GenerationObserved: generationObserved,
-			InitializeError:    initializeError,
-			InitializingOnly:   initializingOnly,
+			ProjectID:           projectID,
+			AgentID:             agentID,
+			ID:                  id,
+			GenerationObserved:  generationObserved,
+			InitializeError:     initializeError,
+			InitializeRetryable: retryable,
+			InitializingOnly:    initializingOnly,
 		},
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -555,6 +561,7 @@ func mcpConnectionRecordFromSQLC(row dbsqlc.AgentMcpConnection) MCPConnectionRec
 		ServerInfo:         normalizedJSON(row.ServerInfo),
 		ToolsSnapshot:      normalizedJSONArray(row.ToolsSnapshot),
 		InitializeError:    stringFromSQLCText(row.InitializeError),
+		InitRetryable:      row.InitializeRetryable,
 		Generation:         row.Generation,
 		RequestSequence:    row.RequestSequence,
 		CatalogID:          row.CatalogID,

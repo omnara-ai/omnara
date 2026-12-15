@@ -133,6 +133,7 @@ type AgentMcpConnection struct {
 	UpdatedAt                 time.Time
 	CatalogID                 *uuid.UUID
 	SessionOpenLeaseExpiresAt *time.Time
+	InitializeRetryable       bool
 }
 
 type AgentRuntimeLock struct {

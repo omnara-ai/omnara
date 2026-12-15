@@ -41,6 +41,7 @@ type Manager struct {
 	OAuthRefreshWait     func(attempt int) time.Duration
 	OAuthRefreshMaxWaits int
 
+	DeferLegacySessions    bool
 	CatalogRefreshLeaseTTL time.Duration
 	CatalogRefreshWait     func(attempt int) time.Duration
 	CatalogRefreshMaxWaits int
@@ -103,6 +104,16 @@ func (m Manager) EnsureConnection(
 	server agentconfig.RuntimeMCPServer,
 	trigger ConnectionTrigger,
 ) (ConnectionResult, error) {
+	if conn.SessionDeferred && trigger == TriggerTurnStart {
+		input := ToolCallInput{OrgID: orgID, ProjectID: projectID, AgentID: agentID, Conn: conn, Server: server}
+		if m.DeferLegacySessions {
+			fresh, err := m.deferredCatalogFresh(ctx, input)
+			if err != nil || fresh {
+				return ConnectionResult{Conn: conn, Ready: fresh}, err
+			}
+		}
+		return m.openDeferredSession(ctx, input, m.DeferLegacySessions)
+	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	switch conn.State {
@@ -137,7 +148,7 @@ func (m Manager) refreshReadyOrMarkFailed(
 	if err == nil || errors.As(err, &initErr) {
 		return result, err
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, conn.SessionDeferred)
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, false)
 }
 
 func (m Manager) initializePending(
@@ -153,7 +164,8 @@ func (m Manager) initializePending(
 	if !changed {
 		return ConnectionResult{}, nil
 	}
-	canDefer := conn.State == executionstore.MCPConnectionStateInitializing && begun.Generation == 1
+	canDefer := m.DeferLegacySessions && begun.Generation == 1 &&
+		conn.State == executionstore.MCPConnectionStateInitializing
 	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, canDefer)
 	result.Changed = true
 	return result, err
@@ -203,7 +215,8 @@ func (m Manager) initializeOrMarkFailed(
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
+	if errors.Is(ctx.Err(), context.Canceled) ||
+		(conn.SessionDeferred && (ctx.Err() != nil || errors.Is(cause, context.DeadlineExceeded))) {
 		return ConnectionResult{}, cause
 	}
 	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause, true)
@@ -232,14 +245,15 @@ func (m Manager) markConnectionFailed(
 		conn.ID,
 		conn.Generation,
 		sanitizeInitializationError(cause.Error()),
+		IsRetryableConnectionFailure(cause),
 	)
 	if initializing && errors.Is(markErr, storeerr.ErrStateTransitionConflict) {
 		current, found, err := m.Execution.GetMCPConnectionByID(ctx, projectID, agentID, conn.ID)
 		switch {
-		case err != nil || !found || current.Generation != conn.Generation:
-		case current.State == executionstore.MCPConnectionStateReady:
+		case err != nil || !found || current.ConfigHash != conn.ConfigHash:
+		case current.State == executionstore.MCPConnectionStateReady && !conn.SessionDeferred:
 			return ConnectionResult{Conn: current, Ready: true}, nil
-		case current.State == executionstore.MCPConnectionStateFailed:
+		case current.State == executionstore.MCPConnectionStateFailed && current.Generation == conn.Generation:
 			return ConnectionResult{Conn: current, Changed: true},
 				&InitializationError{Cause: cause, Recorded: true, Err: cause}
 		}
@@ -356,12 +370,17 @@ func (m Manager) initialize(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, nil),
 		)
 	}
+	var legacyErr error
 	if catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
 		if canDefer {
 			return m.bindCatalog(ctx, projectID, agentID, conn, server, "", "", catalog)
 		}
 		if conn.SessionDeferred {
-			return m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
+			ready, err := m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
+			if err == nil || (!IndicatesLegacyServer(err) && !IsStatelessProtocolError(err)) {
+				return ready, err
+			}
+			legacyErr = err
 		}
 	}
 	probe, err := m.probeServer(ctx, wireConn)
@@ -372,6 +391,9 @@ func (m Manager) initialize(
 		return m.initializeStateless(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, &probe.Discover),
 		)
+	}
+	if legacyErr != nil {
+		return executionstore.MCPConnectionRecord{}, legacyErr
 	}
 	return m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
 }

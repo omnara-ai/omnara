@@ -24,6 +24,7 @@ type AgentExecutor struct {
 	ContextBuilder           modelcontext.Builder
 	ModelResolver            model.Resolver
 	MCP                      mcp.Client
+	DeferMCPSessions         bool
 	MCPAuthHTTPClient        *http.Client
 	SigV4CredentialCache     *sigv4.CredentialCache
 	SafetyIdentifierKey      []byte

@@ -494,6 +494,21 @@ func (m Manager) markCatalogRefreshFailed(
 	return nil
 }
 
+func (m Manager) deferredCatalogFresh(ctx context.Context, input ToolCallInput) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	_, identity, err := m.Connection(ctx, input.OrgID, input.ProjectID, input.Conn, input.Server, "", "")
+	if err != nil {
+		return false, err
+	}
+	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
+	if err != nil {
+		return false, err
+	}
+	return input.Conn.CatalogID != nil && *input.Conn.CatalogID == catalog.ID &&
+		catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()), nil
+}
+
 func (m Manager) refreshReadyCatalog(
 	ctx context.Context,
 	orgID, projectID, agentID uuid.UUID,
@@ -507,13 +522,6 @@ func (m Manager) refreshReadyCatalog(
 	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
 	if err != nil {
 		return ConnectionResult{}, err
-	}
-	if conn.SessionDeferred {
-		if conn.CatalogID != nil && *conn.CatalogID == catalog.ID &&
-			catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
-			return ConnectionResult{Conn: conn, Ready: true}, nil
-		}
-		return m.refreshExpired(ctx, orgID, projectID, agentID, conn, server)
 	}
 	stateless := session.Stateless() || catalogUsable(catalog, true)
 	if !catalogUsable(catalog, stateless) || !catalog.ToolsFreshAt(m.now()) {

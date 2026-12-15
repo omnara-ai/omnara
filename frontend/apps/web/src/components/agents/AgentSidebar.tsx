@@ -339,7 +339,7 @@ function AgentMcpConnectionItem({ connection }: { connection: AgentMcpConnection
   const server = info.data ?? null
   const stateLabel =
     connection.state === 'ready'
-      ? 'Connected'
+      ? 'Tools ready'
       : connection.state === 'initializing'
         ? 'Connecting'
         : connection.state === 'failed'

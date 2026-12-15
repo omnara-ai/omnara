@@ -85,7 +85,7 @@ func (e Executor) dispatchMCPTool(
 		},
 		OnSend: turn.markStarted,
 	})
-	if cause := mcp.InitializationCause(err); cause != nil && mcp.InitializationRecorded(err) {
+	if cause := mcp.InitializationCause(err); cause != nil && (mcp.InitializationRecorded(err) || mcp.IsTimeout(cause)) {
 		failed, resultErr := mcpConnectionFailedToolResult(serverKey, remoteName, cause)
 		if resultErr != nil {
 			return toolResultContent{}, resultErr
@@ -203,10 +203,13 @@ func (e Executor) PrepareProgramMCPConnections(
 	if err != nil {
 		return readiness, err
 	}
+	readyForRequest := func(conn executionstore.MCPConnectionRecord) bool {
+		return conn.State == executionstore.MCPConnectionStateReady && (serverKey == "" || !conn.SessionDeferred)
+	}
 	ready := 0
 	for _, conn := range connections {
 		server, wanted := servers[conn.ServerKey]
-		if wanted && conn.State == executionstore.MCPConnectionStateReady && mcpConnectionServes(conn, server) == nil {
+		if wanted && readyForRequest(conn) && mcpConnectionServes(conn, server) == nil {
 			ready++
 		}
 	}
@@ -231,7 +234,7 @@ func (e Executor) PrepareProgramMCPConnections(
 	var wg sync.WaitGroup
 	for _, conn := range connections {
 		server, wanted := servers[conn.ServerKey]
-		if !wanted || conn.State == executionstore.MCPConnectionStateReady {
+		if !wanted || readyForRequest(conn) {
 			continue
 		}
 		if conn.State == executionstore.MCPConnectionStateFailed &&
@@ -269,7 +272,7 @@ func (e Executor) prepareProgramMCPConnection(
 ) (ProgramMCPServerFailure, bool, error) {
 	starting := ProgramMCPServerFailure{Retryable: true, Diagnostic: programMCPStartingDiagnostic}
 	result, err := manager.EnsureConnection(ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnStart)
-	if err == nil && result.Ready {
+	if err == nil && result.Ready && !result.Conn.SessionDeferred {
 		return ProgramMCPServerFailure{}, false, nil
 	}
 	if message, retryable, recorded := mcp.RecordedInitializationFailure(err); recorded {
@@ -282,7 +285,7 @@ func (e Executor) prepareProgramMCPConnection(
 	switch {
 	case err != nil:
 		return starting, true, err
-	case found && current.State == executionstore.MCPConnectionStateReady:
+	case found && current.State == executionstore.MCPConnectionStateReady && !current.SessionDeferred:
 		return ProgramMCPServerFailure{}, false, nil
 	case found && current.State == executionstore.MCPConnectionStateFailed:
 		// Another caller's setup just failed; its cooldown applies to this one too.
