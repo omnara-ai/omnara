@@ -698,7 +698,7 @@ export type OtelExporterId = string;
 /**
  * Which backend-specific attributes are added on top of the GenAI semantic conventions. otel adds none.
  */
-export type OtelTraceVariant = 'otel' | 'langfuse' | 'braintrust' | 'langsmith';
+export type OtelTraceVariant = 'otel' | 'langfuse' | 'braintrust' | 'langsmith' | 'traceroot';
 
 /**
  * OTLP/HTTP request body encoding. protobuf sends application/x-protobuf and is accepted by every OTLP/HTTP endpoint; json sends application/json and is available for the otel and langfuse variants only.
