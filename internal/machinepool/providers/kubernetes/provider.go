@@ -422,8 +422,10 @@ func resourceRequirementsEqual(actual, desired resourceRequirements) bool {
 }
 
 func stringQuantityMapEqual(actual, desired map[string]string) bool {
-	if len(actual) != len(desired) {
-		return false
+	for key := range actual {
+		if _, ok := desired[key]; !ok && privilegedResourceKey(key) {
+			return false
+		}
 	}
 	for key, desiredValue := range desired {
 		actualValue, ok := actual[key]
@@ -432,6 +434,13 @@ func stringQuantityMapEqual(actual, desired map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// privilegedResourceKey reports whether an extra resource request/limit that we
+// did not ask for can reach host devices or hugepages. Standard keys injected by
+// a namespace LimitRange (for example ephemeral-storage) remain acceptable.
+func privilegedResourceKey(key string) bool {
+	return strings.Contains(key, "/") || strings.HasPrefix(key, "hugepages-")
 }
 
 func quantityEqual(resource, a, b string) bool {
