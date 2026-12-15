@@ -222,14 +222,9 @@ func (h *Handle) CompleteCustomTool(
 		return CompletedTool{}, err
 	}
 	defer h.unit.abortOnCommandError(&err)
-	// Program calls have no model output for ReadExecutionTool to join.
 	row, err := h.tool(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		tool, err := h.CompleteProgramCustomTool(ctx, id, outcome, content)
-		if err != nil {
-			return CompletedTool{}, err
-		}
-		return CompletedTool{ID: tool.ID, ResultID: tool.ResultID, Changed: tool.Applied}, nil
+		return CompletedTool{}, storeerr.ErrNotFound
 	}
 	if err != nil {
 		return CompletedTool{}, err

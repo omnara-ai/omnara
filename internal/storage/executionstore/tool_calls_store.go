@@ -40,6 +40,7 @@ type CompleteCustomToolCallInput struct {
 	ProjectID     uuid.UUID
 	AgentID       uuid.UUID
 	ID            uuid.UUID
+	Caller        string
 	Outcome       ToolResultOutcome
 	ContentBlocks json.RawMessage
 }
@@ -111,8 +112,9 @@ type ToolCallSummary struct {
 }
 
 type ToolCallStatus struct {
-	Type  toolcatalog.Type
-	State ToolCallState
+	Type   toolcatalog.Type
+	State  ToolCallState
+	Caller string
 }
 
 type ToolCallState string
@@ -338,24 +340,30 @@ func completeCustomToolCallTx(
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
 	}
-	completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
-	if err != nil {
-		return CompleteCustomToolCallResult{}, err
+	var event TypedAgentEventRecord
+	switch input.Caller {
+	case "program":
+		if _, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts); err != nil {
+			return CompleteCustomToolCallResult{}, err
+		}
+	case "model":
+		completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
+		if err != nil {
+			return CompleteCustomToolCallResult{}, err
+		}
+		event = TypedAgentEventRecord{
+			Event:            executionEvent(input.AgentID, completed.Event, events.KindToolResult),
+			TurnID:           completed.Event.TurnID,
+			ToolCallResultID: completed.ResultID,
+		}
+	default:
+		return CompleteCustomToolCallResult{}, errors.New("invalid custom tool caller")
 	}
 	record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
 	}
-	if record.Caller == "program" {
-		return CompleteCustomToolCallResult{ToolCall: record, ContentBlocks: record.ResultContentParts}, nil
-	}
-	return CompleteCustomToolCallResult{ToolCall: record, Event: TypedAgentEventRecord{
-		Event: executionEvent(
-			input.AgentID,
-			completed.Event,
-			events.KindToolResult,
-		), TurnID: completed.Event.TurnID,
-		ToolCallResultID: completed.ResultID}, ContentBlocks: record.ResultContentParts}, nil
+	return CompleteCustomToolCallResult{ToolCall: record, Event: event, ContentBlocks: record.ResultContentParts}, nil
 }
 
 func (s *Store) CompleteRuntimeToolCall(

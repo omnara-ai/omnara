@@ -13,7 +13,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
-	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 )
 
 type ActorParams struct {
@@ -71,47 +70,15 @@ func OmnaraActorParams(orgID uuid.UUID, principal identitystore.PrincipalRecord)
 	}, nil
 }
 
-func lookupActorForUpsertTx(
-	ctx context.Context, qtx *dbsqlc.Queries, identity dbsqlc.GetActorByIdentityParams, displayName string,
-) (*dbsqlc.Actor, string, error) {
-	if identity.Provider == string(ActorProviderOmnara) && displayName == "" {
-		if keyID, err := publicid.Decode(publicid.KindOrgAPIKey, identity.ProviderUserID); err == nil {
-			key, err := qtx.GetOrgAPIKeyActor(ctx, dbsqlc.GetOrgAPIKeyActorParams{
-				ProjectID: identity.ProjectID, KeyID: keyID,
-				TenantID: storeutil.ValueOrZero(identity.ProviderTenantID), UserID: identity.ProviderUserID,
-			})
-			if err != nil {
-				return nil, "", fmt.Errorf("load omnara actor org api key: %w", err)
-			}
-			if key.ActorID == nil {
-				return nil, key.KeyName, nil
-			}
-			return &dbsqlc.Actor{
-				ID: *key.ActorID, ProjectID: identity.ProjectID, Provider: identity.Provider,
-				ProviderTenantID: identity.ProviderTenantID, ProviderUserID: identity.ProviderUserID,
-				DisplayName: key.DisplayName, Metadata: storeutil.ValueOrZero(key.Metadata),
-				CreatedAt: storeutil.ValueOrZero(key.CreatedAt), UpdatedAt: storeutil.ValueOrZero(key.UpdatedAt),
-			}, key.KeyName, nil
-		}
-		var err error
-		displayName, err = omnaraActorDisplayNameTx(ctx, qtx, identity.ProjectID, identity.ProviderUserID)
-		if err != nil {
-			return nil, "", err
-		}
-	}
-	row, err := qtx.GetActorByIdentity(ctx, identity)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, displayName, nil
-	}
-	if err != nil {
-		return nil, "", fmt.Errorf("load actor identity: %w", err)
-	}
-	return &row, displayName, nil
-}
-
 func omnaraActorDisplayNameTx(
-	ctx context.Context, qtx *dbsqlc.Queries, projectID uuid.UUID, providerUserID string,
+	ctx context.Context, qtx *dbsqlc.Queries, projectID uuid.UUID, providerUserID, displayName string,
 ) (string, error) {
+	if _, err := publicid.Decode(publicid.KindOrgAPIKey, providerUserID); err == nil {
+		return "Org API Key", nil
+	}
+	if displayName != "" {
+		return displayName, nil
+	}
 	if userID, err := publicid.Decode(publicid.KindUser, providerUserID); err == nil {
 		user, err := qtx.GetUser(ctx, dbsqlc.GetUserParams{ID: userID})
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -20,8 +20,6 @@ type ReceiveContentInput struct {
 	ActorID             uuid.UUID
 	IntegrationTargetID uuid.UUID
 	DeliveryMode        string
-	IdempotencyScope    string
-	IdempotencyKey      string
 	Metadata            json.RawMessage
 	Content             []Content
 	SourceScheduledFor  *time.Time
@@ -50,12 +48,12 @@ type InputAdmission struct {
 	Inputs []AdmittedContent
 }
 
-func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) (ReceivedContent, error) {
-	return h.ReceiveContentOnce(ctx, input.IdempotencyScope, input.IdempotencyKey,
-		func() (ReceiveContentInput, error) { return input, nil })
+func (h *Handle) ReceiveContent(
+	ctx context.Context, scope, key string, input ReceiveContentInput,
+) (ReceivedContent, error) {
+	return h.ReceiveContentOnce(ctx, scope, key, func() (ReceiveContentInput, error) { return input, nil })
 }
 
-// ReceiveContentOnce calls prepare only when the locked replay check misses.
 func (h *Handle) ReceiveContentOnce(
 	ctx context.Context, scope, key string, prepare func() (ReceiveContentInput, error),
 ) (result ReceivedContent, err error) {

@@ -50,7 +50,7 @@ func (u *Unit) expandPlan(refs ...lifecyclelock.AgentRef) error {
 
 func mergeAgentRefs(a, b []lifecyclelock.AgentRef) []lifecyclelock.AgentRef {
 	refs := slices.Concat(a, b)
-	slices.SortFunc(refs, compareAgentRefs)
+	slices.SortFunc(refs, lifecyclelock.CompareAgentRefs)
 	return slices.Compact(refs)
 }
 

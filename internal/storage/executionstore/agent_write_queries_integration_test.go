@@ -5,7 +5,9 @@ package executionstore_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	webhookconfig "github.com/omnara-ai/omnara/internal/eventwebhook/config"
 	"github.com/omnara-ai/omnara/internal/publicid"
@@ -67,14 +69,14 @@ func TestAgentInputWriteQueries(t *testing.T) {
 	require.NoError(t, err)
 	renamed := write("renamed", true)
 	require.Equal(t, first.ActorID, renamed.ActorID)
-	require.EqualValues(t, 13, trace.Statements.Load())
+	require.EqualValues(t, 12, trace.Statements.Load())
 	actor.Metadata = resourcemeta.Metadata{"source": "updated"}
 	updated := write("updated", true)
 	require.Equal(t, first.ActorID, updated.ActorID)
 	require.EqualValues(t, 13, trace.Statements.Load())
 	current, err := store.GetActor(ctx, testProjectID, updated.ActorID)
 	require.NoError(t, err)
-	require.Equal(t, "renamed-key", current.DisplayName)
+	require.Equal(t, "Org API Key", current.DisplayName)
 	require.JSONEq(t, `{"source":"updated","extra":"kept"}`, string(current.Metadata))
 
 	actor.ProviderTenantID = "bad\x00tenant"
@@ -96,22 +98,61 @@ func TestToolResultWriteQueries(t *testing.T) {
 		Settings: webhookconfig.Settings{URL: "https://example.com/other", EventTypes: []string{"tool_result"}},
 	})
 	require.NoError(t, err)
+	result := checkToolResultWriteQueries(t, f, id, "model", 16)
+	require.NotZero(t, result.Event.ToolCallResultID)
+	var deliveries int
+	require.NoError(t, f.Store.pool.QueryRow(ctx,
+		"SELECT count(*) FROM event_webhook_deliveries WHERE agent_id=$1", f.AgentID).Scan(&deliveries))
+	require.Equal(t, 3, deliveries)
+}
+
+func TestProgramToolResultWriteQueries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, t.Name())
+	_, process, _ := startProgramToolCommand(t, f)
+	f.mustAcceptProcess(t, ctx, process.ID)
+	f.mustMarkProcessStarted(t, ctx, process.ID, f.Now.Add(time.Second))
+	execution := f.Store.Execution()
+	call, err := execution.CreateProgramToolCall(ctx, executionstore.CreateProgramToolCallInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, ProcessID: process.ID, Key: programKey("result"),
+		Name: "lookup_customer", Type: "custom", Input: json.RawMessage(`{}`),
+	})
+	require.NoError(t, err)
+	ref := executionstore.ProgramToolCallRef{ProjectID: testProjectID, AgentID: f.AgentID,
+		ProcessID: process.ID, ToolCallID: call.ID, ClaimID: uuid.New()}
+	_, found, err := execution.ClaimProgramToolCall(ctx, ref, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
+	require.NoError(t, err)
+
+	result := checkToolResultWriteQueries(t, f, call.ID, "program", 10)
+	require.Zero(t, result.Event)
+}
+
+func checkToolResultWriteQueries(
+	t *testing.T, f processDaemonFixture, id uuid.UUID, caller string, wantStatements int64,
+) executionstore.CompleteCustomToolCallResult {
+	t.Helper()
+	ctx := t.Context()
 	store, trace := traceAgentWrites(t, f.Store.pool)
+	status, err := store.GetToolCallStatus(ctx, testProjectID, f.AgentID, id)
+	require.NoError(t, err)
+	require.Equal(t, caller, status.Caller)
+	require.EqualValues(t, 1, trace.Statements.Swap(0))
 	input := executionstore.CompleteCustomToolCallInput{
-		ProjectID: testProjectID, AgentID: f.AgentID, ID: id, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ProjectID: testProjectID, AgentID: f.AgentID, ID: id, Caller: status.Caller,
+		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"found"}]`),
 	}
 	result, err := store.CompleteCustomToolCall(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, result.ToolCall.State)
-	require.EqualValues(t, 16, trace.Statements.Load())
-	var deliveries int
-	require.NoError(t, f.Store.pool.QueryRow(ctx,
-		"SELECT count(*) FROM event_webhook_deliveries WHERE agent_id=$1", f.AgentID).Scan(&deliveries))
-	require.Equal(t, 3, deliveries)
+	require.Equal(t, wantStatements, trace.Statements.Swap(0))
 
-	trace.Statements.Store(0)
 	_, err = store.CompleteCustomToolCall(ctx, input)
 	require.ErrorIs(t, err, storeerr.ErrToolCallCompleted)
 	require.EqualValues(t, 4, trace.Statements.Load())
+	return result
 }

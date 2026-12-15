@@ -68,7 +68,7 @@ func receiveCommand(
 	mode, text string,
 ) agentexecution.ReceivedContent {
 	t.Helper()
-	row, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{DeliveryMode: mode,
+	row, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{DeliveryMode: mode,
 		Content: []agentexecution.Content{{Kind: "text", Text: text}}})
 	require.NoError(t, err)
 	return row
@@ -785,7 +785,7 @@ func TestExecutionContentRejectsDatabaseUnsafeValues(t *testing.T) {
 			t.Parallel()
 			f, a, _ := commandFixture(t)
 			u, h := f.handle(t, a)
-			_, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
+			_, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
 				DeliveryMode: "queued",
 				Content:      []agentexecution.Content{content},
 			})

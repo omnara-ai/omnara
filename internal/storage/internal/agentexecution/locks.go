@@ -80,7 +80,7 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 			if held.created || excluded {
 				continue
 			}
-			if compareAgentRefs(ref, held.route.ref()) < 0 {
+			if lifecyclelock.CompareAgentRefs(ref, held.route.ref()) < 0 {
 				return false, u.expandPlan(missing...)
 			}
 		}

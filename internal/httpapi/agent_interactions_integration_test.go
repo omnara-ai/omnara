@@ -422,6 +422,7 @@ func TestListProjectInteractionsAndToolCalls(t *testing.T) {
 		ProjectID:     project.ProjectUUID,
 		AgentID:       done.ID,
 		ID:            doneCallID,
+		Caller:        "model",
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"done"}]`),
 	}); err != nil {
