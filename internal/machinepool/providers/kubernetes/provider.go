@@ -367,7 +367,6 @@ func podHardeningMatches(actual podSpec) bool {
 		len(actual.HostAliases) == 0 &&
 		emptyRawJSON(actual.Affinity) &&
 		emptyRawJSON(actual.DNSConfig) &&
-		actual.NodeName == "" &&
 		len(actual.NodeSelector) == 0 &&
 		actual.PriorityClassName == "" &&
 		defaultedString(actual.ServiceAccountName, "default") &&
@@ -400,7 +399,7 @@ func containerSecurityContextMatches(actual, desired *containerSecurityContext) 
 	}
 	return reflect.DeepEqual(actual.Capabilities, desired.Capabilities) &&
 		reflect.DeepEqual(actual.SeccompProfile, desired.SeccompProfile) &&
-		actual.ProcMount == desired.ProcMount &&
+		defaultedString(actual.ProcMount, desired.ProcMount) &&
 		reflect.DeepEqual(actual.Privileged, desired.Privileged) &&
 		reflect.DeepEqual(actual.AllowPrivilegeEscalation, desired.AllowPrivilegeEscalation) &&
 		reflect.DeepEqual(actual.RunAsUser, desired.RunAsUser) &&

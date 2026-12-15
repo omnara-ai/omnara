@@ -469,7 +469,6 @@ func TestKubernetesPodAdoptionRejectsUnmodeledHardeningChanges(t *testing.T) {
 		{"host port", func(pod *podObject) {
 			pod.Spec.Containers[0].Ports = []containerPort{{HostPort: 8080}}
 		}},
-		{"node name", func(pod *podObject) { pod.Spec.NodeName = "some-node" }},
 		{"node selector", func(pod *podObject) {
 			pod.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": "some-node"}
 		}},
@@ -502,12 +501,13 @@ func TestKubernetesPodAdoptionAcceptsServerDefaultedSpec(t *testing.T) {
 	labels := map[string]string{installationLabel: "inst_1", machineLabel: "mch_1"}
 	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
 	desired := p.podObject("machine", labels, "machine-env", testImage, limits)
-	actual := desired
-	// The API server defaults these fields; legacy pods created without the
-	// explicit hardening fields still carry exactly these values.
+	actual := p.podObject("machine", labels, "machine-env", testImage, limits)
+	// The API server defaults these fields and may omit procMount;
+	// legacy pods and scheduled pods still carry these values.
 	actual.Spec.ServiceAccountName = "default"
 	actual.Spec.SchedulerName = "default-scheduler"
 	actual.Spec.DNSPolicy = "ClusterFirst"
+	actual.Spec.Containers[0].SecurityContext.ProcMount = ""
 	require.True(t, podMatchesSpec(actual, desired))
 }
 

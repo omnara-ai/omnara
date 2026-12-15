@@ -79,7 +79,6 @@ type podSpec struct {
 	SchedulerName                string              `json:"schedulerName,omitempty"`
 	DNSPolicy                    string              `json:"dnsPolicy,omitempty"`
 	PriorityClassName            string              `json:"priorityClassName,omitempty"`
-	NodeName                     string              `json:"nodeName,omitempty"`
 	NodeSelector                 map[string]string   `json:"nodeSelector,omitempty"`
 }
 
