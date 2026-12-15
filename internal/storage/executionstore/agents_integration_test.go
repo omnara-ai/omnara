@@ -59,17 +59,18 @@ func TestOverviewRecentAgentsAndActivity(t *testing.T) {
 	require.NoError(t, err)
 
 	projects := []uuid.UUID{testProjectID, other, testProjectID}
-	for _, want := range [][]uuid.UUID{
-		{id(1), id(6)},
-		{id(1), id(6), id(3)},
+	for _, test := range []struct{ projects, want []uuid.UUID }{
+		{projects, []uuid.UUID{id(1), id(6)}},
+		{projects, []uuid.UUID{id(1), id(6), id(3)}},
+		{[]uuid.UUID{other}, []uuid.UUID{id(3)}},
 	} {
 		recent, err := store.Execution().ListRecentAgentsForProjects(ctx, executionstore.ListRecentAgentsForProjectsInput{
-			ProjectIDs: projects, Limit: len(want),
+			ProjectIDs: test.projects, Limit: len(test.want),
 		})
 		require.NoError(t, err)
-		require.Len(t, recent, len(want))
-		for i, agentID := range want {
-			require.Equal(t, agentID, recent[i].ID, "limit %d, position %d", len(want), i)
+		require.Len(t, recent, len(test.want))
+		for i, agentID := range test.want {
+			require.Equal(t, agentID, recent[i].ID, "projects %v, position %d", test.projects, i)
 		}
 	}
 
@@ -98,6 +99,16 @@ func TestOverviewAgentPlans(t *testing.T) {
 	_, err := tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id FROM generate_series(1,5000))
 		INSERT INTO agents(id,root_agent_id,org_id,project_id,current_config_id,state,created_at,updated_at)
 		SELECT id,id,$1,$2,$3,'active',now(),now() FROM ids`, testOrgID, testProjectID, config.ID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id FROM generate_series(1,100))
+		INSERT INTO agents(id,root_agent_id,org_id,project_id,current_config_id,state,created_at,updated_at,archived_at)
+		SELECT id,id,$1,$2,$3,'archived',now(),now()+interval '1 hour',now()+interval '1 hour' FROM ids`,
+		testOrgID, testProjectID, config.ID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO agents
+		(id,root_agent_id,parent_agent_id,subagent_key,org_id,project_id,current_config_id,state,created_at,updated_at)
+		SELECT uuidv7(),id,id,'child',org_id,project_id,current_config_id,'active',now(),now()+interval '1 hour'
+		FROM agents WHERE project_id=$1 AND state='active' LIMIT 100`, testProjectID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")
 	require.NoError(t, err)
