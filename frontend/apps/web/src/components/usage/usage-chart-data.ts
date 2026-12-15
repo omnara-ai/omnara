@@ -1,4 +1,5 @@
 import type {
+  MachineUsageTotals,
   UsageTimeseries,
   UsageTimeseriesInterval,
   UsageTimeseriesMetric,
@@ -9,7 +10,13 @@ import { addDays, addHours, addMonths, addWeeks, startOfDay } from 'date-fns'
 
 import { inUsageTimeZone, usageTimeZone } from '@/components/usage/usage-date-range'
 import { type AgentIconSpec, profileIcon, tintColor } from '@/lib/agent-icon'
-import { formatCompactCount, formatCount, formatUsd } from '@/lib/format'
+import {
+  formatCompactCount,
+  formatCount,
+  formatDurationMs,
+  formatHours,
+  formatUsd,
+} from '@/lib/format'
 
 export const otherSeriesKey = 'other'
 export const noProfileSeriesKey = 'no-profile'
@@ -20,20 +27,23 @@ export const otherSeriesColor = 'var(--muted-foreground)'
 const noProfileSeriesColor = 'color-mix(in oklab, var(--muted-foreground) 45%, transparent)'
 const residualTolerance = 1e-9
 const maxTickSteps = 5
+const msPerHour = 3_600_000
 
-export type UsageBreakdown = 'model' | 'profile'
-export type UsageMeasure = 'tokens' | 'cost' | 'calls'
+export type UsageBreakdown = 'model' | 'machine_pool' | 'profile'
+export type UsageMeasure = 'tokens' | 'cost' | 'calls' | 'awake'
 
 export const usageMeasureMetrics: Record<UsageMeasure, UsageTimeseriesMetric> = {
   tokens: 'sum_tokens',
   cost: 'sum_cost',
   calls: 'count_model_calls',
+  awake: 'sum_machine_awake_ms',
 }
 
 /** The measure a timeseries was fetched for, so a stale payload is never drawn with newer toggles. */
 export function usageMeasureForMetric(metric: UsageTimeseriesMetric): UsageMeasure {
   if (metric === 'sum_cost') return 'cost'
   if (metric === 'count_model_calls') return 'calls'
+  if (metric === 'sum_machine_awake_ms') return 'awake'
   return 'tokens'
 }
 
@@ -64,11 +74,22 @@ export interface UsageChartData {
 export function usageMeasureValue(totals: UsageTotals, measure: UsageMeasure) {
   if (measure === 'cost') return Number(totals.cost.effective_usd)
   if (measure === 'calls') return totals.model_calls
+  if (measure === 'awake') return totals.machines.awake_ms / msPerHour
   return totals.tokens.input_tokens_total + totals.tokens.output_tokens_total
 }
 
-function usageSeries(entry: UsageTimeseriesSeries, index: number): UsageSeries {
-  const base = { total: entry.total }
+export function machineUsageStats(
+  machines: MachineUsageTotals,
+): { label: string; value: string }[] {
+  if (machines.awake_ms + machines.asleep_ms === 0) return []
+  return [
+    { label: 'Machines awake', value: formatDurationMs(machines.awake_ms) },
+    { label: 'Machines asleep', value: formatDurationMs(machines.asleep_ms) },
+  ]
+}
+
+function usageSeries(entry: UsageTimeseriesSeries, index: number, unit: number): UsageSeries {
+  const base = { total: entry.total / unit }
   if (entry.kind === 'other') {
     return { ...base, key: otherSeriesKey, name: 'Other', color: otherSeriesColor }
   }
@@ -105,11 +126,14 @@ function distinguishSameNames(series: UsageSeries[]) {
 }
 
 export function usageChartData(timeseries: UsageTimeseries, measure: UsageMeasure): UsageChartData {
-  const series = distinguishSameNames(timeseries.series.map(usageSeries))
+  const unit = measure === 'awake' ? msPerHour : 1
+  const series = distinguishSameNames(
+    timeseries.series.map((entry, index) => usageSeries(entry, index, unit)),
+  )
   const columns = timeseries.bucket_starts.map((start, index) => {
     const values = new Map<string, number>()
     for (const [seriesIndex, entry] of timeseries.series.entries()) {
-      const value = entry.values[index] ?? 0
+      const value = (entry.values[index] ?? 0) / unit
       const key = series[seriesIndex]?.key
       if (key !== undefined && value > 0) values.set(key, value)
     }
@@ -118,7 +142,7 @@ export function usageChartData(timeseries: UsageTimeseries, measure: UsageMeasur
   })
   const { totals } = timeseries
   const unpriced = totals.model_calls - totals.cost.model_calls_with_effective_cost
-  let emptyMessage = 'No usage'
+  let emptyMessage = measure === 'awake' ? 'No awake time' : 'No model calls'
   if (measure === 'cost' && unpriced > 0) {
     emptyMessage = `${formatCount(unpriced)} ${unpriced === 1 ? 'call' : 'calls'} couldn't be priced`
   } else if (measure === 'cost' && totals.model_calls > 0) {
@@ -159,6 +183,7 @@ export function labelledColumns(count: number, maxLabels: number) {
 export function formatUsageValue(measure: UsageMeasure, value: number) {
   if (measure === 'cost') return formatUsd(String(value))
   if (measure === 'calls') return formatCount(value)
+  if (measure === 'awake') return formatHours(value)
   return formatCompactCount(value)
 }
 
@@ -171,6 +196,7 @@ const compactUsdFormatter = new Intl.NumberFormat(undefined, {
 
 export function formatUsageAxisValue(measure: UsageMeasure, value: number) {
   if (measure === 'cost') return compactUsdFormatter.format(value)
+  if (measure === 'awake') return formatHours(value)
   return formatCompactCount(value)
 }
 

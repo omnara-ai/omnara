@@ -283,8 +283,10 @@ const usage: UsageReport = {
       effective_usd: '1',
       model_calls_with_effective_cost: 1,
     },
+    machines: { awake_ms: 0, asleep_ms: 0 },
   },
   by_model: [],
+  by_machine_pool: [],
 }
 
 async function renderUsagePage(

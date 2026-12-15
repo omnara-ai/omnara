@@ -6,7 +6,11 @@ import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import { DitherBackdrop } from '@/components/aurora/DitherBackdrop'
 import { OverviewSectionHeader } from '@/components/overview/OverviewSectionHeader'
 import { CostInfo } from '@/components/usage/CostInfo'
-import { formatUsageValue, usageMeasureValue } from '@/components/usage/usage-chart-data'
+import {
+  formatUsageValue,
+  machineUsageStats,
+  usageMeasureValue,
+} from '@/components/usage/usage-chart-data'
 import { useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
 import { UsageCost } from '@/components/usage/UsageCost'
 import { UsageStats } from '@/components/usage/UsageStats'
@@ -79,6 +83,7 @@ function UsageFigures({ timeseries }: { timeseries: UsageTimeseries }) {
         },
         { label: 'Model calls', value: formatCount(totals.model_calls) },
         { label: 'Active agents', value: formatCount(timeseries.active_agents) },
+        ...machineUsageStats(totals.machines),
       ]}
     />
   )

@@ -1189,12 +1189,12 @@ func (f providerRuntimeStorageFixture) insertInactiveMachine(
 	_, err := f.pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
-    lifecycle_state, lifecycle_changed_at, provider_resource_id,
+    lifecycle_state, lifecycle_changed_at, active_started_at, provider_resource_id,
     provider_provision_attempted_at, cpu, memory_mb, cwd, env, secret_env,
     provider_options, metadata, created_at, updated_at
 ) VALUES (
     $1, $2, $3, 'pool', $4, $5,
-    'active', $6, $7, $6, 1, 1024, '', '{}'::jsonb, '{}'::jsonb,
+    'active', $6, $6, $7, $6, 1, 1024, '', '{}'::jsonb, '{}'::jsonb,
     '{}'::jsonb, '{}'::jsonb, $6, $6
 )
 `,
@@ -1334,12 +1334,12 @@ func (f providerRuntimeStorageFixture) insertNeverConnectedMachine(
 	_, err := f.pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
-    lifecycle_state, lifecycle_changed_at, provider_resource_id,
+    lifecycle_state, lifecycle_changed_at, active_started_at, provider_resource_id,
     provider_provision_attempted_at, cpu, memory_mb, cwd, env, secret_env,
     provider_options, metadata, created_at, updated_at
 ) VALUES (
     $1, $2, $3, 'pool', $4, $5,
-    'active', $6, $7, $6, 1, 1024, '', '{}'::jsonb, '{}'::jsonb,
+    'active', $6, $6, $7, $6, 1, 1024, '', '{}'::jsonb, '{}'::jsonb,
     '{}'::jsonb, '{}'::jsonb, $6, $6
 )
 `,

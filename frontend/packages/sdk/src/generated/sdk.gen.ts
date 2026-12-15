@@ -700,7 +700,7 @@ export const updateBudget = <ThrowOnError extends boolean = true>(options: Optio
 /**
  * Get org usage
  *
- * Tallies model token usage and cost across every project the caller can read in the organization, broken down by configured model. Optionally limits the tally to a time window or to a subset of those projects; including a project the caller can't read is not found.
+ * Tallies model token usage and cost, and pool machine time, across every project the caller can read in the organization, broken down by configured model and machine pool. Optionally limits the tally to a time window or to a subset of those projects; including a project the caller can't read is not found.
  */
 export const getOrgUsage = <ThrowOnError extends boolean = true>(options: Options<GetOrgUsageData, ThrowOnError>): RequestResult<GetOrgUsageResponses, GetOrgUsageErrors, ThrowOnError> => (options.client ?? client).get<GetOrgUsageResponses, GetOrgUsageErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetOrgUsageResponse),
@@ -720,7 +720,7 @@ export const getOrgUsage = <ThrowOnError extends boolean = true>(options: Option
 /**
  * Get usage timeseries
  *
- * Buckets model usage over time for one metric, optionally broken down by configured model or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are hours, calendar days, weeks (starting Monday), or months in `timezone`.
+ * Buckets usage over time for one metric, optionally broken down by configured model, machine pool, or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are hours, calendar days, weeks (starting Monday), or months in `timezone`.
  */
 export const getOrgUsageTimeseries = <ThrowOnError extends boolean = true>(options: Options<GetOrgUsageTimeseriesData, ThrowOnError>): RequestResult<GetOrgUsageTimeseriesResponses, GetOrgUsageTimeseriesErrors, ThrowOnError> => (options.client ?? client).get<GetOrgUsageTimeseriesResponses, GetOrgUsageTimeseriesErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetOrgUsageTimeseriesResponse),
@@ -900,7 +900,7 @@ export const updateProject = <ThrowOnError extends boolean = true>(options: Opti
 /**
  * Get project usage
  *
- * Tallies model token usage and cost across every agent in the project, including subagents, broken down by configured model. Optionally limits the tally to a time window.
+ * Tallies model token usage and cost, and pool machine time, across every agent in the project, including subagents, broken down by configured model and machine pool. Optionally limits the tally to a time window.
  */
 export const getProjectUsage = <ThrowOnError extends boolean = true>(options: Options<GetProjectUsageData, ThrowOnError>): RequestResult<GetProjectUsageResponses, GetProjectUsageErrors, ThrowOnError> => (options.client ?? client).get<GetProjectUsageResponses, GetProjectUsageErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetProjectUsageResponse),
@@ -2309,7 +2309,7 @@ export const renameAgentProfile = <ThrowOnError extends boolean = true>(options:
 /**
  * Get agent profile usage
  *
- * Tallies model token usage and cost across the top-level agents launched from this profile, broken down by configured model. Usage from subagents those agents spawned is included only when `include_subagents` is true. Optionally limits the tally to a time window.
+ * Tallies model token usage and cost, and pool machine time, across the top-level agents launched from this profile, broken down by configured model and machine pool. Usage from subagents those agents spawned is included only when `include_subagents` is true. Optionally limits the tally to a time window.
  */
 export const getAgentProfileUsage = <ThrowOnError extends boolean = true>(options: Options<GetAgentProfileUsageData, ThrowOnError>): RequestResult<GetAgentProfileUsageResponses, GetAgentProfileUsageErrors, ThrowOnError> => (options.client ?? client).get<GetAgentProfileUsageResponses, GetAgentProfileUsageErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetAgentProfileUsageResponse),
@@ -2665,7 +2665,7 @@ export const getAgent = <ThrowOnError extends boolean = true>(options: Options<G
 /**
  * Get agent usage
  *
- * Tallies this agent's model token usage and cost, broken down by configured model. Optionally limits the tally to a time window.
+ * Tallies this agent's model token usage and cost, and pool machine time, broken down by configured model and machine pool. Optionally limits the tally to a time window.
  */
 export const getAgentUsage = <ThrowOnError extends boolean = true>(options: Options<GetAgentUsageData, ThrowOnError>): RequestResult<GetAgentUsageResponses, GetAgentUsageErrors, ThrowOnError> => (options.client ?? client).get<GetAgentUsageResponses, GetAgentUsageErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetAgentUsageResponse),

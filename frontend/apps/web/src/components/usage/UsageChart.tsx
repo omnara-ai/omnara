@@ -29,6 +29,7 @@ const axisTitles = {
   tokens: 'Tokens',
   cost: 'Cost (USD)',
   calls: 'Model calls',
+  awake: 'Awake hours',
 } satisfies Record<UsageMeasure, string>
 
 export function UsageChart({ data, label }: { data: UsageChartData; label: string }) {
@@ -77,7 +78,7 @@ export function UsageChart({ data, label }: { data: UsageChartData; label: strin
           .map((tick) => (
             <span
               key={tick}
-              className="text-muted-foreground absolute right-0 translate-y-1/2 text-xs leading-none tabular-nums"
+              className="text-muted-foreground absolute right-0 translate-y-1/2 text-xs leading-none whitespace-nowrap tabular-nums"
               style={{ bottom: share(tick) }}
             >
               {formatUsageAxisValue(data.measure, tick)}

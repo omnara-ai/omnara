@@ -1,4 +1,9 @@
-import type { ModelUsageTotals, UsageReport as UsageReportData, UsageTotals } from '@omnara/sdk'
+import type {
+  MachinePoolUsageTotals,
+  ModelUsageTotals,
+  UsageReport as UsageReportData,
+  UsageTotals,
+} from '@omnara/sdk'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
@@ -13,9 +18,10 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { CostInfo } from '@/components/usage/CostInfo'
+import { machineUsageStats } from '@/components/usage/usage-chart-data'
 import { UsageCost } from '@/components/usage/UsageCost'
 import { type UsageStat, UsageStats, UsageStatsSkeleton } from '@/components/usage/UsageStats'
-import { formatCount } from '@/lib/format'
+import { formatCount, formatDurationMs } from '@/lib/format'
 import { errorMessage } from '@/lib/submit-status'
 
 export function UsageReportView({
@@ -54,7 +60,8 @@ export function UsageReportView({
     )
   }
   const report = query.data
-  if (report.totals.model_calls === 0) {
+  const machines = report.by_machine_pool.length > 0
+  if (report.totals.model_calls === 0 && !machines) {
     return (
       <div className="flex flex-col gap-6">
         <Empty className="rounded-xl border">
@@ -72,7 +79,8 @@ export function UsageReportView({
       {chart}
       <UsageStats stats={usageSummaryStats(report.totals)} />
       {budget}
-      <UsageByModelTable rows={report.by_model} />
+      {report.by_model.length > 0 && <UsageByModelTable rows={report.by_model} />}
+      {machines && <UsageByMachinePoolTable rows={report.by_machine_pool} />}
     </div>
   )
 }
@@ -87,7 +95,37 @@ function usageSummaryStats(totals: UsageTotals): UsageStat[] {
     { label: 'Input tokens', value: formatCount(totals.tokens.input_tokens_total) },
     { label: 'Output tokens', value: formatCount(totals.tokens.output_tokens_total) },
     { label: 'Model calls', value: formatCount(totals.model_calls) },
+    ...machineUsageStats(totals.machines),
   ]
+}
+
+function UsageByMachinePoolTable({ rows }: { rows: MachinePoolUsageTotals[] }) {
+  return (
+    <div className="overflow-x-auto rounded-lg border">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Machine pool</TableHead>
+            <TableHead className="text-right">Awake</TableHead>
+            <TableHead className="pr-4 text-right">Asleep</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.machine_pool.machine_pool_id}>
+              <TableCell className="truncate">{row.machine_pool.name}</TableCell>
+              <TableCell className="text-right tabular-nums">
+                {formatDurationMs(row.machines.awake_ms)}
+              </TableCell>
+              <TableCell className="pr-4 text-right tabular-nums">
+                {formatDurationMs(row.machines.asleep_ms)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  )
 }
 
 function UsageByModelTable({ rows }: { rows: ModelUsageTotals[] }) {

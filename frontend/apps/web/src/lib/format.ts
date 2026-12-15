@@ -34,6 +34,29 @@ export function formatCompactCount(value: number) {
   return compactCountFormatter.format(value)
 }
 
+const minutesFormatter = new Intl.NumberFormat(undefined, {
+  style: 'unit',
+  unit: 'minute',
+  unitDisplay: 'short',
+  maximumSignificantDigits: 3,
+})
+
+const hoursFormatter = new Intl.NumberFormat(undefined, {
+  style: 'unit',
+  unit: 'hour',
+  unitDisplay: 'short',
+  notation: 'compact',
+  maximumSignificantDigits: 3,
+})
+
+export function formatHours(value: number) {
+  return value < 1 ? minutesFormatter.format(value * 60) : hoursFormatter.format(value)
+}
+
+export function formatDurationMs(value: number) {
+  return formatHours(value / 3_600_000)
+}
+
 const usdPerMillionFormatter = new Intl.NumberFormat(undefined, {
   style: 'currency',
   currency: 'USD',

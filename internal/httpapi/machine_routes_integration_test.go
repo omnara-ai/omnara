@@ -445,12 +445,12 @@ func TestMachineInventoryIncludesPoolMachinesAndRestrictsBYOOnlyOperations(
 	require.NoError(t, pool.QueryRow(ctx, `
 			INSERT INTO machines(
 				org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-				lifecycle_changed_at,
+				lifecycle_changed_at, active_started_at,
 				provider_resource_id, provider_provision_attempted_at,
 				cpu, memory_mb, cwd, env, secret_env, provider_options, metadata, created_at, updated_at
 			)
 			VALUES ($1, $2, 'pool', 'Pool Inventory Machine', $3, 'active',
-				$4,
+				$4, $4,
 				'pool-inventory-resource', $4,
 				1, 1024, '', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, $4, $4)
 			RETURNING id

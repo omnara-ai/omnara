@@ -22,7 +22,7 @@ const (
 	UsageIntervalMonth UsageInterval = "month"
 )
 
-type ModelUsageSeriesFilter struct {
+type UsageSeriesFilter struct {
 	OrgID      uuid.UUID
 	ProjectIDs []uuid.UUID
 	// AllProjects reads every project in OrgID, deleted ones included, in place
@@ -30,14 +30,16 @@ type ModelUsageSeriesFilter struct {
 	AllProjects             bool
 	AgentProfileIDs         []uuid.UUID
 	IncludeProfileSubagents bool
+	IncludeMachineRows      bool
 	Since                   *time.Time
 	Until                   time.Time
 }
 
-type ModelUsageSeries struct {
+type UsageSeries struct {
 	BucketStarts []time.Time
 	Rows         []ModelUsageSeriesRow
-	Totals       ModelUsageTotals
+	MachineRows  []MachineUsageSeriesRow
+	Totals       UsageTotals
 	ActiveAgents int64
 }
 
@@ -53,6 +55,19 @@ type ModelUsageSeriesRow struct {
 	ProfileName  string
 	ProjectName  string
 	Totals       ModelUsageTotals
+}
+
+// MachineUsageSeriesRow is the usage of one machine pool by agents under
+// top-level agents of one profile within one bucket. ProfileID is uuid.Nil when
+// the top-level agent has no profile.
+type MachineUsageSeriesRow struct {
+	Bucket          int
+	MachinePoolID   uuid.UUID
+	MachinePoolName string
+	ProfileID       uuid.UUID
+	ProfileName     string
+	ProjectName     string
+	Totals          MachineUsageTotals
 }
 
 // UsageBucketStarts returns the start of every interval in location from the
@@ -120,7 +135,7 @@ func usageDayStart(year int, month time.Month, day int, location *time.Location)
 	return start
 }
 
-func (filter ModelUsageSeriesFilter) validate() error {
+func (filter UsageSeriesFilter) validate() error {
 	if !filter.empty() && filter.OrgID == uuid.Nil {
 		return errors.New("org is required")
 	}
@@ -134,64 +149,81 @@ func (filter ModelUsageSeriesFilter) validate() error {
 }
 
 // empty reports whether the filter can match nothing, so the store skips the query.
-func (filter ModelUsageSeriesFilter) empty() bool {
+func (filter UsageSeriesFilter) empty() bool {
 	return !filter.AllProjects && len(filter.ProjectIDs) == 0
 }
 
 // projectIDs is the query's project filter, where nil reads every project.
-func (filter ModelUsageSeriesFilter) projectIDs() []uuid.UUID {
+func (filter UsageSeriesFilter) projectIDs() []uuid.UUID {
 	if filter.AllProjects {
 		return nil
 	}
 	return filter.ProjectIDs
 }
 
-// FirstModelUsageAt returns the hour of the earliest model call in filter's
-// scope before filter.Until, or false when there is none.
-func (s *Store) FirstModelUsageAt(ctx context.Context, filter ModelUsageSeriesFilter) (time.Time, bool, error) {
+// FirstUsageAt returns the hour of the earliest model or machine usage in
+// filter's scope before filter.Until, or false when there is none.
+func (s *Store) FirstUsageAt(ctx context.Context, filter UsageSeriesFilter) (time.Time, bool, error) {
 	if err := filter.validate(); err != nil {
 		return time.Time{}, false, err
 	}
 	if filter.empty() {
 		return time.Time{}, false, nil
 	}
-	first, err := s.q.FirstModelCallUsageAt(ctx, dbsqlc.FirstModelCallUsageAtParams{
+	params := dbsqlc.FirstModelCallUsageAtParams{
 		OrgID:                   filter.OrgID,
 		ProjectIds:              filter.projectIDs(),
 		Until:                   filter.Until,
 		AgentProfileIds:         filter.AgentProfileIDs,
 		IncludeProfileSubagents: filter.IncludeProfileSubagents,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
 	}
-	if err != nil {
+	model, err := s.q.FirstModelCallUsageAt(ctx, params)
+	modelFound := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, fmt.Errorf("first model usage: %w", err)
 	}
-	return first, true, nil
+	machine, err := s.machineReports.FirstMachineUsageAt(ctx, dbsqlc.FirstMachineUsageAtParams{
+		OrgID:                   params.OrgID,
+		ProjectIds:              params.ProjectIds,
+		Until:                   params.Until,
+		AgentProfileIds:         params.AgentProfileIds,
+		IncludeProfileSubagents: params.IncludeProfileSubagents,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model, modelFound, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("first machine usage: %w", err)
+	}
+	if modelFound && model.Before(machine) {
+		return model, true, nil
+	}
+	return machine, true, nil
 }
 
-func (s *Store) SumModelUsageSeries(
+func (s *Store) SumUsageSeries(
 	ctx context.Context,
-	filter ModelUsageSeriesFilter,
+	filter UsageSeriesFilter,
 	bucketStarts []time.Time,
-) (ModelUsageSeries, error) {
+) (UsageSeries, error) {
 	if err := filter.validate(); err != nil {
-		return ModelUsageSeries{}, err
+		return UsageSeries{}, err
 	}
 	if len(bucketStarts) == 0 {
-		return ModelUsageSeries{}, errors.New("usage series buckets are required")
+		return UsageSeries{}, errors.New("usage series buckets are required")
 	}
 	if !slices.IsSortedFunc(bucketStarts, time.Time.Compare) || !bucketStarts[len(bucketStarts)-1].Before(filter.Until) {
-		return ModelUsageSeries{}, errors.New("usage series buckets must ascend and start before until")
+		return UsageSeries{}, errors.New("usage series buckets must ascend and start before until")
 	}
 	since := bucketStarts[0]
 	if filter.Since != nil {
 		since = *filter.Since
 	}
-	series := ModelUsageSeries{BucketStarts: bucketStarts, Rows: []ModelUsageSeriesRow{}}
+	series := UsageSeries{
+		BucketStarts: bucketStarts, Rows: []ModelUsageSeriesRow{}, MachineRows: []MachineUsageSeriesRow{},
+	}
 	if filter.empty() {
-		totals, err := SumModelUsageTotals(nil)
+		totals, err := noUsageTotals()
 		series.Totals = totals
 		return series, err
 	}
@@ -205,16 +237,16 @@ func (s *Store) SumModelUsageSeries(
 		IncludeProfileSubagents: filter.IncludeProfileSubagents,
 	})
 	if err != nil {
-		return ModelUsageSeries{}, fmt.Errorf("sum model usage by bucket: %w", err)
+		return UsageSeries{}, fmt.Errorf("sum model usage by bucket: %w", err)
 	}
 	for _, row := range rows {
 		bucket := int(row.BucketNumber) - 1
 		if bucket < 0 || bucket >= len(bucketStarts) {
-			return ModelUsageSeries{}, fmt.Errorf("sum model usage by bucket: bucket %d out of range", row.BucketNumber)
+			return UsageSeries{}, fmt.Errorf("sum model usage by bucket: bucket %d out of range", row.BucketNumber)
 		}
 		cost, effective, ok := usageCosts(row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		if !ok {
-			return ModelUsageSeries{}, fmt.Errorf(
+			return UsageSeries{}, fmt.Errorf(
 				"sum model usage by bucket: invalid cost totals %q, %q", row.ProviderReportedCostUsd, row.EffectiveCostUsd,
 			)
 		}
@@ -241,13 +273,49 @@ func (s *Store) SumModelUsageSeries(
 			},
 		})
 	}
-	series.Totals, err = sumModelUsageTotals(series.Rows,
+	series.Totals.ModelUsageTotals, err = sumModelUsageTotals(series.Rows,
 		func(row ModelUsageSeriesRow) ModelUsageTotals { return row.Totals })
 	if err != nil {
-		return ModelUsageSeries{}, err
+		return UsageSeries{}, err
 	}
 	if len(rows) > 0 {
 		series.ActiveAgents = rows[0].ActiveAgents
+	}
+	machineBuckets := []time.Time{since}
+	if filter.IncludeMachineRows {
+		machineBuckets = bucketStarts
+	}
+	machineRows, err := s.machineReports.SumMachineUsageByBucket(ctx, dbsqlc.SumMachineUsageByBucketParams{
+		BucketStarts:            machineBuckets,
+		OrgID:                   filter.OrgID,
+		ProjectIds:              filter.projectIDs(),
+		Since:                   since,
+		Until:                   filter.Until,
+		AgentProfileIds:         filter.AgentProfileIDs,
+		IncludeProfileSubagents: filter.IncludeProfileSubagents,
+	})
+	if err != nil {
+		return UsageSeries{}, fmt.Errorf("sum machine usage by bucket: %w", err)
+	}
+	for _, row := range machineRows {
+		bucket := int(row.BucketNumber) - 1
+		if bucket < 0 || bucket >= len(machineBuckets) {
+			return UsageSeries{}, fmt.Errorf("sum machine usage by bucket: bucket %d out of range", row.BucketNumber)
+		}
+		rowTotals := MachineUsageTotals{ActiveMs: row.ActiveMs, AsleepMs: row.AsleepMs}
+		series.Totals.Machines = series.Totals.Machines.add(rowTotals)
+		if !filter.IncludeMachineRows {
+			continue
+		}
+		series.MachineRows = append(series.MachineRows, MachineUsageSeriesRow{
+			Bucket:          bucket,
+			MachinePoolID:   row.MachinePoolID,
+			MachinePoolName: row.MachinePoolName,
+			ProfileID:       storeutil.IDFromPtr(row.AgentProfileID),
+			ProfileName:     row.AgentProfileName,
+			ProjectName:     row.ProjectName,
+			Totals:          rowTotals,
+		})
 	}
 	return series, nil
 }

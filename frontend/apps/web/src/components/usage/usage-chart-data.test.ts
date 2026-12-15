@@ -6,6 +6,7 @@ import {
   formatBucketLabel,
   formatBucketTitle,
   labelledColumns,
+  machineUsageStats,
   noProfileSeriesKey,
   otherSeriesKey,
   usageBucketEnd,
@@ -17,6 +18,7 @@ import {
 } from '@/components/usage/usage-chart-data'
 import { usageTimeZone } from '@/components/usage/usage-date-range'
 import { profileIcon, tintColor } from '@/lib/agent-icon'
+import { formatDurationMs } from '@/lib/format'
 
 function totals(input: number, output: number, cost: string, calls: number): UsageTotals {
   return {
@@ -35,6 +37,7 @@ function totals(input: number, output: number, cost: string, calls: number): Usa
       effective_usd: cost,
       model_calls_with_effective_cost: calls,
     },
+    machines: { awake_ms: 0, asleep_ms: 0 },
   }
 }
 
@@ -62,12 +65,25 @@ describe('usageMeasureValue', () => {
     expect(usageMeasureValue(value, 'tokens')).toBe(150)
     expect(usageMeasureValue(value, 'cost')).toBe(0.0125)
     expect(usageMeasureValue(value, 'calls')).toBe(3)
+    expect(
+      usageMeasureValue({ ...value, machines: { awake_ms: 5_400_000, asleep_ms: 1 } }, 'awake'),
+    ).toBe(1.5)
+  })
+})
+
+describe('machineUsageStats', () => {
+  it('shows awake and asleep time whenever machines were active, even fully asleep', () => {
+    expect(machineUsageStats({ awake_ms: 0, asleep_ms: 0 })).toEqual([])
+    expect(machineUsageStats({ awake_ms: 0, asleep_ms: 60_000 })).toEqual([
+      { label: 'Machines awake', value: formatDurationMs(0) },
+      { label: 'Machines asleep', value: formatDurationMs(60_000) },
+    ])
   })
 })
 
 describe('usageMeasureForMetric', () => {
   it('recovers the measure a timeseries was fetched for', () => {
-    for (const measure of ['tokens', 'cost', 'calls'] as const) {
+    for (const measure of ['tokens', 'cost', 'calls', 'awake'] as const) {
       expect(usageMeasureForMetric(usageMeasureMetrics[measure])).toBe(measure)
     }
     expect(usageMeasureForMetric('sum_input_tokens')).toBe('tokens')
@@ -75,6 +91,26 @@ describe('usageMeasureForMetric', () => {
 })
 
 describe('usageChartData', () => {
+  it('charts awake time in hours', () => {
+    const pool = 'mpo_aaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const data = usageChartData(
+      timeseries([
+        {
+          kind: 'machine_pool',
+          id: pool,
+          name: 'Blaxel',
+          total: 9_000_000,
+          values: [0, 1_800_000, 7_200_000],
+        },
+      ]),
+      'awake',
+    )
+    expect(data.series.map((series) => [series.key, series.name, series.total])).toEqual([
+      [pool, 'Blaxel', 2.5],
+    ])
+    expect(data.columns.map((column) => column.total)).toEqual([0, 0.5, 2])
+  })
+
   it('colors ranked models in order, keeps Other muted, and stacks every bucket', () => {
     const data = usageChartData(
       timeseries([
@@ -190,7 +226,8 @@ describe('usageChartData', () => {
     }
     expect(usageChartData(free, 'cost').emptyMessage).toBe('10 calls cost $0')
     const idle = { ...unreported, totals: totals(0, 0, '0', 0) }
-    expect(usageChartData(idle, 'cost').emptyMessage).toBe('No usage')
+    expect(usageChartData(idle, 'cost').emptyMessage).toBe('No model calls')
+    expect(usageChartData(idle, 'awake').emptyMessage).toBe('No awake time')
   })
 
   it('distinguishes calls with zero tokens to plot from no calls', () => {
@@ -198,7 +235,7 @@ describe('usageChartData', () => {
     empty.totals = totals(0, 0, '0', 1)
     expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No tokens to plot')
     empty.totals = totals(0, 0, '0', 0)
-    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No usage')
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No model calls')
   })
 })
 

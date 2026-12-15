@@ -200,10 +200,11 @@ WHERE context.id = $1`, claim.Context.ID).Scan(&effectiveCost, &effectiveKind, &
 	merged, err = fixture.Store.Identity().MergeHourlyModelCosts(ctx, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, merged)
-	records, err := execution.SumOrgModelUsage(ctx, executionstore.SumOrgModelUsageInput{
+	report, err := execution.SumOrgUsage(ctx, executionstore.SumOrgUsageInput{
 		OrgID: testOrgID, AllProjects: true,
 	})
 	require.NoError(t, err)
+	records := report.Models
 	require.Len(t, records, 1)
 	require.EqualValues(t, 1, records[0].Totals.ModelCalls)
 	require.EqualValues(t, 5253, records[0].Totals.InputTokensTotal)

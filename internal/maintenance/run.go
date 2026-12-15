@@ -108,12 +108,19 @@ func Run(ctx context.Context, options Options) {
 		{"sample_agent_backlog", agentBacklogInterval, interval, recordAgentBacklog(
 			log, execution.SampleReadyAgentBacklog, metrics.NewAgentBacklogRecorder(options.Metrics),
 		)},
-		{modelCostMergeJob, interval, 0, mergeHourlyModelCosts(
-			log, options.Store.Identity().MergeHourlyModelCosts, jobRecorder,
+		{modelCostMergeJob, interval, 0, mergeHourlyUsage(
+			log, modelCostMergeJob, modelCostMergeBatch, options.Store.Identity().MergeHourlyModelCosts, jobRecorder,
 		)},
-		{"sample_model_cost_backlog", modelCostBacklogInterval, interval, recordModelCostBacklog(
-			log, options.Store.Identity().CountPendingModelCosts,
-			metrics.NewModelCostBacklogRecorder(options.Metrics, modelCostBacklogCeiling),
+		{"sample_model_cost_backlog", mergeBacklogInterval, interval, recordMergeBacklog(
+			log, "model cost", options.Store.Identity().CountPendingModelCosts,
+			metrics.NewModelCostBacklogRecorder(options.Metrics, mergeBacklogCeiling),
+		)},
+		{machineUsageMergeJob, interval, 0, mergeHourlyUsage(
+			log, machineUsageMergeJob, machineUsageMergeHours, execution.MergeHourlyMachineUsage, jobRecorder,
+		)},
+		{"sample_machine_usage_backlog", mergeBacklogInterval, interval, recordMergeBacklog(
+			log, "machine usage", execution.CountPendingMachineUsage,
+			metrics.NewMachineUsageBacklogRecorder(options.Metrics, mergeBacklogCeiling),
 		)},
 		{"reconcile_github_checks", interval, interval, reconcileGitHubChecks(log, (&integrationruntime.GitHubCheckReconciler{
 			Store: options.Store, GitHub: github.Config{HTTPClient: options.GitHubHTTPClient}, PublicURL: options.PublicURL,
