@@ -133,8 +133,8 @@ func runLiveCompactionSummary(t *testing.T, client *liveCompactionClient, stopRe
 		require.Equal(t, apiFormat, failure.APIFormat)
 		require.Equal(t, apiVariant, failure.APIVariant)
 		require.Equal(t, response.Usage, failure.Usage)
-		require.Positive(t, failure.Usage.InputTokens)
-		require.Positive(t, failure.Usage.OutputTokens)
+		require.Positive(t, failure.Usage.InputTokens.Count)
+		require.Positive(t, failure.Usage.OutputTokens.Count)
 		return
 	}
 	require.NotEmpty(t, strings.TrimSpace(response.Text()))
@@ -148,8 +148,8 @@ func runLiveCompactionSummary(t *testing.T, client *liveCompactionClient, stopRe
 	require.Equal(t, apiFormat, publication.APIFormat)
 	require.Equal(t, apiVariant, publication.APIVariant)
 	require.Equal(t, response.Usage, publication.Usage)
-	require.Positive(t, publication.Usage.InputTokens)
-	require.Positive(t, publication.Usage.OutputTokens)
+	require.Positive(t, publication.Usage.InputTokens.Count)
+	require.Positive(t, publication.Usage.OutputTokens.Count)
 	require.Equal(t, modelenvelope.NormalizeUsage(publication.Usage), publication.Usage)
 	if apiVariant == modelprotocol.APIVariantOpenRouter {
 		_, valid := modelenvelope.ParseProviderReportedCostUSD(string(publication.ProviderReportedCostUSD))

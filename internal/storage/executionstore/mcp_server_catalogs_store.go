@@ -90,6 +90,7 @@ type MCPServerCatalogRecord struct {
 	FetchedAt             *time.Time                  `json:"fetched_at,omitempty"`
 	RefreshOwnerToken     *uuid.UUID                  `json:"refresh_owner_token,omitempty"`
 	RefreshLeaseExpiresAt *time.Time                  `json:"refresh_lease_expires_at,omitempty"`
+	RefreshRetryable      bool                        `json:"-"`
 	RefreshError          string                      `json:"refresh_error"`
 	CreatedAt             time.Time                   `json:"created_at"`
 	UpdatedAt             time.Time                   `json:"updated_at"`
@@ -272,6 +273,7 @@ func mcpServerCatalogRecordFromSQLC(row dbsqlc.McpServerCatalog) MCPServerCatalo
 		RefreshOwnerToken:     row.RefreshOwnerToken,
 		RefreshLeaseExpiresAt: row.RefreshLeaseExpiresAt,
 		RefreshError:          row.RefreshError,
+		RefreshRetryable:      row.RefreshRetryable,
 		CreatedAt:             row.CreatedAt,
 		UpdatedAt:             row.UpdatedAt,
 	}
@@ -289,13 +291,14 @@ func mcpServerCatalogRecordFromSQLC(row dbsqlc.McpServerCatalog) MCPServerCatalo
 func (s *Store) MarkMCPServerCatalogRefreshFailed(
 	ctx context.Context,
 	orgID, id, ownerToken uuid.UUID,
-	message string,
+	message string, retryable bool,
 ) error {
 	count, err := s.q.MarkMCPServerCatalogRefreshFailed(ctx, dbsqlc.MarkMCPServerCatalogRefreshFailedParams{
-		OrgID:        orgID,
-		ID:           id,
-		OwnerToken:   ownerToken,
-		RefreshError: message,
+		OrgID:            orgID,
+		ID:               id,
+		OwnerToken:       ownerToken,
+		RefreshError:     message,
+		RefreshRetryable: retryable,
 	})
 	if err != nil {
 		return fmt.Errorf("record mcp catalog refresh failure: %w", err)

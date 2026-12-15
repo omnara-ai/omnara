@@ -115,23 +115,25 @@ type AgentMachineBinding struct {
 }
 
 type AgentMcpConnection struct {
-	ID                 uuid.UUID
-	AgentID            uuid.UUID
-	ServerKey          string
-	EndpointUrl        string
-	ConfigHash         string
-	State              string
-	ProtocolVersion    string
-	McpSessionID       string
-	ServerCapabilities json.RawMessage
-	ServerInfo         json.RawMessage
-	ToolsSnapshot      json.RawMessage
-	InitializeError    *string
-	Generation         int64
-	RequestSequence    int64
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	CatalogID          *uuid.UUID
+	ID                        uuid.UUID
+	AgentID                   uuid.UUID
+	ServerKey                 string
+	EndpointUrl               string
+	ConfigHash                string
+	State                     string
+	ProtocolVersion           string
+	McpSessionID              string
+	ServerCapabilities        json.RawMessage
+	ServerInfo                json.RawMessage
+	ToolsSnapshot             json.RawMessage
+	InitializeError           *string
+	Generation                int64
+	RequestSequence           int64
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	CatalogID                 *uuid.UUID
+	SessionOpenLeaseExpiresAt *time.Time
+	InitializeRetryable       bool
 }
 
 type AgentRuntimeLock struct {
@@ -405,6 +407,7 @@ type McpServerCatalog struct {
 	RefreshError          string
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	RefreshRetryable      bool
 }
 
 type MemoryStore struct {

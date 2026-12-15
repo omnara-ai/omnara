@@ -252,6 +252,7 @@ func main() {
 				AppCategories: cfg.OpenRouterAppCategories,
 			},
 		},
+		DeferMCPSessions:     cfg.DeferMCPSessions,
 		MCP:                  mcp.New(mcp.Options{HTTPClient: mcpAuth.EndpointHTTPClient}),
 		MCPAuthHTTPClient:    mcpAuth.HTTPClient,
 		SigV4CredentialCache: sigV4CredentialCache,

@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,7 +52,7 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 		{input: seedText, output: "first seed history accepted"},
 		{input: secondSeedText, output: "second seed history accepted"},
 	}, storage.WithModelCostEstimator(estimator))
-	usage := model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
+	usage := modeltest.UncachedUsage(10, 5)
 
 	const (
 		intermediateSummary = "INTERMEDIATE_PROGRESSIVE_CHECKPOINT Preserve the earlier seed request."

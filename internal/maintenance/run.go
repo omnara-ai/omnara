@@ -108,8 +108,8 @@ func Run(ctx context.Context, options Options) {
 		{"sample_agent_backlog", agentBacklogInterval, interval, recordAgentBacklog(
 			log, execution.SampleReadyAgentBacklog, metrics.NewAgentBacklogRecorder(options.Metrics),
 		)},
-		{modelCostMergeJob, interval, 0, mergeDailyModelCosts(
-			log, options.Store.Identity().MergeDailyModelCosts, jobRecorder,
+		{modelCostMergeJob, interval, 0, mergeHourlyModelCosts(
+			log, options.Store.Identity().MergeHourlyModelCosts, jobRecorder,
 		)},
 		{"sample_model_cost_backlog", modelCostBacklogInterval, interval, recordModelCostBacklog(
 			log, options.Store.Identity().CountPendingModelCosts,

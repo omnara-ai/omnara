@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"testing"
 
@@ -657,6 +658,24 @@ func TestValidateTenantModelOnClusterProvider(t *testing.T) {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestSharedOpenRouterSlugs(t *testing.T) {
+	body, err := os.ReadFile("../../../testdata/shared-openrouter-slugs.json")
+	require.NoError(t, err)
+	var cases struct{ Allowed, Restricted []string }
+	require.NoError(t, json.Unmarshal(body, &cases))
+	validate := func(slug string) error {
+		return validateTenantModelOnClusterProvider(
+			management.Tenant, management.Cluster, modelprotocol.APIVariantOpenRouter, slug, nil,
+		)
+	}
+	for _, slug := range cases.Allowed {
+		require.NoError(t, validate(slug), slug)
+	}
+	for _, slug := range cases.Restricted {
+		require.ErrorContains(t, validate(slug), "your own API key", slug)
 	}
 }
 

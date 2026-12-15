@@ -633,11 +633,6 @@ func (s *Server) offerProgramToolCall(
 		return ref, nil, err
 	}
 	switch {
-	case found:
-		if prepareErr != nil && ctx.Err() == nil {
-			s.log.Warn("prepare program mcp connection", "agent_id", program.AgentID, "server_key", serverKey,
-				"error", prepareErr)
-		}
 	case prepareErr != nil:
 		// Omnara's own failure: reported opaquely and retried.
 		return ref, nil, prepareErr
@@ -648,7 +643,7 @@ func (s *Server) offerProgramToolCall(
 		return ref, nil, rejectToolCall("mcp_unavailable", daemonprotocol.ErrorCodeToolCallUnavailable,
 			"tool %q is not available: MCP server %q could not connect: %s", offer.Name, serverKey,
 			serverFailure.Diagnostic)
-	default:
+	case !found:
 		return ref, nil, rejectToolCall("unknown_tool", daemonprotocol.ErrorCodeToolCallUnavailable,
 			"tool %q is not available to this agent", offer.Name)
 	}

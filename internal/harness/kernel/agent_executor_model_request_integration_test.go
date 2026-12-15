@@ -553,7 +553,7 @@ func TestAgentExecutorRetainsSafeEvidenceFromSemanticallyMalformedResponse(t *te
 					ToolInput:      json.RawMessage(`{}`),
 				}},
 				StopReason: model.StopReasonToolUse,
-				Usage:      model.Usage{InputTokens: 17, OutputTokens: 5},
+				Usage:      model.Usage{InputTokens: modelenvelope.Reported(17), OutputTokens: modelenvelope.Reported(5)},
 				ProviderMetadata: modelenvelope.ProviderMetadata{
 					OpenRouter: modelenvelope.OpenRouterMetadata{Provider: "test-provider"},
 				},

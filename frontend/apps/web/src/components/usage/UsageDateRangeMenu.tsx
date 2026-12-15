@@ -6,6 +6,7 @@ import { Calendar } from '@/components/ui/calendar'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -21,8 +22,10 @@ import {
   type UsageDateRange,
   usageDateRange,
   usageDateRangeLabel,
+  usageInUTC,
   usageRangePresetDays,
   usageRangePresetHours,
+  usageTimeZone,
 } from '@/components/usage/usage-date-range'
 
 const allTimePreset = 'all'
@@ -99,6 +102,7 @@ export function UsageDateRangeMenu({
             <Calendar
               mode="range"
               numberOfMonths={2}
+              timeZone={usageTimeZone}
               defaultMonth={value.from}
               selected={selectedRange}
               onSelect={(range) => {
@@ -107,6 +111,14 @@ export function UsageDateRangeMenu({
             />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {usageInUTC && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-muted-foreground text-xs">
+              Times are in UTC
+            </DropdownMenuLabel>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -6,7 +6,7 @@ SELECT catalog.id, catalog.org_id, catalog.endpoint_url, catalog.secret_id,
        catalog.discover_ttl_ms, catalog.discover_expires_at, catalog.tools_snapshot,
        catalog.tools_cache_scope, catalog.tools_ttl_ms, catalog.tools_expires_at,
        catalog.fetched_at, catalog.refresh_owner_token, catalog.refresh_lease_expires_at,
-       catalog.refresh_error, catalog.created_at, catalog.updated_at
+       catalog.refresh_error, catalog.created_at, catalog.updated_at, catalog.refresh_retryable
 FROM mcp_server_catalogs catalog
 WHERE catalog.org_id = sqlc.arg(org_id)
   AND catalog.endpoint_url = sqlc.arg(endpoint_url)
@@ -23,7 +23,7 @@ SELECT catalog.id, catalog.org_id, catalog.endpoint_url, catalog.secret_id,
        catalog.discover_ttl_ms, catalog.discover_expires_at, catalog.tools_snapshot,
        catalog.tools_cache_scope, catalog.tools_ttl_ms, catalog.tools_expires_at,
        catalog.fetched_at, catalog.refresh_owner_token, catalog.refresh_lease_expires_at,
-       catalog.refresh_error, catalog.created_at, catalog.updated_at
+       catalog.refresh_error, catalog.created_at, catalog.updated_at, catalog.refresh_retryable
 FROM mcp_server_catalogs catalog
 JOIN agent_mcp_connections connection ON connection.catalog_id = catalog.id
 JOIN agents agent ON agent.id = connection.agent_id
@@ -66,12 +66,13 @@ RETURNING id, org_id, endpoint_url, secret_id, secret_version_id, aws_region, aw
           revision, protocol_version, server_capabilities, server_info, instructions,
           discover_cache_scope, discover_ttl_ms, discover_expires_at, tools_snapshot,
           tools_cache_scope, tools_ttl_ms, tools_expires_at, fetched_at,
-          refresh_owner_token, refresh_lease_expires_at, refresh_error, created_at, updated_at;
+          refresh_owner_token, refresh_lease_expires_at, refresh_error, created_at, updated_at, refresh_retryable;
 
 -- name: MarkMCPServerCatalogFetched :one
 UPDATE mcp_server_catalogs catalog
 SET revision = catalog.revision + 1,
     refresh_error = '',
+    refresh_retryable = false,
     protocol_version = sqlc.arg(protocol_version),
     server_capabilities = sqlc.arg(server_capabilities),
     server_info = sqlc.arg(server_info),
@@ -98,7 +99,7 @@ RETURNING catalog.id, catalog.org_id, catalog.endpoint_url, catalog.secret_id,
           catalog.discover_ttl_ms, catalog.discover_expires_at, catalog.tools_snapshot,
           catalog.tools_cache_scope, catalog.tools_ttl_ms, catalog.tools_expires_at,
           catalog.fetched_at, catalog.refresh_owner_token, catalog.refresh_lease_expires_at,
-          catalog.refresh_error, catalog.created_at, catalog.updated_at;
+          catalog.refresh_error, catalog.created_at, catalog.updated_at, catalog.refresh_retryable;
 
 -- name: ReleaseMCPServerCatalogRefreshLease :exec
 UPDATE mcp_server_catalogs catalog
@@ -112,6 +113,7 @@ WHERE catalog.org_id = sqlc.arg(org_id)
 -- name: MarkMCPServerCatalogRefreshFailed :execrows
 UPDATE mcp_server_catalogs catalog
 SET refresh_error = sqlc.arg(refresh_error),
+    refresh_retryable = sqlc.arg(refresh_retryable),
     refresh_owner_token = NULL,
     refresh_lease_expires_at = NULL,
     updated_at = statement_timestamp()

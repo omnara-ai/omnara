@@ -45,7 +45,7 @@ func (s strictOpenAPIServer) GetOrgUsage(
 	if err != nil {
 		return nil, err
 	}
-	input := executionstore.SumOrgModelUsageInput{OrgID: org.ID, Window: window}
+	input := executionstore.SumOrgModelUsageInput{OrgID: org.ID, Window: window, AllProjects: projects.all}
 	if projects.all {
 		input.ExcludeProjectIDs = excludeProjectIDs
 	} else {
@@ -53,14 +53,9 @@ func (s strictOpenAPIServer) GetOrgUsage(
 			return slices.Contains(excludeProjectIDs, id)
 		})
 	}
-	// The store reads an empty project filter as every project, so a report
-	// scoped to no projects skips the query and reports nothing.
-	var records []executionstore.ModelUsageRecord
-	if projects.all || len(input.IncludeProjectIDs) > 0 {
-		records, err = s.server.store.Execution().SumOrgModelUsage(ctx, input)
-		if err != nil {
-			return nil, apierror.OrgScoped(err)
-		}
+	records, err := s.server.store.Execution().SumOrgModelUsage(ctx, input)
+	if err != nil {
+		return nil, apierror.OrgScoped(err)
 	}
 	report, err := usageReportResponse(records)
 	if err != nil {
@@ -166,12 +161,11 @@ func (s strictOpenAPIServer) GetAgentUsage(
 }
 
 func usageWindowFromParams(since *openapi.UsageSince, until *openapi.UsageUntil) (executionstore.UsageWindow, error) {
-	if since != nil && until != nil && !until.After(*since) {
-		return executionstore.UsageWindow{}, apierror.FromCode(
-			openapi.ErrorCodeInvalidRequest, "until must be after since",
-		)
+	window := executionstore.UsageWindow{Since: since, Until: until}
+	if err := window.Validate(); err != nil {
+		return executionstore.UsageWindow{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	return executionstore.UsageWindow{Since: since, Until: until}, nil
+	return window, nil
 }
 
 func usageReportResponse(records []executionstore.ModelUsageRecord) (openapi.UsageReport, error) {

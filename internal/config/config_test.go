@@ -28,6 +28,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestLoadUsesDefaults(t *testing.T) {
+	t.Setenv("OMNARA_DEFER_MCP_SESSIONS", "")
 	t.Setenv("OMNARA_WORKER_CLAIM_CONCURRENCY", "")
 	t.Setenv("OMNARA_WORKER_DRAIN_TIMEOUT", "")
 	t.Setenv("OMNARA_EVENT_WEBHOOK_PER_ORG_CONCURRENCY", "")
@@ -52,6 +53,7 @@ func TestLoadUsesDefaults(t *testing.T) {
 	require.Equal(t, 128, cfg.EventWebhookPerOrgConcurrency, "expected default per-org event webhook concurrency 128")
 	require.Equal(t, 1024, cfg.WorkerDiscordCapacity, "expected default Discord capacity 1024")
 	require.Equal(t, 4, cfg.WorkerInboxCapacity, "expected default worker inbox capacity 4")
+	require.False(t, cfg.DeferMCPSessions)
 	require.Equal(t, 4, cfg.WorkerCapacity, "expected default worker capacity 4")
 	require.Equal(t, 16, cfg.WorkerClaimConcurrency, "expected default claim concurrency 16")
 	require.Equal(t, 32, cfg.WorkerAsyncToolCapacity, "expected default worker async tool capacity 32")

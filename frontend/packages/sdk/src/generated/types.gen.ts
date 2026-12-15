@@ -3749,7 +3749,7 @@ export type ModelOutputBlockStopDelta = {
 };
 
 /**
- * Token counts the provider reported for one model call. Cache and reasoning counts are omitted when the provider reported none.
+ * Token counts for one model call, from the provider's reported usage. An unknown count is omitted; a known zero is included.
  */
 export type ModelUsage = {
     input_tokens_total?: number;
@@ -5783,7 +5783,7 @@ export type BudgetAttachment = {
 };
 
 /**
- * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts spend recorded since budgets became available.
+ * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts all recorded spend.
  */
 export type BudgetInterval = 'day' | 'week' | 'month' | 'lifetime';
 
@@ -5850,7 +5850,7 @@ export type UsageTimeseries = {
      */
     bucket_starts: Array<Timestamp>;
     /**
-     * End of the window; usage at or after this instant is excluded.
+     * End of the window; usage at or after this instant is excluded. Without `until`, the end of the current UTC hour, so the current hour holds usage recorded so far.
      */
     until: Timestamp;
     /**
@@ -5869,7 +5869,7 @@ export type UsageTimeseries = {
 
 export type UsageTimeseriesSeries = {
     /**
-     * `no_profile` groups usage from agents launched without a profile; `other` folds together every group beyond `group_limit`.
+     * `profile` and `no_profile` follow the top-level agent's profile, so subagents count with the agent that launched them; `other` folds together every group beyond `group_limit`.
      */
     kind: 'all' | 'model' | 'profile' | 'no_profile' | 'other';
     /**
@@ -5899,7 +5899,7 @@ export type UsageTimeseriesSeries = {
 };
 
 /**
- * Summed token counts across the tallied model calls. Input totals are the sum of uncached, cache-read, and cache-write tokens; output totals include reasoning tokens.
+ * Input includes uncached, cache-read, and cache-write tokens. Output includes reasoning tokens. For each call, reports use the input and output totals when known. If either total is missing, only its known parts count, so reports can understate usage.
  */
 export type UsageTokenTotals = {
     input_tokens_total: number;
@@ -6306,17 +6306,17 @@ export type AgentIncludeUsage = boolean;
 export type AgentProfileIncludeStats = boolean;
 
 /**
- * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+ * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
  */
 export type AgentProfileStatsSince = string;
 
 /**
- * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+ * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
  */
 export type UsageSince = string;
 
 /**
- * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+ * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
  */
 export type UsageUntil = string;
 
@@ -8472,11 +8472,11 @@ export type GetOrgUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
@@ -8551,15 +8551,15 @@ export type GetOrgUsageTimeseriesData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
-         * IANA time zone that decides where each bucket starts.
+         * IANA time zone that decides where each bucket starts. Its offset from UTC must be a whole number of hours at each bucket start.
          */
         timezone?: string;
         /**
@@ -8770,7 +8770,7 @@ export type ListOrgAgentProfilesData = {
          */
         include_stats?: boolean;
         /**
-         * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
          */
         stats_since?: string;
         sort?: ResourceListSort;
@@ -9231,11 +9231,11 @@ export type GetProjectUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
     };
@@ -13736,7 +13736,7 @@ export type ListAgentProfilesData = {
          */
         include_stats?: boolean;
         /**
-         * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
          */
         stats_since?: string;
         sort?: ResourceListSort;
@@ -14142,11 +14142,11 @@ export type GetAgentProfileUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
@@ -15385,11 +15385,11 @@ export type GetAgentUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**

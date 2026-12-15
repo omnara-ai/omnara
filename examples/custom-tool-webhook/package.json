@@ -13,13 +13,13 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.1.9",
-    "@omnara/sdk": "^0.1.58",
+    "@omnara/sdk": "^0.1.60",
     "hono": "^4.13.23"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "tsx": "^4.19.0",
-    "typescript": "^5.6.0"
+    "typescript": "^7.0.2"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

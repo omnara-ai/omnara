@@ -7,7 +7,7 @@ import { DitherBackdrop } from '@/components/aurora/DitherBackdrop'
 import { OverviewSectionHeader } from '@/components/overview/OverviewSectionHeader'
 import { CostInfo } from '@/components/usage/CostInfo'
 import { formatUsageValue, usageMeasureValue } from '@/components/usage/usage-chart-data'
-import { lastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
 import { UsageCost } from '@/components/usage/UsageCost'
 import { UsageStats } from '@/components/usage/UsageStats'
 import {
@@ -36,6 +36,7 @@ export function UsageOverview({
   filters?: UsageTimeseriesScope
   reportLink?: ReactNode
 }) {
+  const usageWindow = useLastDaysUsageWindow(usageDays)
   // Drawn in a panel lit by the page's backdrop, under a quiet label.
   return (
     <section className="flex flex-col gap-3 pb-10">
@@ -54,7 +55,7 @@ export function UsageOverview({
         <AuroraPanel source="usage" className="p-5 sm:p-6">
           <UsageTimeseriesPanel
             orgId={orgId}
-            filters={{ ...filters, ...lastDaysUsageWindow(usageDays), interval: 'day' }}
+            filters={{ ...filters, ...usageWindow, interval: 'day' }}
             summary={(timeseries) => <UsageFigures timeseries={timeseries} />}
             showControls={false}
           />

@@ -119,6 +119,18 @@ export function configuredModelDraftRequest(
   return request
 }
 
+export function isRestrictedOpenRouterSlug(value: string) {
+  const slug = value.trim().toLowerCase()
+  const [base, ...variants] = slug.split(':')
+  return (
+    slug.includes('@preset/') ||
+    base === 'openrouter/free' ||
+    base === '~openrouter/free' ||
+    variants.includes('free') ||
+    variants.includes('online')
+  )
+}
+
 export function discoveredModelMatches(model: DiscoveredProviderModel, search: string) {
   const query = search.trim().toLowerCase()
   if (query === '') return true

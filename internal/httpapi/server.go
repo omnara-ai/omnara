@@ -430,11 +430,6 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		authStore = store.Identity()
 		compromiseRevoker = store.AccountSecurity()
 	}
-	openAPIRequestValidator, err := newOpenAPIRequestValidator()
-	if err != nil {
-		return nil, fmt.Errorf("create openapi request validator: %w", err)
-	}
-	server.openAPIRequestValidator = openAPIRequestValidator
 	openAPIAuthorizer, err := newOpenAPIAuthorizer()
 	if err != nil {
 		return nil, fmt.Errorf("create openapi operation authorizer: %w", err)
@@ -484,6 +479,10 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	publicAPIOrigin, err := parseConfiguredOrigin(server.publicAPIURL)
 	if err != nil {
 		return nil, err
+	}
+	server.openAPIRequestValidator, err = newOpenAPIRequestValidator(publicAPIOrigin.url)
+	if err != nil {
+		return nil, fmt.Errorf("create openapi request validator: %w", err)
 	}
 	if publicOrigin.host != "" {
 		server.publicOrigins = append(server.publicOrigins, publicOrigin)

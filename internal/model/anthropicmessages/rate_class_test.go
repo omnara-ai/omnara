@@ -51,6 +51,7 @@ func TestAnthropicResponseRecordsRateClass(t *testing.T) {
 			want: modelenvelope.AnthropicMetadata{CacheWrite1hInputTokens: oneHour(0)},
 		},
 		{name: "missing split", usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30}`},
+		{name: "empty split", usage: `{"cache_creation_input_tokens":30,"cache_creation":{}}`},
 		{
 			name: "split without writes",
 			usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":0,` +
@@ -73,8 +74,8 @@ func TestAnthropicStreamKeepsRateClassFromMessageStart(t *testing.T) {
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"text_delta","text":"ok"}}`},
 		[2]string{"content_block_stop", `{"index":0}`},
-		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":15,` +
-			`"cache_creation_input_tokens":8582,"cache_read_input_tokens":0,"output_tokens":4}}`},
+		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,` +
+			`"cache_creation":{},"cache_read_input_tokens":15,"output_tokens":4}}`},
 		[2]string{"message_stop", `{}`},
 	)
 	resp, err := consumeAnthropicStream(t, stream, &recordingSink{})
@@ -82,7 +83,10 @@ func TestAnthropicStreamKeepsRateClassFromMessageStart(t *testing.T) {
 	require.Equal(t, modelenvelope.AnthropicMetadata{
 		Speed: "fast", InferenceGeo: "us", ServiceTier: "priority", CacheWrite1hInputTokens: oneHour(8582),
 	}, resp.ProviderMetadata.Anthropic)
-	require.Equal(t, 8582, resp.Usage.CacheWriteTokens)
+	require.Equal(t, modelenvelope.Reported(0), resp.Usage.UncachedInputTokens)
+	require.Equal(t, modelenvelope.Reported(15), resp.Usage.CacheReadTokens)
+	require.Equal(t, modelenvelope.Reported(8582), resp.Usage.CacheWriteTokens)
+	require.Equal(t, modelenvelope.Reported(8597), resp.Usage.InputTokens)
 	require.False(t, resp.Usage.Incomplete)
 }
 

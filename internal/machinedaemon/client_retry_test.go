@@ -208,7 +208,7 @@ func TestHeartbeatAcknowledgementMarksConnectionHealthy(t *testing.T) {
 			serverDone <- err
 			return
 		}
-		defer conn.CloseNow()
+		defer conn.Close(websocket.StatusNormalClosure, "")
 
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
