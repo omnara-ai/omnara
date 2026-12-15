@@ -151,7 +151,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await composer.fill('Private draft in the original org')
   await page.getByRole('button', { name: orgName }).click()
   await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Recent agents' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Skip to dashboard' })).toBeVisible()
   await expect(panel).toBeHidden()
   const main = page.getByRole('main')
   await main.getByRole('button', { name: 'Set up assistant', exact: true }).click()

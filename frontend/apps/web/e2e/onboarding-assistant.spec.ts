@@ -15,9 +15,6 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   const setUp = page.getByRole('button', { name: 'Set up assistant', exact: true })
   const prompt = page.getByRole('textbox', { name: 'Ask Omnara assistant', exact: true })
   const agents = page.getByRole('heading', { name: 'Recent agents' })
-  await expect(page.getByRole('heading', { name: 'Usage', exact: true })).toBeVisible()
-  await expect(page.getByRole('slider', { name: / per day by / })).toBeVisible()
-  await expect(agents).toBeVisible()
 
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
   const composer = panel.getByRole('textbox')
@@ -35,7 +32,6 @@ test('sets up an assistant in an empty organization and uses it from the overvie
       await expect(panel).toBeHidden()
     }
   }
-  await expect(agents).toBeVisible()
   await expect(prompt).toBeEditable()
 
   const question = 'Open Members and show me how to invite someone.'

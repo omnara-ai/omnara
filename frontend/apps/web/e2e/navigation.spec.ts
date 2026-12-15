@@ -146,6 +146,10 @@ test('opens and answers pending invitations outside onboarding', async ({ page }
 
   await expect(page).toHaveURL('/')
   await expect(page.getByRole('button', { name: acceptedOrgName })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip to dashboard' }).click()
+  await expect(page.getByRole('heading', { name: 'Recent agents' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Usage', exact: true })).toBeVisible()
+  await expect(page.getByRole('slider', { name: / per day by / })).toBeVisible()
 
   expect(failures).toEqual([])
 })

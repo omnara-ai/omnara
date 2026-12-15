@@ -10,6 +10,8 @@ ALTER TABLE org_memberships
     ADD CONSTRAINT org_memberships_assistant_user_check
         CHECK (omnara_assistant_agent_id IS NULL OR user_id IS NOT NULL) NOT VALID;
 
+ALTER TABLE org_memberships ALTER COLUMN welcome_pending SET DEFAULT true;
+
 ALTER TABLE default_model_provider_provisioning_jobs
     ADD COLUMN installed_provider_id uuid,
     ADD COLUMN assistant_setup_pending boolean NOT NULL DEFAULT true;

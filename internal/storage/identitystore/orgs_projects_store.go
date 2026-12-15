@@ -103,10 +103,9 @@ func (s *Store) ProvisionOrganizationTx(
 			return CreateOrgForUserRecord{}, err
 		}
 		membershipRow, err := qtx.AddUserOrgMembership(ctx, dbsqlc.AddUserOrgMembershipParams{
-			OrgID:          org.ID,
-			UserID:         input.UserID,
-			Role:           "owner",
-			WelcomePending: true,
+			OrgID:  org.ID,
+			UserID: input.UserID,
+			Role:   "owner",
 		})
 		if err != nil {
 			return CreateOrgForUserRecord{}, fmt.Errorf("create owner membership: %w", err)

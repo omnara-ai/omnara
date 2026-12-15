@@ -167,7 +167,7 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	empty := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
 	require.Equal(t, userID, empty["user_id"])
 	require.Equal(t, "member", empty["role"])
-	require.Equal(t, false, empty["welcome_pending"])
+	require.Equal(t, true, empty["welcome_pending"])
 	require.Nil(t, empty["assistant"])
 	requestJSONWithHeaders(t, handler, "POST", create, body, "", 403, member)
 	requestJSONWithHeaders(t, handler, "POST", create, body, "", 403, authHeaders(p.AdminToken))

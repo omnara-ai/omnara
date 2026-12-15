@@ -6035,7 +6035,7 @@ export type CurrentOrgMembership = {
      */
     assistant_setup_pending: boolean;
     /**
-     * Show the new organization welcome screen to this member.
+     * Whether to show this member the welcome screen for this organization.
      */
     welcome_pending: boolean;
 };
@@ -6047,7 +6047,7 @@ export type MemberAssistant = {
 
 export type UpdateCurrentOrgMembershipRequest = {
     /**
-     * Pass false to dismiss the new organization welcome screen.
+     * Pass false to dismiss the welcome screen for this membership.
      */
     welcome_pending?: false;
     /**

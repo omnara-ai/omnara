@@ -19594,7 +19594,7 @@ components:
           description: Automatic assistant setup for this member is pending.
         welcome_pending:
           type: boolean
-          description: Show the new organization welcome screen to this member.
+          description: Whether to show this member the welcome screen for this organization.
     MemberAssistant:
       type: object
       additionalProperties: false
@@ -19612,7 +19612,7 @@ components:
         welcome_pending:
           type: boolean
           enum: [false]
-          description: Pass false to dismiss the new organization welcome screen.
+          description: Pass false to dismiss the welcome screen for this membership.
         assistant_agent_id:
           description: Select this agent as your assistant, or pass null to disconnect.
           oneOf:
