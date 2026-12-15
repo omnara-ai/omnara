@@ -7,14 +7,14 @@ import { FieldDescription, FieldError } from '@/components/ui/field'
 import { MachinePoolAdvancedSection } from './MachinePoolAdvancedSection'
 import { MachinePoolCapacityFields } from './MachinePoolCapacityFields'
 import {
-  machinePoolFormAfterProviderChange,
+  changeMachinePoolProvider,
   type MachinePoolFormMode,
   type MachinePoolFormSetValue,
   type MachinePoolFormValues,
   machinePoolProviderLabel,
 } from './MachinePoolDialogState'
 import { MachinePoolInputField } from './MachinePoolInputField'
-import { isMachinePoolProvider, machinePoolProviderDefinitions } from './machinePoolProviders'
+import { machinePoolProviderDefinitions } from './machinePoolProviders'
 import { MachinePoolProviderSelect } from './MachinePoolProviderSelect'
 import {
   type MachinePoolFieldErrors,
@@ -116,31 +116,6 @@ export function MachinePoolFields(props: MachinePoolFieldsProps) {
       ))}
     </>
   )
-}
-
-/** Switches provider and resets every field whose meaning depends on it. */
-export function changeMachinePoolProvider(
-  values: MachinePoolFormValues,
-  setValue: MachinePoolFormSetValue,
-  providerValue: string,
-) {
-  if (!isMachinePoolProvider(providerValue)) return
-  const nextValues = machinePoolFormAfterProviderChange(values, providerValue)
-  setValue('provider', nextValues.provider)
-  setValue('providerScope', nextValues.providerScope)
-  setValue('providerNamespace', nextValues.providerNamespace)
-  setValue('providerRuntimeClass', nextValues.providerRuntimeClass)
-  setValue('image', nextValues.image)
-  setValue('location', nextValues.location)
-  setValue('cpu', nextValues.cpu)
-  setValue('memoryGb', nextValues.memoryGb)
-  setValue('maxTotalCpu', nextValues.maxTotalCpu)
-  setValue('maxTotalMemoryGb', nextValues.maxTotalMemoryGb)
-  setValue('minMachineCpu', nextValues.minMachineCpu)
-  setValue('minMachineMemoryGb', nextValues.minMachineMemoryGb)
-  setValue('maxMachineCpu', nextValues.maxMachineCpu)
-  setValue('maxMachineMemoryGb', nextValues.maxMachineMemoryGb)
-  setValue('secretId', nextValues.secretId)
 }
 
 function MachinePoolProviderField({
