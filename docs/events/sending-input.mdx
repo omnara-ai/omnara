@@ -59,6 +59,8 @@ An input can include files alongside text. Inline files are base64-encoded, with
 
 Omnara accepts common images, PDFs, text files, spreadsheets, and Office documents. It stores each file as an [artifact](/events/artifacts) and replaces the inline data with a `media_ref` in the timeline.
 
+Non-media blocks and the metadata on media blocks share a 1 MiB limit, measured as JSON. Send longer text as a `text/plain` file.
+
 ## Queued vs steering
 
 `delivery_mode` decides when a busy agent receives a message:
