@@ -130,7 +130,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
                 except: [169.254.169.254/32]
     ```
 
-    To also block other cluster workloads while allowing DNS and the public Omnara API, allow only DNS and non-private destinations. Adjust the private CIDRs for your cluster and keep the Omnara API address reachable:
+    NetworkPolicies are additive, so do **not** apply the next policy alongside `block-metadata` — replace it. It also blocks the metadata service while allowing only DNS and non-private destinations. Adjust the private CIDRs for your cluster and keep the Omnara API address reachable:
 
     ```yaml
     apiVersion: networking.k8s.io/v1
