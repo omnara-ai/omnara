@@ -3,13 +3,13 @@ import { describe, expect, it } from 'vitest'
 import { machinePool } from '@/test/fixtures'
 
 import {
-  changeMachinePoolProvider,
   machinePoolCreateRequest,
   machinePoolFormAfterProviderChange,
   machinePoolFormDefaults,
   machinePoolFormFromPool,
   machinePoolUpdateRequest,
 } from './MachinePoolDialogState'
+import { changeMachinePoolProvider } from './machinePoolProviderChange'
 import { machinePoolFieldErrors } from './machinePoolValidation'
 import { connectionFieldsValid } from './useMachinePoolConnectionState'
 
@@ -100,8 +100,8 @@ describe('Kubernetes machine pools', () => {
     changeMachinePoolProvider(
       base,
       (key, value) => {
-        if (key === 'providerNamespace') namespace = value as string
-        if (key === 'providerRuntimeClass') runtimeClass = value as string
+        if (key === 'providerNamespace' && typeof value === 'string') namespace = value
+        if (key === 'providerRuntimeClass' && typeof value === 'string') runtimeClass = value
       },
       'modal',
     )

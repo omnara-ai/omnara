@@ -7,12 +7,12 @@ import { FieldDescription, FieldError } from '@/components/ui/field'
 import { MachinePoolAdvancedSection } from './MachinePoolAdvancedSection'
 import { MachinePoolCapacityFields } from './MachinePoolCapacityFields'
 import {
-  changeMachinePoolProvider,
   type MachinePoolFormMode,
   type MachinePoolFormSetValue,
   type MachinePoolFormValues,
   machinePoolProviderLabel,
 } from './MachinePoolDialogState'
+import { changeMachinePoolProvider } from './machinePoolProviderChange'
 import { MachinePoolInputField } from './MachinePoolInputField'
 import { machinePoolProviderDefinitions } from './machinePoolProviders'
 import { MachinePoolProviderSelect } from './MachinePoolProviderSelect'
