@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { machinePool } from '@/test/fixtures'
 
 import {
-  type MachinePoolFormSetValue,
   machinePoolCreateRequest,
   machinePoolFormAfterProviderChange,
   machinePoolFormDefaults,
   machinePoolFormFromPool,
+  type MachinePoolFormSetValue,
   machinePoolUpdateRequest,
 } from './MachinePoolDialogState'
 import { changeMachinePoolProvider } from './machinePoolProviderChange'
@@ -96,7 +96,7 @@ describe('Kubernetes machine pools', () => {
   })
 
   it('resets namespace and runtime class through the provider-switch wiring', () => {
-    const calls: Array<[string, unknown]> = []
+    const calls: [string, unknown][] = []
     const setValue: MachinePoolFormSetValue = (key, value) => {
       calls.push([key, value])
     }
