@@ -90,6 +90,37 @@ test('a reset token survives an automatic reload after a stale chunk', async ({ 
   expect(submissions).toEqual([{ token, password }])
 })
 
+test('a tokenless replacement link clears the previous verification form', async ({ page }) => {
+  await page.goto(`/verify-email#token=${token}`)
+  const submit = page.getByRole('button', { name: 'Continue' })
+  await expect(submit).toBeEnabled()
+  await page.locator('#password').fill(password)
+
+  await page.goto('/verify-email#return_to=%2Fdevice')
+  await expect(submit).toBeDisabled()
+  await expect(page.locator('#password')).toHaveValue('')
+  await expect(page).toHaveURL('/verify-email')
+})
+
+test('a bare # cannot submit the previous reset token when Firefox skips hashchange', async ({
+  page,
+}) => {
+  let submitted = false
+  await page.route('**/api/auth/password/reset', async (route) => {
+    submitted = true
+    await route.fulfill({ status: 401 })
+  })
+  await page.goto(`/reset-password#token=${token}`)
+  await expect(page).toHaveURL('/reset-password')
+  await page.evaluate(() => {
+    window.history.replaceState(window.history.state, '', '/reset-password#')
+  })
+  await submitPassword(page)
+  await expect(page).toHaveURL('/reset-password')
+  await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  expect(submitted).toBe(false)
+})
+
 test('opening a new reset link in the same tab replaces the old credential and form', async ({
   page,
 }) => {

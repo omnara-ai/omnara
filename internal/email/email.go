@@ -333,7 +333,7 @@ func (s SendGridSender) send(ctx context.Context, to string, email message, labe
 			{"type": "text/html", "value": html},
 		},
 	}
-	if email.disableClickTracking {
+	if !email.allowClickTracking {
 		body["tracking_settings"] = map[string]any{
 			"click_tracking": map[string]bool{"enable": false, "enable_text": false},
 		}
@@ -376,10 +376,10 @@ func sendGridAddress(address *mail.Address) map[string]string {
 }
 
 type message struct {
-	disableClickTracking bool
-	subject              string
-	text                 string
-	template             emailTemplateData
+	allowClickTracking bool
+	subject            string
+	text               string
+	template           emailTemplateData
 }
 
 type emailTemplateData struct {
@@ -435,8 +435,9 @@ func inviteMessage(orgName, publicURL string) message {
 			actionURL + " to accept or decline it."
 	}
 	return message{
-		subject: "You have an Omnara invitation",
-		text:    text,
+		allowClickTracking: true,
+		subject:            "You have an Omnara invitation",
+		text:               text,
 		template: emailTemplateData{
 			Preheader: "You have a pending invitation to join " + orgName + " in Omnara.",
 			Heading:   "You're invited to join " + orgName,
@@ -451,8 +452,7 @@ func inviteMessage(orgName, publicURL string) message {
 
 func emailVerificationMessage(verifyURL string) message {
 	return message{
-		disableClickTracking: true,
-		subject:              "Verify your Omnara email",
+		subject: "Verify your Omnara email",
 		text: "Verify your Omnara email address by opening this link:\n\n" + verifyURL +
 			"\n\nIf you did not request this, you can ignore this email.",
 		template: emailTemplateData{
@@ -470,8 +470,7 @@ func emailVerificationMessage(verifyURL string) message {
 
 func passwordResetMessage(resetURL string) message {
 	return message{
-		disableClickTracking: true,
-		subject:              "Reset your Omnara password",
+		subject: "Reset your Omnara password",
 		text: "Reset your Omnara password by opening this link:\n\n" + resetURL +
 			"\n\nIf you did not request this, you can ignore this email.",
 		template: emailTemplateData{
@@ -493,8 +492,9 @@ func accountExistsMessage(signInURL string) message {
 		text = "An Omnara account already exists for this email address. Sign in or reset your password here:\n\n" + signInURL
 	}
 	return message{
-		subject: "Your Omnara account already exists",
-		text:    text,
+		allowClickTracking: true,
+		subject:            "Your Omnara account already exists",
+		text:               text,
 		template: emailTemplateData{
 			Preheader: "An Omnara account already exists for this email address.",
 			Heading:   "Your Omnara account already exists",

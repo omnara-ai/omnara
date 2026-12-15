@@ -10,15 +10,19 @@ export function parseAuthLink({ search, hash }: Pick<Location, 'search' | 'hash'
   return { token: tokens[0], returnTo: fields.get('return_to') }
 }
 
+export function reloadIfAuthLinkChanged() {
+  if (!window.location.href.includes('#')) return false
+  window.location.reload()
+  return true
+}
+
 export function useAuthLink() {
   const [link] = useState(() => parseAuthLink(window.location))
 
   useEffect(() => {
     window.history.replaceState(window.history.state, '', window.location.pathname)
     function openReplacementLink() {
-      if (new URLSearchParams(window.location.hash.slice(1)).has('token')) {
-        window.location.reload()
-      }
+      window.location.reload()
     }
     window.addEventListener('hashchange', openReplacementLink)
     return () => {

@@ -48,6 +48,7 @@ func TestSendGridSenderSendInviteBuildsRequest(t *testing.T) {
 	require.NoError(t, json.NewDecoder(seenRequest.Body).Decode(&body), "decode body")
 	assertSendGridMessageBody(t, body, "user@example.com", "noreply@example.com", "You have an Omnara invitation",
 		"Acme", "https://app.example.com/invitations", "accept or decline")
+	require.NotContains(t, body, "tracking_settings")
 	personalization := firstMapInSlice(t, body["personalizations"])
 	toEntry := firstMapInSlice(t, personalization["to"])
 	if got := toEntry["name"]; got != "User" {
@@ -123,15 +124,23 @@ func captureStdout(t *testing.T, fn func()) string {
 
 func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 	tests := []struct {
-		name                 string
-		send                 func(context.Context, SendGridSender) error
-		subject              string
-		contains             []string
-		disableClickTracking bool
+		name                      string
+		send                      func(context.Context, SendGridSender) error
+		subject                   string
+		contains                  []string
+		wantClickTrackingDisabled bool
 	}{
 		{
-			name:                 "verification",
-			disableClickTracking: true,
+			name:                      "default tracking policy",
+			wantClickTrackingDisabled: true,
+			send: func(ctx context.Context, sender SendGridSender) error {
+				return sender.send(ctx, "user@example.com", message{subject: "New message"}, "test")
+			},
+			subject: "New message",
+		},
+		{
+			name:                      "verification",
+			wantClickTrackingDisabled: true,
 			send: func(ctx context.Context, sender SendGridSender) error {
 				return sender.SendEmailVerification(ctx, "user@example.com", "https://app.example.com/verify-email#token=verify")
 			},
@@ -139,8 +148,8 @@ func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 			contains: []string{"https://app.example.com/verify-email#token=verify", "ignore this email"},
 		},
 		{
-			name:                 "reset",
-			disableClickTracking: true,
+			name:                      "reset",
+			wantClickTrackingDisabled: true,
 			send: func(ctx context.Context, sender SendGridSender) error {
 				return sender.SendPasswordReset(ctx, "user@example.com", "https://app.example.com/reset-password#token=reset")
 			},
@@ -156,7 +165,8 @@ func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 			contains: []string{"already exists", "https://app.example.com/login"},
 		},
 		{
-			name: "password changed",
+			name:                      "password changed",
+			wantClickTrackingDisabled: true,
 			send: func(ctx context.Context, sender SendGridSender) error {
 				return sender.SendPasswordChangedNotice(ctx, "user@example.com")
 			},
@@ -177,7 +187,7 @@ func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 			}
 			require.NoError(t, tt.send(context.Background(), sender), "send")
 			assertSendGridMessageBody(t, body, "user@example.com", "noreply@example.com", tt.subject, tt.contains...)
-			if tt.disableClickTracking {
+			if tt.wantClickTrackingDisabled {
 				require.Equal(t, map[string]any{
 					"click_tracking": map[string]any{"enable": false, "enable_text": false},
 				}, body["tracking_settings"])

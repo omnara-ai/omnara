@@ -991,6 +991,7 @@ func TestPasswordAuthResendVerificationPreservesOAuthReturn(t *testing.T) {
 	rec = performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/email/verify",
 		`{"token":"`+resent.token+`","password":"Correct Horse Battery 1!"}`))
 	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotEmpty(t, cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName))
 }
 
 func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {

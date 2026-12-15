@@ -7,7 +7,7 @@ import { PasswordRequirements } from '@/components/auth/PasswordRequirements'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { useAuthLink } from '@/lib/auth-link'
+import { reloadIfAuthLinkChanged, useAuthLink } from '@/lib/auth-link'
 import { safeReturnTo } from '@/lib/auth-return-to'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError, submitting } from '@/lib/submit-status'
@@ -36,7 +36,7 @@ export function VerifyEmail() {
 
   async function handleSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!link) return
+    if (!link || reloadIfAuthLinkChanged()) return
     if (state.password !== state.confirmPassword) {
       setState((prev) => ({ ...prev, passwordsMismatch: true, status: idle }))
       return
