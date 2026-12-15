@@ -53,6 +53,8 @@ function connectionFieldsValid(errors: MachinePoolFieldErrors) {
   return (
     errors.secretId === undefined &&
     errors.providerScope === undefined &&
+    errors.providerNamespace === undefined &&
+    errors.providerRuntimeClass === undefined &&
     errors.location === undefined
   )
 }

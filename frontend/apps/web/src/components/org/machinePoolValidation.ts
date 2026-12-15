@@ -104,7 +104,8 @@ export function machinePoolFieldErrors(
     if (
       provider.namespace &&
       values.providerNamespace.trim() !== '' &&
-      !namespacePattern.test(values.providerNamespace.trim())
+      (values.providerNamespace.trim().length > 63 ||
+        !namespacePattern.test(values.providerNamespace.trim()))
     ) {
       errors.providerNamespace = 'Use a DNS label such as omnara-machines.'
     }

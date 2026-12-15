@@ -156,6 +156,12 @@ func (p *provider) ensureSecret(
 		existing.Data = encodeSecretMap(env)
 		existing.StringData = nil
 		if err := p.api.UpdateSecret(ctx, existing); err != nil {
+			// 409 is an optimistic-concurrency conflict and 404 means the secret
+			// disappeared under us; both are retryable (re-inspect/create next attempt).
+			if status, ok := providers.HTTPStatus(err); ok &&
+				(status == http.StatusConflict || status == http.StatusNotFound) {
+				return fmt.Errorf("update kubernetes secret %q: %w", secretName, err)
+			}
 			return fmt.Errorf("update kubernetes secret %q: %w", secretName, markPermanent(err))
 		}
 	}
@@ -189,7 +195,8 @@ func markPermanent(err error) error {
 	if status, ok := providers.HTTPStatus(err); ok &&
 		status >= 400 && status < 500 &&
 		status != http.StatusRequestTimeout &&
-		status != http.StatusTooManyRequests {
+		status != http.StatusTooManyRequests &&
+		status != http.StatusConflict {
 		return fmt.Errorf("%w: %w", err, providers.ErrPermanent)
 	}
 	return err

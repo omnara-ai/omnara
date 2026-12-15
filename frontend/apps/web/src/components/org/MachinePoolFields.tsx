@@ -128,6 +128,8 @@ function changeMachinePoolProvider(
   const nextValues = machinePoolFormAfterProviderChange(values, providerValue)
   setValue('provider', nextValues.provider)
   setValue('providerScope', nextValues.providerScope)
+  setValue('providerNamespace', nextValues.providerNamespace)
+  setValue('providerRuntimeClass', nextValues.providerRuntimeClass)
   setValue('image', nextValues.image)
   setValue('location', nextValues.location)
   setValue('cpu', nextValues.cpu)
