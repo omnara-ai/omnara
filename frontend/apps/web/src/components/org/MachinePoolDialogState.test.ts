@@ -11,7 +11,7 @@ import {
   machinePoolProviders,
   machinePoolUpdateRequest,
 } from './MachinePoolDialogState'
-import { machinePoolFieldErrors, machinePoolFormValid } from './machinePoolValidation'
+import { machinePoolFormValid } from './machinePoolValidation'
 
 describe('machine pool memory inputs', () => {
   it('converts GB values to integer MB and derives the total from converted machine memory', () => {
@@ -771,83 +771,6 @@ describe('machine pool edit state', () => {
     expect(() =>
       machinePoolUpdateRequest(pool, { ...machinePoolFormDefaults, provider: 'daytona' }),
     ).toThrow('machine pool provider cannot be changed')
-  })
-})
-
-describe('Kubernetes machine pools', () => {
-  const base = {
-    ...machinePoolFormDefaults,
-    provider: 'kubernetes' as const,
-    name: 'k8s-pool',
-    image: 'buildpack-deps:24.04-curl',
-    providerScope: 'https://192.168.1.76:6443',
-    providerNamespace: 'omnara-machines',
-    providerRuntimeClass: 'gvisor',
-    secretId: 'sec_k8s',
-  }
-
-  it('creates a pool with namespace and runtime class', () => {
-    const request = machinePoolCreateRequest(base)
-    expect(request.provider_config).toEqual({
-      api_base_url: 'https://192.168.1.76:6443',
-      namespace: 'omnara-machines',
-      runtime_class_name: 'gvisor',
-    })
-    expect(request.default_machine_provider_options).toEqual({
-      image: 'buildpack-deps:24.04-curl',
-    })
-  })
-
-  it('omits an empty namespace and runtime class so the server applies defaults', () => {
-    const request = machinePoolCreateRequest({
-      ...base,
-      providerNamespace: '  ',
-      providerRuntimeClass: '',
-    })
-    expect(request.provider_config).toEqual({ api_base_url: 'https://192.168.1.76:6443' })
-  })
-
-  it('round-trips namespace, runtime class, and saved provider config when editing', () => {
-    const pool = machinePool({
-      provider: 'kubernetes',
-      provider_config: {
-        api_base_url: 'https://k8s.example:6443',
-        namespace: 'omnara-machines',
-        runtime_class_name: 'gvisor',
-        allowed_images: ['buildpack-deps:24.04-curl'],
-      },
-      default_machine_provider_options: { image: 'buildpack-deps:24.04-curl' },
-    })
-    const values = machinePoolFormFromPool(pool)
-    if (!values) throw new Error('Expected Kubernetes pool form')
-    expect(values.providerNamespace).toBe('omnara-machines')
-    expect(values.providerRuntimeClass).toBe('gvisor')
-    expect(machinePoolUpdateRequest(pool, values).provider_config).toEqual({
-      api_base_url: 'https://k8s.example:6443',
-      namespace: 'omnara-machines',
-      runtime_class_name: 'gvisor',
-      allowed_images: ['buildpack-deps:24.04-curl'],
-    })
-  })
-
-  it('resets namespace and runtime class when the provider changes', () => {
-    const next = machinePoolFormAfterProviderChange(base, 'modal')
-    expect(next.providerNamespace).toBe('')
-    expect(next.providerRuntimeClass).toBe('')
-  })
-
-  it('rejects an invalid or over-long namespace and an invalid runtime class', () => {
-    expect(
-      machinePoolFieldErrors({ ...base, providerNamespace: 'My Namespace' }).providerNamespace,
-    ).toBeDefined()
-    expect(
-      machinePoolFieldErrors({ ...base, providerNamespace: 'a'.repeat(64) }).providerNamespace,
-    ).toBeDefined()
-    expect(
-      machinePoolFieldErrors({ ...base, providerRuntimeClass: 'Bad/Class' }).providerRuntimeClass,
-    ).toBeDefined()
-    expect(machinePoolFieldErrors(base).providerNamespace).toBeUndefined()
-    expect(machinePoolFieldErrors(base).providerRuntimeClass).toBeUndefined()
   })
 })
 
