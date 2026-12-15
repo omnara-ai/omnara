@@ -286,6 +286,23 @@ CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created
 ORDER BY page.created_at DESC, page.id DESC;
 
 -- name: ListRecentAgentsForProjects :many
+WITH requested_projects AS (
+    SELECT DISTINCT unnest(sqlc.arg(project_ids)::uuid[]) AS project_id
+), recent AS (
+    SELECT candidate.id
+    FROM requested_projects
+    CROSS JOIN LATERAL (
+        SELECT agent.id, agent.updated_at
+        FROM agents agent
+        WHERE agent.project_id = requested_projects.project_id
+          AND agent.state = 'active'
+          AND agent.parent_agent_id IS NULL
+        ORDER BY agent.updated_at DESC, agent.id DESC
+        LIMIT sqlc.arg(row_limit)::bigint
+    ) candidate
+    ORDER BY candidate.updated_at DESC, candidate.id DESC
+    LIMIT sqlc.arg(row_limit)::bigint
+)
 SELECT agent.id,
        agent.org_id,
        agent.project_id,
@@ -331,11 +348,8 @@ JOIN configured_models configured_model
 JOIN model_provider_configs model_provider_config
   ON model_provider_config.org_id = configured_model.org_id
  AND model_provider_config.id = configured_model.model_provider_config_id
-WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-  AND agent.state = 'active'
-  AND agent.parent_agent_id IS NULL
-ORDER BY agent.updated_at DESC, agent.id DESC
-LIMIT sqlc.arg(row_limit)::bigint;
+WHERE agent.id = ANY(ARRAY(SELECT id FROM recent))
+ORDER BY agent.updated_at DESC, agent.id DESC;
 
 -- name: AgentExistsInProject :one
 SELECT EXISTS (
@@ -345,13 +359,13 @@ SELECT EXISTS (
 );
 
 -- name: LockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE;
 
 -- name: TryLockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE SKIP LOCKED;

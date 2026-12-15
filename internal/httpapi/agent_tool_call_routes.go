@@ -231,6 +231,7 @@ func (s strictOpenAPIServer) SubmitToolCallResult(
 			ProjectID:     scope.project.ID,
 			AgentID:       scope.agent.ID,
 			ID:            toolCallID,
+			Caller:        existing.Caller,
 			Outcome:       outcome,
 			ContentBlocks: contentBlocks,
 		},

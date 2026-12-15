@@ -110,7 +110,12 @@ func TestArkerSleepCommandsAreValidShell(t *testing.T) {
 
 func TestArkerWakeCommandHoldsTheRunWhileTheDaemonIsAwake(t *testing.T) {
 	var pokes atomic.Int64
-	wakeListener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { pokes.Add(1) }))
+	poked := make(chan struct{})
+	wakeListener := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		if pokes.Add(1) == 1 {
+			close(poked)
+		}
+	}))
 	t.Cleanup(wakeListener.Close)
 	_, wakePort, _ := net.SplitHostPort(wakeListener.Listener.Addr().String())
 	dir := t.TempDir()
@@ -157,12 +162,19 @@ func TestArkerWakeCommandHoldsTheRunWhileTheDaemonIsAwake(t *testing.T) {
 
 	write(controlPath, "=0")
 	done := startLoop()
+	select {
+	case <-poked:
+	case err := <-done:
+		t.Fatalf("loop exited before contacting the wake listener: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("loop did not contact the wake listener")
+	}
 	expectRunning(done, "the daemon was starting")
-	require.Equal(t, int64(1), pokes.Load(), "wake listener pokes")
 	write(pidPath, strconv.Itoa(daemon.Process.Pid))
 	expectRunning(done, "the daemon was awake")
 	write(controlPath, "=0")
 	expectExit(done, "the daemon allowed sleep")
+	require.Equal(t, int64(1), pokes.Load(), "wake listener pokes")
 
 	done = startLoop()
 	_ = daemon.Process.Kill()

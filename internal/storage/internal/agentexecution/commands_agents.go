@@ -212,13 +212,11 @@ func (h *Handle) parentEffect(
 		sourceLinkKind = "result_from"
 	}
 	_, err = parent.ReceiveContent(
-		ctx,
+		ctx, "subagent_message", key,
 		ReceiveContentInput{
 			capacityExempt:      true,
 			ActorID:             actorID,
 			DeliveryMode:        "steering",
-			IdempotencyScope:    "subagent_message",
-			IdempotencyKey:      key,
 			Metadata:            data,
 			Content:             []Content{{Kind: "text", Text: body}},
 			SourceLinkKind:      sourceLinkKind,

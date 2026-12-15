@@ -59,10 +59,11 @@ func TestRequestLogPostgresTimeouts(t *testing.T) {
 			handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil))
 			require.Equal(t, http.StatusInternalServerError, response.Code)
 			event := decodeRequestEvent(t, buf)
+			query := requestQueryDetail(t, event, 0)
 			for key, want := range map[string]string{
 				"name": "TimeoutQuery", "error_kind": tt.kind, "sqlstate": tt.code, "cancel_source": tt.source,
 			} {
-				got, _ := event["db.queries.0."+key].(string)
+				got, _ := query[key].(string)
 				require.Equal(t, want, got, key)
 			}
 			require.Contains(t, event["error.message"], "SQLSTATE "+tt.code)

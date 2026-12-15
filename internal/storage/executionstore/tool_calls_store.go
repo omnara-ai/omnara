@@ -41,6 +41,7 @@ type CompleteCustomToolCallInput struct {
 	ProjectID     uuid.UUID
 	AgentID       uuid.UUID
 	ID            uuid.UUID
+	Caller        string
 	Outcome       ToolResultOutcome
 	ContentBlocks json.RawMessage
 }
@@ -122,8 +123,9 @@ func toolCallExpiresIn(state ToolCallState, expiresAt *time.Time, readAt time.Ti
 }
 
 type ToolCallStatus struct {
-	Type  toolcatalog.Type
-	State ToolCallState
+	Type   toolcatalog.Type
+	State  ToolCallState
+	Caller string
 }
 
 type ToolCallState string
@@ -341,10 +343,6 @@ func completeCustomToolCallTx(
 	unit *agentexecution.Unit,
 	input CompleteCustomToolCallInput,
 ) (result CompleteCustomToolCallResult, timedOut bool, err error) {
-	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
-	if err != nil {
-		return CompleteCustomToolCallResult{}, false, err
-	}
 	blocks, err := parseToolResultContentBlocks(input.ContentBlocks)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, false, err
@@ -353,35 +351,36 @@ func completeCustomToolCallTx(
 	if err != nil {
 		return CompleteCustomToolCallResult{}, false, err
 	}
-	existing, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
+	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, false, err
 	}
-	if existing.Caller == "program" {
+	var event TypedAgentEventRecord
+	switch input.Caller {
+	case "program":
 		if _, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts); err != nil {
 			return CompleteCustomToolCallResult{}, false, err
 		}
-		record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
-		if err != nil {
-			return CompleteCustomToolCallResult{}, false, err
+	case "model":
+		completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
+		if err != nil || completed.TimedOut {
+			return CompleteCustomToolCallResult{}, completed.TimedOut, err
 		}
-		return CompleteCustomToolCallResult{ToolCall: record, ContentBlocks: record.ResultContentParts}, false, nil
-	}
-	completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
-	if err != nil || completed.TimedOut {
-		return CompleteCustomToolCallResult{}, completed.TimedOut, err
+		event = TypedAgentEventRecord{
+			Event:            executionEvent(input.AgentID, completed.Event, events.KindToolResult),
+			TurnID:           completed.Event.TurnID,
+			ToolCallResultID: completed.ResultID,
+		}
+	default:
+		return CompleteCustomToolCallResult{}, false, errors.New("invalid custom tool caller")
 	}
 	record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, false, err
 	}
-	return CompleteCustomToolCallResult{ToolCall: record, Event: TypedAgentEventRecord{
-		Event: executionEvent(
-			input.AgentID,
-			completed.Event,
-			events.KindToolResult,
-		), TurnID: completed.Event.TurnID,
-		ToolCallResultID: completed.ResultID}, ContentBlocks: record.ResultContentParts}, false, nil
+	return CompleteCustomToolCallResult{
+		ToolCall: record, Event: event, ContentBlocks: record.ResultContentParts,
+	}, false, nil
 }
 
 func (s *Store) CompleteRuntimeToolCall(

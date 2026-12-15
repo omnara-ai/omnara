@@ -155,13 +155,15 @@ it('points to a sidebar label and its empty state independently of a similarly n
   expect(() => page.resolve(empty, 'point')).toThrow(ActionRefused)
 })
 
-it('withdraws a point at a row action when its record label changes', () => {
+it('keeps a point through an unrelated update until its row changes', () => {
   document.body.innerHTML =
     '<table><tbody><tr><td>Alpha</td><td><button>Remove</button></td></tr></tbody></table>'
   const page = capturePage(() => '/')
   const action = page.outline.split('\n').find((line) => line.startsWith('button "Remove"'))
   const name = document.querySelector('td')
   if (!action || !name) throw new Error('Missing row action')
+  document.body.insertAdjacentHTML('afterbegin', '<p>Agent replied</p>')
+  expect(page.resolve(action, 'point')).toBe(document.querySelector('button'))
   name.textContent = 'Beta'
   expect(() => page.resolve(action, 'point')).toThrow(ActionRefused)
 })

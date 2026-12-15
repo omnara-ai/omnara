@@ -47,7 +47,7 @@ RETURNING id, org_id, endpoint_url, secret_id, secret_version_id, aws_region, aw
           revision, protocol_version, server_capabilities, server_info, instructions,
           discover_cache_scope, discover_ttl_ms, discover_expires_at, tools_snapshot,
           tools_cache_scope, tools_ttl_ms, tools_expires_at, fetched_at,
-          refresh_owner_token, refresh_lease_expires_at, refresh_error, created_at, updated_at
+          refresh_owner_token, refresh_lease_expires_at, refresh_error, created_at, updated_at, refresh_retryable
 `
 
 type AcquireMCPServerCatalogRefreshLeaseParams struct {
@@ -99,6 +99,7 @@ func (q *Queries) AcquireMCPServerCatalogRefreshLease(ctx context.Context, arg A
 		&i.RefreshError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RefreshRetryable,
 	)
 	return i, err
 }
@@ -111,7 +112,7 @@ SELECT catalog.id, catalog.org_id, catalog.endpoint_url, catalog.secret_id,
        catalog.discover_ttl_ms, catalog.discover_expires_at, catalog.tools_snapshot,
        catalog.tools_cache_scope, catalog.tools_ttl_ms, catalog.tools_expires_at,
        catalog.fetched_at, catalog.refresh_owner_token, catalog.refresh_lease_expires_at,
-       catalog.refresh_error, catalog.created_at, catalog.updated_at
+       catalog.refresh_error, catalog.created_at, catalog.updated_at, catalog.refresh_retryable
 FROM mcp_server_catalogs catalog
 WHERE catalog.org_id = $1
   AND catalog.endpoint_url = $2
@@ -166,6 +167,7 @@ func (q *Queries) GetMCPServerCatalog(ctx context.Context, arg GetMCPServerCatal
 		&i.RefreshError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RefreshRetryable,
 	)
 	return i, err
 }
@@ -178,7 +180,7 @@ SELECT catalog.id, catalog.org_id, catalog.endpoint_url, catalog.secret_id,
        catalog.discover_ttl_ms, catalog.discover_expires_at, catalog.tools_snapshot,
        catalog.tools_cache_scope, catalog.tools_ttl_ms, catalog.tools_expires_at,
        catalog.fetched_at, catalog.refresh_owner_token, catalog.refresh_lease_expires_at,
-       catalog.refresh_error, catalog.created_at, catalog.updated_at
+       catalog.refresh_error, catalog.created_at, catalog.updated_at, catalog.refresh_retryable
 FROM mcp_server_catalogs catalog
 JOIN agent_mcp_connections connection ON connection.catalog_id = catalog.id
 JOIN agents agent ON agent.id = connection.agent_id
@@ -227,6 +229,7 @@ func (q *Queries) ListAgentMCPConnectionCatalogs(ctx context.Context, arg ListAg
 			&i.RefreshError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RefreshRetryable,
 		); err != nil {
 			return nil, err
 		}
@@ -242,6 +245,7 @@ const markMCPServerCatalogFetched = `-- name: MarkMCPServerCatalogFetched :one
 UPDATE mcp_server_catalogs catalog
 SET revision = catalog.revision + 1,
     refresh_error = '',
+    refresh_retryable = false,
     protocol_version = $1,
     server_capabilities = $2,
     server_info = $3,
@@ -268,7 +272,7 @@ RETURNING catalog.id, catalog.org_id, catalog.endpoint_url, catalog.secret_id,
           catalog.discover_ttl_ms, catalog.discover_expires_at, catalog.tools_snapshot,
           catalog.tools_cache_scope, catalog.tools_ttl_ms, catalog.tools_expires_at,
           catalog.fetched_at, catalog.refresh_owner_token, catalog.refresh_lease_expires_at,
-          catalog.refresh_error, catalog.created_at, catalog.updated_at
+          catalog.refresh_error, catalog.created_at, catalog.updated_at, catalog.refresh_retryable
 `
 
 type MarkMCPServerCatalogFetchedParams struct {
@@ -332,6 +336,7 @@ func (q *Queries) MarkMCPServerCatalogFetched(ctx context.Context, arg MarkMCPSe
 		&i.RefreshError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RefreshRetryable,
 	)
 	return i, err
 }
@@ -339,24 +344,27 @@ func (q *Queries) MarkMCPServerCatalogFetched(ctx context.Context, arg MarkMCPSe
 const markMCPServerCatalogRefreshFailed = `-- name: MarkMCPServerCatalogRefreshFailed :execrows
 UPDATE mcp_server_catalogs catalog
 SET refresh_error = $1,
+    refresh_retryable = $2,
     refresh_owner_token = NULL,
     refresh_lease_expires_at = NULL,
     updated_at = statement_timestamp()
-WHERE catalog.org_id = $2
-  AND catalog.id = $3
-  AND catalog.refresh_owner_token = $4::uuid
+WHERE catalog.org_id = $3
+  AND catalog.id = $4
+  AND catalog.refresh_owner_token = $5::uuid
 `
 
 type MarkMCPServerCatalogRefreshFailedParams struct {
-	RefreshError string
-	OrgID        uuid.UUID
-	ID           uuid.UUID
-	OwnerToken   uuid.UUID
+	RefreshError     string
+	RefreshRetryable bool
+	OrgID            uuid.UUID
+	ID               uuid.UUID
+	OwnerToken       uuid.UUID
 }
 
 func (q *Queries) MarkMCPServerCatalogRefreshFailed(ctx context.Context, arg MarkMCPServerCatalogRefreshFailedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markMCPServerCatalogRefreshFailed,
 		arg.RefreshError,
+		arg.RefreshRetryable,
 		arg.OrgID,
 		arg.ID,
 		arg.OwnerToken,

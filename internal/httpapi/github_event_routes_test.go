@@ -512,9 +512,18 @@ func TestGitHubHTTPIntegrationPingAndUnmanagedInstallationDoNotChooseProject(t *
 		w := httptest.NewRecorder()
 		r := githubIntakeRequest(t, f, tc.body)
 		r.Header.Set(github.EventHeader, tc.eventType)
-		h.ServeHTTP(w, r)
+		buf, logger := newRequestEventCapture()
+		requestEvents(logger, nil, nil)(h).ServeHTTP(w, r)
 		require.Equal(t, http.StatusNoContent, w.Code, "App probe created a project receipt")
 		require.Len(t, f.accepted, 0, "App probe created a project receipt")
+		event := decodeRequestEvent(t, buf)
+		if tc.eventType == "ping" {
+			require.NotContains(t, event, "integration_fanout.matched")
+			require.NotContains(t, event, "integration_fanout.verified")
+		} else {
+			require.Equal(t, 0.0, event["integration_fanout.matched"])
+			require.Equal(t, 0.0, event["integration_fanout.verified"])
+		}
 	}
 	require.Equal(t, 2, f.integrationLookups, "App-level credential lookups")
 	w := httptest.NewRecorder()

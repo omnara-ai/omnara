@@ -162,14 +162,12 @@ func (h *Handle) sendProcessNotification(
 	if err != nil {
 		return uuid.Nil, err
 	}
-	received, err := h.ReceiveContent(ctx, ReceiveContentInput{
-		capacityExempt:   true,
-		ActorID:          actorID,
-		DeliveryMode:     "steering",
-		IdempotencyScope: processNotificationScope,
-		IdempotencyKey:   key,
-		Metadata:         metadata,
-		Content:          []Content{{Kind: "text", Text: text}},
+	received, err := h.ReceiveContent(ctx, processNotificationScope, key, ReceiveContentInput{
+		capacityExempt: true,
+		ActorID:        actorID,
+		DeliveryMode:   "steering",
+		Metadata:       metadata,
+		Content:        []Content{{Kind: "text", Text: text}},
 	})
 	return received.ID, err
 }

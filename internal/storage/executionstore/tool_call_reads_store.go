@@ -102,7 +102,7 @@ func (s *Store) GetToolCallStatus(
 	if err != nil {
 		return ToolCallStatus{}, fmt.Errorf("get tool call status: %w", err)
 	}
-	return ToolCallStatus{Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State)}, nil
+	return ToolCallStatus{Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State), Caller: row.Caller}, nil
 }
 
 func (s *Store) GetCustomToolCallInput(

@@ -70,8 +70,11 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 				ConfiguredModelRevisionID: input.Context.ConfiguredModelRevisionID,
 				ProviderReplaySource:      model.ProviderReplayIdentityForClient("", tc.client),
 				Content:                   json.RawMessage(`[{"type":"tool_call","tool_call_id":"` + callID + `"}]`),
-				Usage:                     modelenvelope.Usage{InputTokens: measured, OutputTokens: 30},
-				StopReason:                modelenvelope.StopReasonToolUse,
+				Usage: modelenvelope.Usage{
+					InputTokens:  modelenvelope.Reported(measured),
+					OutputTokens: modelenvelope.Reported(30),
+				},
+				StopReason: modelenvelope.StopReasonToolUse,
 			})
 			input.Context.ToolResults = []modelcontext.ToolResultRef{{
 				ToolCallID: callID, ModelCallContextID: contextID, ProviderCallID: callID, Name: "storage_read",

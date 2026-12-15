@@ -25,7 +25,7 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 		wantKind      modelprotocol.ErrorKind
 	}{
 		{
-			name:   "canceled generation without cache usage keeps its input split",
+			name:   "zero cache reads leave cache writes and uncached input unknown",
 			status: http.StatusOK,
 			body: `{"data":{"id":"gen-1","total_cost":0.012806,"is_byok":false,"cancelled":true,"cache_discount":null,
 				"model":"openai/gpt-4o-mini-2024-07-18","service_tier":"flex",
@@ -33,39 +33,12 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 				"native_tokens_completion":257,"native_tokens_reasoning":111}}`,
 			want: model.GenerationUsage{
 				Usage: modelenvelope.Usage{
-					InputTokens: 5253, UncachedInputTokens: 5253, OutputTokens: 257, ReasoningTokens: 111,
+					InputTokens:     modelenvelope.Reported(5253),
+					OutputTokens:    modelenvelope.Reported(257),
+					ReasoningTokens: modelenvelope.Reported(111),
+					CacheReadTokens: modelenvelope.Reported(0),
 				},
 				ProviderReportedCostUSD: "0.012806",
-			},
-		},
-		{
-			name:   "a generation that finished upstream leaves the input split unknown",
-			status: http.StatusOK,
-			body: `{"data":{"total_cost":0.0042,"is_byok":false,"cancelled":false,"cache_discount":null,
-				"native_tokens_prompt":58,"native_tokens_cached":0,"native_tokens_completion":10}}`,
-			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{OutputTokens: 10, Incomplete: true},
-				ProviderReportedCostUSD: "0.0042",
-			},
-		},
-		{
-			name:   "a cache discount, even zero, leaves the input split unknown",
-			status: http.StatusOK,
-			body: `{"data":{"total_cost":0.0155,"is_byok":false,"cancelled":true,"cache_discount":0,
-				"native_tokens_prompt":5000,"native_tokens_cached":0,"native_tokens_completion":100}}`,
-			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{OutputTokens: 100, Incomplete: true},
-				ProviderReportedCostUSD: "0.0155",
-			},
-		},
-		{
-			name:   "a missing cache discount leaves the input split unknown",
-			status: http.StatusOK,
-			body: `{"data":{"total_cost":0.0042,"is_byok":false,"cancelled":true,
-				"native_tokens_prompt":58,"native_tokens_cached":0,"native_tokens_completion":10}}`,
-			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{OutputTokens: 10, Incomplete: true},
-				ProviderReportedCostUSD: "0.0042",
 			},
 		},
 		{
@@ -75,7 +48,12 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 				"native_tokens_prompt":5253,"native_tokens_cached":1000,
 				"native_tokens_completion":257,"native_tokens_reasoning":111}}`,
 			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{OutputTokens: 257, ReasoningTokens: 111, Incomplete: true},
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(5253),
+					OutputTokens:    modelenvelope.Reported(257),
+					ReasoningTokens: modelenvelope.Reported(111),
+					CacheReadTokens: modelenvelope.Reported(1000),
+				},
 				ProviderReportedCostUSD: "0.012806",
 			},
 		},
@@ -85,8 +63,38 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 			body: `{"data":{"total_cost":0.0042,"is_byok":false,"cancelled":true,"cache_discount":null,
 				"native_tokens_prompt":58,"native_tokens_cached":null,"native_tokens_completion":10}}`,
 			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{OutputTokens: 10, Incomplete: true},
+				Usage: modelenvelope.Usage{
+					InputTokens:  modelenvelope.Reported(58),
+					OutputTokens: modelenvelope.Reported(10),
+				},
 				ProviderReportedCostUSD: "0.0042",
+			},
+		},
+		{
+			name:   "cache reads can equal the prompt total",
+			status: http.StatusOK,
+			body: `{"data":{"total_cost":0.0013,"is_byok":false,"cancelled":true,"cache_discount":0.0012,
+				"native_tokens_prompt":1000,"native_tokens_cached":1000,"native_tokens_completion":50}}`,
+			want: model.GenerationUsage{
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(1000),
+					CacheReadTokens: modelenvelope.Reported(1000),
+					OutputTokens:    modelenvelope.Reported(50),
+				},
+				ProviderReportedCostUSD: "0.0013",
+			},
+		},
+		{
+			name:   "cached tokens above the prompt total are dropped",
+			status: http.StatusOK,
+			body: `{"data":{"total_cost":0.0007,"is_byok":false,"cancelled":true,"cache_discount":null,
+				"native_tokens_prompt":0,"native_tokens_cached":5,"native_tokens_completion":10}}`,
+			want: model.GenerationUsage{
+				Usage: modelenvelope.Usage{
+					InputTokens:  modelenvelope.Reported(0),
+					OutputTokens: modelenvelope.Reported(10),
+				},
+				ProviderReportedCostUSD: "0.0007",
 			},
 		},
 		{
@@ -96,7 +104,12 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 				"native_tokens_prompt":58,
 				"native_tokens_completion":0,"native_tokens_reasoning":0,"native_tokens_cached":0}}`,
 			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{InputTokens: 58, UncachedInputTokens: 58},
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(58),
+					OutputTokens:    modelenvelope.Reported(0),
+					ReasoningTokens: modelenvelope.Reported(0),
+					CacheReadTokens: modelenvelope.Reported(0),
+				},
 				ProviderReportedCostUSD: "0",
 			},
 		},
@@ -106,7 +119,11 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 			body: `{"data":{"total_cost":0.0011,"is_byok":true,"upstream_inference_cost":0.02228638,"cancelled":true,
 				"cache_discount":null,"native_tokens_prompt":58,"native_tokens_cached":0,"native_tokens_completion":10}}`,
 			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{InputTokens: 58, UncachedInputTokens: 58, OutputTokens: 10},
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(58),
+					OutputTokens:    modelenvelope.Reported(10),
+					CacheReadTokens: modelenvelope.Reported(0),
+				},
 				ProviderReportedCostUSD: "0.02338638",
 			},
 		},
@@ -116,17 +133,38 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 			body: `{"data":{"total_cost":0,"is_byok":true,"upstream_inference_cost":0.02228638,"cancelled":true,
 				"cache_discount":null,"native_tokens_prompt":58,"native_tokens_cached":0,"native_tokens_completion":0}}`,
 			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{InputTokens: 58, UncachedInputTokens: 58},
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(58),
+					OutputTokens:    modelenvelope.Reported(0),
+					CacheReadTokens: modelenvelope.Reported(0),
+				},
 				ProviderReportedCostUSD: "0.02228638",
 			},
 		},
 		{
-			name:   "a missing token total marks usage incomplete",
+			name:   "a missing token total stays unreported",
 			status: http.StatusOK,
 			body: `{"data":{"total_cost":0.0042,"is_byok":false,"cancelled":true,"cache_discount":null,"native_tokens_prompt":58,
 				"native_tokens_cached":0,"native_tokens_completion":null}}`,
 			want: model.GenerationUsage{
-				Usage:                   modelenvelope.Usage{InputTokens: 58, UncachedInputTokens: 58, Incomplete: true},
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(58),
+					CacheReadTokens: modelenvelope.Reported(0),
+				},
+				ProviderReportedCostUSD: "0.0042",
+			},
+		},
+		{
+			name:   "counts survive missing totals",
+			status: http.StatusOK,
+			body: `{"data":{"total_cost":0.0042,"is_byok":false,"cancelled":true,"cache_discount":null,
+				"native_tokens_prompt":null,"native_tokens_cached":5,"native_tokens_completion":null,
+				"native_tokens_reasoning":7}}`,
+			want: model.GenerationUsage{
+				Usage: modelenvelope.Usage{
+					CacheReadTokens: modelenvelope.Reported(5),
+					ReasoningTokens: modelenvelope.Reported(7),
+				},
 				ProviderReportedCostUSD: "0.0042",
 			},
 		},

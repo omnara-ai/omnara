@@ -125,6 +125,24 @@ func TestEnsureConnectionLeavesConnectionsAloneWhenNothingIsDue(t *testing.T) {
 	}
 }
 
+func TestBoundCatalogResultPreservesRefreshFailure(t *testing.T) {
+	for _, retryable := range []bool{true, false} {
+		conn := executionstore.MCPConnectionRecord{
+			State:           executionstore.MCPConnectionStateFailed,
+			InitializeError: "catalog refresh failed",
+			InitRetryable:   retryable,
+		}
+		result, err := boundCatalogResult(conn)
+		require.False(t, result.Ready)
+		require.True(t, result.Changed)
+		require.Equal(t, conn, result.Conn)
+		message, canRetry, recorded := RecordedInitializationFailure(err)
+		require.True(t, recorded)
+		require.Equal(t, conn.InitializeError, message)
+		require.Equal(t, retryable, canRetry)
+	}
+}
+
 func TestManagerConnectionRefusesRowOfAnotherConfig(t *testing.T) {
 	configA := agentconfig.RuntimeMCPServer{ServerKey: "docs", URL: "https://a.example/mcp",
 		Auth: &agentconfig.RuntimeMCPAuth{Type: "bearer", SecretID: uuid.New()}}

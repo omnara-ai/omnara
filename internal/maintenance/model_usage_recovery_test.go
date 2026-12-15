@@ -17,6 +17,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -105,7 +106,7 @@ func (h *usageRecoveryHarness) misses() []string {
 func TestModelUsageRecoveryOutcomes(t *testing.T) {
 	h := newUsageRecoveryHarness()
 	provider := uuid.New()
-	usage := model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
+	usage := modeltest.UncachedUsage(10, 5)
 	h.lookups["costed"] = func() (model.GenerationUsage, error) {
 		return model.GenerationUsage{Usage: usage, ProviderReportedCostUSD: "0.01"}, nil
 	}

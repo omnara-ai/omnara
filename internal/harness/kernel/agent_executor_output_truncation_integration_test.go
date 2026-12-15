@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -24,7 +25,11 @@ func truncatedKernelResponse() model.Response {
 	return model.Response{
 		ID: "truncated-response", StopReason: model.StopReasonMaxTokens,
 		Content: []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "partial response"}},
-		Usage:   model.Usage{InputTokens: 100, OutputTokens: 128, ReasoningTokens: 64},
+		Usage: model.Usage{
+			InputTokens:     modelenvelope.Reported(100),
+			OutputTokens:    modelenvelope.Reported(128),
+			ReasoningTokens: modelenvelope.Reported(64),
+		},
 	}
 }
 
@@ -60,7 +65,7 @@ Finish any remaining work and provide a concise completion message.`
 			responses := []model.Response{
 				{ID: "large-source", StopReason: tc.sourceStopReason,
 					Content: []model.ResponsePart{{Type: "text", Text: largeText}},
-					Usage:   model.Usage{InputTokens: 1_000, OutputTokens: 24_000}},
+					Usage:   model.Usage{InputTokens: modelenvelope.Reported(1_000), OutputTokens: modelenvelope.Reported(24_000)}},
 			}
 			if tc.partialSummary {
 				responses = append(responses, model.Response{

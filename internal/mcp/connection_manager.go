@@ -41,6 +41,7 @@ type Manager struct {
 	OAuthRefreshWait     func(attempt int) time.Duration
 	OAuthRefreshMaxWaits int
 
+	DeferLegacySessions    bool
 	CatalogRefreshLeaseTTL time.Duration
 	CatalogRefreshWait     func(attempt int) time.Duration
 	CatalogRefreshMaxWaits int
@@ -94,6 +95,7 @@ const (
 	TriggerTurnStart ConnectionTrigger = iota + 1
 	TriggerTurnResume
 	TriggerTurnContinue
+	TriggerSessionOpen
 )
 
 func (m Manager) EnsureConnection(
@@ -103,6 +105,18 @@ func (m Manager) EnsureConnection(
 	server agentconfig.RuntimeMCPServer,
 	trigger ConnectionTrigger,
 ) (ConnectionResult, error) {
+	if trigger == TriggerSessionOpen {
+		m.DeferLegacySessions = false
+		trigger = TriggerTurnStart
+	}
+	if conn.SessionDeferred && trigger == TriggerTurnStart {
+		input := ToolCallInput{OrgID: orgID, ProjectID: projectID, AgentID: agentID, Conn: conn, Server: server}
+		if m.DeferLegacySessions && conn.State == executionstore.MCPConnectionStateReady &&
+			m.deferredCatalogFresh(ctx, input) {
+			return ConnectionResult{Conn: conn, Ready: true}, nil
+		}
+		return m.openDeferredSession(ctx, input, m.DeferLegacySessions)
+	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	switch conn.State {
@@ -153,7 +167,9 @@ func (m Manager) initializePending(
 	if !changed {
 		return ConnectionResult{}, nil
 	}
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server)
+	canDefer := m.DeferLegacySessions && begun.Generation == 1 &&
+		conn.State == executionstore.MCPConnectionStateInitializing
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, canDefer)
 	result.Changed = true
 	return result, err
 }
@@ -186,7 +202,7 @@ func (m Manager) refreshExpired(
 		ready, err := m.readyConnectionByID(ctx, projectID, agentID, conn.ID)
 		return ConnectionResult{Conn: ready, Ready: true}, err
 	}
-	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server)
+	result, err := m.initializeOrMarkFailed(ctx, orgID, projectID, agentID, begun, server, false)
 	result.Changed = true
 	return result, err
 }
@@ -196,12 +212,13 @@ func (m Manager) initializeOrMarkFailed(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
 ) (ConnectionResult, error) {
-	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server)
+	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server, canDefer)
 	if cause == nil {
-		return ConnectionResult{Conn: ready, Ready: true}, nil
+		return boundCatalogResult(ready)
 	}
-	if errors.Is(ctx.Err(), context.Canceled) {
+	if errors.Is(ctx.Err(), context.Canceled) || (conn.SessionDeferred && ctx.Err() != nil) {
 		return ConnectionResult{}, cause
 	}
 	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause, true)
@@ -223,23 +240,16 @@ func (m Manager) markConnectionFailed(
 	if initializing {
 		mark = m.Execution.MarkMCPConnectionInitializationFailed
 	}
-	failed, markErr := mark(
-		ctx,
-		projectID,
-		agentID,
-		conn.ID,
-		conn.Generation,
-		sanitizeInitializationError(cause.Error()),
-	)
+	message, retryable := InitializationDiagnostic(cause)
+	failed, markErr := mark(ctx, projectID, agentID, conn.ID, conn.Generation, message, retryable)
 	if initializing && errors.Is(markErr, storeerr.ErrStateTransitionConflict) {
 		current, found, err := m.Execution.GetMCPConnectionByID(ctx, projectID, agentID, conn.ID)
 		switch {
-		case err != nil || !found || current.Generation != conn.Generation:
-		case current.State == executionstore.MCPConnectionStateReady:
+		case err != nil || !found || current.ConfigHash != conn.ConfigHash:
+		case current.State == executionstore.MCPConnectionStateReady && !conn.SessionDeferred:
 			return ConnectionResult{Conn: current, Ready: true}, nil
-		case current.State == executionstore.MCPConnectionStateFailed:
-			return ConnectionResult{Conn: current, Changed: true},
-				&InitializationError{Cause: cause, Recorded: true, Err: cause}
+		case current.State == executionstore.MCPConnectionStateFailed && current.Generation == conn.Generation:
+			return recordedConnectionFailure(current)
 		}
 	}
 	if markErr != nil {
@@ -250,6 +260,32 @@ func (m Manager) markConnectionFailed(
 		}
 	}
 	return ConnectionResult{Conn: failed, Changed: true}, &InitializationError{Cause: cause, Recorded: true, Err: cause}
+}
+
+func boundCatalogResult(conn executionstore.MCPConnectionRecord) (ConnectionResult, error) {
+	// Another worker can record a refresh failure between reading the catalog and binding it.
+	if conn.State == executionstore.MCPConnectionStateFailed {
+		return recordedConnectionFailure(conn)
+	}
+	return ConnectionResult{Conn: conn, Changed: true, Ready: conn.State == executionstore.MCPConnectionStateReady}, nil
+}
+
+func recordedConnectionFailure(conn executionstore.MCPConnectionRecord) (ConnectionResult, error) {
+	cause := ErrInternal
+	if conn.InitializeError != "" {
+		cause = &recordedInitializationError{message: conn.InitializeError, retryable: conn.InitRetryable}
+	}
+	return ConnectionResult{Conn: conn, Changed: true}, &InitializationError{Cause: cause, Recorded: true, Err: cause}
+}
+
+func InitializationDiagnostic(cause error) (string, bool) {
+	if cause == nil {
+		return "", false
+	}
+	if errors.Is(cause, ErrInternal) || errors.Is(cause, ErrStoreTimeout) {
+		return "", true
+	}
+	return sanitizeInitializationError(cause.Error()), IsRetryableConnectionFailure(cause)
 }
 
 func sanitizeInitializationError(value string) string {
@@ -263,10 +299,16 @@ func (m Manager) initializeWithRetry(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
 ) (executionstore.MCPConnectionRecord, error) {
+	if conn.SessionDeferred {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, operationTimeout)
+		defer cancel()
+	}
 	var cause error
 	for attempt := 1; attempt <= InitializeMaxAttempts; attempt++ {
-		ready, err := m.initialize(ctx, orgID, projectID, agentID, conn, server)
+		ready, err := m.initialize(ctx, orgID, projectID, agentID, conn, server, canDefer)
 		cause = err
 		if cause == nil {
 			return ready, nil
@@ -338,6 +380,7 @@ func (m Manager) initialize(
 	orgID, projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	server agentconfig.RuntimeMCPServer,
+	canDefer bool,
 ) (executionstore.MCPConnectionRecord, error) {
 	wireConn, identity, err := m.Connection(ctx, orgID, projectID, conn, server, "", "")
 	if err != nil {
@@ -345,12 +388,25 @@ func (m Manager) initialize(
 	}
 	catalog, _, err := m.Execution.GetMCPServerCatalog(ctx, identity)
 	if err != nil {
-		return executionstore.MCPConnectionRecord{}, err
+		return executionstore.MCPConnectionRecord{}, internalFailure(err)
 	}
 	if catalogUsable(catalog, true) {
 		return m.initializeStateless(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, nil),
 		)
+	}
+	var legacyErr error
+	if catalogUsable(catalog, false) && catalog.ToolsFreshAt(m.now()) {
+		if canDefer {
+			return m.bindCatalog(ctx, projectID, agentID, conn, server, "", "", catalog)
+		}
+		if conn.SessionDeferred {
+			ready, err := m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
+			if err == nil || (!IndicatesLegacyServer(err) && !IsStatelessProtocolError(err)) {
+				return ready, err
+			}
+			legacyErr = err
+		}
 	}
 	probe, err := m.probeServer(ctx, wireConn)
 	if err != nil {
@@ -360,6 +416,9 @@ func (m Manager) initialize(
 		return m.initializeStateless(
 			ctx, projectID, agentID, conn, server, identity, catalog, m.statelessCatalogFetch(wireConn, &probe.Discover),
 		)
+	}
+	if legacyErr != nil {
+		return executionstore.MCPConnectionRecord{}, legacyErr
 	}
 	return m.initializeLegacy(ctx, projectID, agentID, conn, server, wireConn, identity)
 }
@@ -760,9 +819,12 @@ func wrapStoreErr(err error) error {
 // stay internal.
 func RecordedInitializationFailure(err error) (message string, retryable bool, ok bool) {
 	var initErr *InitializationError
-	if !errors.As(err, &initErr) || !initErr.Recorded || initErr.Cause == nil ||
-		errors.Is(initErr.Cause, ErrInternal) || errors.Is(initErr.Cause, ErrStoreTimeout) {
+	if !errors.As(err, &initErr) || !initErr.Recorded || initErr.Cause == nil {
 		return "", false, false
 	}
-	return sanitizeInitializationError(initErr.Cause.Error()), IsRetryableConnectionFailure(initErr.Cause), true
+	message, retryable = InitializationDiagnostic(initErr.Cause)
+	if message == "" {
+		return "", false, false
+	}
+	return message, retryable, true
 }

@@ -161,6 +161,30 @@ WHERE id = $1
 	assertPgConstraint(t, err, "23514", "model_call_contexts_effective_cost_valid")
 }
 
+func TestModelCallContextDatabaseGuardsRejectInconsistentInputSplit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "input_split_guard")
+	for _, split := range [][3]*int32{
+		{new(int32(4)), new(int32(7)), nil},
+		{new(int32(4)), new(int32(0)), new(int32(0))},
+	} {
+		_, err := fixture.Store.pool.Exec(ctx, `
+UPDATE model_call_contexts
+SET state = 'succeeded',
+    api_format = 'openai-chat-completions',
+    api_variant = 'openrouter',
+    input_tokens_total = 10,
+    uncached_input_tokens = $2,
+    cache_read_input_tokens = $3,
+    cache_write_input_tokens = $4,
+    completed_at = statement_timestamp()
+WHERE id = $1
+`, claim.Context.ID, split[0], split[1], split[2])
+		assertPgConstraint(t, err, "23514", "model_call_contexts_input_split")
+	}
+}
+
 func TestModelCallContextIdentityIndexesRejectDuplicateLogicalContexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

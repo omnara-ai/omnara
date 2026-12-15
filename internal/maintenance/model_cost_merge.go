@@ -8,11 +8,11 @@ import (
 )
 
 const (
-	modelCostMergeJob   = "merge_daily_model_costs"
+	modelCostMergeJob   = "merge_hourly_model_costs"
 	modelCostMergeBatch = 1000
 )
 
-func mergeDailyModelCosts(
+func mergeHourlyModelCosts(
 	log *slog.Logger,
 	merge func(context.Context, int32) (int64, error),
 	recorder *metrics.JobRecorder,
@@ -26,7 +26,7 @@ func mergeDailyModelCosts(
 		recorder.RecordItems(modelCostMergeJob, "merged", merged)
 		outcome := completedMaintenanceOutcome(ctx, err)
 		if outcome.err != nil {
-			log.Error("merge daily model costs", "error", outcome.err)
+			log.Error("merge hourly model costs", "error", outcome.err)
 		}
 		return maintenanceResult{worked: merged > 0, more: merged == modelCostMergeBatch, err: outcome.err}
 	}

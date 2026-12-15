@@ -619,10 +619,7 @@ func validateTenantModelOnClusterProvider(
 		return nil
 	}
 	if reachesSharedOpenRouterPool(providerModelSlug) {
-		return fmt.Errorf(
-			"provider_model_slug %q is not allowed on a cluster-managed provider: %w",
-			providerModelSlug, storeerr.ErrInvalidModelProviderConfig,
-		)
+		return sharedOpenRouterSlugError("provider_model_slug", providerModelSlug)
 	}
 	var options map[string]json.RawMessage
 	if err := json.Unmarshal(storeutil.NormalizeJSON(apiVariantOptions), &options); err != nil {
@@ -650,13 +647,15 @@ func validateTenantModelOnClusterProvider(
 	}
 	for _, fallback := range fallbacks {
 		if reachesSharedOpenRouterPool(fallback) {
-			return fmt.Errorf(
-				"api_variant_options.models entry %q is not allowed on a cluster-managed provider: %w",
-				fallback, storeerr.ErrInvalidModelProviderConfig,
-			)
+			return sharedOpenRouterSlugError("api_variant_options.models entry", fallback)
 		}
 	}
 	return nil
+}
+
+func sharedOpenRouterSlugError(field, slug string) error {
+	return fmt.Errorf("%w: %s %q requires an OpenRouter provider with your own API key",
+		storeerr.ErrInvalidModelProviderConfig, field, slug)
 }
 
 func reachesSharedOpenRouterPool(modelID string) bool {

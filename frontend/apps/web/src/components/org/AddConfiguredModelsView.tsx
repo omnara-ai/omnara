@@ -15,6 +15,16 @@ import { useConfiguredModelSubmission } from './useConfiguredModelSubmission'
 import { useModelPickerKeyboard } from './useModelPickerKeyboard'
 import { useModelPickerOptions } from './useModelPickerOptions'
 
+function useProviderSelection(providers: ModelProviderConfig[], defaultProviderId?: string) {
+  const [selected, setSelected] = useState<ModelProviderConfig>()
+  const providerId = selected?.id ?? defaultProviderId ?? providers[0]?.id ?? ''
+  const listed = providers.find((candidate) => candidate.id === providerId)
+  if (!selected && listed) setSelected(listed)
+  const provider = listed ?? selected
+  const options = selected && !listed ? [selected, ...providers] : providers
+  return { provider, providerId, options, setSelected }
+}
+
 /**
  * Pick models from a provider's catalog (or by slug), adjust each one's name and
  * token limits, and create them together, optionally sharing them with projects.
@@ -42,15 +52,18 @@ export function AddConfiguredModelsView({
   inline?: boolean
 }) {
   const submission = useConfiguredModelSubmission(orgId, onDone, defaultProjectIds)
-  const [providerId, setProviderId] = useState(defaultProviderId ?? providers[0]?.id ?? '')
+  const { provider, providerId, options, setSelected } = useProviderSelection(
+    providers,
+    defaultProviderId,
+  )
   const [search, setSearch] = useState('')
   const [drafts, setDrafts] = useState<ConfiguredModelDraft[]>([])
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const provider = providers.find((candidate) => candidate.id === providerId)
   const {
     catalog,
     catalogError,
     customSlug,
+    restricted,
     canAddCustom,
     availableModels,
     addedModels,
@@ -59,7 +72,7 @@ export function AddConfiguredModelsView({
     empty,
   } = useModelPickerOptions({
     orgId,
-    providerId,
+    provider,
     drafts,
     search,
   })
@@ -84,7 +97,9 @@ export function AddConfiguredModelsView({
   const ready = drafts.length > 0 && drafts.every((draft) => !draftError(draft))
 
   function switchProvider(nextProviderId: string) {
-    setProviderId(nextProviderId)
+    const next = providers.find((candidate) => candidate.id === nextProviderId)
+    if (!next || next.id === providerId) return
+    setSelected(next)
     setDrafts([])
     setExpandedId(null)
     submission.clearError()
@@ -103,6 +118,7 @@ export function AddConfiguredModelsView({
       setSearch((current) => (key === 'Backspace' ? current.slice(0, -1) : current + key))
     },
     onSearchEnter: () => {
+      if (!provider || restricted) return
       // An exact slug wins over others it is a prefix of, like gpt-5 over gpt-5-mini.
       const matches = [...availableModels, ...addedModels]
       const [onlyMatch, ...others] = matches
@@ -153,7 +169,7 @@ export function AddConfiguredModelsView({
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- a keyboard shortcut scope; every control inside stays individually focusable
     <div className="contents" onKeyDown={onViewKeyDown}>
       <ConfiguredModelPickerHeader
-        providers={providers}
+        providers={options}
         providerId={providerId}
         onProviderChange={switchProvider}
         search={search}
@@ -177,6 +193,7 @@ export function AddConfiguredModelsView({
         availableModels={availableModels}
         addedModels={addedModels}
         customSlug={customSlug}
+        restricted={restricted}
         canAddCustom={canAddCustom}
         disabled={locked}
         onToggleExpanded={(id) => {

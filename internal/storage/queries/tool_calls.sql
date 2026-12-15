@@ -70,7 +70,7 @@ WHERE call.project_id = sqlc.arg(project_id)
   AND call.id = sqlc.arg(id);
 
 -- name: GetToolCallStatus :one
-SELECT type, state
+SELECT type, state, caller
 FROM tool_calls
 WHERE project_id = sqlc.arg(project_id)
   AND agent_id = sqlc.arg(agent_id)

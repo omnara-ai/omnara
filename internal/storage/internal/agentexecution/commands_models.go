@@ -267,7 +267,11 @@ func (h *Handle) admissionDenial(
 	if !revision.Budgeted || (revision.Pricing != nil && revision.Pricing.Free()) {
 		return "", "", nil
 	}
-	if !modelPriced(h.unit.cell.costEstimator, revision) {
+	if !modelprice.CanPrice(h.unit.cell.costEstimator, revision.Pricing, modelprice.Input{
+		BaseURL:         revision.BaseUrl,
+		APIVariant:      modelprotocol.APIVariant(revision.ApiVariant),
+		ConfiguredModel: revision.ProviderModelSlug,
+	}) {
 		return storeerr.BudgetModelUnpricedCode, storeerr.BudgetModelUnpricedMessage, nil
 	}
 	reached, err := q.ExecutionBudgetReached(ctx, h.unit.DB(), executiondb.ExecutionBudgetReachedParams{
@@ -281,17 +285,6 @@ func (h *Handle) admissionDenial(
 		return "", "", err
 	}
 	return storeerr.BudgetReachedCode, storeerr.BudgetReachedMessage(reached.Scope, reached.Interval), nil
-}
-
-func modelPriced(estimator modelprice.Estimator, revision executiondb.ExecutionModelRevisionRow) bool {
-	if revision.Pricing != nil || revision.ApiVariant == string(modelprotocol.APIVariantOpenRouter) {
-		return true
-	}
-	return estimator != nil && estimator.Prices(modelprice.Input{
-		BaseURL:         revision.BaseUrl,
-		APIVariant:      modelprotocol.APIVariant(revision.ApiVariant),
-		ConfiguredModel: revision.ProviderModelSlug,
-	})
 }
 
 type PrepareNormalInput struct {

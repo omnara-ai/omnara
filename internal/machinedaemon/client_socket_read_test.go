@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
@@ -328,33 +329,32 @@ func TestDirectReadWaitReturnsWhenProcessBecomesTerminal(t *testing.T) {
 }
 
 func TestDirectReadWaitReturnsEmptyAtItsDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client, transport, machine := newDirectReadTestTransport(t)
-	defer client.closeState()
-	defer transport.stopAndWait(func() {})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		client, transport, machine := newDirectReadTestTransport(t)
+		defer client.closeState()
+		defer transport.stopAndWait(cancel)
 
-	const (
-		processID            = "prc_wait_deadline"
-		supervisorInstanceID = "supervisor-instance-wait_deadline"
-	)
-	path, err := machine.OutputBufferPath(processID)
-	require.NoError(t, err)
-	require.NoError(t, writeProcessOutputFile(path, nil, 0))
-	store, err := client.stateStore(ctx)
-	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
-		ProcessID:            processID,
-		SupervisorInstanceID: supervisorInstanceID,
-		SupervisorToken:      "supervisor-token-wait_deadline",
-	}))
-	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
-	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
+		const (
+			processID            = "prc_wait_deadline"
+			supervisorInstanceID = "supervisor-instance-wait_deadline"
+		)
+		path, err := machine.OutputBufferPath(processID)
+		require.NoError(t, err)
+		require.NoError(t, writeProcessOutputFile(path, nil, 0))
+		store, err := client.stateStore(ctx)
+		require.NoError(t, err)
+		require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+			ProcessID:            processID,
+			SupervisorInstanceID: supervisorInstanceID,
+			SupervisorToken:      "supervisor-token-wait_deadline",
+		}))
+		require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
+		require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 
-	readDone := make(chan error, 1)
-	started := time.Now()
-	go func() {
-		readDone <- transport.runAcceptedRead(ctx, pendingAction{
+		started := time.Now()
+		event := runDirectReadAndAcknowledge(t, ctx, transport, pendingAction{
 			processID:    processID,
 			processState: "running",
 			action: ProcessAction{
@@ -364,30 +364,12 @@ func TestDirectReadWaitReturnsEmptyAtItsDeadline(t *testing.T) {
 				Payload:    json.RawMessage(`{"wait_ms":150}`),
 			},
 		})
-	}()
-	select {
-	case message := <-transport.send:
-		t.Fatalf("deadline read returned immediately: %+v", message)
-	case <-time.After(75 * time.Millisecond):
-	}
-	message := waitForDirectReadReport(t, ctx, transport)
-	if time.Since(started) < 125*time.Millisecond {
-		t.Fatal("deadline read returned before its wait window")
-	}
-	var observed struct {
-		Output string `json:"output"`
-		Done   bool   `json:"done"`
-	}
-	require.NoError(t, json.Unmarshal(message.Event.Result, &observed))
-	require.Empty(t, observed.Output, "deadline observation = %+v", observed)
-	require.False(t, observed.Done, "deadline observation = %+v", observed)
-	ackDirectReadReport(transport, message)
-	select {
-	case err := <-readDone:
-		require.NoError(t, err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+		require.Equal(t, 150*time.Millisecond, time.Since(started))
+		require.Equal(t, daemonprotocol.EventProcessActionApplied, event.Type)
+		var observed processaction.ReadObservation
+		require.NoError(t, json.Unmarshal(event.Result, &observed))
+		require.Equal(t, processaction.ReadObservation{ProcessID: processID}, observed)
+	})
 }
 
 func TestDirectReadReportsMissingRetainedOutput(t *testing.T) {

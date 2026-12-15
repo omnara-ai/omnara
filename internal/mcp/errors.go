@@ -218,9 +218,20 @@ func isRetryableHTTPStatus(status int) bool {
 	}
 }
 
+type recordedInitializationError struct {
+	message   string
+	retryable bool
+}
+
+func (e *recordedInitializationError) Error() string { return e.message }
+
 func IsRetryableConnectionFailure(cause error) bool {
 	if cause == nil {
 		return false
+	}
+	var recorded *recordedInitializationError
+	if errors.As(cause, &recorded) {
+		return recorded.retryable
 	}
 	if errors.Is(cause, context.Canceled) ||
 		errors.Is(cause, ssrf.ErrBlockedAddress) ||
