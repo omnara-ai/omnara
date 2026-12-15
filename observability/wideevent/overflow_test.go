@@ -18,7 +18,6 @@ func TestJSONHandlerFieldLimit(t *testing.T) {
 		t.Run(fmt.Sprint(total), func(t *testing.T) {
 			var buf bytes.Buffer
 			logger := slog.New(NewJSONHandler(&buf, nil)).With("agent.id", "agent")
-			// Count time, level, message and the attribute added by With.
 			attrs := make([]slog.Attr, total-4)
 			for i := range attrs {
 				attrs[i] = slog.Int(fmt.Sprintf("field%03d", len(attrs)-1-i), i)
@@ -34,7 +33,6 @@ func TestJSONHandlerFieldLimit(t *testing.T) {
 				return
 			}
 			require.Equal(t, float64(3), record["event.overflow_count"])
-			// Selection is stable by name even when the logger receives fields in reverse order.
 			require.Equal(t, float64(3), record["field193"])
 			require.Equal(t, `{"field194":2,"field195":1,"field196":0}`, record["event.overflow"])
 		})
@@ -91,7 +89,6 @@ func TestFieldLimitPreservesIdentityAndTraceDetails(t *testing.T) {
 func TestFieldLimitCountsNestedValuesAndPreservesGroups(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(NewJSONHandler(&buf, nil))
-	// A three-field header and 197 nested leaves fit exactly.
 	logger.InfoContext(t.Context(), "fits", slog.Group("data", "items", make([]int, 196), "ok", true))
 	require.NotContains(t, oneRecord(t, &buf), "event.overflow")
 

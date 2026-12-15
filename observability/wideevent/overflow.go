@@ -16,18 +16,15 @@ const (
 	overflowCountKey = "event.overflow_count"
 )
 
-// slog.JSONHandler writes one complete, scrubbed JSON event per Write. Counting
-// here includes built-in fields, logger.With attributes and nested groups.
+// slog.JSONHandler sends one complete, scrubbed event per Write.
 type fieldLimitWriter struct{ dst io.Writer }
 
 func (w fieldLimitWriter) Write(line []byte) (int, error) {
-	// Most lines can be ruled out without inspecting string escapes or decoding JSON.
 	if bytes.Count(line, []byte(",")) < maxLogFields || fieldCount(line) <= maxLogFields {
 		return w.dst.Write(line)
 	}
 	limited, err := packOverflow(line)
 	if err != nil {
-		// Preserve the original log if an unexpected encoding cannot be repacked.
 		return w.dst.Write(line)
 	}
 	n, err := w.dst.Write(limited)
@@ -40,15 +37,14 @@ func (w fieldLimitWriter) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
-// In valid JSON each comma outside a string adds one leaf, at any depth.
-// Empty containers count as one field. JSON-encoded strings stay opaque.
+// Each comma outside a JSON string adds one leaf. Empty containers count as one.
 func fieldCount(value []byte) int {
 	count := 1
 	inString := false
 	for i := 0; i < len(value); i++ {
 		switch value[i] {
 		case '\\':
-			i++ // skip the escaped character
+			i++
 		case '"':
 			inString = !inString
 		case ',':
@@ -69,7 +65,6 @@ func packOverflow(line []byte) ([]byte, error) {
 		return cmp.Or(cmp.Compare(fieldPriority(a), fieldPriority(b)), strings.Compare(a, b))
 	})
 
-	// Keep each object or array intact so its shape survives a round trip.
 	remaining := maxLogFields - 2
 	kept := make(map[string]any, maxLogFields)
 	overflow := make(map[string]json.RawMessage)

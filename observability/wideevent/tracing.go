@@ -72,7 +72,6 @@ type traceStats struct {
 	maxDuration time.Duration
 }
 
-// add reports whether this is the first or longest call, before rounding to milliseconds.
 func (s *traceStats) add(duration time.Duration, failed bool) bool {
 	s.count++
 	if failed {
@@ -165,11 +164,9 @@ type httpRequestDetail struct {
 	Error       string `json:"error,omitempty"`
 }
 
-// Scrub individual values before encoding. A named string keeps scrubAttr from
-// running its free-text replacements over JSON syntax a second time.
+// The named type prevents scrubAttr from rewriting already-scrubbed JSON.
 type traceDetailsJSON string
 
-// Encode each array as a string so its entries share one CloudWatch field.
 func addTraceDetails(out Fields, key string, details any) {
 	if encoded, err := json.Marshal(details); err == nil {
 		out[key] = traceDetailsJSON(encoded)
