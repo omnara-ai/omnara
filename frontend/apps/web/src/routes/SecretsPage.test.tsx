@@ -13,14 +13,16 @@ import {
 import { act, Suspense } from 'react'
 import { expect, it } from 'vitest'
 
+import { SecretsSection } from '@/components/overview/SecretsSection'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { SecretsPage } from '@/routes/SecretsPage'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
-import { waitForUI } from '@/test/secret-editor'
+import { button, enter, field, waitForUI } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
+const otherOrgId = `org_${'b'.repeat(26)}`
 const timestamp = '2026-08-03T00:00:00Z'
 
 function makeProject(
@@ -56,7 +58,8 @@ const dom = setupTestRoot()
 interface RenderOptions {
   role?: CurrentUserOrg['role']
   projects?: VisibleProject[]
-  respondProjects?: (request: { url: URL }) => Response
+  respondCreate?: () => Promise<Response>
+  respondProjects?: (request: { url: URL }) => Response | Promise<Response>
 }
 
 async function renderSecretsPage(initialEntry: string, options: RenderOptions = {}) {
@@ -64,9 +67,23 @@ async function renderSecretsPage(initialEntry: string, options: RenderOptions = 
   const api = fakeApi([
     {
       method: 'GET',
-      path: `/api/v1/orgs/${orgId}/secrets`,
+      path: `/api/v1/orgs/${otherOrgId}/projects`,
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
+    {
+      method: 'POST',
+      path: `/api/v1/orgs/${orgId}/secrets`,
+      respond:
+        options.respondCreate ??
+        (() => {
+          throw new Error('Unexpected create')
+        }),
+    },
+    ...[orgId, otherOrgId].map((id) => ({
+      method: 'GET',
+      path: `/api/v1/orgs/${id}/secrets`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    })),
     {
       method: 'GET',
       path: `/api/v1/orgs/${orgId}/projects`,
@@ -80,46 +97,50 @@ async function renderSecretsPage(initialEntry: string, options: RenderOptions = 
   })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rootRoute = createRootRoute()
+  const projectRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$projectId/secrets',
+    component: function ProjectSecrets() {
+      const { projectId } = projectRoute.useParams()
+      return <SecretsSection owner={{ kind: 'project', project_id: projectId }} canManage />
+    },
+  })
   const router = createRouter({
     routeTree: rootRoute.addChildren([
       createRoute({
         getParentRoute: () => rootRoute,
         path: '/secrets',
-        component: () => (
-          <ActiveOrgContext
-            value={{
-              orgs: [],
-              activeOrg: { id: orgId, name: 'Acme', role, created_at: timestamp },
-              setActiveOrgId: () => undefined,
-            }}
-          >
-            <SecretsPage />
-          </ActiveOrgContext>
-        ),
+        component: SecretsPage,
       }),
-      createRoute({
-        getParentRoute: () => rootRoute,
-        path: '/projects/$projectId/secrets',
-        component: () => <div>Project secrets route</div>,
-      }),
+      projectRoute,
     ]),
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
   })
 
-  await act(async () => {
-    dom.root.render(
-      <OmnaraClientProvider client={client}>
-        <QueryClientProvider client={queryClient}>
-          <Suspense fallback={null}>
-            <RouterProvider router={router} />
-          </Suspense>
-        </QueryClientProvider>
-      </OmnaraClientProvider>,
-    )
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-
-  return { router, queryClient }
+  async function renderOrg(id: string) {
+    await act(async () => {
+      dom.root.render(
+        <OmnaraClientProvider client={client}>
+          <QueryClientProvider client={queryClient}>
+            <ActiveOrgContext
+              value={{
+                orgs: [],
+                activeOrg: { id, name: 'Acme', role, created_at: timestamp },
+                setActiveOrgId: () => undefined,
+              }}
+            >
+              <Suspense fallback={null}>
+                <RouterProvider router={router} />
+              </Suspense>
+            </ActiveOrgContext>
+          </QueryClientProvider>
+        </OmnaraClientProvider>,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  await renderOrg(orgId)
+  return { router, queryClient, renderOrg }
 }
 
 function findButton(label: string) {
@@ -439,29 +460,177 @@ it('shows an error and retries when the initial project fetch fails', async () =
   queryClient.clear()
 })
 
-it('shows New secret only for manageable owner tabs and opens the create dialog', async () => {
-  const { queryClient } = await renderSecretsPage('/secrets', { role: 'member' })
+it.each(['page-2', null])(
+  'retries a failed refresh from page one with next cursor %s',
+  async (cursor) => {
+    const cursors: (string | null)[] = []
+    let failRefresh!: (response: Response) => void
+    const refresh = new Promise<Response>((resolve) => {
+      failRefresh = resolve
+    })
+    const { queryClient } = await renderSecretsPage('/secrets?owner=project', {
+      respondProjects: ({ url }) => {
+        cursors.push(url.searchParams.get('cursor'))
+        if (cursors.length === 1) return jsonResponse({ data: [viewerOnly], next_cursor: cursor })
+        if (cursors.length === 2) return refresh
+        return jsonResponse({
+          data: [makeProject(viewerOnly.id, viewerOnly.name)],
+          next_cursor: null,
+        })
+      },
+    })
+    await waitForUI(() => {
+      expect(dom.container.textContent).toContain(cursor ? 'Load more projects' : 'permission')
+    })
+    act(() => {
+      void queryClient.refetchQueries()
+    })
+    if (cursor)
+      await waitForUI(() => {
+        expect(button('Loading…').disabled).toBe(true)
+      })
+    failRefresh(jsonResponse({ code: 'unavailable', error: 'Try again' }, 503))
+    await waitForUI(() => {
+      expect(dom.container.textContent).toContain('Couldn’t load projects.')
+    })
+    act(() => {
+      button('Retry').click()
+    })
+    await waitForUI(() => {
+      expect(dom.container.textContent).toContain('Open Viewer Project')
+    })
+    expect(cursors).toEqual([null, null, null])
+    queryClient.clear()
+  },
+)
 
+async function openSecretDialog() {
   await waitForUI(() => {
     expect(findButton('New secret')).toBeDefined()
   })
-
-  await act(async () => {
-    findButton('New secret')?.click()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  act(() => {
+    button('New secret').click()
   })
-
   await waitForUI(() => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   })
+}
 
-  await act(async () => {
-    const cancel = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-      (btn) => btn.textContent.trim() === 'Cancel',
-    )
-    cancel?.click()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+async function closeSecretDialog() {
+  act(() => {
+    button('Close').click()
   })
+  await waitForUI(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+}
+
+it.each(['open', 'closed'])(
+  'discards the %s draft when the active organization changes',
+  async (state) => {
+    const { queryClient, renderOrg } = await renderSecretsPage('/secrets?owner=organization')
+    await openSecretDialog()
+    await enter('Value', 'draft-value')
+    if (state === 'closed') await closeSecretDialog()
+    await renderOrg(otherOrgId)
+    await waitForUI(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+    })
+    await openSecretDialog()
+    expect(field('Value').value).toBe('')
+    await closeSecretDialog()
+    queryClient.clear()
+  },
+)
+
+it('discards the project draft when switching projects within the same org', async () => {
+  const { router, queryClient } = await renderSecretsPage(`/projects/${alpha.id}/secrets`)
+  await openSecretDialog()
+  await enter('Value', 'draft-value')
+  await act(async () => {
+    await router.navigate({ href: `/projects/${beta.id}/secrets` })
+  })
+  await waitForUI(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+  await openSecretDialog()
+  expect(field('Value').value).toBe('')
+  await closeSecretDialog()
+  queryClient.clear()
+})
+
+it('keeps the new dialog open when a submission from another tab finishes', async () => {
+  let finishCreate!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => {
+    finishCreate = resolve
+  })
+  const { router, queryClient } = await renderSecretsPage('/secrets?owner=organization', {
+    respondCreate: () => pending,
+  })
+  await openSecretDialog()
+  await enter('Name', 'token')
+  await enter('Value', 'draft-value')
+  act(() => {
+    button('Create secret').click()
+  })
+  await waitForUI(() => {
+    expect(queryClient.isMutating()).toBe(1)
+  })
+  await act(async () => {
+    await router.navigate({ href: '/secrets' })
+  })
+  await openSecretDialog()
+  await enter('Name', 'personal')
+  finishCreate(
+    jsonResponse({
+      id: fakeId('sec'),
+      org_id: orgId,
+      name: 'token',
+      management_kind: 'tenant',
+      owner: { kind: 'org' },
+      kind: 'generic',
+      metadata: {},
+      payload_keys: ['value'],
+      current_version_number: 1,
+      created_at: timestamp,
+      updated_at: timestamp,
+    }),
+  )
+  await waitForUI(() => {
+    expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe('success')
+  })
+  expect(field('Name').value).toBe('personal')
+  await closeSecretDialog()
+  queryClient.clear()
+})
+
+it('does not reopen the organization dialog after Back and Forward', async () => {
+  const { router, queryClient } = await renderSecretsPage('/secrets')
+  await act(async () => {
+    await router.navigate({ href: '/secrets?owner=organization' })
+  })
+  await openSecretDialog()
+  act(() => {
+    router.history.back()
+  })
+  await waitForUI(() => {
+    expect(findTab('User')?.getAttribute('data-state')).toBe('active')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+  act(() => {
+    router.history.forward()
+  })
+  await waitForUI(() => {
+    expect(findTab('Organization')?.getAttribute('data-state')).toBe('active')
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+  queryClient.clear()
+})
+
+it('shows New secret only for manageable owner tabs and opens the create dialog', async () => {
+  const { queryClient } = await renderSecretsPage('/secrets', { role: 'member' })
+  await openSecretDialog()
+  await closeSecretDialog()
 
   const orgTab = findTab('Organization')
   if (!orgTab) throw new Error('Missing Organization tab')

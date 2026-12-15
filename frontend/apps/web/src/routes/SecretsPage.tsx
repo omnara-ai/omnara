@@ -51,7 +51,7 @@ function ProjectSecretsEmpty({
   hasVisibleProjects,
   canCreateProject,
   hasNextPage,
-  isFetchingNextPage,
+  isFetching,
   nextPageFailed,
   onLoadMore,
 }: {
@@ -59,7 +59,7 @@ function ProjectSecretsEmpty({
   hasVisibleProjects: boolean
   canCreateProject: boolean
   hasNextPage: boolean
-  isFetchingNextPage: boolean
+  isFetching: boolean
   nextPageFailed: boolean
   onLoadMore: () => void
 }) {
@@ -74,8 +74,8 @@ function ProjectSecretsEmpty({
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button size="sm" variant="outline" disabled={isFetchingNextPage} onClick={onLoadMore}>
-            {isFetchingNextPage ? 'Loading…' : nextPageFailed ? 'Retry' : 'Load more projects'}
+          <Button size="sm" variant="outline" disabled={isFetching} onClick={onLoadMore}>
+            {isFetching ? 'Loading…' : nextPageFailed ? 'Retry' : 'Load more projects'}
           </Button>
         </EmptyContent>
       </Empty>
@@ -101,17 +101,17 @@ function ProjectSecretsEmpty({
 function ProjectSecretsPicker({
   projects,
   hasNextPage,
-  isFetchingNextPage,
+  isFetching,
   nextPageFailed,
   onLoadMore,
 }: {
   projects: VisibleProject[]
   hasNextPage: boolean
-  isFetchingNextPage: boolean
+  isFetching: boolean
   nextPageFailed: boolean
   onLoadMore: () => void
 }) {
-  const loadMoreLabel = isFetchingNextPage
+  const loadMoreLabel = isFetching
     ? 'Loading…'
     : nextPageFailed
       ? 'Retry loading more'
@@ -151,7 +151,7 @@ function ProjectSecretsPicker({
                   </p>
                 )}
                 <DropdownMenuItem
-                  disabled={isFetchingNextPage}
+                  disabled={isFetching}
                   onSelect={(event) => {
                     event.preventDefault()
                     onLoadMore()
@@ -166,8 +166,8 @@ function ProjectSecretsPicker({
         {nextPageFailed && (
           <div className="text-muted-foreground flex items-center gap-2 text-xs">
             <span>Couldn&rsquo;t load more projects.</span>
-            <Button size="sm" variant="outline" disabled={isFetchingNextPage} onClick={onLoadMore}>
-              {isFetchingNextPage ? 'Loading…' : 'Retry'}
+            <Button size="sm" variant="outline" disabled={isFetching} onClick={onLoadMore}>
+              {isFetching ? 'Loading…' : 'Retry'}
             </Button>
           </div>
         )}
@@ -186,9 +186,14 @@ function ProjectSecretsTab({
   const projectsQuery = useVisibleProjectsList(orgId)
   const allProjects = useInfiniteQueryItems(projectsQuery)
   const projects = allProjects.filter((project) => project.access.can_manage)
-  const { hasNextPage, isError, isFetching, isFetchingNextPage, isFetchNextPageError, isPending } =
-    projectsQuery
-  const nextPageFailed = hasNextPage && (isFetchNextPageError || isError)
+  const {
+    hasNextPage,
+    isLoadingError,
+    isRefetchError,
+    isFetching,
+    isFetchNextPageError,
+    isPending,
+  } = projectsQuery
   const loadMore = () => {
     void projectsQuery.fetchNextPage()
   }
@@ -206,7 +211,7 @@ function ProjectSecretsTab({
     )
   }
 
-  if (isError && !projectsQuery.data) {
+  if (isLoadingError || isRefetchError) {
     return (
       <Empty className="rounded-xl border">
         <EmptyHeader>
@@ -235,8 +240,8 @@ function ProjectSecretsTab({
         hasVisibleProjects={allProjects.length > 0}
         canCreateProject={canCreateProject}
         hasNextPage={hasNextPage}
-        isFetchingNextPage={isFetchingNextPage}
-        nextPageFailed={nextPageFailed}
+        isFetching={isFetching}
+        nextPageFailed={isFetchNextPageError}
         onLoadMore={loadMore}
       />
     )
@@ -265,8 +270,8 @@ function ProjectSecretsTab({
     <ProjectSecretsPicker
       projects={projects}
       hasNextPage={hasNextPage}
-      isFetchingNextPage={isFetchingNextPage}
-      nextPageFailed={nextPageFailed}
+      isFetching={isFetching}
+      nextPageFailed={isFetchNextPageError}
       onLoadMore={loadMore}
     />
   )
@@ -279,7 +284,6 @@ export function SecretsPage() {
     select: (location) => new URLSearchParams(location.searchStr).get('owner'),
   })
   const owner = parseSecretsOwnerTab(ownerParam)
-  const [createOpenFor, setCreateOpenFor] = useState<'user' | 'organization' | null>(null)
   const canCreateOrgSecret = canManageOrg(activeOrg.role)
   const createOwner: SecretOwnerScope | null =
     owner === 'user'
@@ -287,12 +291,13 @@ export function SecretsPage() {
       : owner === 'organization' && canCreateOrgSecret
         ? { kind: 'org' }
         : null
-  const createOpen = createOpenFor === owner && createOwner !== null
+  const scope = `${activeOrg.id}:${createOwner?.kind ?? 'none'}`
+  // Each opening has its own identity so a late submission can only close its own dialog.
+  const [session, setSession] = useState<{ scope: string } | null>(null)
+  if (session && session.scope !== scope) setSession(null)
 
-  const openCreateDialog = () => {
-    if (owner === 'user' || owner === 'organization') {
-      setCreateOpenFor(owner)
-    }
+  function openCreateDialog() {
+    setSession({ scope })
   }
 
   return (
@@ -328,12 +333,11 @@ export function SecretsPage() {
       </Tabs>
       {createOwner && (
         <CreateSecretDialog
-          key={createOwner.kind}
-          open={createOpen}
-          onOpenChange={(nextOpen) => {
-            setCreateOpenFor(
-              nextOpen && (owner === 'user' || owner === 'organization') ? owner : null,
-            )
+          key={scope}
+          open={session !== null}
+          onOpenChange={(open) => {
+            if (open) openCreateDialog()
+            else setSession((current) => (current === session ? null : current))
           }}
           orgId={activeOrg.id}
           owner={createOwner}

@@ -81,6 +81,7 @@ export function SecretsSection({
 
   return (
     <SecretsList
+      key={`${activeOrg.id}:${owner.kind === 'project' ? owner.project_id : owner.kind}`}
       owner={owner}
       canManage={canManage}
       actions={actions}
