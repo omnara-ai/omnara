@@ -63,6 +63,9 @@ func buildHistory[Data, Result any](
 	var result *Result
 	if err == nil && buildCtx.Err() == nil {
 		result, err = encode(buildCtx, data)
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

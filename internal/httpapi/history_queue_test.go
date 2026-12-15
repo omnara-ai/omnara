@@ -195,7 +195,18 @@ func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {
 	}
 	_, readErr := buildHistory(t.Context(), nil, fetch, encode)
 	require.Error(t, readErr)
-	_, encodeErr := encode(t.Context(), []executionstore.AgentEventReadRecord{{}})
+	var encodeErr error
+	synctest.Test(t, func(t *testing.T) {
+		malformed := func(context.Context) ([]executionstore.AgentEventReadRecord, error) {
+			return []executionstore.AgentEventReadRecord{{}}, nil
+		}
+		_, encodeErr = buildHistory(t.Context(), nil, malformed,
+			func(ctx context.Context, rows []executionstore.AgentEventReadRecord) (*streamBatch, error) {
+				batch, err := encode(ctx, rows)
+				<-ctx.Done()
+				return batch, err
+			})
+	})
 	require.Error(t, encodeErr)
 	for _, started := range []bool{false, true} {
 		w := httptest.NewRecorder()
