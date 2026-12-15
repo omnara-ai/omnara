@@ -12,8 +12,8 @@ import {
   type MachinePoolFormValues,
   machinePoolProviderLabel,
 } from './MachinePoolDialogState'
-import { changeMachinePoolProvider } from './machinePoolProviderChange'
 import { MachinePoolInputField } from './MachinePoolInputField'
+import { changeMachinePoolProvider } from './machinePoolProviderChange'
 import { machinePoolProviderDefinitions } from './machinePoolProviders'
 import { MachinePoolProviderSelect } from './MachinePoolProviderSelect'
 import {

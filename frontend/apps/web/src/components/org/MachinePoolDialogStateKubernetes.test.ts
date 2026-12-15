@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { machinePool } from '@/test/fixtures'
 
 import {
+  type MachinePoolFormSetValue,
   machinePoolCreateRequest,
   machinePoolFormAfterProviderChange,
   machinePoolFormDefaults,
@@ -95,18 +96,13 @@ describe('Kubernetes machine pools', () => {
   })
 
   it('resets namespace and runtime class through the provider-switch wiring', () => {
-    let namespace = 'unchanged'
-    let runtimeClass = 'unchanged'
-    changeMachinePoolProvider(
-      base,
-      (key, value) => {
-        if (key === 'providerNamespace' && typeof value === 'string') namespace = value
-        if (key === 'providerRuntimeClass' && typeof value === 'string') runtimeClass = value
-      },
-      'modal',
-    )
-    expect(namespace).toBe('')
-    expect(runtimeClass).toBe('')
+    const calls: Array<[string, unknown]> = []
+    const setValue: MachinePoolFormSetValue = (key, value) => {
+      calls.push([key, value])
+    }
+    changeMachinePoolProvider(base, setValue, 'modal')
+    expect(calls).toContainEqual(['providerNamespace', ''])
+    expect(calls).toContainEqual(['providerRuntimeClass', ''])
   })
 
   it('validates the namespace boundary and the runtime class boundary', () => {
