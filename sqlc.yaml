@@ -60,6 +60,12 @@ rules:
     message: "skill_revisions query must filter deleted_at (or annotate @sqlc-vet-disable skill-revisions-deleted-at)"
     rule: >-
       query.sql.matches(r'(?i)\b(from|join|update)\s+skill_revisions\b') && !query.sql.contains('deleted_at')
+  - name: machine-usage-queue
+    message: "machine exits and wakes must queue usage with machine_usage_periods"
+    rule: >-
+      query.sql.matches(r'(?i)\bupdate\s+machines\b')
+      && query.sql.matches(r'(?i)\b(active_ended_at\s*=|asleep_since\s*=\s*null\b)')
+      && !query.sql.contains('machine_usage_periods(')
 sql:
   - engine: "postgresql"
     schema: "migrations"
@@ -79,6 +85,7 @@ sql:
       - machines-deleted-at
       - skills-deleted-at
       - skill-revisions-deleted-at
+      - machine-usage-queue
     gen:
       go:
         package: "dbsqlc"

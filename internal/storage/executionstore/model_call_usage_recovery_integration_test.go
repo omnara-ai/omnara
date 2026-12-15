@@ -203,10 +203,11 @@ WHERE context.id = $1`, claim.Context.ID).Scan(&effectiveCost, &effectiveKind, &
 	require.NoError(t, err)
 	checkUsage := func() {
 		t.Helper()
-		records, err := execution.SumOrgModelUsage(ctx, executionstore.SumOrgModelUsageInput{
+		report, err := execution.SumOrgUsage(ctx, executionstore.SumOrgUsageInput{
 			OrgID: testOrgID, AllProjects: true,
 		})
 		require.NoError(t, err)
+		records := report.Models
 		require.Len(t, records, 1)
 		require.Equal(t, revision.ConfiguredModelID, records[0].ConfiguredModelID)
 		require.Equal(t, executionstore.ModelUsageTotals{

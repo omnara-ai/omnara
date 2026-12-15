@@ -99,9 +99,9 @@ func TestUsageBucketStartsRejectTooManyBuckets(t *testing.T) {
 	require.Len(t, starts, 2, "bucket starts")
 }
 
-func TestModelUsageSeriesFilterValidation(t *testing.T) {
+func TestUsageSeriesFilterValidation(t *testing.T) {
 	until := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
-	for name, filter := range map[string]ModelUsageSeriesFilter{
+	for name, filter := range map[string]UsageSeriesFilter{
 		"project without org":      {ProjectIDs: []uuid.UUID{uuid.New()}, Until: until},
 		"all projects without org": {AllProjects: true, Until: until},
 		"missing until":            {OrgID: uuid.New()},
@@ -110,9 +110,9 @@ func TestModelUsageSeriesFilterValidation(t *testing.T) {
 	} {
 		require.Error(t, filter.validate(), "%s: expected validation error", name)
 	}
-	require.NoError(t, (ModelUsageSeriesFilter{OrgID: uuid.New(), Until: until}).validate(), "valid filter")
+	require.NoError(t, (UsageSeriesFilter{OrgID: uuid.New(), Until: until}).validate(), "valid filter")
 	// A caller without memberships has no projects: an empty, valid scope.
-	require.NoError(t, (ModelUsageSeriesFilter{Until: until}).validate(), "empty scope")
+	require.NoError(t, (UsageSeriesFilter{Until: until}).validate(), "empty scope")
 }
 
 func TestUsageBucketStartsKeepHoursWholeAcrossDaylightSaving(t *testing.T) {

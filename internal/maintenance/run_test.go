@@ -300,8 +300,8 @@ func TestSamplingJobsReturnSampleFailureButNotShutdown(t *testing.T) {
 		"discord_runtime_demand": func(ctx context.Context, err error) maintenanceResult {
 			return recordDiscordRuntimeDemand(log, func(context.Context) (int64, error) { return 0, err }, nil)(ctx)
 		},
-		"model_cost_backlog": func(ctx context.Context, err error) maintenanceResult {
-			return recordModelCostBacklog(log, func(context.Context, int32) (int64, error) { return 0, err }, nil)(ctx)
+		"merge_backlog": func(ctx context.Context, err error) maintenanceResult {
+			return recordMergeBacklog(log, "test", func(context.Context, int32) (int64, error) { return 0, err }, nil)(ctx)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -340,9 +340,9 @@ func TestBacklogSamplersRecoverAndCancelSample(t *testing.T) {
 				return count(ctx), nil
 			})
 		}},
-		{"model_cost_backlog", func(t *testing.T, count func(context.Context) int64) (int64, error) {
-			return sampleModelCostBacklog(t.Context(), log, func(ctx context.Context, limit int32) (int64, error) {
-				require.Equal(t, int32(modelCostBacklogCeiling), limit, "limit")
+		{"merge_backlog", func(t *testing.T, count func(context.Context) int64) (int64, error) {
+			return sampleMergeBacklog(t.Context(), log, "test", func(ctx context.Context, limit int32) (int64, error) {
+				require.Equal(t, int32(mergeBacklogCeiling), limit, "limit")
 				return count(ctx), nil
 			})
 		}},

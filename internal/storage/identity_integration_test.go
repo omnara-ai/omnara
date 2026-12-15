@@ -1138,12 +1138,12 @@ func TestVisibleMachinesForUser(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `
 			INSERT INTO machines(
 				org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-				lifecycle_changed_at,
+				lifecycle_changed_at, active_started_at,
 				provider_resource_id, provider_provision_attempted_at,
 				cpu, memory_mb, cwd, env, secret_env, provider_options, metadata, created_at, updated_at
 			)
 			VALUES ($1, $2, 'pool', 'Pool Allocation', $3, 'active',
-				$4,
+				$4, $4,
 				'pool-allocation-resource', $4,
 				1, 1024, '', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, $4, $4)
 			RETURNING id
@@ -1339,12 +1339,25 @@ func TestVisibleMachinesForUser(t *testing.T) {
 	if len(projectMachines) != 2 || projectMachines[0].CanManage || projectMachines[1].CanManage {
 		t.Fatalf("unexpected project visible machines: %+v", projectMachines)
 	}
-	_, err = pool.Exec(ctx, `
-		UPDATE machines
-		SET lifecycle_state = 'provisioning', next_reconcile_after = $1, updated_at = $1
-		WHERE id = $2
-	`, now.Add(time.Minute), poolMachineID)
-	require.NoError(t, err, "mark project-granted machine non-active")
+	var provisioningMachineID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `
+		WITH machine AS (
+			INSERT INTO machines(
+				org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state, lifecycle_changed_at,
+				memory_mb, cwd, env, secret_env, provider_options, metadata, next_reconcile_after, provision_attempts,
+				created_at, updated_at
+			)
+			VALUES ($1, $2, 'pool', 'Pool Provisioning', $3, 'provisioning', $5, 1024, '', '{}'::jsonb, '{}'::jsonb,
+				'{}'::jsonb, '{}'::jsonb, $5, 1, $5, $5)
+			RETURNING org_id, id
+		)
+		INSERT INTO project_machine_grants(
+			org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id, metadata, created_at, updated_at
+		)
+		SELECT machine.org_id, $4, machine.id, 'pool', $6, '{}'::jsonb, $5, $5 FROM machine
+		RETURNING machine_id
+	`, testOrgID, machinePool.ID, machinePool.Provider, testProjectID, now, poolGrant.ID).Scan(&provisioningMachineID),
+		"insert non-active project-granted machine")
 	nonActiveProjectPage, err := store.Execution().ListProjectVisibleMachinesForPrincipal(
 		ctx,
 		executionstore.ListProjectVisibleMachinesForPrincipalInput{
@@ -1355,15 +1368,16 @@ func TestVisibleMachinesForUser(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "list project visible machines with non-active grant")
-	if len(nonActiveProjectPage.Machines) != 1 || nonActiveProjectPage.Machines[0].Machine.ID != grantedMachine.ID {
-		t.Fatalf("non-active granted machine should not be project-visible, got %+v", nonActiveProjectPage.Machines)
+	require.Len(t, nonActiveProjectPage.Machines, 2, "non-active granted machine should not be project-visible")
+	for _, machine := range nonActiveProjectPage.Machines {
+		require.NotEqual(t, provisioningMachineID, machine.Machine.ID,
+			"non-active granted machine should not be project-visible")
 	}
 	_, err = pool.Exec(ctx, `
-		UPDATE machines
-		SET lifecycle_state = 'active', next_reconcile_after = NULL, updated_at = $1
-		WHERE id = $2
-	`, now.Add(2*time.Minute), poolMachineID)
-	require.NoError(t, err, "restore project-granted machine active")
+		WITH grant_row AS (DELETE FROM project_machine_grants WHERE machine_id = $1)
+		DELETE FROM machines WHERE id = $1
+	`, provisioningMachineID)
+	require.NoError(t, err, "remove non-active project-granted machine")
 	projectBYOPage, err := store.Execution().ListProjectVisibleMachinesForPrincipal(
 		ctx,
 		executionstore.ListProjectVisibleMachinesForPrincipalInput{
@@ -2086,11 +2100,6 @@ func TestAuthUsageTimestampTouchesAreThrottled(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "create daemon token")
-	recordPoolMachineProvisioningResourceForTest(t, ctx, store, machineID, 1, "touch-machine-resource")
-	_, err = pool.Exec(ctx,
-		`UPDATE machines SET lifecycle_state = 'active', next_reconcile_after = NULL, updated_at = $1 WHERE id = $2`,
-		now.Add(time.Second), machineID)
-	require.NoError(t, err, "mark machine active")
 	_, err = store.Execution().AuthenticateMachineDaemonToken(ctx, providerProvisioning.DaemonToken.Token)
 	require.NoError(t, err, "authenticate unused daemon token")
 	var daemonLastUsed *time.Time
@@ -4552,29 +4561,29 @@ func TestMachineDaemonTokenRequiresEligibleMachineLifecycle(t *testing.T) {
 	})
 	require.NoError(t, err, "bootstrap provisioning machine daemon")
 	require.Equal(t, bootstrap.InstallationID, installationID, "bootstrap installation id")
-	_, err = pool.Exec(
-		ctx,
-		`UPDATE machines SET lifecycle_state = 'provision_failed', next_reconcile_after = $1, updated_at = $1 WHERE id = $2`,
-		now.Add(2*time.Second),
-		machineID,
-	)
+	_, err = pool.Exec(ctx, `
+		UPDATE machines
+		SET lifecycle_state = 'provision_failed', lifecycle_changed_at = statement_timestamp(),
+		    next_reconcile_after = statement_timestamp(), updated_at = statement_timestamp()
+		WHERE id = $1`, machineID)
 	require.NoError(t, err, "mark machine provision failed")
 	_, err = store.Execution().AuthenticateMachineDaemonToken(ctx, providerProvisioning.DaemonToken.Token)
 	require.NoError(t, err, "authenticate provision-failed machine daemon token")
-	_, err = pool.Exec(ctx,
-		`UPDATE machines SET lifecycle_state = 'active', next_reconcile_after = NULL, updated_at = $1 WHERE id = $2`,
-		now.Add(4*time.Second), machineID)
-	require.NoError(t, err, "mark machine active")
+	claim, claimed, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID, machineID)
+	require.NoError(t, err, "claim provisioning retry")
+	require.True(t, claimed)
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID, machineID,
+		claim.Machine.ProviderResourceID, "", claim.Machine.ProvisionAttempts), "complete provisioning retry")
 	_, err = store.Execution().AuthenticateMachineDaemonToken(ctx, providerProvisioning.DaemonToken.Token)
 	require.NoError(t, err, "authenticate active daemon token")
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE machines SET lifecycle_state = 'deleting', lifecycle_reason_code = 'test_cleanup', next_reconcile_after = $1, updated_at = $1 WHERE id = $2`,
-		now.Add(6*time.Second),
-		machineID,
-	); err != nil {
-		t.Fatalf("mark machine deleting: %v", err)
-	}
+	machine, err := store.Execution().GetMachine(ctx, testOrgID, machineID)
+	require.NoError(t, err)
+	_, marked, err := store.Execution().MarkPoolMachineDeleting(ctx, executionstore.MachineDeletingInput{
+		OrgID: testOrgID, MachineID: machineID, ExpectedLifecycleVersion: machine.LifecycleVersion,
+		LifecycleReasonCode: "test_cleanup", LifecycleReasonMessage: "test cleanup",
+	})
+	require.NoError(t, err, "mark machine deleting")
+	require.True(t, marked)
 	_, err = store.Execution().AuthenticateMachineDaemonToken(ctx, providerProvisioning.DaemonToken.Token)
 	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "inactive machine daemon auth error")
 }

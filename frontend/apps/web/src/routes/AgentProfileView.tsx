@@ -297,8 +297,8 @@ function ProfileUsageTab({
         }
         emptyMessage={
           !isDefaultUsageRange(range)
-            ? 'No model usage from this profile in this time range.'
-            : `No model usage from this profile in the last ${String(defaultUsageDays)} days. Launch an agent and send it a message to get started.`
+            ? 'No usage from this profile in this time range.'
+            : `No usage from this profile in the last ${String(defaultUsageDays)} days. Launch an agent and send it a message to get started.`
         }
         emptyAction={isDefaultUsageRange(range) && emptyAction}
       />
