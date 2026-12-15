@@ -66,10 +66,30 @@ type podSpec struct {
 	AutomountServiceAccountToken *bool               `json:"automountServiceAccountToken,omitempty"`
 	SecurityContext              *podSecurityContext `json:"securityContext,omitempty"`
 	Containers                   []containerSpec     `json:"containers,omitempty"`
+	InitContainers               []containerSpec     `json:"initContainers,omitempty"`
+	EphemeralContainers          []json.RawMessage   `json:"ephemeralContainers,omitempty"`
+	Volumes                      []json.RawMessage   `json:"volumes,omitempty"`
+	HostAliases                  []json.RawMessage   `json:"hostAliases,omitempty"`
+	Affinity                     json.RawMessage     `json:"affinity,omitempty"`
+	DNSConfig                    json.RawMessage     `json:"dnsConfig,omitempty"`
+	HostNetwork                  bool                `json:"hostNetwork,omitempty"`
+	HostPID                      bool                `json:"hostPID,omitempty"`
+	HostIPC                      bool                `json:"hostIPC,omitempty"`
+	ServiceAccountName           string              `json:"serviceAccountName,omitempty"`
+	SchedulerName                string              `json:"schedulerName,omitempty"`
+	DNSPolicy                    string              `json:"dnsPolicy,omitempty"`
+	PriorityClassName            string              `json:"priorityClassName,omitempty"`
+	TerminationGracePeriod       *int64              `json:"terminationGracePeriodSeconds,omitempty"`
+	EnableServiceLinks           *bool               `json:"enableServiceLinks,omitempty"`
 }
 
 type podSecurityContext struct {
-	SeccompProfile *seccompProfile `json:"seccompProfile,omitempty"`
+	SeccompProfile     *seccompProfile `json:"seccompProfile,omitempty"`
+	RunAsUser          *int64          `json:"runAsUser,omitempty"`
+	RunAsGroup         *int64          `json:"runAsGroup,omitempty"`
+	RunAsNonRoot       *bool           `json:"runAsNonRoot,omitempty"`
+	FSGroup            *int64          `json:"fsGroup,omitempty"`
+	SupplementalGroups []int64         `json:"supplementalGroups,omitempty"`
 }
 
 type seccompProfile struct {
@@ -83,6 +103,8 @@ type containerSpec struct {
 	EnvFrom         []envFromSource           `json:"envFrom,omitempty"`
 	Resources       resourceRequirements      `json:"resources,omitempty"`
 	SecurityContext *containerSecurityContext `json:"securityContext,omitempty"`
+	VolumeMounts    []json.RawMessage         `json:"volumeMounts,omitempty"`
+	Lifecycle       json.RawMessage           `json:"lifecycle,omitempty"`
 }
 
 type envFromSource struct {
@@ -100,11 +122,18 @@ type resourceRequirements struct {
 
 type linuxCapabilities struct {
 	Drop []string `json:"drop,omitempty"`
+	Add  []string `json:"add,omitempty"`
 }
 
 type containerSecurityContext struct {
-	Capabilities   *linuxCapabilities `json:"capabilities,omitempty"`
-	SeccompProfile *seccompProfile    `json:"seccompProfile,omitempty"`
+	Capabilities             *linuxCapabilities `json:"capabilities,omitempty"`
+	SeccompProfile           *seccompProfile    `json:"seccompProfile,omitempty"`
+	Privileged               *bool              `json:"privileged,omitempty"`
+	AllowPrivilegeEscalation *bool              `json:"allowPrivilegeEscalation,omitempty"`
+	RunAsUser                *int64             `json:"runAsUser,omitempty"`
+	RunAsGroup               *int64             `json:"runAsGroup,omitempty"`
+	RunAsNonRoot             *bool              `json:"runAsNonRoot,omitempty"`
+	ReadOnlyRootFilesystem   *bool              `json:"readOnlyRootFilesystem,omitempty"`
 }
 
 type podStatus struct {

@@ -3,6 +3,7 @@ package kubernetes
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -417,4 +418,112 @@ func decodeSecretValue(t *testing.T, value string) string {
 	decoded, err := base64.StdEncoding.DecodeString(value)
 	require.NoError(t, err)
 	return string(decoded)
+}
+
+func TestKubernetesPodAdoptionRejectsUnmodeledHardeningChanges(t *testing.T) {
+	p := newTestProvider(newFakeAPI())
+	labels := map[string]string{installationLabel: "inst_1", machineLabel: "mch_1"}
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+	desired := p.podObject("machine", labels, "machine-env", testImage, limits)
+	yes := true
+	zero := int64(0)
+
+	cases := []struct {
+		name   string
+		mutate func(*podObject)
+	}{
+		{"host network", func(pod *podObject) { pod.Spec.HostNetwork = true }},
+		{"host pid", func(pod *podObject) { pod.Spec.HostPID = true }},
+		{"host ipc", func(pod *podObject) { pod.Spec.HostIPC = true }},
+		{"init container", func(pod *podObject) {
+			pod.Spec.InitContainers = []containerSpec{{Name: "init", Image: "busybox"}}
+		}},
+		{"hostPath volume", func(pod *podObject) {
+			pod.Spec.Volumes = []json.RawMessage{json.RawMessage(`{"name":"host","hostPath":{"path":"/var/run"}}`)}
+		}},
+		{"service account", func(pod *podObject) { pod.Spec.ServiceAccountName = "privileged" }},
+		{"scheduler", func(pod *podObject) { pod.Spec.SchedulerName = "custom-scheduler" }},
+		{"dns policy", func(pod *podObject) { pod.Spec.DNSPolicy = "HostNetwork" }},
+		{"priority class", func(pod *podObject) { pod.Spec.PriorityClassName = "system-cluster-critical" }},
+		{"host aliases", func(pod *podObject) {
+			pod.Spec.HostAliases = []json.RawMessage{json.RawMessage(`{"ip":"10.0.0.1","hostnames":["evil"]}`)}
+		}},
+		{"affinity", func(pod *podObject) {
+			pod.Spec.Affinity = json.RawMessage(`{"nodeAffinity":{}}`)
+		}},
+		{"privileged container", func(pod *podObject) {
+			pod.Spec.Containers[0].SecurityContext.Privileged = &yes
+		}},
+		{"allow privilege escalation", func(pod *podObject) {
+			pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation = &yes
+		}},
+		{"added capability", func(pod *podObject) {
+			pod.Spec.Containers[0].SecurityContext.Capabilities.Add = []string{"SYS_ADMIN"}
+		}},
+		{"pod run as root", func(pod *podObject) { pod.Spec.SecurityContext.RunAsUser = &zero }},
+		{"volume mount", func(pod *podObject) {
+			pod.Spec.Containers[0].VolumeMounts = []json.RawMessage{
+				json.RawMessage(`{"name":"host","mountPath":"/var/run"}`),
+			}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actual := p.podObject("machine", labels, "machine-env", testImage, limits)
+			tc.mutate(&actual)
+			require.False(t, podMatchesSpec(actual, desired))
+		})
+	}
+}
+
+func TestKubernetesRunningPodAdoptionKeepsSecretData(t *testing.T) {
+	api := newFakeAPI()
+	p := newTestProvider(api)
+	name, labels, secretName := pendingPodWith(t, api, p, uuid.New(), uuid.New())
+	pod := api.pods[name]
+	pod.Status = podStatus{Phase: "Running"}
+	api.pods[name] = pod
+	secret := api.secrets[secretName]
+	secret.Data = encodeSecretData(map[string]string{"OMNARA_MACHINE_TOKEN": "old-token"})
+	api.secrets[secretName] = secret
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+
+	err := p.resumeExistingPod(
+		context.Background(),
+		name,
+		labels,
+		secretName,
+		map[string]string{"OMNARA_MACHINE_TOKEN": "new-token"},
+		limits,
+	)
+	require.NoError(t, err)
+	secret, found, err := api.InspectSecret(context.Background(), secretName)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "old-token", decodeSecretValue(t, secret.Data["OMNARA_MACHINE_TOKEN"]))
+}
+
+func TestKubernetesPendingPodAdoptionRefreshesSecret(t *testing.T) {
+	api := newFakeAPI()
+	p := newTestProvider(api)
+	name, labels, secretName := pendingPodWith(t, api, p, uuid.New(), uuid.New())
+	pod := api.pods[name]
+	pod.Status = podStatus{Phase: "Pending"}
+	api.pods[name] = pod
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+
+	err := p.resumeExistingPod(
+		context.Background(),
+		name,
+		labels,
+		secretName,
+		map[string]string{"OMNARA_MACHINE_TOKEN": "new-token"},
+		limits,
+	)
+	require.Error(t, err)
+	secret, found, err := api.InspectSecret(context.Background(), secretName)
+	require.True(t, found)
+	require.NoError(t, err)
+	require.Equal(t, "new-token", decodeSecretValue(t, secret.Data["OMNARA_MACHINE_TOKEN"]))
 }
