@@ -341,7 +341,7 @@ func ParentEffectKind(response modelenvelope.ResponseEnvelope) string {
 }
 
 func successfulInputFingerprint(response modelenvelope.ResponseEnvelope) string {
-	if normalizedUsage(response.Normalized.Usage).InputTokens <= 0 {
+	if normalizedUsage(response.Normalized.Usage).InputTokens.Count <= 0 {
 		return ""
 	}
 	return response.InputFingerprint

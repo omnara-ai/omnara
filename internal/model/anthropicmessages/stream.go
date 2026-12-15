@@ -486,20 +486,14 @@ func (a *anthropicStreamAccumulator) responseBody() (json.RawMessage, error) {
 }
 
 func mergeAnthropicUsage(into, delta usage) usage {
-	if delta.InputTokens > into.InputTokens {
-		into.InputTokens = delta.InputTokens
-	}
-	if delta.OutputTokens > into.OutputTokens {
-		into.OutputTokens = delta.OutputTokens
-	}
-	if delta.CacheCreationInputTokens > into.CacheCreationInputTokens {
-		into.CacheCreationInputTokens = delta.CacheCreationInputTokens
-	}
-	if delta.CacheReadInputTokens.Count > into.CacheReadInputTokens.Count {
-		into.CacheReadInputTokens.Count = delta.CacheReadInputTokens.Count
-	}
-	into.CacheReadInputTokens.Reported = into.CacheReadInputTokens.Reported || delta.CacheReadInputTokens.Reported
-	if delta.CacheCreation != nil {
+	into.InputTokens = mergeReportedCount(into.InputTokens, delta.InputTokens)
+	into.OutputTokens = mergeReportedCount(into.OutputTokens, delta.OutputTokens)
+	into.CacheCreationInputTokens = mergeReportedCount(into.CacheCreationInputTokens, delta.CacheCreationInputTokens)
+	into.CacheReadInputTokens = mergeReportedCount(into.CacheReadInputTokens, delta.CacheReadInputTokens)
+	into.OutputTokensDetails.ThinkingTokens = mergeReportedCount(
+		into.OutputTokensDetails.ThinkingTokens, delta.OutputTokensDetails.ThinkingTokens,
+	)
+	if delta.CacheCreation.Ephemeral1hInputTokens.Reported {
 		into.CacheCreation = delta.CacheCreation
 	}
 	if delta.Speed != "" {
@@ -510,6 +504,13 @@ func mergeAnthropicUsage(into, delta usage) usage {
 	}
 	if delta.ServiceTier != "" {
 		into.ServiceTier = delta.ServiceTier
+	}
+	return into
+}
+
+func mergeReportedCount(into, delta modelenvelope.ReportedCount) modelenvelope.ReportedCount {
+	if delta.Reported {
+		return delta
 	}
 	return into
 }

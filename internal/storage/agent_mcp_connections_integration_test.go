@@ -74,7 +74,7 @@ mcp:
 		t.Fatalf("wrong-project initialization changed=%t err=%v, want false/nil", changed, err)
 	}
 	_, err = store.Execution().MarkMCPConnectionFailed(ctx, wrongProjectID, launch.Agent.ID, conn.ID, conn.Generation,
-		"wrong project")
+		"wrong project", false)
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "wrong-project failure error")
 	if _, changed, err := store.Execution().MarkMCPConnectionExpired(ctx, wrongProjectID, launch.Agent.ID, conn.ID,
 		conn.Generation); err != nil || changed {
@@ -104,8 +104,9 @@ mcp:
 
 	failure := "upstream unavailable"
 	failed, err := store.Execution().MarkMCPConnectionFailed(ctx, testProjectID, launch.Agent.ID, conn.ID,
-		conn.Generation, failure)
+		conn.Generation, failure, true)
 	require.NoError(t, err)
+	require.True(t, failed.InitRetryable)
 	require.Equal(t, failure, failed.InitializeError)
 	assertInitializeError(&failure)
 	retrying, changed, err := store.Execution().BeginMCPConnectionInitialization(ctx, testProjectID, launch.Agent.ID,
@@ -113,6 +114,7 @@ mcp:
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Empty(t, retrying.InitializeError)
+	require.False(t, retrying.InitRetryable)
 	assertInitializeError(nil)
 
 	ready, err := store.Execution().MarkMCPConnectionReady(ctx, executionstore.MarkMCPConnectionReadyInput{
@@ -168,7 +170,7 @@ mcp:
 	})
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stale generation ready should conflict")
 	_, err = store.Execution().MarkMCPConnectionFailed(ctx, testProjectID, launch.Agent.ID, conn.ID, ready.Generation,
-		"stale failure")
+		"stale failure", false)
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stale generation failed should conflict")
 	current, found, err := store.Execution().GetMCPConnection(ctx, testProjectID, launch.Agent.ID, "docs")
 	require.NoError(t, err, "load current mcp connection")
@@ -202,7 +204,7 @@ mcp:
 	_, _, err = store.Execution().BeginMCPConnectionInitialization(ctx, testProjectID, launch.Agent.ID, conn.ID)
 	require.NoError(t, err)
 	_, err = store.Execution().MarkMCPConnectionFailed(ctx, testProjectID, launch.Agent.ID, conn.ID, expired.Generation,
-		failure)
+		failure, false)
 	require.NoError(t, err)
 	assertInitializeError(&failure)
 	servers := append([]agentconfig.RuntimeMCPServer(nil), launch.MCPServers...)
@@ -213,7 +215,7 @@ mcp:
 	require.Empty(t, updated[0].InitializeError)
 	assertInitializeError(nil)
 	_, err = store.Execution().MarkMCPConnectionFailed(ctx, testProjectID, launch.Agent.ID, conn.ID,
-		updated[0].Generation, "")
+		updated[0].Generation, "", false)
 	require.NoError(t, err)
 	assertInitializeError(nil)
 }

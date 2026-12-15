@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -26,8 +27,8 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 		toolResponse bool
 		usage        modelenvelope.Usage
 	}{
-		{"text_with_usage", false, modelenvelope.Usage{InputTokens: 120, UncachedInputTokens: 120, OutputTokens: 30}},
-		{"tool_with_usage", true, modelenvelope.Usage{InputTokens: 120, UncachedInputTokens: 120, OutputTokens: 30}},
+		{"text_with_usage", false, modeltest.UncachedUsage(120, 30)},
+		{"tool_with_usage", true, modeltest.UncachedUsage(120, 30)},
 		{"tool_without_usage", true, modelenvelope.Usage{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,15 +107,15 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 			}
 			record := loadRecord()
 			require.Equal(t, envelope.Normalized.Usage, record.Usage)
-			if tc.usage.InputTokens > 0 {
+			if tc.usage.InputTokens.Count > 0 {
 				require.Equal(t, envelope.InputFingerprint, record.InputFingerprint)
 			} else {
 				require.Empty(t, record.InputFingerprint)
 			}
 			replayed := envelope
 			replayed.InputFingerprint = strings.Repeat("b", 64)
-			replayed.Normalized.Usage.InputTokens += 7
-			replayed.Normalized.Usage.UncachedInputTokens += 7
+			replayed.Normalized.Usage.InputTokens.Count += 7
+			replayed.Normalized.Usage.UncachedInputTokens.Count += 7
 			original := envelope
 			envelope = replayed
 			replayEventID, replayToolIDs, err := complete()
@@ -155,7 +156,7 @@ func TestContextEventsExcludeFailedModelUsage(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "failed_usage_"+name)
-			usage := modelenvelope.Usage{InputTokens: 120, UncachedInputTokens: 120, OutputTokens: 30}
+			usage := modeltest.UncachedUsage(120, 30)
 			if compaction {
 				claim = admissionHandoff(t, ctx, fixture, claim, claim.Context.InputEventSequence).CompactionCall
 				err := fixture.Store.Execution().RecordTerminalCompactionFailure(ctx,

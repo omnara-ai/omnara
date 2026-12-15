@@ -71,6 +71,7 @@ type Config struct {
 	AllowInsecureDev                  bool
 	WorkerEventWebhookConcurrency     int
 	EventWebhookPerOrgConcurrency     int
+	DeferMCPSessions                  bool
 	WorkerCapacity                    int
 	WorkerClaimConcurrency            int
 	WorkerInboxCapacity               int
@@ -238,6 +239,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	deferMCPSessions, err := getenvBool("OMNARA_DEFER_MCP_SESSIONS", false)
+	if err != nil {
+		return Config{}, err
+	}
 	workerEventWebhookConcurrency, err := getenvInt("OMNARA_WORKER_EVENT_WEBHOOK_CONCURRENCY", 128)
 	if err != nil {
 		return Config{}, err
@@ -322,6 +327,7 @@ func Load() (Config, error) {
 		AllowInsecureDev:                  os.Getenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS") == "1",
 		WorkerEventWebhookConcurrency:     workerEventWebhookConcurrency,
 		EventWebhookPerOrgConcurrency:     eventWebhookPerOrgConcurrency,
+		DeferMCPSessions:                  deferMCPSessions,
 		WorkerCapacity:                    workerCapacity,
 		WorkerClaimConcurrency:            workerClaimConcurrency,
 		WorkerInboxCapacity:               workerInboxCapacity,

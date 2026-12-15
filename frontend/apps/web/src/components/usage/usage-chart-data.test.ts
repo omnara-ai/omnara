@@ -1,3 +1,4 @@
+import { TZDate } from '@date-fns/tz'
 import type { UsageTimeseries, UsageTotals } from '@omnara/sdk'
 import { describe, expect, it } from 'vitest'
 
@@ -14,6 +15,7 @@ import {
   usageMeasureValue,
   usageTicks,
 } from '@/components/usage/usage-chart-data'
+import { usageTimeZone } from '@/components/usage/usage-date-range'
 import { profileIcon, tintColor } from '@/lib/agent-icon'
 
 function totals(input: number, output: number, cost: string, calls: number): UsageTotals {
@@ -187,20 +189,27 @@ describe('usageChartData', () => {
       },
     }
     expect(usageChartData(free, 'cost').emptyMessage).toBe('10 calls cost $0')
-    expect(usageChartData(unreported, 'tokens').emptyMessage).toBe('No usage')
     const idle = { ...unreported, totals: totals(0, 0, '0', 0) }
     expect(usageChartData(idle, 'cost').emptyMessage).toBe('No usage')
+  })
+
+  it('distinguishes calls with zero tokens to plot from no calls', () => {
+    const empty = timeseries([])
+    empty.totals = totals(0, 0, '0', 1)
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No tokens to plot')
+    empty.totals = totals(0, 0, '0', 0)
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No usage')
   })
 })
 
 describe('bucket formatting', () => {
   it('labels months by month and weeks by their first day', () => {
-    const start = new Date(2026, 8, 1)
+    const start = new TZDate(2026, 8, 1, usageTimeZone)
     expect(formatBucketLabel(start, 'month')).toContain('2026')
     expect(formatBucketTitle(start, 'week')).toMatch(/^Week of /)
-    expect(usageBucketEnd(start, 'month')).toEqual(new Date(2026, 9, 1))
-    expect(usageBucketEnd(start, 'week')).toEqual(new Date(2026, 8, 8))
-    expect(usageBucketEnd(start, 'day')).toEqual(new Date(2026, 8, 2))
+    expect(usageBucketEnd(start, 'month')).toEqual(new TZDate(2026, 9, 1, usageTimeZone))
+    expect(usageBucketEnd(start, 'week')).toEqual(new TZDate(2026, 8, 8, usageTimeZone))
+    expect(usageBucketEnd(start, 'day')).toEqual(new TZDate(2026, 8, 2, usageTimeZone))
   })
 
   it('labels hours by time of day and ends them an hour later', () => {

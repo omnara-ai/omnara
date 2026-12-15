@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
@@ -262,7 +263,10 @@ func TestRunnerRetriesToolUsingCompactionResponseWithDatabaseSafeEvidence(t *tes
 		ID:                      "resp_tool_use",
 		ServedProviderModelSlug: "served-summary-model",
 		StopReason:              model.StopReasonToolUse,
-		Usage:                   model.Usage{InputTokens: 31, OutputTokens: 7},
+		Usage: model.Usage{
+			InputTokens:  modelenvelope.Reported(31),
+			OutputTokens: modelenvelope.Reported(7),
+		},
 		Content: []model.ResponsePart{{
 			Type:           model.ResponsePartTypeToolCall,
 			ProviderCallID: "call_1",
@@ -278,7 +282,7 @@ func TestRunnerRetriesToolUsingCompactionResponseWithDatabaseSafeEvidence(t *tes
 	require.Len(t, store.retryFailures, 1, "semantic result=%+v", result)
 	failure := store.retryFailures[0]
 	if failure.ErrorCode != "tool_use" || failure.ProviderResponseID != "resp_tool_use" ||
-		failure.Usage.InputTokens != 31 || failure.Usage.OutputTokens != 7 {
+		failure.Usage.InputTokens.Count != 31 || failure.Usage.OutputTokens.Count != 7 {
 		t.Fatalf("semantic response evidence was not retained: %+v", failure)
 	}
 }
@@ -590,8 +594,11 @@ func TestRunnerReplacesTruncatedSummaryWithStrictlySmallerSafeSource(t *testing.
 					ID:                      "resp_truncated",
 					ServedProviderModelSlug: "served-summary-model",
 					StopReason:              model.StopReasonMaxTokens,
-					Usage:                   model.Usage{InputTokens: 41, OutputTokens: 9},
-					Content:                 tc.content,
+					Usage: model.Usage{
+						InputTokens:  modelenvelope.Reported(41),
+						OutputTokens: modelenvelope.Reported(9),
+					},
+					Content: tc.content,
 				}},
 				{response: completeSummaryResponse("## Goal\nPreserve the first completed unit.\n\n## Next Steps\nContinue.")},
 			}}
@@ -608,8 +615,8 @@ func TestRunnerReplacesTruncatedSummaryWithStrictlySmallerSafeSource(t *testing.
 				store.replacements[0].ProviderResponseID != "resp_truncated" ||
 				store.replacements[0].APIFormat != client.APIFormat() ||
 				store.replacements[0].APIVariant != client.ModelAPIVariant() ||
-				store.replacements[0].Usage.InputTokens != 41 ||
-				store.replacements[0].Usage.OutputTokens != 9 {
+				store.replacements[0].Usage.InputTokens.Count != 41 ||
+				store.replacements[0].Usage.OutputTokens.Count != 9 {
 				t.Fatalf("replacement evidence = %+v", store.replacements[0])
 			}
 			if len(store.claims) != 2 || store.claims[1].Context.SourceEventSequenceEnd == nil ||
@@ -631,7 +638,10 @@ func TestRunnerBoundsErrorEvidenceBeforeReplacingCompactionSource(t *testing.T) 
 			response: model.Response{
 				ID:                      strings.Repeat("r", model.MaxProviderIdentityBytes+1),
 				ServedProviderModelSlug: "served-summary-model",
-				Usage:                   model.Usage{InputTokens: 23, OutputTokens: 7},
+				Usage: model.Usage{
+					InputTokens:  modelenvelope.Reported(23),
+					OutputTokens: modelenvelope.Reported(7),
+				},
 			},
 			err: model.ProviderError{
 				Kind: model.ErrorKindContextWindow, Code: "context_length_exceeded", Message: "source is too large",
@@ -743,7 +753,10 @@ func TestRunnerNeverPublishesSmallestTruncatedSummary(t *testing.T) {
 		}}
 		client := &summaryModel{results: []summaryResult{{response: model.Response{
 			ID: "resp_truncated", ProviderRequestID: "req_truncated", StopReason: model.StopReasonMaxTokens,
-			Content: content, Usage: model.Usage{InputTokens: 51, OutputTokens: 11},
+			Content: content, Usage: model.Usage{
+				InputTokens:  modelenvelope.Reported(51),
+				OutputTokens: modelenvelope.Reported(11),
+			},
 		}}}}
 		compactionInput := runInput(testPlan(1, 1, 2))
 		result, err := testRunner(store, client).
@@ -755,7 +768,10 @@ func TestRunnerNeverPublishesSmallestTruncatedSummary(t *testing.T) {
 		require.Empty(t, store.publishInputs)
 		require.Len(t, store.retryFailures, 1)
 		require.Equal(t, compactionErrorCodeSummaryTruncated, store.retryFailures[0].ErrorCode)
-		require.Equal(t, model.Usage{InputTokens: 51, OutputTokens: 11}, store.retryFailures[0].Usage)
+		require.Equal(t, model.Usage{
+			InputTokens:  modelenvelope.Reported(51),
+			OutputTokens: modelenvelope.Reported(11),
+		}, store.retryFailures[0].Usage)
 	}
 }
 

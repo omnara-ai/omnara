@@ -133,10 +133,11 @@ func TestMCPServerCatalogLeaseAndFreshness(t *testing.T) {
 	})
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stateless catalog downgrade error")
 	require.ErrorIs(t, store.Execution().MarkMCPServerCatalogRefreshFailed(ctx, testOrgID, created.ID, owner,
-		"obsolete failure"), storeerr.ErrStateTransitionConflict, "expired owner must not publish an error")
+		"obsolete failure", false), storeerr.ErrStateTransitionConflict, "expired owner must not publish an error")
 	require.NoError(t, store.Execution().MarkMCPServerCatalogRefreshFailed(ctx, testOrgID, created.ID, second,
-		"newer failure"))
+		"newer failure", true))
 	failed, _, err := store.Execution().GetMCPServerCatalog(ctx, identity)
+	require.True(t, failed.RefreshRetryable)
 	if err != nil || failed.RefreshError != "newer failure" || failed.ToolsFreshAt(time.Now()) {
 		t.Fatalf("newer error did not invalidate freshness: %+v %v", failed, err)
 	}
@@ -147,6 +148,7 @@ func TestMCPServerCatalogLeaseAndFreshness(t *testing.T) {
 		OrgID: testOrgID, ID: created.ID, OwnerToken: recoveryOwner,
 		ProtocolVersion: "2026-07-28", ToolsSnapshot: tools, ToolsFreshFor: time.Minute,
 	})
+	require.False(t, recovered.RefreshRetryable)
 	if err != nil || recovered.RefreshError != "" || !recovered.ToolsFreshAt(time.Now()) {
 		t.Fatalf("newer success did not clear failure: %+v %v", recovered, err)
 	}

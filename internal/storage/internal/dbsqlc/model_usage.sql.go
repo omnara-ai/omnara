@@ -12,104 +12,33 @@ import (
 	"github.com/google/uuid"
 )
 
-const countAgentsWithModelCalls = `-- name: CountAgentsWithModelCalls :one
-WITH RECURSIVE profile_agents AS (
-  SELECT agent.id, 1 AS depth
-  FROM agents agent
-  WHERE $5::uuid[] IS NOT NULL
-    AND ($2::uuid[] IS NULL OR agent.project_id = ANY($2::uuid[]))
-    AND agent.agent_profile_id = ANY($5::uuid[])
-    AND agent.parent_agent_id IS NULL
-  UNION ALL
-  SELECT child.id, profile_agents.depth + 1
-  FROM agents child
-  JOIN profile_agents ON child.parent_agent_id = profile_agents.id
-  WHERE $6::boolean
-    AND ($2::uuid[] IS NULL OR child.project_id = ANY($2::uuid[]))
-    AND profile_agents.depth < 64
-)
-SELECT count(DISTINCT context.agent_id)::bigint AS agent_count
-FROM model_call_contexts context
-JOIN agents agent ON agent.project_id = context.project_id
-  AND agent.id = context.agent_id
-WHERE agent.parent_agent_id IS NULL
-  AND context.org_id = ANY($1::uuid[])
-  AND ($2::uuid[] IS NULL OR context.project_id = ANY($2::uuid[]))
-  AND ($3::timestamptz IS NULL OR context.created_at >= $3::timestamptz)
-  AND context.created_at < $4::timestamptz
-  AND (
-    $5::uuid[] IS NULL
-    OR context.agent_id IN (SELECT profile_agents.id FROM profile_agents)
-  )
-  AND (
-    context.input_tokens_total IS NOT NULL
-    OR context.output_tokens_total IS NOT NULL
-    OR context.provider_reported_cost_usd IS NOT NULL
-  )
-`
-
-type CountAgentsWithModelCallsParams struct {
-	OrgIds                  []uuid.UUID
-	ProjectIds              []uuid.UUID
-	Since                   *time.Time
-	Until                   time.Time
-	AgentProfileIds         []uuid.UUID
-	IncludeProfileSubagents bool
-}
-
-func (q *Queries) CountAgentsWithModelCalls(ctx context.Context, arg CountAgentsWithModelCallsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countAgentsWithModelCalls,
-		arg.OrgIds,
-		arg.ProjectIds,
-		arg.Since,
-		arg.Until,
-		arg.AgentProfileIds,
-		arg.IncludeProfileSubagents,
-	)
-	var agent_count int64
-	err := row.Scan(&agent_count)
-	return agent_count, err
-}
-
 const firstModelCallUsageAt = `-- name: FirstModelCallUsageAt :one
-WITH RECURSIVE profile_agents AS (
-  SELECT agent.id, 1 AS depth
-  FROM agents agent
-  WHERE $5::uuid[] IS NOT NULL
-    AND ($2::uuid[] IS NULL OR agent.project_id = ANY($2::uuid[]))
-    AND agent.agent_profile_id = ANY($5::uuid[])
-    AND agent.parent_agent_id IS NULL
-  UNION ALL
-  SELECT child.id, profile_agents.depth + 1
-  FROM agents child
-  JOIN profile_agents ON child.parent_agent_id = profile_agents.id
-  WHERE $6::boolean
-    AND ($2::uuid[] IS NULL OR child.project_id = ANY($2::uuid[]))
-    AND profile_agents.depth < 64
-)
-SELECT context.created_at
-FROM model_call_contexts context
-WHERE context.org_id = ANY($1::uuid[])
-  AND ($2::uuid[] IS NULL OR context.project_id = ANY($2::uuid[]))
-  AND ($3::timestamptz IS NULL OR context.created_at >= $3::timestamptz)
-  AND context.created_at < $4::timestamptz
+SELECT usage.hour
+FROM hourly_model_costs_with_pending usage
+WHERE usage.org_id = $1
+  AND usage.agent_profile_id IS NULL
+  AND usage.agent_id IS NOT NULL
+  AND ($2::uuid[] IS NULL OR usage.project_id = ANY($2::uuid[]))
+  AND usage.hour < $3::timestamptz
   AND (
-    $5::uuid[] IS NULL
-    OR context.agent_id IN (SELECT profile_agents.id FROM profile_agents)
+    $4::uuid[] IS NULL
+    OR usage.agent_id = ANY(ARRAY(
+      SELECT member.id
+      FROM agents root
+      JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
+      WHERE ($2::uuid[] IS NULL OR root.project_id = ANY($2::uuid[]))
+        AND root.agent_profile_id = ANY($4::uuid[])
+        AND root.parent_agent_id IS NULL
+        AND ($5::boolean OR member.id = root.id)
+    ))
   )
-  AND (
-    context.input_tokens_total IS NOT NULL
-    OR context.output_tokens_total IS NOT NULL
-    OR context.provider_reported_cost_usd IS NOT NULL
-  )
-ORDER BY context.created_at
+ORDER BY usage.hour
 LIMIT 1
 `
 
 type FirstModelCallUsageAtParams struct {
-	OrgIds                  []uuid.UUID
+	OrgID                   uuid.UUID
 	ProjectIds              []uuid.UUID
-	Since                   *time.Time
 	Until                   time.Time
 	AgentProfileIds         []uuid.UUID
 	IncludeProfileSubagents bool
@@ -117,62 +46,44 @@ type FirstModelCallUsageAtParams struct {
 
 func (q *Queries) FirstModelCallUsageAt(ctx context.Context, arg FirstModelCallUsageAtParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, firstModelCallUsageAt,
-		arg.OrgIds,
+		arg.OrgID,
 		arg.ProjectIds,
-		arg.Since,
 		arg.Until,
 		arg.AgentProfileIds,
 		arg.IncludeProfileSubagents,
 	)
-	var created_at time.Time
-	err := row.Scan(&created_at)
-	return created_at, err
+	var hour time.Time
+	err := row.Scan(&hour)
+	return hour, err
 }
 
 const sumModelCallUsageByAgentProfile = `-- name: SumModelCallUsageByAgentProfile :many
-WITH RECURSIVE profile_agents AS (
-  SELECT agent.id, agent.agent_profile_id AS profile_id, 1 AS depth
-  FROM agents agent
-  WHERE agent.project_id = ANY($1::uuid[])
-    AND agent.agent_profile_id = ANY($3::uuid[])
-    AND agent.parent_agent_id IS NULL
-  UNION ALL
-  SELECT child.id, profile_agents.profile_id, profile_agents.depth + 1
-  FROM agents child
-  JOIN profile_agents ON child.parent_agent_id = profile_agents.id
-  WHERE child.project_id = ANY($1::uuid[])
-    AND profile_agents.depth < 64
-)
-SELECT profile_agents.profile_id::uuid AS agent_profile_id,
-       count(*)::bigint AS model_calls,
-       count(context.provider_reported_cost_usd)::bigint AS model_calls_with_reported_cost,
-       count(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd))::bigint
-         AS model_calls_with_effective_cost,
-       coalesce(sum(context.input_tokens_total), 0)::bigint AS input_tokens_total,
-       coalesce(sum(context.uncached_input_tokens), 0)::bigint AS uncached_input_tokens,
-       coalesce(sum(context.cache_read_input_tokens), 0)::bigint AS cache_read_input_tokens,
-       coalesce(sum(context.cache_write_input_tokens), 0)::bigint AS cache_write_input_tokens,
-       coalesce(sum(context.output_tokens_total), 0)::bigint AS output_tokens_total,
-       coalesce(sum(context.reasoning_output_tokens), 0)::bigint AS reasoning_output_tokens,
-       coalesce(sum(context.provider_reported_cost_usd), 0)::text AS provider_reported_cost_usd,
-       coalesce(sum(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd)), 0)::text
-         AS effective_cost_usd
-FROM model_call_contexts context
-JOIN profile_agents ON profile_agents.id = context.agent_id
-WHERE context.project_id = ANY($1::uuid[])
-  AND ($2::timestamptz IS NULL OR context.created_at >= $2::timestamptz)
-  AND (
-    context.input_tokens_total IS NOT NULL
-    OR context.output_tokens_total IS NOT NULL
-    OR context.provider_reported_cost_usd IS NOT NULL
-  )
-GROUP BY profile_agents.profile_id
+SELECT usage.agent_profile_id::uuid AS agent_profile_id,
+       sum(usage.model_calls)::bigint AS model_calls,
+       sum(usage.model_calls_with_reported_cost)::bigint AS model_calls_with_reported_cost,
+       sum(usage.model_calls_with_effective_cost)::bigint AS model_calls_with_effective_cost,
+       sum(usage.input_tokens_total)::bigint AS input_tokens_total,
+       sum(usage.uncached_input_tokens)::bigint AS uncached_input_tokens,
+       sum(usage.cache_read_input_tokens)::bigint AS cache_read_input_tokens,
+       sum(usage.cache_write_input_tokens)::bigint AS cache_write_input_tokens,
+       sum(usage.output_tokens_total)::bigint AS output_tokens_total,
+       sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
+       sum(usage.provider_reported_cost_usd)::text AS provider_reported_cost_usd,
+       sum(usage.effective_cost_usd)::text AS effective_cost_usd
+FROM hourly_model_costs_with_pending usage
+WHERE usage.org_id = $1
+  AND usage.project_id = ANY($2::uuid[])
+  AND usage.agent_profile_id = ANY($3::uuid[])
+  AND usage.agent_id IS NULL
+  AND ($4::timestamptz IS NULL OR usage.hour >= $4::timestamptz)
+GROUP BY usage.agent_profile_id
 `
 
 type SumModelCallUsageByAgentProfileParams struct {
+	OrgID           uuid.UUID
 	ProjectIds      []uuid.UUID
-	Since           *time.Time
 	AgentProfileIds []uuid.UUID
+	Since           *time.Time
 }
 
 type SumModelCallUsageByAgentProfileRow struct {
@@ -192,7 +103,12 @@ type SumModelCallUsageByAgentProfileRow struct {
 
 // Each profile's usage by its top-level agents and their subagents, for a page of profiles at once.
 func (q *Queries) SumModelCallUsageByAgentProfile(ctx context.Context, arg SumModelCallUsageByAgentProfileParams) ([]SumModelCallUsageByAgentProfileRow, error) {
-	rows, err := q.db.Query(ctx, sumModelCallUsageByAgentProfile, arg.ProjectIds, arg.Since, arg.AgentProfileIds)
+	rows, err := q.db.Query(ctx, sumModelCallUsageByAgentProfile,
+		arg.OrgID,
+		arg.ProjectIds,
+		arg.AgentProfileIds,
+		arg.Since,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -228,41 +144,38 @@ const sumModelCallUsageByAgentTree = `-- name: SumModelCallUsageByAgentTree :man
 WITH RECURSIVE agent_trees AS (
   SELECT agent.id, agent.id AS root_agent_id, 1 AS depth
   FROM agents agent
-  WHERE agent.project_id = ANY($1::uuid[])
-    AND agent.id = ANY($2::uuid[])
+  WHERE agent.project_id = ANY($2::uuid[])
+    AND agent.id = ANY($3::uuid[])
   UNION ALL
   SELECT child.id, agent_trees.root_agent_id, agent_trees.depth + 1
   FROM agents child
   JOIN agent_trees ON child.parent_agent_id = agent_trees.id
-  WHERE child.project_id = ANY($1::uuid[])
+  WHERE child.project_id = ANY($2::uuid[])
     AND agent_trees.depth < 64
 )
 SELECT agent_trees.root_agent_id::uuid AS agent_id,
-       count(*)::bigint AS model_calls,
-       count(context.provider_reported_cost_usd)::bigint AS model_calls_with_reported_cost,
-       count(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd))::bigint
-         AS model_calls_with_effective_cost,
-       coalesce(sum(context.input_tokens_total), 0)::bigint AS input_tokens_total,
-       coalesce(sum(context.uncached_input_tokens), 0)::bigint AS uncached_input_tokens,
-       coalesce(sum(context.cache_read_input_tokens), 0)::bigint AS cache_read_input_tokens,
-       coalesce(sum(context.cache_write_input_tokens), 0)::bigint AS cache_write_input_tokens,
-       coalesce(sum(context.output_tokens_total), 0)::bigint AS output_tokens_total,
-       coalesce(sum(context.reasoning_output_tokens), 0)::bigint AS reasoning_output_tokens,
-       coalesce(sum(context.provider_reported_cost_usd), 0)::text AS provider_reported_cost_usd,
-       coalesce(sum(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd)), 0)::text
-         AS effective_cost_usd
-FROM model_call_contexts context
-JOIN agent_trees ON agent_trees.id = context.agent_id
-WHERE context.project_id = ANY($1::uuid[])
-  AND (
-    context.input_tokens_total IS NOT NULL
-    OR context.output_tokens_total IS NOT NULL
-    OR context.provider_reported_cost_usd IS NOT NULL
-  )
+       sum(usage.model_calls)::bigint AS model_calls,
+       sum(usage.model_calls_with_reported_cost)::bigint AS model_calls_with_reported_cost,
+       sum(usage.model_calls_with_effective_cost)::bigint AS model_calls_with_effective_cost,
+       sum(usage.input_tokens_total)::bigint AS input_tokens_total,
+       sum(usage.uncached_input_tokens)::bigint AS uncached_input_tokens,
+       sum(usage.cache_read_input_tokens)::bigint AS cache_read_input_tokens,
+       sum(usage.cache_write_input_tokens)::bigint AS cache_write_input_tokens,
+       sum(usage.output_tokens_total)::bigint AS output_tokens_total,
+       sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
+       sum(usage.provider_reported_cost_usd)::text AS provider_reported_cost_usd,
+       sum(usage.effective_cost_usd)::text AS effective_cost_usd
+FROM hourly_model_costs_with_pending usage
+JOIN agent_trees ON agent_trees.id = usage.agent_id
+WHERE usage.org_id = $1
+  AND usage.agent_profile_id IS NULL
+  AND usage.project_id = ANY($2::uuid[])
+  AND usage.agent_id = ANY(ARRAY(SELECT agent_trees.id FROM agent_trees))
 GROUP BY agent_trees.root_agent_id
 `
 
 type SumModelCallUsageByAgentTreeParams struct {
+	OrgID      uuid.UUID
 	ProjectIds []uuid.UUID
 	AgentIds   []uuid.UUID
 }
@@ -284,7 +197,7 @@ type SumModelCallUsageByAgentTreeRow struct {
 
 // Each agent's usage by itself and its subagents, for a page of agents at once.
 func (q *Queries) SumModelCallUsageByAgentTree(ctx context.Context, arg SumModelCallUsageByAgentTreeParams) ([]SumModelCallUsageByAgentTreeRow, error) {
-	rows, err := q.db.Query(ctx, sumModelCallUsageByAgentTree, arg.ProjectIds, arg.AgentIds)
+	rows, err := q.db.Query(ctx, sumModelCallUsageByAgentTree, arg.OrgID, arg.ProjectIds, arg.AgentIds)
 	if err != nil {
 		return nil, err
 	}
@@ -317,94 +230,133 @@ func (q *Queries) SumModelCallUsageByAgentTree(ctx context.Context, arg SumModel
 }
 
 const sumModelCallUsageByBucket = `-- name: SumModelCallUsageByBucket :many
-WITH RECURSIVE profile_agents AS (
-  SELECT agent.id, 1 AS depth
-  FROM agents agent
-  WHERE $1::uuid[] IS NOT NULL
-    AND ($2::uuid[] IS NULL OR agent.project_id = ANY($2::uuid[]))
-    AND agent.agent_profile_id = ANY($1::uuid[])
-    AND agent.parent_agent_id IS NULL
-  UNION ALL
-  SELECT child.id, profile_agents.depth + 1
-  FROM agents child
-  JOIN profile_agents ON child.parent_agent_id = profile_agents.id
-  WHERE $3::boolean
-    AND ($2::uuid[] IS NULL OR child.project_id = ANY($2::uuid[]))
-    AND profile_agents.depth < 64
+WITH candidates AS NOT MATERIALIZED (
+SELECT src.project_id, src.agent_id, src.configured_model_revision_id, src.hour, src.model_calls,
+       src.model_calls_with_reported_cost, src.model_calls_with_effective_cost, src.input_tokens_total,
+       src.uncached_input_tokens, src.cache_read_input_tokens, src.cache_write_input_tokens,
+       src.output_tokens_total, src.reasoning_output_tokens, src.provider_reported_cost_usd,
+       src.effective_cost_usd
+FROM hourly_model_costs_with_pending src
+WHERE src.org_id = $1
+  AND src.agent_profile_id IS NULL
+  AND src.agent_id IS NOT NULL
+  AND src.hour >= $2::timestamptz
+  AND src.hour < $3::timestamptz
+  AND ($4::uuid[] IS NULL OR src.project_id = ANY($4::uuid[]))
+), scoped AS (
+SELECT project_id, agent_id, configured_model_revision_id, hour, model_calls,
+       model_calls_with_reported_cost, model_calls_with_effective_cost, input_tokens_total,
+       uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+       output_tokens_total, reasoning_output_tokens, provider_reported_cost_usd,
+       effective_cost_usd
+FROM candidates
+WHERE $5::uuid[] IS NULL
+UNION ALL
+SELECT u.project_id, u.agent_id, u.configured_model_revision_id, u.hour, u.model_calls,
+       u.model_calls_with_reported_cost, u.model_calls_with_effective_cost, u.input_tokens_total,
+       u.uncached_input_tokens, u.cache_read_input_tokens, u.cache_write_input_tokens,
+       u.output_tokens_total, u.reasoning_output_tokens, u.provider_reported_cost_usd,
+       u.effective_cost_usd
+FROM agents root
+JOIN projects project ON project.id = root.project_id AND project.org_id = $1
+CROSS JOIN LATERAL (
+    SELECT a.id FROM agents a
+    WHERE a.project_id = root.project_id AND a.root_agent_id = root.id
+      AND ($6::boolean OR a.id = root.id)
+    ORDER BY a.id
+) member
+CROSS JOIN LATERAL (
+    SELECT c.project_id, c.agent_id, c.configured_model_revision_id, c.hour, c.model_calls,
+           c.model_calls_with_reported_cost, c.model_calls_with_effective_cost,
+           c.input_tokens_total, c.uncached_input_tokens, c.cache_read_input_tokens,
+           c.cache_write_input_tokens, c.output_tokens_total, c.reasoning_output_tokens,
+           c.provider_reported_cost_usd, c.effective_cost_usd
+    FROM candidates c
+    WHERE c.project_id = root.project_id AND c.agent_id = member.id
+    ORDER BY c.hour
+) u
+WHERE $5::uuid[] IS NOT NULL
+  AND root.parent_agent_id IS NULL
+  AND root.agent_profile_id = ANY($5::uuid[])
+  AND ($4::uuid[] IS NULL OR root.project_id = ANY($4::uuid[]))
 ), usage_rollup AS MATERIALIZED (
-SELECT width_bucket(context.created_at, $4::timestamptz[])::integer AS bucket_number,
-       context.project_id,
-       context.agent_id,
-       context.configured_model_revision_id,
-       count(*)::bigint AS model_calls,
-       count(context.provider_reported_cost_usd)::bigint AS model_calls_with_reported_cost,
-       count(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd))::bigint
-         AS model_calls_with_effective_cost,
-       sum(context.input_tokens_total) AS input_tokens_total,
-       sum(context.uncached_input_tokens) AS uncached_input_tokens,
-       sum(context.cache_read_input_tokens) AS cache_read_input_tokens,
-       sum(context.cache_write_input_tokens) AS cache_write_input_tokens,
-       sum(context.output_tokens_total) AS output_tokens_total,
-       sum(context.reasoning_output_tokens) AS reasoning_output_tokens,
-       sum(context.provider_reported_cost_usd) AS provider_reported_cost_usd,
-       sum(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd)) AS effective_cost_usd
-FROM model_call_contexts context
-WHERE context.org_id = ANY($5::uuid[])
-  AND ($2::uuid[] IS NULL OR context.project_id = ANY($2::uuid[]))
-  AND ($6::timestamptz IS NULL OR context.created_at >= $6::timestamptz)
-  AND context.created_at < $7::timestamptz
-  AND (
-    $1::uuid[] IS NULL
-    OR context.agent_id IN (SELECT profile_agents.id FROM profile_agents)
-  )
-  AND (
-    context.input_tokens_total IS NOT NULL
-    OR context.output_tokens_total IS NOT NULL
-    OR context.provider_reported_cost_usd IS NOT NULL
-  )
-GROUP BY bucket_number, context.project_id, context.agent_id, context.configured_model_revision_id
-)
-SELECT context.bucket_number,
-       revision.configured_model_id,
-       configured_model.name AS configured_model_name,
-       provider_config.name AS model_provider_config_name,
-       agent.agent_profile_id,
-       coalesce(profile.name, '')::text AS agent_profile_name,
-       project.name AS project_name,
-       sum(context.model_calls)::bigint AS model_calls,
-       sum(context.model_calls_with_reported_cost)::bigint AS model_calls_with_reported_cost,
-       sum(context.model_calls_with_effective_cost)::bigint AS model_calls_with_effective_cost,
-       coalesce(sum(context.input_tokens_total), 0)::bigint AS input_tokens_total,
-       coalesce(sum(context.uncached_input_tokens), 0)::bigint AS uncached_input_tokens,
-       coalesce(sum(context.cache_read_input_tokens), 0)::bigint AS cache_read_input_tokens,
-       coalesce(sum(context.cache_write_input_tokens), 0)::bigint AS cache_write_input_tokens,
-       coalesce(sum(context.output_tokens_total), 0)::bigint AS output_tokens_total,
-       coalesce(sum(context.reasoning_output_tokens), 0)::bigint AS reasoning_output_tokens,
-       coalesce(sum(context.provider_reported_cost_usd), 0)::text AS provider_reported_cost_usd,
-       coalesce(sum(context.effective_cost_usd), 0)::text AS effective_cost_usd
-FROM usage_rollup context
-JOIN configured_model_revisions revision ON revision.id = context.configured_model_revision_id
+SELECT width_bucket(usage.hour, $7::timestamptz[])::integer AS bucket_number,
+       usage.project_id,
+       usage.agent_id,
+       usage.configured_model_revision_id,
+       sum(usage.model_calls)::bigint AS model_calls,
+       sum(usage.model_calls_with_reported_cost)::bigint AS model_calls_with_reported_cost,
+       sum(usage.model_calls_with_effective_cost)::bigint AS model_calls_with_effective_cost,
+       sum(usage.input_tokens_total)::bigint AS input_tokens_total,
+       sum(usage.uncached_input_tokens)::bigint AS uncached_input_tokens,
+       sum(usage.cache_read_input_tokens)::bigint AS cache_read_input_tokens,
+       sum(usage.cache_write_input_tokens)::bigint AS cache_write_input_tokens,
+       sum(usage.output_tokens_total)::bigint AS output_tokens_total,
+       sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
+       sum(usage.provider_reported_cost_usd) AS provider_reported_cost_usd,
+       sum(usage.effective_cost_usd) AS effective_cost_usd
+FROM scoped usage
+GROUP BY 1, 2, 3, 4
+), agent_scope AS MATERIALIZED (
+SELECT agent.id AS agent_id, agent.parent_agent_id IS NULL AS top_level, root.agent_profile_id
+FROM agents agent
+JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
+WHERE agent.id IN (SELECT rollup.agent_id FROM usage_rollup rollup)
+), profile_names AS MATERIALIZED (
+SELECT profile.id AS agent_profile_id, profile.name AS agent_profile_name
+FROM agent_profiles profile
+WHERE profile.id = ANY(ARRAY(SELECT DISTINCT scope.agent_profile_id FROM agent_scope scope))
+), model_names AS MATERIALIZED (
+SELECT revision.id AS configured_model_revision_id, revision.configured_model_id,
+       configured_model.name AS configured_model_name, provider_config.name AS model_provider_config_name
+FROM configured_model_revisions revision
 JOIN configured_models configured_model ON configured_model.org_id = revision.org_id
   AND configured_model.id = revision.configured_model_id
 JOIN model_provider_configs provider_config ON provider_config.org_id = configured_model.org_id
   AND provider_config.id = configured_model.model_provider_config_id
-JOIN projects project ON project.id = context.project_id
-JOIN agents agent ON agent.id = context.agent_id
-LEFT JOIN agent_profiles profile ON profile.project_id = agent.project_id
-  AND profile.id = agent.agent_profile_id
-GROUP BY bucket_number, revision.configured_model_id, configured_model.name, provider_config.name,
-         agent.agent_profile_id, profile.name, project.id, project.name
-ORDER BY bucket_number, revision.configured_model_id, agent.agent_profile_id
+WHERE revision.id = ANY(ARRAY(SELECT DISTINCT rollup.configured_model_revision_id FROM usage_rollup rollup))
+), project_names AS MATERIALIZED (
+SELECT project.id AS project_id, project.name AS project_name
+FROM projects project
+WHERE project.id = ANY(ARRAY(SELECT DISTINCT rollup.project_id FROM usage_rollup rollup))
+)
+SELECT usage.bucket_number,
+       model.configured_model_id,
+       model.configured_model_name,
+       model.model_provider_config_name,
+       scope.agent_profile_id,
+       coalesce(profile.agent_profile_name, '')::text AS agent_profile_name,
+       project.project_name,
+       sum(usage.model_calls)::bigint AS model_calls,
+       sum(usage.model_calls_with_reported_cost)::bigint AS model_calls_with_reported_cost,
+       sum(usage.model_calls_with_effective_cost)::bigint AS model_calls_with_effective_cost,
+       sum(usage.input_tokens_total)::bigint AS input_tokens_total,
+       sum(usage.uncached_input_tokens)::bigint AS uncached_input_tokens,
+       sum(usage.cache_read_input_tokens)::bigint AS cache_read_input_tokens,
+       sum(usage.cache_write_input_tokens)::bigint AS cache_write_input_tokens,
+       sum(usage.output_tokens_total)::bigint AS output_tokens_total,
+       sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
+       sum(usage.provider_reported_cost_usd)::text AS provider_reported_cost_usd,
+       sum(usage.effective_cost_usd)::text AS effective_cost_usd,
+       (SELECT count(*) FROM agent_scope WHERE agent_scope.top_level)::bigint AS active_agents
+FROM usage_rollup usage
+JOIN agent_scope scope ON scope.agent_id = usage.agent_id
+JOIN model_names model ON model.configured_model_revision_id = usage.configured_model_revision_id
+JOIN project_names project ON project.project_id = usage.project_id
+LEFT JOIN profile_names profile ON profile.agent_profile_id = scope.agent_profile_id
+GROUP BY usage.bucket_number, model.configured_model_id, model.configured_model_name, model.model_provider_config_name,
+         scope.agent_profile_id, profile.agent_profile_name, usage.project_id, project.project_name
+ORDER BY usage.bucket_number, model.configured_model_id, scope.agent_profile_id
 `
 
 type SumModelCallUsageByBucketParams struct {
-	AgentProfileIds         []uuid.UUID
+	OrgID                   uuid.UUID
+	Since                   time.Time
+	Until                   time.Time
 	ProjectIds              []uuid.UUID
+	AgentProfileIds         []uuid.UUID
 	IncludeProfileSubagents bool
 	BucketStarts            []time.Time
-	OrgIds                  []uuid.UUID
-	Since                   *time.Time
-	Until                   time.Time
 }
 
 type SumModelCallUsageByBucketRow struct {
@@ -426,6 +378,7 @@ type SumModelCallUsageByBucketRow struct {
 	ReasoningOutputTokens       int64
 	ProviderReportedCostUsd     string
 	EffectiveCostUsd            string
+	ActiveAgents                int64
 }
 
 // @sqlc-vet-disable configured-models-deleted-at agent-profiles-deleted-at model-provider-configs-deleted-at projects-deleted-at
@@ -433,13 +386,13 @@ type SumModelCallUsageByBucketRow struct {
 // Provider and project names tell apart same-named models and profiles.
 func (q *Queries) SumModelCallUsageByBucket(ctx context.Context, arg SumModelCallUsageByBucketParams) ([]SumModelCallUsageByBucketRow, error) {
 	rows, err := q.db.Query(ctx, sumModelCallUsageByBucket,
-		arg.AgentProfileIds,
-		arg.ProjectIds,
-		arg.IncludeProfileSubagents,
-		arg.BucketStarts,
-		arg.OrgIds,
+		arg.OrgID,
 		arg.Since,
 		arg.Until,
+		arg.ProjectIds,
+		arg.AgentProfileIds,
+		arg.IncludeProfileSubagents,
+		arg.BucketStarts,
 	)
 	if err != nil {
 		return nil, err
@@ -467,6 +420,7 @@ func (q *Queries) SumModelCallUsageByBucket(ctx context.Context, arg SumModelCal
 			&i.ReasoningOutputTokens,
 			&i.ProviderReportedCostUsd,
 			&i.EffectiveCostUsd,
+			&i.ActiveAgents,
 		); err != nil {
 			return nil, err
 		}
@@ -479,68 +433,56 @@ func (q *Queries) SumModelCallUsageByBucket(ctx context.Context, arg SumModelCal
 }
 
 const sumModelCallUsageByModel = `-- name: SumModelCallUsageByModel :many
-WITH RECURSIVE profile_agents AS (
-  SELECT agent.id, 1 AS depth
-  FROM agents agent
-  WHERE $5::uuid IS NOT NULL
-    AND agent.project_id = $2::uuid
-    AND agent.agent_profile_id = $5::uuid
-    AND agent.parent_agent_id IS NULL
-  UNION ALL
-  SELECT child.id, profile_agents.depth + 1
-  FROM agents child
-  JOIN profile_agents ON child.parent_agent_id = profile_agents.id
-  WHERE $9::boolean
-    AND child.project_id = $2::uuid
-    AND profile_agents.depth < 64
-)
 SELECT revision.configured_model_id,
        configured_model.name AS configured_model_name,
        revision.provider_model_slug,
        provider_config.id AS model_provider_config_id,
        provider_config.name AS model_provider_config_name,
-       count(*)::bigint AS model_calls,
-       count(context.provider_reported_cost_usd)::bigint AS model_calls_with_reported_cost,
-       count(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd))::bigint
-         AS model_calls_with_effective_cost,
-       coalesce(sum(context.input_tokens_total), 0)::bigint AS input_tokens_total,
-       coalesce(sum(context.uncached_input_tokens), 0)::bigint AS uncached_input_tokens,
-       coalesce(sum(context.cache_read_input_tokens), 0)::bigint AS cache_read_input_tokens,
-       coalesce(sum(context.cache_write_input_tokens), 0)::bigint AS cache_write_input_tokens,
-       coalesce(sum(context.output_tokens_total), 0)::bigint AS output_tokens_total,
-       coalesce(sum(context.reasoning_output_tokens), 0)::bigint AS reasoning_output_tokens,
-       coalesce(sum(context.provider_reported_cost_usd), 0)::text AS provider_reported_cost_usd,
-       coalesce(sum(coalesce(context.effective_cost_usd, context.provider_reported_cost_usd)), 0)::text
-         AS effective_cost_usd
-FROM model_call_contexts context
-JOIN configured_model_revisions revision ON revision.org_id = context.org_id
-  AND revision.id = context.configured_model_revision_id
+       sum(usage.model_calls)::bigint AS model_calls,
+       sum(usage.model_calls_with_reported_cost)::bigint AS model_calls_with_reported_cost,
+       sum(usage.model_calls_with_effective_cost)::bigint AS model_calls_with_effective_cost,
+       sum(usage.input_tokens_total)::bigint AS input_tokens_total,
+       sum(usage.uncached_input_tokens)::bigint AS uncached_input_tokens,
+       sum(usage.cache_read_input_tokens)::bigint AS cache_read_input_tokens,
+       sum(usage.cache_write_input_tokens)::bigint AS cache_write_input_tokens,
+       sum(usage.output_tokens_total)::bigint AS output_tokens_total,
+       sum(usage.reasoning_output_tokens)::bigint AS reasoning_output_tokens,
+       sum(usage.provider_reported_cost_usd)::text AS provider_reported_cost_usd,
+       sum(usage.effective_cost_usd)::text AS effective_cost_usd
+FROM hourly_model_costs_with_pending usage
+JOIN configured_model_revisions revision ON revision.org_id = usage.org_id
+  AND revision.id = usage.configured_model_revision_id
 JOIN configured_models configured_model ON configured_model.org_id = revision.org_id
   AND configured_model.id = revision.configured_model_id
 JOIN model_provider_configs provider_config ON provider_config.org_id = revision.org_id
   AND provider_config.id = revision.model_provider_config_id
-WHERE context.org_id = $1
-  AND ($2::uuid IS NULL OR context.project_id = $2::uuid)
+WHERE usage.org_id = $1
+  AND usage.agent_profile_id IS NULL
+  AND usage.agent_id IS NOT NULL
+  AND ($2::timestamptz IS NULL OR usage.hour >= $2::timestamptz)
+  AND ($3::timestamptz IS NULL OR usage.hour < $3::timestamptz)
+  AND ($4::uuid IS NULL OR usage.project_id = $4::uuid)
   AND (
-    $3::uuid[] IS NULL
-    OR context.project_id = ANY($3::uuid[])
+    $5::uuid[] IS NULL
+    OR usage.project_id = ANY($5::uuid[])
   )
   AND (
-    $4::uuid[] IS NULL
-    OR context.project_id <> ALL($4::uuid[])
+    $6::uuid[] IS NULL
+    OR usage.project_id <> ALL($6::uuid[])
   )
   AND (
-    $5::uuid IS NULL
-    OR context.agent_id IN (SELECT profile_agents.id FROM profile_agents)
+    $7::uuid IS NULL
+    OR usage.agent_id = ANY(ARRAY(
+      SELECT member.id
+      FROM agents root
+      JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
+      WHERE root.project_id = $4::uuid
+        AND root.agent_profile_id = $7::uuid
+        AND root.parent_agent_id IS NULL
+        AND ($8::boolean OR member.id = root.id)
+    ))
   )
-  AND ($6::uuid[] IS NULL OR context.agent_id = ANY($6::uuid[]))
-  AND ($7::timestamptz IS NULL OR context.created_at >= $7::timestamptz)
-  AND ($8::timestamptz IS NULL OR context.created_at < $8::timestamptz)
-  AND (
-    context.input_tokens_total IS NOT NULL
-    OR context.output_tokens_total IS NOT NULL
-    OR context.provider_reported_cost_usd IS NOT NULL
-  )
+  AND ($9::uuid[] IS NULL OR usage.agent_id = ANY($9::uuid[]))
 GROUP BY revision.configured_model_id, configured_model.name, revision.provider_model_slug,
          provider_config.id, provider_config.name
 ORDER BY provider_config.name, configured_model.name, revision.provider_model_slug
@@ -548,14 +490,14 @@ ORDER BY provider_config.name, configured_model.name, revision.provider_model_sl
 
 type SumModelCallUsageByModelParams struct {
 	OrgID                   uuid.UUID
+	Since                   *time.Time
+	Until                   *time.Time
 	ProjectID               *uuid.UUID
 	IncludeProjectIds       []uuid.UUID
 	ExcludeProjectIds       []uuid.UUID
 	AgentProfileID          *uuid.UUID
-	AgentIds                []uuid.UUID
-	Since                   *time.Time
-	Until                   *time.Time
 	IncludeProfileSubagents bool
+	AgentIds                []uuid.UUID
 }
 
 type SumModelCallUsageByModelRow struct {
@@ -582,14 +524,14 @@ type SumModelCallUsageByModelRow struct {
 func (q *Queries) SumModelCallUsageByModel(ctx context.Context, arg SumModelCallUsageByModelParams) ([]SumModelCallUsageByModelRow, error) {
 	rows, err := q.db.Query(ctx, sumModelCallUsageByModel,
 		arg.OrgID,
+		arg.Since,
+		arg.Until,
 		arg.ProjectID,
 		arg.IncludeProjectIds,
 		arg.ExcludeProjectIds,
 		arg.AgentProfileID,
-		arg.AgentIds,
-		arg.Since,
-		arg.Until,
 		arg.IncludeProfileSubagents,
+		arg.AgentIds,
 	)
 	if err != nil {
 		return nil, err

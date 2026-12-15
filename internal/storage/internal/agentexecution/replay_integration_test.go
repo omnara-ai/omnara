@@ -78,7 +78,7 @@ func TestInternalModelReplayIdentityAndFence(t *testing.T) {
 			failure.ErrorCode = "different"
 			failure.Evidence.ResponseID = "ignored without API identity"
 			output.Response.Normalized.Content = nil
-			output.Response.Normalized.Usage.OutputTokens = 100
+			output.Response.Normalized.Usage.OutputTokens = modelenvelope.Reported(100)
 			output.Response.ProviderMetadata.OpenRouter.Provider = "different"
 			u, h = f.handle(t, agent)
 			require.NoError(t, run(h, lease))

@@ -78,7 +78,7 @@ For example, these provider errors move a call to the next key:
 | OpenRouter | `401`, `402` for insufficient credits, and `403` "Limit reached" for a key limit, workspace budget, or guardrail budget |
 | Amazon Bedrock | `403 AccessDeniedException`, and AWS credentials that can't sign the request |
 
-Authentication and credit errors from other providers move a call too. Rate limits, server errors, timeouts, OpenRouter's temporary in-flight credit limit, and errors the provider marks as retryable don't move a call; Omnara's usual retries handle them. A call also doesn't move once the provider has streamed output or reported a charge or complete token usage for it. If an OpenRouter key can still afford at least 8,192 output tokens, an agent turn first resends the call with fewer output tokens instead of moving to the next key.
+Authentication and credit errors from other providers move a call too. Rate limits, server errors, timeouts, OpenRouter's temporary in-flight credit limit, and errors the provider marks as retryable don't move a call. Omnara's usual retries handle them. A call also doesn't move once the provider has streamed output, reported a charge, or reported a positive final token count. If an OpenRouter key can still afford at least 8,192 output tokens, an agent turn first resends the call with fewer output tokens instead of moving to the next key.
 
 ## Configure models
 
@@ -119,7 +119,7 @@ Usage and [budgets](/organization/budgets) count the cost the provider reports f
 
 In the dashboard, open the model's **Edit** dialog and expand **Advanced**. To go back to provider costs, clear the prices, or set `pricing` to `null` through the API.
 
-New prices apply to later calls, like other model settings. A call whose token usage is incomplete counts the provider-reported cost instead, if there is one, unless your prices are all 0.
+New prices apply to later calls, like other model settings. If Omnara can't [calculate the cost](/organization/costs) from the final token counts, it uses the provider's reported cost when available. If all your rates are zero, every call counts as free.
 
 ## Grant models to projects
 

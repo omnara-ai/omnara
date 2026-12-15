@@ -1689,7 +1689,7 @@ func createHTTPProcessToolCallBatch(
 	executionstore.AgentMachineBindingRecord,
 ) {
 	t.Helper()
-	launch := createHTTPRuntimeAgentWithMachineSource(t, ctx, store, orgID, projectID, producerID, "process-"+name,
+	launch := launchHTTPRuntimeAgent(t, ctx, store, orgID, projectID, producerID, "process-"+name, "http-test",
 		machineName)
 	require.Equal(t, 1, len(launch.MachineBindings), "launch machine bindings")
 	agent := launch.Agent

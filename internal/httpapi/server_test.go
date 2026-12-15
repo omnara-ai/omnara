@@ -540,9 +540,8 @@ func TestRequestLogAttachesRequestErrorOnBadRequest(t *testing.T) {
 			openAPIErrorHandler(w, r, requestErr)
 		}},
 		{"validation error", func(w http.ResponseWriter, r *http.Request) {
-			openAPIValidationErrorHandler(r.Context(), requestErr, w, r, nethttpmiddleware.ErrorHandlerOpts{
-				StatusCode: http.StatusBadRequest,
-			})
+			handle := openAPIValidationErrorHandler(routeHints{}, "")
+			handle(r.Context(), requestErr, w, r, nethttpmiddleware.ErrorHandlerOpts{StatusCode: http.StatusBadRequest})
 		}},
 	}
 	for _, tt := range tests {
@@ -711,10 +710,10 @@ func TestPublicEventResponseExposesModelCallContextOnlyForModelOutput(t *testing
 		ModelStopReason:    model.StopReasonEndTurn,
 		ContentBlocks:      json.RawMessage(`[]`),
 		ModelUsage: modelenvelope.Usage{
-			InputTokens:         12,
-			UncachedInputTokens: 2,
-			CacheReadTokens:     10,
-			OutputTokens:        3,
+			InputTokens:         modelenvelope.Reported(12),
+			UncachedInputTokens: modelenvelope.Reported(2),
+			CacheReadTokens:     modelenvelope.Reported(10),
+			OutputTokens:        modelenvelope.Reported(3),
 		},
 		ProviderMetadata: modelenvelope.ProviderMetadata{
 			OpenRouter: modelenvelope.OpenRouterMetadata{Provider: "Moonshot AI"},

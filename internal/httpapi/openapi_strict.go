@@ -47,17 +47,24 @@ func (s *Server) operationMiddleware(next openapi.StrictHandlerFunc, opID string
 }
 
 func openAPIRequestErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	writeOpenAPIRequestError(w, r, err)
+	writeOpenAPIRequestError(w, r, err, "")
 }
 
-func writeOpenAPIRequestError(w http.ResponseWriter, r *http.Request, err error) {
+func writeOpenAPIRequestError(w http.ResponseWriter, r *http.Request, err error, specURL string) {
 	logpkg.Error(r.Context(), err)
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
 		apierror.Write(w, openapi.ErrorCodeRequestTooLarge)
 		return
 	}
-	apierror.Write(w, openapi.ErrorCodeValidationFailed, err.Error())
+	apierror.Write(w, openapi.ErrorCodeValidationFailed, withOpenAPISpecLink(err.Error(), specURL))
+}
+
+func withOpenAPISpecLink(detail, specURL string) string {
+	if specURL == "" {
+		return detail
+	}
+	return detail + "; OpenAPI spec: " + specURL
 }
 
 func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {

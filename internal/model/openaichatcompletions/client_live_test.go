@@ -141,8 +141,8 @@ func TestLiveOpenRouterChatCompletionsStreamText(t *testing.T) {
 	require.NoError(t, err, "live OpenRouter streaming response")
 	require.NotEmpty(t, strings.TrimSpace(resp.ID), "live streaming response id is empty: %+v", resp)
 	require.Contains(t, resp.Text(), token, "live streaming response text")
-	require.NotEqual(t, 0, resp.Usage.InputTokens, "live streaming response usage not populated: %+v", resp.Usage)
-	require.NotEqual(t, 0, resp.Usage.OutputTokens, "live streaming response usage not populated: %+v", resp.Usage)
+	require.NotEqual(t, 0, resp.Usage.InputTokens.Count, "live streaming response usage not populated: %+v", resp.Usage)
+	require.NotEqual(t, 0, resp.Usage.OutputTokens.Count, "live streaming response usage not populated: %+v", resp.Usage)
 	require.NotEmpty(t, resp.ProviderReportedCostUSD, "live OpenRouter streaming response did not report cost")
 	var streamedText strings.Builder
 	for _, event := range sink.events {
@@ -229,8 +229,8 @@ func runLiveChatCompletionsText(t *testing.T, client Client, policy model.Reques
 	require.NoError(t, err, "live chat completions response")
 	require.NotEmpty(t, strings.TrimSpace(resp.ID), "live response id is empty: %+v", resp)
 	require.Contains(t, resp.Text(), token, "live response text")
-	require.NotEqual(t, 0, resp.Usage.InputTokens, "live response usage not populated: %+v", resp.Usage)
-	require.NotEqual(t, 0, resp.Usage.OutputTokens, "live response usage not populated: %+v", resp.Usage)
+	require.NotEqual(t, 0, resp.Usage.InputTokens.Count, "live response usage not populated: %+v", resp.Usage)
+	require.NotEqual(t, 0, resp.Usage.OutputTokens.Count, "live response usage not populated: %+v", resp.Usage)
 	if client.APIVariant == modelprotocol.APIVariantOpenRouter && resp.ProviderReportedCostUSD == "" {
 		t.Fatal("live OpenRouter response did not report cost")
 	}

@@ -47,7 +47,7 @@ var callTraceStreams = map[string][3]string{
 	},
 	"anthropic": {
 		sseFrame("message_start", `{"type":"message_start","message":{"id":"m1","model":"test-model",`+
-			`"usage":{"input_tokens":60,"cache_read_input_tokens":40}}}`) +
+			`"usage":{"input_tokens":60,"cache_read_input_tokens":40,"cache_creation_input_tokens":0}}}`) +
 			sseFrame("ping", `{"type":"ping"}`),
 		sseFrame("content_block_start", `{"type":"content_block_start","index":0,`+
 			`"content_block":{"type":"text","text":""}}`) +
@@ -346,7 +346,11 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 				}
 				synctest.Test(t, func(t *testing.T) {
 					event, scraped := respondOnce(t, name, frames)
-					if event["model_call.usage.input_tokens"] != float64(100) ||
+					var input any = float64(100)
+					if name == "anthropic" && tc.cached == nil {
+						input = nil
+					}
+					if event["model_call.usage.input_tokens"] != input ||
 						event["model_call.cache_ratio"] != tc.ratio || event["model_call.usage.cached_tokens"] != tc.cached {
 						t.Fatalf("input = %#v ratio = %#v cached = %#v", event["model_call.usage.input_tokens"],
 							event["model_call.cache_ratio"], event["model_call.usage.cached_tokens"])
@@ -364,7 +368,8 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 func TestRespondKeepsCacheWritesWithoutCacheReadCount(t *testing.T) {
 	var frames [3]string
 	for i, frame := range callTraceStreams["anthropic"] {
-		frames[i] = strings.Replace(frame, `"cache_read_input_tokens":40`, `"cache_creation_input_tokens":40`, 1)
+		frames[i] = strings.Replace(frame, `"cache_read_input_tokens":40,"cache_creation_input_tokens":0`,
+			`"cache_creation_input_tokens":40`, 1)
 	}
 	synctest.Test(t, func(t *testing.T) {
 		event, scraped := respondOnce(t, "anthropic", frames)

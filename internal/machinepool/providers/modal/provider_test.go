@@ -41,8 +41,15 @@ func TestProviderProvisionCreatesSandbox(t *testing.T) {
 			require.Equal(t, "production", env["APP_ENV"], "create env = %+v", env)
 			require.Equal(t, daemonprotocol.ProviderInjectedMachineToken, env["OMNARA_MACHINE_TOKEN"], "create env = %+v", env)
 			require.NotEmpty(t, env[providers.ManagedBootstrapScriptEnvVar], "create env = %+v", env)
-			replacements := rpc.create.GetDefinition().GetExperimentalOutboundPolicy().GetHeaderReplacements()
-			if len(replacements) != 1 || replacements[0].GetDomain() != "api.omnara.test" ||
+			policy := rpc.create.GetDefinition().GetOutboundPolicy()
+			require.True(t, policy.GetTlsDecryption().GetAllowed())
+			routes := policy.GetRoutes()
+			require.Len(t, routes, 2)
+			require.Equal(t, []string{"api.omnara.test"}, routes[0].GetHttps().GetDomains())
+			require.NotNil(t, routes[1].GetAny())
+			require.Nil(t, routes[1].GetAny().GetRedirect())
+			replacements := routes[0].GetHttps().GetHeaderReplacements()
+			if len(replacements) != 1 ||
 				replacements[0].GetSecretId() != "" ||
 				!maps.Equal(replacements[0].GetHeaders(), map[string]string{daemonprotocol.MachineTokenHeader: "machine-token"}) {
 				t.Fatalf("outbound policy = %v", replacements)

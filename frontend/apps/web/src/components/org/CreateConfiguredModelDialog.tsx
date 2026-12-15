@@ -21,7 +21,7 @@ export function CreateConfiguredModelDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent inert={!open} className="sm:max-w-2xl">
         <AddConfiguredModelsView
           orgId={orgId}
           providers={providers}

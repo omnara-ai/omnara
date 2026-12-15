@@ -24,6 +24,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 )
 
@@ -35,6 +37,19 @@ func (listedModels) Estimate(context.Context, modelprice.Input) modelenvelope.Pr
 
 func (listedModels) Prices(modelprice.Input) bool {
 	return true
+}
+
+type estimatedModel string
+
+func (model estimatedModel) Estimate(_ context.Context, input modelprice.Input) modelenvelope.ProviderReportedCostUSD {
+	if model.Prices(input) {
+		return "0.5"
+	}
+	return ""
+}
+
+func (model estimatedModel) Prices(input modelprice.Input) bool {
+	return input.ConfiguredModel == string(model)
 }
 
 func TestBudgetRoutes(t *testing.T) {
@@ -233,52 +248,70 @@ func TestUsageReportsEffectiveCost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServer(pool)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithModelCostEstimator(estimatedModel("usage-estimated"))})
 	store := integrationStoreForHandler(t, handler)
 	project := bootstrapPublicHTTPProject(t, handler, "usage-effective-costs")
-	usage := modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
-	agents := make([]uuid.UUID, 0, 5)
-	for index, cost := range []modelenvelope.ProviderReportedCostUSD{"0.25", "0.1", "", "0", ""} {
-		agent := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
-			"usage-effective-costs-"+strconv.Itoa(index))
+	provider := storagefixture.EnsureModelProvider(t, ctx, store.Models(), store.Secrets(),
+		storagefixture.ModelProviderInput{OrgID: project.OrgUUID, UserID: project.AdminUserUUID, Name: "openai-prod"})
+	custom := storagefixture.DefaultModelInput(project.OrgUUID, provider.ID, "usage-custom")
+	custom.Pricing = &modelprice.Pricing{Input: "100000", Output: "200000"}
+	storagefixture.EnsureModelAccess(t, ctx, store.Models(), project.ProjectUUID, custom)
+	usage := modeltest.UncachedUsage(10, 5)
+	for index, call := range []struct {
+		model string
+		cost  modelenvelope.ProviderReportedCostUSD
+	}{{"usage-custom", "0.25"}, {"http-test", "0.1"}, {"usage-estimated", ""}, {"http-test", "0"}, {"http-test", ""}} {
+		agent := launchHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+			"usage-effective-costs-"+strconv.Itoa(index), call.model, "")
 		recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
-			agent.Agent, usage, cost)
-		agents = append(agents, agent.Agent.ID)
+			agent.Agent, usage, call.cost)
 	}
-	_, err := pool.Exec(ctx, `ALTER TABLE model_call_contexts DISABLE TRIGGER model_call_contexts_transition_guard`)
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `
-UPDATE model_call_contexts c SET effective_cost_usd = v.cost, effective_cost_kind = v.kind
-FROM (VALUES ($1::uuid, 2::numeric, 'custom'), ($2::uuid, NULL, NULL), ($3::uuid, 0.5, 'estimated'))
-    v(agent_id, cost, kind)
-WHERE c.agent_id = v.agent_id AND c.input_tokens_total IS NOT NULL`, agents[0], agents[1], agents[2])
-	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `ALTER TABLE model_call_contexts ENABLE TRIGGER model_call_contexts_transition_guard`)
-	require.NoError(t, err)
+	zero := launchHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"usage-effective-costs-zero", "usage-custom", "")
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		zero.Agent, modelenvelope.Usage{
+			InputTokens: modelenvelope.Reported(0), OutputTokens: modelenvelope.Reported(0),
+		}, "0.05")
 
 	admin := authHeaders(project.AdminToken)
-	report := requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/usage", "", "", http.StatusOK, admin)
-	totals := testutil.RequireType[map[string]any](t, report["totals"])
-	require.Equal(t, float64(5), totals["model_calls"])
-	tokens := testutil.RequireType[map[string]any](t, totals["tokens"])
-	require.Equal(t, float64(50), tokens["input_tokens_total"])
-	require.Equal(t, float64(25), tokens["output_tokens_total"])
-	require.Equal(t, map[string]any{
-		"provider_reported_usd":           "0.35",
-		"model_calls_with_reported_cost":  float64(3),
-		"effective_usd":                   "2.6",
-		"model_calls_with_effective_cost": float64(4),
-	}, totals["cost"], "a $0 call is priced and a call with no cost is not")
+	budgets := "/api/v1/orgs/" + project.OrgID + "/budgets"
+	budget := requestJSONWithHeaders(t, handler, http.MethodPost, budgets,
+		`{"scope":{"type":"org"},"interval":"lifetime","amount_usd":"100"}`, "", http.StatusCreated, admin)
+	budgetPath := budgets + "/" + testutil.RequireType[string](t, budget["id"])
+	assertUsage := func() {
+		t.Helper()
+		report := requestJSONWithHeaders(t, handler, http.MethodGet,
+			"/api/v1/orgs/"+project.OrgID+"/usage", "", "", http.StatusOK, admin)
+		totals := testutil.RequireType[map[string]any](t, report["totals"])
+		require.Equal(t, float64(6), totals["model_calls"])
+		tokens := testutil.RequireType[map[string]any](t, totals["tokens"])
+		require.Equal(t, float64(50), tokens["input_tokens_total"])
+		require.Equal(t, float64(25), tokens["output_tokens_total"])
+		require.Equal(t, map[string]any{
+			"provider_reported_usd":           "0.4",
+			"model_calls_with_reported_cost":  float64(4),
+			"effective_usd":                   "2.6",
+			"model_calls_with_effective_cost": float64(5),
+		}, totals["cost"], "a $0 call is priced, a call with no cost is not, and reported zero tokens use the custom price")
 
-	series := requestJSONWithHeaders(t, handler, http.MethodGet,
-		orgUsageTimeseriesPath(project.OrgID, url.Values{"metric": {"sum_cost"}}), "", "", http.StatusOK, admin)
-	var total float64
-	for _, raw := range testutil.RequireType[[]any](t, series["series"]) {
-		total += testutil.RequireType[float64](t, testutil.RequireType[map[string]any](t, raw)["total"])
+		series := requestJSONWithHeaders(t, handler, http.MethodGet,
+			orgUsageTimeseriesPath(project.OrgID, url.Values{"metric": {"sum_cost"}}), "", "", http.StatusOK, admin)
+		var total float64
+		for _, raw := range testutil.RequireType[[]any](t, series["series"]) {
+			total += testutil.RequireType[float64](t, testutil.RequireType[map[string]any](t, raw)["total"])
+		}
+		require.InDelta(t, 2.6, total, 1e-12)
+		require.Equal(t, totals["cost"], testutil.RequireType[map[string]any](t, series["totals"])["cost"])
+		spent := requestJSONWithHeaders(t, handler, http.MethodGet, budgetPath, "", "", http.StatusOK, admin)
+		require.Equal(t, map[string]any{"amount_usd": "2.6"}, spent["usage"], "budgets count the same effective cost")
 	}
-	require.InDelta(t, 2.6, total, 1e-12)
-	require.Equal(t, totals["cost"], testutil.RequireType[map[string]any](t, series["totals"])["cost"])
+	assertUsage()
+
+	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(6), merged)
+	assertUsage()
 }
 
 func TestBudgetsReportSpendBeyondOneCallsRange(t *testing.T) {
@@ -293,8 +326,8 @@ func TestBudgetsReportSpendBeyondOneCallsRange(t *testing.T) {
 		`{"scope":{"type":"org"},"interval":"lifetime","amount_usd":"1"}`, "", http.StatusCreated, admin)
 	path := endpoint + "/" + testutil.RequireType[string](t, created["id"])
 	_, err := pool.Exec(ctx, `
-INSERT INTO daily_model_costs(org_id, day, effective_cost_usd)
-VALUES ($1, current_date, 1999999999999999.999999999999998)`, project.OrgUUID)
+INSERT INTO hourly_model_costs(org_id, hour, effective_cost_usd)
+VALUES ($1, date_trunc('hour', now(), 'UTC'), 1999999999999999.999999999999998)`, project.OrgUUID)
 	require.NoError(t, err)
 	spend := map[string]any{"amount_usd": "1999999999999999.999999999999998"}
 
@@ -321,7 +354,7 @@ func TestBudgetsApplyAcrossProjects(t *testing.T) {
 		`{"name":"Budget Second"}`, "idem-budget-second", http.StatusCreated, admin)
 	secondID := testutil.RequireType[string](t, created["id"])
 	secondUUID := mustPublicHTTPID(t, publicid.KindProject, secondID)
-	usage := modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
+	usage := modeltest.UncachedUsage(10, 5)
 	agents := 0
 	newAgent := func(projectID uuid.UUID) executionstore.AgentRecord {
 		agents++
@@ -380,7 +413,7 @@ func TestBudgetsForProfilesAndAgents(t *testing.T) {
 	budgetsPath := "/api/v1/orgs/" + project.OrgID + "/budgets"
 	agent := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		"budget-scoped").Agent
-	usage := modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
+	usage := modeltest.UncachedUsage(10, 5)
 	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		agent, usage, "2")
 	encode := func(kind publicid.Kind, id uuid.UUID) string {

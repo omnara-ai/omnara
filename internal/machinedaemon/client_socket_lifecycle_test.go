@@ -953,7 +953,13 @@ func TestReconnectDispatchesAcceptedActionsAcrossMoreThan64Processes(
 			t.Fatalf("dispatch accepted actions: %v", ctx.Err())
 		}
 	}
-	require.Equal(t, 0, len(expected))
+	transport.workers.Wait()
+	select {
+	case err := <-transport.fatal:
+		t.Fatalf("accepted action dispatch failed: %v", err)
+	default:
+	}
+	require.True(t, transport.idle(), "accepted action queues did not drain")
 }
 
 func TestReportAcknowledgementNamesOnlyItsExactLocalReport(t *testing.T) {
