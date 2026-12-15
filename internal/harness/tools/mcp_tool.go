@@ -81,14 +81,11 @@ func (e Executor) dispatchMCPTool(
 		Name:      remoteName,
 		Arguments: call.Input,
 		BeforeSend: func(ctx context.Context) error {
-			if err := turn.toolAuthority().ensureActive(ctx, e, turn); err != nil {
-				return err
-			}
-			turn.markStarted()
-			return nil
+			return turn.toolAuthority().ensureActive(ctx, e, turn)
 		},
+		OnSend: turn.markStarted,
 	})
-	if cause := mcp.InitializationCause(err); cause != nil && mcp.InitializationRecorded(err) {
+	if cause := mcp.InitializationCause(err); cause != nil && (mcp.InitializationRecorded(err) || mcp.IsTimeout(cause)) {
 		failed, resultErr := mcpConnectionFailedToolResult(serverKey, remoteName, cause)
 		if resultErr != nil {
 			return toolResultContent{}, resultErr
@@ -206,10 +203,13 @@ func (e Executor) PrepareProgramMCPConnections(
 	if err != nil {
 		return readiness, err
 	}
+	readyForRequest := func(conn executionstore.MCPConnectionRecord) bool {
+		return conn.State == executionstore.MCPConnectionStateReady && (serverKey == "" || !conn.SessionDeferred)
+	}
 	ready := 0
 	for _, conn := range connections {
 		server, wanted := servers[conn.ServerKey]
-		if wanted && conn.State == executionstore.MCPConnectionStateReady && mcpConnectionServes(conn, server) == nil {
+		if wanted && readyForRequest(conn) && mcpConnectionServes(conn, server) == nil {
 			ready++
 		}
 	}
@@ -234,13 +234,12 @@ func (e Executor) PrepareProgramMCPConnections(
 	var wg sync.WaitGroup
 	for _, conn := range connections {
 		server, wanted := servers[conn.ServerKey]
-		if !wanted || conn.State == executionstore.MCPConnectionStateReady {
+		if !wanted || readyForRequest(conn) {
 			continue
 		}
 		if conn.State == executionstore.MCPConnectionStateFailed &&
 			time.Since(conn.UpdatedAt) < programMCPRetryCooldown {
-			outcomes <- outcome{serverKey: conn.ServerKey, unready: true, failure: ProgramMCPServerFailure{
-				Retryable: true, CoolingDown: true, Diagnostic: recordedMCPDiagnostic(conn)}}
+			outcomes <- outcome{serverKey: conn.ServerKey, unready: true, failure: coolingMCPFailure(conn)}
 			continue
 		}
 		wg.Add(1)
@@ -271,8 +270,8 @@ func (e Executor) prepareProgramMCPConnection(
 	conn executionstore.MCPConnectionRecord, server agentconfig.RuntimeMCPServer,
 ) (ProgramMCPServerFailure, bool, error) {
 	starting := ProgramMCPServerFailure{Retryable: true, Diagnostic: programMCPStartingDiagnostic}
-	result, err := manager.EnsureConnection(ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnStart)
-	if err == nil && result.Ready {
+	result, err := manager.EnsureConnection(ctx, orgID, projectID, agentID, conn, server, mcp.TriggerSessionOpen)
+	if err == nil && result.Ready && !result.Conn.SessionDeferred {
 		return ProgramMCPServerFailure{}, false, nil
 	}
 	if message, retryable, recorded := mcp.RecordedInitializationFailure(err); recorded {
@@ -285,21 +284,22 @@ func (e Executor) prepareProgramMCPConnection(
 	switch {
 	case err != nil:
 		return starting, true, err
-	case found && current.State == executionstore.MCPConnectionStateReady:
+	case found && current.State == executionstore.MCPConnectionStateReady && !current.SessionDeferred:
 		return ProgramMCPServerFailure{}, false, nil
 	case found && current.State == executionstore.MCPConnectionStateFailed:
 		// Another caller's setup just failed; its cooldown applies to this one too.
-		return ProgramMCPServerFailure{Retryable: true, CoolingDown: true,
-			Diagnostic: recordedMCPDiagnostic(current)}, true, nil
+		return coolingMCPFailure(current), true, nil
 	}
 	return starting, true, nil
 }
 
-func recordedMCPDiagnostic(conn executionstore.MCPConnectionRecord) string {
-	if conn.InitializeError == "" {
-		return "the server failed to connect"
+func coolingMCPFailure(conn executionstore.MCPConnectionRecord) ProgramMCPServerFailure {
+	failure := ProgramMCPServerFailure{Retryable: conn.InitRetryable, CoolingDown: true, Diagnostic: conn.InitializeError}
+	if failure.Diagnostic == "" {
+		failure.Diagnostic = "the server failed to connect"
+		failure.Retryable = true
 	}
-	return conn.InitializeError
+	return failure
 }
 
 func (e Executor) reconcileMCPConnection(
@@ -333,7 +333,7 @@ func (e Executor) reconcileMCPConnection(
 	}
 	manager := e.mcpManager()
 	result, err := manager.EnsureConnection(
-		ctx, turn.OrgID, turn.ProjectID, turn.AgentID, conn, server, mcp.TriggerTurnStart)
+		ctx, turn.OrgID, turn.ProjectID, turn.AgentID, conn, server, mcp.TriggerSessionOpen)
 	if err != nil {
 		return executionstore.MCPConnectionRecord{}, fmt.Errorf(
 			"reconcile mcp connection %q: %w", serverKey, err)
@@ -373,15 +373,16 @@ func mcpConnectionFailedToolResult(
 		serverKey,
 		remoteName,
 	)
-	if cause != nil {
-		message += " " + cause.Error()
+	diagnostic, retryable := mcp.InitializationDiagnostic(cause)
+	if diagnostic != "" {
+		message += " " + diagnostic
 	}
 	return structuredToolResultContent(map[string]any{
 		"error_code":     "mcp_connection_failed",
 		"error":          message,
 		"mcp_server_key": serverKey,
 		"mcp_tool_name":  remoteName,
-		"retryable":      mcp.IsRetryableConnectionFailure(cause),
+		"retryable":      retryable,
 	})
 }
 

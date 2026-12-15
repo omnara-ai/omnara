@@ -264,6 +264,63 @@ func TestProgramToolCallsRunUnderPermissionModes(t *testing.T) {
 	require.Equal(t, "program", listed.Caller)
 }
 
+func TestProgramMCPPreparesDeferredSessionBeforeAcceptingDirectCall(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProgramToolFixture(t, ctx, "program-mcp-prepare", true)
+	_, err := f.Pool.Exec(ctx, `UPDATE agent_mcp_connections
+		SET state = 'initializing', protocol_version = '', mcp_session_id = '' WHERE agent_id = $1`, f.Agent.ID)
+	require.NoError(t, err)
+	client := &ownedMCPToolClient{initialize: func() error {
+		return &mcp.HTTPError{Status: http.StatusServiceUnavailable}
+	}}
+	executor := Executor{Store: f.Store, MCP: client, MCPInitializationBackoff: func(int) time.Duration { return 0 }}
+	prepare := func(key string) ProgramMCPReadiness {
+		t.Helper()
+		readiness, err := executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, f.Agent.ID, f.AgentConfig.ID, key)
+		require.NoError(t, err)
+		return readiness
+	}
+	require.Empty(t, prepare("").Unready)
+	require.Zero(t, client.initializeCount.Load())
+	failure := prepare("docs").Unready["docs"]
+	require.True(t, failure.Retryable)
+	require.Contains(t, failure.Diagnostic, "503")
+	require.True(t, prepare("docs").Unready["docs"].Retryable)
+	require.Zero(t, client.callToolCount.Load())
+}
+
+func TestProgramMCPInterruptedDuringHandshakeIsRequeued(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProgramToolFixture(t, ctx, "program-mcp-cancel", true)
+	_, err := f.Pool.Exec(ctx, `UPDATE agent_mcp_connections
+		SET state = 'initializing', protocol_version = '', mcp_session_id = '' WHERE agent_id = $1`, f.Agent.ID)
+	require.NoError(t, err)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	client := &ownedMCPToolClient{initialize: func() error {
+		cancel()
+		return context.Canceled
+	}}
+	executor := Executor{Store: f.Store, MCP: client}
+	call := f.create(t, ctx, "cancel", toolcatalog.MCPRuntimeToolName("docs", "greet"), `{"name":"Ada"}`)
+	claim := f.claim(t, ctx, call.ID, executionstore.ProgramToolCallPhaseAuthorize)
+	scope := NewAsyncExecutionScope(nil)
+	_, err = executor.RunProgramToolCall(WithAsyncExecutionScope(runCtx, scope), claim, time.Minute)
+	require.NoError(t, err)
+	settleIntegrationAsyncDispatch(t, scope)
+	require.Equal(t, int32(1), client.initializeCount.Load())
+	require.Zero(t, client.callToolCount.Load())
+	require.Equal(t, executionstore.ToolCallStateReady, f.get(t, ctx, call.ID).State)
+	var released bool
+	require.NoError(t, f.Pool.QueryRow(ctx,
+		`SELECT session_open_lease_expires_at IS NULL FROM agent_mcp_connections WHERE agent_id = $1`,
+		f.Agent.ID).Scan(&released))
+	require.True(t, released)
+}
+
 func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 	ctx := t.Context()
 	fixture := newProgramToolFixture(t, ctx, "program-mcp", true)
@@ -606,6 +663,7 @@ func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {
 	attempts := client.initializeCount.Load()
 	cooling := prepare()["docs"]
 	require.True(t, cooling.CoolingDown, "a server that just failed is not retried on every call")
+	require.False(t, cooling.Retryable)
 	require.Contains(t, cooling.Diagnostic, "not configured yet", "the recorded failure explains why")
 	require.Equal(t, attempts, client.initializeCount.Load())
 
