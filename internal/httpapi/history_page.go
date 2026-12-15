@@ -128,7 +128,6 @@ func serveHistory[Data any](
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		// The HTTP recorder owns write failures once the response has started.
 		if delivery != nil {
 			delivery.hold(read)
 			read = nil

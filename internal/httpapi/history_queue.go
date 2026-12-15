@@ -127,7 +127,6 @@ func historyBusy() error {
 	return apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "history capacity exhausted"+historyRetryHint)
 }
 
-// Only organizations with waiting reads and no active read are in rotation.
 func (q *historyQueue) scheduleLocked() {
 	for q.active < historyActiveOrgs && len(q.rotation) > 0 {
 		org := q.rotation[0]

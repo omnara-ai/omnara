@@ -145,7 +145,6 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 	return server, nil
 }
 
-// A legacy batch must not keep unrelated tool responses open behind a subscription.
 func requireSubscriptionProtocol(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 		if extra := request.GetExtra(); method == "subscriptions/listen" && extra != nil &&

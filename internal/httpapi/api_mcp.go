@@ -166,7 +166,6 @@ func (g *apiMCPGrants) anyProjectRoleAllows(ctx context.Context, action string) 
 	return false, nil
 }
 
-// MCP collects internal HTTP responses before sending the JSON-RPC batch.
 type mcpDelivery struct {
 	http.ResponseWriter
 	request   *http.Request
