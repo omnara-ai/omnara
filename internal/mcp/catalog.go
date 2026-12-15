@@ -298,7 +298,8 @@ func catalogUsable(catalog executionstore.MCPServerCatalogRecord, stateless bool
 }
 
 func catalogServes(catalog executionstore.MCPServerCatalogRecord, statelessOnly bool) bool {
-	return catalog.Fetched() && (!statelessOnly || IsStatelessProtocolVersion(catalog.ProtocolVersion))
+	return catalog.Fetched() && catalog.RefreshError == "" &&
+		(!statelessOnly || IsStatelessProtocolVersion(catalog.ProtocolVersion))
 }
 
 func (m Manager) refreshCatalog(
@@ -308,7 +309,7 @@ func (m Manager) refreshCatalog(
 	fetch catalogFetch,
 ) (executionstore.MCPServerCatalogRecord, error) {
 	return m.refreshCatalogUntil(ctx, identity, statelessOnly, func(current executionstore.MCPServerCatalogRecord) bool {
-		return catalogServes(current, statelessOnly) && current.ToolsFreshAt(m.now())
+		return current.ToolsFreshAt(m.now())
 	}, fetch)
 }
 
@@ -347,8 +348,9 @@ func (m Manager) refreshCatalogUntil(
 				err,
 			))
 		}
+		serves := catalogServes(current, statelessOnly)
 		if acquired {
-			if refreshed(current) {
+			if serves && refreshed(current) {
 				_ = m.Execution.ReleaseMCPServerCatalogRefreshLease(
 					context.WithoutCancel(ctx),
 					identity.OrgID,
@@ -360,7 +362,7 @@ func (m Manager) refreshCatalogUntil(
 			ownerTimeout := leaseTTL - time.Since(leaseAttemptStarted) - catalogRefreshOwnerHeadroom
 			return m.fetchCatalogAsLeaseOwner(ctx, identity, current, owner, ownerTimeout, fetch)
 		}
-		if catalogServes(current, statelessOnly) {
+		if serves {
 			return current, nil
 		}
 		if attempt >= maxWaits && current.RefreshError != "" {
@@ -572,7 +574,7 @@ func (m Manager) refreshCatalogNow(
 		if sameCatalog(current) {
 			return current.Revision > conn.CatalogRevision
 		}
-		return catalogServes(current, true) && current.ToolsFreshAt(m.now())
+		return current.ToolsFreshAt(m.now())
 	}, m.statelessCatalogFetch(wireConn, nil))
 	if err != nil {
 		return ConnectionResult{}, err
@@ -627,7 +629,7 @@ func (m Manager) rebindCatalog(
 	if err != nil {
 		return ConnectionResult{}, err
 	}
-	return ConnectionResult{Conn: updated, Changed: true, Ready: true}, nil
+	return boundCatalogResult(updated)
 }
 
 func decodeToolsSnapshot(snapshot json.RawMessage) ([]*sdkmcp.Tool, error) {

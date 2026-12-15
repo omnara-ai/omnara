@@ -1229,7 +1229,7 @@ mcp:
 		require.True(t, result.Ready, "other agent after canceled refresh: %+v", result)
 	})
 
-	t.Run("a shared catalog failure still requires a session lease", func(t *testing.T) {
+	t.Run("a session opener waits for a failed shared catalog to recover", func(t *testing.T) {
 		conn := runAgent(t, "Recovery", "kernel-mcp-recovery", 10*time.Millisecond)
 		mcpClient.listToolsErrors = []error{&mcp.HTTPError{Status: http.StatusServiceUnavailable}}
 		_, err := manager.DiscoverTools(ctx, kernelTestOrgID, kernelTestProjectID, conn.EndpointURL, nil)
@@ -1244,9 +1244,28 @@ mcp:
 		_, changed, err := store.BeginMCPConnectionInitialization(ctx, kernelTestProjectID, conn.AgentID, conn.ID)
 		require.NoError(t, err)
 		require.False(t, changed)
-		recovered, err := ensure(ctx, failed)
+
+		owner := uuid.New()
+		catalog, acquired, err := store.AcquireMCPServerCatalogRefreshLease(ctx,
+			executionstore.AcquireMCPServerCatalogRefreshLeaseInput{
+				Identity:   executionstore.MCPServerCatalogIdentity{OrgID: kernelTestOrgID, EndpointURL: conn.EndpointURL},
+				OwnerToken: owner,
+				TTL:        time.Minute,
+			})
+		require.NoError(t, err)
+		require.True(t, acquired)
+		opener := manager
+		opener.CatalogRefreshWait = func(attempt int) time.Duration {
+			require.Zero(t, attempt)
+			require.NoError(t, store.ReleaseMCPServerCatalogRefreshLease(ctx, kernelTestOrgID, catalog.ID, owner))
+			return 0
+		}
+		recovered, err := opener.EnsureConnection(ctx, kernelTestOrgID, kernelTestProjectID, conn.AgentID,
+			failed, server, mcp.TriggerSessionOpen)
 		require.NoError(t, err)
 		require.True(t, recovered.Ready)
+		require.Equal(t, executionstore.MCPConnectionStateReady, recovered.Conn.State)
+		require.Greater(t, recovered.Conn.CatalogRevision, catalog.Revision)
 		require.Greater(t, recovered.Conn.Generation, conn.Generation)
 		require.False(t, recovered.Conn.InitRetryable)
 	})

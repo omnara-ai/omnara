@@ -216,7 +216,7 @@ func (m Manager) initializeOrMarkFailed(
 ) (ConnectionResult, error) {
 	ready, cause := m.initializeWithRetry(ctx, orgID, projectID, agentID, conn, server, canDefer)
 	if cause == nil {
-		return ConnectionResult{Conn: ready, Ready: true}, nil
+		return boundCatalogResult(ready)
 	}
 	if errors.Is(ctx.Err(), context.Canceled) || (conn.SessionDeferred && ctx.Err() != nil) {
 		return ConnectionResult{}, cause
@@ -260,6 +260,14 @@ func (m Manager) markConnectionFailed(
 		}
 	}
 	return ConnectionResult{Conn: failed, Changed: true}, &InitializationError{Cause: cause, Recorded: true, Err: cause}
+}
+
+func boundCatalogResult(conn executionstore.MCPConnectionRecord) (ConnectionResult, error) {
+	// Another worker can record a refresh failure between reading the catalog and binding it.
+	if conn.State == executionstore.MCPConnectionStateFailed {
+		return recordedConnectionFailure(conn)
+	}
+	return ConnectionResult{Conn: conn, Changed: true, Ready: conn.State == executionstore.MCPConnectionStateReady}, nil
 }
 
 func recordedConnectionFailure(conn executionstore.MCPConnectionRecord) (ConnectionResult, error) {
