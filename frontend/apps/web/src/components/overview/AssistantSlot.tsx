@@ -9,6 +9,7 @@ import { assistantSetupClass } from '@/components/agent-panel/AssistantIntro'
 import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import { BrandMark } from '@/components/brand/OmnaraMark'
 import { Button } from '@/components/ui/button'
+import { CollapseBody } from '@/components/ui/collapse-body'
 
 export function AssistantSlot() {
   const launch = use(AssistantLaunchContext)
@@ -20,6 +21,7 @@ function SetupCard({ launch }: { launch: AssistantLaunch }) {
   const { setup, activeSetupRef, creating } = launch
   const ready = launch.membership != null || creating
   const [open, setOpen] = useState(false)
+  const expanded = open || !ready
   const card = useRef<HTMLDivElement>(null)
   const body = useId()
   useLayoutEffect(() => {
@@ -43,8 +45,7 @@ function SetupCard({ launch }: { launch: AssistantLaunch }) {
         {ready && (
           <Button
             variant={open ? 'outline' : 'default'}
-            size={open ? 'sm' : 'default'}
-            className={open ? undefined : 'max-sm:w-full'}
+            className="max-sm:w-full sm:min-w-40"
             aria-expanded={open}
             aria-controls={body}
             onClick={() => {
@@ -56,11 +57,17 @@ function SetupCard({ launch }: { launch: AssistantLaunch }) {
           </Button>
         )}
       </div>
-      <div id={body} hidden={ready && !open} className="border-t p-4 sm:p-5">
-        <AssistantSetupExpanded value={open}>
-          <div className={assistantSetupClass}>{setup}</div>
-        </AssistantSetupExpanded>
-      </div>
+      <CollapseBody open={expanded}>
+        <div
+          id={body}
+          inert={!expanded}
+          className="border-t p-4 motion-safe:transition-opacity motion-safe:duration-200 sm:p-5 [&[inert]]:opacity-0"
+        >
+          <AssistantSetupExpanded value={open}>
+            <div className={assistantSetupClass}>{setup}</div>
+          </AssistantSetupExpanded>
+        </div>
+      </CollapseBody>
     </AuroraPanel>
   )
 }
