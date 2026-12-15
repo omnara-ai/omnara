@@ -57,6 +57,16 @@ func TestDBRecorder(t *testing.T) {
 	}
 }
 
+func decodeTraceDetails(t *testing.T, record map[string]any, key string, count int) []map[string]any {
+	t.Helper()
+	raw, ok := record[key].(string)
+	require.True(t, ok, "expected %s to be a JSON string", key)
+	var details []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &details))
+	require.Len(t, details, count)
+	return details
+}
+
 func TestDBRecorderAttachesWideEventQueryData(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
@@ -90,16 +100,12 @@ func TestDBRecorderAttachesWideEventQueryData(t *testing.T) {
 	var record map[string]any
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	assertJSONNumber(t, record, "db.queries.count", 2)
-	if got := record["db.queries.0.name"]; got != "GetAgent" {
-		t.Fatalf("db.queries.0.name = %v, want GetAgent", got)
-	}
-	assertJSONNumber(t, record, "db.queries.0.duration_ms", 15)
-	if got := record["db.queries.1.error_kind"]; got != "postgres" {
-		t.Fatalf("db.queries.1.error_kind = %v, want postgres", got)
-	}
-	if got := record["db.queries.1.error_severity"]; got != "error" {
-		t.Fatalf("db.queries.1.error_severity = %v, want error", got)
-	}
+	queries := decodeTraceDetails(t, record, "db.queries.details", 2)
+	require.Equal(t, "GetAgent", queries[0]["name"])
+	require.Equal(t, "GetAgent", record["db.queries.slowest.name"])
+	assertJSONNumber(t, queries[0], "duration_ms", 15)
+	require.Equal(t, "postgres", queries[1]["error_kind"])
+	require.Equal(t, "error", queries[1]["error_severity"])
 	assertJSONNumber(t, record, "db.queries.error_count", 1)
 	assertJSONNumber(t, record, "db.queries.duration_ms_sum", 20)
 }
@@ -274,8 +280,9 @@ func TestDBRecorderStructuredErrors(t *testing.T) {
 			require.NotContains(t, buf.String(), "customer_content", "customer content leaked")
 			var record map[string]any
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
+			query := decodeTraceDetails(t, record, "db.queries.details", 1)[0]
 			for key, want := range map[string]string{"error_kind": tt.kind, "sqlstate": tt.code, "cancel_source": tt.source} {
-				got, _ := record["db.queries.0."+key].(string)
+				got, _ := query[key].(string)
 				assert.Equal(t, want, got, "%s", key)
 			}
 			wantCount := float64(0)
@@ -341,19 +348,20 @@ func TestDBRecorderWrappedWriteTimeout(t *testing.T) {
 			event.Done(ctx)
 			var record map[string]any
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
+			query := decodeTraceDetails(t, record, "db.queries.details", 1)[0]
 			for key, want := range map[string]string{
 				"name": "AuthenticateBrowserSession", "error_kind": "driver_timeout",
 				"error_severity": "unknown",
 				"cancel_source":  tt.source,
 			} {
-				if got := record["db.queries.0."+key]; got != want {
+				if got := query[key]; got != want {
 					t.Errorf("%s = %v, want %q", key, got, want)
 				}
 			}
-			if got := record["db.queries.0.request_canceled"]; got != tt.cancelRequest {
+			if got := query["request_canceled"]; got != tt.cancelRequest {
 				t.Errorf("request_canceled = %v, want %v", got, tt.cancelRequest)
 			}
-			_, ok := record["db.queries.0.sqlstate"]
+			_, ok := query["sqlstate"]
 			assert.False(t, ok, "network timeout must not have SQLSTATE")
 			assertJSONNumber(t, record, "db.queries.error_count", 1)
 			require.NotContains(t, buf.String(), "customer_content", "raw query or error leaked")

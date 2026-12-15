@@ -153,7 +153,6 @@ func TestObservedGRPCErrorKeepsStatusInLogRecord(t *testing.T) {
 
 	var record map[string]any
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
-	if got := record["http.subrequests.0.error"]; got != "PermissionDenied: denied" {
-		t.Fatalf("http.subrequests.0.error = %v, want PermissionDenied: denied", got)
-	}
+	request := decodeTraceDetails(t, record, "http.subrequests.details", 1)[0]
+	require.Equal(t, "PermissionDenied: denied", request["error"])
 }
