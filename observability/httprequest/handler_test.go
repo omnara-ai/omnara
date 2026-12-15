@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/omnara-ai/omnara/observability/metrics"
@@ -41,6 +42,51 @@ func TestHandlerEmitsRoutedRequestEvent(t *testing.T) {
 		}
 	}
 	require.NotContains(t, logs.String(), "secret", "query string was logged")
+}
+
+type failingWriter struct {
+	*httptest.ResponseRecorder
+	writeErr error
+}
+
+func (w failingWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w failingWriter) FlushError() error { return context.DeadlineExceeded }
+
+func TestHandlerCountsFirstWriteFailureWithoutChangingStatus(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		err    error
+	}{{"disconnect", syscall.EPIPE}, {"timeout", nil}} {
+		t.Run(tc.reason, func(t *testing.T) {
+			var logs bytes.Buffer
+			set := metrics.New()
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("data"))
+				_ = http.NewResponseController(w).Flush()
+			})
+			handler := Handler(Config{
+				Logger: testLogger(&logs), Metrics: metrics.NewHTTPRecorder(set, metrics.SubsystemAPI),
+			}, mux)
+			request := httptest.NewRequest(http.MethodGet, "/items/123", nil)
+			handler.ServeHTTP(failingWriter{httptest.NewRecorder(), tc.err}, request)
+			event := oneLogRecord(t, &logs)
+			require.Equal(t, float64(http.StatusOK), event["http.status_code"])
+			require.Equal(t, tc.reason, event["http.response_write_failure"])
+			scrape := httptest.NewRecorder()
+			set.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+			require.Contains(t, scrape.Body.String(),
+				`omnara_api_response_write_failures_total{reason="`+tc.reason+`",route="/items/{id}"} 1`)
+			require.Equal(t, 1, strings.Count(scrape.Body.String(), "omnara_api_response_write_failures_total{"))
+		})
+	}
 }
 
 func TestHandlerWritesInternalErrorForPanic(t *testing.T) {

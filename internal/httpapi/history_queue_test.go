@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -125,9 +126,9 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 		require.Equal(t, "10", w.Header().Get("Retry-After"))
 
 		unblock := make(chan struct{})
-		slow := historyJSON(t.Context(), q, uuid.New(), fetch, func(rows []int) (*openapi.ListAgentEventsResponse, error) {
+		slow := serveHistory(t.Context(), q, uuid.New(), fetch, func(context.Context, []int) (*bytes.Buffer, error) {
 			<-unblock
-			return project(rows)
+			return bytes.NewBufferString("{}"), nil
 		})
 		go func() { done <- slow(httptest.NewRecorder()) }()
 		synctest.Wait()
@@ -180,7 +181,7 @@ func TestHistoryMCPReleasesLateResults(t *testing.T) {
 	read, err := q.reserve(&historyStats{}, uuid.New())
 	require.NoError(t, err)
 	var delivery mcpDelivery
-	delivery.finish()
+	delivery.finish(t.Context())
 	delivery.hold(read)
 	require.Zero(t, q.outstanding)
 }

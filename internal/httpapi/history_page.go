@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
-	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/omnara-ai/omnara/observability/metrics"
 )
 
 const historyBuildTimeout = 10 * time.Second
@@ -50,30 +50,31 @@ func buildHistory[Data, Result any](
 	defer cancel()
 	data, err := fetch(buildCtx)
 	if err == nil && read != nil {
+		start := time.Now()
 		select {
 		case read.queue.encoder <- struct{}{}:
 			defer func() { <-read.queue.encoder }()
 		case <-buildCtx.Done():
 		}
+		wait := time.Since(start)
+		read.stats.encoderWait += wait
+		read.queue.recorder.RecordEncoderWait(wait)
 	}
+	var result *Result
 	if err == nil && buildCtx.Err() == nil {
-		var result *Result
 		result, err = encode(buildCtx, data)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			return result, err
-		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if buildCtx.Err() != nil {
 		if read != nil {
-			read.stats.rejected = "build_timeout"
+			read.queue.reject(read.stats, metrics.HistoryBuildTimeout)
 		}
 		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
 			"history read timed out, retry after "+historyBuildTimeout.String()).WithCause(context.DeadlineExceeded)
 	}
-	return nil, err
+	return result, err
 }
 
 func historyJSON[
@@ -127,15 +128,13 @@ func serveHistory[Data any](
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+		// The HTTP recorder owns write failures once the response has started.
 		if delivery != nil {
 			delivery.hold(read)
 			read = nil
-			_, err = data.WriteTo(w)
+			_, _ = data.WriteTo(w)
 		} else {
-			_, err = writeHistory(w, data.Bytes())
-		}
-		if err != nil {
-			logpkg.Error(ctx, err)
+			_ = read.write(w, data.Bytes())
 		}
 		return nil
 	}
@@ -161,6 +160,19 @@ func setHistoryRetry(w http.ResponseWriter, err error) {
 		seconds = strconv.Itoa(int(historyBuildTimeout / time.Second))
 	}
 	w.Header().Set("Retry-After", seconds)
+}
+
+func (r *historyRead) write(w http.ResponseWriter, data []byte) error {
+	if r != nil {
+		start := time.Now()
+		r.queue.recorder.StartDelivery()
+		defer func() {
+			r.queue.recorder.FinishDelivery()
+			r.stats.delivery += time.Since(start)
+		}()
+	}
+	_, err := writeHistory(w, data)
+	return err
 }
 
 func writeHistory(w http.ResponseWriter, data []byte) (int, error) {

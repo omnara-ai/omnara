@@ -784,7 +784,7 @@ func (s *Server) streamAgentEvents(
 	w.Header().Set("X-Accel-Buffering", "no")
 	heartbeat := s.timer.Ticker(agentEventStreamHeartbeatInterval)
 	defer heartbeat.Stop()
-	if _, err := writeHistory(w, []byte(": ok\n\n")); err != nil {
+	if err := replay.write(w, []byte(": ok\n\n")); err != nil {
 		return
 	}
 	for ; streamCtx.Err() == nil; batch = nil {
@@ -798,7 +798,7 @@ func (s *Server) streamAgentEvents(
 			}
 		}
 		if batch.last > 0 {
-			if _, err := writeHistory(w, batch.frames.Bytes()); err != nil {
+			if err := replay.write(w, batch.frames.Bytes()); err != nil {
 				return
 			}
 			after = batch.last

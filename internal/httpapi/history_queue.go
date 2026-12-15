@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -23,6 +24,7 @@ type historyQueue struct {
 	perOrg, total int
 	wait          time.Duration
 	encoder       chan struct{}
+	recorder      *metrics.HistoryRecorder
 
 	mu          sync.Mutex
 	active      int
@@ -46,10 +48,13 @@ type historyRead struct {
 }
 
 type historyStats struct {
-	class       string
-	outstanding int
-	wait        time.Duration
-	rejected    string
+	class          string
+	outstanding    int
+	orgOutstanding int
+	wait           time.Duration
+	encoderWait    time.Duration
+	delivery       time.Duration
+	rejected       metrics.HistoryRejection
 }
 
 func (s *historyStats) log(ctx context.Context) {
@@ -57,12 +62,33 @@ func (s *historyStats) log(ctx context.Context) {
 		return
 	}
 	fields := logpkg.Fields{
-		"history.class": s.class, "history.outstanding": s.outstanding, "history.wait_ms": s.wait.Milliseconds(),
+		"history.class": s.class, "history.outstanding": s.outstanding, "history.org_outstanding": s.orgOutstanding,
+		"history.wait_ms": s.wait.Milliseconds(), "history.encoder_wait_ms": s.encoderWait.Milliseconds(),
+	}
+	if s.delivery > 0 {
+		fields["history.delivery_ms"] = s.delivery.Milliseconds()
 	}
 	if s.rejected != "" {
 		fields["history.rejected"] = s.rejected
 	}
 	logpkg.Attach(ctx, fields)
+}
+
+func WithHistoryMetrics(set *metrics.Set) Option {
+	return func(s *Server) {
+		for _, q := range []*historyQueue{s.smallHistory, s.bulkHistory} {
+			q.recorder = metrics.NewHistoryRecorder(set, q.name, func() (int, int) {
+				q.mu.Lock()
+				defer q.mu.Unlock()
+				return q.outstanding, q.active
+			})
+		}
+	}
+}
+
+func (q *historyQueue) reject(stats *historyStats, reason metrics.HistoryRejection) {
+	stats.rejected = reason
+	q.recorder.Reject(reason)
 }
 
 func newHistoryQueue(name string, perOrg, total int, wait time.Duration) *historyQueue {
@@ -75,14 +101,17 @@ func newHistoryQueue(name string, perOrg, total int, wait time.Duration) *histor
 func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	stats.class, stats.outstanding = q.name, q.outstanding
+	*stats = historyStats{class: q.name, outstanding: q.outstanding}
 	org := q.orgs[id]
-	if org != nil && org.outstanding >= q.perOrg {
-		stats.rejected = "organization"
-		return nil, apierror.FromCode(openapi.ErrorCodeRateLimited, "too many concurrent history reads"+historyRetryHint)
+	if org != nil {
+		stats.orgOutstanding = org.outstanding
+		if org.outstanding >= q.perOrg {
+			q.reject(stats, metrics.HistoryOrganizationLimit)
+			return nil, apierror.FromCode(openapi.ErrorCodeRateLimited, "too many concurrent history reads"+historyRetryHint)
+		}
 	}
 	if q.outstanding >= q.total {
-		stats.rejected = "capacity"
+		q.reject(stats, metrics.HistoryCapacityLimit)
 		return nil, historyBusy()
 	}
 	if org == nil {
@@ -127,11 +156,16 @@ func (r *historyRead) acquire(ctx context.Context) (err error) {
 	first := org.active == r
 	q.mu.Unlock()
 	if first {
+		q.recorder.RecordQueueWait(0)
 		return ctx.Err()
 	}
 
 	start := time.Now()
-	defer func() { r.stats.wait += time.Since(start) }()
+	defer func() {
+		wait := time.Since(start)
+		r.stats.wait += wait
+		q.recorder.RecordQueueWait(wait)
+	}()
 	timer := time.NewTimer(q.wait)
 	defer timer.Stop()
 	select {
@@ -140,7 +174,7 @@ func (r *historyRead) acquire(ctx context.Context) (err error) {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timer.C:
-		r.stats.rejected = "timeout"
+		q.reject(r.stats, metrics.HistoryQueueTimeout)
 		return historyBusy()
 	}
 }

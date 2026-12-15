@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/authz"
@@ -168,10 +169,11 @@ func (g *apiMCPGrants) anyProjectRoleAllows(ctx context.Context, action string) 
 // MCP collects internal HTTP responses before sending the JSON-RPC batch.
 type mcpDelivery struct {
 	http.ResponseWriter
-	request  *http.Request
-	mu       sync.Mutex
-	finished bool
-	reads    []*historyRead
+	request   *http.Request
+	mu        sync.Mutex
+	finished  bool
+	reads     []*historyRead
+	writeTime time.Duration
 }
 
 type mcpDeliveryKey struct{}
@@ -179,7 +181,7 @@ type mcpDeliveryKey struct{}
 func withMCPDelivery(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		delivery := &mcpDelivery{ResponseWriter: w, request: r}
-		defer delivery.finish()
+		defer delivery.finish(r.Context())
 		next.ServeHTTP(delivery, r.WithContext(context.WithValue(r.Context(), mcpDeliveryKey{}, delivery)))
 	})
 }
@@ -187,7 +189,10 @@ func withMCPDelivery(next http.Handler) http.Handler {
 func (d *mcpDelivery) Unwrap() http.ResponseWriter { return d.ResponseWriter }
 
 func (d *mcpDelivery) Write(data []byte) (int, error) {
-	return writeHistory(d.ResponseWriter, data)
+	start := time.Now()
+	n, err := writeHistory(d.ResponseWriter, data)
+	d.writeTime += time.Since(start)
+	return n, err
 }
 
 func (d *mcpDelivery) hold(read *historyRead) {
@@ -197,14 +202,19 @@ func (d *mcpDelivery) hold(read *historyRead) {
 		read.release()
 		return
 	}
+	read.queue.recorder.StartDelivery()
 	d.reads = append(d.reads, read)
 }
 
-func (d *mcpDelivery) finish() {
+func (d *mcpDelivery) finish(ctx context.Context) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.finished = true
+	if d.writeTime > 0 {
+		logpkg.Attach(ctx, logpkg.Fields{"mcp.response_write_ms": d.writeTime.Milliseconds()})
+	}
 	for _, read := range d.reads {
+		read.queue.recorder.FinishDelivery()
 		read.release()
 	}
 }

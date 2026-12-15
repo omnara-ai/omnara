@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,6 +31,7 @@ type blockedHistoryWriter struct {
 	started  chan struct{}
 	resume   chan struct{}
 	deadline time.Time
+	flushErr error
 }
 
 func (w *blockedHistoryWriter) SetWriteDeadline(t time.Time) error {
@@ -44,7 +47,13 @@ func (w *blockedHistoryWriter) FlushError() error {
 		<-w.resume
 	}
 	w.ResponseRecorder.Flush()
-	return nil
+	return w.flushErr
+}
+
+func scrapeHistoryMetrics(set *metrics.Set) string {
+	w := httptest.NewRecorder()
+	set.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+	return w.Body.String()
 }
 
 func blockHistoryFlush(t *testing.T, handler http.Handler, r *http.Request) (*blockedHistoryWriter, func()) {
@@ -74,8 +83,10 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	t.Parallel()
 	pool := openIntegrationDB(t, t.Context())
 	store := newIntegrationStore(pool)
-	server := mustNewServer(t, store)
-	server.smallHistory = newHistoryQueue("small", 1, 3, time.Minute)
+	set := metrics.New()
+	server := mustNewServer(t, store, WithHistoryMetrics(set),
+		WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
+	server.smallHistory.perOrg, server.smallHistory.total, server.smallHistory.wait = 1, 3, time.Minute
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "history")
 	launch := launchPublicHTTPAgent(t, handler, project, "history", project.AdminToken, http.StatusCreated)
@@ -143,7 +154,12 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 
 	other := holdHistoryRead(t, server.smallHistory, uuid.New())
 	third := holdHistoryRead(t, server.smallHistory, uuid.New())
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_delivering{class="small"} 1`)
+	writer.flushErr = os.ErrDeadlineExceeded
 	resume()
+	body := scrapeHistoryMetrics(set)
+	require.Contains(t, body, `omnara_api_history_delivering{class="small"} 0`)
+	require.Contains(t, body, `omnara_api_response_write_failures_total{reason="timeout",route="/mcp"} 1`)
 	require.True(t, writer.deadline.IsZero())
 	require.Equal(t, strconv.Itoa(writer.Body.Len()), writer.Result().Header.Get("Content-Length"))
 	require.Contains(t, writer.Body.String(), "next_after_sequence")
@@ -185,12 +201,58 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Equal(t, http.StatusOK, get("/events").Code)
 }
 
+func TestBulkHistoryLeavesRoomForAnotherOrganizationDuringSlowDownloads(t *testing.T) {
+	t.Parallel()
+	pool := openIntegrationDB(t, t.Context())
+	store := newIntegrationStore(pool)
+	set := metrics.New()
+	server := mustNewServer(t, store, WithHistoryMetrics(set))
+	api := server.Handler()
+	handler := newIntegrationHTTPHandler(api, pool, store)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	request := func(seed string) *http.Request {
+		project := bootstrapPublicHTTPProject(t, handler, seed)
+		launch := launchPublicHTTPAgent(t, handler, project, seed, project.AdminToken, http.StatusCreated)
+		agent := testutil.RequireType[map[string]any](t, launch["agent"])
+		path := project.ProjectPath + "/agents/" + testutil.RequireType[string](t, agent["id"]) + "/turns?limit=50"
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+project.AdminToken)
+		return r
+	}
+	var finish []func()
+	for _, r := range []*http.Request{request("first"), request("second")} {
+		for range 8 {
+			_, resume := blockHistoryFlush(t, api, r.Clone(ctx))
+			finish = append(finish, resume)
+		}
+		limited := performRequest(handler, r.Clone(ctx))
+		require.Equal(t, http.StatusTooManyRequests, limited.Code)
+		require.Equal(t, "1", limited.Header().Get("Retry-After"))
+	}
+	require.Equal(t, http.StatusOK, performRequest(handler, request("third")).Code)
+	body := scrapeHistoryMetrics(set)
+	require.Contains(t, body, `omnara_api_history_reservations{class="bulk"} 16`)
+	require.Contains(t, body, `omnara_api_history_delivering{class="bulk"} 16`)
+	require.Contains(t, body, `omnara_api_history_active_builds{class="bulk"} 0`)
+	require.Contains(t, body, `omnara_api_history_wait_seconds_count{class="bulk",stage="queue"} 17`)
+	require.Contains(t, body, `omnara_api_history_wait_seconds_count{class="bulk",stage="encoder"} 17`)
+	require.Contains(t, body, `omnara_api_history_rejections_total{class="bulk",reason="organization"} 2`)
+	for _, resume := range finish {
+		resume()
+	}
+	body = scrapeHistoryMetrics(set)
+	require.Contains(t, body, `omnara_api_history_reservations{class="bulk"} 0`)
+	require.Contains(t, body, `omnara_api_history_delivering{class="bulk"} 0`)
+}
+
 func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	t.Parallel()
 	pool := openIntegrationDB(t, t.Context())
 	store := newIntegrationStore(pool)
-	server := mustNewServer(t, store)
-	server.bulkHistory = newHistoryQueue("bulk", 1, 3, 10*time.Millisecond)
+	set := metrics.New()
+	server := mustNewServer(t, store, WithHistoryMetrics(set))
+	server.bulkHistory.perOrg, server.bulkHistory.total, server.bulkHistory.wait = 1, 3, 10*time.Millisecond
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "replay")
 	launch := launchPublicHTTPAgent(t, handler, project, "replay", project.AdminToken, http.StatusCreated)
@@ -266,6 +328,7 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	require.Contains(t, interrupted.Body.String(), "id: 100\n")
 	require.Contains(t, interrupted.Body.String(), "event: error\n")
 	require.Contains(t, interrupted.Body.String(), `"code":"service_unavailable"`)
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_rejections_total{class="bulk",reason="timeout"} 2`)
 	release()
 
 	httpServer := httptest.NewServer(handler)
