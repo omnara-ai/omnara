@@ -113,8 +113,8 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return result, fmt.Errorf("inspect kubernetes pod %q: %w", name, err)
 	}
-	if found && ownedBy(existing.Metadata.Labels, labels) && existing.Status.Phase == "Running" {
-		return result, p.resumeExistingPod(ctx, name, labels, secretName, env, limits)
+	if found && ownedBy(existing.Metadata.Labels, labels) && podHasStarted(existing) {
+		return result, p.resumeInspectedPod(ctx, existing, name, labels, secretName, env, limits)
 	}
 	if err := p.ensureSecret(ctx, secretName, labels, env); err != nil {
 		return result, err
@@ -286,6 +286,18 @@ func (p *provider) resumeExistingPod(
 	if !found {
 		return fmt.Errorf("kubernetes pod %q conflicted but was not found", name)
 	}
+	return p.resumeInspectedPod(ctx, existing, name, labels, secretName, env, limits)
+}
+
+func (p *provider) resumeInspectedPod(
+	ctx context.Context,
+	existing podObject,
+	name string,
+	labels map[string]string,
+	secretName string,
+	env map[string]string,
+	limits machineLimits,
+) error {
 	if !ownedBy(existing.Metadata.Labels, labels) {
 		return fmt.Errorf("%w: pod %s", errNotThisMachine, name)
 	}
@@ -296,18 +308,23 @@ func (p *provider) resumeExistingPod(
 			providers.ErrPermanent,
 		)
 	}
-	if existing.Status.Phase == "Running" {
-		// A running daemon keeps the environment it booted with; do not rewrite
+	if podHasStarted(existing) {
+		// A started daemon keeps the environment it booted with; do not rewrite
 		// the Secret underneath it. Only adopt the Secret's owner when present.
-		return p.adoptSecretOwnerForRunning(ctx, secretName, labels, existing.Metadata.UID)
-	}
-	if err := p.ensureSecret(ctx, secretName, labels, env); err != nil {
-		return err
-	}
-	if err := p.ownSecret(ctx, secretName, labels, existing.Metadata.UID); err != nil {
-		return err
+		if err := p.adoptSecretOwnerForRunning(ctx, secretName, labels, existing.Metadata.UID); err != nil {
+			return err
+		}
+	} else {
+		if err := p.ensureSecret(ctx, secretName, labels, env); err != nil {
+			return err
+		}
+		if err := p.ownSecret(ctx, secretName, labels, existing.Metadata.UID); err != nil {
+			return err
+		}
 	}
 	switch existing.Status.Phase {
+	case "Running":
+		return nil
 	case "Pending":
 		if err := pendingError(existing); err != nil {
 			return err
@@ -330,6 +347,10 @@ func (p *provider) resumeExistingPod(
 	}
 }
 
+func podHasStarted(pod podObject) bool {
+	return pod.Status.Phase == "Running" || len(pod.Status.ContainerStatuses) > 0
+}
+
 func podMatchesSpec(actual, desired podObject) bool {
 	if actual.Spec.RestartPolicy != desired.Spec.RestartPolicy ||
 		!boolPtrEqual(actual.Spec.ShareProcessNamespace, desired.Spec.ShareProcessNamespace) ||
@@ -345,6 +366,7 @@ func podMatchesSpec(actual, desired podObject) bool {
 	return actualContainer.Name == desiredContainer.Name &&
 		actualContainer.Image == desiredContainer.Image &&
 		reflect.DeepEqual(actualContainer.Command, desiredContainer.Command) &&
+		len(actualContainer.Env) == 0 &&
 		reflect.DeepEqual(actualContainer.EnvFrom, desiredContainer.EnvFrom) &&
 		len(actualContainer.VolumeMounts) == 0 &&
 		emptyRawJSON(actualContainer.Lifecycle) &&
@@ -368,6 +390,10 @@ func podHardeningMatches(actual podSpec) bool {
 		emptyRawJSON(actual.Affinity) &&
 		emptyRawJSON(actual.DNSConfig) &&
 		len(actual.NodeSelector) == 0 &&
+		len(actual.TopologySpreadConstraints) == 0 &&
+		len(actual.SchedulingGates) == 0 &&
+		// kube priority admission sets spec.priority rather than priorityClassName;
+		// our pod never sets a class, so any class is an unexpected override.
 		actual.PriorityClassName == "" &&
 		defaultedString(actual.ServiceAccountName, "default") &&
 		defaultedString(actual.SchedulerName, "default-scheduler") &&
@@ -399,7 +425,7 @@ func containerSecurityContextMatches(actual, desired *containerSecurityContext) 
 	}
 	return reflect.DeepEqual(actual.Capabilities, desired.Capabilities) &&
 		reflect.DeepEqual(actual.SeccompProfile, desired.SeccompProfile) &&
-		defaultedString(actual.ProcMount, desired.ProcMount) &&
+		defaultedString(actual.ProcMount, "Default") &&
 		reflect.DeepEqual(actual.Privileged, desired.Privileged) &&
 		reflect.DeepEqual(actual.AllowPrivilegeEscalation, desired.AllowPrivilegeEscalation) &&
 		reflect.DeepEqual(actual.RunAsUser, desired.RunAsUser) &&

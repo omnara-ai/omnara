@@ -19,7 +19,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 
 <Steps>
   <Step title="Turn on the provider">
-    Set `OMNARA_KUBERNETES_POOLS_ENABLED` to `1` on the API deployment. The provider stays off by default.
+    Set `OMNARA_KUBERNETES_POOLS_ENABLED` to `1` on the API and worker services (when using Compose, set it in `.env`), then restart them. The provider stays off by default.
 
     ```bash
     OMNARA_KUBERNETES_POOLS_ENABLED=1
@@ -65,13 +65,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
   </Step>
 
   <Step title="Mint a long-lived token">
-    Tokens from `kubectl create token` expire after an hour by default, which would break every machine. Mint one that lasts, and note the expiry where your team will see it:
-
-    ```bash
-    kubectl -n omnara-machines create token omnara-machines --duration 2160h
-    ```
-
-    For a token that survives ServiceAccount churn, create a token Secret instead (`type: kubernetes.io/service-account-token` with the `kubernetes.io/service-account.name` annotation) and read `.data.token` from it. Either way, collect the token and the cluster CA, then store them in an organization secret:
+    Tokens from `kubectl create token` expire after an hour by default, which would break every machine. Mint one that lasts (and note the expiry where your team will see it), or create a token Secret (`type: kubernetes.io/service-account-token` with the `kubernetes.io/service-account.name` annotation) that survives ServiceAccount churn. Collect the token and the cluster CA, then store them in an organization secret:
 
     ```bash
     TOKEN="$(kubectl -n omnara-machines create token omnara-machines --duration 2160h)"
@@ -85,7 +79,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 
     If the token expires or is revoked, the pool's connection check says so instead of failing silently: it reports rejected credentials as expired or invalid rather than timing out. A valid token with insufficient RBAC reports a permission error instead, so check the Role and RoleBinding if the API server rejects the connection with HTTP 403.
 
-    If `api_base_url` is a private address, add its `host:port` to `OMNARA_PRIVATE_ENDPOINT_CIDRS` on the API, worker, and maintenance services, for example `10.0.5.21:6443`. Without that, the machine-pool API's SSRF allowlist rejects the connection.
+    If `api_base_url` is a private address, add its IP (or CIDR) and port to `OMNARA_PRIVATE_ENDPOINT_CIDRS` on the API, worker, and maintenance services, for example `10.0.5.21:6443`. Hostnames are not accepted in the allowlist; add the resolved IP. Without that, the machine-pool API's SSRF allowlist rejects the connection.
   </Step>
 
   <Step title="Create the pool">
@@ -94,7 +88,27 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
     - `api_base_url`: the API server's HTTPS address, such as `https://192.0.2.1:6443` — a bare host, never a kubeconfig file. Cloud kubeconfigs (EKS, GKE) sign in through `exec` plugins that would run commands on Omnara's servers, so they are not accepted.
     - credential secret: the JSON from the previous step, in an organization-owned secret. Never use in-cluster credentials: every organization on the deployment would share Omnara's own cluster access.
     - optional `namespace` (default `omnara-machines`; create it with least-privilege RBAC) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
-    - `allowed_images` and the machine `image`, as with the other providers.
+    - `image`: the machine image to run.
+
+    `allowed_images` is an API-only field in `provider_config`. When omitted, only the provider's default image is allowed. Changing `namespace` after machines exist does not move existing Pods; delete/recreate the pool if you need to move them.
+
+    ```json
+    {
+      "name": "k8s-pool",
+      "provider": "kubernetes",
+      "provider_auth_secret_id": "sec_...",
+      "provider_config": {
+        "api_base_url": "https://192.0.2.1:6443",
+        "namespace": "omnara-machines",
+        "runtime_class_name": "gvisor",
+        "allowed_images": ["buildpack-deps:24.04-curl"]
+      },
+      "default_machine_provider_options": {"image": "buildpack-deps:24.04-curl"},
+      "default_machine_cpu": 1,
+      "default_machine_memory_mb": 1024,
+      "max_total_machines": 3
+    }
+    ```
   </Step>
 
   <Step title="Block metadata and cluster access">

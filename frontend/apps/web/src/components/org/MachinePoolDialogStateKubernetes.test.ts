@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { machinePool } from '@/test/fixtures'
 
 import {
+  machinePoolConnectionCheckRequest,
   machinePoolCreateRequest,
   machinePoolFormAfterProviderChange,
   machinePoolFormDefaults,
@@ -105,6 +106,32 @@ describe('Kubernetes machine pools', () => {
     expect(calls).toContainEqual(['providerRuntimeClass', ''])
   })
 
+  it('forwards namespace and runtime class in connection check requests', () => {
+    const request = machinePoolConnectionCheckRequest(base, {
+      allowed_images: ['buildpack-deps:24.04-curl'],
+    })
+    expect(request.provider).toBe('kubernetes')
+    expect(request.provider_auth_secret_id).toBe('sec_k8s')
+    expect(request.provider_config).toEqual({
+      allowed_images: ['buildpack-deps:24.04-curl'],
+      api_base_url: 'https://192.168.1.76:6443',
+      namespace: 'omnara-machines',
+      runtime_class_name: 'gvisor',
+    })
+  })
+
+  it('treats a saved Kubernetes pool without optional fields as using defaults', () => {
+    const pool = machinePool({
+      provider: 'kubernetes',
+      provider_config: { api_base_url: 'https://k8s.example:6443' },
+      default_machine_provider_options: { image: 'buildpack-deps:24.04-64' },
+    })
+    const values = machinePoolFormFromPool(pool)
+    if (!values) throw new Error('Expected Kubernetes pool form')
+    expect(values.providerNamespace).toBe('')
+    expect(values.providerRuntimeClass).toBe('')
+  })
+
   it('validates the namespace boundary and the runtime class boundary', () => {
     expect(
       machinePoolFieldErrors({ ...base, providerNamespace: 'My Namespace' }).providerNamespace,
@@ -114,6 +141,10 @@ describe('Kubernetes machine pools', () => {
     ).toBeDefined()
     expect(
       machinePoolFieldErrors({ ...base, providerNamespace: 'a'.repeat(63) }).providerNamespace,
+    ).toBeUndefined()
+    expect(
+      machinePoolFieldErrors({ ...base, providerNamespace: ` ${'a'.repeat(63)} ` })
+        .providerNamespace,
     ).toBeUndefined()
     expect(
       machinePoolFieldErrors({ ...base, providerRuntimeClass: 'Bad/Class' }).providerRuntimeClass,

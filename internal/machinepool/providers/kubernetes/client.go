@@ -80,6 +80,8 @@ type podSpec struct {
 	DNSPolicy                    string              `json:"dnsPolicy,omitempty"`
 	PriorityClassName            string              `json:"priorityClassName,omitempty"`
 	NodeSelector                 map[string]string   `json:"nodeSelector,omitempty"`
+	TopologySpreadConstraints    []json.RawMessage   `json:"topologySpreadConstraints,omitempty"`
+	SchedulingGates              []json.RawMessage   `json:"schedulingGates,omitempty"`
 }
 
 type podSecurityContext struct {
@@ -102,6 +104,7 @@ type containerSpec struct {
 	Name            string                    `json:"name"`
 	Image           string                    `json:"image"`
 	Command         []string                  `json:"command,omitempty"`
+	Env             []json.RawMessage         `json:"env,omitempty"`
 	EnvFrom         []envFromSource           `json:"envFrom,omitempty"`
 	Resources       resourceRequirements      `json:"resources,omitempty"`
 	SecurityContext *containerSecurityContext `json:"securityContext,omitempty"`

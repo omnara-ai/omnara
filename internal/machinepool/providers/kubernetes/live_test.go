@@ -58,18 +58,22 @@ func TestKubernetesProviderLiveSmoke(t *testing.T) {
 			t.Errorf("delete live kubernetes machine: %v", err)
 		}
 	})
-	provision := func(firstAttempt bool) string {
+	provision := func(token string, firstAttempt bool) string {
 		provisionCtx, provisionCancel := context.WithTimeout(ctx, provisioningTimeout)
 		defer provisionCancel()
 		result, err := machineProvider.ProvisionMachine(
-			provisionCtx, installationID, machineID, provisioning, "live-smoke-token", nil, firstAttempt,
+			provisionCtx, installationID, machineID, provisioning, token, nil, firstAttempt,
 		)
 		require.NoError(t, err, "first attempt %t", firstAttempt)
 		return result.ProviderResourceID
 	}
-	created := provision(true)
+	created := provision("live-smoke-token-a", true)
 	require.NotEmpty(t, created)
-	require.Equal(t, created, provision(false))
+	require.Equal(t, created, provision("live-smoke-token-b", false))
+	secret, secretFound, err := machineProvider.api.InspectSecret(ctx, created+secretNameSuffix)
+	require.NoError(t, err)
+	require.True(t, secretFound)
+	require.Equal(t, "live-smoke-token-a", decodeSecretValue(t, secret.Data["OMNARA_MACHINE_TOKEN"]))
 	inspected, found, err := machineProvider.InspectMachine(ctx, installationID, machineID, provisioning, "")
 	require.NoError(t, err)
 	require.True(t, found)

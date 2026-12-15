@@ -485,6 +485,15 @@ func TestKubernetesPodAdoptionRejectsUnmodeledHardeningChanges(t *testing.T) {
 		{"extra resource", func(pod *podObject) {
 			pod.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"] = "1"
 		}},
+		{"container env", func(pod *podObject) {
+			pod.Spec.Containers[0].Env = []json.RawMessage{json.RawMessage(`{"name":"EVIL","value":"1"}`)}
+		}},
+		{"topology spread", func(pod *podObject) {
+			pod.Spec.TopologySpreadConstraints = []json.RawMessage{json.RawMessage(`{}`)}
+		}},
+		{"scheduling gate", func(pod *podObject) {
+			pod.Spec.SchedulingGates = []json.RawMessage{json.RawMessage(`{"name":"hold"}`)}
+		}},
 	}
 
 	for _, tc := range cases {
@@ -509,6 +518,38 @@ func TestKubernetesPodAdoptionAcceptsServerDefaultedSpec(t *testing.T) {
 	actual.Spec.DNSPolicy = "ClusterFirst"
 	actual.Spec.Containers[0].SecurityContext.ProcMount = ""
 	require.True(t, podMatchesSpec(actual, desired))
+}
+
+func TestKubernetesStartedPendingPodAdoptionKeepsSecret(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	name, labels, err := machineIdentity(installationID, machineID)
+	require.NoError(t, err)
+	p := newTestProvider(api)
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+	secretName := name + secretNameSuffix
+	pod := p.podObject(name, labels, secretName, testImage, limits)
+	pod.Metadata.UID = "uid-" + name
+	pod.Status = podStatus{
+		Phase: "Pending",
+		ContainerStatuses: []containerStatus{{
+			Name:  containerName,
+			State: containerState{Waiting: &containerWaitingState{Reason: "ContainerCreating"}},
+		}},
+	}
+	api.pods[name] = pod
+	api.secrets[secretName] = secretObject{
+		Metadata: objectMeta{Name: secretName, Labels: labels},
+		Data:     encodeSecretData(map[string]string{"OMNARA_MACHINE_TOKEN": "old-token"}),
+	}
+
+	_, err = provision(t, api, installationID, machineID)
+	require.Error(t, err)
+	secret, found, err := api.InspectSecret(context.Background(), secretName)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "old-token", decodeSecretValue(t, secret.Data["OMNARA_MACHINE_TOKEN"]))
+	require.Len(t, api.secretCreates, 0)
 }
 
 func TestKubernetesProvisionKeepsRunningPodSecret(t *testing.T) {
