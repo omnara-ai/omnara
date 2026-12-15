@@ -32,13 +32,14 @@ export function ProfileReferenceLink({
   )
 }
 
+// Stay on the current agent tab, but don't carry trace selections to another agent.
+function hierarchyLink(projectId: string, agentId: string) {
+  return { to: '.', params: { projectId, agentId }, search: {} } as const
+}
+
 export function AgentReferenceLink({ agent, name }: { agent: Agent; name: string }) {
   return (
-    <Link
-      to="/projects/$projectId/agents/$agentId"
-      params={{ projectId: agent.project_id, agentId: agent.id }}
-      className={referenceLinkClass}
-    >
+    <Link {...hierarchyLink(agent.project_id, agent.id)} className={referenceLinkClass}>
       <AgentIcon
         icon={agentIcon(agent.agent_profile_id, agent.id)}
         animated={isAgentActive(agent)}
@@ -62,8 +63,7 @@ export function FetchedAgentReferenceLink({
   if (!data) {
     return (
       <Link
-        to="/projects/$projectId/agents/$agentId"
-        params={{ projectId, agentId }}
+        {...hierarchyLink(projectId, agentId)}
         className="truncate font-mono text-xs hover:underline"
       >
         {agentId}
