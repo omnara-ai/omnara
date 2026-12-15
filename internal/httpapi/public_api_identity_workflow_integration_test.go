@@ -114,11 +114,15 @@ func authEmailFromURL(to, raw string) capturedAuthEmail {
 	if err != nil {
 		return capturedAuthEmail{to: to}
 	}
+	fields, err := url.ParseQuery(parsed.EscapedFragment())
+	if err != nil || parsed.RawQuery != "" {
+		return capturedAuthEmail{to: to}
+	}
 	return capturedAuthEmail{
 		to:       to,
-		token:    parsed.Query().Get("token"),
+		token:    fields.Get("token"),
 		path:     parsed.Path,
-		returnTo: parsed.Query().Get("return_to"),
+		returnTo: fields.Get("return_to"),
 	}
 }
 
@@ -958,6 +962,35 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 	req = authReq(http.MethodPost, "/api/auth/login", `{"email":"`+loginEmail+`","password":"`+resetPassword+`"}`)
 	rec = performRequest(handler, req)
 	require.Equal(t, http.StatusOK, rec.Code, "new password login status body=%s", rec.Body.String())
+}
+
+func TestPasswordAuthResendVerificationPreservesOAuthReturn(t *testing.T) {
+	t.Parallel()
+	pool := openIntegrationDB(t, context.Background())
+	sender := newCaptureAuthEmailSender()
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"),
+		WithAuthRateLimiter(allowAllAuthLimiter{}), WithEmailSender(sender))
+	email := "resend-" + uuid.NewString() + "@example.com"
+	const oauthReturn = "/oauth/authorize?client_id=demo&state=a%2Bb&scope=openid+email"
+
+	rec := performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/signup",
+		`{"email":"`+email+`"}`))
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	original := waitAuthEmail(t, sender.verification)
+
+	rec = performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/email/verify/request",
+		`{"email":"`+email+`","return_to":"`+oauthReturn+`"}`))
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	resent := waitAuthEmail(t, sender.verification)
+	require.Equal(t, email, resent.to)
+	require.Equal(t, "/verify-email", resent.path)
+	require.NotEmpty(t, resent.token)
+	require.NotEqual(t, original.token, resent.token)
+	require.Equal(t, oauthReturn, resent.returnTo)
+
+	rec = performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/email/verify",
+		`{"token":"`+resent.token+`","password":"Correct Horse Battery 1!"}`))
+	require.Equal(t, http.StatusOK, rec.Code)
 }
 
 func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {

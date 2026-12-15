@@ -123,26 +123,29 @@ func captureStdout(t *testing.T, fn func()) string {
 
 func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 	tests := []struct {
-		name     string
-		send     func(context.Context, SendGridSender) error
-		subject  string
-		contains []string
+		name                 string
+		send                 func(context.Context, SendGridSender) error
+		subject              string
+		contains             []string
+		disableClickTracking bool
 	}{
 		{
-			name: "verification",
+			name:                 "verification",
+			disableClickTracking: true,
 			send: func(ctx context.Context, sender SendGridSender) error {
-				return sender.SendEmailVerification(ctx, "user@example.com", "https://app.example.com/verify-email?token=verify")
+				return sender.SendEmailVerification(ctx, "user@example.com", "https://app.example.com/verify-email#token=verify")
 			},
 			subject:  "Verify your Omnara email",
-			contains: []string{"https://app.example.com/verify-email?token=verify", "ignore this email"},
+			contains: []string{"https://app.example.com/verify-email#token=verify", "ignore this email"},
 		},
 		{
-			name: "reset",
+			name:                 "reset",
+			disableClickTracking: true,
 			send: func(ctx context.Context, sender SendGridSender) error {
-				return sender.SendPasswordReset(ctx, "user@example.com", "https://app.example.com/reset-password?token=reset")
+				return sender.SendPasswordReset(ctx, "user@example.com", "https://app.example.com/reset-password#token=reset")
 			},
 			subject:  "Reset your Omnara password",
-			contains: []string{"https://app.example.com/reset-password?token=reset", "ignore this email"},
+			contains: []string{"https://app.example.com/reset-password#token=reset", "ignore this email"},
 		},
 		{
 			name: "account exists",
@@ -174,6 +177,13 @@ func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 			}
 			require.NoError(t, tt.send(context.Background(), sender), "send")
 			assertSendGridMessageBody(t, body, "user@example.com", "noreply@example.com", tt.subject, tt.contains...)
+			if tt.disableClickTracking {
+				require.Equal(t, map[string]any{
+					"click_tracking": map[string]any{"enable": false, "enable_text": false},
+				}, body["tracking_settings"])
+			} else {
+				require.NotContains(t, body, "tracking_settings")
+			}
 		})
 	}
 }
@@ -195,17 +205,17 @@ func TestMessagesRenderBrandedHTML(t *testing.T) {
 		},
 		{
 			name:        "verification",
-			message:     emailVerificationMessage("https://app.example.com/verify-email?token=verify"),
+			message:     emailVerificationMessage("https://app.example.com/verify-email#token=verify"),
 			heading:     "Verify your email",
 			actionLabel: "Verify email",
-			actionURL:   "https://app.example.com/verify-email?token=verify",
+			actionURL:   "https://app.example.com/verify-email#token=verify",
 		},
 		{
 			name:        "password reset",
-			message:     passwordResetMessage("https://app.example.com/reset-password?token=reset"),
+			message:     passwordResetMessage("https://app.example.com/reset-password#token=reset"),
 			heading:     "Reset your password",
 			actionLabel: "Reset password",
-			actionURL:   "https://app.example.com/reset-password?token=reset",
+			actionURL:   "https://app.example.com/reset-password#token=reset",
 		},
 		{
 			name:        "account exists",
@@ -262,7 +272,7 @@ func TestMessagesRenderBrandedHTML(t *testing.T) {
 }
 
 func TestEmailVerificationHTMLMatchesApprovedCopy(t *testing.T) {
-	rendered, err := emailVerificationMessage("https://app.example.com/verify-email?token=verify").renderHTML(
+	rendered, err := emailVerificationMessage("https://app.example.com/verify-email#token=verify").renderHTML(
 		"https://app.example.com",
 	)
 	require.NoError(t, err, "render HTML")

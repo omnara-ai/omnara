@@ -333,6 +333,11 @@ func (s SendGridSender) send(ctx context.Context, to string, email message, labe
 			{"type": "text/html", "value": html},
 		},
 	}
+	if email.disableClickTracking {
+		body["tracking_settings"] = map[string]any{
+			"click_tracking": map[string]bool{"enable": false, "enable_text": false},
+		}
+	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("encode sendgrid request: %w", err)
@@ -371,9 +376,10 @@ func sendGridAddress(address *mail.Address) map[string]string {
 }
 
 type message struct {
-	subject  string
-	text     string
-	template emailTemplateData
+	disableClickTracking bool
+	subject              string
+	text                 string
+	template             emailTemplateData
 }
 
 type emailTemplateData struct {
@@ -445,7 +451,8 @@ func inviteMessage(orgName, publicURL string) message {
 
 func emailVerificationMessage(verifyURL string) message {
 	return message{
-		subject: "Verify your Omnara email",
+		disableClickTracking: true,
+		subject:              "Verify your Omnara email",
 		text: "Verify your Omnara email address by opening this link:\n\n" + verifyURL +
 			"\n\nIf you did not request this, you can ignore this email.",
 		template: emailTemplateData{
@@ -463,7 +470,8 @@ func emailVerificationMessage(verifyURL string) message {
 
 func passwordResetMessage(resetURL string) message {
 	return message{
-		subject: "Reset your Omnara password",
+		disableClickTracking: true,
+		subject:              "Reset your Omnara password",
 		text: "Reset your Omnara password by opening this link:\n\n" + resetURL +
 			"\n\nIf you did not request this, you can ignore this email.",
 		template: emailTemplateData{

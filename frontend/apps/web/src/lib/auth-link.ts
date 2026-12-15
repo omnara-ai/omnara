@@ -1,15 +1,30 @@
-export function authTokenFromURL(): string {
-  return new URLSearchParams(window.location.search).get('token') ?? ''
+import { useEffect, useState } from 'react'
+
+export function parseAuthLink({ search, hash }: Pick<Location, 'search' | 'hash'>) {
+  const query = new URLSearchParams(search)
+  const fragment = new URLSearchParams(hash.slice(1))
+  const tokens = [...fragment.getAll('token'), ...query.getAll('token')]
+  if (tokens.length !== 1 || !tokens[0]) return undefined
+
+  const fields = fragment.has('token') ? fragment : query
+  return { token: tokens[0], returnTo: fields.get('return_to') }
 }
 
-export function clearAuthTokenFromURL(): void {
-  const url = new URL(window.location.href)
-  if (!url.searchParams.has('token')) return
-  url.searchParams.delete('token')
-  const search = url.searchParams.toString()
-  window.history.replaceState(
-    window.history.state,
-    '',
-    `${url.pathname}${search ? `?${search}` : ''}${url.hash}`,
-  )
+export function useAuthLink() {
+  const [link] = useState(() => parseAuthLink(window.location))
+
+  useEffect(() => {
+    window.history.replaceState(window.history.state, '', window.location.pathname)
+    function openReplacementLink() {
+      if (new URLSearchParams(window.location.hash.slice(1)).has('token')) {
+        window.location.reload()
+      }
+    }
+    window.addEventListener('hashchange', openReplacementLink)
+    return () => {
+      window.removeEventListener('hashchange', openReplacementLink)
+    }
+  }, [])
+
+  return link
 }
