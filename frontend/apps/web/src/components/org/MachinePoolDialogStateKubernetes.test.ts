@@ -100,8 +100,8 @@ describe('Kubernetes machine pools', () => {
     changeMachinePoolProvider(
       base,
       (key, value) => {
-        if (key === 'providerNamespace') namespace = value
-        if (key === 'providerRuntimeClass') runtimeClass = value
+        if (key === 'providerNamespace') namespace = value as string
+        if (key === 'providerRuntimeClass') runtimeClass = value as string
       },
       'modal',
     )

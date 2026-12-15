@@ -72,15 +72,15 @@ type podSpec struct {
 	HostAliases                  []json.RawMessage   `json:"hostAliases,omitempty"`
 	Affinity                     json.RawMessage     `json:"affinity,omitempty"`
 	DNSConfig                    json.RawMessage     `json:"dnsConfig,omitempty"`
-	HostNetwork        bool                `json:"hostNetwork,omitempty"`
-	HostPID            bool                `json:"hostPID,omitempty"`
-	HostIPC            bool                `json:"hostIPC,omitempty"`
-	ServiceAccountName string              `json:"serviceAccountName,omitempty"`
-	SchedulerName      string              `json:"schedulerName,omitempty"`
-	DNSPolicy          string              `json:"dnsPolicy,omitempty"`
-	PriorityClassName  string              `json:"priorityClassName,omitempty"`
-	NodeName           string              `json:"nodeName,omitempty"`
-	NodeSelector       map[string]string   `json:"nodeSelector,omitempty"`
+	HostNetwork                  bool                `json:"hostNetwork,omitempty"`
+	HostPID                      bool                `json:"hostPID,omitempty"`
+	HostIPC                      bool                `json:"hostIPC,omitempty"`
+	ServiceAccountName           string              `json:"serviceAccountName,omitempty"`
+	SchedulerName                string              `json:"schedulerName,omitempty"`
+	DNSPolicy                    string              `json:"dnsPolicy,omitempty"`
+	PriorityClassName            string              `json:"priorityClassName,omitempty"`
+	NodeName                     string              `json:"nodeName,omitempty"`
+	NodeSelector                 map[string]string   `json:"nodeSelector,omitempty"`
 }
 
 type podSecurityContext struct {
