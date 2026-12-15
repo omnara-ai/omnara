@@ -133,7 +133,7 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 		for _, state := range []string{"ready", "completed"} {
 			if state == "completed" {
 				_, err := store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
-					ProjectID: project.ProjectUUID, AgentID: agent.ID, ID: toolCallID,
+					ProjectID: project.ProjectUUID, AgentID: agent.ID, ID: toolCallID, Caller: "model",
 					Outcome:       executionstore.ToolResultOutcomeSucceeded,
 					ContentBlocks: json.RawMessage(`[{"type":"text","text":"done"}]`),
 				})

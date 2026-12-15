@@ -309,7 +309,7 @@ model:
 		FROM actors
 		WHERE project_id = $1 AND provider = 'omnara' AND provider_user_id = $2
 	`, testProjectID, publicKeyID).Scan(&actorDisplayName), "load key launch actor")
-	require.Equal(t, "Launcher key", actorDisplayName, "key actor display name")
+	require.Equal(t, "Org API Key", actorDisplayName, "key actor display name")
 
 	updated := mustCreateAgentConfigFromYAML(t, ctx, store, `
 instruction: Updated by an org API key.

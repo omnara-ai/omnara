@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnara-ai/omnara/internal/notifications"
+	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/resourceguard"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
@@ -113,6 +114,8 @@ func (u *Unit) Rollback(ctx context.Context) error {
 
 func (u *Unit) orderedHandles() []*Handle {
 	handles := slices.Collect(maps.Values(u.handles))
-	slices.SortFunc(handles, func(a, b *Handle) int { return compareRoutes(a.route, b.route) })
+	slices.SortFunc(handles, func(a, b *Handle) int {
+		return lifecyclelock.CompareAgentRefs(a.route.ref(), b.route.ref())
+	})
 	return handles
 }
