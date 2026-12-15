@@ -28,6 +28,107 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOverviewRecentAgentsAndActivity(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, store := newSeededIntegrationStore(t, ctx)
+	other := seedAdditionalProjectForTest(t, ctx, pool, "overview")
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "overview", "Overview", testAgentConfigYAML())
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(),
+		testOrgID, other, testAgentConfigYAML())
+	latest := profile.UpdatedAt.Add(time.Hour)
+	tied := latest.Add(-time.Minute)
+	id := func(n byte) uuid.UUID { return uuid.UUID{15: n} }
+	insertRoot := func(n byte, projectID, configID uuid.UUID, updated time.Time, state string) {
+		t.Helper()
+		_, err := pool.Exec(ctx, `INSERT INTO agents
+			(id,root_agent_id,org_id,project_id,current_config_id,state,created_at,updated_at,archived_at)
+			VALUES ($1,$1,$2,$3,$4,$5,now(),$6,CASE WHEN $5='archived' THEN $6::timestamptz END)`,
+			id(n), testOrgID, projectID, configID, state, updated)
+		require.NoError(t, err)
+	}
+	insertRoot(1, testProjectID, profile.CurrentConfigID, latest, "active")
+	insertRoot(2, testProjectID, profile.CurrentConfigID, tied, "active")
+	insertRoot(3, other, config.ID, tied, "active")
+	insertRoot(4, other, config.ID, latest.Add(time.Hour), "archived")
+	insertRoot(6, testProjectID, profile.CurrentConfigID, latest.Add(-time.Second), "active")
+	_, err := pool.Exec(ctx, `INSERT INTO agents
+		(id,root_agent_id,parent_agent_id,subagent_key,org_id,project_id,current_config_id,state,created_at,updated_at)
+		VALUES ($1,$2,$2,'child',$3,$4,$5,'active',now(),$6)`,
+		id(5), id(1), testOrgID, testProjectID, profile.CurrentConfigID, latest.Add(time.Hour))
+	require.NoError(t, err)
+
+	projects := []uuid.UUID{testProjectID, other, testProjectID}
+	for _, want := range [][]uuid.UUID{
+		{id(1), id(6)},
+		{id(1), id(6), id(3)},
+	} {
+		recent, err := store.Execution().ListRecentAgentsForProjects(ctx, executionstore.ListRecentAgentsForProjectsInput{
+			ProjectIDs: projects, Limit: len(want),
+		})
+		require.NoError(t, err)
+		require.Len(t, recent, len(want))
+		for i, agentID := range want {
+			require.Equal(t, agentID, recent[i].ID, "limit %d, position %d", len(want), i)
+		}
+	}
+
+	activity, err := store.Execution().ListProjectLastActivity(ctx, executionstore.ListProjectLastActivityInput{
+		AgentProjectIDs: projects, ProfileProjectIDs: []uuid.UUID{testProjectID},
+	})
+	require.NoError(t, err)
+	require.Len(t, activity, 2)
+	require.True(t, latest.Equal(activity[testProjectID]))
+	require.True(t, tied.Equal(activity[other]))
+	activity, err = store.Execution().ListProjectLastActivity(ctx, executionstore.ListProjectLastActivityInput{
+		AgentProjectIDs: []uuid.UUID{other}, ProfileProjectIDs: []uuid.UUID{testProjectID},
+	})
+	require.NoError(t, err)
+	require.True(t, profile.UpdatedAt.Equal(activity[testProjectID]))
+	require.True(t, tied.Equal(activity[other]))
+}
+
+func TestOverviewAgentPlans(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, store := newSeededIntegrationStore(t, ctx)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(),
+		testOrgID, testProjectID, testAgentConfigYAML())
+	tx := integrationdb.BeginTx(t, ctx, pool)
+	_, err := tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id FROM generate_series(1,5000))
+		INSERT INTO agents(id,root_agent_id,org_id,project_id,current_config_id,state,created_at,updated_at)
+		SELECT id,id,$1,$2,$3,'active',now(),now() FROM ids`, testOrgID, testProjectID, config.ID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "ANALYZE agents")
+	require.NoError(t, err)
+	projects := fmt.Sprintf("'{%s,%s}'", testProjectID, uuid.New())
+	for _, q := range []struct {
+		file, name, args string
+	}{
+		{"agent_runtime", "ListRecentAgentsForProjects", projects + ",5"},
+		{"agents", "ListProjectLastActivity", projects + "," + projects},
+	} {
+		sql := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/"+q.file+".sql.go", q.name)
+		_, err = tx.Exec(ctx, "PREPARE "+q.name+" AS "+sql)
+		require.NoError(t, err)
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
+			require.NoError(t, err)
+			var raw json.RawMessage
+			err = tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE "+q.name+"("+q.args+")").Scan(&raw)
+			require.NoError(t, err)
+			var examined float64
+			integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+				if node.Relation == "agents" {
+					examined += (node.Rows + node.Removed) * node.Loops
+				}
+			})
+			require.Positive(t, examined, "%s %s", q.name, mode)
+			require.LessOrEqual(t, examined, 20.0, "%s %s: %s", q.name, mode, raw)
+		}
+	}
+}
+
 func TestAgentLaunchRequiresConfigAndCanRecordProfile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
