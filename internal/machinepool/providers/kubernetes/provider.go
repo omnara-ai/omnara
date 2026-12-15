@@ -107,6 +107,15 @@ func (p *provider) ProvisionMachine(
 	secretName := name + secretNameSuffix
 	result := providers.ProvisionMachineResult{ProviderResourceID: name}
 	limits := limitsFor(machineProvisioning, options.Image)
+	// Inspect first: a running pod must keep the environment it booted with, so
+	// never rewrite its Secret before checking whether it already exists.
+	existing, found, err := p.api.InspectPod(ctx, name)
+	if err != nil {
+		return result, fmt.Errorf("inspect kubernetes pod %q: %w", name, err)
+	}
+	if found && ownedBy(existing.Metadata.Labels, labels) && existing.Status.Phase == "Running" {
+		return result, p.resumeExistingPod(ctx, name, labels, secretName, env, limits)
+	}
 	if err := p.ensureSecret(ctx, secretName, labels, env); err != nil {
 		return result, err
 	}
@@ -325,9 +334,8 @@ func podMatchesSpec(actual, desired podObject) bool {
 	if actual.Spec.RestartPolicy != desired.Spec.RestartPolicy ||
 		!boolPtrEqual(actual.Spec.ShareProcessNamespace, desired.Spec.ShareProcessNamespace) ||
 		!boolPtrEqual(actual.Spec.AutomountServiceAccountToken, desired.Spec.AutomountServiceAccountToken) ||
-		!podHardeningMatches(actual.Spec, desired.Spec) ||
-		!podIsolationMatches(actual.Spec, desired.Spec) ||
-		!reflect.DeepEqual(actual.Spec.SecurityContext, desired.Spec.SecurityContext) ||
+		!podHardeningMatches(actual.Spec) ||
+		!podSecurityContextMatches(actual.Spec.SecurityContext, desired.Spec.SecurityContext) ||
 		!reflect.DeepEqual(actual.Spec.RuntimeClassName, desired.Spec.RuntimeClassName) ||
 		len(actual.Spec.Containers) != 1 || len(desired.Spec.Containers) != 1 {
 		return false
@@ -338,48 +346,75 @@ func podMatchesSpec(actual, desired podObject) bool {
 		actualContainer.Image == desiredContainer.Image &&
 		reflect.DeepEqual(actualContainer.Command, desiredContainer.Command) &&
 		reflect.DeepEqual(actualContainer.EnvFrom, desiredContainer.EnvFrom) &&
-		len(actualContainer.VolumeMounts) == len(desiredContainer.VolumeMounts) &&
+		len(actualContainer.VolumeMounts) == 0 &&
 		emptyRawJSON(actualContainer.Lifecycle) &&
+		len(actualContainer.Ports) == 0 &&
 		resourceRequirementsEqual(actualContainer.Resources, desiredContainer.Resources) &&
-		reflect.DeepEqual(actualContainer.SecurityContext, desiredContainer.SecurityContext)
+		containerSecurityContextMatches(actualContainer.SecurityContext, desiredContainer.SecurityContext)
 }
 
 // podHardeningMatches rejects settings that the modeled pod spec does not
 // otherwise compare: they would weaken the isolation guarantees or redirect the
-// pod outside the machine's intended identity and scheduling domain.
-func podHardeningMatches(actual, desired podSpec) bool {
-	return actual.HostNetwork == desired.HostNetwork &&
-		actual.HostPID == desired.HostPID &&
-		actual.HostIPC == desired.HostIPC &&
-		len(actual.InitContainers) == len(desired.InitContainers) &&
-		len(actual.EphemeralContainers) == len(desired.EphemeralContainers) &&
-		len(actual.HostAliases) == len(desired.HostAliases) &&
+// pod outside the machine's intended identity and scheduling domain. Values the
+// API server defaults (service account, scheduler, DNS policy) are accepted.
+func podHardeningMatches(actual podSpec) bool {
+	return !actual.HostNetwork &&
+		!actual.HostPID &&
+		!actual.HostIPC &&
+		len(actual.InitContainers) == 0 &&
+		len(actual.EphemeralContainers) == 0 &&
+		len(actual.Volumes) == 0 &&
+		len(actual.HostAliases) == 0 &&
 		emptyRawJSON(actual.Affinity) &&
 		emptyRawJSON(actual.DNSConfig) &&
-		actual.ServiceAccountName == desired.ServiceAccountName &&
-		actual.SchedulerName == desired.SchedulerName &&
-		actual.DNSPolicy == desired.DNSPolicy &&
-		actual.PriorityClassName == desired.PriorityClassName &&
-		int64PtrEqual(actual.TerminationGracePeriod, desired.TerminationGracePeriod) &&
-		boolPtrEqual(actual.EnableServiceLinks, desired.EnableServiceLinks)
+		actual.NodeName == "" &&
+		len(actual.NodeSelector) == 0 &&
+		actual.PriorityClassName == "" &&
+		defaultedString(actual.ServiceAccountName, "default") &&
+		defaultedString(actual.SchedulerName, "default-scheduler") &&
+		defaultedString(actual.DNSPolicy, "ClusterFirst")
 }
 
-// podIsolationMatches rejects any extra volumes (including hostPath volumes).
-func podIsolationMatches(actual, desired podSpec) bool {
-	return len(actual.Volumes) == len(desired.Volumes)
+func defaultedString(value, serverDefault string) bool {
+	return value == "" || value == serverDefault
+}
+
+func podSecurityContextMatches(actual, desired *podSecurityContext) bool {
+	if actual == nil || desired == nil {
+		return actual == desired
+	}
+	return reflect.DeepEqual(actual.SeccompProfile, desired.SeccompProfile) &&
+		actual.RunAsUser == nil &&
+		actual.RunAsGroup == nil &&
+		actual.RunAsNonRoot == nil &&
+		actual.FSGroup == nil &&
+		len(actual.SupplementalGroups) == 0 &&
+		emptyRawJSON(actual.Sysctls) &&
+		emptyRawJSON(actual.SELinuxOptions) &&
+		emptyRawJSON(actual.WindowsOptions)
+}
+
+func containerSecurityContextMatches(actual, desired *containerSecurityContext) bool {
+	if actual == nil || desired == nil {
+		return actual == desired
+	}
+	return reflect.DeepEqual(actual.Capabilities, desired.Capabilities) &&
+		reflect.DeepEqual(actual.SeccompProfile, desired.SeccompProfile) &&
+		actual.ProcMount == desired.ProcMount &&
+		reflect.DeepEqual(actual.Privileged, desired.Privileged) &&
+		reflect.DeepEqual(actual.AllowPrivilegeEscalation, desired.AllowPrivilegeEscalation) &&
+		reflect.DeepEqual(actual.RunAsUser, desired.RunAsUser) &&
+		reflect.DeepEqual(actual.RunAsGroup, desired.RunAsGroup) &&
+		reflect.DeepEqual(actual.RunAsNonRoot, desired.RunAsNonRoot) &&
+		reflect.DeepEqual(actual.ReadOnlyRootFilesystem, desired.ReadOnlyRootFilesystem) &&
+		emptyRawJSON(actual.AppArmorProfile) &&
+		emptyRawJSON(actual.SELinuxOptions) &&
+		emptyRawJSON(actual.WindowsOptions)
 }
 
 func emptyRawJSON(raw []byte) bool {
 	trimmed := strings.TrimSpace(string(raw))
 	return trimmed == "" || trimmed == "null"
-}
-
-func int64PtrEqual(actual, desired *int64) bool {
-	if actual == nil || desired == nil {
-		// The API server may omit an explicit zero; compare absent as zero.
-		return (actual == nil || *actual == 0) && (desired == nil || *desired == 0)
-	}
-	return *actual == *desired
 }
 
 func resourceRequirementsEqual(actual, desired resourceRequirements) bool {
@@ -388,6 +423,9 @@ func resourceRequirementsEqual(actual, desired resourceRequirements) bool {
 }
 
 func stringQuantityMapEqual(actual, desired map[string]string) bool {
+	if len(actual) != len(desired) {
+		return false
+	}
 	for key, desiredValue := range desired {
 		actualValue, ok := actual[key]
 		if !ok || !quantityEqual(key, actualValue, desiredValue) {
@@ -484,19 +522,12 @@ func (p *provider) podObject(
 ) podObject {
 	shareProcessNamespace := true
 	automountServiceAccountToken := false
-	enableServiceLinks := false
-	terminationGracePeriodSeconds := int64(30)
 	pod := podObject{
 		Metadata: objectMeta{Name: name, Labels: labels},
 		Spec: podSpec{
 			RestartPolicy:                "Never",
 			ShareProcessNamespace:        &shareProcessNamespace,
 			AutomountServiceAccountToken: &automountServiceAccountToken,
-			ServiceAccountName:           "default",
-			SchedulerName:                "default-scheduler",
-			DNSPolicy:                    "ClusterFirst",
-			TerminationGracePeriod:       &terminationGracePeriodSeconds,
-			EnableServiceLinks:           &enableServiceLinks,
 			SecurityContext: &podSecurityContext{
 				SeccompProfile: &seccompProfile{Type: seccompRuntimeDefault},
 			},
@@ -518,6 +549,7 @@ func (p *provider) podObject(
 				SecurityContext: &containerSecurityContext{
 					Capabilities:   &linuxCapabilities{Drop: []string{"NET_RAW"}},
 					SeccompProfile: &seccompProfile{Type: seccompRuntimeDefault},
+					ProcMount:      "Default",
 				},
 			}},
 		},

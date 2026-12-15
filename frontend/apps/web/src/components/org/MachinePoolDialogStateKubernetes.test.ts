@@ -1,5 +1,6 @@
-import type { MachinePool } from '@omnara/sdk'
 import { describe, expect, it } from 'vitest'
+
+import { machinePool } from '@/test/fixtures'
 
 import {
   machinePoolCreateRequest,
@@ -8,12 +9,13 @@ import {
   machinePoolFormFromPool,
   machinePoolUpdateRequest,
 } from './MachinePoolDialogState'
+import { changeMachinePoolProvider } from './MachinePoolFields'
+import { connectionFieldsValid } from './useMachinePoolConnectionState'
 import { machinePoolFieldErrors } from './machinePoolValidation'
 
 describe('Kubernetes machine pools', () => {
   const base = {
-    ...machinePoolFormDefaults,
-    provider: 'kubernetes' as const,
+    ...machinePoolFormAfterProviderChange(machinePoolFormDefaults, 'kubernetes'),
     name: 'k8s-pool',
     image: 'buildpack-deps:24.04-curl',
     providerScope: 'https://192.168.1.76:6443',
@@ -24,6 +26,7 @@ describe('Kubernetes machine pools', () => {
 
   it('creates a pool with namespace and runtime class', () => {
     const request = machinePoolCreateRequest(base)
+    expect(request.provider).toBe('kubernetes')
     expect(request.provider_config).toEqual({
       api_base_url: 'https://192.168.1.76:6443',
       namespace: 'omnara-machines',
@@ -66,13 +69,47 @@ describe('Kubernetes machine pools', () => {
     })
   })
 
-  it('resets namespace and runtime class when the provider changes', () => {
-    const next = machinePoolFormAfterProviderChange(base, 'modal')
-    expect(next.providerNamespace).toBe('')
-    expect(next.providerRuntimeClass).toBe('')
+  it('removes namespace and runtime class from saved config when cleared on edit', () => {
+    const pool = machinePool({
+      provider: 'kubernetes',
+      provider_config: {
+        api_base_url: 'https://k8s.example:6443',
+        namespace: 'omnara-machines',
+        runtime_class_name: 'gvisor',
+        allowed_images: ['buildpack-deps:24.04-curl'],
+      },
+      default_machine_provider_options: { image: 'buildpack-deps:24.04-curl' },
+    })
+    const values = machinePoolFormFromPool(pool)
+    if (!values) throw new Error('Expected Kubernetes pool form')
+    expect(
+      machinePoolUpdateRequest(pool, {
+        ...values,
+        providerNamespace: '',
+        providerRuntimeClass: '',
+      }).provider_config,
+    ).toEqual({
+      api_base_url: 'https://k8s.example:6443',
+      allowed_images: ['buildpack-deps:24.04-curl'],
+    })
   })
 
-  it('rejects an invalid or over-long namespace and an invalid runtime class', () => {
+  it('resets namespace and runtime class through the provider-switch wiring', () => {
+    let namespace = 'unchanged'
+    let runtimeClass = 'unchanged'
+    changeMachinePoolProvider(
+      base,
+      (key, value) => {
+        if (key === 'providerNamespace') namespace = String(value)
+        if (key === 'providerRuntimeClass') runtimeClass = String(value)
+      },
+      'modal',
+    )
+    expect(namespace).toBe('')
+    expect(runtimeClass).toBe('')
+  })
+
+  it('validates the namespace boundary and the runtime class boundary', () => {
     expect(
       machinePoolFieldErrors({ ...base, providerNamespace: 'My Namespace' }).providerNamespace,
     ).toBeDefined()
@@ -80,41 +117,27 @@ describe('Kubernetes machine pools', () => {
       machinePoolFieldErrors({ ...base, providerNamespace: 'a'.repeat(64) }).providerNamespace,
     ).toBeDefined()
     expect(
+      machinePoolFieldErrors({ ...base, providerNamespace: 'a'.repeat(63) }).providerNamespace,
+    ).toBeUndefined()
+    expect(
       machinePoolFieldErrors({ ...base, providerRuntimeClass: 'Bad/Class' }).providerRuntimeClass,
+    ).toBeDefined()
+    expect(
+      machinePoolFieldErrors({ ...base, providerRuntimeClass: 'a'.repeat(253) })
+        .providerRuntimeClass,
+    ).toBeUndefined()
+    expect(
+      machinePoolFieldErrors({ ...base, providerRuntimeClass: 'a'.repeat(254) })
+        .providerRuntimeClass,
     ).toBeDefined()
     expect(machinePoolFieldErrors(base).providerNamespace).toBeUndefined()
     expect(machinePoolFieldErrors(base).providerRuntimeClass).toBeUndefined()
   })
-})
 
-function machinePool(overrides: Partial<MachinePool> = {}): MachinePool {
-  return {
-    id: 'mpool_1',
-    org_id: 'org_1',
-    name: 'pool',
-    management_kind: 'tenant',
-    description: '',
-    provider: 'unikraft',
-    default_machine_cpu: 1,
-    default_machine_memory_mb: 1024,
-    default_machine_env: {},
-    default_machine_secret_env: {},
-    default_machine_provider_options: { image: 'image', metro: 'sfo' },
-    default_cwd: '',
-    provider_auth_secret_id: 'sec_provider',
-    provider_config: {},
-    runtime_protection_enabled: false,
-    max_total_machines: 3,
-    max_total_cpu: 3,
-    max_total_memory_mb: 3072,
-    min_machine_cpu: null,
-    min_machine_memory_mb: null,
-    max_machine_cpu: 1,
-    max_machine_memory_mb: 1024,
-    delete_after_idle_minutes: null,
-    metadata: {},
-    created_at: '2026-08-18T00:00:00Z',
-    updated_at: '2026-08-18T00:00:00Z',
-    ...overrides,
-  }
-}
+  it('gates the debounced connection check on namespace and runtime-class errors', () => {
+    expect(connectionFieldsValid({})).toBe(true)
+    expect(connectionFieldsValid({ secretId: 'missing' })).toBe(false)
+    expect(connectionFieldsValid({ providerNamespace: 'bad' })).toBe(false)
+    expect(connectionFieldsValid({ providerRuntimeClass: 'bad' })).toBe(false)
+  })
+})

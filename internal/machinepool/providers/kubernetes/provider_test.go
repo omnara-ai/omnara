@@ -466,6 +466,26 @@ func TestKubernetesPodAdoptionRejectsUnmodeledHardeningChanges(t *testing.T) {
 				json.RawMessage(`{"name":"host","mountPath":"/var/run"}`),
 			}
 		}},
+		{"host port", func(pod *podObject) {
+			pod.Spec.Containers[0].Ports = []containerPort{{HostPort: 8080}}
+		}},
+		{"node name", func(pod *podObject) { pod.Spec.NodeName = "some-node" }},
+		{"node selector", func(pod *podObject) {
+			pod.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": "some-node"}
+		}},
+		{"unmasked proc mount", func(pod *podObject) {
+			pod.Spec.Containers[0].SecurityContext.ProcMount = "Unmasked"
+		}},
+		{"apparmor profile", func(pod *podObject) {
+			pod.Spec.Containers[0].SecurityContext.AppArmorProfile =
+				json.RawMessage(`{"type":"Unconfined"}`)
+		}},
+		{"pod sysctls", func(pod *podObject) {
+			pod.Spec.SecurityContext.Sysctls = json.RawMessage(`[{"name":"net.ipv4.ip_forward","value":"1"}]`)
+		}},
+		{"extra resource", func(pod *podObject) {
+			pod.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"] = "1"
+		}},
 	}
 
 	for _, tc := range cases {
@@ -475,6 +495,48 @@ func TestKubernetesPodAdoptionRejectsUnmodeledHardeningChanges(t *testing.T) {
 			require.False(t, podMatchesSpec(actual, desired))
 		})
 	}
+}
+
+func TestKubernetesPodAdoptionAcceptsServerDefaultedSpec(t *testing.T) {
+	p := newTestProvider(newFakeAPI())
+	labels := map[string]string{installationLabel: "inst_1", machineLabel: "mch_1"}
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+	desired := p.podObject("machine", labels, "machine-env", testImage, limits)
+	actual := desired
+	// The API server defaults these fields; legacy pods created without the
+	// explicit hardening fields still carry exactly these values.
+	actual.Spec.ServiceAccountName = "default"
+	actual.Spec.SchedulerName = "default-scheduler"
+	actual.Spec.DNSPolicy = "ClusterFirst"
+	require.True(t, podMatchesSpec(actual, desired))
+}
+
+func TestKubernetesProvisionKeepsRunningPodSecret(t *testing.T) {
+	api := newFakeAPI()
+	installationID, machineID := uuid.New(), uuid.New()
+	name, labels, err := machineIdentity(installationID, machineID)
+	require.NoError(t, err)
+	p := newTestProvider(api)
+	limits := limitsFor(testMachineProvisioning(t, testImage, 2, 4096), testImage)
+	secretName := name + secretNameSuffix
+	pod := p.podObject(name, labels, secretName, testImage, limits)
+	pod.Metadata.UID = "uid-" + name
+	pod.Status = podStatus{Phase: "Running"}
+	api.pods[name] = pod
+	api.secrets[secretName] = secretObject{
+		Metadata: objectMeta{Name: secretName, Labels: labels},
+		Data:     encodeSecretData(map[string]string{"OMNARA_MACHINE_TOKEN": "old-token"}),
+	}
+
+	result, err := provision(t, api, installationID, machineID)
+	require.NoError(t, err)
+	require.Equal(t, name, result.ProviderResourceID)
+	secret, found, err := api.InspectSecret(context.Background(), secretName)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "old-token", decodeSecretValue(t, secret.Data["OMNARA_MACHINE_TOKEN"]))
+	require.Len(t, api.secretCreates, 0)
+	require.Len(t, api.podCreates, 0)
 }
 
 func TestKubernetesRunningPodAdoptionKeepsSecretData(t *testing.T) {

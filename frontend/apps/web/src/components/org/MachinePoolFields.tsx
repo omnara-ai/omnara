@@ -119,7 +119,7 @@ export function MachinePoolFields(props: MachinePoolFieldsProps) {
 }
 
 /** Switches provider and resets every field whose meaning depends on it. */
-function changeMachinePoolProvider(
+export function changeMachinePoolProvider(
   values: MachinePoolFormValues,
   setValue: MachinePoolFormSetValue,
   providerValue: string,

@@ -72,15 +72,15 @@ type podSpec struct {
 	HostAliases                  []json.RawMessage   `json:"hostAliases,omitempty"`
 	Affinity                     json.RawMessage     `json:"affinity,omitempty"`
 	DNSConfig                    json.RawMessage     `json:"dnsConfig,omitempty"`
-	HostNetwork                  bool                `json:"hostNetwork,omitempty"`
-	HostPID                      bool                `json:"hostPID,omitempty"`
-	HostIPC                      bool                `json:"hostIPC,omitempty"`
-	ServiceAccountName           string              `json:"serviceAccountName,omitempty"`
-	SchedulerName                string              `json:"schedulerName,omitempty"`
-	DNSPolicy                    string              `json:"dnsPolicy,omitempty"`
-	PriorityClassName            string              `json:"priorityClassName,omitempty"`
-	TerminationGracePeriod       *int64              `json:"terminationGracePeriodSeconds,omitempty"`
-	EnableServiceLinks           *bool               `json:"enableServiceLinks,omitempty"`
+	HostNetwork        bool                `json:"hostNetwork,omitempty"`
+	HostPID            bool                `json:"hostPID,omitempty"`
+	HostIPC            bool                `json:"hostIPC,omitempty"`
+	ServiceAccountName string              `json:"serviceAccountName,omitempty"`
+	SchedulerName      string              `json:"schedulerName,omitempty"`
+	DNSPolicy          string              `json:"dnsPolicy,omitempty"`
+	PriorityClassName  string              `json:"priorityClassName,omitempty"`
+	NodeName           string              `json:"nodeName,omitempty"`
+	NodeSelector       map[string]string   `json:"nodeSelector,omitempty"`
 }
 
 type podSecurityContext struct {
@@ -90,6 +90,9 @@ type podSecurityContext struct {
 	RunAsNonRoot       *bool           `json:"runAsNonRoot,omitempty"`
 	FSGroup            *int64          `json:"fsGroup,omitempty"`
 	SupplementalGroups []int64         `json:"supplementalGroups,omitempty"`
+	Sysctls            json.RawMessage `json:"sysctls,omitempty"`
+	SELinuxOptions     json.RawMessage `json:"seLinuxOptions,omitempty"`
+	WindowsOptions     json.RawMessage `json:"windowsOptions,omitempty"`
 }
 
 type seccompProfile struct {
@@ -105,6 +108,11 @@ type containerSpec struct {
 	SecurityContext *containerSecurityContext `json:"securityContext,omitempty"`
 	VolumeMounts    []json.RawMessage         `json:"volumeMounts,omitempty"`
 	Lifecycle       json.RawMessage           `json:"lifecycle,omitempty"`
+	Ports           []containerPort           `json:"ports,omitempty"`
+}
+
+type containerPort struct {
+	HostPort int32 `json:"hostPort,omitempty"`
 }
 
 type envFromSource struct {
@@ -134,6 +142,10 @@ type containerSecurityContext struct {
 	RunAsGroup               *int64             `json:"runAsGroup,omitempty"`
 	RunAsNonRoot             *bool              `json:"runAsNonRoot,omitempty"`
 	ReadOnlyRootFilesystem   *bool              `json:"readOnlyRootFilesystem,omitempty"`
+	ProcMount                string             `json:"procMount,omitempty"`
+	AppArmorProfile          json.RawMessage    `json:"appArmorProfile,omitempty"`
+	SELinuxOptions           json.RawMessage    `json:"seLinuxOptions,omitempty"`
+	WindowsOptions           json.RawMessage    `json:"windowsOptions,omitempty"`
 }
 
 type podStatus struct {

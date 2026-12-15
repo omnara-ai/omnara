@@ -49,7 +49,7 @@ export function useMachinePoolConnectionState(
   }
 }
 
-function connectionFieldsValid(errors: MachinePoolFieldErrors) {
+export function connectionFieldsValid(errors: MachinePoolFieldErrors) {
   return (
     errors.secretId === undefined &&
     errors.providerScope === undefined &&
