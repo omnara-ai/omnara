@@ -839,10 +839,11 @@ paths:
     post:
       operationId: createAssistantAgent
       tags: [Agents]
-      summary: Create and connect an Omnara assistant
-      description: Creates an idle assistant from the shipped definition using a tool-capable project model grant. Requires permission to operate agents in the project.
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Get or create your Omnara assistant
+      description: >-
+        Returns your active, readable assistant in this organization. If you have none,
+        creates one using the selected project and a granted model with tool support.
+        This endpoint requires permission to operate agents in the selected project, even if an assistant already exists.
       security:
         - browserSessionCookie: []
           csrfHeader: []
@@ -854,7 +855,7 @@ paths:
               $ref: '#/components/schemas/CreateAssistantAgentRequest'
       responses:
         '200':
-          description: Assistant created.
+          description: Your existing or newly created assistant.
           content:
             application/json:
               schema:
@@ -1495,7 +1496,6 @@ paths:
           description: Include archived agents. Defaults to false.
           schema:
             type: boolean
-        - $ref: '#/components/parameters/OmnaraAssistantsOnly'
         - $ref: '#/components/parameters/AgentActivityStateFilter'
         - $ref: '#/components/parameters/AgentIncludeUsage'
         - name: sort
@@ -1876,7 +1876,7 @@ paths:
       operationId: getCurrentOrgMembership
       tags: [Organizations and Projects]
       summary: Get your membership in an organization
-      description: Returns the signed-in user's membership in this organization, including their selected assistant when accessible.
+      description: Returns the signed-in user's membership in this organization, including their active assistant when accessible.
       security:
         - browserSessionCookie: []
       responses:
@@ -1903,8 +1903,8 @@ paths:
     patch:
       operationId: updateCurrentOrgMembership
       tags: [Organizations and Projects]
-      summary: Update your membership in an organization
-      description: Updates the signed-in member's selection or dismisses their welcome screen. A selected agent must be an active, readable Omnara assistant in this organization.
+      summary: Dismiss your welcome screen
+      description: Dismisses the welcome screen for the signed-in member of this organization.
       security:
         - browserSessionCookie: []
           csrfHeader: []
@@ -5391,7 +5391,6 @@ paths:
           description: Include archived agents. Defaults to false.
           schema:
             type: boolean
-        - $ref: '#/components/parameters/OmnaraAssistantsOnly'
         - $ref: '#/components/parameters/AgentActivityStateFilter'
         - $ref: '#/components/parameters/AgentIncludeUsage'
         - name: sort
@@ -10146,12 +10145,6 @@ components:
       bearerFormat: Omnara machine daemon token
       description: An opaque Omnara machine-daemon bearer token. The bootstrap route derives the organization, installation, and machine identity from the credential; runtime routes verify that the addressed runtime belongs to the token-derived machine.
   parameters:
-    OmnaraAssistantsOnly:
-      name: omnara_assistants_only
-      in: query
-      description: Only return agents eligible for selection as a member's Omnara assistant.
-      schema:
-        type: boolean
     AgentActivityStateFilter:
       name: activity_state
       in: query
@@ -19586,7 +19579,7 @@ components:
             When the user joined the organization; role changes do not update it.
           $ref: '#/components/schemas/Timestamp'
         assistant:
-          description: The selected assistant, or null when none is selected or accessible.
+          description: The active assistant, or null if none is accessible.
           oneOf:
             - $ref: '#/components/schemas/MemberAssistant'
             - type: "null"
@@ -19608,17 +19601,12 @@ components:
     UpdateCurrentOrgMembershipRequest:
       type: object
       additionalProperties: false
-      minProperties: 1
+      required: [welcome_pending]
       properties:
         welcome_pending:
           type: boolean
           enum: [false]
           description: Pass false to dismiss the welcome screen for this membership.
-        assistant_agent_id:
-          description: Select this agent as your assistant, or pass null to disconnect.
-          oneOf:
-            - $ref: '#/components/schemas/AgentID'
-            - type: "null"
     CreateAssistantAgentRequest:
       type: object
       additionalProperties: false

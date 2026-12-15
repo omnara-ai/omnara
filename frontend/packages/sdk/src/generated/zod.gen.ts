@@ -3670,8 +3670,7 @@ export const zCurrentOrgMembership = z.object({
 });
 
 export const zUpdateCurrentOrgMembershipRequest = z.object({
-    welcome_pending: z.literal(false).optional(),
-    assistant_agent_id: zAgentId.nullish()
+    welcome_pending: z.literal(false)
 });
 
 export const zCreateAssistantAgentRequest = z.object({
@@ -4173,11 +4172,6 @@ export const zListIntegrationDefinitionsResponse = z.object({
 });
 
 /**
- * Only return agents eligible for selection as a member's Omnara assistant.
- */
-export const zOmnaraAssistantsOnly = z.boolean();
-
-/**
  * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
  */
 export const zAgentActivityStateFilter = zAgentActivityState;
@@ -4521,16 +4515,12 @@ export const zDeleteOrganizationResponse = z.void();
 
 export const zCreateAssistantAgentBody = zCreateAssistantAgentRequest;
 
-export const zCreateAssistantAgentHeaders = z.object({
-    'Idempotency-Key': z.string().min(1).max(255).optional()
-});
-
 export const zCreateAssistantAgentPath = z.object({
     orgID: zOrganizationId
 });
 
 /**
- * Assistant created.
+ * Your existing or newly created assistant.
  */
 export const zCreateAssistantAgentResponse2 = zCreateAssistantAgentResponse;
 
@@ -4690,7 +4680,6 @@ export const zListOrgAgentsQuery = z.object({
     parent_agent_id: zAgentId.optional(),
     include_subagents: z.boolean().optional(),
     include_archived: z.boolean().optional(),
-    omnara_assistants_only: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
     sort: zResourceListSort.optional(),
@@ -5788,7 +5777,6 @@ export const zListAgentsQuery = z.object({
     parent_agent_id: zAgentId.optional(),
     include_subagents: z.boolean().optional(),
     include_archived: z.boolean().optional(),
-    omnara_assistants_only: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
     sort: zResourceListSort.optional(),

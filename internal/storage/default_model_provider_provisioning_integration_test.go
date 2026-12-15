@@ -275,7 +275,7 @@ func newAssistantOrg(t *testing.T) (*Store, uuid.UUID, identitystore.CreateOrgFo
 
 func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"resume", "fallback", "no-template", "selected", "disconnected"} {
+	for _, scenario := range []string{"resume", "fallback", "no-template", "manual", "archived"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -312,10 +312,10 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			`)
 			require.NoError(t, err)
 
-			var selected uuid.UUID
+			var manualID uuid.UUID
 			wantModel := preferred.Name
 			switch scenario {
-			case "selected", "disconnected":
+			case "manual", "archived":
 				principal := assistantBrowserPrincipal(t, store, userID)
 				wantModel = template.Models[0].Name
 				var modelID uuid.UUID
@@ -323,16 +323,18 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 					"SELECT id FROM configured_models WHERE name=$1", wantModel).Scan(&modelID))
 				runAssistantDuringRoleChange(t, store, orgID, userID, func() error {
 					var createErr error
-					selected, createErr = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+					manualID, createErr = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
 						Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: modelID,
 					})
 					return createErr
 				})
-				if scenario == "disconnected" {
-					require.NoError(t, orgs.UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
-						Principal: principal, OrgID: orgID, AssistantAgentID: new(uuid.Nil),
-					}))
+				if scenario == "archived" {
+					_, _, err = store.Execution().ArchiveAgent(ctx, projectID, manualID, principal)
+					require.NoError(t, err)
 				}
+				member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+				require.NoError(t, err)
+				require.False(t, member.AssistantSetupPending)
 			case "fallback":
 				_, err = store.pool.Exec(ctx, `
 					UPDATE project_model_grants g SET supports_tools=false
@@ -368,14 +370,14 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			member, err = orgs.GetCurrentOrgMembership(ctx, userPrincipal(userID), orgID)
 			require.NoError(t, err)
 			require.False(t, member.AssistantSetupPending)
-			if scenario == "disconnected" {
+			if scenario == "archived" {
 				require.Nil(t, member.Assistant)
 				return
 			}
 			require.NotNil(t, member.Assistant)
 			require.Equal(t, projectID, member.Assistant.ProjectID)
-			if selected != uuid.Nil {
-				require.Equal(t, selected, member.Assistant.AgentID)
+			if manualID != uuid.Nil {
+				require.Equal(t, manualID, member.Assistant.AgentID)
 			}
 			agent, err := store.Execution().GetAgentInProject(ctx, projectID, member.Assistant.AgentID)
 			require.NoError(t, err)
@@ -409,9 +411,6 @@ func runAssistantDuringRoleChange(t *testing.T, store *Store, orgID, userID uuid
 	member, err := store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
 	require.NoError(t, err)
 	require.False(t, member.AssistantSetupPending)
-	require.NoError(t, store.Organizations().UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
-		Principal: principal, OrgID: orgID, AssistantAgentID: new(uuid.Nil),
-	}))
 	control := integrationdb.BeginTx(t, ctx, store.pool)
 	_, err = control.Exec(ctx, "SELECT id FROM orgs WHERE id=$1 FOR UPDATE", orgID)
 	require.NoError(t, err)
@@ -434,7 +433,7 @@ func runAssistantDuringRoleChange(t *testing.T, store *Store, orgID, userID uuid
 
 func TestDefaultAssistantSkipped(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"disconnected", "quota", "no-tools"} {
+	for _, scenario := range []string{"quota", "no-tools"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -444,22 +443,10 @@ func TestDefaultAssistantSkipped(t *testing.T) {
 			principal := assistantBrowserPrincipal(t, store, userID)
 			template := testProvisioningTemplate()
 			template.Models[0].SupportsTools = new(scenario != "no-tools")
-			switch scenario {
-			case "quota":
+			if scenario == "quota" {
 				_, err := store.pool.Exec(ctx,
 					`INSERT INTO org_resource_limit_overrides(org_id,max_active_agents_per_project) VALUES($1,0)`, orgID)
 				require.NoError(t, err)
-			case "disconnected":
-				require.NoError(t, orgs.UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
-					Principal: principal, OrgID: orgID, DismissWelcome: true,
-				}))
-				member, err := orgs.GetCurrentOrgMembership(ctx, principal, orgID)
-				require.NoError(t, err)
-				require.False(t, member.WelcomePending)
-				require.True(t, member.AssistantSetupPending)
-				require.NoError(t, orgs.UpdateCurrentOrgMembership(ctx, orglifecycle.UpdateCurrentOrgMembershipInput{
-					Principal: principal, OrgID: orgID, AssistantAgentID: new(uuid.Nil),
-				}))
 			}
 			mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
 			var grants, agents, jobs int

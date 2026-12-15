@@ -60,13 +60,9 @@ func assistantProjectViewer(
 		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: user.ID, Role: "viewer",
 	})
 	require.NoError(t, err)
-	member := project
-	member.AdminSession, member.AdminCSRF = "assistant-viewer-session", "assistant-viewer-csrf"
-	_, err = project.Store.Identity().CreateBrowserSession(t.Context(), identitystore.CreateBrowserSessionInput{
-		UserID: user.ID, Token: member.AdminSession, CSRFToken: member.AdminCSRF, TTL: time.Hour,
-	})
+	session, csrf, err := sCreateBrowserSessionForTest(t.Context(), project.Store, user.ID)
 	require.NoError(t, err)
-	return user, member.adminBrowserAuthHeaders()
+	return user, browserAuthHeaders(session, csrf)
 }
 
 func assistantModelID(t *testing.T, pool *pgxpool.Pool, project publicHTTPProject) string {
@@ -82,7 +78,7 @@ func assistantBody(t *testing.T, pool *pgxpool.Pool, project publicHTTPProject) 
 	return fmt.Sprintf(`{"project_id":%q,"model_id":%q}`, project.ProjectID, assistantModelID(t, pool, project))
 }
 
-func TestCreateAssistantAgentAndReplay(t *testing.T) {
+func TestCreateAssistantAgentConcurrently(t *testing.T) {
 	t.Parallel()
 	pool, handler, p := assistantFixture(t)
 	headers := p.adminBrowserAuthHeaders()
@@ -104,7 +100,6 @@ func TestCreateAssistantAgentAndReplay(t *testing.T) {
 		wg.Go(func() {
 			req := httptest.NewRequest(http.MethodPost, create, strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Idempotency-Key", "repeat")
 			for key, value := range headers {
 				req.Header.Set(key, value)
 			}
@@ -127,29 +122,13 @@ func TestCreateAssistantAgentAndReplay(t *testing.T) {
 	expected.Agents++
 	expected.AgentConfigs++
 	require.Equal(t, expected, assistantCounts(t, pool))
-	second := requestJSONWithHeaders(t, handler, "POST", create, body, "second", 200, headers)["agent_id"]
-	require.NotEqual(t, ids[0], second)
-	ordinary := launchPublicHTTPAgent(t, handler, p, "ordinary", p.AdminToken, 201)
-	ordinaryID := testutil.RequireType[map[string]any](t, ordinary["agent"])["id"]
-	requestJSONWithHeaders(t, handler, "PATCH", membership,
-		fmt.Sprintf(`{"assistant_agent_id":%q}`, ordinaryID), "", 404, headers)
-	for _, listPath := range []string{
-		p.ProjectPath + "/agents?omnara_assistants_only=true",
-		path + "/agents?omnara_assistants_only=true&sort=-updated_at",
-	} {
-		list := requestJSONWithHeaders(t, handler, "GET", listPath, "", "", 200, headers)
-		require.Len(t, list["data"], 2)
-	}
 	_, err = pool.Exec(t.Context(), `DELETE FROM project_model_grants WHERE project_id=$1`, p.ProjectUUID)
 	require.NoError(t, err)
-	replay := requestJSONWithHeaders(t, handler, "POST", create, body, "repeat", 200, headers)
-	require.Equal(t, map[string]any{"agent_id": ids[0]}, replay)
-	selected := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, headers)
-	require.Equal(t, map[string]any{"agent_id": second, "project_id": p.ProjectID}, selected["assistant"])
-	disconnected := requestJSONWithHeaders(t, handler, "PATCH", membership,
-		`{"assistant_agent_id":null}`, "", 200, headers)
-	require.Equal(t, empty, disconnected)
-	require.Equal(t, empty, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, headers))
+	repeated := requestJSONWithHeaders(t, handler, "POST", create, body, "", 200, headers)
+	require.Equal(t, ids[0], repeated["agent_id"])
+	member := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, headers)
+	require.Equal(t, map[string]any{"agent_id": ids[0], "project_id": p.ProjectID}, member["assistant"])
+	require.Equal(t, expected, assistantCounts(t, pool))
 }
 
 func TestCurrentOrgMembershipAssistant(t *testing.T) {
@@ -161,7 +140,7 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	body := assistantBody(t, pool, p)
 	owner := p.adminBrowserAuthHeaders()
 	id := requestJSONWithHeaders(t, handler, "POST", create, body, "", 200, owner)["agent_id"]
-	link := fmt.Sprintf(`{"assistant_agent_id":%q}`, id)
+	const dismiss = `{"welcome_pending":false}`
 	user, member := assistantProjectViewer(t, pool, p)
 	userID := testPublicID(t, publicid.KindUser, user.ID)
 	empty := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
@@ -172,16 +151,11 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	requestJSONWithHeaders(t, handler, "POST", create, body, "", 403, member)
 	requestJSONWithHeaders(t, handler, "POST", create, body, "", 403, authHeaders(p.AdminToken))
 	requestJSONWithHeaders(t, handler, "GET", membership, "", "", 403, authHeaders(p.AdminToken))
-	requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 403, authHeaders(p.AdminToken))
+	requestJSONWithHeaders(t, handler, "PATCH", membership, dismiss, "", 403, authHeaders(p.AdminToken))
 	withoutCSRF := map[string]string{"Cookie": member["Cookie"], "Origin": member["Origin"]}
-	requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 403, withoutCSRF)
-	requestJSONWithHeaders(t, handler, "PATCH", membership, `{"role":"admin","assistant_agent_id":null}`, "", 400, member)
-	requestJSONWithHeaders(t, handler, "PATCH", path+"/members/"+userID,
-		`{"role":"member","assistant_agent_id":null}`, "", 400, owner)
-	requestJSONWithHeaders(t, handler, "PATCH", membership, `{}`, "", 400, member)
-	selected := requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 200, member)
-	require.Equal(t, map[string]any{"agent_id": id, "project_id": p.ProjectID}, selected["assistant"])
-	require.Equal(t, selected, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member))
+	requestJSONWithHeaders(t, handler, "PATCH", membership, dismiss, "", 403, withoutCSRF)
+	requestJSONWithHeaders(t, handler, "PATCH", membership,
+		`{"welcome_pending":false,"assistant_agent_id":null}`, "", 400, member)
 	other := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs", `{"name":"member-owned"}`, "", 201, member)
 	org := testutil.RequireType[map[string]any](t, other["org"])
 	otherMembership := fmt.Sprintf("/api/v1/orgs/%s/members/me", org["id"])
@@ -191,40 +165,34 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	require.Equal(t, "owner", secondOrg["role"])
 	require.Nil(t, secondOrg["assistant"])
 	require.Equal(t, true, secondOrg["welcome_pending"])
-	dismissed := requestJSONWithHeaders(t, handler, "PATCH", otherMembership, `{"welcome_pending":false}`, "", 200, member)
+	dismissed := requestJSONWithHeaders(t, handler, "PATCH", otherMembership, dismiss, "", 200, member)
 	require.Equal(t, false, dismissed["welcome_pending"])
 	require.Equal(t, dismissed, requestJSONWithHeaders(t, handler, "GET", otherMembership, "", "", 200, member))
-	require.Equal(t, selected, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member))
+	require.Equal(t, empty, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member))
 	requestJSONWithHeaders(t, handler, "PATCH", otherMembership, `{"welcome_pending":true}`, "", 400, member)
-	ownerMember := requestJSONWithHeaders(t, handler, "PATCH", membership, `{"welcome_pending":false}`, "", 200, owner)
+	ownerMember := requestJSONWithHeaders(t, handler, "PATCH", membership, dismiss, "", 200, owner)
 	require.Equal(t, map[string]any{"agent_id": id, "project_id": p.ProjectID}, ownerMember["assistant"])
 	requestJSONWithHeaders(t, handler, "GET", otherMembership, "", "", 404, owner)
-	requestJSONWithHeaders(t, handler, "PATCH", otherMembership, link, "", 404, member)
-	_, err := pool.Exec(
-		t.Context(),
-		`UPDATE project_memberships SET role='operator' WHERE project_id=$1 AND org_membership_id IN (SELECT id FROM org_memberships WHERE user_id=$2)`,
-		p.ProjectUUID,
-		user.ID,
-	)
-	require.NoError(t, err)
+	grant := path + "/members/" + userID + "/projects/" + p.ProjectID
+	requestJSONWithHeaders(t, handler, "PUT", grant, `{"role":"operator"}`, "", 200, owner)
 	created := requestJSONWithHeaders(t, handler, "POST", create, body, "", 200, member)
 	require.NotEqual(t, id, created["agent_id"])
-	selected = requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
-	require.Equal(t, map[string]any{"agent_id": created["agent_id"], "project_id": p.ProjectID}, selected["assistant"])
-	_, err = pool.Exec(
-		t.Context(),
-		`DELETE FROM project_memberships WHERE project_id=$1 AND org_membership_id IN (SELECT id FROM org_memberships WHERE user_id=$2)`,
-		p.ProjectUUID,
-		user.ID,
-	)
-	require.NoError(t, err)
+	assigned := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
+	require.Equal(t, map[string]any{"agent_id": created["agent_id"], "project_id": p.ProjectID}, assigned["assistant"])
+	hidden := requestJSONWithHeaders(t, handler, "POST", path+"/projects", `{"name":"Hidden"}`, "", 201, owner)
+	hiddenBody := strings.Replace(body, p.ProjectID, testutil.RequireType[string](t, hidden["id"]), 1)
+	requestJSONWithHeaders(t, handler, "POST", create, hiddenBody, "", 404, member)
+	requestJSONWithHeaders(t, handler, "PUT", grant, `{"role":"viewer"}`, "", 200, owner)
+	require.Equal(t, assigned, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member))
+	requestJSONWithHeaders(t, handler, "POST", create, body, "", 403, member)
+	requestJSONWithHeaders(t, handler, "DELETE", grant, "", "", 204, owner)
 	require.Equal(t, empty, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member))
-	requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 404, member)
 	requestJSONWithHeaders(t, handler, "POST", create, body, "", 404, member)
 	requestJSONWithHeaders(t, handler, "POST", fmt.Sprintf("%s/agents/%s/archive", p.ProjectPath, id), "", "", 200, owner)
-	selected = requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, owner)
-	require.Equal(t, map[string]any{"agent_id": id, "project_id": p.ProjectID}, selected["assistant"])
-	requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 404, owner)
+	archived := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, owner)
+	require.Nil(t, archived["assistant"])
+	replacement := requestJSONWithHeaders(t, handler, "POST", create, body, "", 200, owner)
+	require.NotEqual(t, id, replacement["agent_id"])
 }
 
 func TestAssistantCreationRejectsUnavailableResources(t *testing.T) {

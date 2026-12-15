@@ -1,5 +1,5 @@
 import { useCurrentOrgMembership, useMe } from '@omnara/react'
-import type { CurrentUserOrg, MemberAssistant } from '@omnara/sdk'
+import type { CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams } from '@tanstack/react-router'
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 
@@ -93,6 +93,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
   const { userID, pending, refetchMembership, recheck } = session
   const actions = useAssistantSetup(org.id, session.membership)
   const { membership } = actions
+  const creating = actions.create.isPending
   const assistant = membership?.assistant ?? null
   const prompt = useOverviewPrompt(membership)
   const welcome = useWelcome(org.id, session.membership, pending, actions.creatingFromWelcome)
@@ -114,17 +115,13 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
   const { projectId } = useParams({ strict: false })
   const setup =
     membership == null ? (
-      <AssistantStatusView creating={actions.creating} pending={pending} retry={retry} />
+      <AssistantStatusView creating={creating} pending={pending} retry={retry} />
     ) : (
-      <CatchBoundary
-        getResetKey={() => assistant?.agent_id ?? 'setup'}
-        errorComponent={PanelContentError}
-      >
+      <CatchBoundary getResetKey={() => 'setup'} errorComponent={PanelContentError}>
         <Suspense fallback={<AssistantStatus>Loading…</AssistantStatus>}>
           <AgentPanelSetup
-            key={assistant?.agent_id}
             org={org}
-            membership={membership}
+            provisioning={membership.assistant_setup_pending}
             actions={actions}
             preferredProjectID={projectId}
           />
@@ -151,34 +148,33 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
     return true
   })
 
-  function content(settings: boolean) {
+  function content() {
     if (membership == null) return <div className="p-4">{setup}</div>
     if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
     if (details.agent == null || details.project == null)
-      return settings ? null : (
+      return (
         <div className="p-4">
           <AssistantStatusView pending={details.isPending} retry={retry} />
         </div>
       )
     return (
-      <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
-          <Suspense
-            fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
-          >
-            <AgentPanelChat
-              onAsk={prompt.setAsk}
-              onSent={welcome.dismiss}
-              open={floatingWindow.open}
-              assistantOrgID={membership.org_id}
-              assistant={assistant}
-              details={details}
-              onCloseRef={onCloseRef}
-              composerRef={settings ? null : composerRef}
-            />
-          </Suspense>
-        </CatchBoundary>
-      </div>
+      <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
+        <Suspense
+          fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
+        >
+          <AgentPanelChat
+            key={assistant.agent_id}
+            onAsk={prompt.setAsk}
+            onSent={welcome.dismiss}
+            open={floatingWindow.open}
+            assistantOrgID={membership.org_id}
+            assistant={assistant}
+            details={details}
+            onCloseRef={onCloseRef}
+            composerRef={composerRef}
+          />
+        </Suspense>
+      </CatchBoundary>
     )
   }
 
@@ -198,8 +194,8 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
           promptVisible,
           overviewLauncher,
           activeSetupRef,
-          creating: actions.creating,
-          setup: inline && (!pending || actions.pending) ? setup : null,
+          creating,
+          setup: inline && (!pending || creating) ? setup : null,
           welcome,
         }}
       >
@@ -241,16 +237,15 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
               data-floating-content
               className="flex min-h-0 flex-1 flex-col px-1 pointer-coarse:px-2"
             >
-              <PanelContents
-                key={assistant?.agent_id}
-                floatingWindow={floatingWindow}
-                close={close}
-                setup={setup}
+              <AgentPanelHeader
                 assistant={assistant}
                 details={details}
-              >
-                {content}
-              </PanelContents>
+                custom={floatingWindow.custom}
+                dragHandle={floatingWindow.move}
+                onReset={floatingWindow.reset}
+                onClose={close}
+              />
+              {content()}
             </div>
           )}
         </dialog>
@@ -276,43 +271,6 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
       </div>
       <AssistantCursor />
     </AssistantDrafts>
-  )
-}
-
-function PanelContents({
-  floatingWindow,
-  close,
-  setup,
-  assistant,
-  details,
-  children,
-}: {
-  floatingWindow: ReturnType<typeof useFloatingWindow>
-  close: () => void
-  setup: ReactNode
-  assistant: MemberAssistant | null
-  details: ReturnType<typeof useAssistantDetails>
-  children: (settings: boolean) => ReactNode
-}) {
-  const [settings, setSettings] = useState(false)
-  if (!floatingWindow.shown && settings) setSettings(false)
-  return (
-    <>
-      <AgentPanelHeader
-        details={details}
-        assistant={assistant}
-        settings={settings}
-        custom={floatingWindow.custom}
-        dragHandle={floatingWindow.move}
-        onReset={floatingWindow.reset}
-        onClose={close}
-        onSettings={() => {
-          setSettings(!settings)
-        }}
-      />
-      {children(settings)}
-      {settings && setup}
-    </>
   )
 }
 

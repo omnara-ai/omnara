@@ -306,13 +306,12 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY($3::uuid[])
-  AND (NOT $4::boolean OR agent.omnara_assistant_definition_version IS NOT NULL)
-  AND ($5::boolean OR agent.state = 'active')
-  AND ($6::text = '' OR agent.name ILIKE $6::text ESCAPE '\')
-  AND ($7::uuid IS NULL OR agent.agent_profile_id = $7::uuid)
-  AND ($8::uuid IS NULL OR agent.parent_agent_id = $8::uuid)
-  AND ($9::boolean OR $8::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
-  AND ($10::text = '' OR activity.state = $10::text)
+  AND ($4::boolean OR agent.state = 'active')
+  AND ($5::text = '' OR agent.name ILIKE $5::text ESCAPE '\')
+  AND ($6::uuid IS NULL OR agent.agent_profile_id = $6::uuid)
+  AND ($7::uuid IS NULL OR agent.parent_agent_id = $7::uuid)
+  AND ($8::boolean OR $7::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
+  AND ($9::text = '' OR activity.state = $9::text)
 ),
 page AS (
 SELECT id, org_id, project_id, state, name, agent_profile_id, current_config_id,
@@ -324,14 +323,14 @@ SELECT id, org_id, project_id, state, name, agent_profile_id, current_config_id,
        integration_target_display_name, model_name,
        model_provider_config_name, sort_key, activity_state
 FROM listed
-WHERE $11::boolean = false
-   OR ($1::boolean = false AND (sort_key, id) > ($12::text, $13::uuid))
-   OR ($1::boolean = true AND (sort_key, id) < ($12::text, $13::uuid))
+WHERE $10::boolean = false
+   OR ($1::boolean = false AND (sort_key, id) > ($11::text, $12::uuid))
+   OR ($1::boolean = true AND (sort_key, id) < ($11::text, $12::uuid))
 ORDER BY CASE WHEN $1::boolean = false THEN sort_key END ASC,
          CASE WHEN $1::boolean = true THEN sort_key END DESC,
          CASE WHEN $1::boolean = false THEN id END ASC,
          CASE WHEN $1::boolean = true THEN id END DESC
-LIMIT $14::bigint
+LIMIT $13::bigint
 )
 SELECT page.id,
        page.org_id,
@@ -372,20 +371,19 @@ ORDER BY CASE WHEN $1::boolean = false THEN page.sort_key END ASC,
 `
 
 type ListAgentsForProjectsParams struct {
-	SortDesc             bool
-	SortField            string
-	ProjectIds           []uuid.UUID
-	OmnaraAssistantsOnly bool
-	IncludeArchived      bool
-	NamePattern          string
-	AgentProfileID       *uuid.UUID
-	ParentAgentID        *uuid.UUID
-	IncludeSubagents     bool
-	ActivityState        string
-	CursorSet            bool
-	CursorKey            string
-	CursorID             uuid.UUID
-	RowLimit             int64
+	SortDesc         bool
+	SortField        string
+	ProjectIds       []uuid.UUID
+	IncludeArchived  bool
+	NamePattern      string
+	AgentProfileID   *uuid.UUID
+	ParentAgentID    *uuid.UUID
+	IncludeSubagents bool
+	ActivityState    string
+	CursorSet        bool
+	CursorKey        string
+	CursorID         uuid.UUID
+	RowLimit         int64
 }
 
 type ListAgentsForProjectsRow struct {
@@ -428,7 +426,6 @@ func (q *Queries) ListAgentsForProjects(ctx context.Context, arg ListAgentsForPr
 		arg.SortDesc,
 		arg.SortField,
 		arg.ProjectIds,
-		arg.OmnaraAssistantsOnly,
 		arg.IncludeArchived,
 		arg.NamePattern,
 		arg.AgentProfileID,
@@ -539,19 +536,18 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY($1::uuid[])
-  AND (NOT $2::boolean OR agent.omnara_assistant_definition_version IS NOT NULL)
-  AND ($3::boolean OR agent.state = 'active')
-  AND ($4::text = '' OR agent.name ILIKE $4::text ESCAPE '\')
-  AND ($5::uuid IS NULL OR agent.agent_profile_id = $5::uuid)
-  AND ($6::uuid IS NULL OR agent.parent_agent_id = $6::uuid)
-  AND ($7::boolean OR $6::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
-  AND ($8::text = '' OR activity.state = $8::text)
+  AND ($2::boolean OR agent.state = 'active')
+  AND ($3::text = '' OR agent.name ILIKE $3::text ESCAPE '\')
+  AND ($4::uuid IS NULL OR agent.agent_profile_id = $4::uuid)
+  AND ($5::uuid IS NULL OR agent.parent_agent_id = $5::uuid)
+  AND ($6::boolean OR $5::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
+  AND ($7::text = '' OR activity.state = $7::text)
   AND (
-    $9::boolean = false
-    OR (agent.created_at, agent.id) < ($10::timestamptz, $11::uuid)
+    $8::boolean = false
+    OR (agent.created_at, agent.id) < ($9::timestamptz, $10::uuid)
   )
 ORDER BY agent.created_at DESC, agent.id DESC
-LIMIT $12::bigint
+LIMIT $11::bigint
 )
 SELECT page.id,
        page.org_id,
@@ -588,18 +584,17 @@ ORDER BY page.created_at DESC, page.id DESC
 `
 
 type ListAgentsForProjectsByCreatedAtDescParams struct {
-	ProjectIds           []uuid.UUID
-	OmnaraAssistantsOnly bool
-	IncludeArchived      bool
-	NamePattern          string
-	AgentProfileID       *uuid.UUID
-	ParentAgentID        *uuid.UUID
-	IncludeSubagents     bool
-	ActivityState        string
-	CursorSet            bool
-	CursorCreatedAt      time.Time
-	CursorID             uuid.UUID
-	RowLimit             int64
+	ProjectIds       []uuid.UUID
+	IncludeArchived  bool
+	NamePattern      string
+	AgentProfileID   *uuid.UUID
+	ParentAgentID    *uuid.UUID
+	IncludeSubagents bool
+	ActivityState    string
+	CursorSet        bool
+	CursorCreatedAt  time.Time
+	CursorID         uuid.UUID
+	RowLimit         int64
 }
 
 type ListAgentsForProjectsByCreatedAtDescRow struct {
@@ -639,7 +634,6 @@ type ListAgentsForProjectsByCreatedAtDescRow struct {
 func (q *Queries) ListAgentsForProjectsByCreatedAtDesc(ctx context.Context, arg ListAgentsForProjectsByCreatedAtDescParams) ([]ListAgentsForProjectsByCreatedAtDescRow, error) {
 	rows, err := q.db.Query(ctx, listAgentsForProjectsByCreatedAtDesc,
 		arg.ProjectIds,
-		arg.OmnaraAssistantsOnly,
 		arg.IncludeArchived,
 		arg.NamePattern,
 		arg.AgentProfileID,

@@ -73,21 +73,7 @@ func (s strictOpenAPIServer) UpdateCurrentOrgMembership(
 	if request.Body == nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "request body is required")
 	}
-	input := orglifecycle.UpdateCurrentOrgMembershipInput{
-		Principal: principal, OrgID: org.ID, DismissWelcome: request.Body.WelcomePending != nil,
-	}
-	if field := request.Body.AssistantAgentId; field.IsSpecified() {
-		id := uuid.Nil
-		if !field.IsNull() {
-			var ok bool
-			id, ok = parseOpenAPIPublicID(publicid.KindAgent, field.MustGet())
-			if !ok {
-				return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid assistant_agent_id")
-			}
-		}
-		input.AssistantAgentID = &id
-	}
-	if err := s.server.store.Organizations().UpdateCurrentOrgMembership(ctx, input); err != nil {
+	if err := s.server.store.Organizations().DismissMemberWelcome(ctx, principal, org.ID); err != nil {
 		return nil, apierror.OrgScoped(err)
 	}
 	response, err := s.currentOrgMembershipResponse(ctx, principal, org.ID)
@@ -118,12 +104,8 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid model_id")
 	}
-	var key string
-	if request.Params.IdempotencyKey != nil {
-		key = *request.Params.IdempotencyKey
-	}
 	agentID, err := s.server.store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
-		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID, IdempotencyKey: key,
+		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID,
 	})
 	if err != nil {
 		return nil, apierror.OrgScoped(err)

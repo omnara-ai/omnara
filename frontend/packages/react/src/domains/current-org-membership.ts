@@ -1,16 +1,11 @@
-import {
-  ApiError,
-  type CreateAssistantAgentRequest,
-  type GetCurrentOrgMembershipError,
-  sdk,
-} from '@omnara/sdk'
+import { ApiError, type GetCurrentOrgMembershipError, sdk } from '@omnara/sdk'
 import {
   getCurrentOrgMembershipOptions,
   getCurrentOrgMembershipQueryKey,
   getCurrentUserOptions,
   getOrgOverviewQueryKey,
 } from '@omnara/sdk/tanstack'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
 import { invalidateAgentLists } from './agents'
@@ -40,35 +35,27 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
     sdk.updateCurrentOrgMembership,
     { orgID },
     {
-      onMutate: () => ({
-        userID: cache.getQueryData(me.queryKey)?.user.id,
-        membership: cache.getQueryState(queryKey),
-      }),
-      onSuccess: async (membership, patch, origin) => {
-        if (origin.userID && cache.getQueryData(me.queryKey)?.user.id === origin.userID) {
-          if (membership.user_id !== origin.userID) {
+      onMutate: () => cache.getQueryState(queryKey),
+      onSuccess: async (membership, _, before) => {
+        const current = cache.getQueryState(queryKey)
+        if (
+          before?.data &&
+          before.data === current?.data &&
+          before.dataUpdateCount === current.dataUpdateCount
+        ) {
+          if (membership.user_id !== before.data.user_id) {
             await Promise.all([
               cache.resetQueries({ queryKey }),
               cache.resetQueries({ queryKey: me.queryKey }),
             ])
             return
           }
-          const before = origin.membership
-          const current = cache.getQueryState(queryKey)
-          if (before?.data?.user_id === origin.userID && current?.data?.user_id === origin.userID) {
-            const sameRead =
-              current.data === before.data && current.dataUpdateCount === before.dataUpdateCount
-            const target = current.data.assistant?.agent_id
-            if (sameRead && current.errorUpdateCount === before.errorUpdateCount) {
-              cache.setQueryData(queryKey, membership)
-            } else if (
-              !accessDenied(current.error) &&
-              target !== membership.assistant?.agent_id &&
-              (sameRead || patch.assistant_agent_id !== undefined)
-            ) {
-              await cache.resetQueries({ queryKey })
-              return
-            }
+          if (
+            !accessDenied(current.error) &&
+            before.data.assistant?.agent_id !== membership.assistant?.agent_id
+          ) {
+            await cache.resetQueries({ queryKey })
+            return
           }
         }
         await cache.invalidateQueries({ queryKey })
@@ -80,27 +67,19 @@ export function useUpdateCurrentOrgMembership(orgID: string) {
 export function useCreateAssistantAgent(orgID: string) {
   const client = useOmnaraClient()
   const cache = useQueryClient()
-  return useMutation({
-    mutationFn: async ({
-      idempotencyKey,
-      ...body
-    }: CreateAssistantAgentRequest & { idempotencyKey: string }) =>
-      (
-        await sdk.createAssistantAgent({
-          client,
-          path: { orgID },
-          body,
-          headers: { 'Idempotency-Key': idempotencyKey },
+  return useScopedMutation(
+    sdk.createAssistantAgent,
+    { orgID },
+    {
+      onSuccess: async (_, { project_id: projectID }) => {
+        await cache.resetQueries({
+          queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
         })
-      ).data,
-    onSuccess: async (_, { project_id: projectID }) => {
-      await cache.resetQueries({
-        queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
-      })
-      void invalidateAgentLists(cache, client, orgID, projectID)
-      void cache.invalidateQueries({
-        queryKey: getOrgOverviewQueryKey({ client, path: { orgID } }),
-      })
+        void invalidateAgentLists(cache, client, orgID, projectID)
+        void cache.invalidateQueries({
+          queryKey: getOrgOverviewQueryKey({ client, path: { orgID } }),
+        })
+      },
     },
-  })
+  )
 }

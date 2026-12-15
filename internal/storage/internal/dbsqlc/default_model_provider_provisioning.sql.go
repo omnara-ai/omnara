@@ -181,7 +181,7 @@ func (q *Queries) EnqueueDefaultModelProviderProvisioning(ctx context.Context, a
 }
 
 const lockDefaultModelProviderProvisioning = `-- name: LockDefaultModelProviderProvisioning :one
-SELECT assistant_setup_pending FROM default_model_provider_provisioning_jobs
+SELECT organization_id FROM default_model_provider_provisioning_jobs
 WHERE organization_id = $1
   AND claim_token = $2::uuid
   AND creator_user_id = $3
@@ -196,16 +196,16 @@ type LockDefaultModelProviderProvisioningParams struct {
 	InstalledProviderID *uuid.UUID
 }
 
-func (q *Queries) LockDefaultModelProviderProvisioning(ctx context.Context, arg LockDefaultModelProviderProvisioningParams) (bool, error) {
+func (q *Queries) LockDefaultModelProviderProvisioning(ctx context.Context, arg LockDefaultModelProviderProvisioningParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockDefaultModelProviderProvisioning,
 		arg.OrganizationID,
 		arg.ClaimToken,
 		arg.CreatorUserID,
 		arg.InstalledProviderID,
 	)
-	var assistant_setup_pending bool
-	err := row.Scan(&assistant_setup_pending)
-	return assistant_setup_pending, err
+	var organization_id uuid.UUID
+	err := row.Scan(&organization_id)
+	return organization_id, err
 }
 
 const markDefaultModelProviderInstalled = `-- name: MarkDefaultModelProviderInstalled :exec
@@ -247,21 +247,4 @@ func (q *Queries) RetryDefaultModelProviderProvisioning(ctx context.Context, arg
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const supersedeDefaultAssistantSetup = `-- name: SupersedeDefaultAssistantSetup :exec
-UPDATE default_model_provider_provisioning_jobs
-SET assistant_setup_pending = false, updated_at = statement_timestamp()
-WHERE organization_id = $1 AND creator_user_id = $2
-  AND assistant_setup_pending
-`
-
-type SupersedeDefaultAssistantSetupParams struct {
-	OrganizationID uuid.UUID
-	CreatorUserID  uuid.UUID
-}
-
-func (q *Queries) SupersedeDefaultAssistantSetup(ctx context.Context, arg SupersedeDefaultAssistantSetupParams) error {
-	_, err := q.db.Exec(ctx, supersedeDefaultAssistantSetup, arg.OrganizationID, arg.CreatorUserID)
-	return err
 }

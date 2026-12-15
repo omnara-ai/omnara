@@ -452,9 +452,9 @@ export const deleteOrganization = <ThrowOnError extends boolean = true>(options:
 });
 
 /**
- * Create and connect an Omnara assistant
+ * Get or create your Omnara assistant
  *
- * Creates an idle assistant from the shipped definition using a tool-capable project model grant. Requires permission to operate agents in the project.
+ * Returns your active, readable assistant in this organization. If you have none, creates one using the selected project and a granted model with tool support. This endpoint requires permission to operate agents in the selected project, even if an assistant already exists.
  */
 export const createAssistantAgent = <ThrowOnError extends boolean = true>(options: Options<CreateAssistantAgentData, ThrowOnError>): RequestResult<CreateAssistantAgentResponses, CreateAssistantAgentErrors, ThrowOnError> => (options.client ?? client).post<CreateAssistantAgentResponses, CreateAssistantAgentErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zCreateAssistantAgentResponse2),
@@ -960,7 +960,7 @@ export const listOrgMembers = <ThrowOnError extends boolean = true>(options: Opt
 /**
  * Get your membership in an organization
  *
- * Returns the signed-in user's membership in this organization, including their selected assistant when accessible.
+ * Returns the signed-in user's membership in this organization, including their active assistant when accessible.
  */
 export const getCurrentOrgMembership = <ThrowOnError extends boolean = true>(options: Options<GetCurrentOrgMembershipData, ThrowOnError>): RequestResult<GetCurrentOrgMembershipResponses, GetCurrentOrgMembershipErrors, ThrowOnError> => (options.client ?? client).get<GetCurrentOrgMembershipResponses, GetCurrentOrgMembershipErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetCurrentOrgMembershipResponse),
@@ -974,9 +974,9 @@ export const getCurrentOrgMembership = <ThrowOnError extends boolean = true>(opt
 });
 
 /**
- * Update your membership in an organization
+ * Dismiss your welcome screen
  *
- * Updates the signed-in member's selection or dismisses their welcome screen. A selected agent must be an active, readable Omnara assistant in this organization.
+ * Dismisses the welcome screen for the signed-in member of this organization.
  */
 export const updateCurrentOrgMembership = <ThrowOnError extends boolean = true>(options: Options<UpdateCurrentOrgMembershipData, ThrowOnError>): RequestResult<UpdateCurrentOrgMembershipResponses, UpdateCurrentOrgMembershipErrors, ThrowOnError> => (options.client ?? client).patch<UpdateCurrentOrgMembershipResponses, UpdateCurrentOrgMembershipErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zUpdateCurrentOrgMembershipResponse),

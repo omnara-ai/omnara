@@ -168,8 +168,22 @@ it.each([
   },
 )
 
-it('retries membership and returns to setup when the missing assistant was disconnected', async () => {
-  const { status, historyRequests, button, refreshPanel, setConnected, retry, open } =
+it('returns to setup when the open assistant is archived', async () => {
+  const panel = await mountPanel()
+  await panel.open()
+  await waitForUI(() => {
+    expect(panel.historyRequests()).toHaveLength(1)
+  })
+  panel.setHasAssistant(false)
+  panel.agent.state = 'archived'
+  await panel.refreshPanel(200, 'agent')
+  await waitForUI(() => {
+    expect(dom.container.querySelector('dialog h2')?.textContent).toBe('Set up your assistant')
+  })
+})
+
+it('retries membership and returns to setup when the assistant is no longer available', async () => {
+  const { status, historyRequests, button, refreshPanel, setHasAssistant, retry, open } =
     await mountPanel()
   await open()
   await waitForUI(() => {
@@ -181,7 +195,7 @@ it('retries membership and returns to setup when the missing assistant was disco
     expect(historyRequests()[0]?.signal.aborted).toBe(true)
     expect(button('Try again')).toBeDefined()
   })
-  setConnected(false)
+  setHasAssistant(false)
   status.membership = 200
   retry()
   await waitForUI(() => {
@@ -196,26 +210,26 @@ it.each([
 ] as const)(
   'keeps chat through a temporary failure but hides it after %s returns %i',
   async (resource, denial) => {
-    const { historyRequests, button, refreshPanel, open } = await mountPanel()
+    const { historyRequests, refreshPanel, open } = await mountPanel()
     await open()
     await waitForUI(() => {
       expect(historyRequests()).toHaveLength(1)
     })
-    const header = button('Assistant settings')
+    const header = () => dom.container.querySelector('dialog header')?.textContent
     await refreshPanel(503, resource)
-    expect(button('Assistant settings')).toBe(header)
+    expect(header()).toBe('Omnara assistant')
     expect(historyRequests()[0]?.signal.aborted).toBe(false)
     await refreshPanel(denial, resource)
     await waitForUI(() => {
-      expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
+      expect(header()).toBe('')
       expect(historyRequests()[0]?.signal.aborted).toBe(true)
     })
     await refreshPanel(503, resource)
-    expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
+    expect(header()).toBe('')
     expect(historyRequests()).toHaveLength(1)
     await refreshPanel(200, resource)
     await waitForUI(() => {
-      expect(button('Assistant settings')).toBeDefined()
+      expect(header()).toBe('Omnara assistant')
     })
   },
 )
@@ -379,14 +393,14 @@ it('keeps the starter draft after skipping welcome without sending it', async ()
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
-it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
+it.each(['redacted response', 'newer assignment', 'newer denial'] as const)(
   'uses the latest membership observation after Skip with a %s',
   async (scenario) => {
     const panel = await mountPanel({ overview: true, welcome: true })
-    panel.setConnected(scenario === 'newer denial')
+    panel.setHasAssistant(scenario === 'newer denial')
     const release = await panel.holdMembershipUpdate()
-    if (scenario === 'newer selection') {
-      panel.setConnected(true)
+    if (scenario === 'newer assignment') {
+      panel.setHasAssistant(true)
       await panel.resetMembership()
       fill(overviewPrompt().field, 'My draft')
     } else if (scenario === 'newer denial') {
@@ -395,15 +409,15 @@ it.each(['redacted response', 'newer selection', 'newer denial'] as const)(
     await release()
     await waitForUI(() => {
       const current = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
-      expect(current?.value).toBe(scenario === 'newer selection' ? 'My draft' : undefined)
+      expect(current?.value).toBe(scenario === 'newer assignment' ? 'My draft' : undefined)
     })
   },
 )
 
-it('keeps the new account’s selection and draft when the previous account’s Skip finishes', async () => {
+it('keeps the new account’s assistant and draft when the previous account’s Skip finishes', async () => {
   const panel = await mountPanel({ overview: true, welcome: true })
   fill(overviewPrompt().field, 'First account')
-  panel.setConnected(false)
+  panel.setHasAssistant(false)
   const release = await panel.holdMembershipUpdate()
   panel.signInElsewhere()
   await panel.refreshPanel(200, 'me')
@@ -420,19 +434,8 @@ it('keeps the new account’s selection and draft when the previous account’s 
   })
 })
 
-function existingAssistant() {
-  return dom.container.querySelector<HTMLButtonElement>('[aria-label="Connect existing"] button')
-}
-
-it('withholds a disputed assistant and restores its drafts only after confirmation', async () => {
-  const panel = await mountPanel({ overview: true, welcome: 'setup', history: 'initial' })
-  click(panel.button('Set up assistant'))
-  await waitForUI(() => {
-    expect(existingAssistant()?.disabled).toBe(false)
-  })
-  const release = await panel.holdMembershipUpdate(() => existingAssistant()?.click())
-  panel.setConnected(true)
-  await panel.refreshPanel(200)
+it('preserves drafts and retry identity across a membership reload', async () => {
+  const panel = await mountPanel({ overview: true, history: 'initial' })
   fill(overviewPrompt().field, 'Overview draft')
   click(panel.button('Open chat'))
   const composer = () => dom.container.querySelector('textarea')
@@ -456,10 +459,7 @@ it('withholds a disputed assistant and restores its drafts only after confirmati
   panel.delay.input = response
   panel.status.input = 503
   submit(composer()?.form)
-  const confirm = await release()
-  expect(composer()).toBeNull()
-  expect(dom.container.querySelector('input[name="message"]')).toBeNull()
-  act(confirm)
+  await panel.resetMembership()
   await waitForUI(() => {
     expect(overviewPrompt().field.value).toBe('Overview draft')
     expect(composer()?.disabled).toBe(false)
@@ -473,11 +473,7 @@ it('withholds a disputed assistant and restores its drafts only after confirmati
     },
     { timeout: 2500 },
   )
-  await panel.resetMembership()
-  await waitForUI(() => {
-    expect(composer()?.value).toBe('Chat draft')
-    expect(panel.button('Remove note.txt').disabled).toBe(false)
-  })
+  expect(panel.button('Remove note.txt').disabled).toBe(false)
   panel.status.input = 201
   submit(composer()?.form)
   await waitForUI(() => {
@@ -561,27 +557,3 @@ it.each([
     expect(panel()?.style.height).toBe('')
   },
 )
-
-it('honors disconnect even when revalidation fails', async () => {
-  const panel = await mountPanel()
-  const { historyRequests, button, refreshPanel, open } = panel
-  await open()
-  await waitForUI(() => {
-    expect(historyRequests()).toHaveLength(1)
-  })
-  expect(historyRequests()[0]?.signal.aborted).toBe(false)
-  click(button('Assistant settings'))
-  await act(() => vi.dynamicImportSettled())
-  await waitForUI(() => {
-    expect(button('Disconnect')).toBeDefined()
-  })
-  await refreshPanel(503)
-  const release = await panel.holdMembershipUpdate(() => {
-    button('Disconnect').click()
-  })
-  await refreshPanel(503)
-  await release()
-  await waitForUI(() => {
-    expect(historyRequests()[0]?.signal.aborted).toBe(true)
-  })
-})

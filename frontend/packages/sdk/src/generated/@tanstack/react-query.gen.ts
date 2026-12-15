@@ -564,9 +564,9 @@ export const deleteOrganizationMutation = (options?: Partial<Options<DeleteOrgan
 };
 
 /**
- * Create and connect an Omnara assistant
+ * Get or create your Omnara assistant
  *
- * Creates an idle assistant from the shipped definition using a tool-capable project model grant. Requires permission to operate agents in the project.
+ * Returns your active, readable assistant in this organization. If you have none, creates one using the selected project and a granted model with tool support. This endpoint requires permission to operate agents in the selected project, even if an assistant already exists.
  */
 export const createAssistantAgentMutation = (options?: Partial<Options<CreateAssistantAgentData>>): UseMutationOptions<CreateAssistantAgentResponse2, CreateAssistantAgentError, Options<CreateAssistantAgentData>> => {
     const mutationOptions: UseMutationOptions<CreateAssistantAgentResponse2, CreateAssistantAgentError, Options<CreateAssistantAgentData>> = {
@@ -1204,7 +1204,7 @@ export const getCurrentOrgMembershipQueryKey = (options: Options<GetCurrentOrgMe
 /**
  * Get your membership in an organization
  *
- * Returns the signed-in user's membership in this organization, including their selected assistant when accessible.
+ * Returns the signed-in user's membership in this organization, including their active assistant when accessible.
  */
 export const getCurrentOrgMembershipOptions = (options: Options<GetCurrentOrgMembershipData>): UnusedSkipTokenOptions<GetCurrentOrgMembershipResponse, GetCurrentOrgMembershipError, GetCurrentOrgMembershipResponse, ReturnType<typeof getCurrentOrgMembershipQueryKey>> & { queryKey: DataTag<ReturnType<typeof getCurrentOrgMembershipQueryKey>, GetCurrentOrgMembershipResponse, GetCurrentOrgMembershipError> } => queryOptions<GetCurrentOrgMembershipResponse, GetCurrentOrgMembershipError, GetCurrentOrgMembershipResponse, ReturnType<typeof getCurrentOrgMembershipQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -1220,9 +1220,9 @@ export const getCurrentOrgMembershipOptions = (options: Options<GetCurrentOrgMem
 });
 
 /**
- * Update your membership in an organization
+ * Dismiss your welcome screen
  *
- * Updates the signed-in member's selection or dismisses their welcome screen. A selected agent must be an active, readable Omnara assistant in this organization.
+ * Dismisses the welcome screen for the signed-in member of this organization.
  */
 export const updateCurrentOrgMembershipMutation = (options?: Partial<Options<UpdateCurrentOrgMembershipData>>): UseMutationOptions<UpdateCurrentOrgMembershipResponse, UpdateCurrentOrgMembershipError, Options<UpdateCurrentOrgMembershipData>> => {
     const mutationOptions: UseMutationOptions<UpdateCurrentOrgMembershipResponse, UpdateCurrentOrgMembershipError, Options<UpdateCurrentOrgMembershipData>> = {

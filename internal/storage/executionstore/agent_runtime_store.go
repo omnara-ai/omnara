@@ -129,12 +129,11 @@ type ListAgentsForProjectsInput struct {
 }
 
 type AgentListFilters struct {
-	OmnaraAssistantsOnly bool
-	AgentProfileID       *uuid.UUID
-	ParentAgentID        *uuid.UUID
-	IncludeSubagents     bool
-	IncludeArchived      bool
-	ActivityState        string
+	AgentProfileID   *uuid.UUID
+	ParentAgentID    *uuid.UUID
+	IncludeSubagents bool
+	IncludeArchived  bool
+	ActivityState    string
 }
 
 type ListAgentsForProjectsResult struct {
@@ -168,14 +167,13 @@ func (s *Store) ListAgentsForProjects(
 		ProjectIds: input.ProjectIDs, RowLimit: int64(input.Limit) + 1,
 		NamePattern: input.List.NamePattern, SortField: input.List.SortField,
 		SortDesc: input.List.SortDesc, CursorSet: input.List.After.Set,
-		CursorKey:            input.List.After.Key,
-		CursorID:             input.List.After.ID,
-		AgentProfileID:       input.Filters.AgentProfileID,
-		ParentAgentID:        input.Filters.ParentAgentID,
-		IncludeSubagents:     input.Filters.IncludeSubagents,
-		IncludeArchived:      input.Filters.IncludeArchived,
-		ActivityState:        input.Filters.ActivityState,
-		OmnaraAssistantsOnly: input.Filters.OmnaraAssistantsOnly,
+		CursorKey:        input.List.After.Key,
+		CursorID:         input.List.After.ID,
+		AgentProfileID:   input.Filters.AgentProfileID,
+		ParentAgentID:    input.Filters.ParentAgentID,
+		IncludeSubagents: input.Filters.IncludeSubagents,
+		IncludeArchived:  input.Filters.IncludeArchived,
+		ActivityState:    input.Filters.ActivityState,
 	}
 	rows, err := s.q.ListAgentsForProjects(ctx, params)
 	if err != nil {
@@ -297,18 +295,17 @@ func (s *Store) listAgentsForProjectsByCreatedAtDesc(
 	rows, err := s.q.ListAgentsForProjectsByCreatedAtDesc(
 		ctx,
 		dbsqlc.ListAgentsForProjectsByCreatedAtDescParams{
-			ProjectIds:           input.ProjectIDs,
-			NamePattern:          input.List.NamePattern,
-			AgentProfileID:       input.Filters.AgentProfileID,
-			ParentAgentID:        input.Filters.ParentAgentID,
-			IncludeSubagents:     input.Filters.IncludeSubagents,
-			IncludeArchived:      input.Filters.IncludeArchived,
-			ActivityState:        input.Filters.ActivityState,
-			OmnaraAssistantsOnly: input.Filters.OmnaraAssistantsOnly,
-			CursorSet:            input.List.After.Set,
-			CursorCreatedAt:      cursorCreatedAt,
-			CursorID:             input.List.After.ID,
-			RowLimit:             int64(input.Limit) + 1,
+			ProjectIds:       input.ProjectIDs,
+			NamePattern:      input.List.NamePattern,
+			AgentProfileID:   input.Filters.AgentProfileID,
+			ParentAgentID:    input.Filters.ParentAgentID,
+			IncludeSubagents: input.Filters.IncludeSubagents,
+			IncludeArchived:  input.Filters.IncludeArchived,
+			ActivityState:    input.Filters.ActivityState,
+			CursorSet:        input.List.After.Set,
+			CursorCreatedAt:  cursorCreatedAt,
+			CursorID:         input.List.After.ID,
+			RowLimit:         int64(input.Limit) + 1,
 		},
 	)
 	if err != nil {

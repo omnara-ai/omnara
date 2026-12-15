@@ -38,26 +38,30 @@ async function expectDocked(
   }).toPass()
 }
 
-async function disconnectAssistant(page: Page, orgID: string) {
+async function archivePreviousAssistant(page: Page, orgID: string) {
   const membershipURL = new URL(`/api/v1/orgs/${orgID}/members/me`, page.url()).href
+  const { assistant } = schemas.zGetCurrentOrgMembershipResponse.parse(
+    await (await fetchLocalAPI(page, membershipURL)).json(),
+  )
+  if (!assistant) return
   const cookies = await page.context().cookies(membershipURL)
   const csrf =
     cookies.find((cookie) => cookie.name === '__Host-omnara_csrf') ??
     cookies.find((cookie) => cookie.name === 'omnara_csrf')
   if (!csrf) throw new Error('Missing CSRF cookie')
-  const reset = await fetchLocalAPI(page, membershipURL, {
-    method: 'PATCH',
-    headers: { 'X-Omnara-CSRF': csrf.value, Origin: new URL(membershipURL).origin },
-    data: { assistant_agent_id: null },
+  const archiveURL = new URL(
+    `/api/v1/orgs/${orgID}/projects/${assistant.project_id}/agents/${assistant.agent_id}/archive`,
+    page.url(),
+  )
+  const response = await fetchLocalAPI(page, archiveURL.href, {
+    method: 'POST',
+    headers: { 'X-Omnara-CSRF': csrf.value, Origin: archiveURL.origin },
   })
-  expect(reset.ok()).toBe(true)
-  expect(schemas.zUpdateCurrentOrgMembershipResponse.parse(await reset.json())).toMatchObject({
-    org_id: orgID,
-    assistant: null,
-  })
+  expect(response.ok()).toBe(true)
+  await page.reload()
 }
 
-test('creates an assistant, isolates it across organizations, and restores the saved selection on return', async ({
+test('creates an assistant, isolates it across organizations, and restores it on return', async ({
   page,
 }) => {
   const failures = installFailureTracking(page)
@@ -79,8 +83,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
   )
   const org = me.orgs.find((item) => item.name === orgName)
   if (!org) throw new Error('Missing test organization')
-  await disconnectAssistant(page, org.id)
-  await page.reload()
+  await archivePreviousAssistant(page, org.id)
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
   await expect(
@@ -213,6 +216,5 @@ test('creates an assistant, isolates it across organizations, and restores the s
     await page.goto(path)
     await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
   }
-  await disconnectAssistant(page, org.id)
   expect(failures).toEqual([])
 })

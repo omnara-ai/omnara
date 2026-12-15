@@ -28,12 +28,10 @@ func (q *Queries) DismissMemberWelcome(ctx context.Context, arg DismissMemberWel
 }
 
 const getAssistantInOrg = `-- name: GetAssistantInOrg :one
-SELECT agent.id, agent.project_id, agent.state
+SELECT agent.id, agent.project_id
 FROM agents agent
-JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
-JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
 WHERE agent.org_id = $1 AND agent.id = $2
-    AND agent.omnara_assistant_definition_version IS NOT NULL
+    AND agent.state = 'active' AND agent.omnara_assistant_definition_version IS NOT NULL
 `
 
 type GetAssistantInOrgParams struct {
@@ -44,22 +42,22 @@ type GetAssistantInOrgParams struct {
 type GetAssistantInOrgRow struct {
 	ID        uuid.UUID
 	ProjectID uuid.UUID
-	State     string
 }
 
 func (q *Queries) GetAssistantInOrg(ctx context.Context, arg GetAssistantInOrgParams) (GetAssistantInOrgRow, error) {
 	row := q.db.QueryRow(ctx, getAssistantInOrg, arg.OrgID, arg.AgentID)
 	var i GetAssistantInOrgRow
-	err := row.Scan(&i.ID, &i.ProjectID, &i.State)
+	err := row.Scan(&i.ID, &i.ProjectID)
 	return i, err
 }
 
 const getMemberAssistant = `-- name: GetMemberAssistant :one
-SELECT membership.role, membership.created_at, membership.welcome_pending, membership.omnara_assistant_agent_id, EXISTS (
-    SELECT 1 FROM default_model_provider_provisioning_jobs job
-    WHERE job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
-        AND job.assistant_setup_pending
-) AS setup_pending
+SELECT membership.role, membership.created_at, membership.welcome_pending, membership.omnara_assistant_agent_id,
+    EXISTS (
+        SELECT 1 FROM default_model_provider_provisioning_jobs job
+        WHERE membership.omnara_assistant_agent_id IS NULL
+          AND job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
+    ) AS setup_pending
 FROM org_memberships membership
 WHERE membership.org_id = $1 AND membership.user_id = $2::uuid
 `
@@ -159,12 +157,12 @@ func (q *Queries) LockMemberAssistant(ctx context.Context, arg LockMemberAssista
 }
 
 const setMemberAssistant = `-- name: SetMemberAssistant :exec
-UPDATE org_memberships SET omnara_assistant_agent_id = $1
+UPDATE org_memberships SET omnara_assistant_agent_id = $1::uuid
 WHERE org_id = $2 AND user_id = $3::uuid
 `
 
 type SetMemberAssistantParams struct {
-	AgentID *uuid.UUID
+	AgentID uuid.UUID
 	OrgID   uuid.UUID
 	UserID  uuid.UUID
 }

@@ -75,7 +75,6 @@ export async function mountPanel({
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
   }
-  const otherAgent = { ...agent, id: `agt_${'b'.repeat(26)}`, name: 'Another assistant' }
   const projectsPath = `/api/v1/orgs/${org.id}/projects`
   const projectPath = `${projectsPath}/${projectID}`
   const agentPath = `${projectPath}/agents/${agentID}`
@@ -93,7 +92,7 @@ export async function mountPanel({
       can_operate: true,
     },
   }
-  const connected: CurrentOrgMembership = {
+  const withAssistant: CurrentOrgMembership = {
     org_id: org.id,
     user_id: fakeId('usr'),
     role: org.role,
@@ -102,12 +101,13 @@ export async function mountPanel({
     assistant_setup_pending: false,
     welcome_pending: Boolean(welcome),
   }
-  const disconnected = {
-    ...connected,
+  const withoutAssistant = {
+    ...withAssistant,
     assistant: null,
     assistant_setup_pending: welcome === 'provisioning',
   }
-  let membership = welcome === 'setup' || welcome === 'provisioning' ? disconnected : connected
+  let membership =
+    welcome === 'setup' || welcome === 'provisioning' ? withoutAssistant : withAssistant
   let signedIn = user
   const delay = {
     membership: Promise.resolve(),
@@ -147,11 +147,6 @@ export async function mountPanel({
       method: 'GET',
       path: `${projectPath}/model-grants`,
       respond: () => jsonResponse({ data: [projectModelGrant()], next_cursor: null }),
-    },
-    {
-      method: 'GET',
-      path: `/api/v1/orgs/${org.id}/agents`,
-      respond: () => jsonResponse({ data: [otherAgent], next_cursor: null }),
     },
     {
       method: 'GET',
@@ -275,18 +270,9 @@ export async function mountPanel({
       method: 'PATCH',
       path: membershipPath,
       respond: async ({ body }) => {
-        const update = schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
-        if (update.welcome_pending === false && status.dismiss !== 200)
-          return jsonResponse({ error: 'Could not save' }, status.dismiss)
-        if (update.welcome_pending === false) membership = { ...membership, welcome_pending: false }
-        if (update.assistant_agent_id !== undefined)
-          membership = {
-            ...membership,
-            assistant:
-              update.assistant_agent_id == null
-                ? null
-                : { project_id: projectID, agent_id: update.assistant_agent_id },
-          }
+        schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
+        if (status.dismiss !== 200) return jsonResponse({ error: 'Could not save' }, status.dismiss)
+        membership = { ...membership, welcome_pending: false }
         const response = jsonResponse(membership)
         await delay.patch
         return response
@@ -347,8 +333,8 @@ export async function mountPanel({
     </ActiveOrgContext>,
   )
   await act(() => router.load())
-  const setConnected = (selected: boolean) => {
-    membership = selected ? connected : disconnected
+  const setHasAssistant = (assigned: boolean) => {
+    membership = assigned ? withAssistant : withoutAssistant
   }
   const refreshPanel = async (code: number, resource: keyof typeof keys = 'membership') => {
     status[resource] = code
@@ -363,16 +349,14 @@ export async function mountPanel({
     })
     await act(() => vi.dynamicImportSettled())
   }
-  async function holdMembershipUpdate(
-    action = () => {
-      button('Skip to dashboard').click()
-    },
-  ) {
+  async function holdMembershipUpdate() {
     const writes = () => api.requestsTo('PATCH', membershipPath)
     const previousWrites = writes().length
     const ack = createControlledPromise<undefined>()
     delay.patch = ack
-    act(action)
+    act(() => {
+      button('Skip to dashboard').click()
+    })
     await waitForUI(() => {
       expect(writes()).toHaveLength(previousWrites + 1)
     })
@@ -395,7 +379,7 @@ export async function mountPanel({
 
   const signInElsewhere = () => {
     signedIn = { ...user, user: { ...user.user, id: nextUserID } }
-    membership = { ...connected, user_id: nextUserID }
+    membership = { ...withAssistant, user_id: nextUserID }
   }
   return {
     api,
@@ -406,13 +390,14 @@ export async function mountPanel({
     resetMembership: () => act(() => cache.resetQueries({ queryKey: keys.membership })),
     org,
     project,
+    agent,
     agentPath,
     membershipPath,
     historyRequests: () => api.requestsTo('GET', historyPath),
     button,
     router,
     holdMembershipUpdate,
-    setConnected,
+    setHasAssistant,
     signInElsewhere,
     status,
     refreshPanel,

@@ -21,7 +21,7 @@ async function click(element: HTMLButtonElement) {
   })
 }
 
-it('reuses the original project, eligible model and key after closing setup during a lost request', async () => {
+it('keeps the selected project and eligible model after closing setup during a lost request', async () => {
   const firstPost = createControlledPromise<Response>()
   const grant = projectModelGrant()
   const plain = projectModelGrant({ id: `mdl_${'b'.repeat(26)}`, supports_tools: false })
@@ -95,8 +95,6 @@ it('reuses the original project, eligible model and key after closing setup duri
   const [original, retry] = creates()
   expect(original?.body).toEqual({ project_id: fakeId('proj'), model_id: grant.model.id })
   expect(retry?.body).toEqual(original?.body)
-  expect(original?.headers.get('Idempotency-Key')).toBeTruthy()
-  expect(retry?.headers.get('Idempotency-Key')).toBe(original?.headers.get('Idempotency-Key'))
 })
 
 async function openOverviewSetup(
@@ -118,10 +116,10 @@ async function openOverviewSetup(
 it.each(['immediate', 'delayed'])(
   'opens chat over the dashboard with %s membership confirmation',
   async (timing) => {
-    const { button, setConnected, delay } = await openOverviewSetup()
+    const { button, setHasAssistant, delay } = await openOverviewSetup()
     const confirmation = timing === 'delayed' ? createControlledPromise<undefined>() : null
     if (confirmation) delay.membership = confirmation
-    setConnected(true)
+    setHasAssistant(true)
     await click(button('Create assistant'))
     if (confirmation) {
       await waitForUI(() => {
@@ -138,14 +136,14 @@ it.each(['immediate', 'delayed'])(
   },
 )
 
-it('does not open chat for a selection that arrives after an unconfirmed creation', async () => {
-  const { button, setConnected, refreshPanel, api, membershipPath } = await openOverviewSetup()
+it('does not open chat for an assignment that arrives after an unconfirmed creation', async () => {
+  const { button, setHasAssistant, refreshPanel, api, membershipPath } = await openOverviewSetup()
   await click(button('Create assistant'))
   await waitForUI(() => {
     expect(api.requestsTo('GET', membershipPath)).toHaveLength(1)
     expect(button('Create assistant').disabled).toBe(false)
   })
-  setConnected(true)
+  setHasAssistant(true)
   await refreshPanel(200)
   await waitForUI(() => {
     expect(button('Open chat')).toBeDefined()
@@ -173,9 +171,9 @@ it('keeps setup private after a denial even if creation finishes late', async ()
 it('shows a newly provisioned assistant without reloading or opening chat', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   try {
-    const { setConnected, button } = await mountPanel({ overview: true, welcome: 'provisioning' })
+    const { setHasAssistant, button } = await mountPanel({ overview: true, welcome: 'provisioning' })
     expect(button('Set up assistant')).toBeDefined()
-    setConnected(true)
+    setHasAssistant(true)
     await act(() => vi.advanceTimersByTimeAsync(5000))
     await waitForUI(() => {
       expect(button('Open chat')).toBeDefined()

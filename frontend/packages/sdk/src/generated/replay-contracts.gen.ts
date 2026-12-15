@@ -216,7 +216,6 @@ export const knownOperations: ReadonlySet<string> = new Set([
 
 export const keyedOperations: ReadonlySet<string> = new Set([
   "POST /orgs",
-  "POST /orgs/{orgID}/assistant-agents",
   "POST /orgs/{orgID}/machines",
   "POST /orgs/{orgID}/projects",
   "POST /orgs/{orgID}/projects/{projectID}/agent-configs/edit",

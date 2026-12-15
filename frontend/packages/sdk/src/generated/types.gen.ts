@@ -6027,7 +6027,7 @@ export type CurrentOrgMembership = {
      */
     created_at: Timestamp;
     /**
-     * The selected assistant, or null when none is selected or accessible.
+     * The active assistant, or null if none is accessible.
      */
     assistant: MemberAssistant | null;
     /**
@@ -6049,11 +6049,7 @@ export type UpdateCurrentOrgMembershipRequest = {
     /**
      * Pass false to dismiss the welcome screen for this membership.
      */
-    welcome_pending?: false;
-    /**
-     * Select this agent as your assistant, or pass null to disconnect.
-     */
-    assistant_agent_id?: AgentId | null;
+    welcome_pending: false;
 };
 
 export type CreateAssistantAgentRequest = {
@@ -6373,11 +6369,6 @@ export type IntegrationDefinition = {
 export type ListIntegrationDefinitionsResponse = {
     data: Array<IntegrationDefinition>;
 };
-
-/**
- * Only return agents eligible for selection as a member's Omnara assistant.
- */
-export type OmnaraAssistantsOnly = boolean;
 
 /**
  * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
@@ -7800,12 +7791,6 @@ export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof Delet
 
 export type CreateAssistantAgentData = {
     body: CreateAssistantAgentRequest;
-    headers?: {
-        /**
-         * Idempotency key for replay-safe mutating requests.
-         */
-        'Idempotency-Key'?: string;
-    };
     path: {
         /**
          * Organization ID (org_...).
@@ -7867,7 +7852,7 @@ export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateA
 
 export type CreateAssistantAgentResponses = {
     /**
-     * Assistant created.
+     * Your existing or newly created assistant.
      */
     200: CreateAssistantAgentResponse;
 };
@@ -8842,10 +8827,6 @@ export type ListOrgAgentsData = {
          * Include archived agents. Defaults to false.
          */
         include_archived?: boolean;
-        /**
-         * Only return agents eligible for selection as a member's Omnara assistant.
-         */
-        omnara_assistants_only?: boolean;
         /**
          * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
          */
@@ -15431,10 +15412,6 @@ export type ListAgentsData = {
          * Include archived agents. Defaults to false.
          */
         include_archived?: boolean;
-        /**
-         * Only return agents eligible for selection as a member's Omnara assistant.
-         */
-        omnara_assistants_only?: boolean;
         /**
          * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
          */

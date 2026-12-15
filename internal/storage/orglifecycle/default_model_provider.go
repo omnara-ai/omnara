@@ -13,7 +13,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
-	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/resourceguard"
@@ -181,7 +180,7 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 			projectErr = pgx.ErrNoRows
 		}
 	}
-	if _, err := lockDefaultModelProviderClaim(ctx, qtx, input.Claim); err != nil {
+	if err := lockDefaultModelProviderClaim(ctx, qtx, input.Claim); err != nil {
 		return err
 	}
 	if _, err := qtx.GetModelProviderConfigByName(
@@ -357,115 +356,62 @@ func (s *Service) installDefaultModelProviderTx(
 
 func lockDefaultModelProviderClaim(
 	ctx context.Context, q *dbsqlc.Queries, claim DefaultModelProviderProvisioningClaim,
-) (bool, error) {
-	assistantPending, err := q.LockDefaultModelProviderProvisioning(ctx, dbsqlc.LockDefaultModelProviderProvisioningParams{
+) error {
+	_, err := q.LockDefaultModelProviderProvisioning(ctx, dbsqlc.LockDefaultModelProviderProvisioningParams{
 		OrganizationID: claim.OrgID, ClaimToken: claim.ClaimToken,
 		CreatorUserID: claim.CreatorUserID, InstalledProviderID: claim.InstalledProviderID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, storeerr.ErrStateTransitionConflict
-	}
-	return assistantPending, err
-}
-
-func (s *Service) finishDefaultAssistant(
-	ctx context.Context,
-	claim DefaultModelProviderProvisioningClaim,
-	order map[string]int,
-) error {
-	_, err := agentexecution.Retry(ctx, "bootstrap default assistant", func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, s.finishDefaultAssistantOnce(ctx, claim, order)
-	})
-	if errors.Is(err, resourceguard.ErrLimitExceeded) || errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) ||
-		errors.Is(err, storeerr.ErrNotFound) {
-		return completeDefaultModelProviderProvisioningJob(ctx, s.q, claim)
+		return storeerr.ErrStateTransitionConflict
 	}
 	return err
 }
 
-func (s *Service) finishDefaultAssistantOnce(
-	ctx context.Context,
-	claim DefaultModelProviderProvisioningClaim,
-	order map[string]int,
+func (s *Service) SetupInvitedAssistant(
+	ctx context.Context, orgID, userID uuid.UUID, template modelstore.DefaultModelProviderTemplate,
 ) error {
-	unit, err := s.cell.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unit.Rollback(ctx) }()
-	tx := unit.DB()
-	q := dbsqlc.New(tx)
-	project, err := q.GetProjectByIdempotencyKey(
-		ctx,
-		dbsqlc.GetProjectByIdempotencyKeyParams{OrgID: claim.OrgID, IdempotencyKey: identitystore.DefaultProjectKey},
-	)
+	provider, err := s.q.GetModelProviderConfigByName(ctx, dbsqlc.GetModelProviderConfigByNameParams{
+		OrgID: orgID, Name: template.Name,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrNotFound
+		return nil
 	}
-	if err != nil {
+	if err != nil || provider.ManagementKind != string(management.Cluster) {
 		return err
 	}
-	if err := lifecyclelock.EnterActiveProject(ctx, tx, claim.OrgID, project.ID); err != nil {
-		return err
-	}
-	pending, err := lockDefaultModelProviderClaim(ctx, q, claim)
-	if err != nil {
-		return err
-	}
-	if pending {
-		if err := s.createDefaultAssistant(ctx, unit, q, claim, order, project.ID); err != nil {
-			return err
-		}
-	}
-	if err := completeDefaultModelProviderProvisioningJob(ctx, q, claim); err != nil {
-		return err
-	}
-	return unit.Commit(ctx, "complete default assistant setup")
+	return s.setupDefaultAssistant(ctx, orgID, userID, assistantDefaults{
+		providerID: provider.ID, order: assistantModelOrder(template),
+	})
 }
 
-func (s *Service) createDefaultAssistant(
-	ctx context.Context,
-	unit *agentexecution.Unit,
-	q *dbsqlc.Queries,
-	claim DefaultModelProviderProvisioningClaim,
-	order map[string]int,
-	projectID uuid.UUID,
+func (s *Service) finishDefaultAssistant(
+	ctx context.Context, claim DefaultModelProviderProvisioningClaim, order map[string]int,
 ) error {
-	selected, err := lockAssistantMember(ctx, q, claim.OrgID, claim.CreatorUserID)
+	return s.setupDefaultAssistant(ctx, claim.OrgID, claim.CreatorUserID, assistantDefaults{
+		providerID: *claim.InstalledProviderID, order: order, claim: &claim,
+	})
+}
+
+func (s *Service) setupDefaultAssistant(
+	ctx context.Context, orgID, userID uuid.UUID, defaults assistantDefaults,
+) error {
+	project, err := s.q.GetProjectByIdempotencyKey(ctx, dbsqlc.GetProjectByIdempotencyKeyParams{
+		OrgID: orgID, IdempotencyKey: identitystore.DefaultProjectKey,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrNotFound
+		err = storeerr.ErrNotFound
+	} else if err == nil {
+		_, err = s.ensureAssistant(ctx, CreateAssistantAgentInput{
+			Principal: identitystore.NewUserPrincipal(userID), OrgID: orgID, ProjectID: project.ID,
+		}, &defaults)
 	}
-	if err != nil || selected != nil {
-		return err
+	if errors.Is(err, resourceguard.ErrLimitExceeded) || errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) ||
+		errors.Is(err, storeerr.ErrNotFound) {
+		if defaults.claim != nil {
+			return completeDefaultModelProviderProvisioningJob(ctx, s.q, *defaults.claim)
+		}
+		return nil
 	}
-	actor := identitystore.NewUserPrincipal(claim.CreatorUserID)
-	allowed, err := identitystore.AuthorizeProject(
-		ctx,
-		q,
-		identitystore.AuthorizeProjectInput{
-			Principal: actor,
-			OrgID:     claim.OrgID,
-			ProjectID: projectID,
-			Action:    identitystore.AgentActionOperate,
-		},
-	)
-	if err != nil || !allowed {
-		return err
-	}
-	model, found, err := findAssistantModel(
-		ctx,
-		q,
-		modelstore.ListProjectModelGrantsInput{
-			OrgID:                 claim.OrgID,
-			ProjectID:             projectID,
-			ClusterProviderFilter: claim.InstalledProviderID,
-		},
-		order,
-	)
-	if err != nil || !found {
-		return err
-	}
-	_, err = s.launchAndSelectAssistant(ctx, unit, claim.OrgID, projectID, actor, model, "")
 	return err
 }
 

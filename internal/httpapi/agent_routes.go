@@ -444,9 +444,7 @@ func (s strictOpenAPIServer) listAgents(
 	if err != nil {
 		return openapi.ListAgentsResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	filters := executionstore.AgentListFilters{
-		OmnaraAssistantsOnly: params.OmnaraAssistantsOnly != nil && *params.OmnaraAssistantsOnly,
-	}
+	filters := executionstore.AgentListFilters{}
 	if params.AgentProfileId != nil && *params.AgentProfileId != "" {
 		agentProfileID, err := publicid.Decode(publicid.KindAgentProfile, *params.AgentProfileId)
 		if err != nil {
@@ -484,15 +482,14 @@ func (s strictOpenAPIServer) listAgents(
 		}
 	}
 	extra := struct {
-		AgentProfileID       *uuid.UUID
-		ParentAgentID        *uuid.UUID
-		IncludeSubagents     bool
-		IncludeArchived      bool
-		ActivityState        string
-		OmnaraAssistantsOnly bool `json:",omitempty"`
+		AgentProfileID   *uuid.UUID
+		ParentAgentID    *uuid.UUID
+		IncludeSubagents bool
+		IncludeArchived  bool
+		ActivityState    string
 	}{
 		filters.AgentProfileID, filters.ParentAgentID, filters.IncludeSubagents,
-		filters.IncludeArchived, filters.ActivityState, filters.OmnaraAssistantsOnly,
+		filters.IncludeArchived, filters.ActivityState,
 	}
 	list, err := parseResourceListQuery(resourceListQueryInput{
 		Name: params.Name, Sort: optionalString(params.Sort),

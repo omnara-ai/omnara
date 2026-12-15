@@ -33,7 +33,7 @@ export function AssistantCreateForm({
   actions: ReturnType<typeof useAssistantSetup>
   quiet?: boolean
 }) {
-  const { create, update, pending, createAssistant } = actions
+  const { create, createAssistant } = actions
   const expanded = use(AssistantSetupExpanded)
   const query = useProjectModelGrants(org.id, project.id, {
     sort: 'created_at',
@@ -74,7 +74,7 @@ export function AssistantCreateForm({
             query={query}
             value={model}
             clearable={false}
-            disabled={pending}
+            disabled={create.isPending}
             onValueChange={choice.onValueChange}
           />
         </Field>
@@ -96,7 +96,7 @@ export function AssistantCreateForm({
       )
     return (
       <Button
-        disabled={pending || !creation.canStart}
+        disabled={create.isPending || !creation.canStart}
         onClick={() => {
           onAddModel()
           creation.start()
@@ -117,7 +117,7 @@ export function AssistantCreateForm({
       </div>
       {model != null && (
         <Button
-          disabled={pending}
+          disabled={create.isPending}
           loading={create.isPending}
           onClick={() => {
             createAssistant(project.id, model.model.id)
@@ -126,7 +126,7 @@ export function AssistantCreateForm({
           Create assistant
         </Button>
       )}
-      {model != null && update.isIdle && create.error != null && (
+      {model != null && create.error != null && (
         <p role="alert" className="text-destructive text-sm">
           {create.error.message}
         </p>

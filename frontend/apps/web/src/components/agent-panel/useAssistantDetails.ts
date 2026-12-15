@@ -28,10 +28,11 @@ export function useAssistantDetails(
   const projectQuery = useQuery({ ...projectOptions, enabled: assistant != null })
   const agent = useReadableAssistantData(agentQuery)
   const project = useReadableAssistantData(projectQuery)
-  const lost = agent.accessLost || project.accessLost
+  const unavailable =
+    agent.accessLost || project.accessLost || agent.data?.agent.state === 'archived'
   useEffect(() => {
-    if (lost) void refreshMembership({ cancelRefetch: false })
-  }, [lost, agentID, refreshMembership])
+    if (unavailable) void refreshMembership()
+  }, [unavailable, agentID, refreshMembership])
   const failed = agentQuery.isError || projectQuery.isError
   return {
     agent: agent.data,
@@ -41,6 +42,7 @@ export function useAssistantDetails(
     failed,
     revalidate: () => {
       if (agentID == null) return
+      if (unavailable) void refreshMembership({ cancelRefetch: false })
       const agentKey = getAgentQueryKey({ client, path: { orgID, projectID, agentID } })
       for (const queryKey of [agentKey, projectOptions.queryKey]) {
         void queryClient.refetchQueries(

@@ -90,18 +90,22 @@ reference has since been deleted.
 ## Dashboard assistant
 
 The Omnara assistant is a project agent that guides you through the dashboard.
-Your account has one assistant selection per organization. Other members can
-create assistants in projects where they can operate agents. Your assistant uses its project's
-model, usage limits and billing.
+You can have one assistant per organization. It uses the same permissions,
+model access, usage limits and billing as other agents in its project.
 
-When you create an organization with a tool-capable cluster-managed default
-model, Omnara creates your assistant in its default project. If you join an
-organization or your installation supplies its own models, open assistant setup
-and choose a project and a tool-capable model shared with it.
+When you create an organization or accept an invitation, Omnara tries to set
+up your assistant in the default project. You need permission to operate
+agents there, and the project needs access to a model that supports tools
+from the cluster's default provider.
+
+If automatic setup is unavailable, choose **Set up assistant** on **Overview**.
+Choose a project where you can operate agents, then select or add a model that
+supports tools. If your assistant is archived or you lose access to its project,
+you can create a new one. Losing access leaves the original agent in its project.
 
 Open your assistant from **Overview** or the chat button in the corner of the
 dashboard. The conversation opens over the page you are viewing.
-Drag the header to move the panel or any corner to resize it. The move and resize
+Drag the header to move the panel or any edge or corner to resize it. The move and resize
 controls also support the arrow keys. Double-click the header or use **Reset size
 and position** to restore the original size and position. Close the panel with
 the **X** or Escape. Reopening it or refreshing the tab restores your layout for

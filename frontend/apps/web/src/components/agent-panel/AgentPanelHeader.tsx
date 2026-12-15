@@ -1,7 +1,7 @@
 import type { MemberAssistant } from '@omnara/sdk'
 import { type HTMLAttributes, useRef } from 'react'
 
-import { ArrowUturnLeftIcon, SettingsIcon, X } from '@/components/icons'
+import { ArrowUturnLeftIcon, X } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -10,20 +10,16 @@ import type { useAssistantDetails } from './useAssistantDetails'
 export function AgentPanelHeader({
   details,
   assistant,
-  settings,
   custom,
   dragHandle,
   onReset,
-  onSettings,
   onClose,
 }: {
   details: ReturnType<typeof useAssistantDetails>
   assistant: MemberAssistant | null
-  settings: boolean
   custom: boolean
   dragHandle: HTMLAttributes<HTMLElement>
   onReset: () => void
-  onSettings: () => void
   onClose: () => void
 }) {
   const mover = useRef<HTMLButtonElement>(null)
@@ -64,17 +60,6 @@ export function AgentPanelHeader({
           </TooltipTrigger>
           <TooltipContent>Reset size and position</TooltipContent>
         </Tooltip>
-      )}
-      {assistant != null && (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Assistant settings"
-          aria-pressed={settings}
-          onClick={onSettings}
-        >
-          <SettingsIcon className="size-4" />
-        </Button>
       )}
       <Button variant="ghost" size="icon" aria-label="Close assistant" onClick={onClose}>
         <X className="size-4" />
