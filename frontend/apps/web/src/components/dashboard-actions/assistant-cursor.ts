@@ -139,6 +139,7 @@ export function press(element: Element, { x, y }: Spot) {
     clientY: y,
   }
   const pointer = { ...at, pointerType: 'mouse', isPrimary: true }
+  element.dispatchEvent(new PointerEvent('pointermove', { ...pointer, button: -1 }))
   element.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, buttons: 1 }))
   element.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))
   element.dispatchEvent(new PointerEvent('pointerup', pointer))
