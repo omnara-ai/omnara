@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
@@ -216,15 +217,22 @@ func (h *Handle) CompleteCustomTool(
 	id uuid.UUID,
 	outcome string,
 	content []Content,
-) (CompletedTool, error) {
+) (result CompletedTool, err error) {
+	if _, err := h.Route(); err != nil {
+		return CompletedTool{}, err
+	}
+	defer h.unit.abortOnCommandError(&err)
+	row, err := h.tool(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CompletedTool{}, storeerr.ErrNotFound
+	}
+	if err != nil {
+		return CompletedTool{}, err
+	}
+	if row.Type == "custom" && row.State == "completed" {
+		return CompletedTool{}, storeerr.ErrToolCallCompleted
+	}
 	return executeCommand(ctx, h, func(m *executionMutation) (CompletedTool, error) {
-		row, err := h.tool(ctx, id)
-		if err != nil {
-			return CompletedTool{}, err
-		}
-		if row.Type == "custom" && row.State == "completed" {
-			return CompletedTool{}, storeerr.ErrToolCallCompleted
-		}
 		if row.Type != "custom" || row.State != "ready" || (outcome != "succeeded" && outcome != "failed") {
 			return CompletedTool{}, storeerr.ErrStateTransitionConflict
 		}

@@ -68,7 +68,7 @@ func receiveCommand(
 	mode, text string,
 ) agentexecution.ReceivedContent {
 	t.Helper()
-	row, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{DeliveryMode: mode,
+	row, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{DeliveryMode: mode,
 		Content: []agentexecution.Content{{Kind: "text", Text: text}}})
 	require.NoError(t, err)
 	return row
@@ -97,6 +97,38 @@ func commandResponse(reason modelenvelope.StopReason) modelenvelope.ResponseEnve
 			Content:    []modelenvelope.ResponsePart{{Type: "text", Text: "answer"}},
 		},
 	}
+}
+
+func TestReceiveContentOnceAbortsOnPreparationError(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f, agent, _ := commandFixture(t)
+	u, h := f.handle(t, agent)
+	actor := uuid.New()
+	_, err := h.ReceiveContentOnce(ctx, "test", "key", func() (agentexecution.ReceiveContentInput, error) {
+		_, err := u.DB().Exec(ctx, `INSERT INTO actors(id, project_id, provider, provider_user_id, created_at, updated_at)
+ VALUES ($1, $2, 'external', 'partial', now(), now())`, actor, f.project)
+		require.NoError(t, err)
+		return agentexecution.ReceiveContentInput{}, storeerr.ErrIdempotencyConflict
+	})
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict)
+	require.ErrorIs(t, u.Commit(ctx, "failed input preparation"), agentexecution.ErrUnitAborted)
+	require.NoError(t, u.Rollback(ctx))
+	var exists bool
+	require.NoError(t, f.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM actors WHERE id = $1)", actor).Scan(&exists))
+	require.False(t, exists)
+}
+
+func TestReceiveContentOnceAbortsOnMissingScope(t *testing.T) {
+	t.Parallel()
+	f, agent, _ := commandFixture(t)
+	u, h := f.handle(t, agent)
+	_, err := h.ReceiveContentOnce(t.Context(), "", "key", func() (agentexecution.ReceiveContentInput, error) {
+		t.Fatal("preparation must not run without an idempotency scope")
+		return agentexecution.ReceiveContentInput{}, nil
+	})
+	require.ErrorContains(t, err, "input idempotency key requires a scope")
+	require.ErrorIs(t, u.Commit(t.Context(), "missing idempotency scope"), agentexecution.ErrUnitAborted)
 }
 
 func TestExecutionSemanticCommands(t *testing.T) {
@@ -753,7 +785,7 @@ func TestExecutionContentRejectsDatabaseUnsafeValues(t *testing.T) {
 			t.Parallel()
 			f, a, _ := commandFixture(t)
 			u, h := f.handle(t, a)
-			_, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
+			_, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
 				DeliveryMode: "queued",
 				Content:      []agentexecution.Content{content},
 			})

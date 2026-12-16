@@ -1602,6 +1602,7 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 		ProjectID:     project.ProjectUUID,
 		AgentID:       caller.ID,
 		ID:            toolCallID,
+		Caller:        "model",
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"done"}]`),
 	})

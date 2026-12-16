@@ -773,6 +773,7 @@ WHERE call.project_id = $1
 		ProjectID:     kernelTestProjectID,
 		AgentID:       runtimeAgent.ID,
 		ID:            callID,
+		Caller:        allowedCall.Caller,
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Customer found."}]`),
 	})
@@ -781,6 +782,7 @@ WHERE call.project_id = $1
 		ProjectID:     kernelTestProjectID,
 		AgentID:       runtimeAgent.ID,
 		ID:            fallbackCallID,
+		Caller:        fallbackCall.Caller,
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Sales notified."}]`),
 	})

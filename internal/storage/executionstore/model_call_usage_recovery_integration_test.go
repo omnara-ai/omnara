@@ -171,8 +171,9 @@ func TestRecoveredModelCallUsageIsWrittenOnce(t *testing.T) {
 	}
 	recovered := modelenvelope.Usage{
 		InputTokens:         modelenvelope.Reported(5253),
-		UncachedInputTokens: modelenvelope.Reported(4253),
+		UncachedInputTokens: modelenvelope.Reported(4200),
 		CacheReadTokens:     modelenvelope.Reported(1000),
+		CacheWriteTokens:    modelenvelope.Reported(53),
 		OutputTokens:        modelenvelope.Reported(257),
 		ReasoningTokens:     modelenvelope.Reported(111),
 	}
@@ -197,17 +198,29 @@ JOIN pending_model_costs pending ON pending.model_call_context_id = context.id
 WHERE context.id = $1`, claim.Context.ID).Scan(&effectiveCost, &effectiveKind, &pendingCost))
 	require.Equal(t, "provider_reported", effectiveKind)
 	require.Equal(t, effectiveCost, pendingCost)
+	revision, err := fixture.Store.Models().GetConfiguredModelRevisionForUse(ctx, testOrgID,
+		claim.Context.ConfiguredModelRevisionID)
+	require.NoError(t, err)
+	checkUsage := func() {
+		t.Helper()
+		records, err := execution.SumOrgModelUsage(ctx, executionstore.SumOrgModelUsageInput{
+			OrgID: testOrgID, AllProjects: true,
+		})
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		require.Equal(t, revision.ConfiguredModelID, records[0].ConfiguredModelID)
+		require.Equal(t, executionstore.ModelUsageTotals{
+			ModelCalls: 1, ModelCallsWithReportedCost: 1, ModelCallsWithEffectiveCost: 1,
+			InputTokensTotal: 5253, UncachedInputTokens: 4200, CacheReadInputTokens: 1000, CacheWriteInputTokens: 53,
+			OutputTokensTotal: 257, ReasoningOutputTokens: 111,
+			ProviderReportedCostUSD: row.ProviderReportedCostUSD, EffectiveCostUSD: row.ProviderReportedCostUSD,
+		}, records[0].Totals)
+	}
+	checkUsage()
 	merged, err = fixture.Store.Identity().MergeHourlyModelCosts(ctx, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, merged)
-	records, err := execution.SumOrgModelUsage(ctx, executionstore.SumOrgModelUsageInput{
-		OrgID: testOrgID, AllProjects: true,
-	})
-	require.NoError(t, err)
-	require.Len(t, records, 1)
-	require.EqualValues(t, 1, records[0].Totals.ModelCalls)
-	require.EqualValues(t, 5253, records[0].Totals.InputTokensTotal)
-	require.Equal(t, row.ProviderReportedCostUSD, records[0].Totals.EffectiveCostUSD)
+	checkUsage()
 	_, err = fixture.Store.pool.Exec(ctx, `UPDATE model_call_contexts SET provider_reported_cost_usd = 2 WHERE id = $1`,
 		claim.Context.ID)
 	assertPgErrorMessage(t, err, "25006", "terminal model_call_contexts are immutable")

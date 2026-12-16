@@ -307,6 +307,16 @@ func decodeRequestEvent(t *testing.T, buf *bytes.Buffer) map[string]any {
 	return event
 }
 
+func requestQueryDetail(t *testing.T, event map[string]any, index int) map[string]any {
+	t.Helper()
+	raw, ok := event["db.queries.details"].(string)
+	require.True(t, ok, "expected db.queries.details to be a JSON string")
+	var queries []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &queries))
+	require.Greater(t, len(queries), index)
+	return queries[index]
+}
+
 func TestRequestLogEmitsWideHTTPEvent(t *testing.T) {
 	buf, log := newRequestEventCapture()
 	handler := requestEvents(log, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

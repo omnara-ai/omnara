@@ -241,7 +241,7 @@ func (q *Queries) GetToolCallByProviderCall(ctx context.Context, arg GetToolCall
 }
 
 const getToolCallStatus = `-- name: GetToolCallStatus :one
-SELECT type, state
+SELECT type, state, caller
 FROM tool_calls
 WHERE project_id = $1
   AND agent_id = $2
@@ -255,14 +255,15 @@ type GetToolCallStatusParams struct {
 }
 
 type GetToolCallStatusRow struct {
-	Type  string
-	State string
+	Type   string
+	State  string
+	Caller string
 }
 
 func (q *Queries) GetToolCallStatus(ctx context.Context, arg GetToolCallStatusParams) (GetToolCallStatusRow, error) {
 	row := q.db.QueryRow(ctx, getToolCallStatus, arg.ProjectID, arg.AgentID, arg.ID)
 	var i GetToolCallStatusRow
-	err := row.Scan(&i.Type, &i.State)
+	err := row.Scan(&i.Type, &i.State, &i.Caller)
 	return i, err
 }
 
