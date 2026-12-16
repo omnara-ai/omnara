@@ -840,10 +840,7 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 	if openRouterKey == "" {
 		openRouterKey = "service-e2e-test-key"
 	}
-	geminiKey := os.Getenv("GEMINI_API_KEY")
-	if geminiKey == "" {
-		geminiKey = "service-e2e-test-key"
-	}
+	geminiKey := "service-e2e-test-key"
 	openAISecret := e.requestJSON(
 		t,
 		ctx,
@@ -989,7 +986,7 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 	)
 	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "gemini-prod",
 		serviceE2EProviderConfigID(t, geminiConfig), modelOptions, "service-e2e-gemini",
-		modeltest.LiveGeminiProviderModelSlug)
+		modeltest.LiveGeminiProviderModelSlug, strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL")))
 }
 
 func serviceE2EProviderConfigID(t *testing.T, response map[string]any) string {

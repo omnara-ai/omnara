@@ -99,15 +99,15 @@ func TestLiveAnthropicReasoningEffort(t *testing.T) {
 }
 
 func TestLiveGeminiReasoningEffort(t *testing.T) {
-	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	if apiKey == "" {
-		t.Skip("GEMINI_API_KEY is not set")
+	adc, err := modeltest.ResolveLiveGeminiADC(context.Background())
+	if err != nil {
+		t.Skipf("Google ADC is not configured: %v", err)
 	}
 	client := geminigeneratecontent.Client{
-		Auth:              route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
-		BaseURL:           os.Getenv("GEMINI_BASE_URL"),
-		EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
-		ProviderModelSlug: modeltest.LiveGeminiProviderModelSlug,
+		Auth:              adc.Auth(),
+		BaseURL:           adc.BaseURL,
+		EndpointPath:      adc.EndpointPath,
+		ProviderModelSlug: adc.ModelSlug,
 		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
 	}
 	for _, effort := range []string{"", "low", "high"} {

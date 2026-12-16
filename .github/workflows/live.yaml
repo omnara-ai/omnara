@@ -80,7 +80,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
           BL_API_KEY: ${{ secrets.BL_API_KEY }}
           BL_WORKSPACE: ${{ secrets.BL_WORKSPACE }}
           BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
@@ -119,9 +119,9 @@ jobs:
             echo "anthropic=true" >> "$GITHUB_OUTPUT"
             configured=true
           fi
-          if [ -z "$GEMINI_API_KEY" ]; then
+          if [ -z "$GOOGLE_APPLICATION_CREDENTIALS_JSON" ]; then
             echo "gemini=false" >> "$GITHUB_OUTPUT"
-            echo "GEMINI_API_KEY is not configured; skipping live Gemini tests."
+            echo "GOOGLE_APPLICATION_CREDENTIALS_JSON is not configured; skipping live Gemini tests."
           else
             echo "gemini=true" >> "$GITHUB_OUTPUT"
             configured=true
@@ -202,7 +202,13 @@ jobs:
       - run: make test-live-gemini || { echo "::warning::make test-live-gemini failed, retrying once"; make test-live-gemini; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.gemini == 'true' }}
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
+          GOOGLE_CLOUD_QUOTA_PROJECT: ${{ vars.GOOGLE_CLOUD_QUOTA_PROJECT }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_ENDPOINT_PATH: ${{ vars.GEMINI_ENDPOINT_PATH }}
+          GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
 
       - run: make test-live-api-format-switching || { echo "::warning::make test-live-api-format-switching failed, retrying once"; make test-live-api-format-switching; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' && steps.secrets.outputs.openrouter == 'true' && steps.secrets.outputs.anthropic == 'true' }}
@@ -210,7 +216,13 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
+          GOOGLE_CLOUD_QUOTA_PROJECT: ${{ vars.GOOGLE_CLOUD_QUOTA_PROJECT }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_ENDPOINT_PATH: ${{ vars.GEMINI_ENDPOINT_PATH }}
+          GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
 
       - run: make test-live-sandbox-providers || { echo "::warning::make test-live-sandbox-providers failed, retrying once"; make test-live-sandbox-providers; }
         if: ${{ !cancelled() && steps.go.outcome == 'success' && steps.secrets.outputs.sandboxes == 'true' }}

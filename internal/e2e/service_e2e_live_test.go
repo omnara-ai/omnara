@@ -54,7 +54,13 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 	for _, provider := range []liveServiceProvider{openAI, openAIChat, openRouter, anthropic} {
 		provider.requireAPIKey(t)
 	}
-	includeGemini := strings.TrimSpace(os.Getenv(gemini.APIKeyEnv)) != ""
+	var geminiADC *modeltest.LiveGeminiADC
+	if resolved, err := modeltest.ResolveLiveGeminiADC(ctx); err == nil {
+		geminiADC = &resolved
+		gemini.BaseURL = resolved.BaseURL
+		gemini.ConfiguredModelName = resolved.ModelSlug
+	}
+	includeGemini := geminiADC != nil
 
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "live-api-format-switching")
 	toolResult := "OPAQUE_TOOL_RESULT_" + rand.Text()
@@ -177,6 +183,7 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 			}: openRouter.ModelOptions,
 		},
 	)
+	env.applyLiveGeminiADC(t, ctx, project, geminiADC)
 	agentID := project.createAgent(t, ctx)
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
@@ -395,16 +402,17 @@ func runLiveServiceProviderJourney(
 ) {
 	t.Helper()
 	provider := requireLiveServiceProvider(t, providerConfig)
-	provider.requireAPIKey(t)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	run(t, ctx, provider.journeyOptions(journey))
+	opts := provider.resolveJourneyOptions(t, ctx, journey)
+	run(t, ctx, opts)
 }
 
 type liveServiceProvider struct {
 	Name                        string
 	Seed                        string
 	APIKeyEnv                   string
+	UseGoogleADC                bool
 	ProviderConfig              string
 	ConfiguredModelName         string
 	BaseURL                     string
@@ -467,10 +475,9 @@ func liveServiceProviders() []liveServiceProvider {
 		{
 			Name:                "Google Gemini",
 			Seed:                "gemini",
-			APIKeyEnv:           "GEMINI_API_KEY",
+			UseGoogleADC:        true,
 			ProviderConfig:      "gemini-prod",
 			ConfiguredModelName: modeltest.LiveGeminiProviderModelSlug,
-			BaseURL:             os.Getenv("GEMINI_BASE_URL"),
 			APIFormat:           "gemini-generate-content",
 			APIVariant:          "default",
 		},
@@ -494,6 +501,26 @@ func (provider liveServiceProvider) requireAPIKey(t *testing.T) {
 		provider.APIKeyEnv, provider.Name)
 }
 
+func (provider liveServiceProvider) resolveJourneyOptions(
+	t *testing.T,
+	ctx context.Context,
+	journey string,
+) liveServiceJourneyOptions {
+	t.Helper()
+	opts := provider.journeyOptions(journey)
+	if provider.UseGoogleADC {
+		adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+		require.NoError(t, err, "Google Application Default Credentials are required for live %s service E2E",
+			provider.Name)
+		opts.GeminiADC = &adc
+		opts.BaseURL = adc.BaseURL
+		opts.ConfiguredModelName = adc.ModelSlug
+		return opts
+	}
+	provider.requireAPIKey(t)
+	return opts
+}
+
 func (provider liveServiceProvider) journeyOptions(journey string) liveServiceJourneyOptions {
 	return liveServiceJourneyOptions{
 		Seed:                        "live-" + provider.Seed + "-" + journey,
@@ -510,8 +537,76 @@ type liveServiceJourneyOptions struct {
 	ProviderConfig              string
 	ConfiguredModelName         string
 	BaseURL                     string
+	GeminiADC                   *modeltest.LiveGeminiADC
 	ModelOptions                serviceE2EConfiguredModelOptions
 	RequireProviderReportedCost bool
+}
+
+func (e *serviceE2EEnvironment) applyLiveGeminiADC(
+	t *testing.T,
+	ctx context.Context,
+	project deterministicProject,
+	adc *modeltest.LiveGeminiADC,
+) {
+	t.Helper()
+	if adc == nil {
+		return
+	}
+	token, err := adc.AccessToken()
+	require.NoError(t, err, "fetch Google ADC access token for live Gemini E2E")
+	secret := e.requestJSON(
+		t,
+		ctx,
+		http.MethodPost,
+		"/api/v1/orgs/"+project.orgID+"/secrets",
+		map[string]any{
+			"owner":    map[string]any{"kind": "org"},
+			"name":     "service-e2e-gemini-adc-token",
+			"material": map[string]any{"kind": "generic", "value": token},
+		},
+		"",
+		project.adminToken,
+		http.StatusCreated,
+	)
+	configsResp := e.requestJSON(
+		t,
+		ctx,
+		http.MethodGet,
+		"/api/v1/orgs/"+project.orgID+"/model-provider-configs",
+		nil,
+		"",
+		project.adminToken,
+		http.StatusOK,
+	)
+	var geminiConfigID string
+	for _, raw := range testutil.RequireType[[]any](t, configsResp["items"]) {
+		item := testutil.RequireType[map[string]any](t, raw)
+		if item["name"] == "gemini-prod" {
+			geminiConfigID = testutil.RequireType[string](t, item["id"])
+			break
+		}
+	}
+	require.NotEmpty(t, geminiConfigID, "gemini-prod provider config not found")
+	patch := map[string]any{
+		"base_url":             adc.BaseURL,
+		"endpoint_path":        adc.EndpointPath,
+		"auth_kind":            "bearer_token",
+		"auth_options":         map[string]any{},
+		"credential_secret_id": testutil.RequireType[string](t, secret["id"]),
+	}
+	if headers := adc.Headers(); len(headers) > 0 {
+		patch["headers"] = headers
+	}
+	e.requestJSON(
+		t,
+		ctx,
+		http.MethodPatch,
+		"/api/v1/orgs/"+project.orgID+"/model-provider-configs/"+geminiConfigID,
+		patch,
+		"",
+		project.adminToken,
+		http.StatusOK,
+	)
 }
 
 type liveAPIFormatSwitchStage struct {
@@ -558,6 +653,7 @@ func runLiveServiceModelTurn(t *testing.T, ctx context.Context, opts liveService
 			}: opts.ModelOptions,
 		},
 	)
+	env.applyLiveGeminiADC(t, ctx, project, opts.GeminiADC)
 	agentID := project.createAgent(t, ctx)
 	nonce := strings.ToUpper(strings.ReplaceAll(opts.Seed+"-"+env.seed, "-", "_"))
 	project.createInput(t, ctx, agentID, "Reply with exactly this token and no extra words: "+nonce)
@@ -731,6 +827,7 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 			{ProviderConfigName: opts.ProviderConfig, ConfiguredModelName: opts.ConfiguredModelName}: modelOptions,
 		},
 	)
+	env.applyLiveGeminiADC(t, ctx, project, opts.GeminiADC)
 	config := env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agent-configs/"+project.configID, nil, "",
 		project.adminToken, http.StatusOK)
 	modelConfig := testutil.RequireType[map[string]any](t, config["model"])

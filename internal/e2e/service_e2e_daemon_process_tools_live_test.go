@@ -53,6 +53,7 @@ func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liv
 			}: opts.ModelOptions,
 		},
 		processToolNames...)
+	env.applyLiveGeminiADC(t, ctx, project, opts.GeminiADC)
 	nonce := strings.ToUpper(strings.ReplaceAll(opts.Seed+"-"+env.seed, "-", "_"))
 	machine := project.bootstrapDockerMachine(t, ctx, opts.Seed+"-byo-machine")
 	project.updateAgentProfileConfigWithMachine(t, ctx, opts.Seed+"-machine", opts.ProviderConfig,

@@ -545,7 +545,6 @@ test-live-anthropic:
 
 test-live-gemini:
 	@$(LOAD_DOTENV); \
-	: "$${GEMINI_API_KEY:?GEMINI_API_KEY is required for live Gemini tests}"; \
 	$(GO) test -count=1 -v -tags=live ./internal/model -run '^TestLivePromptCache/gemini$$' && \
 	$(GO) test -count=1 -v -tags=live ./internal/model -run '^TestLiveDeferredToolsLoadAfterSearch/gemini' && \
 	$(GO) test -count=1 -v -tags=live ./internal/model -run '^TestLiveGeminiReasoningEffort$$' && \
