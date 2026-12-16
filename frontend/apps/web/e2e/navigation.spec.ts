@@ -83,7 +83,9 @@ test('confirms Back before leaving an unsaved configuration of the same agent', 
 })
 
 test('switches organizations from a project page', async ({ page }) => {
-  const failures = installFailureTracking(page)
+  const failures = installFailureTracking(page, [
+    new RegExp(`^response: 404 /api/v1/orgs/[^/]+/projects/${projectID}$`),
+  ])
   await signIn(page, adminEmail, `/projects/${projectID}/agents`)
 
   await page.getByRole('button', { name: orgName }).click()
@@ -92,6 +94,12 @@ test('switches organizations from a project page', async ({ page }) => {
   await expect(page).toHaveURL('/')
   await expect(page.getByRole('button', { name: switchOrgName })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Project not found' })).toHaveCount(0)
+
+  const link = `/projects/${projectID}/agents?tab=instances#shared`
+  await page.goto(link)
+  await page.getByRole('button', { name: `Switch to ${orgName}` }).click()
+  await expect(page.getByRole('heading', { name: 'Agent instances' })).toBeVisible()
+  await expect(page).toHaveURL(link)
   expect(failures).toEqual([])
 })
 
