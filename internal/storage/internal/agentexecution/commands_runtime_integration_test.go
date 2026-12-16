@@ -24,7 +24,7 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 	receiveCommand(t, h, "queued", "claim")
 	claimed, err := h.Claim(t.Context(), uuid.New(), 90*time.Second)
 	require.NoError(t, err)
-	require.NotEqual(t, uuid.Nil, claimed.RuntimeID)
+	require.NotEqual(t, uuid.Nil, claimed.RuntimeLock.ID)
 	require.NoError(t, u.Commit(t.Context(), "before rejected command"))
 	u, h = f.handle(t, a)
 	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
@@ -33,11 +33,11 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 	u, h = f.handle(t, a)
 	route, err := h.Route()
 	require.NoError(t, err)
-	_, err = u.RenewRuntime(t.Context(), route, claimed.RuntimeID, 90*time.Second)
+	_, err = u.RenewRuntime(t.Context(), route, claimed.RuntimeLock.ID, 90*time.Second)
 	require.NoError(t, err)
-	prepared := prepareCommand(t, h, claimed.RuntimeID)
+	prepared := prepareCommand(t, h, claimed.RuntimeLock.ID)
 	input := agentexecution.AcceptOutputInput{
-		RuntimeLockID: claimed.RuntimeID,
+		RuntimeLockID: claimed.RuntimeLock.ID,
 		ContextID:     prepared.Context.ID,
 		Response:      commandResponse(modelenvelope.StopReasonMaxTokens),
 	}

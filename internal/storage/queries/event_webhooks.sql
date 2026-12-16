@@ -4,23 +4,29 @@ WITH deliveries AS MATERIALIZED (
            (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
            item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
     FROM jsonb_array_elements(sqlc.arg(deliveries)::jsonb) WITH ORDINALITY AS delivery(item, position)
-), matched AS (
-    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
-        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
-    FROM agents agent
-    JOIN projects project ON project.id = agent.project_id
+), matched AS MATERIALIZED (
+    SELECT agent.id AS agent_id, webhook.id, webhook.org_id, d.event_type
+    FROM (SELECT DISTINCT agent_id, event_type FROM deliveries) d
+    JOIN agents agent ON agent.id = d.agent_id
+    -- Match once per incoming agent and type. Starting with a sparse webhook
+    -- table can otherwise expand every agent in an unrelated project.
+    CROSS JOIN LATERAL (
+        SELECT DISTINCT ON (w.url, w.signing_secret_id) w.id, w.org_id, w.project_id
+        FROM event_webhooks w
+        WHERE w.project_id = agent.project_id AND w.org_id = agent.org_id
+          AND w.deleted_at IS NULL
+          AND d.event_type = ANY(w.event_types)
+          AND (
+              (w.agent_profile_id IS NULL AND w.agent_id IS NULL) OR
+              w.agent_profile_id = agent.agent_profile_id OR
+              (w.agent_profile_id IS NULL AND w.agent_id = agent.id)
+          )
+        ORDER BY w.url, w.signing_secret_id, w.id
+    ) webhook
+    JOIN projects project ON project.id = webhook.project_id
     JOIN orgs org ON org.id = project.org_id
-    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
-        webhook.agent_profile_id = agent.agent_profile_id OR
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
-    )
-    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
-    WHERE agent.id IN (SELECT agent_id FROM deliveries)
-      AND webhook.deleted_at IS NULL
-      AND project.deleted_at IS NULL
+    WHERE project.deleted_at IS NULL
       AND org.deleted_at IS NULL
-    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
 )
 INSERT INTO event_webhook_deliveries
     (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)

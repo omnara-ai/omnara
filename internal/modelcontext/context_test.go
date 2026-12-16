@@ -3,6 +3,7 @@ package modelcontext
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -883,9 +884,15 @@ func TestBuildUsesCheckpointAndUnsummarizedTailAtSnapshotFrontier(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store.watermark = tc.watermark
+			var verified *VerifiedSnapshot
+			if tc.snapshot != nil {
+				var err error
+				verified, err = VerifySnapshot(*tc.snapshot)
+				require.NoError(t, err)
+			}
 			bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
 				ProjectID: testProjectID, AgentID: testAgentID, TurnID: testTurnID,
-				OpeningInputIDs: []uuid.UUID{testInputID}, AgentConfigSnapshot: tc.snapshot,
+				OpeningInputIDs: []uuid.UUID{testInputID}, AgentConfigSnapshot: verified,
 				Now: time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
 			})
 			require.NoError(t, err, "build context")
@@ -966,5 +973,48 @@ mcp:
 		ID:                      testIDN(980),
 		CompiledDefinition:      json.RawMessage(result.CanonicalJSON),
 		EffectiveDefinitionHash: result.Hash,
+	}
+}
+
+type failingHistoryStore struct {
+	Store
+	transcriptStarted chan struct{}
+	transcriptStopped chan struct{}
+	toolErr           error
+}
+
+func (s failingHistoryStore) ListContextEvents(
+	ctx context.Context, _, _ uuid.UUID, _, _ int64, _ int32,
+) ([]executionstore.ContextEventRecord, error) {
+	close(s.transcriptStarted)
+	<-ctx.Done()
+	close(s.transcriptStopped)
+	return nil, ctx.Err()
+}
+
+func (s failingHistoryStore) ListCompletedToolCallsAtWatermark(
+	ctx context.Context, _, _ uuid.UUID, _, _ int64,
+) ([]executionstore.ToolCallRecord, error) {
+	select {
+	case <-s.transcriptStarted:
+		return nil, s.toolErr
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestContextWindowOverlapsReadsAndCancelsOnFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	store := failingHistoryStore{
+		transcriptStarted: make(chan struct{}), transcriptStopped: make(chan struct{}),
+		toolErr: errors.New("tool results unavailable"),
+	}
+	_, _, err := loadContextWindow(ctx, store, TranscriptWindowInput{Watermark: 10}, false)
+	require.ErrorIs(t, err, store.toolErr)
+	select {
+	case <-store.transcriptStopped:
+	default:
+		t.Fatal("transcript read outlived the failed build")
 	}
 }

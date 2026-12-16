@@ -74,16 +74,13 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 		if err != nil {
 			return ActivatedConfig{}, err
 		}
-		n, err := q.ResolveExecutionInput(ctx, h.unit.DB(), executiondb.ResolveExecutionInputParams{
+		_, err = h.resolveInput(ctx, executiondb.ResolveExecutionInputParams{
 			AgentID: h.route.AgentID, ID: row.ID, EventID: &event.ID,
 			OpeningIds: opening.InputIDs, OpeningSequence: optionalSequence(opening.EventSequence)})
 		if err != nil {
 			return ActivatedConfig{}, err
 		}
-		if n != 1 {
-			return ActivatedConfig{}, storeerr.ErrStateTransitionConflict
-		}
-		n, err = q.ActivateExecutionConfig(ctx, h.unit.DB(), executiondb.ActivateExecutionConfigParams{
+		n, err := q.ActivateExecutionConfig(ctx, h.unit.DB(), executiondb.ActivateExecutionConfigParams{
 			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ConfigID: input.ConfigID})
 		if err != nil {
 			return ActivatedConfig{}, err
@@ -92,7 +89,7 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 			return ActivatedConfig{}, storeerr.ErrStateTransitionConflict
 		}
 		if newTurn {
-			if err = q.OpenExecutionTurn(ctx,
+			if _, err = q.OpenExecutionTurn(ctx,
 				h.unit.DB(),
 				executiondb.OpenExecutionTurnParams{AgentID: h.route.AgentID,
 					ID:      turn,

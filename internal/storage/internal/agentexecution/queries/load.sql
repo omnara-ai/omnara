@@ -28,7 +28,7 @@ LEFT JOIN agent_events e ON e.agent_id=r.agent_id AND e.tool_call_result_id=r.id
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.model_output_id=sqlc.narg(tool_output_id) AND NOT b.incomplete
 ) r ON NOT b.incomplete
 ), scope AS MATERIALIZED (
- SELECT a.id,a.root_agent_id,a.state,statement_timestamp()::timestamptz AS database_now,t.id AS turn_id,
+ SELECT a.id,a.org_id,a.root_agent_id,a.state,statement_timestamp()::timestamptz AS database_now,t.id AS turn_id,
  coalesce(e.sequence,0)::bigint AS semantic_sequence,coalesce(e.created_at,'epoch'::timestamptz)::timestamptz AS semantic_time,
  ((SELECT i.id FROM agent_inputs i WHERE i.agent_id=a.id AND i.input_kind='content'
  AND i.delivery_mode='steering' AND i.state='received'
@@ -70,7 +70,7 @@ WHERE c.agent_id=sqlc.arg(agent_id) AND c.model_output_id=sqlc.narg(tool_output_
         AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
     WHERE NOT EXISTS(SELECT 1 FROM unanswered)
 )
-SELECT s.id AS agent_id,s.root_agent_id,s.state,s.database_now,s.turn_id,
+SELECT s.id AS agent_id,s.org_id,s.root_agent_id,s.state,s.database_now,s.turn_id,
 s.semantic_sequence,s.semantic_time,s.steering,s.queued,s.first_opening_sequence,s.last_opening_sequence,s.first_content_sequence,
 coalesce(o.ids,'{}'::uuid[])::uuid[] AS opening_ids,coalesce(o.first_sequence,0)::bigint AS opening_sequence,
 coalesce(o.ready_at,'epoch'::timestamptz)::timestamptz AS opening_ready_at,

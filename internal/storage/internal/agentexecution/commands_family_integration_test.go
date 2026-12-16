@@ -225,7 +225,7 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 		require.NoError(t, u.Commit(t.Context(), "claim sibling"))
 		inputs = append(inputs, executionstore.PrepareNormalModelCallInput{ProjectID: f.project,
 			AgentID:         child,
-			RuntimeLockID:   claimed.RuntimeID,
+			RuntimeLockID:   claimed.RuntimeLock.ID,
 			OpeningInputIDs: []uuid.UUID{received.ID}})
 	}
 	blocker, err := f.pool.Begin(t.Context())

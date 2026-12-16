@@ -479,12 +479,16 @@ func (q *Queries) ReleaseScheduledExecutionInput(ctx context.Context, db DBTX, a
 	return i, err
 }
 
-const resolveExecutionInput = `-- name: ResolveExecutionInput :execrows
+const resolveExecutionInput = `-- name: ResolveExecutionInput :one
 UPDATE agent_inputs i SET state='resolved',admitted_event_id=$1,
  admitted_at=e.created_at,resolved_at=e.created_at,
  opening_input_ids=$2::uuid[],opening_event_sequence=$3::bigint
 FROM agent_events e WHERE i.agent_id=$4 AND i.id=$5 AND i.state='received'
  AND e.agent_id=i.agent_id AND e.id=$1 AND e.agent_input_id=i.id
+RETURNING i.id,i.project_id,i.agent_id,i.state,i.input_rank,i.actor_id,i.input_kind,i.integration_target_id,
+ coalesce(i.idempotency_scope,'') AS idempotency_scope,coalesce(i.input_idempotency_key,'') AS input_idempotency_key,
+ i.queued_at,i.admitted_event_id,i.admitted_at,i.canceled_at,i.delivery_mode,coalesce(i.control_type,'') AS control_type,
+ i.target_interaction_id,i.agent_config_id,i.resolved_at,i.metadata,i.scheduled_for
 `
 
 type ResolveExecutionInputParams struct {
@@ -495,28 +499,73 @@ type ResolveExecutionInputParams struct {
 	ID              uuid.UUID
 }
 
-func (q *Queries) ResolveExecutionInput(ctx context.Context, db DBTX, arg ResolveExecutionInputParams) (int64, error) {
-	result, err := db.Exec(ctx, resolveExecutionInput,
+type ResolveExecutionInputRow struct {
+	ID                  uuid.UUID
+	ProjectID           uuid.UUID
+	AgentID             uuid.UUID
+	State               string
+	InputRank           int64
+	ActorID             *uuid.UUID
+	InputKind           string
+	IntegrationTargetID *uuid.UUID
+	IdempotencyScope    string
+	InputIdempotencyKey string
+	QueuedAt            time.Time
+	AdmittedEventID     *uuid.UUID
+	AdmittedAt          *time.Time
+	CanceledAt          *time.Time
+	DeliveryMode        string
+	ControlType         string
+	TargetInteractionID *uuid.UUID
+	AgentConfigID       *uuid.UUID
+	ResolvedAt          *time.Time
+	Metadata            json.RawMessage
+	ScheduledFor        *time.Time
+}
+
+func (q *Queries) ResolveExecutionInput(ctx context.Context, db DBTX, arg ResolveExecutionInputParams) (ResolveExecutionInputRow, error) {
+	row := db.QueryRow(ctx, resolveExecutionInput,
 		arg.EventID,
 		arg.OpeningIds,
 		arg.OpeningSequence,
 		arg.AgentID,
 		arg.ID,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i ResolveExecutionInputRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.State,
+		&i.InputRank,
+		&i.ActorID,
+		&i.InputKind,
+		&i.IntegrationTargetID,
+		&i.IdempotencyScope,
+		&i.InputIdempotencyKey,
+		&i.QueuedAt,
+		&i.AdmittedEventID,
+		&i.AdmittedAt,
+		&i.CanceledAt,
+		&i.DeliveryMode,
+		&i.ControlType,
+		&i.TargetInteractionID,
+		&i.AgentConfigID,
+		&i.ResolvedAt,
+		&i.Metadata,
+		&i.ScheduledFor,
+	)
+	return i, err
 }
 
 const selectExecutionAdmission = `-- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (
- SELECT id,actor_id,integration_target_id,input_rank,queued_at FROM agent_inputs
+ SELECT id,input_rank,queued_at FROM agent_inputs
  WHERE agent_id=$2 AND input_kind='content' AND state='received'
  AND delivery_mode=$1
  ORDER BY input_rank,queued_at,id LIMIT $3::bigint
 )
-SELECT s.id,s.actor_id,s.integration_target_id,
+SELECT s.id,
  $1::text='queued' AND (SELECT i.id FROM agent_inputs i
  WHERE i.agent_id=$2 AND i.input_kind='content' AND i.state='received'
  AND i.delivery_mode='steering' ORDER BY i.input_rank,i.queued_at,i.id LIMIT 1) IS NOT NULL AS remaining_steering,
@@ -534,11 +583,9 @@ type SelectExecutionAdmissionParams struct {
 }
 
 type SelectExecutionAdmissionRow struct {
-	ID                  uuid.UUID
-	ActorID             *uuid.UUID
-	IntegrationTargetID *uuid.UUID
-	RemainingSteering   *bool
-	RemainingQueued     bool
+	ID                uuid.UUID
+	RemainingSteering *bool
+	RemainingQueued   bool
 }
 
 func (q *Queries) SelectExecutionAdmission(ctx context.Context, db DBTX, arg SelectExecutionAdmissionParams) ([]SelectExecutionAdmissionRow, error) {
@@ -550,13 +597,7 @@ func (q *Queries) SelectExecutionAdmission(ctx context.Context, db DBTX, arg Sel
 	items := []SelectExecutionAdmissionRow{}
 	for rows.Next() {
 		var i SelectExecutionAdmissionRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ActorID,
-			&i.IntegrationTargetID,
-			&i.RemainingSteering,
-			&i.RemainingQueued,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.RemainingSteering, &i.RemainingQueued); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

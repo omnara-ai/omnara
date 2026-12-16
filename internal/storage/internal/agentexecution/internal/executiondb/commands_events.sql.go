@@ -143,10 +143,11 @@ func (q *Queries) InsertExecutionContent(ctx context.Context, db DBTX, arg Inser
 	return err
 }
 
-const openExecutionTurn = `-- name: OpenExecutionTurn :exec
+const openExecutionTurn = `-- name: OpenExecutionTurn :one
 INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
 SELECT $1,$2,coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
  WHERE agent_id=$2),1),$3,$3
+RETURNING turn_sequence
 `
 
 type OpenExecutionTurnParams struct {
@@ -155,9 +156,11 @@ type OpenExecutionTurnParams struct {
 	EventID uuid.UUID
 }
 
-func (q *Queries) OpenExecutionTurn(ctx context.Context, db DBTX, arg OpenExecutionTurnParams) error {
-	_, err := db.Exec(ctx, openExecutionTurn, arg.ID, arg.AgentID, arg.EventID)
-	return err
+func (q *Queries) OpenExecutionTurn(ctx context.Context, db DBTX, arg OpenExecutionTurnParams) (int64, error) {
+	row := db.QueryRow(ctx, openExecutionTurn, arg.ID, arg.AgentID, arg.EventID)
+	var turn_sequence int64
+	err := row.Scan(&turn_sequence)
+	return turn_sequence, err
 }
 
 const readExecutionContent = `-- name: ReadExecutionContent :many

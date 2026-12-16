@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 )
 
 func IntegrationApplyAdmissionDestination(
@@ -21,9 +22,11 @@ func IntegrationApplyAdmissionDestination(
 	admission := agentexecution.InputAdmission{}
 	for _, input := range inputs {
 		admission.Inputs = append(admission.Inputs, agentexecution.AdmittedContent{
-			ID:                  input.ID,
-			ActorID:             input.ActorID,
-			IntegrationTargetID: input.IntegrationTargetID,
+			GetAgentInputRow: dbsqlc.GetAgentInputRow{
+				ID:                  input.ID,
+				ActorID:             storeutil.IDFromNil(input.ActorID),
+				IntegrationTargetID: storeutil.IDFromNil(input.IntegrationTargetID),
+			},
 		})
 	}
 	return applyAdmissionDestination(ctx, unit, projectID, agentID, admission)

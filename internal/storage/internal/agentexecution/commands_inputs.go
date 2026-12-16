@@ -37,15 +37,14 @@ type ReceivedContent struct {
 }
 
 type AdmittedContent struct {
-	ActorID             uuid.UUID
-	ID                  uuid.UUID
-	IntegrationTargetID uuid.UUID
-	Event               ExecutionEvent
+	dbsqlc.GetAgentInputRow
+	Event ExecutionEvent
 }
 
 type InputAdmission struct {
-	TurnID uuid.UUID
-	Inputs []AdmittedContent
+	TurnID       uuid.UUID
+	TurnSequence int64
+	Inputs       []AdmittedContent
 }
 
 func (h *Handle) ReceiveContent(
@@ -188,6 +187,16 @@ func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (boo
 	})
 }
 
+func (h *Handle) resolveInput(
+	ctx context.Context, params executiondb.ResolveExecutionInputParams,
+) (dbsqlc.GetAgentInputRow, error) {
+	row, err := executiondb.New().ResolveExecutionInput(ctx, h.unit.DB(), params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbsqlc.GetAgentInputRow{}, storeerr.ErrStateTransitionConflict
+	}
+	return dbsqlc.GetAgentInputRow(row), err
+}
+
 func (h *Handle) admitInputs(
 	ctx context.Context,
 	m *executionMutation,
@@ -212,30 +221,20 @@ func (h *Handle) admitInputs(
 		if err != nil {
 			return InputAdmission{}, err
 		}
-		n, err := q.ResolveExecutionInput(ctx, h.unit.DB(), executiondb.ResolveExecutionInputParams{
+		resolved, err := h.resolveInput(ctx, executiondb.ResolveExecutionInputParams{
 			AgentID: h.route.AgentID, ID: row.ID, EventID: &event.ID})
 		if err != nil {
 			return InputAdmission{}, err
 		}
-		if n != 1 {
-			return InputAdmission{}, storeerr.ErrStateTransitionConflict
-		}
-		result.Inputs = append(
-			result.Inputs,
-			AdmittedContent{
-				ID:                  row.ID,
-				ActorID:             storeutil.ValueOrZero(row.ActorID),
-				IntegrationTargetID: storeutil.ValueOrZero(row.IntegrationTargetID),
-				Event:               event,
-			},
-		)
+		result.Inputs = append(result.Inputs, AdmittedContent{GetAgentInputRow: resolved, Event: event})
 	}
 	if len(result.Inputs) == 0 {
 		return InputAdmission{}, nil
 	}
 	last := result.Inputs[len(result.Inputs)-1].Event
-	if err := q.OpenExecutionTurn(ctx, h.unit.DB(), executiondb.OpenExecutionTurnParams{
-		AgentID: h.route.AgentID, ID: result.TurnID, EventID: last.ID}); err != nil {
+	result.TurnSequence, err = q.OpenExecutionTurn(ctx, h.unit.DB(), executiondb.OpenExecutionTurnParams{
+		AgentID: h.route.AgentID, ID: result.TurnID, EventID: last.ID})
+	if err != nil {
 		return InputAdmission{}, err
 	}
 	loaded := m.loaded

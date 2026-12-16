@@ -143,5 +143,5 @@ func executionSnapshot(route AgentRoute, head ExecutionHead, facts executionFact
 	}
 	head.IncompleteTools = selected.IncompleteTools
 	head.LogicalReadyAt = selected.LogicalReadyAt
-	return ExecutionSnapshot{Head: head, View: view, Selection: selected, databaseNow: now}, nil
+	return ExecutionSnapshot{Head: head, View: view, Selection: selected, orgID: scope.OrgID, databaseNow: now}, nil
 }

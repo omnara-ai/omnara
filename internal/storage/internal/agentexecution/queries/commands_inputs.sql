@@ -27,12 +27,12 @@ RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, int
 
 -- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (
- SELECT id,actor_id,integration_target_id,input_rank,queued_at FROM agent_inputs
+ SELECT id,input_rank,queued_at FROM agent_inputs
  WHERE agent_id=sqlc.arg(agent_id) AND input_kind='content' AND state='received'
  AND delivery_mode=sqlc.arg(mode)
  ORDER BY input_rank,queued_at,id LIMIT sqlc.narg(row_limit)::bigint
 )
-SELECT s.id,s.actor_id,s.integration_target_id,
+SELECT s.id,
  sqlc.arg(mode)::text='queued' AND (SELECT i.id FROM agent_inputs i
  WHERE i.agent_id=sqlc.arg(agent_id) AND i.input_kind='content' AND i.state='received'
  AND i.delivery_mode='steering' ORDER BY i.input_rank,i.queued_at,i.id LIMIT 1) IS NOT NULL AS remaining_steering,
@@ -90,12 +90,16 @@ WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND state='received' AND i
  AND (delivery_mode,input_rank,state) IS DISTINCT FROM
  (sqlc.arg(mode),sqlc.arg(rank),CASE WHEN sqlc.arg(cancel)::boolean THEN 'canceled' ELSE state END);
 
--- name: ResolveExecutionInput :execrows
+-- name: ResolveExecutionInput :one
 UPDATE agent_inputs i SET state='resolved',admitted_event_id=sqlc.arg(event_id),
  admitted_at=e.created_at,resolved_at=e.created_at,
  opening_input_ids=sqlc.narg(opening_ids)::uuid[],opening_event_sequence=sqlc.narg(opening_sequence)::bigint
 FROM agent_events e WHERE i.agent_id=sqlc.arg(agent_id) AND i.id=sqlc.arg(id) AND i.state='received'
- AND e.agent_id=i.agent_id AND e.id=sqlc.arg(event_id) AND e.agent_input_id=i.id;
+ AND e.agent_id=i.agent_id AND e.id=sqlc.arg(event_id) AND e.agent_input_id=i.id
+RETURNING i.id,i.project_id,i.agent_id,i.state,i.input_rank,i.actor_id,i.input_kind,i.integration_target_id,
+ coalesce(i.idempotency_scope,'') AS idempotency_scope,coalesce(i.input_idempotency_key,'') AS input_idempotency_key,
+ i.queued_at,i.admitted_event_id,i.admitted_at,i.canceled_at,i.delivery_mode,coalesce(i.control_type,'') AS control_type,
+ i.target_interaction_id,i.agent_config_id,i.resolved_at,i.metadata,i.scheduled_for;
 
 -- name: ActivateExecutionConfig :execrows
 UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp()

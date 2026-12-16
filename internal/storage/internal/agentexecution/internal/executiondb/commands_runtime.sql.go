@@ -16,7 +16,8 @@ import (
 const acquireExecutionRuntime = `-- name: AcquireExecutionRuntime :one
 INSERT INTO agent_runtime_locks(id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at)
 VALUES($1,$2,$3,statement_timestamp(),statement_timestamp(),
- statement_timestamp()+$4::bigint*interval '1 microsecond') RETURNING id
+ statement_timestamp()+$4::bigint*interval '1 microsecond')
+RETURNING id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at,cancel_requested_at
 `
 
 type AcquireExecutionRuntimeParams struct {
@@ -26,16 +27,24 @@ type AcquireExecutionRuntimeParams struct {
 	LeaseMicroseconds int64
 }
 
-func (q *Queries) AcquireExecutionRuntime(ctx context.Context, db DBTX, arg AcquireExecutionRuntimeParams) (uuid.UUID, error) {
+func (q *Queries) AcquireExecutionRuntime(ctx context.Context, db DBTX, arg AcquireExecutionRuntimeParams) (AgentRuntimeLock, error) {
 	row := db.QueryRow(ctx, acquireExecutionRuntime,
 		arg.ID,
 		arg.AgentID,
 		arg.WorkerID,
 		arg.LeaseMicroseconds,
 	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var i AgentRuntimeLock
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.WorkerProcessID,
+		&i.StartedAt,
+		&i.RenewedAt,
+		&i.LeaseExpiresAt,
+		&i.CancelRequestedAt,
+	)
+	return i, err
 }
 
 const cancelExecutionInputs = `-- name: CancelExecutionInputs :execrows

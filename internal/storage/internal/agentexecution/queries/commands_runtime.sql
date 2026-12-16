@@ -11,7 +11,8 @@ FROM agent_runtime_locks WHERE agent_id=sqlc.arg(agent_id) AND (sqlc.narg(id)::u
 -- name: AcquireExecutionRuntime :one
 INSERT INTO agent_runtime_locks(id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at)
 VALUES(sqlc.arg(id),sqlc.arg(agent_id),sqlc.arg(worker_id),statement_timestamp(),statement_timestamp(),
- statement_timestamp()+sqlc.arg(lease_microseconds)::bigint*interval '1 microsecond') RETURNING id;
+ statement_timestamp()+sqlc.arg(lease_microseconds)::bigint*interval '1 microsecond')
+RETURNING id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at,cancel_requested_at;
 
 -- name: DeleteExecutionRuntime :execrows
 DELETE FROM agent_runtime_locks WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id);

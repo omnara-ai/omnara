@@ -13,10 +13,11 @@ SELECT sqlc.arg(id),sqlc.arg(agent_id),sqlc.narg(turn_id),sequence,sqlc.arg(kind
  sqlc.narg(idempotency_key) FROM allocated CROSS JOIN payload
 RETURNING id,sequence,created_at;
 
--- name: OpenExecutionTurn :exec
+-- name: OpenExecutionTurn :one
 INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
 SELECT sqlc.arg(id),sqlc.arg(agent_id),coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
- WHERE agent_id=sqlc.arg(agent_id)),1),sqlc.arg(event_id),sqlc.arg(event_id);
+ WHERE agent_id=sqlc.arg(agent_id)),1),sqlc.arg(event_id),sqlc.arg(event_id)
+RETURNING turn_sequence;
 
 -- name: AdvanceExecutionTurn :execrows
 UPDATE agent_turns SET latest_event_id=sqlc.arg(event_id),

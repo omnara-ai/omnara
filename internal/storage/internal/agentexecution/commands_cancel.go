@@ -123,20 +123,11 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		if err != nil {
 			return result, err
 		}
-		n, err := q.ResolveExecutionInput(
-			ctx,
-			h.unit.DB(),
-			executiondb.ResolveExecutionInputParams{
-				AgentID: h.route.AgentID,
-				ID:      id,
-				EventID: &result.Event.ID,
-			},
-		)
+		_, err = h.resolveInput(ctx, executiondb.ResolveExecutionInputParams{
+			AgentID: h.route.AgentID, ID: id, EventID: &result.Event.ID,
+		})
 		if err != nil {
 			return result, err
-		}
-		if n != 1 {
-			return result, storeerr.ErrStateTransitionConflict
 		}
 		if turn != uuid.Nil {
 			if err = h.advanceTurn(ctx, result.Event, false); err != nil {

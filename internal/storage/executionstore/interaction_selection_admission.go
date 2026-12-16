@@ -8,6 +8,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 )
 
 func applyAdmissionDestination(
@@ -31,7 +32,7 @@ func applyAdmissionDestination(
 	if row.InteractionTargetID == nil {
 		hasOrigin := false
 		for _, input := range inputs {
-			if input.IntegrationTargetID != uuid.Nil {
+			if input.IntegrationTargetID != nil {
 				hasOrigin = true
 				break
 			}
@@ -44,12 +45,12 @@ func applyAdmissionDestination(
 	seen := map[uuid.UUID]bool{}
 	for i := len(inputs) - 1; i >= 0; i-- {
 		input := inputs[i]
-		if input.IntegrationTargetID != uuid.Nil || input.ActorID == uuid.Nil {
+		if input.IntegrationTargetID != nil || input.ActorID == nil {
 			break
 		}
-		if !seen[input.ActorID] {
-			actorIDs = append(actorIDs, input.ActorID)
-			seen[input.ActorID] = true
+		if !seen[*input.ActorID] {
+			actorIDs = append(actorIDs, *input.ActorID)
+			seen[*input.ActorID] = true
 		}
 	}
 	preserves := map[uuid.UUID]bool{}
@@ -69,11 +70,11 @@ func applyAdmissionDestination(
 	}
 	for i := len(inputs) - 1; i >= 0; i-- {
 		input := inputs[i]
-		if input.IntegrationTargetID == uuid.Nil && preserves[input.ActorID] {
+		if input.IntegrationTargetID == nil && preserves[storeutil.IDFromPtr(input.ActorID)] {
 			continue
 		}
 		selection, err := interactionSelectionForOrigin(
-			ctx, tx, projectID, agentID, row.CurrentConfigID, input.IntegrationTargetID,
+			ctx, tx, projectID, agentID, row.CurrentConfigID, storeutil.IDFromPtr(input.IntegrationTargetID),
 		)
 		if err != nil || selection == interactionSelectionFromRow(row) {
 			return err

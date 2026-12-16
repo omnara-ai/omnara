@@ -29,6 +29,7 @@ type ExecutionSnapshot struct {
 	Head        ExecutionHead
 	View        ExecutionView
 	Selection   Selection
+	orgID       uuid.UUID
 	databaseNow time.Time
 }
 

@@ -16,9 +16,10 @@ import (
 )
 
 type ClaimedWork struct {
-	RuntimeID uuid.UUID
-	Selection Selection
-	Admission InputAdmission
+	OrgID       uuid.UUID
+	RuntimeLock dbsqlc.AgentRuntimeLock
+	Selection   Selection
+	Admission   InputAdmission
 }
 
 func (h *Handle) Claim(
@@ -68,7 +69,7 @@ func (h *Handle) Claim(
 		if result.Selection.Work == WorkNone {
 			return result, nil
 		}
-		result.RuntimeID, err = q.AcquireExecutionRuntime(
+		runtime, err := q.AcquireExecutionRuntime(
 			ctx,
 			h.unit.DB(),
 			executiondb.AcquireExecutionRuntimeParams{
@@ -81,7 +82,9 @@ func (h *Handle) Claim(
 			return ClaimedWork{}, err
 		}
 		h.unit.runtimeLocked = true
-		h.lockedRuntimeID = result.RuntimeID
+		h.lockedRuntimeID = runtime.ID
+		result.OrgID = snapshot.orgID
+		result.RuntimeLock = dbsqlc.AgentRuntimeLock(runtime)
 		m.dirty = true
 		if err = q.ConsumeExecutionWakeup(ctx,
 			h.unit.DB(),

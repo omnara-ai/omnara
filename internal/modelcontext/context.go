@@ -14,6 +14,28 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
+// VerifiedSnapshot keeps the runtime contract and the event watermark tied to
+// the same configuration. Only VerifySnapshot can populate it.
+type VerifiedSnapshot struct {
+	snapshot executionstore.AgentConfigSnapshotRecord
+	contract *agentconfig.RuntimeContract
+}
+
+func VerifySnapshot(snapshot executionstore.AgentConfigSnapshotRecord) (*VerifiedSnapshot, error) {
+	contract, err := agentconfig.RuntimeContractFromCompiled(
+		snapshot.AgentConfig.CompiledDefinition,
+		snapshot.AgentConfig.EffectiveDefinitionHash,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedSnapshot{snapshot: snapshot, contract: &contract}, nil
+}
+
+func (v *VerifiedSnapshot) Contract() agentconfig.RuntimeContract {
+	return *v.contract
+}
+
 type Builder struct {
 	Store      Store
 	Skills     SkillStore
@@ -27,16 +49,23 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 	if input.Now.IsZero() {
 		return Bundle{}, fmt.Errorf("modelcontext build time is required")
 	}
-	var snapshot executionstore.AgentConfigSnapshotRecord
-	if input.AgentConfigSnapshot != nil {
-		snapshot = *input.AgentConfigSnapshot
-	} else {
+	verified := input.AgentConfigSnapshot
+	if verified == nil {
 		captured, err := b.Store.CaptureAgentConfigForModelContext(ctx, input.ProjectID, input.AgentID)
 		if err != nil {
 			return Bundle{}, err
 		}
-		snapshot = captured
+		verified, err = VerifySnapshot(captured)
+		if err != nil {
+			return Bundle{}, err
+		}
 	}
+	if verified.contract == nil {
+		return Bundle{}, fmt.Errorf("modelcontext requires a verified snapshot")
+	}
+	snapshot := verified.snapshot
+	contract := verified.Contract()
+	skipHistory := snapshot.NoCheckpointsOrToolResults(input.AgentID)
 	watermark := snapshot.InputEventSequence
 	afterSequence := int64(0)
 	var checkpointRef *CheckpointRef
@@ -52,7 +81,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		}
 		checkpointRef = &checkpointCopy
 		afterSequence = checkpointCopy.SummarizedThroughEventSequence
-	} else {
+	} else if !skipHistory {
 		checkpoint, hasCheckpoint, err := b.Store.GetLatestApplicableContextCheckpoint(
 			ctx,
 			input.ProjectID,
@@ -81,23 +110,9 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		}
 		checkpointRef.EndsWithOutputLimit = endsWithOutputLimit
 	}
-	messages, err := loadTranscriptWindow(
-		ctx,
-		b.Store,
-		TranscriptWindowInput{
-			ProjectID:     input.ProjectID,
-			AgentID:       input.AgentID,
-			Watermark:     watermark,
-			AfterSequence: afterSequence,
-		},
-	)
-	if err != nil {
-		return Bundle{}, err
-	}
-	contract, err := agentconfig.RuntimeContractFromCompiled(
-		snapshot.AgentConfig.CompiledDefinition,
-		snapshot.AgentConfig.EffectiveDefinitionHash,
-	)
+	messages, toolCalls, err := loadContextWindow(ctx, b.Store, TranscriptWindowInput{
+		ProjectID: input.ProjectID, AgentID: input.AgentID, Watermark: watermark, AfterSequence: afterSequence,
+	}, skipHistory)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -136,16 +151,6 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		bundle.ToolSpecs = toolSpecs
 	}
 	bundle.Messages = messages
-	toolCalls, err := b.Store.ListCompletedToolCallsAtWatermark(
-		ctx,
-		input.ProjectID,
-		input.AgentID,
-		afterSequence,
-		watermark,
-	)
-	if err != nil {
-		return Bundle{}, err
-	}
 	for _, toolCall := range toolCalls {
 		parts := toolCall.ResultContentParts
 		if len(parts) == 0 {
