@@ -234,9 +234,18 @@ func buildGenerationConfig(
 			return nil, errors.New("api_variant_options.generationConfig must be a JSON object")
 		}
 	}
-	for _, forbidden := range []string{"max_output_tokens", "candidate_count", "thinking_config"} {
+	for _, forbidden := range []string{
+		"max_output_tokens",
+		"candidate_count",
+		"thinking_config",
+		"responseModalities",
+		"response_modalities",
+	} {
 		if _, found := config[forbidden]; found {
-			return nil, fmt.Errorf("api_variant_options.generationConfig must use camelCase rather than %q", forbidden)
+			return nil, fmt.Errorf(
+				"api_variant_options.generationConfig.%s is managed by the adapter and cannot be set",
+				forbidden,
+			)
 		}
 	}
 	if rawCandidateCount, ok := config["candidateCount"]; ok &&
@@ -252,9 +261,16 @@ func buildGenerationConfig(
 			return nil, err
 		}
 		config["maxOutputTokens"] = encoded
+	} else {
+		delete(config, "maxOutputTokens")
 	}
 	if supportsReasoning {
-		thinkingConfig, err := buildThinkingConfig(modelSlug, config["thinkingConfig"], policy.ReasoningEffort)
+		thinkingConfig, err := buildThinkingConfig(
+			modelSlug,
+			config["thinkingConfig"],
+			policy.ReasoningEffort,
+			policy.MaxOutputTokens,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -275,6 +291,7 @@ func buildThinkingConfig(
 	modelSlug string,
 	rawExisting json.RawMessage,
 	effort string,
+	maxOutputTokens int,
 ) (map[string]json.RawMessage, error) {
 	thinking := map[string]json.RawMessage{}
 	if raw := bytes.TrimSpace(rawExisting); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
@@ -306,6 +323,13 @@ func buildThinkingConfig(
 		if err != nil {
 			return nil, err
 		}
+		if maxOutputTokens > 0 && budget >= maxOutputTokens {
+			budget = maxOutputTokens - 1
+			if !strings.Contains(strings.ToLower(normalizedModelSlug(modelSlug)), "flash") &&
+				budget < 128 && maxOutputTokens > 128 {
+				budget = 128
+			}
+		}
 		encodedBudget, err := json.Marshal(budget)
 		if err != nil {
 			return nil, err
@@ -334,93 +358,6 @@ func buildThinkingConfig(
 		thinking["includeThoughts"] = json.RawMessage(`true`)
 	}
 	return thinking, nil
-}
-
-func isGemini25Model(slug string) bool {
-	name := strings.ToLower(normalizedModelSlug(slug))
-	return strings.HasPrefix(name, "gemini-2.5") || strings.Contains(name, "/gemini-2.5")
-}
-
-func isNonThinkingGeminiModel(slug string) bool {
-	name := strings.ToLower(normalizedModelSlug(slug))
-	if strings.Contains(name, "thinking") {
-		return false
-	}
-	return strings.HasPrefix(name, "gemini-1.") || strings.Contains(name, "/gemini-1.") ||
-		strings.HasPrefix(name, "gemini-2.0") || strings.Contains(name, "/gemini-2.0") ||
-		strings.HasPrefix(name, "gemma") || strings.Contains(name, "/gemma")
-}
-
-func needsThoughtSignatureFallback(slug string, supportsReasoning bool) bool {
-	if isNonThinkingGeminiModel(slug) || isGemini25Model(slug) {
-		return false
-	}
-	if supportsReasoning {
-		return true
-	}
-	name := strings.ToLower(normalizedModelSlug(slug))
-	return strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3") ||
-		strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
-}
-
-func gemini25ThinkingBudget(slug, effort string) (int, error) {
-	name := strings.ToLower(normalizedModelSlug(slug))
-	isFlash := strings.Contains(name, "flash")
-	switch effort {
-	case "none":
-		if isFlash {
-			return 0, nil
-		}
-		return 1024, nil
-	case "minimal":
-		return 1024, nil
-	case "low":
-		return 4096, nil
-	case "medium":
-		return 12288, nil
-	case "high":
-		return 24576, nil
-	case "xhigh", "max":
-		if isFlash {
-			return 24576, nil
-		}
-		return 32768, nil
-	default:
-		return 0, fmt.Errorf("unsupported gemini-generate-content reasoning effort %q", effort)
-	}
-}
-
-func geminiThinkingLevel(slug, effort string) (string, error) {
-	name := strings.ToLower(normalizedModelSlug(slug))
-	isGemini3 := strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3")
-	isGemini3Pro := isGemini3 && strings.Contains(name, "pro")
-	isGemini4 := strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
-	isGemini4Carbon := isGemini4 && strings.Contains(name, "carbon")
-	isGemini4Neon := isGemini4 && strings.Contains(name, "neon")
-
-	minIsLow := isGemini3Pro || isGemini4Neon
-	maxIsHigh := isGemini3 || isGemini4Carbon
-
-	switch effort {
-	case "none", "minimal":
-		if minIsLow {
-			return "LOW", nil
-		}
-		return "MINIMAL", nil
-	case "low":
-		return "LOW", nil
-	case "medium":
-		return "MEDIUM", nil
-	case "high":
-		return "HIGH", nil
-	case "xhigh", "max":
-		if maxIsHigh {
-			return "HIGH", nil
-		}
-		return "XHIGH", nil
-	default:
-		return "", fmt.Errorf("unsupported gemini-generate-content reasoning effort %q", effort)
-	}
 }
 
 type toolCallRef struct {
@@ -472,6 +409,7 @@ func (c Client) buildContents(
 			}
 			if len(entry.ToolResults) > 0 {
 				responseParts := make([]any, 0, len(entry.ToolResults))
+				var siblingMediaParts []any
 				for _, result := range entry.ToolResults {
 					ref, ok := callRefs[result.ProviderCallID]
 					if !ok {
@@ -481,14 +419,17 @@ func (c Client) buildContents(
 						}
 						ref = toolCallRef{id: result.ProviderCallID, name: name}
 					}
-					responseParts = append(responseParts, buildFunctionResponsePart(
+					fnPart, extraMedia := buildFunctionResponsePart(
 						result,
 						ref,
 						bundle.ToolSpecs,
 						media,
 						allowToolResultMedia,
-					))
+					)
+					responseParts = append(responseParts, fnPart)
+					siblingMediaParts = append(siblingMediaParts, extraMedia...)
 				}
+				responseParts = append(responseParts, siblingMediaParts...)
 				contents = appendContentParts(contents, geminiRoleUser, responseParts)
 			}
 			continue
@@ -561,8 +502,8 @@ func buildFunctionResponsePart(
 	ref toolCallRef,
 	specs []modelcontext.ToolSpec,
 	media map[string]modelcontext.ResolvedMedia,
-	allowInlineMedia bool,
-) functionResponsePart {
+	allowNestedMedia bool,
+) (functionResponsePart, []any) {
 	if search, ok := modelcontext.ToolSearchResultFromToolResult(result); ok {
 		return functionResponsePart{
 			FunctionResponse: functionResponsePayload{
@@ -570,9 +511,9 @@ func buildFunctionResponsePart(
 				Name:     ref.name,
 				Response: toolSearchResponseObject(specs, search),
 			},
-		}
+		}, nil
 	}
-	text, inlineParts := toolResultResponseContent(result.ContentParts, media, allowInlineMedia)
+	text, inlineParts, siblingParts := toolResultResponseContent(result, media, allowNestedMedia)
 	responseMap := map[string]any{}
 	if result.Outcome == executionstore.ToolResultOutcomeFailed {
 		if strings.TrimSpace(text) == "" {
@@ -589,17 +530,17 @@ func buildFunctionResponsePart(
 			Response: responseMap,
 			Parts:    inlineParts,
 		},
-	}
+	}, siblingParts
 }
 
 func toolResultResponseContent(
-	raw json.RawMessage,
+	result modelcontext.ToolResultRef,
 	media map[string]modelcontext.ResolvedMedia,
-	allowInlineMedia bool,
-) (string, []inlineDataPart) {
+	allowNestedMedia bool,
+) (string, []inlineDataPart, []any) {
 	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", nil
+	if err := json.Unmarshal(result.ContentParts, &parts); err != nil {
+		return "", nil, nil
 	}
 	var textBuilder strings.Builder
 	emitText := func(value string) {
@@ -609,6 +550,7 @@ func toolResultResponseContent(
 		textBuilder.WriteString(value)
 	}
 	var inlineParts []inlineDataPart
+	var siblingParts []any
 	for _, part := range parts {
 		partType := jsonFieldText(part["type"])
 		if partType == "media_ref" {
@@ -617,13 +559,24 @@ func toolResultResponseContent(
 				if rendered, ok := geminiMediaPart(resolved); ok {
 					switch typed := rendered.(type) {
 					case inlineDataPart:
-						if allowInlineMedia {
-							if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
-								emitText("artifact_id: " + ref)
+						publicID := modelcontext.ArtifactPublicID(artifactID)
+						if allowNestedMedia {
+							if publicID != "" {
+								emitText("artifact_id: " + publicID)
 							}
 							inlineParts = append(inlineParts, typed)
-							continue
+						} else {
+							label := "Attachment returned by tool " + result.Name + "."
+							if result.ProviderCallID != "" {
+								label += " tool_call_id: " + result.ProviderCallID + "."
+							}
+							if publicID != "" {
+								label += " artifact_id: " + publicID
+								emitText("artifact_id: " + publicID)
+							}
+							siblingParts = append(siblingParts, textPart{Text: label}, typed)
 						}
+						continue
 					case textPart:
 						if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
 							emitText("artifact_id: " + ref)
@@ -642,7 +595,7 @@ func toolResultResponseContent(
 			emitText(text)
 		}
 	}
-	return textBuilder.String(), inlineParts
+	return textBuilder.String(), inlineParts, siblingParts
 }
 
 func textFromPart(part map[string]json.RawMessage, partType string) string {

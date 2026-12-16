@@ -50,6 +50,10 @@ func TestServiceE2ELiveAnthropicAttachments(t *testing.T) {
 	runLiveServiceAttachments(t, "anthropic-prod", "", false)
 }
 
+func TestServiceE2ELiveGeminiAttachments(t *testing.T) {
+	runLiveServiceAttachments(t, "gemini-prod", "", true)
+}
+
 // Sends one input carrying an image, a PDF, and an audio file. Every provider
 // must read the image and the PDF. Only a model that accepts audio must hear the
 // audio; the others receive it as an artifact reference and must still answer.

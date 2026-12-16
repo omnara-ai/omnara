@@ -304,7 +304,7 @@ func normalizeModelProviderAuthOptions(
 	return authOptions
 }
 
-func validateModelProviderEndpointPath(endpointPath string) error {
+func validateModelProviderEndpointPath(apiFormat modelprotocol.APIFormat, endpointPath string) error {
 	if endpointPath == "" {
 		return fmt.Errorf("endpoint_path is required: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
@@ -313,6 +313,15 @@ func validateModelProviderEndpointPath(endpointPath string) error {
 	}
 	if strings.ContainsAny(endpointPath, "?#") {
 		return fmt.Errorf("endpoint_path cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
+	}
+	if apiFormat == modelprotocol.APIFormatGeminiGenerateContent &&
+		(strings.Contains(endpointPath, ":generateContent") ||
+			strings.Contains(endpointPath, ":streamGenerateContent")) &&
+		!strings.Contains(endpointPath, "{model}") {
+		return fmt.Errorf(
+			"gemini-generate-content endpoint_path with :generateContent or :streamGenerateContent must include {model}: %w",
+			storeerr.ErrInvalidModelProviderConfig,
+		)
 	}
 	return nil
 }

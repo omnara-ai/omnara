@@ -6,18 +6,68 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/omnara-ai/omnara/internal/model"
 )
 
 var _ model.OutputTokenLimitProvider = Client{}
 
+func (c Client) WithoutManualThinking() (model.Client, error) {
+	_, enabled, err := geminiManualThinkingBudget(c.APIVariantOptions)
+	if err != nil || !enabled {
+		return c, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(c.APIVariantOptions, &fields); err != nil {
+		return c, err
+	}
+	var gen map[string]json.RawMessage
+	if err := json.Unmarshal(fields["generationConfig"], &gen); err != nil {
+		return c, err
+	}
+	var thinking map[string]json.RawMessage
+	if err := json.Unmarshal(gen["thinkingConfig"], &thinking); err != nil {
+		return c, err
+	}
+	delete(thinking, "thinkingBudget")
+	if len(thinking) == 0 {
+		delete(gen, "thinkingConfig")
+	} else {
+		encodedThinking, err := json.Marshal(thinking)
+		if err != nil {
+			return c, err
+		}
+		gen["thinkingConfig"] = encodedThinking
+	}
+	if len(gen) == 0 {
+		delete(fields, "generationConfig")
+	} else {
+		encodedGen, err := json.Marshal(gen)
+		if err != nil {
+			return c, err
+		}
+		fields["generationConfig"] = encodedGen
+	}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return c, err
+	}
+	c.APIVariantOptions = encoded
+	return c, nil
+}
+
 func (c Client) OutputTokenLimits() (model.OutputTokenLimits, error) {
 	budget, enabled, err := geminiManualThinkingBudget(c.APIVariantOptions)
 	if err != nil {
 		return model.OutputTokenLimits{}, fmt.Errorf("invalid Gemini thinking configuration: %w", err)
 	}
-	if !enabled {
+	// buildThinkingConfig drops thinkingConfig when reasoning is disabled, drops
+	// thinkingBudget on non-2.5 models, and overwrites it when an effort is set.
+	if !enabled ||
+		!c.ModelCapabilities.SupportsReasoning ||
+		!isGemini25Model(c.ProviderModelSlug) ||
+		strings.TrimSpace(c.ModelCapabilities.DefaultReasoningEffort) != "" {
 		return model.OutputTokenLimits{}, nil
 	}
 	return model.OutputTokenLimits{Minimum: budget + 1}, nil

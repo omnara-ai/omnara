@@ -445,6 +445,32 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 	require.Equal(t, []string{"low", "medium", "high"}, models[2].SupportedReasoningEfforts)
 }
 
+func TestDiscoverModelsGeminiAllowsGemma4Instruct(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[
+			{"name":"models/gemma-3-27b-it","displayName":"Gemma 3",
+			 "inputTokenLimit":131072,"outputTokenLimit":8192,
+			 "supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemma-4-31b-it","displayName":"Gemma 4 31B",
+			 "inputTokenLimit":262144,"outputTokenLimit":8192,
+			 "supportedGenerationMethods":["generateContent"],"thinking":false}
+		]}`))
+	}))
+	defer server.Close()
+
+	config := discoveryProviderConfig(
+		server.URL+"/v1beta",
+		modelprotocol.APIFormatGeminiGenerateContent,
+		modelstore.ModelProviderAuthKindAPIKeyHeader,
+		`{"header_name":"x-goog-api-key"}`,
+	)
+	models, err := discoverWithLoopback(context.Background(), config, "AIza-test", nil)
+	require.NoError(t, err)
+	require.Len(t, models, 1)
+	require.Equal(t, "gemma-4-31b-it", models[0].Slug)
+}
+
 func TestDiscoverModelsGeminiRejectsPaginationCycle(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

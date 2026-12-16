@@ -264,6 +264,34 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "gemini-2.5-flash",
 		},
 		{
+			name: "gemini flex service tier priced at the flex rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				ServedModel: "gemini-4-argon",
+				Usage:       tokens(1_000_000, 0),
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{ServiceTier: "flex"},
+				},
+			},
+			cost:  "1",
+			model: "gemini-4-argon",
+		},
+		{
+			name: "gemini priority service tier priced at the priority rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				ServedModel: "gemini-4-argon",
+				Usage:       tokens(1_000_000, 0),
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{ServiceTier: "priority"},
+				},
+			},
+			cost:  "3.6",
+			model: "gemini-4-argon",
+		},
+		{
 			name: "audio input at the audio price",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-audio", Usage: tokens(1_000_000, 0),
 				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: 400_000}}},

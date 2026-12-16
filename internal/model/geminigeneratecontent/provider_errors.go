@@ -109,16 +109,29 @@ func geminiProviderError(
 		hasGeminiThoughtSignatureMarker(message) {
 		kind = model.ErrorKindReplayRejected
 	}
+	userCode := providererrors.UserFacingCode(code, message)
+	if (effectiveStatus == http.StatusNotFound || strings.EqualFold(statusText, "NOT_FOUND")) &&
+		isGeminiModelNotFoundMessage(message) {
+		userCode = providererrors.ModelNotFoundCode
+	}
 	return model.ProviderError{
 		Kind:       kind,
 		Source:     source,
 		StatusCode: effectiveStatus,
-		Code:       providererrors.UserFacingCode(code, message),
+		Code:       userCode,
 		Message:    providererrors.UserFacingMessage(message),
 		RequestID:  model.RequestIDFromHeader(header),
 		RetryAfter: retryAfter,
 		Retryable:  model.ShouldRetryFromHeader(header),
 	}
+}
+
+func isGeminiModelNotFoundMessage(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return strings.Contains(lower, "models/") ||
+		strings.Contains(lower, "publisher model") ||
+		(strings.Contains(lower, "model") &&
+			(strings.Contains(lower, "not found") || strings.Contains(lower, "not supported")))
 }
 
 type parsedGeminiErrorDetails struct {

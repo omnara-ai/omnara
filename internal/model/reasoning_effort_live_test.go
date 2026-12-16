@@ -15,6 +15,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -97,6 +98,31 @@ func TestLiveAnthropicReasoningEffort(t *testing.T) {
 	})
 }
 
+func TestLiveGeminiReasoningEffort(t *testing.T) {
+	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if apiKey == "" {
+		t.Skip("GEMINI_API_KEY is not set")
+	}
+	client := geminigeneratecontent.Client{
+		Auth:              route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
+		BaseURL:           os.Getenv("GEMINI_BASE_URL"),
+		EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
+		ProviderModelSlug: modeltest.LiveGeminiProviderModelSlug,
+		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
+	}
+	for _, effort := range []string{"", "low", "high"} {
+		name := "effort " + effort
+		if effort == "" {
+			name = "provider default effort"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, response := liveReasoningRespond(t, client, effort, "What is 17 * 23? Reply with only the number.")
+			require.Contains(t, response.Text(), "391", "response text")
+			t.Logf("reasoning parts=%d usage=%+v", liveReasoningParts(response), response.Usage)
+		})
+	}
+}
+
 func liveReasoningRespond(
 	t *testing.T,
 	client model.Client,
@@ -121,7 +147,9 @@ func liveReasoningRespond(
 		},
 	})
 	require.NoError(t, err, "prepare")
-	modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+		modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	}
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
 	require.NoError(t, err, "respond request: %s", prepared.Body)
 	return prepared, response

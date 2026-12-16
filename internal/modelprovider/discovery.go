@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -229,7 +230,7 @@ func discoverGeminiModels(
 				value := *entry.Thinking
 				supportsReasoning = &value
 				if value {
-					reasoningEfforts = geminiSupportedReasoningEfforts(slug)
+					reasoningEfforts = geminigeneratecontent.SupportedReasoningEfforts(slug)
 				}
 			}
 			models = append(models, DiscoveredModel{
@@ -271,13 +272,18 @@ func geminiModelSupportsChat(slug string) bool {
 			return false
 		}
 	}
+	if strings.HasPrefix(lower, "gemma") || strings.Contains(lower, "/gemma") {
+		// Gemma 4 instruction-tuned models support system instructions and tool calling;
+		// earlier Gemma generations and base models do not.
+		return (strings.HasPrefix(lower, "gemma-4") || strings.Contains(lower, "/gemma-4")) &&
+			strings.HasSuffix(lower, "-it")
+	}
 	for _, marker := range []string{
 		"imagen",
 		"veo",
 		"lyria",
 		"aqa",
 		"deep-research",
-		"gemma",
 		"nano-banana",
 		"image",
 		"robotics",
@@ -291,30 +297,6 @@ func geminiModelSupportsChat(slug string) bool {
 		}
 	}
 	return true
-}
-
-func geminiSupportedReasoningEfforts(slug string) []string {
-	name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(slug), "models/"))
-	switch {
-	case strings.HasPrefix(name, "gemini-2.5") || strings.Contains(name, "/gemini-2.5"):
-		if strings.Contains(name, "flash") {
-			return []string{"none", "minimal", "low", "medium", "high"}
-		}
-		return []string{"minimal", "low", "medium", "high", "max"}
-	case (strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3")) &&
-		strings.Contains(name, "pro"):
-		return []string{"low", "medium", "high"}
-	case strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3"):
-		return []string{"minimal", "low", "medium", "high"}
-	case (strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")) &&
-		strings.Contains(name, "carbon"):
-		return []string{"minimal", "low", "medium", "high"}
-	case (strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")) &&
-		strings.Contains(name, "neon"):
-		return []string{"low", "medium", "high", "xhigh"}
-	default:
-		return []string{"minimal", "low", "medium", "high", "xhigh"}
-	}
 }
 
 func fetchModelEntries(

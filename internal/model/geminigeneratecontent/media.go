@@ -111,7 +111,6 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 }
 
 func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {
-	allowToolResultBinary := c.supportsMultimodalFunctionResponse()
 	var rendered []modelcontext.ResolvedMediaOccurrence
 	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
@@ -120,14 +119,11 @@ func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Reso
 		item := occurrence.Media
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if !sendsImage(item) || (occurrence.IsToolResult() && !allowToolResultBinary) {
+			if !sendsImage(item) {
 				continue
 			}
 		case modelcontext.AttachmentKindDocument:
 			if !rendersAsDocument(item) {
-				continue
-			}
-			if occurrence.IsToolResult() && !rendersAsText(item) && !allowToolResultBinary {
 				continue
 			}
 		case modelcontext.AttachmentKindAudio:
@@ -171,7 +167,7 @@ func (c Client) sendsAudio(media modelcontext.ResolvedMedia) bool {
 		return false
 	}
 	switch media.MediaType {
-	case "audio/wav", "audio/mpeg", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac":
+	case "audio/wav", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac":
 		return true
 	}
 	return false
@@ -251,9 +247,13 @@ func geminiMediaPart(resolved modelcontext.ResolvedMedia) (any, bool) {
 			},
 		}, true
 	case modelcontext.AttachmentKindAudio:
+		mimeType := resolved.MediaType
+		if mimeType == "audio/mp4" {
+			mimeType = "audio/m4a"
+		}
 		return inlineDataPart{
 			InlineData: inlineBlob{
-				MIMEType: resolved.MediaType,
+				MIMEType: mimeType,
 				Data:     base64.StdEncoding.EncodeToString(resolved.Data),
 			},
 		}, true

@@ -52,7 +52,12 @@ func (e geminiEndpoint) URL() (string, error) {
 		if !strings.Contains(path, ":streamGenerateContent") && !strings.Contains(path, ":generateContent") {
 			path += ":streamGenerateContent"
 		}
-	case strings.HasSuffix(path, ":streamGenerateContent") || strings.HasSuffix(path, ":generateContent"):
+	case strings.Contains(path, ":streamGenerateContent") || strings.Contains(path, ":generateContent"):
+		return "", route.SetupError{
+			Err: errors.New(
+				"gemini-generate-content endpoint_path with :generateContent or :streamGenerateContent must include {model}",
+			),
+		}
 	default:
 		path = strings.TrimRight(path, "/") + "/" + escapedModel + ":streamGenerateContent"
 	}

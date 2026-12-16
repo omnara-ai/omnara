@@ -95,7 +95,7 @@ func (s *Store) createModelProviderConfigTx(
 		return ModelProviderConfigRecord{}, err
 	}
 	input.EndpointPath = normalizeModelProviderEndpointPath(input.APIFormat, input.EndpointPath)
-	if err := validateModelProviderEndpointPath(input.EndpointPath); err != nil {
+	if err := validateModelProviderEndpointPath(input.APIFormat, input.EndpointPath); err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
 	input.AuthKind = normalizeModelProviderAuthKind(input.APIFormat, input.AuthKind)
@@ -558,7 +558,7 @@ func normalizeModelProviderConfigUpdate(
 		return modelProviderConfigUpdate{}, err
 	}
 	input.EndpointPath = strings.TrimSpace(input.EndpointPath)
-	if err := validateModelProviderEndpointPath(input.EndpointPath); err != nil {
+	if err := validateModelProviderEndpointPath(input.APIFormat, input.EndpointPath); err != nil {
 		return modelProviderConfigUpdate{}, err
 	}
 	input.AuthKind = strings.TrimSpace(input.AuthKind)

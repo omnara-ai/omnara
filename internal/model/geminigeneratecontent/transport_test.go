@@ -73,6 +73,24 @@ func TestGeminiEndpointURL(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "rejects hardcoded generateContent path without {model}",
+			endpoint: geminiEndpoint{
+				BaseURL:           "https://generativelanguage.googleapis.com/v1beta",
+				Path:              "/models/gemini-2.5-flash:generateContent",
+				ProviderModelSlug: "gemini-3.5-flash",
+			},
+			wantErr: true,
+		},
+		{
+			name: "rejects hardcoded streamGenerateContent path without {model}",
+			endpoint: geminiEndpoint{
+				BaseURL:           "https://generativelanguage.googleapis.com/v1beta",
+				Path:              "/models/gemini-2.5-flash:streamGenerateContent",
+				ProviderModelSlug: "gemini-3.5-flash",
+			},
+			wantErr: true,
+		},
+		{
 			name: "missing slug fails",
 			endpoint: geminiEndpoint{
 				Path: "/models",

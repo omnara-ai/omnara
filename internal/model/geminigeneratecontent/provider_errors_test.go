@@ -82,6 +82,14 @@ func TestClassifyHTTPError(t *testing.T) {
 			wantCode: "INVALID_ARGUMENT",
 		},
 		{
+			name:       "model not found maps to ModelNotFoundCode for credential fallback",
+			statusCode: http.StatusNotFound,
+			body: `{"error":{"code":404,"message":"models/gemini-4-neon is not found for API version v1beta, ` +
+				`or is not supported for generateContent.","status":"NOT_FOUND"}}`,
+			wantKind: model.ErrorKindInvalidRequest,
+			wantCode: "model_not_found",
+		},
+		{
 			name:       "array wrapped streaming error",
 			statusCode: http.StatusServiceUnavailable,
 			body:       `[{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}]`,

@@ -39,6 +39,10 @@ func TestServiceE2ELiveAnthropicModelTurn(t *testing.T) {
 	runLiveServiceProviderJourney(t, "anthropic-prod", "model-turn", 3*time.Minute, runLiveServiceModelTurn)
 }
 
+func TestServiceE2ELiveGeminiModelTurn(t *testing.T) {
+	runLiveServiceProviderJourney(t, "gemini-prod", "model-turn", 3*time.Minute, runLiveServiceModelTurn)
+}
+
 func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
@@ -46,9 +50,11 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 	openAIChat := requireLiveServiceProvider(t, "openai-chat-prod")
 	openRouter := requireLiveServiceProvider(t, "openrouter-prod")
 	anthropic := requireLiveServiceProvider(t, "anthropic-prod")
+	gemini := requireLiveServiceProvider(t, "gemini-prod")
 	for _, provider := range []liveServiceProvider{openAI, openAIChat, openRouter, anthropic} {
 		provider.requireAPIKey(t)
 	}
+	includeGemini := strings.TrimSpace(os.Getenv(gemini.APIKeyEnv)) != ""
 
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "live-api-format-switching")
 	toolResult := "OPAQUE_TOOL_RESULT_" + rand.Text()
@@ -60,6 +66,7 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 	secondFact := "BETA_" + nonce
 	thirdFact := "GAMMA_" + nonce
 	fourthFact := "DELTA_" + nonce
+	fifthFact := "EPSILON_" + nonce
 	stages := []liveAPIFormatSwitchStage{
 		{
 			ProviderConfig:      openAI.ProviderConfig,
@@ -119,20 +126,40 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 			ExpectedVariant:    openRouter.APIVariant,
 			ExpectedModelCalls: 1,
 		},
-		{
-			ProviderConfig:      openAI.ProviderConfig,
-			ConfiguredModelName: openAI.ConfiguredModelName,
-			BaseURL:             openAI.BaseURL,
+	}
+	finalExpected := []string{"FINAL_RECALL_" + nonce, toolResult, secondFact, thirdFact, fourthFact}
+	finalCountWord := "four"
+	if includeGemini {
+		stages = append(stages, liveAPIFormatSwitchStage{
+			ProviderConfig:      gemini.ProviderConfig,
+			ConfiguredModelName: gemini.ConfiguredModelName,
+			BaseURL:             gemini.BaseURL,
 			Prompt: strings.Join([]string{
 				"Do not call any tool. Recall the exact earlier tool greeting and all four durable facts.",
-				"Reply on one line beginning with FINAL_RECALL_" + nonce + " followed by the greeting and all four facts.",
+				"Also remember this fifth opaque durable fact for later: " + fifthFact + ". Do not repeat the fifth fact yet.",
+				"Reply on one line beginning with GEMINI_RECALL_" + nonce + " followed by the greeting and the first four facts.",
 			}, "\n"),
-			ExpectedOutput:     []string{"FINAL_RECALL_" + nonce, toolResult, secondFact, thirdFact, fourthFact},
-			ExpectedFormat:     openAI.APIFormat,
-			ExpectedVariant:    openAI.APIVariant,
+			ExpectedOutput:     []string{"GEMINI_RECALL_" + nonce, toolResult, secondFact, thirdFact, fourthFact},
+			ExpectedFormat:     gemini.APIFormat,
+			ExpectedVariant:    gemini.APIVariant,
 			ExpectedModelCalls: 1,
-		},
+		})
+		finalExpected = append(finalExpected, fifthFact)
+		finalCountWord = "five"
 	}
+	stages = append(stages, liveAPIFormatSwitchStage{
+		ProviderConfig:      openAI.ProviderConfig,
+		ConfiguredModelName: openAI.ConfiguredModelName,
+		BaseURL:             openAI.BaseURL,
+		Prompt: strings.Join([]string{
+			"Do not call any tool. Recall the exact earlier tool greeting and all " + finalCountWord + " durable facts.",
+			"Reply on one line beginning with FINAL_RECALL_" + nonce + " followed by the greeting and all " + finalCountWord + " facts.",
+		}, "\n"),
+		ExpectedOutput:     finalExpected,
+		ExpectedFormat:     openAI.APIFormat,
+		ExpectedVariant:    openAI.APIVariant,
+		ExpectedModelCalls: 1,
+	})
 
 	project := env.bootstrapProjectViaAPIWithSourceAndModelOptions(
 		t,
@@ -355,6 +382,11 @@ func TestServiceE2ELiveAnthropicCompactionRecall(t *testing.T) {
 		runLiveServiceCompactionRecall)
 }
 
+func TestServiceE2ELiveGeminiCompactionRecall(t *testing.T) {
+	runLiveServiceProviderJourney(t, "gemini-prod", "compaction-recall", 8*time.Minute,
+		runLiveServiceCompactionRecall)
+}
+
 func runLiveServiceProviderJourney(
 	t *testing.T,
 	providerConfig, journey string,
@@ -430,6 +462,16 @@ func liveServiceProviders() []liveServiceProvider {
 			ConfiguredModelName: modeltest.LiveAnthropicProviderModelSlug,
 			BaseURL:             os.Getenv("ANTHROPIC_BASE_URL"),
 			APIFormat:           "anthropic-messages",
+			APIVariant:          "default",
+		},
+		{
+			Name:                "Google Gemini",
+			Seed:                "gemini",
+			APIKeyEnv:           "GEMINI_API_KEY",
+			ProviderConfig:      "gemini-prod",
+			ConfiguredModelName: modeltest.LiveGeminiProviderModelSlug,
+			BaseURL:             os.Getenv("GEMINI_BASE_URL"),
+			APIFormat:           "gemini-generate-content",
 			APIVariant:          "default",
 		},
 	}

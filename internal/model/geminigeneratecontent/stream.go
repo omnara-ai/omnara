@@ -47,6 +47,7 @@ func (p protocol) ConsumeStream(
 	}
 	readErr := route.ReadSSEEvents(ctx, body, func(ev route.SSEEvent) error {
 		if err := acc.handle(ctx, ev); err != nil {
+			acc.hadDecodeErr = true
 			return err
 		}
 		if acc.streamErr != nil {
@@ -55,17 +56,26 @@ func (p protocol) ConsumeStream(
 		return nil
 	})
 	if readErr != nil && !errors.Is(readErr, errGeminiStreamTerminal) {
-		acc.abortOpenBlock(ctx)
-		emit.Error(ctx, readErr.Error())
-		return acc.partialResponse(), model.AmbiguousProviderOutcome(model.ProviderError{
-			Kind:       model.ErrorKindTransient,
-			Source:     p.errorSource(),
-			StatusCode: statusCode,
-			Message:    fmt.Sprintf("read gemini stream: %v", readErr),
-			RequestID:  model.RequestIDFromHeader(header),
-			RetryAfter: model.RetryAfterFromHeader(header),
-			Cause:      readErr,
-		})
+		// If the server already sent a complete terminal frame with final usage
+		// metadata before an unclean connection close (e.g. idle timeout or EOF),
+		// preserve the completed response instead of discarding billable work.
+		completedBeforeEOF := !acc.hadDecodeErr &&
+			acc.streamErr == nil &&
+			acc.hasCompleteTerminalOutcome() &&
+			acc.usage != nil
+		if !completedBeforeEOF {
+			acc.abortOpenBlock(ctx)
+			emit.Error(ctx, readErr.Error())
+			return acc.partialResponse(), model.AmbiguousProviderOutcome(model.ProviderError{
+				Kind:       model.ErrorKindTransient,
+				Source:     p.errorSource(),
+				StatusCode: statusCode,
+				Message:    fmt.Sprintf("read gemini stream: %v", readErr),
+				RequestID:  model.RequestIDFromHeader(header),
+				RetryAfter: model.RetryAfterFromHeader(header),
+				Cause:      readErr,
+			})
+		}
 	}
 	if acc.streamErr != nil {
 		acc.abortOpenBlock(ctx)
@@ -157,6 +167,7 @@ type geminiStreamAccumulator struct {
 	toolIndex        int
 	syntheticCallIDs map[int]string
 	streamErr        error
+	hadDecodeErr     bool
 }
 
 type geminiOpenStreamBlock struct {
@@ -435,6 +446,9 @@ func mergeGeminiUsage(into, delta *usageMetadata) *usageMetadata {
 	}
 	if len(delta.CacheTokensDetails) > 0 {
 		into.CacheTokensDetails = append([]modalityTokenCount(nil), delta.CacheTokensDetails...)
+	}
+	if strings.TrimSpace(delta.ServiceTier) != "" {
+		into.ServiceTier = delta.ServiceTier
 	}
 	return into
 }

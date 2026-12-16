@@ -399,7 +399,11 @@ func priceContext(metadata modelenvelope.ProviderMetadata) map[string]string {
 	context := map[string]string{
 		"speed":         metadata.Anthropic.Speed,
 		"inference_geo": metadata.Anthropic.InferenceGeo,
-		"service_tier":  cmp.Or(metadata.OpenAI.ServiceTier, metadata.Anthropic.ServiceTier),
+		"service_tier": cmp.Or(
+			metadata.OpenAI.ServiceTier,
+			metadata.Anthropic.ServiceTier,
+			metadata.Gemini.ServiceTier,
+		),
 	}
 	maps.DeleteFunc(context, func(_, value string) bool { return value == "" })
 	return context
