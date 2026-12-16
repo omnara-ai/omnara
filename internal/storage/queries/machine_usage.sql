@@ -74,33 +74,12 @@ SELECT pool.id AS machine_pool_id,
        pool.name AS machine_pool_name,
        sum(usage.active_ms)::bigint AS active_ms,
        sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_with_pending(
-  sqlc.arg(org_id)::uuid, sqlc.narg(since)::timestamptz, sqlc.narg(until)::timestamptz
+FROM machine_usage_for_series(
+  sqlc.arg(org_id)::uuid, sqlc.narg(since)::timestamptz, sqlc.narg(until)::timestamptz,
+  sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean
 ) usage
 JOIN machine_pools pool ON pool.org_id = usage.org_id AND pool.id = usage.machine_pool_id
-WHERE usage.agent_profile_id IS NULL
-  AND usage.agent_id IS NOT NULL
-  AND (sqlc.narg(project_id)::uuid IS NULL OR usage.project_id = sqlc.narg(project_id)::uuid)
-  AND (
-    sqlc.narg(include_project_ids)::uuid[] IS NULL
-    OR usage.project_id = ANY(sqlc.narg(include_project_ids)::uuid[])
-  )
-  AND (
-    sqlc.narg(exclude_project_ids)::uuid[] IS NULL
-    OR usage.project_id <> ALL(sqlc.narg(exclude_project_ids)::uuid[])
-  )
-  AND (
-    sqlc.narg(agent_profile_id)::uuid IS NULL
-    OR usage.agent_id = ANY(ARRAY(
-      SELECT member.id
-      FROM agents root
-      JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
-      WHERE root.project_id = sqlc.narg(project_id)::uuid
-        AND root.agent_profile_id = sqlc.narg(agent_profile_id)::uuid
-        AND root.parent_agent_id IS NULL
-        AND (sqlc.arg(include_profile_subagents)::boolean OR member.id = root.id)
-    ))
-  )
+WHERE (sqlc.narg(exclude_project_ids)::uuid[] IS NULL OR usage.project_id <> ALL(sqlc.narg(exclude_project_ids)::uuid[]))
   AND (sqlc.narg(agent_ids)::uuid[] IS NULL OR usage.agent_id = ANY(sqlc.narg(agent_ids)::uuid[]))
 GROUP BY pool.id, pool.name
 ORDER BY pool.name, pool.id;
@@ -198,7 +177,20 @@ FROM (
     ) first_project
     WHERE sqlc.narg(agent_profile_ids)::uuid[] IS NULL
     UNION ALL
-    SELECT first_profile.hour
+    SELECT CASE WHEN sqlc.arg(include_profile_subagents)::boolean OR EXISTS (
+        SELECT 1 FROM hourly_machine_usage h
+        WHERE h.org_id = sqlc.arg(org_id)::uuid AND h.project_id = profile.project_id
+          AND h.agent_profile_id IS NULL AND h.agent_id = ANY(roots.ids) AND h.hour = first_profile.hour
+    ) THEN first_profile.hour ELSE (
+        SELECT min(first_root.hour)
+        FROM unnest(roots.ids) AS root(id)
+        CROSS JOIN LATERAL (
+            SELECT h.hour FROM hourly_machine_usage h
+            WHERE h.org_id = sqlc.arg(org_id)::uuid AND h.project_id = profile.project_id
+              AND h.agent_profile_id IS NULL AND h.agent_id = root.id AND h.hour < sqlc.arg(until)::timestamptz
+            ORDER BY h.agent_profile_id, h.hour LIMIT 1
+        ) first_root
+    ) END AS hour
     FROM agent_profiles profile
     CROSS JOIN LATERAL (
         SELECT h.hour FROM hourly_machine_usage h
@@ -206,21 +198,26 @@ FROM (
           AND h.agent_profile_id = profile.id AND h.agent_id IS NULL AND h.hour < sqlc.arg(until)::timestamptz
         ORDER BY h.agent_id, h.hour LIMIT 1
     ) first_profile
-    WHERE sqlc.arg(include_profile_subagents)::boolean
-      AND profile.id = ANY(sqlc.narg(agent_profile_ids)::uuid[])
+    CROSS JOIN LATERAL (
+        SELECT array_agg(root.id) AS ids
+        FROM agents root
+        WHERE NOT sqlc.arg(include_profile_subagents)::boolean
+          AND root.org_id = sqlc.arg(org_id)::uuid AND root.project_id = profile.project_id
+          AND root.parent_agent_id IS NULL AND root.agent_profile_id = profile.id
+    ) roots
+    WHERE profile.id = ANY(sqlc.narg(agent_profile_ids)::uuid[])
       AND (sqlc.narg(project_ids)::uuid[] IS NULL OR profile.project_id = ANY(sqlc.narg(project_ids)::uuid[]))
     UNION ALL
     SELECT min(usage.started_at)
     FROM machine_usage_for_series(
         sqlc.arg(org_id)::uuid, NULL::timestamptz, sqlc.arg(until)::timestamptz,
         sqlc.narg(project_ids)::uuid[], sqlc.narg(agent_profile_ids)::uuid[], sqlc.arg(include_profile_subagents)::boolean,
-        p_include_hourly => sqlc.narg(agent_profile_ids)::uuid[] IS NOT NULL
-                            AND NOT sqlc.arg(include_profile_subagents)::boolean
+        p_include_hourly => false
     ) usage
-    HAVING min(usage.started_at) IS NOT NULL
+    ORDER BY started_at
+    LIMIT 1
 ) first_use
-ORDER BY first_use.started_at
-LIMIT 1;
+WHERE first_use.started_at IS NOT NULL;
 
 -- name: SumMachineUsageByAgentProfile :many
 -- Each profile's machine usage by its top-level agents and their subagents, for a page of profiles at once.

@@ -233,7 +233,12 @@ CREATE FUNCTION machine_usage_for_series(
 RETURNS SETOF machine_usage_spans
 LANGUAGE sql STABLE PARALLEL SAFE
 AS $$
-    WITH candidates AS NOT MATERIALIZED (
+    WITH roots AS NOT MATERIALIZED (
+        SELECT root.project_id, root.id FROM agents root
+        WHERE root.org_id = p_org_id AND root.parent_agent_id IS NULL
+          AND root.agent_profile_id = ANY(p_profiles)
+          AND (p_projects IS NULL OR root.project_id = ANY(p_projects))
+    ), candidates AS NOT MATERIALIZED (
         SELECT u.*
         FROM machine_usage_with_pending(p_org_id, p_since, p_until, p_include_hourly) u
         WHERE u.agent_profile_id IS NULL AND u.agent_id IS NOT NULL
@@ -244,13 +249,11 @@ AS $$
     SELECT c.* FROM candidates c
     WHERE p_profiles IS NOT NULL
       AND c.agent_id = ANY(ARRAY(
-          SELECT member.id
-          FROM agents root
+          SELECT id FROM roots WHERE NOT p_subagents
+          UNION ALL
+          SELECT member.id FROM roots root
           JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
-          WHERE root.org_id = p_org_id AND root.parent_agent_id IS NULL
-            AND root.agent_profile_id = ANY(p_profiles)
-            AND (p_projects IS NULL OR root.project_id = ANY(p_projects))
-            AND (p_subagents OR member.id = root.id)
+          WHERE p_subagents
       ))
 $$;
 -- +goose StatementEnd
