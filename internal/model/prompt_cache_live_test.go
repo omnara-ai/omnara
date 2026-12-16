@@ -128,6 +128,7 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 					BaseURL:           adc.BaseURL,
 					EndpointPath:      adc.EndpointPath,
 					ProviderModelSlug: adc.ModelSlug,
+					ModelCapabilities: model.Capabilities{SupportsReasoning: true},
 				}, nil
 			},
 		},
@@ -180,10 +181,14 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 
 func liveConversationPair(t *testing.T, client model.Client) (model.Response, model.Response) {
 	t.Helper()
+	ruleCount := 160
+	if client.APIFormat() == modelprotocol.APIFormatGeminiGenerateContent {
+		ruleCount = 400
+	}
 	bundle := modelcontext.Bundle{
 		SafetyIdentifier: modeltest.LiveSafetyIdentifier,
 		AgentID:          uuid.New(),
-		SystemPrompt:     liveStableSystemPrompt(),
+		SystemPrompt:     liveStableSystemPrompt(ruleCount),
 		Messages: []modelcontext.Message{
 			liveTextMessage(modelprotocol.RoleUser, 10, "Reply with the single word ready."),
 		},
@@ -198,9 +203,14 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	policy := model.RequestPolicy{MaxOutputTokens: 16}
+	if client.APIFormat() == modelprotocol.APIFormatGeminiGenerateContent {
+		policy.MaxOutputTokens = 256
+		policy.ReasoningEffort = "low"
+	}
 	prepared, err := client.Prepare(ctx, model.PrepareInput{
 		Context: bundle,
-		Policy:  model.RequestPolicy{MaxOutputTokens: 16},
+		Policy:  policy,
 	})
 	require.NoError(t, err, "prepare")
 	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
@@ -211,10 +221,10 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 	return response
 }
 
-func liveStableSystemPrompt() string {
+func liveStableSystemPrompt(ruleCount int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Run %s. You are a terse assistant that answers with exactly one word.\n", uuid.NewString())
-	for index := range 160 {
+	for index := range ruleCount {
 		fmt.Fprintf(&b, "Rule %d: keep every answer to a single word and never explain your reasoning.\n", index)
 	}
 	return b.String()
