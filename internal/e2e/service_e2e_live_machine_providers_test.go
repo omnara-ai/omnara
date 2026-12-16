@@ -8,10 +8,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +37,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const liveMachineDaemonVersion = "999.0.0"
+const (
+	liveMachineDaemonVersion = "999.0.0"
+	liveDownloadHeader       = "X-Omnara-Ci-Download"
+)
 
 type liveMachineProvider struct {
 	name         string
@@ -65,9 +70,10 @@ const liveFirewallStartupScript = `code() { curl -q -s -o /dev/null -m 10 -w '%{
 	`> /tmp/omnara-live-startup-proxy`
 
 type liveMachineStack struct {
-	env         *serviceE2EEnvironment
-	worker      serviceProcess
-	maintenance serviceProcess
+	downloadToken string
+	env           *serviceE2EEnvironment
+	worker        serviceProcess
+	maintenance   serviceProcess
 }
 
 func liveMachineProviders() []liveMachineProvider {
@@ -213,12 +219,16 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	t.Cleanup(cancel)
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "live-machines")
-	exposeLiveMachineAPI(t, ctx, env, tunnelURL, tunnelToken)
-	env.startAPI(t, ctx)
+	downloadToken := rand.Text()
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		fmt.Printf("::add-mask::%s\n", downloadToken)
+	}
+	startLiveMachineAPI(t, ctx, env, tunnelURL, tunnelToken, downloadToken)
 	stack := liveMachineStack{
-		env:         env,
-		worker:      env.startWorker(t, ctx, "", serviceWorkerOptions{}),
-		maintenance: env.startMaintenance(t, ctx),
+		downloadToken: downloadToken,
+		env:           env,
+		worker:        env.startWorker(t, ctx, "", serviceWorkerOptions{}),
+		maintenance:   env.startMaintenance(t, ctx),
 	}
 	requireLiveMachineTunnelOnlyServesDaemonRoutes(t, ctx, env)
 	for _, provider := range providers {
@@ -368,15 +378,21 @@ func runLiveMachineProviderJourney(
 	defer model.Close()
 	env.updateServiceE2EProviderBaseURL(t, ctx, project.projectID, "openai-prod", model.URL)
 
-	secret := env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+project.orgID+"/secrets", map[string]any{
-		"owner":    map[string]any{"kind": "org"},
-		"name":     seed + "-credential",
-		"material": map[string]any{"kind": "generic", "value": credential},
-	}, "", project.adminToken, http.StatusCreated)
+	createSecret := func(name, value string) string {
+		secret := env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+project.orgID+"/secrets", map[string]any{
+			"owner":    map[string]any{"kind": "org"},
+			"name":     seed + "-" + name,
+			"material": map[string]any{"kind": "generic", "value": value},
+		}, "", project.adminToken, http.StatusCreated)
+		return testutil.RequireType[string](t, secret["id"])
+	}
 	poolName := seed + "-pool"
 	pool["name"] = poolName
 	pool["provider"] = cmp.Or(provider.provider, provider.name)
-	pool["provider_auth_secret_id"] = testutil.RequireType[string](t, secret["id"])
+	pool["provider_auth_secret_id"] = createSecret("credential", credential)
+	pool["default_machine_secret_env"] = map[string]string{
+		"CI_DOWNLOAD_TOKEN": createSecret("download", stack.downloadToken),
+	}
 	pool["max_total_machines"] = 1
 	created := env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+project.orgID+"/machine-pools",
 		pool, "", project.adminToken, http.StatusCreated)
@@ -491,6 +507,11 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 		headers      map[string]string
 		want         int
 	}{
+		{http.MethodGet, "/omnarad-releases/linux-amd64.txt", nil, http.StatusForbidden},
+		{http.MethodHead, "/omnarad-releases/omnarad-linux-amd64", nil, http.StatusForbidden},
+		{http.MethodHead, "/omnarad-releases/omnarad-linux-arm64", map[string]string{
+			liveDownloadHeader: "invalid",
+		}, http.StatusForbidden},
 		{http.MethodGet, "/api/v1" + secrets, admin, http.StatusNotFound},
 		{http.MethodGet, "/api/v1" + secrets, map[string]string{
 			"Cookie": httpauth.BrowserSessionHostCookieName + "=" + project.adminSession,
@@ -513,15 +534,15 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 	}
 }
 
-func exposeLiveMachineAPI(
-	t *testing.T, ctx context.Context, env *serviceE2EEnvironment, tunnelURL, tunnelToken string,
+func startLiveMachineAPI(
+	t *testing.T, ctx context.Context, env *serviceE2EEnvironment, tunnelURL, tunnelToken, downloadToken string,
 ) {
 	t.Helper()
 	cloudflared, err := exec.LookPath("cloudflared")
 	require.NoError(t, err, "cloudflared is required so sandboxes can reach the local API")
 	var publicURL atomic.Value
 	publicURL.Store(tunnelURL)
-	mux := http.NewServeMux()
+	releases := http.NewServeMux()
 	for _, arch := range []string{"amd64", "arm64"} {
 		binary := filepath.Join(env.root, "omnarad-linux-"+arch)
 		build := exec.CommandContext(ctx, goBin(env.repoRoot), "build", "-ldflags",
@@ -533,19 +554,26 @@ func exposeLiveMachineAPI(
 		daemon, err := os.ReadFile(binary)
 		require.NoError(t, err)
 		digest := sha256.Sum256(daemon)
-		mux.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
+		releases.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%x\n",
 				liveMachineDaemonVersion, publicURL.Load(), arch, digest)
 		})
-		mux.HandleFunc("GET /omnarad-releases/omnarad-linux-"+arch, func(w http.ResponseWriter, r *http.Request) {
+		releases.HandleFunc("GET /omnarad-releases/omnarad-linux-"+arch, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, binary)
 		})
 	}
 	apiURL, err := url.Parse(env.apiURL)
 	require.NoError(t, err)
-	proxy := httputil.NewSingleHostReverseProxy(apiURL)
-	mux.Handle("/api/v1/daemon/", proxy)
-	mux.Handle("GET /install/omnarad.sh", proxy)
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/daemon/", httputil.NewSingleHostReverseProxy(apiURL))
+	mux.HandleFunc("/omnarad-releases/", func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get(liveDownloadHeader)
+		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(downloadToken)) != 1 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		releases.ServeHTTP(w, r)
+	})
 	runID := rand.Text()
 	front := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
@@ -582,13 +610,14 @@ func exposeLiveMachineAPI(
 		if err != nil {
 			return false, err.Error()
 		}
+		request.Header.Set(liveDownloadHeader, downloadToken)
 		response, err := liveMachineTunnelClient.Do(request)
 		if err != nil {
 			return false, err.Error()
 		}
 		_ = response.Body.Close()
 		if tunnelToken != "" && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusFound) {
-			t.Fatalf("tunnel blocked the manifest (HTTP %d). Test machines must be able to download it without a login",
+			t.Fatalf("tunnel blocked the authenticated manifest request (HTTP %d), check the CI route and Access policy",
 				response.StatusCode)
 		}
 		return response.StatusCode == http.StatusOK && response.Header.Get("X-Omnara-Test-Run") == runID,
@@ -605,6 +634,44 @@ func exposeLiveMachineAPI(
 	t.Setenv("OMNARA_PUBLIC_URL", tunnelURL)
 	t.Setenv("OMNARA_PUBLIC_API_URL", tunnelURL+"/api/v1")
 	t.Setenv("OMNARA_DAEMON_RELEASE_URL", tunnelURL+"/omnarad-releases")
+	env.startAPI(t, ctx)
+	mux.Handle("GET /install/omnarad.sh", liveMachineInstaller(t, ctx, env))
+}
+
+// Adapt only the copy served to test machines. The public script reads the
+// run credential from the machine's secret environment at install time.
+func liveMachineInstaller(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) http.Handler {
+	t.Helper()
+	req, err := env.newAPIRequest(ctx, http.MethodGet, "/install/omnarad.sh", nil)
+	require.NoError(t, err)
+	resp, err := liveMachineTunnelClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	// run_public clears the environment before exec. Use the installer's
+	// private staging directory to keep the token out of curl's arguments.
+	const hook = `run_public() {`
+	const auth = `
+  if [ "$1" = curl ]; then
+    case "$download_url" in
+      "$default_release_url/linux-$platform_arch.txt"|"$default_release_url/omnarad-linux-$platform_arch") ;;
+      *) die "unexpected CI download URL" ;;
+    esac
+    printf '` + liveDownloadHeader + `: %s\n' "${CI_DOWNLOAD_TOKEN:?}" > "$staging_dir/ci-header"
+    set -- "$@" --header "@$staging_dir/ci-header" --max-redirs 0
+  fi
+`
+	before, after, ok := strings.Cut(string(body), hook)
+	require.True(t, ok, "installer no longer defines run_public")
+	script := before + hook + auth + after
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = io.WriteString(w, script)
+	})
 }
 
 func startQuickTunnel(t *testing.T, ctx context.Context, cloudflared, localURL string) string {
