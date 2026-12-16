@@ -336,6 +336,24 @@ func TestModelProviderGeminiGenerateContentDefaults(t *testing.T) {
 		GeminiGenerateContentReasoningEfforts,
 		acceptedReasoningEfforts(modelprotocol.APIFormatGeminiGenerateContent, nil),
 	)
+	require.NoError(
+		t,
+		validateModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent, "/models"),
+	)
+	require.NoError(
+		t,
+		validateModelProviderEndpointPath(
+			modelprotocol.APIFormatGeminiGenerateContent,
+			"/models/{model}:generateContent",
+		),
+	)
+	require.Error(
+		t,
+		validateModelProviderEndpointPath(
+			modelprotocol.APIFormatGeminiGenerateContent,
+			"/models/gemini-2.5-flash:generateContent",
+		),
+	)
 }
 
 func TestBedrockProviderVariantSupportsAllAPIFormats(t *testing.T) {

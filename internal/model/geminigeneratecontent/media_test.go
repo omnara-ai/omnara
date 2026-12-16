@@ -107,17 +107,34 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	require.NotContains(t, string(preparedNoAudio.Body), audioB64)
 
 	// Gemini 2.5 does not support multimodal functionResponse.parts, so tool-result images
-	// fall back to text artifact refs and stay aligned with ProjectRenderedMedia.
+	// are emitted as sibling inlineData parts in the user turn after functionResponse.
 	gemini25Client := client
 	gemini25Client.ProviderModelSlug = "gemini-2.5-flash"
 	prepared25, err := gemini25Client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
 	require.NoError(t, err)
-	require.NotContains(t, string(prepared25.Body), imgB64)
+	require.Contains(t, string(prepared25.Body), imgB64)
 	require.Contains(t, string(prepared25.Body), pdfB64)
 	require.Contains(t, string(prepared25.Body), audioB64)
-	require.Len(t, prepared25.RenderedMedia, 3)
+	require.Len(t, prepared25.RenderedMedia, 4)
+	var body25 struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				FunctionResponse *struct {
+					Parts []json.RawMessage `json:"parts"`
+				} `json:"functionResponse"`
+				InlineData *inlineBlob `json:"inlineData"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+	require.NoError(t, json.Unmarshal(prepared25.Body, &body25))
+	require.Len(t, body25.Contents, 3)
+	require.NotNil(t, body25.Contents[2].Parts[0].FunctionResponse)
+	require.Empty(t, body25.Contents[2].Parts[0].FunctionResponse.Parts)
+	require.NotNil(t, body25.Contents[2].Parts[2].InlineData)
+	require.Equal(t, imgB64, body25.Contents[2].Parts[2].InlineData.Data)
 
-	// Unsupported image/audio MIME types (image/gif, audio/mp4) are not inlined.
+	// Unsupported image MIME types (image/gif) are not inlined, while audio/mp4 (.m4a) is mapped to audio/m4a.
 	const (
 		gifID = "019b18be-0000-7000-8000-00000000f005"
 		m4aID = "019b18be-0000-7000-8000-00000000f006"
@@ -151,9 +168,10 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	preparedMime, err := client.Prepare(context.Background(), model.PrepareInput{Context: mimeBundle})
 	require.NoError(t, err)
 	require.NotContains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("GIF89a")))
-	require.NotContains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("ftypM4A ")))
+	require.Contains(t, string(preparedMime.Body), `"mimeType":"audio/m4a"`)
+	require.Contains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("ftypM4A ")))
 	require.Contains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("OggSdata")))
-	require.Len(t, preparedMime.RenderedMedia, 1)
+	require.Len(t, preparedMime.RenderedMedia, 2)
 }
 
 func TestPrepareWithinRequestBodyLimitEvictsHistoricalMedia(t *testing.T) {

@@ -156,10 +156,26 @@ func TestBuildRequestThinkingConfigByGeneration(t *testing.T) {
 			supportsReason: true,
 		},
 		{
+			name:           "gemini 3.0 pro medium clamps to HIGH",
+			slug:           "gemini-3-pro-preview",
+			effort:         "medium",
+			wantLevel:      "HIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
 			name:           "gemini 3 xhigh clamps to HIGH",
 			slug:           "gemini-3.5-flash",
 			effort:         "xhigh",
 			wantLevel:      "HIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemini 3.8 flash minimal clamps to LOW",
+			slug:           "gemini-3.8-flash",
+			effort:         "minimal",
+			wantLevel:      "LOW",
 			wantInclude:    true,
 			supportsReason: true,
 		},
@@ -176,6 +192,22 @@ func TestBuildRequestThinkingConfigByGeneration(t *testing.T) {
 			slug:           "gemini-4-carbon",
 			effort:         "max",
 			wantLevel:      "HIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemini 4 carbon minimal clamps to LOW",
+			slug:           "gemini-4-carbon",
+			effort:         "minimal",
+			wantLevel:      "LOW",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemini 4 hydrogen minimal clamps to LOW",
+			slug:           "gemini-4-hydrogen",
+			effort:         "minimal",
+			wantLevel:      "LOW",
 			wantInclude:    true,
 			supportsReason: true,
 		},
@@ -331,11 +363,11 @@ func TestBuildRequestReplaysThoughtSignatureAndFunctionCallID(t *testing.T) {
 	parallelBundle.ToolResults = append(
 		append([]modelcontext.ToolResultRef(nil), bundle.ToolResults...),
 		modelcontext.ToolResultRef{
-		ToolCallID: "tc_2", ModelCallContextID: "ctx_1", ProviderCallID: "fc_2",
-		Name: "get_weather", Input: json.RawMessage(`{"city":"Osaka"}`),
-		Outcome: executionstore.ToolResultOutcomeSucceeded, SourceEventSequence: 2, ResultEventSequence: 3,
-		ContentParts: json.RawMessage(`[{"type":"text","text":"Cloudy 19C"}]`),
-	})
+			ToolCallID: "tc_2", ModelCallContextID: "ctx_1", ProviderCallID: "fc_2",
+			Name: "get_weather", Input: json.RawMessage(`{"city":"Osaka"}`),
+			Outcome: executionstore.ToolResultOutcomeSucceeded, SourceEventSequence: 2, ResultEventSequence: 3,
+			ContentParts: json.RawMessage(`[{"type":"text","text":"Cloudy 19C"}]`),
+		})
 	parallelPrepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: parallelBundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 1024, ProviderReplayCutoffEventSequence: 2},
@@ -453,6 +485,8 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 		{name: "snake_case max_output_tokens", options: `{"generationConfig":{"max_output_tokens":50}}`},
 		{name: "snake_case thinking_config", options: `{"generationConfig":{"thinking_config":{"thinkingBudget":1024}}}`},
 		{name: "snake_case thinking_budget", options: `{"generationConfig":{"thinkingConfig":{"thinking_budget":1024}}}`},
+		{name: "responseModalities", options: `{"generationConfig":{"responseModalities":["IMAGE"]}}`},
+		{name: "snake_case response_modalities", options: `{"generationConfig":{"response_modalities":["IMAGE"]}}`},
 		{name: "candidateCount > 1", options: `{"generationConfig":{"candidateCount":2}}`},
 		{name: "unknown reasoning effort", effort: "turbo"},
 	} {
@@ -472,12 +506,29 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 		})
 	}
 
+	// generationConfig.maxOutputTokens is stripped when policy.MaxOutputTokens == 0.
+	maxOutClient := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-3.5-flash",
+		APIVariantOptions: json.RawMessage(`{"generationConfig":{"maxOutputTokens":999,"temperature":0.1}}`),
+	}
+	preparedNoMax, err := maxOutClient.Prepare(context.Background(), model.PrepareInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 0},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(preparedNoMax.Body), "maxOutputTokens")
+	require.Contains(t, string(preparedNoMax.Body), `"temperature":0.1`)
+
 	// Explicit SupportsReasoning=false strips pre-configured thinkingConfig.
 	stripClient := Client{
 		EndpointPath:      "/models",
 		ProviderModelSlug: "gemini-2.5-flash",
-		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
-		APIVariantOptions: json.RawMessage(`{"generationConfig":{"thinkingConfig":{"thinkingBudget":2048}}}`),
+		ModelCapabilities: model.Capabilities{
+			ContextWindowTokens: 1_048_576,
+			SupportsReasoning:   true,
+		},
+		APIVariantOptions: json.RawMessage(`{"generationConfig":{"thinkingConfig":{"thinkingBudget":24576}}}`),
 	}
 	prepared, err := stripClient.Prepare(context.Background(), model.PrepareInput{
 		Context: userBundle,
@@ -486,10 +537,90 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.NoError(t, err)
 	require.NotContains(t, string(prepared.Body), "thinkingConfig")
 
-	// OutputTokenLimits enforces manual thinkingBudget + 1.
+	// OutputTokenLimits enforces manual thinkingBudget + 1 on Gemini 2.5 without DefaultReasoningEffort,
+	// and WithoutManualThinking strips it so compaction summaries with smaller budgets succeed.
 	limits, err := stripClient.OutputTokenLimits()
 	require.NoError(t, err)
-	require.Equal(t, 2049, limits.Minimum)
+	require.Equal(t, 24577, limits.Minimum)
+
+	_, err = model.PrepareForSend(context.Background(), stripClient, model.PrepareForSendInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 16384},
+	})
+	require.Error(t, err)
+
+	withoutManual, err := stripClient.WithoutManualThinking()
+	require.NoError(t, err)
+	limitsAfter, err := model.OutputTokenLimitsForClient(withoutManual, "gemini")
+	require.NoError(t, err)
+	require.Equal(t, 0, limitsAfter.Minimum)
+	preparedCompact, err := model.PrepareForSend(context.Background(), withoutManual, model.PrepareForSendInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 16384},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(preparedCompact.Body), "thinkingBudget")
+
+	// Non-2.5 models or models with DefaultReasoningEffort ignore shadowed thinkingBudget in OutputTokenLimits.
+	gemini3Shadow := stripClient
+	gemini3Shadow.ProviderModelSlug = "gemini-3.5-flash"
+	limits3, err := gemini3Shadow.OutputTokenLimits()
+	require.NoError(t, err)
+	require.Equal(t, 0, limits3.Minimum)
+
+	effortShadow := stripClient
+	effortShadow.ModelCapabilities.DefaultReasoningEffort = "low"
+	limitsEffort, err := effortShadow.OutputTokenLimits()
+	require.NoError(t, err)
+	require.Equal(t, 0, limitsEffort.Minimum)
+
+	// tool_search serializes deferred schemas as a JSON string under response.output so
+	// nested {"$ref": "..."} JSON Schema pointers do not trigger Gemini media-reference errors.
+	searchResultJSON := `{"pattern":"node","tool_names":["inspect_node"],` +
+		`"tools":[{"name":"inspect_node"}],"total_deferred_tools":1}`
+	searchParts := json.RawMessage(`[{"type":"structured_data","value":` + searchResultJSON + `}]`)
+	refBundle := modelcontext.Bundle{
+		Messages: []modelcontext.Message{
+			{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"find node tool"}]`)},
+			{
+				Role: modelprotocol.RoleAssistant, Sequence: 2, ModelCallContextID: "ctx_ref",
+				Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"tc_search"}]`),
+			},
+		},
+		ToolSpecs: []modelcontext.ToolSpec{
+			{Name: toolcatalog.ToolNameToolSearch, Type: toolcatalog.ToolTypeBuiltIn},
+			{
+				Name:        "inspect_node",
+				Deferred:    true,
+				Description: "Inspect recursive node",
+				InputSchema: json.RawMessage(`{"type":"object","$defs":{"Node":{"type":"object"}},"properties":{"root":{"$ref":"#/$defs/Node"}}}`),
+			},
+		},
+		ToolResults: []modelcontext.ToolResultRef{{
+			ToolCallID: "tc_search", ModelCallContextID: "ctx_ref", ProviderCallID: "call_search",
+			Name: toolcatalog.ToolNameToolSearch, Type: toolcatalog.ToolTypeBuiltIn,
+			Input: json.RawMessage(`{"pattern":"node"}`), Outcome: executionstore.ToolResultOutcomeSucceeded,
+			SourceEventSequence: 2, ResultEventSequence: 3, ContentParts: searchParts,
+		}},
+	}
+	refPrepared, err := maxOutClient.Prepare(context.Background(), model.PrepareInput{Context: refBundle})
+	require.NoError(t, err)
+	var refBody struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				FunctionResponse *struct {
+					Response map[string]any `json:"response"`
+				} `json:"functionResponse"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+	require.NoError(t, json.Unmarshal(refPrepared.Body, &refBody))
+	fnResp := refBody.Contents[2].Parts[0].FunctionResponse
+	require.NotNil(t, fnResp)
+	outputStr, ok := fnResp.Response["output"].(string)
+	require.True(t, ok, "tool_search response.output must be a JSON string, got %T", fnResp.Response["output"])
+	require.Contains(t, outputStr, `"$ref":"#/$defs/Node"`)
 }
 
 func TestBuildRequestPreservesPrefixAcrossAdjacentUserMessages(t *testing.T) {

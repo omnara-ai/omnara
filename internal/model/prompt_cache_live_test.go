@@ -16,6 +16,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/route"
@@ -114,6 +115,17 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 				}
 			},
 		},
+		{
+			name: "gemini", keyEnv: "GEMINI_API_KEY",
+			client: func(apiKey string) model.Client {
+				return geminigeneratecontent.Client{
+					Auth:              route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
+					BaseURL:           os.Getenv("GEMINI_BASE_URL"),
+					EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
+					ProviderModelSlug: modeltest.LiveGeminiProviderModelSlug,
+				}
+			},
+		},
 	}
 }
 
@@ -177,7 +189,9 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 		Policy:  model.RequestPolicy{MaxOutputTokens: 16},
 	})
 	require.NoError(t, err, "prepare")
-	modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+		modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	}
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
 	require.NoError(t, err, "respond")
 	return response

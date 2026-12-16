@@ -145,17 +145,43 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason)
 	require.Equal(t, "long decode", resp.Text())
 
-	// MALFORMED_FUNCTION_CALL returns a classified transient ProviderError (not StopReasonError).
+	// MALFORMED_FUNCTION_CALL and MALFORMED_RESPONSE return classified transient ProviderErrors.
+	for _, reason := range []string{"MALFORMED_FUNCTION_CALL", "MALFORMED_RESPONSE"} {
+		_, err = p.ParseResponse(context.Background(), route.Response{
+			StatusCode: http.StatusOK,
+			Body: []byte(
+				`{"candidates":[{"finishReason":"` + reason + `","finishMessage":"bad response"}]}`,
+			),
+		})
+		classified, ok = model.ClassifyError(err)
+		require.True(t, ok)
+		require.Equal(t, model.ErrorKindTransient, classified.Kind)
+		require.Equal(t, reason, classified.Code)
+	}
+
+	// LANGUAGE and ESCALATION map to StopReasonContentFilter.
+	for _, reason := range []string{"LANGUAGE", "ESCALATION"} {
+		resp, err = p.ParseResponse(context.Background(), route.Response{
+			StatusCode: http.StatusOK,
+			Body: []byte(
+				`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"` + reason + `"}]}`,
+			),
+		})
+		require.NoError(t, err)
+		require.Equal(t, model.StopReasonContentFilter, resp.StopReason)
+	}
+
+	// Image-only non-text output without text or tool calls returns unsupported_output_modality.
 	_, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(
-			`{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL","finishMessage":"bad call"}]}`,
+			`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0="}}]},"finishReason":"STOP"}]}`,
 		),
 	})
 	classified, ok = model.ClassifyError(err)
 	require.True(t, ok)
-	require.Equal(t, model.ErrorKindTransient, classified.Kind)
-	require.Equal(t, "MALFORMED_FUNCTION_CALL", classified.Code)
+	require.Equal(t, model.ErrorKindInvalidRequest, classified.Kind)
+	require.Equal(t, "unsupported_output_modality", classified.Code)
 
 	// promptFeedback block with a partial candidate and empty finishReason still maps to content filter.
 	resp, err = p.ParseResponse(context.Background(), route.Response{
@@ -226,6 +252,7 @@ func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.
 			"usageMetadata": {
 				"promptTokenCount": 100,
 				"totalTokenCount": 140,
+				"serviceTier": "PRIORITY",
 				"promptTokensDetails": [{"modality": "AUDIO", "tokenCount": 60}, {"modality": "TEXT", "tokenCount": 40}],
 				"cacheTokensDetails": [{"modality": "AUDIO", "tokenCount": 10}]
 			}
@@ -233,6 +260,7 @@ func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.
 	})
 	require.NoError(t, err)
 	require.True(t, resp.Usage.Incomplete)
+	require.Equal(t, "priority", resp.ProviderMetadata.Gemini.ServiceTier)
 	require.Equal(t, 60, resp.ProviderMetadata.Gemini.InputAudioTokens)
 	require.Equal(t, 10, resp.ProviderMetadata.Gemini.CachedAudioTokens)
 

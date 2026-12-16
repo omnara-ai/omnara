@@ -3,6 +3,7 @@ package geminigeneratecontent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -195,4 +196,34 @@ func TestConsumeStreamRejectsIncompleteAndInStreamErrors(t *testing.T) {
 	classified, ok := model.ClassifyError(err)
 	require.True(t, ok)
 	require.Equal(t, model.ErrorKindRateLimit, classified.Kind)
+
+	// Unclean transport EOF after a complete terminal chunk with usage preserves the completed response.
+	completed := `data: {"responseId":"g_eof","candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},` +
+		`"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}` +
+		"\n\n"
+	eofReader := &failingTailReader{
+		data: []byte(completed),
+		err:  io.ErrUnexpectedEOF,
+	}
+	resp, err := p.ConsumeStream(context.Background(), eofReader, http.StatusOK, http.Header{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "done", resp.Text())
+	require.Equal(t, model.StopReasonEndTurn, resp.StopReason)
+	require.False(t, resp.Usage.Incomplete)
+	require.Equal(t, 10, resp.Usage.InputTokens.Count)
+	require.Equal(t, 2, resp.Usage.OutputTokens.Count)
+}
+
+type failingTailReader struct {
+	data []byte
+	err  error
+}
+
+func (r *failingTailReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	return 0, r.err
 }

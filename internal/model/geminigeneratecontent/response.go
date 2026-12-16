@@ -70,7 +70,7 @@ func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string
 			RequestID:  model.RequestIDFromHeader(resp.Header),
 			RetryAfter: model.RetryAfterFromHeader(resp.Header),
 		}
-	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS":
+	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MALFORMED_RESPONSE":
 		message := strings.TrimSpace(cand.FinishMessage)
 		if message == "" {
 			message = fmt.Sprintf("gemini generateContent stopped with %s", finishReason)
@@ -110,6 +110,7 @@ func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string
 
 	replayParts := make([]json.RawMessage, 0, len(rawParts))
 	hasToolCall := false
+	hasUnsupportedOutputPart := false
 	toolIndex := 0
 	fallbackResponseID := strings.TrimSpace(decoded.ResponseID)
 	for index, rawPart := range rawParts {
@@ -159,7 +160,12 @@ func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string
 			if *part.Text != "" {
 				appendResponseTextPart(&out.Content, model.ResponsePartTypeText, *part.Text)
 			}
+		case part.ThoughtSignature != "" && !hasUnsupportedOutputField(rawPart):
+			replayParts = append(replayParts, rawPart)
 		default:
+			if hasUnsupportedOutputField(rawPart) {
+				hasUnsupportedOutputPart = true
+			}
 			replayParts = append(replayParts, rawPart)
 		}
 	}
@@ -172,6 +178,17 @@ func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string
 		filteredContent = append(filteredContent, part)
 	}
 	out.Content = filteredContent
+	if len(out.Content) == 0 && hasUnsupportedOutputPart {
+		return out, model.ProviderError{
+			Kind:       model.ErrorKindInvalidRequest,
+			Source:     p.errorSource(),
+			StatusCode: resp.StatusCode,
+			Code:       "unsupported_output_modality",
+			Message:    "gemini generateContent returned unsupported non-text output without text or tool calls",
+			RequestID:  model.RequestIDFromHeader(resp.Header),
+			RetryAfter: model.RetryAfterFromHeader(resp.Header),
+		}
+	}
 
 	if len(replayParts) > 0 {
 		batch, err := json.Marshal(replayParts)
@@ -261,6 +278,19 @@ func geminiResponseEvidence(decoded generateContentResponse) model.Response {
 	}
 }
 
+func hasUnsupportedOutputField(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
+		if _, ok := fields[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func providerMetadataFromUsage(meta *usageMetadata) modelenvelope.ProviderMetadata {
 	if meta == nil {
 		return modelenvelope.ProviderMetadata{}
@@ -276,15 +306,26 @@ func providerMetadataFromUsage(meta *usageMetadata) modelenvelope.ProviderMetada
 			cachedAudio += detail.TokenCount
 		}
 	}
-	if inputAudio == 0 && cachedAudio == 0 {
+	serviceTier := normalizeGeminiServiceTier(meta.ServiceTier)
+	if inputAudio == 0 && cachedAudio == 0 && serviceTier == "" {
 		return modelenvelope.ProviderMetadata{}
 	}
 	return modelenvelope.ProviderMetadata{
 		Gemini: modelenvelope.GeminiMetadata{
+			ServiceTier:       serviceTier,
 			InputAudioTokens:  inputAudio,
 			CachedAudioTokens: cachedAudio,
 		},
 	}
+}
+
+func normalizeGeminiServiceTier(value string) string {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	normalized = strings.TrimPrefix(normalized, "service_tier_")
+	if normalized == "" || normalized == "unspecified" {
+		return ""
+	}
+	return normalized
 }
 
 type generateContentResponse struct {
@@ -340,6 +381,7 @@ type usageMetadata struct {
 	TotalTokenCount         modelenvelope.ReportedCount `json:"totalTokenCount,omitzero"`
 	PromptTokensDetails     []modalityTokenCount        `json:"promptTokensDetails,omitempty"`
 	CacheTokensDetails      []modalityTokenCount        `json:"cacheTokensDetails,omitempty"`
+	ServiceTier             string                      `json:"serviceTier,omitempty"`
 }
 
 func mapFinishReason(reason string) modelenvelope.StopReason {
@@ -349,6 +391,7 @@ func mapFinishReason(reason string) modelenvelope.StopReason {
 	case "MAX_TOKENS", "CONTINUATION":
 		return modelenvelope.StopReasonMaxTokens
 	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+		"LANGUAGE", "ESCALATION",
 		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
 		return modelenvelope.StopReasonContentFilter
 	default:

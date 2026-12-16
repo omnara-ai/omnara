@@ -15,6 +15,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/providererrors"
@@ -92,9 +93,21 @@ func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
 			}
 		}
 	}
+	gemini := func(slug string) func(apiKey string) model.Client {
+		return func(apiKey string) model.Client {
+			return geminigeneratecontent.Client{
+				ModelProviderConfigID: liveDeferredToolsProviderConfigID,
+				Auth:                  route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
+				BaseURL:               os.Getenv("GEMINI_BASE_URL"),
+				EndpointPath:          modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
+				ProviderModelSlug:     slug,
+			}
+		}
+	}
 	return []liveDeferredToolsRoute{
 		{name: "anthropic opus", keyEnv: "ANTHROPIC_API_KEY", client: anthropic("claude-opus-5")},
 		{name: "anthropic sonnet", keyEnv: "ANTHROPIC_API_KEY", client: anthropic(modeltest.LiveAnthropicProviderModelSlug)},
+		{name: "gemini", keyEnv: "GEMINI_API_KEY", client: gemini(modeltest.LiveGeminiProviderModelSlug)},
 		{name: "openai responses", keyEnv: "OPENAI_API_KEY", client: openAIResponses(modeltest.LiveOpenAIProviderModelSlug)},
 		{name: "openai responses gpt-5.4", keyEnv: "OPENAI_API_KEY", client: openAIResponses("gpt-5.4")},
 		{
@@ -204,7 +217,9 @@ func liveDeferredRespond(t *testing.T, client model.Client, bundle modelcontext.
 	if err != nil {
 		return model.Response{}, err
 	}
-	modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+		modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	}
 	return client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
 }
 
