@@ -352,6 +352,7 @@ func TestFirstMachineUsageAt(t *testing.T) {
 		first([]uuid.UUID{other}, profiles, true, until, time.Time{})
 		first(nil, profiles, true, until, childHour)
 		first([]uuid.UUID{testProjectID}, profiles, false, until, parentHour)
+		first(nil, profiles, false, parentHour, time.Time{})
 		first(nil, profiles, true, childHour, time.Time{})
 	}
 	check()
@@ -714,11 +715,15 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 	plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,NULL,false", org, until, emptyProjects), 0, 0, 0, 1)
 	plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],true",
 		org, until, projects, uuid.New()), 0, 0, 0, 1)
-	plan("SumMachineUsageByPool", fmt.Sprintf("%s,NULL,NULL,'%s',NULL,NULL,'%s',true,NULL", org, testProjectID,
-		profile), 2*24, 2, familyMachines, 1)
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+	modes := []string{"force_custom_plan", "force_generic_plan"}
+	for _, mode := range modes {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
+		plan("SumMachineUsageByPool", fmt.Sprintf("%s,NULL,NULL,%s,ARRAY['%s']::uuid[],true,NULL,NULL",
+			org, projects, profile), 2*24, 2, familyMachines, 1)
+		poolRootReads := plan("SumMachineUsageByPool", fmt.Sprintf("%s,NULL,NULL,%s,ARRAY['%s']::uuid[],false,NULL,NULL",
+			org, projects, profile), 24, 1, familyMachines, 1)
+		require.LessOrEqual(t, poolRootReads, 1, "%s: root-only pool reports should skip the member join", mode)
 		plan("SumMachineUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 2,
 			familyMachines, 1)
 		profileReads := plan("SumMachineUsageByAgentProfile", fmt.Sprintf("%s,NULL,%s,ARRAY['%s']::uuid[]",
@@ -729,6 +734,9 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 				1, queuedMachines, orgMachines, 1)
 			plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],true", org, until, scope, profile),
 				1, 2, familyMachines, 1)
+			rootReads := plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],false",
+				org, until, scope, profile), 2, 1, familyMachines, 2)
+			require.LessOrEqual(t, rootReads, 2, "%s: one root lookup each for hourly and unmerged usage", mode)
 			poolReads := plan("SumMachineUsageByBucket", fmt.Sprintf(
 				"%s,%s,%s,%s,NULL,false,'machine_pool',ARRAY[%s,date_trunc('hour', now(), 'UTC')]",
 				org, lastHours, until, scope, lastHours), 2*2002, queuedMachines, orgMachines, 1)
@@ -743,6 +751,20 @@ SELECT (SELECT count(*) FROM machines WHERE org_id = $1),
 		require.Zero(t, emptyReads, "%s: an empty profile should skip unrelated agents", mode)
 		plan("SumMachineUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,'profile',ARRAY[%s]",
 			org, lastDay, until, projects, uuid.New(), lastDay), 0, 0, 0, 2)
+	}
+
+	_, err = tx.Exec(ctx, `
+INSERT INTO hourly_machine_usage(org_id, project_id, agent_profile_id, agent_id, machine_pool_id, hour, active_ms,
+                                 asleep_ms)
+VALUES ($1, $2, NULL, $3, $4, date_trunc('hour', now(), 'UTC') - interval '24 hours', 1000, 0),
+       ($1, $2, $5, NULL, NULL, date_trunc('hour', now(), 'UTC') - interval '24 hours', 1000, 0)`,
+		fixture.OrgID, testProjectID, child, fixture.PoolID, profile)
+	require.NoError(t, err)
+	for _, mode := range modes {
+		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
+		require.NoError(t, err)
+		plan("FirstMachineUsageAt", fmt.Sprintf("%s,%s,%s,ARRAY['%s']::uuid[],false", org, until, projects, profile),
+			2, 1, familyMachines, 3)
 	}
 }
 

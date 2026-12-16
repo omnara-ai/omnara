@@ -47,7 +47,20 @@ FROM (
     ) first_project
     WHERE $4::uuid[] IS NULL
     UNION ALL
-    SELECT first_profile.hour
+    SELECT CASE WHEN $5::boolean OR EXISTS (
+        SELECT 1 FROM hourly_machine_usage h
+        WHERE h.org_id = $1::uuid AND h.project_id = profile.project_id
+          AND h.agent_profile_id IS NULL AND h.agent_id = ANY(roots.ids) AND h.hour = first_profile.hour
+    ) THEN first_profile.hour ELSE (
+        SELECT min(first_root.hour)
+        FROM unnest(roots.ids) AS root(id)
+        CROSS JOIN LATERAL (
+            SELECT h.hour FROM hourly_machine_usage h
+            WHERE h.org_id = $1::uuid AND h.project_id = profile.project_id
+              AND h.agent_profile_id IS NULL AND h.agent_id = root.id AND h.hour < $2::timestamptz
+            ORDER BY h.agent_profile_id, h.hour LIMIT 1
+        ) first_root
+    ) END AS hour
     FROM agent_profiles profile
     CROSS JOIN LATERAL (
         SELECT h.hour FROM hourly_machine_usage h
@@ -55,21 +68,26 @@ FROM (
           AND h.agent_profile_id = profile.id AND h.agent_id IS NULL AND h.hour < $2::timestamptz
         ORDER BY h.agent_id, h.hour LIMIT 1
     ) first_profile
-    WHERE $5::boolean
-      AND profile.id = ANY($4::uuid[])
+    CROSS JOIN LATERAL (
+        SELECT array_agg(root.id) AS ids
+        FROM agents root
+        WHERE NOT $5::boolean
+          AND root.org_id = $1::uuid AND root.project_id = profile.project_id
+          AND root.parent_agent_id IS NULL AND root.agent_profile_id = profile.id
+    ) roots
+    WHERE profile.id = ANY($4::uuid[])
       AND ($3::uuid[] IS NULL OR profile.project_id = ANY($3::uuid[]))
     UNION ALL
     SELECT min(usage.started_at)
     FROM machine_usage_for_series(
         $1::uuid, NULL::timestamptz, $2::timestamptz,
         $3::uuid[], $4::uuid[], $5::boolean,
-        p_include_hourly => $4::uuid[] IS NOT NULL
-                            AND NOT $5::boolean
+        p_include_hourly => false
     ) usage
-    HAVING min(usage.started_at) IS NOT NULL
+    ORDER BY started_at
+    LIMIT 1
 ) first_use
-ORDER BY first_use.started_at
-LIMIT 1
+WHERE first_use.started_at IS NOT NULL
 `
 
 type FirstMachineUsageAtParams struct {
@@ -410,34 +428,13 @@ SELECT pool.id AS machine_pool_id,
        pool.name AS machine_pool_name,
        sum(usage.active_ms)::bigint AS active_ms,
        sum(usage.asleep_ms)::bigint AS asleep_ms
-FROM machine_usage_with_pending(
-  $1::uuid, $2::timestamptz, $3::timestamptz
+FROM machine_usage_for_series(
+  $1::uuid, $2::timestamptz, $3::timestamptz,
+  $4::uuid[], $5::uuid[], $6::boolean
 ) usage
 JOIN machine_pools pool ON pool.org_id = usage.org_id AND pool.id = usage.machine_pool_id
-WHERE usage.agent_profile_id IS NULL
-  AND usage.agent_id IS NOT NULL
-  AND ($4::uuid IS NULL OR usage.project_id = $4::uuid)
-  AND (
-    $5::uuid[] IS NULL
-    OR usage.project_id = ANY($5::uuid[])
-  )
-  AND (
-    $6::uuid[] IS NULL
-    OR usage.project_id <> ALL($6::uuid[])
-  )
-  AND (
-    $7::uuid IS NULL
-    OR usage.agent_id = ANY(ARRAY(
-      SELECT member.id
-      FROM agents root
-      JOIN agents member ON member.project_id = root.project_id AND member.root_agent_id = root.id
-      WHERE root.project_id = $4::uuid
-        AND root.agent_profile_id = $7::uuid
-        AND root.parent_agent_id IS NULL
-        AND ($8::boolean OR member.id = root.id)
-    ))
-  )
-  AND ($9::uuid[] IS NULL OR usage.agent_id = ANY($9::uuid[]))
+WHERE ($7::uuid[] IS NULL OR usage.project_id <> ALL($7::uuid[]))
+  AND ($8::uuid[] IS NULL OR usage.agent_id = ANY($8::uuid[]))
 GROUP BY pool.id, pool.name
 ORDER BY pool.name, pool.id
 `
@@ -446,11 +443,10 @@ type SumMachineUsageByPoolParams struct {
 	OrgID                   uuid.UUID
 	Since                   *time.Time
 	Until                   *time.Time
-	ProjectID               *uuid.UUID
-	IncludeProjectIds       []uuid.UUID
-	ExcludeProjectIds       []uuid.UUID
-	AgentProfileID          *uuid.UUID
+	ProjectIds              []uuid.UUID
+	AgentProfileIds         []uuid.UUID
 	IncludeProfileSubagents bool
+	ExcludeProjectIds       []uuid.UUID
 	AgentIds                []uuid.UUID
 }
 
@@ -468,11 +464,10 @@ func (q *Queries) SumMachineUsageByPool(ctx context.Context, arg SumMachineUsage
 		arg.OrgID,
 		arg.Since,
 		arg.Until,
-		arg.ProjectID,
-		arg.IncludeProjectIds,
-		arg.ExcludeProjectIds,
-		arg.AgentProfileID,
+		arg.ProjectIds,
+		arg.AgentProfileIds,
 		arg.IncludeProfileSubagents,
+		arg.ExcludeProjectIds,
 		arg.AgentIds,
 	)
 	if err != nil {

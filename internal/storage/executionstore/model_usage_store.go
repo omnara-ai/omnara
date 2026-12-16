@@ -191,7 +191,18 @@ func (s *Store) sumUsage(ctx context.Context, params dbsqlc.SumModelCallUsageByM
 			},
 		})
 	}
-	pools, err := s.machineReports.SumMachineUsageByPool(ctx, dbsqlc.SumMachineUsageByPoolParams(params))
+	poolParams := dbsqlc.SumMachineUsageByPoolParams{
+		OrgID: params.OrgID, Since: params.Since, Until: params.Until,
+		ProjectIds: params.IncludeProjectIds, ExcludeProjectIds: params.ExcludeProjectIds,
+		AgentIds: params.AgentIds, IncludeProfileSubagents: params.IncludeProfileSubagents,
+	}
+	if params.ProjectID != nil {
+		poolParams.ProjectIds = []uuid.UUID{*params.ProjectID}
+	}
+	if params.AgentProfileID != nil {
+		poolParams.AgentProfileIds = []uuid.UUID{*params.AgentProfileID}
+	}
+	pools, err := s.machineReports.SumMachineUsageByPool(ctx, poolParams)
 	if err != nil {
 		return UsageReport{}, fmt.Errorf("sum machine usage: %w", err)
 	}
