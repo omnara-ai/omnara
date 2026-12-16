@@ -56,13 +56,15 @@ func (p protocol) ConsumeStream(
 		return nil
 	})
 	if readErr != nil && !errors.Is(readErr, errGeminiStreamTerminal) {
-		// If the server already sent a complete terminal frame with final usage
-		// metadata before an unclean connection close (e.g. idle timeout or EOF),
-		// preserve the completed response instead of discarding billable work.
-		completedBeforeEOF := !acc.hadDecodeErr &&
+		// If the server already sent a complete terminal frame along with final
+		// usage metadata before an unclean connection close, preserve the
+		// completed response unless the caller canceled or hit the byte limit.
+		completedBeforeEOF := ctx.Err() == nil &&
+			!errors.Is(readErr, route.ErrProviderResponseTooLarge) &&
+			!acc.hadDecodeErr &&
 			acc.streamErr == nil &&
 			acc.hasCompleteTerminalOutcome() &&
-			acc.usage != nil
+			acc.usageAtTerminal
 		if !completedBeforeEOF {
 			acc.abortOpenBlock(ctx)
 			emit.Error(ctx, readErr.Error())
@@ -157,6 +159,7 @@ type geminiStreamAccumulator struct {
 	finishMessage    string
 	promptBlock      *promptFeedback
 	usage            *usageMetadata
+	usageAtTerminal  bool
 
 	// parts preserves exact signed part boundaries for ProviderReplay while
 	// openBlock tracks the continuous UI stream block for text/thinking deltas.
@@ -228,9 +231,15 @@ func (a *geminiStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent)
 	}
 	if chunk.UsageMetadata != nil {
 		a.usage = mergeGeminiUsage(a.usage, chunk.UsageMetadata)
+		if a.hasCompleteTerminalOutcome() {
+			a.usageAtTerminal = true
+		}
 	}
 	if chunk.PromptFeedback != nil && strings.TrimSpace(chunk.PromptFeedback.BlockReason) != "" {
 		a.promptBlock = chunk.PromptFeedback
+		if chunk.UsageMetadata != nil {
+			a.usageAtTerminal = true
+		}
 	}
 	if len(chunk.Candidates) == 0 {
 		return nil
@@ -247,6 +256,9 @@ func (a *geminiStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent)
 	if strings.TrimSpace(cand.FinishReason) != "" {
 		a.finishReason = cand.FinishReason
 		a.finishMessage = cand.FinishMessage
+		if chunk.UsageMetadata != nil {
+			a.usageAtTerminal = true
+		}
 	}
 	return nil
 }

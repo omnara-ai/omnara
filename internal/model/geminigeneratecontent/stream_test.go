@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -212,6 +213,47 @@ func TestConsumeStreamRejectsIncompleteAndInStreamErrors(t *testing.T) {
 	require.False(t, resp.Usage.Incomplete)
 	require.Equal(t, 10, resp.Usage.InputTokens.Count)
 	require.Equal(t, 2, resp.Usage.OutputTokens.Count)
+
+	// Unclean EOF after finishReason WITHOUT usage on or after the terminal chunk must NOT
+	// silently accept stale early intermediate usage as complete.
+	staleUsage := strings.Join([]string{
+		`data: {"responseId":"g_stale","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],` +
+			`"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11}}`,
+		"",
+		`data: {"responseId":"g_stale","candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}]}`,
+		"",
+	}, "\n") + "\n"
+	_, err = p.ConsumeStream(
+		context.Background(),
+		&failingTailReader{data: []byte(staleUsage), err: io.ErrUnexpectedEOF},
+		http.StatusOK,
+		http.Header{},
+		nil,
+	)
+	require.Error(t, err)
+	require.True(t, model.IsAmbiguousProviderOutcome(err))
+
+	// Response-size-limit errors and canceled contexts are never suppressed by completedBeforeEOF.
+	_, err = p.ConsumeStream(
+		context.Background(),
+		&failingTailReader{data: []byte(completed), err: route.ErrProviderResponseTooLarge},
+		http.StatusOK,
+		http.Header{},
+		nil,
+	)
+	require.Error(t, err)
+	require.ErrorIs(t, err, route.ErrProviderResponseTooLarge)
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = p.ConsumeStream(
+		canceledCtx,
+		&failingTailReader{data: []byte(completed), err: context.Canceled},
+		http.StatusOK,
+		http.Header{},
+		nil,
+	)
+	require.Error(t, err)
 }
 
 type failingTailReader struct {

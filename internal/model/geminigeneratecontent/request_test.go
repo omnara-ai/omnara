@@ -212,6 +212,30 @@ func TestBuildRequestThinkingConfigByGeneration(t *testing.T) {
 			supportsReason: true,
 		},
 		{
+			name:           "gemini 4 hydrogen xhigh uses XHIGH",
+			slug:           "gemini-4-hydrogen",
+			effort:         "xhigh",
+			wantLevel:      "XHIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemma 4 low clamps to MINIMAL",
+			slug:           "gemma-4-31b-it",
+			effort:         "low",
+			wantLevel:      "MINIMAL",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemma 4 medium clamps to HIGH",
+			slug:           "gemma-4-31b-it",
+			effort:         "medium",
+			wantLevel:      "HIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
 			name:           "gemini 4 neon none clamps to LOW",
 			slug:           "gemini-4-neon",
 			effort:         "none",
@@ -537,23 +561,30 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.NoError(t, err)
 	require.NotContains(t, string(prepared.Body), "thinkingConfig")
 
-	// OutputTokenLimits enforces manual thinkingBudget + 1 on Gemini 2.5 without DefaultReasoningEffort,
-	// and WithoutManualThinking strips it so compaction summaries with smaller budgets succeed.
+	// OutputTokenLimits validates syntax without diverging from per-request policy, while
+	// buildThinkingConfig clamps manual thinkingBudget uniformly and WithoutManualThinking strips it.
 	limits, err := stripClient.OutputTokenLimits()
 	require.NoError(t, err)
-	require.Equal(t, 24577, limits.Minimum)
+	require.Equal(t, 0, limits.Minimum)
 
-	_, err = model.PrepareForSend(context.Background(), stripClient, model.PrepareForSendInput{
+	// Per-request policy overrides (SupportsReasoning=false or ReasoningEffort=low) are never
+	// blocked by a shadowed manual thinkingBudget in api_variant_options.
+	preparedClamped, err := model.PrepareForSend(context.Background(), stripClient, model.PrepareForSendInput{
 		Context: userBundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 16384},
 	})
-	require.Error(t, err)
+	require.NoError(t, err)
+	require.Contains(t, string(preparedClamped.Body), `"thinkingBudget":16383`)
+
+	preparedLow, err := model.PrepareForSend(context.Background(), stripClient, model.PrepareForSendInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 8192, ReasoningEffort: "low"},
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(preparedLow.Body), `"thinkingBudget":4096`)
 
 	withoutManual, err := stripClient.WithoutManualThinking()
 	require.NoError(t, err)
-	limitsAfter, err := model.OutputTokenLimitsForClient(withoutManual, "gemini")
-	require.NoError(t, err)
-	require.Equal(t, 0, limitsAfter.Minimum)
 	preparedCompact, err := model.PrepareForSend(context.Background(), withoutManual, model.PrepareForSendInput{
 		Context: userBundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 16384},
@@ -561,18 +592,38 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.NoError(t, err)
 	require.NotContains(t, string(preparedCompact.Body), "thinkingBudget")
 
-	// Non-2.5 models or models with DefaultReasoningEffort ignore shadowed thinkingBudget in OutputTokenLimits.
-	gemini3Shadow := stripClient
-	gemini3Shadow.ProviderModelSlug = "gemini-3.5-flash"
-	limits3, err := gemini3Shadow.OutputTokenLimits()
+	// Gemini 2.5 Flash-Lite disables thinking (budget=0) when maxOutputTokens <= 512 (its positive min).
+	flashLite := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-2.5-flash-lite",
+		ModelCapabilities: model.Capabilities{ContextWindowTokens: 1_048_576, SupportsReasoning: true},
+	}
+	preparedLite, err := flashLite.Prepare(context.Background(), model.PrepareInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 512, ReasoningEffort: "minimal"},
+	})
 	require.NoError(t, err)
-	require.Equal(t, 0, limits3.Minimum)
+	require.Contains(t, string(preparedLite.Body), `"thinkingBudget":0`)
+	require.Contains(t, string(preparedLite.Body), `"includeThoughts":false`)
 
-	effortShadow := stripClient
-	effortShadow.ModelCapabilities.DefaultReasoningEffort = "low"
-	limitsEffort, err := effortShadow.OutputTokenLimits()
-	require.NoError(t, err)
-	require.Equal(t, 0, limitsEffort.Minimum)
+	// Gemini 2.5 Pro cannot disable thinking and fails cleanly when maxOutputTokens <= 128.
+	pro25 := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-2.5-pro",
+		ModelCapabilities: model.Capabilities{ContextWindowTokens: 1_048_576, SupportsReasoning: true},
+	}
+	_, err = pro25.Prepare(context.Background(), model.PrepareInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 128, ReasoningEffort: "minimal"},
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cannot accommodate minimum thinkingBudget")
+
+	// Invalid snake_case in api_variant_options still fails at OutputTokenLimits admission.
+	badLimits := stripClient
+	badLimits.APIVariantOptions = json.RawMessage(`{"generationConfig":{"thinkingConfig":{"thinking_budget":1024}}}`)
+	_, err = badLimits.OutputTokenLimits()
+	require.Error(t, err)
 
 	// tool_search serializes deferred schemas as a JSON string under response.output so
 	// nested {"$ref": "..."} JSON Schema pointers do not trigger Gemini media-reference errors.
