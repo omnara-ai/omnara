@@ -872,6 +872,8 @@ func (s *Server) streamAgentEvents(
 	}
 }
 
+var errInvalidStreamEvent = errors.New("cannot encode agent event for streaming")
+
 type streamBatch struct {
 	frames  bytes.Buffer
 	hasMore bool
@@ -902,12 +904,12 @@ func encodeStreamBatch(
 		event, err := publicevents.EventFromReadRecord(record)
 		id := strconv.FormatInt(record.Sequence, 10)
 		if err != nil || !writeSSEJSONFrame(&batch.frames, record.EventKind, id, event) {
-			return nil, apierror.FromCode(openapi.ErrorCodeInternalError, "")
+			return nil, errInvalidStreamEvent
 		}
 		if record.EventKind == "model_output" && record.ModelCallContextID != uuid.Nil {
 			contextID, err := publicID(publicid.KindModelCallContext, record.ModelCallContextID)
 			if err != nil {
-				return nil, apierror.FromCode(openapi.ErrorCodeInternalError, "")
+				return nil, errInvalidStreamEvent
 			}
 			completed[contextID] = struct{}{}
 		}
@@ -923,17 +925,19 @@ func writeStreamBatchError(ctx context.Context, w http.ResponseWriter, err error
 	} else {
 		logpkg.Error(ctx, err)
 	}
-	body := apierror.Body(openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
-	if response.Code == openapi.ErrorCodeInternalError {
-		// The SDK retries HTTP 5xx responses, but an invalid event is terminal.
+	var body openapi.Error
+	switch {
+	case errors.Is(err, errInvalidStreamEvent):
 		if !started {
 			w.Header().Set("Content-Type", "text/event-stream")
 		}
-		body = apierror.Body(response.Code)
-	} else if !started {
+		body = apierror.Body(openapi.ErrorCodeInternalError)
+	case !started:
 		setHistoryRetry(w, err)
 		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
 		return
+	default:
+		body = apierror.Body(openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
 	}
 	defer responseWriteDeadline(w, 0)()
 	if writeSSEJSONFrame(w, "error", "", body) {

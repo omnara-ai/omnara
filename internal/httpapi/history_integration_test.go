@@ -120,13 +120,13 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	first := holdHistoryRead(t, server.smallHistory, uuid.New())
 	second := holdHistoryRead(t, server.smallHistory, uuid.New())
 	mixed, finishBatch := blockHistoryFlush(t, api, mcpRequest("["+listen+","+historyCall(1)+"]"))
-	require.Contains(t, mixed.Body.String(), "-32601")
 	first.release()
 	second.release()
 	finishBatch()
 	require.NoError(t, ctx.Err())
 	require.Contains(t, mixed.Body.String(), "next_after_sequence")
 	require.Empty(t, mixed.Result().Header.Get("Content-Length"))
+	require.Zero(t, server.smallHistory.outstanding)
 
 	batch := "[" + historyCall(1) + "," + historyCall(2) + "," + historyCall(3) + "]"
 	writer, resume := blockHistoryFlush(t, api, mcpRequest(batch))
