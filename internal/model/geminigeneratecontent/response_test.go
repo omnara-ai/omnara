@@ -171,17 +171,20 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 		require.Equal(t, model.StopReasonContentFilter, resp.StopReason)
 	}
 
-	// Image-only non-text output without text or tool calls returns unsupported_output_modality.
-	_, err = p.ParseResponse(context.Background(), route.Response{
-		StatusCode: http.StatusOK,
-		Body: []byte(
-			`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0="}}]},"finishReason":"STOP"}]}`,
-		),
-	})
-	classified, ok = model.ClassifyError(err)
-	require.True(t, ok)
-	require.Equal(t, model.ErrorKindInvalidRequest, classified.Kind)
-	require.Equal(t, "unsupported_output_modality", classified.Code)
+	// Image-only non-text output (with or without reasoning) returns unsupported_output_modality.
+	for _, body := range []string{
+		`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0="}}]},"finishReason":"STOP"}]}`,
+		`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Creating image."},{"inlineData":{"mimeType":"image/png","data":"iVBORw0="}}]},"finishReason":"STOP"}]}`,
+	} {
+		_, err = p.ParseResponse(context.Background(), route.Response{
+			StatusCode: http.StatusOK,
+			Body:       []byte(body),
+		})
+		classified, ok = model.ClassifyError(err)
+		require.True(t, ok)
+		require.Equal(t, model.ErrorKindInvalidRequest, classified.Kind)
+		require.Equal(t, "unsupported_output_modality", classified.Code)
+	}
 
 	// promptFeedback block with a partial candidate and empty finishReason still maps to content filter.
 	resp, err = p.ParseResponse(context.Background(), route.Response{

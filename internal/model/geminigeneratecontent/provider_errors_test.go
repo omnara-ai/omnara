@@ -90,6 +90,13 @@ func TestClassifyHTTPError(t *testing.T) {
 			wantCode: "model_not_found",
 		},
 		{
+			name:       "plain gateway path 404 echoing models/ does not trigger model_not_found fallback",
+			statusCode: http.StatusNotFound,
+			body:       `Cannot POST /v1beta/models/gemini-2.5-flash:streamGenerateContent`,
+			wantKind:   model.ErrorKindInvalidRequest,
+			wantCode:   "",
+		},
+		{
 			name:       "array wrapped streaming error",
 			statusCode: http.StatusServiceUnavailable,
 			body:       `[{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}]`,

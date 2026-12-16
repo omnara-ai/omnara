@@ -171,14 +171,18 @@ func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string
 	}
 	// Drop whitespace-only coalesced text parts so empty/whitespace text chunks do not emit blank content.
 	filteredContent := out.Content[:0]
+	hasVisibleAnswer := false
 	for _, part := range out.Content {
 		if part.Type == model.ResponsePartTypeText && strings.TrimSpace(part.Text) == "" {
 			continue
 		}
+		if part.Type == model.ResponsePartTypeText || part.Type == model.ResponsePartTypeToolCall {
+			hasVisibleAnswer = true
+		}
 		filteredContent = append(filteredContent, part)
 	}
 	out.Content = filteredContent
-	if len(out.Content) == 0 && hasUnsupportedOutputPart {
+	if !hasVisibleAnswer && hasUnsupportedOutputPart {
 		return out, model.ProviderError{
 			Kind:       model.ErrorKindInvalidRequest,
 			Source:     p.errorSource(),

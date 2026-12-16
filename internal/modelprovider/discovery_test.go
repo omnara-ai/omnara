@@ -454,7 +454,10 @@ func TestDiscoverModelsGeminiAllowsGemma4Instruct(t *testing.T) {
 			 "supportedGenerationMethods":["generateContent"]},
 			{"name":"models/gemma-4-31b-it","displayName":"Gemma 4 31B",
 			 "inputTokenLimit":262144,"outputTokenLimit":8192,
-			 "supportedGenerationMethods":["generateContent"],"thinking":false}
+			 "supportedGenerationMethods":["generateContent"],"thinking":true},
+			{"name":"models/gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen",
+			 "inputTokenLimit":1048576,"outputTokenLimit":65536,
+			 "supportedGenerationMethods":["generateContent"],"thinking":true}
 		]}`))
 	}))
 	defer server.Close()
@@ -467,8 +470,11 @@ func TestDiscoverModelsGeminiAllowsGemma4Instruct(t *testing.T) {
 	)
 	models, err := discoverWithLoopback(context.Background(), config, "AIza-test", nil)
 	require.NoError(t, err)
-	require.Len(t, models, 1)
+	require.Len(t, models, 2)
 	require.Equal(t, "gemma-4-31b-it", models[0].Slug)
+	require.Equal(t, []string{"minimal", "high"}, models[0].SupportedReasoningEfforts)
+	require.Equal(t, "gemini-4-hydrogen", models[1].Slug)
+	require.Equal(t, []string{"low", "medium", "high", "xhigh"}, models[1].SupportedReasoningEfforts)
 }
 
 func TestDiscoverModelsGeminiRejectsPaginationCycle(t *testing.T) {

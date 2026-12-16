@@ -128,10 +128,14 @@ func geminiProviderError(
 
 func isGeminiModelNotFoundMessage(message string) bool {
 	lower := strings.ToLower(strings.TrimSpace(message))
-	return strings.Contains(lower, "models/") ||
+	hasModelRef := strings.Contains(lower, "models/") ||
 		strings.Contains(lower, "publisher model") ||
-		(strings.Contains(lower, "model") &&
-			(strings.Contains(lower, "not found") || strings.Contains(lower, "not supported")))
+		strings.Contains(lower, "model")
+	hasUnavailablePhrase := strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "does not exist") ||
+		strings.Contains(lower, "no longer available")
+	return hasModelRef && hasUnavailablePhrase
 }
 
 type parsedGeminiErrorDetails struct {

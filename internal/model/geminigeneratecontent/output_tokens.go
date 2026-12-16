@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/omnara-ai/omnara/internal/model"
 )
@@ -58,19 +57,13 @@ func (c Client) WithoutManualThinking() (model.Client, error) {
 }
 
 func (c Client) OutputTokenLimits() (model.OutputTokenLimits, error) {
-	budget, enabled, err := geminiManualThinkingBudget(c.APIVariantOptions)
-	if err != nil {
+	if _, _, err := geminiManualThinkingBudget(c.APIVariantOptions); err != nil {
 		return model.OutputTokenLimits{}, fmt.Errorf("invalid Gemini thinking configuration: %w", err)
 	}
-	// buildThinkingConfig drops thinkingConfig when reasoning is disabled, drops
-	// thinkingBudget on non-2.5 models, and overwrites it when an effort is set.
-	if !enabled ||
-		!c.ModelCapabilities.SupportsReasoning ||
-		!isGemini25Model(c.ProviderModelSlug) ||
-		strings.TrimSpace(c.ModelCapabilities.DefaultReasoningEffort) != "" {
-		return model.OutputTokenLimits{}, nil
-	}
-	return model.OutputTokenLimits{Minimum: budget + 1}, nil
+	// Effective thinking budgets depend on per-request policy (SupportsReasoning,
+	// ReasoningEffort, and MaxOutputTokens) and are validated/clamped uniformly in
+	// buildThinkingConfig so admission never diverges from what is serialized.
+	return model.OutputTokenLimits{}, nil
 }
 
 func geminiManualThinkingBudget(options json.RawMessage) (int, bool, error) {

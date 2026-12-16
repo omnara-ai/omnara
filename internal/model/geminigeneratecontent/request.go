@@ -312,6 +312,29 @@ func buildThinkingConfig(
 		if isNonThinkingGeminiModel(modelSlug) {
 			return thinking, nil
 		}
+		if rawBudget, hasBudget := thinking["thinkingBudget"]; hasBudget &&
+			!bytes.Equal(bytes.TrimSpace(rawBudget), []byte("null")) {
+			if !isGemini25Model(modelSlug) {
+				delete(thinking, "thinkingBudget")
+			} else {
+				var manualBudget int
+				if err := json.Unmarshal(rawBudget, &manualBudget); err != nil {
+					return nil, fmt.Errorf("thinkingConfig.thinkingBudget must be an integer: %w", err)
+				}
+				fitted, err := fitGemini25ThinkingBudget(modelSlug, manualBudget, maxOutputTokens)
+				if err != nil {
+					return nil, err
+				}
+				encodedBudget, err := json.Marshal(fitted)
+				if err != nil {
+					return nil, err
+				}
+				thinking["thinkingBudget"] = encodedBudget
+				if fitted == 0 {
+					thinking["includeThoughts"] = json.RawMessage(`false`)
+				}
+			}
+		}
 		if _, hasInclude := thinking["includeThoughts"]; !hasInclude {
 			thinking["includeThoughts"] = json.RawMessage(`true`)
 		}
@@ -323,19 +346,16 @@ func buildThinkingConfig(
 		if err != nil {
 			return nil, err
 		}
-		if maxOutputTokens > 0 && budget >= maxOutputTokens {
-			budget = maxOutputTokens - 1
-			if !strings.Contains(strings.ToLower(normalizedModelSlug(modelSlug)), "flash") &&
-				budget < 128 && maxOutputTokens > 128 {
-				budget = 128
-			}
+		fitted, err := fitGemini25ThinkingBudget(modelSlug, budget, maxOutputTokens)
+		if err != nil {
+			return nil, err
 		}
-		encodedBudget, err := json.Marshal(budget)
+		encodedBudget, err := json.Marshal(fitted)
 		if err != nil {
 			return nil, err
 		}
 		thinking["thinkingBudget"] = encodedBudget
-		if effort == "none" {
+		if effort == "none" || fitted == 0 {
 			thinking["includeThoughts"] = json.RawMessage(`false`)
 		} else {
 			thinking["includeThoughts"] = json.RawMessage(`true`)

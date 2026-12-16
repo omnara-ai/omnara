@@ -7,13 +7,24 @@ import (
 
 type thinkingLevelSpec struct {
 	hasMinimal bool
+	hasLow     bool
 	hasMedium  bool
 	hasXHigh   bool
+}
+
+type thinkingBudgetBounds struct {
+	minPositive int
+	canDisable  bool
 }
 
 func isGemini25Model(slug string) bool {
 	name := strings.ToLower(normalizedModelSlug(slug))
 	return strings.HasPrefix(name, "gemini-2.5") || strings.Contains(name, "/gemini-2.5")
+}
+
+func isGemma4Model(slug string) bool {
+	name := strings.ToLower(normalizedModelSlug(slug))
+	return strings.HasPrefix(name, "gemma-4") || strings.Contains(name, "/gemma-4")
 }
 
 func isNonThinkingGeminiModel(slug string) bool {
@@ -47,6 +58,10 @@ func needsThoughtSignatureFallback(slug string, supportsReasoning bool) bool {
 
 func thinkingLevelSpecForModel(slug string) thinkingLevelSpec {
 	name := strings.ToLower(normalizedModelSlug(slug))
+	if isGemma4Model(name) {
+		// Gemma 4 on the Gemini API supports only MINIMAL and HIGH.
+		return thinkingLevelSpec{hasMinimal: true, hasLow: false, hasMedium: false, hasXHigh: false}
+	}
 	isGemini3 := strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3")
 	isGemini31Pro := (strings.HasPrefix(name, "gemini-3.1") || strings.Contains(name, "/gemini-3.1")) &&
 		strings.Contains(name, "pro")
@@ -54,27 +69,23 @@ func thinkingLevelSpecForModel(slug string) thinkingLevelSpec {
 	isGemini38Flash := (strings.HasPrefix(name, "gemini-3.8") || strings.Contains(name, "/gemini-3.8")) &&
 		strings.Contains(name, "flash")
 	isGemini4 := strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
-	isGemini4Neon := isGemini4 && strings.Contains(name, "neon")
-	isGemini4CarbonOrHydrogen := isGemini4 && (strings.Contains(name, "carbon") || strings.Contains(name, "hydrogen"))
+	isGemini4Carbon := isGemini4 && strings.Contains(name, "carbon")
 
 	switch {
 	case isGemini3ProOnly:
 		// Gemini 3.0 Pro supports only LOW and HIGH.
-		return thinkingLevelSpec{hasMinimal: false, hasMedium: false, hasXHigh: false}
-	case isGemini31Pro || isGemini38Flash || isGemini4CarbonOrHydrogen:
-		// Gemini 3.1 Pro, Gemini 3.8 Flash, and Gemini 4 Carbon/Hydrogen support LOW, MEDIUM, HIGH.
-		return thinkingLevelSpec{hasMinimal: false, hasMedium: true, hasXHigh: false}
+		return thinkingLevelSpec{hasMinimal: false, hasLow: true, hasMedium: false, hasXHigh: false}
+	case isGemini31Pro || isGemini38Flash || isGemini4Carbon:
+		// Gemini 3.1 Pro, Gemini 3.8 Flash, and Gemini 4 Carbon support LOW, MEDIUM, HIGH.
+		return thinkingLevelSpec{hasMinimal: false, hasLow: true, hasMedium: true, hasXHigh: false}
 	case isGemini3:
 		// Gemini 3 / 3.5 Flash support MINIMAL, LOW, MEDIUM, HIGH.
-		return thinkingLevelSpec{hasMinimal: true, hasMedium: true, hasXHigh: false}
-	case isGemini4Neon:
-		// Gemini 4 Neon supports LOW, MEDIUM, HIGH, XHIGH.
-		return thinkingLevelSpec{hasMinimal: false, hasMedium: true, hasXHigh: true}
+		return thinkingLevelSpec{hasMinimal: true, hasLow: true, hasMedium: true, hasXHigh: false}
 	case isGemini4:
-		// Other Gemini 4 models support LOW, MEDIUM, HIGH, XHIGH.
-		return thinkingLevelSpec{hasMinimal: false, hasMedium: true, hasXHigh: true}
+		// Gemini 4 Neon, Gemini 4 Hydrogen, and other Gemini 4 models support LOW, MEDIUM, HIGH, XHIGH.
+		return thinkingLevelSpec{hasMinimal: false, hasLow: true, hasMedium: true, hasXHigh: true}
 	default:
-		return thinkingLevelSpec{hasMinimal: true, hasMedium: true, hasXHigh: true}
+		return thinkingLevelSpec{hasMinimal: true, hasLow: true, hasMedium: true, hasXHigh: true}
 	}
 }
 
@@ -93,7 +104,9 @@ func SupportedReasoningEfforts(slug string) []string {
 	if spec.hasMinimal {
 		efforts = append(efforts, "minimal")
 	}
-	efforts = append(efforts, "low")
+	if spec.hasLow {
+		efforts = append(efforts, "low")
+	}
 	if spec.hasMedium {
 		efforts = append(efforts, "medium")
 	}
@@ -102,6 +115,57 @@ func SupportedReasoningEfforts(slug string) []string {
 		efforts = append(efforts, "xhigh")
 	}
 	return efforts
+}
+
+func gemini25ThinkingBudgetBounds(slug string) thinkingBudgetBounds {
+	name := strings.ToLower(normalizedModelSlug(slug))
+	switch {
+	case strings.Contains(name, "flash-lite"):
+		return thinkingBudgetBounds{minPositive: 512, canDisable: true}
+	case strings.Contains(name, "flash"):
+		return thinkingBudgetBounds{minPositive: 1, canDisable: true}
+	default:
+		// Gemini 2.5 Pro cannot disable thinking (0 is rejected) and requires at least 128 tokens.
+		return thinkingBudgetBounds{minPositive: 128, canDisable: false}
+	}
+}
+
+func fitGemini25ThinkingBudget(slug string, budget, maxOutputTokens int) (int, error) {
+	bounds := gemini25ThinkingBudgetBounds(slug)
+	if budget < 0 {
+		// -1 requests dynamic thinking; leave negative values untouched.
+		return budget, nil
+	}
+	if budget == 0 {
+		if !bounds.canDisable {
+			return 0, fmt.Errorf("gemini-generate-content model %q requires a positive thinkingBudget", slug)
+		}
+		return 0, nil
+	}
+	if budget < bounds.minPositive {
+		return 0, fmt.Errorf(
+			"gemini-generate-content thinkingBudget %d is below minimum %d for %q",
+			budget,
+			bounds.minPositive,
+			slug,
+		)
+	}
+	if maxOutputTokens <= 0 || budget < maxOutputTokens {
+		return budget, nil
+	}
+	clamped := maxOutputTokens - 1
+	if clamped >= bounds.minPositive {
+		return clamped, nil
+	}
+	if bounds.canDisable {
+		return 0, nil
+	}
+	return 0, fmt.Errorf(
+		"gemini-generate-content maxOutputTokens (%d) cannot accommodate minimum thinkingBudget (%d) for %q",
+		maxOutputTokens,
+		bounds.minPositive,
+		slug,
+	)
 }
 
 func gemini25ThinkingBudget(slug, effort string) (int, error) {
@@ -140,7 +204,13 @@ func geminiThinkingLevel(slug, effort string) (string, error) {
 		}
 		return "LOW", nil
 	case "low":
-		return "LOW", nil
+		if spec.hasLow {
+			return "LOW", nil
+		}
+		if spec.hasMinimal {
+			return "MINIMAL", nil
+		}
+		return "HIGH", nil
 	case "medium":
 		if spec.hasMedium {
 			return "MEDIUM", nil
