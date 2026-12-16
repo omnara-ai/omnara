@@ -22,6 +22,7 @@ const (
 	machineUsageBindingIndexMigration = 99
 	machineUsageCaptureMigration      = 104
 	machineUsageMigration             = 108
+	dropMachineUsageTriggersMigration = 109
 )
 
 func TestMachineUsageMigration(t *testing.T) {
@@ -291,4 +292,15 @@ func TestMachineUsageMigration(t *testing.T) {
 		WHERE agent_id = $1 AND hour = $2`, child, at(60)).Scan(&activeMs, &asleepMs))
 	require.Equal(t, time.Hour.Milliseconds(), activeMs, "late history preserves the merged lifetime")
 	require.Equal(t, activeMs, asleepMs, "the backfill adds exactly one hour of sleep")
+
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, dropMachineUsageTriggersMigration))
+	var triggersDropped bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT to_regproc('machines_queue_usage') IS NULL
+		AND to_regproc('machines_stamp_active_period') IS NULL`).Scan(&triggersDropped))
+	require.True(t, triggersDropped)
+	_, err := db.ExecContext(ctx, `UPDATE machines SET lifecycle_state = 'deleting', lifecycle_changed_at = now(),
+		next_reconcile_after = now(), lifecycle_reason_code = 'test', updated_at = now()
+		WHERE org_id = $1 AND id = $2`, ids.OrgID, provisioning)
+	require.ErrorContains(t, err, "machines_active_period_check",
+		"an old exit fails once the triggers are gone instead of dropping its usage")
 }
