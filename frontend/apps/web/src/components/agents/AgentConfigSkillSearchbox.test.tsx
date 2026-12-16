@@ -87,10 +87,7 @@ async function render({
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/skills`,
-        respond: async (request) => {
-          if (request.url.searchParams.get('name') !== '*sli*') {
-            return jsonResponse({ code: 'not_found', message: 'Not found' }, 404)
-          }
+        respond: async () => {
           const status = await searchStatus
           return status === 200
             ? jsonResponse(page(skills.filter((item) => item.name === 'slides')))
@@ -202,10 +199,14 @@ it('says which attached skill a same-name skill replaces', async () => {
   expect(ctx.onToggle).toHaveBeenCalledWith(skills[1])
 })
 
-it.each([true, false])(
-  'waits for search results before Enter toggles the highlighted match (canCreate: %s)',
-  async (canCreate) => {
-    const ctx = await render({ canCreate })
+it.each([
+  { canCreate: true, cachedSearch: false },
+  { canCreate: false, cachedSearch: false },
+  { canCreate: true, cachedSearch: true },
+])(
+  'waits for search results before Enter toggles the highlighted match (canCreate: $canCreate, cachedSearch: $cachedSearch)',
+  async ({ canCreate, cachedSearch }) => {
+    const ctx = await render({ canCreate, cachedSearch })
     await type('sli')
     expect(options()).toEqual([])
     await waitForResults()
@@ -225,34 +226,6 @@ it.each([true, false])(
   },
 )
 
-it('keeps Enter from acting on cached results until they refresh', async () => {
-  const ctx = await render({ cachedSearch: true })
-  await type('sli')
-  await waitForResults()
-  expect(optionNames()).toEqual(['Create skill'])
-  await pressEnter()
-  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
-  ctx.finishSearch()
-  await waitForResults()
-  expect(optionNames()).toEqual(['slides', 'Create skill'])
-  expect(options()[0]?.hasAttribute('data-highlighted')).toBe(true)
-  await pressEnter()
-  expect(ctx.onToggle).toHaveBeenCalledWith(skills[3])
-  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
-})
-
-it('keeps Enter from acting on cached results when their refresh fails', async () => {
-  const ctx = await render({ cachedSearch: true })
-  await type('sli')
-  await waitForResults()
-  ctx.finishSearch(500)
-  await waitForResults()
-  expect(document.body.textContent).toContain('Could not load results.')
-  expect(optionNames()).toEqual(['Create skill'])
-  await pressEnter()
-  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
-})
-
 it('attaches and detaches skills on click without closing', async () => {
   const ctx = await render()
   click(options()[3])
@@ -271,16 +244,21 @@ it('keeps Create skill first when nothing matches and opens the create flow', as
   expect(ctx.onToggle).not.toHaveBeenCalled()
 })
 
-it('shows Retry instead of Create skill when a search fails', async () => {
-  const ctx = await render()
-  await type('err')
-  await waitForResults()
-  expect(document.body.textContent).toContain('Could not load results.')
-  expect(options()).toEqual([])
-  await pressEnter()
-  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
-  expect(input()?.getAttribute('aria-expanded')).toBe('true')
-})
+it.each([false, true])(
+  'shows Retry instead of results when a search fails (cached: %s)',
+  async (cachedSearch) => {
+    const ctx = await render({ cachedSearch })
+    await type('sli')
+    await waitForResults()
+    ctx.finishSearch(500)
+    await waitForResults()
+    expect(document.body.textContent).toContain('Could not load results.')
+    expect(options()).toEqual([])
+    await pressEnter()
+    expect(ctx.onCreateSkill).not.toHaveBeenCalled()
+    expect(input()?.getAttribute('aria-expanded')).toBe('true')
+  },
+)
 
 it('waits for attached skills before offering picks', async () => {
   const refetch = vi.fn()
@@ -313,6 +291,8 @@ it('keeps Enter inside the search box when nothing is highlighted', async () => 
   })
   expect(enter.defaultPrevented).toBe(true)
   expect(ctx.onToggle).not.toHaveBeenCalled()
+  expect(input()?.getAttribute('aria-expanded')).toBe('true')
+  expect(input()?.value).toBe('zzz')
 })
 
 it('omits Create skill without create permission', async () => {

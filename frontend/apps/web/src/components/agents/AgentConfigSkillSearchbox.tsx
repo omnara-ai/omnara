@@ -102,8 +102,9 @@ export function AgentConfigSkillSearchbox({
     replaces: selectedIds.has(skill.id) ? undefined : attachedByName.get(skill.name),
   }))
   const options = orderOptions(skills, search.search, onCreateSkill !== undefined)
-  const pending = attachedQuery !== undefined || search.debouncing || query.isPending
-  const ready = !pending && !query.isLoadingError
+  const pending =
+    attachedQuery !== undefined || search.debouncing || query.isPending || query.isRefetching
+  const ready = !pending && !query.isLoadingError && !query.isRefetchError
   const value = skills.filter((option) => selectedIds.has(optionKey(option)))
   const rootProps = useResourceComboboxRootProps(
     skillOptionConfig,
@@ -147,7 +148,9 @@ export function AgentConfigSkillSearchbox({
         onKeyDown={(event) => {
           if (event.key !== 'Enter' || isImeComposing(event.nativeEvent)) return
           event.preventDefault()
-          if (!ready || query.isRefetching || query.isRefetchError) event.preventBaseUIHandler()
+          if (!ready || !event.currentTarget.hasAttribute('aria-activedescendant')) {
+            event.preventBaseUIHandler()
+          }
         }}
         placeholder={active && query.isPending ? 'Loading skills…' : skillOptionConfig.placeholder}
       />
