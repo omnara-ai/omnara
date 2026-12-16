@@ -60,7 +60,7 @@ function LatestAgentsColumn({ orgId, projectId }: ProjectScope) {
           {agents.map((agent) => (
             <li key={agent.id} className="min-w-0">
               <Link
-                to="/projects/$projectId/agents/$agentId/events"
+                to="/projects/$projectId/agents/$agentId"
                 params={{ projectId, agentId: agent.id }}
                 className={overviewRowLinkClass}
               >

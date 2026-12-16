@@ -261,7 +261,7 @@ function AgentInstanceCard({
       title={
         <>
           <Link
-            to="/projects/$projectId/agents/$agentId/events"
+            to="/projects/$projectId/agents/$agentId"
             params={{ projectId, agentId: agent.id }}
             className={agentCardLinkClass}
           >
@@ -333,7 +333,7 @@ function AgentActionsMenu({
         {canEditConfig && (
           <DropdownMenuItem asChild>
             <Link
-              to="/projects/$projectId/agents/$agentId/events"
+              to="/projects/$projectId/agents/$agentId"
               params={{ projectId, agentId: agent.id }}
               search={{ config: true }}
             >

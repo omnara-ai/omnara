@@ -97,7 +97,7 @@ function ConversationCard({
       icon={agentIcon(undefined, subscription.agent_id)}
       title={
         <Link
-          to="/projects/$projectId/agents/$agentId/events"
+          to="/projects/$projectId/agents/$agentId"
           params={{ projectId, agentId: subscription.agent_id }}
           className={agentCardLinkClass}
         >

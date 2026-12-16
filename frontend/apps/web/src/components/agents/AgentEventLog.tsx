@@ -14,6 +14,7 @@ import {
   MessageScrollerContent,
   MessageScrollerViewport,
 } from '@/components/ui/message-scroller'
+import { writeAgentViewMode } from '@/lib/agent-view-mode'
 import { docsUrl, guides } from '@/lib/docs'
 import { formatTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -127,7 +128,21 @@ function SendInputGuide({
         <p className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
           Build your own application or send a message via the
           <Button asChild variant="outline" size="sm">
-            <Link to="/projects/$projectId/agents/$agentId/chat" params={{ projectId, agentId }}>
+            <Link
+              to="/projects/$projectId/agents/$agentId/chat"
+              params={{ projectId, agentId }}
+              onClick={(event) => {
+                if (
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  writeAgentViewMode('chat')
+                }
+              }}
+            >
               Chat
             </Link>
           </Button>
