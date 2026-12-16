@@ -154,7 +154,7 @@ func prepareCreateAgentContentInput(
 
 func normalizeContentInputIdempotencyScope(scope, key string) string {
 	if key != "" && scope == "" {
-		return agentexecution.ContentInputIdempotencyScope
+		return "content_input"
 	}
 	return scope
 }

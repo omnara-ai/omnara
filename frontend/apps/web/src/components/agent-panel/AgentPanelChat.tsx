@@ -1,13 +1,7 @@
-import {
-  useAgentChat,
-  useAgentConfig,
-  useCancelAgent,
-  useCurrentActorId,
-  useMe,
-} from '@omnara/react'
+import { useAgentChat, useAgentConfig, useCurrentActorId, useMe } from '@omnara/react'
 import type { MemberAssistant } from '@omnara/sdk'
 import { useParams, useRouterState } from '@tanstack/react-router'
-import { type Ref, type RefObject, useImperativeHandle, useRef, useState } from 'react'
+import { type Ref, useImperativeHandle, useRef } from 'react'
 
 import type { Ask } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
@@ -17,7 +11,6 @@ import { Button } from '@/components/ui/button'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { useActiveOrg } from '@/lib/use-active-org'
 
-import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
@@ -32,7 +25,6 @@ export function AgentPanelChat({
   assistantOrgID,
   assistant,
   details,
-  onCloseRef,
   composerRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
@@ -41,7 +33,6 @@ export function AgentPanelChat({
   assistantOrgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
-  onCloseRef: RefObject<(() => void) | null>
   composerRef: Ref<HTMLTextAreaElement>
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
@@ -51,7 +42,6 @@ export function AgentPanelChat({
   const sender = useRef<Ask | null>(null)
   const { chat: draft, retry } = useAssistantDrafts()
   const composerBusy = draft[0].operation != null
-  const [pointer, setPointer] = useState<Pointer | null>(null)
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   const params = useParams({ strict: false })
@@ -71,7 +61,6 @@ export function AgentPanelChat({
     getContext: (key) => webChatContext(details.agent?.agent, page.context(key)),
   })
   const config = useAgentConfig(orgID, projectID, details.agent?.agent.current_config_id)
-  const cancel = useCancelAgent(orgID, projectID, agentID)
   const { data: me } = useMe()
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
   const managed = details.agent?.managed === true
@@ -83,19 +72,7 @@ export function AgentPanelChat({
     () => ({ send: (text, clearSource) => sender.current?.(text, clearSource) ?? false }),
     [],
   )
-  usePageActions(scope, chat, currentActorId, page, open && canOperate, setPointer)
-  useImperativeHandle(
-    onCloseRef,
-    () => () => {
-      setPointer(null)
-      page.inputs.clear()
-      if (!hasOperateAccess) return
-      void chat.localTurnInputKey().then((key) => {
-        if (key != null) cancel.mutate({ for_input_idempotency_key: key })
-      })
-    },
-    [hasOperateAccess, chat, cancel, page.inputs],
-  )
+  const pointer = usePageActions(scope, chat, currentActorId, page, { open, canOperate })
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <MessageScrollerProvider autoScroll>
@@ -130,7 +107,6 @@ export function AgentPanelChat({
           <AgentDock
             archived={details.access === 'archived'}
             scope={scope}
-            cancel={cancel}
             chat={chat}
             draftState={draft}
             model={config.data?.model}
@@ -144,12 +120,7 @@ export function AgentPanelChat({
           />
         </div>
       </MessageScrollerProvider>
-      <PagePointer
-        pointer={pointer}
-        onDismiss={() => {
-          setPointer(null)
-        }}
-      />
+      <PagePointer {...pointer} />
     </div>
   )
 }

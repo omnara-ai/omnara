@@ -1,4 +1,4 @@
-import { type AgentChatScope, useAgentInteractions, type useCancelAgent } from '@omnara/react'
+import { type AgentChatScope, useAgentInteractions, useCancelAgent } from '@omnara/react'
 import type { ComponentProps } from 'react'
 
 import { cn } from '@/lib/utils'
@@ -13,7 +13,6 @@ type DockProps = Omit<
   'onCancel' | 'cancelPending' | 'cancelError'
 > & {
   scope: AgentChatScope
-  cancel: ReturnType<typeof useCancelAgent>
   showRequests?: boolean
 }
 
@@ -34,8 +33,9 @@ export function AgentDock({ archived, ...props }: DockProps & { archived: boolea
   )
 }
 
-function AgentControls({ scope, cancel, showRequests = true, ...composer }: DockProps) {
+function AgentControls({ scope, showRequests = true, ...composer }: DockProps) {
   const { orgID, projectID, agentID } = scope
+  const cancel = useCancelAgent(orgID, projectID, agentID)
   const requests = useAgentInteractions(orgID, projectID, agentID)
   const canOperate = composer.canOperate && !composer.disabled
   const canSendNow =
@@ -61,7 +61,7 @@ function AgentControls({ scope, cancel, showRequests = true, ...composer }: Dock
           {...composer}
           cancelPending={cancel.isPending}
           cancelError={cancel.error}
-          onCancel={() => cancelAgentChatTurn(composer.chat, () => cancel.mutateAsync(undefined))}
+          onCancel={() => cancelAgentChatTurn(composer.chat, cancel.mutateAsync)}
         />
       </div>
     </>

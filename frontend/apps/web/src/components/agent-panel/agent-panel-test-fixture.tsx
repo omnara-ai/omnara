@@ -184,11 +184,6 @@ export async function mountPanel({
         )
       },
     },
-    {
-      method: 'POST',
-      path: `${agentPath}/cancel`,
-      respond: () => jsonResponse({ event: null, runtime_cancel_requested: false, affected: true }),
-    },
     ...[`${agentPath}/inputs/backlog`, `${agentPath}/interactions`, `${historyPath}/stream`].map(
       (path) => ({
         method: 'GET',

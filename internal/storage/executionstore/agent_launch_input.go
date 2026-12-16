@@ -105,7 +105,7 @@ func (s *Store) insertLaunchInitialContentInputTx(
 		ProjectID: agent.ProjectID, AgentID: agent.ID, Actor: actor,
 		ContentBlocks: initial.ContentBlocks, Metadata: initial.Metadata,
 		DeliveryMode: initial.DeliveryMode, CancelOpenInteractions: initial.CancelOpenInteractions,
-		IdempotencyScope: agentexecution.ContentInputIdempotencyScope, IdempotencyKey: initial.SemanticEventKey,
+		IdempotencyScope: "content_input", IdempotencyKey: initial.SemanticEventKey,
 		TraceParent: launch.TraceParent,
 	}
 	if content.IdempotencyKey == "" {

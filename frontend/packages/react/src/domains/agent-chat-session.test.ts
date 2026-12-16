@@ -241,8 +241,6 @@ describe('AgentChatSession input lifecycle', () => {
     const accepted = read(session)
     expect(accepted.messages.some((message) => message.id.startsWith('local:'))).toBe(true)
     expect(session.getData().localInputs).toMatchObject([{ agentInputID: 'input-1' }])
-    expect(session.sentInput(sentIdempotencyKey())).toBe(true)
-    expect(session.sentInput('sent-from-another-window')).toBe(false)
 
     const stream = await connection(0)
     stream.push({
@@ -547,7 +545,7 @@ describe('AgentChatSession input lifecycle', () => {
     },
   )
 
-  it('retains the closing key and retry identity when the last subscriber leaves before a response is lost', async () => {
+  it('retains retry identity when the last subscriber leaves before a response is lost', async () => {
     vi.useFakeTimers()
     let rejectSend!: (reason: Error) => void
     transport.createAgentInput.mockImplementationOnce(
@@ -567,15 +565,12 @@ describe('AgentChatSession input lifecycle', () => {
       const rejected = expect(
         session.sendMessage({ text: 'Keep this draft' }, 'conversation', firstContext),
       ).rejects.toThrow('response lost')
-      const closing = session.localTurnInputKey([], false)
       await vi.advanceTimersByTimeAsync(0)
-      const key = sentIdempotencyKey()
       unsubscribe()
       expect(transport.openAgentEventStream.mock.calls[0]?.[0].signal?.aborted).toBe(true)
       rejectSend(new Error('response lost'))
       await vi.advanceTimersByTimeAsync(1)
       await rejected
-      await expect(closing).resolves.toBe(key)
       expect(read(session).messages).toEqual([])
       expect(read(session).error?.message).toBe('response lost')
 
@@ -643,7 +638,6 @@ describe('AgentChatSession input lifecycle', () => {
 
     try {
       const send = session.sendMessage({ text: 'Hello' })
-      const closeWhileSending = session.localTurnInputKey([], false)
       const settled = expect(send).resolves.toBeUndefined()
       const key = sentIdempotencyKey()
       await vi.advanceTimersByTimeAsync(0)
@@ -666,8 +660,6 @@ describe('AgentChatSession input lifecycle', () => {
 
       await settled
       expect(session.getData().localInputs).toMatchObject([{ agentInputID: 'input-1' }])
-      await expect(closeWhileSending).resolves.toBe(key)
-      await expect(session.localTurnInputKey([], false)).resolves.toBe(key)
     } finally {
       session.disconnect()
       vi.useRealTimers()
@@ -691,7 +683,6 @@ describe('AgentChatSession input lifecycle', () => {
       )
       const original = new AgentChatSession(options)
       const send = original.sendMessage({ text: 'Hello' })
-      const closing = original.localTurnInputKey([], false)
       const key = sentIdempotencyKey()
       const receiver = source === 'current stream' ? original : new AgentChatSession(options)
       receiver.start(0)
@@ -714,7 +705,6 @@ describe('AgentChatSession input lifecycle', () => {
         }
         rejectSend(new Error('response lost'))
         await expect(send).resolves.toBeUndefined()
-        await expect(closing).resolves.toBe(key)
         expect(original.getData().localInputs).toEqual([])
         expect(read(original).error).toBeUndefined()
       } finally {
@@ -786,7 +776,6 @@ describe('AgentChatSession input lifecycle', () => {
       { agentInputID: 'input-1', attachmentCount: 1 },
     ])
     expect(session.getData().localInputs[0]?.attachments).toBeUndefined()
-    await expect(session.localTurnInputKey([], false)).resolves.toBeUndefined()
     session.disconnect()
   })
 

@@ -2515,7 +2515,6 @@ export const zCreateAgentInputRequest = z.object({
 });
 
 export const zCancelAgentRequest = z.object({
-    for_input_idempotency_key: z.string().min(1).max(255).optional(),
     actor: zExternalActorParams.optional()
 });
 

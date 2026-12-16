@@ -17,10 +17,9 @@ type CancelAgentResult struct {
 }
 
 type CancelAgentInput struct {
-	ForInputIdempotencyKey *string
-	ProjectID              uuid.UUID
-	AgentID                uuid.UUID
-	Actor                  *ActorParams
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+	Actor     *ActorParams
 }
 
 const cancelReasonAgentCanceled = "agent_canceled"
@@ -39,8 +38,7 @@ func (s *Store) CancelAgent(ctx context.Context, input CancelAgentInput) (Cancel
 				return CancelAgentResult{}, err
 			}
 			result, err := h.Cancel(ctx, agentexecution.CancelInput{ActorID: actor, Reason: cancelReasonAgentCanceled,
-				ForInputIdempotencyKey: input.ForInputIdempotencyKey,
-				Message:                "The model call was canceled by an explicit agent cancellation."})
+				Message: "The model call was canceled by an explicit agent cancellation."})
 			if err != nil {
 				return CancelAgentResult{}, err
 			}

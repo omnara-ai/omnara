@@ -25,7 +25,6 @@ import {
   AgentChatRetry,
   createAgentChatInput,
   isDefiniteSendFailure,
-  LocalChatSubmissions,
   sdkAgentChatTransport,
 } from './agent-chat-transport'
 import type {
@@ -85,7 +84,6 @@ export class AgentChatSession {
   private completedCalls = new Set<string>()
   private cursor: number | undefined
   private localInputs = new Map<string, LocalAgentInput>()
-  private readonly submissions = new LocalChatSubmissions()
   private readonly retry: AgentChatRetry
   private error: Error | undefined
   private errorSource: 'send' | 'stream' | undefined
@@ -161,44 +159,42 @@ export class AgentChatSession {
     this.errorSource = undefined
     this.localInputs.set(id, { id, ...normalized, placement })
     this.notify()
-    await this.submissions.submit(id, placement, async () => {
-      try {
-        context ??=
-          getContext == null
-            ? []
-            : (await getContext(id)).map((block) => ({
-                ...block,
-                metadata: { ...block.metadata, omnara_hidden: 'true' },
-              }))
-        const input = await createAgentChatInput(
-          this.transport,
-          this.client,
-          this.scope,
-          id,
-          normalized,
-          context,
+    try {
+      context ??=
+        getContext == null
+          ? []
+          : (await getContext(id)).map((block) => ({
+              ...block,
+              metadata: { ...block.metadata, omnara_hidden: 'true' },
+            }))
+      const input = await createAgentChatInput(
+        this.transport,
+        this.client,
+        this.scope,
+        id,
+        normalized,
+        context,
+      )
+      this.acceptAgentInput(id, input)
+    } catch (error) {
+      if (confirmed()) return
+      const sendError = error instanceof Error ? error : new Error('Could not send message')
+      if (context != null && !isDefiniteSendFailure(sendError)) {
+        void this.queryClient.invalidateQueries({
+          queryKey: agentInputBacklogQueryKey(this.client, this.scope),
+        })
+        await new Promise((resolve) =>
+          globalThis.setTimeout(resolve, this.inputReconciliationDelayMs),
         )
-        this.acceptAgentInput(id, input)
-      } catch (error) {
         if (confirmed()) return
-        const sendError = error instanceof Error ? error : new Error('Could not send message')
-        if (context != null && !isDefiniteSendFailure(sendError)) {
-          void this.queryClient.invalidateQueries({
-            queryKey: agentInputBacklogQueryKey(this.client, this.scope),
-          })
-          await new Promise((resolve) =>
-            globalThis.setTimeout(resolve, this.inputReconciliationDelayMs),
-          )
-          if (confirmed()) return
-          attempt.remember(context)
-        }
-        this.localInputs.delete(id)
-        this.error = sendError
-        this.errorSource = 'send'
-        this.notify()
-        throw error
+        attempt.remember(context)
       }
-    })
+      this.localInputs.delete(id)
+      this.error = sendError
+      this.errorSource = 'send'
+      this.notify()
+      throw error
+    }
   }
 
   private acceptAgentInput(id: string, input: AgentInput): void {
@@ -229,10 +225,6 @@ export class AgentChatSession {
     if (!this.localInputs.delete(id)) return
     this.notify()
   }
-
-  sentInput = this.submissions.sentInput
-  localTurnInputKey = (events: AgentEvent[], isWorking: boolean) =>
-    this.submissions.localTurnInputKey(events, this.events, isWorking)
 
   beginBacklogInputCancellation = (inputIDs: string[]): (() => void) => {
     const ids = new Set(inputIDs)
@@ -509,8 +501,6 @@ export function useAgentChat(
     loadOlderMessages: () => void history.fetchNextPage(),
     sendMessage: (message) => session.sendMessage(message, inputPlacement, getContext),
     subscribeToolCallUpdates: session.toolCallUpdates.subscribe,
-    sentInput: session.sentInput,
-    localTurnInputKey: () => session.localTurnInputKey(events, projected.isWorking),
     inputBacklog: agentInputBacklogControls(
       inputBacklog,
       projected.backlogInputs,

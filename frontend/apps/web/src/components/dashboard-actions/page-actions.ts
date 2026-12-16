@@ -36,34 +36,22 @@ export interface PageActionLimits {
   stillWaiting: () => Promise<boolean>
 }
 
-interface Asker {
-  actorID: string | undefined
-  sent: (idempotencyKey: string | undefined) => boolean
-}
-
 type PersonInput = Extract<AgentEvent, { event_kind: 'agent_input' }>
 
 function saidByAPerson(event: AgentEvent): event is PersonInput {
   return event.event_kind === 'agent_input' && event.input_kind !== 'config_change'
 }
 
-function localInput(turn: AgentEvent[], asker: Asker) {
-  const inputs = turn.filter(saidByAPerson)
-  if (asker.actorID == null || inputs.some((input) => input.actor_id !== asker.actorID))
-    return undefined
-  const last = inputs.at(-1)
-  return last?.input_kind === 'content' && asker.sent(last.input_idempotency_key) ? last : undefined
-}
-
-type CallOwner = { kind: 'ours'; key: string } | { kind: 'another' | 'unknown' | 'unloaded' }
+type CallOwner = { kind: 'ours'; page: CapturedPage } | { kind: 'another' | 'unknown' | 'unloaded' }
 
 export function whoseCall(
   events: AgentEvent[],
   call: { turnID: string; toolCallID: string },
-  asker: Asker,
+  actorID: string | undefined,
+  pages: ReadonlyMap<string, CapturedPage>,
   olderEventsExist: boolean,
 ): CallOwner {
-  if (asker.actorID == null) return { kind: 'unknown' }
+  if (actorID == null) return { kind: 'unknown' }
   const turn = events.filter((event) => event.turn_id === call.turnID)
   const first = turn[0]
   if (first == null) return { kind: 'unknown' }
@@ -77,10 +65,17 @@ export function whoseCall(
       ),
   )
   if (made == null) return { kind: 'unknown' }
-  const answering = localInput(turn, asker)
-  return answering?.input_idempotency_key != null && answering.sequence < made.sequence
-    ? { kind: 'ours', key: answering.input_idempotency_key }
-    : { kind: 'another' }
+  const inputs = turn.filter(saidByAPerson)
+  if (inputs.some((input) => input.actor_id !== actorID)) return { kind: 'another' }
+  const last = inputs.at(-1)
+  if (
+    last?.input_kind !== 'content' ||
+    last.sequence >= made.sequence ||
+    !last.input_idempotency_key
+  )
+    return { kind: 'another' }
+  const page = pages.get(last.input_idempotency_key)
+  return page ? { kind: 'ours', page } : { kind: 'another' }
 }
 
 export interface PageActionHost {

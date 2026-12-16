@@ -68,7 +68,10 @@ test('creates an assistant, isolates it across organizations, and restores it on
   let createRequests = 0
   const streams = new Set<Request>()
   page.on('request', (request) => {
-    if (request.method() === 'POST' && request.url().endsWith('/assistant-agents')) createRequests++
+    if (request.method() === 'POST') {
+      if (request.url().endsWith('/assistant-agents')) createRequests++
+      if (request.url().endsWith('/cancel')) failures.push('Closing the panel canceled the agent')
+    }
     if (request.url().includes('/events/stream')) streams.add(request)
   })
   page.on('requestfailed', (request) => streams.delete(request))
@@ -117,33 +120,15 @@ test('creates an assistant, isolates it across organizations, and restores it on
   const composer = panel.getByRole('textbox')
   await expect(composer).toBeEnabled()
   await expect.poll(() => streams.size).toBe(1)
-  async function send(text: string) {
-    await composer.fill(text)
-    const sent = page.waitForResponse(
-      (response) =>
-        response.request().method() === 'POST' &&
-        response.url().endsWith(`/agents/${created.agent_id}/inputs`),
-    )
-    await composer.press('Enter')
-    return schemas.zCreateAgentInputResponse.parse(await (await sent).json()).agent_input
-  }
-
-  const pending = await send('Show me how to get started.')
-  const stopped = page.waitForResponse(
+  const question = 'Which models can this project use?'
+  await composer.fill(question)
+  const sent = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' &&
-      response.url().endsWith(`/agents/${created.agent_id}/cancel`),
+      response.url().endsWith(`/agents/${created.agent_id}/inputs`),
   )
-  await panel.getByRole('button', { name: 'Close assistant' }).click()
-  const canceled = await stopped
-  expect(canceled.request().postDataJSON()).toEqual({
-    for_input_idempotency_key: pending.input_idempotency_key,
-  })
-  expect(schemas.zCancelAgentResponse.parse(await canceled.json()).affected).toBe(true)
-  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
-
-  const question = 'Which models can this project use?'
-  const input = await send(question)
+  await composer.press('Enter')
+  const input = schemas.zCreateAgentInputResponse.parse(await (await sent).json()).agent_input
   const context = input.content_blocks?.find(
     (block) => block.type === 'text' && block.metadata?.omnara_hidden === 'true',
   )
@@ -151,6 +136,9 @@ test('creates an assistant, isolates it across organizations, and restores it on
   expect(context.text).toContain(org.id)
   expect(context.text).toContain(created.agent_id)
   await expect(panel).not.toContainText('Dashboard page context')
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await composer.fill('Private draft in the original org')
   await page.getByRole('button', { name: orgName }).click()
   await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()

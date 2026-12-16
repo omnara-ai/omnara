@@ -1,7 +1,7 @@
 import { type AgentChatScope, type UseAgentChatResult, useOmnaraClient } from '@omnara/react'
 import { createCustomToolWorker, sdk } from '@omnara/sdk'
 import { useRouter } from '@tanstack/react-router'
-import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
 
@@ -96,7 +96,6 @@ function pressDashboardLink(
 export interface Surroundings {
   router: PageRouter | undefined
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
-  page: PageActionHost['page']
   loadEarlierConversation: () => void
   read: PageActionHost['read']
   point: (pointer: PagePointer) => void
@@ -188,7 +187,11 @@ async function exposedSpot(
 export function pageActionHost(around: Surroundings): PageActionHost {
   const { router } = around
   return {
-    page: around.page,
+    page: (call) => {
+      const owner = around.whose(call)
+      if (owner.kind !== 'ours') throw new PageChanged()
+      return owner.page
+    },
     ours: async (call, { signal, deadline }) => {
       const whose = await until(
         () => {
@@ -329,29 +332,22 @@ export function usePageActions(
     | 'hasOlderMessages'
     | 'isLoadingOlderMessages'
     | 'loadOlderMessages'
-    | 'sentInput'
     | 'subscribeToolCallUpdates'
   >,
   viewerActorID: string | undefined,
   { inputs }: ReturnType<typeof useAssistantPage>,
-  enabled: boolean,
-  onPoint: Surroundings['point'],
+  { open, canOperate }: { open: boolean; canOperate: boolean },
 ) {
   const client = useOmnaraClient()
   const router = useRouter()
   const { orgID, projectID, agentID } = scope
-  const whoseNow = useEffectEvent((call: { turnID: string; toolCallID: string }) =>
-    whoseCall(
-      chat.events,
-      call,
-      { actorID: viewerActorID, sent: chat.sentInput },
-      chat.hasOlderMessages,
-    ),
+  const whose = useEffectEvent<Surroundings['whose']>((call) =>
+    whoseCall(chat.events, call, viewerActorID, inputs, chat.hasOlderMessages),
   )
   const loadEarlierConversation = useEffectEvent(() => {
     if (!chat.isLoadingOlderMessages) chat.loadOlderMessages()
   })
-  const point = useEffectEvent(onPoint)
+  const [pointer, setPointer] = useState<PagePointer | null>(null)
 
   const { events, subscribeToolCallUpdates } = chat
   const seen = useRef(new Set<string>())
@@ -362,6 +358,7 @@ export function usePageActions(
       if (event.event_kind === 'tool_result') seen.current.delete(event.tool_call_id)
     }
   }, [events, inputs])
+  const enabled = open && canOperate
   useLayoutEffect(() => {
     if (!enabled) return
     let visible = new AbortController()
@@ -374,19 +371,9 @@ export function usePageActions(
     const page = createPageTools(
       pageActionHost({
         router,
-        whose: (call) => {
-          const owner = whoseNow(call)
-          return owner.kind === 'ours' && !inputs.has(owner.key) ? { kind: 'another' } : owner
-        },
-        page: (call) => {
-          const owner = whoseNow(call)
-          const page = owner.kind === 'ours' ? inputs.get(owner.key) : undefined
-          if (page == null) throw new PageChanged()
-          return page
-        },
-        loadEarlierConversation: () => {
-          loadEarlierConversation()
-        },
+        whose,
+        loadEarlierConversation,
+        point: setPointer,
         read: async (call, signal) => {
           const { data } = await sdk.getToolCall({
             client,
@@ -394,9 +381,6 @@ export function usePageActions(
             signal,
           })
           return { ready: data.state === 'ready', leftMs: data.expires_in_ms }
-        },
-        point: (pointer) => {
-          point(pointer)
         },
       }),
     )
@@ -418,7 +402,7 @@ export function usePageActions(
         return
       if (seen.current.has(update.tool_call_id)) return
       seen.current.add(update.tool_call_id)
-      if (visible.signal.aborted) return
+      if (visible.signal.aborted || inputs.size === 0) return
       void page
         .inLine(update.tool_call_id, visible.signal, () => worker.handle(update))
         .catch(leftToItsTimeout)
@@ -429,4 +413,18 @@ export function usePageActions(
       visible.abort()
     }
   }, [agentID, client, enabled, inputs, orgID, projectID, router, subscribeToolCallUpdates])
+  useLayoutEffect(() => {
+    if (!open) return
+    return () => {
+      inputs.clear()
+      setPointer(null)
+    }
+  }, [inputs, open])
+
+  return {
+    pointer,
+    onDismiss() {
+      setPointer(null)
+    },
+  }
 }

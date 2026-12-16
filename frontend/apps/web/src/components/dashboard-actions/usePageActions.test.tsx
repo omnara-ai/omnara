@@ -90,6 +90,7 @@ const dom = setupTestRoot()
 function mount({ loseFirstResult = false } = {}) {
   giveElementsALayout()
   const clicked = vi.fn()
+  let captures: ReturnType<typeof useAssistantPage>['inputs']
   let target = ''
   const api = fakeApi(
     [toolCallID, nextID].flatMap((id) => {
@@ -144,13 +145,15 @@ function mount({ loseFirstResult = false } = {}) {
     }
   }
   interface RenderOptions {
-    enabled?: boolean
+    open?: boolean
+    canOperate?: boolean
     loadOlder?: () => void
     inputKey?: string
   }
   function Panel({
     events,
-    enabled = true,
+    open = true,
+    canOperate = true,
     inputKey = 'sent-here',
     loadOlder,
   }: { events: AgentEvent[] } & RenderOptions) {
@@ -161,6 +164,7 @@ function mount({ loseFirstResult = false } = {}) {
         .split('\n')
         .find((line) => line.startsWith('button "Inspect"'))
       if (!line) throw new Error('Missing Inspect button in the input outline')
+      captures = page.inputs
       target = line
     })
     useEffect(() => {
@@ -171,15 +175,13 @@ function mount({ loseFirstResult = false } = {}) {
       {
         events,
         subscribeToolCallUpdates: subscribe,
-        sentInput: (key) => key === inputKey,
         hasOlderMessages: loadOlder != null,
         isLoadingOlderMessages: false,
         loadOlderMessages: loadOlder ?? (() => undefined),
       },
       actorID,
       page,
-      enabled,
-      () => undefined,
+      { open, canOperate },
     )
     return <button onClick={clicked}>Inspect</button>
   }
@@ -192,6 +194,7 @@ function mount({ loseFirstResult = false } = {}) {
     router,
     render,
     clicked,
+    capturedKeys: () => [...captures.keys()],
     reports: (id = toolCallID) => api.requestsTo('POST', `${callsPath}/${id}/result`),
     async announce(id = toolCallID, update: Partial<ToolCallUpdate> = {}) {
       await act(async () => {
@@ -227,18 +230,12 @@ function dashboardOutput(sequence: number, id = toolCallID): AgentEvent {
 }
 const proposed = dashboardOutput(2)
 
-it('acts only on a live ready notification after the transcript changes or the listener reopens', async () => {
+it('keeps the page while actions are paused and discards it when chat closes', () => {
   const page = mount()
-  page.render([asked, proposed])
-  page.render([asked, proposed], { enabled: false })
-  await page.announce()
-  page.render([asked, proposed])
-  await act(() => new Promise((done) => setTimeout(done, 0)))
-  expect(page.api.requests).toHaveLength(0)
-  expect(page.clicked).not.toHaveBeenCalled()
-  await page.announce()
-  await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'succeeded' })
-  expect(page.clicked).toHaveBeenCalledOnce()
+  page.render([asked], { canOperate: false })
+  expect(page.capturedKeys()).toEqual(['sent-here'])
+  page.render([asked], { open: false, canOperate: false })
+  expect(page.capturedKeys()).toEqual([])
 })
 
 it('ignores a hidden notification, unrelated tools and calls outside the assistant scope', async () => {
@@ -322,7 +319,7 @@ it('loads the start of an incomplete turn only when a live call needs its owner'
   expect(loadOlder).toHaveBeenCalledOnce()
 })
 
-it('never repeats a click or its failed result submission when the listener reopens', async () => {
+it('never repeats a click or its failed result submission when actions resume', async () => {
   const page = mount({ loseFirstResult: true })
   const events = [asked, proposed]
   page.render(events)
@@ -331,7 +328,7 @@ it('never repeats a click or its failed result submission when the listener reop
   expect(page.clicked).toHaveBeenCalledOnce()
   const firstRequests = page.api.requests.length
 
-  page.render(events, { enabled: false })
+  page.render(events, { canOperate: false })
   page.render(events)
   await page.announce()
   expect(page.api.requests).toHaveLength(firstRequests)
@@ -351,14 +348,14 @@ it('never repeats a click or its failed result submission when the listener reop
 })
 
 it('rejects calls from a mixed-actor turn or before the local input', () => {
-  const asker = { actorID, sent: (key?: string) => key === 'sent-here' }
+  const pages = new Map([['sent-here', capturePage(() => '/')]])
   const ref = { turnID, toolCallID }
   const foreign = { ...asked, actor_id: fakeId('usr'), input_idempotency_key: 'other' }
   const local = { ...asked, sequence: 2, is_opening_event: false }
-  expect(whoseCall([foreign, local, dashboardOutput(3)], ref, asker, false)).toEqual({
+  expect(whoseCall([foreign, local, dashboardOutput(3)], ref, actorID, pages, false)).toEqual({
     kind: 'another',
   })
-  expect(whoseCall([proposed, { ...local, sequence: 3 }], ref, asker, false)).toEqual({
+  expect(whoseCall([proposed, { ...local, sequence: 3 }], ref, actorID, pages, false)).toEqual({
     kind: 'another',
   })
 })

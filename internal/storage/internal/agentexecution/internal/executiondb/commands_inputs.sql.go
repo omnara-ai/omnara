@@ -42,26 +42,6 @@ func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg Acti
 	return result.RowsAffected(), nil
 }
 
-const cancelPendingInputForActor = `-- name: CancelPendingInputForActor :execrows
-UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
-WHERE agent_id=$1 AND id=$2 AND actor_id=$3
-  AND state='received' AND input_kind='content'
-`
-
-type CancelPendingInputForActorParams struct {
-	AgentID uuid.UUID
-	InputID uuid.UUID
-	ActorID *uuid.UUID
-}
-
-func (q *Queries) CancelPendingInputForActor(ctx context.Context, db DBTX, arg CancelPendingInputForActorParams) (int64, error) {
-	result, err := db.Exec(ctx, cancelPendingInputForActor, arg.AgentID, arg.InputID, arg.ActorID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const cancelScheduledExecutionInput = `-- name: CancelScheduledExecutionInput :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
 WHERE agent_id=$1 AND id=$2 AND state='scheduled' AND input_kind='content'
@@ -149,36 +129,6 @@ func (q *Queries) CountScheduledExecutionContent(ctx context.Context, db DBTX, a
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const executionTurnAnswersInput = `-- name: ExecutionTurnAnswersInput :one
-WITH turn_inputs AS (
- SELECT i.id,i.actor_id,e.sequence
- FROM agent_events e JOIN agent_inputs i ON i.id=e.agent_input_id AND i.agent_id=e.agent_id
- WHERE e.agent_id=$3 AND e.turn_id=$4
- AND i.input_kind <> 'config_change'
-)
-SELECT coalesce((SELECT id=$1::uuid FROM turn_inputs ORDER BY sequence DESC LIMIT 1),false)
- AND NOT EXISTS (SELECT 1 FROM turn_inputs WHERE actor_id IS DISTINCT FROM $2::uuid) AS matches
-`
-
-type ExecutionTurnAnswersInputParams struct {
-	InputID uuid.UUID
-	ActorID uuid.UUID
-	AgentID uuid.UUID
-	TurnID  *uuid.UUID
-}
-
-func (q *Queries) ExecutionTurnAnswersInput(ctx context.Context, db DBTX, arg ExecutionTurnAnswersInputParams) (*bool, error) {
-	row := db.QueryRow(ctx, executionTurnAnswersInput,
-		arg.InputID,
-		arg.ActorID,
-		arg.AgentID,
-		arg.TurnID,
-	)
-	var matches *bool
-	err := row.Scan(&matches)
-	return matches, err
 }
 
 const findExecutionInput = `-- name: FindExecutionInput :one

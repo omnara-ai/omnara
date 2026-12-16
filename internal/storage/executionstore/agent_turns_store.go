@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
-	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -409,7 +408,7 @@ func agentEventReadRecordFromSQLC(row dbsqlc.AgentEventReadProjection) AgentEven
 	record.AgentInputID = storeutil.IDFromPtr(row.AgentInputID)
 	record.TargetInteractionID = storeutil.IDFromPtr(row.TargetInteractionID)
 	record.AgentConfigID = storeutil.IDFromPtr(row.AgentConfigID)
-	if stringFromSQLCText(row.IdempotencyScope) == agentexecution.ContentInputIdempotencyScope {
+	if stringFromSQLCText(row.IdempotencyScope) == "content_input" {
 		record.InputIdempotencyKey = stringFromSQLCText(row.InputIdempotencyKey)
 	}
 	if row.SummarizedThroughEventSequence != nil {

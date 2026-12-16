@@ -17,7 +17,6 @@ import { useOmnaraClient } from '../omnara-client'
 import type { AgentChatScope } from './agent-chat-types'
 import { agentInputBacklogQueryKey } from './agent-input-backlog'
 import { invalidateAgentLists } from './agents'
-import { useScopedMutation } from './scoped-mutation'
 
 const openInteractionsQuery = { state: 'open', limit: 100, include_subagents: true } as const
 
@@ -88,7 +87,8 @@ export function useCancelAgent(orgID: string, projectID: string, agentID: string
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
   const scope = { orgID, projectID, agentID }
-  return useScopedMutation(sdk.cancelAgent, scope, {
+  return useMutation({
+    mutationFn: async () => (await sdk.cancelAgent({ client, path: scope })).data,
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({

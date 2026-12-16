@@ -5,7 +5,6 @@ import {
   useAgentChat,
   useAgentConfig,
   useAgentProfileQuery,
-  useCancelAgent,
   useCurrentActorId,
   useMe,
 } from '@omnara/react'
@@ -119,7 +118,6 @@ export function AgentView() {
   const { data: agentConfig } = useAgentConfig(activeOrg.id, projectId, agent.current_config_id)
   const { data: profile } = useAgentProfileQuery(activeOrg.id, projectId, agent.agent_profile_id)
   const { data: me } = useMe()
-  const cancelAgent = useCancelAgent(activeOrg.id, projectId, agentId)
   const currentActorId = useCurrentActorId(activeOrg.id, projectId, me.user.id)
   const canOperate = project?.access.can_operate ?? false
   const search = useSearch({ strict: false })
@@ -252,7 +250,6 @@ export function AgentView() {
               archived={agent.state === 'archived'}
               scope={scope}
               chat={chat}
-              cancel={cancelAgent}
               model={agentConfig?.model}
               canOperate={canOperate}
               showRequests={!configOpen}

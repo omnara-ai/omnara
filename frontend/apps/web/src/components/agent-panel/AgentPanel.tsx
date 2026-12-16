@@ -1,7 +1,7 @@
 import { useCurrentOrgMembership, useMe } from '@omnara/react'
 import type { CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams } from '@tanstack/react-router'
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from 'react'
 
 import { MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -102,9 +102,15 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
     prompt.home,
     actions.created,
   )
-  const { inline, promptVisible, orbVisible, overviewLauncher, activeSetupRef } = floatingWindow
-  const onCloseRef = useRef<(() => void) | null>(null)
-  const visible = floatingWindow.open
+  const {
+    inline,
+    promptVisible,
+    orbVisible,
+    overviewLauncher,
+    activeSetupRef,
+    open: visible,
+    close,
+  } = floatingWindow
   const mounted = floatingWindow.shown || prompt.prepared
   const details = useAssistantDetails(
     org.id,
@@ -134,11 +140,6 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
     floatingWindow.openFrom(from)
   }
 
-  function close() {
-    onCloseRef.current?.()
-    floatingWindow.close()
-  }
-
   const composerRef = useAssistantShortcut(!inline, (from) => {
     if (visible) {
       close()
@@ -166,11 +167,10 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
             key={assistant.agent_id}
             onAsk={prompt.setAsk}
             onSent={welcome.dismiss}
-            open={floatingWindow.open}
+            open={visible}
             assistantOrgID={membership.org_id}
             assistant={assistant}
             details={details}
-            onCloseRef={onCloseRef}
             composerRef={composerRef}
           />
         </Suspense>

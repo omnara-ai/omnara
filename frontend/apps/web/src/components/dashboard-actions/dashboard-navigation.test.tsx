@@ -52,11 +52,10 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const tools = createPageTools(
     pageActionHost({
       router,
-      page: () => {
+      whose: () => {
         findOwner()
-        return page
+        return { kind: 'ours', page }
       },
-      whose: () => ({ kind: 'ours', key: 'input' }),
       loadEarlierConversation: vi.fn(),
       read,
       point,

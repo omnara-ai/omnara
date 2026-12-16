@@ -53,43 +53,6 @@ function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
   })
 }
 
-it.each([undefined, 'agent', 'project'] as const)(
-  'closes a local send after a detail refetch error (prior access denial: %s)',
-  async (denied) => {
-    const { api, agentPath, button, refreshPanel, open } = await mountPanel({
-      history: 'initial',
-    })
-    await open()
-    await waitForUI(() => {
-      expect(button('What is Omnara?').disabled).toBe(false)
-    })
-    click(button('What is Omnara?'))
-    const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
-    await waitForUI(() => {
-      expect(inputs()).toHaveLength(1)
-    })
-    const key = inputs()[0]?.headers.get('Idempotency-Key')
-    expect(key).toBeTruthy()
-    if (denied != null) await refreshPanel(403, denied)
-    await refreshPanel(503, 'agent')
-    await waitForUI(() => {
-      if (denied != null) {
-        expect(dom.container.querySelector('textarea')).toBeNull()
-      } else {
-        expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
-      }
-    })
-    click(button('Close assistant'))
-    await waitForUI(() => {
-      expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
-      const cancels = api.requestsTo('POST', `${agentPath}/cancel`)
-      expect(cancels.map((request) => request.body)).toEqual(
-        denied == null ? [{ for_input_idempotency_key: key }] : [],
-      )
-    })
-  },
-)
-
 it('rejects duplicate starter sends and keeps an independent draft on failure', async () => {
   const { open, button, api, agentPath, status } = await mountPanel({ history: 'initial' })
   status.input = 409

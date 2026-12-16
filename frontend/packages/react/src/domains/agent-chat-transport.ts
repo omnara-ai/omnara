@@ -1,5 +1,4 @@
 import {
-  type AgentEvent,
   type AgentInput,
   ApiError,
   type CreateAgentInputContentBlock,
@@ -8,13 +7,7 @@ import {
   sdk,
 } from '@omnara/sdk'
 
-import { latestAgentTurnID } from './agent-activity'
-import type {
-  AgentChatMessageInput,
-  AgentChatScope,
-  AgentChatTransport,
-  LocalAgentInput,
-} from './agent-chat-types'
+import type { AgentChatMessageInput, AgentChatScope, AgentChatTransport } from './agent-chat-types'
 
 export const sdkAgentChatTransport: AgentChatTransport = {
   openAgentEventStream,
@@ -115,49 +108,4 @@ export async function createAgentChatInput(
     },
   })
   return data.agent_input
-}
-
-export class LocalChatSubmissions {
-  private sent = new Set<string>()
-  private conversation?: { key: string; settled: Promise<void> }
-
-  sentInput = (key: string | undefined) => key != null && this.sent.has(key)
-
-  submit(key: string, placement: LocalAgentInput['placement'], send: () => Promise<void>) {
-    this.sent.add(key)
-    const request = send()
-    if (placement === 'conversation') {
-      this.conversation = { key, settled: request }
-    }
-    return request
-  }
-
-  async localTurnInputKey(events: AgentEvent[], streamed: AgentEvent[], isWorking: boolean) {
-    const turnID = latestAgentTurnID(events)
-    if (isWorking && turnID != null) {
-      const inTurn = (event: AgentEvent) =>
-        event.turn_id === turnID &&
-        event.event_kind === 'agent_input' &&
-        event.input_kind !== 'config_change'
-      const input = events.filter(inTurn).at(-1) ?? streamed.filter(inTurn).at(-1)
-      if (
-        input?.event_kind === 'agent_input' &&
-        input.input_kind === 'content' &&
-        this.sentInput(input.input_idempotency_key)
-      ) {
-        return input.input_idempotency_key
-      }
-    }
-    const sent = this.conversation
-    if (sent == null) return undefined
-    const echoed = (event: AgentEvent) =>
-      event.event_kind === 'agent_input' && event.input_idempotency_key === sent.key
-    if (events.some(echoed) || streamed.some(echoed)) return undefined
-    try {
-      await sent.settled
-    } catch (error) {
-      if (error instanceof Error && isDefiniteSendFailure(error)) return undefined
-    }
-    return sent.key
-  }
 }

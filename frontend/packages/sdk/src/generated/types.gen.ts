@@ -3885,10 +3885,6 @@ export type ListAgentTurnsResponse = {
 
 export type CancelAgentRequest = {
     /**
-     * The Idempotency-Key used to submit the requesting actor's input. Cancels that input while it is pending or stops the active turn if it is answering that input and all user inputs in it belong to that actor. Other pending inputs are preserved.
-     */
-    for_input_idempotency_key?: string;
-    /**
      * External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
      */
     actor?: ExternalActorParams;

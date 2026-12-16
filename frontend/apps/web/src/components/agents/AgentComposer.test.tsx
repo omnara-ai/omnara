@@ -37,8 +37,6 @@ function Composer({ send }: { send: Send }) {
     isLoadingOlderMessages: false,
     loadOlderMessages: vi.fn(),
     subscribeToolCallUpdates: () => () => undefined,
-    sentInput: () => false,
-    localTurnInputKey: () => Promise.resolve(undefined),
     inputBacklog: {
       inputs: [],
       actionPending: false,

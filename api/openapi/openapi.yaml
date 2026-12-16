@@ -6431,8 +6431,7 @@ paths:
         stops processes whose run_command hasn't returned yet, and discards pending steering
         messages. The agent stays active and keeps its queued messages, and processes whose
         run_command already returned keep running. Returns affected false and changes nothing when
-        no turn is in progress. With for_input_idempotency_key, cancellation applies only to the requesting
-        actor's specified pending input or the active turn answering it. Other pending inputs are preserved.
+        no turn is in progress.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -16443,14 +16442,6 @@ components:
       type: object
       additionalProperties: false
       properties:
-        for_input_idempotency_key:
-          type: string
-          minLength: 1
-          maxLength: 255
-          description: >-
-            The Idempotency-Key used to submit the requesting actor's input. Cancels that input
-            while it is pending or stops the active turn if it is answering that input and all user
-            inputs in it belong to that actor. Other pending inputs are preserved.
         actor:
           description: External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
           $ref: '#/components/schemas/ExternalActorParams'
