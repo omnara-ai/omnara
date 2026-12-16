@@ -32,6 +32,7 @@ import (
 
 const (
 	historyTurn = iota + 1
+	pendingTurn
 	inFlightTurn
 	toolRequest
 	toolResult
@@ -43,6 +44,7 @@ const (
 
 var upgradeInputs = [...]string{
 	historyTurn:   "remember this before the upgrade",
+	pendingTurn:   "leave a charge pending during the upgrade",
 	inFlightTurn:  "begin the upgrade",
 	toolRequest:   "list the artifacts",
 	overlapTurn:   "process once while both releases are live",
@@ -73,7 +75,7 @@ func TestRollingUpgradeServices(t *testing.T) {
 			serviceE2EBinary(t, ctx, next.repoRoot, name, pkg))
 	}
 
-	t.Log("Complete a turn on the released schema before holding another call")
+	t.Log("Carry merged spend, a pending charge and an in-flight call across the upgrade")
 	old.migrateForUpgrade(t, ctx)
 	api := old.startAPI(t, ctx)
 	ports := freePorts(t, 3)
@@ -113,15 +115,18 @@ func TestRollingUpgradeServices(t *testing.T) {
 		}
 		checkSpend(calls, calls)
 	}
+	project.createInput(t, ctx, agentID, upgradeInputs[historyTurn])
+	check(oldWorker, historyTurn, &old)
+
 	holdMerge, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = holdMerge.Rollback(ctx) }()
 	_, err = holdMerge.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('hourly_model_costs', 0))")
 	require.NoError(t, err)
-	project.createInput(t, ctx, agentID, upgradeInputs[historyTurn])
-	waitForTurn(oldWorker, historyTurn)
+	project.createInput(t, ctx, agentID, upgradeInputs[pendingTurn])
+	waitForTurn(oldWorker, pendingTurn)
 	old.checkUpgradeHealth(t, ctx)
-	checkSpend(historyTurn, historyTurn, historyTurn)
+	checkSpend(pendingTurn, pendingTurn, pendingTurn)
 	project.createInput(t, ctx, agentID, upgradeInputs[inFlightTurn])
 	select {
 	case <-started:
@@ -146,14 +151,14 @@ func TestRollingUpgradeServices(t *testing.T) {
 	readAgent()
 
 	t.Log("Upgrade the database while the released worker is running")
-	checkSpend(inFlightTurn, historyTurn, historyTurn)
+	checkSpend(inFlightTurn, pendingTurn, pendingTurn)
 	next.migrateForUpgrade(t, ctx)
-	checkSpend(inFlightTurn, historyTurn, historyTurn)
+	checkSpend(inFlightTurn, pendingTurn, pendingTurn)
 	require.NoError(t, holdMerge.Rollback(ctx))
 	readAgent()
-	waitForServiceE2ETextOutput(t, ctx, next, projectID, agent, upgradeAnswer(historyTurn), nil, oldWorker)
+	waitForServiceE2ETextOutput(t, ctx, next, projectID, agent, upgradeAnswer(pendingTurn), nil, oldWorker)
 	old.waitForCostMerge(t, ctx, org)
-	checkSpend(inFlightTurn, historyTurn)
+	checkSpend(inFlightTurn, pendingTurn)
 	close(resume)
 	check(oldWorker, inFlightTurn, &old)
 

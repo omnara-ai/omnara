@@ -159,6 +159,18 @@ DROP INDEX CONCURRENTLY IF EXISTS old_idx;`,
 		},
 		{"ALTER TABLE records ADD CONSTRAINT a CHECK (id > 0) NOT VALID;", migrationPlan{}},
 		{"ALTER TABLE records ADD FOREIGN KEY (id) REFERENCES parent NOT VALID;", migrationPlan{}},
+		{"CREATE TABLE archive AS SELECT id FROM records; ALTER TABLE archive ADD COLUMN ref int REFERENCES records(id);",
+			migrationPlan{Constraints: []constraintStep{
+				{Table: "archive", Statement: 2, Immediate: true, AfterLoad: true},
+			}}},
+		{"ALTER TABLE records ADD COLUMN n int DEFAULT NULL::int NOT NULL;",
+			migrationPlan{Constraints: []constraintStep{
+				{Table: "records", Statement: 1, MissingDefault: "n"},
+			}}},
+		{"ALTER TABLE records ADD COLUMN n int NOT NULL DEFAULT 1;", migrationPlan{}},
+		{"ALTER TABLE records ADD COLUMN n bigserial NOT NULL;", migrationPlan{}},
+		{"ALTER TABLE records ADD COLUMN n int GENERATED ALWAYS AS IDENTITY NOT NULL;", migrationPlan{}},
+		{"ALTER TABLE records ADD COLUMN n int GENERATED ALWAYS AS (id + 1) STORED NOT NULL;", migrationPlan{}},
 		{"ALTER TABLE records ADD COLUMN v int CHECK (v>0);",
 			migrationPlan{Constraints: []constraintStep{{Table: "records", Statement: 1, Immediate: true}}}},
 		{"ALTER TABLE records ADD CONSTRAINT fk FOREIGN KEY (id) REFERENCES parent; ALTER TABLE records DROP CONSTRAINT fk;",
@@ -200,6 +212,8 @@ func TestBackfillOrder(t *testing.T) {
 		ddl   string
 		table []string
 	}{
+		{"CREATE TABLE archive (id int REFERENCES app.records(id))", []string{"app", "records"}},
+		{"CREATE TABLE archive (id int, FOREIGN KEY (id) REFERENCES app.records(id))", []string{"app", "records"}},
 		{"ALTER TABLE records DISABLE TRIGGER guard", []string{"records"}},
 		{"ALTER TABLE records ENABLE TRIGGER USER", []string{"records"}},
 		{"ALTER TABLE records ALTER COLUMN v SET STORAGE EXTENDED", []string{"records"}},
@@ -211,7 +225,19 @@ func TestBackfillOrder(t *testing.T) {
 			t.Errorf("expected backfill lock after %q, got %+v, %v", tc.ddl, plan, err)
 		}
 	}
+	for _, change := range []string{
+		"ADD COLUMN id int REFERENCES app.records(id)",
+		"ADD FOREIGN KEY (id) REFERENCES app.records(id) NOT VALID",
+	} {
+		plan, err := planMigration("ALTER TABLE archive " + change + "; INSERT INTO archive SELECT id FROM app.records;")
+		if err != nil || !reflect.DeepEqual(plan.BackfillLocks, [][]string{{"archive"}, {"app", "records"}}) {
+			t.Errorf("expected locks on both tables for %q, got %+v, %v", change, plan, err)
+		}
+	}
 	for _, sql := range []string{
+		"CREATE TABLE archive (id int REFERENCES app.records(id));",
+		"INSERT INTO archive SELECT id FROM app.records; " +
+			"ALTER TABLE archive ADD FOREIGN KEY (id) REFERENCES app.records(id) NOT VALID;",
 		"UPDATE app.records SET id = 2; " + alter,
 		alter + "INSERT INTO settings VALUES (1);",
 		alter + "CREATE TABLE archive AS SELECT id FROM app.records WITH NO DATA;",
@@ -223,6 +249,29 @@ func TestBackfillOrder(t *testing.T) {
 	} {
 		if plan, err := planMigration(sql); err != nil || len(plan.BackfillLocks) != 0 {
 			t.Errorf("unexpected backfill lock for %q: %+v, %v", sql, plan, err)
+		}
+	}
+}
+
+func TestConstraintAfterLoad(t *testing.T) {
+	const fk = "ALTER TABLE app.archive ADD FOREIGN KEY (id) REFERENCES records(id);"
+	for _, tc := range []struct {
+		load string
+		want bool
+	}{
+		{"INSERT INTO archive SELECT id FROM records;", true},
+		{"CREATE TABLE app.archive AS SELECT id FROM records;", true},
+		{"SELECT id INTO app.archive FROM records;", true},
+		{"MERGE INTO archive a USING records r ON a.id=r.id WHEN NOT MATCHED THEN INSERT VALUES (r.id);", true},
+		{"MERGE INTO archive a USING records r ON a.id=r.id WHEN MATCHED THEN DELETE;", false},
+		{"WITH copied AS (INSERT INTO app.archive SELECT id FROM records RETURNING id) SELECT id FROM copied;", true},
+		{"CREATE TABLE app.archive AS SELECT id FROM records WITH NO DATA;", false},
+		{"INSERT INTO other.archive SELECT id FROM records;", false},
+		{"INSERT INTO other_table SELECT id FROM app.archive;", false},
+	} {
+		plan, err := planMigration(tc.load + " " + fk)
+		if err != nil || len(plan.Constraints) != 1 || plan.Constraints[0].AfterLoad != tc.want {
+			t.Errorf("unexpected constraint plan after %q: %+v, %v", tc.load, plan, err)
 		}
 	}
 }

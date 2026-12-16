@@ -18,8 +18,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	gooseUp       = "-- +goose Up\n"
+	gooseNoTx     = "-- +goose NO TRANSACTION\n" + gooseUp
+	recordsSchema = gooseUp + "CREATE TABLE records (id bigint PRIMARY KEY, legacy_value text);"
+)
+
+func upgradeFiles(t *testing.T, sql ...string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	for i, body := range sql {
+		path := filepath.Join(dir, fmt.Sprintf("%06d_test.sql", i+1))
+		require.NoError(t, os.WriteFile(path, []byte(body+"\n"), 0o600))
+	}
+	return integrationdb.MigrationFiles(t, dir)
+}
+
 func testTransientBreakage(t *testing.T) {
-	files := integrationdb.MigrationFiles(t, "testdata/rolling-upgrade/migrations")
+	files := upgradeFiles(t, recordsSchema,
+		gooseUp+"ALTER TABLE records DROP COLUMN legacy_value;",
+		gooseUp+"ALTER TABLE records ADD COLUMN legacy_value text;")
 	queries := []integrationdb.SQLCQuery{
 		{Name: "ReadLegacyValue", SQL: "SELECT legacy_value FROM records WHERE id = $1"},
 	}
@@ -27,7 +45,7 @@ func testTransientBreakage(t *testing.T) {
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "42703", pgErr.Code)
-	require.ErrorContains(t, err, "000002_drop.sql")
+	require.ErrorContains(t, err, "000002_test.sql")
 	require.ErrorContains(t, err, "ReadLegacyValue")
 	require.NoError(t, checkReleasedSQL(t, queries, files, len(files)), "restored schema")
 }
@@ -73,6 +91,25 @@ func upgradeSchemaFixture(t *testing.T) *pgx.Conn {
 }
 
 func testRequiredUpgradeColumns(t *testing.T) {
+	const sql = gooseUp + `CREATE TABLE fresh (id int);
+ALTER TABLE fresh ADD COLUMN value int NOT NULL;
+ALTER TABLE records ADD COLUMN IF NOT EXISTS id bigint NOT NULL;
+ALTER TABLE records ADD COLUMN active boolean NOT NULL DEFAULT false;
+ALTER TABLE records ALTER COLUMN active SET DEFAULT true;
+ALTER TABLE records ADD COLUMN generation int NOT NULL;
+ALTER TABLE records ALTER COLUMN generation SET DEFAULT 1;
+`
+	require.ErrorContains(t, checkReleasedSQL(t, nil, upgradeFiles(t, recordsSchema, sql), 1), "records.generation")
+
+	const copied = gooseUp + `CREATE TABLE archive AS SELECT id FROM records;
+ALTER TABLE archive ADD COLUMN active boolean NOT NULL DEFAULT false;
+ALTER TABLE archive ADD COLUMN uid uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE archive ADD CHECK (id > 0);
+ALTER TABLE archive ADD COLUMN generation int NOT NULL;
+ALTER TABLE archive ALTER COLUMN generation SET DEFAULT 1;
+`
+	require.ErrorContains(t, checkReleasedSQL(t, nil, upgradeFiles(t, recordsSchema, copied), 1), "archive.generation")
+
 	ctx := t.Context()
 	conn := upgradeSchemaFixture(t)
 	exec := func(statement string) {
@@ -158,19 +195,13 @@ func testUpgradeCheckConstraints(t *testing.T) {
 }
 
 func testReleasedWrites(t *testing.T) {
-	dir := t.TempDir()
-	for i, sql := range []string{
-		"CREATE TABLE records (id bigint PRIMARY KEY, retryable boolean NOT NULL DEFAULT false)",
-		"ALTER TABLE records ALTER COLUMN retryable DROP DEFAULT",
-		"ALTER TABLE records ALTER COLUMN retryable SET DEFAULT false",
-	} {
-		path := filepath.Join(dir, fmt.Sprintf("%06d_retry.sql", i+1))
-		require.NoError(t, os.WriteFile(path, []byte("-- +goose Up\n"+sql+";\n"), 0o600))
-	}
-	files := integrationdb.MigrationFiles(t, dir)
+	files := upgradeFiles(t,
+		gooseUp+"CREATE TABLE records (id bigint PRIMARY KEY, retryable boolean NOT NULL DEFAULT false);",
+		gooseUp+"ALTER TABLE records ALTER COLUMN retryable DROP DEFAULT;",
+		gooseUp+"ALTER TABLE records ALTER COLUMN retryable SET DEFAULT false;")
 	queries := []integrationdb.SQLCQuery{{Name: "CreateRecord", SQL: "INSERT INTO records (id) VALUES ($1)"}}
 	err := checkReleasedSQL(t, queries, files, 1)
-	require.ErrorContains(t, err, "000002_retry.sql")
+	require.ErrorContains(t, err, "000002_test.sql")
 	require.ErrorContains(t, err, "CreateRecord")
 	require.ErrorContains(t, err, "would violate records.")
 	require.ErrorContains(t, err, "retryable")
@@ -249,6 +280,34 @@ BEGIN RETURN NEW; END $$`)
 	require.ErrorContains(t, err, "Acquire (INSERT) would violate leases.")
 }
 
+func testChangedDefaults(t *testing.T) {
+	conn := upgradeSchemaFixture(t)
+	_, err := conn.Exec(t.Context(), "CREATE TABLE records (id int, n int NOT NULL DEFAULT 1 CHECK (n > 0))")
+	require.NoError(t, err)
+	before := readUpgradeSchema(t, conn)
+	_, err = conn.Exec(t.Context(), "ALTER TABLE records ALTER COLUMN n SET DEFAULT 1")
+	require.NoError(t, err)
+	require.Empty(t, before.changedWriteChecks(before, readUpgradeSchema(t, conn), "same.sql"))
+
+	_, err = conn.Exec(t.Context(), "ALTER TABLE records ALTER COLUMN n SET DEFAULT 0")
+	require.NoError(t, err)
+	changes := before.changedWriteChecks(before, readUpgradeSchema(t, conn), "change.sql")
+	warnings, err := checkReleasedWrites(t, []integrationdb.SQLCQuery{
+		{Name: "Explicit", SQL: "INSERT INTO records (id, n) VALUES (1, 2)"},
+		{Name: "Copy", SQL: "INSERT INTO records (id, n) SELECT 1, 2 EXCEPT SELECT 1, 3"},
+		{Name: "Unrelated", SQL: "UPDATE records SET id = 2"},
+		{Name: "Omit", SQL: "INSERT INTO records (id) VALUES (1)"},
+		{Name: "Reset", SQL: "UPDATE records SET n = DEFAULT"},
+		{Name: "UseDefault", SQL: "INSERT INTO records (id, n) VALUES (1, DEFAULT)"},
+	}, changes)
+	require.NoError(t, err)
+	require.Len(t, warnings, 3)
+	require.Contains(t, warnings[0], "Omit")
+	require.Contains(t, warnings[1], "Reset")
+	require.Contains(t, warnings[2], "UseDefault")
+	require.Contains(t, warnings[0], "records.n")
+}
+
 func testUpgradeStorage(t *testing.T) {
 	ctx := t.Context()
 	conn := upgradeSchemaFixture(t)
@@ -299,8 +358,11 @@ ADD CONSTRAINT positive CHECK (id > 0) NOT VALID`)
 	require.NoError(t, err)
 	require.Len(t, warnings, 1)
 	require.Contains(t, warnings[0], "records was replaced")
+	badDefault := apply("ALTER TABLE records ADD COLUMN generation int NOT NULL DEFAULT NULLIF(1, 1)")
+	_, err = swapped.validationChecks(badDefault, upgradeMigrationPlan{}, "default.sql")
+	require.ErrorContains(t, err, "records.generation has no value for existing rows")
 	rewritten := apply("ALTER TABLE records ADD COLUMN created_at timestamptz DEFAULT clock_timestamp()")
-	_, err = swapped.compareTables(rewritten, base, reads)
+	_, err = badDefault.compareTables(rewritten, base, reads)
 	require.ErrorContains(t, err, "storage for existing table records")
 }
 
@@ -331,13 +393,11 @@ ALTER TABLE records ADD CONSTRAINT unvalidated CHECK (c IS NOT NULL) NOT VALID`)
 		{"ALTER TABLE records RENAME COLUMN a TO d; " +
 			"ALTER TABLE records ALTER d SET NOT NULL, ALTER b SET NOT NULL;", true},
 	}
-	dir := t.TempDir()
-	var paths []string
-	for i, tc := range cases {
-		path := filepath.Join(dir, fmt.Sprintf("%06d_lock.sql", i+1))
-		require.NoError(t, os.WriteFile(path, []byte(tc.sql), 0o600))
-		paths = append(paths, path)
+	var statements []string
+	for _, tc := range cases {
+		statements = append(statements, tc.sql)
 	}
+	paths := upgradeFiles(t, statements...)
 	plans := pendingMigrationPlans(t, paths)
 	for i, tc := range cases {
 		name := filepath.Base(paths[i])
@@ -410,73 +470,63 @@ CREATE TABLE partitions (id bigint) PARTITION BY RANGE(id)`)
 }
 
 func testBackfillLocks(t *testing.T) {
-	dir := t.TempDir()
-	for i, sql := range []string{
-		"CREATE TABLE records (id int);",
-		"CREATE TABLE archive (id int);\nALTER TABLE archive ADD COLUMN v int;\nUPDATE archive SET v = id;",
-		"ALTER TABLE records ADD COLUMN v int;",
-		"UPDATE records SET v = id;",
-		"ALTER TABLE records ADD COLUMN label text;\nINSERT INTO archive SELECT id, v FROM records;",
-	} {
-		path := filepath.Join(dir, fmt.Sprintf("%06d_backfill.sql", i+1))
-		require.NoError(t, os.WriteFile(path, []byte("-- +goose Up\n"+sql+"\n"), 0o600))
-	}
-	err := checkReleasedSQL(t, nil, integrationdb.MigrationFiles(t, dir), 1)
-	require.ErrorContains(t, err, "000005_backfill.sql")
+	const filesBase = gooseUp + "CREATE TABLE records (id int PRIMARY KEY);"
+	files := upgradeFiles(t, filesBase,
+		gooseUp+"CREATE TABLE archive (id int);\nALTER TABLE archive ADD COLUMN v int;\nUPDATE archive SET v = id;",
+		gooseUp+"ALTER TABLE records ADD COLUMN v int;",
+		gooseUp+"UPDATE records SET v = id;",
+		gooseUp+"ALTER TABLE records ADD COLUMN label text;\nINSERT INTO archive SELECT id, v FROM records;")
+	err := checkReleasedSQL(t, nil, files, 1)
+	require.ErrorContains(t, err, "000005_test.sql")
 	require.ErrorContains(t, err, "separate migration")
 	require.ErrorContains(t, err, "records")
+
+	const sql = gooseUp + `CREATE TABLE archive (id int REFERENCES records(id));
+INSERT INTO archive SELECT id FROM records;
+`
+	err = checkReleasedSQL(t, nil, upgradeFiles(t, filesBase, sql), 1)
+	require.ErrorContains(t, err, "lock on \"records\"")
+
+	const loaded = gooseUp + `CREATE TABLE archive (id int);
+INSERT INTO archive SELECT id FROM records;
+ALTER TABLE archive ADD FOREIGN KEY (id) REFERENCES records(id)`
+	err = checkReleasedSQL(t, nil, upgradeFiles(t, filesBase, loaded+";"), 1)
+	require.ErrorContains(t, err, "archive with NOT VALID")
+	require.NoError(t, checkReleasedSQL(t, nil, upgradeFiles(t, filesBase, loaded+" NOT VALID;"), 1))
 }
 
 func testTransientIndexBuild(t *testing.T) {
-	initial := "testdata/rolling-upgrade/migrations/000001_initial.sql"
-	backfill := filepath.Join(t.TempDir(), "000002_backfill.sql")
-	const sql = `-- +goose Up
-CREATE INDEX backfill_idx ON records(legacy_value);
+	const sql = gooseUp + `CREATE INDEX backfill_idx ON records(legacy_value);
 UPDATE records SET legacy_value = 'unknown' WHERE legacy_value IS NULL;
 DROP INDEX backfill_idx;
 `
-	require.NoError(t, os.WriteFile(backfill, []byte(sql), 0o600))
-	err := checkReleasedSQL(t, nil, []string{initial, backfill}, 1)
-	require.ErrorContains(t, err, "000002_backfill.sql")
+	err := checkReleasedSQL(t, nil, upgradeFiles(t, recordsSchema, sql), 1)
+	require.ErrorContains(t, err, "000002_test.sql")
 	require.ErrorContains(t, err, "CREATE INDEX CONCURRENTLY")
 }
 
 func testIndexRetirement(t *testing.T) {
-	dir := t.TempDir()
-	for i, sql := range []string{
-		"-- +goose Up\nCREATE MATERIALIZED VIEW cached AS SELECT 1 AS id WITH NO DATA;\nCREATE INDEX ix ON cached(id);",
-		"-- +goose NO TRANSACTION\n-- +goose Up\nDROP INDEX CONCURRENTLY IF EXISTS ix;",
-		"-- +goose NO TRANSACTION\n-- +goose Up\nDROP INDEX CONCURRENTLY IF EXISTS missing_idx;",
-	} {
-		path := filepath.Join(dir, fmt.Sprintf("%06d_drop.sql", i+1))
-		require.NoError(t, os.WriteFile(path, []byte(sql+"\n"), 0o600))
-	}
-	err := checkReleasedSQL(t, nil, integrationdb.MigrationFiles(t, dir), 1)
-	require.ErrorContains(t, err, "000003_drop.sql")
+	files := upgradeFiles(t,
+		gooseUp+"CREATE MATERIALIZED VIEW cached AS SELECT 1 AS id WITH NO DATA;\nCREATE INDEX ix ON cached(id);",
+		gooseNoTx+"DROP INDEX CONCURRENTLY IF EXISTS ix;",
+		gooseNoTx+"DROP INDEX CONCURRENTLY IF EXISTS missing_idx;")
+	err := checkReleasedSQL(t, nil, files, 1)
+	require.ErrorContains(t, err, "000003_test.sql")
 	require.ErrorContains(t, err, "missing_idx")
 }
 
 func testConcurrentIndexRecovery(t *testing.T) {
-	dir := t.TempDir()
-	for i, sql := range []string{
-		"CREATE TABLE records (id bigint);\nCREATE UNIQUE INDEX original ON records(id);",
-		"DROP INDEX CONCURRENTLY IF EXISTS replacement;\nCREATE UNIQUE INDEX CONCURRENTLY replacement ON records(id);",
-		"DROP INDEX CONCURRENTLY IF EXISTS original;",
-		"DROP INDEX CONCURRENTLY IF EXISTS replacement;",
-	} {
-		header := "-- +goose Up\n"
-		if i > 0 {
-			header = "-- +goose NO TRANSACTION\n" + header
-		}
-		path := filepath.Join(dir, fmt.Sprintf("%06d_index.sql", i+1))
-		require.NoError(t, os.WriteFile(path, []byte(header+sql+"\n"), 0o600))
-	}
-	files := integrationdb.MigrationFiles(t, dir)
+	files := upgradeFiles(t,
+		gooseUp+"CREATE TABLE records (id bigint);\nCREATE UNIQUE INDEX original ON records(id);",
+		gooseNoTx+"DROP INDEX CONCURRENTLY IF EXISTS replacement;\n"+
+			"CREATE UNIQUE INDEX CONCURRENTLY replacement ON records(id);",
+		gooseNoTx+"DROP INDEX CONCURRENTLY IF EXISTS original;",
+		gooseNoTx+"DROP INDEX CONCURRENTLY IF EXISTS replacement;")
 	queries := []integrationdb.SQLCQuery{
 		{Name: "Upsert", SQL: "INSERT INTO records (id) VALUES ($1) ON CONFLICT (id) DO NOTHING"},
 	}
 	err := checkReleasedSQL(t, queries, files, 1)
-	require.ErrorContains(t, err, "Upsert failed at interrupted 000004_index.sql")
+	require.ErrorContains(t, err, "Upsert failed at interrupted 000004_test.sql")
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "42P10", pgErr.Code)

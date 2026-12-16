@@ -35,6 +35,7 @@ func TestRollingUpgradeSQL(t *testing.T) {
 	t.Run("required columns use the released baseline", testRequiredUpgradeColumns)
 	t.Run("enforced checks protect released inserts", testUpgradeCheckConstraints)
 	t.Run("check released writes against changed constraints", testReleasedWrites)
+	t.Run("review changed defaults used by released writes", testChangedDefaults)
 	t.Run("protect released reads and existing tables", testUpgradeStorage)
 	t.Run("require validated checks before SET NOT NULL", testNotNullValidation)
 	t.Run("compare physical indexes on surviving tables", testUpgradeIndexStorage)
@@ -149,8 +150,9 @@ func prepareUpgradeChecks(
 
 type constraintStep struct {
 	Schema, Table, SetNotNull, DropConstraint string
+	MissingDefault                            string
 	Statement                                 int
-	Immediate                                 bool
+	Immediate, AfterLoad                      bool
 }
 
 type upgradeMigrationPlan struct {
@@ -399,19 +401,21 @@ type upgradeIndex struct {
 
 type upgradeConstraint struct {
 	upgradeWriteCheck
+	Defaults  map[string]string
 	NotNull   string
 	Validated bool
 }
 
 type upgradeTable struct {
-	oid            uint32
-	file           uint32
-	numbers        map[string]uint16
-	byNumber       map[uint16]string
-	nullable       map[string]bool
-	constraints    map[uint32]upgradeConstraint
-	indexes        map[string]upgradeIndex
-	beforeTriggers []string
+	oid                  uint32
+	file                 uint32
+	numbers              map[string]uint16
+	byNumber             map[uint16]string
+	nullable             map[string]bool
+	requiredWithoutValue []string
+	constraints          map[uint32]upgradeConstraint
+	indexes              map[string]upgradeIndex
+	beforeTriggers       []string
 }
 
 type upgradeSchema struct {
@@ -422,9 +426,9 @@ type upgradeSchema struct {
 
 type upgradeWriteCheck struct {
 	Migration, Schema, Table, Name, Expression string
-	NoDefault, New                             []string
+	NoDefault, New, ChangedDefaults            []string
 	ProofFor                                   string
-	Recheck                                    bool
+	Recheck, DefaultsOnly                      bool
 	Nullable                                   map[string]bool
 }
 
@@ -436,6 +440,9 @@ SELECT current_schema(), c.relname, c.oid, c.relfilenode,
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
        (SELECT jsonb_object_agg(a.attname, NOT a.attnotnull)
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
+       ARRAY(SELECT a.attname FROM pg_attribute a
+             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND c.relkind = 'r'
+               AND a.attnotnull AND NOT a.atthasmissing AND a.attidentity = '' AND a.attgenerated = ''),
        (SELECT jsonb_object_agg(i.reltablespace::text || '/' || i.relfilenode::text,
            jsonb_build_object('Name', i.relname, 'Managed', EXISTS (
                SELECT FROM pg_constraint k WHERE k.conrelid = c.oid AND k.conindid = i.oid
@@ -446,6 +453,9 @@ SELECT current_schema(), c.relname, c.oid, c.relfilenode,
            'Name', k.conname, 'Validated', k.convalidated, 'NotNull', a.attname,
            'Expression', CASE WHEN k.contype = 'n' THEN format('%I IS NOT NULL', a.attname)
                               ELSE pg_get_expr(k.conbin, k.conrelid) END,
+           'Defaults', (SELECT jsonb_object_agg(b.attname, pg_get_expr(d.adbin, d.adrelid))
+               FROM pg_attrdef d JOIN pg_attribute b ON b.attrelid = d.adrelid AND b.attnum = d.adnum
+               WHERE k.contype = 'c' AND d.adrelid = c.oid AND d.adnum = ANY(k.conkey) AND b.attgenerated = ''),
            'NoDefault', ARRAY(
                SELECT b.attname FROM pg_attribute b JOIN pg_type t ON t.oid = b.atttypid
                WHERE b.attrelid = c.oid AND b.attnum = ANY(k.conkey) AND NOT b.attisdropped
@@ -466,7 +476,7 @@ WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p'
 		var name string
 		var table upgradeTable
 		require.NoError(t, rows.Scan(&schema.namespace, &name, &table.oid, &table.file, &table.numbers, &table.nullable,
-			&table.indexes, &table.constraints, &table.beforeTriggers))
+			&table.requiredWithoutValue, &table.indexes, &table.constraints, &table.beforeTriggers))
 		table.byNumber = make(map[uint16]string, len(table.numbers))
 		for column, number := range table.numbers {
 			table.byNumber[number] = column
@@ -558,11 +568,18 @@ func (plan upgradeMigrationPlan) constraintOrders(previous, current upgradeSchem
 			table = previous.byName[step.Table]
 		}
 		old, exists := previous.byOID[table.oid]
-		if !exists {
+		if !exists && !step.AfterLoad {
 			continue
 		}
 		if step.Immediate {
 			return nil, fmt.Errorf("add constraints on %s with NOT VALID and validate in a separate migration", step.Table)
+		}
+		if col := step.MissingDefault; col != "" {
+			if old.numbers[col] == 0 {
+				return nil, fmt.Errorf("add NOT NULL column %s.%s with a non-null default in ADD COLUMN "+
+					"so existing rows have a value", step.Table, col)
+			}
+			continue
 		}
 		order, ok := orders[table.oid]
 		if !ok {
@@ -605,6 +622,9 @@ func (previous upgradeSchema) validationChecks(
 				return nil, fmt.Errorf("add %s.%s with NOT VALID and validate in a separate migration", name, constraint.Name)
 			}
 			col := old.byNumber[table.numbers[constraint.NotNull]]
+			if col == "" && slices.Contains(table.requiredWithoutValue, constraint.NotNull) {
+				return nil, fmt.Errorf("new NOT NULL column %s.%s has no value for existing rows", name, constraint.NotNull)
+			}
 			if col == "" || order.setNotNull[col] != 0 {
 				continue
 			}
@@ -662,8 +682,16 @@ func (previous upgradeSchema) changedWriteChecks(
 			}
 			old, exists := before.constraints[id]
 			check.Recheck = exists && old.Expression == check.Expression && slices.Equal(old.NoDefault, check.NoDefault)
+			for col, expr := range constraint.Defaults {
+				if prior, ok := old.Defaults[col]; ok && prior != expr {
+					check.ChangedDefaults = append(check.ChangedDefaults, col)
+				}
+			}
 			if check.Recheck && !lostTrigger {
-				continue
+				if len(check.ChangedDefaults) == 0 {
+					continue
+				}
+				check.DefaultsOnly = true
 			}
 			check.Migration, check.Schema, check.Table = migration, current.namespace, name
 			check.Nullable = base.nullable
