@@ -440,7 +440,7 @@ func (e Executor) executeAsyncTool(
 ) error {
 	executionCtx, cancelExecution := context.WithTimeout(ctx, asyncToolCallTimeout)
 	defer cancelExecution()
-	if err := call.Turn.toolAuthority().ensureActive(executionCtx, e, call.Turn); err != nil {
+	if err := call.Turn.toolAuthority().ensureAsyncStart(executionCtx, e, call.Turn); err != nil {
 		if !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
 			return errors.Join(err, e.requeueAsyncTool(ctx, call))
 		}

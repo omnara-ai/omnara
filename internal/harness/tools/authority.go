@@ -19,8 +19,11 @@ import (
 
 type toolAuthority interface {
 	ensureActive(context.Context, Executor, Turn) error
+	// ensureAsyncStart checks the authority just before an async handler runs.
+	ensureAsyncStart(context.Context, Executor, Turn) error
 	recordedToolCall(context.Context, Executor, Turn, model.ToolCall) (executionstore.ToolCallRecord, error)
-	markReady(context.Context, Executor, Turn, uuid.UUID) (executionstore.ToolCallRecord, error)
+	// markReady authorizes the allowed call, returning it ready to run.
+	markReady(context.Context, Executor, Turn, executionstore.ToolCallRecord) (executionstore.ToolCallRecord, error)
 	openPermission(
 		context.Context, Executor, Turn, uuid.UUID, toolpermission.Request,
 	) (executionstore.AgentInteractionRecord, error)
@@ -54,6 +57,10 @@ func (runtimeLockAuthority) ensureActive(ctx context.Context, e Executor, turn T
 	return e.Store.Execution().EnsureRuntimeLockActive(ctx, turn.ProjectID, turn.AgentID, turn.RuntimeLockID)
 }
 
+func (a runtimeLockAuthority) ensureAsyncStart(ctx context.Context, e Executor, turn Turn) error {
+	return a.ensureActive(ctx, e, turn)
+}
+
 func (runtimeLockAuthority) recordedToolCall(
 	ctx context.Context, e Executor, turn Turn, call model.ToolCall,
 ) (executionstore.ToolCallRecord, error) {
@@ -61,10 +68,10 @@ func (runtimeLockAuthority) recordedToolCall(
 }
 
 func (runtimeLockAuthority) markReady(
-	ctx context.Context, e Executor, turn Turn, id uuid.UUID,
+	ctx context.Context, e Executor, turn Turn, proposal executionstore.ToolCallRecord,
 ) (executionstore.ToolCallRecord, error) {
 	return e.Store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
-		ProjectID: turn.ProjectID, AgentID: turn.AgentID, ID: id, RuntimeLockID: turn.RuntimeLockID,
+		ProjectID: turn.ProjectID, AgentID: turn.AgentID, ID: proposal.ID, RuntimeLockID: turn.RuntimeLockID,
 	})
 }
 
@@ -116,8 +123,11 @@ type programClaimAuthority struct {
 	lease   time.Duration
 	stopped <-chan struct{}
 	started *atomic.Bool
-	builtIn bool
-	report  *ProgramPhaseReport
+	// authorizeOnRun, once set, makes the transaction that starts or completes the allowed
+	// call authorize it too. Without it, markReady authorizes in a transaction of its own.
+	authorizeOnRun *atomic.Bool
+	builtIn        bool
+	report         *ProgramPhaseReport
 }
 
 const (
@@ -274,6 +284,12 @@ func (a programClaimAuthority) ensureActive(ctx context.Context, e Executor, _ T
 	return a.report.authorityError(e.Store.Execution().RenewProgramToolCallClaim(ctx, a.ref, a.lease))
 }
 
+// ensureAsyncStart renews nothing: the transaction that started the call verified its live
+// claim and active agent just before, and the claim renews in the background while it runs.
+func (programClaimAuthority) ensureAsyncStart(ctx context.Context, _ Executor, _ Turn) error {
+	return ctx.Err()
+}
+
 func (a programClaimAuthority) recordedToolCall(
 	ctx context.Context, e Executor, turn Turn, call model.ToolCall,
 ) (executionstore.ToolCallRecord, error) {
@@ -288,11 +304,19 @@ func (a programClaimAuthority) recordedToolCall(
 }
 
 func (a programClaimAuthority) markReady(
-	ctx context.Context, e Executor, _ Turn, id uuid.UUID,
+	ctx context.Context, e Executor, _ Turn, proposal executionstore.ToolCallRecord,
 ) (executionstore.ToolCallRecord, error) {
-	ref, err := a.refFor(id)
+	ref, err := a.refFor(proposal.ID)
 	if err != nil {
 		return executionstore.ToolCallRecord{}, err
+	}
+	// This server runs an allowed call next, so the transaction that starts or completes it
+	// authorizes it as well. A custom call instead waits for its result once authorized.
+	if a.authorizeOnRun != nil && proposal.Type != toolcatalog.ToolTypeCustom &&
+		proposal.State == executionstore.ToolCallStateAwaitingAuthorization {
+		a.authorizeOnRun.Store(true)
+		proposal.State = executionstore.ToolCallStateReady
+		return proposal, nil
 	}
 	record, err := e.Store.Execution().AuthorizeProgramToolCall(ctx, ref, a.lease)
 	if err == nil && record.Applied && record.Type == toolcatalog.ToolTypeCustom {
@@ -321,6 +345,13 @@ func (a programClaimAuthority) execute(
 	ref, err := a.refFor(id)
 	if err != nil {
 		return executionstore.ExecuteToolCallResult{}, err
+	}
+	if a.authorizeOnRun != nil && a.authorizeOnRun.Load() {
+		result, err := e.Store.Execution().AuthorizeAndExecuteProgramToolCall(ctx, ref, a.lease, plan)
+		if err == nil {
+			a.authorizeOnRun.Store(false)
+		}
+		return result, a.report.authorityError(err)
 	}
 	result, err := e.Store.Execution().ExecuteProgramToolCall(ctx, ref, plan)
 	return result, a.report.authorityError(err)

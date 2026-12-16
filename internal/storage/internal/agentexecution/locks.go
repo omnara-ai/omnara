@@ -103,6 +103,7 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 	}
 	refs := mergeAgentRefs(plan.agents, expanded)
 	missing := refs[:0]
+	var held []*Handle
 	for _, ref := range refs {
 		if ref.ProjectID == uuid.Nil || ref.AgentID == uuid.Nil {
 			return false, fmt.Errorf("%w: invalid agent reference", ErrLockPlan)
@@ -116,14 +117,10 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 					return false, err
 				}
 			}
+			held = append(held, h)
 			continue
 		}
 		missing = append(missing, ref)
-	}
-	if mode == agentLockExclusive {
-		if err := u.upgradeAgentLocks(ctx, refs); err != nil {
-			return false, err
-		}
 	}
 	for _, ref := range missing {
 		if u.runtimeLocked {
@@ -183,6 +180,11 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 		u.handles[route.AgentID] = &Handle{unit: u, route: route, identity: &identity,
 			keyShared: mode == agentLockKeyShare, exclusive: mode == agentLockExclusive}
 	}
+	if mode == agentLockExclusive {
+		if err := upgradeAgentLocks(ctx, q, held); err != nil {
+			return false, err
+		}
+	}
 	if owned := plan.authority; owned != nil {
 		h := u.handles[owned.AgentID]
 		if h == nil || owned.RuntimeLockID == uuid.Nil {
@@ -207,15 +209,13 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 // upgradeAgentLocks takes FOR UPDATE on agents the unit already holds with the mutation
 // lock. Only FOR KEY SHARE holders can share that lock, and they never wait for another
 // agent lock, so the upgrade cannot deadlock.
-func (u *Unit) upgradeAgentLocks(ctx context.Context, refs []lifecyclelock.AgentRef) error {
-	q := dbsqlc.New(u.DB())
-	for _, ref := range refs {
-		h := u.handles[ref.AgentID]
-		if h == nil || h.created || h.exclusive {
+func upgradeAgentLocks(ctx context.Context, q *dbsqlc.Queries, handles []*Handle) error {
+	for _, h := range handles {
+		if h.created || h.exclusive {
 			continue
 		}
 		if _, err := q.LockAgentExclusiveInProject(ctx, dbsqlc.LockAgentExclusiveInProjectParams{
-			ProjectID: ref.ProjectID, ID: ref.AgentID,
+			ProjectID: h.route.ProjectID, ID: h.route.AgentID,
 		}); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return storeerr.ErrNotFound

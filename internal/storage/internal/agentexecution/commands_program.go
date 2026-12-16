@@ -328,7 +328,9 @@ func (h *Handle) authorizingProgramTool(
 	return row, nil
 }
 
-func (h *Handle) AuthorizeProgramTool(ctx context.Context, ref ProgramToolRef, lease time.Duration) (ProgramTool, error) {
+func (h *Handle) AuthorizeProgramTool(
+	ctx context.Context, ref ProgramToolRef, lease time.Duration,
+) (ProgramTool, error) {
 	return programCommand(h, func() (ProgramTool, error) {
 		row, err := h.authorizingProgramTool(ctx, ref)
 		if err != nil {
@@ -902,7 +904,7 @@ func (c *AgentCell) RenewProgramTool(
 	if agentID == uuid.Nil || ref.ID == uuid.Nil || ref.ProcessID == uuid.Nil || ref.ClaimID == uuid.Nil || lease <= 0 {
 		return errors.New("agent, program tool, process, claim, and lease are required")
 	}
-	_, err := executiondb.New().RenewProgramToolClaim(ctx, c.pool, executiondb.RenewProgramToolClaimParams{
+	_, err := executiondb.New().RenewProgramToolClaim(ctx, statementDB{c.pool}, executiondb.RenewProgramToolClaimParams{
 		AgentID: agentID, ID: ref.ID, ClaimID: &ref.ClaimID, LeaseMicroseconds: lease.Microseconds()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrProgramToolCallClaimLost
@@ -920,8 +922,9 @@ type ReapableProgramTool struct {
 func (c *AgentCell) ListProgramToolReapable(
 	ctx context.Context, after ReapableProgramTool, limit int32,
 ) ([]ReapableProgramTool, error) {
-	rows, err := executiondb.New().ListProgramToolReapable(ctx, c.pool, executiondb.ListProgramToolReapableParams{
-		AfterExpiresAt: after.ClaimExpiresAt, AfterID: after.ID, LimitCount: limit})
+	rows, err := executiondb.New().ListProgramToolReapable(ctx, statementDB{c.pool},
+		executiondb.ListProgramToolReapableParams{
+			AfterExpiresAt: after.ClaimExpiresAt, AfterID: after.ID, LimitCount: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -941,8 +944,8 @@ type RunnableProgramTool struct {
 }
 
 func (c *AgentCell) ListProgramToolRunnable(ctx context.Context, limit int32) ([]RunnableProgramTool, error) {
-	rows, err := executiondb.New().ListProgramToolRunnable(ctx, c.pool, executiondb.ListProgramToolRunnableParams{
-		LimitCount: limit})
+	rows, err := executiondb.New().ListProgramToolRunnable(ctx, statementDB{c.pool},
+		executiondb.ListProgramToolRunnableParams{LimitCount: limit})
 	if err != nil {
 		return nil, err
 	}

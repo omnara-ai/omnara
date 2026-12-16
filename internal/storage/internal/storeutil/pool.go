@@ -31,10 +31,6 @@ func (p *Pool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) 
 	return queryTx{Tx: tx}, nil
 }
 
-func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return p.pool.SendBatch(ctx, batch)
-}
-
 type queryDB struct {
 	db dbsqlc.DBTX
 }

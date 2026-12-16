@@ -6,7 +6,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 )
+
+// statementDB runs a single statement on the pool, which commits it on its own, outside any
+// unit. It sends no batches: those belong to a unit's transaction.
+type statementDB struct{ *storeutil.Pool }
+
+func (statementDB) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return failedBatch{err: errors.New("batches run only in an execution unit")}
+}
 
 type unitDB struct{ unit *Unit }
 

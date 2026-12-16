@@ -168,7 +168,7 @@ func (e Executor) programTurn(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration, report *ProgramPhaseReport,
 ) (Turn, error) {
 	authority := programClaimAuthority{ref: claim.Ref(), lease: lease, stopped: ctx.Done(), started: new(atomic.Bool),
-		builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn, report: report}
+		authorizeOnRun: new(atomic.Bool), builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn, report: report}
 	turn := Turn{ProjectID: claim.ProjectID, AgentID: claim.AgentID, SourceEventID: claim.SourceEventID,
 		ModelCallContextID: claim.ModelCallContextID, authority: authority}
 	config, err := e.Store.Execution().

@@ -129,7 +129,7 @@ func (e Executor) PrepareRecordedToolCallPermission(
 	}
 	switch modeResult.kind {
 	case permissionModeAllow:
-		return turn.toolAuthority().markReady(ctx, e, turn, proposal.ID)
+		return turn.toolAuthority().markReady(ctx, e, turn, proposal)
 	case permissionModeDeny:
 		return executionstore.ToolCallRecord{}, e.completeDeniedToolCall(
 			ctx,
