@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/authn"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 )
 
@@ -101,16 +102,16 @@ type recordingClientLimiter struct {
 	limits []int
 }
 
-func (l *recordingClientLimiter) Allow(_ context.Context, key string, limit int, window time.Duration) error {
+func (l *recordingClientLimiter) Take(_ context.Context, key string, limit ratelimit.Limit) (time.Duration, error) {
 	l.t.Helper()
-	if window != l.window {
-		l.t.Fatalf("window=%s, want %s", window, l.window)
+	if limit.Period != l.window || limit.Burst != limit.Rate {
+		l.t.Fatalf("limit=%v, want window %s and a full burst", limit, l.window)
 	}
-	l.limits = append(l.limits, limit)
+	l.limits = append(l.limits, limit.Rate)
 	if strings.Contains(key, ":client:") {
-		return ErrRateLimited
+		return time.Second, nil
 	}
-	return nil
+	return 0, nil
 }
 
 type rateLimitConnectorStore struct{ Store }

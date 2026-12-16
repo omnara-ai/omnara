@@ -2,7 +2,7 @@ import * as z from 'zod'
 
 import { forwardAbort } from './abort'
 import type { OmnaraClient } from './client'
-import { ApiError, type ApiErrorCode, zErrorResponse } from './errors'
+import { ApiError, type ApiErrorCode, retryAfterFromBody, zErrorResponse } from './errors'
 import type {
   AgentEventStreamData,
   Error as ApiErrorBody,
@@ -10,7 +10,7 @@ import type {
 } from './generated/types.gen'
 import { zAgentSequence, zStreamEventsResponse } from './generated/zod.gen'
 import { zJsonText } from './json-body'
-import { abortableDelay, retryAfterMaximumDelayMs, retryDelay } from './retry'
+import { abortableDelay, retryDelay } from './retry'
 import { createServerSentEventParser } from './server-sent-events'
 import { relaxedSchema } from './validate-response'
 
@@ -162,10 +162,7 @@ async function* openConnection(
       throw streamError('http', apiError.message, {
         status: response.status,
         code: apiError.code,
-        retryAfterMs:
-          apiError.retryAfterMs === undefined
-            ? undefined
-            : Math.min(apiError.retryAfterMs, retryAfterMaximumDelayMs),
+        retryAfterMs: apiError.retryAfterMs,
         cause: apiError,
       })
     }
@@ -255,7 +252,12 @@ export async function* openAgentEventStream({
         }
         const data = decodeFrame(event.data)
         signal?.throwIfAborted()
-        if (isErrorFrame(data)) throw streamError('api', data.error, { code: data.code })
+        if (isErrorFrame(data)) {
+          throw streamError('api', data.error, {
+            code: data.code,
+            retryAfterMs: retryAfterFromBody(data),
+          })
+        }
         const sequence = durableSequence(data)
         if (sequence != null && cursor != null && sequence <= cursor) continue
         yield data
@@ -269,7 +271,8 @@ export async function* openAgentEventStream({
         consecutiveFailures = 0
       }
       consecutiveFailures += 1
-      const delayMs = Math.max(retryDelay(consecutiveFailures), error.retryAfterMs ?? 0)
+      const delayMs = retryDelay(consecutiveFailures, error.retryAfterMs)
+      if (delayMs > 2_147_483_647) throw error
       onConnectionStateChange?.({
         state: 'reconnecting',
         attempt: consecutiveFailures,

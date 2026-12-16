@@ -9,36 +9,38 @@ import (
 	"testing"
 	"time"
 
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/stretchr/testify/require"
 )
 
 type oauthTestLimiter struct {
-	err error
+	delay time.Duration
+	err   error
 }
 
-func (l oauthTestLimiter) Allow(context.Context, string, int, time.Duration) error {
-	return l.err
+func (l oauthTestLimiter) Take(context.Context, string, ratelimit.Limit) (time.Duration, error) {
+	return l.delay, l.err
 }
 
 func TestOAuthRateLimitErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		tokenEndpoint bool
-		limiter       RateLimiter
+		limiter       ratelimit.Limiter
 		wantStatus    int
 		wantCode      string
 	}{
 		{
 			name:          "device authorization rate limit",
 			tokenEndpoint: false,
-			limiter:       oauthTestLimiter{err: ErrRateLimited},
+			limiter:       oauthTestLimiter{delay: time.Second},
 			wantStatus:    http.StatusTooManyRequests,
 			wantCode:      "temporarily_unavailable",
 		},
 		{
 			name:          "token polling rate limit",
 			tokenEndpoint: true,
-			limiter:       oauthTestLimiter{err: ErrRateLimited},
+			limiter:       oauthTestLimiter{delay: time.Second},
 			wantStatus:    http.StatusBadRequest,
 			wantCode:      "slow_down",
 		},

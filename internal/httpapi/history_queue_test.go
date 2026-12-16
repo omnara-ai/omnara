@@ -126,7 +126,9 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 		synctest.Wait()
 		next := historyJSON(t.Context(), q, uuid.New(), fetch, project)
 		require.NoError(t, next(httptest.NewRecorder()))
-		require.ErrorIs(t, <-done, context.DeadlineExceeded)
+		err := <-done
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		apierror.WriteError(w, err)
 		require.Equal(t, "10", w.Header().Get("Retry-After"))
 
 		unblock := make(chan struct{})
@@ -144,7 +146,8 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 			return fetch(ctx)
 		}, project)
 		w = httptest.NewRecorder()
-		err := waiting(w)
+		err = waiting(w)
+		apierror.WriteError(w, err)
 		synctest.Wait()
 		close(unblock)
 		require.True(t, fetched)

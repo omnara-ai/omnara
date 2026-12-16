@@ -348,7 +348,7 @@ jobs:
         run: go test -count=1 -v '-tags=integration' -run '^TestEditFileTextLimits$' ./internal/harness/tools
 
       - name: Compile and vet Windows integration and service tests
-        run: go vet '-tags=integration,servicee2e,webe2e' ./internal/e2e ./internal/harness/tools ./internal/httpapi ./internal/storage/... ./internal/blobstore ./internal/httpapi/auth ./internal/notifications ./internal/redistore
+        run: go vet '-tags=integration,servicee2e,webe2e' ./internal/e2e ./internal/harness/tools ./internal/httpapi ./internal/storage/... ./internal/blobstore ./internal/httpapi/auth ./internal/notifications ./internal/ratelimit ./internal/redistore
 
   windows-bundle:
     uses: ./.github/workflows/windows-bundle.yaml

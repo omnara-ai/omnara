@@ -92,9 +92,14 @@ Two rules worth internalizing:
 
 ## Rate limits
 
-Requests count against two allowances per user, or per org for org API keys: 100,000 reads (`GET`) and 50,000 other requests per hour, refilling continuously, with bursts of up to 1,000. Over a limit, requests fail with `429`, code `rate_limited`, and a `Retry-After` header; MCP tool calls return a tool error with the same code. Use the [event stream](/events/streaming) or an [event webhook](/events/webhooks) instead of polling. Self-hosted deployments can [change these limits](/self-hosting/configuration#api-rate-limits).
+By default, each user has separate allowances of 100,000 reads (`GET` and `HEAD`) and 50,000 other requests per hour. Each refills continuously and allows bursts of up to 1,000. Organization API keys share their organization's allowances. Each MCP tool call counts as its underlying API operation. Self-hosted deployments can [change these limits](/self-hosting/configuration#api-rate-limits).
 
-Each organization also has concurrency limits for reading its agents' events, turns, and traces. If you get `429` while fetching history, reduce the number of parallel requests.
+For a `429`, use the error code to decide how to adjust your requests.
+
+- `rate_limited` means requests are arriving too fast. Slow down across clients sharing the allowance. For updates, use the [event stream](/events/streaming) or an [event webhook](/events/webhooks).
+- `concurrency_limited` means your organization has too many history reads in progress. Fetch fewer event, turn or trace pages in parallel.
+
+A history read can return `503` (`service_unavailable`) when capacity runs out or the read times out, including while waiting behind your own requests. When present, wait at least `Retry-After` seconds and stagger retries. The error body carries the same delay as `retry_after_seconds`, including in MCP tool errors.
 
 ## Request size limits
 
