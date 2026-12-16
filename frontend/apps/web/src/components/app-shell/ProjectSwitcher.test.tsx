@@ -192,7 +192,7 @@ it('retries a cached agent 404 at the same URL after switching organizations', a
       created_at: timestamp,
       updated_at: timestamp,
     }
-    return jsonResponse({ agent, machine_ids: [], mcp_connections: [] })
+    return jsonResponse({ agent, managed: false, machine_ids: [], mcp_connections: [] })
   })
   await expect(queryClient.query(getAgentOptions({ client, path }))).rejects.toMatchObject({
     status: 404,
