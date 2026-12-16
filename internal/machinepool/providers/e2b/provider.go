@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -196,12 +195,8 @@ func (p *provider) ProvisionMachine(
 }
 
 func (p *provider) sandboxNetwork(host, machineToken string) networkConfig {
-	headers := map[string]string{daemonprotocol.MachineTokenHeader: machineToken}
-	for _, secret := range livetunnel.Secrets(host) {
-		headers[secret.Header] = secret.Value
-	}
 	network := networkConfig{Rules: map[string][]networkRule{host: {{Transform: networkTransform{
-		Headers: headers,
+		Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken},
 	}}}}}
 	if p.egressProxy == nil {
 		return network

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/statedb"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
 )
@@ -39,7 +38,6 @@ func New(cfg Config, httpClient *http.Client, log *slog.Logger) Client {
 		httpClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	securedHTTPClient := outboundhttp.CloneWithoutRedirects(httpClient)
-	securedHTTPClient.Transport = livetunnel.GuestHeaders().Transport(cfg.APIURL, securedHTTPClient.Transport)
 	if log == nil {
 		log = slog.Default()
 	}

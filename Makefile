@@ -345,8 +345,7 @@ tagged-packages-check:
 	$(GO) test -run '^$$' -tags=integration $(INTEGRATION_PACKAGES)
 	$(GO) test -run '^$$' -tags='integration servicee2e' ./internal/e2e
 	$(GO) test -run '^$$' -tags='integration servicee2e webe2e' ./internal/e2e
-	$(GO) test -run '^TestLiveTunnel' -tags='integration servicee2e live' ./internal/e2e ./internal/livetunnel \
-		./internal/machinepool/providers ./internal/machinepool/providers/arker ./internal/machinepool/providers/novita
+	$(GO) test -run '^$$' -tags='integration servicee2e live' ./internal/e2e
 	$(GO) test -run '^$$' -tags=live ./internal/model/openaichatcompletions ./internal/webaccess
 	$(GO) test -run '^$$' -tags='integration live' ./internal/compaction
 	@tmp_dir="$$(mktemp -d)"; trap 'rm -rf "$$tmp_dir"' EXIT; \

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -200,26 +199,17 @@ func (p *provider) attachMachineToken(ctx context.Context, sandboxID, name, host
 	if err != nil && apiStatusCode(err) != http.StatusConflict {
 		return fmt.Errorf("create superserve machine token secret: %w", err)
 	}
-	for _, secret := range livetunnel.Secrets(host) {
-		if err := p.attachSecret(ctx, sandboxID, secret.Env, secret.Name); err != nil {
-			return err
-		}
-	}
-	return p.attachSecret(ctx, sandboxID, providers.MachineTokenEnvVar, name)
-}
-
-func (p *provider) attachSecret(ctx context.Context, sandboxID, key, name string) error {
-	err := p.api.AttachSecret(ctx, sandboxID, attachSecretRequest{EnvKey: key, SecretName: name})
-	if err != nil && !p.secretBound(ctx, sandboxID, key, name) {
-		return fmt.Errorf("attach superserve secret %s: %w", key, err)
+	err = p.api.AttachSecret(ctx, sandboxID, attachSecretRequest{EnvKey: providers.MachineTokenEnvVar, SecretName: name})
+	if err != nil && !p.machineTokenBound(ctx, sandboxID, name) {
+		return fmt.Errorf("attach superserve machine token secret: %w", err)
 	}
 	return nil
 }
 
-func (p *provider) secretBound(ctx context.Context, sandboxID, key, name string) bool {
+func (p *provider) machineTokenBound(ctx context.Context, sandboxID, name string) bool {
 	current, found, err := p.api.GetSandbox(ctx, sandboxID)
 	return err == nil && found && slices.ContainsFunc(current.Secrets, func(binding sandboxSecret) bool {
-		return binding.EnvKey == key && binding.SecretName == name && !binding.Revoked
+		return binding.EnvKey == providers.MachineTokenEnvVar && binding.SecretName == name && !binding.Revoked
 	})
 }
 

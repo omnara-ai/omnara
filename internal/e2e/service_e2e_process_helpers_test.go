@@ -190,7 +190,7 @@ func (e *serviceE2EEnvironment) startAPIWithWebServing(
 	webServing string,
 ) serviceProcess {
 	t.Helper()
-	apiPath := serviceE2EBinary(t, ctx, e.repoRoot, "api", "./cmd/api", e.provisionerBuildEnv...)
+	apiPath := serviceE2EBinary(t, ctx, e.repoRoot, "api", "./cmd/api")
 	cmd := exec.Command(apiPath)
 	prepareServiceProcess(t, cmd)
 	cmd.Dir = e.repoRoot
@@ -203,7 +203,6 @@ func (e *serviceE2EEnvironment) startAPIWithWebServing(
 		"OMNARA_SECRET_ENCRYPTION_KEYS={\"e2e-local\":\""+e.secretEncryptionKey+"\"}",
 		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local",
 		"OMNARA_LOG_LEVEL="+serviceE2EEnvDefault("OMNARA_E2E_API_LOG_LEVEL", "error"))
-	cmd.Env = append(cmd.Env, e.provisionerEnv...)
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
@@ -234,7 +233,7 @@ func (e *serviceE2EEnvironment) startWorker(
 	if opts.ProviderConfig != "" && opts.BaseURL != "" {
 		e.updateServiceE2EProviderBaseURL(t, ctx, projectID, opts.ProviderConfig, opts.BaseURL)
 	}
-	workerPath := serviceE2EBinary(t, ctx, e.repoRoot, "worker", "./cmd/worker", e.provisionerBuildEnv...)
+	workerPath := serviceE2EBinary(t, ctx, e.repoRoot, "worker", "./cmd/worker")
 	sandboxPath := serviceE2EBinary(t, ctx, e.repoRoot, "omnara-sandbox", "./cmd/sandbox")
 	cmd := exec.Command(workerPath)
 	prepareServiceProcess(t, cmd)
@@ -254,7 +253,6 @@ func (e *serviceE2EEnvironment) startWorker(
 	}
 	workerEnv = append(workerEnv, opts.ExtraEnv...)
 	cmd.Env = serviceProcessEnv(workerEnv...)
-	cmd.Env = append(cmd.Env, e.provisionerEnv...)
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
@@ -286,7 +284,7 @@ WHERE org_id = (SELECT org_id FROM projects WHERE id = $1)
 
 func (e *serviceE2EEnvironment) startMaintenance(t *testing.T, ctx context.Context) serviceProcess {
 	t.Helper()
-	maintenancePath := serviceE2EBinary(t, ctx, e.repoRoot, "maintenance", "./cmd/maintenance", e.provisionerBuildEnv...)
+	maintenancePath := serviceE2EBinary(t, ctx, e.repoRoot, "maintenance", "./cmd/maintenance")
 	cmd := exec.Command(maintenancePath)
 	prepareServiceProcess(t, cmd)
 	cmd.Dir = e.repoRoot
@@ -295,7 +293,6 @@ func (e *serviceE2EEnvironment) startMaintenance(t *testing.T, ctx context.Conte
 		"OMNARA_REDIS_URL="+e.redisURL, "OMNARA_MEMORY_DIR="+filepath.Join(e.root, "memory"),
 		"OMNARA_SECRET_ENCRYPTION_KEYS={\"e2e-local\":\""+e.secretEncryptionKey+"\"}",
 		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local", "OMNARA_MAINTENANCE_INTERVAL=10s", "OMNARA_LOG_LEVEL=error")
-	cmd.Env = append(cmd.Env, e.provisionerEnv...)
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr

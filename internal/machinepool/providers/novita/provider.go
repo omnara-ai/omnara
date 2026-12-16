@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -140,16 +139,12 @@ func (p *provider) ProvisionMachine(
 		p.createAttempted = true
 		createMetadata := maps.Clone(metadata)
 		createMetadata[longRunningLabel] = "true"
-		bindings := map[string]string{providers.MachineTokenEnvVar: secretName}
-		for _, secret := range livetunnel.Secrets(host) {
-			bindings[secret.Env] = secret.Name
-		}
 		created, err := p.api.CreateSandbox(ctx, createSandboxRequest{
 			TemplateID: options.Template,
 			Timeout:    createTimeoutSeconds,
 			Secure:     true,
 			Metadata:   createMetadata,
-			Secrets:    bindings,
+			Secrets:    map[string]string{providers.MachineTokenEnvVar: secretName},
 			Network:    networkConfig{AllowPublicTraffic: false},
 		})
 		if err != nil {

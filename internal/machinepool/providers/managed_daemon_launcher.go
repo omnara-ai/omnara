@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/localstore"
 )
 
@@ -124,8 +123,7 @@ func ManagedDaemonLauncherArgs() []string {
 }
 
 func managedBootstrapPreludeScript() string {
-	body := strings.Replace(managedBootstrapPreludeScriptBody, "# before command\n", livetunnel.Bootstrap(), 1)
-	return strings.TrimSpace(body)
+	return strings.TrimSpace(managedBootstrapPreludeScriptBody)
 }
 
 func managedDaemonLauncherScript() string {

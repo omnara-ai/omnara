@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -155,11 +154,7 @@ func (p *provider) ProvisionMachine(
 		return providers.ProvisionMachineResult{}, err
 	}
 	delete(env, providers.MachineTokenEnvVar)
-	host, err := providers.MachineTokenProxyHost(p.omnaraAPIURL)
-	if err != nil {
-		return providers.ProvisionMachineResult{}, err
-	}
-	createdSecret, err := p.createMachineTokenSecret(ctx, name, host, machineToken)
+	createdSecret, err := p.createMachineTokenSecret(ctx, name, machineToken)
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
@@ -173,9 +168,6 @@ func (p *provider) ProvisionMachine(
 		AutoDeleteInterval: -1,
 		Secrets:            []map[string]string{{providers.MachineTokenEnvVar: name}},
 		OutboundProxyURL:   p.outboundProxyURL,
-	}
-	for _, secret := range livetunnel.Secrets(host) {
-		request.Secrets = append(request.Secrets, map[string]string{secret.Env: secret.Name})
 	}
 	api := p.api
 	target, err := api.CreateSandbox(ctx, request)
@@ -252,8 +244,12 @@ func (p *provider) ProvisionMachine(
 	return result, nil
 }
 
-func (p *provider) createMachineTokenSecret(ctx context.Context, name, host, machineToken string) (bool, error) {
-	err := p.api.CreateSecret(ctx, createSecretRequest{Name: name, Value: machineToken, Hosts: []string{host}})
+func (p *provider) createMachineTokenSecret(ctx context.Context, name, machineToken string) (bool, error) {
+	host, err := providers.MachineTokenProxyHost(p.omnaraAPIURL)
+	if err != nil {
+		return false, err
+	}
+	err = p.api.CreateSecret(ctx, createSecretRequest{Name: name, Value: machineToken, Hosts: []string{host}})
 	switch {
 	case err == nil || isConflict(err):
 		return err == nil, nil

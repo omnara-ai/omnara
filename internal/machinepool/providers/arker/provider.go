@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -147,7 +146,21 @@ func (p *provider) ProvisionMachine(
 				VCPU:      *machineProvisioning.CPU,
 				MemoryMiB: *machineProvisioning.MemoryMB,
 			},
-			Policies: machinePolicies(host, machineToken),
+			Policies: &forkPolicies{
+				Rules: map[string]policyRule{machineTokenRuleID: {
+					Type:     "outbound",
+					Priority: machineTokenRulePriority,
+					Match: policyMatch{
+						Hosts:   []string{host},
+						Ports:   []int{443},
+						Headers: map[string][]string{"authorization": {"Bearer " + daemonprotocol.ProviderInjectedMachineToken}},
+					},
+					Action: policyAction{Rewrite: policyRewrite{Headers: map[string]string{
+						"authorization": "Bearer ${secret:" + machineTokenSecret + "}",
+					}}},
+				}},
+				Secrets: map[string]string{machineTokenSecret: machineToken},
+			},
 		}, name)
 		if err != nil {
 			return providers.ProvisionMachineResult{}, err
@@ -167,42 +180,6 @@ func (p *provider) ProvisionMachine(
 		result.SandboxURL = baseURL
 	}
 	return result, nil
-}
-
-func machinePolicies(host, machineToken string) *forkPolicies {
-	headers := map[string]string{"authorization": "Bearer ${secret:" + machineTokenSecret + "}"}
-	policies := &forkPolicies{
-		Rules: map[string]policyRule{machineTokenRuleID: {
-			Type: "outbound", Priority: machineTokenRulePriority,
-			Match: policyMatch{
-				Hosts: []string{host}, Ports: []int{443},
-				Headers: map[string][]string{"authorization": {"Bearer " + daemonprotocol.ProviderInjectedMachineToken}},
-			},
-			Action: policyAction{Rewrite: policyRewrite{Headers: headers}},
-		}},
-		Secrets: map[string]string{machineTokenSecret: machineToken},
-	}
-	if credentials := livetunnel.Secrets(host); len(credentials) > 0 {
-		// Downloads need proxy authentication without a machine token.
-		downloads := make(map[string]string)
-		for _, secret := range credentials {
-			policies.Secrets[secret.Env] = secret.Value
-			downloads[secret.Header] = "${secret:" + secret.Env + "}"
-		}
-		maps.Copy(headers, downloads)
-		policies.Rules["omnara-installer"] = policyRule{
-			Type: "outbound", Priority: machineTokenRulePriority - 1,
-			Match: policyMatch{
-				Hosts: []string{host}, Ports: []int{443}, Methods: []string{http.MethodGet},
-				Paths: []string{
-					"/install/omnarad.sh", "/omnarad-releases/linux-amd64.txt", "/omnarad-releases/linux-arm64.txt",
-					"/omnarad-releases/omnarad-linux-amd64", "/omnarad-releases/omnarad-linux-arm64",
-				},
-			},
-			Action: policyAction{Rewrite: policyRewrite{Headers: downloads}},
-		}
-	}
-	return policies
 }
 
 func ensureDaemon(

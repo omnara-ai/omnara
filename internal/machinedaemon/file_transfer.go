@@ -10,19 +10,17 @@ import (
 	"os"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 )
 
 const maxFileTransferResultBytes = 8 * 1024
 
 type FileTransferConnection struct {
-	ProxyHeaders livetunnel.Placeholders `json:"proxy_headers,omitzero"`
-	APIURL       string                  `json:"api_url"`
-	MachineToken string                  `json:"machine_token"`
-	ProxyURL     string                  `json:"proxy_url,omitempty"`
-	SSLCertFile  string                  `json:"ssl_cert_file,omitempty"`
-	SSLCertDir   string                  `json:"ssl_cert_dir,omitempty"`
+	APIURL       string `json:"api_url"`
+	MachineToken string `json:"machine_token"`
+	ProxyURL     string `json:"proxy_url,omitempty"`
+	SSLCertFile  string `json:"ssl_cert_file,omitempty"`
+	SSLCertDir   string `json:"ssl_cert_dir,omitempty"`
 }
 
 func (c *Client) fileTransferConnection() (FileTransferConnection, error) {
@@ -35,7 +33,6 @@ func (c *Client) fileTransferConnection() (FileTransferConnection, error) {
 		return FileTransferConnection{}, fmt.Errorf("resolve file transfer proxy: %w", err)
 	}
 	connection := FileTransferConnection{
-		ProxyHeaders: livetunnel.GuestHeaders(),
 		APIURL:       c.cfg.APIURL,
 		MachineToken: c.cfg.MachineToken,
 		SSLCertFile:  os.Getenv("SSL_CERT_FILE"),

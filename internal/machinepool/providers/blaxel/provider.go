@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
-	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -324,16 +323,10 @@ func machineNetwork(
 		network.Proxy.AllowedDomains = append(network.Proxy.AllowedDomains, internetAllowlist...)
 		headers["Authorization"] = "Bearer " + secret
 	}
-	secrets := map[string]string{secretName: machineToken}
-	for _, credential := range livetunnel.Secrets(host) {
-		name := "omnara-" + strings.ToLower(cryptorand.Text())
-		secrets[name] = credential.Value
-		headers[credential.Header] = "{{SECRET:" + name + "}}"
-	}
 	network.Proxy.Routing = []sandboxProxyRoute{{
 		Destinations: []string{host},
 		Headers:      headers,
-		Secrets:      secrets,
+		Secrets:      map[string]string{secretName: machineToken},
 	}}
 	return network, nil
 }
