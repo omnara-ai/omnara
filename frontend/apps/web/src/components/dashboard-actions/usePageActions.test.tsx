@@ -179,14 +179,7 @@ function mount({ loseFirstResult = false } = {}) {
       page,
       canOperate,
     )
-    return (
-      <form>
-        <input aria-label="Name" />
-        <button type="button" onClick={clicked}>
-          Inspect
-        </button>
-      </form>
-    )
+    return <button onClick={clicked}>Inspect</button>
   }
   const { rerender, router } = renderIntegration(dom.root, api, <Panel events={[asked]} />)
   function render(events: AgentEvent[], options: RenderOptions = {}) {
@@ -253,18 +246,6 @@ it('ignores a hidden notification, unrelated tools and calls outside the assista
   await page.announce(nextID)
   await expect.poll(() => page.reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
   expect(page.clicked).toHaveBeenCalledOnce()
-})
-
-it('refuses a click when a field in the form changed after sending', async () => {
-  const page = mount()
-  page.render([asked, proposed])
-  const field = dom.container.querySelector('input')
-  if (!field) throw new Error('Missing field')
-  field.value = 'new name'
-  field.dispatchEvent(new Event('input', { bubbles: true }))
-  await page.announce()
-  await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'failed' })
-  expect(page.clicked).not.toHaveBeenCalled()
 })
 
 it('rejects a click from an earlier visit to the same URL', async () => {

@@ -147,7 +147,6 @@ function sameLines(seen: SeenLine[], now: PageLine[], scope?: Element) {
 }
 
 export function capturePage(location: () => string) {
-  const edited = new WeakSet<Element>()
   let route = location()
   let view = publish()
   function checkRoute() {
@@ -158,11 +157,6 @@ export function capturePage(location: () => string) {
       return view.outline
     },
     checkRoute,
-    recordEdit(field: Element) {
-      const scope = guidanceScope(field)
-      if (scope) edited.add(scope)
-      if ('form' in field && field.form instanceof HTMLFormElement) edited.add(field.form)
-    },
     resolve(request: string, how: 'click' | 'point'): Element {
       checkRoute()
       const wanted = request.trim()
@@ -184,20 +178,17 @@ export function capturePage(location: () => string) {
       if (!element || root !== view.root.deref() || !isOnPage(element, root)) {
         throw new ActionRefused()
       }
-      const form = submittedForm(element)
-      const scope = guidanceScope(element)
-      if (how === 'click' && ((form && edited.has(form)) || (scope && edited.has(scope)))) {
-        throw new PageChanged()
-      }
       const viewOnly = isViewOnlyControl(element)
       if (
         describeOnPage(element) !== target.text ||
         hrefOf(element) !== target.href ||
-        (how === 'click' && (target.form ? target.form.deref() : null) !== form) ||
+        (how === 'click' &&
+          (target.form ? target.form.deref() : null) !== submittedForm(element)) ||
         (!viewOnly && rowContext(element) !== target.row)
       ) {
         throw new ActionRefused()
       }
+      const scope = guidanceScope(element)
       if (!viewOnly && (target.scope ? target.scope.deref() : null) !== scope) {
         throw new ActionRefused()
       }

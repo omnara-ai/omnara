@@ -304,18 +304,6 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   const router = useRouter()
   const generation = useRef(0)
   const inputs = useMemo(() => new Map<string, CapturedPage>(), [])
-  useLayoutEffect(() => {
-    function onEdit({ target }: Event) {
-      if (!(target instanceof Element) || target.closest('[data-assistant-surface]')) return
-      for (const page of inputs.values()) page.recordEdit(target)
-    }
-    document.addEventListener('input', onEdit, true)
-    document.addEventListener('change', onEdit, true)
-    return () => {
-      document.removeEventListener('input', onEdit, true)
-      document.removeEventListener('change', onEdit, true)
-    }
-  }, [inputs])
   useLayoutEffect(
     () =>
       router.history.subscribe(() => {
