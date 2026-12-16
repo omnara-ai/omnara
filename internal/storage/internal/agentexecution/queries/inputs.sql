@@ -16,8 +16,8 @@ WITH boundary AS MATERIALIZED (
     ) i
     WHERE e.agent_id=sqlc.arg(agent_id) AND e.is_opening_event AND e.sequence<=sqlc.arg(watermark)
 ), unanswered AS MATERIALIZED (
-    SELECT opening.id,opening.sequence,opening.created_at FROM boundary b
-    JOIN content_openings opening ON opening.sequence>b.sequence
+    SELECT id,sequence,created_at FROM content_openings
+    WHERE sequence>(SELECT sequence FROM boundary)
 )
 SELECT id,sequence,created_at FROM unanswered
 UNION ALL

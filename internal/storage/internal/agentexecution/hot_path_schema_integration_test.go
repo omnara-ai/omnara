@@ -50,64 +50,101 @@ func TestCaptureExecutionOpeningBoundaries(t *testing.T) {
 	check(f.project, end, end, first.ID, second.ID)
 	check(f.project, start, start, first.ID)
 	check(uuid.New(), 0, end)
+
+	checkFacts := func(stop, covered int64, want []uuid.UUID) {
+		t.Helper()
+		facts := executiondb.New().LoadExecutionFacts(t.Context(), f.pool, []executiondb.LoadExecutionFactsParams{{
+			ProjectID: f.project, AgentID: agent, TurnID: &turn.TurnID,
+			StopSequence: stop, MaxContextInputSequence: covered,
+		}})
+		facts.QueryRow(func(_ int, row executiondb.LoadExecutionFactsRow, err error) {
+			require.NoError(t, err)
+			require.Equal(t, want, row.OpeningIds)
+		})
+		require.NoError(t, facts.Close())
+	}
+	checkFacts(0, 0, []uuid.UUID{initial.ID, first.ID, second.ID})
+	checkFacts(start, 0, []uuid.UUID{second.ID})
+	checkFacts(0, start, []uuid.UUID{})
+	checkFacts(end, 0, []uuid.UUID{})
 }
 
 func TestOpeningAndCompactionHistoryCost(t *testing.T) {
-	f, agent, _ := commandFixture(t)
-	u, h := f.handle(t, agent)
-	receiveCommand(t, h, "queued", "first")
-	turn, err := h.AdmitInputs(t.Context())
-	require.NoError(t, err)
-	require.NoError(t, u.Commit(t.Context(), "open turn"))
-
+	f := migratedExecutionFixture(t)
+	agent := f.create(t, uuid.New(), uuid.Nil)
+	turn := uuid.New()
 	ctx := t.Context()
-	tx, err := f.pool.Begin(ctx)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(ctx) }()
+	tx := integrationdb.BeginTx(t, ctx, f.pool)
 	const watermark = 5000
-	_, err = tx.Exec(ctx, `
+	const batchEnd = 2 * watermark
+	_, err := tx.Exec(ctx, `
 WITH inputs AS (
   INSERT INTO agent_inputs(project_id, agent_id, state, input_kind, delivery_mode, queued_at)
-  SELECT $1, $2, 'received', 'content', 'steering', now() FROM generate_series(2, $4::int)
+  SELECT $1, $2, 'received', 'content', 'steering', now() FROM generate_series(1, $5::int)
   RETURNING id
+), openings AS (
+  INSERT INTO agent_events(agent_id, turn_id, sequence, event_kind, agent_input_id,
+                           is_opening_event, idempotency_key, created_at)
+  SELECT $2, CASE WHEN seq > $4 THEN $6 WHEN seq >= $4-1 THEN $3 ELSE uuidv7() END, seq, 'agent_input', id, true,
+         'agent_input:' || id, now()
+  FROM (SELECT id, row_number() OVER () AS seq FROM inputs) numbered
+  RETURNING id, agent_id, turn_id, sequence
 )
-INSERT INTO agent_events(agent_id, turn_id, sequence, event_kind, agent_input_id,
-                         is_opening_event, idempotency_key, created_at)
-SELECT $2, $3, row_number() OVER () + 1, 'agent_input', id, true, 'agent_input:' || id, now() FROM inputs
-`, f.project, agent, turn.TurnID, watermark)
+INSERT INTO agent_turns(id, agent_id, turn_sequence, latest_event_id, latest_semantic_event_id)
+SELECT turn_id, agent_id, row_number() OVER (ORDER BY sequence), id, id
+FROM openings WHERE sequence < $4-1 OR sequence IN ($4, $5)
+`, f.project, agent, turn, watermark, batchEnd, uuid.New())
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 UPDATE agent_inputs i SET state='resolved', admitted_event_id=e.id, admitted_at=e.created_at, resolved_at=e.created_at
 FROM agent_events e WHERE e.agent_id=$1 AND e.agent_input_id=i.id AND i.state='received'
 `, agent)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, "UPDATE agents SET next_event_sequence=$2 WHERE id=$1", agent, watermark+1)
+	_, err = tx.Exec(ctx, "UPDATE agents SET next_event_sequence=$2 WHERE id=$1", agent, batchEnd+1)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, "ANALYZE agent_events; ANALYZE agent_inputs")
+	require.NoError(t, tx.Commit(ctx))
+	_, err = f.pool.Exec(ctx, "VACUUM ANALYZE agent_events, agent_inputs, agent_turns")
 	require.NoError(t, err)
 
-	check := func(path, name string, args ...any) {
+	tx = integrationdb.BeginTx(t, ctx, f.pool)
+	check := func(path, name string, rows, budget int, args ...any) {
 		t.Helper()
 		query := integrationdb.GeneratedQuery(t, path, name)
+		if name == "LoadExecutionFacts" {
+			var openings int
+			err := tx.QueryRow(ctx, "SELECT cardinality(opening_ids) FROM ("+query+") facts", args...).Scan(&openings)
+			require.NoError(t, err)
+			require.Equal(t, 2, openings)
+		}
 		for mode, raw := range integrationdb.PreparedPlans(t, tx, query, args...) {
 			plan := integrationdb.ReadPlan(t, raw)
-			require.Equal(t, float64(1), plan.Rows, "%s %s", name, mode)
+			require.Equal(t, float64(rows), plan.Rows, "%s %s", name, mode)
+			require.Less(t, plan.Hit+plan.Read, budget, "%s %s: %s", name, mode, raw)
 			plan.Walk(func(node integrationdb.PlanNode) {
-				if node.Relation == "agent_inputs" || node.Relation == "agent_events" {
-					require.Less(t, (node.Rows+node.Removed)*node.Loops, float64(100), "%s %s: %s", name, mode, raw)
-				}
+				require.Less(t, node.Loops, float64(100), "%s %s: %s", name, mode, raw)
+				work := (node.Rows + node.Removed + node.JoinRemoved) * node.Loops
+				require.Less(t, work, float64(budget), "%s %s: %s", name, mode, raw)
 			})
 		}
 	}
-	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening",
-		agent, watermark, watermark-1, f.project, turn.TurnID)
-	check("../dbsqlc/events.sql.go", "ListCompactionAtomicGroups", watermark, f.project, agent, watermark-1)
+	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening", 1, 100,
+		agent, watermark, watermark-1, f.project, turn)
+	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening", 2, 100,
+		agent, watermark, watermark, f.project, turn)
+	check("internal/executiondb/batch.go", "LoadExecutionFacts", 1, 100,
+		agent, nil, turn, f.project, watermark-2, watermark-2)
+	for _, cutoff := range []int{watermark / 2, watermark/2 + 1, watermark - 1} {
+		check("../dbsqlc/events.sql.go", "ListCompactionAtomicGroups", 1, watermark-cutoff+100,
+			watermark, f.project, agent, cutoff)
+	}
+	check("../dbsqlc/events.sql.go", "ListCompactionAtomicGroups", 1, 100,
+		batchEnd, f.project, agent, batchEnd-1)
 	groups, err := dbsqlc.New(tx).ListCompactionAtomicGroups(ctx, dbsqlc.ListCompactionAtomicGroupsParams{
-		ProjectID: f.project, AgentID: agent, LastCheckpointEnd: watermark - 1, InputEventSequence: watermark,
+		ProjectID: f.project, AgentID: agent, LastCheckpointEnd: batchEnd - 1, InputEventSequence: batchEnd,
 	})
 	require.NoError(t, err)
 	require.Equal(t, []dbsqlc.ListCompactionAtomicGroupsRow{{
-		GroupKind: "turn_opening", StartSequence: 1, EndSequence: watermark,
+		GroupKind: "turn_opening", StartSequence: watermark + 1, EndSequence: batchEnd,
 	}}, groups)
 }
 
@@ -128,6 +165,7 @@ INSERT INTO model_outputs(id,agent_id,model_call_context_id,stop_reason,created_
 'tool_use',now())
 `, output, agent, prepared.Context.ID)
 	require.NoError(t, err)
+	release := integrationdb.GeneratedQuery(t, "internal/executiondb/commands_runtime.sql.go", "DeleteExecutionRuntime")
 	previous := 0
 	for _, size := range []int{1000, 100000} {
 		_, err = tx.Exec(t.Context(), `
@@ -171,14 +209,13 @@ EXPLAIN (GENERIC_PLAN,FORMAT JSON)
 		t.Logf("history=%d RI probe: %s", size, raw)
 		assert.NotContains(t, string(raw), `"Node Type": "Seq Scan"`)
 		assert.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 10)
-		release, err := tx.Begin(t.Context())
-		require.NoError(t, err)
-		require.NoError(t, release.QueryRow(t.Context(), `
-EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) DELETE FROM agent_runtime_locks WHERE agent_id=$1 AND id=$2
-`, agent, lease).Scan(&raw))
-		t.Logf("history=%d delete: %s", size, raw)
-		assert.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 20)
-		require.NoError(t, release.Rollback(t.Context()))
+		for mode, raw := range integrationdb.PreparedPlans(t, tx, release, agent, lease) {
+			plan := integrationdb.ReadPlan(t, raw)
+			require.Len(t, plan.Plans, 1, "%s history=%d: %s", mode, size, raw)
+			input := plan.Plans[0]
+			require.Equal(t, float64(1), input.Rows*input.Loops, "%s history=%d: %s", mode, size, raw)
+			assert.LessOrEqual(t, plan.Hit+plan.Read, 20, "%s history=%d: %s", mode, size, raw)
+		}
 	}
 	_, err = tx.Exec(t.Context(), `
 WITH call AS (INSERT INTO tool_calls(project_id,agent_id,model_output_id,provider_call_id,name,input,type,state,

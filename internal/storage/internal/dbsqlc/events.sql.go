@@ -111,7 +111,7 @@ WITH atomic_groups AS (
     AND source.agent_id = $3
     AND source.event_kind = 'model_output'
     AND tool_call.caller = 'model'
-    AND EXISTS (SELECT 1 FROM tool_calls c WHERE c.agent_id = $3)
+    AND (SELECT true FROM tool_calls c WHERE c.agent_id = $3 ORDER BY c.created_at LIMIT 1)
     AND source.sequence > CASE WHEN $4::bigint <= 0 THEN 0 ELSE coalesce((
       SELECT max(checkpoint.summarized_through_event_sequence)
       FROM context_checkpoints checkpoint
@@ -125,22 +125,26 @@ WITH atomic_groups AS (
   UNION ALL
 
   SELECT 'turn_opening'::text AS group_kind,
-         CASE WHEN $4 <= $1 / 2 THEN min(opening_event.sequence)
-              ELSE (SELECT min(first_opening.sequence) FROM agent_events first_opening
+         CASE WHEN $4 > 0 AND opening_event.turn_id = (
+                SELECT prior.turn_id FROM agent_events prior
+                WHERE prior.agent_id = $3 AND prior.is_opening_event
+                  AND prior.sequence <= $4
+                ORDER BY prior.sequence DESC LIMIT 1
+              )
+              THEN (SELECT min(first_opening.sequence) FROM agent_events first_opening
                     WHERE first_opening.agent_id = $3
                       AND first_opening.turn_id = opening_event.turn_id
                       AND first_opening.is_opening_event)
+              ELSE min(opening_event.sequence)
          END::bigint AS start_sequence,
          max(opening_event.sequence)::bigint AS end_sequence
   FROM agent_events opening_event
   WHERE EXISTS (SELECT 1 FROM agents WHERE id = $3 AND project_id = $2)
     AND opening_event.agent_id = $3
     AND opening_event.is_opening_event
-    AND opening_event.sequence > CASE WHEN $4 <= $1 / 2
-                                      THEN 0 ELSE $4 END
+    AND opening_event.sequence > greatest($4, 0)
     AND opening_event.sequence <= $1
   GROUP BY opening_event.turn_id
-  HAVING max(opening_event.sequence) > $4
 )
 SELECT group_kind, start_sequence, end_sequence
 FROM atomic_groups

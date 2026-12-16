@@ -44,23 +44,27 @@ func PreparedPlans(t testing.TB, tx pgx.Tx, query string, args ...any) map[strin
 	require.NoError(t, err)
 	defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE plan_probe") }()
 
-	probe, err := tx.Begin(ctx)
-	require.NoError(t, err)
-	defer func() { _ = probe.Rollback(ctx) }()
-
 	params := make([]string, len(args))
 	for i := range args {
 		params[i] = "$" + strconv.Itoa(i+1)
 	}
 	explain := "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE plan_probe(" + strings.Join(params, ",") + ")"
 	values := append([]any{pgx.QueryExecModeSimpleProtocol}, args...)
-	plans := make(map[string][]byte, 2)
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		_, err := probe.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)
+	measure := func(mode string) []byte {
+		t.Helper()
+		probe, err := tx.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, probe.Rollback(ctx)) }()
+
+		_, err = probe.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)
 		require.NoError(t, err)
 		var raw []byte
 		require.NoError(t, probe.QueryRow(ctx, explain, values...).Scan(&raw), mode)
-		plans[mode] = raw
+		return raw
+	}
+	plans := make(map[string][]byte, 2)
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		plans[mode] = measure(mode)
 	}
 	return plans
 }

@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -411,14 +410,12 @@ func TestCompactionSkipsCheckpointedToolHistory(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newProcessDaemonFixture(t, ctx, "compaction_tool_history")
-	items := make([]processToolCallBatchItem, 128)
-	for i := range items {
-		items[i] = builtInProcessToolCallBatchItem("history_"+strconv.Itoa(i), "read_process")
-	}
-	for _, id := range createToolCallBatchForProcessTest(t, ctx, f, "history", items) {
-		ownedCompleteTool(t, ctx, f, id)
-	}
-	end, err := f.Store.Execution().MaxEventSequence(ctx, testProjectID, f.AgentID)
+	agent, err := f.Store.Execution().GetAgentInProject(ctx, testProjectID, f.AgentID)
+	require.NoError(t, err)
+	end, _ := createLongTranscriptForTest(t, ctx, longTranscript{
+		store: f.Store, agentID: f.AgentID, configIDs: [2]uuid.UUID{agent.CurrentConfigID, agent.CurrentConfigID},
+	})
+	_, err = f.Store.pool.Exec(ctx, "UPDATE agents SET next_event_sequence=$2 WHERE id=$1", f.AgentID, end+1)
 	require.NoError(t, err)
 	claim := claimSentCompactionForRangeTest(t, ctx, f, 1, end, end, f.Now.Add(time.Second))
 	checkpoint, err := publishCheckpointForRangeTest(t, ctx, f, claim, "tool history", f.Now.Add(2*time.Second))
@@ -444,16 +441,27 @@ func TestCompactionSkipsCheckpointedToolHistory(t *testing.T) {
 		Kind: "tool_call_result", StartSequence: watermark - 1, EndSequence: watermark,
 	}}, groups)
 
+	noTools := mustCreateAgent(t, ctx, f.Store)
+	noToolsWatermark, err := f.Store.Execution().MaxEventSequence(ctx, testProjectID, noTools)
+	require.NoError(t, err)
 	tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
 	_, err = tx.Exec(ctx, "ANALYZE agent_events; ANALYZE tool_calls; ANALYZE tool_call_results")
 	require.NoError(t, err)
 	query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/events.sql.go", "ListCompactionAtomicGroups")
-	plans := integrationdb.PreparedPlans(t, tx, query, watermark, testProjectID, f.AgentID, cutoff)
-	for mode, raw := range plans {
-		plan := integrationdb.ReadPlan(t, raw)
-		require.Equal(t, float64(len(groups)), plan.Rows, "%s: %s", mode, raw)
-		require.Less(t, plan.Hit+plan.Read, 100, "%s: %s", mode, raw)
+	check := func(agentID uuid.UUID, cutoff, watermark int64, want int) {
+		t.Helper()
+		for mode, raw := range integrationdb.PreparedPlans(t, tx, query, watermark, testProjectID, agentID, cutoff) {
+			plan := integrationdb.ReadPlan(t, raw)
+			require.Equal(t, float64(want), plan.Rows, "%s: %s", mode, raw)
+			require.Less(t, plan.Hit+plan.Read, 100, "%s: %s", mode, raw)
+			plan.Walk(func(node integrationdb.PlanNode) {
+				work := max(1, node.Rows+node.Removed+node.JoinRemoved) * node.Loops
+				require.Less(t, work, float64(100), "%s: %s", mode, raw)
+			})
+		}
 	}
+	check(f.AgentID, cutoff, watermark, len(groups))
+	check(noTools, 0, noToolsWatermark, 0)
 }
 
 func requireCompactionAtomicGroup(
