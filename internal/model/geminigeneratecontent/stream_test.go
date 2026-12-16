@@ -55,7 +55,6 @@ func TestConsumeStreamMergesTextThoughtsAndPreservesSignatures(t *testing.T) {
 	require.Equal(t, "fc_1", resp.Content[2].ProviderCallID)
 	require.Equal(t, "lookup", resp.Content[2].ToolName)
 
-	// Replay keeps exact signed part boundaries (unsigned chunks never merged into signed chunks).
 	var replayParts []map[string]any
 	require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replayParts))
 	require.Len(t, replayParts, 5)
@@ -69,7 +68,6 @@ func TestConsumeStreamMergesTextThoughtsAndPreservesSignatures(t *testing.T) {
 	require.Equal(t, "sig_text", replayParts[3]["thoughtSignature"])
 	require.Equal(t, "sig_fc", replayParts[4]["thoughtSignature"])
 
-	// Round-trip the streamed replay directly into the next Gemini request.
 	replayClient := Client{
 		ModelProviderConfigID: "mpc_stream",
 		EndpointPath:          "/models",
@@ -112,7 +110,6 @@ func TestConsumeStreamMergesTextThoughtsAndPreservesSignatures(t *testing.T) {
 	require.Equal(t, 8, resp.Usage.ReasoningTokens.Count)
 	require.True(t, resp.Usage.CacheReadTokens.Reported)
 
-	// Verify emitted stream events include thinking, text, tool use, and message stop, with no empty deltas.
 	var kinds []model.StreamEventKind
 	for _, ev := range sink.events {
 		kinds = append(kinds, ev.Kind)
@@ -130,7 +127,6 @@ func TestConsumeStreamTrailingSignatureLateResponseIDAndMaxTokensToolCall(t *tes
 	t.Parallel()
 	p := protocol{client: Client{ProviderModelSlug: "gemini-3.5-flash"}}
 
-	// Trailing empty-text signature chunk stays separate and emits no empty TextDelta.
 	sigStream := strings.Join([]string{
 		`data: {"responseId":"g_sig","candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
 		"",
@@ -152,8 +148,6 @@ func TestConsumeStreamTrailingSignatureLateResponseIDAndMaxTokensToolCall(t *tes
 		}
 	}
 
-	// Late responseId after ID-less functionCall keeps streamed ToolCallID identical to persisted ID,
-	// and MAX_TOKENS marks the trailing streamed functionCall incomplete.
 	lateIDStream := strings.Join([]string{
 		`data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"write_file","args":{}}}]}}]}`,
 		"",
@@ -185,20 +179,17 @@ func TestConsumeStreamRejectsIncompleteAndInStreamErrors(t *testing.T) {
 	t.Parallel()
 	p := protocol{client: Client{ProviderModelSlug: "gemini-3.5-flash"}}
 
-	// Truncated stream without finishReason fails as ambiguous transient error.
 	truncated := `data: {"responseId":"g2","candidates":[{"content":{"role":"model","parts":[{"text":"cut off"}]}}]}` + "\n\n"
 	_, err := p.ConsumeStream(context.Background(), strings.NewReader(truncated), http.StatusOK, http.Header{}, nil)
 	require.Error(t, err)
 	require.True(t, model.IsAmbiguousProviderOutcome(err))
 
-	// In-stream error event classified cleanly.
 	streamErr := `data: {"error":{"code":429,"message":"Too many requests","status":"RESOURCE_EXHAUSTED"}}` + "\n\n"
 	_, err = p.ConsumeStream(context.Background(), strings.NewReader(streamErr), http.StatusOK, http.Header{}, nil)
 	classified, ok := model.ClassifyError(err)
 	require.True(t, ok)
 	require.Equal(t, model.ErrorKindRateLimit, classified.Kind)
 
-	// Unclean transport EOF after a complete terminal chunk with usage preserves the completed response.
 	completed := `data: {"responseId":"g_eof","candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},` +
 		`"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}` +
 		"\n\n"
@@ -214,8 +205,6 @@ func TestConsumeStreamRejectsIncompleteAndInStreamErrors(t *testing.T) {
 	require.Equal(t, 10, resp.Usage.InputTokens.Count)
 	require.Equal(t, 2, resp.Usage.OutputTokens.Count)
 
-	// Unclean EOF after finishReason WITHOUT usage on or after the terminal chunk must NOT
-	// silently accept stale early intermediate usage as complete.
 	staleUsage := strings.Join([]string{
 		`data: {"responseId":"g_stale","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}],` +
 			`"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11}}`,
@@ -233,7 +222,6 @@ func TestConsumeStreamRejectsIncompleteAndInStreamErrors(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, model.IsAmbiguousProviderOutcome(err))
 
-	// Response-size-limit errors and canceled contexts are never suppressed by completedBeforeEOF.
 	_, err = p.ConsumeStream(
 		context.Background(),
 		&failingTailReader{data: []byte(completed), err: route.ErrProviderResponseTooLarge},

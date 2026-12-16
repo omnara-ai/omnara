@@ -366,8 +366,6 @@ func TestBuildRequestReplaysThoughtSignatureAndFunctionCallID(t *testing.T) {
 	require.Contains(t, string(body.Contents[2].Parts[0]), `"name":"get_weather"`)
 	require.Contains(t, string(body.Contents[2].Parts[0]), `"output":"Sunny 22C"`)
 
-	// Replay cutoff replaces the original signature with Google's documented fallback sentinel
-	// on the first reconstructed functionCall so Gemini 3/4 accepts the retry.
 	cutOff, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: bundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 1024, ProviderReplayCutoffEventSequence: 2},
@@ -377,7 +375,6 @@ func TestBuildRequestReplaysThoughtSignatureAndFunctionCallID(t *testing.T) {
 	require.Contains(t, string(cutOff.Body), `"thoughtSignature":"skip_thought_signature_validator"`)
 	require.Contains(t, string(cutOff.Body), `"get_weather"`)
 
-	// Parallel reconstructed calls only attach the sentinel signature to the first functionCall.
 	parallelBundle := bundle
 	parallelBundle.Messages = append([]modelcontext.Message(nil), bundle.Messages...)
 	parallelBundle.Messages[1].Content = json.RawMessage(`[
@@ -411,7 +408,6 @@ func TestBuildRequestReplaysThoughtSignatureAndFunctionCallID(t *testing.T) {
 	require.Equal(t, skipThoughtSignatureValidator, parallelBody.Contents[1].Parts[0].ThoughtSignature)
 	require.Empty(t, parallelBody.Contents[1].Parts[1].ThoughtSignature)
 
-	// Unrecognized opaque parts in ProviderReplay (e.g. executableCode) do not disable replay.
 	unknownPartBundle := bundle
 	unknownPartBundle.Messages = append([]modelcontext.Message(nil), bundle.Messages...)
 	unknownPartBundle.Messages[1].ProviderReplay = json.RawMessage(`[
@@ -458,7 +454,6 @@ func TestBuildRequestDeferredToolsAndValidation(t *testing.T) {
 	require.Contains(t, string(prepared.Body), `"name":"call_deferred_tool"`)
 	require.Contains(t, string(prepared.Body), `"tool_name":"get_weather"`)
 
-	// Invalid tool names rejected (spaces, leading digit, >64 chars).
 	badClient := client
 	for _, badName := range []string{
 		"bad tool name",
@@ -475,7 +470,6 @@ func TestBuildRequestDeferredToolsAndValidation(t *testing.T) {
 		require.Contains(t, err.Error(), "invalid for gemini-generate-content")
 	}
 
-	// Tools disallowed by capability.
 	noTools := Client{
 		EndpointPath:      "/models",
 		ProviderModelSlug: "gemini-2.5-flash",
@@ -530,7 +524,6 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 		})
 	}
 
-	// generationConfig.maxOutputTokens is stripped when policy.MaxOutputTokens == 0.
 	maxOutClient := Client{
 		EndpointPath:      "/models",
 		ProviderModelSlug: "gemini-3.5-flash",
@@ -544,7 +537,6 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.NotContains(t, string(preparedNoMax.Body), "maxOutputTokens")
 	require.Contains(t, string(preparedNoMax.Body), `"temperature":0.1`)
 
-	// Explicit SupportsReasoning=false strips pre-configured thinkingConfig.
 	stripClient := Client{
 		EndpointPath:      "/models",
 		ProviderModelSlug: "gemini-2.5-flash",
@@ -561,14 +553,10 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.NoError(t, err)
 	require.NotContains(t, string(prepared.Body), "thinkingConfig")
 
-	// OutputTokenLimits validates syntax without diverging from per-request policy, while
-	// buildThinkingConfig clamps manual thinkingBudget uniformly and WithoutManualThinking strips it.
 	limits, err := stripClient.OutputTokenLimits()
 	require.NoError(t, err)
 	require.Equal(t, 0, limits.Minimum)
 
-	// Per-request policy overrides (SupportsReasoning=false or ReasoningEffort=low) are never
-	// blocked by a shadowed manual thinkingBudget in api_variant_options.
 	preparedClamped, err := model.PrepareForSend(context.Background(), stripClient, model.PrepareForSendInput{
 		Context: userBundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 16384},
@@ -592,7 +580,6 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.NoError(t, err)
 	require.NotContains(t, string(preparedCompact.Body), "thinkingBudget")
 
-	// Gemini 2.5 Flash-Lite disables thinking (budget=0) when maxOutputTokens <= 512 (its positive min).
 	flashLite := Client{
 		EndpointPath:      "/models",
 		ProviderModelSlug: "gemini-2.5-flash-lite",
@@ -606,7 +593,6 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.Contains(t, string(preparedLite.Body), `"thinkingBudget":0`)
 	require.Contains(t, string(preparedLite.Body), `"includeThoughts":false`)
 
-	// Gemini 2.5 Pro cannot disable thinking and fails cleanly when maxOutputTokens <= 128.
 	pro25 := Client{
 		EndpointPath:      "/models",
 		ProviderModelSlug: "gemini-2.5-pro",
@@ -619,14 +605,11 @@ func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *te
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot accommodate minimum thinkingBudget")
 
-	// Invalid snake_case in api_variant_options still fails at OutputTokenLimits admission.
 	badLimits := stripClient
 	badLimits.APIVariantOptions = json.RawMessage(`{"generationConfig":{"thinkingConfig":{"thinking_budget":1024}}}`)
 	_, err = badLimits.OutputTokenLimits()
 	require.Error(t, err)
 
-	// tool_search serializes deferred schemas as a JSON string under response.output so
-	// nested {"$ref": "..."} JSON Schema pointers do not trigger Gemini media-reference errors.
 	searchResultJSON := `{"pattern":"node","tool_names":["inspect_node"],` +
 		`"tools":[{"name":"inspect_node"}],"total_deferred_tools":1}`
 	searchParts := json.RawMessage(`[{"type":"structured_data","value":` + searchResultJSON + `}]`)

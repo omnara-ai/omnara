@@ -27,7 +27,6 @@ func (p protocol) IsStreamingResponse(contentType string) bool {
 }
 
 func (p protocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	// Gemini selects streaming via the :streamGenerateContent?alt=sse URL rather than a body field.
 	return body, nil
 }
 
@@ -56,9 +55,6 @@ func (p protocol) ConsumeStream(
 		return nil
 	})
 	if readErr != nil && !errors.Is(readErr, errGeminiStreamTerminal) {
-		// If the server already sent a complete terminal frame along with final
-		// usage metadata before an unclean connection close, preserve the
-		// completed response unless the caller canceled or hit the byte limit.
 		completedBeforeEOF := ctx.Err() == nil &&
 			!errors.Is(readErr, route.ErrProviderResponseTooLarge) &&
 			!acc.hadDecodeErr &&
@@ -161,8 +157,6 @@ type geminiStreamAccumulator struct {
 	usage            *usageMetadata
 	usageAtTerminal  bool
 
-	// parts preserves exact signed part boundaries for ProviderReplay while
-	// openBlock tracks the continuous UI stream block for text/thinking deltas.
 	parts            []json.RawMessage
 	pendingPart      *geminiPendingTextPart
 	openBlock        *geminiOpenStreamBlock
@@ -314,7 +308,6 @@ func (a *geminiStreamAccumulator) handlePart(ctx context.Context, rawPart json.R
 		if part.Thought {
 			wantKind = model.StreamBlockThinking
 		}
-		// Never merge a signed part into an unsigned part or merge across thought boundaries.
 		if a.pendingPart != nil && (a.pendingPart.thought != part.Thought || part.ThoughtSignature != "") {
 			if err := a.flushPendingPart(); err != nil {
 				return err

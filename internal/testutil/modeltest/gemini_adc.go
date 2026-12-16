@@ -6,19 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/model/route"
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
 
 const googleCloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
 
-// LiveGeminiADC holds resolved Google Application Default Credentials and target
-// endpoint metadata for live Gemini provider tests.
 type LiveGeminiADC struct {
 	TokenSource  oauth2.TokenSource
 	BaseURL      string
@@ -28,18 +28,39 @@ type LiveGeminiADC struct {
 	QuotaProject string
 }
 
-// LiveGeminiADCEnvConfigured reports whether explicit Google ADC environment
-// variables are set (used to decide when E2E bootstrap should switch from
-// offline test stubs to live ADC tokens).
-func LiveGeminiADCEnvConfigured() bool {
-	return strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS_JSON")) != "" ||
-		strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")) != ""
+type tokenSourceAuth struct {
+	tokenSource oauth2.TokenSource
+	headers     map[string]string
 }
 
-// ResolveLiveGeminiADC loads Google Application Default Credentials from
-// GOOGLE_APPLICATION_CREDENTIALS_JSON (inline ADC/service-account JSON) or
-// standard ADC discovery (GOOGLE_APPLICATION_CREDENTIALS, gcloud ADC file, or
-// GCE/Workload Identity metadata server).
+func (a tokenSourceAuth) Apply(req *http.Request) error {
+	if a.tokenSource == nil {
+		return errors.New("oauth2 token source is required")
+	}
+	token, err := a.tokenSource.Token()
+	if err != nil {
+		return fmt.Errorf("fetch oauth2 access token: %w", err)
+	}
+	accessToken := strings.TrimSpace(token.AccessToken)
+	if accessToken == "" {
+		return errors.New("oauth2 access token is empty")
+	}
+	if !httpguts.ValidHeaderFieldValue(accessToken) {
+		return errors.New("oauth2 access token is not a valid header value")
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	for key, value := range a.headers {
+		if key == "" || value == "" {
+			continue
+		}
+		if !httpguts.ValidHeaderFieldName(key) || !httpguts.ValidHeaderFieldValue(value) {
+			return fmt.Errorf("invalid oauth2 header %q", key)
+		}
+		req.Header.Set(key, value)
+	}
+	return nil
+}
+
 func ResolveLiveGeminiADC(ctx context.Context) (LiveGeminiADC, error) {
 	creds, err := findLiveGoogleCredentials(ctx)
 	if err != nil {
@@ -84,9 +105,9 @@ func (a LiveGeminiADC) Headers() map[string]string {
 }
 
 func (a LiveGeminiADC) Auth() route.Auth {
-	return route.TokenSourceAuth{
-		TokenSource: a.TokenSource,
-		Headers:     a.Headers(),
+	return tokenSourceAuth{
+		tokenSource: a.TokenSource,
+		headers:     a.Headers(),
 	}
 }
 

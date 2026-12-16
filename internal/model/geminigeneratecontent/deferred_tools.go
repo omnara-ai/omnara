@@ -80,10 +80,6 @@ func toolSearchResponseObject(
 	if toolNames == nil {
 		toolNames = []string{}
 	}
-	// Serialize the tool_search payload as a JSON string rather than embedding raw
-	// deferred JSON schemas directly inside functionResponse.response, because Gemini
-	// interprets nested {"$ref": ...} objects in FunctionResponse.response as media
-	// displayName references.
 	encoded, err := json.Marshal(map[string]any{
 		"pattern":              search.Pattern,
 		"tool_names":           toolNames,

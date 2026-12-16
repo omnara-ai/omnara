@@ -104,7 +104,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	t.Parallel()
 	p := protocol{client: Client{ProviderModelSlug: "gemini-3.5-flash"}}
 
-	// Prompt blocked with no candidates.
 	resp, err := p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body:       []byte(`{"promptFeedback":{"blockReason":"SAFETY"}}`),
@@ -112,7 +111,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.StopReasonContentFilter, resp.StopReason)
 
-	// MISSING_THOUGHT_SIGNATURE triggers replay rejection.
 	_, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(
@@ -123,7 +121,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, model.ErrorKindReplayRejected, classified.Kind)
 
-	// MAX_TOKENS maps to StopReasonMaxTokens.
 	resp, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(
@@ -134,7 +131,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason)
 	require.Equal(t, "partial", resp.Text())
 
-	// Gemini 4 CONTINUATION maps to StopReasonMaxTokens so partial work is preserved.
 	resp, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(
@@ -145,7 +141,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason)
 	require.Equal(t, "long decode", resp.Text())
 
-	// MALFORMED_FUNCTION_CALL and MALFORMED_RESPONSE return classified transient ProviderErrors.
 	for _, reason := range []string{"MALFORMED_FUNCTION_CALL", "MALFORMED_RESPONSE"} {
 		_, err = p.ParseResponse(context.Background(), route.Response{
 			StatusCode: http.StatusOK,
@@ -159,7 +154,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 		require.Equal(t, reason, classified.Code)
 	}
 
-	// LANGUAGE and ESCALATION map to StopReasonContentFilter.
 	for _, reason := range []string{"LANGUAGE", "ESCALATION"} {
 		resp, err = p.ParseResponse(context.Background(), route.Response{
 			StatusCode: http.StatusOK,
@@ -171,7 +165,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 		require.Equal(t, model.StopReasonContentFilter, resp.StopReason)
 	}
 
-	// Image-only non-text output (with or without reasoning) returns unsupported_output_modality.
 	for _, body := range []string{
 		`{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBORw0="}}]},"finishReason":"STOP"}]}`,
 		`{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Creating image."},{"inlineData":{"mimeType":"image/png","data":"iVBORw0="}}]},"finishReason":"STOP"}]}`,
@@ -186,7 +179,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 		require.Equal(t, "unsupported_output_modality", classified.Code)
 	}
 
-	// promptFeedback block with a partial candidate and empty finishReason still maps to content filter.
 	resp, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(
@@ -196,7 +188,6 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.StopReasonContentFilter, resp.StopReason)
 
-	// Multi-candidate responses are rejected.
 	_, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(
@@ -211,7 +202,6 @@ func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.
 	t.Parallel()
 	p := protocol{client: Client{ProviderModelSlug: "gemini-3.5-flash"}}
 
-	// Malformed call_deferred_tool (missing arguments) produces a rejected ToolCallError.
 	resp, err := p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(`{
@@ -228,7 +218,6 @@ func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.
 	require.Len(t, resp.Content, 1)
 	require.NotEmpty(t, resp.Content[0].ToolCallError)
 
-	// MAX_TOKENS marks the trailing functionCall incomplete even when followed by a signature-only part.
 	resp, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(`{
@@ -246,7 +235,6 @@ func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.
 	require.Len(t, resp.Content, 1)
 	require.Equal(t, model.IncompleteToolCallError, resp.Content[0].ToolCallError)
 
-	// Missing output counters with higher totalTokenCount marks usage incomplete, and AUDIO details populate metadata.
 	resp, err = p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(`{
@@ -267,7 +255,6 @@ func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.
 	require.Equal(t, 60, resp.ProviderMetadata.Gemini.InputAudioTokens)
 	require.Equal(t, 10, resp.ProviderMetadata.Gemini.CachedAudioTokens)
 
-	// Missing responseId produces unique synthetic tool call IDs across turns.
 	bodyNoID := []byte(
 		`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}}]},` +
 			`"finishReason":"STOP"}]}`,
