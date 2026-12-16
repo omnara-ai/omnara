@@ -579,7 +579,7 @@ func (e *serviceE2EEnvironment) applyLiveGeminiADC(
 		http.StatusOK,
 	)
 	var geminiConfigID string
-	for _, raw := range testutil.RequireType[[]any](t, configsResp["items"]) {
+	for _, raw := range testutil.RequireType[[]any](t, configsResp["data"]) {
 		item := testutil.RequireType[map[string]any](t, raw)
 		if item["name"] == "gemini-prod" {
 			geminiConfigID = testutil.RequireType[string](t, item["id"])
