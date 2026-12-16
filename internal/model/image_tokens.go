@@ -25,6 +25,8 @@ const (
 	geminiImageTileEdge             = 768
 	geminiImageTokensPerTile        = 258
 	geminiUnknownImageTokens        = 2_064
+	gemini3DefaultImageTokens       = 1_120
+	gemini3SmallImageTokens         = 560
 )
 
 type imageResolutionLimits struct {
@@ -323,7 +325,22 @@ func tileImageTokens(width, height, base, perTile int) int {
 
 // GeminiImageTokenEstimate follows https://ai.google.dev/gemini-api/docs/image-understanding#tokens.
 func GeminiImageTokenEstimate(media modelcontext.ResolvedMedia) int {
+	return GeminiImageTokenEstimateForModel("", media)
+}
+
+// GeminiImageTokenEstimateForModel estimates image tokens using Gemini 2.x tiling
+// or Gemini 3+ media-resolution pricing depending on the model slug.
+func GeminiImageTokenEstimateForModel(modelSlug string, media modelcontext.ResolvedMedia) int {
+	name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(modelSlug), "models/"))
+	isGemini3Plus := strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3") ||
+		strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
 	width, height, ok := imageDimensions(media.Data)
+	if isGemini3Plus {
+		if ok && width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge {
+			return gemini3SmallImageTokens
+		}
+		return gemini3DefaultImageTokens
+	}
 	if !ok {
 		return geminiUnknownImageTokens
 	}

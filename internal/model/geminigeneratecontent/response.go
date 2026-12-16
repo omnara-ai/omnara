@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -16,10 +17,10 @@ import (
 
 func (p protocol) ParseResponse(ctx context.Context, resp route.Response) (model.Response, error) {
 	_ = ctx
-	return p.parseResponse(resp, false)
+	return p.parseResponse(resp, nil)
 }
 
-func (p protocol) parseResponse(resp route.Response, streamed bool) (model.Response, error) {
+func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string) (model.Response, error) {
 	body := resp.Body
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return model.Response{}, classifyHTTPError(p.errorSource(), resp.StatusCode, resp.Header, body)
@@ -41,17 +42,22 @@ func (p protocol) parseResponse(resp route.Response, streamed bool) (model.Respo
 		)
 	}
 	out := geminiResponseEvidence(decoded)
+	promptBlocked := decoded.PromptFeedback != nil && strings.TrimSpace(decoded.PromptFeedback.BlockReason) != ""
 	if len(decoded.Candidates) == 0 {
-		if decoded.PromptFeedback != nil && strings.TrimSpace(decoded.PromptFeedback.BlockReason) != "" {
+		if promptBlocked {
 			out.StopReason = modelenvelope.StopReasonContentFilter
 			return out, nil
 		}
 		return out, p.invalidResponseError(resp, errors.New("gemini generateContent response is missing candidates"))
 	}
-	candidate := decoded.Candidates[0]
-	finishReason := strings.TrimSpace(candidate.FinishReason)
-	if finishReason == "MISSING_THOUGHT_SIGNATURE" {
-		message := strings.TrimSpace(candidate.FinishMessage)
+	cand, err := selectPrimaryCandidate(decoded.Candidates)
+	if err != nil {
+		return out, p.invalidResponseError(resp, err)
+	}
+	finishReason := strings.ToUpper(strings.TrimSpace(cand.FinishReason))
+	switch finishReason {
+	case "MISSING_THOUGHT_SIGNATURE":
+		message := strings.TrimSpace(cand.FinishMessage)
 		if message == "" {
 			message = "gemini generateContent request is missing a required thoughtSignature"
 		}
@@ -64,35 +70,76 @@ func (p protocol) parseResponse(resp route.Response, streamed bool) (model.Respo
 			RequestID:  model.RequestIDFromHeader(resp.Header),
 			RetryAfter: model.RetryAfterFromHeader(resp.Header),
 		}
-	}
-	if finishReason == "" {
+	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS":
+		message := strings.TrimSpace(cand.FinishMessage)
+		if message == "" {
+			message = fmt.Sprintf("gemini generateContent stopped with %s", finishReason)
+		}
+		return out, model.ProviderError{
+			Kind:       model.ErrorKindTransient,
+			Source:     p.errorSource(),
+			StatusCode: resp.StatusCode,
+			Code:       finishReason,
+			Message:    message,
+			RequestID:  model.RequestIDFromHeader(resp.Header),
+			RetryAfter: model.RetryAfterFromHeader(resp.Header),
+		}
+	case "":
+		if promptBlocked {
+			out.StopReason = modelenvelope.StopReasonContentFilter
+			return out, nil
+		}
 		return out, p.invalidResponseError(resp, errors.New("gemini generateContent response is missing finishReason"))
 	}
 	out.StopReason = mapFinishReason(finishReason)
 
-	rawParts := candidate.Content.Parts
+	rawParts := cand.Content.Parts
+	parsedParts := make([]responsePart, len(rawParts))
+	lastVisibleIdx := -1
+	for index, rawPart := range rawParts {
+		if err := json.Unmarshal(rawPart, &parsedParts[index]); err != nil {
+			return out, p.invalidResponseError(resp, err)
+		}
+		part := parsedParts[index]
+		if part.FunctionCall != nil ||
+			(part.Thought && part.Text != nil && *part.Text != "") ||
+			(!part.Thought && part.Text != nil && strings.TrimSpace(*part.Text) != "") {
+			lastVisibleIdx = index
+		}
+	}
+
 	replayParts := make([]json.RawMessage, 0, len(rawParts))
 	hasToolCall := false
 	toolIndex := 0
+	fallbackResponseID := strings.TrimSpace(decoded.ResponseID)
 	for index, rawPart := range rawParts {
-		var part responsePart
-		if err := json.Unmarshal(rawPart, &part); err != nil {
-			return out, p.invalidResponseError(resp, err)
-		}
+		part := parsedParts[index]
 		switch {
 		case part.FunctionCall != nil:
 			callID := strings.TrimSpace(part.FunctionCall.ID)
 			if callID == "" {
-				callID = syntheticToolCallID(decoded.ResponseID, toolIndex)
+				if id := syntheticIDs[toolIndex]; id != "" {
+					callID = id
+				} else {
+					if fallbackResponseID == "" {
+						fallbackResponseID = uuid.NewString()
+					}
+					callID = syntheticToolCallID(fallbackResponseID, toolIndex)
+				}
 			}
 			toolIndex++
-			args := part.FunctionCall.Args
-			if len(bytes.TrimSpace(args)) == 0 {
+			rawArgs := bytes.TrimSpace(part.FunctionCall.Args)
+			argsMissing := len(rawArgs) == 0
+			args := rawArgs
+			if argsMissing {
 				args = json.RawMessage(`{}`)
 			}
-			toolName, toolInput := unwrapDeferredToolCall(part.FunctionCall.Name, args)
+			toolName, toolInput, deferredOK := unwrapDeferredToolCall(part.FunctionCall.Name, args)
 			toolCall := model.NewToolCallPart(callID, toolName, toolInput)
-			if !streamed && out.StopReason == model.StopReasonMaxTokens && index == len(rawParts)-1 {
+			if !deferredOK && toolCall.ToolCallError == "" {
+				toolCall.ToolCallError = malformedDeferredToolCallError
+			}
+			if out.StopReason == model.StopReasonMaxTokens && index == lastVisibleIdx && toolCall.ToolCallError == "" {
 				toolCall.ToolCallError = model.IncompleteToolCallError
 			}
 			out.Content = append(out.Content, toolCall)
@@ -105,25 +152,27 @@ func (p protocol) parseResponse(resp route.Response, streamed bool) (model.Respo
 		case part.Thought:
 			replayParts = append(replayParts, rawPart)
 			if part.Text != nil && *part.Text != "" {
-				out.Content = append(out.Content, model.ResponsePart{
-					Type: model.ResponsePartTypeReasoning,
-					Text: *part.Text,
-				})
+				appendResponseTextPart(&out.Content, model.ResponsePartTypeReasoning, *part.Text)
 			}
 		case part.Text != nil:
 			replayParts = append(replayParts, rawPart)
-			if strings.TrimSpace(*part.Text) != "" {
-				out.Content = append(out.Content, model.ResponsePart{
-					Type: model.ResponsePartTypeText,
-					Text: *part.Text,
-				})
+			if *part.Text != "" {
+				appendResponseTextPart(&out.Content, model.ResponsePartTypeText, *part.Text)
 			}
-		case part.ThoughtSignature != "":
-			replayParts = append(replayParts, rawPart)
 		default:
 			replayParts = append(replayParts, rawPart)
 		}
 	}
+	// Drop whitespace-only coalesced text parts so empty/whitespace text chunks do not emit blank content.
+	filteredContent := out.Content[:0]
+	for _, part := range out.Content {
+		if part.Type == model.ResponsePartTypeText && strings.TrimSpace(part.Text) == "" {
+			continue
+		}
+		filteredContent = append(filteredContent, part)
+	}
+	out.Content = filteredContent
+
 	if len(replayParts) > 0 {
 		batch, err := json.Marshal(replayParts)
 		if err != nil {
@@ -136,6 +185,34 @@ func (p protocol) parseResponse(resp route.Response, streamed bool) (model.Respo
 	}
 	out.StopReason = modelenvelope.NormalizeStopReason(out.StopReason, hasToolCall)
 	return out, nil
+}
+
+func appendResponseTextPart(content *[]model.ResponsePart, partType model.ResponsePartType, text string) {
+	if n := len(*content); n > 0 && (*content)[n-1].Type == partType {
+		(*content)[n-1].Text += text
+		return
+	}
+	*content = append(*content, model.ResponsePart{
+		Type: partType,
+		Text: text,
+	})
+}
+
+func selectPrimaryCandidate(candidates []candidate) (candidate, error) {
+	if len(candidates) > 1 {
+		return candidate{}, fmt.Errorf(
+			"gemini generateContent response returned %d candidates; only a single candidate is supported",
+			len(candidates),
+		)
+	}
+	cand := candidates[0]
+	if cand.Index != 0 {
+		return candidate{}, fmt.Errorf(
+			"gemini generateContent response returned unexpected candidate index %d",
+			cand.Index,
+		)
+	}
+	return cand, nil
 }
 
 func syntheticToolCallID(responseID string, index int) string {
@@ -179,7 +256,34 @@ func geminiResponseEvidence(decoded generateContentResponse) model.Response {
 	return model.Response{
 		ID:                      strings.TrimSpace(decoded.ResponseID),
 		ServedProviderModelSlug: strings.TrimSpace(decoded.ModelVersion),
+		ProviderMetadata:        providerMetadataFromUsage(decoded.UsageMetadata),
 		Usage:                   usageFromMetadata(decoded.UsageMetadata),
+	}
+}
+
+func providerMetadataFromUsage(meta *usageMetadata) modelenvelope.ProviderMetadata {
+	if meta == nil {
+		return modelenvelope.ProviderMetadata{}
+	}
+	var inputAudio, cachedAudio int
+	for _, detail := range meta.PromptTokensDetails {
+		if strings.EqualFold(strings.TrimSpace(detail.Modality), "AUDIO") && detail.TokenCount > 0 {
+			inputAudio += detail.TokenCount
+		}
+	}
+	for _, detail := range meta.CacheTokensDetails {
+		if strings.EqualFold(strings.TrimSpace(detail.Modality), "AUDIO") && detail.TokenCount > 0 {
+			cachedAudio += detail.TokenCount
+		}
+	}
+	if inputAudio == 0 && cachedAudio == 0 {
+		return modelenvelope.ProviderMetadata{}
+	}
+	return modelenvelope.ProviderMetadata{
+		Gemini: modelenvelope.GeminiMetadata{
+			InputAudioTokens:  inputAudio,
+			CachedAudioTokens: cachedAudio,
+		},
 	}
 }
 
@@ -193,6 +297,7 @@ type generateContentResponse struct {
 }
 
 type candidate struct {
+	Index         int              `json:"index,omitempty"`
 	Content       candidateContent `json:"content"`
 	FinishReason  string           `json:"finishReason,omitempty"`
 	FinishMessage string           `json:"finishMessage,omitempty"`
@@ -221,6 +326,11 @@ type functionCallBody struct {
 	Args json.RawMessage `json:"args,omitempty"`
 }
 
+type modalityTokenCount struct {
+	Modality   string `json:"modality"`
+	TokenCount int    `json:"tokenCount"`
+}
+
 type usageMetadata struct {
 	PromptTokenCount        modelenvelope.ReportedCount `json:"promptTokenCount,omitzero"`
 	CachedContentTokenCount modelenvelope.ReportedCount `json:"cachedContentTokenCount,omitzero"`
@@ -228,19 +338,19 @@ type usageMetadata struct {
 	ThoughtsTokenCount      modelenvelope.ReportedCount `json:"thoughtsTokenCount,omitzero"`
 	ToolUsePromptTokenCount modelenvelope.ReportedCount `json:"toolUsePromptTokenCount,omitzero"`
 	TotalTokenCount         modelenvelope.ReportedCount `json:"totalTokenCount,omitzero"`
+	PromptTokensDetails     []modalityTokenCount        `json:"promptTokensDetails,omitempty"`
+	CacheTokensDetails      []modalityTokenCount        `json:"cacheTokensDetails,omitempty"`
 }
 
 func mapFinishReason(reason string) modelenvelope.StopReason {
 	switch strings.ToUpper(strings.TrimSpace(reason)) {
 	case "STOP":
 		return modelenvelope.StopReasonEndTurn
-	case "MAX_TOKENS":
+	case "MAX_TOKENS", "CONTINUATION":
 		return modelenvelope.StopReasonMaxTokens
 	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
 		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
 		return modelenvelope.StopReasonContentFilter
-	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS":
-		return modelenvelope.StopReasonError
 	default:
 		return modelenvelope.StopReasonUnknown
 	}
@@ -254,7 +364,8 @@ func usageFromMetadata(meta *usageMetadata) modelenvelope.Usage {
 		meta.ToolUsePromptTokenCount.Count < 0 ||
 		meta.CachedContentTokenCount.Count < 0 ||
 		meta.CandidatesTokenCount.Count < 0 ||
-		meta.ThoughtsTokenCount.Count < 0 {
+		meta.ThoughtsTokenCount.Count < 0 ||
+		meta.TotalTokenCount.Count < 0 {
 		return modelenvelope.Usage{}
 	}
 	var out modelenvelope.Usage
@@ -282,5 +393,17 @@ func usageFromMetadata(meta *usageMetadata) modelenvelope.Usage {
 	if meta.ThoughtsTokenCount.Reported {
 		out.ReasoningTokens = meta.ThoughtsTokenCount
 	}
-	return model.NormalizeProviderUsage(out)
+	out = model.NormalizeProviderUsage(out)
+	// Reconcile totalTokenCount when component counters are missing or inconsistent so
+	// missing output counters are not treated as complete zero-output usage.
+	if meta.TotalTokenCount.Reported && out.InputTokens.Reported {
+		if !out.OutputTokens.Reported && meta.TotalTokenCount.Count > out.InputTokens.Count {
+			out.Incomplete = true
+		} else if out.OutputTokens.Reported &&
+			out.OutputTokens.Count <= math.MaxInt-out.InputTokens.Count &&
+			meta.TotalTokenCount.Count < out.InputTokens.Count+out.OutputTokens.Count {
+			out.Incomplete = true
+		}
+	}
+	return out
 }

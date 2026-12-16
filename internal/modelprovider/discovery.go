@@ -167,11 +167,12 @@ func discoverGeminiModels(
 	baseURL string,
 	auth route.Auth,
 ) ([]DiscoveredModel, error) {
-	const maxGeminiDiscoveryPages = 5
+	const maxGeminiDiscoveryPages = 20
 	var (
-		models    []DiscoveredModel
-		seenSlugs = make(map[string]struct{})
-		pageToken string
+		models     []DiscoveredModel
+		seenSlugs  = make(map[string]struct{})
+		seenTokens = make(map[string]struct{})
+		pageToken  string
 	)
 	for range maxGeminiDiscoveryPages {
 		path := "/models?pageSize=" + discoveryPageLimit
@@ -223,24 +224,34 @@ func discoverGeminiModels(
 				displayName = slug
 			}
 			var supportsReasoning *bool
+			var reasoningEfforts []string
 			if entry.Thinking != nil {
 				value := *entry.Thinking
 				supportsReasoning = &value
+				if value {
+					reasoningEfforts = geminiSupportedReasoningEfforts(slug)
+				}
 			}
 			models = append(models, DiscoveredModel{
-				Slug:                slug,
-				DisplayName:         displayName,
-				ContextWindowTokens: contextWindowTokens,
-				MaxOutputTokens:     maxOutputTokens,
-				SupportsReasoning:   supportsReasoning,
+				Slug:                      slug,
+				DisplayName:               displayName,
+				ContextWindowTokens:       contextWindowTokens,
+				MaxOutputTokens:           maxOutputTokens,
+				SupportsReasoning:         supportsReasoning,
+				SupportedReasoningEfforts: reasoningEfforts,
 			})
 		}
-		pageToken = strings.TrimSpace(decoded.NextPageToken)
-		if pageToken == "" {
-			break
+		nextPageToken := strings.TrimSpace(decoded.NextPageToken)
+		if nextPageToken == "" {
+			return models, nil
 		}
+		if _, repeated := seenTokens[nextPageToken]; repeated {
+			return nil, errors.New("models endpoint returned a repeated pagination token")
+		}
+		seenTokens[nextPageToken] = struct{}{}
+		pageToken = nextPageToken
 	}
-	return models, nil
+	return nil, errors.New("models endpoint exceeded the maximum number of discovery pages")
 }
 
 type geminiDiscoveredModel struct {
@@ -260,12 +271,50 @@ func geminiModelSupportsChat(slug string) bool {
 			return false
 		}
 	}
-	for _, marker := range []string{"imagen", "veo", "lyria", "aqa", "deep-research"} {
+	for _, marker := range []string{
+		"imagen",
+		"veo",
+		"lyria",
+		"aqa",
+		"deep-research",
+		"gemma",
+		"nano-banana",
+		"image",
+		"robotics",
+		"computer-use",
+		"native-audio",
+		"tts",
+		"live",
+	} {
 		if strings.Contains(lower, marker) {
 			return false
 		}
 	}
 	return true
+}
+
+func geminiSupportedReasoningEfforts(slug string) []string {
+	name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(slug), "models/"))
+	switch {
+	case strings.HasPrefix(name, "gemini-2.5") || strings.Contains(name, "/gemini-2.5"):
+		if strings.Contains(name, "flash") {
+			return []string{"none", "minimal", "low", "medium", "high"}
+		}
+		return []string{"minimal", "low", "medium", "high", "max"}
+	case (strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3")) &&
+		strings.Contains(name, "pro"):
+		return []string{"low", "medium", "high"}
+	case strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3"):
+		return []string{"minimal", "low", "medium", "high"}
+	case (strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")) &&
+		strings.Contains(name, "carbon"):
+		return []string{"minimal", "low", "medium", "high"}
+	case (strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")) &&
+		strings.Contains(name, "neon"):
+		return []string{"low", "medium", "high", "xhigh"}
+	default:
+		return []string{"minimal", "low", "medium", "high", "xhigh"}
+	}
 }
 
 func fetchModelEntries(

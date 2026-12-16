@@ -327,6 +327,15 @@ func TestModelProviderGeminiGenerateContentDefaults(t *testing.T) {
 		t,
 		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiGenerateContent, modelprotocol.APIVariantOpenRouter),
 	)
+	require.Error(
+		t,
+		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiGenerateContent, modelprotocol.APIVariantBedrock),
+	)
+	require.Equal(
+		t,
+		GeminiGenerateContentReasoningEfforts,
+		acceptedReasoningEfforts(modelprotocol.APIFormatGeminiGenerateContent, nil),
+	)
 }
 
 func TestBedrockProviderVariantSupportsAllAPIFormats(t *testing.T) {

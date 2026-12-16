@@ -133,4 +133,117 @@ func TestParseResponseFinishReasonsAndPromptFeedback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason)
 	require.Equal(t, "partial", resp.Text())
+
+	// Gemini 4 CONTINUATION maps to StopReasonMaxTokens so partial work is preserved.
+	resp, err = p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(
+			`{"candidates":[{"content":{"role":"model","parts":[{"text":"long decode"}]},"finishReason":"CONTINUATION"}]}`,
+		),
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason)
+	require.Equal(t, "long decode", resp.Text())
+
+	// MALFORMED_FUNCTION_CALL returns a classified transient ProviderError (not StopReasonError).
+	_, err = p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(
+			`{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL","finishMessage":"bad call"}]}`,
+		),
+	})
+	classified, ok = model.ClassifyError(err)
+	require.True(t, ok)
+	require.Equal(t, model.ErrorKindTransient, classified.Kind)
+	require.Equal(t, "MALFORMED_FUNCTION_CALL", classified.Code)
+
+	// promptFeedback block with a partial candidate and empty finishReason still maps to content filter.
+	resp, err = p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(
+			`{"promptFeedback":{"blockReason":"SAFETY"},"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}`,
+		),
+	})
+	require.NoError(t, err)
+	require.Equal(t, model.StopReasonContentFilter, resp.StopReason)
+
+	// Multi-candidate responses are rejected.
+	_, err = p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(
+			`{"candidates":[{"index":0,"content":{"parts":[{"text":"a"}]},"finishReason":"STOP"},` +
+				`{"index":1,"content":{"parts":[{"text":"b"}]},"finishReason":"STOP"}]}`,
+		),
+	})
+	require.Error(t, err)
+}
+
+func TestParseResponseMalformedDeferredCallMaxTokensAndUsageMetadata(t *testing.T) {
+	t.Parallel()
+	p := protocol{client: Client{ProviderModelSlug: "gemini-3.5-flash"}}
+
+	// Malformed call_deferred_tool (missing arguments) produces a rejected ToolCallError.
+	resp, err := p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(`{
+			"responseId": "r_def",
+			"candidates": [{
+				"content": {"role": "model", "parts": [
+					{"functionCall": {"id": "fc_bad", "name": "call_deferred_tool", "args": {"tool_name": "get_weather"}}}
+				]},
+				"finishReason": "STOP"
+			}]
+		}`),
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Content, 1)
+	require.NotEmpty(t, resp.Content[0].ToolCallError)
+
+	// MAX_TOKENS marks the trailing functionCall incomplete even when followed by a signature-only part.
+	resp, err = p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(`{
+			"responseId": "r_max",
+			"candidates": [{
+				"content": {"role": "model", "parts": [
+					{"functionCall": {"id": "fc_cut", "name": "write_file", "args": {}}},
+					{"text": "", "thoughtSignature": "sig_tail"}
+				]},
+				"finishReason": "MAX_TOKENS"
+			}]
+		}`),
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Content, 1)
+	require.Equal(t, model.IncompleteToolCallError, resp.Content[0].ToolCallError)
+
+	// Missing output counters with higher totalTokenCount marks usage incomplete, and AUDIO details populate metadata.
+	resp, err = p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(`{
+			"responseId": "r_usage",
+			"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+			"usageMetadata": {
+				"promptTokenCount": 100,
+				"totalTokenCount": 140,
+				"promptTokensDetails": [{"modality": "AUDIO", "tokenCount": 60}, {"modality": "TEXT", "tokenCount": 40}],
+				"cacheTokensDetails": [{"modality": "AUDIO", "tokenCount": 10}]
+			}
+		}`),
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Usage.Incomplete)
+	require.Equal(t, 60, resp.ProviderMetadata.Gemini.InputAudioTokens)
+	require.Equal(t, 10, resp.ProviderMetadata.Gemini.CachedAudioTokens)
+
+	// Missing responseId produces unique synthetic tool call IDs across turns.
+	bodyNoID := []byte(
+		`{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"ping","args":{}}}]},` +
+			`"finishReason":"STOP"}]}`,
+	)
+	r1, err := p.ParseResponse(context.Background(), route.Response{StatusCode: http.StatusOK, Body: bodyNoID})
+	require.NoError(t, err)
+	r2, err := p.ParseResponse(context.Background(), route.Response{StatusCode: http.StatusOK, Body: bodyNoID})
+	require.NoError(t, err)
+	require.NotEqual(t, r1.Content[0].ProviderCallID, r2.Content[0].ProviderCallID)
 }

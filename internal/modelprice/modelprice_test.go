@@ -250,6 +250,20 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "gemini-2.5-flash",
 		},
 		{
+			name: "gemini audio input priced at the audio rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				ServedModel: "gemini-2.5-flash",
+				Usage:       tokens(1_000_000, 0),
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500_000},
+				},
+			},
+			cost:  "0.65",
+			model: "gemini-2.5-flash",
+		},
+		{
 			name: "audio input at the audio price",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-audio", Usage: tokens(1_000_000, 0),
 				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: 400_000}}},

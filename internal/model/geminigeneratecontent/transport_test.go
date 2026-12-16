@@ -56,6 +56,23 @@ func TestGeminiEndpointURL(t *testing.T) {
 			want: "https://proxy.example.test/v1beta/models/gemini-2.5-flash:generateContent",
 		},
 		{
+			name: "preserves path segments in tunedModels slug",
+			endpoint: geminiEndpoint{
+				BaseURL:           "https://generativelanguage.googleapis.com/v1beta",
+				Path:              "/{model}:streamGenerateContent",
+				ProviderModelSlug: "tunedModels/my-tuned-model",
+			},
+			want: "https://generativelanguage.googleapis.com/v1beta/tunedModels/my-tuned-model:streamGenerateContent?alt=sse",
+		},
+		{
+			name: "rejects traversal segments in slug",
+			endpoint: geminiEndpoint{
+				Path:              "/models",
+				ProviderModelSlug: "../other/model",
+			},
+			wantErr: true,
+		},
+		{
 			name: "missing slug fails",
 			endpoint: geminiEndpoint{
 				Path: "/models",
@@ -114,4 +131,50 @@ func TestRespondSendsHeaderAuthAndParsesNonStreamJSONFallback(t *testing.T) {
 	require.Equal(t, "AIza-secret", gotHeader)
 	require.Equal(t, "Hello from JSON", resp.Text())
 	require.Equal(t, model.StopReasonEndTurn, resp.StopReason)
+}
+
+func TestRespondUsesCredentialsAndFailsOverToFallbackKey(t *testing.T) {
+	t.Parallel()
+	var seenKeys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("X-Goog-Api-Key")
+		seenKeys = append(seenKeys, key)
+		_, _ = io.Copy(io.Discard, r.Body)
+		if key == "AIza-primary" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(
+				`{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT",` +
+					`"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}`,
+			))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"responseId": "resp_fallback",
+			"modelVersion": "gemini-2.5-flash",
+			"candidates": [{
+				"content": {"role": "model", "parts": [{"text": "Served via fallback"}]},
+				"finishReason": "STOP"
+			}]
+		}`))
+	}))
+	defer server.Close()
+
+	client := Client{
+		Credentials: []route.Auth{
+			route.HeaderAuth{Header: "x-goog-api-key", Value: "AIza-primary"},
+			route.HeaderAuth{Header: "x-goog-api-key", Value: "AIza-fallback"},
+		},
+		BaseURL:           server.URL + "/v1beta",
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-2.5-flash",
+		HTTPClient:        server.Client(),
+	}
+	resp, err := client.Respond(context.Background(), model.Request{
+		ProviderRequest: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"AIza-primary", "AIza-fallback"}, seenKeys)
+	require.Equal(t, "Served via fallback", resp.Text())
 }

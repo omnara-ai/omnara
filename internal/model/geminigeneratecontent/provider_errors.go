@@ -74,7 +74,7 @@ func geminiProviderError(
 	var (
 		providerStatus int
 		statusText     string
-		reason         string
+		details        parsedGeminiErrorDetails
 		message        string
 		retryAfter     = model.RetryAfterFromHeader(header)
 	)
@@ -82,20 +82,33 @@ func geminiProviderError(
 		providerStatus = body.Code
 		statusText = strings.TrimSpace(body.Status)
 		message = strings.TrimSpace(body.Message)
-		reason, retryAfter = parseErrorDetails(body.Details, retryAfter)
+		details = parseErrorDetails(body.Details, retryAfter)
+		retryAfter = details.retryAfter
 	}
 	if message == "" {
 		message = fallbackMessage
 	}
-	code := firstNonEmpty(reason, statusText)
+	code := firstNonEmpty(details.reason, statusText)
 	kind := providererrors.Classify(
 		statusCode,
 		providerStatus,
 		message,
-		reason,
+		details.reason,
 		statusText,
 	)
 	effectiveStatus := providererrors.EffectiveStatusCode(statusCode, providerStatus)
+	// Recoverable per-minute/per-second Gemini RESOURCE_EXHAUSTED responses often include
+	// generic billing-help prose alongside RetryInfo or short-window QuotaFailure violations.
+	if kind == model.ErrorKindBillingAccount &&
+		(effectiveStatus == http.StatusTooManyRequests || strings.EqualFold(statusText, "RESOURCE_EXHAUSTED")) &&
+		(details.shortWindowQuota || (details.hasRetryInfo && !details.longWindowQuota)) {
+		kind = model.ErrorKindRateLimit
+	}
+	// Gemini thoughtSignature errors arrive as 400 INVALID_ARGUMENT with thought_signature prose.
+	if (kind == model.ErrorKindInvalidRequest || kind == model.ErrorKindUnknown) &&
+		hasGeminiThoughtSignatureMarker(message) {
+		kind = model.ErrorKindReplayRejected
+	}
 	return model.ProviderError{
 		Kind:       kind,
 		Source:     source,
@@ -108,32 +121,93 @@ func geminiProviderError(
 	}
 }
 
-func parseErrorDetails(details []json.RawMessage, retryAfter *model.RetryAfter) (string, *model.RetryAfter) {
-	reason := ""
+type parsedGeminiErrorDetails struct {
+	reason           string
+	retryAfter       *model.RetryAfter
+	hasRetryInfo     bool
+	shortWindowQuota bool
+	longWindowQuota  bool
+}
+
+func parseErrorDetails(details []json.RawMessage, retryAfter *model.RetryAfter) parsedGeminiErrorDetails {
+	out := parsedGeminiErrorDetails{retryAfter: retryAfter}
+	fallbackReason := ""
 	for _, raw := range details {
 		var detail struct {
 			Type       string `json:"@type"`
 			Reason     string `json:"reason"`
 			RetryDelay string `json:"retryDelay"`
+			Violations []struct {
+				QuotaID     string `json:"quotaId"`
+				QuotaMetric string `json:"quotaMetric"`
+				Description string `json:"description"`
+			} `json:"violations"`
 		}
 		if json.Unmarshal(raw, &detail) != nil {
 			continue
 		}
-		if reason == "" && strings.TrimSpace(detail.Reason) != "" {
-			reason = strings.TrimSpace(detail.Reason)
-		}
-		if retryAfter == nil && strings.TrimSpace(detail.RetryDelay) != "" {
+		typeName := strings.TrimSpace(detail.Type)
+		switch {
+		case strings.HasSuffix(typeName, "/google.rpc.ErrorInfo") || typeName == "google.rpc.ErrorInfo":
+			if out.reason == "" && strings.TrimSpace(detail.Reason) != "" {
+				out.reason = strings.TrimSpace(detail.Reason)
+			}
+		case strings.HasSuffix(typeName, "/google.rpc.RetryInfo") || typeName == "google.rpc.RetryInfo":
 			if parsed := parseProtobufDurationRetryAfter(detail.RetryDelay); parsed != nil {
-				retryAfter = parsed
+				out.hasRetryInfo = true
+				if out.retryAfter == nil {
+					out.retryAfter = parsed
+				}
+			}
+		case strings.HasSuffix(typeName, "/google.rpc.QuotaFailure") || typeName == "google.rpc.QuotaFailure":
+			for _, v := range detail.Violations {
+				combined := strings.ToLower(v.QuotaID + " " + v.QuotaMetric + " " + v.Description)
+				if strings.Contains(combined, "perminute") ||
+					strings.Contains(combined, "per_minute") ||
+					strings.Contains(combined, "per minute") ||
+					strings.Contains(combined, "persecond") ||
+					strings.Contains(combined, "per_second") ||
+					strings.Contains(combined, "per second") ||
+					strings.Contains(combined, "requestsperminute") ||
+					strings.Contains(combined, "tokensperminute") {
+					out.shortWindowQuota = true
+				}
+				if strings.Contains(combined, "perday") ||
+					strings.Contains(combined, "per_day") ||
+					strings.Contains(combined, "per day") ||
+					strings.Contains(combined, "permonth") ||
+					strings.Contains(combined, "per_month") {
+					out.longWindowQuota = true
+				}
+			}
+		default:
+			if fallbackReason == "" && strings.TrimSpace(detail.Reason) != "" {
+				fallbackReason = strings.TrimSpace(detail.Reason)
+			}
+			if out.retryAfter == nil && strings.TrimSpace(detail.RetryDelay) != "" {
+				if parsed := parseProtobufDurationRetryAfter(detail.RetryDelay); parsed != nil {
+					out.hasRetryInfo = true
+					out.retryAfter = parsed
+				}
 			}
 		}
 	}
-	return reason, retryAfter
+	if out.reason == "" {
+		out.reason = fallbackReason
+	}
+	return out
+}
+
+func hasGeminiThoughtSignatureMarker(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	return strings.Contains(lower, "thought_signature") ||
+		strings.Contains(lower, "thoughtsignature") ||
+		strings.Contains(lower, "thought signature")
 }
 
 func parseProtobufDurationRetryAfter(value string) *model.RetryAfter {
 	d, err := time.ParseDuration(strings.TrimSpace(value))
-	if err != nil || d < 0 {
+	if err != nil || d <= 0 {
 		return nil
 	}
 	ms := int64(math.Ceil(float64(d) / float64(time.Millisecond)))

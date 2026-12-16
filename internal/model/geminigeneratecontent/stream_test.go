@@ -2,11 +2,15 @@ package geminigeneratecontent
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,11 +53,56 @@ func TestConsumeStreamMergesTextThoughtsAndPreservesSignatures(t *testing.T) {
 	require.Equal(t, "fc_1", resp.Content[2].ProviderCallID)
 	require.Equal(t, "lookup", resp.Content[2].ToolName)
 
-	// Replay keeps all three signatures intact on their respective parts.
-	replay := string(resp.ProviderReplay)
-	require.Contains(t, replay, `"thoughtSignature":"sig_think"`)
-	require.Contains(t, replay, `"thoughtSignature":"sig_text"`)
-	require.Contains(t, replay, `"thoughtSignature":"sig_fc"`)
+	// Replay keeps exact signed part boundaries (unsigned chunks never merged into signed chunks).
+	var replayParts []map[string]any
+	require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replayParts))
+	require.Len(t, replayParts, 5)
+	require.Equal(t, "Step 1. ", replayParts[0]["text"])
+	require.Nil(t, replayParts[0]["thoughtSignature"])
+	require.Equal(t, "Step 2.", replayParts[1]["text"])
+	require.Equal(t, "sig_think", replayParts[1]["thoughtSignature"])
+	require.Equal(t, "Hello ", replayParts[2]["text"])
+	require.Nil(t, replayParts[2]["thoughtSignature"])
+	require.Equal(t, "world!", replayParts[3]["text"])
+	require.Equal(t, "sig_text", replayParts[3]["thoughtSignature"])
+	require.Equal(t, "sig_fc", replayParts[4]["thoughtSignature"])
+
+	// Round-trip the streamed replay directly into the next Gemini request.
+	replayClient := Client{
+		ModelProviderConfigID: "mpc_stream",
+		EndpointPath:          "/models",
+		ProviderModelSlug:     "gemini-3.5-flash",
+		ModelCapabilities:     model.Capabilities{SupportsReasoning: true},
+	}
+	nextReq, err := replayClient.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			Messages: []modelcontext.Message{
+				{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"Lookup abc"}]`)},
+				{
+					Role:                 modelprotocol.RoleAssistant,
+					Sequence:             2,
+					ModelCallContextID:   "ctx_stream",
+					ProviderReplaySource: model.ProviderReplayIdentityForClient(replayClient.ModelProviderConfigID, replayClient),
+					ProviderReplay:       resp.ProviderReplay,
+					Content: json.RawMessage(`[
+						{"type":"reasoning","text":"Step 1. Step 2."},
+						{"type":"text","text":"Hello world!"},
+						{"type":"tool_call","tool_call_id":"tc_1"}
+					]`),
+				},
+			},
+			ToolResults: []modelcontext.ToolResultRef{{
+				ToolCallID: "tc_1", ModelCallContextID: "ctx_stream", ProviderCallID: "fc_1",
+				Name: "lookup", Input: json.RawMessage(`{"q":"abc"}`),
+				Outcome: executionstore.ToolResultOutcomeSucceeded, SourceEventSequence: 2, ResultEventSequence: 3,
+				ContentParts: json.RawMessage(`[{"type":"text","text":"found"}]`),
+			}},
+		},
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(nextReq.Body), `"thoughtSignature":"sig_think"`)
+	require.Contains(t, string(nextReq.Body), `"thoughtSignature":"sig_text"`)
+	require.Contains(t, string(nextReq.Body), `"thoughtSignature":"sig_fc"`)
 
 	require.Equal(t, 100, resp.Usage.InputTokens.Count)
 	require.Equal(t, 20, resp.Usage.CacheReadTokens.Count)
@@ -61,15 +110,73 @@ func TestConsumeStreamMergesTextThoughtsAndPreservesSignatures(t *testing.T) {
 	require.Equal(t, 8, resp.Usage.ReasoningTokens.Count)
 	require.True(t, resp.Usage.CacheReadTokens.Reported)
 
-	// Verify emitted stream events include thinking, text, tool use, and message stop.
+	// Verify emitted stream events include thinking, text, tool use, and message stop, with no empty deltas.
 	var kinds []model.StreamEventKind
 	for _, ev := range sink.events {
 		kinds = append(kinds, ev.Kind)
+		if ev.Kind == model.StreamEventTextDelta || ev.Kind == model.StreamEventThinkingDelta {
+			require.NotEmpty(t, ev.Delta)
+		}
 	}
 	require.Contains(t, kinds, model.StreamEventThinkingDelta)
 	require.Contains(t, kinds, model.StreamEventTextDelta)
 	require.Contains(t, kinds, model.StreamEventToolArgsDelta)
 	require.Equal(t, model.StreamEventMessageStop, kinds[len(kinds)-1])
+}
+
+func TestConsumeStreamTrailingSignatureLateResponseIDAndMaxTokensToolCall(t *testing.T) {
+	t.Parallel()
+	p := protocol{client: Client{ProviderModelSlug: "gemini-3.5-flash"}}
+
+	// Trailing empty-text signature chunk stays separate and emits no empty TextDelta.
+	sigStream := strings.Join([]string{
+		`data: {"responseId":"g_sig","candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}`,
+		"",
+		`data: {"responseId":"g_sig","candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"sig_empty"}]},"finishReason":"STOP"}]}`,
+		"",
+	}, "\n") + "\n"
+	sink := &recordingSink{}
+	resp, err := p.ConsumeStream(context.Background(), strings.NewReader(sigStream), http.StatusOK, http.Header{}, sink)
+	require.NoError(t, err)
+	require.Equal(t, "Hello", resp.Text())
+	var replayParts []map[string]any
+	require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replayParts))
+	require.Len(t, replayParts, 2)
+	require.Nil(t, replayParts[0]["thoughtSignature"])
+	require.Equal(t, "sig_empty", replayParts[1]["thoughtSignature"])
+	for _, ev := range sink.events {
+		if ev.Kind == model.StreamEventTextDelta {
+			require.NotEmpty(t, ev.Delta)
+		}
+	}
+
+	// Late responseId after ID-less functionCall keeps streamed ToolCallID identical to persisted ID,
+	// and MAX_TOKENS marks the trailing streamed functionCall incomplete.
+	lateIDStream := strings.Join([]string{
+		`data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"write_file","args":{}}}]}}]}`,
+		"",
+		`data: {"responseId":"late_resp_id","candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"sig_tail"}]},"finishReason":"MAX_TOKENS"}]}`,
+		"",
+	}, "\n") + "\n"
+	lateSink := &recordingSink{}
+	resp, err = p.ConsumeStream(
+		context.Background(),
+		strings.NewReader(lateIDStream),
+		http.StatusOK,
+		http.Header{},
+		lateSink,
+	)
+	require.NoError(t, err)
+	require.Len(t, resp.Content, 1)
+	require.Equal(t, model.IncompleteToolCallError, resp.Content[0].ToolCallError)
+	var streamedCallID string
+	for _, ev := range lateSink.events {
+		if ev.Kind == model.StreamEventBlockStart && ev.Block != nil && ev.Block.Kind == model.StreamBlockToolUse {
+			streamedCallID = ev.Block.ToolCallID
+		}
+	}
+	require.NotEmpty(t, streamedCallID)
+	require.Equal(t, streamedCallID, resp.Content[0].ProviderCallID)
 }
 
 func TestConsumeStreamRejectsIncompleteAndInStreamErrors(t *testing.T) {

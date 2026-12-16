@@ -695,6 +695,9 @@ func validateModelProviderAPIVariant(
 		}
 		return fmt.Errorf("api_variant %q requires api_format %q", value, modelprotocol.APIFormatOpenAIChatCompletions)
 	case modelprotocol.APIVariantBedrock:
+		if apiFormat == modelprotocol.APIFormatGeminiGenerateContent {
+			return fmt.Errorf("api_variant %q does not support api_format %q", value, apiFormat)
+		}
 		return nil
 	default:
 		return fmt.Errorf("unsupported api_variant %q", value)
@@ -892,20 +895,38 @@ func validateEffectiveModelOptions(apiFormat modelprotocol.APIFormat, input conf
 			}
 		}
 	}
+	if apiFormat == modelprotocol.APIFormatGeminiGenerateContent {
+		for _, effort := range append([]string{input.DefaultReasoningEffort}, input.SupportedReasoningEfforts...) {
+			if effort != "" && !slices.Contains(GeminiGenerateContentReasoningEfforts, effort) {
+				return fmt.Errorf(
+					"gemini-generate-content reasoning effort %q must be one of %s: %w",
+					effort,
+					strings.Join(GeminiGenerateContentReasoningEfforts, ", "),
+					storeerr.ErrInvalidModelProviderConfig,
+				)
+			}
+		}
+	}
 	return nil
 }
 
 var AnthropicMessagesReasoningEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
+var GeminiGenerateContentReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
 // acceptedReasoningEfforts returns the efforts an agent config may set for a
 // model listing supported. An empty list accepts any effort the API format
-// allows, so anthropic-messages still narrows it; nil means any value.
+// allows, so anthropic-messages and gemini-generate-content still narrow it; nil means any value.
 func acceptedReasoningEfforts(apiFormat modelprotocol.APIFormat, supported []string) []string {
 	if len(supported) > 0 {
 		return append([]string(nil), supported...)
 	}
-	if apiFormat == modelprotocol.APIFormatAnthropicMessages {
+	switch apiFormat {
+	case modelprotocol.APIFormatAnthropicMessages:
 		return append([]string(nil), AnthropicMessagesReasoningEfforts...)
+	case modelprotocol.APIFormatGeminiGenerateContent:
+		return append([]string(nil), GeminiGenerateContentReasoningEfforts...)
+	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 	}
 	return nil
 }

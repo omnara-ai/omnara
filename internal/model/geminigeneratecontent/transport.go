@@ -42,7 +42,10 @@ func (e geminiEndpoint) URL() (string, error) {
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
-	escapedModel := url.PathEscape(modelSlug)
+	escapedModel, err := escapeModelSlug(modelSlug)
+	if err != nil {
+		return "", route.SetupError{Err: err}
+	}
 	switch {
 	case strings.Contains(path, "{model}"):
 		path = strings.ReplaceAll(path, "{model}", escapedModel)
@@ -73,6 +76,18 @@ func (e geminiEndpoint) URL() (string, error) {
 func normalizedModelSlug(slug string) string {
 	slug = strings.TrimSpace(slug)
 	return strings.TrimPrefix(slug, "models/")
+}
+
+func escapeModelSlug(slug string) (string, error) {
+	segments := strings.Split(slug, "/")
+	escaped := make([]string, len(segments))
+	for i, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return "", fmt.Errorf("gemini-generate-content provider model slug %q is invalid", slug)
+		}
+		escaped[i] = url.PathEscape(segment)
+	}
+	return strings.Join(escaped, "/"), nil
 }
 
 func (c Client) endpoint() geminiEndpoint {

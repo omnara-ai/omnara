@@ -18,7 +18,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
-var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+var toolNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$`)
+
+const skipThoughtSignatureValidator = "skip_thought_signature_validator"
 
 func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (json.RawMessage, error) {
 	_ = ctx
@@ -49,6 +51,7 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 		input.Context,
 		input.Policy,
 		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
+		supportsReasoning,
 	)
 	if err != nil {
 		return nil, err
@@ -77,10 +80,13 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	}
 	ownedFields := []string{
 		"systemInstruction",
+		"system_instruction",
 		"contents",
 		"tools",
 		"toolConfig",
+		"tool_config",
 		"generationConfig",
+		"generation_config",
 	}
 	return apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
 }
@@ -110,7 +116,8 @@ type textPart struct {
 }
 
 type functionCallPart struct {
-	FunctionCall functionCallPayload `json:"functionCall"`
+	FunctionCall     functionCallPayload `json:"functionCall"`
+	ThoughtSignature string              `json:"thoughtSignature,omitempty"`
 }
 
 type functionCallPayload struct {
@@ -207,6 +214,11 @@ func decodeAPIVariantOptions(raw json.RawMessage) (map[string]json.RawMessage, e
 	if err := json.Unmarshal(raw, &options); err != nil || options == nil {
 		return nil, fmt.Errorf("api_variant_options must be a JSON object: %w", err)
 	}
+	for _, forbidden := range []string{"generation_config", "system_instruction", "tool_config"} {
+		if _, found := options[forbidden]; found {
+			return nil, fmt.Errorf("api_variant_options must use camelCase rather than %q", forbidden)
+		}
+	}
 	return options, nil
 }
 
@@ -220,6 +232,18 @@ func buildGenerationConfig(
 	if raw := bytes.TrimSpace(rawExisting); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 			return nil, errors.New("api_variant_options.generationConfig must be a JSON object")
+		}
+	}
+	for _, forbidden := range []string{"max_output_tokens", "candidate_count", "thinking_config"} {
+		if _, found := config[forbidden]; found {
+			return nil, fmt.Errorf("api_variant_options.generationConfig must use camelCase rather than %q", forbidden)
+		}
+	}
+	if rawCandidateCount, ok := config["candidateCount"]; ok &&
+		!bytes.Equal(bytes.TrimSpace(rawCandidateCount), []byte("null")) {
+		var candidateCount int
+		if err := json.Unmarshal(rawCandidateCount, &candidateCount); err != nil || candidateCount != 1 {
+			return nil, errors.New("api_variant_options.generationConfig.candidateCount must be 1")
 		}
 	}
 	if policy.MaxOutputTokens > 0 {
@@ -241,6 +265,8 @@ func buildGenerationConfig(
 			}
 			config["thinkingConfig"] = encoded
 		}
+	} else {
+		delete(config, "thinkingConfig")
 	}
 	return config, nil
 }
@@ -256,8 +282,19 @@ func buildThinkingConfig(
 			return nil, errors.New("api_variant_options.generationConfig.thinkingConfig must be a JSON object")
 		}
 	}
+	for _, forbidden := range []string{"thinking_budget", "thinking_level", "include_thoughts"} {
+		if _, found := thinking[forbidden]; found {
+			return nil, fmt.Errorf(
+				"api_variant_options.generationConfig.thinkingConfig must use camelCase rather than %q",
+				forbidden,
+			)
+		}
+	}
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	if effort == "" {
+		if isNonThinkingGeminiModel(modelSlug) {
+			return thinking, nil
+		}
 		if _, hasInclude := thinking["includeThoughts"]; !hasInclude {
 			thinking["includeThoughts"] = json.RawMessage(`true`)
 		}
@@ -265,7 +302,10 @@ func buildThinkingConfig(
 	}
 	if isGemini25Model(modelSlug) {
 		delete(thinking, "thinkingLevel")
-		budget := gemini25ThinkingBudget(modelSlug, effort)
+		budget, err := gemini25ThinkingBudget(modelSlug, effort)
+		if err != nil {
+			return nil, err
+		}
 		encodedBudget, err := json.Marshal(budget)
 		if err != nil {
 			return nil, err
@@ -279,7 +319,10 @@ func buildThinkingConfig(
 		return thinking, nil
 	}
 	delete(thinking, "thinkingBudget")
-	level := geminiThinkingLevel(modelSlug, effort)
+	level, err := geminiThinkingLevel(modelSlug, effort)
+	if err != nil {
+		return nil, err
+	}
 	encodedLevel, err := json.Marshal(level)
 	if err != nil {
 		return nil, err
@@ -298,54 +341,85 @@ func isGemini25Model(slug string) bool {
 	return strings.HasPrefix(name, "gemini-2.5") || strings.Contains(name, "/gemini-2.5")
 }
 
-func gemini25ThinkingBudget(slug, effort string) int {
+func isNonThinkingGeminiModel(slug string) bool {
+	name := strings.ToLower(normalizedModelSlug(slug))
+	if strings.Contains(name, "thinking") {
+		return false
+	}
+	return strings.HasPrefix(name, "gemini-1.") || strings.Contains(name, "/gemini-1.") ||
+		strings.HasPrefix(name, "gemini-2.0") || strings.Contains(name, "/gemini-2.0") ||
+		strings.HasPrefix(name, "gemma") || strings.Contains(name, "/gemma")
+}
+
+func needsThoughtSignatureFallback(slug string, supportsReasoning bool) bool {
+	if isNonThinkingGeminiModel(slug) || isGemini25Model(slug) {
+		return false
+	}
+	if supportsReasoning {
+		return true
+	}
+	name := strings.ToLower(normalizedModelSlug(slug))
+	return strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3") ||
+		strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
+}
+
+func gemini25ThinkingBudget(slug, effort string) (int, error) {
 	name := strings.ToLower(normalizedModelSlug(slug))
 	isFlash := strings.Contains(name, "flash")
 	switch effort {
 	case "none":
 		if isFlash {
-			return 0
+			return 0, nil
 		}
-		return 1024
+		return 1024, nil
 	case "minimal":
-		return 1024
+		return 1024, nil
 	case "low":
-		return 4096
+		return 4096, nil
 	case "medium":
-		return 12288
+		return 12288, nil
 	case "high":
-		return 24576
+		return 24576, nil
 	case "xhigh", "max":
 		if isFlash {
-			return 24576
+			return 24576, nil
 		}
-		return 32768
+		return 32768, nil
 	default:
-		return -1
+		return 0, fmt.Errorf("unsupported gemini-generate-content reasoning effort %q", effort)
 	}
 }
 
-func geminiThinkingLevel(slug, effort string) string {
+func geminiThinkingLevel(slug, effort string) (string, error) {
 	name := strings.ToLower(normalizedModelSlug(slug))
 	isGemini3 := strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3")
+	isGemini3Pro := isGemini3 && strings.Contains(name, "pro")
+	isGemini4 := strings.HasPrefix(name, "gemini-4") || strings.Contains(name, "/gemini-4")
+	isGemini4Carbon := isGemini4 && strings.Contains(name, "carbon")
+	isGemini4Neon := isGemini4 && strings.Contains(name, "neon")
+
+	minIsLow := isGemini3Pro || isGemini4Neon
+	maxIsHigh := isGemini3 || isGemini4Carbon
+
 	switch effort {
 	case "none", "minimal":
-		return "MINIMAL"
-	case "low":
-		return "LOW"
-	case "medium":
-		return "MEDIUM"
-	case "high":
-		return "HIGH"
-	case "xhigh":
-		return "XHIGH"
-	case "max":
-		if isGemini3 {
-			return "HIGH"
+		if minIsLow {
+			return "LOW", nil
 		}
-		return "XHIGH"
+		return "MINIMAL", nil
+	case "low":
+		return "LOW", nil
+	case "medium":
+		return "MEDIUM", nil
+	case "high":
+		return "HIGH", nil
+	case "xhigh", "max":
+		if maxIsHigh {
+			return "HIGH", nil
+		}
+		return "XHIGH", nil
 	default:
-		return strings.ToUpper(effort)
+		return "", fmt.Errorf("unsupported gemini-generate-content reasoning effort %q", effort)
 	}
 }
 
@@ -358,6 +432,7 @@ func (c Client) buildContents(
 	bundle modelcontext.Bundle,
 	policy model.RequestPolicy,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
+	supportsReasoning bool,
 ) ([]content, error) {
 	history, err := modelcontext.CanonicalHistory(bundle)
 	if err != nil {
@@ -365,6 +440,8 @@ func (c Client) buildContents(
 	}
 	media := c.renderableMedia(bundle.ResolvedMedia)
 	deferredNames := deferredToolNames(bundle.ToolSpecs)
+	allowToolResultMedia := c.supportsMultimodalFunctionResponse()
+	useSignatureFallback := needsThoughtSignatureFallback(c.ProviderModelSlug, supportsReasoning)
 
 	capacity := len(bundle.Messages) + len(bundle.ToolResults)*2
 	if bundle.ContextCheckpoint != nil {
@@ -385,6 +462,7 @@ func (c Client) buildContents(
 				replayIdentity,
 				policy,
 				deferredNames,
+				useSignatureFallback,
 			)
 			if buildErr != nil {
 				return nil, buildErr
@@ -408,6 +486,7 @@ func (c Client) buildContents(
 						ref,
 						bundle.ToolSpecs,
 						media,
+						allowToolResultMedia,
 					))
 				}
 				contents = appendContentParts(contents, geminiRoleUser, responseParts)
@@ -438,10 +517,8 @@ func appendContentParts(contents []content, role geminiRole, parts []any) []cont
 	if len(parts) == 0 {
 		return contents
 	}
-	if len(contents) > 0 && contents[len(contents)-1].Role == role {
-		contents[len(contents)-1].Parts = append(contents[len(contents)-1].Parts, parts...)
-		return contents
-	}
+	// Append distinct turns rather than mutating the previous content entry so
+	// trailing user turns and retry notices preserve the prior prompt prefix.
 	return append(contents, content{Role: role, Parts: parts})
 }
 
@@ -484,6 +561,7 @@ func buildFunctionResponsePart(
 	ref toolCallRef,
 	specs []modelcontext.ToolSpec,
 	media map[string]modelcontext.ResolvedMedia,
+	allowInlineMedia bool,
 ) functionResponsePart {
 	if search, ok := modelcontext.ToolSearchResultFromToolResult(result); ok {
 		return functionResponsePart{
@@ -494,7 +572,7 @@ func buildFunctionResponsePart(
 			},
 		}
 	}
-	text, inlineParts := toolResultResponseContent(result.ContentParts, media)
+	text, inlineParts := toolResultResponseContent(result.ContentParts, media, allowInlineMedia)
 	responseMap := map[string]any{}
 	if result.Outcome == executionstore.ToolResultOutcomeFailed {
 		if strings.TrimSpace(text) == "" {
@@ -517,6 +595,7 @@ func buildFunctionResponsePart(
 func toolResultResponseContent(
 	raw json.RawMessage,
 	media map[string]modelcontext.ResolvedMedia,
+	allowInlineMedia bool,
 ) (string, []inlineDataPart) {
 	var parts []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &parts); err != nil {
@@ -538,18 +617,21 @@ func toolResultResponseContent(
 				if rendered, ok := geminiMediaPart(resolved); ok {
 					switch typed := rendered.(type) {
 					case inlineDataPart:
-						if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
-							emitText("artifact_id: " + ref)
+						if allowInlineMedia {
+							if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
+								emitText("artifact_id: " + ref)
+							}
+							inlineParts = append(inlineParts, typed)
+							continue
 						}
-						inlineParts = append(inlineParts, typed)
 					case textPart:
 						if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
 							emitText("artifact_id: " + ref)
 						}
 						emitText(typed.Text)
+						continue
 					}
 				}
-				continue
 			}
 			if text := modelcontext.MediaRefText(part); text != "" {
 				emitText(text)
@@ -592,6 +674,7 @@ func modelTurnForEntry(
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 	policy model.RequestPolicy,
 	deferredNames map[string]bool,
+	useSignatureFallback bool,
 ) ([]any, map[string]toolCallRef, error) {
 	if policy.AllowsProviderReplay(source.Sequence) {
 		if parts, callRefs, ok := completeGeminiReplay(
@@ -604,6 +687,7 @@ func modelTurnForEntry(
 	}
 	parts := make([]any, 0, len(entries))
 	callRefs := make(map[string]toolCallRef, len(results))
+	firstToolCall := true
 	for _, entry := range entries {
 		switch entry := entry.(type) {
 		case modelcontext.AssistantToolCallEntry:
@@ -620,13 +704,18 @@ func modelTurnForEntry(
 			if len(bytes.TrimSpace(wireArgs)) == 0 {
 				wireArgs = json.RawMessage(`{}`)
 			}
-			parts = append(parts, functionCallPart{
+			fcPart := functionCallPart{
 				FunctionCall: functionCallPayload{
 					ID:   entry.ToolCall.ProviderCallID,
 					Name: wireName,
 					Args: wireArgs,
 				},
-			})
+			}
+			if useSignatureFallback && firstToolCall {
+				fcPart.ThoughtSignature = skipThoughtSignatureValidator
+			}
+			firstToolCall = false
+			parts = append(parts, fcPart)
 			callRefs[entry.ToolCall.ProviderCallID] = toolCallRef{
 				id:   entry.ToolCall.ProviderCallID,
 				name: wireName,
@@ -696,7 +785,18 @@ func completeGeminiReplay(
 
 func geminiReplaySemantics(rawParts []json.RawMessage) ([]geminiReplaySemantic, bool) {
 	semantics := make([]geminiReplaySemantic, 0, len(rawParts))
+	appendTextSemantic := func(kind, text string) {
+		if len(semantics) > 0 && semantics[len(semantics)-1].kind == kind {
+			semantics[len(semantics)-1].text += text
+			return
+		}
+		semantics = append(semantics, geminiReplaySemantic{kind: kind, text: text})
+	}
 	for _, raw := range rawParts {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
+			return nil, false
+		}
 		var part responsePart
 		if json.Unmarshal(raw, &part) != nil {
 			return nil, false
@@ -713,7 +813,7 @@ func geminiReplaySemantics(rawParts []json.RawMessage) ([]geminiReplaySemantic, 
 			if modelenvelope.ValidateToolInput(args) != nil {
 				return nil, false
 			}
-			name, input := unwrapDeferredToolCall(part.FunctionCall.Name, args)
+			name, input, _ := unwrapDeferredToolCall(part.FunctionCall.Name, args)
 			if modelenvelope.ValidateToolInput(input) != nil {
 				return nil, false
 			}
@@ -727,25 +827,26 @@ func geminiReplaySemantics(rawParts []json.RawMessage) ([]geminiReplaySemantic, 
 			})
 		case part.Thought:
 			if part.Text != nil && *part.Text != "" {
-				semantics = append(semantics, geminiReplaySemantic{
-					kind: "reasoning",
-					text: *part.Text,
-				})
+				appendTextSemantic("reasoning", *part.Text)
 			}
 		case part.Text != nil:
-			if strings.TrimSpace(*part.Text) != "" {
-				semantics = append(semantics, geminiReplaySemantic{
-					kind: "text",
-					text: *part.Text,
-				})
+			if *part.Text != "" {
+				appendTextSemantic("text", *part.Text)
 			}
-		case part.ThoughtSignature != "":
-			// Signature-only trailing part carries encrypted state without visible content.
 		default:
-			return nil, false
+			// Signature-only and unrecognized provider parts (e.g. executableCode, inlineData)
+			// remain opaque in ProviderReplay without discarding signatures for the turn.
 		}
 	}
-	return semantics, true
+	// Strip whitespace-only text semantics to match parseResponse's visible text filtering.
+	filtered := semantics[:0]
+	for _, entry := range semantics {
+		if entry.kind == "text" && strings.TrimSpace(entry.text) == "" {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered, true
 }
 
 func canonicalGeminiSemantics(

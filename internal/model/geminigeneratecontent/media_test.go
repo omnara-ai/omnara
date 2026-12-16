@@ -35,7 +35,7 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	)
 	client := Client{
 		EndpointPath:      "/models",
-		ProviderModelSlug: "gemini-2.5-flash",
+		ProviderModelSlug: "gemini-3.5-flash",
 		ModelCapabilities: model.Capabilities{
 			InputModalities: []string{
 				modelcontext.InputModalityText,
@@ -105,6 +105,55 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	preparedNoAudio, err := noAudioClient.Prepare(context.Background(), model.PrepareInput{Context: bundle})
 	require.NoError(t, err)
 	require.NotContains(t, string(preparedNoAudio.Body), audioB64)
+
+	// Gemini 2.5 does not support multimodal functionResponse.parts, so tool-result images
+	// fall back to text artifact refs and stay aligned with ProjectRenderedMedia.
+	gemini25Client := client
+	gemini25Client.ProviderModelSlug = "gemini-2.5-flash"
+	prepared25, err := gemini25Client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
+	require.NoError(t, err)
+	require.NotContains(t, string(prepared25.Body), imgB64)
+	require.Contains(t, string(prepared25.Body), pdfB64)
+	require.Contains(t, string(prepared25.Body), audioB64)
+	require.Len(t, prepared25.RenderedMedia, 3)
+
+	// Unsupported image/audio MIME types (image/gif, audio/mp4) are not inlined.
+	const (
+		gifID = "019b18be-0000-7000-8000-00000000f005"
+		m4aID = "019b18be-0000-7000-8000-00000000f006"
+		oggID = "019b18be-0000-7000-8000-00000000f007"
+	)
+	mimeBundle := modelcontext.Bundle{
+		Messages: []modelcontext.Message{{
+			Role:     modelprotocol.RoleUser,
+			Sequence: 1,
+			Content: json.RawMessage(`[
+				{"type":"media_ref","artifact_id":"` + gifID + `"},
+				{"type":"media_ref","artifact_id":"` + m4aID + `"},
+				{"type":"media_ref","artifact_id":"` + oggID + `"}
+			]`),
+		}},
+		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
+			gifID: {
+				ArtifactID: gifID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/gif",
+				Filename: "anim.gif", SizeBytes: 6, Data: []byte("GIF89a"),
+			},
+			m4aID: {
+				ArtifactID: m4aID, Kind: modelcontext.AttachmentKindAudio, MediaType: "audio/mp4",
+				Filename: "clip.m4a", SizeBytes: 8, Data: []byte("ftypM4A "),
+			},
+			oggID: {
+				ArtifactID: oggID, Kind: modelcontext.AttachmentKindAudio, MediaType: "audio/ogg",
+				Filename: "clip.ogg", SizeBytes: 8, Data: []byte("OggSdata"),
+			},
+		},
+	}
+	preparedMime, err := client.Prepare(context.Background(), model.PrepareInput{Context: mimeBundle})
+	require.NoError(t, err)
+	require.NotContains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("GIF89a")))
+	require.NotContains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("ftypM4A ")))
+	require.Contains(t, string(preparedMime.Body), base64.StdEncoding.EncodeToString([]byte("OggSdata")))
+	require.Len(t, preparedMime.RenderedMedia, 1)
 }
 
 func TestPrepareWithinRequestBodyLimitEvictsHistoricalMedia(t *testing.T) {

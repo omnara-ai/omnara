@@ -393,6 +393,12 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 				 "supportedGenerationMethods":["embedContent"]},
 				{"name":"models/gemini-2.5-flash-tts","displayName":"Gemini TTS",
 				 "inputTokenLimit":8192,"outputTokenLimit":8192,
+				 "supportedGenerationMethods":["generateContent"]},
+				{"name":"models/gemma-3-27b-it","displayName":"Gemma 3",
+				 "inputTokenLimit":131072,"outputTokenLimit":8192,
+				 "supportedGenerationMethods":["generateContent"]},
+				{"name":"models/gemini-nano-banana-3","displayName":"Nano Banana 3",
+				 "inputTokenLimit":32768,"outputTokenLimit":8192,
 				 "supportedGenerationMethods":["generateContent"]}
 			],"nextPageToken":"page-2"}`))
 			return
@@ -403,7 +409,10 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 		_, _ = w.Write([]byte(`{"models":[
 			{"name":"models/gemini-2.0-flash","displayName":"Gemini 2.0 Flash",
 			 "inputTokenLimit":1048576,"outputTokenLimit":8192,
-			 "supportedGenerationMethods":["generateContent"],"thinking":false}
+			 "supportedGenerationMethods":["generateContent"],"thinking":false},
+			{"name":"models/gemini-3.1-pro-preview","displayName":"Gemini 3.1 Pro",
+			 "inputTokenLimit":1048576,"outputTokenLimit":65536,
+			 "supportedGenerationMethods":["generateContent"],"thinking":true}
 		]}`))
 	}))
 	defer server.Close()
@@ -416,7 +425,7 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 	)
 	models, err := discoverWithLoopback(context.Background(), config, "AIza-test", nil)
 	require.NoError(t, err, "DiscoverModels")
-	require.Len(t, models, 2, "unexpected gemini models: %+v", models)
+	require.Len(t, models, 3, "unexpected gemini models: %+v", models)
 	require.Equal(t, "gemini-2.5-flash", models[0].Slug)
 	require.Equal(t, "Gemini 2.5 Flash", models[0].DisplayName)
 	require.NotNil(t, models[0].ContextWindowTokens)
@@ -425,10 +434,33 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 	require.Equal(t, 65536, *models[0].MaxOutputTokens)
 	require.NotNil(t, models[0].SupportsReasoning)
 	require.True(t, *models[0].SupportsReasoning)
+	require.Equal(t, []string{"none", "minimal", "low", "medium", "high"}, models[0].SupportedReasoningEfforts)
 
 	require.Equal(t, "gemini-2.0-flash", models[1].Slug)
 	require.NotNil(t, models[1].SupportsReasoning)
 	require.False(t, *models[1].SupportsReasoning)
+	require.Empty(t, models[1].SupportedReasoningEfforts)
+
+	require.Equal(t, "gemini-3.1-pro-preview", models[2].Slug)
+	require.Equal(t, []string{"low", "medium", "high"}, models[2].SupportedReasoningEfforts)
+}
+
+func TestDiscoverModelsGeminiRejectsPaginationCycle(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[],"nextPageToken":"loop-token"}`))
+	}))
+	defer server.Close()
+
+	config := discoveryProviderConfig(
+		server.URL+"/v1beta",
+		modelprotocol.APIFormatGeminiGenerateContent,
+		modelstore.ModelProviderAuthKindAPIKeyHeader,
+		`{"header_name":"x-goog-api-key"}`,
+	)
+	_, err := discoverWithLoopback(context.Background(), config, "AIza-test", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "repeated pagination token")
 }
 
 func TestDiscoverModelsBlocksLoopbackWithoutInsecureDev(t *testing.T) {
