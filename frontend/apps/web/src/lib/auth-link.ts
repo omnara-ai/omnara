@@ -1,3 +1,4 @@
+import { useRouter } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 
 export function parseAuthLink({ search, hash }: Pick<Location, 'search' | 'hash'>) {
@@ -17,10 +18,11 @@ export function reloadIfAuthLinkChanged() {
 }
 
 export function useAuthLink() {
+  const { history } = useRouter()
   const [link] = useState(() => parseAuthLink(window.location))
 
   useEffect(() => {
-    window.history.replaceState(window.history.state, '', window.location.pathname)
+    history.replace(history.location.pathname, history.location.state)
     function openReplacementLink() {
       window.location.reload()
     }
@@ -28,7 +30,7 @@ export function useAuthLink() {
     return () => {
       window.removeEventListener('hashchange', openReplacementLink)
     }
-  }, [])
+  }, [history])
 
   return link
 }
