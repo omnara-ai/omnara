@@ -89,7 +89,7 @@ export function useCreateAgentSubmission(orgId: string, projectId: string) {
         })
       } else {
         await navigate({
-          to: '/projects/$projectId/agent-profiles/$profileId',
+          to: '/projects/$projectId/agent-profiles/$profileId/configuration',
           params: { projectId, profileId: profile.profileId },
           ignoreBlocker: true,
         })

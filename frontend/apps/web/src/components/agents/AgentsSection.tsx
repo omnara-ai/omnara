@@ -261,7 +261,7 @@ function AgentInstanceCard({
       title={
         <>
           <Link
-            to="/projects/$projectId/agents/$agentId"
+            to="/projects/$projectId/agents/$agentId/events"
             params={{ projectId, agentId: agent.id }}
             className={agentCardLinkClass}
           >
@@ -367,7 +367,10 @@ function ProfileMenuItem({
   const { data: profile } = useAgentProfileQuery(orgId, projectId, profileId)
   return (
     <DropdownMenuItem asChild>
-      <Link to="/projects/$projectId/agent-profiles/$profileId" params={{ projectId, profileId }}>
+      <Link
+        to="/projects/$projectId/agent-profiles/$profileId/configuration"
+        params={{ projectId, profileId }}
+      >
         <AgentIcon icon={profileIcon(profileId)} className="size-4 rounded-[2px]" />
         <span className="truncate">{profile?.name ?? 'Agent profile'}</span>
       </Link>

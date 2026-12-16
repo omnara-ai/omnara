@@ -1,4 +1,5 @@
 import type { UseAgentChatResult } from '@omnara/react'
+import type { ReactNode } from 'react'
 
 import { AgentChatMessage } from '@/components/agents/AgentChatMessage'
 import { Bot } from '@/components/icons'
@@ -18,13 +19,21 @@ export function AgentConversation({
   orgID,
   projectID,
   agentID,
+  intro,
+  managedAssistant,
 }: {
   chat: UseAgentChatResult
   currentActorId?: string
   orgID: string
   projectID: string
   agentID: string
+  managedAssistant: boolean
+  intro?: ReactNode
 }) {
+  const showIntro =
+    intro != null &&
+    !chat.hasOlderMessages &&
+    chat.messages.every((message) => message.metadata?.inputKind === 'config_change')
   return (
     <MessageScroller>
       <MessageScrollerViewport
@@ -32,7 +41,7 @@ export function AgentConversation({
           if (event.deltaY >= 0) event.stopPropagation()
         }}
       >
-        <MessageScrollerContent className="mx-auto w-full max-w-3xl px-4 pt-6 pb-2 sm:px-6">
+        <MessageScrollerContent className="before-pinned-actions:floating-launcher:pb-20 mx-auto w-full max-w-3xl px-4 pt-6 pb-2 sm:px-6">
           {chat.historyStatus === 'pending' ? (
             <div className="space-y-6 py-4">
               <Skeleton className="h-20 w-2/3" />
@@ -49,7 +58,7 @@ export function AgentConversation({
                 Try again
               </Button>
             </div>
-          ) : chat.messages.length === 0 ? (
+          ) : intro == null && !chat.hasOlderMessages && chat.messages.length === 0 ? (
             <div className="m-auto flex max-w-sm flex-col items-center py-16 text-center">
               <div className="bg-muted mb-4 flex size-10 items-center justify-center rounded-full">
                 <Bot className="size-5" />
@@ -77,6 +86,7 @@ export function AgentConversation({
               {chat.messages.map((message) => (
                 <MessageScrollerItem key={message.id} messageId={message.id}>
                   <AgentChatMessage
+                    managedAssistant={managedAssistant}
                     message={message}
                     currentActorId={currentActorId}
                     orgID={orgID}
@@ -85,6 +95,7 @@ export function AgentConversation({
                   />
                 </MessageScrollerItem>
               ))}
+              {showIntro && intro}
             </>
           )}
         </MessageScrollerContent>

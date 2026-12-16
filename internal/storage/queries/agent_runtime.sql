@@ -9,7 +9,7 @@ SELECT pg_advisory_xact_lock(
 -- name: GetAgentByIdempotencyKey :one
 -- @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
 -- Display-only model names must still resolve after the model or provider config is soft deleted.
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -44,7 +44,7 @@ WHERE id = $1;
 -- name: GetAgentInProject :one
 -- @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
 -- Display-only model names must still resolve after the model or provider config is soft deleted.
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,

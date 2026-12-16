@@ -222,7 +222,7 @@ export function EventWebhookScopeLabel({
     <span className="flex items-center gap-1">
       Agent:{' '}
       <Link
-        to="/projects/$projectId/agents/$agentId"
+        to="/projects/$projectId/agents/$agentId/events"
         params={{ projectId, agentId: scope.agent_id }}
         className="flex min-w-0 items-center gap-1.5 hover:underline"
       >

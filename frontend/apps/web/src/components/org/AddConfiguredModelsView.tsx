@@ -37,6 +37,7 @@ export function AddConfiguredModelsView({
   dismissLabel,
   onDone,
   onEditProvider,
+  inline,
 }: {
   orgId: string
   providers: ModelProviderConfig[]
@@ -48,6 +49,7 @@ export function AddConfiguredModelsView({
   onDone: () => void
   /** Discards the provider and returns to its settings, offered while its catalog fails. */
   onEditProvider?: () => Promise<void>
+  inline?: boolean
 }) {
   const submission = useConfiguredModelSubmission(orgId, onDone, defaultProjectIds)
   const { provider, providerId, options, setSelected } = useProviderSelection(
@@ -175,6 +177,7 @@ export function AddConfiguredModelsView({
         onSearchKeyDown={onSearchKeyDown}
         searchRef={searchRef}
         disabled={locked}
+        inline={inline}
       />
       <ConfiguredModelPickerList
         listRef={listRef}
@@ -232,6 +235,7 @@ export function AddConfiguredModelsView({
         onPrimary={() => {
           void (retrying ? retrySharing() : addModels())
         }}
+        inline={inline}
       />
     </div>
   )

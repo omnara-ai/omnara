@@ -20,15 +20,16 @@ import (
 )
 
 type CreateAgentInput struct {
-	ID                      uuid.UUID
-	ProjectID               uuid.UUID
-	ParentID                uuid.UUID
-	ConfigID                uuid.UUID
-	ProfileID               uuid.UUID
-	Name                    string
-	SubagentKey             string
-	IdempotencyKey          string
-	ArchiveAfterIdleMinutes *int32
+	ID                         uuid.UUID
+	ProjectID                  uuid.UUID
+	ParentID                   uuid.UUID
+	ConfigID                   uuid.UUID
+	ProfileID                  uuid.UUID
+	Name                       string
+	SubagentKey                string
+	IdempotencyKey             string
+	ArchiveAfterIdleMinutes    *int32
+	AssistantDefinitionVersion int32
 }
 
 func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle, error) {
@@ -69,7 +70,10 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		Name:                    input.Name,
 		SubagentKey:             input.SubagentKey,
 		IdempotencyKey:          storeutil.TextFromEmpty(input.IdempotencyKey),
-		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes})
+		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes,
+		AssistantDefinitionVersion: optionalDefinitionVersion(
+			input.AssistantDefinitionVersion,
+		)})
 	if err != nil {
 		return nil, err
 	}

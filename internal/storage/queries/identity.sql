@@ -431,6 +431,11 @@ FROM users
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL
 FOR UPDATE;
 
+-- name: LockUserForKeyShare :one
+SELECT id FROM users
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
+FOR KEY SHARE;
+
 -- name: CreateUserEmail :one
 INSERT INTO user_emails(user_id, email, normalized_email, verified_at, is_primary, created_at, updated_at)
 VALUES (
@@ -795,8 +800,8 @@ DO UPDATE SET role = excluded.role
 RETURNING id, org_id, user_id, role, created_at;
 
 -- name: AddOrgAPIKeyOrgMembership :one
-INSERT INTO org_memberships(org_id, org_api_key_id, role, created_at)
-VALUES (sqlc.arg(org_id), sqlc.arg(org_api_key_id)::uuid, sqlc.arg(role), transaction_timestamp())
+INSERT INTO org_memberships(org_id, org_api_key_id, role, welcome_pending, created_at)
+VALUES (sqlc.arg(org_id), sqlc.arg(org_api_key_id)::uuid, sqlc.arg(role), false, transaction_timestamp())
 ON CONFLICT (org_id, org_api_key_id) WHERE org_api_key_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, org_api_key_id, role, created_at;
@@ -1264,6 +1269,11 @@ SELECT id
 FROM orgs
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE;
+
+-- name: LockOrgForKeyShare :one
+SELECT id FROM orgs
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
+FOR KEY SHARE;
 
 -- name: ListProjectAuthorizationRolesForPrincipal :many
 SELECT role

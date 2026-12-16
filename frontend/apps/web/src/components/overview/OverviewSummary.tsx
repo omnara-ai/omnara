@@ -17,7 +17,6 @@ import { agentIcon, profileIcon } from '@/lib/agent-icon'
 
 export function OverviewSummary({ overview }: { overview: OrgOverviewResponse }) {
   return (
-    // A translucent card lit by the page's backdrop, like the usage panel below it.
     <AuroraPanel className="grid w-full gap-8 p-3 sm:p-4 md:grid-cols-2 md:gap-10">
       <LatestAgentsColumn overview={overview} />
       <EditedProfilesColumn overview={overview} />
@@ -67,7 +66,7 @@ function EditedProfilesColumn({ overview }: { overview: OrgOverviewResponse }) {
           {profiles.map((profile) => (
             <li key={profile.id} className="min-w-0">
               <Link
-                to="/projects/$projectId/agent-profiles/$profileId"
+                to="/projects/$projectId/agent-profiles/$profileId/configuration"
                 params={{ projectId: profile.project_id, profileId: profile.id }}
                 className={overviewRowLinkClass}
               >

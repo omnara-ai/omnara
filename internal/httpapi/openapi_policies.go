@@ -108,6 +108,9 @@ const (
 	operationCreateSkillGrant              operationID = "CreateSkillGrant"
 	operationCreateOrganization            operationID = "CreateOrganization"
 	operationListOrganizations             operationID = "ListOrganizations"
+	operationGetCurrentOrgMembership       operationID = "GetCurrentOrgMembership"
+	operationUpdateCurrentOrgMembership    operationID = "UpdateCurrentOrgMembership"
+	operationCreateAssistantAgent          operationID = "CreateAssistantAgent"
 	operationCreatePersonalAccessToken     operationID = "CreatePersonalAccessToken"
 	operationCreateProject                 operationID = "CreateProject"
 	operationCreateProjectMachineGrant     operationID = "CreateProjectMachineGrant"
@@ -319,14 +322,17 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationGetDaemonSkillArchive: machineDaemonPolicy(
 		customScope("machine daemon token + machine-bound download capability"),
 	),
-	operationCreatePersonalAccessToken: browserSessionPolicy(noScope()),
-	operationListPersonalAccessTokens:  userPolicy(noScope()),
-	operationRevokePersonalAccessToken: userPolicy(noScope()),
-	operationCreateOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
-	operationListOrgAPIKeys:            accountPolicy(orgScope(identitystore.OrgActionManage)),
-	operationGetOrgAPIKey:              accountPolicy(orgScope(identitystore.OrgActionManage)),
-	operationUpdateOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
-	operationRevokeOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetCurrentOrgMembership:    browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationUpdateCurrentOrgMembership: browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreateAssistantAgent:       browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreatePersonalAccessToken:  browserSessionPolicy(noScope()),
+	operationListPersonalAccessTokens:   userPolicy(noScope()),
+	operationRevokePersonalAccessToken:  userPolicy(noScope()),
+	operationCreateOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationListOrgAPIKeys:             accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetOrgAPIKey:               accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationUpdateOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationRevokeOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
 	operationListOrgAPIKeyProjectAccess: accountPolicy(
 		orgScope(identitystore.OrgActionManage),
 	),
@@ -620,7 +626,7 @@ func (s *Server) authorizeOperation(
 		}
 		return withOrgScope(ctx, org), nil
 	case scopeKindProject:
-		org, project, scopeErr := s.projectScope(
+		scope, scopeErr := s.projectScope(
 			ctx,
 			r.PathValue("orgID"),
 			r.PathValue("projectID"),
@@ -629,7 +635,7 @@ func (s *Server) authorizeOperation(
 		if scopeErr != nil {
 			return nil, *scopeErr
 		}
-		return withProjectScope(ctx, org, project), nil
+		return withProjectScope(ctx, scope), nil
 	case scopeKindAgent:
 		org, project, agent, scopeErr := s.agentScope(
 			ctx,
@@ -708,6 +714,7 @@ type machineScopeContextKey struct{}
 type projectScopeRecord struct {
 	org     identitystore.OrgRecord
 	project identitystore.ProjectRecord
+	roles   []string
 }
 
 type agentScopeRecord struct {
@@ -732,12 +739,8 @@ func orgScopeFromContext(ctx context.Context) (identitystore.OrgRecord, error) {
 	return org, nil
 }
 
-func withProjectScope(
-	ctx context.Context,
-	org identitystore.OrgRecord,
-	project identitystore.ProjectRecord,
-) context.Context {
-	return context.WithValue(ctx, projectScopeContextKey{}, projectScopeRecord{org: org, project: project})
+func withProjectScope(ctx context.Context, scope projectScopeRecord) context.Context {
+	return context.WithValue(ctx, projectScopeContextKey{}, scope)
 }
 
 func projectScopeFromContext(ctx context.Context) (projectScopeRecord, error) {

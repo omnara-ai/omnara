@@ -14,8 +14,8 @@ import (
 )
 
 const addOrgAPIKeyOrgMembership = `-- name: AddOrgAPIKeyOrgMembership :one
-INSERT INTO org_memberships(org_id, org_api_key_id, role, created_at)
-VALUES ($1, $2::uuid, $3, transaction_timestamp())
+INSERT INTO org_memberships(org_id, org_api_key_id, role, welcome_pending, created_at)
+VALUES ($1, $2::uuid, $3, false, transaction_timestamp())
 ON CONFLICT (org_id, org_api_key_id) WHERE org_api_key_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, org_api_key_id, role, created_at
@@ -4121,6 +4121,23 @@ func (q *Queries) LockOrg(ctx context.Context, arg LockOrgParams) (uuid.UUID, er
 	return id, err
 }
 
+const lockOrgForKeyShare = `-- name: LockOrgForKeyShare :one
+SELECT id FROM orgs
+WHERE id = $1 AND deleted_at IS NULL
+FOR KEY SHARE
+`
+
+type LockOrgForKeyShareParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockOrgForKeyShare(ctx context.Context, arg LockOrgForKeyShareParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockOrgForKeyShare, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockOrgMembershipForPrincipal = `-- name: LockOrgMembershipForPrincipal :one
 SELECT id, role
 FROM org_memberships
@@ -4197,6 +4214,23 @@ func (q *Queries) LockUserEmailsByNormalizedEmail(ctx context.Context, arg LockU
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserForKeyShare = `-- name: LockUserForKeyShare :one
+SELECT id FROM users
+WHERE id = $1 AND deleted_at IS NULL
+FOR KEY SHARE
+`
+
+type LockUserForKeyShareParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockUserForKeyShare(ctx context.Context, arg LockUserForKeyShareParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUserForKeyShare, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockUserForUpdate = `-- name: LockUserForUpdate :one

@@ -102,7 +102,7 @@ func (s strictOpenAPIServer) ConnectBYOMachine(
 		if !ok {
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid project_id")
 		}
-		if scopeErr := s.server.authorizeProject(
+		if _, scopeErr := s.server.authorizeProject(
 			ctx,
 			org.ID,
 			parsed,

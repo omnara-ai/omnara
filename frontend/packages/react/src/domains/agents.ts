@@ -174,6 +174,17 @@ export function invalidateAgentLists(
     queryClient.invalidateQueries({
       queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
     }),
+  ])
+}
+
+export function invalidateAgentListsAndCounts(
+  queryClient: QueryClient,
+  client: OmnaraClient,
+  orgID: string,
+  projectID: string,
+) {
+  return Promise.all([
+    invalidateAgentLists(queryClient, client, orgID, projectID),
     queryClient.invalidateQueries({
       queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
     }),
@@ -195,7 +206,7 @@ export function useCreateAgent(orgID: string, projectID: string) {
     { orgID, projectID },
     {
       onSuccess: async () => {
-        await invalidateAgentLists(queryClient, client, orgID, projectID)
+        await invalidateAgentListsAndCounts(queryClient, client, orgID, projectID)
       },
     },
   )
@@ -216,7 +227,7 @@ export function useArchiveAgent(orgID: string, projectID: string) {
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: agentQueryKey }),
-        invalidateAgentLists(queryClient, client, orgID, projectID),
+        invalidateAgentListsAndCounts(queryClient, client, orgID, projectID),
       ])
     },
   })
