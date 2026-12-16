@@ -600,7 +600,7 @@ func (e *serviceE2EEnvironment) applyLiveGeminiADC(
 	e.requestJSON(
 		t,
 		ctx,
-		http.MethodPatch,
+		http.MethodPut,
 		"/api/v1/orgs/"+project.orgID+"/model-provider-configs/"+geminiConfigID,
 		patch,
 		"",
