@@ -5,8 +5,8 @@ package dbmigrate_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +22,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	schemamigrations "github.com/omnara-ai/omnara/migrations"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestRollingUpgradeSQL(t *testing.T) {
@@ -34,10 +35,13 @@ func TestRollingUpgradeSQL(t *testing.T) {
 	t.Run("required columns use the released baseline", testRequiredUpgradeColumns)
 	t.Run("enforced checks protect released inserts", testUpgradeCheckConstraints)
 	t.Run("check released writes against changed constraints", testReleasedWrites)
-	t.Run("review replacements and block physical rewrites", testUpgradeStorage)
+	t.Run("protect released reads and existing tables", testUpgradeStorage)
+	t.Run("require validated checks before SET NOT NULL", testNotNullValidation)
 	t.Run("compare physical indexes on surviving tables", testUpgradeIndexStorage)
 	t.Run("protect existing indexes and allow new tables", testIndexLocks)
+	t.Run("separate backfills from blocking table changes", testBackfillLocks)
 	t.Run("reject index created and dropped in one transaction", testTransientIndexBuild)
+	t.Run("retire materialized view indexes and reject missing indexes", testIndexRetirement)
 	t.Run("concurrent index recovery protects released upserts", testConcurrentIndexRecovery)
 	t.Run("nontransactional Go migration recovery", testGoMigrationRecovery)
 
@@ -45,6 +49,14 @@ func TestRollingUpgradeSQL(t *testing.T) {
 	released := integrationdb.MigrationFiles(t, filepath.Join(base, "migrations"))
 	candidate := integrationdb.MigrationFiles(t, "../../migrations")
 	require.GreaterOrEqual(t, len(candidate), len(released), "candidate predates the published schema")
+	for i, path := range released {
+		require.Equal(t, filepath.Base(path), filepath.Base(candidate[i]), "released migration renamed")
+		before, err := os.ReadFile(path)
+		require.NoError(t, err)
+		after, err := os.ReadFile(candidate[i])
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(before, after), "released migration %s changed", filepath.Base(path))
+	}
 	if len(candidate) == len(released) {
 		t.Log("No pending cluster migrations")
 		return
@@ -55,17 +67,28 @@ func TestRollingUpgradeSQL(t *testing.T) {
 
 func releasedQueries(t *testing.T, base string) []integrationdb.SQLCQuery {
 	t.Helper()
+	var config struct {
+		SQL []struct {
+			Engine  string
+			Queries string
+			Gen     struct {
+				Go struct{ Out string }
+			}
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(base, "sqlc.yaml"))
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(data, &config))
 	header := regexp.MustCompile(`(?m)^(?:--|/\*) name: (\S+) `)
 	var queries []integrationdb.SQLCQuery
-	for _, pkg := range []struct{ source, generated string }{
-		{"internal/storage/queries", "internal/storage/internal/dbsqlc"},
-		{
-			"internal/storage/internal/agentexecution/queries",
-			"internal/storage/internal/agentexecution/internal/executiondb",
-		},
-	} {
+	for _, pkg := range config.SQL {
+		if pkg.Engine != "postgresql" {
+			continue
+		}
+		require.True(t, filepath.IsLocal(pkg.Queries) && filepath.IsLocal(pkg.Gen.Go.Out),
+			"expected relative sqlc query and Go output directories for %q", pkg.Queries)
 		var expected, found []string
-		sources, err := filepath.Glob(filepath.Join(base, pkg.source, "*.sql"))
+		sources, err := filepath.Glob(filepath.Join(base, pkg.Queries, "*.sql"))
 		require.NoError(t, err)
 		for _, path := range sources {
 			data, err := os.ReadFile(path)
@@ -74,8 +97,8 @@ func releasedQueries(t *testing.T, base string) []integrationdb.SQLCQuery {
 				expected = append(expected, string(match[1]))
 			}
 		}
-		require.NotEmpty(t, expected, "no released queries in %s", pkg.source)
-		files, err := filepath.Glob(filepath.Join(base, pkg.generated, "*.go"))
+		require.NotEmpty(t, expected, "no released queries in %s", pkg.Queries)
+		files, err := filepath.Glob(filepath.Join(base, pkg.Gen.Go.Out, "*.go"))
 		require.NoError(t, err)
 		for _, path := range files {
 			if strings.HasSuffix(path, "_test.go") {
@@ -86,38 +109,60 @@ func releasedQueries(t *testing.T, base string) []integrationdb.SQLCQuery {
 				queries = append(queries, query)
 			}
 		}
-		require.ElementsMatch(t, expected, found, "released query coverage in %s", pkg.generated)
+		require.ElementsMatch(t, expected, found, "released query coverage in %s", pkg.Gen.Go.Out)
 	}
+	require.NotEmpty(t, queries, "no PostgreSQL queries in released sqlc.yaml")
 	t.Logf("Loaded %d released PostgreSQL queries", len(queries))
 	return queries
 }
 
-func prepareUpgradeChecks(t *testing.T, conn *pgx.Conn, queries []integrationdb.SQLCQuery) []string {
+type columnOrigin struct {
+	table  uint32
+	number uint16
+}
+
+func prepareUpgradeChecks(
+	t *testing.T, conn *pgx.Conn, queries []integrationdb.SQLCQuery,
+) ([]string, map[columnOrigin]string) {
 	t.Helper()
 	_, err := conn.Exec(t.Context(), "SET plan_cache_mode = force_generic_plan")
 	require.NoError(t, err)
 	checks := make([]string, len(queries))
+	reads := make(map[columnOrigin]string)
 	for i, query := range queries {
 		name := fmt.Sprintf("released_%d", i)
 		desc, err := conn.Prepare(t.Context(), name, query.SQL)
 		require.NoError(t, err, "prepare released query %s", query.Name)
+		for _, field := range desc.Fields {
+			if field.TableOID != 0 && field.TableAttributeNumber != 0 {
+				reads[columnOrigin{field.TableOID, field.TableAttributeNumber}] = query.Name
+			}
+		}
 		args := ""
 		if n := len(desc.ParamOIDs); n > 0 {
 			args = "(NULL" + strings.Repeat(",NULL", n-1) + ")"
 		}
 		checks[i] = "EXPLAIN EXECUTE " + name + args + "; EXPLAIN (GENERIC_PLAN) " + query.SQL
 	}
-	return checks
+	return checks, reads
 }
 
-type upgradeIndexPlan struct {
-	Build    pgx.Identifier
-	Retire   pgx.Identifier
-	CreateOn []pgx.Identifier
-	Drop     []pgx.Identifier
+type constraintStep struct {
+	Schema, Table, SetNotNull, DropConstraint string
+	Statement                                 int
+	Immediate                                 bool
 }
 
-func pendingIndexPlans(t *testing.T, files []string) map[string]upgradeIndexPlan {
+type upgradeMigrationPlan struct {
+	BackfillLocks []pgx.Identifier
+	Constraints   []constraintStep
+	Build         pgx.Identifier
+	Retire        pgx.Identifier
+	CreateOn      []pgx.Identifier
+	Drop          []pgx.Identifier
+}
+
+func pendingMigrationPlans(t *testing.T, files []string) map[string]upgradeMigrationPlan {
 	t.Helper()
 	args := []string{"postgres-plan"}
 	var names []string
@@ -134,8 +179,11 @@ func pendingIndexPlans(t *testing.T, files []string) map[string]upgradeIndexPlan
 	}
 	out, err := runMigrationCheck(t, nil, args...)
 	require.NoError(t, err, "check pending PostgreSQL migrations")
-	var plans map[string]upgradeIndexPlan
-	require.NoError(t, json.Unmarshal(out, &plans))
+	var plans map[string]upgradeMigrationPlan
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	decoder.DisallowUnknownFields()
+	require.NoError(t, decoder.Decode(&plans))
+	require.ErrorIs(t, decoder.Decode(new(any)), io.EOF)
 	for _, name := range names {
 		require.Contains(t, plans, name, "missing migration plan")
 	}
@@ -157,7 +205,7 @@ func runMigrationCheck(t *testing.T, input []byte, args ...string) ([]byte, erro
 	return out, nil
 }
 
-func (plan upgradeIndexPlan) checkLocks(t *testing.T, pool *pgxpool.Pool) error {
+func (plan upgradeMigrationPlan) checkLocks(t *testing.T, pool *pgxpool.Pool) error {
 	t.Helper()
 	kind := func(id pgx.Identifier) string {
 		t.Helper()
@@ -166,6 +214,12 @@ func (plan upgradeIndexPlan) checkLocks(t *testing.T, pool *pgxpool.Pool) error 
 			"SELECT coalesce((SELECT relkind::text FROM pg_class WHERE oid=to_regclass($1)), '')",
 			id.Sanitize()).Scan(&k))
 		return k
+	}
+	for _, table := range plan.BackfillLocks {
+		if k := kind(table); k == "r" || k == "p" || k == "m" {
+			return fmt.Errorf("move the backfill to a separate migration to release the lock on %s first. "+
+				"Keep trigger protections in place between migrations", table.Sanitize())
+		}
 	}
 	for _, table := range plan.CreateOn {
 		if k := kind(table); k == "r" || k == "m" {
@@ -185,7 +239,7 @@ func (plan upgradeIndexPlan) checkLocks(t *testing.T, pool *pgxpool.Pool) error 
 	return nil
 }
 
-func (plan upgradeIndexPlan) interrupt(t *testing.T, pool *pgxpool.Pool, files []string, v int64) {
+func (plan upgradeMigrationPlan) interrupt(t *testing.T, pool *pgxpool.Pool, files []string, v int64) error {
 	t.Helper()
 	ctx := t.Context()
 	index := plan.Build
@@ -193,13 +247,13 @@ func (plan upgradeIndexPlan) interrupt(t *testing.T, pool *pgxpool.Pool, files [
 	if plan.Retire != nil {
 		index = plan.Retire
 		var table string
-		err := pool.QueryRow(ctx, "SELECT indrelid::regclass::text FROM pg_index WHERE indexrelid=to_regclass($1)",
-			index.Sanitize()).Scan(&table)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return
+		err := pool.QueryRow(ctx, `
+SELECT indrelid::regclass::text FROM pg_index JOIN pg_class i ON i.oid = indexrelid
+WHERE i.relkind = 'i' AND indexrelid = to_regclass($1)`, index.Sanitize()).Scan(&table)
+		if err != nil {
+			return fmt.Errorf("find existing non-partitioned index %s before retirement: %w", index.Sanitize(), err)
 		}
-		require.NoError(t, err)
-		block = "LOCK TABLE " + table + " IN ACCESS SHARE MODE"
+		block = "EXPLAIN SELECT 1 FROM ONLY " + table
 	}
 	holder, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
@@ -221,9 +275,10 @@ func (plan upgradeIndexPlan) interrupt(t *testing.T, pool *pgxpool.Pool, files [
 	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT NOT indisvalid FROM pg_index WHERE indexrelid=to_regclass($1)", index.Sanitize()).Scan(&invalid))
 	require.True(t, invalid, "did not interrupt %s mid-operation", index.Sanitize())
+	return nil
 }
 
-func (plan upgradeIndexPlan) checkRecovery(t *testing.T, pool *pgxpool.Pool) {
+func (plan upgradeMigrationPlan) checkRecovery(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if plan.Build != nil {
 		var valid bool
@@ -243,7 +298,7 @@ SELECT indisvalid AND indisready AND indislive FROM pg_index WHERE indexrelid=to
 func checkReleasedSQL(t *testing.T, queries []integrationdb.SQLCQuery, candidate []string, baseline int) error {
 	t.Helper()
 	ctx := t.Context()
-	plans := pendingIndexPlans(t, candidate[baseline:])
+	plans := pendingMigrationPlans(t, candidate[baseline:])
 	pool := integrationdb.OpenUnmigratedPool(t, ctx)
 	db := stdlib.OpenDBFromPool(pool)
 	defer func() { _ = db.Close() }()
@@ -259,7 +314,7 @@ func checkReleasedSQL(t *testing.T, queries []integrationdb.SQLCQuery, candidate
 	}
 	apply(baseline)
 	released := readUpgradeSchema(t, conn.Conn())
-	checks := prepareUpgradeChecks(t, conn.Conn(), queries)
+	checks, reads := prepareUpgradeChecks(t, conn.Conn(), queries)
 	check := func(stage string) error {
 		for i, query := range checks {
 			if _, err := conn.Exec(ctx, query); err != nil {
@@ -282,7 +337,9 @@ func checkReleasedSQL(t *testing.T, queries []integrationdb.SQLCQuery, candidate
 		concurrentIndex := plan.Build != nil || plan.Retire != nil
 		if concurrentIndex {
 			t.Logf("Interrupting %s before retry", name)
-			plan.interrupt(t, pool, candidate, int64(version))
+			if err := plan.interrupt(t, pool, candidate, int64(version)); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
 			if err := check("interrupted " + name); err != nil {
 				return err
 			}
@@ -290,11 +347,16 @@ func checkReleasedSQL(t *testing.T, queries []integrationdb.SQLCQuery, candidate
 		apply(version)
 		plan.checkRecovery(t, pool)
 		current := readUpgradeSchema(t, conn.Conn())
-		changes = append(changes, previous.changedWriteChecks(released, current, name)...)
-		warnings, err := previous.compareStorage(current)
+		warnings, err := previous.compareTables(current, released, reads)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
+		proofs, err := previous.validationChecks(current, plan, name)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		changes = append(changes, proofs...)
+		changes = append(changes, previous.changedWriteChecks(released, current, name)...)
 		if !concurrentIndex && transactionalMigration(name, version) {
 			if err := previous.checkIndexes(current); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
@@ -335,13 +397,20 @@ type upgradeIndex struct {
 	Managed bool
 }
 
+type upgradeConstraint struct {
+	upgradeWriteCheck
+	NotNull   string
+	Validated bool
+}
+
 type upgradeTable struct {
 	oid            uint32
 	file           uint32
+	numbers        map[string]uint16
+	byNumber       map[uint16]string
 	nullable       map[string]bool
-	constraints    map[uint32]string
+	constraints    map[uint32]upgradeConstraint
 	indexes        map[string]upgradeIndex
-	checks         map[uint32]upgradeWriteCheck
 	beforeTriggers []string
 }
 
@@ -354,6 +423,8 @@ type upgradeSchema struct {
 type upgradeWriteCheck struct {
 	Migration, Schema, Table, Name, Expression string
 	NoDefault, New                             []string
+	ProofFor                                   string
+	Recheck                                    bool
 	Nullable                                   map[string]bool
 }
 
@@ -361,10 +432,10 @@ func readUpgradeSchema(t *testing.T, conn *pgx.Conn) upgradeSchema {
 	t.Helper()
 	rows, err := conn.Query(t.Context(), `
 SELECT current_schema(), c.relname, c.oid, c.relfilenode,
+       (SELECT jsonb_object_agg(a.attname, a.attnum)
+        FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
        (SELECT jsonb_object_agg(a.attname, NOT a.attnotnull)
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
-       (SELECT jsonb_object_agg(k.oid, CASE WHEN k.convalidated THEN k.conname ELSE '' END)
-        FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype IN ('c','f')),
        (SELECT jsonb_object_agg(i.reltablespace::text || '/' || i.relfilenode::text,
            jsonb_build_object('Name', i.relname, 'Managed', EXISTS (
                SELECT FROM pg_constraint k WHERE k.conrelid = c.oid AND k.conindid = i.oid
@@ -372,7 +443,7 @@ SELECT current_schema(), c.relname, c.oid, c.relfilenode,
         FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
         WHERE x.indrelid = c.oid AND i.relkind = 'i'),
        (SELECT jsonb_object_agg(k.oid, jsonb_build_object(
-           'Name', k.conname,
+           'Name', k.conname, 'Validated', k.convalidated, 'NotNull', a.attname,
            'Expression', CASE WHEN k.contype = 'n' THEN format('%I IS NOT NULL', a.attname)
                               ELSE pg_get_expr(k.conbin, k.conrelid) END,
            'NoDefault', ARRAY(
@@ -382,10 +453,10 @@ SELECT current_schema(), c.relname, c.oid, c.relfilenode,
                ORDER BY b.attnum)))
         FROM pg_constraint k LEFT JOIN pg_attribute a
           ON k.contype = 'n' AND a.attrelid = c.oid AND a.attnum = k.conkey[1]
-        WHERE k.conrelid = c.oid AND k.contype IN ('n','c') AND k.conenforced),
-       ARRAY(SELECT pg_get_triggerdef(t.oid) FROM pg_trigger t
+        WHERE k.conrelid = c.oid AND k.contype IN ('n','c','f') AND k.conenforced),
+       ARRAY(SELECT pg_get_triggerdef(t.oid) || pg_get_functiondef(t.tgfoid) FROM pg_trigger t
              WHERE t.tgrelid = c.oid AND t.tgtype & 3 = 3 AND (t.tgtype & 4 <> 0 OR t.tgtype & 16 <> 0)
-               AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal)
+               AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal ORDER BY t.tgname)
 FROM pg_class c
 WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'm')`)
 	require.NoError(t, err)
@@ -394,8 +465,12 @@ WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p'
 	for rows.Next() {
 		var name string
 		var table upgradeTable
-		require.NoError(t, rows.Scan(&schema.namespace, &name, &table.oid, &table.file, &table.nullable,
-			&table.constraints, &table.indexes, &table.checks, &table.beforeTriggers))
+		require.NoError(t, rows.Scan(&schema.namespace, &name, &table.oid, &table.file, &table.numbers, &table.nullable,
+			&table.indexes, &table.constraints, &table.beforeTriggers))
+		table.byNumber = make(map[uint16]string, len(table.numbers))
+		for column, number := range table.numbers {
+			table.byNumber[number] = column
+		}
 		schema.byName[name] = table
 		schema.byOID[table.oid] = table
 	}
@@ -425,7 +500,14 @@ func (previous upgradeSchema) checkIndexes(current upgradeSchema) error {
 	return nil
 }
 
-func (previous upgradeSchema) compareStorage(current upgradeSchema) ([]string, error) {
+func (table upgradeTable) required(number uint16) bool {
+	name, exists := table.byNumber[number]
+	return exists && !table.nullable[name]
+}
+
+func (previous upgradeSchema) compareTables(
+	current, released upgradeSchema, reads map[columnOrigin]string,
+) ([]string, error) {
 	var warnings []string
 	for name, table := range current.byName {
 		if old, ok := previous.byName[name]; ok && old.oid != table.oid {
@@ -438,14 +520,118 @@ func (previous upgradeSchema) compareStorage(current upgradeSchema) ([]string, e
 		if old.file != table.file {
 			return nil, fmt.Errorf("storage for existing table %s was rewritten or replaced during migration", name)
 		}
-		for id, constraint := range table.constraints {
-			if _, existed := old.constraints[id]; !existed && constraint != "" {
-				warnings = append(warnings, fmt.Sprintf("review immediate validation of %s.%s", name, constraint))
+		base := released.byOID[table.oid]
+		for col, number := range table.numbers {
+			if oldNumber, existed := old.numbers[col]; existed && oldNumber != number {
+				return nil, fmt.Errorf("column %s.%s was replaced in one migration", name, col)
 			}
+			if !table.nullable[col] || !old.required(number) || !base.required(number) {
+				continue
+			}
+			if query := reads[columnOrigin{table.oid, number}]; query != "" {
+				return nil, fmt.Errorf("CI blocks DROP NOT NULL on %s.%s while released query %s returns it directly. "+
+					"First release a version that omits the column or returns a NULL-safe expression", name, col, query)
+			}
+			warnings = append(warnings, fmt.Sprintf("review indirect reads of %s.%s before dropping NOT NULL", name, col))
+		}
+		if !slices.Equal(old.beforeTriggers, table.beforeTriggers) {
+			warnings = append(warnings, fmt.Sprintf("review changes to BEFORE triggers or functions on %s", name))
 		}
 	}
 	slices.Sort(warnings)
 	return warnings, nil
+}
+
+type constraintOrder struct {
+	setNotNull map[string]int
+	drop       map[string]int
+}
+
+func (plan upgradeMigrationPlan) constraintOrders(previous, current upgradeSchema) (map[uint32]constraintOrder, error) {
+	orders := make(map[uint32]constraintOrder)
+	for _, step := range plan.Constraints {
+		if step.Schema != "" && step.Schema != current.namespace {
+			continue
+		}
+		table, ok := current.byName[step.Table]
+		if !ok {
+			table = previous.byName[step.Table]
+		}
+		old, exists := previous.byOID[table.oid]
+		if !exists {
+			continue
+		}
+		if step.Immediate {
+			return nil, fmt.Errorf("add constraints on %s with NOT VALID and validate in a separate migration", step.Table)
+		}
+		order, ok := orders[table.oid]
+		if !ok {
+			order = constraintOrder{setNotNull: make(map[string]int), drop: make(map[string]int)}
+			orders[table.oid] = order
+		}
+		if col := step.SetNotNull; col != "" {
+			if original := old.byNumber[table.numbers[col]]; original != "" {
+				col = original
+			}
+			order.setNotNull[col] = step.Statement
+		}
+		if name := step.DropConstraint; name != "" && order.drop[name] == 0 {
+			order.drop[name] = step.Statement
+		}
+	}
+
+	return orders, nil
+}
+
+func (previous upgradeSchema) validationChecks(
+	current upgradeSchema, plan upgradeMigrationPlan, migration string,
+) ([]upgradeWriteCheck, error) {
+	orders, err := plan.constraintOrders(previous, current)
+	if err != nil {
+		return nil, err
+	}
+	var proofs []upgradeWriteCheck
+	for name, table := range current.byName {
+		old, exists := previous.byOID[table.oid]
+		if !exists {
+			continue
+		}
+		order := orders[table.oid]
+		for id, constraint := range table.constraints {
+			if _, existed := old.constraints[id]; existed || !constraint.Validated {
+				continue
+			}
+			if constraint.NotNull == "" {
+				return nil, fmt.Errorf("add %s.%s with NOT VALID and validate in a separate migration", name, constraint.Name)
+			}
+			col := old.byNumber[table.numbers[constraint.NotNull]]
+			if col == "" || order.setNotNull[col] != 0 {
+				continue
+			}
+			if order.setNotNull == nil {
+				order.setNotNull = make(map[string]int)
+			}
+			order.setNotNull[col] = 0
+		}
+		for col, set := range order.setNotNull {
+			var predicates []string
+			for checkID, check := range old.constraints {
+				if !check.Validated || check.NotNull != "" || check.Expression == "" {
+					continue
+				}
+				_, retained := table.constraints[checkID]
+				if retained || (set > 0 && order.drop[check.Name] > set) {
+					predicates = append(predicates, "("+check.Expression+")")
+				}
+			}
+			if len(predicates) == 0 {
+				return nil, fmt.Errorf("validate a CHECK proving %s.%s IS NOT NULL before SET NOT NULL", name, col)
+			}
+			proofs = append(proofs, upgradeWriteCheck{Migration: migration, Table: name, Name: col,
+				ProofFor: col, Expression: strings.Join(predicates, " AND ")})
+		}
+	}
+	return proofs, nil
 }
 
 func (previous upgradeSchema) originalTable(name string, oid uint32) (upgradeTable, bool) {
@@ -469,15 +655,24 @@ func (previous upgradeSchema) changedWriteChecks(
 		lostTrigger := slices.ContainsFunc(before.beforeTriggers, func(trigger string) bool {
 			return !slices.Contains(table.beforeTriggers, trigger)
 		})
-		for id, check := range table.checks {
-			old, exists := before.checks[id]
-			if exists && !lostTrigger && old.Expression == check.Expression && slices.Equal(old.NoDefault, check.NoDefault) {
+		for id, constraint := range table.constraints {
+			check := constraint.upgradeWriteCheck
+			if check.Expression == "" {
+				continue
+			}
+			old, exists := before.constraints[id]
+			check.Recheck = exists && old.Expression == check.Expression && slices.Equal(old.NoDefault, check.NoDefault)
+			if check.Recheck && !lostTrigger {
 				continue
 			}
 			check.Migration, check.Schema, check.Table = migration, current.namespace, name
 			check.Nullable = base.nullable
 			for _, column := range check.NoDefault {
-				if _, existed := base.nullable[column]; !existed {
+				_, existed := base.numbers[column]
+				if table.oid == base.oid {
+					_, existed = base.byNumber[table.numbers[column]]
+				}
+				if !existed {
 					check.New = append(check.New, column)
 				}
 			}

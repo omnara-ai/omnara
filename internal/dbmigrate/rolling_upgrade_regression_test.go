@@ -42,7 +42,7 @@ func testInvalidUpgradePlans(t *testing.T) {
 CREATE TABLE records (id bigint PRIMARY KEY, value text);
 CREATE FUNCTION lookup(uuid) RETURNS text LANGUAGE sql AS $$ SELECT $1::text $$`)
 	require.NoError(t, err)
-	checks := prepareUpgradeChecks(t, conn.Conn(), []integrationdb.SQLCQuery{
+	checks, _ := prepareUpgradeChecks(t, conn.Conn(), []integrationdb.SQLCQuery{
 		{Name: "ReadValue", SQL: "SELECT value FROM records WHERE id = $1"},
 		{Name: "InsertRecord", SQL: "INSERT INTO records (id) VALUES ($1) ON CONFLICT (id) DO NOTHING"},
 		{Name: "Lookup", SQL: "SELECT lookup($1)"},
@@ -103,6 +103,23 @@ ALTER TABLE records
 	require.ErrorContains(t, err, "omitting new columns")
 	_, err = checkReleasedWrites(t, nil, expanded.changedWriteChecks(expanded, contracted, "contract"))
 	require.NoError(t, err)
+
+	exec("ALTER TABLE records RENAME COLUMN existing TO renamed")
+	renamed := readUpgradeSchema(t, conn)
+	changes = contracted.changedWriteChecks(contracted, renamed, "rename")
+	require.Len(t, changes, 1)
+	require.Empty(t, changes[0].New)
+
+	exec("ALTER TABLE records ADD COLUMN existing text NOT NULL")
+	reused := readUpgradeSchema(t, conn)
+	changes = renamed.changedWriteChecks(contracted, reused, "reuse")
+	require.Len(t, changes, 1)
+	require.Equal(t, []string{"existing"}, changes[0].New)
+
+	exec("DROP TABLE records; CREATE TABLE records (id bigint PRIMARY KEY, fresh text NOT NULL)")
+	changes = reused.changedWriteChecks(contracted, readUpgradeSchema(t, conn), "replace")
+	require.Len(t, changes, 2)
+	require.ElementsMatch(t, []string{"fresh"}, append(changes[0].New, changes[1].New...))
 }
 
 func testUpgradeCheckConstraints(t *testing.T) {
@@ -161,7 +178,7 @@ func testReleasedWrites(t *testing.T) {
 	require.NoError(t, checkReleasedSQL(t, queries, files, 1))
 
 	conn := upgradeSchemaFixture(t)
-	_, err = conn.Exec(t.Context(), "CREATE TABLE leases (id int, owner uuid, token uuid)")
+	_, err = conn.Exec(t.Context(), "CREATE TABLE leases (id int CHECK (id >= 0), owner uuid, token uuid)")
 	require.NoError(t, err)
 	base := readUpgradeSchema(t, conn)
 	_, err = conn.Exec(t.Context(), `
@@ -200,10 +217,26 @@ ALTER TABLE leases ALTER COLUMN owner SET NOT NULL, ADD CONSTRAINT needs_token C
 	require.Len(t, warnings, 1)
 	require.Contains(t, warnings[0], "needs_token")
 
+	_, err = conn.Exec(t.Context(), `CREATE OR REPLACE FUNCTION fill_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RETURN NEW; END $$`)
+	require.NoError(t, err)
+	edited := readUpgradeSchema(t, conn)
+	warnings, err = withTrigger.compareTables(edited, withTrigger, nil)
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "BEFORE")
+	changes = withTrigger.changedWriteChecks(withTrigger, edited, "edit_function.sql")
+	touch := integrationdb.SQLCQuery{Name: "Touch", SQL: "UPDATE leases SET id=1"}
+	warnings, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{touch}, changes)
+	require.NoError(t, err)
+	require.Empty(t, warnings)
+	_, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{acquire}, changes)
+	require.ErrorContains(t, err, "edit_function.sql")
+
 	_, err = conn.Exec(t.Context(), "DROP TRIGGER reset_owner ON leases")
 	require.NoError(t, err)
 	insertOnly := readUpgradeSchema(t, conn)
-	changes = withTrigger.changedWriteChecks(withTrigger, insertOnly, "drop_update_trigger.sql")
+	changes = edited.changedWriteChecks(withTrigger, insertOnly, "drop_update_trigger.sql")
 	_, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{reset}, changes)
 	require.ErrorContains(t, err, "drop_update_trigger.sql")
 	require.ErrorContains(t, err, "Reset (UPDATE) would violate leases.")
@@ -225,29 +258,106 @@ func testUpgradeStorage(t *testing.T) {
 		require.NoError(t, err)
 		return readUpgradeSchema(t, conn)
 	}
-	base := apply("CREATE TABLE records (id bigint)")
-	staged := apply(`ALTER TABLE records ADD COLUMN active boolean NOT NULL DEFAULT false,
-ADD CONSTRAINT positive CHECK (id > 0) NOT VALID`)
-	warnings, err := base.compareStorage(staged)
+	base := apply(`CREATE TABLE records (id bigint, label text NOT NULL, stamp text NOT NULL, optional text);
+CREATE VIEW readable AS SELECT stamp FROM records`)
+	_, reads := prepareUpgradeChecks(t, conn, []integrationdb.SQLCQuery{
+		{Name: "ReadLabel", SQL: "SELECT label AS value, optional FROM records"},
+		{Name: "ReadStamp", SQL: "SELECT stamp FROM readable"},
+	})
+	tightened := apply("ALTER TABLE records ALTER COLUMN optional SET NOT NULL")
+	restored := apply("ALTER TABLE records ALTER COLUMN optional DROP NOT NULL")
+	warnings, err := tightened.compareTables(restored, base, reads)
 	require.NoError(t, err)
 	require.Empty(t, warnings)
-	validated := apply("ALTER TABLE records VALIDATE CONSTRAINT positive")
-	warnings, err = staged.compareStorage(validated)
-	require.NoError(t, err)
-	require.Empty(t, warnings)
-	immediate := apply("ALTER TABLE records ADD CONSTRAINT bounded CHECK (id < 100)")
-	warnings, err = validated.compareStorage(immediate)
+	indirect := apply("ALTER TABLE records ALTER COLUMN stamp DROP NOT NULL")
+	warnings, err = restored.compareTables(indirect, base, reads)
 	require.NoError(t, err)
 	require.Len(t, warnings, 1)
-	require.Contains(t, warnings[0], "records.bounded")
+	require.Contains(t, warnings[0], "records.stamp")
+	relaxed := apply("ALTER TABLE records ALTER COLUMN label DROP NOT NULL")
+	_, err = indirect.compareTables(relaxed, base, reads)
+	require.ErrorContains(t, err, "ReadLabel")
+	replaced := apply("ALTER TABLE records DROP COLUMN label, ADD COLUMN label text")
+	_, err = relaxed.compareTables(replaced, base, reads)
+	require.ErrorContains(t, err, "records.label")
+	staged := apply(`ALTER TABLE records ADD COLUMN active boolean NOT NULL DEFAULT false,
+ADD CONSTRAINT positive CHECK (id > 0) NOT VALID`)
+	_, err = replaced.validationChecks(staged, upgradeMigrationPlan{}, "stage.sql")
+	require.NoError(t, err)
+	validated := apply("ALTER TABLE records VALIDATE CONSTRAINT positive")
+	_, err = staged.validationChecks(validated, upgradeMigrationPlan{}, "validate.sql")
+	require.NoError(t, err)
+	immediate := apply("ALTER TABLE records ADD CONSTRAINT bounded CHECK (id < 100)")
+	_, err = validated.validationChecks(immediate, upgradeMigrationPlan{}, "immediate.sql")
+	require.ErrorContains(t, err, "records.bounded")
+	fk := apply("CREATE TABLE parent (id bigint PRIMARY KEY); " +
+		"ALTER TABLE records ADD CONSTRAINT link FOREIGN KEY (id) REFERENCES parent")
+	_, err = immediate.validationChecks(fk, upgradeMigrationPlan{}, "fk.sql")
+	require.ErrorContains(t, err, "records.link")
 	swapped := apply("ALTER TABLE records RENAME TO archive; CREATE TABLE records (id bigint)")
-	warnings, err = immediate.compareStorage(swapped)
+	warnings, err = fk.compareTables(swapped, base, reads)
 	require.NoError(t, err)
 	require.Len(t, warnings, 1)
 	require.Contains(t, warnings[0], "records was replaced")
 	rewritten := apply("ALTER TABLE records ADD COLUMN created_at timestamptz DEFAULT clock_timestamp()")
-	_, err = swapped.compareStorage(rewritten)
+	_, err = swapped.compareTables(rewritten, base, reads)
 	require.ErrorContains(t, err, "storage for existing table records")
+}
+
+func testNotNullValidation(t *testing.T) {
+	ctx := t.Context()
+	conn := upgradeSchemaFixture(t)
+	_, err := conn.Exec(ctx, `
+CREATE TABLE records (a int, b int, c int);
+ALTER TABLE records ADD CONSTRAINT present CHECK (a IS NOT NULL AND b IS NOT NULL) NOT VALID;
+ALTER TABLE records VALIDATE CONSTRAINT present;
+ALTER TABLE records ADD CONSTRAINT unvalidated CHECK (c IS NOT NULL) NOT VALID`)
+	require.NoError(t, err)
+	before := readUpgradeSchema(t, conn)
+	const set = "ALTER TABLE records ALTER COLUMN a SET NOT NULL, ALTER COLUMN b SET NOT NULL"
+	const drop = "ALTER TABLE records DROP CONSTRAINT present;"
+	cases := []struct {
+		sql  string
+		safe bool
+	}{
+		{set + ";", true},
+		{set + "; " + drop, true},
+		{set + ", DROP CONSTRAINT present;", false},
+		{drop + " " + set + ";", false},
+		{"ALTER TABLE records ALTER COLUMN c SET NOT NULL;", false},
+		{"ALTER TABLE records ADD COLUMN flag bool DEFAULT false; ALTER TABLE records ALTER flag SET NOT NULL;", false},
+		{"ALTER TABLE records RENAME COLUMN c TO d; ALTER TABLE records ALTER d SET NOT NULL;", false},
+		{"ALTER TABLE records ALTER c SET NOT NULL; ALTER TABLE records ALTER c DROP NOT NULL;", false},
+		{"ALTER TABLE records RENAME COLUMN a TO d; " +
+			"ALTER TABLE records ALTER d SET NOT NULL, ALTER b SET NOT NULL;", true},
+	}
+	dir := t.TempDir()
+	var paths []string
+	for i, tc := range cases {
+		path := filepath.Join(dir, fmt.Sprintf("%06d_lock.sql", i+1))
+		require.NoError(t, os.WriteFile(path, []byte(tc.sql), 0o600))
+		paths = append(paths, path)
+	}
+	plans := pendingMigrationPlans(t, paths)
+	for i, tc := range cases {
+		name := filepath.Base(paths[i])
+		tx, err := conn.Begin(ctx)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, tc.sql)
+		require.NoError(t, err, tc.sql)
+		after := readUpgradeSchema(t, conn)
+		require.NoError(t, tx.Rollback(ctx))
+		proofs, err := before.validationChecks(after, plans[name], name)
+		if err == nil {
+			_, err = checkReleasedWrites(t, nil, proofs)
+		}
+		if tc.safe {
+			require.NoError(t, err, tc.sql)
+			require.Len(t, proofs, 2)
+		} else {
+			require.ErrorContains(t, err, "before SET NOT NULL", tc.sql)
+		}
+	}
 }
 
 func testUpgradeIndexStorage(t *testing.T) {
@@ -289,14 +399,32 @@ CREATE TABLE records (id bigint);
 CREATE INDEX records_idx ON records(id);
 CREATE TABLE partitions (id bigint) PARTITION BY RANGE(id)`)
 	require.NoError(t, err)
-	create := upgradeIndexPlan{CreateOn: []pgx.Identifier{{"records"}}}
+	create := upgradeMigrationPlan{CreateOn: []pgx.Identifier{{"records"}}}
 	require.ErrorContains(t, create.checkLocks(t, pool), "CREATE INDEX CONCURRENTLY")
-	drop := upgradeIndexPlan{Drop: []pgx.Identifier{{"public", "records_idx"}}}
+	drop := upgradeMigrationPlan{Drop: []pgx.Identifier{{"public", "records_idx"}}}
 	require.ErrorContains(t, drop.checkLocks(t, pool), "DROP INDEX CONCURRENTLY")
-	reuse := upgradeIndexPlan{Build: pgx.Identifier{"records_idx"}}
+	reuse := upgradeMigrationPlan{Build: pgx.Identifier{"records_idx"}}
 	require.ErrorContains(t, reuse.checkLocks(t, pool), "new name")
 	create.CreateOn = []pgx.Identifier{{"new_table"}, {"partitions"}}
 	require.NoError(t, create.checkLocks(t, pool))
+}
+
+func testBackfillLocks(t *testing.T) {
+	dir := t.TempDir()
+	for i, sql := range []string{
+		"CREATE TABLE records (id int);",
+		"CREATE TABLE archive (id int);\nALTER TABLE archive ADD COLUMN v int;\nUPDATE archive SET v = id;",
+		"ALTER TABLE records ADD COLUMN v int;",
+		"UPDATE records SET v = id;",
+		"ALTER TABLE records ADD COLUMN label text;\nINSERT INTO archive SELECT id, v FROM records;",
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("%06d_backfill.sql", i+1))
+		require.NoError(t, os.WriteFile(path, []byte("-- +goose Up\n"+sql+"\n"), 0o600))
+	}
+	err := checkReleasedSQL(t, nil, integrationdb.MigrationFiles(t, dir), 1)
+	require.ErrorContains(t, err, "000005_backfill.sql")
+	require.ErrorContains(t, err, "separate migration")
+	require.ErrorContains(t, err, "records")
 }
 
 func testTransientIndexBuild(t *testing.T) {
@@ -311,6 +439,21 @@ DROP INDEX backfill_idx;
 	err := checkReleasedSQL(t, nil, []string{initial, backfill}, 1)
 	require.ErrorContains(t, err, "000002_backfill.sql")
 	require.ErrorContains(t, err, "CREATE INDEX CONCURRENTLY")
+}
+
+func testIndexRetirement(t *testing.T) {
+	dir := t.TempDir()
+	for i, sql := range []string{
+		"-- +goose Up\nCREATE MATERIALIZED VIEW cached AS SELECT 1 AS id WITH NO DATA;\nCREATE INDEX ix ON cached(id);",
+		"-- +goose NO TRANSACTION\n-- +goose Up\nDROP INDEX CONCURRENTLY IF EXISTS ix;",
+		"-- +goose NO TRANSACTION\n-- +goose Up\nDROP INDEX CONCURRENTLY IF EXISTS missing_idx;",
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("%06d_drop.sql", i+1))
+		require.NoError(t, os.WriteFile(path, []byte(sql+"\n"), 0o600))
+	}
+	err := checkReleasedSQL(t, nil, integrationdb.MigrationFiles(t, dir), 1)
+	require.ErrorContains(t, err, "000003_drop.sql")
+	require.ErrorContains(t, err, "missing_idx")
 }
 
 func testConcurrentIndexRecovery(t *testing.T) {
@@ -376,8 +519,8 @@ SELECT compiled_definition = $2::jsonb AND effective_definition_hash = $3 FROM a
 			id, after, fmt.Sprintf("%x", sha256.Sum256([]byte(after)))).Scan(&matches))
 		require.True(t, matches)
 	}
-	plan := upgradeIndexPlan{Build: pgx.Identifier{"tool_calls_memory_file_idx"}}
-	plan.interrupt(t, pool, files, version)
+	plan := upgradeMigrationPlan{Build: pgx.Identifier{"tool_calls_memory_file_idx"}}
+	require.NoError(t, plan.interrupt(t, pool, files, version))
 	checkBackfill()
 	require.NoError(t, applyPostgresFilesThrough(t, ctx, db, files, version))
 	checkBackfill()

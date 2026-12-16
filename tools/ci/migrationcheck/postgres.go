@@ -16,21 +16,29 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-type indexPlan struct {
-	Build    []string
-	Retire   []string
-	CreateOn [][]string
-	Drop     [][]string
+type constraintStep struct {
+	Schema, Table, SetNotNull, DropConstraint string
+	Statement                                 int
+	Immediate                                 bool
+}
+
+type migrationPlan struct {
+	BackfillLocks [][]string
+	Constraints   []constraintStep
+	Build         []string
+	Retire        []string
+	CreateOn      [][]string
+	Drop          [][]string
 }
 
 func postgresPlan(files []string, out io.Writer) error {
-	plans := make(map[string]indexPlan)
+	plans := make(map[string]migrationPlan)
 	for _, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		plan, err := planIndexes(string(data))
+		plan, err := planMigration(string(data))
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}
@@ -57,8 +65,10 @@ func gooseAutocommit(sql string) (bool, error) {
 	return autocommit, nil
 }
 
-func planIndexes(sql string) (indexPlan, error) {
-	var plan indexPlan
+const shareLock = 5
+
+func planMigration(sql string) (migrationPlan, error) {
+	var plan migrationPlan
 	autocommit, err := gooseAutocommit(sql)
 	if err != nil {
 		return plan, err
@@ -69,7 +79,7 @@ func planIndexes(sql string) (indexPlan, error) {
 	}
 	var cleanup []string
 	var validates, changes, otherWork bool
-	for _, raw := range tree.Stmts {
+	for i, raw := range tree.Stmts {
 		stmt := raw.Stmt
 		if alter := stmt.GetAlterTableStmt(); alter != nil {
 			for _, cmd := range alter.Cmds {
@@ -82,13 +92,24 @@ func planIndexes(sql string) (indexPlan, error) {
 				} else {
 					changes = true
 				}
+				table := alter.Relation
 				if buildsUniqueIndex(change.GetDef()) {
-					table := alter.Relation
 					plan.CreateOn = append(plan.CreateOn, relationName(table.Schemaname, table.Relname))
 				}
+				step := constraintStep{Schema: table.Schemaname, Table: table.Relname, Statement: i + 1}
+				switch {
+				case change.GetSubtype() == pg.AlterTableType_AT_SetNotNull:
+					step.SetNotNull = change.Name
+				case change.GetSubtype() == pg.AlterTableType_AT_DropConstraint:
+					step.DropConstraint = change.Name
+				case validatesImmediately(change.GetDef()):
+					step.Immediate = true
+				default:
+					continue
+				}
+				plan.Constraints = append(plan.Constraints, step)
 			}
 		} else if !autocommit && !stmt.GetVariableSetStmt().GetIsLocal() {
-			const shareLock = 5
 			if lock := stmt.GetLockStmt(); lock == nil || lock.Mode >= shareLock {
 				otherWork = true
 			}
@@ -122,10 +143,7 @@ func planIndexes(sql string) (indexPlan, error) {
 				return plan, fmt.Errorf("use one DROP INDEX CONCURRENTLY IF EXISTS per NO TRANSACTION migration")
 			}
 			for _, obj := range drop.Objects {
-				var name []string
-				for _, part := range obj.GetList().GetItems() {
-					name = append(name, part.GetString_().GetSval())
-				}
+				name := dropObjectName(obj)
 				if autocommit {
 					cleanup = name
 				} else {
@@ -140,10 +158,100 @@ func planIndexes(sql string) (indexPlan, error) {
 	if validates && changes {
 		return plan, fmt.Errorf("run VALIDATE CONSTRAINT in a separate transaction from other table changes")
 	}
+	if !autocommit {
+		plan.BackfillLocks = locksBeforeBackfill(tree.Stmts)
+	}
 	if plan.Build == nil {
 		plan.Retire = cleanup
 	}
 	return plan, nil
+}
+
+func dropObjectName(obj *pg.Node) []string {
+	var name []string
+	for _, part := range obj.GetList().GetItems() {
+		name = append(name, part.GetString_().GetSval())
+	}
+	return name
+}
+
+func locksBeforeBackfill(statements []*pg.RawStmt) [][]string {
+	var tables [][]string
+	add := func(table *pg.RangeVar) {
+		tables = append(tables, relationName(table.Schemaname, table.Relname))
+	}
+	var laterWrite bool
+	for _, raw := range slices.Backward(statements) {
+		stmt := raw.Stmt
+		if !laterWrite {
+			laterWrite = bulkWrite(stmt)
+			continue
+		}
+		switch {
+		case stmt.GetAlterTableStmt() != nil:
+			alter := stmt.GetAlterTableStmt()
+			if slices.ContainsFunc(alter.Cmds, blocksWrites) {
+				add(alter.Relation)
+			}
+		case stmt.GetRenameStmt().GetRelation() != nil:
+			add(stmt.GetRenameStmt().Relation)
+		case stmt.GetCreateTrigStmt() != nil:
+			add(stmt.GetCreateTrigStmt().Relation)
+		case stmt.GetDropStmt().GetRemoveType() == pg.ObjectType_OBJECT_TRIGGER:
+			for _, obj := range stmt.GetDropStmt().Objects {
+				if name := dropObjectName(obj); len(name) >= 2 {
+					tables = append(tables, name[:len(name)-1])
+				}
+			}
+		case stmt.GetLockStmt().GetMode() >= shareLock:
+			for _, target := range stmt.GetLockStmt().Relations {
+				add(target.GetRangeVar())
+			}
+		}
+	}
+	return tables
+}
+
+func blocksWrites(cmd *pg.Node) bool {
+	switch cmd.GetAlterTableCmd().GetSubtype() {
+	case pg.AlterTableType_AT_ValidateConstraint, pg.AlterTableType_AT_SetStatistics,
+		pg.AlterTableType_AT_SetOptions, pg.AlterTableType_AT_ResetOptions,
+		pg.AlterTableType_AT_ClusterOn, pg.AlterTableType_AT_DropCluster:
+		return false
+	default:
+		return true
+	}
+}
+
+func bulkWrite(stmt *pg.Node) bool {
+	if stmt.GetUpdateStmt() != nil || stmt.GetDeleteStmt() != nil || stmt.GetMergeStmt() != nil {
+		return true
+	}
+	if create := stmt.GetCreateTableAsStmt(); create != nil && !create.GetInto().GetSkipData() {
+		return true
+	}
+	if stmt.GetSelectStmt().GetIntoClause() != nil {
+		return true
+	}
+	with := stmt.GetSelectStmt().GetWithClause()
+	if insert := stmt.GetInsertStmt(); insert != nil {
+		if selectStmt := insert.SelectStmt.GetSelectStmt(); selectStmt != nil && len(selectStmt.ValuesLists) == 0 {
+			return true
+		}
+		with = insert.WithClause
+	}
+	return slices.ContainsFunc(with.GetCtes(), func(cte *pg.Node) bool {
+		return bulkWrite(cte.GetCommonTableExpr().GetCtequery())
+	})
+}
+
+func validatesImmediately(def *pg.Node) bool {
+	if column := def.GetColumnDef(); column != nil {
+		return slices.ContainsFunc(column.Constraints, validatesImmediately)
+	}
+	c := def.GetConstraint()
+	return !c.GetSkipValidation() &&
+		(c.GetContype() == pg.ConstrType_CONSTR_CHECK || c.GetContype() == pg.ConstrType_CONSTR_FOREIGN)
 }
 
 func buildsUniqueIndex(def *pg.Node) bool {
@@ -165,12 +273,15 @@ func relationName(schema, name string) []string {
 type writeCheck struct {
 	Migration, Schema, Table, Name, Expression string
 	NoDefault, New                             []string
+	ProofFor                                   string
+	Recheck                                    bool
 	Nullable                                   map[string]bool
 }
 
 type releasedWrite struct {
-	query, schema, operation         string
-	targets, defaults, nulls, params []string
+	query, schema, operation                string
+	targets, defaults, nulls, possibleNulls []string
+	setOperation                            bool
 }
 
 func checkPostgresConstraints(in io.Reader, out io.Writer) error {
@@ -178,17 +289,31 @@ func checkPostgresConstraints(in io.Reader, out io.Writer) error {
 		Queries []struct{ Name, SQL string }
 		Checks  []writeCheck
 	}
-	if err := json.NewDecoder(in).Decode(&request); err != nil {
+	decoder := json.NewDecoder(in)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
 		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("expected a single PostgreSQL check request")
+	}
+	if len(request.Checks) == 0 {
+		return fmt.Errorf("missing PostgreSQL checks")
 	}
 	writes := make(map[string][]releasedWrite)
 	for _, q := range request.Queries {
+		if q.Name == "" || q.SQL == "" {
+			return fmt.Errorf("released query requires Name and SQL")
+		}
 		if err := collectWrites(writes, q.Name, q.SQL); err != nil {
 			return fmt.Errorf("parse released query %s: %w", q.Name, err)
 		}
 	}
 	var warnings []string
 	for _, check := range request.Checks {
+		if check.Table == "" || check.Name == "" || check.Expression == "" {
+			return fmt.Errorf("constraint check requires Table, Name and Expression")
+		}
 		tree, err := pgquery.Parse("SELECT " + check.Expression)
 		if err != nil {
 			return fmt.Errorf("parse CHECK %s.%s: %w", check.Table, check.Name, err)
@@ -197,14 +322,28 @@ func checkPostgresConstraints(in io.Reader, out io.Writer) error {
 			return fmt.Errorf("expected one CHECK expression for %s.%s", check.Table, check.Name)
 		}
 		expr := tree.Stmts[0].Stmt.GetSelectStmt().GetTargetList()[0].GetResTarget().GetVal()
-		if rejectsNulls(expr, check.New) {
+		if check.ProofFor != "" {
+			if rejects, _ := nullRejection(expr, []string{check.ProofFor}); !rejects {
+				return fmt.Errorf("%s: validate a CHECK proving %s.%s IS NOT NULL before SET NOT NULL",
+					check.Migration, check.Table, check.ProofFor)
+			}
+			continue
+		}
+		rejects, understood := nullRejection(expr, check.New)
+		if rejects {
 			return fmt.Errorf("%s: constraint %s.%s rejects inserts omitting new columns %s. "+
 				"Provide a compatible default or defer the constraint", check.Migration, check.Table, check.Name,
 				strings.Join(check.New, ", "))
 		}
+		review := !understood && !check.Recheck
 		for _, w := range writes[check.Table] {
 			if w.schema != "" && w.schema != check.Schema {
 				continue
+			}
+			if review {
+				warnings = append(warnings, fmt.Sprintf("%s: review CHECK %s.%s against released writes such as %s",
+					check.Migration, check.Table, check.Name, w.query))
+				review = false
 			}
 			warning, err := w.check(check, expr)
 			if err != nil {
@@ -233,20 +372,37 @@ func assignmentValue(value *pg.Node) *pg.Node {
 			return assignmentValue(fields[i])
 		}
 	}
+	for value.GetTypeCast() != nil {
+		value = value.GetTypeCast().GetArg()
+	}
 	return value
 }
 
-func insertRows(selection *pg.SelectStmt, visit func([]*pg.Node)) {
+func nullableInput(value *pg.Node) bool {
+	if c := value.GetCaseExpr(); c != nil {
+		if c.Defresult == nil || nullableInput(assignmentValue(c.Defresult)) {
+			return true
+		}
+		return slices.ContainsFunc(c.Args, func(arm *pg.Node) bool {
+			return nullableInput(assignmentValue(arm.GetCaseWhen().GetResult()))
+		})
+	}
+	return value.GetParamRef() != nil || value.GetAConst().GetIsnull() ||
+		value.GetAExpr().GetKind() == pg.A_Expr_Kind_AEXPR_NULLIF
+}
+
+func insertRows(selection *pg.SelectStmt, visit func([]*pg.Node, bool)) {
 	if selection.GetOp() == pg.SetOperation_SETOP_UNION {
 		insertRows(selection.GetLarg(), visit)
 		insertRows(selection.GetRarg(), visit)
 		return
 	}
 	if len(selection.GetValuesLists()) == 0 {
-		visit(selection.GetTargetList())
+		visit(selection.GetTargetList(), selection.GetOp() == pg.SetOperation_SETOP_EXCEPT ||
+			selection.GetOp() == pg.SetOperation_SETOP_INTERSECT)
 	}
 	for _, row := range selection.GetValuesLists() {
-		visit(row.GetList().GetItems())
+		visit(row.GetList().GetItems(), false)
 	}
 }
 
@@ -255,8 +411,8 @@ func collectWrites(writes map[string][]releasedWrite, name, sql string) error {
 	if err != nil {
 		return err
 	}
-	record := func(rel *pg.RangeVar, operation string, cols, values []*pg.Node) {
-		w := releasedWrite{query: name, schema: rel.Schemaname, operation: operation}
+	record := func(rel *pg.RangeVar, operation string, cols, values []*pg.Node, setOp bool) {
+		w := releasedWrite{query: name, schema: rel.Schemaname, operation: operation, setOperation: setOp}
 		for i, col := range cols {
 			column := col.GetResTarget().GetName()
 			w.targets = append(w.targets, column)
@@ -264,16 +420,13 @@ func collectWrites(writes map[string][]releasedWrite, name, sql string) error {
 				continue
 			}
 			value := assignmentValue(values[i])
-			for value.GetTypeCast() != nil {
-				value = value.GetTypeCast().GetArg()
-			}
 			switch {
 			case value.GetSetToDefault() != nil:
 				w.defaults = append(w.defaults, column)
 			case value.GetAConst().GetIsnull():
 				w.nulls = append(w.nulls, column)
-			case value.GetParamRef() != nil:
-				w.params = append(w.params, column)
+			case nullableInput(value):
+				w.possibleNulls = append(w.possibleNulls, column)
 			}
 		}
 		writes[rel.Relname] = append(writes[rel.Relname], w)
@@ -288,14 +441,14 @@ func collectWrites(writes map[string][]releasedWrite, name, sql string) error {
 			if len(s.Cols) == 0 && s.SelectStmt != nil {
 				return fmt.Errorf("INSERT into %s needs explicit column names", s.Relation.Relname)
 			}
-			insertRows(s.GetSelectStmt().GetSelectStmt(), func(values []*pg.Node) {
-				record(s.Relation, "INSERT", s.Cols, values)
+			insertRows(s.GetSelectStmt().GetSelectStmt(), func(values []*pg.Node, setOp bool) {
+				record(s.Relation, "INSERT", s.Cols, values, setOp)
 			})
 			if targets := s.GetOnConflictClause().GetTargetList(); len(targets) > 0 {
-				record(s.Relation, "ON CONFLICT DO UPDATE", targets, targets)
+				record(s.Relation, "ON CONFLICT DO UPDATE", targets, targets, false)
 			}
 		case *pg.UpdateStmt:
-			record(s.Relation, "UPDATE", s.TargetList, s.TargetList)
+			record(s.Relation, "UPDATE", s.TargetList, s.TargetList, false)
 		}
 		return nil
 	})
@@ -309,55 +462,53 @@ func (w releasedWrite) check(c writeCheck, expr *pg.Node) (string, error) {
 			nulls = append(nulls, col)
 		}
 	}
-	if rejectsNulls(expr, nulls) {
+	if rejects, _ := nullRejection(expr, nulls); rejects {
 		return "", fmt.Errorf("%s: released query %s (%s) would violate %s.%s (%s) without a trigger. "+
 			"Defer this change until released writes satisfy the constraint directly",
 			c.Migration, w.query, w.operation, c.Table, c.Name, c.Expression)
 	}
-	for _, col := range w.params {
+	if w.setOperation {
+		return fmt.Sprintf("%s: review EXCEPT or INTERSECT output in released query %s against %s.%s",
+			c.Migration, w.query, c.Table, c.Name), nil
+	}
+	for _, col := range w.possibleNulls {
 		if c.Nullable[col] {
 			nulls = append(nulls, col)
 		}
 	}
-	if rejectsNulls(expr, nulls) {
-		return fmt.Sprintf("%s: verify parameters in released query %s (%s) cannot pass NULL to %s.%s (%s)",
+	if rejects, _ := nullRejection(expr, nulls); rejects {
+		return fmt.Sprintf("%s: verify released query %s (%s) cannot write NULL in violation of %s.%s (%s)",
 			c.Migration, w.query, w.operation, c.Table, c.Name, c.Expression), nil
 	}
 	return "", nil
 }
 
-func rejectsNulls(expr *pg.Node, nulls []string) bool {
-	if test := expr.GetNullTest(); test != nil {
-		return test.Nulltesttype == pg.NullTestType_IS_NOT_NULL && nullColumn(test.Arg, nulls)
-	}
+func nullRejection(expr *pg.Node, nulls []string) (rejects, understood bool) {
 	b := expr.GetBoolExpr()
-	if b == nil {
-		return false
-	}
-	switch b.Boolop {
-	case pg.BoolExprType_AND_EXPR:
+	if b != nil && (b.Boolop == pg.BoolExprType_AND_EXPR || b.Boolop == pg.BoolExprType_OR_EXPR) {
+		all := b.Boolop == pg.BoolExprType_OR_EXPR
+		rejects, understood = all, true
 		for _, arg := range b.Args {
-			if rejectsNulls(arg, nulls) {
-				return true
+			reject, known := nullRejection(arg, nulls)
+			understood = understood && known
+			if all {
+				rejects = rejects && reject
+			} else {
+				rejects = rejects || reject
 			}
 		}
-	case pg.BoolExprType_OR_EXPR:
-		for _, arg := range b.Args {
-			if !rejectsNulls(arg, nulls) {
-				return false
-			}
-		}
-		return true
-	case pg.BoolExprType_NOT_EXPR:
-		test := b.Args[0].GetNullTest()
-		return test != nil && test.Nulltesttype == pg.NullTestType_IS_NULL && nullColumn(test.Arg, nulls)
-	default:
-		return false
+		return rejects, understood
 	}
-	return false
-}
-
-func nullColumn(expr *pg.Node, nulls []string) bool {
-	fields := expr.GetColumnRef().GetFields()
-	return len(fields) == 1 && slices.Contains(nulls, fields[0].GetString_().GetSval())
+	test, want := expr.GetNullTest(), pg.NullTestType_IS_NOT_NULL
+	if b != nil && b.Boolop == pg.BoolExprType_NOT_EXPR {
+		test, want = b.Args[0].GetNullTest(), pg.NullTestType_IS_NULL
+	}
+	if test == nil || test.Nulltesttype != want {
+		return false, false
+	}
+	fields := test.Arg.GetColumnRef().GetFields()
+	if len(fields) != 1 {
+		return false, false
+	}
+	return slices.Contains(nulls, fields[0].GetString_().GetSval()), true
 }

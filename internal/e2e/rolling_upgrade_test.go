@@ -90,13 +90,14 @@ func TestRollingUpgradeServices(t *testing.T) {
 	project := old.upgradeProject(t, ctx, provider.URL)
 	agentID := project.createAgent(t, ctx)
 	projectID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
+	profile := mustDecodeServiceE2EPublicID(t, publicid.KindAgentProfile, project.agentID)
 	agent := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	org := mustDecodeServiceE2EPublicID(t, publicid.KindOrganization, project.orgID)
 	oldMaintenance := old.startMaintenanceWithInterval(t, ctx, "500ms")
 	oldWorker := old.startWorker(t, ctx, project.projectID, serviceWorkerOptions{})
 	checkSpend := func(attempts, calls int, pending ...int) {
 		t.Helper()
-		next.checkUpgradeSpend(t, ctx, org, projectID, agent, attempts, calls, pending...)
+		next.checkUpgradeSpend(t, ctx, org, projectID, profile, agent, attempts, calls, pending...)
 	}
 	waitForTurn := func(worker serviceProcess, calls int) {
 		t.Helper()
@@ -112,8 +113,15 @@ func TestRollingUpgradeServices(t *testing.T) {
 		}
 		checkSpend(calls, calls)
 	}
+	holdMerge, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holdMerge.Rollback(ctx) }()
+	_, err = holdMerge.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('hourly_model_costs', 0))")
+	require.NoError(t, err)
 	project.createInput(t, ctx, agentID, upgradeInputs[historyTurn])
-	check(oldWorker, historyTurn, &old)
+	waitForTurn(oldWorker, historyTurn)
+	old.checkUpgradeHealth(t, ctx)
+	checkSpend(historyTurn, historyTurn, historyTurn)
 	project.createInput(t, ctx, agentID, upgradeInputs[inFlightTurn])
 	select {
 	case <-started:
@@ -124,7 +132,7 @@ func TestRollingUpgradeServices(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectID, agent).Scan(&locks))
 	require.Equal(t, 1, locks)
 
-	t.Log("Pre-warm the candidate API on the released schema")
+	t.Log("Hosted deployments start the candidate API before migration while the released API still serves traffic")
 	candidateAPI := next.startAPI(t, ctx)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		polls := successfulUpgradeQueries(t, ctx, next.apiMetricsURL, "ListProgramToolRunnable")
@@ -138,7 +146,10 @@ func TestRollingUpgradeServices(t *testing.T) {
 	readAgent()
 
 	t.Log("Upgrade the database while the released worker is running")
+	checkSpend(inFlightTurn, historyTurn, historyTurn)
 	next.migrateForUpgrade(t, ctx)
+	checkSpend(inFlightTurn, historyTurn, historyTurn)
+	require.NoError(t, holdMerge.Rollback(ctx))
 	readAgent()
 	waitForServiceE2ETextOutput(t, ctx, next, projectID, agent, upgradeAnswer(historyTurn), nil, oldWorker)
 	old.waitForCostMerge(t, ctx, org)
@@ -403,7 +414,7 @@ func (e *serviceE2EEnvironment) checkUpgradeHealth(t *testing.T, ctx context.Con
 }
 
 func (e *serviceE2EEnvironment) checkUpgradeSpend(
-	t *testing.T, ctx context.Context, org, project, agent string, attempts, calls int, pendingCalls ...int,
+	t *testing.T, ctx context.Context, org, project, profile, agent string, attempts, calls int, pendingCalls ...int,
 ) {
 	t.Helper()
 	var total int
@@ -416,10 +427,13 @@ SELECT count(*),
              JOIN model_call_contexts c ON c.id = p.model_call_context_id
              WHERE p.org_id = $1),
        ARRAY(SELECT s.scope || '=' || trim_scale(b.effective_cost_usd)
-             FROM (VALUES ('org', NULL::uuid, NULL::uuid), ('project', $2::uuid, NULL), ('agent', $2::uuid, $3::uuid))
-               AS s(scope, project_id, agent_id)
-             CROSS JOIN LATERAL budget_interval_cost($1, s.project_id, NULL, s.agent_id, 'lifetime') b)
-FROM model_call_contexts WHERE org_id=$1`, org, project, agent).Scan(&total, &charges, &pending, &spend))
+             FROM (VALUES ('org', NULL::uuid, NULL::uuid, NULL::uuid),
+                          ('project', $2::uuid, NULL, NULL),
+                          ('profile', $2::uuid, $3::uuid, NULL),
+                          ('agent', $2::uuid, NULL, $4::uuid))
+               AS s(scope, project_id, profile_id, agent_id)
+             CROSS JOIN LATERAL budget_interval_cost($1, s.project_id, s.profile_id, s.agent_id, 'lifetime') b)
+FROM model_call_contexts WHERE org_id=$1`, org, project, profile, agent).Scan(&total, &charges, &pending, &spend))
 	require.Equal(t, attempts, total, "model attempts")
 	var wantCharges, wantPending []string
 	var dollars int
@@ -432,7 +446,7 @@ FROM model_call_contexts WHERE org_id=$1`, org, project, agent).Scan(&total, &ch
 	}
 	require.ElementsMatch(t, wantCharges, charges, "reported cost per response")
 	require.ElementsMatch(t, wantPending, pending, "pending costs")
-	for _, scope := range []string{"org", "project", "agent"} {
+	for _, scope := range []string{"org", "project", "profile", "agent"} {
 		require.Contains(t, spend, fmt.Sprintf("%s=%d", scope, dollars), "lifetime spend")
 	}
 }
@@ -468,7 +482,7 @@ func scrapeAndCheckUpgradeMetrics(t *testing.T, ctx context.Context, addr string
 		case "postgres_deadlock", "postgres_serialization_failure":
 			t.Logf("retryable transaction conflict at %s: %v", addr, m)
 		default:
-			if strings.HasPrefix(kind, "postgres") {
+			if strings.HasPrefix(kind, "postgres") || kind == "other" || kind == "driver_timeout" {
 				t.Fatalf("database error at %s: %v", addr, m)
 			}
 		}
