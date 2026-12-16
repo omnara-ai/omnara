@@ -11,7 +11,12 @@ import { cn } from '@/lib/utils'
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { DraftContext, useDrafts } from './assistant-drafts'
-import { AssistantLaunchContext, useOverviewPrompt, useWelcome } from './assistant-launch-context'
+import {
+  AssistantLaunchContext,
+  useAssistantLauncher,
+  useLauncherHome,
+  useWelcome,
+} from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
@@ -95,11 +100,11 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
   const { membership } = actions
   const creating = actions.create.isPending
   const assistant = membership?.assistant ?? null
-  const prompt = useOverviewPrompt(membership)
+  const home = useLauncherHome(membership)
   const welcome = useWelcome(org.id, session.membership, pending, actions.creatingFromWelcome)
   const floatingWindow = useFloatingWindow(
     `omnara:assistant-window:${userID}:${org.id}`,
-    prompt.home,
+    home,
     actions.created,
   )
   const {
@@ -111,10 +116,10 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
     open: visible,
     close,
   } = floatingWindow
-  const mounted = floatingWindow.shown || prompt.prepared
+  const prompt = useAssistantLauncher(assistant?.agent_id, floatingWindow.shown)
   const details = useAssistantDetails(
     org.id,
-    mounted || promptVisible ? assistant : null,
+    prompt.mounted || promptVisible ? assistant : null,
     refetchMembership,
   )
   const retry = recheck ?? details.retry
@@ -167,7 +172,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
             key={assistant.agent_id}
             onAsk={prompt.setAsk}
             onSent={welcome.dismiss}
-            open={visible}
+            shown={floatingWindow.shown}
             assistantOrgID={membership.org_id}
             assistant={assistant}
             details={details}
@@ -231,7 +236,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
           }}
         >
           <ResizeHandles resize={floatingWindow.resize} />
-          {mounted && (
+          {prompt.mounted && (
             <div
               role="presentation"
               data-floating-content

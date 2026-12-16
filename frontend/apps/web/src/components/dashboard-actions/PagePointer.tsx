@@ -19,20 +19,18 @@ export function PagePointer({
       dismiss()
     }, 30_000)
     const listeners = new AbortController()
-    window.addEventListener(
-      'pointerdown',
-      (event) => {
-        if (event.target instanceof Element && !event.target.closest('[data-assistant-surface]'))
-          dismiss()
-      },
-      { capture: true, signal: listeners.signal },
-    )
+    const options = { capture: true, signal: listeners.signal }
+    function dismissOutside(event: Event) {
+      if (event.target instanceof Element && !event.target.closest('[data-assistant-surface]'))
+        dismiss()
+    }
+    window.addEventListener('pointerdown', dismissOutside, options)
     window.addEventListener(
       'keydown',
       (event) => {
-        if (event.key === 'Escape') dismiss()
+        if (event.key === 'Escape') dismissOutside(event)
       },
-      { capture: true, signal: listeners.signal },
+      options,
     )
     return () => {
       element.removeAttribute('data-assistant-point')

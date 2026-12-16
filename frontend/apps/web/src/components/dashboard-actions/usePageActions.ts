@@ -336,7 +336,7 @@ export function usePageActions(
   >,
   viewerActorID: string | undefined,
   { inputs }: ReturnType<typeof useAssistantPage>,
-  { open, canOperate }: { open: boolean; canOperate: boolean },
+  canOperate: boolean,
 ) {
   const client = useOmnaraClient()
   const router = useRouter()
@@ -358,9 +358,8 @@ export function usePageActions(
       if (event.event_kind === 'tool_result') seen.current.delete(event.tool_call_id)
     }
   }, [events, inputs])
-  const enabled = open && canOperate
   useLayoutEffect(() => {
-    if (!enabled) return
+    if (!canOperate) return
     let visible = new AbortController()
     function syncVisibility() {
       if (document.visibilityState !== 'visible') visible.abort()
@@ -412,14 +411,7 @@ export function usePageActions(
       document.removeEventListener('visibilitychange', syncVisibility)
       visible.abort()
     }
-  }, [agentID, client, enabled, inputs, orgID, projectID, router, subscribeToolCallUpdates])
-  useLayoutEffect(() => {
-    if (!open) return
-    return () => {
-      inputs.clear()
-      setPointer(null)
-    }
-  }, [inputs, open])
+  }, [agentID, canOperate, client, inputs, orgID, projectID, router, subscribeToolCallUpdates])
 
   return {
     pointer,

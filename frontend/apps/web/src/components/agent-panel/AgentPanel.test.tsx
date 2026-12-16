@@ -227,9 +227,11 @@ it('sends only on a fresh submit after history recovers, using the page visible 
   const { field, form, send } = overviewPrompt()
   status.history = 404
   fill(field, 'Explain this page')
+  act(pressShortcut)
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Conversation unavailable')
   })
+  click(button('Close assistant'))
   expect(send.disabled).toBe(true)
   submit(form)
   act(pressShortcut)

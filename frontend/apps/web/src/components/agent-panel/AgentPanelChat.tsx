@@ -21,7 +21,7 @@ import type { useAssistantDetails } from './useAssistantDetails'
 export function AgentPanelChat({
   onAsk,
   onSent,
-  open,
+  shown,
   assistantOrgID,
   assistant,
   details,
@@ -29,7 +29,7 @@ export function AgentPanelChat({
 }: {
   onAsk: (ask: { send: Ask } | null) => void
   onSent: () => void
-  open: boolean
+  shown: boolean
   assistantOrgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
@@ -72,7 +72,7 @@ export function AgentPanelChat({
     () => ({ send: (text, clearSource) => sender.current?.(text, clearSource) ?? false }),
     [],
   )
-  const pointer = usePageActions(scope, chat, currentActorId, page, { open, canOperate })
+  const pointer = usePageActions(scope, chat, currentActorId, page, canOperate)
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <MessageScrollerProvider autoScroll>
@@ -86,23 +86,25 @@ export function AgentPanelChat({
             </Button>
           </div>
         )}
-        <div className="min-h-0 flex-1">
-          <AgentConversation
-            managedAssistant={managed}
-            chat={chat}
-            currentActorId={currentActorId}
-            {...scope}
-            intro={
-              <AssistantWelcome
-                canAsk={canAsk}
-                disabled={composerBusy}
-                ask={(text) => {
-                  sender.current?.(text)
-                }}
-              />
-            }
-          />
-        </div>
+        {shown && (
+          <div className="min-h-0 flex-1">
+            <AgentConversation
+              managedAssistant={managed}
+              chat={chat}
+              currentActorId={currentActorId}
+              {...scope}
+              intro={
+                <AssistantWelcome
+                  canAsk={canAsk}
+                  disabled={composerBusy}
+                  ask={(text) => {
+                    sender.current?.(text)
+                  }}
+                />
+              }
+            />
+          </div>
+        )}
         <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto p-3">
           <AgentDock
             archived={details.access === 'archived'}
@@ -112,7 +114,7 @@ export function AgentPanelChat({
             model={config.data?.model}
             canOperate={hasOperateAccess}
             disabled={details.failed}
-            hidden={false}
+            hidden={!shown}
             variant="panel"
             askRef={sender}
             textareaRef={canAsk ? composerRef : null}

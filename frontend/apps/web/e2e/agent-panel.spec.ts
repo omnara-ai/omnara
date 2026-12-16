@@ -120,6 +120,7 @@ test('creates an assistant, isolates it across organizations, and restores it on
   const composer = panel.getByRole('textbox')
   await expect(composer).toBeEnabled()
   await expect.poll(() => streams.size).toBe(1)
+  const [originalStream] = streams
   const question = 'Which models can this project use?'
   await composer.fill(question)
   const sent = page.waitForResponse(
@@ -139,6 +140,7 @@ test('creates an assistant, isolates it across organizations, and restores it on
   await panel.getByRole('button', { name: 'Close assistant' }).click()
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  expect([...streams][0]).toBe(originalStream)
   await composer.fill('Private draft in the original org')
   await page.getByRole('button', { name: orgName }).click()
   await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
@@ -157,10 +159,11 @@ test('creates an assistant, isolates it across organizations, and restores it on
   await expect(composer).toHaveValue('')
   await panel.getByRole('button', { name: 'Resize assistant' }).press('Escape')
   await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeFocused()
-  await expect.poll(() => streams.size).toBe(0)
+  await expect.poll(() => streams.size).toBe(1)
   await page.reload()
   const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
   await expect(launcher).toHaveAttribute('aria-expanded', 'false')
+  await expect.poll(() => streams.size).toBe(0)
   const home = await box(launcher)
   await launcher.click()
   await expect(page.locator('[data-floating-launcher]')).toBeHidden()

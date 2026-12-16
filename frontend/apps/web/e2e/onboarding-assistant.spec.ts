@@ -43,6 +43,8 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await prompt.fill(question)
   await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled()
   await prompt.press('Enter')
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  await expect(panel).toBeHidden()
   const accepted = await sent
   expect(accepted.ok()).toBe(true)
   const { agent_input: input } = schemas.zCreateAgentInputResponse.parse(await accepted.json())
@@ -58,10 +60,12 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(page.getByRole('status').filter({ hasText: 'Invite someone here.' })).toBeVisible()
   const invite = page.getByRole('button', { name: 'Invite user', exact: true })
   await expect(invite).toHaveAttribute('data-assistant-point', '')
+  await expect(panel).toBeHidden()
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   await expect(panel).toBeVisible()
   await expect(
     panel.getByText('Use the highlighted Invite user button.', { exact: true }),
-  ).toBeVisible()
+  ).toBeInViewport()
   await expect(panel.getByRole('button', { name: /pointed at "Invite user"/i })).toBeVisible()
   await expect(page.getByRole('dialog', { name: 'Invite members' })).toHaveCount(0)
   await expect(panel.getByText(question, { exact: true })).toBeVisible()

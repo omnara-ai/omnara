@@ -34,30 +34,26 @@ export interface AssistantLaunch {
 
 export const AssistantLaunchContext = createContext<AssistantLaunch | null>(null)
 
-function useLauncherHome(membership: CurrentOrgMembership | undefined) {
+export function useLauncherHome(membership: CurrentOrgMembership | undefined) {
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   if (route !== '/' && route !== '/projects/$projectId') return 'orb'
   if (membership == null) return 'unknown'
   return membership.assistant == null ? 'none' : 'bar'
 }
 
-export function useOverviewPrompt(membership: CurrentOrgMembership | undefined) {
-  const home = useLauncherHome(membership)
-  const agentID = home === 'bar' ? membership?.assistant?.agent_id : undefined
+export function useAssistantLauncher(agentID: string | undefined, shown: boolean) {
   const router = useRouter()
   const idle = useRouterState({ select: (state) => state.status === 'idle' })
   const [preparedFor, setPreparedFor] = useState<string>()
   const [ask, setAsk] = useState<{ send: Ask } | null>(null)
-  const prepared = preparedFor != null && preparedFor === agentID
-  if (preparedFor != null && !prepared) setPreparedFor(undefined)
+  if (shown && preparedFor !== agentID) setPreparedFor(agentID)
 
   const send: Ask | null =
     idle && ask != null
       ? (text, clearSource) => router.state.status === 'idle' && ask.send(text, clearSource)
       : null
   return {
-    home,
-    prepared,
+    mounted: shown || (agentID != null && preparedFor === agentID),
     prepare: () => {
       setPreparedFor(agentID)
     },

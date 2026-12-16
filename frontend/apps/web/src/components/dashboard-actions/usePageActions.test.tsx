@@ -90,7 +90,6 @@ const dom = setupTestRoot()
 function mount({ loseFirstResult = false } = {}) {
   giveElementsALayout()
   const clicked = vi.fn()
-  let captures: ReturnType<typeof useAssistantPage>['inputs']
   let target = ''
   const api = fakeApi(
     [toolCallID, nextID].flatMap((id) => {
@@ -145,14 +144,12 @@ function mount({ loseFirstResult = false } = {}) {
     }
   }
   interface RenderOptions {
-    open?: boolean
     canOperate?: boolean
     loadOlder?: () => void
     inputKey?: string
   }
   function Panel({
     events,
-    open = true,
     canOperate = true,
     inputKey = 'sent-here',
     loadOlder,
@@ -164,7 +161,6 @@ function mount({ loseFirstResult = false } = {}) {
         .split('\n')
         .find((line) => line.startsWith('button "Inspect"'))
       if (!line) throw new Error('Missing Inspect button in the input outline')
-      captures = page.inputs
       target = line
     })
     useEffect(() => {
@@ -181,7 +177,7 @@ function mount({ loseFirstResult = false } = {}) {
       },
       actorID,
       page,
-      { open, canOperate },
+      canOperate,
     )
     return <button onClick={clicked}>Inspect</button>
   }
@@ -194,7 +190,6 @@ function mount({ loseFirstResult = false } = {}) {
     router,
     render,
     clicked,
-    capturedKeys: () => [...captures.keys()],
     reports: (id = toolCallID) => api.requestsTo('POST', `${callsPath}/${id}/result`),
     async announce(id = toolCallID, update: Partial<ToolCallUpdate> = {}) {
       await act(async () => {
@@ -229,14 +224,6 @@ function dashboardOutput(sequence: number, id = toolCallID): AgentEvent {
   }
 }
 const proposed = dashboardOutput(2)
-
-it('keeps the page while actions are paused and discards it when chat closes', () => {
-  const page = mount()
-  page.render([asked], { canOperate: false })
-  expect(page.capturedKeys()).toEqual(['sent-here'])
-  page.render([asked], { open: false, canOperate: false })
-  expect(page.capturedKeys()).toEqual([])
-})
 
 it('ignores a hidden notification, unrelated tools and calls outside the assistant scope', async () => {
   const page = mount()
