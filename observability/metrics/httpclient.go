@@ -14,6 +14,7 @@ import (
 )
 
 type HTTPClientRecorder struct {
+	labels          *labelBudget
 	requestsTotal   *prometheus.CounterVec
 	requestDuration *prometheus.HistogramVec
 	now             func() time.Time
@@ -22,9 +23,10 @@ type HTTPClientRecorder struct {
 type HTTPClientObserverOption func(*clientObserver)
 
 type clientObserver struct {
-	recorder  *HTTPClientRecorder
-	hostLabel string
-	pathLabel string
+	recorder      *HTTPClientRecorder
+	hostLabel     string
+	pathLabel     string
+	dynamicLabels bool
 }
 
 type HTTPRequestData struct {
@@ -48,8 +50,15 @@ func WithHTTPClientPathLabel(path string) HTTPClientObserverOption {
 	}
 }
 
+func WithDynamicHTTPClientLabels() HTTPClientObserverOption {
+	return func(observer *clientObserver) {
+		observer.dynamicLabels = true
+	}
+}
+
 func NewHTTPClientRecorder(set *Set, subsystem string) *HTTPClientRecorder {
 	m := &HTTPClientRecorder{
+		labels: newLabelBudget(set, subsystem),
 		requestsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: set.namespace,
 			Subsystem: subsystem,
@@ -145,11 +154,11 @@ func (o clientObserver) recordRoundTrip(req *http.Request, start time.Time, resp
 	if err != nil {
 		request.ErrorKind = httpRequestErrorKind(err)
 	}
-	o.recorder.recordCall(req.Context(), request, start, err)
+	o.recordCall(req.Context(), request, start, err)
 }
 
-func (m *HTTPClientRecorder) recordCall(ctx context.Context, request HTTPRequestData, start time.Time, err error) {
-	request.Duration = m.now().Sub(start)
+func (o clientObserver) recordCall(ctx context.Context, request HTTPRequestData, start time.Time, err error) {
+	request.Duration = o.now().Sub(start)
 	var errText string
 	if err != nil {
 		errText = truncate(log.ScrubLogString(err.Error()), 256)
@@ -163,12 +172,20 @@ func (m *HTTPClientRecorder) recordCall(ctx context.Context, request HTTPRequest
 		Duration:   request.Duration,
 		Error:      errText,
 	})
-	m.RecordRequest(request)
+	o.recorder.recordRequest(request, o.dynamicLabels)
 }
 
 func (m *HTTPClientRecorder) RecordRequest(request HTTPRequestData) {
+	m.recordRequest(request, false)
+}
+
+func (m *HTTPClientRecorder) recordRequest(request HTTPRequestData, dynamic bool) {
 	code, result, errorKind := httpRequestResult(request.StatusCode, request.ErrorKind)
-	labels := []string{request.Host, request.Path, request.Method, code, result, errorKind}
+	host, path := m.labels.value("host", request.Host), m.labels.value("path", request.Path)
+	if dynamic {
+		host, path = m.labels.dynamicPair(host, path)
+	}
+	labels := []string{host, path, request.Method, code, result, errorKind}
 	m.requestsTotal.WithLabelValues(labels...).Inc()
 	m.requestDuration.WithLabelValues(labels...).Observe(request.Duration.Seconds())
 }

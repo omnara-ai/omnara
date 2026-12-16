@@ -14,12 +14,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 )
 
 func (s strictOpenAPIServer) SocketMachineDaemonRuntime(
 	ctx context.Context,
 	request openapi.SocketMachineDaemonRuntimeRequestObject,
 ) (openapi.SocketMachineDaemonRuntimeResponseObject, error) {
+	apiRequestTimer(ctx).Attempt(metrics.DaemonWebSocket)
 	r, ok := openAPIHTTPRequest(ctx)
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "daemon websocket request is unavailable")
@@ -86,9 +88,12 @@ func (s *Server) socketMachineDaemonRuntime(
 	if err != nil {
 		return
 	}
+	timer := apiRequestTimer(r.Context())
+	timer.Open()
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 	connectionID := uuid.New()
 	if err := s.putDaemonRuntimePresence(r, orgID, machineID, runtimeID, tokenID, connectionID); err != nil {
+		timer.Finish(http.StatusSwitchingProtocols)
 		if errors.Is(err, notifications.ErrPresenceNotOwned) {
 			_ = conn.Close(websocket.StatusNormalClosure, "presence replaced")
 			return
@@ -96,35 +101,27 @@ func (s *Server) socketMachineDaemonRuntime(
 		_ = conn.Close(websocket.StatusInternalError, "presence unavailable")
 		return
 	}
-	daemonVersion, registered, err := s.store.Execution().RegisteredDaemonRuntimeVersion(
-		r.Context(),
-		executionstore.DaemonRuntimeAuthority{
-			OrgID: orgID, MachineID: machineID, DaemonRuntimeID: runtimeID, DaemonTokenID: tokenID,
-		},
-	)
-	if err != nil {
-		_ = s.deleteDaemonRuntimePresence(context.WithoutCancel(r.Context()), machineID, runtimeID, connectionID)
-		_ = conn.Close(websocket.StatusInternalError, "runtime registration unavailable")
-		return
+	authority := executionstore.DaemonRuntimeAuthority{
+		OrgID: orgID, MachineID: machineID, DaemonRuntimeID: runtimeID, DaemonTokenID: tokenID,
 	}
-	if !registered {
-		_ = s.deleteDaemonRuntimePresence(context.WithoutCancel(r.Context()), machineID, runtimeID, connectionID)
-		_ = conn.Close(websocket.StatusNormalClosure, "runtime ended")
-		return
+	daemonVersion, registered, err := s.store.Execution().RegisteredDaemonRuntimeVersion(r.Context(), authority)
+	var online bool
+	if err == nil && registered {
+		online, err = s.store.Execution().OnlineDaemonRuntimeExists(r.Context(), authority)
 	}
-	online, err := s.store.Execution().OnlineDaemonRuntimeExists(
-		r.Context(),
-		executionstore.DaemonRuntimeAuthority{
-			OrgID: orgID, MachineID: machineID, DaemonRuntimeID: runtimeID, DaemonTokenID: tokenID,
-		},
-	)
-	if err != nil {
+	if err != nil || !registered {
+		timer.Finish(http.StatusSwitchingProtocols)
 		_ = s.deleteDaemonRuntimePresence(context.WithoutCancel(r.Context()), machineID, runtimeID, connectionID)
-		_ = conn.Close(websocket.StatusInternalError, "runtime registration unavailable")
+		if err != nil {
+			_ = conn.Close(websocket.StatusInternalError, "runtime registration unavailable")
+		} else {
+			_ = conn.Close(websocket.StatusNormalClosure, "runtime ended")
+		}
 		return
 	}
 	wire := daemonprotocol.NewBackendSocket(conn, daemonVersion)
 	socket := newDaemonSocket(s, wire, connectionID, orgID, machineID, runtimeID, tokenID, !online)
+	socket.requestTimer = timer
 	socket.run(r.Context())
 }
 
@@ -197,6 +194,9 @@ func (s *Server) putDaemonRuntimePresenceRecords(
 		return err
 	}
 	if err := s.daemonHub.presence.PutRuntime(ctx, runtimeID, presence, ttl); err != nil {
+		if !errors.Is(err, notifications.ErrPresenceNotOwned) {
+			apiRequestTimer(ctx).Finish(http.StatusSwitchingProtocols)
+		}
 		_ = s.daemonHub.presence.DeleteIfOwned(context.WithoutCancel(ctx), machineID, presence.PresenceOwner)
 		return err
 	}

@@ -498,6 +498,7 @@ func (r Resolver) httpClientForProviderConfig(
 		base,
 		r.HTTPRecorder,
 		metrics.WithHTTPClientPathLabel(providerConfig.EndpointPath),
+		metrics.WithDynamicHTTPClientLabels(),
 	), nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -628,6 +629,7 @@ func (s strictOpenAPIServer) StreamEvents(
 	ctx context.Context,
 	request openapi.StreamEventsRequestObject,
 ) (openapi.StreamEventsResponseObject, error) {
+	apiRequestTimer(ctx).Attempt(metrics.AgentSSE)
 	scope, err := agentScopeFromContext(ctx)
 	if err != nil {
 		return nil, err
@@ -820,7 +822,12 @@ func (s *Server) streamAgentEvents(
 	if _, err := fmt.Fprint(w, ": ok\n\n"); err != nil {
 		return
 	}
-	flusher.Flush()
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		return
+	}
+	timer := apiRequestTimer(r.Context())
+	timer.Open()
+	defer timer.Finish(http.StatusOK)
 	completedModelCallContexts := map[string]struct{}{}
 	for {
 		select {

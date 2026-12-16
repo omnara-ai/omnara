@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"net"
+	"net/http"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -31,6 +33,7 @@ type daemonSocketWire interface {
 type daemonSocket struct {
 	server            *Server
 	wire              daemonSocketWire
+	requestTimer      *metrics.APIRequestTimer
 	connectionID      uuid.UUID
 	orgID             uuid.UUID
 	machineID         uuid.UUID
@@ -171,6 +174,7 @@ func (s *daemonSocket) enqueueThenClose(
 func (s *daemonSocket) close(code websocket.StatusCode, reason string) {
 	s.closeOnce.Do(func() {
 		s.closeCode = code
+		s.requestTimer.Finish(http.StatusSwitchingProtocols)
 		close(s.done)
 		if s.wire != nil {
 			_ = s.wire.Close(code, reason)
@@ -297,6 +301,9 @@ func (s *daemonSocket) readLoop(ctx context.Context, cancel context.CancelCauseF
 			msg, err := s.wire.Read(readCtx)
 			readCancel()
 			if err != nil {
+				if errors.Is(err, daemonprotocol.ErrInvalidMessage) {
+					s.close(websocket.StatusInvalidFramePayloadData, "failed to unmarshal JSON")
+				}
 				cancel(s.cancellationCause(err))
 				return
 			}

@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -36,6 +37,31 @@ func (s *Server) dispatchAPIRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	(*handler).ServeHTTP(w, r)
+}
+
+func observeMCPListen(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "subscriptions/listen" {
+			apiRequestTimer(ctx).Attempt(metrics.MCPSubscription)
+		}
+		return next(ctx, method, req)
+	}
+}
+
+func observeMCPAcknowledgement(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, req)
+		if err != nil || method != "notifications/subscriptions/acknowledged" {
+			return result, err
+		}
+		if ack, ok := req.GetParams().(*mcp.SubscriptionsAcknowledgedParams); ok {
+			n := ack.Notifications
+			if n.ToolsListChanged || n.PromptsListChanged || n.ResourcesListChanged || len(n.ResourceSubscriptions) > 0 {
+				apiRequestTimer(ctx).Open()
+			}
+		}
+		return result, nil
+	}
 }
 
 func (s *Server) apiDispatchMiddlewares(mux *http.ServeMux) []middleware {

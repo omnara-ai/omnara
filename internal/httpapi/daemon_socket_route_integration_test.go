@@ -384,7 +384,9 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 	keyWrapper := &daemonSocketRouteKeyWrapper{KeyWrapper: integrationKeyWrapper()}
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper),
 		storage.WithPostCommitPublisher(publisher))
-	server := mustNewServer(t, store, WithDaemonNotifications(testBus, presence, daemonSocketRouteReplicaID))
+	set := metrics.New()
+	server := mustNewServer(t, store, WithDaemonNotifications(testBus, presence, daemonSocketRouteReplicaID),
+		WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
@@ -485,10 +487,11 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 		defer resp.Body.Close()
 	}
 	require.NoError(t, err, "dial daemon socket")
-	defer conn.Close(websocket.StatusNormalClosure, "test done")
+	defer conn.CloseNow()
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
 	retryError := readSocketMessage(t, ctx, conn)
+	requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 1`)
 	require.Equal(t, daemonprotocol.MessageType("error"), retryError.Type, "retryable process error = %+v", retryError)
 	require.Contains(t, retryError.Error, "secret key unwrap unavailable", "retryable process error = %+v", retryError)
 	processOffer := readSocketMessage(t, ctx, conn)
@@ -566,6 +569,9 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 	require.NoError(t, err, "load action by tool call")
 	require.True(t, found, "updated action found")
 	require.Equal(t, executionstore.ProcessActionStateApplied, updated.State, "updated action found")
+	require.NoError(t, conn.Close(websocket.StatusNormalClosure, "test done"))
+	requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="daemon_websocket"} 1`)
+	requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 0`)
 }
 
 func TestDaemonSocketRouteReplacesStaleDifferentRuntimePresence(t *testing.T) {

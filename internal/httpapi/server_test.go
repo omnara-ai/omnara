@@ -151,10 +151,20 @@ func TestAppHandlerRootIsEmpty404WithCSP(t *testing.T) {
 	require.Contains(t, unknownRec.Body.String(), `"error":"not found"`, "unknown route response status")
 }
 
+func requireAPIRequestMetric(t *testing.T, set *metrics.Set, sample string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		w := httptest.NewRecorder()
+		set.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+		return strings.Contains(w.Body.String(), "omnara_api_"+sample+"\n")
+	}, 2*time.Second, 10*time.Millisecond, "missing sample %s", sample)
+}
+
 func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	t.Parallel()
 	set := metrics.New()
-	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
+	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)),
+		WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
 	handler := server.Handler()
 	metricsHandler := metrics.ServerHandler(set, nil)
 
@@ -163,6 +173,9 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	protectedRec := httptest.NewRecorder()
 	handler.ServeHTTP(protectedRec, protectedReq)
 	require.Equal(t, http.StatusUnauthorized, protectedRec.Code, "protected status")
+	mcpRec := httptest.NewRecorder()
+	handler.ServeHTTP(mcpRec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	require.Equal(t, http.StatusUnauthorized, mcpRec.Code)
 
 	metricsReq := httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil)
 	metricsRec := httptest.NewRecorder()
@@ -175,6 +188,9 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 		`code="401"`,
 		`route="/api/v1/orgs/{orgID}/projects"`,
 		`omnara_api_request_duration_seconds_bucket`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 1`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="mcp",status_class="4xx"} 1`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="mcp",status_class="2xx"} 0`,
 	} {
 		require.Contains(t, body, want, "metrics output missing %q:\n%s", want, body)
 	}
