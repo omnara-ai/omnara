@@ -778,10 +778,6 @@ func TestMachineUsageExplicitWriters(t *testing.T) {
 	tx, err := f.Store.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `
-DROP TRIGGER IF EXISTS machines_stamp_active_period ON machines;
-DROP TRIGGER IF EXISTS machines_queue_usage ON machines;`)
-	require.NoError(t, err)
 	var provisioning uuid.UUID
 	require.NoError(t, tx.QueryRow(ctx, `
 INSERT INTO machines(org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
