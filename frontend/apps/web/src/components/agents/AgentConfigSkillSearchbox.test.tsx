@@ -8,6 +8,8 @@ import { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { AgentConfigSkillSearchbox } from '@/components/agents/AgentConfigSkillSearchbox'
+import type { ResourceComboboxQuery } from '@/components/ui/resource-combobox-core'
+import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 
@@ -43,6 +45,17 @@ const skills = [
 
 const dom = setupTestRoot()
 
+function page(results: readonly Skill[]) {
+  return {
+    data: results.map((item) => ({
+      skill: item,
+      project_id: projectId,
+      availability: { source: 'direct' as const },
+    })),
+    next_cursor: null,
+  }
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
 })
@@ -51,37 +64,60 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function render(canCreate = true, expanded = true) {
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
+async function render({
+  canCreate = true,
+  expanded = true,
+  attachedQuery,
+  cachedSearch = false,
+}: {
+  canCreate?: boolean
+  expanded?: boolean
+  attachedQuery?: ResourceComboboxQuery
+  cachedSearch?: boolean
+} = {}) {
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
+  let finishSearch: (status?: number) => void = () => undefined
+  const searchStatus = new Promise<number>((resolve) => {
+    finishSearch = (status = 200) => {
+      resolve(status)
+    }
+  })
+  client.setConfig({
+    fetch: fakeApi([
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/skills`,
+        respond: async (request) => {
+          if (request.url.searchParams.get('name') !== '*sli*') {
+            return jsonResponse({ code: 'not_found', message: 'Not found' }, 404)
+          }
+          const status = await searchStatus
+          return status === 200
+            ? jsonResponse(page(skills.filter((item) => item.name === 'slides')))
+            : jsonResponse({ code: 'internal', message: 'Search failed' }, status)
+        },
+      },
+    ]).fetch,
+  })
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   const path = { orgID: orgId, projectID: projectId }
+  const searchKey = (name?: string) =>
+    listProjectAvailableSkillsInfiniteQueryKey({
+      path,
+      query: { name, sort: 'name', limit: 25 },
+      client,
+    })
   for (const [name, results] of [
     [undefined, skills],
-    ['*sli*', [skills[3]]],
     ['*zzz*', []],
+    ...(cachedSearch ? ([['*sli*', []]] as const) : []),
   ] as const) {
-    queryClient.setQueryData(
-      listProjectAvailableSkillsInfiniteQueryKey({
-        path,
-        query: { name, sort: 'name', limit: 25 },
-        client,
-      }),
-      {
-        pages: [
-          {
-            data: results.map((item) => ({
-              skill: item,
-              project_id: projectId,
-              availability: { source: 'direct' },
-            })),
-            next_cursor: null,
-          },
-        ],
-        pageParams: [{ path }],
-      },
-    )
+    queryClient.setQueryData(searchKey(name), { pages: [page(results)], pageParams: [{ path }] })
+  }
+  if (cachedSearch) {
+    await queryClient.invalidateQueries({ queryKey: searchKey('*sli*'), refetchType: 'none' })
   }
   const onToggle = vi.fn()
   const onCreateSkill = vi.fn()
@@ -94,6 +130,7 @@ async function render(canCreate = true, expanded = true) {
             projectId={projectId}
             selectedIds={new Set([attachedSkill.id])}
             attachedSkills={[attachedSkill]}
+            attachedQuery={attachedQuery}
             active
             expanded={expanded}
             onToggle={onToggle}
@@ -104,7 +141,7 @@ async function render(canCreate = true, expanded = true) {
     )
     await Promise.resolve()
   })
-  return { onToggle, onCreateSkill }
+  return { onToggle, onCreateSkill, finishSearch }
 }
 
 function input() {
@@ -132,6 +169,7 @@ async function pressEnter() {
 
 async function waitForResults() {
   await act(() => vi.advanceTimersByTimeAsync(300))
+  await act(() => vi.advanceTimersByTimeAsync(0))
 }
 
 async function type(value: string) {
@@ -143,9 +181,9 @@ async function type(value: string) {
   })
 }
 
-function click(option: Element | undefined) {
+function click(element: Element | undefined) {
   act(() => {
-    option?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    element?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
 }
 
@@ -156,51 +194,116 @@ it('opens focused with Create skill first and attached skills checked', async ()
   expect(checked()).toEqual([false, true, false, false, false])
 })
 
-it('says which attached skill a same-name skill replaces and passes it on toggle', async () => {
+it('says which attached skill a same-name skill replaces', async () => {
   const ctx = await render()
   expect(options()[1]?.textContent).not.toContain('Replaces')
   expect(options()[2]?.textContent).toContain('Replaces the attached project skill.')
   click(options()[2])
-  expect(ctx.onToggle).toHaveBeenCalledWith(skills[1], attachedSkill)
+  expect(ctx.onToggle).toHaveBeenCalledWith(skills[1])
 })
 
-it('waits for search results before Enter toggles the highlighted match', async () => {
-  const ctx = await render()
+it.each([true, false])(
+  'waits for search results before Enter toggles the highlighted match (canCreate: %s)',
+  async (canCreate) => {
+    const ctx = await render({ canCreate })
+    await type('sli')
+    expect(options()).toEqual([])
+    await waitForResults()
+    expect(options()).toEqual([])
+    await pressEnter()
+    expect(ctx.onToggle).not.toHaveBeenCalled()
+    expect(input()?.getAttribute('aria-expanded')).toBe('true')
+    ctx.finishSearch()
+    await waitForResults()
+    expect(optionNames()).toEqual(canCreate ? ['slides', 'Create skill'] : ['slides'])
+    expect(options()[0]?.hasAttribute('data-highlighted')).toBe(true)
+    await pressEnter()
+    expect(ctx.onToggle).toHaveBeenCalledWith(skills[3])
+    expect(ctx.onCreateSkill).not.toHaveBeenCalled()
+    expect(input()?.getAttribute('aria-expanded')).toBe('true')
+    expect(input()?.value).toBe('sli')
+  },
+)
+
+it('keeps Enter from acting on cached results until they refresh', async () => {
+  const ctx = await render({ cachedSearch: true })
   await type('sli')
-  expect(optionNames()).toEqual(['slides', 'Create skill'])
-  await pressEnter()
-  expect(ctx.onToggle).not.toHaveBeenCalled()
   await waitForResults()
+  expect(optionNames()).toEqual(['Create skill'])
+  await pressEnter()
+  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
+  ctx.finishSearch()
+  await waitForResults()
+  expect(optionNames()).toEqual(['slides', 'Create skill'])
   expect(options()[0]?.hasAttribute('data-highlighted')).toBe(true)
   await pressEnter()
-  expect(ctx.onToggle).toHaveBeenCalledWith(skills[3], undefined)
+  expect(ctx.onToggle).toHaveBeenCalledWith(skills[3])
   expect(ctx.onCreateSkill).not.toHaveBeenCalled()
-  expect(input()?.getAttribute('aria-expanded')).toBe('true')
-  expect(input()?.value).toBe('sli')
+})
+
+it('keeps Enter from acting on cached results when their refresh fails', async () => {
+  const ctx = await render({ cachedSearch: true })
+  await type('sli')
+  await waitForResults()
+  ctx.finishSearch(500)
+  await waitForResults()
+  expect(document.body.textContent).toContain('Could not load results.')
+  expect(optionNames()).toEqual(['Create skill'])
+  await pressEnter()
+  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
 })
 
 it('attaches and detaches skills on click without closing', async () => {
   const ctx = await render()
   click(options()[3])
   click(options()[1])
-  expect(ctx.onToggle.mock.calls).toEqual([
-    [skills[2], undefined],
-    [attachedSkill, undefined],
-  ])
+  expect(ctx.onToggle.mock.calls).toEqual([[skills[2]], [attachedSkill]])
   expect(input()?.getAttribute('aria-expanded')).toBe('true')
 })
 
 it('keeps Create skill first when nothing matches and opens the create flow', async () => {
   const ctx = await render()
   await type('zzz')
+  await waitForResults()
   expect(optionNames()).toEqual(['Create skill'])
   click(options()[0])
   expect(ctx.onCreateSkill).toHaveBeenCalledOnce()
   expect(ctx.onToggle).not.toHaveBeenCalled()
 })
 
+it('shows Retry instead of Create skill when a search fails', async () => {
+  const ctx = await render()
+  await type('err')
+  await waitForResults()
+  expect(document.body.textContent).toContain('Could not load results.')
+  expect(options()).toEqual([])
+  await pressEnter()
+  expect(ctx.onCreateSkill).not.toHaveBeenCalled()
+  expect(input()?.getAttribute('aria-expanded')).toBe('true')
+})
+
+it('waits for attached skills before offering picks', async () => {
+  const refetch = vi.fn()
+  await render({
+    attachedQuery: {
+      isPending: false,
+      isError: true,
+      isFetching: false,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      fetchNextPage: vi.fn(),
+      refetch,
+    },
+  })
+  expect(options()).toEqual([])
+  click(
+    [...document.querySelectorAll('button')].find((button) => button.textContent.includes('Retry')),
+  )
+  expect(refetch).toHaveBeenCalledOnce()
+})
+
 it('keeps Enter inside the search box when nothing is highlighted', async () => {
-  const ctx = await render(false)
+  const ctx = await render({ canCreate: false })
   await type('zzz')
   await waitForResults()
   expect(options()).toEqual([])
@@ -213,12 +316,12 @@ it('keeps Enter inside the search box when nothing is highlighted', async () => 
 })
 
 it('omits Create skill without create permission', async () => {
-  await render(false)
+  await render({ canCreate: false })
   expect(optionNames()).toEqual(['attached', 'attached', 'pdf-tools', 'slides'])
 })
 
 it('keeps the list closed until the search box has expanded', async () => {
-  await render(true, false)
+  await render({ expanded: false })
   expect(document.activeElement).toBe(input())
   expect(options()).toEqual([])
 })

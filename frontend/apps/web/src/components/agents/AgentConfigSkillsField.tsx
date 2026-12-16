@@ -110,22 +110,21 @@ export function AgentConfigSkillsField({
     onSelectedIdsChange(selectedIds.filter((selectedId) => selectedId !== id))
   }
 
-  const selectSkills = (skills: Skill[], replacedId?: string) => {
+  const selectSkills = (skills: Skill[]) => {
     setResolvedSkills((prev) => {
       const next = new Map(prev)
       for (const skill of skills) next.set(skill.id, skill)
       return next
     })
     const addedIdByName = new Map(skills.map((skill) => [skill.name, skill.id]))
-    const keptIds = selectedIds.filter((id) => {
-      const name = skillById(id)?.name
-      return id !== replacedId && (name === undefined || (addedIdByName.get(name) ?? id) === id)
-    })
-    const keptIdSet = new Set(keptIds)
-    const addedIds = [...addedIdByName.values()].filter((id) => !keptIdSet.has(id))
-    if (addedIds.length > 0 || keptIds.length < selectedIds.length) {
-      onSelectedIdsChange([...keptIds, ...addedIds])
-    }
+    const nextIds = new Set(
+      selectedIds.map((id) => {
+        const name = skillById(id)?.name
+        return (name === undefined ? undefined : addedIdByName.get(name)) ?? id
+      }),
+    )
+    for (const id of addedIdByName.values()) nextIds.add(id)
+    if ([...nextIds].join() !== selectedIds.join()) onSelectedIdsChange([...nextIds])
   }
 
   return (
@@ -149,9 +148,12 @@ export function AgentConfigSkillsField({
               expanded={searchExpanded}
               selectedIds={selectedSet}
               attachedSkills={selectedSkills}
-              onToggle={(skill, replaces) => {
+              attachedQuery={
+                unresolvedIds.length > 0 && !completeResolve.isComplete ? resolveQuery : undefined
+              }
+              onToggle={(skill) => {
                 if (selectedSet.has(skill.id)) removeSkill(skill.id)
-                else selectSkills([skill], replaces?.id)
+                else selectSkills([skill])
               }}
               onCreateSkill={
                 canCreateSkills

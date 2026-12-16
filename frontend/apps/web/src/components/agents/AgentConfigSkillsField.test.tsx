@@ -2,6 +2,7 @@
 
 import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient, type Skill } from '@omnara/sdk'
+import { listProjectAvailableSkillsInfiniteQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -10,14 +11,13 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, useState } from 'react'
-import { expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { AgentConfigSkillsField } from '@/components/agents/AgentConfigSkillsField'
 import { ActiveOrgContext } from '@/lib/active-org-context'
-import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
+import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
-import { waitForUI } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
 const projectId = fakeId('proj')
@@ -43,6 +43,29 @@ const slides = skill('slides', `skl_${'d'.repeat(26)}`, { kind: 'project', proje
 
 const dom = setupTestRoot()
 
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+function page(results: Skill[]) {
+  return {
+    data: results.map((item) => ({
+      skill: item,
+      project_id: projectId,
+      availability: { source: 'direct' as const },
+    })),
+    next_cursor: null,
+  }
+}
+
+async function settle() {
+  await act(() => vi.advanceTimersByTimeAsync(300))
+}
+
 function option(text: string) {
   return [...document.querySelectorAll('[role="option"]')].find((item) =>
     item.textContent.includes(text),
@@ -55,7 +78,10 @@ function click(element: Element | null | undefined) {
   })
 }
 
-async function openPicker({ resolveAttached = true } = {}) {
+async function openPicker(
+  attachedLoaded: Promise<void> = Promise.resolve(),
+  cachedSkills?: Skill[],
+) {
   const changes: string[][] = []
   function Field() {
     const [ids, setIds] = useState([projectPdf.id])
@@ -85,27 +111,28 @@ async function openPicker({ resolveAttached = true } = {}) {
     {
       method: 'GET',
       path: `/api/v1/orgs/${orgId}/projects/${projectId}/skills`,
-      respond: (request) => {
+      respond: async (request) => {
         const name = request.url.searchParams.get('name')
-        if (!resolveAttached && request.url.searchParams.get('limit') === '100') {
-          return neverResponds()
-        }
-        return jsonResponse({
-          data: [projectPdf, orgPdf, slides]
-            .filter((item) => name === null || item.name === name)
-            .map((item) => ({
-              skill: item,
-              project_id: projectId,
-              availability: { source: 'direct' },
-            })),
-          next_cursor: null,
-        })
+        if (request.url.searchParams.get('limit') === '100') await attachedLoaded
+        return jsonResponse(
+          page([projectPdf, orgPdf, slides].filter((item) => name === null || item.name === name)),
+        )
       },
     },
   ])
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  if (cachedSkills) {
+    const path = { orgID: orgId, projectID: projectId }
+    const queryKey = listProjectAvailableSkillsInfiniteQueryKey({
+      path,
+      query: { sort: 'name', limit: 100 },
+      client,
+    })
+    queryClient.setQueryData(queryKey, { pages: [page(cachedSkills)], pageParams: [{ path }] })
+    await queryClient.invalidateQueries({ queryKey, refetchType: 'none' })
+  }
   const router = createRouter({
     routeTree: createRootRoute({ component: Field }),
     history: createMemoryHistory(),
@@ -119,37 +146,49 @@ async function openPicker({ resolveAttached = true } = {}) {
       </OmnaraClientProvider>,
     )
   })
-  await waitForUI(() => {
-    expect(document.querySelector('button[aria-label="Add skill"]')).not.toBeNull()
-  })
+  await settle()
   click(document.querySelector('button[aria-label="Add skill"]'))
-  await waitForUI(() => {
-    expect(option('slides')).toBeDefined()
-  })
-  return changes
+  await settle()
+  return { changes, queryClient }
 }
 
-it('picks several skills, swaps a same-name skill, and detaches without closing', async () => {
-  const changes = await openPicker()
+it('picks several skills, swaps a same-name skill in place, and detaches without closing', async () => {
+  const { changes } = await openPicker()
 
   click(option('slides'))
   expect(changes.at(-1)).toEqual([projectPdf.id, slides.id])
 
   click(option('Replaces the attached project skill.'))
-  expect(changes.at(-1)).toEqual([slides.id, orgPdf.id])
+  expect(changes.at(-1)).toEqual([orgPdf.id, slides.id])
+
+  click(option('Replaces the attached organization skill.'))
+  expect(changes.at(-1)).toEqual([projectPdf.id, slides.id])
 
   click(option('slides'))
-  expect(changes).toHaveLength(3)
-  expect(changes.at(-1)).toEqual([orgPdf.id])
+  expect(changes).toHaveLength(4)
+  expect(changes.at(-1)).toEqual([projectPdf.id])
   expect(
     document.querySelector('input[aria-label="Search skills…"]')?.getAttribute('aria-expanded'),
   ).toBe('true')
 })
 
-it('swaps a same-name skill before the attached skills finish loading', async () => {
-  const changes = await openPicker({ resolveAttached: false })
-  expect(document.body.textContent).toContain('Loading skill…')
+it.each([
+  { label: 'uncached', cachedSkills: undefined },
+  { label: 'cached without the attached skill', cachedSkills: [orgPdf, slides] },
+])('waits for the attached skills before offering picks ($label)', async ({ cachedSkills }) => {
+  let loadAttached = (): void => undefined
+  const { changes, queryClient } = await openPicker(
+    new Promise((resolve) => {
+      loadAttached = resolve
+    }),
+    cachedSkills,
+  )
+  expect(queryClient.isFetching()).toBe(1)
+  expect(document.body.textContent).toContain('Searching…')
+  expect(option('slides')).toBeUndefined()
 
+  loadAttached()
+  await settle()
   click(option('Replaces the attached project skill.'))
   expect(changes).toEqual([[orgPdf.id]])
 })

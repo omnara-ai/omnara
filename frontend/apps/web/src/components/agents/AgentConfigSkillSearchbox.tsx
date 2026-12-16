@@ -7,10 +7,12 @@ import { Combobox, ComboboxInput } from '@/components/ui/combobox'
 import { ResourceComboboxContent } from '@/components/ui/resource-combobox-content'
 import {
   type ResourceComboboxConfig,
+  type ResourceComboboxQuery,
   useResourceComboboxRootProps,
 } from '@/components/ui/resource-combobox-core'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
+import { isImeComposing } from '@/lib/ime-composition'
 import { skillOwnerLabel } from '@/lib/skills'
 
 type SkillOption = { kind: 'create' } | { kind: 'skill'; skill: Skill; replaces?: Skill }
@@ -21,16 +23,9 @@ function optionKey(option: SkillOption) {
   return option.kind === 'create' ? 'create-skill' : option.skill.id
 }
 
-function matchesSearch(option: SkillOption, text: string) {
-  return (
-    option.kind === 'create' || option.skill.name.toLowerCase().includes(text.trim().toLowerCase())
-  )
-}
-
 function orderOptions(skills: SkillOption[], text: string, canCreate: boolean) {
   if (!canCreate) return skills
-  const searching = text.trim() !== ''
-  return searching && skills.some((option) => matchesSearch(option, text))
+  return text.trim() !== '' && skills.length > 0
     ? [...skills, CREATE_OPTION]
     : [CREATE_OPTION, ...skills]
 }
@@ -76,6 +71,7 @@ export function AgentConfigSkillSearchbox({
   expanded,
   selectedIds,
   attachedSkills,
+  attachedQuery,
   onToggle,
   onCreateSkill,
 }: {
@@ -85,7 +81,8 @@ export function AgentConfigSkillSearchbox({
   expanded: boolean
   selectedIds: ReadonlySet<string>
   attachedSkills: readonly Skill[]
-  onToggle: (skill: Skill, replaces?: Skill) => void
+  attachedQuery?: ResourceComboboxQuery
+  onToggle: (skill: Skill) => void
   onCreateSkill?: () => void
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -98,22 +95,22 @@ export function AgentConfigSkillSearchbox({
     pageSize: 25,
     enabled: active,
   })
-  const loaded = useInfiniteQueryItems(query).map(({ skill }) => skill)
-  const attachedByName = new Map(
-    [...attachedSkills, ...loaded.filter((skill) => selectedIds.has(skill.id))].map((skill) => [
-      skill.name,
-      skill,
-    ]),
-  )
-  const skills = loaded.map((skill): SkillOption => ({
+  const attachedByName = new Map(attachedSkills.map((skill) => [skill.name, skill]))
+  const skills = useInfiniteQueryItems(query).map(({ skill }): SkillOption => ({
     kind: 'skill',
     skill,
     replaces: selectedIds.has(skill.id) ? undefined : attachedByName.get(skill.name),
   }))
   const options = orderOptions(skills, search.search, onCreateSkill !== undefined)
-  const stale = search.debouncing || query.isPending
+  const pending = attachedQuery !== undefined || search.debouncing || query.isPending
+  const ready = !pending && !query.isLoadingError
   const value = skills.filter((option) => selectedIds.has(optionKey(option)))
-  const rootProps = useResourceComboboxRootProps(skillOptionConfig, search, options, undefined)
+  const rootProps = useResourceComboboxRootProps(
+    skillOptionConfig,
+    search,
+    ready ? options : [],
+    undefined,
+  )
 
   useEffect(() => {
     if (initiallyActive.current) inputRef.current?.focus()
@@ -122,7 +119,7 @@ export function AgentConfigSkillSearchbox({
   return (
     <Combobox
       {...rootProps}
-      filter={matchesSearch}
+      filter={null}
       multiple
       open={active && expanded && popupOpen}
       onOpenChange={(open, details) => {
@@ -138,7 +135,7 @@ export function AgentConfigSkillSearchbox({
         const toggled =
           next.find((option) => !selectedIds.has(optionKey(option))) ??
           value.find((option) => !nextKeys.has(optionKey(option)))
-        if (toggled?.kind === 'skill') onToggle(toggled.skill, toggled.replaces)
+        if (toggled?.kind === 'skill') onToggle(toggled.skill)
         else if (toggled) onCreateSkill?.()
       }}
     >
@@ -148,17 +145,17 @@ export function AgentConfigSkillSearchbox({
         className="h-9"
         aria-label={skillOptionConfig.placeholder}
         onKeyDown={(event) => {
-          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          if (event.key !== 'Enter' || isImeComposing(event.nativeEvent)) return
           event.preventDefault()
-          if (stale) event.preventBaseUIHandler()
+          if (!ready || query.isRefetching || query.isRefetchError) event.preventBaseUIHandler()
         }}
         placeholder={active && query.isPending ? 'Loading skills…' : skillOptionConfig.placeholder}
       />
       <ResourceComboboxContent
         config={skillOptionConfig}
-        pending={stale}
+        pending={pending}
         emptyMessage="No available skills found."
-        query={query}
+        query={attachedQuery ?? query}
       />
     </Combobox>
   )
