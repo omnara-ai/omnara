@@ -62,14 +62,22 @@ func readableAssistant(member dbsqlc.GetMemberAssistantRow) *MemberAssistant {
 	return &MemberAssistant{AgentID: *member.AssistantID, ProjectID: *member.AssistantProjectID}
 }
 
-func lockAssistantMember(ctx context.Context, q *dbsqlc.Queries, orgID, userID uuid.UUID) (*uuid.UUID, error) {
+func lockAssistantMemberships(ctx context.Context, q *dbsqlc.Queries, input CreateAssistantAgentInput) (bool, error) {
+	orgID, userID := input.OrgID, input.Principal.ID
 	if _, err := q.LockUserForKeyShare(ctx, dbsqlc.LockUserForKeyShareParams{ID: userID}); err != nil {
-		return nil, err
+		return false, err
 	}
 	if _, err := q.LockOrgForKeyShare(ctx, dbsqlc.LockOrgForKeyShareParams{ID: orgID}); err != nil {
-		return nil, err
+		return false, err
 	}
-	return q.LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: orgID, UserID: userID})
+	member, err := q.LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: orgID, UserID: userID})
+	if err != nil {
+		return false, err
+	}
+	err = q.LockAssistantProjectMembership(ctx, dbsqlc.LockAssistantProjectMembershipParams{
+		ProjectID: input.ProjectID, OrgMembershipID: member.ID,
+	})
+	return member.OmnaraAssistantAgentID != nil, err
 }
 
 func (s *Service) DismissMemberWelcome(
@@ -149,14 +157,14 @@ func (s *Service) ensureAssistantInUnit(
 ) (MemberAssistant, error) {
 	orgID, projectID, principal := input.OrgID, input.ProjectID, input.Principal
 	q := dbsqlc.New(unit.DB())
-	assigned, err := lockAssistantMember(ctx, q, orgID, principal.ID)
+	assigned, err := lockAssistantMemberships(ctx, q, input)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MemberAssistant{}, storeerr.ErrNotFound
 	}
 	if err != nil {
 		return MemberAssistant{}, err
 	}
-	if defaults != nil && assigned != nil {
+	if defaults != nil && assigned {
 		return MemberAssistant{}, nil
 	}
 	member, err := q.GetMemberAssistant(ctx, dbsqlc.GetMemberAssistantParams{

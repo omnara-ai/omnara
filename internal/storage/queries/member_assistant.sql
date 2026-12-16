@@ -22,9 +22,14 @@ UPDATE org_memberships SET welcome_pending = false
 WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)::uuid AND welcome_pending;
 
 -- name: LockMemberAssistant :one
-SELECT omnara_assistant_agent_id FROM org_memberships
+SELECT id, omnara_assistant_agent_id FROM org_memberships
 WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)::uuid
-FOR NO KEY UPDATE;
+FOR UPDATE;
+
+-- name: LockAssistantProjectMembership :exec
+SELECT org_membership_id FROM project_memberships
+WHERE project_id = sqlc.arg(project_id) AND org_membership_id = sqlc.arg(org_membership_id)
+FOR SHARE;
 
 -- name: SetMemberAssistant :exec
 UPDATE org_memberships SET omnara_assistant_agent_id = sqlc.arg(agent_id)::uuid

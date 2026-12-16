@@ -130,10 +130,26 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 	return items, nil
 }
 
+const lockAssistantProjectMembership = `-- name: LockAssistantProjectMembership :exec
+SELECT org_membership_id FROM project_memberships
+WHERE project_id = $1 AND org_membership_id = $2
+FOR SHARE
+`
+
+type LockAssistantProjectMembershipParams struct {
+	ProjectID       uuid.UUID
+	OrgMembershipID uuid.UUID
+}
+
+func (q *Queries) LockAssistantProjectMembership(ctx context.Context, arg LockAssistantProjectMembershipParams) error {
+	_, err := q.db.Exec(ctx, lockAssistantProjectMembership, arg.ProjectID, arg.OrgMembershipID)
+	return err
+}
+
 const lockMemberAssistant = `-- name: LockMemberAssistant :one
-SELECT omnara_assistant_agent_id FROM org_memberships
+SELECT id, omnara_assistant_agent_id FROM org_memberships
 WHERE org_id = $1 AND user_id = $2::uuid
-FOR NO KEY UPDATE
+FOR UPDATE
 `
 
 type LockMemberAssistantParams struct {
@@ -141,11 +157,16 @@ type LockMemberAssistantParams struct {
 	UserID uuid.UUID
 }
 
-func (q *Queries) LockMemberAssistant(ctx context.Context, arg LockMemberAssistantParams) (*uuid.UUID, error) {
+type LockMemberAssistantRow struct {
+	ID                     uuid.UUID
+	OmnaraAssistantAgentID *uuid.UUID
+}
+
+func (q *Queries) LockMemberAssistant(ctx context.Context, arg LockMemberAssistantParams) (LockMemberAssistantRow, error) {
 	row := q.db.QueryRow(ctx, lockMemberAssistant, arg.OrgID, arg.UserID)
-	var omnara_assistant_agent_id *uuid.UUID
-	err := row.Scan(&omnara_assistant_agent_id)
-	return omnara_assistant_agent_id, err
+	var i LockMemberAssistantRow
+	err := row.Scan(&i.ID, &i.OmnaraAssistantAgentID)
+	return i, err
 }
 
 const setMemberAssistant = `-- name: SetMemberAssistant :exec
