@@ -35,8 +35,6 @@ A machine is available to an agent only when its binding is attached, its projec
 
 Usage pages and the usage API count how long each pool machine was `active`, split into **asleep** (its `connection_state` was `asleep`) and **awake** (the rest of the time, connected or not). When an agent shares a machine with subagents, its time counts once, toward the agent that created it. BYO machines aren't counted.
 
-For machines that predate usage tracking, reports include only the history Omnara can recover. Sleep times reconstructed from past daemon connections are approximate.
-
 ## Who may use a machine
 
 Machines and pools are **org-level** resources; projects get access through explicit grants:
