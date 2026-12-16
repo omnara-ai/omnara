@@ -488,36 +488,6 @@ func (q *Queries) ReleaseScheduledExecutionInput(ctx context.Context, db DBTX, a
 	return i, err
 }
 
-const resolveExecutionInput = `-- name: ResolveExecutionInput :execrows
-UPDATE agent_inputs i SET state='resolved',admitted_event_id=$1,
- admitted_at=e.created_at,resolved_at=e.created_at,
- opening_input_ids=$2::uuid[],opening_event_sequence=$3::bigint
-FROM agent_events e WHERE i.agent_id=$4 AND i.id=$5 AND i.state='received'
- AND e.agent_id=i.agent_id AND e.id=$1 AND e.agent_input_id=i.id
-`
-
-type ResolveExecutionInputParams struct {
-	EventID         *uuid.UUID
-	OpeningIds      []uuid.UUID
-	OpeningSequence *int64
-	AgentID         uuid.UUID
-	ID              uuid.UUID
-}
-
-func (q *Queries) ResolveExecutionInput(ctx context.Context, db DBTX, arg ResolveExecutionInputParams) (int64, error) {
-	result, err := db.Exec(ctx, resolveExecutionInput,
-		arg.EventID,
-		arg.OpeningIds,
-		arg.OpeningSequence,
-		arg.AgentID,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const selectExecutionAdmission = `-- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (
  SELECT id,actor_id,integration_target_id,input_rank,queued_at FROM agent_inputs

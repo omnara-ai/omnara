@@ -2,7 +2,6 @@ package agentexecution
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -12,6 +11,10 @@ import (
 )
 
 type executionMutation struct {
+	orgID uuid.UUID
+	// selection is the agent's interaction selection as last read or
+	// written by the unit, or nil when unknown.
+	selection        *InteractionSelection
 	head             ExecutionHead
 	insertHead       bool
 	dirty            bool
@@ -35,7 +38,7 @@ func (h *Handle) executionMutation(ctx context.Context) (*executionMutation, err
 	if !base.HeadExists {
 		return nil, fmt.Errorf("load execution head: %w", pgx.ErrNoRows)
 	}
-	m := &executionMutation{head: executionHead(base)}
+	m := &executionMutation{head: executionHead(base), orgID: base.OrgID, selection: baseSelection(base)}
 	h.mutation = m
 	return m, nil
 }
@@ -60,9 +63,11 @@ func (m *executionMutation) publicationParams(route AgentRoute) executiondb.Publ
 	}
 }
 
-func (u *Unit) publishExecution(ctx context.Context) error {
+// queuePublication queues the head publication of every changed handle,
+// first reloading the facts of handles whose selection is stale.
+func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 	var handles []*Handle
-	loads := factsBatch{DBTX: u.DB()}
+	loads := newPipeline(u.DB())
 	var facts []*executionFacts
 	var reloaded []*Handle
 	for _, h := range u.orderedHandles() {
@@ -72,15 +77,13 @@ func (u *Unit) publishExecution(ctx context.Context) error {
 		handles = append(handles, h)
 		if h.mutation.loaded == nil && h.mutation.selectionChanged {
 			reloaded = append(reloaded, h)
-			facts = append(facts, loads.queue(ctx, h.route, h.mutation.head))
+			facts = append(facts, loads.queueFacts(ctx, h.route, h.mutation.head))
 		}
 	}
 	if len(handles) == 0 {
 		return nil
 	}
-	var failure error
-	q := executiondb.New()
-	if err := loads.read(ctx); err != nil {
+	if err := loads.send(ctx); err != nil {
 		return err
 	}
 	for i, h := range reloaded {
@@ -90,24 +93,17 @@ func (u *Unit) publishExecution(ctx context.Context) error {
 		}
 		h.mutation.head = snapshot.Head
 	}
-	writes := make([]executiondb.PublishExecutionParams, len(handles))
+	params := make([]executiondb.PublishExecutionParams, len(handles))
 	for i, h := range handles {
-		writes[i] = h.mutation.publicationParams(h.route)
+		params[i] = h.mutation.publicationParams(h.route)
 	}
-	published := q.PublishExecution(ctx, u.DB(), writes)
-	published.QueryRow(func(i int, agentID uuid.UUID, err error) {
-		if failure != nil {
-			return
-		}
-		if err != nil {
-			failure = err
-			return
-		}
+	queueRows(writes, executiondb.New().PublishExecution(ctx, writes, params), func(i int, agentID uuid.UUID) error {
 		if agentID != handles[i].route.AgentID {
-			failure = fmt.Errorf("%w: missing execution head", ErrInvalidState)
+			return fmt.Errorf("%w: missing execution head", ErrInvalidState)
 		}
+		return nil
 	})
-	return errors.Join(failure, published.Close())
+	return nil
 }
 
 func (u *Unit) abortOnCommandError(err *error) {
@@ -156,4 +152,19 @@ func (m *executionMutation) updated(snapshot ExecutionSnapshot) error {
 	m.dirty = true
 	m.loaded = &snapshot
 	return m.selectLoaded()
+}
+
+func baseSelection(base executiondb.LoadExecutionBaseRow) *InteractionSelection {
+	return &InteractionSelection{
+		ConfigID: base.CurrentConfigID, IntegrationTargetID: base.InteractionTargetID,
+		HandlerKey: base.InteractionHandlerKey, AutoSelect: base.InteractionAutoSelect,
+	}
+}
+
+// forgetSelection marks the agent's interaction selection unknown after the
+// unit writes it.
+func (h *Handle) forgetSelection() {
+	if h.mutation != nil {
+		h.mutation.selection = nil
+	}
 }

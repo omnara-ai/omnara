@@ -211,6 +211,7 @@ func (h *Handle) Archive(ctx context.Context, actorID uuid.UUID) (bool, error) {
 				ForceRuntime: true}); err != nil {
 			return false, err
 		}
+		h.fencedRuntimeID = uuid.Nil
 		n, err := executiondb.New().
 			ArchiveExecutionAgent(ctx, h.unit.DB(), executiondb.ArchiveExecutionAgentParams{ID: h.route.AgentID})
 		if err != nil {

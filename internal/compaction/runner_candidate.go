@@ -48,9 +48,23 @@ func (r Runner) loadClosedEventRange(
 	ctx context.Context,
 	plan Plan,
 ) ([]executionstore.CompactionSourceEventRecord, error) {
-	after := plan.EventSequenceStart - 1
-	out := make([]executionstore.CompactionSourceEventRecord, 0, plan.EventSequenceEnd-plan.EventSequenceStart+1)
-	for after < plan.EventSequenceEnd {
+	events, err := r.loadEventsThrough(ctx, plan, plan.EventSequenceStart-1, plan.EventSequenceEnd)
+	if err != nil {
+		return nil, err
+	}
+	return closedEventRange(plan.EventSequenceStart, plan.EventSequenceEnd, events)
+}
+
+// loadEventsThrough loads the compaction source events after afterSequence
+// through endSequence.
+func (r Runner) loadEventsThrough(
+	ctx context.Context,
+	plan Plan,
+	afterSequence, endSequence int64,
+) ([]executionstore.CompactionSourceEventRecord, error) {
+	after := afterSequence
+	out := make([]executionstore.CompactionSourceEventRecord, 0, max(endSequence-afterSequence, 0))
+	for after < endSequence {
 		page, err := r.Store.ListCompactionSourceEvents(ctx, plan.ProjectID, plan.AgentID, after, 500)
 		if err != nil {
 			return nil, err
@@ -59,8 +73,8 @@ func (r Runner) loadClosedEventRange(
 			break
 		}
 		for _, event := range page {
-			if event.Sequence > plan.EventSequenceEnd {
-				after = plan.EventSequenceEnd
+			if event.Sequence > endSequence {
+				after = endSequence
 				break
 			}
 			out = append(out, event)
@@ -70,12 +84,29 @@ func (r Runner) loadClosedEventRange(
 			break
 		}
 	}
-	want := plan.EventSequenceEnd - plan.EventSequenceStart + 1
+	return out, nil
+}
+
+// closedEventRange returns the events in start..end from parts, which must
+// hold every sequence in that range exactly once.
+func closedEventRange(
+	start, end int64,
+	parts ...[]executionstore.CompactionSourceEventRecord,
+) ([]executionstore.CompactionSourceEventRecord, error) {
+	out := make([]executionstore.CompactionSourceEventRecord, 0, end-start+1)
+	for _, part := range parts {
+		for _, event := range part {
+			if event.Sequence >= start && event.Sequence <= end {
+				out = append(out, event)
+			}
+		}
+	}
+	want := end - start + 1
 	if int64(len(out)) != want {
-		return nil, fmt.Errorf("compaction source range %d..%d is not closed", plan.EventSequenceStart, plan.EventSequenceEnd)
+		return nil, fmt.Errorf("compaction source range %d..%d is not closed", start, end)
 	}
 	for index, event := range out {
-		wantSequence := plan.EventSequenceStart + int64(index)
+		wantSequence := start + int64(index)
 		if event.Sequence != wantSequence {
 			return nil, fmt.Errorf("compaction source range missing event sequence %d", wantSequence)
 		}
@@ -86,7 +117,13 @@ func (r Runner) loadClosedEventRange(
 func (r Runner) openingEventsRequireVerbatimRetention(
 	ctx context.Context,
 	input RunInput,
+	prefetched *PrefetchedContext,
 ) (bool, error) {
+	if prefetched != nil && input.OpeningEventSequence >= prefetched.EventSequenceStart-1 {
+		// The prefetched events cover every event after the opening sequence
+		// through the frontier.
+		return OpeningEventsRequireVerbatimRetention(prefetched.SourceEvents, input.OpeningEventSequence), nil
+	}
 	after := input.OpeningEventSequence
 	for after < input.Plan.InputEventSequence {
 		page, err := r.Store.ListCompactionSourceEvents(
@@ -252,7 +289,7 @@ func compactionRequestBundle(
 }
 
 func (r Runner) nextSmallerSourceEnd(ctx context.Context, plan Plan) (int64, error) {
-	window, err := r.loadCompactionBoundaryWindow(ctx, plan)
+	window, err := r.loadCompactionBoundaryWindow(ctx, plan, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -313,30 +350,56 @@ type compactionBoundaryWindow struct {
 func (r Runner) loadCompactionBoundaryWindow(
 	ctx context.Context,
 	plan Plan,
+	prefetched *PrefetchedContext,
 ) (compactionBoundaryWindow, error) {
-	sourceEvents, err := r.loadClosedEventRange(ctx, plan)
+	var sourceEvents []executionstore.CompactionSourceEventRecord
+	var err error
+	if prefetched != nil {
+		sourceEvents, err = closedEventRange(plan.EventSequenceStart, plan.EventSequenceEnd, prefetched.SourceEvents)
+	} else {
+		sourceEvents, err = r.loadClosedEventRange(ctx, plan)
+	}
 	if err != nil {
 		return compactionBoundaryWindow{}, err
 	}
 	witnessEvents := sourceEvents
 	if plan.EventSequenceEnd < plan.InputEventSequence &&
 		compactionSourceNeedsLaterModelWitness(sourceEvents) {
-		witnessPlan := plan
-		witnessPlan.EventSequenceEnd = plan.InputEventSequence
-		witnessEvents, err = r.loadClosedEventRange(ctx, witnessPlan)
+		if prefetched != nil {
+			witnessEvents, err = closedEventRange(
+				plan.EventSequenceStart, plan.InputEventSequence, prefetched.SourceEvents,
+			)
+		} else {
+			// The source range is already loaded; only the later witness
+			// events remain.
+			var tail []executionstore.CompactionSourceEventRecord
+			tail, err = r.loadEventsThrough(ctx, plan, plan.EventSequenceEnd, plan.InputEventSequence)
+			if err == nil {
+				witnessEvents, err = closedEventRange(
+					plan.EventSequenceStart, plan.InputEventSequence, sourceEvents, tail,
+				)
+			}
+		}
 		if err != nil {
 			return compactionBoundaryWindow{}, err
 		}
 	}
-	atomicGroups, err := r.Store.ListCompactionAtomicGroups(
-		ctx,
-		plan.ProjectID,
-		plan.AgentID,
-		plan.EventSequenceStart-1,
-		plan.EventSequenceEnd,
-	)
-	if err != nil {
-		return compactionBoundaryWindow{}, err
+	var atomicGroups []executionstore.CompactionAtomicGroupRecord
+	if prefetched != nil && plan.EventSequenceEnd == plan.InputEventSequence {
+		// The planner loaded the groups through the frontier, which is this
+		// plan's source end.
+		atomicGroups = prefetched.AtomicGroups
+	} else {
+		atomicGroups, err = r.Store.ListCompactionAtomicGroups(
+			ctx,
+			plan.ProjectID,
+			plan.AgentID,
+			plan.EventSequenceStart-1,
+			plan.EventSequenceEnd,
+		)
+		if err != nil {
+			return compactionBoundaryWindow{}, err
+		}
 	}
 	return compactionBoundaryWindow{
 		sourceEvents:  sourceEvents,

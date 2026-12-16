@@ -230,6 +230,26 @@ func loadSkillCatalog(
 		return nil, nil
 	}
 	records := make([]skillstore.SkillRecord, 0, len(contract.Skills))
+	if batch, ok := store.(skillBatchStore); ok {
+		ids := make([]uuid.UUID, 0, len(contract.Skills))
+		for _, skill := range contract.Skills {
+			ids = append(ids, skill.ID)
+		}
+		found, err := batch.ListSkillsForDispatch(ctx, projectID, ids)
+		if err != nil {
+			return nil, fmt.Errorf("resolve skills for catalog: %w", err)
+		}
+		byID := make(map[uuid.UUID]skillstore.SkillRecord, len(found))
+		for _, record := range found {
+			byID[record.ID] = record
+		}
+		for _, skill := range contract.Skills {
+			if record, ok := byID[skill.ID]; ok {
+				records = append(records, record)
+			}
+		}
+		return records, nil
+	}
 	for _, skill := range contract.Skills {
 		record, err := store.GetSkillForDispatch(ctx, projectID, skill.ID)
 		if storeerr.IsNotFound(err) {

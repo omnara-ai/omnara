@@ -82,16 +82,13 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 		if err != nil {
 			return ActivatedConfig{}, err
 		}
-		n, err := q.ResolveExecutionInput(ctx, h.unit.DB(), executiondb.ResolveExecutionInputParams{
-			AgentID: h.route.AgentID, ID: row.ID, EventID: &event.ID,
-			OpeningIds: opening.InputIDs, OpeningSequence: optionalSequence(opening.EventSequence)})
-		if err != nil {
+		resolve := newPipeline(h.unit.DB())
+		h.queueResolveInput(ctx, resolve, row.ID, event.ID, opening)
+		if err = resolve.send(ctx); err != nil {
 			return ActivatedConfig{}, err
 		}
-		if n != 1 {
-			return ActivatedConfig{}, storeerr.ErrStateTransitionConflict
-		}
-		n, err = q.ActivateExecutionConfig(ctx, h.unit.DB(), executiondb.ActivateExecutionConfigParams{
+		h.forgetSelection()
+		n, err := q.ActivateExecutionConfig(ctx, h.unit.DB(), executiondb.ActivateExecutionConfigParams{
 			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ConfigID: input.ConfigID,
 			AssistantDefinitionVersion: optionalDefinitionVersion(input.AssistantDefinitionVersion)})
 		if err != nil {
@@ -101,11 +98,9 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 			return ActivatedConfig{}, storeerr.ErrStateTransitionConflict
 		}
 		if newTurn {
-			if err = q.OpenExecutionTurn(ctx,
-				h.unit.DB(),
-				executiondb.OpenExecutionTurnParams{AgentID: h.route.AgentID,
-					ID:      turn,
-					EventID: event.ID}); err != nil {
+			open := newPipeline(h.unit.DB())
+			h.queueOpenTurn(ctx, open, turn, event.ID)
+			if err = open.send(ctx); err != nil {
 				return ActivatedConfig{}, err
 			}
 			h.exportReplacedTurn(m)

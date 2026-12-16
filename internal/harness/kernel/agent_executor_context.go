@@ -103,6 +103,13 @@ func (e AgentExecutor) executeModelStep(
 		}
 		return modelStep{State: state, Context: claim.Context}, nil
 	}
+	e.step = newModelStepScope(builder, claim.Context)
+	builder = e.step.builder
+	if input.Kind == executionstore.ModelWorkResume {
+		// Resumed calls capture the config at the claimed watermark, exactly
+		// as compaction planning and the compaction run would.
+		e.step.snapshot = &snapshot
+	}
 	contract, err := agentconfig.RuntimeContractFromCompiled(
 		snapshot.AgentConfig.CompiledDefinition,
 		snapshot.AgentConfig.EffectiveDefinitionHash,
@@ -233,6 +240,7 @@ func (e AgentExecutor) executeModelStep(
 			},
 		)
 	}
+	e.step.policy = &policy
 	if claim.Context.AttemptNumber > 1 {
 		noProgressFailures, countErr := e.Store.Execution().CountModelCallRetriesWithErrorCode(
 			ctx, input.ProjectID, input.AgentID, claim.Context.ID, modelretry.OutputNoProgressErrorCode,

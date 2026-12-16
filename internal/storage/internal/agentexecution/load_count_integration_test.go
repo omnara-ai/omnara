@@ -36,13 +36,15 @@ func ReloadExecution(ctx context.Context, h *Handle) (ExecutionSnapshot, error) 
 	return loadExecution(ctx, h.unit.DB(), route, head)
 }
 
-func CountExecutionTransition(ctx context.Context, u *Unit, run func()) (int, int, error) {
+// CountExecutionTransition runs a transition and commits it, returning its
+// statements, round trips, and fact loads.
+func CountExecutionTransition(ctx context.Context, u *Unit, run func()) (int, int, int, error) {
 	tx := &integrationdb.CountingTx{Tx: u.tx}
 	u.tx = tx
 	defer func() { u.tx = tx.Tx }()
 	run()
 	err := u.Commit(ctx, "count transition")
-	return tx.Statements, tx.FactLoads, err
+	return tx.Statements, tx.Batches + tx.Queries, tx.FactLoads, err
 }
 
 func TraceExecutionCommand(u *Unit, run func() error) ([]integrationdb.Statement, error) {

@@ -99,6 +99,17 @@ type SkillStore interface {
 	) (skillstore.SkillRecord, error)
 }
 
+// skillBatchStore is implemented by skill stores that can resolve a whole skill
+// catalog in one read. Results omit skills GetSkillForDispatch reports as not
+// found; order is not significant.
+type skillBatchStore interface {
+	ListSkillsForDispatch(
+		ctx context.Context,
+		projectID uuid.UUID,
+		ids []uuid.UUID,
+	) ([]skillstore.SkillRecord, error)
+}
+
 type TranscriptWindowInput struct {
 	ProjectID     uuid.UUID
 	AgentID       uuid.UUID

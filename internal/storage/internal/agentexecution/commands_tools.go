@@ -343,28 +343,24 @@ func (h *Handle) completeTool(
 	if err != nil {
 		return CompletedTool{}, err
 	}
-	if err = h.writeContent(ctx, "tool_call_result", id, content); err != nil {
+	writes := newPipeline(h.unit.DB())
+	if err = h.queueContent(ctx, writes, "tool_call_result", id, content); err != nil {
 		return CompletedTool{}, err
 	}
-	event, err := q.AppendExecutionEvent(ctx, h.unit.DB(), executiondb.AppendExecutionEventParams{
-		ID:             uuid.New(),
+	admitted := ExecutionEvent{ID: uuid.New(), TurnID: row.TurnID}
+	event := queueRow(writes, q.AppendExecutionEvent(ctx, writes, []executiondb.AppendExecutionEventParams{{
+		ID:             admitted.ID,
 		ProjectID:      h.route.ProjectID,
 		AgentID:        h.route.AgentID,
 		TurnID:         &row.TurnID,
 		Kind:           "tool_result",
 		ResultID:       &id,
-		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String())})
-	if err != nil {
+		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String())}}))
+	h.queueAdvanceTurn(ctx, writes, admitted, false)
+	if err = writes.send(ctx); err != nil {
 		return CompletedTool{}, err
 	}
-	admitted := ExecutionEvent{
-		ID:            event.ID,
-		TurnID:        row.TurnID,
-		EventBoundary: EventBoundary{Sequence: event.Sequence, Time: event.CreatedAt},
-	}
-	if err = h.advanceTurn(ctx, admitted, false); err != nil {
-		return CompletedTool{}, err
-	}
+	admitted.EventBoundary = EventBoundary{Sequence: event.Sequence, Time: event.CreatedAt}
 	closed, err := q.CloseExecutionToolInteractions(
 		ctx,
 		h.unit.DB(),

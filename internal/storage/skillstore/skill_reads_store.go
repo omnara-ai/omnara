@@ -91,6 +91,36 @@ func (s *Store) GetSkillForDispatch(
 	return skillRecordFromSQLC(dbsqlc.GetSkillByIDRow(row)), nil
 }
 
+// ListSkillsForDispatch resolves many skills with GetSkillForDispatch's
+// availability rules in one query. Skills that GetSkillForDispatch would report
+// as not found are omitted; the result is ordered by skill id.
+func (s *Store) ListSkillsForDispatch(
+	ctx context.Context,
+	projectID uuid.UUID,
+	ids []uuid.UUID,
+) ([]SkillRecord, error) {
+	if projectID == uuid.Nil {
+		return nil, errors.New("project id is required")
+	}
+	for _, id := range ids {
+		if id == uuid.Nil {
+			return nil, errors.New("skill id is required")
+		}
+	}
+	if len(ids) == 0 {
+		return []SkillRecord{}, nil
+	}
+	rows, err := s.q.ListSkillsForDispatch(ctx, dbsqlc.ListSkillsForDispatchParams{ProjectID: projectID, Ids: ids})
+	if err != nil {
+		return nil, fmt.Errorf("list skills for dispatch: %w", err)
+	}
+	out := make([]SkillRecord, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, skillRecordFromSQLC(dbsqlc.GetSkillByIDRow(row)))
+	}
+	return out, nil
+}
+
 func (s *Store) LoadSkillArchive(
 	ctx context.Context,
 	publicSkillID, publicRevisionID string,

@@ -41,11 +41,25 @@ type AdmittedContent struct {
 	ID                  uuid.UUID
 	IntegrationTargetID uuid.UUID
 	Event               ExecutionEvent
+	// Input is the input as resolved by its admission.
+	Input dbsqlc.GetAgentInputRow
+}
+
+// InteractionSelection is an agent's interaction selection.
+type InteractionSelection struct {
+	ConfigID            uuid.UUID
+	IntegrationTargetID *uuid.UUID
+	HandlerKey          string
+	AutoSelect          bool
 }
 
 type InputAdmission struct {
-	TurnID uuid.UUID
-	Inputs []AdmittedContent
+	TurnID       uuid.UUID
+	TurnSequence int64
+	Inputs       []AdmittedContent
+	// Selection is the agent's interaction selection when the inputs were
+	// admitted, or nil when the unit does not know it.
+	Selection *InteractionSelection
 }
 
 func (h *Handle) ReceiveContent(
@@ -188,10 +202,14 @@ func (h *Handle) ReleaseScheduledContent(ctx context.Context, id uuid.UUID) (boo
 	})
 }
 
+// admitInputs admits the selected inputs into a new turn. The writes are sent
+// in one round trip together with whatever also queues, which runs only when
+// there are inputs to admit.
 func (h *Handle) admitInputs(
 	ctx context.Context,
 	m *executionMutation,
 	kind AdmissionKind,
+	also func(*pipeline),
 ) (InputAdmission, error) {
 	q := executiondb.New()
 	mode := "steering"
@@ -206,60 +224,67 @@ func (h *Handle) admitInputs(
 	if err != nil {
 		return InputAdmission{}, err
 	}
-	result := InputAdmission{TurnID: uuid.New()}
-	for _, row := range rows {
-		event, err := h.appendEvent(ctx, result.TurnID, "agent_input", row.ID, uuid.Nil, uuid.Nil, true)
-		if err != nil {
-			return InputAdmission{}, err
-		}
-		n, err := q.ResolveExecutionInput(ctx, h.unit.DB(), executiondb.ResolveExecutionInputParams{
-			AgentID: h.route.AgentID, ID: row.ID, EventID: &event.ID})
-		if err != nil {
-			return InputAdmission{}, err
-		}
-		if n != 1 {
-			return InputAdmission{}, storeerr.ErrStateTransitionConflict
-		}
-		result.Inputs = append(
-			result.Inputs,
-			AdmittedContent{
-				ID:                  row.ID,
-				ActorID:             storeutil.ValueOrZero(row.ActorID),
-				IntegrationTargetID: storeutil.ValueOrZero(row.IntegrationTargetID),
-				Event:               event,
-			},
-		)
-	}
-	if len(result.Inputs) == 0 {
+	if len(rows) == 0 {
 		return InputAdmission{}, nil
 	}
-	last := result.Inputs[len(result.Inputs)-1].Event
-	if err := q.OpenExecutionTurn(ctx, h.unit.DB(), executiondb.OpenExecutionTurnParams{
-		AgentID: h.route.AgentID, ID: result.TurnID, EventID: last.ID}); err != nil {
+	result := InputAdmission{TurnID: uuid.New()}
+	if m.selection != nil {
+		selection := *m.selection
+		result.Selection = &selection
+	}
+	writes := newPipeline(h.unit.DB())
+	events := make([]*ExecutionEvent, len(rows))
+	resolved := make([]*executiondb.ResolveExecutionInputRow, len(rows))
+	for i, row := range rows {
+		events[i] = h.queueEvent(ctx, writes, result.TurnID, "agent_input", row.ID, uuid.Nil, uuid.Nil, true)
+		resolved[i] = h.queueResolveInput(ctx, writes, row.ID, events[i].ID, Opening{})
+	}
+	sequence := h.queueOpenTurn(ctx, writes, result.TurnID, events[len(events)-1].ID)
+	if also != nil {
+		also(writes)
+	}
+	if err := writes.send(ctx); err != nil {
 		return InputAdmission{}, err
 	}
+	result.TurnSequence = *sequence
+	for i, row := range rows {
+		result.Inputs = append(result.Inputs, AdmittedContent{
+			ID:                  row.ID,
+			ActorID:             storeutil.ValueOrZero(row.ActorID),
+			IntegrationTargetID: storeutil.ValueOrZero(row.IntegrationTargetID),
+			Event:               *events[i],
+			Input:               dbsqlc.GetAgentInputRow(*resolved[i]),
+		})
+	}
+	first, last := result.Inputs[0].Event, result.Inputs[len(result.Inputs)-1].Event
 	loaded := m.loaded
 	h.exportReplacedTurn(m)
 	m.openTurn(result.TurnID)
 	if loaded == nil {
 		return result, nil
 	}
-	opening, err := q.CaptureExecutionOpening(ctx, h.unit.DB(), executiondb.CaptureExecutionOpeningParams{
-		AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, TurnID: result.TurnID,
-		Watermark: last.Sequence, StopSequence: m.head.StopSequence,
-	})
-	if err != nil {
-		return InputAdmission{}, err
-	}
-	if len(opening) == 0 {
-		return InputAdmission{}, ErrInvalidState
-	}
-	first := result.Inputs[0].Event
 	turn := &Turn{ID: result.TurnID, FirstOpeningSequence: first.Sequence, LastOpeningSequence: last.Sequence,
 		FirstContentSequence: first.Sequence, LatestSemantic: last.EventBoundary,
-		InitialOpening: Opening{EventSequence: opening[0].Sequence}, InitialReadyAt: opening[0].CreatedAt}
-	for _, row := range opening {
-		turn.InitialOpening.InputIDs = append(turn.InitialOpening.InputIDs, row.ID)
+		InitialOpening: Opening{EventSequence: first.Sequence}, InitialReadyAt: first.Time}
+	if priorOpeningsAnswered(loaded.View) {
+		for _, input := range result.Inputs {
+			turn.InitialOpening.InputIDs = append(turn.InitialOpening.InputIDs, input.ID)
+		}
+	} else {
+		opening, err := q.CaptureExecutionOpening(ctx, h.unit.DB(), executiondb.CaptureExecutionOpeningParams{
+			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, TurnID: result.TurnID,
+			Watermark: last.Sequence, StopSequence: m.head.StopSequence,
+		})
+		if err != nil {
+			return InputAdmission{}, err
+		}
+		if len(opening) == 0 {
+			return InputAdmission{}, ErrInvalidState
+		}
+		turn.InitialOpening.EventSequence, turn.InitialReadyAt = opening[0].Sequence, opening[0].CreatedAt
+		for _, row := range opening {
+			turn.InitialOpening.InputIDs = append(turn.InitialOpening.InputIDs, row.ID)
+		}
 	}
 	loaded.View = ExecutionView{AgentID: h.route.AgentID, State: loaded.View.State, Turn: turn}
 	loaded.View.Inputs = InputAvailability{
@@ -270,4 +295,27 @@ func (h *Handle) admitInputs(
 		return InputAdmission{}, err
 	}
 	return result, nil
+}
+
+// priorOpeningsAnswered reports whether every opening input admitted before
+// a new admission is already answered by a model output or cut off by a
+// stop. The newly admitted inputs then open the new turn on their own, which
+// is what CaptureExecutionOpening would find. Every opening event of earlier
+// turns precedes the current turn's openings.
+func priorOpeningsAnswered(view ExecutionView) bool {
+	turn := view.Turn
+	if turn == nil {
+		return true
+	}
+	if turn.LastOpeningSequence <= 0 {
+		return false
+	}
+	if view.StopSequence > turn.LastOpeningSequence {
+		return true
+	}
+	// A succeeded or terminally failed normal call always published a model
+	// output after its input watermark.
+	c := view.NormalContext
+	return c != nil && (c.State == ContextSucceeded || c.State == ContextFailed && c.Recovery == RecoveryNone) &&
+		c.InputEventSequence >= turn.LastOpeningSequence
 }

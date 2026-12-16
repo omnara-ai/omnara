@@ -124,6 +124,7 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 	}
 	_, err = store.Skills().GetSkillForDispatch(ctx, testProjectID, orgSkill.ID)
 	require.True(t, storeerr.IsNotFound(err), "dispatch ungranted organization skill error = %v, want not found", err)
+	requireBatchDispatchMatchesSingle(t, ctx, store, orgSkill.ID, projectSkill.ID, userSkill.ID, orgSkill.ID)
 	_, err = store.Skills().CreateSkillGrant(ctx, skillstore.CreateSkillGrantInput{
 		OrgID: testOrgID, SkillID: orgSkill.ID, TargetProjectID: testID("missing-skill-grant-project"),
 		Actor: userPrincipal(admin.ID),
@@ -188,6 +189,7 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 		userSkill.ID); err != nil || dispatched.ID != userSkill.ID {
 		t.Fatalf("dispatch granted user skill = %+v, err=%v", dispatched, err)
 	}
+	requireBatchDispatchMatchesSingle(t, ctx, store, orgSkill.ID, projectSkill.ID, userSkill.ID, testID("missing-skill"))
 	grantPage, err := store.Skills().ListSkillGrants(ctx, skillstore.ListSkillGrantsInput{
 		OrgID: testOrgID, SkillID: userSkill.ID, Actor: userPrincipal(developer.ID), Limit: 10,
 	})
@@ -265,6 +267,81 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 	}
 	_, err = store.Skills().GetSkillForDispatch(ctx, testProjectID, userSkill.ID)
 	require.True(t, storeerr.IsNotFound(err), "dispatch revoked user skill error = %v, want not found", err)
+	requireBatchDispatchMatchesSingle(t, ctx, store, orgSkill.ID, projectSkill.ID, userSkill.ID)
+}
+
+func TestListSkillsForDispatchMatchesSingleDispatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	store := newIntegrationStore(pool)
+
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err, "begin skill seed")
+	defer func() { _ = tx.Rollback(ctx) }()
+	insertSkill := func(name, ownerKind string, ownerProjectID *uuid.UUID, revisions ...string) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, tx.QueryRow(ctx, `
+INSERT INTO skills(org_id, owner_kind, owner_project_id, name, created_at)
+VALUES ($1, $2, $3, $4, now()) RETURNING id`, testOrgID, ownerKind, ownerProjectID, name).Scan(&id),
+			"insert skill %s", name)
+		for index, description := range revisions {
+			_, err := tx.Exec(ctx, `
+INSERT INTO skill_revisions(skill_id, revision, description, skill_md, archive_digest, created_at)
+VALUES ($1, $2, $3, '# skill', 'sha256:test', now())`, id, index+1, description)
+			require.NoError(t, err, "insert skill revision %s/%d", name, index+1)
+		}
+		return id
+	}
+	projectID := testProjectID
+	projectSkill := insertSkill("dispatch-project-skill", "project", &projectID, "project v1", "project v2")
+	grantedSkill := insertSkill("dispatch-granted-skill", "org", nil, "granted v1")
+	ungrantedSkill := insertSkill("dispatch-ungranted-skill", "org", nil, "ungranted v1")
+	_, err = tx.Exec(ctx, `
+INSERT INTO skill_grants(org_id, skill_id, target_project_id, created_at) VALUES ($1, $2, $3, now())`,
+		testOrgID, grantedSkill, testProjectID)
+	require.NoError(t, err, "grant skill")
+	require.NoError(t, tx.Commit(ctx), "commit skill seed")
+
+	requireBatchDispatchMatchesSingle(t, ctx, store,
+		ungrantedSkill, grantedSkill, testID("missing-dispatch-skill"), projectSkill, grantedSkill)
+	records, err := store.Skills().ListSkillsForDispatch(ctx, testProjectID, []uuid.UUID{projectSkill})
+	require.NoError(t, err, "batch dispatch project skill")
+	require.Len(t, records, 1, "batch dispatch project skill")
+	require.Equal(t, "project v2", records[0].Description, "batch dispatch resolves the latest revision")
+
+	empty, err := store.Skills().ListSkillsForDispatch(ctx, testProjectID, nil)
+	require.NoError(t, err, "batch dispatch no skills")
+	require.Empty(t, empty, "batch dispatch no skills")
+	_, err = store.Skills().ListSkillsForDispatch(ctx, testProjectID, []uuid.UUID{projectSkill, uuid.Nil})
+	require.EqualError(t, err, "skill id is required", "batch dispatch nil skill id")
+	_, err = store.Skills().ListSkillsForDispatch(ctx, uuid.Nil, []uuid.UUID{projectSkill})
+	require.EqualError(t, err, "project id is required", "batch dispatch nil project id")
+}
+
+// requireBatchDispatchMatchesSingle checks that ListSkillsForDispatch returns
+// exactly the skills GetSkillForDispatch resolves, omitting not-found ones.
+func requireBatchDispatchMatchesSingle(t *testing.T, ctx context.Context, store *Store, ids ...uuid.UUID) {
+	t.Helper()
+	want := map[uuid.UUID]skillstore.SkillRecord{}
+	for _, id := range ids {
+		record, err := store.Skills().GetSkillForDispatch(ctx, testProjectID, id)
+		if storeerr.IsNotFound(err) {
+			continue
+		}
+		require.NoError(t, err, "dispatch skill %s", id)
+		want[id] = record
+	}
+	got, err := store.Skills().ListSkillsForDispatch(ctx, testProjectID, ids)
+	require.NoError(t, err, "batch dispatch skills")
+	require.Len(t, got, len(want), "batch dispatch skills = %+v, want %+v", got, want)
+	for index, record := range got {
+		require.Equal(t, want[record.ID], record, "batch dispatch skill %s", record.ID)
+		if index > 0 {
+			require.Less(t, got[index-1].ID.String(), record.ID.String(), "batch dispatch order")
+		}
+	}
 }
 
 func TestDeleteSkillBlockedWhileActiveAgentReferencesIt(t *testing.T) {

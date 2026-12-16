@@ -62,6 +62,10 @@ func (e AgentExecutor) ensureMCPConnections(
 		SigV4CredentialCache: e.SigV4CredentialCache,
 		OAuthHTTPClient:      e.MCPAuthHTTPClient,
 	}
+	readOnly := true
+	for _, conn := range connections {
+		readOnly = readOnly && mcpConnectionEnsureIsReadOnly(conn, trigger)
+	}
 	errs := make(chan error, len(connections))
 	var wg sync.WaitGroup
 	for index, conn := range connections {
@@ -125,6 +129,12 @@ func (e AgentExecutor) ensureMCPConnections(
 	var joined error
 	for err := range errs {
 		joined = errors.Join(joined, err)
+	}
+	if joined == nil && readOnly && e.step != nil && e.step.store != nil {
+		// Reconciliation returned the stored connection for every contract
+		// server and initialization left them untouched, so model context can
+		// use them instead of listing the connections again.
+		e.step.store.seedMCPConnections(connections)
 	}
 	return joined
 }

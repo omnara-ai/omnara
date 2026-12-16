@@ -31,7 +31,9 @@ SELECT coalesce(h.agent_id,a.id)::uuid AS agent_id,h.current_turn_id,
        h.normal_context_id,h.compaction_context_id,h.pending_tool_output_id,h.pending_output_limit_id,
        h.pending_config_input_id,h.pending_checkpoint_id,
        coalesce(h.incomplete_tools,false)::boolean AS incomplete_tools,h.logical_ready_at,
-       (h.agent_id IS NOT NULL)::boolean AS head_exists,a.root_agent_id,a.state,statement_timestamp()::timestamptz AS database_now
+       (h.agent_id IS NOT NULL)::boolean AS head_exists,a.root_agent_id,a.org_id,a.state,statement_timestamp()::timestamptz AS database_now,
+       a.current_config_id,a.interaction_target_id,coalesce(a.interaction_handler_key,'')::text AS interaction_handler_key,
+       a.interaction_auto_select
 FROM agents a LEFT JOIN agent_execution_state h ON h.agent_id=a.id
 WHERE a.project_id=$1 AND a.id=$2
 `
@@ -57,8 +59,13 @@ type LoadExecutionBaseRow struct {
 	LogicalReadyAt          *time.Time
 	HeadExists              bool
 	RootAgentID             uuid.UUID
+	OrgID                   uuid.UUID
 	State                   string
 	DatabaseNow             time.Time
+	CurrentConfigID         uuid.UUID
+	InteractionTargetID     *uuid.UUID
+	InteractionHandlerKey   string
+	InteractionAutoSelect   bool
 }
 
 func (q *Queries) LoadExecutionBase(ctx context.Context, db DBTX, arg LoadExecutionBaseParams) (LoadExecutionBaseRow, error) {
@@ -80,8 +87,13 @@ func (q *Queries) LoadExecutionBase(ctx context.Context, db DBTX, arg LoadExecut
 		&i.LogicalReadyAt,
 		&i.HeadExists,
 		&i.RootAgentID,
+		&i.OrgID,
 		&i.State,
 		&i.DatabaseNow,
+		&i.CurrentConfigID,
+		&i.InteractionTargetID,
+		&i.InteractionHandlerKey,
+		&i.InteractionAutoSelect,
 	)
 	return i, err
 }

@@ -138,11 +138,11 @@ func TestExecutionParentEffectsAtCapacity(t *testing.T) {
 					require.Equal(t, 51, inputs)
 					statements, roundTrips, err := agentexecution.CountCommit(t.Context(), u)
 					require.NoError(t, err)
-					expectedStatements, expectedRoundTrips := 3, 2
+					expectedStatements, expectedRoundTrips := 3, 1
 					if kind != "question" {
 						// An answer or a failure finishes the child's turn, which is
-						// queued for OpenTelemetry export in a statement of its own.
-						expectedStatements, expectedRoundTrips = 4, 3
+						// queued for OpenTelemetry export in the same round trip.
+						expectedStatements = 4
 					}
 					require.Equal(t, expectedStatements, statements)
 					require.Equal(t, expectedRoundTrips, roundTrips)
@@ -225,7 +225,7 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 		require.NoError(t, u.Commit(t.Context(), "claim sibling"))
 		inputs = append(inputs, executionstore.PrepareNormalModelCallInput{ProjectID: f.project,
 			AgentID:         child,
-			RuntimeLockID:   claimed.RuntimeID,
+			RuntimeLockID:   claimed.Runtime.ID,
 			OpeningInputIDs: []uuid.UUID{received.ID}})
 	}
 	blocker, err := f.pool.Begin(t.Context())

@@ -14,12 +14,13 @@ import (
 func TestExecutionTransitionStatementBounds(t *testing.T) {
 	t.Parallel()
 	f, a, lease := commandFixture(t)
-	measured := func(name string, expected int, run func(*agentexecution.Handle)) {
+	measured := func(name string, expected, expectedRoundTrips int, run func(*agentexecution.Handle)) {
 		u, h := f.handle(t, a)
-		statements, facts, err := agentexecution.CountExecutionTransition(t.Context(), u, func() { run(h) })
+		statements, roundTrips, facts, err := agentexecution.CountExecutionTransition(t.Context(), u, func() { run(h) })
 		require.NoError(t, err)
-		t.Logf("%s statements=%d facts=%d", name, statements, facts)
+		t.Logf("%s statements=%d round_trips=%d facts=%d", name, statements, roundTrips, facts)
 		require.Equal(t, expected, statements, name)
+		require.Equal(t, expectedRoundTrips, roundTrips, name)
 		maximumFacts := 1
 		if name == "authorize" {
 			maximumFacts = 0
@@ -30,13 +31,13 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 	for cycle := range cycles {
 		var prepared agentexecution.PreparedModel
 		var output agentexecution.AcceptedOutput
-		measured("receive", 6+cycle, func(h *agentexecution.Handle) { receiveCommand(t, h, "queued", "input") })
-		measured("prepare_initial", 14+cycle, func(h *agentexecution.Handle) {
+		measured("receive", 6+cycle, 6, func(h *agentexecution.Handle) { receiveCommand(t, h, "queued", "input") })
+		measured("prepare_initial", 13+cycle, 10, func(h *agentexecution.Handle) {
 			_, err := h.AdmitInputs(t.Context())
 			require.NoError(t, err)
 			prepared = prepareCommand(t, h, lease)
 		})
-		measured("accept_tools", 14, func(h *agentexecution.Handle) {
+		measured("accept_tools", 14, 8, func(h *agentexecution.Handle) {
 			response := commandResponse(modelenvelope.StopReasonToolUse)
 			response.Normalized.Content = []modelenvelope.ResponsePart{{Type: "tool_call", ProviderCallID: "one", ToolName: "tool", ToolInput: json.RawMessage(`{}`)}}
 			var err error
@@ -48,15 +49,15 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 			_, err = h.LoadExecution(t.Context())
 			require.NoError(t, err)
 		})
-		measured("authorize", 7, func(h *agentexecution.Handle) {
+		measured("authorize", 7, 6, func(h *agentexecution.Handle) {
 			_, err := h.AuthorizeTool(t.Context(), agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease})
 			require.NoError(t, err)
 		})
-		measured("run_tool", 9, func(h *agentexecution.Handle) {
+		measured("run_tool", 9, 7, func(h *agentexecution.Handle) {
 			_, err := h.RunTool(t.Context(), agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease})
 			require.NoError(t, err)
 		})
-		measured("complete_prepare", 18, func(h *agentexecution.Handle) {
+		measured("complete_prepare", 17, 13, func(h *agentexecution.Handle) {
 			_, err := h.CompleteTool(t.Context(), agentexecution.ToolCompletion{
 				ToolRef: agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease},
 				Outcome: "succeeded", Content: []agentexecution.Content{{Kind: "text", Text: "done"}},
@@ -64,7 +65,7 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 			require.NoError(t, err)
 			prepared = prepareCommand(t, h, lease)
 		})
-		measured("accept_end", 14, func(h *agentexecution.Handle) {
+		measured("accept_end", 14, 8, func(h *agentexecution.Handle) {
 			_, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
 				ContextID: prepared.Context.ID, RuntimeLockID: lease,
 				Response: commandResponse(modelenvelope.StopReasonEndTurn),

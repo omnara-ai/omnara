@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -33,6 +34,19 @@ type AcceptedOutput struct {
 	Event   ExecutionEvent
 	Tools   []ToolProposal
 	Created bool
+	// Proposed describes Tools as created, in the same order. It is set only
+	// when the output was created.
+	Proposed []ProposedTool
+}
+
+// ProposedTool is a tool call as an accepted output created it.
+type ProposedTool struct {
+	Name      string
+	Input     json.RawMessage
+	CreatedAt time.Time
+	// Rejected reports that the call was completed as malformed, so it no
+	// longer awaits authorization.
+	Rejected bool
 }
 
 type outputProposal struct {
@@ -162,46 +176,62 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		if err != nil {
 			return AcceptedOutput{}, err
 		}
-		event, err := h.appendEvent(
-			ctx,
-			source.TurnID,
-			"model_output",
-			uuid.Nil,
-			output.ID,
-			uuid.Nil,
-			false,
+		finish, pending, err := h.finishParams(
+			ctx, source, ContextSucceeded, ModelFailure{RuntimeLockID: input.RuntimeLockID}, evidence,
 		)
 		if err != nil {
 			return AcceptedOutput{}, err
 		}
-		result := AcceptedOutput{ID: output.ID, Event: event, Created: true}
+		if !pending {
+			return AcceptedOutput{}, ErrInvalidState
+		}
+		rejected := false
 		for _, call := range proposals {
-			if err = q.CreateExecutionToolProposal(ctx, h.unit.DB(), executiondb.CreateExecutionToolProposalParams{
-				ID: call.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, OutputID: output.ID,
-				ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type,
-				TimeoutSeconds: call.TimeoutSeconds}); err != nil {
-				return AcceptedOutput{}, err
-			}
+			rejected = rejected || call.Error != ""
+		}
+		writes := newPipeline(h.unit.DB())
+		queued := h.queueEvent(ctx, writes, source.TurnID, "model_output", uuid.Nil, output.ID, uuid.Nil, false)
+		result := AcceptedOutput{ID: output.ID, Created: true}
+		created := make([]*executiondb.CreateExecutionToolProposalRow, len(proposals))
+		for i, call := range proposals {
+			created[i] = queueRow(writes, q.CreateExecutionToolProposal(ctx, writes,
+				[]executiondb.CreateExecutionToolProposalParams{{
+					ID: call.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, OutputID: output.ID,
+					ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type,
+					TimeoutSeconds: call.TimeoutSeconds}}))
 			h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
 			result.Tools = append(result.Tools, call.ToolProposal)
 		}
-		if err = h.writeContent(ctx, "model_output", output.ID, parts); err != nil {
+		if err = h.queueContent(ctx, writes, "model_output", output.ID, parts); err != nil {
 			return AcceptedOutput{}, err
 		}
-		if err = h.advanceTurn(ctx, event, len(proposals) == 0); err != nil {
+		h.queueAdvanceTurn(ctx, writes, *queued, len(proposals) == 0)
+		// Rejecting malformed calls completes them before the attempt finishes.
+		if !rejected {
+			h.queueFinish(ctx, writes, m, finish)
+		}
+		if err = writes.send(ctx); err != nil {
 			return AcceptedOutput{}, err
 		}
-		for _, call := range proposals {
-			if call.Error != "" {
-				if err = h.rejectProposal(ctx, m, call); err != nil {
-					return AcceptedOutput{}, err
+		event := *queued
+		result.Event = event
+		for i, call := range proposals {
+			result.Proposed = append(result.Proposed, ProposedTool{Name: call.Name, Input: created[i].Input,
+				CreatedAt: created[i].CreatedAt, Rejected: call.Error != ""})
+		}
+		if rejected {
+			for _, call := range proposals {
+				if call.Error != "" {
+					if err = h.rejectProposal(ctx, m, call); err != nil {
+						return AcceptedOutput{}, err
+					}
 				}
 			}
-		}
-		if _, err = h.finishAttempt(
-			ctx, m, source, ContextSucceeded, ModelFailure{RuntimeLockID: input.RuntimeLockID}, evidence,
-		); err != nil {
-			return AcceptedOutput{}, err
+			finishing := newPipeline(h.unit.DB())
+			h.queueFinish(ctx, finishing, m, finish)
+			if err = finishing.send(ctx); err != nil {
+				return AcceptedOutput{}, err
+			}
 		}
 		sourceContext := attemptRecord(source).Context
 		sourceContext.State = ContextSucceeded

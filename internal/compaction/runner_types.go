@@ -77,6 +77,47 @@ type RunInput struct {
 	OpeningEventSequence int64
 	RuntimeLockID        uuid.UUID
 	SafetyIdentifier     string
+	// Prefetched optionally carries reads the planner already made for this
+	// plan. RunClaimed ignores it unless it describes the same plan.
+	Prefetched *PrefetchedContext
+}
+
+// PrefetchedContext holds watermark-scoped compaction inputs loaded while
+// planning, so the runner does not read them again.
+type PrefetchedContext struct {
+	ProjectID          uuid.UUID
+	AgentID            uuid.UUID
+	InputEventSequence int64
+	EventSequenceStart int64
+	// PriorCheckpoint is the latest checkpoint applicable at
+	// InputEventSequence, or nil when there is none.
+	PriorCheckpoint *executionstore.ContextCheckpointRecord
+	// SourceEvents are every compaction source event after
+	// EventSequenceStart-1 through InputEventSequence.
+	SourceEvents []executionstore.CompactionSourceEventRecord
+	// AtomicGroups are the atomic groups after EventSequenceStart-1 through
+	// InputEventSequence.
+	AtomicGroups []executionstore.CompactionAtomicGroupRecord
+	// ConfigSnapshot is the agent config captured at InputEventSequence, or nil
+	// when it was not loaded.
+	ConfigSnapshot *executionstore.AgentConfigSnapshotRecord
+}
+
+// forPlan returns p when it was loaded for plan's agent, frontier, and
+// cumulative source start, and nil otherwise.
+func (p *PrefetchedContext) forPlan(plan Plan) *PrefetchedContext {
+	if p == nil || p.ProjectID != plan.ProjectID || p.AgentID != plan.AgentID ||
+		p.InputEventSequence != plan.InputEventSequence || p.EventSequenceStart != plan.EventSequenceStart {
+		return nil
+	}
+	wantStart := int64(1)
+	if p.PriorCheckpoint != nil {
+		wantStart = p.PriorCheckpoint.SummarizedThroughEventSequence + 1
+	}
+	if wantStart != p.EventSequenceStart {
+		return nil
+	}
+	return p
 }
 
 type RunState string

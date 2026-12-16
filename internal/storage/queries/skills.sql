@@ -120,6 +120,35 @@ WHERE p.id = sqlc.arg(project_id)
     )
   );
 
+-- name: ListSkillsForDispatch :many
+SELECT s.id, s.org_id, s.owner_kind, s.owner_project_id, s.owner_user_id, s.name,
+       s.created_at,
+       r.id AS revision_id, r.revision, r.description, r.skill_md,
+       r.archive_digest, r.created_at AS updated_at
+FROM skills s
+JOIN projects p ON p.org_id = s.org_id
+JOIN LATERAL (
+    SELECT id, revision, description, skill_md, archive_digest, created_at
+    FROM skill_revisions
+    WHERE skill_id = s.id AND deleted_at IS NULL
+    ORDER BY revision DESC
+    LIMIT 1
+) r ON true
+WHERE p.id = sqlc.arg(project_id)
+  AND s.id = ANY(sqlc.arg(ids)::uuid[])
+  AND s.deleted_at IS NULL
+  AND (
+    (s.owner_kind = 'project' AND s.owner_project_id = p.id)
+    OR EXISTS (
+      SELECT 1
+      FROM skill_grants sg
+      WHERE sg.org_id = s.org_id
+        AND sg.skill_id = s.id
+        AND sg.target_project_id = p.id
+    )
+  )
+ORDER BY s.id;
+
 -- name: ListSkillsByIDs :many
 SELECT s.id, s.org_id, s.owner_kind, s.owner_project_id, s.owner_user_id, s.name,
        s.created_at,

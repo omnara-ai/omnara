@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,12 +16,27 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
+// RuntimeLease is a durable runtime lock as acquired by a claim.
+type RuntimeLease struct {
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	WorkerProcessID   uuid.UUID
+	StartedAt         time.Time
+	RenewedAt         time.Time
+	LeaseExpiresAt    time.Time
+	CancelRequestedAt *time.Time
+}
+
 type ClaimedWork struct {
-	RuntimeID uuid.UUID
+	OrgID     uuid.UUID
+	Runtime   RuntimeLease
 	Selection Selection
 	Admission InputAdmission
 }
 
+// Claim selects the agent's next work and acquires a runtime lock for it.
+// The agent's wakeup is dropped when the unit publishes, since a runtime lock
+// suppresses it.
 func (h *Handle) Claim(
 	ctx context.Context,
 	workerID uuid.UUID,
@@ -34,16 +50,22 @@ func (h *Handle) Claim(
 			return ClaimedWork{}, err
 		}
 		q := executiondb.New()
-		_, err := q.ReadExecutionRuntime(
-			ctx,
-			h.unit.DB(),
-			executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID},
-		)
-		if err == nil {
-			return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
+		// ClaimAgent locked the agent only while it had no runtime lock.
+		if h.unit.claimedAgent != h.route.AgentID {
+			_, err := q.ReadExecutionRuntime(
+				ctx,
+				h.unit.DB(),
+				executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID},
+			)
+			if err == nil {
+				return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return ClaimedWork{}, err
+			}
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return ClaimedWork{}, err
+		if m.orgID == uuid.Nil {
+			return ClaimedWork{}, fmt.Errorf("%w: claim without agent organization", ErrInvalidState)
 		}
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
@@ -53,9 +75,18 @@ func (h *Handle) Claim(
 			m.dirty = true
 			return ClaimedWork{Selection: snapshot.Selection}, nil
 		}
-		result := ClaimedWork{}
+		result := ClaimedWork{OrgID: m.orgID}
+		acquire := executiondb.AcquireExecutionRuntimeParams{
+			AgentID: h.route.AgentID, ID: uuid.New(),
+			WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
+		}
+		var acquired *executiondb.AgentRuntimeLock
 		if snapshot.Selection.Work == WorkInput {
-			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission)
+			// Admitted inputs always open a startable turn, so the runtime lock
+			// is acquired in the admission's round trip.
+			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, func(p *pipeline) {
+				acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			})
 			if err != nil {
 				return ClaimedWork{}, err
 			}
@@ -66,28 +97,31 @@ func (h *Handle) Claim(
 		}
 		result.Selection = snapshot.Selection
 		if result.Selection.Work == WorkNone {
+			if acquired != nil {
+				n, err := q.DeleteExecutionRuntime(ctx, h.unit.DB(), executiondb.DeleteExecutionRuntimeParams{
+					AgentID: h.route.AgentID, ID: acquired.ID,
+				})
+				if err != nil {
+					return ClaimedWork{}, err
+				}
+				if n != 1 {
+					return ClaimedWork{}, ErrInvalidState
+				}
+			}
 			return result, nil
 		}
-		result.RuntimeID, err = q.AcquireExecutionRuntime(
-			ctx,
-			h.unit.DB(),
-			executiondb.AcquireExecutionRuntimeParams{
-				AgentID:  h.route.AgentID,
-				ID:       uuid.New(),
-				WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
-			},
-		)
-		if err != nil {
-			return ClaimedWork{}, err
+		if acquired == nil {
+			p := newPipeline(h.unit.DB())
+			row, err := sendRow(ctx, p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			if err != nil {
+				return ClaimedWork{}, err
+			}
+			acquired = &row
 		}
+		result.Runtime = RuntimeLease(*acquired)
 		h.unit.runtimeLocked = true
-		h.lockedRuntimeID = result.RuntimeID
+		h.lockedRuntimeID = result.Runtime.ID
 		m.dirty = true
-		if err = q.ConsumeExecutionWakeup(ctx,
-			h.unit.DB(),
-			executiondb.ConsumeExecutionWakeupParams{AgentID: h.route.AgentID}); err != nil {
-			return ClaimedWork{}, err
-		}
 		return result, nil
 	})
 }
@@ -230,6 +264,7 @@ func (h *Handle) releaseRuntime(
 		message = "runtime lease expired before the model result was durably accepted"
 		reason = "runtime_lock_stale"
 	}
+	h.fencedRuntimeID = uuid.Nil
 	q := executiondb.New()
 	live, err := q.ListExecutionLiveContexts(
 		ctx,

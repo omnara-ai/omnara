@@ -850,6 +850,91 @@ func (q *Queries) ListSkillsByIDs(ctx context.Context, arg ListSkillsByIDsParams
 	return items, nil
 }
 
+const listSkillsForDispatch = `-- name: ListSkillsForDispatch :many
+SELECT s.id, s.org_id, s.owner_kind, s.owner_project_id, s.owner_user_id, s.name,
+       s.created_at,
+       r.id AS revision_id, r.revision, r.description, r.skill_md,
+       r.archive_digest, r.created_at AS updated_at
+FROM skills s
+JOIN projects p ON p.org_id = s.org_id
+JOIN LATERAL (
+    SELECT id, revision, description, skill_md, archive_digest, created_at
+    FROM skill_revisions
+    WHERE skill_id = s.id AND deleted_at IS NULL
+    ORDER BY revision DESC
+    LIMIT 1
+) r ON true
+WHERE p.id = $1
+  AND s.id = ANY($2::uuid[])
+  AND s.deleted_at IS NULL
+  AND (
+    (s.owner_kind = 'project' AND s.owner_project_id = p.id)
+    OR EXISTS (
+      SELECT 1
+      FROM skill_grants sg
+      WHERE sg.org_id = s.org_id
+        AND sg.skill_id = s.id
+        AND sg.target_project_id = p.id
+    )
+  )
+ORDER BY s.id
+`
+
+type ListSkillsForDispatchParams struct {
+	ProjectID uuid.UUID
+	Ids       []uuid.UUID
+}
+
+type ListSkillsForDispatchRow struct {
+	ID             uuid.UUID
+	OrgID          uuid.UUID
+	OwnerKind      string
+	OwnerProjectID *uuid.UUID
+	OwnerUserID    *uuid.UUID
+	Name           string
+	CreatedAt      time.Time
+	RevisionID     uuid.UUID
+	Revision       int32
+	Description    string
+	SkillMd        string
+	ArchiveDigest  string
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) ListSkillsForDispatch(ctx context.Context, arg ListSkillsForDispatchParams) ([]ListSkillsForDispatchRow, error) {
+	rows, err := q.db.Query(ctx, listSkillsForDispatch, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSkillsForDispatchRow{}
+	for rows.Next() {
+		var i ListSkillsForDispatchRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.OwnerKind,
+			&i.OwnerProjectID,
+			&i.OwnerUserID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.RevisionID,
+			&i.Revision,
+			&i.Description,
+			&i.SkillMd,
+			&i.ArchiveDigest,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVisibleOwnedSkills = `-- name: ListVisibleOwnedSkills :many
 WITH listed AS (
 SELECT s.id, s.org_id, s.owner_kind, s.owner_project_id, s.owner_user_id, s.name,

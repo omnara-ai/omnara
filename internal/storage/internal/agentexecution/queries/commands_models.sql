@@ -80,7 +80,7 @@ FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id
  AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
 RETURNING id;
 
--- name: FinishExecutionAttempt :one
+-- name: FinishExecutionAttempt :batchone
 WITH finished AS (
 UPDATE model_call_contexts c SET state=sqlc.arg(state),recovery_kind=sqlc.narg(recovery),
  retry_at=CASE WHEN sqlc.narg(retry_microseconds)::bigint IS NULL THEN NULL

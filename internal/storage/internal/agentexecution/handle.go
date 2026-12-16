@@ -13,6 +13,10 @@ type Handle struct {
 	mutation        *executionMutation
 	identity        *dbsqlc.LockAgentInProjectRow
 	lockedRuntimeID uuid.UUID
+	// fencedRuntimeID is the runtime lock this unit already proved live for
+	// the agent. The unit holds the agent and runtime lock rows, so the proof
+	// lasts until the unit itself cancels, archives, or releases.
+	fencedRuntimeID uuid.UUID
 }
 
 func (u *Unit) Agent(route AgentRoute) (*Handle, error) {

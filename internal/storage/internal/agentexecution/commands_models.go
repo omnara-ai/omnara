@@ -40,12 +40,17 @@ func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
 		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: id}); err != nil {
 		return err
 	}
+	if h.fencedRuntimeID == id {
+		return nil
+	}
 	_, err := executiondb.New().FenceExecutionRuntime(ctx, h.unit.DB(), executiondb.FenceExecutionRuntimeParams{
 		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, RuntimeID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrRuntimeLockInactive
 	}
-
+	if err == nil {
+		h.fencedRuntimeID = id
+	}
 	return err
 }
 

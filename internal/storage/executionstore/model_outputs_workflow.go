@@ -111,7 +111,11 @@ func (s *Store) RecordToolCallSourceAndCompleteContext(
 				return executionResult{events.Event{}, nil}, err
 			}
 			records := make([]ToolCallRecord, 0, len(result.Tools))
-			for _, call := range result.Tools {
+			for i, call := range result.Tools {
+				if result.Created && !result.Proposed[i].Rejected {
+					records = append(records, proposedToolCallRecord(input, result, i))
+					continue
+				}
 				record, loadErr := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, call.ID)
 				if loadErr != nil {
 					return executionResult{events.Event{}, nil}, loadErr
@@ -124,4 +128,21 @@ func (s *Store) RecordToolCallSourceAndCompleteContext(
 			return executionResult{executionEvent(input.AgentID, result.Event, events.KindModelOutput), records}, nil
 		})
 	return result.event, result.tools, err
+}
+
+// proposedToolCallRecord is the record of a tool call the accepted output
+// just created and that still awaits authorization.
+func proposedToolCallRecord(
+	input RecordToolCallSourceAndCompleteContextInput, output agentexecution.AcceptedOutput, i int,
+) ToolCallRecord {
+	call, proposed := output.Tools[i], output.Proposed[i]
+	record := toolCallRecordFromSQLC(
+		call.ID, input.ProjectID, input.AgentID, output.Event.TurnID,
+		output.Event.ID, input.ModelCallContextID, call.ProviderCallID,
+		proposed.Name, proposed.Input, call.Type,
+		string(ToolCallStateAwaitingAuthorization), "", nil,
+		[]byte("[]"), proposed.CreatedAt, nil,
+	)
+	record.TimeoutSeconds = call.TimeoutSeconds
+	return record
 }

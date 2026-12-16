@@ -155,7 +155,8 @@ func (s *Store) ReconcileAgentMCPConnections(
 		}
 	}
 	if reconciled && len(connections) == len(servers) && len(current) > 0 {
-		return s.attachMCPConnectionCatalogs(ctx, projectID, agentID, connections)
+		// ListAgentMCPConnections already attached the shared catalogs.
+		return connections, nil
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
