@@ -43,7 +43,7 @@ func (r Redis) Take(ctx context.Context, key string, limit Limit) (time.Duration
 	if limit.Rate <= 0 || limit.Period <= 0 || limit.Burst <= 0 {
 		return 0, errors.New("invalid rate limit")
 	}
-	interval := (limit.Period-1)/time.Duration(limit.Rate)/time.Microsecond + 1
+	interval := (limit.Period-1).Microseconds()/int64(limit.Rate) + 1
 	tick := time.Microsecond
 	if interval%1000 == 0 {
 		interval /= 1000
@@ -52,7 +52,7 @@ func (r Redis) Take(ctx context.Context, key string, limit Limit) (time.Duration
 		key += ":us"
 	}
 	delay, err := r.Client.EvalInt(ctx, takeScript, []string{key},
-		int64(interval), limit.Burst, int64(time.Millisecond/tick))
+		interval, limit.Burst, int64(time.Millisecond/tick))
 	if err != nil {
 		return 0, fmt.Errorf("rate limit: %w", err)
 	}

@@ -99,7 +99,9 @@ For a `429`, use the error code to decide how to adjust your requests.
 - `rate_limited` means requests are arriving too fast. Slow down across clients sharing the allowance. For updates, use the [event stream](/events/streaming) or an [event webhook](/events/webhooks).
 - `concurrency_limited` means your organization has too many history reads in progress. Fetch fewer event, turn or trace pages in parallel.
 
-A history read can return `503` (`service_unavailable`) when capacity runs out or the read times out, including while waiting behind your own requests. When present, wait at least `Retry-After` seconds and stagger retries. The error body carries the same delay as `retry_after_seconds`, including in MCP tool errors.
+A history read can return `503` (`service_unavailable`) when capacity runs out or the read times out, including while waiting behind your own requests.
+
+For both `429` and `503`, honor `Retry-After` when present and stagger retries after that delay. The error body carries the same delay as `retry_after_seconds`, including in MCP tool errors.
 
 ## Request size limits
 
