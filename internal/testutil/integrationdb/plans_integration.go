@@ -15,11 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func GeneratedQuery(t testing.TB, path, name string) string {
+type SQLCQuery struct {
+	Name string
+	SQL  string
+}
+
+func GeneratedQueries(t testing.TB, path string) []SQLCQuery {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 	require.NoError(t, err)
-	var query string
+	var queries []SQLCQuery
 	ast.Inspect(file, func(node ast.Node) bool {
 		literal, ok := node.(*ast.BasicLit)
 		if !ok || literal.Kind != token.STRING {
@@ -27,13 +32,25 @@ func GeneratedQuery(t testing.TB, path, name string) string {
 		}
 		text, err := strconv.Unquote(literal.Value)
 		require.NoError(t, err)
-		if strings.HasPrefix(text, "-- name: "+name+" ") {
-			query = text
+		if header, ok := strings.CutPrefix(text, "-- name: "); ok {
+			name, _, found := strings.Cut(header, " ")
+			require.True(t, found && name != "", "invalid sqlc query header in %s", path)
+			queries = append(queries, SQLCQuery{Name: name, SQL: text})
 		}
 		return true
 	})
-	require.NotEmpty(t, query, name)
-	return query
+	return queries
+}
+
+func GeneratedQuery(t testing.TB, path, name string) string {
+	t.Helper()
+	for _, query := range GeneratedQueries(t, path) {
+		if query.Name == name {
+			return query.SQL
+		}
+	}
+	t.Fatalf("missing generated query %s in %s", name, path)
+	return ""
 }
 
 func PreparedPlans(t testing.TB, tx pgx.Tx, query string, args ...any) map[string][]byte {

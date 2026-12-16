@@ -484,6 +484,12 @@ jobs:
 
       - run: make ${{ matrix.target }}
 
+      - name: Check rolling upgrades against the last published cluster release
+        if: matrix.target == 'test-database-contracts'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: make test-rolling-upgrade
+
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:

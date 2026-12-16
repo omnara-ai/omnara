@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,8 +39,7 @@ func TestPostgresMigrationsReplayIdempotently(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM goose_db_version
 		 WHERE version_id > 0 AND is_applied`).Scan(&applied))
-	migrationFiles, err := productionMigrationFiles()
-	require.NoError(t, err)
+	migrationFiles := integrationdb.MigrationFiles(t, "../../migrations")
 	require.Equal(t, len(migrationFiles), applied, "applied production migrations")
 }
 
@@ -746,6 +744,14 @@ func applyProductionPostgresMigrationsThrough(
 	maximum int64,
 ) error {
 	t.Helper()
+	files := integrationdb.MigrationFiles(t, "../../migrations")
+	return applyPostgresFilesThrough(t, ctx, db, files, maximum)
+}
+
+func applyPostgresFilesThrough(
+	t *testing.T, ctx context.Context, db *sql.DB, files []string, maximum int64,
+) error {
+	t.Helper()
 	goMigrations := schemamigrations.GoMigrations()
 	selectedGoMigrations := goMigrations[:0]
 	for _, migration := range goMigrations {
@@ -753,7 +759,7 @@ func applyProductionPostgresMigrationsThrough(
 			selectedGoMigrations = append(selectedGoMigrations, migration)
 		}
 	}
-	return dbmigrate.ApplyPostgres(ctx, db, migrationFilesThrough(t, maximum), selectedGoMigrations...)
+	return dbmigrate.ApplyPostgres(ctx, db, migrationFilesThrough(t, files, maximum), selectedGoMigrations...)
 }
 
 func currentPostgresMigrationVersion(t *testing.T, ctx context.Context, db *sql.DB) int64 {
@@ -765,58 +771,18 @@ func currentPostgresMigrationVersion(t *testing.T, ctx context.Context, db *sql.
 	return version
 }
 
-func migrationFilesThrough(t *testing.T, maximum int64) fstest.MapFS {
+func migrationFilesThrough(t *testing.T, files []string, maximum int64) fstest.MapFS {
 	t.Helper()
-	entries, err := os.ReadDir("../../migrations")
-	require.NoError(t, err)
 	migrations := make(fstest.MapFS)
-	for _, entry := range entries {
-		if entry.IsDir() || !isProductionMigrationFile(entry.Name()) {
-			continue
+	for i, path := range files {
+		if int64(i+1) > maximum {
+			break
 		}
-		prefix, _, ok := strings.Cut(entry.Name(), "_")
-		if !ok {
-			t.Fatalf("migration file lacks version prefix: %s", entry.Name())
-		}
-		version, err := strconv.ParseInt(prefix, 10, 64)
-		if err != nil {
-			t.Fatalf("parse migration version %s: %v", entry.Name(), err)
-		}
-		if version > maximum {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join("../../migrations", entry.Name()))
+		data, err := os.ReadFile(path)
 		require.NoError(t, err)
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
+		migrations[filepath.Base(path)] = &fstest.MapFile{Data: data}
 	}
 	return migrations
-}
-
-func productionMigrationFiles() ([]string, error) {
-	entries, err := os.ReadDir("../../migrations")
-	if err != nil {
-		return nil, err
-	}
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !isProductionMigrationFile(entry.Name()) {
-			continue
-		}
-		files = append(files, filepath.Join("../../migrations", entry.Name()))
-	}
-	return files, nil
-}
-
-func isProductionMigrationFile(name string) bool {
-	version, _, found := strings.Cut(name, "_")
-	if !found || len(version) != 6 {
-		return false
-	}
-	if _, err := strconv.ParseUint(version, 10, 64); err != nil {
-		return false
-	}
-	extension := filepath.Ext(name)
-	return extension == ".sql" || extension == ".go" && !strings.HasSuffix(name, "_test.go")
 }
 
 func testDatabaseURL(t *testing.T) string {

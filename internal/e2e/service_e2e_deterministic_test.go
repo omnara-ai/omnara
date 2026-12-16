@@ -791,6 +791,20 @@ func (e *serviceE2EEnvironment) bootstrapProjectViaAPIWithSourceAndModelOptions(
 		TTL:       time.Hour,
 	})
 	require.NoError(t, err, "create e2e owner browser session")
+	result := e.createProjectViaAPI(t, ctx, seed, sourceYAML, adminToken, modelOptions)
+	result.adminUserID, err = publicid.Encode(publicid.KindUser, adminUser.ID)
+	require.NoError(t, err, "encode admin user id")
+	result.adminSession = adminSession
+	result.adminCSRF = adminCSRF
+	return result
+}
+
+func (e *serviceE2EEnvironment) createProjectViaAPI(
+	t *testing.T, ctx context.Context,
+	seed, sourceYAML, adminToken string,
+	modelOptions serviceE2EConfiguredModelOptionsByIdentity,
+) deterministicProject {
+	t.Helper()
 	created := e.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs", map[string]any{"name": seed + " Org"},
 		"idem-"+seed+"-org", adminToken, http.StatusCreated)
 	org := testutil.RequireType[map[string]any](t, created["org"])
@@ -804,18 +818,13 @@ func (e *serviceE2EEnvironment) bootstrapProjectViaAPIWithSourceAndModelOptions(
 	profile := e.requestJSON(t, ctx, http.MethodPost, projectPath+"/agent-profiles",
 		map[string]any{"name": "Deterministic Service E2E", "config": testutil.RequireType[string](t, config["id"])},
 		"idem-"+seed+"-agent-profile", adminToken, http.StatusCreated)
-	adminUserID, err := publicid.Encode(publicid.KindUser, adminUser.ID)
-	require.NoError(t, err, "encode admin user id")
 	return deterministicProject{
-		env:          e,
-		orgID:        orgID,
-		projectID:    projectID,
-		adminToken:   adminToken,
-		adminSession: adminSession,
-		adminCSRF:    adminCSRF,
-		adminUserID:  adminUserID,
-		projectPath:  projectPath,
-		agentID:      testutil.RequireType[string](t, profile["id"]),
+		env:         e,
+		orgID:       orgID,
+		projectID:   projectID,
+		adminToken:  adminToken,
+		projectPath: projectPath,
+		agentID:     testutil.RequireType[string](t, profile["id"]),
 		configID: testutil.RequireType[string](t,
 			testutil.RequireType[map[string]any](t, profile["current_config"])["id"]),
 	}
