@@ -105,13 +105,38 @@ func (s *Store) GetDaemonProgramToolScope(
 		AgentConfigID: row.AgentConfigID, CodeModeEnabled: row.CodeModeEnabled}, true, nil
 }
 
+// programUnit runs a program tool call command holding the agent's mutation lock.
 func programUnit[T any](
 	ctx context.Context, s *Store, operation string, projectID, agentID uuid.UUID,
 	run func(*agentexecution.Unit, *agentexecution.Handle) (T, error),
 ) (T, error) {
+	return runProgramUnit(ctx, s, operation, projectID, agentID, false, run)
+}
+
+// programSharedUnit runs a program tool call command holding only FOR KEY SHARE on the agent,
+// so commands on the agent's calls run in parallel with one another and with the agent's
+// execution, and wait only for lifecycle changes such as archiving.
+func programSharedUnit[T any](
+	ctx context.Context, s *Store, operation string, projectID, agentID uuid.UUID,
+	run func(*agentexecution.Unit, *agentexecution.Handle) (T, error),
+) (T, error) {
+	return runProgramUnit(ctx, s, operation, projectID, agentID, true, run)
+}
+
+func runProgramUnit[T any](
+	ctx context.Context, s *Store, operation string, projectID, agentID uuid.UUID, shared bool,
+	run func(*agentexecution.Unit, *agentexecution.Handle) (T, error),
+) (T, error) {
 	return agentexecution.Retry(ctx, operation, func(ctx context.Context) (T, error) {
 		var zero T
-		unit, h, err := beginExecution(ctx, s, projectID, agentID, false, uuid.Nil)
+		var unit *agentexecution.Unit
+		var h *agentexecution.Handle
+		var err error
+		if shared {
+			unit, h, err = beginProgramExecution(ctx, s, projectID, agentID)
+		} else {
+			unit, h, err = beginExecution(ctx, s, projectID, agentID, false, uuid.Nil)
+		}
 		if err != nil {
 			return zero, err
 		}
@@ -125,6 +150,43 @@ func programUnit[T any](
 		}
 		return result, nil
 	})
+}
+
+// beginProgramExecution begins a unit holding FOR KEY SHARE on the agent.
+func beginProgramExecution(
+	ctx context.Context, s *Store, projectID, agentID uuid.UUID,
+) (*agentexecution.Unit, *agentexecution.Handle, error) {
+	unit, err := s.cell.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	h, err := unit.LockAgentKeyShare(ctx, projectID, agentID)
+	if err != nil {
+		_ = unit.Rollback(ctx)
+		return nil, nil, err
+	}
+	return unit, h, nil
+}
+
+// programToolCallRecord builds the record of the call a command returned. Only a call
+// completed before the command is read again, for its stored result.
+func programToolCallRecord(
+	ctx context.Context, tx dbsqlc.DBTX, projectID, agentID uuid.UUID, tool agentexecution.ProgramTool,
+) (ProgramToolCallRecord, error) {
+	if tool.State == string(ToolCallStateCompleted) && !tool.Applied {
+		return programToolCallRecordTx(ctx, tx, projectID, agentID, tool)
+	}
+	parts := tool.Content
+	if parts == nil {
+		parts = json.RawMessage(`[]`)
+	}
+	return ProgramToolCallRecord{ToolCallRecord: ToolCallRecord{
+		ID: tool.ID, ProjectID: projectID, AgentID: agentID, TurnID: tool.TurnID, SourceEventID: tool.SourceEventID,
+		ModelCallContextID: tool.ModelCallContextID, ProviderCallID: tool.ProviderCallID, Name: tool.Name,
+		Input: tool.Input, Type: tool.Type, CreatedAt: tool.CreatedAt, State: ToolCallState(tool.State),
+		Outcome: ToolResultOutcome(tool.Outcome), CompletedAt: tool.CompletedAt, ResultContentParts: parts,
+		Caller: "program", ParentToolCallID: tool.ParentID,
+	}, ProcessID: tool.ProcessID, ClaimID: tool.ClaimID, Created: tool.Created, Applied: tool.Applied}, nil
 }
 
 func programToolCallRecordTx(
@@ -165,7 +227,7 @@ func (s *Store) ResumeProgramToolCall(
 		record ProgramToolCallRecord
 		found  bool
 	}
-	result, err := programUnit(ctx, s, "resume_program_tool_call", input.ProjectID, input.AgentID,
+	result, err := programSharedUnit(ctx, s, "resume_program_tool_call", input.ProjectID, input.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (resumed, error) {
 			tool, found, err := h.ResumeProgramTool(ctx, agentexecution.CreateProgramToolInput{
 				ProcessID: input.ProcessID, Key: input.Key, Name: input.Name, Input: input.Input})
@@ -187,14 +249,13 @@ func (s *Store) AuthorizeProgramToolCall(
 	if lease <= 0 {
 		return ProgramToolCallRecord{}, errors.New("lease is required")
 	}
-	return programUnit(ctx, s, "authorize_program_tool_call", ref.ProjectID, ref.AgentID,
+	return programSharedUnit(ctx, s, "authorize_program_tool_call", ref.ProjectID, ref.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (ProgramToolCallRecord, error) {
-			applied, err := h.AuthorizeProgramTool(ctx, ref.ref(), lease)
+			tool, err := h.AuthorizeProgramTool(ctx, ref.ref(), lease)
 			if err != nil {
 				return ProgramToolCallRecord{}, err
 			}
-			record, err := getToolCallTx(ctx, unit.DB(), ref.ProjectID, ref.AgentID, ref.ToolCallID)
-			return ProgramToolCallRecord{ToolCallRecord: record, ProcessID: ref.ProcessID, Applied: applied}, err
+			return programToolCallRecord(ctx, unit.DB(), ref.ProjectID, ref.AgentID, tool)
 		})
 }
 
@@ -209,7 +270,7 @@ func (s *Store) OpenProgramPermissionInteraction(
 	if err := ref.validate(); err != nil {
 		return ProgramPermissionInteraction{}, err
 	}
-	return programUnit(ctx, s, "open_program_permission", ref.ProjectID, ref.AgentID,
+	return programSharedUnit(ctx, s, "open_program_permission", ref.ProjectID, ref.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (ProgramPermissionInteraction, error) {
 			destination, err := captureInteractionDestinationTx(ctx, unit.DB(), ref.ProjectID, ref.AgentID)
 			if err != nil {
@@ -240,7 +301,7 @@ func (s *Store) CompleteProgramToolCall(
 		return ProgramToolCallRecord{}, err
 	}
 	input.ResultContentParts = parts
-	return programUnit(ctx, s, "complete_program_tool_call", input.ProjectID, input.AgentID,
+	return programSharedUnit(ctx, s, "complete_program_tool_call", input.ProjectID, input.AgentID,
 		func(unit *agentexecution.Unit, _ *agentexecution.Handle) (ProgramToolCallRecord, error) {
 			return completeProgramTool(ctx, unit, input.ProgramToolCallRef, ToolCallCompletionInput{
 				Outcome: input.Outcome, ResultContentParts: input.ResultContentParts})
@@ -254,11 +315,7 @@ func completeProgramTool(
 	if err != nil {
 		return ProgramToolCallRecord{}, err
 	}
-	blocks, err := parseToolResultContentBlocks(input.ResultContentParts)
-	if err != nil {
-		return ProgramToolCallRecord{}, err
-	}
-	parts, err := executionContent(blocks)
+	parts, err := programToolResultContent(input)
 	if err != nil {
 		return ProgramToolCallRecord{}, err
 	}
@@ -266,14 +323,22 @@ func completeProgramTool(
 	if err != nil {
 		return ProgramToolCallRecord{}, err
 	}
-	return programToolCallRecordTx(ctx, unit.DB(), ref.ProjectID, ref.AgentID, tool)
+	return programToolCallRecord(ctx, unit.DB(), ref.ProjectID, ref.AgentID, tool)
+}
+
+func programToolResultContent(input ToolCallCompletionInput) ([]agentexecution.Content, error) {
+	blocks, err := parseToolResultContentBlocks(input.ResultContentParts)
+	if err != nil {
+		return nil, err
+	}
+	return executionContent(blocks)
 }
 
 func (s *Store) ReleaseProgramToolCallClaim(ctx context.Context, ref ProgramToolCallRef) error {
 	if err := ref.validate(); err != nil {
 		return err
 	}
-	_, err := programUnit(ctx, s, "release_program_tool_call", ref.ProjectID, ref.AgentID,
+	_, err := programSharedUnit(ctx, s, "release_program_tool_call", ref.ProjectID, ref.AgentID,
 		func(_ *agentexecution.Unit, h *agentexecution.Handle) (struct{}, error) {
 			return struct{}{}, h.ReleaseProgramTool(ctx, ref.ref())
 		})
@@ -290,13 +355,13 @@ func (s *Store) ClaimProgramToolCall(
 		claim ProgramToolCallClaim
 		found bool
 	}
-	got, err := programUnit(ctx, s, "claim_program_tool_call", ref.ProjectID, ref.AgentID,
+	got, err := programSharedUnit(ctx, s, "claim_program_tool_call", ref.ProjectID, ref.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (result, error) {
 			tool, phase, found, err := h.ClaimProgramTool(ctx, ref.ref(), lease)
 			if err != nil || !found {
 				return result{}, err
 			}
-			record, err := programToolCallRecordTx(ctx, unit.DB(), ref.ProjectID, ref.AgentID, tool)
+			record, err := programToolCallRecord(ctx, unit.DB(), ref.ProjectID, ref.AgentID, tool)
 			return result{claim: ProgramToolCallClaim{ProgramToolCallRecord: record, Phase: ProgramToolCallPhase(phase)},
 				found: true}, err
 		})
@@ -378,7 +443,7 @@ func (s *Store) ReapProgramToolCalls(ctx context.Context, batch int) (int, error
 		}
 		for _, row := range rows {
 			after = row
-			done, err := programUnit(ctx, s, "reap_program_tool_call", row.ProjectID, row.AgentID,
+			done, err := programSharedUnit(ctx, s, "reap_program_tool_call", row.ProjectID, row.AgentID,
 				func(_ *agentexecution.Unit, h *agentexecution.Handle) (bool, error) {
 					return h.ReapProgramTool(ctx, row.ID)
 				})
@@ -402,6 +467,25 @@ func (s *Store) ReapProgramToolCalls(ctx context.Context, batch int) (int, error
 func (s *Store) ExecuteProgramToolCall(
 	ctx context.Context, ref ProgramToolCallRef, plan ToolCallPlan,
 ) (ExecuteToolCallResult, error) {
+	return s.executeProgramToolCall(ctx, ref, 0, plan)
+}
+
+// AuthorizeAndExecuteProgramToolCall authorizes a claimed non-custom call awaiting
+// authorization, as AuthorizeProgramToolCall does with the lease, and runs the plan in the
+// same transaction, so an allowed call takes one transaction to authorize and start or
+// complete. A call already authorized runs as ExecuteProgramToolCall runs it.
+func (s *Store) AuthorizeAndExecuteProgramToolCall(
+	ctx context.Context, ref ProgramToolCallRef, lease time.Duration, plan ToolCallPlan,
+) (ExecuteToolCallResult, error) {
+	if lease <= 0 {
+		return ExecuteToolCallResult{}, errors.New("lease is required")
+	}
+	return s.executeProgramToolCall(ctx, ref, lease, plan)
+}
+
+func (s *Store) executeProgramToolCall(
+	ctx context.Context, ref ProgramToolCallRef, authorize time.Duration, plan ToolCallPlan,
+) (ExecuteToolCallResult, error) {
 	if err := ref.validate(); err != nil {
 		return ExecuteToolCallResult{}, err
 	}
@@ -414,7 +498,7 @@ func (s *Store) ExecuteProgramToolCall(
 	return agentexecution.Retry(ctx, "execute_program_tool_call",
 		func(ctx context.Context) (ExecuteToolCallResult, error) {
 			return s.executeToolCallOnce(ctx, ExecuteToolCallInput{
-				ProjectID: ref.ProjectID, AgentID: ref.AgentID, ToolCallID: ref.ToolCallID}, &ref, plan)
+				ProjectID: ref.ProjectID, AgentID: ref.AgentID, ToolCallID: ref.ToolCallID}, &ref, authorize, plan)
 		})
 }
 

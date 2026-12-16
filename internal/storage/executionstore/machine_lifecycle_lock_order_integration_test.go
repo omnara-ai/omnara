@@ -1160,14 +1160,14 @@ func TestMCPReconciliationWaitingBehindAgentArchiveRejectsArchivedAgent(t *testi
 			actor)
 		return archiveErr
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentExclusiveInProject", 1)
 
 	reconcileDone := integrationdb.RunAsyncError(func() error {
 		_, reconcileErr := fixture.store.Execution().ReconcileAgentMCPConnections(ctx, testProjectID, fixture.agent.ID,
 			[]agentconfig.RuntimeMCPServer{{ServerKey: "archive-race", URL: "https://example.com/mcp"}})
 		return reconcileErr
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 2)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentExclusiveInProject", 2)
 
 	require.NoError(t, controlTx.Commit(ctx), "release agent lock control transaction")
 	require.NoError(t, integrationdb.Await(t, archiveDone, "agent archival"), "archive agent")
@@ -1305,7 +1305,7 @@ func startAgentArchiveBlockedAtAgent(
 			actor)
 		return archiveErr
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentExclusiveInProject", 1)
 	return func() {
 		t.Helper()
 		require.NoError(t, controlTx.Commit(ctx), "release agent archive control transaction")
@@ -1335,7 +1335,7 @@ func runScopeDeletionAfterConcurrentAgentArchive(
 			actor)
 		return archiveErr
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentExclusiveInProject", 1)
 
 	deleteDone := integrationdb.RunAsyncError(func() error { return deleteScope(fixture, actor, owner) })
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, deletionGateQuery, 1)

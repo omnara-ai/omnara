@@ -44,6 +44,9 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		if parent == nil || parent.route.ProjectID != input.ProjectID {
 			return nil, ErrLockPlan
 		}
+		if err := parent.requireMutationLock(); err != nil {
+			return nil, err
+		}
 		current, err := executiondb.New().
 			ReadExecutionAgentIdentity(ctx,
 				u.DB(),
@@ -90,6 +93,9 @@ func (h *Handle) SetInteractionTarget(
 	automatic bool,
 ) (bool, error) {
 	if _, err := h.Route(); err != nil {
+		return false, err
+	}
+	if err := h.requireMutationLock(); err != nil {
 		return false, err
 	}
 	n, err := executiondb.New().

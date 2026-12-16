@@ -561,7 +561,7 @@ func lockAgentTreeForArchiveTx(
 			lifecyclelock.AgentRef{ProjectID: root.ProjectID, AgentID: root.ParentAgentID},
 		)
 	}
-	if err := unit.LockAgentRefs(ctx, agentRefs, nil); err != nil {
+	if err := unit.LockAgentRefsExclusive(ctx, agentRefs); err != nil {
 		return err
 	}
 	lockedTree, err := listActiveAgentTreeTx(ctx, qtx, root.ProjectID, root.ID)

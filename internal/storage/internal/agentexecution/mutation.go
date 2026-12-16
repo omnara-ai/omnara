@@ -26,6 +26,9 @@ func (h *Handle) executionMutation(ctx context.Context) (*executionMutation, err
 	if h.mutation != nil {
 		return h.mutation, nil
 	}
+	if err := h.requireMutationLock(); err != nil {
+		return nil, err
+	}
 	base, err := executiondb.New().LoadExecutionBase(ctx, h.unit.DB(), executiondb.LoadExecutionBaseParams{
 		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
 	})

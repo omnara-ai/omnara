@@ -53,7 +53,7 @@ func executionLockOrderAgents(t *testing.T, parentFirst bool) (processDaemonFixt
 }
 
 func assertExecutionAgentOrder(
-	t *testing.T, f processDaemonFixture, first, second uuid.UUID, run func(context.Context) error,
+	t *testing.T, f processDaemonFixture, first, second uuid.UUID, lockQuery string, run func(context.Context) error,
 ) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -62,7 +62,7 @@ func assertExecutionAgentOrder(
 	_, err := blocker.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE`, first)
 	require.NoError(t, err)
 	done := integrationdb.RunAsyncError(func() error { return run(ctx) })
-	integrationdb.WaitForNamedLockWaiters(t, ctx, f.Store.pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, f.Store.pool, lockQuery, 1)
 	_, err = blocker.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE NOWAIT`, second)
 	require.NoError(t, err, "the later agent must remain free while waiting for the first")
 	require.NoError(t, blocker.Commit(ctx))
@@ -83,7 +83,7 @@ func TestModelMutationsPlanLocksBeforeFencing(t *testing.T) {
 					if operation == "terminal compaction" && parentFirst {
 						first, second = parent, child
 					}
-					assertExecutionAgentOrder(t, f, first, second, func(ctx context.Context) error {
+					assertExecutionAgentOrder(t, f, first, second, "LockAgentInProject", func(ctx context.Context) error {
 						s := f.Store.Execution()
 						switch operation {
 						case "retry":
@@ -141,7 +141,12 @@ func TestStopSubagentPlansCallerAndTreeBeforeMutation(t *testing.T) {
 				if !parentFirst {
 					first, second = child, parent
 				}
-				assertExecutionAgentOrder(t, f, first, second, func(ctx context.Context) error {
+				// Archiving locks the tree FOR UPDATE, which excludes program tool call commands.
+				lockQuery := "LockAgentInProject"
+				if archive {
+					lockQuery = "LockAgentExclusiveInProject"
+				}
+				assertExecutionAgentOrder(t, f, first, second, lockQuery, func(ctx context.Context) error {
 					_, err := f.Store.Execution().ExecuteToolCall(ctx, executionstore.ExecuteToolCallInput{
 						ProjectID: testProjectID, AgentID: parent, ToolCallID: uuid.New(), RuntimeLockID: uuid.New(),
 					}, func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {

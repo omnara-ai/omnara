@@ -118,11 +118,11 @@ func TestInboxInputArchiveRechecksStateAfterAgentLockWait(t *testing.T) {
 		_, _, err := f.store.Execution().IntegrationArchiveAgentOnce(f.ctx, testProjectID, agent.Agent.ID, archiveActor)
 		return err
 	})
-	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentExclusiveInProject", 1)
 	admission := integrationdb.RunAsync(func() (executionstore.InboxInputResult, error) {
 		return f.store.Execution().AdmitInboxInputRecipient(f.ctx, receipt.Lease(), "recipient", nil)
 	})
-	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 2)
+	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
 	require.NoError(t, blocker.Commit(f.ctx))
 	require.NoError(t, integrationdb.Await(t, archive, "agent archival"))
 	result := integrationdb.AwaitSuccess(t, admission, "archive wins admission race")

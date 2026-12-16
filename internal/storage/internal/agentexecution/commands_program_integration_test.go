@@ -278,7 +278,7 @@ func TestProgramToolFlows(t *testing.T) {
 				f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 					changed, err := h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
 					require.NoError(t, err)
-					require.True(t, changed)
+					require.True(t, changed.Applied)
 				})
 			case "deny":
 				f.try(t, func(h *agentexecution.Handle) {
@@ -359,7 +359,7 @@ func TestProgramToolFlows(t *testing.T) {
 					require.ErrorIs(t, err, storeerr.ErrProgramToolCallClaimLost)
 				})
 				f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-					dispatch, err := h.DispatchProgramTool(t.Context(), ref)
+					dispatch, err := h.DispatchProgramTool(t.Context(), ref, 0)
 					require.NoError(t, err)
 					require.Equal(t, agentexecution.ToolDispatchReady, dispatch)
 					completed, err := h.CompleteProgramTool(t.Context(), ref, "succeeded", []agentexecution.Content{
@@ -486,7 +486,7 @@ func TestProgramToolClaimLeases(t *testing.T) {
 	require.False(t, found)
 	ref.ClaimID = uuid.New()
 	f.try(t, func(h *agentexecution.Handle) {
-		_, err := h.DispatchProgramTool(t.Context(), ref)
+		_, err := h.DispatchProgramTool(t.Context(), ref, 0)
 		require.ErrorIs(t, err, storeerr.ErrProgramToolCallClaimLost)
 	})
 	f.try(t, func(h *agentexecution.Handle) {
@@ -538,7 +538,7 @@ func requireProgramToolLostByServer(t *testing.T, f programFixture, ref agentexe
 	t.Helper()
 	id := ref.ID
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		require.NoError(t, h.RunProgramTool(t.Context(), ref))
+		require.NoError(t, h.StartProgramTool(t.Context(), ref, 0))
 	})
 	_, err := f.pool.Exec(t.Context(), `UPDATE tool_calls
 		SET program_claim_expires_at=statement_timestamp()-interval '1 second' WHERE id=$1`, id)
@@ -735,7 +735,7 @@ func TestProgramToolCallsSurviveProcessEnding(t *testing.T) {
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		started, err := h.AuthorizeProgramTool(t.Context(), runRef, time.Minute)
 		require.NoError(t, err)
-		require.True(t, started)
+		require.True(t, started.Applied)
 	})
 
 	_, err := f.pool.Exec(t.Context(), `UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),
@@ -790,7 +790,7 @@ func TestProgramToolArchiveEndsOpenCalls(t *testing.T) {
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		_, err := h.AuthorizeProgramTool(t.Context(), runRef, time.Minute)
 		require.NoError(t, err)
-		require.NoError(t, h.RunProgramTool(t.Context(), runRef))
+		require.NoError(t, h.StartProgramTool(t.Context(), runRef, 0))
 		interaction, err = h.OpenProgramPermission(t.Context(), askRef, programPermission(t), nil)
 		require.NoError(t, err)
 	})
@@ -961,7 +961,7 @@ func TestProgramToolClaimExpiringBeforeExecutionIsRecovered(t *testing.T) {
 		SET program_claim_expires_at=statement_timestamp()-interval '1 second' WHERE id=$1`, tool.ID)
 	require.NoError(t, err)
 	f.try(t, func(h *agentexecution.Handle) {
-		require.ErrorIs(t, h.RunProgramTool(t.Context(), stale), storeerr.ErrProgramToolCallClaimLost,
+		require.ErrorIs(t, h.StartProgramTool(t.Context(), stale, 0), storeerr.ErrProgramToolCallClaimLost,
 			"a server whose claim expired cannot start the call")
 	})
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 1000)
@@ -977,10 +977,10 @@ func TestProgramToolClaimExpiringBeforeExecutionIsRecovered(t *testing.T) {
 	require.Equal(t, agentexecution.ProgramToolExecute, phase)
 	for name, command := range map[string]func(*agentexecution.Handle) error{
 		"dispatch": func(h *agentexecution.Handle) error {
-			_, err := h.DispatchProgramTool(t.Context(), stale)
+			_, err := h.DispatchProgramTool(t.Context(), stale, 0)
 			return err
 		},
-		"run":     func(h *agentexecution.Handle) error { return h.RunProgramTool(t.Context(), stale) },
+		"run":     func(h *agentexecution.Handle) error { return h.StartProgramTool(t.Context(), stale, 0) },
 		"release": func(h *agentexecution.Handle) error { return h.ReleaseProgramTool(t.Context(), stale) },
 		"complete": func(h *agentexecution.Handle) error {
 			_, err := h.CompleteProgramTool(t.Context(), stale, "succeeded", nil)
@@ -996,10 +996,10 @@ func TestProgramToolClaimExpiringBeforeExecutionIsRecovered(t *testing.T) {
 		storeerr.ErrProgramToolCallClaimLost)
 	require.NoError(t, cell.RenewProgramTool(t.Context(), f.agent, recovered, time.Minute))
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		dispatch, err := h.DispatchProgramTool(t.Context(), recovered)
+		dispatch, err := h.DispatchProgramTool(t.Context(), recovered, 0)
 		require.NoError(t, err)
 		require.Equal(t, agentexecution.ToolDispatchReady, dispatch)
-		require.NoError(t, h.RunProgramTool(t.Context(), recovered))
+		require.NoError(t, h.StartProgramTool(t.Context(), recovered, 0))
 	})
 	state, _ = programState(t, f, tool.ID)
 	require.Equal(t, "running", state)
@@ -1023,7 +1023,7 @@ func TestProgramToolReapableListsOnlyExpiredRunningCalls(t *testing.T) {
 		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 			_, err := h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
 			require.NoError(t, err)
-			require.NoError(t, h.RunProgramTool(t.Context(), ref))
+			require.NoError(t, h.StartProgramTool(t.Context(), ref, 0))
 		})
 		return ref
 	}

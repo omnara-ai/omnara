@@ -169,7 +169,7 @@ func TestIntegrationTargetRechecksAgentAfterArchiveWait(t *testing.T) {
 			archiveActor)
 		return archiveErr
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentExclusiveInProject", 1)
 	targetDone := integrationdb.RunAsyncError(func() error {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -198,7 +198,7 @@ func TestIntegrationTargetRechecksAgentAfterArchiveWait(t *testing.T) {
 		}
 		return tx.Commit(ctx)
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 2)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentExclusiveInProject", 2)
 	require.NoError(t, blockingTx.Commit(ctx), "release integration target agent blocker")
 	require.NoError(t, integrationdb.Await(t, archiveDone, "agent archival"), "archive integration target agent")
 	require.ErrorIs(t, integrationdb.Await(t, targetDone,

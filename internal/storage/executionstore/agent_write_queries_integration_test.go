@@ -127,7 +127,10 @@ func TestProgramToolResultWriteQueries(t *testing.T) {
 	_, err = execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
 	require.NoError(t, err)
 
-	result := checkToolResultWriteQueries(t, f, call.ID, "program", 10)
+	// BEGIN, the agent lock, the call read, one statement to complete the call and write its
+	// result and content, the webhook enqueue, the record read, and COMMIT. A call that never
+	// awaited permission has no interaction to close.
+	result := checkToolResultWriteQueries(t, f, call.ID, "program", 7)
 	require.Zero(t, result.Event)
 }
 

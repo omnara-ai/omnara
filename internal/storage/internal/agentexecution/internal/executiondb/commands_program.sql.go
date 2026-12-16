@@ -13,6 +13,66 @@ import (
 	"github.com/google/uuid"
 )
 
+const completeProgramToolWrite = `-- name: CompleteProgramToolWrite :one
+WITH transitioned AS (
+ UPDATE tool_calls c SET state='completed',program_claim_id=NULL,program_claim_expires_at=NULL
+ WHERE c.agent_id=$1 AND c.id=$2 AND c.caller='program' AND c.state=$3
+  AND c.program_claim_id IS NOT DISTINCT FROM $4::uuid
+ RETURNING c.agent_id,c.id
+), inserted_result AS (
+ INSERT INTO tool_call_results(agent_id,tool_call_id,outcome,completed_at)
+ SELECT t.agent_id,t.id,$5,statement_timestamp() FROM transitioned t
+ RETURNING id,agent_id,completed_at
+), inserted_blocks AS (
+ INSERT INTO content_blocks(agent_id,owner_kind,owner_tool_call_result_id,ordinal,block_kind,text_content,
+  structured_data,artifact_id,exclude_from_model_context,metadata,created_at)
+ SELECT r.agent_id,'tool_call_result',r.id,b.ordinal,b.block_kind,b.text_content,b.structured_data::jsonb,b.artifact_id,
+  b.exclude_from_model_context,b.metadata,r.completed_at
+ FROM inserted_result r CROSS JOIN jsonb_to_recordset($6::jsonb) AS b(ordinal integer,
+  block_kind text,text_content text,structured_data text,artifact_id uuid,exclude_from_model_context boolean,
+  metadata jsonb)
+ RETURNING id,ordinal,block_kind,text_content,structured_data,artifact_id,exclude_from_model_context
+)
+SELECT r.id,r.completed_at,(SELECT coalesce(jsonb_agg(CASE
+  WHEN b.block_kind='text' THEN jsonb_build_object('type','text','text',b.text_content)
+  WHEN b.block_kind='structured_data' THEN jsonb_build_object('type','structured_data','value',b.structured_data)
+  WHEN b.block_kind='artifact' THEN jsonb_build_object('type','media_ref','artifact_id',b.artifact_id::text) ||
+   CASE WHEN b.exclude_from_model_context THEN jsonb_build_object('exclude_from_model_context',true) ELSE '{}'::jsonb END
+  END ORDER BY b.ordinal,b.id),'[]'::jsonb) FROM inserted_blocks b)::jsonb AS content_parts
+FROM inserted_result r
+`
+
+type CompleteProgramToolWriteParams struct {
+	AgentID         uuid.UUID
+	ID              uuid.UUID
+	PreviousState   string
+	PreviousClaimID *uuid.UUID
+	Outcome         string
+	ContentBlocks   json.RawMessage
+}
+
+type CompleteProgramToolWriteRow struct {
+	ID           uuid.UUID
+	CompletedAt  time.Time
+	ContentParts json.RawMessage
+}
+
+// Completes the call, records its result, and writes the result's content in one statement,
+// returning the content parts in the form GetToolCall reads them.
+func (q *Queries) CompleteProgramToolWrite(ctx context.Context, db DBTX, arg CompleteProgramToolWriteParams) (CompleteProgramToolWriteRow, error) {
+	row := db.QueryRow(ctx, completeProgramToolWrite,
+		arg.AgentID,
+		arg.ID,
+		arg.PreviousState,
+		arg.PreviousClaimID,
+		arg.Outcome,
+		arg.ContentBlocks,
+	)
+	var i CompleteProgramToolWriteRow
+	err := row.Scan(&i.ID, &i.CompletedAt, &i.ContentParts)
+	return i, err
+}
+
 const countOpenProgramTools = `-- name: CountOpenProgramTools :one
 SELECT count(*) FROM tool_calls WHERE agent_id=$1 AND caller='program'
  AND state<>'completed'
@@ -266,8 +326,12 @@ func (q *Queries) ReadCurrentAgentCompiledConfig(ctx context.Context, db DBTX, a
 const readProgramTool = `-- name: ReadProgramTool :one
 SELECT c.id,c.name,c.input,c.type,c.state,c.parent_tool_call_id,c.provider_call_id,
  c.program_claim_id,c.program_claim_expires_at,coalesce(c.program_claim_expires_at<=statement_timestamp(),false)::boolean AS claim_expired,
- c.created_at,p.id AS process_id,r.id AS result_id,r.outcome,r.completed_at
+ c.created_at,p.id AS process_id,r.id AS result_id,r.outcome,r.completed_at,
+ e.turn_id,e.id AS source_event_id,o.model_call_context_id
 FROM tool_calls c JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
+JOIN tool_calls m ON m.agent_id=c.agent_id AND m.id=c.parent_tool_call_id
+JOIN model_outputs o ON o.agent_id=m.agent_id AND o.id=m.model_output_id
+JOIN agent_events e ON e.agent_id=m.agent_id AND e.model_output_id=m.model_output_id AND e.event_kind='model_output'
 LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
 WHERE c.agent_id=$1 AND c.caller='program' AND c.id=$2
 FOR UPDATE OF c
@@ -294,8 +358,13 @@ type ReadProgramToolRow struct {
 	ResultID              *uuid.UUID
 	Outcome               *string
 	CompletedAt           *time.Time
+	TurnID                uuid.UUID
+	SourceEventID         uuid.UUID
+	ModelCallContextID    uuid.UUID
 }
 
+// Reads the call with the turn, event, and context of the model call that started its
+// program, locking only the call.
 func (q *Queries) ReadProgramTool(ctx context.Context, db DBTX, arg ReadProgramToolParams) (ReadProgramToolRow, error) {
 	row := db.QueryRow(ctx, readProgramTool, arg.AgentID, arg.ID)
 	var i ReadProgramToolRow
@@ -315,6 +384,9 @@ func (q *Queries) ReadProgramTool(ctx context.Context, db DBTX, arg ReadProgramT
 		&i.ResultID,
 		&i.Outcome,
 		&i.CompletedAt,
+		&i.TurnID,
+		&i.SourceEventID,
+		&i.ModelCallContextID,
 	)
 	return i, err
 }
@@ -322,8 +394,12 @@ func (q *Queries) ReadProgramTool(ctx context.Context, db DBTX, arg ReadProgramT
 const readProgramToolByKey = `-- name: ReadProgramToolByKey :one
 SELECT c.id,c.name,c.input,c.type,c.state,c.parent_tool_call_id,c.provider_call_id,
  c.program_claim_id,c.program_claim_expires_at,coalesce(c.program_claim_expires_at<=statement_timestamp(),false)::boolean AS claim_expired,
- c.created_at,p.id AS process_id,r.id AS result_id,r.outcome,r.completed_at
+ c.created_at,p.id AS process_id,r.id AS result_id,r.outcome,r.completed_at,
+ e.turn_id,e.id AS source_event_id,o.model_call_context_id
 FROM tool_calls c JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
+JOIN tool_calls m ON m.agent_id=c.agent_id AND m.id=c.parent_tool_call_id
+JOIN model_outputs o ON o.agent_id=m.agent_id AND o.id=m.model_output_id
+JOIN agent_events e ON e.agent_id=m.agent_id AND e.model_output_id=m.model_output_id AND e.event_kind='model_output'
 LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
 WHERE c.agent_id=$1 AND c.caller='program' AND c.provider_call_id=$2
 ORDER BY c.created_at DESC,c.id DESC LIMIT 1
@@ -351,6 +427,9 @@ type ReadProgramToolByKeyRow struct {
 	ResultID              *uuid.UUID
 	Outcome               *string
 	CompletedAt           *time.Time
+	TurnID                uuid.UUID
+	SourceEventID         uuid.UUID
+	ModelCallContextID    uuid.UUID
 }
 
 func (q *Queries) ReadProgramToolByKey(ctx context.Context, db DBTX, arg ReadProgramToolByKeyParams) (ReadProgramToolByKeyRow, error) {
@@ -372,6 +451,9 @@ func (q *Queries) ReadProgramToolByKey(ctx context.Context, db DBTX, arg ReadPro
 		&i.ResultID,
 		&i.Outcome,
 		&i.CompletedAt,
+		&i.TurnID,
+		&i.SourceEventID,
+		&i.ModelCallContextID,
 	)
 	return i, err
 }

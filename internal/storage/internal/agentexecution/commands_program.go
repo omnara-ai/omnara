@@ -33,14 +33,27 @@ const (
 )
 
 type ProgramTool struct {
-	ID        uuid.UUID
-	ParentID  uuid.UUID
-	ProcessID uuid.UUID
-	State     string
-	ClaimID   uuid.UUID
-	ResultID  uuid.UUID
-	Created   bool
-	Applied   bool
+	ID                 uuid.UUID
+	ParentID           uuid.UUID
+	ProcessID          uuid.UUID
+	TurnID             uuid.UUID
+	SourceEventID      uuid.UUID
+	ModelCallContextID uuid.UUID
+	ProviderCallID     string
+	Name               string
+	Type               string
+	Input              json.RawMessage
+	CreatedAt          time.Time
+	State              string
+	ClaimID            uuid.UUID
+	ResultID           uuid.UUID
+	Outcome            string
+	CompletedAt        *time.Time
+	// Content holds the result's content parts, as tool call reads present them, when this
+	// command completed the call.
+	Content json.RawMessage
+	Created bool
+	Applied bool
 }
 
 type ProgramToolRef struct {
@@ -59,9 +72,14 @@ type CreateProgramToolInput struct {
 
 func programToolRecord(row executiondb.ReadProgramToolRow) ProgramTool {
 	return ProgramTool{ID: row.ID, ParentID: storeutil.ValueOrZero(row.ParentToolCallID), ProcessID: row.ProcessID,
-		State: row.State, ClaimID: storeutil.ValueOrZero(row.ProgramClaimID), ResultID: storeutil.ValueOrZero(row.ResultID)}
+		TurnID: row.TurnID, SourceEventID: row.SourceEventID, ModelCallContextID: row.ModelCallContextID,
+		ProviderCallID: row.ProviderCallID, Name: row.Name, Type: row.Type, Input: row.Input, CreatedAt: row.CreatedAt,
+		State: row.State, ClaimID: storeutil.ValueOrZero(row.ProgramClaimID), ResultID: storeutil.ValueOrZero(row.ResultID),
+		Outcome: storeutil.ValueOrZero(row.Outcome), CompletedAt: row.CompletedAt}
 }
 
+// programCommand runs a program tool call command, which changes only the agent's tool
+// calls, so FOR KEY SHARE on the agent suffices: each command locks the calls it changes.
 func programCommand[T any](h *Handle, run func() (T, error)) (result T, err error) {
 	if _, err = h.Route(); err != nil {
 		return result, err
@@ -73,17 +91,14 @@ func programCommand[T any](h *Handle, run func() (T, error)) (result T, err erro
 	return run()
 }
 
-func (h *Handle) lockProgram(ctx context.Context, processID uuid.UUID) (executiondb.LockProgramProcessRow, error) {
+// fenceProgram admits a new call only from a live process of an active agent, and holds the
+// process until the unit ends. Existing calls outlive their process while the agent is active.
+func (h *Handle) fenceProgram(ctx context.Context, processID uuid.UUID) (executiondb.LockProgramProcessRow, error) {
 	row, err := executiondb.New().LockProgramProcess(ctx, h.unit.DB(),
 		executiondb.LockProgramProcessParams{AgentID: h.route.AgentID, ID: processID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, storeerr.ErrNotFound
 	}
-	return row, err
-}
-
-func (h *Handle) fenceProgram(ctx context.Context, processID uuid.UUID) (executiondb.LockProgramProcessRow, error) {
-	row, err := h.lockProgram(ctx, processID)
 	if err != nil {
 		return row, err
 	}
@@ -119,9 +134,6 @@ func (h *Handle) programToolByKey(ctx context.Context, key string) (executiondb.
 }
 
 func (h *Handle) fencedProgramTool(ctx context.Context, ref ProgramToolRef) (executiondb.ReadProgramToolRow, error) {
-	if _, err := h.lockProgram(ctx, ref.ProcessID); err != nil {
-		return executiondb.ReadProgramToolRow{}, err
-	}
 	row, err := h.programTool(ctx, ref.ID, ref.ProcessID)
 	if err != nil {
 		return row, err
@@ -250,6 +262,10 @@ func (h *Handle) ResumeProgramTool(ctx context.Context, input CreateProgramToolI
 
 func (h *Handle) CreateProgramTool(ctx context.Context, input CreateProgramToolInput) (ProgramTool, error) {
 	return programCommand(h, func() (ProgramTool, error) {
+		// The agent's mutation lock serializes creators, so the open call limit holds.
+		if err := h.requireMutationLock(); err != nil {
+			return ProgramTool{}, err
+		}
 		if !toolcatalog.Type(input.Type).Valid() {
 			return ProgramTool{}, storeerr.ErrInvalidRequest
 		}
@@ -312,30 +328,42 @@ func (h *Handle) authorizingProgramTool(
 	return row, nil
 }
 
-func (h *Handle) AuthorizeProgramTool(ctx context.Context, ref ProgramToolRef, lease time.Duration) (bool, error) {
-	return programCommand(h, func() (bool, error) {
+func (h *Handle) AuthorizeProgramTool(ctx context.Context, ref ProgramToolRef, lease time.Duration) (ProgramTool, error) {
+	return programCommand(h, func() (ProgramTool, error) {
 		row, err := h.authorizingProgramTool(ctx, ref)
 		if err != nil {
-			return false, err
+			return ProgramTool{}, err
 		}
 		switch {
 		case row.State == "ready" && programToolClaimedBy(row, ref.ClaimID), programToolAwaitingResult(row):
-			return false, nil
+			return programToolRecord(row), nil
 		case row.State != "awaiting_authorization":
-			return false, storeerr.ErrStateTransitionConflict
+			return ProgramTool{}, storeerr.ErrStateTransitionConflict
 		}
-		// A custom call waits for its result with no server holding it. Any other call stays
-		// claimed by the authorizing server, which runs it next.
-		claim := ref.ClaimID
-		if row.Type == toolcatalog.ToolTypeCustom {
-			claim, lease = uuid.Nil, 0
+		if err = h.authorizeProgramTool(ctx, &row, ref.ClaimID, lease); err != nil {
+			return ProgramTool{}, err
 		}
-		if err = h.transitionProgramTool(ctx, row, "ready", claim, lease); err != nil {
-			return false, err
-		}
-		h.readyProgramToolNotification(row, nil)
-		return true, nil
+		tool := programToolRecord(row)
+		tool.Applied = true
+		return tool, nil
 	})
+}
+
+// authorizeProgramTool moves a call awaiting authorization to ready and updates row to match.
+// A custom call waits for its result with no server holding it. Any other call stays claimed
+// by the authorizing server, which runs it next.
+func (h *Handle) authorizeProgramTool(
+	ctx context.Context, row *executiondb.ReadProgramToolRow, claim uuid.UUID, lease time.Duration,
+) error {
+	if row.Type == toolcatalog.ToolTypeCustom {
+		claim, lease = uuid.Nil, 0
+	}
+	if err := h.transitionProgramTool(ctx, *row, "ready", claim, lease); err != nil {
+		return err
+	}
+	h.readyProgramToolNotification(*row, nil)
+	row.State, row.ProgramClaimID, row.ClaimExpired = "ready", storeutil.IDFromNil(claim), false
+	return nil
 }
 
 func (h *Handle) OpenProgramPermission(
@@ -434,33 +462,56 @@ func (h *Handle) ClaimProgramTool(
 	return result.tool, result.phase, true, nil
 }
 
-func (h *Handle) DispatchProgramTool(ctx context.Context, ref ProgramToolRef) (ToolDispatch, error) {
+// dispatchProgramTool reads the call a server runs under ref's claim. Given a lease, it first
+// authorizes a non-custom call that the claim holds while it awaits authorization, so a call
+// the server allows needs no transaction of its own to authorize it.
+func (h *Handle) dispatchProgramTool(
+	ctx context.Context, ref ProgramToolRef, authorize time.Duration,
+) (executiondb.ReadProgramToolRow, ToolDispatch, error) {
+	row, err := h.fencedProgramTool(ctx, ref)
+	if err != nil {
+		return row, 0, err
+	}
+	if authorize > 0 && row.State == "awaiting_authorization" && row.Type != toolcatalog.ToolTypeCustom {
+		if !programToolClaimedBy(row, ref.ClaimID) {
+			return row, 0, storeerr.ErrProgramToolCallClaimLost
+		}
+		if err = h.authorizeProgramTool(ctx, &row, ref.ClaimID, authorize); err != nil {
+			return row, 0, err
+		}
+	}
+	switch {
+	case row.State == "completed":
+		return row, ToolDispatchCompleted, nil
+	case row.State != "ready" || row.Type == toolcatalog.ToolTypeCustom:
+		return row, 0, storeerr.ErrStateTransitionConflict
+	case !programToolClaimedBy(row, ref.ClaimID) || row.ClaimExpired:
+		return row, 0, storeerr.ErrProgramToolCallClaimLost
+	}
+	return row, ToolDispatchReady, nil
+}
+
+// DispatchProgramTool reports whether the server holding ref's claim may run the call. A
+// positive authorize lease authorizes the call first, as dispatchProgramTool describes.
+func (h *Handle) DispatchProgramTool(
+	ctx context.Context, ref ProgramToolRef, authorize time.Duration,
+) (ToolDispatch, error) {
 	return programCommand(h, func() (ToolDispatch, error) {
-		row, err := h.fencedProgramTool(ctx, ref)
-		if err != nil {
-			return 0, err
-		}
-		switch {
-		case row.State == "completed":
-			return ToolDispatchCompleted, nil
-		case row.State != "ready" || row.Type == toolcatalog.ToolTypeCustom:
-			return 0, storeerr.ErrStateTransitionConflict
-		case !programToolClaimedBy(row, ref.ClaimID) || row.ClaimExpired:
-			return 0, storeerr.ErrProgramToolCallClaimLost
-		}
-		return ToolDispatchReady, nil
+		_, dispatch, err := h.dispatchProgramTool(ctx, ref, authorize)
+		return dispatch, err
 	})
 }
 
-func (h *Handle) RunProgramTool(ctx context.Context, ref ProgramToolRef) error {
+// StartProgramTool starts running the call under ref's live claim, reading it once. A
+// positive authorize lease authorizes the call first, as dispatchProgramTool describes.
+func (h *Handle) StartProgramTool(ctx context.Context, ref ProgramToolRef, authorize time.Duration) error {
 	_, err := programCommand(h, func() (struct{}, error) {
-		row, err := h.fencedProgramTool(ctx, ref)
+		row, dispatch, err := h.dispatchProgramTool(ctx, ref, authorize)
 		if err != nil {
 			return struct{}{}, err
 		}
-		if row.State != "ready" || row.Type == toolcatalog.ToolTypeCustom || !programToolClaimedBy(row, ref.ClaimID) ||
-			row.ClaimExpired {
-			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
+		if dispatch == ToolDispatchCompleted {
+			return struct{}{}, storeerr.ErrIdempotencyConflict
 		}
 		n, err := h.transitionProgramToolRows(ctx, row, "running", ref.ClaimID, 0, true)
 		if err != nil {
@@ -473,6 +524,24 @@ func (h *Handle) RunProgramTool(ctx context.Context, ref ProgramToolRef) error {
 		return struct{}{}, nil
 	})
 	return err
+}
+
+// FinishProgramTool completes the call its server ran under ref's claim, reading it once. A
+// call already completed is returned unapplied. A positive authorize lease authorizes the call
+// first, as dispatchProgramTool describes.
+func (h *Handle) FinishProgramTool(
+	ctx context.Context, ref ProgramToolRef, authorize time.Duration, outcome string, content []Content,
+) (ProgramTool, error) {
+	return programCommand(h, func() (ProgramTool, error) {
+		row, dispatch, err := h.dispatchProgramTool(ctx, ref, authorize)
+		if err != nil {
+			return ProgramTool{}, err
+		}
+		if dispatch == ToolDispatchCompleted {
+			return programToolRecord(row), nil
+		}
+		return h.completeProgramTool(ctx, row, outcome, content, nil)
+	})
 }
 
 func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) error {
@@ -595,39 +664,90 @@ func (h *Handle) completeProgramTool(
 		}
 		return programToolRecord(row), nil
 	}
-	parts := make([]Content, len(content))
-	for i, part := range content {
-		if part.Kind != "text" && part.Kind != "structured_data" && part.Kind != "artifact" {
-			return ProgramTool{}, errors.New("invalid tool result content")
-		}
-		part.Exclude = true
-		parts[i] = part
-	}
-	if err := h.transitionProgramTool(ctx, row, "completed", uuid.Nil, 0); err != nil {
+	blocks, err := programToolContent(content)
+	if err != nil {
 		return ProgramTool{}, err
 	}
 	q := executiondb.New()
-	id, err := q.InsertExecutionToolResult(ctx, h.unit.DB(), executiondb.InsertExecutionToolResultParams{
-		AgentID: h.route.AgentID, ID: row.ID, Outcome: outcome})
+	written, err := q.CompleteProgramToolWrite(ctx, h.unit.DB(), executiondb.CompleteProgramToolWriteParams{
+		AgentID: h.route.AgentID, ID: row.ID, PreviousState: row.State, PreviousClaimID: row.ProgramClaimID,
+		Outcome: outcome, ContentBlocks: blocks})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProgramTool{}, storeerr.ErrStateTransitionConflict
+	}
 	if err != nil {
 		return ProgramTool{}, err
 	}
-	if err = h.writeContent(ctx, "tool_call_result", id, parts); err != nil {
-		return ProgramTool{}, err
-	}
-	closed, err := q.CloseExecutionToolInteractions(ctx, h.unit.DB(),
-		executiondb.CloseExecutionToolInteractionsParams{AgentID: h.route.AgentID, ToolID: row.ID})
-	if err != nil {
-		return ProgramTool{}, err
-	}
-	for _, i := range closed {
-		interaction = &notifications.AgentInteractionUpdate{ID: i.ID, InteractionKind: i.InteractionKind, State: i.State}
+	// Only a call awaiting permission has an open interaction: the transition into that
+	// state opens it, and every transition out of it resolves it.
+	if row.State == "awaiting_permission" {
+		closed, err := q.CloseExecutionToolInteractions(ctx, h.unit.DB(),
+			executiondb.CloseExecutionToolInteractionsParams{AgentID: h.route.AgentID, ToolID: row.ID})
+		if err != nil {
+			return ProgramTool{}, err
+		}
+		for _, i := range closed {
+			interaction = &notifications.AgentInteractionUpdate{ID: i.ID, InteractionKind: i.InteractionKind,
+				State: i.State}
+		}
 	}
 	h.programToolNotification(row, "completed", interaction)
 	record := programToolRecord(row)
-	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, id
+	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, written.ID
+	record.Outcome, record.CompletedAt, record.Content = outcome, &written.CompletedAt, written.ContentParts
 	record.Applied = true
 	return record, nil
+}
+
+// programToolBlock is a content block as CompleteProgramToolWrite reads it. Structured data
+// travels as text so a JSON null value stays a value rather than becoming SQL NULL.
+type programToolBlock struct {
+	Ordinal        int32           `json:"ordinal"`
+	Kind           string          `json:"block_kind"`
+	Text           *string         `json:"text_content,omitempty"`
+	StructuredData *string         `json:"structured_data,omitempty"`
+	ArtifactID     *uuid.UUID      `json:"artifact_id,omitempty"`
+	Exclude        bool            `json:"exclude_from_model_context"`
+	Metadata       json.RawMessage `json:"metadata"`
+}
+
+// programToolContent validates a program call's result content as writeContent does and
+// encodes it for CompleteProgramToolWrite. The content never enters the model's context.
+func programToolContent(content []Content) (json.RawMessage, error) {
+	blocks := make([]programToolBlock, len(content))
+	for i, part := range content {
+		if (part.Kind != "text" && part.Kind != "structured_data" && part.Kind != "artifact") ||
+			part.ToolID != uuid.Nil {
+			return nil, errors.New("invalid tool result content")
+		}
+		if err := dbsafe.Text(part.Text); err != nil {
+			return nil, err
+		}
+		metadata, err := objectJSON(part.Metadata)
+		if err != nil {
+			return nil, err
+		}
+		if err := dbsafe.JSONStrings(metadata); err != nil {
+			return nil, err
+		}
+		block := programToolBlock{Ordinal: int32(i), Kind: part.Kind,
+			ArtifactID: storeutil.IDFromNil(part.ArtifactID), Exclude: true, Metadata: metadata}
+		if part.Kind == "text" {
+			block.Text = &part.Text
+		}
+		if len(part.Data) > 0 {
+			if !json.Valid(part.Data) {
+				return nil, errors.New("invalid structured content")
+			}
+			if err := dbsafe.JSONStrings(part.Data); err != nil {
+				return nil, err
+			}
+			data := string(part.Data)
+			block.StructuredData = &data
+		}
+		blocks[i] = block
+	}
+	return json.Marshal(blocks)
 }
 
 func programToolStopped(row executiondb.ReadProgramToolRow, code, message string) (string, json.RawMessage, error) {
@@ -678,9 +798,6 @@ func (h *Handle) resolveProgramInteraction(
 				return storeerr.ErrStateTransitionConflict
 			}
 			if call, err = h.programTool(ctx, row.ToolCallID, uuid.Nil); err != nil {
-				return err
-			}
-			if _, err = h.lockProgram(ctx, call.ProcessID); err != nil {
 				return err
 			}
 			if !h.programToolOpen() {
@@ -785,12 +902,8 @@ func (c *AgentCell) RenewProgramTool(
 	if agentID == uuid.Nil || ref.ID == uuid.Nil || ref.ProcessID == uuid.Nil || ref.ClaimID == uuid.Nil || lease <= 0 {
 		return errors.New("agent, program tool, process, claim, and lease are required")
 	}
-	err := c.short(ctx, func(tx pgx.Tx) (err error) {
-		_, err = executiondb.New().RenewProgramToolClaim(ctx, tx, executiondb.RenewProgramToolClaimParams{
-			AgentID: agentID, ID: ref.ID, ClaimID: &ref.ClaimID,
-			LeaseMicroseconds: lease.Microseconds()})
-		return err
-	})
+	_, err := executiondb.New().RenewProgramToolClaim(ctx, c.pool, executiondb.RenewProgramToolClaimParams{
+		AgentID: agentID, ID: ref.ID, ClaimID: &ref.ClaimID, LeaseMicroseconds: lease.Microseconds()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrProgramToolCallClaimLost
 	}
@@ -807,13 +920,9 @@ type ReapableProgramTool struct {
 func (c *AgentCell) ListProgramToolReapable(
 	ctx context.Context, after ReapableProgramTool, limit int32,
 ) ([]ReapableProgramTool, error) {
-	var rows []executiondb.ListProgramToolReapableRow
-	if err := c.short(ctx, func(tx pgx.Tx) (err error) {
-		rows, err = executiondb.New().ListProgramToolReapable(ctx, tx,
-			executiondb.ListProgramToolReapableParams{
-				AfterExpiresAt: after.ClaimExpiresAt, AfterID: after.ID, LimitCount: limit})
-		return err
-	}); err != nil {
+	rows, err := executiondb.New().ListProgramToolReapable(ctx, c.pool, executiondb.ListProgramToolReapableParams{
+		AfterExpiresAt: after.ClaimExpiresAt, AfterID: after.ID, LimitCount: limit})
+	if err != nil {
 		return nil, err
 	}
 	result := make([]ReapableProgramTool, len(rows))
@@ -832,12 +941,9 @@ type RunnableProgramTool struct {
 }
 
 func (c *AgentCell) ListProgramToolRunnable(ctx context.Context, limit int32) ([]RunnableProgramTool, error) {
-	var rows []executiondb.ListProgramToolRunnableRow
-	if err := c.short(ctx, func(tx pgx.Tx) (err error) {
-		rows, err = executiondb.New().ListProgramToolRunnable(ctx, tx, executiondb.ListProgramToolRunnableParams{
-			LimitCount: limit})
-		return err
-	}); err != nil {
+	rows, err := executiondb.New().ListProgramToolRunnable(ctx, c.pool, executiondb.ListProgramToolRunnableParams{
+		LimitCount: limit})
+	if err != nil {
 		return nil, err
 	}
 	result := make([]RunnableProgramTool, len(rows))
@@ -846,16 +952,4 @@ func (c *AgentCell) ListProgramToolRunnable(ctx context.Context, limit int32) ([
 			ProcessID: row.ProcessID}
 	}
 	return result, nil
-}
-
-func (c *AgentCell) short(ctx context.Context, run func(pgx.Tx) error) error {
-	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err = run(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }

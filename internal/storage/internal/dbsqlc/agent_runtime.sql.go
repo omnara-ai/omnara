@@ -831,11 +831,44 @@ func (q *Queries) ListRecentAgentsForProjects(ctx context.Context, arg ListRecen
 	return items, nil
 }
 
-const lockAgentInProject = `-- name: LockAgentInProject :one
+const lockAgentExclusiveInProject = `-- name: LockAgentExclusiveInProject :one
 SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE
+`
+
+type LockAgentExclusiveInProjectParams struct {
+	ProjectID uuid.UUID
+	ID        uuid.UUID
+}
+
+type LockAgentExclusiveInProjectRow struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	State       string
+	RootAgentID uuid.UUID
+}
+
+// Lifecycle changes such as archiving exclude every other agent lock, including the
+// FOR KEY SHARE lock held by program tool call commands.
+func (q *Queries) LockAgentExclusiveInProject(ctx context.Context, arg LockAgentExclusiveInProjectParams) (LockAgentExclusiveInProjectRow, error) {
+	row := q.db.QueryRow(ctx, lockAgentExclusiveInProject, arg.ProjectID, arg.ID)
+	var i LockAgentExclusiveInProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.State,
+		&i.RootAgentID,
+	)
+	return i, err
+}
+
+const lockAgentInProject = `-- name: LockAgentInProject :one
+SELECT id, org_id, state, root_agent_id
+FROM agents
+WHERE project_id = $1 AND id = $2
+FOR NO KEY UPDATE
 `
 
 type LockAgentInProjectParams struct {
@@ -850,9 +883,44 @@ type LockAgentInProjectRow struct {
 	RootAgentID uuid.UUID
 }
 
+// Mutations of an agent's execution exclude one another but not FOR KEY SHARE holders,
+// such as program tool call commands and foreign-key checks.
 func (q *Queries) LockAgentInProject(ctx context.Context, arg LockAgentInProjectParams) (LockAgentInProjectRow, error) {
 	row := q.db.QueryRow(ctx, lockAgentInProject, arg.ProjectID, arg.ID)
 	var i LockAgentInProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.State,
+		&i.RootAgentID,
+	)
+	return i, err
+}
+
+const lockAgentKeyShareInProject = `-- name: LockAgentKeyShareInProject :one
+SELECT id, org_id, state, root_agent_id
+FROM agents
+WHERE project_id = $1 AND id = $2
+FOR KEY SHARE
+`
+
+type LockAgentKeyShareInProjectParams struct {
+	ProjectID uuid.UUID
+	ID        uuid.UUID
+}
+
+type LockAgentKeyShareInProjectRow struct {
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	State       string
+	RootAgentID uuid.UUID
+}
+
+// Program tool call commands change only the agent's tool calls, so they run in parallel
+// with one another and with execution mutations, and wait only for lifecycle changes.
+func (q *Queries) LockAgentKeyShareInProject(ctx context.Context, arg LockAgentKeyShareInProjectParams) (LockAgentKeyShareInProjectRow, error) {
+	row := q.db.QueryRow(ctx, lockAgentKeyShareInProject, arg.ProjectID, arg.ID)
+	var i LockAgentKeyShareInProjectRow
 	err := row.Scan(
 		&i.ID,
 		&i.OrgID,
@@ -885,7 +953,7 @@ const tryLockAgentInProject = `-- name: TryLockAgentInProject :one
 SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
-FOR UPDATE SKIP LOCKED
+FOR NO KEY UPDATE SKIP LOCKED
 `
 
 type TryLockAgentInProjectParams struct {

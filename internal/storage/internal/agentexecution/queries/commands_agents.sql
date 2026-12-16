@@ -11,6 +11,9 @@ INSERT INTO agents(id,org_id,project_id,root_agent_id,parent_agent_id,subagent_k
 SELECT org_id,parent_agent_id,root_agent_id,state,name,subagent_key FROM agents
 WHERE project_id=sqlc.arg(project_id) AND id=sqlc.arg(id);
 
+-- name: LockExecutionAgentForArchive :one
+SELECT id FROM agents WHERE id=sqlc.arg(id) FOR UPDATE;
+
 -- name: ArchiveExecutionAgent :execrows
 UPDATE agents SET state='archived',archived_at=coalesce(archived_at,statement_timestamp()),updated_at=statement_timestamp()
 WHERE id=sqlc.arg(id) AND state='active';

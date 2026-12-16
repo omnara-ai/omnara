@@ -118,6 +118,21 @@ func (q *Queries) ListExecutionIntegrationTargetAgents(ctx context.Context, db D
 	return items, nil
 }
 
+const lockExecutionAgentForArchive = `-- name: LockExecutionAgentForArchive :one
+SELECT id FROM agents WHERE id=$1 FOR UPDATE
+`
+
+type LockExecutionAgentForArchiveParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockExecutionAgentForArchive(ctx context.Context, db DBTX, arg LockExecutionAgentForArchiveParams) (uuid.UUID, error) {
+	row := db.QueryRow(ctx, lockExecutionAgentForArchive, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const readExecutionAgentIdentity = `-- name: ReadExecutionAgentIdentity :one
 SELECT org_id,parent_agent_id,root_agent_id,state,name,subagent_key FROM agents
 WHERE project_id=$1 AND id=$2

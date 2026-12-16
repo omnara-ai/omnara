@@ -37,16 +37,60 @@ func (u *Unit) PlanAgents(
 	return MutationPlan{agents: slices.Clone(refs), authority: authority, unit: u}, nil
 }
 
+// agentLock is the row lock a unit holds on an agent.
+type agentLock uint8
+
+const (
+	// agentLockMutation (FOR NO KEY UPDATE) serializes changes to the agent's execution.
+	agentLockMutation agentLock = iota
+	// agentLockKeyShare (FOR KEY SHARE) admits program tool call commands only.
+	agentLockKeyShare
+	// agentLockExclusive (FOR UPDATE) excludes every other agent lock, for lifecycle changes.
+	agentLockExclusive
+)
+
 func (u *Unit) LockAgents(ctx context.Context, plan MutationPlan) error {
-	_, err := u.lockAgents(ctx, plan, false)
+	_, err := u.lockAgents(ctx, plan, false, agentLockMutation)
 	return err
 }
 
 func (u *Unit) TryLockAgents(ctx context.Context, plan MutationPlan) (bool, error) {
-	return u.lockAgents(ctx, plan, true)
+	return u.lockAgents(ctx, plan, true, agentLockMutation)
 }
 
-func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked bool) (bool, error) {
+// LockAgentRefsExclusive locks the agents FOR UPDATE, which excludes program tool call
+// commands as well as other mutations.
+func (u *Unit) LockAgentRefsExclusive(ctx context.Context, refs []lifecyclelock.AgentRef) error {
+	plan, err := u.PlanAgents(ctx, refs, nil)
+	if err != nil {
+		return err
+	}
+	_, err = u.lockAgents(ctx, plan, false, agentLockExclusive)
+	return err
+}
+
+// LockAgentKeyShare locks the agent FOR KEY SHARE for program tool call commands, which
+// change only the agent's tool calls. The handle refuses execution mutations. A unit
+// restarted because it needed more than this lock takes the mutation lock instead.
+func (u *Unit) LockAgentKeyShare(ctx context.Context, projectID, agentID uuid.UUID) (*Handle, error) {
+	if err := u.active(); err != nil {
+		return nil, err
+	}
+	plan, err := u.PlanAgents(ctx, []lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: agentID}}, nil)
+	if err != nil {
+		return nil, err
+	}
+	mode := agentLockKeyShare
+	if len(u.handles) == 0 && len(u.expanded.agents) > 0 {
+		mode = agentLockMutation
+	}
+	if _, err = u.lockAgents(ctx, plan, false, mode); err != nil {
+		return nil, err
+	}
+	return u.Handle(projectID, agentID)
+}
+
+func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked bool, mode agentLock) (bool, error) {
 	if err := u.active(); err != nil {
 		return false, err
 	}
@@ -67,9 +111,19 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 			if h.route.ProjectID != ref.ProjectID {
 				return false, storeerr.ErrNotFound
 			}
+			if mode != agentLockKeyShare {
+				if err := h.requireMutationLock(); err != nil {
+					return false, err
+				}
+			}
 			continue
 		}
 		missing = append(missing, ref)
+	}
+	if mode == agentLockExclusive {
+		if err := u.upgradeAgentLocks(ctx, refs); err != nil {
+			return false, err
+		}
 	}
 	for _, ref := range missing {
 		if u.runtimeLocked {
@@ -89,13 +143,26 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 	for _, ref := range missing {
 		var err error
 		var identity dbsqlc.LockAgentInProjectRow
-		if skipLocked {
+		switch {
+		case skipLocked:
 			var row dbsqlc.TryLockAgentInProjectRow
 			row, err = q.TryLockAgentInProject(ctx, dbsqlc.TryLockAgentInProjectParams{
 				ProjectID: ref.ProjectID, ID: ref.AgentID,
 			})
 			identity = dbsqlc.LockAgentInProjectRow(row)
-		} else {
+		case mode == agentLockKeyShare:
+			var row dbsqlc.LockAgentKeyShareInProjectRow
+			row, err = q.LockAgentKeyShareInProject(ctx, dbsqlc.LockAgentKeyShareInProjectParams{
+				ProjectID: ref.ProjectID, ID: ref.AgentID,
+			})
+			identity = dbsqlc.LockAgentInProjectRow(row)
+		case mode == agentLockExclusive:
+			var row dbsqlc.LockAgentExclusiveInProjectRow
+			row, err = q.LockAgentExclusiveInProject(ctx, dbsqlc.LockAgentExclusiveInProjectParams{
+				ProjectID: ref.ProjectID, ID: ref.AgentID,
+			})
+			identity = dbsqlc.LockAgentInProjectRow(row)
+		default:
 			identity, err = q.LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
 				ProjectID: ref.ProjectID, ID: ref.AgentID,
 			})
@@ -113,7 +180,8 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 			return false, fmt.Errorf("%w: invalid agent root", ErrLockPlan)
 		}
 		route := AgentRoute{ProjectID: ref.ProjectID, AgentID: ref.AgentID, RootAgentID: identity.RootAgentID}
-		u.handles[route.AgentID] = &Handle{unit: u, route: route, identity: &identity}
+		u.handles[route.AgentID] = &Handle{unit: u, route: route, identity: &identity,
+			keyShared: mode == agentLockKeyShare, exclusive: mode == agentLockExclusive}
 	}
 	if owned := plan.authority; owned != nil {
 		h := u.handles[owned.AgentID]
@@ -134,6 +202,29 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 		u.runtimeLocked = true
 	}
 	return true, nil
+}
+
+// upgradeAgentLocks takes FOR UPDATE on agents the unit already holds with the mutation
+// lock. Only FOR KEY SHARE holders can share that lock, and they never wait for another
+// agent lock, so the upgrade cannot deadlock.
+func (u *Unit) upgradeAgentLocks(ctx context.Context, refs []lifecyclelock.AgentRef) error {
+	q := dbsqlc.New(u.DB())
+	for _, ref := range refs {
+		h := u.handles[ref.AgentID]
+		if h == nil || h.created || h.exclusive {
+			continue
+		}
+		if _, err := q.LockAgentExclusiveInProject(ctx, dbsqlc.LockAgentExclusiveInProjectParams{
+			ProjectID: ref.ProjectID, ID: ref.AgentID,
+		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return storeerr.ErrNotFound
+			}
+			return err
+		}
+		h.exclusive = true
+	}
+	return nil
 }
 
 func (u *Unit) LockAgentRefs(ctx context.Context, refs []lifecyclelock.AgentRef, authority *RuntimeAuthority) error {

@@ -359,13 +359,31 @@ SELECT EXISTS (
 );
 
 -- name: LockAgentInProject :one
+-- Mutations of an agent's execution exclude one another but not FOR KEY SHARE holders,
+-- such as program tool call commands and foreign-key checks.
 SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: TryLockAgentInProject :one
 SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
-FOR UPDATE SKIP LOCKED;
+FOR NO KEY UPDATE SKIP LOCKED;
+
+-- name: LockAgentExclusiveInProject :one
+-- Lifecycle changes such as archiving exclude every other agent lock, including the
+-- FOR KEY SHARE lock held by program tool call commands.
+SELECT id, org_id, state, root_agent_id
+FROM agents
+WHERE project_id = $1 AND id = $2
+FOR UPDATE;
+
+-- name: LockAgentKeyShareInProject :one
+-- Program tool call commands change only the agent's tool calls, so they run in parallel
+-- with one another and with execution mutations, and wait only for lifecycle changes.
+SELECT id, org_id, state, root_agent_id
+FROM agents
+WHERE project_id = $1 AND id = $2
+FOR KEY SHARE;

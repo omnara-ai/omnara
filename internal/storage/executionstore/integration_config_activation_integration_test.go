@@ -708,7 +708,7 @@ func TestIntegrationSubscriptionConcurrentAttachmentsSerializeQuota(t *testing.T
 			)
 		}))
 	}
-	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 2)
+	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentExclusiveInProject", 2)
 	require.NoError(t, control.Commit(f.ctx))
 	var succeeded, rejected int
 	for _, done := range pending {

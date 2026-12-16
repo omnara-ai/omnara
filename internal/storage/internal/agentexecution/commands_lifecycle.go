@@ -193,6 +193,15 @@ func (h *Handle) InterruptProcess(ctx context.Context, id uuid.UUID, reason stri
 
 func (h *Handle) Archive(ctx context.Context, actorID uuid.UUID) (bool, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (bool, error) {
+		// Archiving closes the agent's program tool calls, so it must exclude the
+		// FOR KEY SHARE lock under which program tool call commands run.
+		if !h.exclusive {
+			if _, err := executiondb.New().LockExecutionAgentForArchive(ctx, h.unit.DB(),
+				executiondb.LockExecutionAgentForArchiveParams{ID: h.route.AgentID}); err != nil {
+				return false, err
+			}
+			h.exclusive = true
+		}
 		identity, err := executiondb.New().
 			ReadExecutionAgentIdentity(ctx,
 				h.unit.DB(),

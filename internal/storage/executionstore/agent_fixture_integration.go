@@ -41,6 +41,7 @@ func (s *Store) IntegrationExecuteToolCallOnce(
 				ctx,
 				input,
 				nil,
+				0,
 				func(*ToolCallReader) (ToolCallCommand, error) { return command, nil },
 			)
 		})

@@ -183,7 +183,7 @@ func TestCreateAgentContentInputRechecksArchiveAfterAgentLockWait(t *testing.T) 
 		_, _, err := store.Execution().IntegrationArchiveAgentOnce(ctx, testProjectID, agentID, actor)
 		return err
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentExclusiveInProject", 1)
 	admission := integrationdb.RunAsyncError(func() error {
 		_, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 			ProjectID: testProjectID, AgentID: agentID, Actor: actor,
@@ -192,7 +192,7 @@ func TestCreateAgentContentInputRechecksArchiveAfterAgentLockWait(t *testing.T) 
 		})
 		return err
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 2)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
 	require.NoError(t, blocker.Commit(ctx))
 	require.NoError(t, integrationdb.Await(t, archive, "agent archival"))
 	require.ErrorIs(t, integrationdb.Await(t, admission, "input after archive"), storeerr.ErrStateTransitionConflict)

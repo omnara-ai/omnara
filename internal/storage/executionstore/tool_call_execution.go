@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -61,6 +62,9 @@ type toolCallTransaction struct {
 	owner                      agentexecution.ToolOwner
 	completed                  *ToolCallRecord
 	program                    *ProgramToolCallRef
+	// authorize, when positive, is the claim lease with which a program call awaiting
+	// authorization is authorized before it runs.
+	authorize time.Duration
 }
 
 func (s *Store) ExecuteToolCall(
@@ -80,7 +84,7 @@ func (s *Store) ExecuteToolCall(
 	return agentexecution.Retry(ctx,
 		"execute_tool_call",
 		func(ctx context.Context) (ExecuteToolCallResult, error) {
-			return s.executeToolCallOnce(ctx, input, nil, plan)
+			return s.executeToolCallOnce(ctx, input, nil, 0, plan)
 		})
 }
 
@@ -88,6 +92,7 @@ func (s *Store) executeToolCallOnce(
 	ctx context.Context,
 	input ExecuteToolCallInput,
 	program *ProgramToolCallRef,
+	authorize time.Duration,
 	plan ToolCallPlan,
 ) (ExecuteToolCallResult, error) {
 	unit, err := s.cell.Begin(ctx)
@@ -104,6 +109,7 @@ func (s *Store) executeToolCallOnce(
 		notifications: unit.Notifications(),
 		input:         input,
 		program:       program,
+		authorize:     authorize,
 	}
 	command, err := plan(&ToolCallReader{transaction: toolTx})
 	if err != nil {
@@ -170,7 +176,7 @@ func (t *toolCallTransaction) lockToolCall(ctx context.Context, acceptExisting b
 	}
 	var dispatch agentexecution.ToolDispatch
 	if t.program != nil {
-		dispatch, err = h.DispatchProgramTool(ctx, t.program.ref())
+		dispatch, err = h.DispatchProgramTool(ctx, t.program.ref(), t.authorize)
 		if err == nil && dispatch == agentexecution.ToolDispatchCompleted && !acceptExisting {
 			err = storeerr.ErrIdempotencyConflict
 		}
@@ -193,26 +199,35 @@ func (t *toolCallTransaction) lockToolCall(ctx context.Context, acceptExisting b
 	return nil
 }
 
+// programHandle returns the agent's handle for a program call: the one a command already
+// locked, or else FOR KEY SHARE, which suffices to start or complete the call.
+func (t *toolCallTransaction) programHandle(ctx context.Context) (*agentexecution.Handle, error) {
+	if t.locked {
+		return t.unit.Handle(t.input.ProjectID, t.input.AgentID)
+	}
+	return t.unit.LockAgentKeyShare(ctx, t.input.ProjectID, t.input.AgentID)
+}
+
 func (t *toolCallTransaction) startToolCall(ctx context.Context, retainRuntimeOwnership bool) error {
 	if t.disposition != 0 {
 		return nil
-	}
-	if err := t.lockForMutation(ctx); err != nil {
-		return err
 	}
 	if t.program != nil {
 		if !retainRuntimeOwnership {
 			return storeerr.ErrInvalidToolCallDisposition
 		}
-		h, err := t.unit.Handle(t.input.ProjectID, t.input.AgentID)
+		h, err := t.programHandle(ctx)
 		if err != nil {
 			return err
 		}
-		if err = h.RunProgramTool(ctx, t.program.ref()); err != nil {
+		if err = h.StartProgramTool(ctx, t.program.ref(), t.authorize); err != nil {
 			return err
 		}
-		t.applied, t.disposition = true, ToolCallDispositionRunning
+		t.locked, t.applied, t.disposition = true, true, ToolCallDispositionRunning
 		return nil
+	}
+	if err := t.lockForMutation(ctx); err != nil {
+		return err
 	}
 	h, err := t.unit.Handle(t.input.ProjectID, t.input.AgentID)
 	if err != nil {
@@ -240,18 +255,7 @@ func (t *toolCallTransaction) completeToolCall(
 		return ToolCallRecord{}, storeerr.ErrStateTransitionConflict
 	}
 	if t.program != nil {
-		if err := t.lockOrAcceptExisting(ctx); err != nil {
-			return ToolCallRecord{}, err
-		}
-		if t.disposition == ToolCallDispositionCompleted {
-			return getToolCallTx(ctx, t.tx, t.input.ProjectID, t.input.AgentID, t.input.ToolCallID)
-		}
-		record, err := completeProgramTool(ctx, t.unit, *t.program, input)
-		if err != nil {
-			return ToolCallRecord{}, err
-		}
-		t.locked, t.disposition, t.applied, t.completed = true, ToolCallDispositionCompleted, true, &record.ToolCallRecord
-		return record.ToolCallRecord, nil
+		return t.completeProgramToolCall(ctx, input)
 	}
 	record, err := completeExecutionTool(ctx, t.unit, CompleteToolCallInput{
 		ProjectID:          t.input.ProjectID,
@@ -299,4 +303,30 @@ func (t *toolCallTransaction) requireRuntime() error {
 		return fmt.Errorf("%w: program tool calls cannot run this command", storeerr.ErrInvalidToolCallDisposition)
 	}
 	return nil
+}
+
+// completeProgramToolCall completes the program call its server ran, or returns the call a
+// previous attempt completed, reading the call once.
+func (t *toolCallTransaction) completeProgramToolCall(
+	ctx context.Context, input ToolCallCompletionInput,
+) (ToolCallRecord, error) {
+	h, err := t.programHandle(ctx)
+	if err != nil {
+		return ToolCallRecord{}, err
+	}
+	parts, err := programToolResultContent(input)
+	if err != nil {
+		return ToolCallRecord{}, err
+	}
+	tool, err := h.FinishProgramTool(ctx, t.program.ref(), t.authorize, string(input.Outcome), parts)
+	if err != nil {
+		return ToolCallRecord{}, err
+	}
+	record, err := programToolCallRecord(ctx, t.tx, t.input.ProjectID, t.input.AgentID, tool)
+	if err != nil {
+		return ToolCallRecord{}, err
+	}
+	t.locked, t.disposition, t.applied = true, ToolCallDispositionCompleted, tool.Applied
+	t.completed = &record.ToolCallRecord
+	return record.ToolCallRecord, nil
 }

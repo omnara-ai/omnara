@@ -21,7 +21,7 @@ WITH locked_agent AS MATERIALIZED (
   WHERE agent.state <> 'archived'
     AND wake.ready_at <= statement_timestamp()
   ORDER BY wake.ready_at ASC, wake.agent_id ASC
-  FOR UPDATE OF agent SKIP LOCKED
+  FOR NO KEY UPDATE OF agent SKIP LOCKED
   LIMIT 1
 ),
 locked_wake AS MATERIALIZED (

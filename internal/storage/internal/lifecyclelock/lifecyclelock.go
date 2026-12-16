@@ -260,9 +260,9 @@ func Machines(ctx context.Context, tx dbsqlc.DBTX, refs []MachineRef) error {
 func Agents(ctx context.Context, tx dbsqlc.DBTX, refs []AgentRef) error {
 	q := dbsqlc.New(tx)
 	for _, ref := range orderedAgentRefs(refs) {
-		if _, err := q.LockAgentInProject(
+		if _, err := q.LockAgentExclusiveInProject(
 			ctx,
-			dbsqlc.LockAgentInProjectParams{ProjectID: ref.ProjectID, ID: ref.AgentID},
+			dbsqlc.LockAgentExclusiveInProjectParams{ProjectID: ref.ProjectID, ID: ref.AgentID},
 		); err != nil {
 			return rowLockError("lock agent for lifecycle", err)
 		}

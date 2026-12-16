@@ -60,11 +60,11 @@ func (f programFixture) authorizeCustom(
 	f.tx(t, func(u *agentexecution.Unit, h *agentexecution.Handle) {
 		changed, err := h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
 		require.NoError(t, err)
-		require.True(t, changed)
+		require.True(t, changed.Applied)
 		updates = u.Notifications().ToolCallUpdates()
 		changed, err = h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
 		require.NoError(t, err)
-		require.False(t, changed, "authorizing again is a no-op")
+		require.False(t, changed.Applied, "authorizing again is a no-op")
 	})
 	return updates
 }
