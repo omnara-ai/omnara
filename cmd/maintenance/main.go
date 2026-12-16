@@ -135,6 +135,7 @@ func main() {
 			metrics.WithHTTPClientPathLabel(modelprovider.HostedCredentialPath),
 		)
 		defaultModelProvider = defaultprovider.NewRunner(
+			logger,
 			store.Organizations(),
 			modelprovider.HTTPHostedCredentialProvisioner{
 				BaseURL:    cfg.HostedAPIURL,

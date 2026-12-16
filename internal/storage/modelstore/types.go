@@ -272,7 +272,7 @@ type ProjectModelGrantRecord struct {
 
 type ListProjectModelGrantsInput struct {
 	ConfiguredModelFilter *uuid.UUID
-	ClusterProviderFilter *uuid.UUID
+	ClusterProviderName   *string
 	OrgID                 uuid.UUID
 	ProjectID             uuid.UUID
 	Limit                 int

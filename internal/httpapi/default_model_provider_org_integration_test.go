@@ -136,7 +136,7 @@ func TestCreateOrganizationProvisionsDefaultProviderImmediately(t *testing.T) {
 		})),
 	)
 	store := integrationStoreForHandler(t, handler)
-	_, token := createOrgRouteUser(t, pool, store, "immediate-default-provider")
+	creator, token := createOrgRouteUser(t, pool, store, "immediate-default-provider")
 
 	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Immediate Provider Org"}`,
 		"immediate-provider-org", http.StatusCreated, authHeaders(token))
@@ -149,6 +149,9 @@ func TestCreateOrganizationProvisionsDefaultProviderImmediately(t *testing.T) {
 	if _, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx); err != nil || found {
 		t.Fatalf("claim after immediate provisioning: found=%t err=%v", found, err)
 	}
+	owner, err := store.Organizations().GetCurrentOrgMembership(ctx, identitystore.NewUserPrincipal(creator.ID), orgID)
+	require.NoError(t, err)
+	require.NotNil(t, owner.Assistant)
 	for _, role := range []string{"admin", "member"} {
 		user, inviteeToken := createOrgRouteUser(t, pool, store, role)
 		invite := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+publicOrgID+"/invitations",

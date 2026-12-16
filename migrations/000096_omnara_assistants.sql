@@ -12,9 +12,6 @@ ALTER TABLE org_memberships
 
 ALTER TABLE org_memberships ALTER COLUMN welcome_pending SET DEFAULT true;
 
-ALTER TABLE default_model_provider_provisioning_jobs
-    ADD COLUMN installed_provider_id uuid;
-
 ALTER TABLE tool_calls
     ADD COLUMN timeout_seconds integer,
     ADD COLUMN expires_at timestamptz,

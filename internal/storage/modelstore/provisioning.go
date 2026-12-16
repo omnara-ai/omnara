@@ -246,13 +246,13 @@ func (s *Store) ProvisionDefaultTx(
 	tx pgx.Tx,
 	orgID, defaultProjectID, createdByUserID, credentialSecretID uuid.UUID,
 	template DefaultModelProviderTemplate,
-) (uuid.UUID, error) {
+) error {
 	if orgID == uuid.Nil || defaultProjectID == uuid.Nil || createdByUserID == uuid.Nil || credentialSecretID == uuid.Nil {
-		return uuid.Nil, errors.New("org, default project, creator, and credential are required")
+		return errors.New("org, default project, creator, and credential are required")
 	}
 	prepared, err := PrepareDefaultModelProviderTemplate(template, s.endpointAllowlist)
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("default model provider %q: %w", template.Name, err)
+		return fmt.Errorf("default model provider %q: %w", template.Name, err)
 	}
 	qtx := s.q.WithTx(tx)
 	provider, err := s.createModelProviderConfigTx(ctx, tx, qtx, CreateModelProviderConfigInput{
@@ -270,7 +270,7 @@ func (s *Store) ProvisionDefaultTx(
 		managementKind:     management.Cluster,
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("create default model provider: %w", err)
+		return fmt.Errorf("create default model provider: %w", err)
 	}
 	for _, modelTemplate := range prepared.Models {
 		modelInput := configuredModelInputFromDefaultTemplate(modelTemplate)
@@ -284,7 +284,7 @@ func (s *Store) ProvisionDefaultTx(
 			management.Cluster,
 		)
 		if err != nil {
-			return uuid.Nil, fmt.Errorf("create default configured model %q: %w", modelTemplate.Name, err)
+			return fmt.Errorf("create default configured model %q: %w", modelTemplate.Name, err)
 		}
 		if err := grantDefaultConfiguredModelToProjectTx(
 			ctx,
@@ -294,10 +294,10 @@ func (s *Store) ProvisionDefaultTx(
 			prepared.APIFormat,
 			model,
 		); err != nil {
-			return uuid.Nil, err
+			return err
 		}
 	}
-	return provider.ID, nil
+	return nil
 }
 
 func grantDefaultConfiguredModelToProjectTx(

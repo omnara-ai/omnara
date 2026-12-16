@@ -115,14 +115,41 @@ func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistan
 	return s.ensureAssistant(ctx, input, nil)
 }
 
-type assistantDefaults struct {
-	providerID uuid.UUID
-	order      map[string]int
-	claim      *DefaultModelProviderProvisioningClaim
+func (s *Service) SetupDefaultAssistant(
+	ctx context.Context, orgID, userID uuid.UUID, template modelstore.DefaultModelProviderTemplate,
+) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	project, err := s.q.GetProjectByIdempotencyKey(ctx, dbsqlc.GetProjectByIdempotencyKeyParams{
+		OrgID: orgID, IdempotencyKey: identitystore.DefaultProjectKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.ensureAssistant(ctx, CreateAssistantAgentInput{
+		Principal: identitystore.NewUserPrincipal(userID), OrgID: orgID, ProjectID: project.ID,
+	}, &template)
+	return err
+}
+
+func assistantModelOrder(template modelstore.DefaultModelProviderTemplate) map[string]int {
+	order := make(map[string]int, len(template.Models))
+	if template.AssistantModel != "" {
+		order[template.AssistantModel] = 0
+	}
+	for _, model := range template.Models {
+		if model.Name != template.AssistantModel {
+			order[model.Name] = len(order)
+		}
+	}
+	return order
 }
 
 func (s *Service) ensureAssistant(
-	ctx context.Context, input CreateAssistantAgentInput, defaults *assistantDefaults,
+	ctx context.Context, input CreateAssistantAgentInput, defaults *modelstore.DefaultModelProviderTemplate,
 ) (MemberAssistant, error) {
 	return agentexecution.Retry(ctx, "create assistant", func(ctx context.Context) (MemberAssistant, error) {
 		unit, err := s.cell.Begin(ctx)
@@ -133,27 +160,17 @@ func (s *Service) ensureAssistant(
 		if err := lifecyclelock.EnterActiveProject(ctx, unit.DB(), input.OrgID, input.ProjectID); err != nil {
 			return MemberAssistant{}, err
 		}
-		q := dbsqlc.New(unit.DB())
-		if defaults != nil && defaults.claim != nil {
-			if err := lockDefaultModelProviderClaim(ctx, q, *defaults.claim); err != nil {
-				return MemberAssistant{}, err
-			}
-		}
 		assistant, err := s.ensureAssistantInUnit(ctx, unit, input, defaults)
 		if err != nil {
 			return MemberAssistant{}, err
-		}
-		if defaults != nil && defaults.claim != nil {
-			if err := completeDefaultModelProviderProvisioningJob(ctx, q, *defaults.claim); err != nil {
-				return MemberAssistant{}, err
-			}
 		}
 		return assistant, unit.Commit(ctx, "create assistant agent")
 	})
 }
 
 func (s *Service) ensureAssistantInUnit(
-	ctx context.Context, unit *agentexecution.Unit, input CreateAssistantAgentInput, defaults *assistantDefaults,
+	ctx context.Context, unit *agentexecution.Unit, input CreateAssistantAgentInput,
+	defaults *modelstore.DefaultModelProviderTemplate,
 ) (MemberAssistant, error) {
 	orgID, projectID, principal := input.OrgID, input.ProjectID, input.Principal
 	q := dbsqlc.New(unit.DB())
@@ -185,8 +202,8 @@ func (s *Service) ensureAssistantInUnit(
 	models := modelstore.ListProjectModelGrantsInput{OrgID: orgID, ProjectID: projectID}
 	var order map[string]int
 	if defaults != nil {
-		models.ClusterProviderFilter = &defaults.providerID
-		order = defaults.order
+		models.ClusterProviderName = &defaults.Name
+		order = assistantModelOrder(*defaults)
 	} else {
 		if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, unit.DB(), principal); err != nil {
 			return MemberAssistant{}, err

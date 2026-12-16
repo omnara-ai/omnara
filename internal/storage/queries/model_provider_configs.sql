@@ -643,7 +643,9 @@ WITH listed AS (
  WHERE g.org_id = sqlc.arg(org_id)
   AND g.project_id = sqlc.arg(project_id)
   AND (sqlc.narg(configured_model_filter)::uuid IS NULL OR configured_model.id = sqlc.narg(configured_model_filter))
-  AND (sqlc.narg(cluster_provider_filter)::uuid IS NULL OR (configured_model.model_provider_config_id = sqlc.narg(cluster_provider_filter)
+  AND (sqlc.narg(cluster_provider_name)::text IS NULL OR (
+       provider_config.name = sqlc.narg(cluster_provider_name)
+       AND provider_config.management_kind = 'cluster'
        AND configured_model.management_kind = 'cluster'))
   AND (sqlc.arg(name_pattern)::text = '' OR configured_model.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
 )

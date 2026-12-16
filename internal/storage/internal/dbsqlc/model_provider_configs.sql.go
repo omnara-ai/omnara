@@ -1474,7 +1474,9 @@ WITH listed AS (
  WHERE g.org_id = $7
   AND g.project_id = $8
   AND ($9::uuid IS NULL OR configured_model.id = $9)
-  AND ($10::uuid IS NULL OR (configured_model.model_provider_config_id = $10
+  AND ($10::text IS NULL OR (
+       provider_config.name = $10
+       AND provider_config.management_kind = 'cluster'
        AND configured_model.management_kind = 'cluster'))
   AND ($11::text = '' OR configured_model.name ILIKE $11::text ESCAPE '\')
 )
@@ -1510,7 +1512,7 @@ type ListProjectModelGrantsParams struct {
 	OrgID                 uuid.UUID
 	ProjectID             uuid.UUID
 	ConfiguredModelFilter *uuid.UUID
-	ClusterProviderFilter *uuid.UUID
+	ClusterProviderName   *string
 	NamePattern           string
 }
 
@@ -1564,7 +1566,7 @@ func (q *Queries) ListProjectModelGrants(ctx context.Context, arg ListProjectMod
 		arg.OrgID,
 		arg.ProjectID,
 		arg.ConfiguredModelFilter,
-		arg.ClusterProviderFilter,
+		arg.ClusterProviderName,
 		arg.NamePattern,
 	)
 	if err != nil {

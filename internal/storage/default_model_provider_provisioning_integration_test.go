@@ -273,112 +273,41 @@ func newAssistantOrg(t *testing.T) (*Store, uuid.UUID, identitystore.CreateOrgFo
 	return store, creator.ID, created
 }
 
-func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
+func TestDefaultAssistantModelSelection(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"resume", "fallback", "no-template", "manual", "archived"} {
+	for _, scenario := range []string{"preferred", "fallback", "no-tools"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			store, userID, created := newAssistantOrg(t)
 			orgID, projectID := created.Org.ID, created.Project.ID
 			orgs := store.Organizations()
-			claim, found, err := orgs.ClaimDefaultModelProviderProvisioning(ctx)
-			require.NoError(t, err)
-			require.True(t, found)
 			template := testProvisioningTemplate()
-			template.Models[0].SupportsTools = new(true)
 			preferred := template.Models[0]
 			preferred.Name, preferred.ProviderModelSlug = "preferred-model", "example/preferred"
 			template.Models = append(template.Models, preferred)
 			template.AssistantModel = preferred.Name
-			_, err = store.pool.Exec(ctx, `
-				CREATE FUNCTION fail_assistant_insert() RETURNS trigger LANGUAGE plpgsql AS $$
-				BEGIN RAISE EXCEPTION 'assistant launch interrupted'; END $$;
-				CREATE TRIGGER fail_assistant BEFORE INSERT ON agents FOR EACH ROW EXECUTE FUNCTION fail_assistant_insert();
-			`)
-			require.NoError(t, err)
-			input := orglifecycle.CompleteDefaultModelProviderProvisioningInput{
-				Claim: claim, Template: template, CredentialValue: "test-credential",
-			}
-			require.ErrorContains(t, orgs.CompleteDefaultModelProviderProvisioning(ctx, input), "SQLSTATE P0001")
-			member, err := orgs.GetCurrentOrgMembership(ctx, userPrincipal(userID), orgID)
-			require.NoError(t, err)
-			require.Nil(t, member.Assistant)
-			require.True(t, member.AssistantSetupPending)
-			require.ErrorIs(t, orgs.CompleteDefaultModelProviderProvisioning(ctx, input), storeerr.ErrStateTransitionConflict)
-			_, err = store.pool.Exec(ctx, `
-				DROP TRIGGER fail_assistant ON agents;
-				UPDATE default_model_provider_provisioning_jobs SET claim_expires_at = statement_timestamp() - interval '1 second'
-			`)
-			require.NoError(t, err)
-
-			var manual orglifecycle.MemberAssistant
+			template.Models[0].SupportsTools = new(scenario != "no-tools")
+			mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
 			wantModel := preferred.Name
-			switch scenario {
-			case "manual", "archived":
-				principal := assistantBrowserPrincipal(t, store, userID)
-				wantModel = template.Models[0].Name
-				var modelID uuid.UUID
-				require.NoError(t, store.pool.QueryRow(ctx,
-					"SELECT id FROM configured_models WHERE name=$1", wantModel).Scan(&modelID))
-				runAssistantDuringRoleChange(t, store, orgID, userID, func() error {
-					var createErr error
-					manual, createErr = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
-						Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: modelID,
-					})
-					return createErr
-				})
-				if scenario == "archived" {
-					_, _, err = store.Execution().ArchiveAgent(ctx, projectID, manual.AgentID, principal)
-					require.NoError(t, err)
-				}
-				member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
-				require.NoError(t, err)
-				require.False(t, member.AssistantSetupPending)
-			case "fallback":
-				_, err = store.pool.Exec(ctx, `
+			if scenario != "preferred" {
+				_, err := store.pool.Exec(ctx, `
 					UPDATE project_model_grants g SET supports_tools=false
 					FROM configured_models m WHERE m.id = g.configured_model_id AND g.project_id = $1 AND m.name = $2
 				`, projectID, preferred.Name)
 				require.NoError(t, err)
 				wantModel = template.Models[0].Name
-			case "no-template":
-				wantModel = template.Models[0].Name
-				template = modelstore.DefaultModelProviderTemplate{}
 			}
-			claim, found, err = orgs.ClaimDefaultModelProviderProvisioningForOrganization(ctx, orgID)
+			require.NoError(t, orgs.SetupDefaultAssistant(ctx, orgID, userID, template))
+			member, err := orgs.GetCurrentOrgMembership(ctx, userPrincipal(userID), orgID)
 			require.NoError(t, err)
-			require.True(t, found)
-			require.NotNil(t, claim.InstalledProviderID)
-			resume := func() error {
-				retry := orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: claim, Template: template}
-				return orgs.CompleteDefaultModelProviderProvisioning(ctx, retry)
-			}
-			if scenario == "resume" {
-				runAssistantDuringRoleChange(t, store, orgID, userID, resume)
-			} else {
-				require.NoError(t, resume())
-			}
-			var jobs, providers, agents int
-			require.NoError(t, store.pool.QueryRow(ctx, `SELECT
-				(SELECT count(*) FROM default_model_provider_provisioning_jobs),
-				(SELECT count(*) FROM model_provider_configs),
-				(SELECT count(*) FROM agents)`).Scan(&jobs, &providers, &agents))
-			require.Zero(t, jobs)
-			require.Equal(t, 1, providers)
-			require.Equal(t, 1, agents)
-			member, err = orgs.GetCurrentOrgMembership(ctx, userPrincipal(userID), orgID)
-			require.NoError(t, err)
-			require.False(t, member.AssistantSetupPending)
-			if scenario == "archived" {
+			if scenario == "no-tools" {
 				require.Nil(t, member.Assistant)
+				require.False(t, member.AssistantSetupPending)
 				return
 			}
 			require.NotNil(t, member.Assistant)
 			require.Equal(t, projectID, member.Assistant.ProjectID)
-			if manual.AgentID != uuid.Nil {
-				require.Equal(t, manual.AgentID, member.Assistant.AgentID)
-			}
 			agent, err := store.Execution().GetAgentInProject(ctx, projectID, member.Assistant.AgentID)
 			require.NoError(t, err)
 			require.Equal(t, wantModel, agent.Model.Name)
@@ -408,9 +337,6 @@ func runAssistantDuringRoleChange(t *testing.T, store *Store, orgID, userID uuid
 	})
 	require.NoError(t, err)
 	principal := assistantBrowserPrincipal(t, store, coOwner.ID)
-	member, err := store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
-	require.NoError(t, err)
-	require.False(t, member.AssistantSetupPending)
 	control := integrationdb.BeginTx(t, ctx, store.pool)
 	_, err = control.Exec(ctx, "SELECT id FROM orgs WHERE id=$1 FOR UPDATE", orgID)
 	require.NoError(t, err)
@@ -431,38 +357,40 @@ func runAssistantDuringRoleChange(t *testing.T, store *Store, orgID, userID uuid
 	require.NoError(t, integrationdb.Await(t, assistant, "create assistant"))
 }
 
-func TestDefaultAssistantSkipped(t *testing.T) {
+func TestDefaultAssistantPreservesManualAssignment(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"quota", "no-tools"} {
-		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			store, userID, created := newAssistantOrg(t)
-			orgID := created.Org.ID
-			orgs := store.Organizations()
-			principal := assistantBrowserPrincipal(t, store, userID)
-			template := testProvisioningTemplate()
-			template.Models[0].SupportsTools = new(scenario != "no-tools")
-			if scenario == "quota" {
-				_, err := store.pool.Exec(ctx,
-					`INSERT INTO org_resource_limit_overrides(org_id,max_active_agents_per_project) VALUES($1,0)`, orgID)
-				require.NoError(t, err)
-			}
-			mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
-			var grants, agents, jobs int
-			require.NoError(t, store.pool.QueryRow(ctx, `SELECT
-				(SELECT count(*) FROM project_model_grants),
-				(SELECT count(*) FROM agents),
-				(SELECT count(*) FROM default_model_provider_provisioning_jobs)`).Scan(&grants, &agents, &jobs))
-			require.Equal(t, 1, grants)
-			require.Zero(t, agents)
-			require.Zero(t, jobs)
-			member, err := orgs.GetCurrentOrgMembership(ctx, principal, orgID)
-			require.NoError(t, err)
-			require.Nil(t, member.Assistant)
-			require.False(t, member.AssistantSetupPending)
+	ctx := t.Context()
+	store, userID, created := newAssistantOrg(t)
+	orgID, projectID := created.Org.ID, created.Project.ID
+	orgs := store.Organizations()
+	principal := assistantBrowserPrincipal(t, store, userID)
+	member, err := orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.True(t, member.AssistantSetupPending)
+	template := testProvisioningTemplate()
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
+
+	var modelID uuid.UUID
+	require.NoError(t, store.pool.QueryRow(ctx, "SELECT id FROM configured_models").Scan(&modelID))
+	var manual orglifecycle.MemberAssistant
+	runAssistantDuringRoleChange(t, store, orgID, userID, func() error {
+		var err error
+		manual, err = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+			Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: modelID,
 		})
-	}
+		return err
+	})
+	require.NoError(t, orgs.SetupDefaultAssistant(ctx, orgID, userID, template))
+	member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Equal(t, &manual, member.Assistant)
+
+	_, _, err = store.Execution().ArchiveAgent(ctx, projectID, manual.AgentID, principal)
+	require.NoError(t, err)
+	require.NoError(t, orgs.SetupDefaultAssistant(ctx, orgID, userID, template))
+	member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Nil(t, member.Assistant)
 }
 
 func testProvisioningTemplate() modelstore.DefaultModelProviderTemplate {

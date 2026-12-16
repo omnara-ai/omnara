@@ -37,7 +37,7 @@ RETURNING
     job.organization_id,
     job.creator_user_id,
     job.attempt_count,
-    job.claim_token, job.installed_provider_id;
+    job.claim_token;
 
 -- name: ClaimDefaultModelProviderProvisioningForOrganization :one
 WITH candidate AS (
@@ -65,14 +65,13 @@ RETURNING
     job.organization_id,
     job.creator_user_id,
     job.attempt_count,
-    job.claim_token, job.installed_provider_id;
+    job.claim_token;
 
 -- name: LockDefaultModelProviderProvisioning :one
-SELECT organization_id FROM default_model_provider_provisioning_jobs
+SELECT creator_user_id
+FROM default_model_provider_provisioning_jobs
 WHERE organization_id = sqlc.arg(organization_id)
   AND claim_token = sqlc.arg(claim_token)::uuid
-  AND creator_user_id = sqlc.arg(creator_user_id)
-  AND installed_provider_id IS NOT DISTINCT FROM sqlc.narg(installed_provider_id)::uuid
 FOR UPDATE;
 
 -- name: CompleteDefaultModelProviderProvisioning :execrows
@@ -93,7 +92,3 @@ WHERE organization_id = sqlc.arg(organization_id)
 -- name: DeleteDefaultModelProviderProvisioningForOrganization :exec
 DELETE FROM default_model_provider_provisioning_jobs
 WHERE organization_id = sqlc.arg(organization_id);
-
--- name: MarkDefaultModelProviderInstalled :exec
-UPDATE default_model_provider_provisioning_jobs SET installed_provider_id = sqlc.arg(provider_id)::uuid
-WHERE organization_id = sqlc.arg(organization_id) AND claim_token = sqlc.arg(claim_token)::uuid;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,7 @@ const (
 var ErrRetrySchedule = errors.New("schedule default model provider provisioning retry")
 
 type Store interface {
+	SetupDefaultAssistant(context.Context, uuid.UUID, uuid.UUID, modelstore.DefaultModelProviderTemplate) error
 	ClaimDefaultModelProviderProvisioning(
 		context.Context,
 	) (orglifecycle.DefaultModelProviderProvisioningClaim, bool, error)
@@ -43,17 +45,19 @@ type Store interface {
 }
 
 type Runner struct {
+	log         *slog.Logger
 	store       Store
 	provisioner modelprovider.HostedCredentialProvisioner
 	template    modelstore.DefaultModelProviderTemplate
 }
 
 func NewRunner(
+	log *slog.Logger,
 	store Store,
 	provisioner modelprovider.HostedCredentialProvisioner,
 	template modelstore.DefaultModelProviderTemplate,
 ) *Runner {
-	return &Runner{store: store, provisioner: provisioner, template: template}
+	return &Runner{log: log, store: store, provisioner: provisioner, template: template}
 }
 
 func (runner *Runner) RunNext(ctx context.Context) (bool, string, error) {
@@ -86,27 +90,23 @@ func (runner *Runner) runClaim(
 	if err != nil {
 		return true, "", runner.retry(ctx, claim, err)
 	}
-	var credentialValue string
-	if claim.InstalledProviderID == nil {
-		creatorUserID, err := publicid.Encode(publicid.KindUser, claim.CreatorUserID)
-		if err != nil {
-			return true, organizationID, runner.retry(ctx, claim, err)
-		}
+	creatorUserID, err := publicid.Encode(publicid.KindUser, claim.CreatorUserID)
+	if err != nil {
+		return true, organizationID, runner.retry(ctx, claim, err)
+	}
 
-		provisionCtx, cancel := context.WithTimeout(ctx, modelprovider.HostedCredentialProvisionTimeout)
-		response, provisionErr := runner.provisioner.ProvisionHostedCredential(
-			provisionCtx,
-			modelprovider.HostedCredentialRequest{
-				OrgID:         organizationID,
-				CreatorUserID: creatorUserID,
-				Template:      runner.template,
-			},
-		)
-		cancel()
-		if provisionErr != nil {
-			return true, organizationID, runner.retry(ctx, claim, provisionErr)
-		}
-		credentialValue = response.CredentialValue
+	provisionCtx, cancel := context.WithTimeout(ctx, modelprovider.HostedCredentialProvisionTimeout)
+	response, provisionErr := runner.provisioner.ProvisionHostedCredential(
+		provisionCtx,
+		modelprovider.HostedCredentialRequest{
+			OrgID:         organizationID,
+			CreatorUserID: creatorUserID,
+			Template:      runner.template,
+		},
+	)
+	cancel()
+	if provisionErr != nil {
+		return true, organizationID, runner.retry(ctx, claim, provisionErr)
 	}
 
 	stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(ctx), stateWriteTimeout)
@@ -115,7 +115,7 @@ func (runner *Runner) runClaim(
 		orglifecycle.CompleteDefaultModelProviderProvisioningInput{
 			Claim:           claim,
 			Template:        runner.template,
-			CredentialValue: credentialValue,
+			CredentialValue: response.CredentialValue,
 		},
 	)
 	stateCancel()
@@ -126,6 +126,9 @@ func (runner *Runner) runClaim(
 			return true, organizationID, completeErr
 		}
 		return true, organizationID, runner.retry(ctx, claim, completeErr)
+	}
+	if err := runner.store.SetupDefaultAssistant(ctx, claim.OrgID, claim.CreatorUserID, runner.template); err != nil {
+		runner.log.Warn("could not set up assistant for organization creator", "org_id", organizationID, "error", err)
 	}
 	return true, organizationID, nil
 }
