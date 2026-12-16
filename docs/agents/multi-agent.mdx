@@ -1,0 +1,176 @@
+---
+title: Multi-agent
+description: Coordinate multiple agents with subagents, agent messaging, MCP, or custom tools and orchestration
+icon: "network-wired"
+---
+
+Omnara supports four ways to build multi-agent systems. Pick the pattern that matches how much autonomy the agents should have, whether they share a project and machines, and whether your own code needs to control handoffs.
+
+| Method | Topology | Configured in | Best for |
+| --- | --- | --- | --- |
+| [**Subagents**](#subagents) | Parent → child hierarchy (from a profile or a clone) | Parent agent config (`subagents:`) | Parallel or specialist background tasks whose results automatically return to the parent |
+| [**Agent-to-agent communication**](#agent-to-agent-communication) | Peer-to-peer between top-level agents in the same project | Sender's profile or config (`agents:`) | Long-lived specialist agents collaborating asynchronously |
+| [**Via MCP**](#via-mcp) | Any MCP client or agent → Omnara's MCP server or an external agent MCP server | `mcp:` in an agent config, or an external client's MCP config | Cross-project orchestration, dynamic agent lifecycle management, or connecting external agents (such as Claude Code or Codex) |
+| [**Custom**](#custom) | Any topology your code implements | [Custom tools](/tools/custom) (`type: custom`) and/or the [REST API](/api/overview) & SDK | Synchronous tool-style delegation, deterministic pipelines, custom routing, or multi-tenant isolation |
+
+## Subagents
+
+**Subagents** let a parent agent spawn background helpers when it has work to delegate. Configure them in the Builder under **Agents → + → Subagents**, or under `subagents:` in YAML or JSON.
+
+Each subagent entry uses one of two modes:
+
+- **Via profile (`type: profile` — *Agent profile* in the Builder):** Spawns a subagent from another named [profile](/agents/configuration#profiles) in the same project, using that profile's current config. Use this to delegate to specialists such as a read-only researcher, security reviewer, or QA runner.
+- **Via clone (`type: self` — *Clone* in the Builder):** Spawns a copy of the parent's own config. Use this to fan out independent parts of a task across parallel copies of the same agent — for example, giving each clone its own Git worktree on the shared machine as in the [Coding agent in Slack](/examples/slack-coding-agent) example.
+
+```yaml
+subagents:
+  researcher:
+    type: profile
+    profile: research-agent
+    description: Read-only codebase investigation.
+    instruction:
+      append: Report findings as a concise bullet list.
+    max_instances: 4
+    archive_after_idle_minutes: 60
+  worker:
+    type: self
+    description: A clone of this agent for an independent parallel subtask.
+    model:
+      reasoning:
+        effort: medium
+    max_instances: 4
+max_subagents: 8
+max_depth: 2
+```
+
+### How subagents behave
+
+- **Async delegation:** `spawn_agent` starts the subagent in the background with a fresh conversation and returns its `agent_id` immediately. When the subagent finishes, Omnara automatically sends its final answer back to the parent's conversation.
+- **Shared machines:** Subagents share the parent's attached machines (including pool machines). A profile subagent's own `machine_sources` do not provision additional machines.
+- **Scoped capabilities:** Integration tools, subscriptions, interaction handlers, and Git credentials are not inherited by subagents.
+- **Built-in controls:** Declaring any subagent enables `spawn_agent`, `list_agents`, `read_agent`, `send_agent_message`, and `stop_agent` by default. You can override individual permissions under `tools:`.
+- **Guardrails & lifecycle:** Use `max_instances`, `max_subagents`, `max_depth` (default `1`, up to `8`; cannot be raised by children), and `archive_after_idle_minutes` to bound fan-out. Archiving a parent archives its subagents.
+
+For full field definitions, see [Subagents](/agents/configuration#subagents) and the [Agents and subagents tool reference](/tools/built-in#agents-and-subagents).
+
+## Agent-to-agent communication
+
+**Agent messaging** lets existing top-level agents in the same project discover, read, and send messages to each other. Configure who an agent can contact inside its profile or config — under **Agents → + → Agent messaging** in the Builder, or under `agents:` in YAML or JSON.
+
+You can scope allowed recipients to:
+
+- **Specific agents** (`agent_ids`): individual active top-level agents in the project.
+- **Agents from a profile** (`agent_profile_ids`): any active agent launched from the given profile ID (`aprf_…`). You can target a profile before any agents have been launched from it.
+- **All other agents in the project** (`all_project_agents: true`): every top-level agent in the same project.
+
+```yaml
+agents:
+  agent_profile_ids:
+    - aprf_aaaaaaaaaaaaaaaaaaaaaaaaae
+```
+
+### How agent messaging behaves
+
+- **One-way permissions:** Access is configured on the sender. For two agents to hold a back-and-forth conversation, configure each agent's profile or config with permission to message the other.
+- **Built-in tools:** Adding any recipient enables `list_agents`, `read_agent`, and `send_agent_message` by default. You can disable any of them or set `permission.mode: always_ask` under `tools:`.
+- **Asynchronous delivery:** `send_agent_message` delivers directly into the recipient's conversation. An idle recipient wakes up; a busy recipient reads the message after its current step finishes.
+- **Top-level scope:** Only agents launched directly in the project participate in peer messaging. Subagents can only message subagents they spawned themselves. You can combine up to 100 `agent_ids` and 100 `agent_profile_ids`.
+
+For full configuration details, see [Agent messaging](/agents/configuration#agent-messaging) and [Agents and subagents tools](/tools/built-in#agents-and-subagents).
+
+## Via MCP
+
+[MCP (Model Context Protocol)](/tools/mcp) enables multi-agent workflows in two directions:
+
+### 1. Orchestrate Omnara agents through Omnara's MCP server
+
+The Omnara API is exposed as an MCP server at `https://app.omnara.com/mcp`, providing tools to launch, inspect, message, cancel, and archive agents (`agents_launch`, `agents_list`, `agents_get`, `agents_input`, `agents_events_list`, `agents_interactions_list`, `agents_interactions_resolve`, `agents_cancel`, `agents_archive`, `profiles_list`, and more):
+
+- **External agents driving Omnara agents:** Connect an MCP-capable client such as Claude Code or Codex to `https://app.omnara.com/mcp` via OAuth or an API key. That external agent can launch Omnara agents, follow their timelines, send follow-ups, and resolve approvals. See [Connecting MCP clients](/api/authentication#connecting-mcp-clients).
+- **An Omnara agent driving other Omnara agents:** Add `https://app.omnara.com/mcp` under an agent's `mcp:` block using a scoped [org API key](/api/authentication#org-api-keys-for-services) stored as a bearer secret. Unlike built-in subagents or peer messaging, this lets an orchestrator launch independent top-level agents with their own machines, coordinate across multiple projects the key has roles on, or create and update configs and profiles dynamically.
+
+```yaml
+mcp:
+  omnara:
+    url: https://app.omnara.com/mcp
+    auth:
+      type: bearer
+      secret_id: sec_7jehcyd5n6a2bfgik7mv4qtrwz
+    default_enabled: false
+    permission:
+      mode: always_allow
+    tools:
+      profiles_list: { enabled: true }
+      agents_launch: { enabled: true }
+      agents_list: { enabled: true }
+      agents_get: { enabled: true }
+      agents_input: { enabled: true }
+      agents_events_list: { enabled: true }
+```
+
+<Tip>
+When giving an agent access to `https://app.omnara.com/mcp`, use a member-role [org API key](/api/authentication#org-api-keys-for-services) granted only to the projects it needs, set `default_enabled: false`, and explicitly enable only the tools it should call.
+</Tip>
+
+### 2. Connect Omnara agents to external agent MCP servers
+
+If another agent system or internal orchestrator exposes an MCP endpoint, attach it under `mcp:` in your agent's config. Your Omnara agent can then invoke external agents as regular `mcp__{server}__{tool}` calls, with Omnara's [permission modes](/tools/permissions), [deferred tool loading](/agents/configuration#deferred-tools), and [code mode](/agents/configuration#code-mode).
+
+## Custom
+
+When you need orchestration semantics that built-in subagents or peer messaging don't provide — such as **synchronous** tool-style calls that return a result within the same turn, deterministic pipelines, fan-out/fan-in aggregation, multi-tenant isolation, or mixing Omnara agents with external models — build the coordination layer in your own code.
+
+### Custom tools
+
+Declare a [custom tool](/tools/custom) (`type: custom`) in the coordinator agent's config, and run a worker in your backend that handles calls by launching or messaging other agents through the Omnara API or SDK:
+
+```yaml
+tools:
+  ask_security_reviewer:
+    type: custom
+    description: >-
+      Run a security review of a diff with the dedicated security-review profile
+      and return its findings.
+    input_schema:
+      type: object
+      properties:
+        repo: { type: string }
+        diff: { type: string }
+      required: [repo, diff]
+```
+
+1. The coordinator calls `ask_security_reviewer`. Omnara holds the call durably in `state: "ready"`.
+2. Your worker receives the call (via [event webhooks](/events/webhooks), [SSE](/events/streaming), or `createCustomToolWorker`), launches or messages the specialist agent over the Omnara API, and waits for it to finish.
+3. Your worker submits the specialist's summary back via `POST /tool-calls/{id}/result`, and the coordinator receives the answer as a normal `tool_result` in the same turn. For long-running downstream agents, return `{ outcome: 'deferred' }` from `createCustomToolWorker` and post the result once the downstream agent completes.
+
+### App-side orchestration
+
+You can also coordinate agents entirely outside any single agent's tool loop using the [REST API](/api/overview), TypeScript SDK, [event webhooks](/events/webhooks), and [event streams](/events/streaming):
+
+- Launch agents from profiles with `POST /agents`, route messages between them with `POST /agents/{id}/inputs`, and wait for completion via webhooks, SSE, or `GET /agents/{id}` (`activity.state`).
+- Enforce deterministic workflows (sequential stages, parallel fan-out, conditional branching, or human approval gates) while keeping each agent's conversation and permissions isolated.
+
+## Shared state and observability
+
+Regardless of which multi-agent method you choose, Omnara provides primitives that work across agents:
+
+- **Shared files via [memory stores](/agents/configuration#memory-stores):** Attach the same project-owned memory store (`read` or `read_write`) to multiple agents so they can read and write shared notes, specs, and outputs under `/memory/<store-name>/…`.
+- **Cross-agent events and approvals:** A parent's [event stream](/events/streaming) carries `tool_call_update` frames from all of its descendant subagents. Query `GET /agents/{id}/interactions?include_subagents=true` or project-wide endpoints (`GET /interactions`, `GET /tool-calls`) to surface approvals and custom tool calls across every agent in a workflow.
+- **Distributed traces:** [OpenTelemetry traces](/events/traces) link subagent spawns, messages, and results automatically using OTLP span links (`spawned_by`, `message_from`, `result_from`, `spawned`, `message_to`). For MCP or custom API orchestration, pass a W3C `traceparent` header (or `_meta.traceparent` over MCP) to connect turns into a single trace.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Configs & profiles" icon="file-code" href="/agents/configuration">
+    Full YAML and JSON reference for subagents, agent messaging, and memory stores
+  </Card>
+  <Card title="Built-in agent tools" icon="toolbox" href="/tools/built-in#agents-and-subagents">
+    Inputs and behavior for spawn_agent, list_agents, read_agent, send_agent_message, and stop_agent
+  </Card>
+  <Card title="MCP servers" icon="server" href="/tools/mcp">
+    Connect Omnara's MCP server or external MCP servers with OAuth, bearer, or SigV4 auth
+  </Card>
+  <Card title="Custom tools" icon="plug" href="/tools/custom">
+    Handle durable tool calls in your own backend with webhooks, SSE, or the TypeScript worker
+  </Card>
+</CardGroup>

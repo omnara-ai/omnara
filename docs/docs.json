@@ -133,6 +133,7 @@
             "pages": [
               "agents/overview",
               "agents/configuration",
+              "agents/multi-agent",
               "agents/failure-handling"
             ]
           },
