@@ -273,8 +273,6 @@ func geminiModelSupportsChat(slug string) bool {
 		}
 	}
 	if strings.HasPrefix(lower, "gemma") || strings.Contains(lower, "/gemma") {
-		// Gemma 4 instruction-tuned models support system instructions and tool calling;
-		// earlier Gemma generations and base models do not.
 		return (strings.HasPrefix(lower, "gemma-4") || strings.Contains(lower, "/gemma-4")) &&
 			strings.HasSuffix(lower, "-it")
 	}

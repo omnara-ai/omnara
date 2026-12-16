@@ -15,7 +15,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-// Leave 1 KiB below Gemini's 20 MB inline request-body limit.
 const (
 	geminiGenerateContentRequestBodyLimit = 20_000_000 - 1024
 	minAudioTokenEstimate                 = 256

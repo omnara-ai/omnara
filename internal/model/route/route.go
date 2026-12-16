@@ -22,7 +22,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	"golang.org/x/net/http/httpguts"
-	"golang.org/x/oauth2"
 )
 
 type Protocol interface {
@@ -126,35 +125,6 @@ func (a HeaderAuth) Apply(req *http.Request) error {
 		return fmt.Errorf("%s is required", a.Header)
 	}
 	req.Header.Set(a.Header, a.Value)
-	return nil
-}
-
-// TokenSourceAuth attaches an OAuth2 bearer access token fetched from TokenSource
-// (for example, Google Application Default Credentials) along with optional headers
-// such as x-goog-user-project.
-type TokenSourceAuth struct {
-	TokenSource oauth2.TokenSource
-	Headers     map[string]string
-}
-
-func (a TokenSourceAuth) Apply(req *http.Request) error {
-	if a.TokenSource == nil {
-		return errors.New("oauth2 token source is required")
-	}
-	token, err := a.TokenSource.Token()
-	if err != nil {
-		return fmt.Errorf("fetch oauth2 access token: %w", err)
-	}
-	accessToken := strings.TrimSpace(token.AccessToken)
-	if accessToken == "" {
-		return errors.New("oauth2 access token is empty")
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-	for key, value := range a.Headers {
-		if key != "" && value != "" {
-			req.Header.Set(key, value)
-		}
-	}
 	return nil
 }
 

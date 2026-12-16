@@ -478,8 +478,6 @@ func appendContentParts(contents []content, role geminiRole, parts []any) []cont
 	if len(parts) == 0 {
 		return contents
 	}
-	// Append distinct turns rather than mutating the previous content entry so
-	// trailing user turns and retry notices preserve the prior prompt prefix.
 	return append(contents, content{Role: role, Parts: parts})
 }
 
@@ -807,11 +805,8 @@ func geminiReplaySemantics(rawParts []json.RawMessage) ([]geminiReplaySemantic, 
 				appendTextSemantic("text", *part.Text)
 			}
 		default:
-			// Signature-only and unrecognized provider parts (e.g. executableCode, inlineData)
-			// remain opaque in ProviderReplay without discarding signatures for the turn.
 		}
 	}
-	// Strip whitespace-only text semantics to match parseResponse's visible text filtering.
 	filtered := semantics[:0]
 	for _, entry := range semantics {
 		if entry.kind == "text" && strings.TrimSpace(entry.text) == "" {
@@ -878,7 +873,6 @@ func sameGeminiSemantics(replayed, canonical []geminiReplaySemantic) bool {
 			return false
 		}
 		if replayed[index].kind == "tool_call" {
-			// Gemini 2.x functionCall parts may omit id; when present, it must match.
 			if replayed[index].callID != "" && replayed[index].callID != canonical[index].callID {
 				return false
 			}

@@ -96,7 +96,6 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	require.Contains(t, body, "hello notes")
 	require.Len(t, prepared.RenderedMedia, 4)
 
-	// Without audio input modality declared, audio falls back to text ref rather than inlineData.
 	noAudioClient := client
 	noAudioClient.ModelCapabilities.InputModalities = []string{
 		modelcontext.InputModalityText,
@@ -106,8 +105,6 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(preparedNoAudio.Body), audioB64)
 
-	// Gemini 2.5 does not support multimodal functionResponse.parts, so tool-result images
-	// are emitted as sibling inlineData parts in the user turn after functionResponse.
 	gemini25Client := client
 	gemini25Client.ProviderModelSlug = "gemini-2.5-flash"
 	prepared25, err := gemini25Client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
@@ -134,7 +131,6 @@ func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
 	require.NotNil(t, body25.Contents[2].Parts[2].InlineData)
 	require.Equal(t, imgB64, body25.Contents[2].Parts[2].InlineData.Data)
 
-	// Unsupported image MIME types (image/gif) are not inlined, while audio/mp4 (.m4a) is mapped to audio/m4a.
 	const (
 		gifID = "019b18be-0000-7000-8000-00000000f005"
 		m4aID = "019b18be-0000-7000-8000-00000000f006"

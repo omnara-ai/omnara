@@ -54,7 +54,6 @@ func (e *geminiErrorBody) present() bool {
 func classifyHTTPError(source string, statusCode int, header http.Header, body []byte) model.ProviderError {
 	var payload geminiErrorEnvelope
 	if err := json.Unmarshal(body, &payload); err != nil || !payload.Error.present() {
-		// Some streaming error endpoints return an array wrapping the error envelope.
 		var wrapped []geminiErrorEnvelope
 		if json.Unmarshal(body, &wrapped) == nil && len(wrapped) > 0 && wrapped[0].Error.present() {
 			return geminiProviderError(source, statusCode, header, wrapped[0].Error, "")
@@ -97,14 +96,11 @@ func geminiProviderError(
 		statusText,
 	)
 	effectiveStatus := providererrors.EffectiveStatusCode(statusCode, providerStatus)
-	// Recoverable per-minute/per-second Gemini RESOURCE_EXHAUSTED responses often include
-	// generic billing-help prose alongside RetryInfo or short-window QuotaFailure violations.
 	if kind == model.ErrorKindBillingAccount &&
 		(effectiveStatus == http.StatusTooManyRequests || strings.EqualFold(statusText, "RESOURCE_EXHAUSTED")) &&
 		(details.shortWindowQuota || (details.hasRetryInfo && !details.longWindowQuota)) {
 		kind = model.ErrorKindRateLimit
 	}
-	// Gemini thoughtSignature errors arrive as 400 INVALID_ARGUMENT with thought_signature prose.
 	if (kind == model.ErrorKindInvalidRequest || kind == model.ErrorKindUnknown) &&
 		hasGeminiThoughtSignatureMarker(message) {
 		kind = model.ErrorKindReplayRejected

@@ -60,9 +60,6 @@ func (c Client) OutputTokenLimits() (model.OutputTokenLimits, error) {
 	if _, _, err := geminiManualThinkingBudget(c.APIVariantOptions); err != nil {
 		return model.OutputTokenLimits{}, fmt.Errorf("invalid Gemini thinking configuration: %w", err)
 	}
-	// Effective thinking budgets depend on per-request policy (SupportsReasoning,
-	// ReasoningEffort, and MaxOutputTokens) and are validated/clamped uniformly in
-	// buildThinkingConfig so admission never diverges from what is serialized.
 	return model.OutputTokenLimits{}, nil
 }
 

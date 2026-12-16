@@ -169,7 +169,6 @@ func (p protocol) parseResponse(resp route.Response, syntheticIDs map[int]string
 			replayParts = append(replayParts, rawPart)
 		}
 	}
-	// Drop whitespace-only coalesced text parts so empty/whitespace text chunks do not emit blank content.
 	filteredContent := out.Content[:0]
 	hasVisibleAnswer := false
 	for _, part := range out.Content {
@@ -441,8 +440,6 @@ func usageFromMetadata(meta *usageMetadata) modelenvelope.Usage {
 		out.ReasoningTokens = meta.ThoughtsTokenCount
 	}
 	out = model.NormalizeProviderUsage(out)
-	// Reconcile totalTokenCount when component counters are missing or inconsistent so
-	// missing output counters are not treated as complete zero-output usage.
 	if meta.TotalTokenCount.Reported && out.InputTokens.Reported {
 		if !out.OutputTokens.Reported && meta.TotalTokenCount.Count > out.InputTokens.Count {
 			out.Incomplete = true

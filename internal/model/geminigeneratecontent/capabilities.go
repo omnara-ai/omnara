@@ -59,7 +59,6 @@ func needsThoughtSignatureFallback(slug string, supportsReasoning bool) bool {
 func thinkingLevelSpecForModel(slug string) thinkingLevelSpec {
 	name := strings.ToLower(normalizedModelSlug(slug))
 	if isGemma4Model(name) {
-		// Gemma 4 on the Gemini API supports only MINIMAL and HIGH.
 		return thinkingLevelSpec{hasMinimal: true, hasLow: false, hasMedium: false, hasXHigh: false}
 	}
 	isGemini3 := strings.HasPrefix(name, "gemini-3") || strings.Contains(name, "/gemini-3")
@@ -73,24 +72,18 @@ func thinkingLevelSpecForModel(slug string) thinkingLevelSpec {
 
 	switch {
 	case isGemini3ProOnly:
-		// Gemini 3.0 Pro supports only LOW and HIGH.
 		return thinkingLevelSpec{hasMinimal: false, hasLow: true, hasMedium: false, hasXHigh: false}
 	case isGemini31Pro || isGemini38Flash || isGemini4Carbon:
-		// Gemini 3.1 Pro, Gemini 3.8 Flash, and Gemini 4 Carbon support LOW, MEDIUM, HIGH.
 		return thinkingLevelSpec{hasMinimal: false, hasLow: true, hasMedium: true, hasXHigh: false}
 	case isGemini3:
-		// Gemini 3 / 3.5 Flash support MINIMAL, LOW, MEDIUM, HIGH.
 		return thinkingLevelSpec{hasMinimal: true, hasLow: true, hasMedium: true, hasXHigh: false}
 	case isGemini4:
-		// Gemini 4 Neon, Gemini 4 Hydrogen, and other Gemini 4 models support LOW, MEDIUM, HIGH, XHIGH.
 		return thinkingLevelSpec{hasMinimal: false, hasLow: true, hasMedium: true, hasXHigh: true}
 	default:
 		return thinkingLevelSpec{hasMinimal: true, hasLow: true, hasMedium: true, hasXHigh: true}
 	}
 }
 
-// SupportedReasoningEfforts returns the canonical effort values supported by a
-// thinking-capable Gemini model slug, shared between discovery and request serialization.
 func SupportedReasoningEfforts(slug string) []string {
 	name := strings.ToLower(normalizedModelSlug(slug))
 	if isGemini25Model(name) {
@@ -125,7 +118,6 @@ func gemini25ThinkingBudgetBounds(slug string) thinkingBudgetBounds {
 	case strings.Contains(name, "flash"):
 		return thinkingBudgetBounds{minPositive: 1, canDisable: true}
 	default:
-		// Gemini 2.5 Pro cannot disable thinking (0 is rejected) and requires at least 128 tokens.
 		return thinkingBudgetBounds{minPositive: 128, canDisable: false}
 	}
 }
@@ -133,7 +125,6 @@ func gemini25ThinkingBudgetBounds(slug string) thinkingBudgetBounds {
 func fitGemini25ThinkingBudget(slug string, budget, maxOutputTokens int) (int, error) {
 	bounds := gemini25ThinkingBudgetBounds(slug)
 	if budget < 0 {
-		// -1 requests dynamic thinking; leave negative values untouched.
 		return budget, nil
 	}
 	if budget == 0 {
