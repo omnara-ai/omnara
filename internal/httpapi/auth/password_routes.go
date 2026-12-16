@@ -88,7 +88,7 @@ func (h *Handler) passwordSignupRoute(w http.ResponseWriter, r *http.Request) {
 		if returnTo != "/" {
 			verifyValues.Set("return_to", returnTo)
 		}
-		verifyURL := h.authURL("/verify-email", verifyValues)
+		verifyURL := h.emailLink("/verify-email", verifyValues)
 		h.sendAuthEmail(r.Context(), func(ctx context.Context) error {
 			return h.email.SendEmailVerification(ctx, record.Email.Email, verifyURL)
 		})
@@ -298,7 +298,7 @@ func (h *Handler) requestPasswordResetRoute(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if record.Found {
-		resetURL := h.authURL("/reset-password", url.Values{"token": []string{record.Token}})
+		resetURL := h.emailLink("/reset-password", url.Values{"token": []string{record.Token}})
 		h.sendAuthEmail(r.Context(), func(ctx context.Context) error {
 			return h.email.SendPasswordReset(ctx, record.Email, resetURL)
 		})
@@ -569,6 +569,10 @@ func (h *Handler) sendAuthEmail(parent context.Context, send func(context.Contex
 			h.log.Warn("auth email failed", "error", err)
 		}
 	}()
+}
+
+func (h *Handler) emailLink(path string, values url.Values) string {
+	return h.authURL(path, nil) + "#" + values.Encode()
 }
 
 func (h *Handler) authURL(path string, values url.Values) string {

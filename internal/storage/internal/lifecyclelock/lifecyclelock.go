@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/google/uuid"
@@ -276,22 +277,15 @@ func rowLockError(operation string, err error) error {
 	return fmt.Errorf("%s: %w", operation, err)
 }
 
+func CompareAgentRefs(a, b AgentRef) int {
+	if a.ProjectID != b.ProjectID {
+		return bytes.Compare(a.ProjectID[:], b.ProjectID[:])
+	}
+	return bytes.Compare(a.AgentID[:], b.AgentID[:])
+}
+
 func orderedAgentRefs(refs []AgentRef) []AgentRef {
-	ordered := append([]AgentRef(nil), refs...)
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].ProjectID != ordered[j].ProjectID {
-			return bytes.Compare(ordered[i].ProjectID[:], ordered[j].ProjectID[:]) < 0
-		}
-		return bytes.Compare(ordered[i].AgentID[:], ordered[j].AgentID[:]) < 0
-	})
-	if len(ordered) < 2 {
-		return ordered
-	}
-	deduped := ordered[:1]
-	for _, ref := range ordered[1:] {
-		if ref != deduped[len(deduped)-1] {
-			deduped = append(deduped, ref)
-		}
-	}
-	return deduped
+	ordered := slices.Clone(refs)
+	slices.SortFunc(ordered, CompareAgentRefs)
+	return slices.Compact(ordered)
 }

@@ -145,7 +145,9 @@ func TestHTTPClientRecorderScrubsTraceErrors(t *testing.T) {
 
 	var record map[string]any
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
-	got, _ := record["http.subrequests.0.error"].(string)
+	request := decodeTraceDetails(t, record, "http.subrequests.details", 1)[0]
+	got, _ := request["error"].(string)
+	require.Contains(t, got, "[REDACTED]")
 	for _, forbidden := range []string{"tok_123", "hunter2", "${code}", "token=tok_123"} {
 		require.NotContains(t, got, forbidden, "http trace error leaked %q in %q", forbidden, got)
 	}
@@ -218,18 +220,13 @@ func TestHTTPClientRecorderAttachesWideEventRequestData(t *testing.T) {
 	var record map[string]any
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	assertJSONNumber(t, record, "http.subrequests.count", 2)
-	assertJSONNumber(t, record, "http.subrequests.0.total_ms", 38)
-	assertJSONNumber(t, record, "http.subrequests.0.status_code", 529)
-	if got := record["http.subrequests.0.host"]; got != "api.anthropic.com" {
-		t.Fatalf("http.subrequests.0.host = %v, want api.anthropic.com", got)
-	}
-	if got := record["http.subrequests.0.path"]; got != "/*" {
-		t.Fatalf("http.subrequests.0.path = %v, want /*", got)
-	}
-	assertJSONNumber(t, record, "http.subrequests.1.total_ms", 4180)
-	if got := record["http.subrequests.1.path"]; got != "/v1/messages" {
-		t.Fatalf("http.subrequests.1.path = %v, want /v1/messages", got)
-	}
+	requests := decodeTraceDetails(t, record, "http.subrequests.details", 2)
+	assertJSONNumber(t, requests[0], "total_ms", 38)
+	assertJSONNumber(t, requests[0], "status_code", 529)
+	require.Equal(t, "api.anthropic.com", requests[0]["host"])
+	require.Equal(t, "/*", requests[0]["path"])
+	assertJSONNumber(t, requests[1], "total_ms", 4180)
+	require.Equal(t, "/v1/messages", requests[1]["path"])
 	assertJSONNumber(t, record, "http.subrequests.total_ms_sum", 4218)
 }
 

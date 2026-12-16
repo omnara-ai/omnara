@@ -477,13 +477,22 @@ WHERE project_id = sqlc.arg(project_id)
 -- name: ListProjectLastActivity :many
 -- When each project last had an active top-level agent or a live profile updated,
 -- matching what the overview's recent agents and profiles count as activity.
+WITH agent_projects AS (
+  SELECT DISTINCT unnest(sqlc.arg(agent_project_ids)::uuid[]) AS project_id
+)
 SELECT activity.project_id, max(activity.active_at)::timestamptz AS last_active_at
 FROM (
-  SELECT agent.project_id, agent.updated_at AS active_at
-  FROM agents agent
-  WHERE agent.project_id = ANY(sqlc.arg(agent_project_ids)::uuid[])
-    AND agent.state = 'active'
-    AND agent.parent_agent_id IS NULL
+  SELECT latest.project_id, latest.updated_at AS active_at
+  FROM agent_projects
+  CROSS JOIN LATERAL (
+    SELECT agent.project_id, agent.updated_at
+    FROM agents agent
+    WHERE agent.project_id = agent_projects.project_id
+      AND agent.state = 'active'
+      AND agent.parent_agent_id IS NULL
+    ORDER BY agent.updated_at DESC
+    LIMIT 1
+  ) latest
   UNION ALL
   SELECT profile.project_id, profile.updated_at AS active_at
   FROM agent_profiles profile

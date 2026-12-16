@@ -83,28 +83,29 @@ func TestReceiveContentCapacityAndReplay(t *testing.T) {
 	f, agent, _ := commandFixture(t)
 	u, h := f.handle(t, agent)
 	input := agentexecution.ReceiveContentInput{
-		DeliveryMode: "queued", IdempotencyScope: "test", IdempotencyKey: "original",
-		Content: []agentexecution.Content{{Kind: "text", Text: "original"}},
+		DeliveryMode: "queued",
+		Content:      []agentexecution.Content{{Kind: "text", Text: "original"}},
 	}
-	original, err := h.ReceiveContent(t.Context(), input)
+	original, err := h.ReceiveContent(t.Context(), "test", "original", input)
 	require.NoError(t, err)
+	require.Equal(t, "test", original.IdempotencyScope)
+	require.Equal(t, "original", original.InputIdempotencyKey)
 	require.NoError(t, u.Commit(t.Context(), "original input"))
 	fillExecutionBacklog(t, f, agent, 49)
 	require.Equal(t, 50, pendingExecutionCount(t, f, agent))
 
 	u, h = f.handle(t, agent)
-	newInput := input
-	newInput.IdempotencyKey = "new"
-	_, err = h.ReceiveContent(t.Context(), newInput)
+	_, err = h.ReceiveContent(t.Context(), "test", "new", input)
 	require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
 	require.ErrorIs(t, u.Commit(t.Context(), "reject full backlog"), agentexecution.ErrUnitAborted)
 	require.NoError(t, u.Rollback(t.Context()))
 	require.Equal(t, 50, pendingExecutionCount(t, f, agent))
 
 	u, h = f.handle(t, agent)
-	input.DeliveryMode = "steering"
-	input.Content = []agentexecution.Content{{Kind: "text", Text: "different"}}
-	replayed, err := h.ReceiveContent(t.Context(), input)
+	replayed, err := h.ReceiveContent(t.Context(), "test", "original", agentexecution.ReceiveContentInput{
+		DeliveryMode: "steering",
+		Content:      []agentexecution.Content{{Kind: "text", Text: "different"}},
+	})
 	require.NoError(t, err)
 	require.Equal(t, original.ID, replayed.ID)
 	require.NoError(t, u.Commit(t.Context(), "replay at capacity"))
@@ -117,18 +118,17 @@ JOIN content_blocks c ON c.owner_agent_input_id=i.id WHERE i.id=$1`, original.ID
 	require.Equal(t, "original", text)
 
 	u, h = f.handle(t, agent)
-	accepted, err := h.ReceiveContent(t.Context(), agentexecution.CapacityExemptForTest(newInput))
+	accepted, err := h.ReceiveContent(t.Context(), "test", "new", agentexecution.CapacityExemptForTest(input))
 	require.NoError(t, err)
 	require.NotEqual(t, original.ID, accepted.ID)
 	require.NoError(t, u.Commit(t.Context(), "exempt input at capacity"))
 	require.Equal(t, 51, pendingExecutionCount(t, f, agent))
 
 	u, h = f.handle(t, agent)
-	replayed, err = h.ReceiveContent(t.Context(), newInput)
+	replayed, err = h.ReceiveContent(t.Context(), "test", "new", input)
 	require.NoError(t, err)
 	require.Equal(t, accepted.ID, replayed.ID)
-	newInput.IdempotencyKey = "another"
-	_, err = h.ReceiveContent(t.Context(), newInput)
+	_, err = h.ReceiveContent(t.Context(), "test", "another", input)
 	require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
 	require.NoError(t, u.Rollback(t.Context()))
 	require.Equal(t, 51, pendingExecutionCount(t, f, agent))

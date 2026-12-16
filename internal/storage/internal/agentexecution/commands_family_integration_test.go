@@ -147,7 +147,7 @@ func TestExecutionParentEffectsAtCapacity(t *testing.T) {
 					require.Equal(t, expectedStatements, statements)
 					require.Equal(t, expectedRoundTrips, roundTrips)
 					_, parent := f.handle(t, pr.AgentID)
-					_, err = parent.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
+					_, err = parent.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
 						DeliveryMode: "queued", Content: []agentexecution.Content{{Kind: "text", Text: "overflow"}},
 					})
 					require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
