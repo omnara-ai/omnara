@@ -71,15 +71,16 @@ export function AssistantPromptBar() {
   )
 }
 
+const disabledReasons = {
+  archived: 'This assistant is archived',
+  'read-only': 'You have read-only access',
+  unavailable: 'Assistant unavailable',
+}
+
 function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean }) {
   const { access, open, prepare, send, overviewLauncher } = launch
-  const disabledReason =
-    access === 'archived'
-      ? 'This assistant is archived'
-      : access === 'read-only'
-        ? 'You have read-only access'
-        : undefined
-  const disabled = disabledReason != null
+  const disabled = access != null && access !== 'operate'
+  const disabledReason = disabled ? disabledReasons[access] : undefined
   const input = useRef<HTMLTextAreaElement>(null)
   const [{ text, attachments, operation }, setDraft] = useAssistantDraft().draft
   const setText = (text: string) => {

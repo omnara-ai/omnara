@@ -6,7 +6,7 @@ import { useEffect } from 'react'
 
 import { useReadableAssistantData } from './useReadableAssistantData'
 
-export type AssistantAccess = 'operate' | 'read-only' | 'archived' | undefined
+export type AssistantAccess = 'operate' | 'read-only' | 'archived' | 'unavailable' | undefined
 
 function assistantAccess(agent?: GetAgentResponse, project?: VisibleProject): AssistantAccess {
   if (agent?.agent.state === 'archived') return 'archived'
@@ -34,10 +34,12 @@ export function useAssistantDetails(
     if (unavailable) void refreshMembership()
   }, [unavailable, agentID, refreshMembership])
   const failed = agentQuery.isError || projectQuery.isError
+  const access: AssistantAccess =
+    assistantAccess(agent.data, project.data) ?? (failed ? 'unavailable' : undefined)
   return {
     agent: agent.data,
     project: project.data,
-    access: assistantAccess(agent.data, project.data),
+    access,
     isPending: !failed && (agentQuery.isPending || projectQuery.isPending),
     failed,
     revalidate: () => {

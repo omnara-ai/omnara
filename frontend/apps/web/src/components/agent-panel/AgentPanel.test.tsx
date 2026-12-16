@@ -88,6 +88,8 @@ it('restores the Overview draft when the member can message the assistant again'
   const { field, send } = overviewPrompt()
   fill(field, 'My question')
   await waitForEnabled(send)
+  await panel.refreshPanel(404, 'project')
+  expect(field.disabled).toBe(true)
   panel.project.access.can_operate = false
   await panel.refreshPanel(200, 'project')
   expect(field.disabled).toBe(true)
