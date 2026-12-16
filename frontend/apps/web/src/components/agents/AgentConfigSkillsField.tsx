@@ -87,7 +87,6 @@ export function AgentConfigSkillsField({
     const skill = skillById(id)
     return skill ? [skill] : []
   })
-  const selectedNames = new Set(selectedSkills.map((skill) => skill.name))
 
   const [unavailableIds, setUnavailableIds] = useState<ReadonlySet<string>>(new Set())
   const reportAvailability = (id: string, availableNow: boolean) => {
@@ -107,7 +106,11 @@ export function AgentConfigSkillsField({
     onUnavailableIdsChange(unavailableReportKey === '' ? [] : unavailableReportKey.split('\n'))
   }, [onUnavailableIdsChange, unavailableReportKey])
 
-  const selectSkills = (skills: Skill[]) => {
+  const removeSkill = (id: string) => {
+    onSelectedIdsChange(selectedIds.filter((selectedId) => selectedId !== id))
+  }
+
+  const selectSkills = (skills: Skill[], replacedId?: string) => {
     setResolvedSkills((prev) => {
       const next = new Map(prev)
       for (const skill of skills) next.set(skill.id, skill)
@@ -116,14 +119,13 @@ export function AgentConfigSkillsField({
     const addedIdByName = new Map(skills.map((skill) => [skill.name, skill.id]))
     const keptIds = selectedIds.filter((id) => {
       const name = skillById(id)?.name
-      return name === undefined || (addedIdByName.get(name) ?? id) === id
+      return id !== replacedId && (name === undefined || (addedIdByName.get(name) ?? id) === id)
     })
     const keptIdSet = new Set(keptIds)
     const addedIds = [...addedIdByName.values()].filter((id) => !keptIdSet.has(id))
     if (addedIds.length > 0 || keptIds.length < selectedIds.length) {
       onSelectedIdsChange([...keptIds, ...addedIds])
     }
-    closeSearch()
   }
 
   return (
@@ -145,10 +147,11 @@ export function AgentConfigSkillsField({
               projectId={projectId}
               active={searchOpen}
               expanded={searchExpanded}
-              excludedIds={selectedSet}
-              excludedNames={selectedNames}
-              onSelect={(skill) => {
-                selectSkills([skill])
+              selectedIds={selectedSet}
+              attachedSkills={selectedSkills}
+              onToggle={(skill, replaces) => {
+                if (selectedSet.has(skill.id)) removeSkill(skill.id)
+                else selectSkills([skill], replaces?.id)
               }}
               onCreateSkill={
                 canCreateSkills
@@ -194,7 +197,7 @@ export function AgentConfigSkillsField({
               dangling={danglingIdSet.has(id)}
               onAvailabilityChange={reportAvailability}
               onRemove={() => {
-                onSelectedIdsChange(selectedIds.filter((selectedId) => selectedId !== id))
+                removeSkill(id)
               }}
             />
           ))}

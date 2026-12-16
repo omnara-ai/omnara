@@ -13,7 +13,7 @@ import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
 import { skillOwnerLabel } from '@/lib/skills'
 
-type SkillOption = { kind: 'create' } | { kind: 'skill'; skill: Skill }
+type SkillOption = { kind: 'create' } | { kind: 'skill'; skill: Skill; replaces?: Skill }
 
 const CREATE_OPTION: SkillOption = { kind: 'create' }
 
@@ -49,16 +49,21 @@ const skillOptionConfig: ResourceComboboxConfig<SkillOption> = {
         Create skill
       </span>
     ) : (
-      <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex items-center justify-between gap-3">
           <span className="font-medium">{option.skill.name}</span>
           <span className="text-muted-foreground shrink-0 text-xs">
             {skillOwnerLabel(option.skill)}
           </span>
         </span>
-        <span className="text-muted-foreground line-clamp-2 text-xs">
+        <span className="text-muted-foreground line-clamp-1 text-xs">
           {option.skill.description}
         </span>
+        {option.replaces && (
+          <span className="text-warning text-xs">
+            Replaces the attached {skillOwnerLabel(option.replaces).toLowerCase()} skill.
+          </span>
+        )}
       </span>
     ),
   placeholder: 'Search skills…',
@@ -69,18 +74,18 @@ export function AgentConfigSkillSearchbox({
   projectId,
   active,
   expanded,
-  excludedIds,
-  excludedNames,
-  onSelect,
+  selectedIds,
+  attachedSkills,
+  onToggle,
   onCreateSkill,
 }: {
   orgId: string
   projectId: string
   active: boolean
   expanded: boolean
-  excludedIds: ReadonlySet<string>
-  excludedNames: ReadonlySet<string>
-  onSelect: (skill: Skill) => void
+  selectedIds: ReadonlySet<string>
+  attachedSkills: readonly Skill[]
+  onToggle: (skill: Skill, replaces?: Skill) => void
   onCreateSkill?: () => void
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -93,10 +98,21 @@ export function AgentConfigSkillSearchbox({
     pageSize: 25,
     enabled: active,
   })
-  const skills = useInfiniteQueryItems(query).flatMap(({ skill }): SkillOption[] =>
-    excludedIds.has(skill.id) || excludedNames.has(skill.name) ? [] : [{ kind: 'skill', skill }],
+  const loaded = useInfiniteQueryItems(query).map(({ skill }) => skill)
+  const attachedByName = new Map(
+    [...attachedSkills, ...loaded.filter((skill) => selectedIds.has(skill.id))].map((skill) => [
+      skill.name,
+      skill,
+    ]),
   )
+  const skills = loaded.map((skill): SkillOption => ({
+    kind: 'skill',
+    skill,
+    replaces: selectedIds.has(skill.id) ? undefined : attachedByName.get(skill.name),
+  }))
   const options = orderOptions(skills, search.search, onCreateSkill !== undefined)
+  const stale = search.debouncing || query.isPending
+  const value = skills.filter((option) => selectedIds.has(optionKey(option)))
   const rootProps = useResourceComboboxRootProps(skillOptionConfig, search, options, undefined)
 
   useEffect(() => {
@@ -107,13 +123,23 @@ export function AgentConfigSkillSearchbox({
     <Combobox
       {...rootProps}
       filter={matchesSearch}
+      multiple
       open={active && expanded && popupOpen}
-      onOpenChange={setPopupOpen}
-      value={null}
-      onValueChange={(option) => {
-        if (!option) return
-        if (option.kind === 'skill') onSelect(option.skill)
-        else onCreateSkill?.()
+      onOpenChange={(open, details) => {
+        if (!open && details.reason === 'item-press') {
+          details.cancel()
+          return
+        }
+        setPopupOpen(open)
+      }}
+      value={value}
+      onValueChange={(next) => {
+        const nextKeys = new Set(next.map(optionKey))
+        const toggled =
+          next.find((option) => !selectedIds.has(optionKey(option))) ??
+          value.find((option) => !nextKeys.has(optionKey(option)))
+        if (toggled?.kind === 'skill') onToggle(toggled.skill, toggled.replaces)
+        else if (toggled) onCreateSkill?.()
       }}
     >
       <ComboboxInput
@@ -122,13 +148,15 @@ export function AgentConfigSkillSearchbox({
         className="h-9"
         aria-label={skillOptionConfig.placeholder}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault()
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          if (stale) event.preventBaseUIHandler()
         }}
         placeholder={active && query.isPending ? 'Loading skills…' : skillOptionConfig.placeholder}
       />
       <ResourceComboboxContent
         config={skillOptionConfig}
-        pending={query.isPending}
+        pending={stale}
         emptyMessage="No available skills found."
         query={query}
       />
