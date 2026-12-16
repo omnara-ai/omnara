@@ -11,7 +11,7 @@ import { dom, mountPanel, nextUserID } from './agent-panel-test-fixture'
 import { assistantShortcut } from './useAssistantShortcut'
 
 function overviewPrompt() {
-  const field = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
+  const field = dom.container.querySelector<HTMLTextAreaElement>('textarea[name="message"]')
   const send = field?.form?.querySelector<HTMLButtonElement>('button[type="submit"]')
   if (!field?.form || !send) throw new Error('Missing Overview assistant form')
   return { field, form: field.form, send }
@@ -43,26 +43,28 @@ function pressShortcut() {
   )
 }
 
-function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  const prototype =
-    field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+function panelField() {
+  const field = dom.container.querySelector<HTMLTextAreaElement>('dialog textarea')
+  if (!field) throw new Error('Missing composer')
+  return field
+}
+
+function fill(field: HTMLTextAreaElement, value: string) {
   act(() => {
     field.focus()
-    Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
 
-it('rejects duplicate starter sends and keeps an independent draft on failure', async () => {
+it('rejects duplicate starter sends and restores a failed suggestion', async () => {
   const { open, button, api, agentPath, status } = await mountPanel({ history: 'initial' })
   status.input = 409
   await open()
   await waitForUI(() => {
     expect(button('What is Omnara?').disabled).toBe(false)
   })
-  const composer = dom.container.querySelector('textarea')
-  if (!composer) throw new Error('Missing composer')
-  fill(composer, 'My draft')
+  const composer = panelField()
   act(() => {
     button('What is Omnara?').click()
     composer.form?.requestSubmit()
@@ -70,7 +72,7 @@ it('rejects duplicate starter sends and keeps an independent draft on failure', 
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Backlog full')
   })
-  expect(composer.value).toBe('My draft')
+  expect(composer.value).toBe('What is Omnara?')
   const inputs = api.requestsTo('POST', `${agentPath}/inputs`)
   expect(inputs).toHaveLength(1)
   expect(
@@ -238,7 +240,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
   status.history = 200
   retry()
   await waitForUI(() => {
-    expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
+    expect(panelField().disabled).toBe(false)
   })
   click(button('Close assistant'))
   await waitForEnabled(send)
@@ -268,7 +270,7 @@ it('sends only on a fresh submit after history recovers, using the page visible 
   expect(context.text).not.toContain('Later dialog')
 })
 
-it('keeps both drafts when the agent rejects an Overview question', async () => {
+it('shares one draft between Overview and chat through a rejected send', async () => {
   const { api, membershipPath, button, status } = await mountPanel({
     overview: true,
     welcome: true,
@@ -279,7 +281,7 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
     field.focus()
   })
   await waitForUI(() => {
-    expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
+    expect(panelField().disabled).toBe(false)
   })
   expect(send.disabled).toBe(true)
   fill(field, '  ')
@@ -292,9 +294,9 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   expect(send.disabled).toBe(false)
   act(pressShortcut)
   expect(dom.container.querySelector('section h2')?.textContent).toBe('Usage')
-  const composer = dom.container.querySelector('textarea')
-  if (!composer) throw new Error('Missing composer')
-  fill(composer, 'Separate draft')
+  const composer = panelField()
+  expect(composer.value).toBe('Overview question')
+  fill(composer, 'Edited\nquestion')
   click(button('Close assistant'))
   await waitForUI(() => {
     expect(dom.container.querySelector('section h2')).toBeNull()
@@ -305,25 +307,25 @@ it('keeps both drafts when the agent rejects an Overview question', async () => 
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Backlog full')
     expect(dom.container.querySelector<HTMLTextAreaElement>('dialog[open] textarea')?.value).toBe(
-      'Separate draft',
+      'Edited\nquestion',
     )
   })
   click(button('Close assistant'))
   await waitForUI(() => {
     expect(form.closest('[inert]')).toBeNull()
-    expect(field.value).toBe('Overview question')
+    expect(field.value).toBe('Edited\nquestion')
   })
   const dismissals = () => api.requestsTo('PATCH', membershipPath)
   expect(dismissals()).toHaveLength(0)
   status.input = 201
-  act(() => {
-    pressShortcut()
-    composer.form?.requestSubmit()
-  })
+  act(pressShortcut)
+  fill(composer, 'Different question')
+  submit(composer.form)
   await waitForUI(() => {
     expect(dismissals().map((request) => request.body)).toEqual([{ welcome_pending: false }])
   })
   await waitForUI(() => {
+    expect(field.value).toBe('')
     expect(dom.container.textContent).not.toContain('What would you like to build?')
     expect(dom.container.querySelector('section h2')?.textContent).toBe('Usage')
     expect(dom.container.querySelector('dialog[open] [aria-label="Move assistant"]')).not.toBeNull()
@@ -373,7 +375,7 @@ it.each(['redacted response', 'newer assignment', 'newer denial'] as const)(
     }
     await release()
     await waitForUI(() => {
-      const current = dom.container.querySelector<HTMLInputElement>('input[name="message"]')
+      const current = dom.container.querySelector<HTMLTextAreaElement>('textarea[name="message"]')
       expect(current?.value).toBe(scenario === 'newer assignment' ? 'My draft' : undefined)
     })
   },
@@ -399,16 +401,15 @@ it('keeps the new account’s assistant and draft when the previous account’s 
   })
 })
 
-it('preserves drafts and retry identity across a membership reload', async () => {
+it('retries a failed chat draft from Overview after a membership reload', async () => {
   const panel = await mountPanel({ overview: true, history: 'initial' })
   fill(overviewPrompt().field, 'Overview draft')
   click(panel.button('Open chat'))
-  const composer = () => dom.container.querySelector('textarea')
   await waitForUI(() => {
-    expect(composer()?.disabled).toBe(false)
+    expect(panelField().disabled).toBe(false)
   })
-  const field = composer()
-  if (!field) throw new Error('Missing composer')
+  const field = panelField()
+  expect(field.value).toBe('Overview draft')
   fill(field, 'Chat draft')
   const file = new File(['note'], 'note.txt', { type: 'text/plain' })
   const paste = new Event('paste', { bubbles: true, cancelable: true })
@@ -417,30 +418,33 @@ it('preserves drafts and retry identity across a membership reload', async () =>
     field.dispatchEvent(paste)
   })
   await waitForUI(() => {
-    expect(panel.button('Remove note.txt').disabled).toBe(false)
+    expect(panelField().form?.textContent).toContain('note.txt')
   })
   const inputs = () => panel.api.requestsTo('POST', `${panel.agentPath}/inputs`)
   const response = createControlledPromise<undefined>()
   panel.delay.input = response
   panel.status.input = 503
-  submit(composer()?.form)
+  submit(panelField().form)
   await panel.resetMembership()
   await waitForUI(() => {
-    expect(overviewPrompt().field.value).toBe('Overview draft')
-    expect(composer()?.disabled).toBe(false)
+    expect(overviewPrompt().field.value).toBe('')
+    expect(panelField().disabled).toBe(false)
   })
-  expect(composer()?.readOnly).toBe(true)
+  expect(panelField().readOnly).toBe(true)
   response.resolve(undefined)
   await vi.waitFor(
     async () => {
       await act(() => Promise.resolve())
-      expect(composer()?.value).toBe('Chat draft')
+      expect(panelField().value).toBe('Chat draft')
     },
     { timeout: 2500 },
   )
-  expect(panel.button('Remove note.txt').disabled).toBe(false)
+  click(panel.button('Close assistant'))
+  await waitForEnabled(overviewPrompt().send)
+  expect(overviewPrompt().field.value).toBe('Chat draft')
+  expect(overviewPrompt().form.textContent).toContain('note.txt')
   panel.status.input = 201
-  submit(composer()?.form)
+  submit(overviewPrompt().form)
   await waitForUI(() => {
     expect(inputs()).toHaveLength(2)
   })
@@ -500,12 +504,10 @@ it.each([
       JSON.stringify({ open: true, position: null, size: null }),
     )
     const panel = () => dom.container.querySelector('dialog')
-    const composer = () => dom.container.querySelector('textarea')
     await waitForUI(() => {
-      expect(composer()?.disabled).toBe(false)
+      expect(panelField().disabled).toBe(false)
     })
-    const field = composer()
-    if (!field) throw new Error('Missing composer')
+    const field = panelField()
     fill(field, 'My draft')
     signInElsewhere()
     status[other] = 503
@@ -516,9 +518,9 @@ it.each([
     status[other] = 200
     retry()
     await waitForUI(() => {
-      expect(composer()?.disabled).toBe(false)
+      expect(panelField().disabled).toBe(false)
     })
-    expect(composer()?.value).toBe('')
+    expect(panelField().value).toBe('')
     expect(panel()?.style.height).toBe('')
   },
 )

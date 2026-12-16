@@ -4,16 +4,17 @@ import {
   type AssistantLaunch,
   AssistantLaunchContext,
 } from '@/components/agent-panel/assistant-launch-context'
+import { AttachmentStrip } from '@/components/agents/AttachmentStrip'
 import { BrandMark } from '@/components/brand/OmnaraMark'
 import { ArrowUp, MessageCircleQuestion } from '@/components/icons'
 import { IntegrationIcon } from '@/components/integrations/IntegrationIcon'
 import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { isImeComposing } from '@/lib/ime-composition'
 import { cn } from '@/lib/utils'
 
-import { useAssistantDrafts } from './assistant-drafts'
+import { useAssistantDraft } from './assistant-drafts'
 import { assistantShortcut } from './useAssistantShortcut'
 
 const suggestions = [
@@ -79,29 +80,38 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
         ? 'You have read-only access'
         : undefined
   const disabled = disabledReason != null
-  const input = useRef<HTMLInputElement>(null)
-  const [draft, setDraft] = useAssistantDrafts().prompt
+  const input = useRef<HTMLTextAreaElement>(null)
+  const [{ text, attachments, operation }, setDraft] = useAssistantDraft().draft
+  const setText = (text: string) => {
+    setDraft((current) => ({ ...current, text }))
+  }
 
   return (
     <>
       <form
         ref={overviewLauncher}
         className={cn(
-          'bg-card text-card-foreground ring-ring/55 rounded-full border p-1.5 shadow-lg has-[input:focus-visible]:ring-2',
+          'bg-card text-card-foreground ring-ring/55 rounded-[1.7rem] border p-1.5 shadow-lg has-[textarea:focus-visible]:ring-2',
           !welcome &&
             'absolute inset-x-0 bottom-4 z-20 mx-auto w-[min(42rem,calc(100%-2rem))] sm:w-[min(42rem,calc(100%-3rem))]',
         )}
         onSubmit={(event) => {
           event.preventDefault()
-          const field = input.current
-          if (field == null) return
-          const text = draft
-          const clearSent = () => {
-            setDraft((current) => (current === text ? '' : current))
-          }
-          if (send?.(text, clearSent) === true) open(field)
+          if (input.current && send?.()) open(input.current)
         }}
       >
+        {!disabled && (
+          <AttachmentStrip
+            attachments={attachments}
+            disabled={operation != null}
+            onRemove={(id) => {
+              setDraft((current) => ({
+                ...current,
+                attachments: current.attachments.filter((file) => file.id !== id),
+              }))
+            }}
+          />
+        )}
         <div data-floating-content className="flex items-center gap-1">
           <Button
             type="button"
@@ -116,7 +126,9 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
               open(event.currentTarget)
             }}
           />
-          <Input
+          <Textarea
+            rows={1}
+            readOnly={operation === 'send'}
             ref={input}
             variant="embedded"
             name="message"
@@ -126,14 +138,17 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
             disabled={disabled}
             autoComplete="off"
             enterKeyHint="send"
-            className="flex-1 px-1 disabled:opacity-100"
-            value={disabled ? '' : draft}
+            className="max-h-32 min-h-10 min-w-0 flex-1 resize-none px-1 py-2 leading-6 disabled:opacity-100"
+            value={disabled ? '' : text}
             onChange={(event) => {
-              setDraft(event.target.value)
+              setText(event.target.value)
             }}
             onFocus={prepare}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault()
+              if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }
             }}
           />
           <Button
@@ -142,16 +157,16 @@ function Prompt({ launch, welcome }: { launch: AssistantLaunch; welcome: boolean
             className="rounded-full"
             aria-label="Send message"
             title="Send message"
-            disabled={send == null || draft.trim() === ''}
+            disabled={send == null || (text.trim() === '' && attachments.length === 0)}
             icon={<ArrowUp className="size-4.5 stroke-2" />}
           />
         </div>
       </form>
       {welcome && (
         <Suggestions
-          disabled={disabled}
+          disabled={disabled || operation != null}
           onSelect={(prompt) => {
-            setDraft(prompt)
+            setText(prompt)
             input.current?.focus()
             input.current?.setSelectionRange(prompt.length, prompt.length)
           }}

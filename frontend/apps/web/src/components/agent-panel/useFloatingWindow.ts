@@ -323,7 +323,7 @@ export function useFloatingWindow(
     if (focused !== document.body && !target.current?.contains(focused)) return
     const returnTo = [
       invoker.current,
-      overviewLauncher.current?.querySelector('input'),
+      overviewLauncher.current?.querySelector('textarea'),
       overviewLauncher.current?.querySelector<HTMLButtonElement>('button[type="button"]'),
       launcher.current,
     ].find((element) => element?.isConnected && element.closest('[inert], :disabled') == null)

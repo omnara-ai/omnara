@@ -12,11 +12,10 @@ import {
   useState,
 } from 'react'
 
-import { ArrowUp, File, FilePlus, SendHorizontal, Square, Upload, X } from '@/components/icons'
+import { ArrowUp, FilePlus, SendHorizontal, Square, Upload } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  attachmentSize,
   maxAttachmentCount,
   maxTotalAttachmentBytes,
   selectAgentAttachment,
@@ -25,9 +24,10 @@ import {
 import { isImeComposing } from '@/lib/ime-composition'
 import { cn } from '@/lib/utils'
 
+import { AttachmentStrip } from './AttachmentStrip'
 import { useFileDrop } from './useFileDrop'
 
-export type Ask = (text: string, clearSource?: () => void) => boolean
+export type Ask = (suggestion?: string) => boolean
 
 const composerLayouts = {
   page: {
@@ -96,76 +96,6 @@ function ComposerNotice({
   )
 }
 
-function AttachmentStrip({
-  attachments,
-  disabled,
-  onRemove,
-}: {
-  attachments: SelectedAgentAttachment[]
-  disabled: boolean
-  onRemove: (id: string) => void
-}) {
-  if (attachments.length === 0) return null
-  return (
-    <div className="flex gap-2 overflow-x-auto px-1 pb-2">
-      {attachments.map((attachment) => (
-        <SelectedAttachment
-          key={attachment.id}
-          attachment={attachment}
-          disabled={disabled}
-          onRemove={() => {
-            onRemove(attachment.id)
-          }}
-        />
-      ))}
-    </div>
-  )
-}
-
-function SelectedAttachment({
-  attachment,
-  disabled,
-  onRemove,
-}: {
-  attachment: SelectedAgentAttachment
-  disabled: boolean
-  onRemove: () => void
-}) {
-  const previewURL =
-    attachment.kind === 'image'
-      ? `data:${attachment.mediaType};base64,${attachment.data}`
-      : undefined
-
-  return (
-    <div className="bg-muted/40 flex w-56 max-w-full shrink-0 items-center gap-2 rounded-lg border p-1 pr-1.5">
-      {previewURL == null ? (
-        <span className="bg-background flex size-9 shrink-0 items-center justify-center rounded-md border">
-          <File className="text-muted-foreground size-4.5" />
-        </span>
-      ) : (
-        <img src={previewURL} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
-      )}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-medium">{attachment.file.name}</span>
-        <span className="text-muted-foreground block text-xs">
-          {attachmentSize(attachment.file.size)}
-        </span>
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="shrink-0 rounded-full sm:size-6"
-        aria-label={`Remove ${attachment.file.name}`}
-        disabled={disabled}
-        onClick={onRemove}
-      >
-        <X className="size-3.5" />
-      </Button>
-    </div>
-  )
-}
-
 export interface ComposerDraft {
   operation?: 'attach' | 'send'
   text: string
@@ -231,46 +161,34 @@ export function AgentComposer({
     setDraft((current) => ({ ...current, operation: next }))
   }
 
-  function send(question?: string, clearSource?: () => void) {
-    const draft = question ?? text
-    const selected = question == null ? attachments : []
-    if (!canCompose || busyRef.current || !hasMessage(draft, selected)) return false
-    void submit(draft, selected, question == null, clearSource)
+  function send(suggestion?: string) {
+    const message = suggestion ?? text
+    if (!canCompose || busyRef.current || !hasMessage(message, attachments)) return false
+    void submit(message)
     return true
   }
 
-  async function submit(
-    draft: string,
-    selected: SelectedAgentAttachment[],
-    fromComposer: boolean,
-    clearSource?: () => void,
-  ) {
+  async function submit(message: string) {
     setBusy('send')
-    if (fromComposer) {
-      setAttachmentError(undefined)
-      setDraft((current) => ({ ...current, text: '', attachments: [] }))
-    }
+    setAttachmentError(undefined)
+    setDraft((current) => ({ ...current, text: '', attachments: [] }))
     try {
       scrollToEnd()
       await chat.sendMessage({
-        text: draft.trim(),
-        attachments: selected.map((attachment) => ({
+        text: message.trim(),
+        attachments: attachments.map((attachment) => ({
           data: attachment.data,
           mediaType: attachment.mediaType,
           filename: attachment.file.name,
           sizeBytes: attachment.file.size,
         })),
       })
-      clearSource?.()
     } catch {
-      if (fromComposer) {
-        setDraft((current) => ({
-          text: current.text === '' ? draft : `${draft}\n${current.text}`,
-          attachments: selected,
-        }))
-      } else if (clearSource == null && attachments.length === 0) {
-        setDraft((current) => ({ ...current, text: current.text || draft }))
-      }
+      setDraft((current) => ({
+        ...current,
+        text: current.text === '' ? message : `${message}\n${current.text}`,
+        attachments,
+      }))
       return
     } finally {
       setBusy(undefined)

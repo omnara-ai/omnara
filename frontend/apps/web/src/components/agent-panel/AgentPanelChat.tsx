@@ -14,7 +14,7 @@ import { useActiveOrg } from '@/lib/use-active-org'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
-import { useAssistantDrafts } from './assistant-drafts'
+import { useAssistantDraft } from './assistant-drafts'
 import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
 
@@ -27,7 +27,7 @@ export function AgentPanelChat({
   details,
   composerRef,
 }: {
-  onAsk: (ask: { send: Ask } | null) => void
+  onAsk: (ask: { send: () => boolean } | null) => void
   onSent: () => void
   shown: boolean
   assistantOrgID: string
@@ -40,8 +40,8 @@ export function AgentPanelChat({
   const orgID = activeOrg.id
   const scope = { orgID, projectID, agentID }
   const sender = useRef<Ask | null>(null)
-  const { chat: draft, retry } = useAssistantDrafts()
-  const composerBusy = draft[0].operation != null
+  const { draft, retry } = useAssistantDraft()
+  const [{ operation, text, attachments }] = draft
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   const params = useParams({ strict: false })
@@ -68,8 +68,8 @@ export function AgentPanelChat({
   const canOperate = hasOperateAccess && !details.failed
   const canAsk = canOperate && chat.historyStatus === 'success'
   useImperativeHandle(
-    canAsk && !composerBusy ? onAsk : null,
-    () => ({ send: (text, clearSource) => sender.current?.(text, clearSource) ?? false }),
+    canAsk && operation == null ? onAsk : null,
+    () => ({ send: () => sender.current?.() ?? false }),
     [],
   )
   const pointer = usePageActions(scope, chat, currentActorId, page, canOperate)
@@ -96,7 +96,7 @@ export function AgentPanelChat({
               intro={
                 <AssistantWelcome
                   canAsk={canAsk}
-                  disabled={composerBusy}
+                  disabled={operation != null || text !== '' || attachments.length > 0}
                   ask={(text) => {
                     sender.current?.(text)
                   }}

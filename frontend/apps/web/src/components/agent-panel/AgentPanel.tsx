@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
 import { AgentPanelHeader } from './AgentPanelHeader'
-import { DraftContext, useDrafts } from './assistant-drafts'
+import { DraftContext, useDraft } from './assistant-drafts'
 import {
   AssistantLaunchContext,
   useAssistantLauncher,
@@ -82,15 +82,15 @@ export function AgentPanel(props: PanelProps) {
   return <Panel key={user.data.user.id} {...props} user={user} />
 }
 
-function AssistantDrafts({
+function AssistantDraft({
   agentID,
   children,
 }: {
   agentID: string | null | undefined
   children: ReactNode
 }) {
-  const drafts = useDrafts(agentID)
-  return <DraftContext value={drafts}>{children}</DraftContext>
+  const draft = useDraft(agentID)
+  return <DraftContext value={draft}>{children}</DraftContext>
 }
 
 function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof useMe> }) {
@@ -184,7 +184,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
   }
 
   return (
-    <AssistantDrafts agentID={session.draftOwner}>
+    <AssistantDraft agentID={session.draftOwner}>
       <AssistantLaunchContext
         value={{
           membership,
@@ -275,7 +275,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
         )}
       </div>
       <AssistantCursor />
-    </AssistantDrafts>
+    </AssistantDraft>
   )
 }
 

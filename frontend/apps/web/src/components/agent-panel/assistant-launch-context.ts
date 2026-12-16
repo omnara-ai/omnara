@@ -10,8 +10,6 @@ import {
   useState,
 } from 'react'
 
-import type { Ask } from '@/components/agents/AgentComposer'
-
 import type { AssistantAccess } from './useAssistantDetails'
 import type { SetupOrigin } from './useFloatingWindow'
 
@@ -22,7 +20,7 @@ export interface AssistantLaunch {
   membership: CurrentOrgMembership | undefined
   open: (invoker: HTMLElement) => void
   prepare: () => void
-  send: Ask | null
+  send: (() => boolean) | null
   panelShown: boolean
   promptVisible: boolean
   overviewLauncher: RefObject<HTMLFormElement | null>
@@ -45,13 +43,10 @@ export function useAssistantLauncher(agentID: string | undefined, shown: boolean
   const router = useRouter()
   const idle = useRouterState({ select: (state) => state.status === 'idle' })
   const [preparedFor, setPreparedFor] = useState<string>()
-  const [ask, setAsk] = useState<{ send: Ask } | null>(null)
+  const [ask, setAsk] = useState<{ send: () => boolean } | null>(null)
   if (shown && preparedFor !== agentID) setPreparedFor(agentID)
 
-  const send: Ask | null =
-    idle && ask != null
-      ? (text, clearSource) => router.state.status === 'idle' && ask.send(text, clearSource)
-      : null
+  const send = idle && ask != null ? () => router.state.status === 'idle' && ask.send() : null
   return {
     mounted: shown || (agentID != null && preparedFor === agentID),
     prepare: () => {
