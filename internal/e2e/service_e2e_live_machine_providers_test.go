@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -19,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -196,6 +194,7 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 	}) {
 		t.Skip("no machine provider credentials are configured")
 	}
+	tunnel := readLiveTunnel(t)
 	prepareErrs := make(map[string]error)
 	for _, provider := range providers {
 		if keys, ok := liveMachineProviderKeys(provider.env); ok && provider.prepareStack != nil {
@@ -205,14 +204,14 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	t.Cleanup(cancel)
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "live-machines")
-	exposeLiveMachineAPI(t, ctx, env)
+	exposeLiveMachineAPI(t, ctx, env, tunnel)
 	env.startAPI(t, ctx)
 	stack := liveMachineStack{
 		env:         env,
 		worker:      env.startWorker(t, ctx, "", serviceWorkerOptions{}),
 		maintenance: env.startMaintenance(t, ctx),
 	}
-	requireLiveMachineTunnelOnlyServesDaemonRoutes(t, ctx, env)
+	requireLiveMachineTunnelOnlyServesDaemonRoutes(t, ctx, env, tunnel)
 	for _, provider := range providers {
 		t.Run(provider.name, func(t *testing.T) {
 			t.Parallel()
@@ -221,6 +220,9 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 				t.Skipf("needs %s", strings.Join(provider.env, " and "))
 			}
 			require.NoError(t, prepareErrs[provider.name], "prepare the stack for %s", provider.name)
+			if tunnel.origin != "" {
+				require.NoError(t, tunnel.bindProxySecrets(t, ctx, provider.name, keys[0]))
+			}
 			credential, pool := provider.pool(keys)
 			runLiveMachineProviderJourney(t, ctx, stack, provider, credential, pool)
 		})
@@ -468,7 +470,9 @@ FROM machines machine WHERE machine.machine_pool_id = $1`, poolUUID).Scan(&state
 	require.Equal(t, wantRequests, requests.Load(), "model requests")
 }
 
-func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) {
+func requireLiveMachineTunnelOnlyServesDaemonRoutes(
+	t *testing.T, ctx context.Context, env *serviceE2EEnvironment, tunnel liveTunnel,
+) {
 	t.Helper()
 	project := env.bootstrapProjectViaAPI(t, ctx, "live-machines-tunnel", "openai-prod", "service-e2e-local")
 	secrets := "/orgs/" + project.orgID + "/secrets"
@@ -493,23 +497,24 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 		for name, value := range check.headers {
 			request.Header.Set(name, value)
 		}
-		response, err := http.DefaultClient.Do(request)
+		tunnel.authenticate(request)
+		response, err := liveTunnelClient.Do(request)
 		require.NoError(t, err, "%s %s", check.method, check.path)
 		_ = response.Body.Close()
 		require.Equal(t, check.want, response.StatusCode, "%s %s through the tunnel", check.method, check.path)
 	}
 }
 
-func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) {
+func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvironment, tunnel liveTunnel) {
 	t.Helper()
 	cloudflared, err := exec.LookPath("cloudflared")
 	require.NoError(t, err, "cloudflared is required so sandboxes can reach the local API")
 	var publicURL atomic.Value
-	publicURL.Store("")
+	publicURL.Store(tunnel.origin)
 	mux := http.NewServeMux()
 	for _, arch := range []string{"amd64", "arm64"} {
 		binary := filepath.Join(env.root, "omnarad-linux-"+arch)
-		build := exec.CommandContext(ctx, goBin(env.repoRoot), "build", "-ldflags",
+		build := exec.CommandContext(ctx, goBin(env.repoRoot), "build", "-tags=live", "-ldflags",
 			"-X github.com/omnara-ai/omnara/internal/omnarad.version="+liveMachineDaemonVersion, "-o", binary, "./cmd/daemon")
 		build.Dir = env.repoRoot
 		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
@@ -531,57 +536,14 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 	proxy := httputil.NewSingleHostReverseProxy(apiURL)
 	mux.Handle("/api/v1/daemon/", proxy)
 	mux.Handle("GET /install/omnarad.sh", proxy)
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
-			http.NotFound(w, r)
-			return
+	tunnelURL := tunnel.start(t, ctx, cloudflared, mux, &publicURL)
+	if tunnel.origin != "" {
+		env.provisionerBuildEnv = []string{"GOFLAGS=" + strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags=live")}
+		env.provisionerEnv = []string{
+			"CI_TUNNEL_URL=" + tunnel.origin, "CI_TUNNEL_SECRET_PREFIX=" + tunnel.prefix,
+			"CF_ACCESS_CLIENT_ID=" + tunnel.id, "CF_ACCESS_CLIENT_SECRET=" + tunnel.key,
 		}
-		mux.ServeHTTP(w, r)
-	}))
-	t.Cleanup(front.Close)
-
-	tunnel := exec.Command(cloudflared, "tunnel", "--no-autoupdate", "--url", front.URL)
-	stderr, err := tunnel.StderrPipe()
-	require.NoError(t, err)
-	require.NoError(t, tunnel.Start(), "start cloudflared")
-	t.Cleanup(func() {
-		_ = tunnel.Process.Kill()
-		_ = tunnel.Wait()
-	})
-	tunnelURLs := make(chan string, 1)
-	tunnelLogs := &safeLogBuffer{}
-	go func() {
-		pattern := regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
-		scanner := bufio.NewScanner(stderr)
-		for scanner.Scan() {
-			_, _ = fmt.Fprintln(tunnelLogs, scanner.Text())
-			if found := pattern.FindString(scanner.Text()); found != "" {
-				select {
-				case tunnelURLs <- found:
-				default:
-				}
-			}
-		}
-	}()
-	var tunnelURL string
-	select {
-	case tunnelURL = <-tunnelURLs:
-	case <-time.After(time.Minute):
-		t.Fatalf("cloudflared did not report a tunnel URL: %s", tunnelLogs.String())
 	}
-	publicURL.Store(tunnelURL)
-	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(3*time.Minute), func() (bool, string) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, tunnelURL+"/omnarad-releases/linux-amd64.txt", nil)
-		if err != nil {
-			return false, err.Error()
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			return false, err.Error()
-		}
-		_ = response.Body.Close()
-		return response.StatusCode == http.StatusOK, fmt.Sprintf("tunnel status %d", response.StatusCode)
-	})
 	env.publicURL = tunnelURL
 	env.publicURLHost = strings.TrimPrefix(tunnelURL, "https://")
 	env.apiListenAddr = strings.TrimPrefix(env.apiURL, "http://")

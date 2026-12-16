@@ -152,7 +152,7 @@ func requestFileTransfer(
 		request.Header.Set("Accept", "application/json")
 	}
 	client := &http.Client{
-		Transport:     machinedaemon.NewRetryAfterTransport(transport),
+		Transport:     machinedaemon.NewRetryAfterTransport(connection.ProxyHeaders.Transport(connection.APIURL, transport)),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	response, err := client.Do(request)

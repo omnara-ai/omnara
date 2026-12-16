@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
+	"github.com/omnara-ai/omnara/internal/livetunnel"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -110,13 +111,17 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
+	headers := map[string]string{daemonprotocol.MachineTokenHeader: machineToken}
+	for _, secret := range livetunnel.Secrets(host) {
+		headers[secret.Header] = secret.Value
+	}
 	outboundPolicy := modalsdk.OutboundPolicy{
 		AllowTLSDecryption: true,
 		Routes: []modalsdk.OutboundRoute{
 			modalsdk.OutboundRouteHTTPS{
 				Domains: []string{host},
 				HeaderReplacements: []modalsdk.OutboundHeaderReplacement{
-					{Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken}},
+					{Headers: headers},
 				},
 			},
 			modalsdk.OutboundRouteAny{},

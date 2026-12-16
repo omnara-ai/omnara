@@ -98,7 +98,8 @@ type createSecretRequest struct {
 }
 
 type secretAuth struct {
-	Type string `json:"type"`
+	Header string `json:"header,omitempty"`
+	Type   string `json:"type"`
 }
 
 type attachSecretRequest struct {

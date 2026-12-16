@@ -2,6 +2,7 @@ set -eu
 r(){ (
 g=$1;shift
 d=$(mktemp -d);trap 'rm -rf "$d"' 0
+# before command
 mkfifo "$d/p"
 (tee /dev/fd/2 <"$d/p"|tail -c 4097 >"$d/t")&c=$!
 x=0;"$@" >"$d/p" 2>&1||x=$?

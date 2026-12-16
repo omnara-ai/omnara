@@ -32,6 +32,8 @@ type policyRule struct {
 }
 
 type policyMatch struct {
+	Methods []string            `json:"methods,omitempty"`
+	Paths   []string            `json:"paths,omitempty"`
 	Hosts   []string            `json:"hosts"`
 	Ports   []int               `json:"ports"`
 	Headers map[string][]string `json:"headers,omitempty"`

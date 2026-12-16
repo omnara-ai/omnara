@@ -25,6 +25,8 @@ import (
 )
 
 type serviceE2EEnvironment struct {
+	provisionerBuildEnv   []string
+	provisionerEnv        []string
 	seed                  string
 	root                  string
 	repoRoot              string
