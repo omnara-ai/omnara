@@ -12,9 +12,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -234,21 +237,24 @@ SET LOCAL plan_cache_mode=force_generic_plan`)
 	plan("internal/executiondb/commands_models.sql.go", "ExecutionModelRevision", root, f.project, f.config)
 }
 
+func (f executionFixture) usageProfile(t *testing.T, name string) uuid.UUID {
+	t.Helper()
+	id, version := uuid.New(), uuid.New()
+	_, err := f.pool.Exec(t.Context(), `WITH profile AS (
+INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at) VALUES($1,$2,$3,$4,now(),now()))
+INSERT INTO agent_profile_versions(id,project_id,profile_id,generation,agent_config_id,created_at)
+VALUES($4,$2,$1,1,$5,now())`, id, f.project, name, version, f.config)
+	require.NoError(t, err)
+	return id
+}
+
 func TestBudgetSpendFollowsTheTopLevelAgent(t *testing.T) {
 	t.Parallel()
 	f := migratedExecutionFixture(t)
 	ctx := t.Context()
-	profile := func(name string) uuid.UUID {
-		id, version := uuid.New(), uuid.New()
-		_, err := f.pool.Exec(ctx, `WITH profile AS (
-INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at) VALUES($1,$2,$3,$4,now(),now()))
-INSERT INTO agent_profile_versions(id,project_id,profile_id,generation,agent_config_id,created_at)
-VALUES($4,$2,$1,1,$5,now())`, id, f.project, name, version, f.config)
-		require.NoError(t, err)
-		return id
-	}
-	rootProfile, childProfile, grandchildProfile := profile("budget-root"), profile("budget-child"),
-		profile("budget-grandchild")
+	rootProfile := f.usageProfile(t, "budget-root")
+	childProfile := f.usageProfile(t, "budget-child")
+	grandchildProfile := f.usageProfile(t, "budget-grandchild")
 	root := f.createWithProfile(t, uuid.New(), uuid.Nil, rootProfile)
 	child := f.createWithProfile(t, uuid.New(), root, childProfile)
 	grandchild := f.createWithProfile(t, uuid.New(), child, grandchildProfile)
@@ -324,8 +330,6 @@ func TestMergeKeepsDrainingOtherOrgsWhenOneOrgsTotalsOutgrowACallsCost(t *testin
 	t.Parallel()
 	ctx := t.Context()
 	large := migratedExecutionFixture(t)
-	_, err := large.pool.Exec(ctx, `UPDATE orgs SET idempotency_key='idem-large-org' WHERE id=$1`, large.org)
-	require.NoError(t, err)
 	other := seedExecutionFixture(t, large.pool, seedExecutionFixtureConfig(t))
 	maxCost := "999999999999999.999999999999999"
 	type call struct {
@@ -501,29 +505,131 @@ FROM `+relation+` WHERE org_id=$1 AND (project_id IS NULL OR project_id=$2) GROU
 	require.Equal(t, want, totals("hourly_model_costs_with_pending"), "merged calls aren't counted twice")
 }
 
+func TestFirstModelUsageAt(t *testing.T) {
+	t.Parallel()
+	f := migratedExecutionFixture(t)
+	ctx := t.Context()
+	store := storage.NewStore(f.pool).Execution()
+	emptyProject := uuid.New()
+	storagefixture.InsertProject(t, ctx, f.pool, f.org, emptyProject, "Empty", "empty", f.now)
+	profile := f.usageProfile(t, "usage")
+	f.createWithProfile(t, uuid.UUID{15: 2}, uuid.Nil, profile)
+	root := f.createWithProfile(t, uuid.UUID{15: 1}, uuid.Nil, profile)
+	child := f.create(t, uuid.New(), root)
+	childOnly := f.usageProfile(t, "child-only")
+	otherRoot := f.createWithProfile(t, uuid.New(), uuid.Nil, childOnly)
+	otherChild := f.create(t, uuid.New(), otherRoot)
+	parentHour := f.now.Truncate(time.Hour).Add(-time.Hour)
+	childHour := parentHour.Add(-time.Hour)
+	otherHour := childHour.Add(-time.Hour)
+	until := parentHour.Add(time.Hour)
+	record := func(agent uuid.UUID, at time.Time) {
+		t.Helper()
+		turn, input := f.opening(t, agent, 1, uuid.Nil, "content")
+		tx, err := f.pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		call := finishCall(t, tx, f, agent, [2]uuid.UUID{turn, input}, finishedCall{sequence: 1, at: &at, input: 1})
+		_, err = tx.Exec(ctx, `
+WITH output AS (
+    INSERT INTO model_outputs(agent_id,model_call_context_id,stop_reason,created_at)
+    VALUES ($1,$2,'end_turn',now()) RETURNING id
+)
+INSERT INTO agent_events(agent_id,turn_id,sequence,event_kind,model_output_id,created_at)
+SELECT $1,$3,2,'model_output',id,now() FROM output`, agent, call, turn)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(ctx))
+	}
+	merge := func(want int64) {
+		t.Helper()
+		count, err := dbsqlc.New(f.pool).MergeHourlyModelCosts(ctx, dbsqlc.MergeHourlyModelCostsParams{LimitCount: 10})
+		require.NoError(t, err)
+		require.Equal(t, want, count)
+	}
+	first := func(projects, profiles []uuid.UUID, children bool, end, want time.Time) {
+		t.Helper()
+		got, ok, err := store.FirstModelUsageAt(ctx, executionstore.ModelUsageSeriesFilter{
+			OrgID: f.org, AllProjects: projects == nil, ProjectIDs: projects, AgentProfileIDs: profiles,
+			IncludeProfileSubagents: children, Until: end,
+		})
+		require.NoError(t, err)
+		require.Equal(t, !want.IsZero(), ok)
+		require.True(t, got.Equal(want), "first hour = %s, want %s", got, want)
+	}
+	projects := []uuid.UUID{f.project}
+	profiles := []uuid.UUID{profile}
+	record(root, parentHour)
+	first(projects, nil, false, until, parentHour)
+	merge(1)
+	first(projects, profiles, false, until, parentHour)
+	record(child, childHour)
+	record(otherChild, otherHour)
+	check := func() {
+		t.Helper()
+		first(nil, nil, false, until, otherHour)
+		first(projects, nil, false, until, otherHour)
+		first([]uuid.UUID{f.project, emptyProject}, nil, false, until, otherHour)
+		first([]uuid.UUID{emptyProject}, profiles, false, until, time.Time{})
+		first([]uuid.UUID{emptyProject}, profiles, true, until, time.Time{})
+		for _, scope := range [][]uuid.UUID{nil, projects} {
+			first(scope, []uuid.UUID{childOnly, profile}, false, until, parentHour)
+			first(scope, []uuid.UUID{childOnly, profile}, true, until, otherHour)
+			first(scope, profiles, true, until, childHour)
+			first(scope, profiles, false, until, parentHour)
+			first(scope, profiles, false, parentHour, time.Time{})
+			first(scope, profiles, true, childHour, time.Time{})
+		}
+	}
+	check()
+	merge(2)
+	check()
+}
+
 func TestScopedUsagePlans(t *testing.T) {
 	f := migratedExecutionFixture(t)
 	ctx := t.Context()
-	profile, version := uuid.New(), uuid.New()
-	_, err := f.pool.Exec(ctx, `WITH profile AS (
-INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at)
-VALUES($1,$2,'usage',$3,now(),now()))
-INSERT INTO agent_profile_versions(id,project_id,profile_id,generation,agent_config_id,created_at)
-VALUES($3,$2,$1,1,$4,now())`, profile, f.project, version, f.config)
-	require.NoError(t, err)
+	emptyProject := uuid.UUID{15: 1}
+	storagefixture.InsertProject(t, ctx, f.pool, f.org, emptyProject, "Empty", "empty", f.now)
+	store := storage.NewStore(f.pool)
+	agentInNewProject := func(project uuid.UUID, name string) uuid.UUID {
+		t.Helper()
+		storagefixture.InsertProject(t, ctx, f.pool, f.org, project, name, name, f.now)
+		other := f
+		other.project = project
+		other.config = storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), f.org, project,
+			executionFixtureSource).ID
+		return other.create(t, uuid.New(), uuid.Nil)
+	}
+	sparseProject := uuid.Max
+	sparseAgent := agentInNewProject(sparseProject, "Sparse")
+	for i := range 75 {
+		agentInNewProject(uuid.New(), fmt.Sprintf("idle-%d", i))
+	}
+	for range 12 {
+		other := seedExecutionFixture(t, f.pool, seedExecutionFixtureConfig(t))
+		other.createWithProfile(t, uuid.New(), uuid.Nil, other.usageProfile(t, "unrelated"))
+	}
+	childFirst := f.usageProfile(t, "child-first")
+	laterRoot := f.createWithProfile(t, uuid.New(), uuid.Nil, childFirst)
+	earlyChild := f.create(t, uuid.New(), laterRoot)
+	idle := f.usageProfile(t, "idle")
+	f.createWithProfile(t, uuid.New(), uuid.Nil, idle)
+	profile := f.usageProfile(t, "usage")
 	root := f.createWithProfile(t, uuid.New(), uuid.Nil, profile)
 	family := []uuid.UUID{root, f.create(t, uuid.New(), root)}
+	const queuedProfiles, hourlyProfiles = 50, 2000
 	rows, err := f.pool.Query(ctx, `WITH profile AS (
 INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at)
-SELECT gen_random_uuid(),$1,'bystander-'||n,gen_random_uuid(),now(),now() FROM generate_series(1,50) n
+SELECT gen_random_uuid(),$1,'bystander-'||n,gen_random_uuid(),now(),now() FROM generate_series(1,$3::int) n
 RETURNING id,current_version_id)
 INSERT INTO agent_profile_versions(id,project_id,profile_id,generation,agent_config_id,created_at)
-SELECT current_version_id,$1,id,1,$2,now() FROM profile RETURNING profile_id`, f.project, f.config)
+SELECT current_version_id,$1,id,1,$2,now() FROM profile RETURNING profile_id`,
+		f.project, f.config, queuedProfiles+hourlyProfiles)
 	require.NoError(t, err)
 	bystanderProfiles, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	require.NoError(t, err)
-	bystanders := make([]uuid.UUID, len(bystanderProfiles))
-	for index, bystanderProfile := range bystanderProfiles {
+	bystanders := make([]uuid.UUID, queuedProfiles)
+	for index, bystanderProfile := range bystanderProfiles[:queuedProfiles] {
 		bystanders[index] = f.createWithProfile(t, uuid.New(), uuid.Nil, bystanderProfile)
 	}
 	openings := make(map[uuid.UUID][2]uuid.UUID)
@@ -534,33 +640,51 @@ SELECT current_version_id,$1,id,1,$2,now() FROM profile RETURNING profile_id`, f
 	tx, err := f.pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	const pending = 1000
-	for index := range pending {
-		agent := bystanders[index%len(bystanders)]
-		finishCall(t, tx, f, agent, openings[agent],
-			finishedCall{sequence: int64(index/len(bystanders)) + 1, input: 10})
-	}
-	for _, agent := range family {
-		finishCall(t, tx, f, agent, openings[agent], finishedCall{sequence: 1, input: 10})
+	_, err = tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'")
+	require.NoError(t, err)
+	const burst = 1000
+	busy := bystanders[0]
+	for index := range burst {
+		finishCall(t, tx, f, busy, openings[busy], finishedCall{sequence: int64(index + 1), input: 10})
 	}
 	_, err = tx.Exec(ctx, `
-WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1,2000)),
-other AS (INSERT INTO agents(id,root_agent_id,org_id,project_id,state,current_config_id,created_at,updated_at)
- SELECT id,id,$1,$2,'active',$3,now(),now() FROM ids RETURNING id),
+WITH ids AS (SELECT gen_random_uuid() AS id, profile_id FROM unnest($6::uuid[]) AS profiles(profile_id)),
+other AS (INSERT INTO agents(id,root_agent_id,org_id,project_id,agent_profile_id,state,current_config_id,
+ created_at,updated_at)
+ SELECT id,id,$1,$2,profile_id,'active',$3,now(),now() FROM ids RETURNING id),
 hours AS (SELECT hour FROM generate_series(date_trunc('hour', now()) - interval '23 hours',
  date_trunc('hour', now()), interval '1 hour') hour)
-INSERT INTO hourly_model_costs(org_id,project_id,agent_profile_id,agent_id,configured_model_revision_id,hour,
- effective_cost_usd)
-SELECT $1,$2,NULL::uuid,agent,$5,hour,1 FROM hours
-CROSS JOIN (SELECT id FROM other UNION ALL SELECT unnest($4::uuid[])) a(agent)
+INSERT INTO hourly_model_costs(org_id,project_id,agent_id,configured_model_revision_id,hour,
+ model_calls,effective_cost_usd)
+SELECT $1,$2,agent,$5,hour,1,1 FROM hours
+CROSS JOIN (SELECT id FROM other UNION ALL SELECT unnest($4::uuid[])) a(agent)`,
+		f.org, f.project, f.config, family, f.revision, bystanderProfiles[queuedProfiles:])
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+INSERT INTO hourly_model_costs(org_id,project_id,agent_id,configured_model_revision_id,hour,
+ model_calls,effective_cost_usd)
+SELECT $1::uuid,$2::uuid,CASE WHEN n = 0 THEN $3::uuid ELSE $4::uuid END,$5::uuid,
+       date_trunc('hour',now()) - interval '31 days' + n * interval '1 hour',1,1
+FROM generate_series(0,720) n
 UNION ALL
-SELECT $1,$2,$6,NULL::uuid,NULL::uuid,hour,1 FROM hours`,
-		f.org, f.project, f.config, family, f.revision, profile)
+SELECT $1,$6,$7,$5,hour,1,1
+FROM generate_series(date_trunc('hour',now()) - interval '30 days',
+ date_trunc('hour',now()) - interval '23 hours',interval '1 hour') hour`,
+		f.org, f.project, earlyChild, laterRoot, f.revision, sparseProject, sparseAgent)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+INSERT INTO hourly_model_costs(org_id,project_id,agent_profile_id,hour,model_calls,effective_cost_usd)
+SELECT c.org_id,c.project_id,root.agent_profile_id,c.hour,sum(c.model_calls),sum(c.effective_cost_usd)
+FROM hourly_model_costs c
+JOIN agents agent ON agent.id=c.agent_id
+JOIN agents root ON root.id=agent.root_agent_id
+GROUP BY c.org_id,c.hour,GROUPING SETS ((),(c.project_id),(c.project_id,root.agent_profile_id))
+HAVING grouping(root.agent_profile_id)=1 OR root.agent_profile_id IS NOT NULL`)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `ANALYZE agents, hourly_model_costs, pending_model_costs, projects, agent_profiles,
 configured_models, configured_model_revisions, model_provider_configs`)
 	require.NoError(t, err)
-	plan := func(name, args string, want, queued, maxScans int) {
+	plan := func(name, args string, want, queued, maxScans int) integrationdb.PlanNode {
 		t.Helper()
 		_, err := tx.Exec(ctx, "PREPARE "+name+" AS "+integrationdb.GeneratedQuery(t, "../dbsqlc/model_usage.sql.go", name))
 		require.NoError(t, err)
@@ -568,7 +692,8 @@ configured_models, configured_model_revisions, model_provider_configs`)
 		var raw []byte
 		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE "+name+"("+args+")").Scan(&raw))
 		read, examined, scans := 0, 0, 0
-		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+		tree := integrationdb.ReadPlan(t, raw)
+		tree.Walk(func(node integrationdb.PlanNode) {
 			if node.Loops == 0 {
 				return
 			}
@@ -582,7 +707,8 @@ configured_models, configured_model_revisions, model_provider_configs`)
 				require.Zero(t, node.Removed, "%s %s", name, raw)
 				read += int(node.Rows * node.Loops)
 			case "pending_model_costs":
-				examined += int((node.Rows + node.Removed) * node.Loops)
+				require.Zero(t, node.Removed, "%s %s", name, raw)
+				examined += int(node.Rows * node.Loops)
 			case "configured_model_revisions", "configured_models", "model_provider_configs", "projects", "agent_profiles":
 				if name == "SumModelCallUsageByBucket" {
 					require.Equal(t, float64(1), node.Loops, "%s looks up %s once: %s", name, node.Relation, raw)
@@ -592,25 +718,86 @@ configured_models, configured_model_revisions, model_provider_configs`)
 		require.LessOrEqual(t, scans, maxScans, "%s hourly scans: %s", name, raw)
 		require.Equal(t, want, read, "%s reads only the requested buckets: %s", name, raw)
 		require.Equal(t, queued, examined, "%s examines only the requested agents' pending calls: %s", name, raw)
+		return tree
+	}
+	sparsePlan := func(name, args string, want, maxScans int) {
+		t.Helper()
+		tree := plan(name, args, want, 0, maxScans)
+		agentRows, agentBuffers := 0, 0
+		tree.Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "agents" {
+				agentRows += int((node.Rows + node.Removed) * node.Loops)
+				agentBuffers += node.Hit + node.Read
+			}
+		})
+		require.LessOrEqual(t, agentRows, 4, "%s agent rows", name)
+		require.LessOrEqual(t, agentBuffers, 32, "%s agent buffers", name)
+		require.LessOrEqual(t, tree.Hit+tree.Read, 128, "%s shared buffers", name)
 	}
 	org, projects := fmt.Sprintf("'%s'", f.org), fmt.Sprintf("ARRAY['%s']::uuid[]", f.project)
+	thisHour := "date_trunc('hour', now())"
 	lastHours := "date_trunc('hour', now()) - interval '1 hour'"
 	lastDay := "date_trunc('hour', now()) - interval '23 hours'"
+	firstRootHour := "date_trunc('hour', now()) - interval '31 days' + interval '1 hour'"
 	until := "date_trunc('hour', now()) + interval '1 hour'"
+	modes := []string{"force_custom_plan", "force_generic_plan"}
+	for _, mode := range modes {
+		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
+		require.NoError(t, err)
+		sparsePlan("FirstModelUsageAtForProfileRoots", fmt.Sprintf("%s,%s,ARRAY['%s','%s']::uuid[],NULL",
+			org, until, idle, bystanderProfiles[1]), 0, 2)
+		sparsePlan("FirstModelUsageAtForProfileRoots", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL",
+			org, firstRootHour, childFirst), 1, 3)
+		sparsePlan("FirstModelUsageAtForProfileRoots", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL",
+			org, until, childFirst), 2, 3)
+	}
+	otherAgents := slices.Concat(bystanders[1:], family)
+	for _, agent := range otherAgents {
+		finishCall(t, tx, f, agent, openings[agent], finishedCall{sequence: 1, input: 10})
+	}
+	pending := burst + len(otherAgents)
+	hourly := hourlyProfiles + len(family)
+	_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode=auto; ANALYZE pending_model_costs")
+	require.NoError(t, err)
 	plan("SumModelCallUsageByModel", fmt.Sprintf("%s,NULL,NULL,'%s',NULL,NULL,'%s',true,NULL", org, f.project, profile),
 		2*24, 2, 1)
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+	for _, mode := range modes {
 		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
 		require.NoError(t, err)
 		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 2, 1)
 		plan("SumModelCallUsageByAgentProfile", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL", org, projects, profile),
 			24, 2, 1)
+		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s]",
+			org, thisHour, until, projects, thisHour), hourly, pending, 1)
 		for _, scope := range []string{"NULL", projects} {
-			plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s,date_trunc('hour', now())]",
-				org, lastHours, until, scope, lastHours), 2*2002, pending+2, 1)
+			plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s,%s]",
+				org, lastHours, until, scope, lastHours, thisHour), 2*hourly, pending, 1)
+			sparsePlan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],false,ARRAY[%s]",
+				org, lastDay, until, scope, idle, lastDay), 0, 1)
+			sparsePlan("FirstModelUsageAtForProfileRoots", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],%s",
+				org, until, childFirst, scope), 2, 3)
+			idleArgs := fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],%s", org, until, idle, scope)
+			sparsePlan("FirstModelUsageAtForProfileRoots", idleArgs, 0, 1)
+			sparsePlan("FirstModelUsageAtForProfiles", idleArgs, 0, 1)
 		}
 		plan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,ARRAY['%s']::uuid[],true,ARRAY[%s]",
 			org, lastDay, until, projects, profile, lastDay), 2*24, 2, 2)
+		plan("FirstModelUsageAtForOrg", fmt.Sprintf("%s,%s", org, until), 1, pending, 1)
+		for _, tc := range []struct {
+			projects string
+			want     int
+			scans    int
+		}{
+			{emptyProject.String(), 0, 1},
+			{sparseProject.String(), 1, 1},
+			{sparseProject.String() + "," + emptyProject.String(), 1, 2},
+		} {
+			scope := fmt.Sprintf("'{%s}'::uuid[]", tc.projects)
+			sparsePlan("SumModelCallUsageByBucket", fmt.Sprintf("%s,%s,%s,%s,NULL,false,ARRAY[%s]",
+				org, lastDay, until, scope, lastDay), tc.want, 1)
+			sparsePlan("FirstModelUsageAtForProjects", fmt.Sprintf("%s,%s,%s", scope, org, until),
+				tc.want, tc.scans)
+		}
 	}
 }
 
@@ -628,7 +815,9 @@ type finishedCall struct {
 	splitUnknown                                    bool
 }
 
-func finishCall(t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UUID, opening [2]uuid.UUID, call finishedCall) {
+func finishCall(
+	t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UUID, opening [2]uuid.UUID, call finishedCall,
+) uuid.UUID {
 	t.Helper()
 	ctx := t.Context()
 	id := uuid.New()
@@ -673,4 +862,5 @@ VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,$8,$9,coalesce($11,now()),ARRAY[$10::uuid
 	})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), finished)
+	return id
 }
