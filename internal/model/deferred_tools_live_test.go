@@ -34,6 +34,7 @@ type liveDeferredToolsRoute struct {
 	name        string
 	keyEnv      string
 	client      func(apiKey string) model.Client
+	adcClient   func(ctx context.Context) (model.Client, error)
 	unsupported bool
 }
 
@@ -93,21 +94,23 @@ func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
 			}
 		}
 	}
-	gemini := func(slug string) func(apiKey string) model.Client {
-		return func(apiKey string) model.Client {
-			return geminigeneratecontent.Client{
-				ModelProviderConfigID: liveDeferredToolsProviderConfigID,
-				Auth:                  route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
-				BaseURL:               os.Getenv("GEMINI_BASE_URL"),
-				EndpointPath:          modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
-				ProviderModelSlug:     slug,
-			}
+	gemini := func(ctx context.Context) (model.Client, error) {
+		adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+		if err != nil {
+			return nil, err
 		}
+		return geminigeneratecontent.Client{
+			ModelProviderConfigID: liveDeferredToolsProviderConfigID,
+			Auth:                  adc.Auth(),
+			BaseURL:               adc.BaseURL,
+			EndpointPath:          adc.EndpointPath,
+			ProviderModelSlug:     adc.ModelSlug,
+		}, nil
 	}
 	return []liveDeferredToolsRoute{
 		{name: "anthropic opus", keyEnv: "ANTHROPIC_API_KEY", client: anthropic("claude-opus-5")},
 		{name: "anthropic sonnet", keyEnv: "ANTHROPIC_API_KEY", client: anthropic(modeltest.LiveAnthropicProviderModelSlug)},
-		{name: "gemini", keyEnv: "GEMINI_API_KEY", client: gemini(modeltest.LiveGeminiProviderModelSlug)},
+		{name: "gemini", adcClient: gemini},
 		{name: "openai responses", keyEnv: "OPENAI_API_KEY", client: openAIResponses(modeltest.LiveOpenAIProviderModelSlug)},
 		{name: "openai responses gpt-5.4", keyEnv: "OPENAI_API_KEY", client: openAIResponses("gpt-5.4")},
 		{
@@ -134,11 +137,20 @@ func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
 func TestLiveDeferredToolsLoadAfterSearch(t *testing.T) {
 	for _, r := range liveDeferredToolsRoutes() {
 		t.Run(r.name, func(t *testing.T) {
-			apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
-			if apiKey == "" {
-				t.Skipf("%s is not set", r.keyEnv)
+			var client model.Client
+			if r.adcClient != nil {
+				var err error
+				client, err = r.adcClient(context.Background())
+				if err != nil {
+					t.Skipf("Google ADC is not configured: %v", err)
+				}
+			} else {
+				apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
+				if apiKey == "" {
+					t.Skipf("%s is not set", r.keyEnv)
+				}
+				client = r.client(apiKey)
 			}
-			client := r.client(apiKey)
 			specs := liveDeferredToolSpecs(t)
 			bundle := modelcontext.Bundle{
 				SafetyIdentifier: modeltest.LiveSafetyIdentifier,

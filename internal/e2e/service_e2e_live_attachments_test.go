@@ -60,11 +60,10 @@ func TestServiceE2ELiveGeminiAttachments(t *testing.T) {
 func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, hearsAudio bool) {
 	t.Helper()
 	provider := requireLiveServiceProvider(t, providerConfig)
-	provider.requireAPIKey(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
-	opts := provider.journeyOptions("attachments")
+	opts := provider.resolveJourneyOptions(t, ctx, "attachments")
 	opts.ModelOptions.InputModalities = []string{"text", "image", "file"}
 	if modelSlug != "" {
 		opts.ConfiguredModelName = modelSlug
@@ -89,6 +88,7 @@ func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, h
 			}: opts.ModelOptions,
 		},
 	)
+	env.applyLiveGeminiADC(t, ctx, project, opts.GeminiADC)
 	agentID := project.createAgent(t, ctx)
 	prompt := strings.Join([]string{
 		"Three files are attached: an image, a PDF, and an audio recording. Do not call any tool.",

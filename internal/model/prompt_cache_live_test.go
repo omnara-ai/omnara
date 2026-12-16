@@ -30,6 +30,7 @@ type livePromptCacheRoute struct {
 	name        string
 	keyEnv      string
 	client      func(apiKey string) model.Client
+	adcClient   func(ctx context.Context) (model.Client, error)
 	writesCache bool
 }
 
@@ -116,14 +117,18 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 			},
 		},
 		{
-			name: "gemini", keyEnv: "GEMINI_API_KEY",
-			client: func(apiKey string) model.Client {
-				return geminigeneratecontent.Client{
-					Auth:              route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
-					BaseURL:           os.Getenv("GEMINI_BASE_URL"),
-					EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
-					ProviderModelSlug: modeltest.LiveGeminiProviderModelSlug,
+			name: "gemini",
+			adcClient: func(ctx context.Context) (model.Client, error) {
+				adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+				if err != nil {
+					return nil, err
 				}
+				return geminigeneratecontent.Client{
+					Auth:              adc.Auth(),
+					BaseURL:           adc.BaseURL,
+					EndpointPath:      adc.EndpointPath,
+					ProviderModelSlug: adc.ModelSlug,
+				}, nil
 			},
 		},
 	}
@@ -132,11 +137,20 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 	for _, r := range livePromptCacheRoutes() {
 		t.Run(r.name, func(t *testing.T) {
-			apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
-			if apiKey == "" {
-				t.Skipf("%s is not set", r.keyEnv)
+			var client model.Client
+			if r.adcClient != nil {
+				var err error
+				client, err = r.adcClient(context.Background())
+				if err != nil {
+					t.Skipf("Google ADC is not configured: %v", err)
+				}
+			} else {
+				apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
+				if apiKey == "" {
+					t.Skipf("%s is not set", r.keyEnv)
+				}
+				client = r.client(apiKey)
 			}
-			client := r.client(apiKey)
 			var first, second model.Response
 			for attempt := range 3 {
 				first, second = liveConversationPair(t, client)

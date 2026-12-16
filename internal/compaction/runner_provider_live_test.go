@@ -80,13 +80,13 @@ func TestRunnerLiveAnthropicCompactionCreatesCheckpoint(t *testing.T) {
 }
 
 func TestRunnerLiveGeminiCompactionCreatesCheckpoint(t *testing.T) {
-	apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	require.NotEmpty(t, apiKey, "GEMINI_API_KEY is required for live Gemini compaction test")
+	adc, err := modeltest.ResolveLiveGeminiADC(context.Background())
+	require.NoError(t, err, "Google Application Default Credentials are required for live Gemini compaction test")
 	runLiveCompactionProvider(t, modelgeminigeneratecontent.Client{
-		Auth:              route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
-		BaseURL:           os.Getenv("GEMINI_BASE_URL"),
-		EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent),
-		ProviderModelSlug: modeltest.LiveGeminiProviderModelSlug,
+		Auth:              adc.Auth(),
+		BaseURL:           adc.BaseURL,
+		EndpointPath:      adc.EndpointPath,
+		ProviderModelSlug: adc.ModelSlug,
 		ModelCapabilities: liveCompactionCapabilities(),
 	})
 }
