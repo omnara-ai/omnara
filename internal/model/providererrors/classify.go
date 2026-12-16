@@ -231,9 +231,6 @@ func hasReplayRejectionMarker(message string) bool {
 	if strings.Contains(message, "invalid signature in thinking") {
 		return true
 	}
-	if strings.Contains(message, "thought_signature") || strings.Contains(message, "thought signature") {
-		return true
-	}
 	// https://platform.claude.com/docs/en/api/errors#thinking-blocks-cannot-be-modified
 	return strings.Contains(message, "thinking or redacted_thinking blocks") &&
 		strings.Contains(message, "latest assistant message") &&

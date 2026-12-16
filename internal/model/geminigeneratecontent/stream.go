@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -113,7 +114,7 @@ func (p protocol) ConsumeStream(
 		StatusCode: statusCode,
 		Header:     header,
 		Body:       responseBody,
-	}, true)
+	}, acc.syntheticCallIDs)
 	if err != nil {
 		emit.Error(ctx, err.Error())
 		if _, ok := model.ClassifyError(err); !ok {
@@ -139,26 +140,34 @@ type geminiStreamAccumulator struct {
 	header     http.Header
 	emit       model.StreamEmitter
 
-	responseID    string
-	modelVersion  string
-	finishReason  string
-	finishMessage string
-	promptBlock   *promptFeedback
-	usage         *usageMetadata
+	responseID       string
+	fallbackStreamID string
+	modelVersion     string
+	finishReason     string
+	finishMessage    string
+	promptBlock      *promptFeedback
+	usage            *usageMetadata
 
-	parts        []json.RawMessage
-	openBlock    *geminiOpenTextBlock
-	nextBlockIdx int
-	toolIndex    int
-	streamErr    error
+	// parts preserves exact signed part boundaries for ProviderReplay while
+	// openBlock tracks the continuous UI stream block for text/thinking deltas.
+	parts            []json.RawMessage
+	pendingPart      *geminiPendingTextPart
+	openBlock        *geminiOpenStreamBlock
+	nextBlockIdx     int
+	toolIndex        int
+	syntheticCallIDs map[int]string
+	streamErr        error
 }
 
-type geminiOpenTextBlock struct {
-	index            int
-	kind             model.StreamBlockKind
-	thought          bool
-	text             strings.Builder
-	thoughtSignature string
+type geminiOpenStreamBlock struct {
+	index   int
+	kind    model.StreamBlockKind
+	thought bool
+}
+
+type geminiPendingTextPart struct {
+	thought bool
+	text    strings.Builder
 }
 
 func (a *geminiStreamAccumulator) hasCompleteTerminalOutcome() bool {
@@ -215,7 +224,10 @@ func (a *geminiStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent)
 	if len(chunk.Candidates) == 0 {
 		return nil
 	}
-	cand := chunk.Candidates[0]
+	cand, err := selectPrimaryCandidate(chunk.Candidates)
+	if err != nil {
+		return err
+	}
 	for _, rawPart := range cand.Content.Parts {
 		if err := a.handlePart(ctx, rawPart); err != nil {
 			return err
@@ -240,14 +252,25 @@ func (a *geminiStreamAccumulator) handlePart(ctx context.Context, rawPart json.R
 		}
 		callID := strings.TrimSpace(part.FunctionCall.ID)
 		if callID == "" {
-			callID = syntheticToolCallID(a.responseID, a.toolIndex)
+			idSource := strings.TrimSpace(a.responseID)
+			if idSource == "" {
+				if a.fallbackStreamID == "" {
+					a.fallbackStreamID = uuid.NewString()
+				}
+				idSource = a.fallbackStreamID
+			}
+			callID = syntheticToolCallID(idSource, a.toolIndex)
+			if a.syntheticCallIDs == nil {
+				a.syntheticCallIDs = make(map[int]string)
+			}
+			a.syntheticCallIDs[a.toolIndex] = callID
 		}
 		a.toolIndex++
 		args := bytes.TrimSpace(part.FunctionCall.Args)
 		if len(args) == 0 {
 			args = json.RawMessage(`{}`)
 		}
-		toolName, toolArgs := unwrapDeferredToolCall(part.FunctionCall.Name, args)
+		toolName, toolArgs, _ := unwrapDeferredToolCall(part.FunctionCall.Name, args)
 		blockIdx := a.nextBlockIdx
 		a.nextBlockIdx++
 		a.emit.BlockStart(ctx, blockIdx, model.StreamBlock{
@@ -268,31 +291,36 @@ func (a *geminiStreamAccumulator) handlePart(ctx context.Context, rawPart json.R
 		if part.Thought {
 			wantKind = model.StreamBlockThinking
 		}
-		// Never merge a part after a thoughtSignature has already closed the current part,
-		// and never combine thought and non-thought text parts.
-		if a.openBlock != nil && (a.openBlock.thought != part.Thought || a.openBlock.thoughtSignature != "") {
-			if err := a.closeOpenBlock(ctx); err != nil {
+		// Never merge a signed part into an unsigned part or merge across thought boundaries.
+		if a.pendingPart != nil && (a.pendingPart.thought != part.Thought || part.ThoughtSignature != "") {
+			if err := a.flushPendingPart(); err != nil {
 				return err
 			}
 		}
-		if a.openBlock == nil {
-			// A trailing signature-only empty text part doesn't need a new stream block.
-			if delta == "" && part.ThoughtSignature != "" {
-				a.parts = append(a.parts, rawPart)
-				return nil
+		if part.ThoughtSignature != "" {
+			a.parts = append(a.parts, rawPart)
+		} else if delta != "" {
+			if a.pendingPart == nil {
+				a.pendingPart = &geminiPendingTextPart{thought: part.Thought}
 			}
+			a.pendingPart.text.WriteString(delta)
+		}
+		if delta == "" {
+			return nil
+		}
+		if a.openBlock != nil && a.openBlock.thought != part.Thought {
+			a.emit.BlockStop(ctx, a.openBlock.index)
+			a.openBlock = nil
+		}
+		if a.openBlock == nil {
 			blockIdx := a.nextBlockIdx
 			a.nextBlockIdx++
-			a.openBlock = &geminiOpenTextBlock{
+			a.openBlock = &geminiOpenStreamBlock{
 				index:   blockIdx,
 				kind:    wantKind,
 				thought: part.Thought,
 			}
 			a.emit.BlockStart(ctx, blockIdx, model.StreamBlock{Kind: wantKind})
-		}
-		a.openBlock.text.WriteString(delta)
-		if part.ThoughtSignature != "" {
-			a.openBlock.thoughtSignature = part.ThoughtSignature
 		}
 		if part.Thought {
 			a.emit.ThinkingDelta(ctx, a.openBlock.index, delta)
@@ -310,29 +338,39 @@ func (a *geminiStreamAccumulator) handlePart(ctx context.Context, rawPart json.R
 	}
 }
 
-func (a *geminiStreamAccumulator) closeOpenBlock(ctx context.Context) error {
-	if a.openBlock == nil {
+func (a *geminiStreamAccumulator) flushPendingPart() error {
+	if a.pendingPart == nil {
 		return nil
 	}
-	block := a.openBlock
-	a.openBlock = nil
-	part := map[string]any{"text": block.text.String()}
-	if block.thought {
+	pending := a.pendingPart
+	a.pendingPart = nil
+	part := map[string]any{"text": pending.text.String()}
+	if pending.thought {
 		part["thought"] = true
-	}
-	if block.thoughtSignature != "" {
-		part["thoughtSignature"] = block.thoughtSignature
 	}
 	raw, err := json.Marshal(part)
 	if err != nil {
 		return fmt.Errorf("encode accumulated gemini text part: %w", err)
 	}
 	a.parts = append(a.parts, raw)
+	return nil
+}
+
+func (a *geminiStreamAccumulator) closeOpenBlock(ctx context.Context) error {
+	if err := a.flushPendingPart(); err != nil {
+		return err
+	}
+	if a.openBlock == nil {
+		return nil
+	}
+	block := a.openBlock
+	a.openBlock = nil
 	a.emit.BlockStop(ctx, block.index)
 	return nil
 }
 
 func (a *geminiStreamAccumulator) abortOpenBlock(ctx context.Context) {
+	a.pendingPart = nil
 	if a.openBlock != nil {
 		a.emit.BlockStop(ctx, a.openBlock.index)
 		a.openBlock = nil
@@ -373,6 +411,8 @@ func mergeGeminiUsage(into, delta *usageMetadata) *usageMetadata {
 	}
 	if into == nil {
 		copied := *delta
+		copied.PromptTokensDetails = append([]modalityTokenCount(nil), delta.PromptTokensDetails...)
+		copied.CacheTokensDetails = append([]modalityTokenCount(nil), delta.CacheTokensDetails...)
 		return &copied
 	}
 	mergeReportedMax := func(dst, src *modelenvelope.ReportedCount) {
@@ -390,5 +430,11 @@ func mergeGeminiUsage(into, delta *usageMetadata) *usageMetadata {
 	mergeReportedMax(&into.ThoughtsTokenCount, &delta.ThoughtsTokenCount)
 	mergeReportedMax(&into.ToolUsePromptTokenCount, &delta.ToolUsePromptTokenCount)
 	mergeReportedMax(&into.TotalTokenCount, &delta.TotalTokenCount)
+	if len(delta.PromptTokensDetails) > 0 {
+		into.PromptTokensDetails = append([]modalityTokenCount(nil), delta.PromptTokensDetails...)
+	}
+	if len(delta.CacheTokensDetails) > 0 {
+		into.CacheTokensDetails = append([]modalityTokenCount(nil), delta.CacheTokensDetails...)
+	}
 	return into
 }

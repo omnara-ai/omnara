@@ -29,25 +29,32 @@ func callDeferredToolDeclaration() functionDeclaration {
 	}
 }
 
-func unwrapDeferredToolCall(name string, arguments json.RawMessage) (string, json.RawMessage) {
+const malformedDeferredToolCallError = "The call_deferred_tool invocation had missing or invalid arguments and was not executed. " +
+	"Retry with tool_name and a JSON object for arguments."
+
+func unwrapDeferredToolCall(name string, arguments json.RawMessage) (string, json.RawMessage, bool) {
 	if name != toolcatalog.ToolNameCallDeferredTool {
-		return name, arguments
+		return name, arguments, true
 	}
 	decoder := json.NewDecoder(bytes.NewReader(arguments))
 	decoder.DisallowUnknownFields()
 	var call deferredToolCall
 	if decoder.Decode(&call) != nil || strings.TrimSpace(call.ToolName) == "" {
-		return name, arguments
+		return name, arguments, false
 	}
 	input := bytes.TrimSpace(call.Arguments)
+	if len(input) == 0 || bytes.Equal(input, []byte("null")) {
+		return name, arguments, false
+	}
 	var encoded string
 	if json.Unmarshal(input, &encoded) == nil {
 		input = bytes.TrimSpace([]byte(encoded))
 	}
-	if len(input) == 0 || bytes.Equal(input, []byte("null")) {
-		return call.ToolName, json.RawMessage(`{}`)
+	var obj map[string]json.RawMessage
+	if len(input) == 0 || json.Unmarshal(input, &obj) != nil || obj == nil {
+		return name, arguments, false
 	}
-	return call.ToolName, json.RawMessage(input)
+	return strings.TrimSpace(call.ToolName), json.RawMessage(input), true
 }
 
 func wrapDeferredToolCall(name string, input json.RawMessage) (json.RawMessage, error) {

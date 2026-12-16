@@ -44,6 +44,28 @@ func TestClassifyHTTPError(t *testing.T) {
 			wantCode: "RESOURCE_EXHAUSTED",
 		},
 		{
+			name:       "per-minute rate limit with billing prose and retry info stays retryable rate limit",
+			statusCode: http.StatusTooManyRequests,
+			body: `{"error":{"code":429,"message":"You exceeded your current quota, ` +
+				`please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[` +
+				`{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel"}]},` +
+				`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"4s"}]}}`,
+			wantKind:       model.ErrorKindRateLimit,
+			wantCode:       "RESOURCE_EXHAUSTED",
+			wantRetryAfter: new(int64(4000)),
+		},
+		{
+			name:       "daily quota failure with retry info remains billing account",
+			statusCode: http.StatusTooManyRequests,
+			body: `{"error":{"code":429,"message":"You exceeded your current quota, ` +
+				`please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[` +
+				`{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel"}]},` +
+				`{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"60s"}]}}`,
+			wantKind:       model.ErrorKindBillingAccount,
+			wantCode:       "RESOURCE_EXHAUSTED",
+			wantRetryAfter: new(int64(60000)),
+		},
+		{
 			name:       "context window exceeded",
 			statusCode: http.StatusBadRequest,
 			body: `{"error":{"code":400,"message":"The input token count (1500000) ` +

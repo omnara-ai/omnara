@@ -305,7 +305,11 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
 	}
 	total := int(counts[genai.UsageInputTokens])
-	if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {
+	if audio := min(input.Metadata.Gemini.InputAudioTokens, total); audio > 0 {
+		cachedAudioRead := min(input.Metadata.Gemini.CachedAudioTokens, audio, usage.CacheReadTokens.Count)
+		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
+		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
+	} else if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {
 		maxUncached := total - usage.CacheReadTokens.Count - usage.CacheWriteTokens.Count
 		cachedAudio := max(audio-maxUncached, 0)
 		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens.Count)

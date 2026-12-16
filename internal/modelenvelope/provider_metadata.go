@@ -9,6 +9,7 @@ type ProviderMetadata struct {
 	OpenRouter OpenRouterMetadata `json:"openrouter,omitzero"`
 	Anthropic  AnthropicMetadata  `json:"anthropic,omitzero"`
 	OpenAI     OpenAIMetadata     `json:"openai,omitzero"`
+	Gemini     GeminiMetadata     `json:"gemini,omitzero"`
 }
 
 type OpenRouterMetadata struct {
@@ -25,6 +26,11 @@ type AnthropicMetadata struct {
 type OpenAIMetadata struct {
 	ServiceTier      string `json:"service_tier,omitempty"`
 	InputAudioTokens int    `json:"input_audio_tokens,omitempty"`
+}
+
+type GeminiMetadata struct {
+	InputAudioTokens  int `json:"input_audio_tokens,omitempty"`
+	CachedAudioTokens int `json:"cached_audio_tokens,omitempty"`
 }
 
 func (m *ProviderMetadata) UnmarshalJSON(data []byte) error {
@@ -52,6 +58,8 @@ func (m ProviderMetadata) MarshalJSON() ([]byte, error) {
 	}
 	m.OpenAI.ServiceTier = boundedMetadataText(m.OpenAI.ServiceTier, maxRateClassBytes)
 	m.OpenAI.InputAudioTokens = max(m.OpenAI.InputAudioTokens, 0)
+	m.Gemini.InputAudioTokens = max(m.Gemini.InputAudioTokens, 0)
+	m.Gemini.CachedAudioTokens = max(m.Gemini.CachedAudioTokens, 0)
 	type plain ProviderMetadata
 	return json.Marshal(plain(m))
 }

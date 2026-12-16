@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/omnara-ai/omnara/internal/log/logent"
@@ -91,7 +92,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		representation := modelcontext.MediaRepresentationInline
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			tokenEstimate = model.GeminiImageTokenEstimate(item)
+			tokenEstimate = model.GeminiImageTokenEstimateForModel(p.client.ProviderModelSlug, item)
 		case modelcontext.AttachmentKindAudio:
 			tokenEstimate = audioTokenEstimate(item)
 		case modelcontext.AttachmentKindDocument:
@@ -110,6 +111,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 }
 
 func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {
+	allowToolResultBinary := c.supportsMultimodalFunctionResponse()
 	var rendered []modelcontext.ResolvedMediaOccurrence
 	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
@@ -118,8 +120,14 @@ func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Reso
 		item := occurrence.Media
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
+			if !sendsImage(item) || (occurrence.IsToolResult() && !allowToolResultBinary) {
+				continue
+			}
 		case modelcontext.AttachmentKindDocument:
 			if !rendersAsDocument(item) {
+				continue
+			}
+			if occurrence.IsToolResult() && !rendersAsText(item) && !allowToolResultBinary {
 				continue
 			}
 		case modelcontext.AttachmentKindAudio:
@@ -134,12 +142,36 @@ func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Reso
 	return rendered
 }
 
+func (c Client) supportsMultimodalFunctionResponse() bool {
+	return supportsMultimodalFunctionResponse(c.ProviderModelSlug)
+}
+
+func supportsMultimodalFunctionResponse(slug string) bool {
+	name := strings.ToLower(normalizedModelSlug(slug))
+	if name == "" {
+		return true
+	}
+	if strings.HasPrefix(name, "gemini-1.") || strings.Contains(name, "/gemini-1.") ||
+		strings.HasPrefix(name, "gemini-2.") || strings.Contains(name, "/gemini-2.") {
+		return false
+	}
+	return true
+}
+
+func sendsImage(media modelcontext.ResolvedMedia) bool {
+	switch media.MediaType {
+	case "image/png", "image/jpeg", "image/webp", "image/heic", "image/heif":
+		return true
+	}
+	return false
+}
+
 func (c Client) sendsAudio(media modelcontext.ResolvedMedia) bool {
 	if !c.ModelCapabilities.DeclaresInputModality(modelcontext.InputModalityAudio) {
 		return false
 	}
 	switch media.MediaType {
-	case "audio/wav", "audio/mpeg", "audio/mp4", "audio/flac":
+	case "audio/wav", "audio/mpeg", "audio/mp3", "audio/aiff", "audio/aac", "audio/ogg", "audio/flac":
 		return true
 	}
 	return false
@@ -168,6 +200,9 @@ func (c Client) renderableMedia(
 		}
 		switch resolved.Kind {
 		case modelcontext.AttachmentKindImage:
+			if !sendsImage(resolved) {
+				continue
+			}
 		case modelcontext.AttachmentKindDocument:
 			if !rendersAsDocument(resolved) {
 				continue
@@ -205,7 +240,17 @@ func geminiMediaPart(resolved modelcontext.ResolvedMedia) (any, bool) {
 		return textPart{Text: text}, true
 	}
 	switch resolved.Kind {
-	case modelcontext.AttachmentKindImage, modelcontext.AttachmentKindAudio:
+	case modelcontext.AttachmentKindImage:
+		if !sendsImage(resolved) {
+			return nil, false
+		}
+		return inlineDataPart{
+			InlineData: inlineBlob{
+				MIMEType: resolved.MediaType,
+				Data:     base64.StdEncoding.EncodeToString(resolved.Data),
+			},
+		}, true
+	case modelcontext.AttachmentKindAudio:
 		return inlineDataPart{
 			InlineData: inlineBlob{
 				MIMEType: resolved.MediaType,

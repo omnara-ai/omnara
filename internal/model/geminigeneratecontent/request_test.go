@@ -156,6 +156,38 @@ func TestBuildRequestThinkingConfigByGeneration(t *testing.T) {
 			supportsReason: true,
 		},
 		{
+			name:           "gemini 3 xhigh clamps to HIGH",
+			slug:           "gemini-3.5-flash",
+			effort:         "xhigh",
+			wantLevel:      "HIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemini 3 pro minimal clamps to LOW",
+			slug:           "gemini-3.1-pro-preview",
+			effort:         "minimal",
+			wantLevel:      "LOW",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemini 4 carbon max clamps to HIGH",
+			slug:           "gemini-4-carbon",
+			effort:         "max",
+			wantLevel:      "HIGH",
+			wantInclude:    true,
+			supportsReason: true,
+		},
+		{
+			name:           "gemini 4 neon none clamps to LOW",
+			slug:           "gemini-4-neon",
+			effort:         "none",
+			wantLevel:      "LOW",
+			wantInclude:    false,
+			supportsReason: true,
+		},
+		{
 			name:           "gemini 4 xhigh uses XHIGH",
 			slug:           "gemini-4-neon",
 			effort:         "xhigh",
@@ -278,14 +310,66 @@ func TestBuildRequestReplaysThoughtSignatureAndFunctionCallID(t *testing.T) {
 	require.Contains(t, string(body.Contents[2].Parts[0]), `"name":"get_weather"`)
 	require.Contains(t, string(body.Contents[2].Parts[0]), `"output":"Sunny 22C"`)
 
-	// Replay cutoff removes thoughtSignature and rebuilds clean parts.
+	// Replay cutoff replaces the original signature with Google's documented fallback sentinel
+	// on the first reconstructed functionCall so Gemini 3/4 accepts the retry.
 	cutOff, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: bundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 1024, ProviderReplayCutoffEventSequence: 2},
 	})
 	require.NoError(t, err)
 	require.NotContains(t, string(cutOff.Body), "sig_abc123")
+	require.Contains(t, string(cutOff.Body), `"thoughtSignature":"skip_thought_signature_validator"`)
 	require.Contains(t, string(cutOff.Body), `"get_weather"`)
+
+	// Parallel reconstructed calls only attach the sentinel signature to the first functionCall.
+	parallelBundle := bundle
+	parallelBundle.Messages = append([]modelcontext.Message(nil), bundle.Messages...)
+	parallelBundle.Messages[1].Content = json.RawMessage(`[
+		{"type":"tool_call","tool_call_id":"tc_1"},
+		{"type":"tool_call","tool_call_id":"tc_2"}
+	]`)
+	parallelBundle.ToolResults = append(
+		append([]modelcontext.ToolResultRef(nil), bundle.ToolResults...),
+		modelcontext.ToolResultRef{
+		ToolCallID: "tc_2", ModelCallContextID: "ctx_1", ProviderCallID: "fc_2",
+		Name: "get_weather", Input: json.RawMessage(`{"city":"Osaka"}`),
+		Outcome: executionstore.ToolResultOutcomeSucceeded, SourceEventSequence: 2, ResultEventSequence: 3,
+		ContentParts: json.RawMessage(`[{"type":"text","text":"Cloudy 19C"}]`),
+	})
+	parallelPrepared, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: parallelBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 1024, ProviderReplayCutoffEventSequence: 2},
+	})
+	require.NoError(t, err)
+	var parallelBody struct {
+		Contents []struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				FunctionCall     *functionCallPayload `json:"functionCall"`
+				ThoughtSignature string               `json:"thoughtSignature"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+	require.NoError(t, json.Unmarshal(parallelPrepared.Body, &parallelBody))
+	require.Len(t, parallelBody.Contents[1].Parts, 2)
+	require.Equal(t, skipThoughtSignatureValidator, parallelBody.Contents[1].Parts[0].ThoughtSignature)
+	require.Empty(t, parallelBody.Contents[1].Parts[1].ThoughtSignature)
+
+	// Unrecognized opaque parts in ProviderReplay (e.g. executableCode) do not disable replay.
+	unknownPartBundle := bundle
+	unknownPartBundle.Messages = append([]modelcontext.Message(nil), bundle.Messages...)
+	unknownPartBundle.Messages[1].ProviderReplay = json.RawMessage(`[
+		{"thought":true,"text":"I should check the weather."},
+		{"executableCode":{"language":"PYTHON","code":"print(1)"}},
+		{"functionCall":{"id":"fc_1","name":"get_weather","args":{"city":"Tokyo"}},"thoughtSignature":"sig_abc123"}
+	]`)
+	withUnknown, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: unknownPartBundle,
+		Policy:  model.RequestPolicy{MaxOutputTokens: 1024},
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(withUnknown.Body), `"thoughtSignature":"sig_abc123"`)
+	require.Contains(t, string(withUnknown.Body), `"executableCode"`)
 }
 
 func TestBuildRequestDeferredToolsAndValidation(t *testing.T) {
@@ -318,15 +402,22 @@ func TestBuildRequestDeferredToolsAndValidation(t *testing.T) {
 	require.Contains(t, string(prepared.Body), `"name":"call_deferred_tool"`)
 	require.Contains(t, string(prepared.Body), `"tool_name":"get_weather"`)
 
-	// Invalid tool name rejected.
+	// Invalid tool names rejected (spaces, leading digit, >64 chars).
 	badClient := client
-	_, err = badClient.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			ToolSpecs: []modelcontext.ToolSpec{{Name: "bad tool name"}},
-		},
-	})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "invalid for gemini-generate-content")
+	for _, badName := range []string{
+		"bad tool name",
+		"1leading_digit",
+		"-leading_dash",
+		"a1234567890123456789012345678901234567890123456789012345678901234",
+	} {
+		_, err = badClient.Prepare(context.Background(), model.PrepareInput{
+			Context: modelcontext.Bundle{
+				ToolSpecs: []modelcontext.ToolSpec{{Name: badName}},
+			},
+		})
+		require.Error(t, err, "expected error for tool name %q", badName)
+		require.Contains(t, err.Error(), "invalid for gemini-generate-content")
+	}
 
 	// Tools disallowed by capability.
 	noTools := Client{
@@ -341,4 +432,96 @@ func TestBuildRequestDeferredToolsAndValidation(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "does not support tools")
+}
+
+func TestBuildRequestRejectsSnakeCaseAliasesMultiCandidateAndInvalidEffort(t *testing.T) {
+	t.Parallel()
+	userBundle := modelcontext.Bundle{
+		Messages: []modelcontext.Message{{
+			Role: modelprotocol.RoleUser, Sequence: 1,
+			Content: json.RawMessage(`[{"type":"text","text":"hi"}]`),
+		}},
+	}
+	for _, tc := range []struct {
+		name    string
+		options string
+		effort  string
+	}{
+		{name: "snake_case generation_config", options: `{"generation_config":{"temperature":0.1}}`},
+		{name: "snake_case system_instruction", options: `{"system_instruction":{"parts":[{"text":"override"}]}}`},
+		{name: "snake_case tool_config", options: `{"tool_config":{"functionCallingConfig":{"mode":"NONE"}}}`},
+		{name: "snake_case max_output_tokens", options: `{"generationConfig":{"max_output_tokens":50}}`},
+		{name: "snake_case thinking_config", options: `{"generationConfig":{"thinking_config":{"thinkingBudget":1024}}}`},
+		{name: "snake_case thinking_budget", options: `{"generationConfig":{"thinkingConfig":{"thinking_budget":1024}}}`},
+		{name: "candidateCount > 1", options: `{"generationConfig":{"candidateCount":2}}`},
+		{name: "unknown reasoning effort", effort: "turbo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := Client{
+				EndpointPath:      "/models",
+				ProviderModelSlug: "gemini-3.5-flash",
+				ModelCapabilities: model.Capabilities{SupportsReasoning: true},
+				APIVariantOptions: json.RawMessage(tc.options),
+			}
+			_, err := client.Prepare(context.Background(), model.PrepareInput{
+				Context: userBundle,
+				Policy:  model.RequestPolicy{ReasoningEffort: tc.effort},
+			})
+			require.Error(t, err)
+		})
+	}
+
+	// Explicit SupportsReasoning=false strips pre-configured thinkingConfig.
+	stripClient := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-2.5-flash",
+		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
+		APIVariantOptions: json.RawMessage(`{"generationConfig":{"thinkingConfig":{"thinkingBudget":2048}}}`),
+	}
+	prepared, err := stripClient.Prepare(context.Background(), model.PrepareInput{
+		Context: userBundle,
+		Policy:  model.RequestPolicy{SupportsReasoning: new(false)},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(prepared.Body), "thinkingConfig")
+
+	// OutputTokenLimits enforces manual thinkingBudget + 1.
+	limits, err := stripClient.OutputTokenLimits()
+	require.NoError(t, err)
+	require.Equal(t, 2049, limits.Minimum)
+}
+
+func TestBuildRequestPreservesPrefixAcrossAdjacentUserMessages(t *testing.T) {
+	t.Parallel()
+	client := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-3.5-flash",
+	}
+	first, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			Messages: []modelcontext.Message{
+				{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"First"}]`)},
+			},
+		},
+	})
+	require.NoError(t, err)
+	second, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			Messages: []modelcontext.Message{
+				{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"First"}]`)},
+				{Role: modelprotocol.RoleUser, Sequence: 2, Content: json.RawMessage(`[{"type":"text","text":"Second"}]`)},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	var b1, b2 struct {
+		Contents []json.RawMessage `json:"contents"`
+	}
+	require.NoError(t, json.Unmarshal(first.Body, &b1))
+	require.NoError(t, json.Unmarshal(second.Body, &b2))
+	require.Len(t, b1.Contents, 1)
+	require.Len(t, b2.Contents, 2)
+	require.JSONEq(t, string(b1.Contents[0]), string(b2.Contents[0]))
 }
