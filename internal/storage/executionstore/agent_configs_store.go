@@ -213,6 +213,42 @@ func (s *Store) GetAgentConfig(
 	return agentConfigRecordFromSQLC(row), true, nil
 }
 
+// ProgramTurnConfig is what a program tool call needs to rebuild its turn: the agent's
+// organization and current config, and whether the call's model context exists.
+type ProgramTurnConfig struct {
+	OrgID                   uuid.UUID
+	AgentConfigID           uuid.UUID
+	ConfigFound             bool
+	CompiledDefinition      json.RawMessage
+	EffectiveDefinitionHash string
+	ModelCallContextFound   bool
+}
+
+// GetProgramTurnConfig reads, in one statement, the agent's current config and whether
+// the model call context exists. A missing agent reports no model call context.
+func (s *Store) GetProgramTurnConfig(
+	ctx context.Context,
+	projectID, agentID, modelCallContextID uuid.UUID,
+) (ProgramTurnConfig, error) {
+	if projectID == uuid.Nil || agentID == uuid.Nil || modelCallContextID == uuid.Nil {
+		return ProgramTurnConfig{}, errors.New("project, agent, and model context are required")
+	}
+	row, err := s.q.GetProgramTurnConfig(ctx, dbsqlc.GetProgramTurnConfigParams{
+		ProjectID: projectID, AgentID: agentID, ModelCallContextID: modelCallContextID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProgramTurnConfig{}, nil
+	}
+	if err != nil {
+		return ProgramTurnConfig{}, fmt.Errorf("load program turn config: %w", err)
+	}
+	return ProgramTurnConfig{
+		OrgID: row.OrgID, AgentConfigID: row.CurrentConfigID, ConfigFound: row.ConfigFound,
+		CompiledDefinition: row.CompiledDefinition, EffectiveDefinitionHash: row.EffectiveDefinitionHash,
+		ModelCallContextFound: row.ModelCallContextFound,
+	}, nil
+}
+
 func insertAgentConfigTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,

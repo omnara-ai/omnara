@@ -22,7 +22,8 @@ func RuntimeContractToolSpecs(
 	contract agentconfig.RuntimeContract,
 	now time.Time,
 ) ([]ToolSpec, error) {
-	return runtimeContractToolSpecs(ctx, store, projectID, agentID, contract, now, "")
+	specs, _, err := runtimeContractToolSpecs(ctx, store, projectID, agentID, contract, now, "")
+	return specs, err
 }
 
 func RuntimeContractToolSpec(
@@ -33,15 +34,43 @@ func RuntimeContractToolSpec(
 	now time.Time,
 	name string,
 ) (ToolSpec, bool, error) {
+	tool, found, err := ResolveRuntimeContractTool(ctx, store, projectID, agentID, contract, now, name)
+	return tool.Spec, found, err
+}
+
+// ResolvedTool is one tool of a runtime contract. An MCP tool carries the ready connection
+// its spec was read from, so the caller need not load it again.
+type ResolvedTool struct {
+	Spec          ToolSpec
+	MCPConnection *executionstore.MCPConnectionRecord
+}
+
+// ResolveRuntimeContractTool resolves a single tool by name, reading only the stores that
+// tool needs: an MCP tool reads its own server's connection and no other.
+func ResolveRuntimeContractTool(
+	ctx context.Context,
+	store Store,
+	projectID, agentID uuid.UUID,
+	contract agentconfig.RuntimeContract,
+	now time.Time,
+	name string,
+) (ResolvedTool, bool, error) {
 	if name == "" {
-		return ToolSpec{}, false, nil
+		return ResolvedTool{}, false, nil
 	}
-	specs, err := runtimeContractToolSpecs(ctx, store, projectID, agentID, contract, now, name)
+	specs, conn, err := runtimeContractToolSpecs(ctx, store, projectID, agentID, contract, now, name)
 	if err != nil {
-		return ToolSpec{}, false, err
+		return ResolvedTool{}, false, err
 	}
 	spec, found := ToolSpecByName(specs, name)
-	return spec, found, nil
+	if !found {
+		return ResolvedTool{}, false, nil
+	}
+	tool := ResolvedTool{Spec: spec}
+	if spec.Type == toolcatalog.ToolTypeMCP {
+		tool.MCPConnection = conn
+	}
+	return tool, true, nil
 }
 
 func runtimeContractToolSpecs(
@@ -51,17 +80,17 @@ func runtimeContractToolSpecs(
 	contract agentconfig.RuntimeContract,
 	now time.Time,
 	only string,
-) ([]ToolSpec, error) {
+) ([]ToolSpec, *executionstore.MCPConnectionRecord, error) {
 	out := make([]ToolSpec, 0, len(contract.Tools))
 	catalog, err := toolcatalog.Default()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	runtimeTools := append([]agentconfig.RuntimeTool(nil), contract.Tools...)
 	if _, _, integration := toolcatalog.SplitIntegrationToolName(only); only == "" || integration {
 		integrations, err := store.ResolveIntegrationDefinitions(ctx, projectID, contract.ReferencedIntegrationIDs())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		prepared, err := agentconfig.PrepareIntegrationTools(
 			agentconfig.Compiled{
@@ -72,18 +101,18 @@ func runtimeContractToolSpecs(
 			integrations,
 		)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := describeIntegrationToolConversations(
 			ctx, store, projectID, agentID, contract, integrations, prepared,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		runtimeTools = append(runtimeTools, prepared...)
 	}
 	for _, tool := range runtimeTools {
 		if tool.Name == "" {
-			return nil, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"agent config for agent %s/%s has unnamed tool",
 				projectID,
 				agentID,
@@ -129,7 +158,7 @@ func runtimeContractToolSpecs(
 			var err error
 			description, inputSchema, err = spawnAgentToolSpec(description, inputSchema, contract)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		outputSchema := tool.OutputSchema
@@ -147,10 +176,12 @@ func runtimeContractToolSpecs(
 			CodeMode:     tool.CodeMode,
 		})
 	}
+	var mcpConn *executionstore.MCPConnectionRecord
 	if only == "" || toolcatalog.IsMCPRuntimeToolName(only) {
-		mcpSpecs, err := runtimeMCPToolSpecs(ctx, store, projectID, agentID, contract, only)
+		var mcpSpecs []ToolSpec
+		mcpSpecs, mcpConn, err = runtimeMCPToolSpecs(ctx, store, projectID, agentID, contract, only)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		out = append(out, mcpSpecs...)
 	}
@@ -160,7 +191,7 @@ func runtimeContractToolSpecs(
 		}); index >= 0 {
 			description, err := programmaticToolCallsDescription(out)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			out[index].Description += description
 		}
@@ -168,7 +199,7 @@ func runtimeContractToolSpecs(
 	seen := make(map[string]struct{}, len(out))
 	for _, spec := range out {
 		if _, duplicate := seen[spec.Name]; duplicate {
-			return nil, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"agent %s/%s exposes duplicate model-facing tool name %q",
 				projectID,
 				agentID,
@@ -177,7 +208,7 @@ func runtimeContractToolSpecs(
 		}
 		seen[spec.Name] = struct{}{}
 	}
-	return out, nil
+	return out, mcpConn, nil
 }
 
 type mcpToolSnapshot struct {
@@ -193,30 +224,52 @@ func runtimeMCPToolSpecs(
 	projectID, agentID uuid.UUID,
 	contract agentconfig.RuntimeContract,
 	only string,
-) ([]ToolSpec, error) {
-	if len(contract.MCPServers) == 0 {
-		return nil, nil
+) ([]ToolSpec, *executionstore.MCPConnectionRecord, error) {
+	servers := contract.MCPServers
+	if len(servers) == 0 {
+		return nil, nil, nil
 	}
-	connections, err := store.ListAgentMCPConnections(ctx, projectID, agentID)
-	if err != nil {
-		return nil, err
+	var connections []executionstore.MCPConnectionRecord
+	if only == "" {
+		var err error
+		if connections, err = store.ListAgentMCPConnections(ctx, projectID, agentID); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		// One tool needs only its own server's connection.
+		serverKey, _, ok := toolcatalog.SplitMCPRuntimeToolName(only)
+		index := slices.IndexFunc(servers, func(server agentconfig.RuntimeMCPServer) bool {
+			return server.ServerKey == serverKey
+		})
+		if !ok || index < 0 {
+			return nil, nil, nil
+		}
+		servers = servers[index : index+1]
+		conn, found, err := store.GetMCPConnection(ctx, projectID, agentID, serverKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
+			connections = append(connections, conn)
+		}
 	}
 	connByServerKey := make(map[string]executionstore.MCPConnectionRecord, len(connections))
 	for _, conn := range connections {
 		connByServerKey[conn.ServerKey] = conn
 	}
 	var out []ToolSpec
-	for _, server := range contract.MCPServers {
+	var resolved *executionstore.MCPConnectionRecord
+	for _, server := range servers {
 		conn, found := connByServerKey[server.ServerKey]
 		if !found || conn.State != executionstore.MCPConnectionStateReady {
 			continue
 		}
-		if only != "" && !strings.HasPrefix(only, toolcatalog.MCPRuntimeToolName(server.ServerKey, "")) {
-			continue
+		if only != "" {
+			resolved = &conn
 		}
 		var tools []mcpToolSnapshot
 		if err := json.Unmarshal(conn.ToolsSnapshot, &tools); err != nil {
-			return nil, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"decode mcp tools snapshot for server %q: %w",
 				server.ServerKey,
 				err,
@@ -259,7 +312,7 @@ func runtimeMCPToolSpecs(
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	return out, resolved, nil
 }
 
 func spawnAgentToolSpec(

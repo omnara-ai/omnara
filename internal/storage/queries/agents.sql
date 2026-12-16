@@ -79,6 +79,24 @@ JOIN agent_config_definitions definition ON definition.project_id = config.proje
   AND definition.id = config.definition_id
 WHERE config.project_id = sqlc.arg(project_id) AND config.id = sqlc.arg(id);
 
+-- name: GetProgramTurnConfig :one
+SELECT agent.org_id, agent.current_config_id,
+       (definition.id IS NOT NULL)::boolean AS config_found,
+       coalesce(definition.compiled_definition, '{}'::jsonb)::jsonb AS compiled_definition,
+       coalesce(definition.effective_definition_hash, '')::text AS effective_definition_hash,
+       EXISTS (
+         SELECT 1
+         FROM model_call_contexts context
+         WHERE context.agent_id = agent.id
+           AND context.id = sqlc.arg(model_call_context_id)
+       )::boolean AS model_call_context_found
+FROM agents agent
+LEFT JOIN agent_configs config ON config.project_id = agent.project_id
+  AND config.id = agent.current_config_id
+LEFT JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE agent.project_id = sqlc.arg(project_id) AND agent.id = sqlc.arg(agent_id);
+
 -- name: CaptureAgentConfigForModelContext :one
 WITH existing_agent AS MATERIALIZED (
   SELECT agent.id, agent.project_id, agent.current_config_id

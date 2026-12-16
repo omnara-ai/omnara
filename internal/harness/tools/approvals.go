@@ -77,23 +77,30 @@ func (e Executor) PrepareRecordedToolCallPermission(
 	if err != nil {
 		return executionstore.ToolCallRecord{}, fmt.Errorf("tool \"%s\" runtime permission: %w", call.Name, err)
 	}
-	if existing, found, err := e.Store.Execution().GetAgentInteractionByToolCallKind(
-		ctx,
-		turn.ProjectID,
-		turn.AgentID,
-		proposal.ID,
-		executionstore.AgentInteractionKindPermission,
-	); err != nil {
-		return executionstore.ToolCallRecord{}, err
-	} else if found {
-		return executionstore.ToolCallRecord{}, e.evaluateExistingPermissionInteraction(
+	// Opening a program call's permission moves it out of awaiting_authorization in the same
+	// transaction, and that transaction replays an existing request, so a program call still
+	// awaiting authorization has no permission interaction to evaluate here.
+	if !turn.programCall() || proposal.State != executionstore.ToolCallStateAwaitingAuthorization {
+		existing, found, err := e.Store.Execution().GetAgentInteractionByToolCallKind(
 			ctx,
-			turn,
-			call,
+			turn.ProjectID,
+			turn.AgentID,
 			proposal.ID,
-			selection,
-			existing,
+			executionstore.AgentInteractionKindPermission,
 		)
+		if err != nil {
+			return executionstore.ToolCallRecord{}, err
+		}
+		if found {
+			return executionstore.ToolCallRecord{}, e.evaluateExistingPermissionInteraction(
+				ctx,
+				turn,
+				call,
+				proposal.ID,
+				selection,
+				existing,
+			)
+		}
 	}
 	if proposal.State == executionstore.ToolCallStateAwaitingPermission {
 		return executionstore.ToolCallRecord{}, storeerr.ErrIdempotencyConflict

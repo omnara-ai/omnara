@@ -171,28 +171,32 @@ func (e Executor) programTurn(
 		builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn, report: report}
 	turn := Turn{ProjectID: claim.ProjectID, AgentID: claim.AgentID, SourceEventID: claim.SourceEventID,
 		ModelCallContextID: claim.ModelCallContextID, authority: authority}
-	contextRecord, found, err := e.Store.Execution().
-		GetModelCallContext(ctx, claim.ProjectID, claim.AgentID, claim.ModelCallContextID)
+	config, err := e.Store.Execution().
+		GetProgramTurnConfig(ctx, claim.ProjectID, claim.AgentID, claim.ModelCallContextID)
 	if err != nil {
 		return turn, err
 	}
-	if !found {
+	if !config.ModelCallContextFound {
 		return turn, fmt.Errorf("model call context %s not found", claim.ModelCallContextID)
 	}
-	turn.OrgID = contextRecord.OrgID
-	agent, err := e.Store.Execution().GetAgentInProject(ctx, claim.ProjectID, claim.AgentID)
+	turn.OrgID = config.OrgID
+	if !config.ConfigFound {
+		return turn, fmt.Errorf("agent config %s not found", config.AgentConfigID)
+	}
+	contract, err := agentconfig.RuntimeContractFromCompiled(config.CompiledDefinition, config.EffectiveDefinitionHash)
 	if err != nil {
 		return turn, err
 	}
-	spec, contract, found, err := AgentConfigToolSpec(
-		ctx, e.Store, claim.ProjectID, claim.AgentID, agent.CurrentConfigID, claim.Name)
+	tool, found, err := modelcontext.ResolveRuntimeContractTool(ctx, modelContextStore(e.Store),
+		claim.ProjectID, claim.AgentID, contract, time.Now(), claim.Name)
 	if err != nil {
 		return turn, err
 	}
 	turn.contract = &contract
 	turn.Tools = map[string]ToolSpec{}
-	if found && modelcontext.ProgramCallable(spec) {
-		turn.Tools[spec.Name] = ToolSpecFromModelContext(spec)
+	if found && modelcontext.ProgramCallable(tool.Spec) {
+		turn.Tools[tool.Spec.Name] = ToolSpecFromModelContext(tool.Spec)
+		turn.mcpConn = tool.MCPConnection
 	}
 	return turn, nil
 }

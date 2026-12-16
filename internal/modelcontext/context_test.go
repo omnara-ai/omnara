@@ -344,6 +344,8 @@ type fakeContextStore struct {
 	hasConfig                     bool
 	noConfig                      bool
 	mcpConnections                map[string]executionstore.MCPConnectionRecord
+	mcpConnectionGets             int
+	mcpConnectionLists            int
 	artifacts                     []artifactstore.ArtifactRecord
 	artifactContent               map[string][]byte
 	artifactBlobReads             []uuid.UUID
@@ -548,6 +550,7 @@ func (s *fakeContextStore) ListAgentMCPConnections(
 	_ = ctx
 	_ = projectID
 	_ = agentID
+	s.mcpConnectionLists++
 	if len(s.mcpConnections) == 0 {
 		return nil, nil
 	}
@@ -561,6 +564,16 @@ func (s *fakeContextStore) ListAgentMCPConnections(
 		out = append(out, s.mcpConnections[key])
 	}
 	return out, nil
+}
+
+func (s *fakeContextStore) GetMCPConnection(
+	_ context.Context,
+	_, _ uuid.UUID,
+	serverKey string,
+) (executionstore.MCPConnectionRecord, bool, error) {
+	s.mcpConnectionGets++
+	conn, found := s.mcpConnections[serverKey]
+	return conn, found, nil
 }
 
 func (s *fakeContextStore) MaxEventSequence(ctx context.Context, projectID, agentID uuid.UUID) (int64, error) {
@@ -768,6 +781,45 @@ func TestRuntimeContractToolSpecsRejectDuplicateModelFacingNames(t *testing.T) {
 	)
 	require.Error(t, err, "error")
 	require.Contains(t, err.Error(), `duplicate model-facing tool name "mcp__docs__search"`, "error")
+}
+
+func TestResolveRuntimeContractToolReadsOnlyItsMCPServer(t *testing.T) {
+	ready := func(key string) executionstore.MCPConnectionRecord {
+		return executionstore.MCPConnectionRecord{
+			AgentID: testAgentID, ServerKey: key, State: executionstore.MCPConnectionStateReady,
+			ToolsSnapshot: contextFixtureJSON(t, []map[string]any{
+				{"name": "search", "inputSchema": map[string]any{"type": "object"}},
+			}),
+		}
+	}
+	store := &fakeContextStore{mcpConnections: map[string]executionstore.MCPConnectionRecord{
+		"docs": ready("docs"), "wiki": ready("wiki"),
+	}}
+	server := func(key string) agentconfig.RuntimeMCPServer {
+		return agentconfig.RuntimeMCPServer{ServerKey: key, DefaultEnabled: true,
+			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)}
+	}
+	contract := agentconfig.RuntimeContract{MCPServers: []agentconfig.RuntimeMCPServer{server("docs"), server("wiki")}}
+	resolve := func(name string) (ResolvedTool, bool) {
+		tool, found, err := ResolveRuntimeContractTool(
+			context.Background(), store, testProjectID, testAgentID, contract, time.Time{}, name)
+		require.NoError(t, err, "resolve %s", name)
+		return tool, found
+	}
+
+	tool, found := resolve("mcp__wiki__search")
+	require.True(t, found, "mcp tool found")
+	require.Equal(t, "mcp__wiki__search", tool.Spec.Name)
+	require.NotNil(t, tool.MCPConnection, "mcp tool carries its connection")
+	require.Equal(t, "wiki", tool.MCPConnection.ServerKey)
+	require.Equal(t, 1, store.mcpConnectionGets, "one connection read")
+
+	_, found = resolve("mcp__other__search")
+	require.False(t, found, "undeclared server")
+	_, found = resolve("mcp__docs__missing")
+	require.False(t, found, "unknown remote tool")
+	require.Equal(t, 2, store.mcpConnectionGets, "undeclared servers are not read")
+	require.Zero(t, store.mcpConnectionLists, "a single tool never lists every connection")
 }
 
 func TestRuntimeContractToolSpecsDoesNotDuplicateExplicitSkillTool(t *testing.T) {

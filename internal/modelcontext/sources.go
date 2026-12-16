@@ -42,6 +42,11 @@ type ExecutionStore interface {
 		ctx context.Context,
 		projectID, agentID uuid.UUID,
 	) ([]executionstore.MCPConnectionRecord, error)
+	GetMCPConnection(
+		ctx context.Context,
+		projectID, agentID uuid.UUID,
+		serverKey string,
+	) (executionstore.MCPConnectionRecord, bool, error)
 }
 
 type ArtifactStore interface {

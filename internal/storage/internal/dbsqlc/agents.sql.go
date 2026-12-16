@@ -693,6 +693,54 @@ func (q *Queries) GetAgentProfileVersionByIdempotencyKey(ctx context.Context, ar
 	return i, err
 }
 
+const getProgramTurnConfig = `-- name: GetProgramTurnConfig :one
+SELECT agent.org_id, agent.current_config_id,
+       (definition.id IS NOT NULL)::boolean AS config_found,
+       coalesce(definition.compiled_definition, '{}'::jsonb)::jsonb AS compiled_definition,
+       coalesce(definition.effective_definition_hash, '')::text AS effective_definition_hash,
+       EXISTS (
+         SELECT 1
+         FROM model_call_contexts context
+         WHERE context.agent_id = agent.id
+           AND context.id = $1
+       )::boolean AS model_call_context_found
+FROM agents agent
+LEFT JOIN agent_configs config ON config.project_id = agent.project_id
+  AND config.id = agent.current_config_id
+LEFT JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE agent.project_id = $2 AND agent.id = $3
+`
+
+type GetProgramTurnConfigParams struct {
+	ModelCallContextID uuid.UUID
+	ProjectID          uuid.UUID
+	AgentID            uuid.UUID
+}
+
+type GetProgramTurnConfigRow struct {
+	OrgID                   uuid.UUID
+	CurrentConfigID         uuid.UUID
+	ConfigFound             bool
+	CompiledDefinition      json.RawMessage
+	EffectiveDefinitionHash string
+	ModelCallContextFound   bool
+}
+
+func (q *Queries) GetProgramTurnConfig(ctx context.Context, arg GetProgramTurnConfigParams) (GetProgramTurnConfigRow, error) {
+	row := q.db.QueryRow(ctx, getProgramTurnConfig, arg.ModelCallContextID, arg.ProjectID, arg.AgentID)
+	var i GetProgramTurnConfigRow
+	err := row.Scan(
+		&i.OrgID,
+		&i.CurrentConfigID,
+		&i.ConfigFound,
+		&i.CompiledDefinition,
+		&i.EffectiveDefinitionHash,
+		&i.ModelCallContextFound,
+	)
+	return i, err
+}
+
 const getProjectByID = `-- name: GetProjectByID :one
 SELECT id, org_id, name, coalesce(idempotency_key, '') AS idempotency_key, created_at, updated_at
 FROM projects

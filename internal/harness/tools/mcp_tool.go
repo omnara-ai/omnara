@@ -48,7 +48,7 @@ func (e Executor) dispatchMCPTool(
 	if !ok {
 		return toolResultContent{}, fmt.Errorf("invalid mcp tool name \"%s\"", call.Name)
 	}
-	conn, found, err := e.Store.Execution().GetMCPConnection(ctx, turn.ProjectID, turn.AgentID, serverKey)
+	conn, found, err := e.mcpConnectionForTurn(ctx, turn, serverKey)
 	if err != nil {
 		return toolResultContent{}, err
 	}
@@ -105,6 +105,19 @@ func (e Executor) dispatchMCPTool(
 		return toolResultContent{}, err
 	}
 	return e.mcpToolResultContent(ctx, turn, toolCallID, serverKey, remoteName, result)
+}
+
+// mcpConnectionForTurn returns the connection a program call's tool was resolved from, or
+// reads it when the turn carries none.
+func (e Executor) mcpConnectionForTurn(
+	ctx context.Context,
+	turn Turn,
+	serverKey string,
+) (executionstore.MCPConnectionRecord, bool, error) {
+	if turn.mcpConn != nil && turn.mcpConn.ServerKey == serverKey {
+		return *turn.mcpConn, true, nil
+	}
+	return e.Store.Execution().GetMCPConnection(ctx, turn.ProjectID, turn.AgentID, serverKey)
 }
 
 func (e Executor) runtimeMCPServerForTool(

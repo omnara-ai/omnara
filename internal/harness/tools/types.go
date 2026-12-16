@@ -49,6 +49,9 @@ type Turn struct {
 	Tools              map[string]ToolSpec
 	authority          toolAuthority
 	contract           *agentconfig.RuntimeContract
+	// mcpConn is the ready connection a program call's MCP tool was resolved from, so
+	// dispatch need not read it again.
+	mcpConn *executionstore.MCPConnectionRecord
 }
 
 type ToolSpec struct {

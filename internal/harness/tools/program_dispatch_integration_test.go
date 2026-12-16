@@ -814,3 +814,32 @@ func TestProgramMCPToolCallIsNotSentAfterItsAgentIsArchived(t *testing.T) {
 		"a call archived before it started cannot have taken effect")
 	require.Contains(t, string(done.ResultContentParts), "The agent was archived")
 }
+
+func TestProgramTurnReadsItsConfigOnceAndCachesTheMCPConnection(t *testing.T) {
+	ctx := t.Context()
+	fixture := newProgramToolFixture(t, ctx, "program-turn", true)
+	executor := Executor{Store: fixture.Store}
+	name := toolcatalog.MCPRuntimeToolName("docs", "greet")
+	call := fixture.create(t, ctx, "turn-mcp", name, `{"name":"Ada"}`)
+	claim := fixture.claim(t, ctx, call.ID, executionstore.ProgramToolCallPhaseAuthorize)
+	turn, err := executor.programTurn(ctx, claim, time.Minute, nil)
+	require.NoError(t, err)
+	require.Equal(t, toolsTestOrgID, turn.OrgID)
+	require.NotNil(t, turn.contract)
+	require.Contains(t, turn.Tools, name)
+	require.NotNil(t, turn.mcpConn, "the MCP tool's connection is kept for dispatch")
+	require.Equal(t, "docs", turn.mcpConn.ServerKey)
+	require.Equal(t, executionstore.MCPConnectionStateReady, turn.mcpConn.State)
+
+	builtIn := fixture.create(t, ctx, "turn-built-in", toolcatalog.ToolNameStorageList, `{}`)
+	claim = fixture.claim(t, ctx, builtIn.ID, executionstore.ProgramToolCallPhaseAuthorize)
+	turn, err = executor.programTurn(ctx, claim, time.Minute, nil)
+	require.NoError(t, err)
+	require.Contains(t, turn.Tools, toolcatalog.ToolNameStorageList)
+	require.Nil(t, turn.mcpConn)
+
+	missing := uuid.New()
+	claim.ModelCallContextID = missing
+	_, err = executor.programTurn(ctx, claim, time.Minute, nil)
+	require.EqualError(t, err, fmt.Sprintf("model call context %s not found", missing))
+}
