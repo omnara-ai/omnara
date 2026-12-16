@@ -19,6 +19,98 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestCaptureExecutionOpeningBoundaries(t *testing.T) {
+	t.Parallel()
+	f, agent, _ := commandFixture(t)
+	u, h := f.handle(t, agent)
+	initial := receiveCommand(t, h, "queued", "initial")
+	_, err := h.AdmitInputs(t.Context())
+	require.NoError(t, err)
+	first := receiveCommand(t, h, "steering", "first")
+	second := receiveCommand(t, h, "steering", "second")
+	turn, err := h.AdmitInputs(t.Context())
+	require.NoError(t, err)
+	require.Len(t, turn.Inputs, 2)
+	require.NoError(t, u.Commit(t.Context(), "admit steering inputs"))
+
+	check := func(project uuid.UUID, stop, watermark int64, want ...uuid.UUID) {
+		t.Helper()
+		rows, err := executiondb.New().CaptureExecutionOpening(t.Context(), f.pool, executiondb.CaptureExecutionOpeningParams{
+			ProjectID: project, AgentID: agent, TurnID: turn.TurnID, StopSequence: stop, Watermark: watermark,
+		})
+		require.NoError(t, err)
+		require.Len(t, rows, len(want))
+		for i, id := range want {
+			require.Equal(t, id, rows[i].ID)
+		}
+	}
+	start, end := turn.Inputs[0].Event.Sequence, turn.Inputs[1].Event.Sequence
+	check(f.project, 0, start, initial.ID, first.ID)
+	check(f.project, start, end, second.ID)
+	check(f.project, end, end, first.ID, second.ID)
+	check(f.project, start, start, first.ID)
+	check(uuid.New(), 0, end)
+}
+
+func TestOpeningAndCompactionHistoryCost(t *testing.T) {
+	f, agent, _ := commandFixture(t)
+	u, h := f.handle(t, agent)
+	receiveCommand(t, h, "queued", "first")
+	turn, err := h.AdmitInputs(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(t.Context(), "open turn"))
+
+	ctx := t.Context()
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	const watermark = 5000
+	_, err = tx.Exec(ctx, `
+WITH inputs AS (
+  INSERT INTO agent_inputs(project_id, agent_id, state, input_kind, delivery_mode, queued_at)
+  SELECT $1, $2, 'received', 'content', 'steering', now() FROM generate_series(2, $4::int)
+  RETURNING id
+)
+INSERT INTO agent_events(agent_id, turn_id, sequence, event_kind, agent_input_id,
+                         is_opening_event, idempotency_key, created_at)
+SELECT $2, $3, row_number() OVER () + 1, 'agent_input', id, true, 'agent_input:' || id, now() FROM inputs
+`, f.project, agent, turn.TurnID, watermark)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+UPDATE agent_inputs i SET state='resolved', admitted_event_id=e.id, admitted_at=e.created_at, resolved_at=e.created_at
+FROM agent_events e WHERE e.agent_id=$1 AND e.agent_input_id=i.id AND i.state='received'
+`, agent)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "UPDATE agents SET next_event_sequence=$2 WHERE id=$1", agent, watermark+1)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "ANALYZE agent_events; ANALYZE agent_inputs")
+	require.NoError(t, err)
+
+	check := func(path, name string, args ...any) {
+		t.Helper()
+		query := integrationdb.GeneratedQuery(t, path, name)
+		for mode, raw := range integrationdb.PreparedPlans(t, tx, query, args...) {
+			plan := integrationdb.ReadPlan(t, raw)
+			require.Equal(t, float64(1), plan.Rows, "%s %s", name, mode)
+			plan.Walk(func(node integrationdb.PlanNode) {
+				if node.Relation == "agent_inputs" || node.Relation == "agent_events" {
+					require.Less(t, (node.Rows+node.Removed)*node.Loops, float64(100), "%s %s: %s", name, mode, raw)
+				}
+			})
+		}
+	}
+	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening",
+		agent, watermark, watermark-1, f.project, turn.TurnID)
+	check("../dbsqlc/events.sql.go", "ListCompactionAtomicGroups", watermark, f.project, agent, watermark-1)
+	groups, err := dbsqlc.New(tx).ListCompactionAtomicGroups(ctx, dbsqlc.ListCompactionAtomicGroupsParams{
+		ProjectID: f.project, AgentID: agent, LastCheckpointEnd: watermark - 1, InputEventSequence: watermark,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []dbsqlc.ListCompactionAtomicGroupsRow{{
+		GroupKind: "turn_opening", StartSequence: 1, EndSequence: watermark,
+	}}, groups)
+}
+
 func TestExecutionLeaseDeleteHistoryBound(t *testing.T) {
 	f, agent, lease := commandFixture(t)
 	u, h := f.handle(t, agent)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,6 +34,35 @@ func GeneratedQuery(t testing.TB, path, name string) string {
 	})
 	require.NotEmpty(t, query, name)
 	return query
+}
+
+func PreparedPlans(t testing.TB, tx pgx.Tx, query string, args ...any) map[string][]byte {
+	t.Helper()
+	require.NotEmpty(t, args, "custom plan coverage requires a parameterized query")
+	ctx := t.Context()
+	_, err := tx.Exec(ctx, "PREPARE plan_probe AS "+query)
+	require.NoError(t, err)
+	defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE plan_probe") }()
+
+	probe, err := tx.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = probe.Rollback(ctx) }()
+
+	params := make([]string, len(args))
+	for i := range args {
+		params[i] = "$" + strconv.Itoa(i+1)
+	}
+	explain := "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE plan_probe(" + strings.Join(params, ",") + ")"
+	values := append([]any{pgx.QueryExecModeSimpleProtocol}, args...)
+	plans := make(map[string][]byte, 2)
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		_, err := probe.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)
+		require.NoError(t, err)
+		var raw []byte
+		require.NoError(t, probe.QueryRow(ctx, explain, values...).Scan(&raw), mode)
+		plans[mode] = raw
+	}
+	return plans
 }
 
 type PlanNode struct {

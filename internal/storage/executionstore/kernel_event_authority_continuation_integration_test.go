@@ -5,6 +5,7 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -323,6 +325,16 @@ func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 		openToolCallSequence)
 	require.NoError(t, err, "list open tool compaction atomic groups")
 	requireCompactionAtomicGroup(t, openGroups, "tool_call_result", openToolCallSequence, openToolCallSequence+1)
+	checkWindow := func(checkpoint, watermark, end int64) {
+		t.Helper()
+		got, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID,
+			checkpoint, watermark)
+		require.NoError(t, err)
+		require.Equal(t, []executionstore.CompactionAtomicGroupRecord{{
+			Kind: "tool_call_result", StartSequence: openToolCallSequence, EndSequence: end,
+		}}, got)
+	}
+	checkWindow(openToolCallSequence, openToolCallSequence, openToolCallSequence+1)
 	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -340,6 +352,9 @@ func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 	require.NoError(t, err, "list partially completed tool compaction atomic groups")
 	requireCompactionAtomicGroup(t, partialGroups, "tool_call_result", openToolCallSequence,
 		partialRows[len(partialRows)-1].Sequence+1)
+	partialEnd := partialRows[len(partialRows)-1].Sequence
+	checkWindow(openToolCallSequence, partialEnd, partialEnd+1)
+	checkWindow(partialEnd, partialEnd, partialEnd+1)
 	_, err = fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -378,6 +393,67 @@ func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 		rows[len(rows)-1].Sequence)
 	require.NoError(t, err, "list compaction atomic groups")
 	requireCompactionAtomicGroup(t, groups, "tool_call_result", toolCallSequence, toolResultSequence)
+	claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, toolCallSequence-1, toolResultSequence,
+		now.Add(time.Second))
+	checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "before tool batch", now.Add(2*time.Second))
+	require.NoError(t, err)
+	checkWindow(checkpoint.SummarizedThroughEventSequence, toolResultSequence, toolResultSequence)
+	checkWindow(toolCallSequence, toolCallSequence, toolResultSequence)
+	checkWindow(partialEnd, toolResultSequence, toolResultSequence)
+
+	covered, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID,
+		toolResultSequence, toolResultSequence)
+	require.NoError(t, err)
+	require.Empty(t, covered)
+}
+
+func TestCompactionSkipsCheckpointedToolHistory(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, "compaction_tool_history")
+	items := make([]processToolCallBatchItem, 128)
+	for i := range items {
+		items[i] = builtInProcessToolCallBatchItem("history_"+strconv.Itoa(i), "read_process")
+	}
+	for _, id := range createToolCallBatchForProcessTest(t, ctx, f, "history", items) {
+		ownedCompleteTool(t, ctx, f, id)
+	}
+	end, err := f.Store.Execution().MaxEventSequence(ctx, testProjectID, f.AgentID)
+	require.NoError(t, err)
+	claim := claimSentCompactionForRangeTest(t, ctx, f, 1, end, end, f.Now.Add(time.Second))
+	checkpoint, err := publishCheckpointForRangeTest(t, ctx, f, claim, "tool history", f.Now.Add(2*time.Second))
+	require.NoError(t, err)
+
+	work, found, err := f.Store.Execution().NextAgentModelWork(ctx, testProjectID, f.AgentID)
+	require.NoError(t, err)
+	require.True(t, found)
+	next, err := f.Store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: f.Lock.ID,
+		OpeningInputIDs: work.InputIDs, SourceModelCallContextID: work.ModelCallContextID,
+		SourceModelOutputID: work.SourceModelOutputID,
+	})
+	require.NoError(t, err)
+	completeToolCallForContinuationSeedTest(t, ctx, f, work.TurnID, next.Claim.Context.ID,
+		"recent", f.Now.Add(3*time.Second))
+	watermark, err := f.Store.Execution().MaxEventSequence(ctx, testProjectID, f.AgentID)
+	require.NoError(t, err)
+	cutoff := checkpoint.SummarizedThroughEventSequence
+	groups, err := f.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, f.AgentID, cutoff, watermark)
+	require.NoError(t, err)
+	require.Equal(t, []executionstore.CompactionAtomicGroupRecord{{
+		Kind: "tool_call_result", StartSequence: watermark - 1, EndSequence: watermark,
+	}}, groups)
+
+	tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
+	_, err = tx.Exec(ctx, "ANALYZE agent_events; ANALYZE tool_calls; ANALYZE tool_call_results")
+	require.NoError(t, err)
+	query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/events.sql.go", "ListCompactionAtomicGroups")
+	plans := integrationdb.PreparedPlans(t, tx, query, watermark, testProjectID, f.AgentID, cutoff)
+	for mode, raw := range plans {
+		plan := integrationdb.ReadPlan(t, raw)
+		require.Equal(t, float64(len(groups)), plan.Rows, "%s: %s", mode, raw)
+		require.Less(t, plan.Hit+plan.Read, 100, "%s: %s", mode, raw)
+	}
 }
 
 func requireCompactionAtomicGroup(
@@ -415,18 +491,16 @@ func TestCompactionAtomicGroupsKeepMultiInputTurnOpeningTogether(t *testing.T) {
 		t.Fatalf("projected opening rows = %+v, admitted=%+v", openingRows, admitted.Events)
 	}
 
-	groups, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID, 0,
-		admitted.Events[1].Sequence)
-	require.NoError(t, err, "list compaction atomic groups")
-	for _, group := range groups {
-		if group.Kind != "turn_opening" {
-			continue
-		}
-		if group.StartSequence != admitted.Events[0].Sequence ||
-			group.EndSequence != admitted.Events[1].Sequence {
-			t.Fatalf("turn opening group = %+v, admitted=%+v", group, admitted.Events)
-		}
-		return
+	start, end := admitted.Events[0].Sequence, admitted.Events[1].Sequence
+	for _, checkpoint := range []int64{0, start} {
+		groups, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID,
+			checkpoint, end)
+		require.NoError(t, err)
+		require.Equal(t, []executionstore.CompactionAtomicGroupRecord{{
+			Kind: "turn_opening", StartSequence: start, EndSequence: end,
+		}}, groups)
 	}
-	t.Fatalf("turn opening group missing from %+v", groups)
+	otherProject, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, uuid.New(), fixture.AgentID, start, end)
+	require.NoError(t, err)
+	require.Empty(t, otherProject)
 }
