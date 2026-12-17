@@ -194,6 +194,13 @@ func liveMachineProviders() []liveMachineProvider {
 
 //nolint:tparallel // providers share one stack whose setup sets process env, so only the subtests run in parallel
 func TestServiceE2ELiveMachineProviders(t *testing.T) {
+	providers := liveMachineProviders()
+	if !slices.ContainsFunc(providers, func(provider liveMachineProvider) bool {
+		_, ok := liveMachineProviderKeys(provider.env)
+		return ok
+	}) {
+		t.Skip("no machine provider credentials are configured")
+	}
 	var tunnelURL, tunnelToken string
 	if os.Getenv("GITHUB_ACTIONS") == "true" && os.Getenv("GITHUB_REF") == "refs/heads/main" {
 		tunnelURL = os.Getenv("CI_TUNNEL_URL")
@@ -201,13 +208,6 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 		t.Setenv("CF_TUNNEL_TOKEN", "")
 		require.Regexp(t, `^https://[a-z0-9-]+(\.[a-z0-9-]+)+$`, tunnelURL, "set CI_TUNNEL_URL to an HTTPS origin")
 		require.True(t, strings.TrimSpace(tunnelToken) != "", "CF_TUNNEL_TOKEN is required on main")
-	}
-	providers := liveMachineProviders()
-	if !slices.ContainsFunc(providers, func(provider liveMachineProvider) bool {
-		_, ok := liveMachineProviderKeys(provider.env)
-		return ok
-	}) {
-		t.Skip("no machine provider credentials are configured")
 	}
 	prepareErrs := make(map[string]error)
 	for _, provider := range providers {
@@ -666,7 +666,7 @@ verify() {
   printf '%%s  %%s\n' "$digest" "$1" | sha256sum -c -
 }
 verify "$dir/omnarad"
-OMNARA_DAEMON_SEED_PATH="$dir/omnarad" /bin/sh "$dir/install.sh" "$@"
+OMNARA_NO_UPDATE=1 OMNARA_DAEMON_SEED_PATH="$dir/omnarad" /bin/sh "$dir/install.sh" "$@"
 verify "${OMNARA_HOME:-$HOME/.omnarad}/bin/omnarad"
 `, tunnelURL, checksums["amd64"], checksums["arm64"], liveDownloadHeader)
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
