@@ -3,6 +3,7 @@ import type { OrgOverviewResponse } from '@omnara/sdk'
 import { Link } from '@tanstack/react-router'
 
 import { AgentIcon } from '@/components/agents/AgentIcon'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import {
   OverviewColumn,
@@ -34,9 +35,9 @@ function LatestAgentsColumn({ overview }: { overview: OrgOverviewResponse }) {
         <OverviewList>
           {agents.map((agent) => (
             <li key={agent.id} className="min-w-0">
-              <Link
-                to="/projects/$projectId/agents/$agentId/events"
-                params={{ projectId: agent.project_id, agentId: agent.id }}
+              <PreferredAgentLink
+                projectId={agent.project_id}
+                agentId={agent.id}
                 className={overviewRowLinkClass}
               >
                 <AgentIcon
@@ -46,7 +47,7 @@ function LatestAgentsColumn({ overview }: { overview: OrgOverviewResponse }) {
                 />
                 <OverviewRowLabel name={agent.name === '' ? 'Agent' : agent.name} />
                 <OverviewRowTime value={agent.updated_at} />
-              </Link>
+              </PreferredAgentLink>
             </li>
           ))}
         </OverviewList>

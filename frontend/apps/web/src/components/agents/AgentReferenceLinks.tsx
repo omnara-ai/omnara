@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 
 import { AgentIcon } from '@/components/agents/AgentIcon'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
+import { type AgentViewMode, agentViewPaths } from '@/lib/agent-view-mode'
 import { registerViewOnlyControl } from '@/lib/dashboard-page'
 import { cn } from '@/lib/utils'
 
@@ -34,11 +35,19 @@ export function ProfileReferenceLink({
   )
 }
 
-export function AgentReferenceLink({ agent, name }: { agent: Agent; name: string }) {
+export function AgentReferenceLink({
+  agent,
+  name,
+  view,
+}: {
+  agent: Agent
+  name: string
+  view: AgentViewMode
+}) {
   return (
     <Link
       ref={registerViewOnlyControl}
-      to="/projects/$projectId/agents/$agentId/events"
+      to={agentViewPaths[view]}
       params={{ projectId: agent.project_id, agentId: agent.id }}
       className={referenceLinkClass}
     >
@@ -56,17 +65,19 @@ export function FetchedAgentReferenceLink({
   orgId,
   projectId,
   agentId,
+  view,
 }: {
   orgId: string
   projectId: string
   agentId: string
+  view: AgentViewMode
 }) {
   const { data } = useAgentQuery(orgId, projectId, agentId)
   if (!data) {
     return (
       <Link
         ref={registerViewOnlyControl}
-        to="/projects/$projectId/agents/$agentId/events"
+        to={agentViewPaths[view]}
         params={{ projectId, agentId }}
         className="truncate font-mono text-xs hover:underline"
       >
@@ -74,5 +85,5 @@ export function FetchedAgentReferenceLink({
       </Link>
     )
   }
-  return <AgentReferenceLink agent={data.agent} name={data.agent.name || 'Agent'} />
+  return <AgentReferenceLink agent={data.agent} name={data.agent.name || 'Agent'} view={view} />
 }

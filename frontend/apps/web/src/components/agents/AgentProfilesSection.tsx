@@ -25,6 +25,7 @@ import {
   OrgCreateAgentProfileButton,
 } from '@/components/agents/CreateAgentProfileButton'
 import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { ProjectTag } from '@/components/agents/ProjectTag'
 import { ResourceListToolbar } from '@/components/data-table/ResourceListToolbar'
 import { TriangleAlert, Users } from '@/components/icons'
@@ -233,7 +234,7 @@ function LaunchProfileButton({
         profile: profile.id,
       })
       await navigate({
-        to: '/projects/$projectId/agents/$agentId/events',
+        to: '/projects/$projectId/agents/$agentId',
         params: { projectId: profile.project_id, agentId: launched.agent.id },
       })
     } catch (error) {
@@ -423,9 +424,9 @@ function RecentAgentList({
       <ul className="flex flex-col gap-0.5">
         {agents.map((agent) => (
           <li key={agent.id}>
-            <Link
-              to="/projects/$projectId/agents/$agentId/events"
-              params={{ projectId, agentId: agent.id }}
+            <PreferredAgentLink
+              projectId={projectId}
+              agentId={agent.id}
               className="hover:bg-accent flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors"
             >
               <AgentIcon
@@ -442,7 +443,7 @@ function RecentAgentList({
               <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
                 {formatTimeAgo(agent.activity?.last_activity_at ?? agent.updated_at)}
               </span>
-            </Link>
+            </PreferredAgentLink>
           </li>
         ))}
       </ul>

@@ -285,7 +285,7 @@ it('runs a profile schedule now and opens the launched agent', async () => {
   await clickRun(trigger.name)
 
   await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${agentId}/events`)
+    expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${agentId}`)
   })
   expect(api.requestsTo('POST', runPath)).toHaveLength(1)
 })
