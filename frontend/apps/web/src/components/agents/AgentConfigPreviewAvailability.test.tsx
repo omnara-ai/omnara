@@ -19,8 +19,7 @@ import {
   useContext,
   useImperativeHandle,
 } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Document, parse } from 'yaml'
 import { z } from 'zod'
 
@@ -41,34 +40,24 @@ import { useAgentDraft } from '@/components/agents/useAgentDraft'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, enter, field } from '@/test/secret-editor'
 
 const scope = { orgId: 'org-test', projectId: 'project-test' }
+const activeOrg = currentUserOrg({ id: scope.orgId, name: 'Example' })
 const includedSource = 'instruction: Help.\nmodel: {provider_config: openai, name: primary}\n'
+const dom = setupTestRoot()
 let container: HTMLDivElement
-let root: Root
 let previousUrl: string
-let restoreActEnvironment: () => void
 let Providers: ReturnType<typeof testProviders>
+let history: ReturnType<typeof createMemoryHistory>
 
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-afterAll(() => {
-  restoreActEnvironment()
-})
 beforeEach(() => {
   previousUrl = window.location.href
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
+  container = dom.container
 })
 afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
+  vi.unstubAllGlobals()
   window.history.replaceState(null, '', previousUrl)
   window.sessionStorage.clear()
 })
@@ -90,21 +79,13 @@ function testProviders(routes: FakeRoute[]) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createRouter({
-    routeTree: createRootRoute({ component: TestContent }),
-    history: createMemoryHistory(),
-  })
+  history = createMemoryHistory()
+  const router = createRouter({ routeTree: createRootRoute({ component: TestContent }), history })
   return function Providers({ children }: { children: ReactNode }) {
     return (
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
-          <ActiveOrgContext
-            value={{
-              activeOrg: currentUserOrg({ id: 'org-test', name: 'Example' }),
-              orgs: [],
-              setActiveOrgId: () => undefined,
-            }}
-          >
+          <ActiveOrgContext value={{ activeOrg, orgs: [], setActiveOrgId: () => undefined }}>
             <TestContentContext value={children}>
               <RouterProvider router={router} />
             </TestContentContext>
@@ -117,7 +98,7 @@ function testProviders(routes: FakeRoute[]) {
 
 async function renderAndFlush(node: ReactNode) {
   await act(async () => {
-    root.render(
+    dom.root.render(
       <Providers>
         <StrictMode>{node}</StrictMode>
       </Providers>,
@@ -435,13 +416,16 @@ function AdvancedEditorHarness({
   return fullEditor ? (
     <AgentConfigEditorFields
       editor={editor}
-      orgId="org-test"
-      projectId="project-test"
+      {...scope}
       yamlFieldId="test-yaml"
       yamlFieldClassName=""
     />
   ) : (
-    <AgentConfigToolsSection catalog={customCatalog} form={editor.form} />
+    <AgentConfigToolsSection
+      catalog={customCatalog}
+      form={editor.form}
+      configurationDirty={editor.dirty}
+    />
   )
 }
 
@@ -499,6 +483,24 @@ function editYaml(
     editor().dispatchMode({ type: 'editor-yaml-changed', yaml, builderYaml: editor().builderYaml })
   })
 }
+
+it('asks once before leaving an edited YAML configuration with a custom tool draft', async () => {
+  const editor = await renderAdvancedEditor(customFixture, true)
+  editYaml(editor, customFixture.replace('public example project', 'second project'))
+  clickLabel('Builder')
+  expect(editor().dirty).toBe(true)
+  expect(editor().form.dirty).toBe(false)
+  clickLabel('Edit search_records')
+  await enter('Tool name', 'unsaved_name')
+  const confirm = vi.fn(() => true)
+  vi.stubGlobal('confirm', confirm)
+  await act(async () => {
+    history.push('/agents')
+    await Promise.resolve()
+  })
+  expect(history.location.pathname).toBe('/agents')
+  expect(confirm).toHaveBeenCalledTimes(1)
+})
 
 it('shows normal Builder controls and every custom tool without a whole-document warning', async () => {
   const editor = await renderAdvancedEditor(customFixture, true)

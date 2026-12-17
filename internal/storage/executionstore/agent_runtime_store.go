@@ -25,38 +25,40 @@ const (
 )
 
 type insertAgentInput struct {
-	ID                      uuid.UUID
-	ProjectID               uuid.UUID
-	AgentProfileID          uuid.UUID
-	Name                    string
-	CurrentConfigID         uuid.UUID
-	IdempotencyKey          string
-	ParentAgentID           uuid.UUID
-	SubagentKey             string
-	ArchiveAfterIdleMinutes *int
+	ID                         uuid.UUID
+	ProjectID                  uuid.UUID
+	AgentProfileID             uuid.UUID
+	Name                       string
+	CurrentConfigID            uuid.UUID
+	IdempotencyKey             string
+	ParentAgentID              uuid.UUID
+	SubagentKey                string
+	ArchiveAfterIdleMinutes    *int
+	AssistantDefinitionVersion int32
 }
 
 type AgentRecord struct {
-	ID                  uuid.UUID  `json:"id"`
-	OrgID               uuid.UUID  `json:"org_id"`
-	ProjectID           uuid.UUID  `json:"project_id"`
-	AgentProfileID      uuid.UUID  `json:"agent_profile_id,omitempty"`
-	State               AgentState `json:"state"`
-	Name                string     `json:"name,omitempty"`
-	CurrentConfigID     uuid.UUID  `json:"current_config_id"`
-	Model               AgentModelDisplay
-	InteractionTargetID uuid.UUID `json:"interaction_target_id,omitempty"`
-	IntegrationTarget   IntegrationTargetDisplay
-	IdempotencyKey      string     `json:"idempotency_key,omitempty"`
-	NextEventSequence   int64      `json:"-"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	ArchivedAt          *time.Time `json:"archived_at,omitempty"`
-	ParentAgentID       uuid.UUID  `json:"parent_agent_id,omitempty"`
-	RootAgentID         uuid.UUID  `json:"root_agent_id"`
-	SubagentKey         string     `json:"subagent_key,omitempty"`
-	Activity            *AgentActivity
-	Created             bool `json:"-"`
+	OmnaraAssistantDefinitionVersion *int32     `json:"-"`
+	ID                               uuid.UUID  `json:"id"`
+	OrgID                            uuid.UUID  `json:"org_id"`
+	ProjectID                        uuid.UUID  `json:"project_id"`
+	AgentProfileID                   uuid.UUID  `json:"agent_profile_id,omitempty"`
+	State                            AgentState `json:"state"`
+	Name                             string     `json:"name,omitempty"`
+	CurrentConfigID                  uuid.UUID  `json:"current_config_id"`
+	Model                            AgentModelDisplay
+	InteractionTargetID              uuid.UUID `json:"interaction_target_id,omitempty"`
+	IntegrationTarget                IntegrationTargetDisplay
+	IdempotencyKey                   string     `json:"idempotency_key,omitempty"`
+	NextEventSequence                int64      `json:"-"`
+	CreatedAt                        time.Time  `json:"created_at"`
+	UpdatedAt                        time.Time  `json:"updated_at"`
+	ArchivedAt                       *time.Time `json:"archived_at,omitempty"`
+	ParentAgentID                    uuid.UUID  `json:"parent_agent_id,omitempty"`
+	RootAgentID                      uuid.UUID  `json:"root_agent_id"`
+	SubagentKey                      string     `json:"subagent_key,omitempty"`
+	Activity                         *AgentActivity
+	Created                          bool `json:"-"`
 }
 
 type AgentActivity struct {
@@ -86,7 +88,8 @@ func insertAdmittedAgentTx(ctx context.Context, unit *agentexecution.Unit,
 	_, err := unit.CreateAgent(ctx, agentexecution.CreateAgentInput{ID: input.ID, ProjectID: input.ProjectID,
 		ParentID: input.ParentAgentID, ConfigID: input.CurrentConfigID, ProfileID: input.AgentProfileID,
 		Name: input.Name, SubagentKey: input.SubagentKey, IdempotencyKey: input.IdempotencyKey,
-		ArchiveAfterIdleMinutes: storeutil.Int32Ptr(input.ArchiveAfterIdleMinutes)})
+		ArchiveAfterIdleMinutes:    storeutil.Int32Ptr(input.ArchiveAfterIdleMinutes),
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentRecord{}, err
 	}

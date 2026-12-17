@@ -137,14 +137,15 @@ func runtimeContractToolSpecs(
 			outputSchema = json.RawMessage(unknownCustomOutputSchema)
 		}
 		out = append(out, ToolSpec{
-			Name:         tool.Name,
-			Description:  description,
-			InputSchema:  inputSchema,
-			OutputSchema: outputSchema,
-			Deferred:     tool.Deferred,
-			Type:         tool.Type,
-			Permission:   tool.Permission,
-			CodeMode:     tool.CodeMode,
+			Name:           tool.Name,
+			Description:    description,
+			InputSchema:    inputSchema,
+			OutputSchema:   outputSchema,
+			Deferred:       tool.Deferred,
+			Type:           tool.Type,
+			Permission:     tool.Permission,
+			CodeMode:       tool.CodeMode,
+			TimeoutSeconds: tool.TimeoutSeconds,
 		})
 	}
 	if only == "" || toolcatalog.IsMCPRuntimeToolName(only) {

@@ -83,13 +83,13 @@ export function useCreateAgentSubmission(orgId: string, projectId: string) {
           config: profile.configId,
         })
         await navigate({
-          to: '/projects/$projectId/agents/$agentId/events',
+          to: '/projects/$projectId/agents/$agentId',
           params: { projectId, agentId: launch.agent.id },
           ignoreBlocker: true,
         })
       } else {
         await navigate({
-          to: '/projects/$projectId/agent-profiles/$profileId',
+          to: '/projects/$projectId/agent-profiles/$profileId/configuration',
           params: { projectId, profileId: profile.profileId },
           ignoreBlocker: true,
         })

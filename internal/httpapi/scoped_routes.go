@@ -84,37 +84,38 @@ func (s *Server) projectScope(
 	orgIDRaw string,
 	projectIDRaw string,
 	action string,
-) (identitystore.OrgRecord, identitystore.ProjectRecord, *apierror.ResponseError) {
+) (projectScopeRecord, *apierror.ResponseError) {
 	if s.store == nil {
 		err := apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "store unavailable")
-		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, &err
+		return projectScopeRecord{}, &err
 	}
 	orgID, ok := parseOpenAPIPublicID(publicid.KindOrganization, orgIDRaw)
 	if !ok {
 		err := apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
-		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, &err
+		return projectScopeRecord{}, &err
 	}
 	projectID, ok := parseOpenAPIPublicID(publicid.KindProject, projectIDRaw)
 	if !ok {
 		err := apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
-		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, &err
+		return projectScopeRecord{}, &err
 	}
-	if scopeErr := s.authorizeProject(ctx, orgID, projectID, action); scopeErr != nil {
-		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, scopeErr
+	roles, scopeErr := s.authorizeProject(ctx, orgID, projectID, action)
+	if scopeErr != nil {
+		return projectScopeRecord{}, scopeErr
 	}
 	org, err := s.store.Identity().GetOrg(ctx, orgID)
 	if err != nil {
 		apiErr := apierror.OrgScoped(err)
-		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, &apiErr
+		return projectScopeRecord{}, &apiErr
 	}
 	project, err := s.store.Identity().GetProject(ctx, orgID, projectID)
 	if err != nil {
 		apiErr := apierror.ProjectScoped(err)
-		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, &apiErr
+		return projectScopeRecord{}, &apiErr
 	}
 	logent.Org(ctx, org)
 	logent.Project(ctx, project)
-	return org, project, nil
+	return projectScopeRecord{org: org, project: project, roles: roles}, nil
 }
 
 func (s *Server) authorizeProject(
@@ -122,15 +123,15 @@ func (s *Server) authorizeProject(
 	orgID uuid.UUID,
 	projectID uuid.UUID,
 	action string,
-) *apierror.ResponseError {
+) ([]string, *apierror.ResponseError) {
 	if s.store == nil {
 		err := apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "store unavailable")
-		return &err
+		return nil, &err
 	}
 	principal, ok := principalFromContext(ctx)
 	if !ok || !identitystore.IsAccountPrincipal(principal) {
 		err := apierror.FromCode(openapi.ErrorCodeForbidden, "forbidden")
-		return &err
+		return nil, &err
 	}
 	authInput := identitystore.AuthorizeProjectInput{
 		Principal: principal,
@@ -138,36 +139,23 @@ func (s *Server) authorizeProject(
 		ProjectID: projectID,
 		Action:    action,
 	}
-	allowed, err := s.store.Identity().AuthorizeProject(ctx, authInput)
+	roles, err := s.store.Identity().ProjectRoles(ctx, principal, orgID, projectID)
 	if err != nil {
 		err := authorizationAPIError(ctx, err)
-		return &err
+		return nil, &err
 	}
-	if !allowed {
-		visible := false
-		if action != identitystore.ProjectActionRead {
-			visible, err = s.store.Identity().AuthorizeProject(ctx, identitystore.AuthorizeProjectInput{
-				Principal: principal,
-				OrgID:     orgID,
-				ProjectID: projectID,
-				Action:    identitystore.ProjectActionRead,
-			})
-			if err != nil {
-				err := authorizationAPIError(ctx, err)
-				return &err
-			}
-		}
-		if visible {
+	if !identitystore.ProjectRolesAllow(roles, action) {
+		if identitystore.ProjectRolesAllow(roles, identitystore.ProjectActionRead) {
 			logent.ProjectAuthorization(ctx, authInput, logent.ProjectAuthForbidden)
 			err := apierror.FromCode(openapi.ErrorCodeForbidden, "forbidden")
-			return &err
+			return nil, &err
 		}
 		logent.ProjectAuthorization(ctx, authInput, logent.ProjectAuthNotVisible)
 		err := apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
-		return &err
+		return nil, &err
 	}
 	logent.ProjectAuthorization(ctx, authInput, logent.ProjectAuthAllowed)
-	return nil
+	return roles, nil
 }
 
 func (s *Server) authorizeOrgManage(ctx context.Context, orgID uuid.UUID) error {
@@ -273,7 +261,7 @@ func (s *Server) agentScope(
 	agentIDRaw string,
 	action string,
 ) (identitystore.OrgRecord, identitystore.ProjectRecord, executionstore.AgentRecord, *apierror.ResponseError) {
-	org, project, scopeErr := s.projectScope(ctx, orgIDRaw, projectIDRaw, action)
+	scope, scopeErr := s.projectScope(ctx, orgIDRaw, projectIDRaw, action)
 	if scopeErr != nil {
 		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, executionstore.AgentRecord{}, scopeErr
 	}
@@ -282,11 +270,11 @@ func (s *Server) agentScope(
 		err := apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
 		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, executionstore.AgentRecord{}, &err
 	}
-	agent, err := s.store.Execution().GetAgentInProject(ctx, project.ID, agentID)
+	agent, err := s.store.Execution().GetAgentInProject(ctx, scope.project.ID, agentID)
 	if err != nil {
 		apiErr := apierror.ProjectScoped(err)
 		return identitystore.OrgRecord{}, identitystore.ProjectRecord{}, executionstore.AgentRecord{}, &apiErr
 	}
 	logent.Agent(ctx, agent)
-	return org, project, agent, nil
+	return scope.org, scope.project, agent, nil
 }

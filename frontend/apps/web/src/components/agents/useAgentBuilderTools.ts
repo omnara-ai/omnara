@@ -113,8 +113,10 @@ export function useAgentBuilderTools(
   }: ToolPreviewDraft,
   scope: { orgId: string; projectId: string },
   format: ConfigSourceFormat,
+  enabled: boolean,
 ) {
   const request = useMemo(() => {
+    if (!enabled) return null
     try {
       return agentBuilderToolsRequest(
         {
@@ -135,6 +137,7 @@ export function useAgentBuilderTools(
       return error instanceof Error ? error : new Error(String(error))
     }
   }, [
+    enabled,
     agents,
     interactionHandlers,
     tools,
@@ -159,8 +162,8 @@ export function useAgentBuilderTools(
       : (error?.message ?? '')
   return {
     ...query,
-    isError: !!error,
-    isPending: !(request instanceof Error) && query.isPending,
+    isError: enabled && !!error,
+    isPending: enabled && !(request instanceof Error) && query.isPending,
     errorMessage: `Couldn’t load tools${detail ? ': ' + detail : '.'}`,
   }
 }

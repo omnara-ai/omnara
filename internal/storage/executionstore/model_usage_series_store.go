@@ -155,13 +155,28 @@ func (s *Store) FirstModelUsageAt(ctx context.Context, filter ModelUsageSeriesFi
 	if filter.empty() {
 		return time.Time{}, false, nil
 	}
-	first, err := s.q.FirstModelCallUsageAt(ctx, dbsqlc.FirstModelCallUsageAtParams{
-		OrgID:                   filter.OrgID,
-		ProjectIds:              filter.projectIDs(),
-		Until:                   filter.Until,
-		AgentProfileIds:         filter.AgentProfileIDs,
-		IncludeProfileSubagents: filter.IncludeProfileSubagents,
-	})
+	var first time.Time
+	var err error
+	switch {
+	case filter.AgentProfileIDs != nil:
+		params := dbsqlc.FirstModelUsageAtForProfilesParams{
+			OrgID: filter.OrgID, Until: filter.Until,
+			AgentProfileIds: filter.AgentProfileIDs, ProjectIds: filter.projectIDs(),
+		}
+		if filter.IncludeProfileSubagents {
+			first, err = s.q.FirstModelUsageAtForProfiles(ctx, params)
+		} else {
+			first, err = s.q.FirstModelUsageAtForProfileRoots(ctx, dbsqlc.FirstModelUsageAtForProfileRootsParams(params))
+		}
+	case filter.AllProjects:
+		first, err = s.q.FirstModelUsageAtForOrg(ctx, dbsqlc.FirstModelUsageAtForOrgParams{
+			OrgID: filter.OrgID, Until: filter.Until,
+		})
+	default:
+		first, err = s.q.FirstModelUsageAtForProjects(ctx, dbsqlc.FirstModelUsageAtForProjectsParams{
+			OrgID: filter.OrgID, Until: filter.Until, ProjectIds: filter.ProjectIDs,
+		})
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}

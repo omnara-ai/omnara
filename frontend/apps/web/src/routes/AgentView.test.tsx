@@ -1,0 +1,426 @@
+/** @vitest-environment happy-dom */
+
+import { OmnaraClientProvider } from '@omnara/react'
+import { type Agent, createOmnaraClient, type UsageReport, type VisibleProject } from '@omnara/sdk'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { act, Suspense } from 'react'
+import { afterEach, beforeEach, expect, it } from 'vitest'
+import { z } from 'zod'
+
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { ActiveOrgContext } from '@/lib/active-org-context'
+import {
+  AGENT_VIEW_MODE_STORAGE_KEY,
+  readAgentViewMode,
+  redirectToPreferredAgentView,
+  writeAgentViewMode,
+} from '@/lib/agent-view-mode'
+import { AgentView } from '@/routes/AgentView'
+import { fakeApi, jsonResponse } from '@/test/fake-api'
+import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
+import { setupTestRoot } from '@/test/react-act'
+import { waitForUI } from '@/test/secret-editor'
+
+const orgId = fakeId('org')
+const projectId = fakeId('proj')
+const parentId = fakeId('agt')
+const childId = `agt_${'b'.repeat(26)}`
+const timestamp = '2026-01-01T00:00:00Z'
+
+const activeOrg = currentUserOrg({ id: orgId, role: 'admin' })
+const project: VisibleProject = {
+  id: projectId,
+  org_id: orgId,
+  name: 'Alpha',
+  access: { can_read: true, can_manage: true, can_manage_access: true, can_operate: true },
+  created_at: timestamp,
+  updated_at: timestamp,
+}
+
+const parentAgent: Agent = {
+  id: parentId,
+  org_id: orgId,
+  project_id: projectId,
+  state: 'active',
+  name: 'Coordinator',
+  created_at: timestamp,
+  updated_at: timestamp,
+}
+
+const childAgent: Agent = {
+  id: childId,
+  org_id: orgId,
+  project_id: projectId,
+  parent_agent_id: parentId,
+  subagent_key: 'worker',
+  state: 'active',
+  name: 'Worker',
+  created_at: timestamp,
+  updated_at: timestamp,
+}
+
+const emptyUsage: UsageReport = {
+  totals: {
+    model_calls: 0,
+    tokens: {
+      input_tokens_total: 0,
+      uncached_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      cache_write_input_tokens: 0,
+      output_tokens_total: 0,
+      reasoning_output_tokens: 0,
+    },
+    cost: {
+      provider_reported_usd: '0',
+      model_calls_with_reported_cost: 0,
+      effective_usd: '0',
+      model_calls_with_effective_cost: 0,
+    },
+  },
+  by_model: [],
+}
+
+const dom = setupTestRoot()
+
+beforeEach(() => {
+  window.localStorage.clear()
+})
+
+afterEach(() => {
+  window.localStorage.clear()
+})
+
+function buildApi() {
+  const agents = new Map<string, Agent>([
+    [parentId, parentAgent],
+    [childId, childAgent],
+  ])
+  const emptyEvents = jsonResponse({
+    data: [],
+    has_more: false,
+    next_after_sequence: 0,
+    next_before_sequence: null,
+  })
+
+  return fakeApi([
+    { method: 'GET', path: '/api/v1/me', respond: () => jsonResponse(currentUser([activeOrg])) },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/budgets`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/projects`,
+      respond: () => jsonResponse({ data: [project], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/projects/${projectId}/actors`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents`,
+      respond: ({ url }) => {
+        const parentFilter = url.searchParams.get('parent_agent_id')
+        const matching = [...agents.values()].filter(
+          (candidate) => parentFilter === null || candidate.parent_agent_id === parentFilter,
+        )
+        return Response.json({ data: matching, next_cursor: null })
+      },
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/projects/${projectId}/cron-triggers`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    },
+    ...[parentId, childId].flatMap((agentId) => [
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`,
+        respond: () =>
+          Response.json({
+            agent: agents.get(agentId),
+            machine_ids: [],
+            mcp_connections: [],
+            managed: false,
+          }),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/events`,
+        respond: () => emptyEvents.clone(),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/events/stream`,
+        respond: () => new Promise<Response>(() => undefined),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/interactions`,
+        respond: () => jsonResponse({ data: [] }),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/usage`,
+        respond: () => Response.json(emptyUsage),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/turns`,
+        respond: () => jsonResponse({ data: [], next_cursor: null }),
+      },
+    ]),
+  ])
+}
+
+function mountAgentView(initialEntry: string) {
+  const api = buildApi()
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient.setQueryDefaults(['web-config'], { enabled: false })
+  queryClient.setQueryData(['web-config'], {
+    apiURL: 'https://omnara.test/api/v1',
+    publicURL: 'https://omnara.test',
+  })
+
+  const rootRoute = createRootRoute({ component: Outlet })
+  const agentRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$projectId/agents/$agentId',
+    validateSearch: z.object({ config: z.boolean().optional().catch(undefined) }),
+    component: AgentView,
+  })
+  const agentIndexRoute = createRoute({
+    getParentRoute: () => agentRoute,
+    path: '/',
+    beforeLoad: redirectToPreferredAgentView,
+  })
+  const agentEventsRoute = createRoute({ getParentRoute: () => agentRoute, path: '/events' })
+  const agentChatRoute = createRoute({ getParentRoute: () => agentRoute, path: '/chat' })
+  const agentTracesRoute = createRoute({
+    getParentRoute: () => agentRoute,
+    path: '/traces',
+    validateSearch: z.object({
+      turn: z.string().trim().min(1).optional().catch(undefined),
+      span: z.string().trim().min(1).optional().catch(undefined),
+    }),
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([
+      agentRoute.addChildren([agentIndexRoute, agentEventsRoute, agentChatRoute, agentTracesRoute]),
+    ]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  })
+
+  act(() => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <ActiveOrgContext.Provider
+              value={{ orgs: [activeOrg], activeOrg, setActiveOrgId: () => undefined }}
+            >
+              <Suspense fallback={null}>
+                <RouterProvider router={router} />
+              </Suspense>
+            </ActiveOrgContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+  })
+  return { router }
+}
+
+function unmountView() {
+  act(() => {
+    dom.root.render(null)
+  })
+}
+
+function findButton(label: string) {
+  const button = [...dom.container.querySelectorAll('button')].find(
+    (candidate) => candidate.textContent.trim() === label,
+  )
+  if (!button) throw new Error(`Missing button: ${label}`)
+  return button
+}
+
+function findLink(label: string) {
+  const link = [...dom.container.querySelectorAll('a')].find(
+    (candidate) => candidate.textContent.trim() === label,
+  )
+  if (!link) throw new Error(`Missing link: ${label}`)
+  return link
+}
+
+it('preserves the selected tab across parent/subagent navigation and persists it as the default across reloads', async () => {
+  const firstSession = mountAgentView(`/projects/${projectId}/agents/${parentId}`)
+
+  await waitForUI(() => {
+    expect(firstSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${parentId}/events`,
+    )
+    expect(dom.container.textContent).toContain('Worker')
+  })
+
+  // Switch to Chat on the parent agent and navigate down to the subagent.
+  act(() => {
+    findButton('Chat').click()
+  })
+  await waitForUI(() => {
+    expect(firstSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${parentId}/chat`,
+    )
+  })
+  expect(readAgentViewMode()).toBe('chat')
+
+  act(() => {
+    findLink('Worker').click()
+  })
+  await waitForUI(() => {
+    expect(firstSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/chat`,
+    )
+    expect(dom.container.textContent).toContain('Coordinator')
+  })
+
+  // Switch to Traces on the subagent and navigate back up to the parent.
+  act(() => {
+    findButton('Traces').click()
+  })
+  await waitForUI(() => {
+    expect(firstSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/traces`,
+    )
+  })
+  expect(readAgentViewMode()).toBe('traces')
+
+  act(() => {
+    findLink('Coordinator').click()
+  })
+  await waitForUI(() => {
+    expect(firstSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${parentId}/traces`,
+    )
+  })
+
+  // Simulate a full page reload to a bare agent URL: the stored Traces choice becomes the default.
+  expect(window.localStorage.getItem(AGENT_VIEW_MODE_STORAGE_KEY)).toBe('traces')
+  unmountView()
+  const reloadedSession = mountAgentView(`/projects/${projectId}/agents/${childId}`)
+  await waitForUI(() => {
+    expect(reloadedSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/traces`,
+    )
+  })
+
+  // Switching back to Event log updates the persisted default for subsequent reloads.
+  act(() => {
+    findButton('Event log').click()
+  })
+  await waitForUI(() => {
+    expect(reloadedSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/events`,
+    )
+  })
+  expect(readAgentViewMode()).toBe('events')
+
+  // Modifier-clicking the empty Event log's Chat CTA does not overwrite the stored default.
+  await waitForUI(() => {
+    expect(findLink('Chat').getAttribute('href')).toBe(
+      `/projects/${projectId}/agents/${childId}/chat`,
+    )
+  })
+  act(() => {
+    findLink('Chat').dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true, button: 0 }),
+    )
+  })
+  expect(readAgentViewMode()).toBe('events')
+  expect(reloadedSession.router.state.location.pathname).toBe(
+    `/projects/${projectId}/agents/${childId}/events`,
+  )
+
+  // An unmodified primary click navigates to Chat and persists it as the default.
+  act(() => {
+    findLink('Chat').click()
+  })
+  await waitForUI(() => {
+    expect(reloadedSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/chat`,
+    )
+  })
+  expect(readAgentViewMode()).toBe('chat')
+})
+
+it('preserves the active URL tab across hierarchy links even when localStorage stores a different default', async () => {
+  writeAgentViewMode('chat')
+
+  const session = mountAgentView(
+    `/projects/${projectId}/agents/${parentId}/traces?turn=trn_1&span=spn_1`,
+  )
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${parentId}/traces`,
+    )
+    expect(dom.container.textContent).toContain('Worker')
+  })
+
+  // Navigating from parent to subagent preserves Traces and clears the parent's turn/span params.
+  act(() => {
+    findLink('Worker').click()
+  })
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/traces`,
+    )
+    expect(dom.container.textContent).toContain('Coordinator')
+  })
+  expect(session.router.state.location.searchStr).toBe('')
+  expect(readAgentViewMode()).toBe('chat')
+
+  // Navigating back up to the parent preserves Traces too, without overwriting localStorage.
+  act(() => {
+    findLink('Coordinator').click()
+  })
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${parentId}/traces`,
+    )
+  })
+  expect(readAgentViewMode()).toBe('chat')
+
+  // Opening a bare agent URL still resolves to the saved Chat preference.
+  unmountView()
+  const bareSession = mountAgentView(`/projects/${projectId}/agents/${childId}`)
+  await waitForUI(() => {
+    expect(bareSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/chat`,
+    )
+  })
+  expect(readAgentViewMode()).toBe('chat')
+
+  // Opening a bare ?config=true URL resolves to the saved Chat tab and opens configuration.
+  unmountView()
+  const configSession = mountAgentView(`/projects/${projectId}/agents/${parentId}?config=true`)
+  await waitForUI(() => {
+    expect(configSession.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${parentId}/chat`,
+    )
+    expect(dom.container.textContent).toContain('Agent configuration')
+  })
+  expect(configSession.router.state.location.search).toMatchObject({ config: true })
+  expect(readAgentViewMode()).toBe('chat')
+})

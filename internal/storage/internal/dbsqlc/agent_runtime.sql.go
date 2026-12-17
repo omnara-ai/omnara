@@ -90,7 +90,7 @@ func (q *Queries) GetAgent(ctx context.Context, arg GetAgentParams) (GetAgentRow
 }
 
 const getAgentByIdempotencyKey = `-- name: GetAgentByIdempotencyKey :one
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -120,24 +120,25 @@ type GetAgentByIdempotencyKeyParams struct {
 }
 
 type GetAgentByIdempotencyKeyRow struct {
-	ID                      uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	State                   string
-	Name                    string
-	AgentProfileID          *uuid.UUID
-	CurrentConfigID         uuid.UUID
-	InteractionTargetID     *uuid.UUID
-	IdempotencyKey          string
-	NextEventSequence       int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	ArchivedAt              *time.Time
-	ParentAgentID           *uuid.UUID
-	RootAgentID             uuid.UUID
-	SubagentKey             string
-	ModelName               string
-	ModelProviderConfigName string
+	OmnaraAssistantDefinitionVersion *int32
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	ProjectID                        uuid.UUID
+	State                            string
+	Name                             string
+	AgentProfileID                   *uuid.UUID
+	CurrentConfigID                  uuid.UUID
+	InteractionTargetID              *uuid.UUID
+	IdempotencyKey                   string
+	NextEventSequence                int64
+	CreatedAt                        time.Time
+	UpdatedAt                        time.Time
+	ArchivedAt                       *time.Time
+	ParentAgentID                    *uuid.UUID
+	RootAgentID                      uuid.UUID
+	SubagentKey                      string
+	ModelName                        string
+	ModelProviderConfigName          string
 }
 
 // @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
@@ -146,6 +147,7 @@ func (q *Queries) GetAgentByIdempotencyKey(ctx context.Context, arg GetAgentById
 	row := q.db.QueryRow(ctx, getAgentByIdempotencyKey, arg.ProjectID, arg.IdempotencyKey)
 	var i GetAgentByIdempotencyKeyRow
 	err := row.Scan(
+		&i.OmnaraAssistantDefinitionVersion,
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
@@ -169,7 +171,7 @@ func (q *Queries) GetAgentByIdempotencyKey(ctx context.Context, arg GetAgentById
 }
 
 const getAgentInProject = `-- name: GetAgentInProject :one
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -198,24 +200,25 @@ type GetAgentInProjectParams struct {
 }
 
 type GetAgentInProjectRow struct {
-	ID                      uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	State                   string
-	Name                    string
-	AgentProfileID          *uuid.UUID
-	CurrentConfigID         uuid.UUID
-	InteractionTargetID     *uuid.UUID
-	IdempotencyKey          string
-	NextEventSequence       int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	ArchivedAt              *time.Time
-	ParentAgentID           *uuid.UUID
-	RootAgentID             uuid.UUID
-	SubagentKey             string
-	ModelName               string
-	ModelProviderConfigName string
+	OmnaraAssistantDefinitionVersion *int32
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	ProjectID                        uuid.UUID
+	State                            string
+	Name                             string
+	AgentProfileID                   *uuid.UUID
+	CurrentConfigID                  uuid.UUID
+	InteractionTargetID              *uuid.UUID
+	IdempotencyKey                   string
+	NextEventSequence                int64
+	CreatedAt                        time.Time
+	UpdatedAt                        time.Time
+	ArchivedAt                       *time.Time
+	ParentAgentID                    *uuid.UUID
+	RootAgentID                      uuid.UUID
+	SubagentKey                      string
+	ModelName                        string
+	ModelProviderConfigName          string
 }
 
 // @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
@@ -224,6 +227,7 @@ func (q *Queries) GetAgentInProject(ctx context.Context, arg GetAgentInProjectPa
 	row := q.db.QueryRow(ctx, getAgentInProject, arg.ProjectID, arg.ID)
 	var i GetAgentInProjectRow
 	err := row.Scan(
+		&i.OmnaraAssistantDefinitionVersion,
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,

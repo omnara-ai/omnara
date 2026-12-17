@@ -104,7 +104,11 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 		ID:             preMintedToolCallID,
 		ProviderCallID: "call_lookup_customer",
 		Type:           toolcatalog.ToolTypeCustom,
-	}, {ProviderCallID: "call_lookup_customer_2", Type: toolcatalog.ToolTypeCustom}, {
+	}, {
+		ProviderCallID: "call_lookup_customer_2",
+		Type:           toolcatalog.ToolTypeCustom,
+		TimeoutSeconds: new(3600),
+	}, {
 		ProviderCallID: "call_lookup_customer_3",
 		Type:           toolcatalog.ToolTypeCustom,
 	}, {ProviderCallID: "call_lookup_customer_malformed", Type: toolcatalog.ToolTypeCustom}, {
@@ -420,6 +424,8 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 		`{"outcome":"failed","content_blocks":[{"type":"structured_data","value":{"message":"before\ud800after"}}]}`,
 		"", http.StatusCreated, authHeaders(project.AdminToken))
 	failedCall := testutil.RequireType[map[string]any](t, failedSubmitted["tool_call"])
+	require.EqualValues(t, 3600, failedCall["timeout_seconds"])
+	require.NotContains(t, failedCall, "expires_in_ms")
 	if failedCall["state"] != "completed" || failedCall["outcome"] != "failed" {
 		t.Fatalf("failed tool call = %+v", failedCall)
 	}

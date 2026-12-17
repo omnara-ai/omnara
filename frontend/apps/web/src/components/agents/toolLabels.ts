@@ -1,5 +1,4 @@
 // Plain-English descriptions of tool calls, e.g. "Read notes/todo.md" or "Ran 3 commands".
-// Covers Omnara's built-in tools; MCP and integration tools fall back to their humanized name.
 import * as z from 'zod'
 
 export type ToolStatus = 'running' | 'done' | 'failed' | 'denied' | 'canceled'
@@ -16,13 +15,16 @@ export const toolInputSchema = z
     url: field,
     name: field,
     agent: field,
+    target: field,
   })
   .catch({})
 export type ToolInput = z.infer<typeof toolInputSchema>
 
 /** [base, present participle, past] forms of the verb. */
 type Verbs = [string, string, string]
+export type ToolLabelSource = 'built_in' | 'assistant' | 'other'
 interface ToolDef {
+  source?: 'assistant'
   verbs: Verbs
   target: (input: ToolInput) => string
   /** [singular, plural] noun for counting repeated calls, e.g. "Ran 3 commands". */
@@ -46,6 +48,15 @@ const quoted = (value: string | undefined, fallback: string) =>
   str(value) ? `"${short(str(value))}"` : fallback
 const pathOr = (value: string | undefined, fallback: string) =>
   str(value) ? short(str(value)) : fallback
+
+function outlineName(value: string | undefined) {
+  const target = str(value)
+  if (/^e\d+$/.test(target)) return undefined
+  const line = target.replace(/(?: \(off-screen\))?\s*\[e\d+\]$/, '')
+  const text = /^(?:#+ |(?:row|notice|text|image): )(.+)$/.exec(line)?.[1]
+  const name = /^(?:-- )?(?:[\w-]+ )?"([^"]+)"/.exec(line)?.[1]
+  return text ?? name ?? (line === target ? value : undefined)
+}
 
 const files: [string, string] = ['file', 'files']
 
@@ -138,14 +149,25 @@ const toolDefs = {
   stop_agent: { verbs: stop, target: () => 'a subagent' },
   list_agents: { verbs: list, target: () => 'agents' },
   tool_search: { verbs: search, target: (i) => `tools for ${quoted(i.pattern, 'a pattern')}` },
+
+  dashboard_click: {
+    source: 'assistant',
+    verbs: ['click', 'Clicking', 'Clicked'],
+    target: (i) => quoted(outlineName(i.target), 'something on the page'),
+  },
+  dashboard_point_at: {
+    source: 'assistant',
+    verbs: ['point at', 'Pointing at', 'Pointed at'],
+    target: (i) => quoted(outlineName(i.target), 'something on the page'),
+  },
 } satisfies Record<string, ToolDef>
 const tools = new Map<string, ToolDef>(Object.entries(toolDefs))
 
 const humanize = (name: string) => name.replaceAll(/[_-]+/g, ' ').trim()
 
-function toolDef(name: string, builtIn: boolean): ToolDef {
-  const known = builtIn && tools.get(name)
-  if (known) return known
+function toolDef(name: string, source: ToolLabelSource): ToolDef {
+  const known = tools.get(name)
+  if (known && (known.source ?? 'built_in') === source) return known
   // MCP tools arrive as mcp__{server}__{tool} and integration tools as
   // int__{integration}__{operation}; server and integration keys never contain underscores.
   const namespaced = /^(?:mcp|int)__([A-Za-z][A-Za-z0-9-]*)__(.+)$/.exec(name)
@@ -157,7 +179,7 @@ function toolDef(name: string, builtIn: boolean): ToolDef {
   return { verbs: ['use', 'Using', 'Used'], target: () => humanize(name) }
 }
 
-export interface ToolDescription {
+interface ToolDescription {
   /** The muted verb phrase, e.g. "Ran" or "Couldn't read". */
   verb: string
   /** The emphasized object of the verb, e.g. "npm test". */
@@ -168,9 +190,9 @@ export function describeTool(
   name: string,
   input: ToolInput,
   status: ToolStatus,
-  builtIn = true,
+  source: ToolLabelSource = 'built_in',
 ): ToolDescription {
-  const { verbs, target } = toolDef(name, builtIn)
+  const { verbs, target } = toolDef(name, source)
   const [base, present, past] = verbs
   const verb = {
     running: present,
@@ -183,19 +205,19 @@ export function describeTool(
   return { verb, target: target(input) }
 }
 
-export interface ToolCallItem {
+interface ToolCallItem {
   kind: 'tool'
-  builtIn?: boolean
+  source?: ToolLabelSource
   name: string
   input: ToolInput
   status: ToolStatus
 }
-export interface ReasoningItem {
+interface ReasoningItem {
   kind: 'reasoning'
   status: ToolStatus
 }
 /** One step of a run the chat collapses: a tool call or the model's reasoning between calls. */
-export type ActivityItem = ToolCallItem | ReasoningItem
+type ActivityItem = ToolCallItem | ReasoningItem
 
 export function describeReasoning(status: ToolStatus) {
   return status === 'running' ? 'Reasoning' : 'Reasoned'
@@ -210,7 +232,7 @@ export function summarizeActivity(items: ActivityItem[]) {
   const thinking = items.some((item) => item.kind === 'reasoning' && item.status === 'running')
   const callCounts = new Map<string, number>()
   const countKey = (call: ToolCallItem) =>
-    `${call.name}\u0000${call.status}\u0000${String(call.builtIn ?? true)}`
+    `${call.name}\u0000${call.status}\u0000${call.source ?? 'built_in'}`
   for (const item of items) {
     if (item.kind === 'tool')
       callCounts.set(countKey(item), (callCounts.get(countKey(item)) ?? 0) + 1)
@@ -222,9 +244,9 @@ export function summarizeActivity(items: ActivityItem[]) {
       phrases.add(describeReasoning(thinking ? 'running' : 'done'))
       continue
     }
-    const { noun } = toolDef(item.name, item.builtIn ?? true)
+    const { noun } = toolDef(item.name, item.source ?? 'built_in')
     const count = callCounts.get(countKey(item)) ?? 1
-    const { verb, target } = describeTool(item.name, item.input, item.status, item.builtIn)
+    const { verb, target } = describeTool(item.name, item.input, item.status, item.source)
     phrases.add(noun && count > 1 ? `${verb} ${String(count)} ${noun[1]}` : `${verb} ${target}`)
   }
   const shown = [...phrases]

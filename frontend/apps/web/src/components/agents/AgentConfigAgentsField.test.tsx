@@ -142,6 +142,7 @@ it('edits messaging recipients while preserving missing targets', async () => {
           agent: { ...common, id, name: 'Reviewer', state: 'archived' },
           machine_ids: [],
           mcp_connections: [],
+          managed: false,
         }),
     },
     {

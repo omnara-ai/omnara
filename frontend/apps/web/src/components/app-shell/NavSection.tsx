@@ -9,6 +9,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from '@/components/ui/sidebar'
+import { registerViewOnlyControl } from '@/lib/dashboard-page'
 
 type NavIcon = ComponentType<{ className?: string }>
 
@@ -47,7 +48,7 @@ export function NavSection({
                 isActive={item.isActive}
                 className={item.emphasized ? 'font-medium' : undefined}
               >
-                <Link to={item.to} params={item.params}>
+                <Link ref={registerViewOnlyControl} to={item.to} params={item.params}>
                   <item.icon />
                   <span>{item.label}</span>
                 </Link>

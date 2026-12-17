@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { BudgetCard } from '@/components/usage/BudgetCard'
+import type { AgentViewMode } from '@/lib/agent-view-mode'
 import { formatDateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -56,6 +57,7 @@ export function AgentSidebar({
   orgId,
   projectId,
   agent,
+  view,
   machineIds,
   mcpConnections,
   profile,
@@ -66,6 +68,7 @@ export function AgentSidebar({
   orgId: string
   projectId: string
   agent: Agent
+  view: AgentViewMode
   machineIds: string[]
   mcpConnections: AgentMcpConnection[]
   profile?: AgentProfile
@@ -77,7 +80,11 @@ export function AgentSidebar({
   return (
     <>
       <Sidebar side="right" collapsible="offcanvas">
-        <SidebarContent className="px-3 pt-4">
+        <SidebarContent
+          role="complementary"
+          aria-label="Agent details"
+          className="floating-launcher:pb-20 px-3 pt-4"
+        >
           <SidebarGroup>
             <SidebarGroupContent>
               <DetailList
@@ -105,6 +112,7 @@ export function AgentSidebar({
                         orgId={orgId}
                         projectId={projectId}
                         agentId={agent.parent_agent_id}
+                        view={view}
                       />
                     ) : undefined,
                   },
@@ -116,7 +124,7 @@ export function AgentSidebar({
             </SidebarGroupContent>
           </SidebarGroup>
           <AgentMachinesGroup orgId={orgId} machineIds={machineIds} />
-          <AgentSubagentsGroup orgId={orgId} projectId={projectId} agentId={agent.id} />
+          <AgentSubagentsGroup orgId={orgId} projectId={projectId} agentId={agent.id} view={view} />
           <AgentMcpGroup connections={mcpConnections} />
           <AgentUsageGroup orgId={orgId} projectId={projectId} agentId={agent.id} />
           {canManageBudget && !agent.parent_agent_id && (
@@ -179,10 +187,12 @@ function AgentSubagentsGroup({
   orgId,
   projectId,
   agentId,
+  view,
 }: {
   orgId: string
   projectId: string
   agentId: string
+  view: AgentViewMode
 }) {
   const query = useAgents(orgId, projectId, {
     filters: { parent_agent_id: agentId, include_archived: true },
@@ -208,6 +218,7 @@ function AgentSubagentsGroup({
                   <AgentReferenceLink
                     agent={subagent}
                     name={subagent.name || (subagent.subagent_key ?? 'Agent')}
+                    view={view}
                   />
                   <span className="text-muted-foreground truncate font-mono text-xs">
                     {subagent.subagent_key}

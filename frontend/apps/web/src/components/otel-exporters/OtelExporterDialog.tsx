@@ -63,6 +63,7 @@ interface OtelExporterFormValues {
   authHeaderName: string
   authUsername: string
   credentialSecretId: string
+  replacingCredential: boolean
   headerRows: ReturnType<typeof textRowsFromRecord>
   secretHeaderRows: ReturnType<typeof secretRowsFromRecord>
   samplePercent: string
@@ -119,6 +120,7 @@ function defaultFormValues(exporter?: OtelExporter, projectId?: string): OtelExp
     authHeaderName: exporter?.auth_options.header_name ?? '',
     authUsername: exporter?.auth_options.username ?? '',
     credentialSecretId: exporter?.credential_secret_id ?? '',
+    replacingCredential: false,
     headerRows: textRowsFromRecord(exporter?.headers ?? {}),
     secretHeaderRows: secretRowsFromRecord(exporter?.secret_headers ?? {}),
     samplePercent: String(exporter?.sample_percent ?? 100),
@@ -256,7 +258,13 @@ export function OtelExporterDialog({
     },
   })
 
+  function setCredential(secretId: string) {
+    form.setFieldValue('credentialSecretId', secretId)
+    form.setFieldValue('replacingCredential', false)
+  }
+
   function handleVariantChange(next: OtelTraceVariant) {
+    if (next === form.getFieldValue('variant')) return
     const updated = applyVariantSwitch({
       nextVariant: next,
       endpoint: form.getFieldValue('endpoint'),
@@ -274,7 +282,7 @@ export function OtelExporterDialog({
     form.setFieldValue('authKind', updated.authKind)
     form.setFieldValue('authHeaderName', updated.authHeaderName)
     form.setFieldValue('authUsername', updated.authUsername)
-    form.setFieldValue('credentialSecretId', updated.credentialSecretId)
+    setCredential(updated.credentialSecretId)
     form.setFieldValue('headerRows', updated.headerRows)
     form.setFieldValue('secretHeaderRows', updated.secretHeaderRows)
   }
@@ -283,7 +291,7 @@ export function OtelExporterDialog({
   function handleProjectChange(next: string) {
     if (next === form.getFieldValue('projectId')) return
     form.setFieldValue('projectId', next)
-    form.setFieldValue('credentialSecretId', '')
+    setCredential('')
     form.setFieldValue(
       'secretHeaderRows',
       form.getFieldValue('secretHeaderRows').map((row) => ({ ...row, secretId: '' })),
@@ -293,7 +301,7 @@ export function OtelExporterDialog({
   function handleAuthKindChange(nextKind: OtelExporterAuthKind) {
     form.setFieldValue('authKind', nextKind)
     if (nextKind === 'none') {
-      form.setFieldValue('credentialSecretId', '')
+      setCredential('')
       form.setFieldValue('authHeaderName', '')
       form.setFieldValue('authUsername', '')
     } else if (nextKind === 'api_key_header' && !form.getFieldValue('authHeaderName')) {
@@ -403,8 +411,9 @@ export function OtelExporterDialog({
                     onAuthUsernameChange={(next) => {
                       form.setFieldValue('authUsername', next)
                     }}
-                    onCredentialSecretIdChange={(next) => {
-                      form.setFieldValue('credentialSecretId', next)
+                    onCredentialSecretIdChange={setCredential}
+                    onStartCreate={() => {
+                      form.setFieldValue('replacingCredential', true)
                     }}
                   />
                 )}
@@ -497,6 +506,7 @@ function valid(value: OtelExporterFormValues) {
   return (
     value.projectId !== '' &&
     !endpointError(value.endpoint) &&
+    !value.replacingCredential &&
     authValid(value) &&
     !samplePercentError(value.samplePercent) &&
     textRowsValid(value.headerRows) &&

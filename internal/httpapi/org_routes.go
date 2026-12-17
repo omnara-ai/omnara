@@ -113,6 +113,7 @@ func (s strictOpenAPIServer) CreateOrganization(
 	}
 	if record.Created && s.server.defaultModelProvider != nil && s.server.hostedCredentialProvisioner != nil {
 		runner := defaultprovider.NewRunner(
+			s.server.log,
 			s.server.store.Organizations(),
 			s.server.hostedCredentialProvisioner,
 			*s.server.defaultModelProvider,

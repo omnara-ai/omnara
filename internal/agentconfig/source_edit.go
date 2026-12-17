@@ -76,6 +76,22 @@ func sourceValue(format SourceFormat, raw []byte) (map[string]any, error) {
 	return objectValue(jsonSource)
 }
 
+func SplitAssistantFields(format SourceFormat, raw []byte) (managed, other map[string]json.RawMessage, err error) {
+	normalized, _, err := sourceJSON(format, raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := json.Unmarshal(normalized, &other); err != nil {
+		return nil, nil, err
+	}
+	managed = make(map[string]json.RawMessage, 2)
+	for _, key := range []string{"instruction", "tools"} {
+		managed[key] = other[key]
+		delete(other, key)
+	}
+	return managed, other, nil
+}
+
 func objectValue(jsonSource []byte) (map[string]any, error) {
 	value, err := jsonValue(jsonSource)
 	if err != nil {
