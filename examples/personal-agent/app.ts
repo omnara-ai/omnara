@@ -495,8 +495,12 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         signal,
         throwOnError: true,
       })
+      const metaType =
+        meta.content_type && meta.content_type.toLowerCase() !== 'application/octet-stream'
+          ? meta.content_type
+          : undefined
       const contentType =
-        meta.content_type ||
+        metaType ||
         response.headers.get('content-type')?.split(';')[0]?.trim() ||
         'application/octet-stream'
       if (!isSupportedRcsMediaType(contentType)) {
@@ -782,15 +786,20 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         continue
       }
       const remaining = MAX_COMBINED_INLINE_MEDIA_BYTES - totalBytes
-      const cap = inspectAsLinkCard
-        ? Math.min(MAX_LINK_CARD_BYTES, remaining)
-        : Math.min(MAX_INLINE_MEDIA_BYTES, remaining)
+      const cap = Math.min(MAX_INLINE_MEDIA_BYTES, remaining)
       if (cap <= 0) {
         notes.push(`Attachment skipped (24 MiB combined limit): ${url}`)
         continue
       }
+      const linkCardCap = Math.min(MAX_LINK_CARD_BYTES, cap)
       try {
-        const downloaded = await twilio.fetchMedia(url, { maxBytes: cap, signal })
+        const downloaded = await twilio.fetchMedia(url, {
+          // Choose the byte cap from the HTTP response's Content-Type so omitted or
+          // application/octet-stream MediaContentType headers never clamp real photos/PDFs to 256 KiB.
+          maxBytes: (responseType) =>
+            precheckedType || normalizeInlineMediaType(responseType) ? cap : linkCardCap,
+          signal,
+        })
         const mediaType = precheckedType ?? normalizeInlineMediaType(downloaded.contentType)
         if (!mediaType) {
           const cardNotes = extractLinkCardNotes(
@@ -807,7 +816,7 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
           }
           continue
         }
-        if (mediaType === 'text/plain') {
+        if (mediaType === 'text/plain' && downloaded.bytes.byteLength <= MAX_LINK_CARD_BYTES) {
           const cardNotes = extractLinkCardNotes(downloaded.bytes, mediaType, downloaded.filename)
           if (cardNotes.length > 0) notes.push(...cardNotes)
         }
@@ -821,6 +830,16 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         })
       } catch (error) {
         signal.throwIfAborted()
+        if (
+          inspectAsLinkCard &&
+          normalizedDeclared &&
+          normalizedDeclared !== 'application/octet-stream' &&
+          error instanceof Error &&
+          error.message === `media exceeds ${linkCardCap} bytes`
+        ) {
+          notes.push(`Unsupported attachment (${declaredType}): ${url}`)
+          continue
+        }
         notes.push(`Attachment could not be downloaded (${describeError(error)}): ${url}`)
       }
     }
@@ -1024,20 +1043,28 @@ function parseJSON(raw: string | null): unknown {
   }
 }
 
+function parseCoordinate(raw: unknown, min: number, max: number): number | undefined {
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return undefined
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed >= min && parsed <= max ? parsed : undefined
+  }
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= min && raw <= max ? raw : undefined
+  }
+  return undefined
+}
+
 function findCoordinates(
   value: unknown,
   depth = 0,
 ): { latitude: number; longitude: number } | undefined {
   if (typeof value !== 'object' || value === null || depth > 6) return undefined
   const record = value as Record<string, unknown>
-  const rawLat = record.latitude ?? record.Latitude
-  const rawLng = record.longitude ?? record.Longitude
-  if (rawLat !== undefined && rawLat !== null && rawLng !== undefined && rawLng !== null) {
-    const latitude = Number(rawLat)
-    const longitude = Number(rawLng)
-    if (Number.isFinite(latitude) && Number.isFinite(longitude)) {
-      return { latitude, longitude }
-    }
+  const latitude = parseCoordinate(record.latitude ?? record.Latitude, -90, 90)
+  const longitude = parseCoordinate(record.longitude ?? record.Longitude, -180, 180)
+  if (latitude !== undefined && longitude !== undefined) {
+    return { latitude, longitude }
   }
   for (const nested of Object.values(record)) {
     const found = findCoordinates(nested, depth + 1)
@@ -1051,14 +1078,9 @@ function extractLocation(
   interactiveData: unknown,
   channelMetadata: unknown,
 ): { latitude: number; longitude: number } | undefined {
-  const latitude = Number(params.get('Latitude'))
-  const longitude = Number(params.get('Longitude'))
-  if (
-    params.get('Latitude') &&
-    params.get('Longitude') &&
-    Number.isFinite(latitude) &&
-    Number.isFinite(longitude)
-  ) {
+  const latitude = parseCoordinate(params.get('Latitude'), -90, 90)
+  const longitude = parseCoordinate(params.get('Longitude'), -180, 180)
+  if (latitude !== undefined && longitude !== undefined) {
     return { latitude, longitude }
   }
   return findCoordinates(interactiveData) ?? findCoordinates(channelMetadata)
@@ -1102,8 +1124,104 @@ function isUserLinkURL(raw: string): boolean {
 }
 
 function cleanURL(raw: string): string | undefined {
-  const trimmed = raw.replace(/[.,;!?)\]]+$/, '')
+  let trimmed = raw
+  while (trimmed.length > 0) {
+    const last = trimmed[trimmed.length - 1]
+    if (last === '.' || last === ',' || last === ';' || last === '!' || last === '?') {
+      trimmed = trimmed.slice(0, -1)
+      continue
+    }
+    if (last === ')') {
+      const opens = (trimmed.match(/\(/g) ?? []).length
+      const closes = (trimmed.match(/\)/g) ?? []).length
+      if (closes > opens) {
+        trimmed = trimmed.slice(0, -1)
+        continue
+      }
+    }
+    if (last === ']') {
+      const opens = (trimmed.match(/\[/g) ?? []).length
+      const closes = (trimmed.match(/\]/g) ?? []).length
+      if (closes > opens) {
+        trimmed = trimmed.slice(0, -1)
+        continue
+      }
+    }
+    break
+  }
   return isUserLinkURL(trimmed) ? trimmed : undefined
+}
+
+function decodeXMLEntities(value: string): string {
+  return value
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&apos;', "'")
+}
+
+function readBigEndianUInt(bytes: Uint8Array, offset: number, size: number): number | undefined {
+  if (size <= 0 || size > 6 || offset < 0 || offset + size > bytes.length) return undefined
+  let value = 0
+  for (let i = 0; i < size; i++) {
+    value = value * 256 + bytes[offset + i]!
+  }
+  return value
+}
+
+/**
+ * Parse exact-length ASCII (0x5n) and UTF-16BE (0x6n) strings from an Apple binary plist
+ * (bplist00) using its trailer and offset table, avoiding adjacent-object marker corruption.
+ */
+function parseBinaryPlistStrings(bytes: Uint8Array): string[] | undefined {
+  if (bytes.length < 40) return undefined
+  const header = new TextDecoder('ascii').decode(bytes.subarray(0, 8))
+  if (header !== 'bplist00') return undefined
+  const trailer = bytes.length - 32
+  const offsetIntSize = bytes[trailer + 6]!
+  const numObjects = readBigEndianUInt(bytes, trailer + 10, 6)
+  const offsetTableOffset = readBigEndianUInt(bytes, trailer + 26, 6)
+  if (
+    offsetIntSize < 1 ||
+    offsetIntSize > 4 ||
+    numObjects === undefined ||
+    numObjects === 0 ||
+    numObjects > 10_000 ||
+    offsetTableOffset === undefined ||
+    offsetTableOffset < 8 ||
+    offsetTableOffset + numObjects * offsetIntSize > trailer
+  ) {
+    return undefined
+  }
+  const strings: string[] = []
+  const asciiDecoder = new TextDecoder('latin1')
+  const utf16Decoder = new TextDecoder('utf-16be')
+  for (let i = 0; i < numObjects; i++) {
+    const objOffset = readBigEndianUInt(bytes, offsetTableOffset + i * offsetIntSize, offsetIntSize)
+    if (objOffset === undefined || objOffset < 8 || objOffset >= offsetTableOffset) return undefined
+    const marker = bytes[objOffset]!
+    const kind = marker & 0xf0
+    if (kind !== 0x50 && kind !== 0x60) continue
+    let count = marker & 0x0f
+    let dataStart = objOffset + 1
+    if (count === 0x0f) {
+      if (dataStart >= offsetTableOffset) return undefined
+      const intMarker = bytes[dataStart]!
+      if ((intMarker & 0xf0) !== 0x10) return undefined
+      const intSize = 1 << (intMarker & 0x0f)
+      const parsedCount = readBigEndianUInt(bytes, dataStart + 1, intSize)
+      if (parsedCount === undefined) return undefined
+      count = parsedCount
+      dataStart += 1 + intSize
+    }
+    const byteLength = kind === 0x60 ? count * 2 : count
+    if (dataStart + byteLength > offsetTableOffset) return undefined
+    const slice = bytes.subarray(dataStart, dataStart + byteLength)
+    strings.push(kind === 0x60 ? utf16Decoder.decode(slice) : asciiDecoder.decode(slice))
+  }
+  return strings
 }
 
 function extractURLsFromText(text: string): string[] {
@@ -1230,17 +1348,46 @@ function extractLinkCardNotes(
     }
   }
 
-  // XML .webloc plist or HTML link preview.
-  const xmlTitle =
+  // Apple binary plists (bplist00 / LPLinkMetadata): parse exact-length string objects first so
+  // adjacent plist markers are never glued onto URLs; fall back to scanning only if malformed.
+  if (bytes.length >= 8 && utf8.startsWith('bplist00')) {
+    const parsedStrings = parseBinaryPlistStrings(bytes)
+    const urls: string[] = []
+    const seen = new Set<string>()
+    const add = (candidate: string | undefined) => {
+      const url = candidate ? cleanURL(candidate) : undefined
+      if (url && !seen.has(url)) {
+        seen.add(url)
+        urls.push(url)
+      }
+    }
+    if (parsedStrings) {
+      for (const value of parsedStrings) {
+        add(value.trim())
+        for (const url of extractURLsFromText(value)) add(url)
+      }
+    } else {
+      for (const url of extractURLsFromText(utf8)) add(url)
+      for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 0))) add(url)
+      for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 1))) add(url)
+    }
+    return urls.map((url) => `Shared link: ${url}`)
+  }
+
+  // XML .webloc plist, .url shortcut, or HTML link preview.
+  const rawTitle =
     /<key>\s*title\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim() ||
     /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i.exec(utf8)?.[1]?.trim() ||
     /<title>([^<]+)<\/title>/i.exec(utf8)?.[1]?.trim()
+  const xmlTitle = rawTitle ? decodeXMLEntities(rawTitle) : undefined
 
   const iniURL = /^URL\s*=\s*(.+)$/im.exec(utf8)?.[1]?.trim()
-  const plistURL = /<key>\s*URL\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim()
-  const ogURL = /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i
+  const rawPlistURL = /<key>\s*URL\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim()
+  const rawOgURL = /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i
     .exec(utf8)?.[1]
     ?.trim()
+  const plistURL = rawPlistURL ? decodeXMLEntities(rawPlistURL) : undefined
+  const ogURL = rawOgURL ? decodeXMLEntities(rawOgURL) : undefined
 
   const urls: string[] = []
   const seen = new Set<string>()
@@ -1254,20 +1401,17 @@ function extractLinkCardNotes(
   add(iniURL)
   add(plistURL)
   add(ogURL)
-  // Ignore comment lines in text/uri-list.
-  const textToScan =
-    normalizedType === 'text/uri-list'
-      ? utf8
-          .split(/\r?\n/)
-          .filter((line) => !line.trimStart().startsWith('#'))
-          .join('\n')
-      : utf8
-  for (const url of extractURLsFromText(textToScan)) add(url)
-
-  // Apple binary plists (bplist00) may encode URLs in UTF-16BE as well as ASCII/UTF-8.
-  if (bytes.length >= 8 && utf8.startsWith('bplist00')) {
-    for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 0))) add(url)
-    for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 1))) add(url)
+  // Only fall back to free-text scanning if no structured URL was found, so real .webloc DTDs
+  // (apple.com/DTDs/PropertyList-1.0.dtd) and HTML <script>/<link> boilerplate aren't leaked.
+  if (urls.length === 0) {
+    const textToScan =
+      normalizedType === 'text/uri-list'
+        ? utf8
+            .split(/\r?\n/)
+            .filter((line) => !line.trimStart().startsWith('#'))
+            .join('\n')
+        : utf8
+    for (const url of extractURLsFromText(textToScan)) add(url)
   }
 
   if (urls.length === 0) return []
@@ -1313,18 +1457,19 @@ export function inboundText(
   // Strip iOS Object Replacement Characters (U+FFFC) that Messages inserts for inline link cards.
   const body = (params.get('Body') ?? '').replaceAll('\uFFFC', '').trim()
 
-  // Extract any shared link cards carried in InteractiveData or ChannelMetadata (avoiding duplicates
-  // already present in Body or extracted from attachments).
+  // Extract any shared link cards carried in InteractiveData or ChannelMetadata separately so a URL
+  // in ChannelMetadata never hides non-link InteractiveData.
   const seenURLs = new Set<string>([
     ...extractURLsFromText(body),
     ...extraNotes.flatMap(extractURLsFromText),
   ])
-  const metadataLinkNotes: string[] = []
-  extractLinkCardsFromJSON(interactiveData, seenURLs, metadataLinkNotes)
-  extractLinkCardsFromJSON(channelMetadata, seenURLs, metadataLinkNotes)
-  notes.push(...metadataLinkNotes)
+  const interactiveLinkNotes: string[] = []
+  const channelLinkNotes: string[] = []
+  extractLinkCardsFromJSON(interactiveData, seenURLs, interactiveLinkNotes)
+  extractLinkCardsFromJSON(channelMetadata, seenURLs, channelLinkNotes)
+  notes.push(...interactiveLinkNotes, ...channelLinkNotes)
 
-  if (!location && interactive && metadataLinkNotes.length === 0) {
+  if (!location && interactive && interactiveLinkNotes.length === 0) {
     notes.push(`Interactive data: ${interactive}`)
   }
 

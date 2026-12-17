@@ -328,7 +328,7 @@ class Checker {
         action.latitude = this.number(`${path}.latitude`, raw.latitude, -90, 90)
         action.longitude = this.number(`${path}.longitude`, raw.longitude, -180, 180)
         const label = this.string(`${path}.label`, raw.label, { max: 100 })
-        if (label !== undefined) action.label = label
+        if (label?.trim()) action.label = label
         break
       }
       case 'calendar_event': {
@@ -339,7 +339,7 @@ class Checker {
         const description = this.string(`${path}.event_description`, raw.event_description, {
           max: 500,
         })
-        if (description !== undefined) action.event_description = description
+        if (description?.trim()) action.event_description = description
         const start = this.timestamp(`${path}.start_time`, raw.start_time)
         const end = this.timestamp(`${path}.end_time`, raw.end_time)
         if (start && end && Date.parse(end) <= Date.parse(start))
@@ -609,9 +609,18 @@ export function toTwilioAction(
         ...chip,
       }
     case 'url':
+      if (options.inCarousel) {
+        // Twilio's twilio/carousel URL action schema omits webview_size and variable id.
+        return {
+          type: 'URL',
+          title,
+          url: vars ? vars.url(action.url ?? '', 'page') : (action.url ?? ''),
+          ...chip,
+        }
+      }
       return {
         type: 'URL',
-        title: vars && !options.inCarousel ? vars.add(title, 'Open link') : title,
+        title: vars ? vars.add(title, 'Open link') : title,
         url: vars ? vars.url(action.url ?? '', 'page') : (action.url ?? ''),
         id: vars ? vars.add(payload, 'act:link') : payload,
         webview_size: 'NONE',
@@ -620,23 +629,18 @@ export function toTwilioAction(
     case 'phone_number':
       // Twilio Content API does not support variables on PHONE_NUMBER title or phone.
       return { type: 'PHONE_NUMBER', title, phone: action.phone ?? '', ...chip }
-    case 'view_location':
+    case 'view_location': {
+      const label = action.label?.trim() ? action.label : undefined
       return {
         type: 'VIEW_LOCATION',
         title: vars ? vars.add(title, 'Directions') : title,
         latitude: vars ? vars.add(String(action.latitude), '37.7749') : String(action.latitude),
         longitude: vars ? vars.add(String(action.longitude), '-122.4194') : String(action.longitude),
-        ...optional(
-          'label',
-          action.label !== undefined
-            ? vars
-              ? vars.add(action.label, 'Location')
-              : action.label
-            : undefined,
-        ),
+        ...optional('label', label !== undefined ? (vars ? vars.add(label, 'Location') : label) : undefined),
         id: vars ? vars.add(payload, 'act:location') : payload,
         ...chip,
       }
+    }
     case 'request_location':
       return {
         type: 'REQUEST_LOCATION',
@@ -644,7 +648,10 @@ export function toTwilioAction(
         id: vars ? vars.add(payload, 'msg:location') : payload,
         ...chip,
       }
-    case 'calendar_event':
+    case 'calendar_event': {
+      const eventDescription = action.event_description?.trim()
+        ? action.event_description
+        : undefined
       return {
         type: 'CALENDAR_EVENT',
         title: vars ? vars.add(title, 'Add event') : title,
@@ -657,10 +664,10 @@ export function toTwilioAction(
         eventTitle: vars ? vars.add(action.event_title ?? '', 'Event') : (action.event_title ?? ''),
         ...optional(
           'eventDescription',
-          action.event_description !== undefined
+          eventDescription !== undefined
             ? vars
-              ? vars.add(action.event_description, 'Details')
-              : action.event_description
+              ? vars.add(eventDescription, 'Details')
+              : eventDescription
             : undefined,
         ),
         ...optional(
@@ -674,6 +681,7 @@ export function toTwilioAction(
         id: vars ? vars.add(payload, 'act:event') : payload,
         ...chip,
       }
+    }
   }
 }
 
@@ -765,7 +773,8 @@ export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
         {
           'twilio/card': {
             body: vars.add(message.text ?? '', 'Caption'),
-            media: [vars.url(media, 'media.jpg')],
+            // Keep media URLs literal: Twilio requires template sample media URLs to resolve publicly.
+            media: [media],
             actions: message.actions.map((action) => toTwilioAction(action, vars)),
           },
         },
@@ -778,9 +787,9 @@ export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
       return content(
         {
           'twilio/card': {
-            ...optional('title', card.title !== undefined ? vars.add(card.title, 'Title') : undefined),
-            ...optional('body', card.body !== undefined ? vars.add(card.body, 'Body') : undefined),
-            ...(card.media_url ? { media: [vars.url(card.media_url, 'media.jpg')] } : {}),
+            ...optional('title', card.title?.trim() ? vars.add(card.title, 'Title') : undefined),
+            ...optional('body', card.body?.trim() ? vars.add(card.body, 'Body') : undefined),
+            ...(card.media_url ? { media: [card.media_url] } : {}),
             ...optional('orientation', card.orientation),
             ...optional('thumbnailImageAlignment', card.thumbnail_alignment),
             ...(card.actions
@@ -804,12 +813,9 @@ export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
             // RCS drops the carousel body, but Twilio requires a non-empty string.
             body: vars.add(carouselBody, 'Options'),
             cards: cards.map((card) => ({
-              ...optional(
-                'title',
-                card.title !== undefined ? vars.add(card.title, 'Title') : undefined,
-              ),
+              ...optional('title', card.title?.trim() ? vars.add(card.title, 'Title') : undefined),
               body: vars.add(card.body, 'Body'),
-              media: vars.url(card.media_url, 'media.jpg'),
+              media: card.media_url,
               actions: card.actions.map(({ chip_list: _, ...action }) =>
                 toTwilioAction(action, vars, { inCarousel: true }),
               ),
@@ -951,11 +957,13 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
     title: vars.add(String(button.title), 'Option'),
     id: vars.add(String(button.id), 'omnara:int:id:q0:o0'),
   }))
+  const safeTitle = truncate(cardTitle.trim() || 'Prompt', 200)
+  const safeBody = finalBody.trim() || 'Details'
   return content(
     {
       'twilio/card': {
-        title: vars.add(truncate(cardTitle, 200), 'Prompt'),
-        body: vars.add(finalBody, 'Details'),
+        title: vars.add(safeTitle, 'Prompt'),
+        body: vars.add(safeBody, 'Details'),
         ...(parameterizedButtons.length > 0 ? { actions: parameterizedButtons } : {}),
       },
     },
