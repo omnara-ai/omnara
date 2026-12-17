@@ -37,10 +37,8 @@ func TestCustomToolResultsPreserveContentAcrossDiscoveryModes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			historyField := "messages"
 			switch tc.client.APIFormat() {
-			case modelprotocol.APIFormatOpenAIResponses:
+			case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatGeminiInteractions:
 				historyField = "input"
-			case modelprotocol.APIFormatGeminiGenerateContent:
-				historyField = "contents"
 			case modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIFormatAnthropicMessages:
 			}
 			var eagerHistory json.RawMessage

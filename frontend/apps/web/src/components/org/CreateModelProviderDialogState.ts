@@ -33,7 +33,7 @@ export const modelProviderOptions = [
     keyPlaceholder: 'AIza…',
     endpoint: {
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      apiFormat: 'gemini-generate-content',
+      apiFormat: 'gemini-interactions',
     },
   },
   {
@@ -94,7 +94,7 @@ export const apiFormatOptions = [
   { value: 'openai-chat-completions', label: 'OpenAI Chat Completions', path: '/chat/completions' },
   { value: 'openai-responses', label: 'OpenAI Responses', path: '/responses' },
   { value: 'anthropic-messages', label: 'Anthropic Messages', path: '/messages' },
-  { value: 'gemini-generate-content', label: 'Gemini Generate Content', path: '' },
+  { value: 'gemini-interactions', label: 'Gemini Interactions', path: '/interactions' },
 ] satisfies { value: ModelApiFormat; label: string; path: string }[]
 
 export function apiFormatOption(value: string) {

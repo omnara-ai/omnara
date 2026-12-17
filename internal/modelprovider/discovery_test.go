@@ -521,7 +521,7 @@ func TestDiscoverModelsAcceptsEmptyDataArray(t *testing.T) {
 	require.Len(t, models, 0, "models")
 }
 
-func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
+func TestDiscoverModelsGeminiInteractions(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1beta/models" {
@@ -572,7 +572,7 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 
 	config := discoveryProviderConfig(
 		server.URL+"/v1beta",
-		modelprotocol.APIFormatGeminiGenerateContent,
+		modelprotocol.APIFormatGeminiInteractions,
 		modelstore.ModelProviderAuthKindAPIKeyHeader,
 		`{"header_name":"x-goog-api-key"}`,
 	)
@@ -587,7 +587,7 @@ func TestDiscoverModelsGeminiGenerateContent(t *testing.T) {
 	require.Equal(t, 65536, *models[0].MaxOutputTokens)
 	require.NotNil(t, models[0].SupportsReasoning)
 	require.True(t, *models[0].SupportsReasoning)
-	require.Equal(t, []string{"none", "minimal", "low", "medium", "high"}, models[0].SupportedReasoningEfforts)
+	require.Equal(t, []string{"low", "medium", "high"}, models[0].SupportedReasoningEfforts)
 
 	require.Equal(t, "gemini-2.0-flash", models[1].Slug)
 	require.NotNil(t, models[1].SupportsReasoning)
@@ -617,7 +617,7 @@ func TestDiscoverModelsGeminiAllowsGemma4Instruct(t *testing.T) {
 
 	config := discoveryProviderConfig(
 		server.URL+"/v1beta",
-		modelprotocol.APIFormatGeminiGenerateContent,
+		modelprotocol.APIFormatGeminiInteractions,
 		modelstore.ModelProviderAuthKindAPIKeyHeader,
 		`{"header_name":"x-goog-api-key"}`,
 	)
@@ -639,7 +639,7 @@ func TestDiscoverModelsGeminiRejectsPaginationCycle(t *testing.T) {
 
 	config := discoveryProviderConfig(
 		server.URL+"/v1beta",
-		modelprotocol.APIFormatGeminiGenerateContent,
+		modelprotocol.APIFormatGeminiInteractions,
 		modelstore.ModelProviderAuthKindAPIKeyHeader,
 		`{"header_name":"x-goog-api-key"}`,
 	)

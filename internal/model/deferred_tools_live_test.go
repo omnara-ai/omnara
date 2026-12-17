@@ -15,7 +15,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/providererrors"
@@ -99,7 +99,7 @@ func liveDeferredToolsRoutes() []liveDeferredToolsRoute {
 		if err != nil {
 			return nil, err
 		}
-		return geminigeneratecontent.Client{
+		return geminiinteractions.Client{
 			ModelProviderConfigID: liveDeferredToolsProviderConfigID,
 			Auth:                  adc.Auth(),
 			BaseURL:               adc.BaseURL,
@@ -229,7 +229,7 @@ func liveDeferredRespond(t *testing.T, client model.Client, bundle modelcontext.
 	if err != nil {
 		return model.Response{}, err
 	}
-	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+	if client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
 		modeltest.RequireSafetyIdentifier(t, prepared.Body)
 	}
 	return client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})

@@ -1,4 +1,4 @@
-package geminigeneratecontent
+package geminiinteractions
 
 import (
 	"encoding/json"
@@ -17,7 +17,7 @@ func (p protocol) errorSource() string {
 	if strings.TrimSpace(p.client.BaseURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(p.client.BaseURL), "/")
 	}
-	return string(modelprotocol.APIFormatGeminiGenerateContent)
+	return string(modelprotocol.APIFormatGeminiInteractions)
 }
 
 func (p protocol) invalidResponseError(
@@ -41,14 +41,19 @@ type geminiErrorEnvelope struct {
 }
 
 type geminiErrorBody struct {
-	Code    int               `json:"code"`
-	Message string            `json:"message"`
-	Status  string            `json:"status"`
-	Details []json.RawMessage `json:"details"`
+	Code    any               `json:"code,omitempty"`
+	Message string            `json:"message,omitempty"`
+	Status  string            `json:"status,omitempty"`
+	Details []json.RawMessage `json:"details,omitempty"`
 }
 
 func (e *geminiErrorBody) present() bool {
-	return e != nil && (e.Code != 0 || strings.TrimSpace(e.Status) != "" || strings.TrimSpace(e.Message) != "")
+	if e == nil {
+		return false
+	}
+	return providererrors.CodeText(e.Code) != "" ||
+		strings.TrimSpace(e.Status) != "" ||
+		strings.TrimSpace(e.Message) != ""
 }
 
 func classifyHTTPError(source string, statusCode int, header http.Header, body []byte) model.ProviderError {
@@ -56,14 +61,14 @@ func classifyHTTPError(source string, statusCode int, header http.Header, body [
 	if err := json.Unmarshal(body, &payload); err != nil || !payload.Error.present() {
 		var wrapped []geminiErrorEnvelope
 		if json.Unmarshal(body, &wrapped) == nil && len(wrapped) > 0 && wrapped[0].Error.present() {
-			return geminiProviderError(source, statusCode, header, wrapped[0].Error, "")
+			return interactionsProviderError(source, statusCode, header, wrapped[0].Error, "")
 		}
-		return geminiProviderError(source, statusCode, header, nil, strings.TrimSpace(string(body)))
+		return interactionsProviderError(source, statusCode, header, nil, strings.TrimSpace(string(body)))
 	}
-	return geminiProviderError(source, statusCode, header, payload.Error, "")
+	return interactionsProviderError(source, statusCode, header, payload.Error, "")
 }
 
-func geminiProviderError(
+func interactionsProviderError(
 	source string,
 	statusCode int,
 	header http.Header,
@@ -72,14 +77,21 @@ func geminiProviderError(
 ) model.ProviderError {
 	var (
 		providerStatus int
+		codeText       string
 		statusText     string
 		details        parsedGeminiErrorDetails
 		message        string
 		retryAfter     = model.RetryAfterFromHeader(header)
 	)
 	if body != nil {
-		providerStatus = body.Code
+		providerStatus = providererrors.StatusCode(body.Code)
+		if providerStatus == 0 {
+			codeText = providererrors.CodeText(body.Code)
+		}
 		statusText = strings.TrimSpace(body.Status)
+		if providerStatus == 0 {
+			providerStatus = interactionsErrorHTTPStatus(codeText, statusText)
+		}
 		message = strings.TrimSpace(body.Message)
 		details = parseErrorDetails(body.Details, retryAfter)
 		retryAfter = details.retryAfter
@@ -87,17 +99,20 @@ func geminiProviderError(
 	if message == "" {
 		message = fallbackMessage
 	}
-	code := firstNonEmpty(details.reason, statusText)
+	code := firstNonEmpty(details.reason, codeText, statusText)
 	kind := providererrors.Classify(
 		statusCode,
 		providerStatus,
 		message,
 		details.reason,
+		codeText,
 		statusText,
 	)
 	effectiveStatus := providererrors.EffectiveStatusCode(statusCode, providerStatus)
 	if kind == model.ErrorKindBillingAccount &&
-		(effectiveStatus == http.StatusTooManyRequests || strings.EqualFold(statusText, "RESOURCE_EXHAUSTED")) &&
+		(effectiveStatus == http.StatusTooManyRequests ||
+			strings.EqualFold(statusText, "RESOURCE_EXHAUSTED") ||
+			strings.EqualFold(codeText, "too_many_requests")) &&
 		(details.shortWindowQuota || (details.hasRetryInfo && !details.longWindowQuota)) {
 		kind = model.ErrorKindRateLimit
 	}
@@ -106,7 +121,9 @@ func geminiProviderError(
 		kind = model.ErrorKindReplayRejected
 	}
 	userCode := providererrors.UserFacingCode(code, message)
-	if (effectiveStatus == http.StatusNotFound || strings.EqualFold(statusText, "NOT_FOUND")) &&
+	if (effectiveStatus == http.StatusNotFound ||
+		strings.EqualFold(statusText, "NOT_FOUND") ||
+		strings.EqualFold(codeText, "not_found")) &&
 		isGeminiModelNotFoundMessage(message) {
 		userCode = providererrors.ModelNotFoundCode
 	}
@@ -120,6 +137,30 @@ func geminiProviderError(
 		RetryAfter: retryAfter,
 		Retryable:  model.ShouldRetryFromHeader(header),
 	}
+}
+
+func interactionsErrorHTTPStatus(codes ...string) int {
+	for _, raw := range codes {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "invalid_request", "invalid_argument", "failed_precondition", "out_of_range":
+			return http.StatusBadRequest
+		case "unauthorized", "unauthenticated":
+			return http.StatusUnauthorized
+		case "forbidden", "permission_denied":
+			return http.StatusForbidden
+		case "not_found":
+			return http.StatusNotFound
+		case "too_many_requests", "resource_exhausted", "rate_limit_exceeded":
+			return http.StatusTooManyRequests
+		case "internal_error", "internal", "server_error":
+			return http.StatusInternalServerError
+		case "service_unavailable", "unavailable", "overloaded":
+			return http.StatusServiceUnavailable
+		case "deadline_exceeded", "timeout":
+			return http.StatusGatewayTimeout
+		}
+	}
+	return 0
 }
 
 func isGeminiModelNotFoundMessage(message string) bool {

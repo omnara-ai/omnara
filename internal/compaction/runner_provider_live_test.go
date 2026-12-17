@@ -12,7 +12,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	modelanthropicmessages "github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	modelgeminigeneratecontent "github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
+	modelgeminiinteractions "github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	modelopenaichatcompletions "github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	modelopenairesponses "github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/route"
@@ -82,7 +82,7 @@ func TestRunnerLiveAnthropicCompactionCreatesCheckpoint(t *testing.T) {
 func TestRunnerLiveGeminiCompactionCreatesCheckpoint(t *testing.T) {
 	adc, err := modeltest.ResolveLiveGeminiADC(context.Background())
 	require.NoError(t, err, "Google Application Default Credentials are required for live Gemini compaction test")
-	runLiveCompactionProvider(t, modelgeminigeneratecontent.Client{
+	runLiveCompactionProvider(t, modelgeminiinteractions.Client{
 		Auth:              adc.Auth(),
 		BaseURL:           adc.BaseURL,
 		EndpointPath:      adc.EndpointPath,
@@ -201,7 +201,7 @@ func (c *liveCompactionClient) WithoutManualThinking() (model.Client, error) {
 }
 
 func (c *liveCompactionClient) Respond(ctx context.Context, input model.Request) (model.Response, error) {
-	if c.Client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+	if c.Client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
 		modeltest.RequireSafetyIdentifier(c.t, input.ProviderRequest)
 	}
 	response, err := c.Client.Respond(ctx, input)

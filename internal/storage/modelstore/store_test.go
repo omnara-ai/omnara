@@ -307,52 +307,38 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 	}
 }
 
-func TestModelProviderGeminiGenerateContentDefaults(t *testing.T) {
-	require.NoError(t, validateModelProviderAPIFormat(modelprotocol.APIFormatGeminiGenerateContent))
-	require.Equal(t, "/models", DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent))
+func TestModelProviderGeminiInteractionsDefaults(t *testing.T) {
+	require.NoError(t, validateModelProviderAPIFormat(modelprotocol.APIFormatGeminiInteractions))
+	require.Equal(t, "/interactions", DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiInteractions))
 	require.Equal(
 		t,
 		ModelProviderAuthKindAPIKeyHeader,
-		DefaultModelProviderAuthKind(modelprotocol.APIFormatGeminiGenerateContent),
+		DefaultModelProviderAuthKind(modelprotocol.APIFormatGeminiInteractions),
 	)
 	require.JSONEq(
 		t,
 		`{"header_name":"x-goog-api-key"}`,
 		string(DefaultModelProviderAuthOptions(
-			modelprotocol.APIFormatGeminiGenerateContent,
+			modelprotocol.APIFormatGeminiInteractions,
 			ModelProviderAuthKindAPIKeyHeader,
 		)),
 	)
 	require.Error(
 		t,
-		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiGenerateContent, modelprotocol.APIVariantOpenRouter),
+		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariantOpenRouter),
 	)
 	require.Error(
 		t,
-		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiGenerateContent, modelprotocol.APIVariantBedrock),
+		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariantBedrock),
 	)
 	require.Equal(
 		t,
-		GeminiGenerateContentReasoningEfforts,
-		acceptedReasoningEfforts(modelprotocol.APIFormatGeminiGenerateContent, nil),
+		GeminiInteractionsReasoningEfforts,
+		acceptedReasoningEfforts(modelprotocol.APIFormatGeminiInteractions, nil),
 	)
 	require.NoError(
 		t,
-		validateModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent, "/models"),
-	)
-	require.NoError(
-		t,
-		validateModelProviderEndpointPath(
-			modelprotocol.APIFormatGeminiGenerateContent,
-			"/models/{model}:generateContent",
-		),
-	)
-	require.Error(
-		t,
-		validateModelProviderEndpointPath(
-			modelprotocol.APIFormatGeminiGenerateContent,
-			"/models/gemini-2.5-flash:generateContent",
-		),
+		validateModelProviderEndpointPath(modelprotocol.APIFormatGeminiInteractions, "/interactions"),
 	)
 }
 

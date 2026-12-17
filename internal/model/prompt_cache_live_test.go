@@ -16,7 +16,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/route"
@@ -123,7 +123,7 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 				if err != nil {
 					return nil, err
 				}
-				return geminigeneratecontent.Client{
+				return geminiinteractions.Client{
 					Auth:              adc.Auth(),
 					BaseURL:           adc.BaseURL,
 					EndpointPath:      adc.EndpointPath,
@@ -182,7 +182,7 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 func liveConversationPair(t *testing.T, client model.Client) (model.Response, model.Response) {
 	t.Helper()
 	ruleCount := 160
-	if client.APIFormat() == modelprotocol.APIFormatGeminiGenerateContent {
+	if client.APIFormat() == modelprotocol.APIFormatGeminiInteractions {
 		ruleCount = 400
 	}
 	bundle := modelcontext.Bundle{
@@ -204,7 +204,7 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	policy := model.RequestPolicy{MaxOutputTokens: 16}
-	if client.APIFormat() == modelprotocol.APIFormatGeminiGenerateContent {
+	if client.APIFormat() == modelprotocol.APIFormatGeminiInteractions {
 		policy.MaxOutputTokens = 256
 		policy.ReasoningEffort = "low"
 	}
@@ -213,7 +213,7 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 		Policy:  policy,
 	})
 	require.NoError(t, err, "prepare")
-	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+	if client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
 		modeltest.RequireSafetyIdentifier(t, prepared.Body)
 	}
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})

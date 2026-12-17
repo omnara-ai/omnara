@@ -1,11 +1,10 @@
-package geminigeneratecontent
+package geminiinteractions
 
 import (
 	"context"
 	"encoding/base64"
 	"fmt"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/omnara-ai/omnara/internal/log/logent"
@@ -16,8 +15,8 @@ import (
 )
 
 const (
-	geminiGenerateContentRequestBodyLimit = 20_000_000 - 1024
-	minAudioTokenEstimate                 = 256
+	geminiInteractionsRequestBodyLimit = 20_000_000 - 1024
+	minAudioTokenEstimate              = 256
 )
 
 func (c Client) prepareWithinRequestBodyLimit(
@@ -59,7 +58,7 @@ func (c Client) prepareWithinRequestBodyLimit(
 			return model.PreparedRequest{}, route.SetupError{
 				Kind: model.ErrorKindInvalidRequest,
 				Err: fmt.Errorf(
-					"gemini-generate-content request body exceeds the %d byte provider limit",
+					"gemini-interactions request body exceeds the %d byte provider limit",
 					limit,
 				),
 			}
@@ -118,7 +117,11 @@ func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Reso
 		item := occurrence.Media
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if !sendsImage(item) {
+			if occurrence.IsToolResult() {
+				if !sendsToolResultImage(item) {
+					continue
+				}
+			} else if !sendsUserImage(item) {
 				continue
 			}
 		case modelcontext.AttachmentKindDocument:
@@ -137,25 +140,18 @@ func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Reso
 	return rendered
 }
 
-func (c Client) supportsMultimodalFunctionResponse() bool {
-	return supportsMultimodalFunctionResponse(c.ProviderModelSlug)
-}
-
-func supportsMultimodalFunctionResponse(slug string) bool {
-	name := strings.ToLower(normalizedModelSlug(slug))
-	if name == "" {
+func sendsUserImage(media modelcontext.ResolvedMedia) bool {
+	switch media.MediaType {
+	case "image/png", "image/jpeg", "image/webp", "image/heic", "image/heif",
+		"image/gif", "image/bmp", "image/tiff":
 		return true
 	}
-	if strings.HasPrefix(name, "gemini-1.") || strings.Contains(name, "/gemini-1.") ||
-		strings.HasPrefix(name, "gemini-2.") || strings.Contains(name, "/gemini-2.") {
-		return false
-	}
-	return true
+	return false
 }
 
-func sendsImage(media modelcontext.ResolvedMedia) bool {
+func sendsToolResultImage(media modelcontext.ResolvedMedia) bool {
 	switch media.MediaType {
-	case "image/png", "image/jpeg", "image/webp", "image/heic", "image/heif":
+	case "image/png", "image/jpeg", "image/webp":
 		return true
 	}
 	return false
@@ -195,7 +191,7 @@ func (c Client) renderableMedia(
 		}
 		switch resolved.Kind {
 		case modelcontext.AttachmentKindImage:
-			if !sendsImage(resolved) {
+			if !sendsUserImage(resolved) {
 				continue
 			}
 		case modelcontext.AttachmentKindDocument:
@@ -217,54 +213,59 @@ func (c Client) renderableMedia(
 	return out
 }
 
-type inlineDataPart struct {
-	InlineData inlineBlob `json:"inlineData"`
+type textContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
-type inlineBlob struct {
-	MIMEType string `json:"mimeType"`
+type mediaContent struct {
+	Type     string `json:"type"`
+	MIMEType string `json:"mime_type"`
 	Data     string `json:"data"`
 }
 
-func geminiMediaPart(resolved modelcontext.ResolvedMedia) (any, bool) {
+func interactionMediaContent(resolved modelcontext.ResolvedMedia, isToolResult bool) (any, bool) {
 	if rendersAsText(resolved) {
 		text := string(resolved.Data)
 		if resolved.Filename != "" {
 			text = "File: " + strconv.Quote(resolved.Filename) + "\n\n" + text
 		}
-		return textPart{Text: text}, true
+		return textContent{Type: "text", Text: text}, true
 	}
 	switch resolved.Kind {
 	case modelcontext.AttachmentKindImage:
-		if !sendsImage(resolved) {
+		if isToolResult && !sendsToolResultImage(resolved) {
 			return nil, false
 		}
-		return inlineDataPart{
-			InlineData: inlineBlob{
-				MIMEType: resolved.MediaType,
-				Data:     base64.StdEncoding.EncodeToString(resolved.Data),
-			},
+		if !isToolResult && !sendsUserImage(resolved) {
+			return nil, false
+		}
+		return mediaContent{
+			Type:     "image",
+			MIMEType: resolved.MediaType,
+			Data:     base64.StdEncoding.EncodeToString(resolved.Data),
 		}, true
 	case modelcontext.AttachmentKindAudio:
+		if isToolResult {
+			return nil, false
+		}
 		mimeType := resolved.MediaType
 		if mimeType == "audio/mp4" {
 			mimeType = "audio/m4a"
 		}
-		return inlineDataPart{
-			InlineData: inlineBlob{
-				MIMEType: mimeType,
-				Data:     base64.StdEncoding.EncodeToString(resolved.Data),
-			},
+		return mediaContent{
+			Type:     "audio",
+			MIMEType: mimeType,
+			Data:     base64.StdEncoding.EncodeToString(resolved.Data),
 		}, true
 	case modelcontext.AttachmentKindDocument:
 		if resolved.MediaType != "application/pdf" {
 			return nil, false
 		}
-		return inlineDataPart{
-			InlineData: inlineBlob{
-				MIMEType: resolved.MediaType,
-				Data:     base64.StdEncoding.EncodeToString(resolved.Data),
-			},
+		return mediaContent{
+			Type:     "document",
+			MIMEType: resolved.MediaType,
+			Data:     base64.StdEncoding.EncodeToString(resolved.Data),
 		}, true
 	default:
 		return nil, false

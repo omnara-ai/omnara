@@ -64,7 +64,7 @@ func promptCacheCapabilityFor(route ProviderRoute) promptCacheCapability {
 		return promptCacheCapability{explicit: true, longRetention: true}
 	case modelprotocol.APIFormatOpenAIResponses:
 		return openAIPromptCacheCapability(route.BaseURL)
-	case modelprotocol.APIFormatGeminiGenerateContent:
+	case modelprotocol.APIFormatGeminiInteractions:
 		return promptCacheCapability{}
 	case modelprotocol.APIFormatOpenAIChatCompletions:
 		switch route.APIVariant {

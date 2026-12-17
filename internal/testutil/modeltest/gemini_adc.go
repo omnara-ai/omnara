@@ -182,14 +182,10 @@ func quotaProjectFromCredentialsJSON(raw []byte) string {
 func resolveLiveGeminiEndpoint(baseURL, endpointPath, projectID, location string) (string, string) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	endpointPath = strings.TrimSpace(endpointPath)
+	if endpointPath == "" {
+		endpointPath = "/interactions"
+	}
 	if baseURL != "" {
-		if endpointPath == "" {
-			if strings.Contains(strings.ToLower(baseURL), "aiplatform.googleapis.com") {
-				endpointPath = "/publishers/google/models"
-			} else {
-				endpointPath = "/models"
-			}
-		}
 		return baseURL, endpointPath
 	}
 	if projectID != "" {
@@ -206,19 +202,13 @@ func resolveLiveGeminiEndpoint(baseURL, endpointPath, projectID, location string
 			)
 		} else {
 			baseURL = fmt.Sprintf(
-				"https://%s-aiplatform.googleapis.com/v1/projects/%s/locations/%s",
+				"https://aiplatform.%s.rep.googleapis.com/v1/projects/%s/locations/%s",
 				escapedLocation,
 				escapedProject,
 				escapedLocation,
 			)
 		}
-		if endpointPath == "" {
-			endpointPath = "/publishers/google/models"
-		}
 		return baseURL, endpointPath
-	}
-	if endpointPath == "" {
-		endpointPath = "/models"
 	}
 	return "https://generativelanguage.googleapis.com/v1beta", endpointPath
 }

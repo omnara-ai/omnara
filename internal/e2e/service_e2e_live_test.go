@@ -478,7 +478,7 @@ func liveServiceProviders() []liveServiceProvider {
 			UseGoogleADC:        true,
 			ProviderConfig:      "gemini-prod",
 			ConfiguredModelName: modeltest.LiveGeminiProviderModelSlug,
-			APIFormat:           "gemini-generate-content",
+			APIFormat:           "gemini-interactions",
 			APIVariant:          "default",
 		},
 	}

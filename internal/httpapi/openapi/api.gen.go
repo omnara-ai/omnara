@@ -1669,7 +1669,7 @@ func (e MemoryStoreAccess) Valid() bool {
 // Defines values for ModelAPIFormat.
 const (
 	ModelAPIFormatAnthropicMessages     ModelAPIFormat = "anthropic-messages"
-	ModelAPIFormatGeminiGenerateContent ModelAPIFormat = "gemini-generate-content"
+	ModelAPIFormatGeminiInteractions    ModelAPIFormat = "gemini-interactions"
 	ModelAPIFormatOpenaiChatCompletions ModelAPIFormat = "openai-chat-completions"
 	ModelAPIFormatOpenaiResponses       ModelAPIFormat = "openai-responses"
 )
@@ -1679,7 +1679,7 @@ func (e ModelAPIFormat) Valid() bool {
 	switch e {
 	case ModelAPIFormatAnthropicMessages:
 		return true
-	case ModelAPIFormatGeminiGenerateContent:
+	case ModelAPIFormatGeminiInteractions:
 		return true
 	case ModelAPIFormatOpenaiChatCompletions:
 		return true

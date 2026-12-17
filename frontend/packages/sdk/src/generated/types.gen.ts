@@ -853,7 +853,7 @@ export type ProjectModelGrantId = string;
 /**
  * Wire protocol the model endpoint speaks.
  */
-export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages' | 'gemini-generate-content';
+export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages' | 'gemini-interactions';
 
 /**
  * How the credential is sent: as a bearer token, in the header named by auth_options.header_name, or signed with AWS SigV4.

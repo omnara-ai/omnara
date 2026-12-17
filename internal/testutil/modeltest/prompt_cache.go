@@ -33,10 +33,8 @@ func PreparePrefix(t testing.TB, client model.Client, bundle modelcontext.Bundle
 	withoutCacheControl(body)
 	messagesKey := "messages"
 	switch client.APIFormat() {
-	case modelprotocol.APIFormatOpenAIResponses:
+	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatGeminiInteractions:
 		messagesKey = "input"
-	case modelprotocol.APIFormatGeminiGenerateContent:
-		messagesKey = "contents"
 	case modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIFormatAnthropicMessages:
 	}
 	messages, _ := body[messagesKey].([]any)

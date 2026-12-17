@@ -1,4 +1,4 @@
-package geminigeneratecontent
+package geminiinteractions
 
 import (
 	"encoding/json"
@@ -35,7 +35,7 @@ func (c Client) RequestedProviderModelSlug() string {
 }
 
 func (c Client) APIFormat() modelprotocol.APIFormat {
-	return modelprotocol.APIFormatGeminiGenerateContent
+	return modelprotocol.APIFormatGeminiInteractions
 }
 
 func (c Client) ModelAPIVariant() modelprotocol.APIVariant {
@@ -55,7 +55,7 @@ type protocol struct {
 }
 
 func (p protocol) APIFormat() modelprotocol.APIFormat {
-	return modelprotocol.APIFormatGeminiGenerateContent
+	return modelprotocol.APIFormatGeminiInteractions
 }
 
 func (p protocol) ModelAPIVariant() modelprotocol.APIVariant {

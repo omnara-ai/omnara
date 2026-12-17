@@ -15,7 +15,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -103,7 +103,7 @@ func TestLiveGeminiReasoningEffort(t *testing.T) {
 	if err != nil {
 		t.Skipf("Google ADC is not configured: %v", err)
 	}
-	client := geminigeneratecontent.Client{
+	client := geminiinteractions.Client{
 		Auth:              adc.Auth(),
 		BaseURL:           adc.BaseURL,
 		EndpointPath:      adc.EndpointPath,
@@ -147,7 +147,7 @@ func liveReasoningRespond(
 		},
 	})
 	require.NoError(t, err, "prepare")
-	if client.APIFormat() != modelprotocol.APIFormatGeminiGenerateContent {
+	if client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
 		modeltest.RequireSafetyIdentifier(t, prepared.Body)
 	}
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})

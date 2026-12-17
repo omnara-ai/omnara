@@ -480,7 +480,7 @@ export const zModelApiFormat = z.enum([
     'openai-responses',
     'openai-chat-completions',
     'anthropic-messages',
-    'gemini-generate-content'
+    'gemini-interactions'
 ]);
 
 /**
