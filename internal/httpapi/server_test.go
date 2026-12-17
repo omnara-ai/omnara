@@ -1730,22 +1730,20 @@ func TestWriteModelOutputDeltaFrameSkipsCompletedContext(t *testing.T) {
 	)
 
 	rec := httptest.NewRecorder()
-	require.True(t, writeModelOutputDeltaFrame(rec, payload, map[string]struct{}{}),
-		"writeModelOutputDeltaFrame returned false for active context")
+	require.NoError(t, writeModelOutputDeltaFrame(rec, payload, map[string]struct{}{}))
 	body := rec.Body.String()
 	require.Contains(t, body, "event: model_output_delta", "active context delta was not written as SSE frame")
 	require.Contains(t, body, `"model_call_context_id":`, "active context delta was not written as SSE frame")
 
 	rec = httptest.NewRecorder()
-	require.True(t, writeModelOutputDeltaFrame(rec, payload,
-		map[string]struct{}{modelCallContextID: {}}), "writeModelOutputDeltaFrame returned false for completed context")
+	require.NoError(t, writeModelOutputDeltaFrame(rec, payload,
+		map[string]struct{}{modelCallContextID: {}}))
 	require.Equal(t, "", rec.Body.String(), "completed context delta should be suppressed")
 }
 
 func TestWriteModelOutputDeltaFrameDropsInvalidJSON(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.True(t, writeModelOutputDeltaFrame(rec, json.RawMessage(`{"seq":`), map[string]struct{}{}),
-		"writeModelOutputDeltaFrame returned false for dropped payload")
+	require.NoError(t, writeModelOutputDeltaFrame(rec, json.RawMessage(`{"seq":`), map[string]struct{}{}))
 	require.Equal(t, 0, rec.Body.Len(), "invalid stream delta was written as SSE: %q", rec.Body.String())
 }
 
@@ -1755,12 +1753,12 @@ func TestWriteToolCallUpdateFrameIncludesInteraction(t *testing.T) {
 		{ID: httpTestInteractionID, InteractionKind: "permission", State: "open"},
 	} {
 		rec := httptest.NewRecorder()
-		require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+		require.NoError(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 			AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: "awaiting_permission",
 			InteractionUpdate: interaction,
 		}, publicevents.AgentContext{
 			OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-		}), "writeToolCallUpdateFrame returned false")
+		}))
 		body := rec.Body.String()
 		require.True(t, strings.HasPrefix(body, "event: tool_call_update\ndata: "), "unexpected frame")
 		require.NotContains(t, body, "\nid:", "unexpected frame")
@@ -1799,12 +1797,12 @@ func TestWriteToolCallUpdateFrameIncludesReadyCustomCall(t *testing.T) {
 		{"completed", input, false},
 	} {
 		rec := httptest.NewRecorder()
-		require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+		require.NoError(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 			AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: tc.state,
 			Name: "lookup_customer", Input: tc.input,
 		}, publicevents.AgentContext{
 			OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-		}), "writeToolCallUpdateFrame returned false")
+		}))
 		var payload openapi.ToolCallUpdate
 		body := strings.TrimPrefix(rec.Body.String(), "event: tool_call_update\ndata: ")
 		require.NoError(t, json.Unmarshal([]byte(body), &payload))
@@ -1819,21 +1817,23 @@ func TestWriteToolCallUpdateFrameIncludesReadyCustomCall(t *testing.T) {
 	}
 }
 
-func TestWriteToolCallUpdateFrameSkipsUnknownState(t *testing.T) {
+func TestWriteToolCallUpdateFrameSkipsUnknownStateAndRejectsWrongAgent(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
-		ToolCallID: httpTestToolCallID,
-		State:      "unknown",
-	}, publicevents.AgentContext{
+	agent := publicevents.AgentContext{
 		OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-	}), "writeToolCallUpdateFrame returned false for unknown state")
-	require.Equal(t, 0, rec.Body.Len(), "unknown tool call state was written as SSE: %q", rec.Body.String())
+	}
+	update := notifications.ToolCallUpdatedCommitted{
+		AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: "unknown",
+	}
+	require.NoError(t, writeToolCallUpdateFrame(rec, update, agent))
+	update.AgentID, update.State = testHTTPID(12), "ready"
+	require.ErrorIs(t, writeToolCallUpdateFrame(rec, update, agent), errInvalidStreamEvent)
+	require.Empty(t, rec.Body.String())
 }
 
 func TestWriteSSEFrameEncodesMultilineData(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.True(t, writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird"),
-		"writeSSEFrame returned false")
+	require.NoError(t, writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird"))
 	want := "event: model_output_delta\n" +
 		"data: first\n" +
 		"data: event: injected\n" +
@@ -1853,7 +1853,7 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			require.False(t, writeSSEFrame(rec, tc.eventName, tc.id, `{}`), "writeSSEFrame returned true for an invalid field")
+			require.Error(t, writeSSEFrame(rec, tc.eventName, tc.id, `{}`))
 			require.Equal(t, 0, rec.Body.Len(), "invalid SSE field wrote partial frame %q", rec.Body.String())
 		})
 	}
@@ -1861,8 +1861,8 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 
 func TestWriteSSEJSONFrameDoesNotWriteInvalidJSONValue(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.False(t, writeSSEJSONFrame(rec, "error", "", make(chan int)),
-		"writeSSEJSONFrame returned true for an invalid JSON value")
+	var unsupported *json.UnsupportedTypeError
+	require.ErrorAs(t, writeSSEJSONFrame(rec, "error", "", make(chan int)), &unsupported)
 	require.Equal(t, 0, rec.Body.Len(), "invalid JSON value wrote a partial SSE frame %q", rec.Body.String())
 }
 

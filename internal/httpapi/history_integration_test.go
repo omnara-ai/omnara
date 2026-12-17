@@ -23,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -388,9 +389,15 @@ func checkGrowingHistory(t *testing.T, server *Server, project publicHTTPProject
 	check(backward.VisitListEventsResponse, "next_before_sequence", 3)
 
 	stream := httptest.NewRecorder()
+	buf, logger := newRequestEventCapture()
+	ctx, event := logpkg.Start(logpkg.WithLogger(ctx, logger), "http.request")
 	server.streamAgentEvents(stream, httptest.NewRequestWithContext(ctx, http.MethodGet, "/events/stream", nil),
 		owner, agent, 0, false)
+	event.Done(ctx)
 	require.Contains(t, stream.Body.String(), "id: 100\n")
 	require.NotContains(t, stream.Body.String(), "id: 101\n")
 	require.Contains(t, stream.Body.String(), "service_unavailable", "subsequent batches need bulk capacity")
+	record := decodeRequestEvent(t, buf)
+	require.Equal(t, "bulk", record["history.class"])
+	require.Contains(t, record, "history.delivery_ms", "the first batch was delivered before bulk admission failed")
 }
