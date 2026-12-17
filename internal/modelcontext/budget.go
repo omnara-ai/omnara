@@ -151,9 +151,6 @@ func replaceRequestMedia(request any, encodedMedia map[string][]int) int {
 		if items == nil {
 			items, _ = object["input"].([]any)
 		}
-		if items == nil {
-			items, _ = object["contents"].([]any)
-		}
 	}
 	tokens := 0
 	for _, item := range items {
@@ -161,37 +158,35 @@ func replaceRequestMedia(request any, encodedMedia map[string][]int) int {
 		if !ok {
 			continue
 		}
-		if parts, ok := object["parts"].([]any); ok {
-			tokens += replaceGeminiMediaParts(parts, encodedMedia)
-		} else if role, _ := object["role"].(string); role != "" {
+		if role, _ := object["role"].(string); role != "" {
 			tokens += replaceMediaContent(object["content"], encodedMedia)
 		} else if object["type"] == "function_call_output" {
 			tokens += replaceMediaContent(object["output"], encodedMedia)
+		} else if object["type"] == "user_input" {
+			tokens += replaceInteractionsMediaBlocks(object["content"], encodedMedia)
+		} else if object["type"] == "function_result" {
+			tokens += replaceInteractionsMediaBlocks(object["result"], encodedMedia)
 		}
 	}
 	return tokens
 }
 
-func replaceGeminiMediaParts(parts []any, encodedMedia map[string][]int) int {
+func replaceInteractionsMediaBlocks(content any, encodedMedia map[string][]int) int {
+	blocks, _ := content.([]any)
 	tokens := 0
-	for _, raw := range parts {
-		part, ok := raw.(map[string]any)
+	for _, raw := range blocks {
+		block, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		if inlineData, ok := part["inlineData"].(map[string]any); ok {
-			encoded, _ := inlineData["data"].(string)
+		switch block["type"] {
+		case "image", "audio", "document":
+			encoded, _ := block["data"].(string)
 			estimates := encodedMedia[encoded]
 			if len(estimates) > 0 {
-				inlineData["data"] = "<resolved-media>"
+				block["data"] = "<resolved-media>"
 				tokens += estimates[0]
 				encodedMedia[encoded] = estimates[1:]
-			}
-			continue
-		}
-		if fnResp, ok := part["functionResponse"].(map[string]any); ok {
-			if respParts, ok := fnResp["parts"].([]any); ok {
-				tokens += replaceGeminiMediaParts(respParts, encodedMedia)
 			}
 		}
 	}

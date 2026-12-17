@@ -86,9 +86,10 @@ func TestProviderBaselineCountsReplayedReasoningWithoutCountingCiphertext(t *tes
 			case modelprotocol.APIFormatAnthropicMessages:
 				message.ProviderReplay = json.RawMessage(`[{"type":"thinking","thinking":"thinking","signature":"` + opaque + `"},` +
 					`{"type":"text","text":"answer"}]`)
-			case modelprotocol.APIFormatGeminiGenerateContent:
-				message.ProviderReplay = json.RawMessage(`[{"thought":true,"text":"thinking","thoughtSignature":"` + opaque + `"},` +
-					`{"text":"answer"}]`)
+			case modelprotocol.APIFormatGeminiInteractions:
+				message.ProviderReplay = json.RawMessage(`[{"type":"thought","signature":"` + opaque + `",` +
+					`"summary":[{"type":"text","text":"thinking"}]},` +
+					`{"type":"model_output","content":[{"type":"text","text":"answer"}]}]`)
 			}
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleUser, Sequence: 4, Content: json.RawMessage(`[{"type":"text","text":"next"}]`),

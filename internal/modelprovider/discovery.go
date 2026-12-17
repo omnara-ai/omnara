@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -73,7 +73,7 @@ func discoverModels(
 	}
 	ctx, cancel := context.WithTimeout(ctx, discoveryRequestTimeout)
 	defer cancel()
-	if providerConfig.APIFormat == modelprotocol.APIFormatGeminiGenerateContent {
+	if providerConfig.APIFormat == modelprotocol.APIFormatGeminiInteractions {
 		return discoverGeminiModels(ctx, client, providerConfig.BaseURL, auth)
 	}
 	if providerConfig.APIVariant == modelprotocol.APIVariantOpenRouter {
@@ -230,7 +230,7 @@ func discoverGeminiModels(
 				value := *entry.Thinking
 				supportsReasoning = &value
 				if value {
-					reasoningEfforts = geminigeneratecontent.SupportedReasoningEfforts(slug)
+					reasoningEfforts = geminiinteractions.SupportedReasoningEfforts(slug)
 				}
 			}
 			models = append(models, DiscoveredModel{

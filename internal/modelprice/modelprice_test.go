@@ -239,10 +239,10 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "sonar-deep-research",
 		},
 		{
-			name: "gemini through the native generateContent endpoint",
+			name: "gemini through the native interactions endpoint",
 			input: Input{
 				BaseURL:     geminiNativeURL,
-				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-2.5-flash",
 				Usage:       tokens(1_000, 1_000),
 			},
@@ -253,7 +253,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			name: "gemini audio input priced at the audio rate",
 			input: Input{
 				BaseURL:     geminiNativeURL,
-				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-2.5-flash",
 				Usage:       tokens(1_000_000, 0),
 				Metadata: modelenvelope.ProviderMetadata{
@@ -267,7 +267,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			name: "gemini flex service tier priced at the flex rate",
 			input: Input{
 				BaseURL:     geminiNativeURL,
-				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-4-argon",
 				Usage:       tokens(1_000_000, 0),
 				Metadata: modelenvelope.ProviderMetadata{
@@ -281,7 +281,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			name: "gemini priority service tier priced at the priority rate",
 			input: Input{
 				BaseURL:     geminiNativeURL,
-				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-4-argon",
 				Usage:       tokens(1_000_000, 0),
 				Metadata: modelenvelope.ProviderMetadata{

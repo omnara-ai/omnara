@@ -7,7 +7,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 )
@@ -73,10 +73,10 @@ func adapterWireClients(config wireClientConfig) []struct {
 		},
 		{
 			"gemini",
-			"generationConfig.maxOutputTokens",
-			geminigeneratecontent.Client{
+			"generation_config.max_output_tokens",
+			geminiinteractions.Client{
 				ModelProviderConfigID: config.modelProviderConfigID,
-				EndpointPath:          "/models",
+				EndpointPath:          "/interactions",
 				ProviderModelSlug:     "test-model",
 				ModelCapabilities:     config.capabilities,
 				BaseURL:               baseURL,
@@ -92,8 +92,8 @@ func wireMaxOutputTokens(body json.RawMessage, field string) (int, bool, error) 
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return 0, false, err
 	}
-	if field == "generationConfig.maxOutputTokens" {
-		rawCfg, ok := wire["generationConfig"]
+	if field == "generation_config.max_output_tokens" {
+		rawCfg, ok := wire["generation_config"]
 		if !ok {
 			return 0, false, nil
 		}
@@ -101,7 +101,7 @@ func wireMaxOutputTokens(body json.RawMessage, field string) (int, bool, error) 
 		if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 			return 0, false, err
 		}
-		rawVal, ok := cfg["maxOutputTokens"]
+		rawVal, ok := cfg["max_output_tokens"]
 		if !ok {
 			return 0, false, nil
 		}

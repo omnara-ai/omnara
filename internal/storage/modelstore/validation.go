@@ -186,7 +186,7 @@ func validateModelProviderAPIFormat(apiFormat modelprotocol.APIFormat) error {
 	case modelprotocol.APIFormatOpenAIResponses,
 		modelprotocol.APIFormatOpenAIChatCompletions,
 		modelprotocol.APIFormatAnthropicMessages,
-		modelprotocol.APIFormatGeminiGenerateContent:
+		modelprotocol.APIFormatGeminiInteractions:
 		return nil
 	default:
 		return fmt.Errorf("unsupported api_format %q", apiFormat)
@@ -201,8 +201,8 @@ func DefaultModelProviderEndpointPath(apiFormat modelprotocol.APIFormat) string 
 		return "/chat/completions"
 	case modelprotocol.APIFormatAnthropicMessages:
 		return "/messages"
-	case modelprotocol.APIFormatGeminiGenerateContent:
-		return "/models"
+	case modelprotocol.APIFormatGeminiInteractions:
+		return "/interactions"
 	default:
 		return ""
 	}
@@ -212,7 +212,7 @@ func DefaultModelProviderAuthKind(apiFormat modelprotocol.APIFormat) string {
 	switch apiFormat {
 	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 		return ModelProviderAuthKindBearerToken
-	case modelprotocol.APIFormatAnthropicMessages, modelprotocol.APIFormatGeminiGenerateContent:
+	case modelprotocol.APIFormatAnthropicMessages, modelprotocol.APIFormatGeminiInteractions:
 		return ModelProviderAuthKindAPIKeyHeader
 	default:
 		return ""
@@ -229,7 +229,7 @@ func DefaultModelProviderAuthOptions(apiFormat modelprotocol.APIFormat, authKind
 		switch apiFormat {
 		case modelprotocol.APIFormatAnthropicMessages:
 			return json.RawMessage(`{"header_name":"x-api-key"}`)
-		case modelprotocol.APIFormatGeminiGenerateContent:
+		case modelprotocol.APIFormatGeminiInteractions:
 			return json.RawMessage(`{"header_name":"x-goog-api-key"}`)
 		case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 		}
@@ -304,7 +304,7 @@ func normalizeModelProviderAuthOptions(
 	return authOptions
 }
 
-func validateModelProviderEndpointPath(apiFormat modelprotocol.APIFormat, endpointPath string) error {
+func validateModelProviderEndpointPath(_ modelprotocol.APIFormat, endpointPath string) error {
 	if endpointPath == "" {
 		return fmt.Errorf("endpoint_path is required: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
@@ -313,15 +313,6 @@ func validateModelProviderEndpointPath(apiFormat modelprotocol.APIFormat, endpoi
 	}
 	if strings.ContainsAny(endpointPath, "?#") {
 		return fmt.Errorf("endpoint_path cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
-	}
-	if apiFormat == modelprotocol.APIFormatGeminiGenerateContent &&
-		(strings.Contains(endpointPath, ":generateContent") ||
-			strings.Contains(endpointPath, ":streamGenerateContent")) &&
-		!strings.Contains(endpointPath, "{model}") {
-		return fmt.Errorf(
-			"gemini-generate-content endpoint_path with :generateContent or :streamGenerateContent must include {model}: %w",
-			storeerr.ErrInvalidModelProviderConfig,
-		)
 	}
 	return nil
 }
@@ -704,7 +695,7 @@ func validateModelProviderAPIVariant(
 		}
 		return fmt.Errorf("api_variant %q requires api_format %q", value, modelprotocol.APIFormatOpenAIChatCompletions)
 	case modelprotocol.APIVariantBedrock:
-		if apiFormat == modelprotocol.APIFormatGeminiGenerateContent {
+		if apiFormat == modelprotocol.APIFormatGeminiInteractions {
 			return fmt.Errorf("api_variant %q does not support api_format %q", value, apiFormat)
 		}
 		return nil
@@ -904,13 +895,13 @@ func validateEffectiveModelOptions(apiFormat modelprotocol.APIFormat, input conf
 			}
 		}
 	}
-	if apiFormat == modelprotocol.APIFormatGeminiGenerateContent {
+	if apiFormat == modelprotocol.APIFormatGeminiInteractions {
 		for _, effort := range append([]string{input.DefaultReasoningEffort}, input.SupportedReasoningEfforts...) {
-			if effort != "" && !slices.Contains(GeminiGenerateContentReasoningEfforts, effort) {
+			if effort != "" && !slices.Contains(GeminiInteractionsReasoningEfforts, effort) {
 				return fmt.Errorf(
-					"gemini-generate-content reasoning effort %q must be one of %s: %w",
+					"gemini-interactions reasoning effort %q must be one of %s: %w",
 					effort,
-					strings.Join(GeminiGenerateContentReasoningEfforts, ", "),
+					strings.Join(GeminiInteractionsReasoningEfforts, ", "),
 					storeerr.ErrInvalidModelProviderConfig,
 				)
 			}
@@ -921,11 +912,11 @@ func validateEffectiveModelOptions(apiFormat modelprotocol.APIFormat, input conf
 
 var AnthropicMessagesReasoningEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
-var GeminiGenerateContentReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+var GeminiInteractionsReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // acceptedReasoningEfforts returns the efforts an agent config may set for a
 // model listing supported. An empty list accepts any effort the API format
-// allows, so anthropic-messages and gemini-generate-content still narrow it; nil means any value.
+// allows, so anthropic-messages and gemini-interactions still narrow it; nil means any value.
 func acceptedReasoningEfforts(apiFormat modelprotocol.APIFormat, supported []string) []string {
 	if len(supported) > 0 {
 		return append([]string(nil), supported...)
@@ -933,8 +924,8 @@ func acceptedReasoningEfforts(apiFormat modelprotocol.APIFormat, supported []str
 	switch apiFormat {
 	case modelprotocol.APIFormatAnthropicMessages:
 		return append([]string(nil), AnthropicMessagesReasoningEfforts...)
-	case modelprotocol.APIFormatGeminiGenerateContent:
-		return append([]string(nil), GeminiGenerateContentReasoningEfforts...)
+	case modelprotocol.APIFormatGeminiInteractions:
+		return append([]string(nil), GeminiInteractionsReasoningEfforts...)
 	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 	}
 	return nil

@@ -11710,12 +11710,12 @@ components:
       description: >-
         Wire protocol the model endpoint speaks.
       type: string
-      enum: [openai-responses, openai-chat-completions, anthropic-messages, gemini-generate-content]
+      enum: [openai-responses, openai-chat-completions, anthropic-messages, gemini-interactions]
       x-enum-varnames:
         - ModelAPIFormatOpenaiResponses
         - ModelAPIFormatOpenaiChatCompletions
         - ModelAPIFormatAnthropicMessages
-        - ModelAPIFormatGeminiGenerateContent
+        - ModelAPIFormatGeminiInteractions
     ModelProviderAuthKind:
       description: >-
         How the credential is sent: as a bearer token, in the header named by

@@ -47,7 +47,7 @@ func TestPreparedOutputAllowanceUsesAdapterWireFields(t *testing.T) {
 				if !known {
 					for _, field := range []string{
 						"max_tokens", "max_output_tokens", "max_completion_tokens",
-						"generationConfig.maxOutputTokens",
+						"generation_config.max_output_tokens",
 					} {
 						_, found, err := wireMaxOutputTokens(prepared.Body, field)
 						require.NoError(t, err)
@@ -117,20 +117,18 @@ func TestAdaptersProjectOutputLimitNoticeAfterPartialAssistant(t *testing.T) {
 				require.NoError(t, json.Unmarshal(prepared.Body, &wire))
 				field := "messages"
 				switch tc.name {
-				case "responses":
+				case "responses", "gemini":
 					field = "input"
-				case "gemini":
-					field = "contents"
 				}
 				var messages []struct {
 					Role    string          `json:"role"`
+					Type    string          `json:"type"`
 					Content json.RawMessage `json:"content"`
-					Parts   json.RawMessage `json:"parts"`
 				}
 				require.NoError(t, json.Unmarshal(wire[field], &messages))
 				assistantCount := 0
 				for _, message := range messages {
-					if message.Role == "assistant" || message.Role == "model" {
+					if message.Role == "assistant" || message.Type == "model_output" {
 						assistantCount++
 					}
 				}
@@ -140,9 +138,12 @@ func TestAdaptersProjectOutputLimitNoticeAfterPartialAssistant(t *testing.T) {
 				}
 				require.Equal(t, wantAssistant, assistantCount, "assistant messages")
 				last := messages[len(messages)-1]
-				require.Equal(t, "user", last.Role, "last message=%+v", last)
-				lastBody := string(last.Content) + string(last.Parts)
-				require.Contains(t, lastBody, "Automatic Omnara harness notice", "last message=%+v", last)
+				if tc.name == "gemini" {
+					require.Equal(t, "user_input", last.Type, "last message=%+v", last)
+				} else {
+					require.Equal(t, "user", last.Role, "last message=%+v", last)
+				}
+				require.Contains(t, string(last.Content), "Automatic Omnara harness notice", "last message=%+v", last)
 				if strings.Contains(partial, "partial answer") &&
 					!strings.Contains(string(prepared.Body), "partial answer") {
 					t.Fatal("partial answer lost")

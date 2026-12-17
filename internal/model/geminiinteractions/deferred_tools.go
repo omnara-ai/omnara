@@ -1,4 +1,4 @@
-package geminigeneratecontent
+package geminiinteractions
 
 import (
 	"bytes"
@@ -12,25 +12,26 @@ import (
 const callDeferredToolDescription = "Call a tool that tool_search loaded. Use only tool names returned by " +
 	"tool_search and follow that tool's input_schema exactly."
 
+const malformedDeferredToolCallError = "The call_deferred_tool invocation had missing or invalid arguments and was not executed. " +
+	"Retry with tool_name and a JSON object for arguments."
+
 type deferredToolCall struct {
 	ToolName  string          `json:"tool_name"`
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-func callDeferredToolDeclaration() functionDeclaration {
-	return functionDeclaration{
+func callDeferredToolDefinition() interactionTool {
+	return interactionTool{
+		Type:        "function",
 		Name:        toolcatalog.ToolNameCallDeferredTool,
 		Description: callDeferredToolDescription,
-		ParametersJSONSchema: json.RawMessage(`{"type":"object","properties":{` +
+		Parameters: json.RawMessage(`{"type":"object","properties":{` +
 			`"tool_name":{"type":"string","description":"Exact name of a tool returned by tool_search."},` +
 			`"arguments":{"type":"object","additionalProperties":true,` +
 			`"description":"Arguments matching the tool's input_schema."}},` +
 			`"required":["tool_name","arguments"],"additionalProperties":false}`),
 	}
 }
-
-const malformedDeferredToolCallError = "The call_deferred_tool invocation had missing or invalid arguments and was not executed. " +
-	"Retry with tool_name and a JSON object for arguments."
 
 func unwrapDeferredToolCall(name string, arguments json.RawMessage) (string, json.RawMessage, bool) {
 	if name != toolcatalog.ToolNameCallDeferredTool {
@@ -72,10 +73,7 @@ func deferredToolNames(specs []modelcontext.ToolSpec) map[string]bool {
 	return names
 }
 
-func toolSearchResponseObject(
-	specs []modelcontext.ToolSpec,
-	search modelcontext.ToolSearchResult,
-) map[string]any {
+func toolSearchResultText(specs []modelcontext.ToolSpec, search modelcontext.ToolSearchResult) string {
 	toolNames := search.ToolNames
 	if toolNames == nil {
 		toolNames = []string{}
@@ -87,7 +85,7 @@ func toolSearchResponseObject(
 		"tools":                modelcontext.DeferredToolSearchDefinitions(specs, search),
 	})
 	if err != nil {
-		return map[string]any{"error": err.Error()}
+		return err.Error()
 	}
-	return map[string]any{"output": string(encoded)}
+	return string(encoded)
 }
