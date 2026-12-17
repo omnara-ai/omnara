@@ -10,13 +10,13 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act } from 'react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import {
   AgentReferenceLink,
   FetchedAgentReferenceLink,
 } from '@/components/agents/AgentReferenceLinks'
-import { type AgentViewMode, writeAgentViewMode } from '@/lib/agent-view-mode'
+import type { AgentViewMode } from '@/lib/agent-view-mode'
 import { fakeApi } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
@@ -53,15 +53,7 @@ const childAgent: Agent = {
 
 const dom = setupTestRoot()
 
-beforeEach(() => {
-  window.localStorage.clear()
-})
-
-afterEach(() => {
-  window.localStorage.clear()
-})
-
-function renderLinks(view?: AgentViewMode) {
+function renderLinks(view: AgentViewMode) {
   const api = fakeApi([
     {
       method: 'GET',
@@ -143,18 +135,3 @@ it.each(['events', 'chat', 'traces'] as const)(
     )
   },
 )
-
-it('links to the canonical bare agent route when no explicit view is passed', async () => {
-  writeAgentViewMode('traces')
-  renderLinks()
-
-  await waitForUI(() => {
-    expect(dom.container.querySelector('[data-case="parent-loaded"]')?.textContent).toContain(
-      'Coordinator',
-    )
-  })
-
-  expect(hrefFor('subagent')).toBe(`/projects/${projectId}/agents/${childId}`)
-  expect(hrefFor('parent-loaded')).toBe(`/projects/${projectId}/agents/${parentId}`)
-  expect(hrefFor('parent-pending')).toBe(`/projects/${projectId}/agents/${pendingParentId}`)
-})

@@ -42,12 +42,12 @@ export function AgentReferenceLink({
 }: {
   agent: Agent
   name: string
-  view?: AgentViewMode
+  view: AgentViewMode
 }) {
   return (
     <Link
       ref={registerViewOnlyControl}
-      to={view ? agentViewPaths[view] : '/projects/$projectId/agents/$agentId'}
+      to={agentViewPaths[view]}
       params={{ projectId: agent.project_id, agentId: agent.id }}
       className={referenceLinkClass}
     >
@@ -70,14 +70,14 @@ export function FetchedAgentReferenceLink({
   orgId: string
   projectId: string
   agentId: string
-  view?: AgentViewMode
+  view: AgentViewMode
 }) {
   const { data } = useAgentQuery(orgId, projectId, agentId)
   if (!data) {
     return (
       <Link
         ref={registerViewOnlyControl}
-        to={view ? agentViewPaths[view] : '/projects/$projectId/agents/$agentId'}
+        to={agentViewPaths[view]}
         params={{ projectId, agentId }}
         className="truncate font-mono text-xs hover:underline"
       >

@@ -96,7 +96,7 @@ export async function exerciseIntegrationConversations(
   await expect(agentLinks).toHaveCount(2)
   await expect(agentLinks.first()).toHaveAttribute(
     'href',
-    `/projects/${integration.project_id}/agents/${agent.id}`,
+    `/projects/${integration.project_id}/agents/${agent.id}/events`,
   )
   await auditConversationLayout(page, integration.integration_kind, 'connected')
   await stopConversation(page, integration, first, apiProjectPath)

@@ -1,4 +1,5 @@
 import { redirect } from '@tanstack/react-router'
+import { useSyncExternalStore } from 'react'
 
 import { readLocal, writeLocal } from '@/lib/storage'
 
@@ -16,6 +17,31 @@ export const agentViewPaths = {
 
 export type AgentViewPath = (typeof agentViewPaths)[AgentViewMode]
 
+const listeners = new Set<() => void>()
+
+function notifyListeners(): void {
+  for (const listener of listeners) listener()
+}
+
+function handleStorage(event: StorageEvent): void {
+  if (event.key === null || event.key === AGENT_VIEW_MODE_STORAGE_KEY) {
+    notifyListeners()
+  }
+}
+
+function subscribe(listener: () => void): () => void {
+  if (listeners.size === 0) {
+    window.addEventListener('storage', handleStorage)
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0) {
+      window.removeEventListener('storage', handleStorage)
+    }
+  }
+}
+
 export function isAgentViewMode(value: string | null): value is AgentViewMode {
   return value === 'events' || value === 'chat' || value === 'traces'
 }
@@ -27,10 +53,17 @@ export function readAgentViewMode(): AgentViewMode {
 
 export function writeAgentViewMode(mode: AgentViewMode): void {
   writeLocal(AGENT_VIEW_MODE_STORAGE_KEY, mode)
+  notifyListeners()
 }
 
 export function preferredAgentViewPath(): AgentViewPath {
   return agentViewPaths[readAgentViewMode()]
+}
+
+export function usePreferredAgentViewPath(): AgentViewPath {
+  return agentViewPaths[
+    useSyncExternalStore(subscribe, readAgentViewMode, () => defaultAgentViewMode)
+  ]
 }
 
 export function redirectToPreferredAgentView({

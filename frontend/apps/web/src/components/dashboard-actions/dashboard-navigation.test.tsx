@@ -7,12 +7,15 @@ import {
   createRoute,
   createRouter,
   Link,
+  Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, type ReactNode } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 
 import { MessageLink } from '@/components/agents/MessageLink'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
+import { redirectToPreferredAgentView, writeAgentViewMode } from '@/lib/agent-view-mode'
 import { type PageRouter, registerViewOnlyControl } from '@/lib/dashboard-page'
 import { setupTestRoot } from '@/test/react-act'
 
@@ -297,3 +300,82 @@ it('highlights only after the cursor arrives and the request is still active', a
   await expect(cancelled).resolves.toMatchObject({ outcome: 'failed' })
   expect(point).toHaveBeenCalledOnce()
 })
+
+it.each(['events', 'chat', 'traces'] as const)(
+  'verifies dashboard clicks on preferred agent links directly at the saved %s leaf tab',
+  async (mode) => {
+    window.localStorage.clear()
+    onTestFinished(() => {
+      window.localStorage.clear()
+    })
+    writeAgentViewMode(mode)
+    giveElementsALayout()
+
+    const root = createRootRoute({ component: Outlet })
+    const home = createRoute({
+      getParentRoute: () => root,
+      path: '/',
+      component: () => (
+        <main>
+          <PreferredAgentLink projectId="proj_1" agentId="agt_1">
+            Coordinator
+          </PreferredAgentLink>
+        </main>
+      ),
+    })
+    const agentRoute = createRoute({
+      getParentRoute: () => root,
+      path: '/projects/$projectId/agents/$agentId',
+      component: () => (
+        <main>
+          <h1>Coordinator</h1>
+          <Outlet />
+        </main>
+      ),
+    })
+    const agentIndexRoute = createRoute({
+      getParentRoute: () => agentRoute,
+      path: '/',
+      beforeLoad: redirectToPreferredAgentView,
+    })
+    const agentEventsRoute = createRoute({
+      getParentRoute: () => agentRoute,
+      path: '/events',
+      component: () => <button type="button">Event log tab</button>,
+    })
+    const agentChatRoute = createRoute({
+      getParentRoute: () => agentRoute,
+      path: '/chat',
+      component: () => <button type="button">Chat tab</button>,
+    })
+    const agentTracesRoute = createRoute({
+      getParentRoute: () => agentRoute,
+      path: '/traces',
+      component: () => <button type="button">Traces tab</button>,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([
+        home,
+        agentRoute.addChildren([
+          agentIndexRoute,
+          agentEventsRoute,
+          agentChatRoute,
+          agentTracesRoute,
+        ]),
+      ]),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+
+    await act(async () => {
+      dom.root.render(<RouterProvider router={router} />)
+      await router.load()
+    })
+
+    const { call, outline } = pageActions(() => router.history.location.href, router)
+    const report = await call(clickTool, targetLine(outline, 'Coordinator'))
+    expect(report?.outcome).toBe('succeeded')
+    expect(router.history.location.pathname).toBe(`/projects/proj_1/agents/agt_1/${mode}`)
+    expect(resultText(report)).toContain('What the user sees now:')
+    expect(resultText(report)).not.toContain('The outcome is unverified.')
+  },
+)

@@ -152,7 +152,7 @@ it('keeps earlier conversations while retrying the next cursor, with links and a
   })
   const links = [...container.querySelectorAll('a')]
   expect(links.find((a) => a.textContent === 'Support agent')?.getAttribute('href')).toBe(
-    `/projects/${projectId}/agents/${subscription.agent_id}`,
+    `/projects/${projectId}/agents/${subscription.agent_id}/events`,
   )
   expect(links.find((a) => a.textContent === named.conversation_name)?.getAttribute('href')).toBe(
     'https://slack.com/app_redirect?channel=C123&team=T123',
