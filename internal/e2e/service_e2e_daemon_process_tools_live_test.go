@@ -32,6 +32,10 @@ func TestServiceE2ELiveAnthropicDockerDaemonProcessTools(t *testing.T) {
 	runLiveServiceProviderJourney(t, "anthropic-prod", "daemon-tools", 8*time.Minute, runLiveDockerDaemonProcessTools)
 }
 
+func TestServiceE2ELiveGeminiDockerDaemonProcessTools(t *testing.T) {
+	runLiveServiceProviderJourney(t, "gemini-prod", "daemon-tools", 8*time.Minute, runLiveDockerDaemonProcessTools)
+}
+
 func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liveServiceJourneyOptions) {
 	t.Helper()
 	env := newServiceE2EEnvironment(t, ctx, opts.Seed)
@@ -49,6 +53,7 @@ func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liv
 			}: opts.ModelOptions,
 		},
 		processToolNames...)
+	env.applyLiveGeminiADC(t, ctx, project, opts.GeminiADC)
 	nonce := strings.ToUpper(strings.ReplaceAll(opts.Seed+"-"+env.seed, "-", "_"))
 	machine := project.bootstrapDockerMachine(t, ctx, opts.Seed+"-byo-machine")
 	project.updateAgentProfileConfigWithMachine(t, ctx, opts.Seed+"-machine", opts.ProviderConfig,

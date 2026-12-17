@@ -50,17 +50,20 @@ func TestServiceE2ELiveAnthropicAttachments(t *testing.T) {
 	runLiveServiceAttachments(t, "anthropic-prod", "", false)
 }
 
+func TestServiceE2ELiveGeminiAttachments(t *testing.T) {
+	runLiveServiceAttachments(t, "gemini-prod", "", true)
+}
+
 // Sends one input carrying an image, a PDF, and an audio file. Every provider
 // must read the image and the PDF. Only a model that accepts audio must hear the
 // audio; the others receive it as an artifact reference and must still answer.
 func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, hearsAudio bool) {
 	t.Helper()
 	provider := requireLiveServiceProvider(t, providerConfig)
-	provider.requireAPIKey(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
-	opts := provider.journeyOptions("attachments")
+	opts := provider.resolveJourneyOptions(t, ctx, "attachments")
 	opts.ModelOptions.InputModalities = []string{"text", "image", "file"}
 	if modelSlug != "" {
 		opts.ConfiguredModelName = modelSlug
@@ -85,6 +88,7 @@ func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, h
 			}: opts.ModelOptions,
 		},
 	)
+	env.applyLiveGeminiADC(t, ctx, project, opts.GeminiADC)
 	agentID := project.createAgent(t, ctx)
 	prompt := strings.Join([]string{
 		"Three files are attached: an image, a PDF, and an audio recording. Do not call any tool.",

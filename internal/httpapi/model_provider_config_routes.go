@@ -1403,6 +1403,13 @@ func applyModelProviderPreset(
 		*endpointPath = modelstore.DefaultModelProviderEndpointPath(*apiFormat)
 		*authKind = modelstore.DefaultModelProviderAuthKind(*apiFormat)
 		*authOptions = modelstore.DefaultModelProviderAuthOptions(*apiFormat, *authKind)
+	case "gemini":
+		*apiFormat = modelprotocol.APIFormatGeminiInteractions
+		*apiVariant = modelprotocol.APIVariantDefault
+		*baseURL = "https://generativelanguage.googleapis.com/v1beta"
+		*endpointPath = modelstore.DefaultModelProviderEndpointPath(*apiFormat)
+		*authKind = modelstore.DefaultModelProviderAuthKind(*apiFormat)
+		*authOptions = modelstore.DefaultModelProviderAuthOptions(*apiFormat, *authKind)
 	case "openlake":
 		*apiFormat = modelprotocol.APIFormatOpenAIChatCompletions
 		*apiVariant = modelprotocol.APIVariantDefault

@@ -58,6 +58,22 @@ var callTraceStreams = map[string][3]string{
 				`"usage":{"output_tokens":5}}`) +
 			sseFrame("message_stop", `{"type":"message_stop"}`),
 	},
+	"gemini": {
+		sseFrame(
+			"interaction.created",
+			`{"event_type":"interaction.created","interaction":`+
+				`{"id":"int_1","model":"test-model","status":"in_progress"}}`,
+		),
+		sseFrame("step.start", `{"event_type":"step.start","index":0,"step":{"type":"model_output"}}`) +
+			sseFrame("step.delta", `{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"Hello"}}`),
+		sseFrame("step.stop", `{"event_type":"step.stop","index":0}`) +
+			sseFrame(
+				"interaction.completed",
+				`{"event_type":"interaction.completed","interaction":{"id":"int_1","model":"test-model",`+
+					`"status":"completed","usage":{"total_input_tokens":100,"total_cached_tokens":40,`+
+					`"total_output_tokens":5,"total_tokens":105}}}`,
+			),
+	},
 }
 
 var callTraceToolStreams = map[string][3]string{
@@ -90,6 +106,29 @@ var callTraceToolStreams = map[string][3]string{
 			sseFrame("content_block_stop", `{"type":"content_block_stop","index":0}`) +
 			sseFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`) +
 			sseFrame("message_stop", `{"type":"message_stop"}`),
+	},
+	"gemini": {
+		sseFrame(
+			"interaction.created",
+			`{"event_type":"interaction.created","interaction":`+
+				`{"id":"int_1","model":"test-model","status":"in_progress"}}`,
+		),
+		sseFrame(
+			"step.start",
+			`{"event_type":"step.start","index":0,"step":`+
+				`{"type":"function_call","id":"call_1","name":"lookup","arguments":{}}}`,
+		) +
+			sseFrame(
+				"step.delta",
+				`{"event_type":"step.delta","index":0,"delta":`+
+					`{"type":"arguments_delta","arguments":"{\"q\":1}"}}`,
+			),
+		sseFrame("step.stop", `{"event_type":"step.stop","index":0}`) +
+			sseFrame(
+				"interaction.completed",
+				`{"event_type":"interaction.completed","interaction":`+
+					`{"id":"int_1","model":"test-model","status":"requires_action"}}`,
+			),
 	},
 }
 
@@ -331,8 +370,9 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 		"chat":      {`,"prompt_tokens_details":{"cached_tokens":40}`, `,"prompt_tokens_details":{"cached_tokens":0}`},
 		"responses": {`,"input_tokens_details":{"cached_tokens":40}`, `,"input_tokens_details":{"cached_tokens":0}`},
 		"anthropic": {`"input_tokens":60,"cache_read_input_tokens":40`, `"input_tokens":100,"cache_read_input_tokens":0`},
+		"gemini":    {`,"total_cached_tokens":40`, `,"total_cached_tokens":0`},
 	}
-	omitted := map[string]string{"chat": "", "responses": "", "anthropic": `"input_tokens":100`}
+	omitted := map[string]string{"chat": "", "responses": "", "anthropic": `"input_tokens":100`, "gemini": ""}
 	for name, usage := range reported {
 		for _, tc := range []struct {
 			name, usage   string

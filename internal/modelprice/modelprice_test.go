@@ -20,14 +20,15 @@ import (
 )
 
 const (
-	openAIURL    = "https://api.openai.com/v1"
-	anthropicURL = "https://api.anthropic.com/v1"
-	mantleURL    = "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1"
-	runtimeURL   = "https://bedrock-runtime.us-east-1.amazonaws.com"
-	geminiURL    = "https://generativelanguage.googleapis.com/v1beta/openai"
-	groqURL      = "https://api.groq.com/openai/v1"
-	mistralURL   = "https://api.mistral.ai/v1"
-	openRouter   = "https://openrouter.ai/api/v1"
+	openAIURL       = "https://api.openai.com/v1"
+	anthropicURL    = "https://api.anthropic.com/v1"
+	mantleURL       = "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1"
+	runtimeURL      = "https://bedrock-runtime.us-east-1.amazonaws.com"
+	geminiURL       = "https://generativelanguage.googleapis.com/v1beta/openai"
+	geminiNativeURL = "https://generativelanguage.googleapis.com/v1beta"
+	groqURL         = "https://api.groq.com/openai/v1"
+	mistralURL      = "https://api.mistral.ai/v1"
+	openRouter      = "https://openrouter.ai/api/v1"
 )
 
 var callTime = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -236,6 +237,108 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				}},
 			cost:  "0.006",
 			model: "sonar-deep-research",
+		},
+		{
+			name: "gemini through the native interactions endpoint",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage:       tokens(1_000, 1_000),
+			},
+			cost:  "0.0028",
+			model: "gemini-2.5-flash",
+		},
+		{
+			name: "gemini audio input priced at the audio rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage:       tokens(1_000_000, 0),
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500_000},
+				},
+			},
+			cost:  "0.65",
+			model: "gemini-2.5-flash",
+		},
+		{
+			name: "gemini cached audio bounded when the cache breakdown is omitted",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500},
+				},
+			},
+			cost:       "0.000245",
+			model:      "gemini-2.5-flash",
+			assumption: "cache_audio_split_missing_priced_as_uncached",
+		},
+		{
+			name: "gemini explicit zero cached audio bounded by the cache overlap",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500, CachedAudioTokens: new(0)},
+				},
+			},
+			cost:  "0.000245",
+			model: "gemini-2.5-flash",
+		},
+		{
+			name: "gemini reported cached audio priced at the cached audio rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500, CachedAudioTokens: new(400)},
+				},
+			},
+			cost:  "0.000182",
+			model: "gemini-2.5-flash",
+		},
+		{
+			name: "gemini flex service tier priced at the flex rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-4-argon",
+				Usage:       tokens(1_000_000, 0),
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{ServiceTier: "flex"},
+				},
+			},
+			cost:  "1",
+			model: "gemini-4-argon",
+		},
+		{
+			name: "gemini priority service tier priced at the priority rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-4-argon",
+				Usage:       tokens(1_000_000, 0),
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{ServiceTier: "priority"},
+				},
+			},
+			cost:  "3.6",
+			model: "gemini-4-argon",
 		},
 		{
 			name: "audio input at the audio price",

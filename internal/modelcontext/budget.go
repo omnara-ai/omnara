@@ -162,6 +162,32 @@ func replaceRequestMedia(request any, encodedMedia map[string][]int) int {
 			tokens += replaceMediaContent(object["content"], encodedMedia)
 		} else if object["type"] == "function_call_output" {
 			tokens += replaceMediaContent(object["output"], encodedMedia)
+		} else if object["type"] == "user_input" {
+			tokens += replaceInteractionsMediaBlocks(object["content"], encodedMedia)
+		} else if object["type"] == "function_result" {
+			tokens += replaceInteractionsMediaBlocks(object["result"], encodedMedia)
+		}
+	}
+	return tokens
+}
+
+func replaceInteractionsMediaBlocks(content any, encodedMedia map[string][]int) int {
+	blocks, _ := content.([]any)
+	tokens := 0
+	for _, raw := range blocks {
+		block, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch block["type"] {
+		case "image", "audio", "document":
+			encoded, _ := block["data"].(string)
+			estimates := encodedMedia[encoded]
+			if len(estimates) > 0 {
+				block["data"] = "<resolved-media>"
+				tokens += estimates[0]
+				encodedMedia[encoded] = estimates[1:]
+			}
 		}
 	}
 	return tokens

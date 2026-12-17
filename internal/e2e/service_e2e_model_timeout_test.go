@@ -20,7 +20,10 @@ import (
 func TestServiceE2EProviderIdleTimeoutRetriesAndCompletes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	for _, key := range []string{"OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"} {
+	for _, key := range []string{
+		"OPENAI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY",
+		"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+	} {
 		t.Setenv(key, "service-e2e-test-key")
 	}
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "provider-idle-retry")

@@ -62,6 +62,9 @@ jobs:
       github.event_name != 'pull_request' ||
       (contains(github.event.pull_request.labels.*.name, 'live-tests') &&
        (github.event.action != 'labeled' || github.event.label.name == 'live-tests'))
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:
@@ -80,6 +83,9 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
           BL_API_KEY: ${{ secrets.BL_API_KEY }}
           BL_WORKSPACE: ${{ secrets.BL_WORKSPACE }}
           BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
@@ -117,6 +123,19 @@ jobs:
           else
             echo "anthropic=true" >> "$GITHUB_OUTPUT"
             configured=true
+          fi
+          if [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ]; then
+            echo "gemini=true" >> "$GITHUB_OUTPUT"
+            echo "gemini_wif=true" >> "$GITHUB_OUTPUT"
+            configured=true
+          elif [ -n "$GOOGLE_APPLICATION_CREDENTIALS_JSON" ]; then
+            echo "gemini=true" >> "$GITHUB_OUTPUT"
+            echo "gemini_wif=false" >> "$GITHUB_OUTPUT"
+            configured=true
+          else
+            echo "gemini=false" >> "$GITHUB_OUTPUT"
+            echo "gemini_wif=false" >> "$GITHUB_OUTPUT"
+            echo "Neither GCP Workload Identity Federation nor GOOGLE_APPLICATION_CREDENTIALS_JSON is configured; skipping live Gemini tests."
           fi
           if { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
              [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ] || \
@@ -169,7 +188,14 @@ jobs:
 
       - uses: ./.github/actions/setup-test-db
         id: testdb
-        if: steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true'
+        if: steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.gemini == 'true' || steps.secrets.outputs.machines == 'true'
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        if: ${{ !cancelled() && steps.secrets.outputs.gemini_wif == 'true' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - run: make test-live-openai-responses || { echo "::warning::make test-live-openai-responses failed, retrying once"; make test-live-openai-responses; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' }}
@@ -191,12 +217,30 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
+      - run: make test-live-gemini || { echo "::warning::make test-live-gemini failed, retrying once"; make test-live-gemini; }
+        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.gemini == 'true' }}
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ steps.secrets.outputs.gemini_wif != 'true' && secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON || '' }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT || vars.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
+          GOOGLE_CLOUD_QUOTA_PROJECT: ${{ vars.GOOGLE_CLOUD_QUOTA_PROJECT }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_ENDPOINT_PATH: ${{ vars.GEMINI_ENDPOINT_PATH }}
+          GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
+
       - run: make test-live-api-format-switching || { echo "::warning::make test-live-api-format-switching failed, retrying once"; make test-live-api-format-switching; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' && steps.secrets.outputs.openrouter == 'true' && steps.secrets.outputs.anthropic == 'true' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ steps.secrets.outputs.gemini_wif != 'true' && secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON || '' }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT || vars.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
+          GOOGLE_CLOUD_QUOTA_PROJECT: ${{ vars.GOOGLE_CLOUD_QUOTA_PROJECT }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_ENDPOINT_PATH: ${{ vars.GEMINI_ENDPOINT_PATH }}
+          GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
 
       - run: make test-live-sandbox-providers || { echo "::warning::make test-live-sandbox-providers failed, retrying once"; make test-live-sandbox-providers; }
         if: ${{ !cancelled() && steps.go.outcome == 'success' && steps.secrets.outputs.sandboxes == 'true' }}
@@ -246,9 +290,9 @@ jobs:
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
-        if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')
+        if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.gemini == 'true' || steps.secrets.outputs.machines == 'true')
         run: docker compose logs postgres redis
 
       - name: Stop test database
-        if: always() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')
+        if: always() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.gemini == 'true' || steps.secrets.outputs.machines == 'true')
         run: docker compose down -v

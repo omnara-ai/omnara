@@ -37,7 +37,7 @@ The dashboard guides you through this chain. The [CLI](/quickstart) and API expo
 
   <ModelProvidersCreate />
 
-  Presets are available for `openai`, `anthropic`, `openrouter`, and `openlake`. For a proxy, local vLLM server, or another compatible endpoint, set the API format, base URL, endpoint path, and authentication method yourself.
+  Presets are available for `openai`, `anthropic`, `gemini`, `openrouter`, and `openlake`. For a proxy, local vLLM server, or another compatible endpoint, set the API format, base URL, endpoint path, and authentication method yourself.
 
   Omnara fetches the provider's model catalog when it creates the provider, and on demand with `omnara model-providers catalog {model-provider-config-id}`, `GET …/model-provider-configs/{id}/model-catalog`, or `sdk.getModelCatalog`. The catalog probe can fail without failing the request, which allows private or air-gapped endpoints. Check `model_catalog.status`; you can configure models manually if needed.
 
@@ -57,6 +57,8 @@ The dashboard guides you through this chain. The [CLI](/quickstart) and API expo
   </Steps>
 </Tab>
 </Tabs>
+
+The `gemini` preset uses the Gemini API's Interactions endpoint (the `gemini-interactions` API format). Discovery lists Gemini 2.5 and newer chat models and Gemma 4 instruction models. Gemini 1.x and 2.0 models don't support the Interactions API. A Vertex AI Gemini endpoint, such as `https://aiplatform.googleapis.com/v1/projects/{project}/locations/global`, needs manual model configuration. Its `/models` endpoint lists the project's own Model Registry rather than Google's Gemini models, so add each model by slug, for example `gemini-3.8-flash`.
 
 Provider timeouts apply to each attempt, including reasoning and response streaming:
 

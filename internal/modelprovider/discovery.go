@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -72,6 +73,9 @@ func discoverModels(
 	}
 	ctx, cancel := context.WithTimeout(ctx, discoveryRequestTimeout)
 	defer cancel()
+	if providerConfig.APIFormat == modelprotocol.APIFormatGeminiInteractions {
+		return discoverGeminiModels(ctx, client, providerConfig.BaseURL, auth)
+	}
 	if providerConfig.APIVariant == modelprotocol.APIVariantOpenRouter {
 		body, err := getDiscoveryEndpoint(
 			ctx, client, providerConfig.BaseURL, "/key", "OpenRouter key endpoint",
@@ -156,6 +160,145 @@ func discoverModels(
 		models = append(models, entry.model)
 	}
 	return models, nil
+}
+
+func discoverGeminiModels(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	auth route.Auth,
+) ([]DiscoveredModel, error) {
+	const maxGeminiDiscoveryPages = 20
+	var (
+		models     []DiscoveredModel
+		seenSlugs  = make(map[string]struct{})
+		seenTokens = make(map[string]struct{})
+		pageToken  string
+	)
+	for range maxGeminiDiscoveryPages {
+		path := "/models?pageSize=" + discoveryPageLimit
+		if pageToken != "" {
+			path += "&pageToken=" + url.QueryEscape(pageToken)
+		}
+		body, err := getDiscoveryEndpoint(
+			ctx, client, baseURL, path, "models endpoint",
+			auth, discoveryMaxResponseSize,
+		)
+		if err != nil {
+			return nil, err
+		}
+		var decoded struct {
+			Models        []geminiDiscoveredModel `json:"models"`
+			NextPageToken string                  `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil || decoded.Models == nil {
+			return nil, errors.New("models endpoint returned an unrecognized response")
+		}
+		for _, entry := range decoded.Models {
+			if !slices.Contains(entry.SupportedGenerationMethods, "generateContent") {
+				continue
+			}
+			slug := strings.TrimPrefix(strings.TrimSpace(entry.Name), "models/")
+			if slug == "" {
+				slug = strings.TrimSpace(entry.BaseModelID)
+			}
+			if slug == "" || !geminiModelSupportsChat(slug) {
+				continue
+			}
+			if _, seen := seenSlugs[slug]; seen {
+				continue
+			}
+			seenSlugs[slug] = struct{}{}
+			var contextWindowTokens *int
+			if entry.InputTokenLimit >= 2 && entry.InputTokenLimit <= math.MaxInt32 {
+				value := entry.InputTokenLimit
+				contextWindowTokens = &value
+			}
+			var rawMaxOutput *int
+			if entry.OutputTokenLimit > 0 && entry.OutputTokenLimit <= math.MaxInt32 {
+				value := entry.OutputTokenLimit
+				rawMaxOutput = &value
+			}
+			maxOutputTokens := clampedMaxOutput(contextWindowTokens, rawMaxOutput)
+			displayName := strings.TrimSpace(entry.DisplayName)
+			if displayName == "" {
+				displayName = slug
+			}
+			var supportsReasoning *bool
+			var reasoningEfforts []string
+			if entry.Thinking != nil {
+				value := *entry.Thinking
+				supportsReasoning = &value
+				if value {
+					reasoningEfforts = geminiinteractions.SupportedReasoningEfforts(slug)
+				}
+			}
+			models = append(models, DiscoveredModel{
+				Slug:                      slug,
+				DisplayName:               displayName,
+				ContextWindowTokens:       contextWindowTokens,
+				MaxOutputTokens:           maxOutputTokens,
+				SupportsReasoning:         supportsReasoning,
+				SupportedReasoningEfforts: reasoningEfforts,
+			})
+		}
+		nextPageToken := strings.TrimSpace(decoded.NextPageToken)
+		if nextPageToken == "" {
+			return models, nil
+		}
+		if _, repeated := seenTokens[nextPageToken]; repeated {
+			return nil, errors.New("models endpoint returned a repeated pagination token")
+		}
+		seenTokens[nextPageToken] = struct{}{}
+		pageToken = nextPageToken
+	}
+	return nil, errors.New("models endpoint exceeded the maximum number of discovery pages")
+}
+
+type geminiDiscoveredModel struct {
+	Name                       string   `json:"name"`
+	BaseModelID                string   `json:"baseModelId"`
+	DisplayName                string   `json:"displayName"`
+	InputTokenLimit            int      `json:"inputTokenLimit"`
+	OutputTokenLimit           int      `json:"outputTokenLimit"`
+	SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
+	Thinking                   *bool    `json:"thinking"`
+}
+
+func geminiModelSupportsChat(slug string) bool {
+	lower := strings.ToLower(slug)
+	for _, marker := range nonChatModelMarkers {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	name := lower[strings.LastIndexByte(lower, '/')+1:]
+	if strings.HasPrefix(name, "gemini-1.") || strings.HasPrefix(name, "gemini-2.0") {
+		return false
+	}
+	if strings.HasPrefix(lower, "gemma") || strings.Contains(lower, "/gemma") {
+		return (strings.HasPrefix(lower, "gemma-4") || strings.Contains(lower, "/gemma-4")) &&
+			strings.HasSuffix(lower, "-it")
+	}
+	for _, marker := range []string{
+		"imagen",
+		"veo",
+		"lyria",
+		"aqa",
+		"deep-research",
+		"nano-banana",
+		"image",
+		"robotics",
+		"computer-use",
+		"native-audio",
+		"tts",
+		"live",
+	} {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	return true
 }
 
 func fetchModelEntries(

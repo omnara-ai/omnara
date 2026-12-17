@@ -840,6 +840,7 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 	if openRouterKey == "" {
 		openRouterKey = "service-e2e-test-key"
 	}
+	geminiKey := "service-e2e-test-key"
 	openAISecret := e.requestJSON(
 		t,
 		ctx,
@@ -953,6 +954,39 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "anthropic-prod",
 		serviceE2EProviderConfigID(t, anthropicConfig), modelOptions, "service-e2e-claude",
 		modeltest.LiveAnthropicProviderModelSlug)
+	geminiSecret := e.requestJSON(
+		t,
+		ctx,
+		http.MethodPost,
+		"/api/v1/orgs/"+orgID+"/secrets",
+		map[string]any{
+			"owner": map[string]any{"kind": "org"},
+			"name":  "service-e2e-gemini-key",
+			"material": map[string]any{
+				"kind": "generic", "value": geminiKey,
+			},
+		},
+		"",
+		adminToken,
+		http.StatusCreated,
+	)
+	geminiConfig := e.requestJSON(
+		t,
+		ctx,
+		http.MethodPost,
+		"/api/v1/orgs/"+orgID+"/model-provider-configs",
+		map[string]any{
+			"name":                 "gemini-prod",
+			"preset":               "gemini",
+			"credential_secret_id": testutil.RequireType[string](t, geminiSecret["id"]),
+		},
+		"",
+		adminToken,
+		http.StatusCreated,
+	)
+	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "gemini-prod",
+		serviceE2EProviderConfigID(t, geminiConfig), modelOptions, "service-e2e-gemini",
+		modeltest.LiveGeminiProviderModelSlug, strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL")))
 }
 
 func serviceE2EProviderConfigID(t *testing.T, response map[string]any) string {

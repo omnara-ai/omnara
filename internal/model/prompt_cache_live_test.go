@@ -16,6 +16,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/model/route"
@@ -29,6 +30,7 @@ type livePromptCacheRoute struct {
 	name        string
 	keyEnv      string
 	client      func(apiKey string) model.Client
+	adcClient   func(ctx context.Context) (model.Client, error)
 	writesCache bool
 }
 
@@ -114,17 +116,42 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 				}
 			},
 		},
+		{
+			name: "gemini",
+			adcClient: func(ctx context.Context) (model.Client, error) {
+				adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return geminiinteractions.Client{
+					Auth:              adc.Auth(),
+					BaseURL:           adc.BaseURL,
+					EndpointPath:      adc.EndpointPath,
+					ProviderModelSlug: adc.ModelSlug,
+					ModelCapabilities: model.Capabilities{SupportsReasoning: true},
+				}, nil
+			},
+		},
 	}
 }
 
 func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 	for _, r := range livePromptCacheRoutes() {
 		t.Run(r.name, func(t *testing.T) {
-			apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
-			if apiKey == "" {
-				t.Skipf("%s is not set", r.keyEnv)
+			var client model.Client
+			if r.adcClient != nil {
+				var err error
+				client, err = r.adcClient(context.Background())
+				if err != nil {
+					t.Skipf("Google ADC is not configured: %v", err)
+				}
+			} else {
+				apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))
+				if apiKey == "" {
+					t.Skipf("%s is not set", r.keyEnv)
+				}
+				client = r.client(apiKey)
 			}
-			client := r.client(apiKey)
 			var first, second model.Response
 			for attempt := range 3 {
 				first, second = liveConversationPair(t, client)
@@ -154,10 +181,14 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 
 func liveConversationPair(t *testing.T, client model.Client) (model.Response, model.Response) {
 	t.Helper()
+	ruleCount := 160
+	if client.APIFormat() == modelprotocol.APIFormatGeminiInteractions {
+		ruleCount = 400
+	}
 	bundle := modelcontext.Bundle{
 		SafetyIdentifier: modeltest.LiveSafetyIdentifier,
 		AgentID:          uuid.New(),
-		SystemPrompt:     liveStableSystemPrompt(),
+		SystemPrompt:     liveStableSystemPrompt(ruleCount),
 		Messages: []modelcontext.Message{
 			liveTextMessage(modelprotocol.RoleUser, 10, "Reply with the single word ready."),
 		},
@@ -172,21 +203,28 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	policy := model.RequestPolicy{MaxOutputTokens: 16}
+	if client.APIFormat() == modelprotocol.APIFormatGeminiInteractions {
+		policy.MaxOutputTokens = 256
+		policy.ReasoningEffort = "low"
+	}
 	prepared, err := client.Prepare(ctx, model.PrepareInput{
 		Context: bundle,
-		Policy:  model.RequestPolicy{MaxOutputTokens: 16},
+		Policy:  policy,
 	})
 	require.NoError(t, err, "prepare")
-	modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	if client.APIFormat() != modelprotocol.APIFormatGeminiInteractions {
+		modeltest.RequireSafetyIdentifier(t, prepared.Body)
+	}
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
 	require.NoError(t, err, "respond")
 	return response
 }
 
-func liveStableSystemPrompt() string {
+func liveStableSystemPrompt(ruleCount int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Run %s. You are a terse assistant that answers with exactly one word.\n", uuid.NewString())
-	for index := range 160 {
+	for index := range ruleCount {
 		fmt.Fprintf(&b, "Rule %d: keep every answer to a single word and never explain your reasoning.\n", index)
 	}
 	return b.String()

@@ -219,7 +219,8 @@ export function ModelProviderWizard({
         <DialogHeader>
           <DialogTitle>Add model provider</DialogTitle>
           <DialogDescription className="sr-only">
-            Connect OpenAI, OpenRouter, Anthropic, Amazon Bedrock, OpenLake, or a custom endpoint.
+            Connect OpenAI, OpenRouter, Anthropic, Google Gemini, Amazon Bedrock, OpenLake, or a
+            custom endpoint.
           </DialogDescription>
         </DialogHeader>
       )}

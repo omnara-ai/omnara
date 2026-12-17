@@ -109,8 +109,10 @@ func applyRequestInputMeasurement(
 		return
 	}
 	items := body.Messages
-	if client.APIFormat() == modelprotocol.APIFormatOpenAIResponses {
+	switch client.APIFormat() {
+	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatGeminiInteractions:
 		items = body.Input
+	case modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIFormatAnthropicMessages:
 	}
 	if len(items) == 0 {
 		return
@@ -134,7 +136,12 @@ func applyRequestInputMeasurement(
 		if item.Role == "system" || item.Role == "developer" {
 			continue
 		}
-		if outputTokens > 0 && (item.Role == "assistant" || item.Type == "reasoning" || item.Type == "function_call") {
+		if outputTokens > 0 &&
+			(item.Role == "assistant" ||
+				item.Type == "reasoning" ||
+				item.Type == "thought" ||
+				item.Type == "model_output" ||
+				item.Type == "function_call") {
 			continue
 		}
 		newItems = append(newItems, raw)
@@ -142,9 +149,15 @@ func applyRequestInputMeasurement(
 	newTokens := 0
 	if len(newItems) > 0 {
 		added := struct {
-			Messages []json.RawMessage `json:"messages"`
+			Messages []json.RawMessage `json:"messages,omitempty"`
+			Input    []json.RawMessage `json:"input,omitempty"`
 			Tools    []json.RawMessage `json:"tools,omitempty"`
-		}{Messages: newItems}
+		}{}
+		if client.APIFormat() == modelprotocol.APIFormatGeminiInteractions {
+			added.Input = newItems
+		} else {
+			added.Messages = newItems
+		}
 		for _, raw := range body.Tools {
 			var tool struct {
 				Deferred bool `json:"defer_loading"`
@@ -175,11 +188,15 @@ func inputHasReasoning(items []json.RawMessage) bool {
 			Reasoning        string            `json:"reasoning"`
 			ReasoningContent string            `json:"reasoning_content"`
 			ReasoningDetails []json.RawMessage `json:"reasoning_details"`
+			Signature        string            `json:"signature"`
 		}
 		if json.Unmarshal(raw, &item) != nil {
 			continue
 		}
 		if item.Type == "reasoning" {
+			return true
+		}
+		if item.Type == "thought" && item.Signature != GeminiSkipThoughtSignature {
 			return true
 		}
 		if item.Role != "assistant" {
@@ -214,6 +231,17 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 	delete(request, "user")
 	delete(request, "safety_identifier")
 	delete(request, "metadata")
+	if rawConfig, ok := request["generation_config"]; ok {
+		var generationConfig map[string]json.RawMessage
+		if json.Unmarshal(rawConfig, &generationConfig) == nil && generationConfig != nil {
+			delete(generationConfig, "max_output_tokens")
+			if len(generationConfig) == 0 {
+				delete(request, "generation_config")
+			} else if updated, err := json.Marshal(generationConfig); err == nil {
+				request["generation_config"] = updated
+			}
+		}
+	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return ""

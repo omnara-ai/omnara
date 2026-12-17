@@ -28,6 +28,15 @@ export const modelProviderOptions = [
     endpoint: { baseUrl: 'https://api.anthropic.com/v1', apiFormat: 'anthropic-messages' },
   },
   {
+    value: 'gemini',
+    label: 'Google Gemini',
+    keyPlaceholder: 'AIza…',
+    endpoint: {
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      apiFormat: 'gemini-interactions',
+    },
+  },
+  {
     value: 'bedrock',
     label: 'Amazon Bedrock',
     keyPlaceholder: 'Bedrock API key',
@@ -72,6 +81,7 @@ export function modelProviderKind(
   if (matches('theopenlake.com')) return 'openlake'
   if (matches('anthropic.com')) return 'anthropic'
   if (matches('openai.com')) return 'openai'
+  if (matches('generativelanguage.googleapis.com')) return 'gemini'
   if (host.startsWith('bedrock') && host.endsWith('.api.aws')) return 'bedrock'
   return 'custom'
 }
@@ -84,6 +94,7 @@ export const apiFormatOptions = [
   { value: 'openai-chat-completions', label: 'OpenAI Chat Completions' },
   { value: 'openai-responses', label: 'OpenAI Responses' },
   { value: 'anthropic-messages', label: 'Anthropic Messages' },
+  { value: 'gemini-interactions', label: 'Gemini Interactions' },
 ] satisfies { value: ModelApiFormat; label: string }[]
 
 export function apiFormatLabel(value: ModelApiFormat) {

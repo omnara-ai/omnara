@@ -305,7 +305,17 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
 	}
 	total := int(counts[genai.UsageInputTokens])
-	if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {
+	if audio := min(input.Metadata.Gemini.InputAudioTokens, total); audio > 0 {
+		cachedAudioRead := max(audio-(total-usage.CacheReadTokens.Count), 0)
+		if reported := input.Metadata.Gemini.CachedAudioTokens; reported != nil {
+			cachedAudioRead = max(*reported, cachedAudioRead)
+		} else if usage.CacheReadTokens.Count > 0 {
+			result.Assumption = "cache_audio_split_missing_priced_as_uncached"
+		}
+		cachedAudioRead = min(cachedAudioRead, audio, usage.CacheReadTokens.Count)
+		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
+		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
+	} else if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {
 		maxUncached := total - usage.CacheReadTokens.Count - usage.CacheWriteTokens.Count
 		cachedAudio := max(audio-maxUncached, 0)
 		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens.Count)
@@ -395,7 +405,11 @@ func priceContext(metadata modelenvelope.ProviderMetadata) map[string]string {
 	context := map[string]string{
 		"speed":         metadata.Anthropic.Speed,
 		"inference_geo": metadata.Anthropic.InferenceGeo,
-		"service_tier":  cmp.Or(metadata.OpenAI.ServiceTier, metadata.Anthropic.ServiceTier),
+		"service_tier": cmp.Or(
+			metadata.OpenAI.ServiceTier,
+			metadata.Anthropic.ServiceTier,
+			metadata.Gemini.ServiceTier,
+		),
 	}
 	maps.DeleteFunc(context, func(_, value string) bool { return value == "" })
 	return context
