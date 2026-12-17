@@ -113,11 +113,7 @@ The Omnara webhook follows the same rules as [custom-tool-webhook](../custom-too
 
 `send_user_message` awaits every Twilio send in order before submitting the observed result (including accepted message SIDs, or partial-delivery details if a later message in a batch fails). When Twilio rejects a send, the agent gets a failed tool result that explains what was or wasn't delivered so it can adjust or retry.
 
-Delivery state is tracked per agent in the `DeliveryState` SQLite Durable Object configured in [wrangler.jsonc](wrangler.jsonc) (and in memory when running locally via [server.ts](server.ts)). It records accepted Twilio SIDs, the computed tool result, and presented interaction IDs with an in-flight lease:
-
-- If Twilio accepts a send and `submitToolCallResult` fails transiently, webhook redelivery or cron recovery resubmits the saved result without texting you twice.
-- Overlapping webhook and cron recovery runs share the per-agent lease so they do not duplicate outbound messages or interaction cards.
-- A [recovery pass](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) runs at startup and every minute locally, and every minute from the Cloudflare Cron Trigger in [wrangler.jsonc](wrangler.jsonc), picking up both `ready` `send_user_message` calls and any open interactions that missed webhook presentation.
+A [recovery pass](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) picks up any `send_user_message` calls still `ready` for this agent after redelivery stops. It runs at startup and every minute locally, and every minute from the Cloudflare Cron Trigger in [wrangler.jsonc](wrangler.jsonc). The worker itself is completely stateless — Omnara's API is the source of truth for tool-call state, open interactions, and agent activity, and delivery failures are handled with simple at-least-once retries rather than durable worker state.
 
 Each rich message creates a Twilio Content template, because the content is dynamic. Prune old `omnara_personal_agent_*` templates in the Twilio Console if you send a lot of them.
 

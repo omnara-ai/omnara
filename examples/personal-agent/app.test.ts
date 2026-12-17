@@ -4,15 +4,7 @@ import { test } from 'node:test'
 
 import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 
-import entrypoint, {
-  createDurableObjectDeliveryStore,
-  createMemoryDeliveryStore,
-  createPersonalAgentApp,
-  DeliveryState,
-  type DeliveryStore,
-  type DurableObjectNamespaceLike,
-  type R2BucketLike,
-} from './app.js'
+import entrypoint, { createPersonalAgentApp, type R2BucketLike } from './app.js'
 import { parseInteractionButtonID, validateSendUserMessage } from './rcs.js'
 import {
   createTwilioClient,
@@ -87,7 +79,6 @@ function setup(
     rcsSenderId?: string
     mediaBucket?: R2BucketLike
     mediaPublicBaseURL?: string
-    deliveryStore?: DeliveryStore
     inboundMaxRetries?: number
     input?: unknown
     readyCalls?: unknown[]
@@ -210,7 +201,6 @@ function setup(
     rcsSenderId: config.rcsSenderId ?? 'rcs:my_agent',
     mediaBucket: config.mediaBucket,
     mediaPublicBaseURL: config.mediaPublicBaseURL,
-    deliveryStore: config.deliveryStore,
     userPhone,
   })
 
@@ -425,7 +415,7 @@ test('awaits Twilio sends before submitting results and reports partial failures
   assert.equal(result?.json.outcome, 'failed')
   assert.match(
     result?.json.content_blocks[0].text,
-    /Sent 1 of 3 messages \(SM1\) before Twilio rejected message 2 \(Twilio HTTP 429: Queue overflow\)/,
+    /Sent 1 of 3 messages \(SM1\) before Twilio failed on message 2 \(Twilio HTTP 429: Queue overflow\)/,
   )
   // Result submission must happen strictly after Twilio sends finish.
   const lastTwilioIndex = harness.requests.findLastIndex((r) => r.path.endsWith('/Messages.json'))
@@ -753,7 +743,7 @@ test('returns RCS validation errors to the agent without calling Twilio', async 
   )
 })
 
-test('returns 500 when result submission fails transiently and resubmits without duplicating Twilio sends', async (context) => {
+test('returns 500 when result submission fails transiently so Omnara redelivers', async (context) => {
   context.mock.method(console, 'error', () => {})
   const input = { kind: 'text', text: 'Retry me' }
   let failSubmissions = true
@@ -767,10 +757,8 @@ test('returns 500 when result submission fails transiently and resubmits without
     },
   })
   assert.equal((await harness.webhook(toolCallUpdate(input))).status, 500)
-  assert.equal(harness.messages().length, 1)
   failSubmissions = false
   assert.equal((await harness.webhook(toolCallUpdate(input))).status, 204)
-  assert.equal(harness.messages().length, 1)
   assert.equal(harness.results().at(-1)?.json.outcome, 'succeeded')
 })
 
@@ -1240,7 +1228,7 @@ test('an "Other" tap asks for text, multi-question taps steer, and closed taps a
   assert.equal(multiInput?.json.cancel_open_interactions, false)
 })
 
-test('recovery handles ready send_user_message calls and missed open interactions without duplicating sends', async () => {
+test('recovery handles ready send_user_message calls for this agent only without re-sending interactions', async () => {
   const input = { kind: 'text', text: 'Recovered' }
   const harness = setup({ input, readyCalls: [readyCall(input)], interactions: [interaction()] })
   await harness.recover()
@@ -1251,51 +1239,13 @@ test('recovery handles ready send_user_message calls and missed open interaction
   assert.ok(listed.every((path) => path.startsWith(agentPath)))
   assert.equal(harness.results().length, 1)
   assert.equal(harness.results()[0]?.json.outcome, 'succeeded')
-  assert.equal(harness.messages().length, 2)
-  assert.equal(harness.content().length, 1)
-
-  // A second recovery pass or duplicate open webhook must not resend the message or interaction card.
-  await harness.recover()
-  assert.equal((await harness.webhook(interactionUpdate('open'))).status, 204)
-  assert.equal(harness.messages().length, 2)
-  assert.equal(harness.content().length, 1)
+  assert.equal(harness.messages().length, 1)
+  assert.equal(harness.content().length, 0)
 })
 
-test('the entrypoint requires DELIVERY_STATE, uses per-request DO stubs, and runs cron recovery', async (context) => {
+test('the entrypoint reads env bindings, and the cron runs a recovery pass', async (context) => {
   context.mock.method(console, 'error', () => {})
-  const backing = new Map<string, unknown>()
-  const state = new DeliveryState({
-    storage: {
-      async get<T>(key: string) {
-        return backing.get(key) as T | undefined
-      },
-      async put(key: string, value: unknown) {
-        backing.set(key, value)
-      },
-      async delete(key: string) {
-        return backing.delete(key)
-      },
-    },
-  })
-  // Simulate workerd rejecting any Durable Object stub reused from a previous invocation.
-  let activeInvocation = 0
-  let stubCreations = 0
-  const requestScopedDO: DurableObjectNamespaceLike = {
-    idFromName: (name) => name,
-    get: () => {
-      const createdIn = activeInvocation
-      stubCreations++
-      return {
-        fetch: (input, init) => {
-          if (createdIn !== activeInvocation) {
-            throw new Error('Cannot perform I/O on behalf of a different request')
-          }
-          return state.fetch(new Request(input, init))
-        },
-      }
-    },
-  }
-  const baseEnv = {
+  const env = {
     OMNARA_API_KEY: 'omnara_pat_v1_test',
     OMNARA_ORG_ID: orgID,
     OMNARA_PROJECT_ID: projectID,
@@ -1307,49 +1257,21 @@ test('the entrypoint requires DELIVERY_STATE, uses per-request DO stubs, and run
     TWILIO_RCS_SENDER_ID: 'rcs:my_agent',
     USER_PHONE_NUMBER: userPhone,
   }
-  // Missing DELIVERY_STATE binding must fail fast instead of silently using isolate-local memory.
-  assert.throws(
-    () =>
-      entrypoint.fetch(
-        new Request('https://agent.example/webhook', { method: 'POST', body: '{}' }),
-        baseEnv,
-      ),
-    /bind DELIVERY_STATE Durable Object/,
-  )
-
-  const env = { ...baseEnv, DELIVERY_STATE: requestScopedDO }
-  activeInvocation = 1
   const unsigned = await entrypoint.fetch(
     new Request('https://agent.example/webhook', { method: 'POST', body: '{}' }),
     env,
   )
   assert.equal(unsigned.status, 400)
-  activeInvocation = 2
   const inbound = await entrypoint.fetch(
     new Request('https://agent.example/twilio/inbound', { method: 'POST', body: '' }),
     env,
   )
   assert.equal(inbound.status, 403)
-  activeInvocation = 3
   assert.equal(
     (await entrypoint.fetch(new Request('https://agent.example/'), env)).status,
     404,
   )
 
-  // Verify createDurableObjectDeliveryStore creates a fresh stub per RPC call across invocations.
-  const store = createDurableObjectDeliveryStore(requestScopedDO, agentID)
-  activeInvocation = 4
-  const claim = await store.claimToolCall(toolCallID)
-  assert.equal(claim.status, 'claimed')
-  activeInvocation = 5
-  const completed = await store.completeToolCall(toolCallID, claim.token, {
-    outcome: 'succeeded',
-    content_blocks: [{ type: 'text', text: 'ok' }],
-  })
-  assert.equal(completed, true)
-  assert.equal(stubCreations, 2)
-
-  activeInvocation = 6
   const cron: Promise<unknown>[] = []
   entrypoint.scheduled({}, env, { waitUntil: (promise) => cron.push(promise) })
   assert.equal(cron.length, 1)
@@ -1577,9 +1499,6 @@ test('acknowledges permanent Twilio 400/422 payload failures with 204 and retrie
     })
     assert.equal((await permanent.webhook(interactionUpdate('open'))).status, 204)
     assert.equal(permanent.messages().length, 1)
-    // Recovery must not keep hammering Twilio for a permanently rejected payload.
-    await permanent.recover()
-    assert.equal(permanent.messages().length, 1)
   }
 
   for (const status of [401, 403, 404, 408, 503]) {
@@ -1596,58 +1515,8 @@ test('acknowledges permanent Twilio 400/422 payload failures with 204 and retrie
     })
     assert.equal((await retryable.webhook(interactionUpdate('open'))).status, 500)
     assert.equal((await retryable.webhook(interactionUpdate('open'))).status, 204)
-    // Subsequent duplicate delivery must not send a second card.
-    assert.equal((await retryable.webhook(interactionUpdate('open'))).status, 204)
     assert.equal(retryable.messages().length, 2)
   }
-})
-
-test('DeliveryState Durable Object shares delivery state across isolates to prevent duplicate sends', async (context) => {
-  context.mock.method(console, 'error', () => {})
-  const backing = new Map<string, unknown>()
-  const state = new DeliveryState({
-    storage: {
-      async get<T>(key: string) {
-        return backing.get(key) as T | undefined
-      },
-      async put(key: string, value: unknown) {
-        backing.set(key, value)
-      },
-      async delete(key: string) {
-        return backing.delete(key)
-      },
-    },
-  })
-  const namespace: DurableObjectNamespaceLike = {
-    idFromName: (name) => name,
-    get: () => ({
-      fetch: (input, init) => state.fetch(new Request(input, init)),
-    }),
-  }
-
-  const input = { kind: 'text', text: 'Send exactly once across isolates' }
-  let failResult = true
-  const isolateA = setup({
-    input,
-    deliveryStore: createDurableObjectDeliveryStore(namespace, agentID),
-    override: (request) =>
-      request.path.endsWith('/result') && failResult
-        ? Response.json({ code: 'service_unavailable', error: 'try again' }, { status: 503 })
-        : undefined,
-  })
-  assert.equal((await isolateA.webhook(toolCallUpdate(input))).status, 500)
-  assert.equal(isolateA.messages().length, 1)
-
-  failResult = false
-  const isolateB = setup({
-    input,
-    readyCalls: [readyCall(input)],
-    deliveryStore: createDurableObjectDeliveryStore(namespace, agentID),
-  })
-  await isolateB.recover()
-  assert.equal(isolateB.messages().length, 0)
-  assert.equal(isolateB.results().length, 1)
-  assert.equal(isolateB.results()[0]?.json.outcome, 'succeeded')
 })
 
 test('inbound button taps use inboundClient retries and permanent rejections notify the phone', async (context) => {
@@ -1944,98 +1813,7 @@ test('pipes outbound artifacts through FixedLengthStream when available for Clou
   }
 })
 
-test('fences DeliveryStore writes by lease token and treats uncertain Twilio outcomes as non-replayable', async (context) => {
-  context.mock.method(console, 'error', () => {})
-  let clock = 1_000
-  const store = createMemoryDeliveryStore(() => clock)
-  const claim1 = await store.claimToolCall(toolCallID)
-  assert.equal(claim1.status, 'claimed')
-  // Advance past the 30s lease without completing or marking attempted -> claim2 gets token 2.
-  clock += 31_000
-  const claim2 = await store.claimToolCall(toolCallID)
-  assert.equal(claim2.status, 'claimed')
-  assert.ok(claim2.token > claim1.token)
-  // Stale writer from claim1 must be rejected and cannot clobber claim2.
-  assert.equal(await store.recordToolCallProgress(toolCallID, claim1.token, ['SM_STALE']), false)
-  assert.equal(
-    await store.completeToolCall(toolCallID, claim1.token, {
-      outcome: 'succeeded',
-      content_blocks: [{ type: 'text', text: 'stale' }],
-    }),
-    false,
-  )
-  // Mark attempted under claim2, then simulate an isolate crash (lease expires without completing).
-  assert.equal(await store.markToolCallAttempted(toolCallID, claim2.token, 0), true)
-  clock += 31_000
-  const afterCrash = await store.claimToolCall(toolCallID)
-  assert.equal(afterCrash.status, 'done')
-  assert.equal(afterCrash.result.outcome, 'failed')
-  const crashBlock = afterCrash.result.content_blocks?.[0]
-  assert.equal(crashBlock?.type, 'text')
-  assert.match(crashBlock.text, /uncertain.*not automatically retried/i)
-
-  // A Twilio 500 during sendPrepared records an uncertain failure instead of "Nothing was delivered".
-  const input = { kind: 'text', text: 'Maybe delivered' }
-  const uncertain = setup({
-    input,
-    override: (request) =>
-      request.path.endsWith('/Messages.json')
-        ? Response.json({ message: 'Internal error' }, { status: 500 })
-        : undefined,
-  })
-  assert.equal((await uncertain.webhook(toolCallUpdate(input))).status, 204)
-  assert.equal(uncertain.results()[0]?.json.outcome, 'failed')
-  assert.match(
-    uncertain.results()[0]?.json.content_blocks[0].text,
-    /outcome is uncertain.*may have received it/i,
-  )
-  // A retry must NOT resend the message to Twilio.
-  assert.equal((await uncertain.webhook(toolCallUpdate(input))).status, 204)
-  assert.equal(uncertain.messages().length, 1)
-})
-
-test('DeliveryStore exceptions never submit contradictory failed tool results', async (context) => {
-  context.mock.method(console, 'error', () => {})
-  context.mock.method(console, 'warn', () => {})
-  const input = {
-    messages: [
-      { kind: 'text', text: 'First' },
-      { kind: 'text', text: 'Second' },
-    ],
-  }
-
-  // 1. claimToolCall throwing defers and returns 500 without calling Twilio or submitting /result.
-  const failingClaim: DeliveryStore = {
-    ...createMemoryDeliveryStore(),
-    async claimToolCall() {
-      throw new Error('DO reset')
-    },
-  }
-  const claimHarness = setup({ input, deliveryStore: failingClaim })
-  assert.equal((await claimHarness.webhook(toolCallUpdate(input))).status, 500)
-  assert.equal(claimHarness.messages().length, 0)
-  assert.equal(claimHarness.results().length, 0)
-
-  // 2. recordToolCallProgress and completeToolCall throwing after Twilio accepts must STILL submit succeeded with SIDs.
-  const inner = createMemoryDeliveryStore()
-  const failingPostWrite: DeliveryStore = {
-    ...inner,
-    async recordToolCallProgress() {
-      throw new Error('DO transient write error')
-    },
-    async completeToolCall() {
-      throw new Error('DO transient write error')
-    },
-  }
-  const writeHarness = setup({ input, deliveryStore: failingPostWrite })
-  assert.equal((await writeHarness.webhook(toolCallUpdate(input))).status, 204)
-  assert.equal(writeHarness.messages().length, 2)
-  assert.equal(writeHarness.results().length, 1)
-  assert.equal(writeHarness.results()[0]?.json.outcome, 'succeeded')
-  assert.match(writeHarness.results()[0]?.json.content_blocks[0].text, /\(SM1, SM2\)/)
-})
-
-test('recover() caps work per tick so interactions are still scanned, and partial resume skips already-sent artifacts', async () => {
+test('recover() caps ready tool calls processed per tick', async () => {
   const readyCalls = Array.from({ length: 8 }, (_, i) =>
     readyCall({ kind: 'text', text: `Msg ${i}` }, `tcl_${'abcdefgh'[i]}${'a'.repeat(25)}`),
   )
@@ -2043,7 +1821,6 @@ test('recover() caps work per tick so interactions are still scanned, and partia
   const budgeted = setup({
     input: { kind: 'text', text: 'Msg' },
     readyCalls,
-    interactions: [interaction()],
     override: (request) => {
       const id = request.path.split('/').at(-1)
       if (id && byId.has(id) && request.method === 'GET') {
@@ -2053,50 +1830,5 @@ test('recover() caps work per tick so interactions are still scanned, and partia
     },
   })
   await budgeted.recover()
-  // Budget caps ready tool calls at 6 per tick while still presenting the open interaction.
   assert.equal(budgeted.results().length, 6)
-  assert.equal(budgeted.content().length, 1)
-
-  // Resuming a partial batch with sentSids already recorded must not re-upload message 0's artifact.
-  const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
-  const store = createMemoryDeliveryStore()
-  const initialClaim = await store.claimToolCall(toolCallID)
-  assert.equal(initialClaim.status, 'claimed')
-  await store.savePublishedArtifacts(toolCallID, initialClaim.token, {
-    [artifactID]: { url: 'https://pub-demo.r2.dev/outbound/cached.png', contentType: 'image/png' },
-  })
-  await store.releaseToolCall(toolCallID, initialClaim.token, ['SM_ALREADY_SENT'])
-
-  let r2Uploads = 0
-  let artifactFetches = 0
-  const batchInput = {
-    messages: [
-      { kind: 'card', card: { title: 'Chart', body: 'Already sent', media_url: `/artifacts/${artifactID}` } },
-      { kind: 'text', text: 'Second message still pending' },
-    ],
-  }
-  const resumed = setup({
-    input: batchInput,
-    deliveryStore: store,
-    mediaBucket: {
-      async put() {
-        r2Uploads++
-      },
-    },
-    mediaPublicBaseURL: 'https://pub-demo.r2.dev',
-    override: (request) => {
-      if (request.path.includes(`/artifacts/${artifactID}`)) {
-        artifactFetches++
-        return Response.json({ error: 'should not be fetched' }, { status: 500 })
-      }
-      return undefined
-    },
-  })
-  assert.equal((await resumed.webhook(toolCallUpdate(batchInput))).status, 204)
-  assert.equal(artifactFetches, 0)
-  assert.equal(r2Uploads, 0)
-  assert.equal(resumed.messages().length, 1)
-  assert.equal(resumed.messages()[0]?.form?.get('Body'), 'Second message still pending')
-  assert.equal(resumed.results()[0]?.json.outcome, 'succeeded')
-  assert.match(resumed.results()[0]?.json.content_blocks[0].text, /\(SM_ALREADY_SENT, SM1\)/)
 })

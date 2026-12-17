@@ -3,10 +3,6 @@
   "main": "app.ts",
   "compatibility_date": "2026-11-17",
   "triggers": { "crons": ["* * * * *"] },
-  "durable_objects": {
-    "bindings": [{ "name": "DELIVERY_STATE", "class_name": "DeliveryState" }]
-  },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DeliveryState"] }],
   "observability": { "enabled": true }
   // Optional: host outbound Omnara artifacts (/artifacts/art_...) on R2 for Twilio RCS media.
   // Create a bucket with `npx wrangler r2 bucket create personal-agent-media`, enable public

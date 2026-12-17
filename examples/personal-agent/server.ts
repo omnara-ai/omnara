@@ -1,10 +1,8 @@
 import { serve } from '@hono/node-server'
 
-import { createMemoryDeliveryStore, createPersonalAgentAppFromEnv } from './app.js'
+import { createPersonalAgentAppFromEnv } from './app.js'
 
-const { app, recover } = createPersonalAgentAppFromEnv(process.env, {
-  deliveryStore: createMemoryDeliveryStore(),
-})
+const { app, recover } = createPersonalAgentAppFromEnv(process.env)
 const server = serve(
   {
     fetch: app.fetch,
