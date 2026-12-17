@@ -211,7 +211,8 @@ func hasPayloadTooLargeMarker(message string) bool {
 		strings.Contains(message, "payload too large") ||
 		strings.Contains(message, "request body too large") ||
 		strings.Contains(message, "request too large") ||
-		strings.Contains(message, "request_too_large")
+		strings.Contains(message, "request_too_large") ||
+		strings.Contains(message, "request payload size exceeds")
 }
 
 func normalizeMessage(message string) string {

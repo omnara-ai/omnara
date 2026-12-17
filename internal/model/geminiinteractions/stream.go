@@ -131,7 +131,7 @@ func (p protocol) ConsumeStream(
 		StatusCode: statusCode,
 		Header:     header,
 		Body:       responseBody,
-	}, acc.syntheticCallIDs, acc.incompleteCallIndices)
+	}, acc.incompleteCallIDs)
 	if err != nil {
 		emit.Error(ctx, err.Error())
 		if _, ok := model.ClassifyError(err); !ok {
@@ -168,15 +168,14 @@ type interactionsStreamAccumulator struct {
 	finalError       *geminiErrorBody
 	finalErrors      []geminiErrorBody
 
-	activeSteps           map[int]*streamStepState
-	completedSteps        map[int]json.RawMessage
-	nextBlockIdx          int
-	toolIndex             int
-	syntheticCallIDs      map[int]string
-	incompleteCallIndices map[int]bool
-	streamErr             error
-	hadDecodeErr          bool
-	sawStepEvent          bool
+	activeSteps       map[int]*streamStepState
+	completedSteps    map[int]json.RawMessage
+	nextBlockIdx      int
+	toolIndex         int
+	incompleteCallIDs map[string]bool
+	streamErr         error
+	hadDecodeErr      bool
+	sawStepEvent      bool
 }
 
 type streamStepState struct {
@@ -193,7 +192,6 @@ type streamStepState struct {
 	outputBlocks []json.RawMessage
 	outputText   strings.Builder
 
-	toolIndex        int
 	callID           string
 	toolName         string
 	initialArgs      json.RawMessage
@@ -384,21 +382,8 @@ func (a *interactionsStreamAccumulator) handleStepStart(
 	case "function_call":
 		callID := strings.TrimSpace(step.ID)
 		if callID == "" {
-			idSource := strings.TrimSpace(a.interactionID)
-			if idSource == "" {
-				if a.fallbackStreamID == "" {
-					a.fallbackStreamID = uuid.NewString()
-				}
-				idSource = a.fallbackStreamID
-			}
-			callID = syntheticToolCallID(idSource, a.toolIndex)
-			if a.syntheticCallIDs == nil {
-				a.syntheticCallIDs = make(map[int]string)
-			}
-			a.syntheticCallIDs[a.toolIndex] = callID
+			callID = a.nextSyntheticToolCallID()
 		}
-		state.toolIndex = a.toolIndex
-		a.toolIndex++
 		state.callID = callID
 		state.toolName = step.Name
 		state.initialArgs = bytes.TrimSpace(step.Arguments)
@@ -605,12 +590,15 @@ func (a *interactionsStreamAccumulator) finalizeStep(
 			"content": content,
 		}
 	case "function_call":
+		if state.callID == "" {
+			state.callID = a.nextSyntheticToolCallID()
+		}
 		args, complete := a.finalFunctionCallArgs(ctx, state)
 		if !complete || !stopped {
-			if a.incompleteCallIndices == nil {
-				a.incompleteCallIndices = make(map[int]bool)
+			if a.incompleteCallIDs == nil {
+				a.incompleteCallIDs = make(map[string]bool)
 			}
-			a.incompleteCallIndices[state.toolIndex] = true
+			a.incompleteCallIDs[state.callID] = true
 		}
 		step = functionCallStep{
 			Type:      "function_call",
@@ -630,6 +618,19 @@ func (a *interactionsStreamAccumulator) finalizeStep(
 	}
 	a.completedSteps[state.index] = raw
 	return nil
+}
+
+func (a *interactionsStreamAccumulator) nextSyntheticToolCallID() string {
+	idSource := strings.TrimSpace(a.interactionID)
+	if idSource == "" {
+		if a.fallbackStreamID == "" {
+			a.fallbackStreamID = uuid.NewString()
+		}
+		idSource = a.fallbackStreamID
+	}
+	callID := syntheticToolCallID(idSource, a.toolIndex)
+	a.toolIndex++
+	return callID
 }
 
 func (a *interactionsStreamAccumulator) finalFunctionCallArgs(

@@ -365,4 +365,21 @@ func TestConsumeStreamFunctionCallArguments(t *testing.T) {
 		)
 		require.Equal(t, model.IncompleteToolCallError, call.ToolCallError)
 	})
+
+	t.Run("out-of-order step indices attach incomplete error to the invalid call ID", func(t *testing.T) {
+		resp, _, err := consumeTestStream(t,
+			`{"event_type":"step.start","index":1,"step":{"type":"function_call","id":"call_bad","name":"list","arguments":null}}`,
+			`{"event_type":"step.stop","index":1}`,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_good","name":"read","arguments":{"path":"a"}}}`,
+			`{"event_type":"step.stop","index":0}`,
+			`{"event_type":"interaction.completed","interaction":{"id":"int_ooo","status":"requires_action"}}`,
+		)
+		require.NoError(t, err)
+		require.Len(t, resp.Content, 2)
+		require.Equal(t, "call_good", resp.Content[0].ProviderCallID)
+		require.Empty(t, resp.Content[0].ToolCallError)
+		require.JSONEq(t, `{"path":"a"}`, string(resp.Content[0].ToolInput))
+		require.Equal(t, "call_bad", resp.Content[1].ProviderCallID)
+		require.Equal(t, model.IncompleteToolCallError, resp.Content[1].ToolCallError)
+	})
 }

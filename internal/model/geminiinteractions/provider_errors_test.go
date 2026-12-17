@@ -83,7 +83,7 @@ func TestInteractionsErrorCodes(t *testing.T) {
 		{code: "parameter_unknown", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
 		{code: "already_exists", status: http.StatusConflict, kind: model.ErrorKindInvalidRequest},
 		{code: "unimplemented", status: http.StatusNotImplemented, kind: model.ErrorKindInvalidRequest},
-		{code: "quota_exceeded", status: http.StatusTooManyRequests, kind: model.ErrorKindRateLimit, retryable: true},
+		{code: "quota_exceeded", status: http.StatusTooManyRequests, kind: model.ErrorKindBillingAccount},
 		{
 			code:     "model_not_found",
 			status:   http.StatusNotFound,
@@ -91,7 +91,12 @@ func TestInteractionsErrorCodes(t *testing.T) {
 			userCode: providererrors.ModelNotFoundCode,
 		},
 		{code: "cancelled", status: 499, kind: model.ErrorKindUnknown},
-		{code: "api_error", status: http.StatusInternalServerError, kind: model.ErrorKindTransient, retryable: true},
+		{
+			code:      "api_error",
+			status:    http.StatusInternalServerError,
+			kind:      model.ErrorKindProviderUnavailable,
+			retryable: true,
+		},
 		{code: "gateway_timeout", status: http.StatusGatewayTimeout, kind: model.ErrorKindTransient, retryable: true},
 		{code: "safety", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
 		{code: "recitation", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
@@ -163,4 +168,48 @@ func TestQuotaExceededFollowsQuotaWindow(t *testing.T) {
 	err = classifyHTTPError("gemini", http.StatusTooManyRequests, http.Header{},
 		quotaError("GenerateRequestsPerMinutePerProjectPerModel"))
 	require.Equal(t, model.ErrorKindRateLimit, err.Kind)
+
+	bareDaily := []byte(`{"error":{"code":"quota_exceeded","message":"Daily request quota exceeded."}}`)
+	err = classifyHTTPError("gemini", http.StatusTooManyRequests, http.Header{}, bareDaily)
+	require.Equal(t, model.ErrorKindBillingAccount, err.Kind)
+	_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+	require.Equal(t, modelretry.ActionStop, decision.Action)
+}
+
+func TestAPIErrorPreservesSpecificProseClassifications(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message string
+		want    model.ErrorKind
+	}{
+		{
+			name:    "context window overflow",
+			message: "Input token count exceeds the maximum number of tokens allowed (1048576).",
+			want:    model.ErrorKindContextWindow,
+		},
+		{
+			name:    "payload too large",
+			message: "Request payload size exceeds the limit: 20971520 bytes.",
+			want:    model.ErrorKindPayloadTooLarge,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"error":{"code":"api_error","message":"` + tc.message + `"}}`)
+			err := classifyHTTPError("gemini", http.StatusInternalServerError, http.Header{}, body)
+			require.Equal(t, tc.want, err.Kind)
+
+			stream := "event: error\ndata: {\"event_type\":\"error\",\"error\":{\"code\":\"api_error\",\"message\":\"" +
+				tc.message + "\"}}\n\n"
+			_, streamErr := protocol{client: Client{}}.ConsumeStream(
+				context.Background(),
+				strings.NewReader(stream),
+				http.StatusOK,
+				http.Header{},
+				nil,
+			)
+			var providerErr model.ProviderError
+			require.ErrorAs(t, streamErr, &providerErr)
+			require.Equal(t, tc.want, providerErr.Kind)
+		})
+	}
 }

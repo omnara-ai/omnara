@@ -113,10 +113,10 @@ func TestBuildRequestStatelessStepsToolsAndGenerationConfig(t *testing.T) {
 		stepTypes = append(stepTypes, step.Type)
 	}
 	require.Equal(t,
-		[]string{"user_input", "user_input", "model_output", "thought", "function_call", "function_result"},
+		[]string{"user_input", "user_input", "thought", "model_output", "function_call", "function_result"},
 		stepTypes,
 	)
-	require.JSONEq(t, `{"type":"thought","signature":"skip_thought_signature_validator"}`, string(body.Input[3]))
+	require.JSONEq(t, `{"type":"thought","signature":"skip_thought_signature_validator"}`, string(body.Input[2]))
 
 	var resultStep functionResultStep
 	require.NoError(t, json.Unmarshal(body.Input[5], &resultStep))
