@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -93,39 +94,69 @@ func TestOverviewAgentPlans(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, store := newSeededIntegrationStore(t, ctx)
-	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(),
-		testOrgID, testProjectID, testAgentConfigYAML())
+	other := seedAdditionalProjectForTest(t, ctx, pool, "list-plans")
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "list-plans", "List plans", testAgentConfigYAML())
+	otherConfig := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(),
+		testOrgID, other, testAgentConfigYAML())
 	tx := integrationdb.BeginTx(t, ctx, pool)
-	_, err := tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id FROM generate_series(1,5000))
-		INSERT INTO agents(id,root_agent_id,org_id,project_id,current_config_id,state,created_at,updated_at)
-		SELECT id,id,$1,$2,$3,'active',now(),now() FROM ids`, testOrgID, testProjectID, config.ID)
-	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id FROM generate_series(1,100))
+	for _, seed := range []struct {
+		project, config uuid.UUID
+		profile         *uuid.UUID
+	}{
+		{testProjectID, profile.CurrentConfigID, &profile.ID},
+		{other, otherConfig.ID, nil},
+	} {
+		_, err := tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id, n FROM generate_series(1,5000) n)
+			INSERT INTO agents(id,root_agent_id,org_id,project_id,current_config_id,agent_profile_id,state,created_at,updated_at)
+			SELECT id,id,$1,$2,$3,CASE WHEN n%10=0 THEN $4::uuid END,'active',now()-n*interval '1 second',now()
+			FROM ids`, testOrgID, seed.project, seed.config, seed.profile)
+		require.NoError(t, err)
+	}
+	_, err := tx.Exec(ctx, `WITH ids AS (SELECT uuidv7() AS id FROM generate_series(1,100))
 		INSERT INTO agents(id,root_agent_id,org_id,project_id,current_config_id,state,created_at,updated_at,archived_at)
 		SELECT id,id,$1,$2,$3,'archived',now(),now()+interval '1 hour',now()+interval '1 hour' FROM ids`,
-		testOrgID, testProjectID, config.ID)
+		testOrgID, testProjectID, profile.CurrentConfigID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `INSERT INTO agents
 		(id,root_agent_id,parent_agent_id,subagent_key,org_id,project_id,current_config_id,state,created_at,updated_at)
 		SELECT uuidv7(),id,id,'child',org_id,project_id,current_config_id,'active',now(),now()+interval '1 hour'
-		FROM agents WHERE project_id=$1 AND state='active' LIMIT 100`, testProjectID)
+		FROM agents WHERE project_id=$1 AND state='active' ORDER BY created_at LIMIT 100`, testProjectID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")
 	require.NoError(t, err)
 	list := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_runtime.sql.go",
 		"ListAgentsForProjectsByCreatedAtDesc")
-	for mode, raw := range integrationdb.PreparedPlans(t, tx, list, "", fmt.Sprintf("{%s}", testProjectID),
-		false, "", nil, nil, false, false, nil, nil, 5) {
-		plan := integrationdb.ReadPlan(t, raw)
-		require.Equal(t, float64(5), plan.Rows, mode)
-		plan.Walk(func(node integrationdb.PlanNode) {
-			if mode == "force_custom_plan" && node.Relation == "agents" {
-				require.Less(t, (node.Rows+node.Removed)*node.Loops, float64(250), "%s: %s", mode, raw)
-			}
-			if node.Relation == "agent_configs" || node.Relation == "integration_targets" || node.Relation == "agent_wakeups" {
-				require.LessOrEqual(t, node.Loops, float64(5), "%s: %s", mode, raw)
-			}
-		})
+	var cursorTime time.Time
+	require.NoError(t, tx.QueryRow(ctx, "SELECT now()-interval '2500 seconds'").Scan(&cursorTime))
+	one, both := fmt.Sprintf("{%s}", testProjectID), fmt.Sprintf("{%s,%s}", testProjectID, other)
+	for _, tc := range []struct {
+		projects string
+		profile  *uuid.UUID
+		cursor   bool
+		limit    int
+	}{
+		{one, nil, false, 5},
+		{both, nil, false, 101},
+		{both, nil, true, 101},
+		{one, &profile.ID, false, 101},
+		{one, &profile.ID, true, 101},
+	} {
+		for mode, raw := range integrationdb.PreparedPlans(t, tx, list, "", tc.projects, tc.cursor,
+			cursorTime, uuid.Nil, false, false, nil, "", tc.limit, tc.profile) {
+			plan := integrationdb.ReadPlan(t, raw)
+			require.Equal(t, float64(tc.limit), plan.Rows, mode)
+			var examined float64
+			plan.Walk(func(node integrationdb.PlanNode) {
+				if node.Relation == "agents" {
+					examined += (node.Rows + node.Removed) * node.Loops
+				}
+				if node.Relation == "agent_configs" || node.Relation == "integration_targets" || node.Relation == "agent_wakeups" {
+					require.LessOrEqual(t, node.Loops, float64(tc.limit), "%s: %s", mode, raw)
+				}
+			})
+			require.Positive(t, examined)
+			require.LessOrEqual(t, examined, float64(4*tc.limit), "%s %+v: %s", mode, tc, raw)
+		}
 	}
 
 	projects := fmt.Sprintf("'{%s,%s}'", testProjectID, uuid.New())
@@ -325,6 +356,35 @@ func TestProjectScopedAgentStorageHidesCrossProjectResources(t *testing.T) {
 		IdempotencyKey: "cross-project-input",
 	})
 	require.ErrorIs(t, err, storeerr.ErrNotFound, "create cross-project agent input error = %v, want ErrNotFound", err)
+}
+
+func TestTurnBoundaryEventsUsePageHeads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, "boundary_heads")
+	toolID := createToolCallForProcessTest(t, ctx, f, "boundary_heads", "read_process")
+	completed := false
+	config := f.Store.pool.Config()
+	config.ConnConfig.Tracer = &integrationdb.QueryTrace{OnQuery: func(sql string) {
+		if !completed && strings.HasPrefix(sql, "-- name: ListTurnBoundaryEventsForRead ") {
+			completed = true
+			ownedCompleteTool(t, ctx, f, toolID)
+		}
+	}}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer pool.Close()
+	turns, err := newIntegrationStore(pool).Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, 1)
+	require.NoError(t, err)
+	require.True(t, completed)
+	after, err := f.Store.Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, 1)
+	require.NoError(t, err)
+	require.Len(t, turns, 1)
+	require.Equal(t, turns[0].ID, after[0].ID)
+	require.NotEqual(t, turns[0].LatestEventID, after[0].LatestEventID)
+	require.Equal(t, turns[0].LatestEventID, turns[0].LatestEvent.ID)
+	require.Equal(t, turns[0].LatestSemanticEventID, turns[0].LatestSemanticEvent.ID)
+	require.False(t, turns[0].UpdatedAt.IsZero())
 }
 
 func TestSystemConfigChangeHasNoActor(t *testing.T) {

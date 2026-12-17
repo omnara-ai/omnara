@@ -271,8 +271,20 @@ func TestHistoryPagePlans(t *testing.T) {
 				})
 				require.LessOrEqual(t, examined, 8*want, "%s: %s", label, raw)
 				require.LessOrEqual(t, joinRemoved, 100*want, "%s: %s", label, raw)
+				require.LessOrEqual(t, plan.Hit+plan.Read, 32*(int(want)+1), "%s: %s", label, raw)
 			}
 		}
+	}
+	turnEvents := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_turns.sql.go", "ListTurnEventsForRead")
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, turnEvents, testProjectID, lt.agentID, lt.id("turn", 7),
+		longTranscriptBase(7), executionstore.DefaultAgentEventsReadPageLimit+1) {
+		plan := integrationdb.ReadPlan(t, raw)
+		require.Equal(t, float64(1), plan.Rows, mode)
+		plan.Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "agent_events" {
+				require.Zero(t, node.Removed, "%s: %s", mode, raw)
+			}
+		})
 	}
 }
 

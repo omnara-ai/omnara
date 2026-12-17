@@ -487,39 +487,52 @@ func (q *Queries) ListAgentsForProjects(ctx context.Context, arg ListAgentsForPr
 }
 
 const listAgentsForProjectsByCreatedAtDesc = `-- name: ListAgentsForProjectsByCreatedAtDesc :many
-WITH page AS MATERIALIZED (
-SELECT agent.id,
-       agent.org_id,
-       agent.project_id,
-       agent.state,
-       agent.name,
-       agent.agent_profile_id,
-       agent.current_config_id,
-       agent.interaction_target_id,
-       coalesce(agent.idempotency_key, '') AS idempotency_key,
-       agent.next_event_sequence,
-       agent.created_at,
-       agent.updated_at,
-       agent.archived_at,
-       agent.parent_agent_id,
-       agent.root_agent_id,
-       agent.subagent_key
-FROM agents agent
-CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) filter_activity
-WHERE agent.project_id = ANY($2::uuid[])
-  AND (cardinality($2::uuid[]) <> 1 OR agent.project_id = ($2::uuid[])[1])
-  AND ($3::boolean OR agent.state = 'active')
-  AND ($4::text = '' OR agent.name ILIKE $4::text ESCAPE '\')
-  AND ($5::uuid IS NULL OR agent.agent_profile_id = $5::uuid)
-  AND ($6::uuid IS NULL OR agent.parent_agent_id = $6::uuid)
-  AND ($7::boolean OR $6::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
-  AND ($1::text = '' OR filter_activity.state = $1::text)
-  AND (
-    $8::boolean = false
-    OR (agent.created_at, agent.id) < ($9::timestamptz, $10::uuid)
+WITH requested_projects AS (
+    SELECT DISTINCT unnest($2::uuid[]) AS project_id
+), candidates AS NOT MATERIALIZED (
+SELECT id, project_id, state, name, agent_profile_id, parent_agent_id, created_at
+FROM agents
+WHERE (created_at, id) < (
+    CASE WHEN $3::boolean THEN $4::timestamptz ELSE 'infinity' END,
+    CASE WHEN $3::boolean THEN $5::uuid ELSE 'ffffffff-ffff-ffff-ffff-ffffffffffff' END
   )
+), mode AS NOT MATERIALIZED (
+SELECT NOT $6::boolean AND NOT $7::boolean
+       AND $8::uuid IS NULL AND $9::text = ''
+       AND $1::text = '' AS active_roots
+), page_ids AS MATERIALIZED (
+SELECT candidate.id, candidate.created_at
+FROM requested_projects
+CROSS JOIN mode
+CROSS JOIN LATERAL (
+    (SELECT id, created_at FROM candidates
+     WHERE mode.active_roots AND $11::uuid IS NULL
+       AND project_id = requested_projects.project_id AND state = 'active' AND parent_agent_id IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT $10::bigint)
+    UNION ALL
+    (SELECT id, created_at FROM candidates
+     WHERE mode.active_roots AND $11::uuid IS NOT NULL
+       AND agent_profile_id = $11::uuid
+       AND project_id = requested_projects.project_id AND state = 'active' AND parent_agent_id IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT (SELECT $10::bigint))
+) candidate
+UNION ALL
+(SELECT agent.id, agent.created_at
+FROM candidates agent
+CROSS JOIN mode
+CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) filter_activity
+WHERE NOT mode.active_roots AND agent.project_id = ANY($2::uuid[])
+  AND (cardinality($2::uuid[]) <> 1 OR agent.project_id = ($2::uuid[])[1])
+  AND ($6::boolean OR agent.state = 'active')
+  AND ($9::text = '' OR agent.name ILIKE $9::text ESCAPE '\')
+  AND ($11::uuid IS NULL OR agent.agent_profile_id = $11::uuid)
+  AND ($8::uuid IS NULL OR agent.parent_agent_id = $8::uuid)
+  AND ($7::boolean OR $8::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
+  AND ($1::text = '' OR filter_activity.state = $1::text)
 ORDER BY agent.created_at DESC, agent.id DESC
-LIMIT $11::bigint
+LIMIT $10::bigint)
+ORDER BY created_at DESC, id DESC
+LIMIT $10::bigint
 )
 SELECT page.id,
        page.org_id,
@@ -529,7 +542,7 @@ SELECT page.id,
        page.agent_profile_id,
        page.current_config_id,
        page.interaction_target_id,
-       page.idempotency_key,
+       coalesce(page.idempotency_key, '') AS idempotency_key,
        page.next_event_sequence,
        page.created_at,
        page.updated_at,
@@ -550,7 +563,7 @@ SELECT page.id,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
        details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM page
+FROM agents page
 LEFT JOIN integration_targets target
   ON target.project_id = page.project_id
  AND target.agent_id = page.id
@@ -574,21 +587,22 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(page.id, page.state) activity
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
+WHERE page.id = ANY(ARRAY(SELECT id FROM page_ids))
 ORDER BY page.created_at DESC, page.id DESC
 `
 
 type ListAgentsForProjectsByCreatedAtDescParams struct {
 	ActivityState    string
 	ProjectIds       []uuid.UUID
-	IncludeArchived  bool
-	NamePattern      string
-	AgentProfileID   *uuid.UUID
-	ParentAgentID    *uuid.UUID
-	IncludeSubagents bool
 	CursorSet        bool
 	CursorCreatedAt  time.Time
 	CursorID         uuid.UUID
+	IncludeArchived  bool
+	IncludeSubagents bool
+	ParentAgentID    *uuid.UUID
+	NamePattern      string
 	RowLimit         int64
+	AgentProfileID   *uuid.UUID
 }
 
 type ListAgentsForProjectsByCreatedAtDescRow struct {
@@ -629,15 +643,15 @@ func (q *Queries) ListAgentsForProjectsByCreatedAtDesc(ctx context.Context, arg 
 	rows, err := q.db.Query(ctx, listAgentsForProjectsByCreatedAtDesc,
 		arg.ActivityState,
 		arg.ProjectIds,
-		arg.IncludeArchived,
-		arg.NamePattern,
-		arg.AgentProfileID,
-		arg.ParentAgentID,
-		arg.IncludeSubagents,
 		arg.CursorSet,
 		arg.CursorCreatedAt,
 		arg.CursorID,
+		arg.IncludeArchived,
+		arg.IncludeSubagents,
+		arg.ParentAgentID,
+		arg.NamePattern,
 		arg.RowLimit,
+		arg.AgentProfileID,
 	)
 	if err != nil {
 		return nil, err

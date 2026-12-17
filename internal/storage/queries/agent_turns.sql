@@ -143,12 +143,9 @@ FROM agent_event_read_projection projection
 WHERE projection.project_id = sqlc.arg(project_id)
   AND projection.agent_id = sqlc.arg(agent_id)
   AND projection.turn_id = sqlc.arg(turn_id)
-  AND (
-    sqlc.arg(before_sequence)::bigint <= 0
-    OR projection.sequence < sqlc.arg(before_sequence)::bigint
-  )
+  AND (projection.turn_id, projection.sequence) <= (sqlc.arg(turn_id)::uuid, sqlc.arg(max_sequence)::bigint)
 ORDER BY projection.sequence DESC
-LIMIT sqlc.arg(page_limit);
+LIMIT (SELECT sqlc.arg(page_limit)::integer);
 
 -- name: ListTurnBoundaryEventsForRead :many
 SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
@@ -167,16 +164,12 @@ SELECT projection.id, projection.org_id, projection.project_id, projection.agent
        projection.provider_metadata, projection.agent_profile_id,
        projection.parent_agent_id, projection.root_agent_id
 FROM agent_event_read_projection projection
-JOIN agent_turns turn
-  ON turn.agent_id = projection.agent_id
- AND turn.id = projection.turn_id
 WHERE projection.project_id = sqlc.arg(project_id)
   AND projection.agent_id = sqlc.arg(agent_id)
   AND projection.turn_id = ANY(sqlc.arg(turn_ids)::uuid[])
   AND (
     projection.is_opening_event
-    OR projection.id = turn.latest_event_id
-    OR projection.id = turn.latest_semantic_event_id
+    OR projection.id = ANY(sqlc.arg(event_ids)::uuid[])
   )
 ORDER BY projection.turn_sequence DESC, projection.sequence ASC;
 

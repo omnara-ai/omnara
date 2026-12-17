@@ -219,10 +219,16 @@ func (s *Store) ListTurnEventsForRead(
 	if limit > maxAgentEventsReadLimit {
 		limit = maxAgentEventsReadLimit
 	}
-	if err := s.requireAgentTurnInProject(ctx, projectID, agentID, turnID); err != nil {
+	events, err := listTurnEventsForReadTx(ctx, s.q, projectID, agentID, turnID, beforeSequence, limit)
+	if err != nil {
 		return nil, err
 	}
-	return listTurnEventsForReadTx(ctx, s.q, projectID, agentID, turnID, beforeSequence, limit)
+	if len(events) == 0 {
+		if err := s.requireAgentTurnInProject(ctx, projectID, agentID, turnID); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
 }
 
 func listTurnEventsForReadTx(
@@ -235,11 +241,11 @@ func listTurnEventsForReadTx(
 	rows, err := qtx.ListTurnEventsForRead(
 		ctx,
 		dbsqlc.ListTurnEventsForReadParams{
-			ProjectID:      projectID,
-			AgentID:        agentID,
-			TurnID:         turnID,
-			BeforeSequence: beforeSequence,
-			PageLimit:      limit,
+			ProjectID:   projectID,
+			AgentID:     agentID,
+			TurnID:      turnID,
+			MaxSequence: historyUpperBound(beforeSequence),
+			PageLimit:   limit,
 		},
 	)
 	if err != nil {
@@ -301,6 +307,7 @@ func listAgentTurnsForReadTx(
 	}
 	out := make([]AgentTurnReadRecord, 0, len(rows))
 	turnIDs := make([]uuid.UUID, 0, len(rows))
+	eventIDs := make([]uuid.UUID, 0, 2*len(rows))
 	for _, row := range rows {
 		turn := AgentTurnReadRecord{
 			AgentTurnRecord: AgentTurnRecord{
@@ -315,6 +322,7 @@ func listAgentTurnsForReadTx(
 		}
 		out = append(out, turn)
 		turnIDs = append(turnIDs, row.ID)
+		eventIDs = append(eventIDs, row.LatestEventID, row.LatestSemanticEventID)
 	}
 	if len(turnIDs) == 0 {
 		return out, nil
@@ -325,6 +333,7 @@ func listAgentTurnsForReadTx(
 			ProjectID: projectID,
 			AgentID:   agentID,
 			TurnIds:   turnIDs,
+			EventIds:  eventIDs,
 		},
 	)
 	if err != nil {

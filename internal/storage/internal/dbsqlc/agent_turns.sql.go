@@ -633,16 +633,12 @@ SELECT projection.id, projection.org_id, projection.project_id, projection.agent
        projection.provider_metadata, projection.agent_profile_id,
        projection.parent_agent_id, projection.root_agent_id
 FROM agent_event_read_projection projection
-JOIN agent_turns turn
-  ON turn.agent_id = projection.agent_id
- AND turn.id = projection.turn_id
 WHERE projection.project_id = $1
   AND projection.agent_id = $2
   AND projection.turn_id = ANY($3::uuid[])
   AND (
     projection.is_opening_event
-    OR projection.id = turn.latest_event_id
-    OR projection.id = turn.latest_semantic_event_id
+    OR projection.id = ANY($4::uuid[])
   )
 ORDER BY projection.turn_sequence DESC, projection.sequence ASC
 `
@@ -651,10 +647,16 @@ type ListTurnBoundaryEventsForReadParams struct {
 	ProjectID uuid.UUID
 	AgentID   uuid.UUID
 	TurnIds   []uuid.UUID
+	EventIds  []uuid.UUID
 }
 
 func (q *Queries) ListTurnBoundaryEventsForRead(ctx context.Context, arg ListTurnBoundaryEventsForReadParams) ([]AgentEventReadProjection, error) {
-	rows, err := q.db.Query(ctx, listTurnBoundaryEventsForRead, arg.ProjectID, arg.AgentID, arg.TurnIds)
+	rows, err := q.db.Query(ctx, listTurnBoundaryEventsForRead,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.TurnIds,
+		arg.EventIds,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -730,20 +732,17 @@ FROM agent_event_read_projection projection
 WHERE projection.project_id = $1
   AND projection.agent_id = $2
   AND projection.turn_id = $3
-  AND (
-    $4::bigint <= 0
-    OR projection.sequence < $4::bigint
-  )
+  AND (projection.turn_id, projection.sequence) <= ($3::uuid, $4::bigint)
 ORDER BY projection.sequence DESC
-LIMIT $5
+LIMIT (SELECT $5::integer)
 `
 
 type ListTurnEventsForReadParams struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         uuid.UUID
-	BeforeSequence int64
-	PageLimit      int32
+	ProjectID   uuid.UUID
+	AgentID     uuid.UUID
+	TurnID      uuid.UUID
+	MaxSequence int64
+	PageLimit   int32
 }
 
 func (q *Queries) ListTurnEventsForRead(ctx context.Context, arg ListTurnEventsForReadParams) ([]AgentEventReadProjection, error) {
@@ -751,7 +750,7 @@ func (q *Queries) ListTurnEventsForRead(ctx context.Context, arg ListTurnEventsF
 		arg.ProjectID,
 		arg.AgentID,
 		arg.TurnID,
-		arg.BeforeSequence,
+		arg.MaxSequence,
 		arg.PageLimit,
 	)
 	if err != nil {

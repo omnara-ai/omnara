@@ -54,7 +54,8 @@ func (c *eventProjectionQueryCounter) TraceQueryStart(
 	if strings.HasPrefix(data.SQL, "-- name: ListAgentEventsForRead :many") {
 		c.count.Add(1)
 	}
-	if strings.HasPrefix(data.SQL, "-- name: AgentExistsInProject :one") {
+	if strings.HasPrefix(data.SQL, "-- name: AgentExistsInProject :one") ||
+		strings.HasPrefix(data.SQL, "-- name: AgentTurnExistsInProject :one") {
 		c.exists.Add(1)
 	}
 	return ctx
@@ -180,7 +181,10 @@ func TestHistoryReadQueryCounts(t *testing.T) {
 	}
 	require.Equal(t, int64(1), counter.count.Load())
 	require.Len(t, get("/events?after_sequence=99&before_sequence=0")["data"], 1)
-	require.Len(t, get("/turns")["data"], 1)
+	turns := testutil.RequireType[[]any](t, get("/turns")["data"])
+	require.Len(t, turns, 1)
+	turnID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, turns[0])["id"])
+	require.Len(t, get("/turns/" + turnID + "/events")["data"], 1)
 	require.Zero(t, counter.exists.Load())
 }
 

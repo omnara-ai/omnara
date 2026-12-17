@@ -190,26 +190,41 @@ ORDER BY CASE WHEN sqlc.arg(sort_desc)::boolean = false THEN page.sort_key END A
 -- name: ListAgentsForProjectsByCreatedAtDesc :many
 -- Read the page's activity in the same statement that filtered it, so the
 -- returned activity matches the activity_state filter.
-WITH page AS MATERIALIZED (
-SELECT agent.id,
-       agent.org_id,
-       agent.project_id,
-       agent.state,
-       agent.name,
-       agent.agent_profile_id,
-       agent.current_config_id,
-       agent.interaction_target_id,
-       coalesce(agent.idempotency_key, '') AS idempotency_key,
-       agent.next_event_sequence,
-       agent.created_at,
-       agent.updated_at,
-       agent.archived_at,
-       agent.parent_agent_id,
-       agent.root_agent_id,
-       agent.subagent_key
-FROM agents agent
+WITH requested_projects AS (
+    SELECT DISTINCT unnest(sqlc.arg(project_ids)::uuid[]) AS project_id
+), candidates AS NOT MATERIALIZED (
+SELECT id, project_id, state, name, agent_profile_id, parent_agent_id, created_at
+FROM agents
+WHERE (created_at, id) < (
+    CASE WHEN sqlc.arg(cursor_set)::boolean THEN sqlc.arg(cursor_created_at)::timestamptz ELSE 'infinity' END,
+    CASE WHEN sqlc.arg(cursor_set)::boolean THEN sqlc.arg(cursor_id)::uuid ELSE 'ffffffff-ffff-ffff-ffff-ffffffffffff' END
+  )
+), mode AS NOT MATERIALIZED (
+SELECT NOT sqlc.arg(include_archived)::boolean AND NOT sqlc.arg(include_subagents)::boolean
+       AND sqlc.narg(parent_agent_id)::uuid IS NULL AND sqlc.arg(name_pattern)::text = ''
+       AND sqlc.arg(activity_state)::text = '' AS active_roots
+), page_ids AS MATERIALIZED (
+SELECT candidate.id, candidate.created_at
+FROM requested_projects
+CROSS JOIN mode
+CROSS JOIN LATERAL (
+    (SELECT id, created_at FROM candidates
+     WHERE mode.active_roots AND sqlc.narg(agent_profile_id)::uuid IS NULL
+       AND project_id = requested_projects.project_id AND state = 'active' AND parent_agent_id IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(row_limit)::bigint)
+    UNION ALL
+    (SELECT id, created_at FROM candidates
+     WHERE mode.active_roots AND sqlc.narg(agent_profile_id)::uuid IS NOT NULL
+       AND agent_profile_id = sqlc.narg(agent_profile_id)::uuid
+       AND project_id = requested_projects.project_id AND state = 'active' AND parent_agent_id IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT (SELECT sqlc.arg(row_limit)::bigint))
+) candidate
+UNION ALL
+(SELECT agent.id, agent.created_at
+FROM candidates agent
+CROSS JOIN mode
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) filter_activity
-WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
+WHERE NOT mode.active_roots AND agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
   AND (cardinality(sqlc.arg(project_ids)::uuid[]) <> 1 OR agent.project_id = (sqlc.arg(project_ids)::uuid[])[1])
   AND (sqlc.arg(include_archived)::boolean OR agent.state = 'active')
   AND (sqlc.arg(name_pattern)::text = '' OR agent.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
@@ -217,11 +232,9 @@ WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
   AND (sqlc.narg(parent_agent_id)::uuid IS NULL OR agent.parent_agent_id = sqlc.narg(parent_agent_id)::uuid)
   AND (sqlc.arg(include_subagents)::boolean OR sqlc.narg(parent_agent_id)::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
   AND (sqlc.arg(activity_state)::text = '' OR filter_activity.state = sqlc.arg(activity_state)::text)
-  AND (
-    sqlc.arg(cursor_set)::boolean = false
-    OR (agent.created_at, agent.id) < (sqlc.arg(cursor_created_at)::timestamptz, sqlc.arg(cursor_id)::uuid)
-  )
 ORDER BY agent.created_at DESC, agent.id DESC
+LIMIT sqlc.arg(row_limit)::bigint)
+ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(row_limit)::bigint
 )
 SELECT page.id,
@@ -232,7 +245,7 @@ SELECT page.id,
        page.agent_profile_id,
        page.current_config_id,
        page.interaction_target_id,
-       page.idempotency_key,
+       coalesce(page.idempotency_key, '') AS idempotency_key,
        page.next_event_sequence,
        page.created_at,
        page.updated_at,
@@ -253,7 +266,7 @@ SELECT page.id,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
        details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM page
+FROM agents page
 LEFT JOIN integration_targets target
   ON target.project_id = page.project_id
  AND target.agent_id = page.id
@@ -277,6 +290,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(page.id, page.state) activity
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
+WHERE page.id = ANY(ARRAY(SELECT id FROM page_ids))
 ORDER BY page.created_at DESC, page.id DESC;
 
 -- name: ListRecentAgentsForProjects :many
