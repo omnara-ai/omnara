@@ -1,13 +1,17 @@
 package geminiinteractions
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/providererrors"
+	"github.com/omnara-ai/omnara/internal/modelretry"
 )
 
 func TestClassifyHTTPError(t *testing.T) {
@@ -65,4 +69,98 @@ func TestClassifyHTTPError(t *testing.T) {
 		err := classifyHTTPError("gemini", http.StatusUnauthorized, http.Header{}, body)
 		require.Equal(t, model.ErrorKindAuth, err.Kind)
 	})
+}
+
+func TestInteractionsErrorCodes(t *testing.T) {
+	const transient = model.ErrorKindTransient
+	for _, tc := range []struct {
+		code      string
+		status    int
+		kind      model.ErrorKind
+		userCode  string
+		retryable bool
+	}{
+		{code: "parameter_unknown", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "already_exists", status: http.StatusConflict, kind: model.ErrorKindInvalidRequest},
+		{code: "unimplemented", status: http.StatusNotImplemented, kind: model.ErrorKindInvalidRequest},
+		{code: "quota_exceeded", status: http.StatusTooManyRequests, kind: model.ErrorKindRateLimit, retryable: true},
+		{
+			code:     "model_not_found",
+			status:   http.StatusNotFound,
+			kind:     model.ErrorKindInvalidRequest,
+			userCode: providererrors.ModelNotFoundCode,
+		},
+		{code: "cancelled", status: 499, kind: model.ErrorKindUnknown},
+		{code: "api_error", status: http.StatusInternalServerError, kind: model.ErrorKindTransient, retryable: true},
+		{code: "gateway_timeout", status: http.StatusGatewayTimeout, kind: model.ErrorKindTransient, retryable: true},
+		{code: "safety", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "recitation", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "language", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "prohibited_content", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "spii", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "blocklist", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "content_blocked", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "image_safety", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "image_prohibited_content", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "image_recitation", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "image_other", status: http.StatusBadRequest, kind: model.ErrorKindInvalidRequest},
+		{code: "malformed_function_call", status: http.StatusInternalServerError, kind: transient, retryable: true},
+		{code: "malformed_tool_call", status: http.StatusInternalServerError, kind: transient, retryable: true},
+		{code: "unexpected_tool_call", status: http.StatusInternalServerError, kind: transient, retryable: true},
+		{code: "too_many_tool_calls", status: http.StatusInternalServerError, kind: transient, retryable: true},
+		{code: "missing_thought_signature", status: http.StatusBadRequest, kind: model.ErrorKindReplayRejected},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			errorBody := `{"code":"` + tc.code + `","message":"The interaction failed."}`
+			check := func(t *testing.T, err error) {
+				t.Helper()
+				var providerErr model.ProviderError
+				require.ErrorAs(t, err, &providerErr)
+				require.Equal(t, tc.kind, providerErr.Kind)
+				require.Equal(t, tc.status, providerErr.StatusCode)
+				require.False(t, model.IsAmbiguousProviderOutcome(err))
+				if tc.userCode != "" {
+					require.Equal(t, tc.userCode, providerErr.Code)
+				}
+				_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+				if tc.retryable {
+					require.Equal(t, modelretry.ActionRetry, decision.Action)
+				} else {
+					require.Equal(t, modelretry.ActionStop, decision.Action)
+				}
+			}
+
+			t.Run("sse error event", func(t *testing.T) {
+				stream := "event: error\ndata: {\"event_type\":\"error\",\"error\":" + errorBody + "}\n\n"
+				_, err := protocol{client: Client{}}.ConsumeStream(
+					context.Background(),
+					strings.NewReader(stream),
+					http.StatusOK,
+					http.Header{},
+					nil,
+				)
+				check(t, err)
+			})
+
+			t.Run("http error body", func(t *testing.T) {
+				check(t, classifyHTTPError("gemini", tc.status, http.Header{}, []byte(`{"error":`+errorBody+`}`)))
+			})
+		})
+	}
+}
+
+func TestQuotaExceededFollowsQuotaWindow(t *testing.T) {
+	quotaError := func(quotaID string) []byte {
+		return []byte(`{"error":{"code":"quota_exceeded",` +
+			`"message":"You exceeded your current quota, please check your plan and billing details.",` +
+			`"details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure",` +
+			`"violations":[{"quotaId":"` + quotaID + `"}]}]}}`)
+	}
+	err := classifyHTTPError("gemini", http.StatusTooManyRequests, http.Header{},
+		quotaError("GenerateRequestsPerDayPerProjectPerModel"))
+	require.Equal(t, model.ErrorKindBillingAccount, err.Kind)
+
+	err = classifyHTTPError("gemini", http.StatusTooManyRequests, http.Header{},
+		quotaError("GenerateRequestsPerMinutePerProjectPerModel"))
+	require.Equal(t, model.ErrorKindRateLimit, err.Kind)
 }

@@ -410,6 +410,15 @@ func TestDiscoverModelsGeminiInteractions(t *testing.T) {
 			{"name":"models/gemini-2.0-flash","displayName":"Gemini 2.0 Flash",
 			 "inputTokenLimit":1048576,"outputTokenLimit":8192,
 			 "supportedGenerationMethods":["generateContent"],"thinking":false},
+			{"name":"models/gemini-2.0-flash-lite-001","displayName":"Gemini 2.0 Flash-Lite",
+			 "inputTokenLimit":1048576,"outputTokenLimit":8192,
+			 "supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-1.5-pro","displayName":"Gemini 1.5 Pro",
+			 "inputTokenLimit":2097152,"outputTokenLimit":8192,
+			 "supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-2.5-flash-lite","displayName":"Gemini 2.5 Flash-Lite",
+			 "inputTokenLimit":1048576,"outputTokenLimit":65536,
+			 "supportedGenerationMethods":["generateContent"],"thinking":true},
 			{"name":"models/gemini-3.1-pro-preview","displayName":"Gemini 3.1 Pro",
 			 "inputTokenLimit":1048576,"outputTokenLimit":65536,
 			 "supportedGenerationMethods":["generateContent"],"thinking":true}
@@ -436,10 +445,10 @@ func TestDiscoverModelsGeminiInteractions(t *testing.T) {
 	require.True(t, *models[0].SupportsReasoning)
 	require.Equal(t, []string{"low", "medium", "high"}, models[0].SupportedReasoningEfforts)
 
-	require.Equal(t, "gemini-2.0-flash", models[1].Slug)
+	require.Equal(t, "gemini-2.5-flash-lite", models[1].Slug)
 	require.NotNil(t, models[1].SupportsReasoning)
-	require.False(t, *models[1].SupportsReasoning)
-	require.Empty(t, models[1].SupportedReasoningEfforts)
+	require.True(t, *models[1].SupportsReasoning)
+	require.Equal(t, []string{"low", "medium", "high"}, models[1].SupportedReasoningEfforts)
 
 	require.Equal(t, "gemini-3.1-pro-preview", models[2].Slug)
 	require.Equal(t, []string{"low", "medium", "high"}, models[2].SupportedReasoningEfforts)

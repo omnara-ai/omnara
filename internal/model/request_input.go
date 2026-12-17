@@ -185,15 +185,18 @@ func inputHasReasoning(items []json.RawMessage) bool {
 			Role             string            `json:"role"`
 			Type             string            `json:"type"`
 			Content          json.RawMessage   `json:"content"`
-			Parts            json.RawMessage   `json:"parts"`
 			Reasoning        string            `json:"reasoning"`
 			ReasoningContent string            `json:"reasoning_content"`
 			ReasoningDetails []json.RawMessage `json:"reasoning_details"`
+			Signature        string            `json:"signature"`
 		}
 		if json.Unmarshal(raw, &item) != nil {
 			continue
 		}
-		if item.Type == "reasoning" || item.Type == "thought" {
+		if item.Type == "reasoning" {
+			return true
+		}
+		if item.Type == "thought" && item.Signature != GeminiSkipThoughtSignature {
 			return true
 		}
 		if item.Role != "assistant" {

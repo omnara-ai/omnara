@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -175,6 +176,7 @@ type interactionsStreamAccumulator struct {
 	incompleteCallIndices map[int]bool
 	streamErr             error
 	hadDecodeErr          bool
+	sawStepEvent          bool
 }
 
 type streamStepState struct {
@@ -184,16 +186,16 @@ type streamStepState struct {
 	blockIdx     int
 	blockStarted bool
 
-	thoughtText      strings.Builder
 	thoughtSignature string
+	thoughtSummary   []json.RawMessage
+	thoughtText      strings.Builder
 
-	outputBlocks []responseContentBlock
+	outputBlocks []json.RawMessage
 	outputText   strings.Builder
 
 	toolIndex        int
 	callID           string
 	toolName         string
-	toolSignature    string
 	initialArgs      json.RawMessage
 	argsDelta        strings.Builder
 	argsDeltaEmitted bool
@@ -224,13 +226,13 @@ type sseEventEnvelope struct {
 }
 
 type sseStepDelta struct {
-	Type      string                `json:"type"`
-	Text      string                `json:"text"`
-	Signature string                `json:"signature"`
-	Arguments string                `json:"arguments"`
-	MIMEType  string                `json:"mime_type"`
-	Data      string                `json:"data"`
-	Content   *responseContentBlock `json:"content"`
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Signature string          `json:"signature"`
+	Arguments string          `json:"arguments"`
+	MIMEType  string          `json:"mime_type"`
+	Data      string          `json:"data"`
+	Content   json.RawMessage `json:"content"`
 }
 
 func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) error {
@@ -251,7 +253,7 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 		if payload.Interaction != nil {
 			a.captureInteractionMeta(payload.Interaction)
 		}
-	case "interaction.status_update", "interaction.in_progress":
+	case "interaction.status_update":
 		if payload.Interaction != nil {
 			a.captureInteractionMeta(payload.Interaction)
 		}
@@ -272,10 +274,11 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 	case "step.delta":
 		return a.handleStepDelta(ctx, payload.Index, payload.Delta)
 	case "step.stop":
+		a.sawStepEvent = true
 		if payload.Usage != nil {
 			a.usage = mergeInteractionUsage(a.usage, payload.Usage)
 		}
-		return a.handleStepStop(ctx, payload.Index)
+		return a.handleStepStop(ctx, payload.Index, true)
 	case "interaction.completed":
 		a.terminalReceived = true
 		if payload.Interaction != nil {
@@ -288,6 +291,11 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 			}
 			if len(payload.Interaction.Errors) > 0 {
 				a.finalErrors = payload.Interaction.Errors
+			}
+			if !a.sawStepEvent {
+				if err := a.replayTerminalSteps(ctx, payload.Interaction.Steps); err != nil {
+					return err
+				}
 			}
 		}
 		if payload.Usage != nil {
@@ -317,6 +325,18 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 	return nil
 }
 
+func (a *interactionsStreamAccumulator) replayTerminalSteps(ctx context.Context, steps []json.RawMessage) error {
+	for index, raw := range steps {
+		if err := a.handleStepStart(ctx, index, raw); err != nil {
+			return err
+		}
+		if err := a.handleStepStop(ctx, index, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *interactionsStreamAccumulator) captureInteractionMeta(interaction *interactionResponse) {
 	if interaction.ID != "" {
 		a.interactionID = interaction.ID
@@ -340,9 +360,17 @@ func (a *interactionsStreamAccumulator) handleStepStart(
 	index int,
 	rawStep json.RawMessage,
 ) error {
+	a.sawStepEvent = true
 	var step responseStep
+	var blocks struct {
+		Summary []json.RawMessage `json:"summary"`
+		Content []json.RawMessage `json:"content"`
+	}
 	if len(bytes.TrimSpace(rawStep)) > 0 {
 		if err := json.Unmarshal(rawStep, &step); err != nil {
+			return fmt.Errorf("decode gemini interactions step.start: %w", err)
+		}
+		if err := json.Unmarshal(rawStep, &blocks); err != nil {
 			return fmt.Errorf("decode gemini interactions step.start: %w", err)
 		}
 	}
@@ -351,6 +379,7 @@ func (a *interactionsStreamAccumulator) handleStepStart(
 		stepType: step.Type,
 		rawStart: rawStep,
 	}
+	a.activeSteps[index] = state
 	switch step.Type {
 	case "function_call":
 		callID := strings.TrimSpace(step.ID)
@@ -372,32 +401,84 @@ func (a *interactionsStreamAccumulator) handleStepStart(
 		a.toolIndex++
 		state.callID = callID
 		state.toolName = step.Name
-		state.toolSignature = step.Signature
 		state.initialArgs = bytes.TrimSpace(step.Arguments)
-		blockIdx := a.nextBlockIdx
+		state.blockIdx = a.nextBlockIdx
 		a.nextBlockIdx++
-		state.blockIdx = blockIdx
 		state.blockStarted = true
-		a.emit.BlockStart(ctx, blockIdx, model.StreamBlock{
+		a.emit.BlockStart(ctx, state.blockIdx, model.StreamBlock{
 			Kind:       model.StreamBlockToolUse,
 			ToolCallID: callID,
 			ToolName:   step.Name,
 		})
 	case "thought":
-		if step.Signature != "" {
-			state.thoughtSignature = step.Signature
+		state.thoughtSignature = step.Signature
+		for i, raw := range blocks.Summary {
+			if err := flushTextBlock(&state.thoughtSummary, &state.thoughtText); err != nil {
+				return err
+			}
+			if step.Summary[i].Type == "text" {
+				a.appendThoughtText(ctx, state, step.Summary[i].Text)
+				continue
+			}
+			state.thoughtSummary = append(state.thoughtSummary, raw)
 		}
-		if summary := thoughtSummaryText(step.Summary); summary != "" {
-			state.thoughtText.WriteString(summary)
-			blockIdx := a.nextBlockIdx
-			a.nextBlockIdx++
-			state.blockIdx = blockIdx
-			state.blockStarted = true
-			a.emit.BlockStart(ctx, blockIdx, model.StreamBlock{Kind: model.StreamBlockThinking})
-			a.emit.ThinkingDelta(ctx, blockIdx, summary)
+	case "model_output":
+		for i, raw := range blocks.Content {
+			if err := flushTextBlock(&state.outputBlocks, &state.outputText); err != nil {
+				return err
+			}
+			if step.Content[i].Type == "text" {
+				a.appendOutputText(ctx, state, step.Content[i].Text)
+				continue
+			}
+			state.outputBlocks = append(state.outputBlocks, raw)
 		}
 	}
-	a.activeSteps[index] = state
+	return nil
+}
+
+func (a *interactionsStreamAccumulator) startBlock(
+	ctx context.Context,
+	state *streamStepState,
+	kind model.StreamBlockKind,
+) {
+	if state.blockStarted {
+		return
+	}
+	state.blockIdx = a.nextBlockIdx
+	a.nextBlockIdx++
+	state.blockStarted = true
+	a.emit.BlockStart(ctx, state.blockIdx, model.StreamBlock{Kind: kind})
+}
+
+func (a *interactionsStreamAccumulator) appendOutputText(ctx context.Context, state *streamStepState, text string) {
+	if text == "" {
+		return
+	}
+	state.outputText.WriteString(text)
+	a.startBlock(ctx, state, model.StreamBlockText)
+	a.emit.TextDelta(ctx, state.blockIdx, text)
+}
+
+func (a *interactionsStreamAccumulator) appendThoughtText(ctx context.Context, state *streamStepState, text string) {
+	if text == "" {
+		return
+	}
+	state.thoughtText.WriteString(text)
+	a.startBlock(ctx, state, model.StreamBlockThinking)
+	a.emit.ThinkingDelta(ctx, state.blockIdx, text)
+}
+
+func flushTextBlock(blocks *[]json.RawMessage, text *strings.Builder) error {
+	if text.Len() == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(responseContentBlock{Type: "text", Text: text.String()})
+	if err != nil {
+		return fmt.Errorf("encode accumulated text block: %w", err)
+	}
+	*blocks = append(*blocks, raw)
+	text.Reset()
 	return nil
 }
 
@@ -406,56 +487,50 @@ func (a *interactionsStreamAccumulator) handleStepDelta(
 	index int,
 	delta *sseStepDelta,
 ) error {
+	a.sawStepEvent = true
 	if delta == nil {
 		return nil
 	}
 	state, ok := a.activeSteps[index]
 	if !ok {
 		stepType := "model_output"
-		if delta.Type == "thought_summary" || delta.Type == "thought_signature" || delta.Type == "thought" {
+		switch delta.Type {
+		case "thought_summary", "thought_signature", "thought":
 			stepType = "thought"
-		} else if delta.Type == "arguments_delta" {
+		case "arguments_delta":
 			stepType = "function_call"
 		}
-		state = &streamStepState{index: index, stepType: stepType}
-		a.activeSteps[index] = state
+		if err := a.handleStepStart(ctx, index, json.RawMessage(`{"type":"`+stepType+`"}`)); err != nil {
+			return err
+		}
+		state = a.activeSteps[index]
 	}
 	switch delta.Type {
 	case "text":
-		if delta.Text == "" {
-			return nil
-		}
-		state.outputText.WriteString(delta.Text)
-		if !state.blockStarted {
-			state.blockIdx = a.nextBlockIdx
-			a.nextBlockIdx++
-			state.blockStarted = true
-			a.emit.BlockStart(ctx, state.blockIdx, model.StreamBlock{Kind: model.StreamBlockText})
-		}
-		a.emit.TextDelta(ctx, state.blockIdx, delta.Text)
+		a.appendOutputText(ctx, state, delta.Text)
 	case "thought_summary", "thought":
-		text := delta.Text
-		if text == "" && delta.Content != nil {
-			text = delta.Content.Text
-		}
-		if text == "" {
+		if delta.Text != "" {
+			a.appendThoughtText(ctx, state, delta.Text)
 			return nil
 		}
-		state.thoughtText.WriteString(text)
-		if !state.blockStarted {
-			state.blockIdx = a.nextBlockIdx
-			a.nextBlockIdx++
-			state.blockStarted = true
-			a.emit.BlockStart(ctx, state.blockIdx, model.StreamBlock{Kind: model.StreamBlockThinking})
+		if len(bytes.TrimSpace(delta.Content)) == 0 {
+			return nil
 		}
-		a.emit.ThinkingDelta(ctx, state.blockIdx, text)
+		var block responseContentBlock
+		if err := json.Unmarshal(delta.Content, &block); err != nil {
+			return fmt.Errorf("decode gemini interactions thought summary delta: %w", err)
+		}
+		if block.Type == "text" {
+			a.appendThoughtText(ctx, state, block.Text)
+			return nil
+		}
+		if err := flushTextBlock(&state.thoughtSummary, &state.thoughtText); err != nil {
+			return err
+		}
+		state.thoughtSummary = append(state.thoughtSummary, delta.Content)
 	case "thought_signature":
 		if delta.Signature != "" {
-			if state.stepType == "function_call" {
-				state.toolSignature = delta.Signature
-			} else {
-				state.thoughtSignature = delta.Signature
-			}
+			state.thoughtSignature = delta.Signature
 		}
 	case "arguments_delta":
 		if delta.Arguments == "" {
@@ -467,112 +542,113 @@ func (a *interactionsStreamAccumulator) handleStepDelta(
 			a.emit.ToolArgsDelta(ctx, state.blockIdx, delta.Arguments)
 		}
 	case "image", "audio", "video":
-		if state.outputText.Len() > 0 {
-			state.outputBlocks = append(state.outputBlocks, responseContentBlock{
-				Type: "text",
-				Text: state.outputText.String(),
-			})
-			state.outputText.Reset()
+		if err := flushTextBlock(&state.outputBlocks, &state.outputText); err != nil {
+			return err
 		}
-		state.outputBlocks = append(state.outputBlocks, responseContentBlock{
+		raw, err := json.Marshal(responseContentBlock{
 			Type:     delta.Type,
 			MIMEType: delta.MIMEType,
 			Data:     delta.Data,
 		})
+		if err != nil {
+			return fmt.Errorf("encode gemini interactions media delta: %w", err)
+		}
+		state.outputBlocks = append(state.outputBlocks, raw)
 	}
 	return nil
 }
 
-func (a *interactionsStreamAccumulator) handleStepStop(ctx context.Context, index int) error {
+func (a *interactionsStreamAccumulator) handleStepStop(ctx context.Context, index int, stopped bool) error {
 	state, ok := a.activeSteps[index]
 	if !ok {
 		return nil
 	}
 	delete(a.activeSteps, index)
-	return a.finalizeStep(ctx, state)
+	return a.finalizeStep(ctx, state, stopped)
 }
 
-func (a *interactionsStreamAccumulator) finalizeStep(ctx context.Context, state *streamStepState) error {
+func (a *interactionsStreamAccumulator) finalizeStep(
+	ctx context.Context,
+	state *streamStepState,
+	stopped bool,
+) error {
 	defer func() {
 		if state.blockStarted {
 			a.emit.BlockStop(ctx, state.blockIdx)
 			state.blockStarted = false
 		}
 	}()
+	var step any
 	switch state.stepType {
 	case "thought":
-		step := map[string]any{"type": "thought"}
+		if err := flushTextBlock(&state.thoughtSummary, &state.thoughtText); err != nil {
+			return err
+		}
+		thought := map[string]any{"type": "thought"}
 		if state.thoughtSignature != "" {
-			step["signature"] = state.thoughtSignature
+			thought["signature"] = state.thoughtSignature
 		}
-		if state.thoughtText.Len() > 0 {
-			step["summary"] = []responseContentBlock{{
-				Type: "text",
-				Text: state.thoughtText.String(),
-			}}
+		if len(state.thoughtSummary) > 0 {
+			thought["summary"] = state.thoughtSummary
 		}
-		raw, err := json.Marshal(step)
-		if err != nil {
-			return fmt.Errorf("encode accumulated thought step: %w", err)
-		}
-		a.completedSteps[state.index] = raw
+		step = thought
 	case "model_output":
-		blocks := state.outputBlocks
-		if state.outputText.Len() > 0 {
-			blocks = append(blocks, responseContentBlock{
-				Type: "text",
-				Text: state.outputText.String(),
-			})
+		if err := flushTextBlock(&state.outputBlocks, &state.outputText); err != nil {
+			return err
 		}
-		step := map[string]any{
+		content := state.outputBlocks
+		if content == nil {
+			content = []json.RawMessage{}
+		}
+		step = map[string]any{
 			"type":    "model_output",
-			"content": blocks,
+			"content": content,
 		}
-		raw, err := json.Marshal(step)
-		if err != nil {
-			return fmt.Errorf("encode accumulated model_output step: %w", err)
-		}
-		a.completedSteps[state.index] = raw
 	case "function_call":
-		var args json.RawMessage
-		streamedArgs := strings.TrimSpace(state.argsDelta.String())
-		switch {
-		case streamedArgs != "":
-			if modelenvelope.ValidateToolInput(json.RawMessage(streamedArgs)) != nil {
-				if a.incompleteCallIndices == nil {
-					a.incompleteCallIndices = make(map[int]bool)
-				}
-				a.incompleteCallIndices[state.toolIndex] = true
-				args = json.RawMessage(`{}`)
-			} else {
-				args = json.RawMessage(streamedArgs)
+		args, complete := a.finalFunctionCallArgs(ctx, state)
+		if !complete || !stopped {
+			if a.incompleteCallIndices == nil {
+				a.incompleteCallIndices = make(map[int]bool)
 			}
-		case len(state.initialArgs) > 0 && modelenvelope.ValidateToolInput(state.initialArgs) == nil:
-			args = state.initialArgs
-			if state.blockStarted && !state.argsDeltaEmitted && string(args) != "{}" {
-				a.emit.ToolArgsDelta(ctx, state.blockIdx, string(args))
-			}
-		default:
-			args = json.RawMessage(`{}`)
+			a.incompleteCallIndices[state.toolIndex] = true
 		}
-		step := functionCallStep{
+		step = functionCallStep{
 			Type:      "function_call",
 			ID:        state.callID,
 			Name:      state.toolName,
 			Arguments: args,
-			Signature: state.toolSignature,
 		}
-		raw, err := json.Marshal(step)
-		if err != nil {
-			return fmt.Errorf("encode accumulated function_call step: %w", err)
-		}
-		a.completedSteps[state.index] = raw
 	default:
 		if len(bytes.TrimSpace(state.rawStart)) > 0 {
 			a.completedSteps[state.index] = state.rawStart
 		}
+		return nil
 	}
+	raw, err := json.Marshal(step)
+	if err != nil {
+		return fmt.Errorf("encode accumulated %s step: %w", state.stepType, err)
+	}
+	a.completedSteps[state.index] = raw
 	return nil
+}
+
+func (a *interactionsStreamAccumulator) finalFunctionCallArgs(
+	ctx context.Context,
+	state *streamStepState,
+) (json.RawMessage, bool) {
+	if streamed := json.RawMessage(strings.TrimSpace(state.argsDelta.String())); len(streamed) > 0 {
+		if modelenvelope.ValidateToolInput(streamed) != nil {
+			return json.RawMessage(`{}`), false
+		}
+		return streamed, true
+	}
+	if modelenvelope.ValidateToolInput(state.initialArgs) != nil {
+		return json.RawMessage(`{}`), false
+	}
+	if state.blockStarted && !state.argsDeltaEmitted && string(state.initialArgs) != "{}" {
+		a.emit.ToolArgsDelta(ctx, state.blockIdx, string(state.initialArgs))
+	}
+	return state.initialArgs, true
 }
 
 func (a *interactionsStreamAccumulator) closeRemainingSteps(ctx context.Context) error {
@@ -582,7 +658,7 @@ func (a *interactionsStreamAccumulator) closeRemainingSteps(ctx context.Context)
 	}
 	sort.Ints(indices)
 	for _, idx := range indices {
-		if err := a.handleStepStop(ctx, idx); err != nil {
+		if err := a.handleStepStop(ctx, idx, false); err != nil {
 			return err
 		}
 	}
@@ -639,8 +715,8 @@ func mergeInteractionUsage(into, delta *interactionUsage) *interactionUsage {
 	}
 	if into == nil {
 		copied := *delta
-		copied.InputTokensByModality = append([]modalityTokens(nil), delta.InputTokensByModality...)
-		copied.CachedTokensByModality = append([]modalityTokens(nil), delta.CachedTokensByModality...)
+		copied.InputTokensByModality = slices.Clone(delta.InputTokensByModality)
+		copied.CachedTokensByModality = slices.Clone(delta.CachedTokensByModality)
 		return &copied
 	}
 	mergeReportedMax := func(dst, src *modelenvelope.ReportedCount) {
@@ -659,10 +735,10 @@ func mergeInteractionUsage(into, delta *interactionUsage) *interactionUsage {
 	mergeReportedMax(&into.TotalToolUseTokens, &delta.TotalToolUseTokens)
 	mergeReportedMax(&into.TotalTokens, &delta.TotalTokens)
 	if len(delta.InputTokensByModality) > 0 {
-		into.InputTokensByModality = append([]modalityTokens(nil), delta.InputTokensByModality...)
+		into.InputTokensByModality = slices.Clone(delta.InputTokensByModality)
 	}
-	if len(delta.CachedTokensByModality) > 0 {
-		into.CachedTokensByModality = append([]modalityTokens(nil), delta.CachedTokensByModality...)
+	if len(delta.CachedTokensByModality) > 0 || into.CachedTokensByModality == nil {
+		into.CachedTokensByModality = slices.Clone(delta.CachedTokensByModality)
 	}
 	return into
 }

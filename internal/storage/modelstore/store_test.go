@@ -274,8 +274,9 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 	), "chat completions auth kind")
 	require.NoError(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIChatCompletions,
 		modelprotocol.APIVariantOpenRouter), "openrouter API variant rejected for chat completions")
-	require.Error(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIResponses,
-		modelprotocol.APIVariantOpenRouter), "openrouter API variant accepted for openai responses")
+	require.ErrorIs(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIResponses,
+		modelprotocol.APIVariantOpenRouter), storeerr.ErrInvalidModelProviderConfig,
+		"openrouter API variant accepted for openai responses")
 
 	validOptions := json.RawMessage(`{"provider":{"only":["anthropic"],` +
 		`"require_parameters":true,"data_collection":"deny",` +
@@ -323,13 +324,20 @@ func TestModelProviderGeminiInteractionsDefaults(t *testing.T) {
 			ModelProviderAuthKindAPIKeyHeader,
 		)),
 	)
-	require.Error(
+	require.ErrorIs(
 		t,
 		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariantOpenRouter),
+		storeerr.ErrInvalidModelProviderConfig,
 	)
-	require.Error(
+	require.ErrorIs(
 		t,
 		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariantBedrock),
+		storeerr.ErrInvalidModelProviderConfig,
+	)
+	require.ErrorIs(
+		t,
+		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariant("bogus")),
+		storeerr.ErrInvalidModelProviderConfig,
 	)
 	require.Equal(
 		t,
@@ -338,7 +346,7 @@ func TestModelProviderGeminiInteractionsDefaults(t *testing.T) {
 	)
 	require.NoError(
 		t,
-		validateModelProviderEndpointPath(modelprotocol.APIFormatGeminiInteractions, "/interactions"),
+		validateModelProviderEndpointPath("/interactions"),
 	)
 }
 

@@ -20,6 +20,18 @@ import (
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$`)
 
+var unsupportedTopLevelOptions = []string{
+	"previous_interaction_id",
+	"background",
+	"response_modalities",
+	"response_mime_type",
+	"environment",
+	"webhook_config",
+	"agent",
+	"agent_config",
+	"continuation_token",
+}
+
 func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (json.RawMessage, error) {
 	_ = ctx
 	c := p.client
@@ -72,20 +84,15 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	if len(generationConfig) > 0 {
 		payload.GenerationConfig = generationConfig
 	}
-	ownedFields := []string{
+	ownedFields := append([]string{
 		"model",
 		"store",
 		"stream",
 		"system_instruction",
-		"systemInstruction",
 		"input",
 		"tools",
 		"generation_config",
-		"generationConfig",
-		"previous_interaction_id",
-		"previousInteractionId",
-		"background",
-	}
+	}, unsupportedTopLevelOptions...)
 	return apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
 }
 
@@ -120,7 +127,11 @@ type functionCallStep struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
-	Signature string          `json:"signature,omitempty"`
+}
+
+type thoughtStep struct {
+	Type      string `json:"type"`
+	Signature string `json:"signature"`
 }
 
 type functionResultStep struct {
@@ -181,18 +192,40 @@ func decodeAPIVariantOptions(raw json.RawMessage) (map[string]json.RawMessage, e
 	if err := json.Unmarshal(raw, &options); err != nil || options == nil {
 		return nil, fmt.Errorf("api_variant_options must be a JSON object: %w", err)
 	}
-	for _, forbidden := range []string{
-		"generationConfig",
-		"systemInstruction",
-		"previous_interaction_id",
-		"previousInteractionId",
-		"background",
-	} {
+	for _, forbidden := range unsupportedTopLevelOptions {
 		if _, found := options[forbidden]; found {
 			return nil, fmt.Errorf("api_variant_options.%s is not supported for gemini-interactions", forbidden)
 		}
 	}
+	if raw, found := options["response_format"]; found {
+		if err := validateResponseFormat(raw); err != nil {
+			return nil, err
+		}
+	}
 	return options, nil
+}
+
+func validateResponseFormat(raw json.RawMessage) error {
+	raw = bytes.TrimSpace(raw)
+	formats := []json.RawMessage{raw}
+	if len(raw) > 0 && raw[0] == '[' {
+		if err := json.Unmarshal(raw, &formats); err != nil || len(formats) == 0 {
+			return errors.New("api_variant_options.response_format must be a non-empty text response format")
+		}
+	}
+	for _, format := range formats {
+		var decoded map[string]json.RawMessage
+		if json.Unmarshal(format, &decoded) != nil || decoded == nil {
+			return errors.New("api_variant_options.response_format entries must be JSON objects")
+		}
+		if formatType := jsonFieldText(decoded["type"]); formatType != "text" {
+			return fmt.Errorf(
+				"api_variant_options.response_format type %q is not supported for gemini-interactions; only text is supported",
+				formatType,
+			)
+		}
+	}
+	return nil
 }
 
 func buildGenerationConfig(
@@ -205,20 +238,6 @@ func buildGenerationConfig(
 	if raw := bytes.TrimSpace(rawExisting); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 			return nil, errors.New("api_variant_options.generation_config must be a JSON object")
-		}
-	}
-	for _, forbidden := range []string{
-		"maxOutputTokens",
-		"thinkingLevel",
-		"thinkingSummaries",
-		"response_modalities",
-		"responseModalities",
-	} {
-		if _, found := config[forbidden]; found {
-			return nil, fmt.Errorf(
-				"api_variant_options.generation_config.%s is managed by the adapter and cannot be set",
-				forbidden,
-			)
 		}
 	}
 	if policy.MaxOutputTokens > 0 {
@@ -242,6 +261,11 @@ func buildGenerationConfig(
 				config["thinking_summaries"] = json.RawMessage(`"auto"`)
 			}
 		}
+		return config, nil
+	}
+	if effort == "none" && !thinksByDefault(modelSlug) {
+		delete(config, "thinking_level")
+		config["thinking_summaries"] = json.RawMessage(`"none"`)
 		return config, nil
 	}
 	level, err := geminiThinkingLevel(modelSlug, effort)
@@ -506,8 +530,9 @@ func modelStepsForEntry(
 			return steps, callRefs, nil
 		}
 	}
-	steps := make([]any, 0, len(entries))
+	steps := make([]any, 0, len(entries)+1)
 	callRefs := make(map[string]toolCallRef, len(results))
+	hasThought := false
 	var pendingOutput []any
 	flushModelOutput := func() {
 		if len(pendingOutput) == 0 {
@@ -523,6 +548,10 @@ func modelStepsForEntry(
 		switch entry := entry.(type) {
 		case modelcontext.AssistantToolCallEntry:
 			flushModelOutput()
+			if !hasThought {
+				steps = append(steps, thoughtStep{Type: "thought", Signature: model.GeminiSkipThoughtSignature})
+				hasThought = true
+			}
 			wireName := entry.ToolCall.Name
 			wireArgs := entry.ToolCall.Input
 			if deferredNames[wireName] {
@@ -579,7 +608,7 @@ func completeInteractionsReplay(
 	entries []modelcontext.AssistantContentEntry,
 	target modelenvelope.ProviderReplayIdentity,
 ) ([]any, map[string]toolCallRef, bool) {
-	if !source.ProviderReplaySource.Matches(target) {
+	if !interactionsReplayCompatible(source.ProviderReplaySource, target) {
 		return nil, nil, false
 	}
 	var rawSteps []json.RawMessage
@@ -608,6 +637,19 @@ func completeInteractionsReplay(
 		}
 	}
 	return steps, callRefs, true
+}
+
+func interactionsReplayCompatible(source, target modelenvelope.ProviderReplayIdentity) bool {
+	if source.Matches(target) {
+		return true
+	}
+	sameModel := target
+	sameModel.RequestedProviderModelSlug = source.RequestedProviderModelSlug
+	return source.Matches(sameModel) && model.ProviderReplaySlugsCompatible(
+		source.APIFormat,
+		source.RequestedProviderModelSlug,
+		target.RequestedProviderModelSlug,
+	)
 }
 
 func interactionReplaySemantics(rawSteps []json.RawMessage) ([]interactionReplaySemantic, bool) {

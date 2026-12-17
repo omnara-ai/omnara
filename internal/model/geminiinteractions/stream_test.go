@@ -2,6 +2,7 @@ package geminiinteractions
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -160,5 +161,208 @@ func TestConsumeStreamErrorsAndTruncation(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, resp.Content, 1)
 		require.Equal(t, model.IncompleteToolCallError, resp.Content[0].ToolCallError)
+	})
+}
+
+func sseStream(events ...string) string {
+	var b strings.Builder
+	for _, event := range events {
+		var envelope struct {
+			EventType string `json:"event_type"`
+		}
+		if json.Unmarshal([]byte(event), &envelope) == nil && envelope.EventType != "" {
+			b.WriteString("event: " + envelope.EventType + "\n")
+		}
+		b.WriteString("data: " + event + "\n\n")
+	}
+	return b.String()
+}
+
+func consumeTestStream(t *testing.T, events ...string) (model.Response, []model.StreamEvent, error) {
+	t.Helper()
+	sink := &recordingSink{}
+	resp, err := protocol{client: Client{}}.ConsumeStream(
+		context.Background(),
+		strings.NewReader(sseStream(events...)),
+		http.StatusOK,
+		http.Header{},
+		sink,
+	)
+	return resp, sink.events, err
+}
+
+func streamEventKinds(events []model.StreamEvent) []model.StreamEventKind {
+	kinds := make([]model.StreamEventKind, 0, len(events))
+	for _, event := range events {
+		kinds = append(kinds, event.Kind)
+	}
+	return kinds
+}
+
+func TestConsumeStreamModelOutputStepStart(t *testing.T) {
+	t.Run("initial text in step.start is streamed and kept", func(t *testing.T) {
+		resp, events, err := consumeTestStream(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output","content":[{"type":"text","text":"Hello "}]}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"world"}}`,
+			`{"event_type":"step.stop","index":0}`,
+			`{"event_type":"interaction.completed","interaction":{"id":"int_1","status":"completed"}}`,
+		)
+		require.NoError(t, err)
+		require.Equal(t, "Hello world", resp.Text())
+		require.Equal(t, []model.StreamEventKind{
+			model.StreamEventBlockStart,
+			model.StreamEventTextDelta,
+			model.StreamEventTextDelta,
+			model.StreamEventBlockStop,
+			model.StreamEventMessageStop,
+		}, streamEventKinds(events))
+	})
+
+	t.Run("start-only short answer", func(t *testing.T) {
+		resp, events, err := consumeTestStream(t,
+			`{"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"Yes."}]}}`,
+			`{"event_type":"step.stop","index":1}`,
+			`{"event_type":"interaction.completed","interaction":{"id":"int_2","status":"completed"}}`,
+		)
+		require.NoError(t, err)
+		require.Equal(t, "Yes.", resp.Text())
+		require.Equal(t, model.StreamEventTextDelta, events[1].Kind)
+		var replay []json.RawMessage
+		require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replay))
+		require.Len(t, replay, 1)
+		require.JSONEq(t, `{"type":"model_output","content":[{"type":"text","text":"Yes."}]}`, string(replay[0]))
+	})
+
+	t.Run("interleaved text and media keep their order", func(t *testing.T) {
+		resp, _, err := consumeTestStream(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"model_output","content":[`+
+				`{"type":"text","text":"Before"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"After"}]}}`,
+			`{"event_type":"step.stop","index":0}`,
+			`{"event_type":"interaction.completed","interaction":{"id":"int_3","status":"completed"}}`,
+		)
+		require.NoError(t, err)
+		require.Equal(t, "BeforeAfter", resp.Text())
+		var replay []json.RawMessage
+		require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replay))
+		require.JSONEq(t, `{"type":"model_output","content":[`+
+			`{"type":"text","text":"Before"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"After"}]}`,
+			string(replay[0]))
+	})
+}
+
+func TestConsumeStreamTerminalStepsWithoutStepEvents(t *testing.T) {
+	resp, events, err := consumeTestStream(t,
+		`{"event_type":"interaction.created","interaction":{"id":"int_t","status":"in_progress"}}`,
+		`{"event_type":"interaction.completed","interaction":{"id":"int_t","status":"requires_action","steps":[`+
+			`{"type":"thought","signature":"sig-t","summary":[{"type":"text","text":"Plan."}]},`+
+			`{"type":"model_output","content":[{"type":"text","text":"Calling."}]},`+
+			`{"type":"function_call","id":"call_t","name":"lookup","arguments":{"q":"x"}}]}}`,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "Calling.", resp.Text())
+	require.Len(t, resp.ToolCalls(), 1)
+	require.Equal(t, "call_t", resp.ToolCalls()[0].ID)
+	require.JSONEq(t, `{"q":"x"}`, string(resp.ToolCalls()[0].Input))
+	require.Empty(t, resp.Content[2].ToolCallError)
+	require.Contains(t, string(resp.ProviderReplay), `"signature":"sig-t"`)
+	require.Equal(t, []model.StreamEventKind{
+		model.StreamEventBlockStart,
+		model.StreamEventThinkingDelta,
+		model.StreamEventBlockStop,
+		model.StreamEventBlockStart,
+		model.StreamEventTextDelta,
+		model.StreamEventBlockStop,
+		model.StreamEventBlockStart,
+		model.StreamEventToolArgsDelta,
+		model.StreamEventBlockStop,
+		model.StreamEventMessageStop,
+	}, streamEventKinds(events))
+}
+
+func TestConsumeStreamPreservesThoughtSummaryBlocks(t *testing.T) {
+	resp, _, err := consumeTestStream(t,
+		`{"event_type":"step.start","index":0,"step":{"type":"thought","signature":"sig-s","summary":[`+
+			`{"type":"text","text":"First."},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"text","text":"Second."}]}}`,
+		`{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":" More."}}}`,
+		`{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"image","uri":"gs://bucket/x.png"}}}`,
+		`{"event_type":"step.stop","index":0}`,
+		`{"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"Done."}]}}`,
+		`{"event_type":"step.stop","index":1}`,
+		`{"event_type":"interaction.completed","interaction":{"id":"int_s","status":"completed"}}`,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "First.Second. More.", resp.Content[0].Text)
+	var replay []json.RawMessage
+	require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replay))
+	require.JSONEq(t, `{"type":"thought","signature":"sig-s","summary":[`+
+		`{"type":"text","text":"First."},`+
+		`{"type":"image","mime_type":"image/png","data":"AA=="},`+
+		`{"type":"text","text":"Second. More."},`+
+		`{"type":"image","uri":"gs://bucket/x.png"}]}`, string(replay[0]))
+}
+
+func TestConsumeStreamFunctionCallArguments(t *testing.T) {
+	callResponse := func(t *testing.T, events ...string) model.ResponsePart {
+		t.Helper()
+		events = append(events,
+			`{"event_type":"interaction.completed","interaction":{"id":"int_f","status":"requires_action"}}`)
+		resp, _, err := consumeTestStream(t, events...)
+		require.NoError(t, err)
+		require.Len(t, resp.ToolCalls(), 1)
+		return resp.Content[0]
+	}
+
+	t.Run("explicit empty object with step.stop is valid", func(t *testing.T) {
+		call := callResponse(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"list","arguments":{}}}`,
+			`{"event_type":"step.stop","index":0}`,
+		)
+		require.Empty(t, call.ToolCallError)
+		require.JSONEq(t, `{}`, string(call.ToolInput))
+	})
+
+	t.Run("valid start arguments are used", func(t *testing.T) {
+		call := callResponse(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"read","arguments":{"path":"a"}}}`,
+			`{"event_type":"step.stop","index":0}`,
+		)
+		require.Empty(t, call.ToolCallError)
+		require.JSONEq(t, `{"path":"a"}`, string(call.ToolInput))
+	})
+
+	t.Run("omitted arguments are incomplete", func(t *testing.T) {
+		call := callResponse(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"list"}}`,
+			`{"event_type":"step.stop","index":0}`,
+		)
+		require.Equal(t, model.IncompleteToolCallError, call.ToolCallError)
+	})
+
+	for name, args := range map[string]string{"array": `[]`, "null": `null`, "string": `"x"`} {
+		t.Run("invalid "+name+" start arguments are incomplete", func(t *testing.T) {
+			call := callResponse(t,
+				`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"list","arguments":`+args+`}}`,
+				`{"event_type":"step.stop","index":0}`,
+			)
+			require.Equal(t, model.IncompleteToolCallError, call.ToolCallError)
+		})
+	}
+
+	t.Run("valid streamed arguments replace invalid start arguments", func(t *testing.T) {
+		call := callResponse(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"read","arguments":null}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"path\":\"b\"}"}}`,
+			`{"event_type":"step.stop","index":0}`,
+		)
+		require.Empty(t, call.ToolCallError)
+		require.JSONEq(t, `{"path":"b"}`, string(call.ToolInput))
+	})
+
+	t.Run("function call missing step.stop is incomplete", func(t *testing.T) {
+		call := callResponse(t,
+			`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"read","arguments":{}}}`,
+			`{"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"path\":\"c\"}"}}`,
+		)
+		require.Equal(t, model.IncompleteToolCallError, call.ToolCallError)
 	})
 }

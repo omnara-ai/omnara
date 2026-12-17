@@ -304,7 +304,7 @@ func normalizeModelProviderAuthOptions(
 	return authOptions
 }
 
-func validateModelProviderEndpointPath(_ modelprotocol.APIFormat, endpointPath string) error {
+func validateModelProviderEndpointPath(endpointPath string) error {
 	if endpointPath == "" {
 		return fmt.Errorf("endpoint_path is required: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
@@ -693,14 +693,24 @@ func validateModelProviderAPIVariant(
 		if apiFormat == modelprotocol.APIFormatOpenAIChatCompletions {
 			return nil
 		}
-		return fmt.Errorf("api_variant %q requires api_format %q", value, modelprotocol.APIFormatOpenAIChatCompletions)
+		return fmt.Errorf(
+			"api_variant %q requires api_format %q: %w",
+			value,
+			modelprotocol.APIFormatOpenAIChatCompletions,
+			storeerr.ErrInvalidModelProviderConfig,
+		)
 	case modelprotocol.APIVariantBedrock:
 		if apiFormat == modelprotocol.APIFormatGeminiInteractions {
-			return fmt.Errorf("api_variant %q does not support api_format %q", value, apiFormat)
+			return fmt.Errorf(
+				"api_variant %q does not support api_format %q: %w",
+				value,
+				apiFormat,
+				storeerr.ErrInvalidModelProviderConfig,
+			)
 		}
 		return nil
 	default:
-		return fmt.Errorf("unsupported api_variant %q", value)
+		return fmt.Errorf("unsupported api_variant %q: %w", value, storeerr.ErrInvalidModelProviderConfig)
 	}
 }
 

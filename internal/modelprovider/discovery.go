@@ -272,6 +272,10 @@ func geminiModelSupportsChat(slug string) bool {
 			return false
 		}
 	}
+	name := lower[strings.LastIndexByte(lower, '/')+1:]
+	if strings.HasPrefix(name, "gemini-1.") || strings.HasPrefix(name, "gemini-2.0") {
+		return false
+	}
 	if strings.HasPrefix(lower, "gemma") || strings.Contains(lower, "/gemma") {
 		return (strings.HasPrefix(lower, "gemma-4") || strings.Contains(lower, "/gemma-4")) &&
 			strings.HasSuffix(lower, "-it")
