@@ -23,10 +23,9 @@ type HTTPClientRecorder struct {
 type HTTPClientObserverOption func(*clientObserver)
 
 type clientObserver struct {
-	recorder      *HTTPClientRecorder
-	hostLabel     string
-	pathLabel     string
-	dynamicLabels bool
+	recorder  *HTTPClientRecorder
+	hostLabel string
+	pathLabel string
 }
 
 type HTTPRequestData struct {
@@ -47,12 +46,6 @@ func WithHTTPClientHostLabel(host string) HTTPClientObserverOption {
 func WithHTTPClientPathLabel(path string) HTTPClientObserverOption {
 	return func(observer *clientObserver) {
 		observer.pathLabel = normalizeHTTPClientPathLabel(path)
-	}
-}
-
-func WithDynamicHTTPClientLabels() HTTPClientObserverOption {
-	return func(observer *clientObserver) {
-		observer.dynamicLabels = true
 	}
 }
 
@@ -172,11 +165,12 @@ func (o clientObserver) recordCall(ctx context.Context, request HTTPRequestData,
 		Duration:   request.Duration,
 		Error:      errText,
 	})
-	o.recorder.recordRequest(request, o.dynamicLabels)
+	dynamic := o.hostLabel == "" || (o.pathLabel != "" && o.pathLabel != "/*")
+	o.recorder.recordRequest(request, dynamic)
 }
 
 func (m *HTTPClientRecorder) RecordRequest(request HTTPRequestData) {
-	m.recordRequest(request, false)
+	m.recordRequest(request, true)
 }
 
 func (m *HTTPClientRecorder) recordRequest(request HTTPRequestData, dynamic bool) {

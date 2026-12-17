@@ -119,6 +119,15 @@ func requestEventsWithTiming(
 	if requests != nil {
 		config.StartTimer = func(ctx context.Context, r *http.Request) (context.Context, *metrics.APIRequestTimer) {
 			timer := requests.Start(r.URL.Path == apimcp.Path)
+			if mux != nil && r.Method == http.MethodGet {
+				_, pattern := mux.Handler(r)
+				switch pattern {
+				case "GET " + openAPIBasePath + "/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events/stream":
+					timer.Attempt(metrics.AgentSSE)
+				case "GET " + openAPIBasePath + "/daemon/runtimes/{runtimeID}/socket":
+					timer.Attempt(metrics.DaemonWebSocket)
+				}
+			}
 			return context.WithValue(ctx, apiRequestTimerKey{}, timer), timer
 		}
 	}

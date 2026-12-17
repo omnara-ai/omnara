@@ -213,6 +213,9 @@ jobs:
           curl --fail --silent --show-error --max-time 5 -o /dev/null \
             -H 'Cookie: id=private-cookie' -e 'https://example.org/private-referrer' \
             'http://localhost:8000/verify-email?token=private-query'
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            --request-target $'/invalid/\xff?token=private-query' http://localhost:8000/
+          curl --fail --silent --show-error --max-time 5 -o /dev/null 'http://localhost:8000/encoded/%C3%BC'
           test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8000/assets/absent.js)" = 404
           for service in web gateway; do
             logs=$(docker compose --profile app logs --no-log-prefix --no-color "$service")
@@ -221,6 +224,8 @@ jobs:
               ([split("\n")[] | fromjson? | select(.kind == "web_access")] |
                 map(select(.method == "GET" and (.duration_s | type == "number") and (.bytes | type == "number"))) |
                 (map(select(.path == "/verify-email" and .status == 200)) | length == 1) and
+                (map(select(.path == "[unavailable]" and .status == 200)) | length == 1) and
+                (map(select(.path == "/encoded/%C3%BC" and .status == 200)) | length == 1) and
                 (map(select(.path == "/assets/absent.js" and .status == 404)) | length == 1))
             ' <<< "$logs"
           done

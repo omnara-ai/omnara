@@ -1351,6 +1351,8 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 				pendingSkillReports:   map[skillReportKey]skillReportPending{},
 			}
 			backend := &Server{store: storage.NewStore(pool), daemonHub: hub}
+			set := metrics.New()
+			requests := metrics.NewAPIRequestRecorder(set)
 			buf, logger := newRequestEventCapture()
 			ready := make(chan *daemonSocket, 1)
 			finished := make(chan struct{})
@@ -1363,6 +1365,9 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 				defer func() { _ = conn.CloseNow() }()
 				socket := newDaemonSocket(backend, daemonprotocol.NewBackendSocket(conn, ""),
 					uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), false)
+				socket.requestTimer = requests.Start(false)
+				socket.requestTimer.Attempt(metrics.DaemonWebSocket)
+				socket.requestTimer.Open()
 				if tt.peerClose != 0 || tt.localClose != 0 || tt.writeErr != nil {
 					socket.send = make(chan daemonSocketOutbound)
 				}
@@ -1461,6 +1466,10 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 					t.Fatal("socket writer did not receive message")
 				}
 				if (tt.peerClose != 0 && !tt.queuedMessage) || tt.keepOpen {
+					if tt.keepOpen {
+						requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 0`)
+						requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="daemon_websocket"} 1`)
+					}
 					select {
 					case <-tracer.canceled:
 						t.Fatal("writer canceled drain before reader reported the close reason")

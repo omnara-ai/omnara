@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 )
 
 func TestMetricLabelBytes(t *testing.T) {
@@ -68,9 +70,10 @@ func TestDynamicMetricPairs(t *testing.T) {
 	set := New()
 	client := NewHTTPClientRecorder(set, SubsystemHTTPClient)
 	models := NewModelCallRecorder(set)
-	transport := NewObservedHTTPTransport(roundTripperFunc(func(*http.Request) (*http.Response, error) {
+	base := roundTripperFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	}), client, WithDynamicHTTPClientLabels())
+	})
+	transport := NewObservedHTTPTransport(base, client)
 	record := func(i int) {
 		host := "provider" + strconv.Itoa(i) + ".example"
 		models.Observe(ModelCallSample{Model: "demo", EndpointHost: host})
@@ -96,16 +99,51 @@ func TestDynamicMetricPairs(t *testing.T) {
 	close(start)
 	wg.Wait()
 	record(0)
-	client.RecordRequest(HTTPRequestData{Host: "event_webhook", Path: "/*", Method: http.MethodPost})
+	webhook := NewObservedHTTPTransport(base, client,
+		WithHTTPClientHostLabel("event_webhook"), WithHTTPClientPathLabel("/*"))
+	resp, err := webhook.RoundTrip(httptest.NewRequest(http.MethodPost, "https://example.org", nil))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	invoke := NewObservedGRPCUnaryInterceptor(client, WithHTTPClientHostLabel("modal"))
+	require.NoError(t, invoke(t.Context(), "/svc.Api/Create", nil, nil, nil,
+		func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error { return nil }))
 	body := scrapeMetrics(t, set)
 	require.Equal(t, maxDynamicPairs+1, strings.Count(body, "omnara_model_call_attempts_total{"))
-	require.Equal(t, maxDynamicPairs+2, strings.Count(body, "omnara_http_client_requests_total{"))
+	require.Equal(t, maxDynamicPairs+3, strings.Count(body, "omnara_http_client_requests_total{"))
 	require.Contains(t, body, `host="event_webhook"`)
+	require.Contains(t, body, `host="modal",method="POST",path="/svc.Api/Create"`)
 	requireSample(t, body, `omnara_http_client_requests_total{code="200",error_kind="none",`+
 		`host="provider0.example",method="POST",path="/*",result="success"} 3`)
 	for _, family := range []string{"model_call", "http_client"} {
 		requireSample(t, body, "omnara_"+family+`_label_overflows_total{field="pair",reason="cardinality"} 1000`)
 	}
+}
+
+func TestHTTPLabelBudgetCountsOnlyNewPairs(t *testing.T) {
+	set := New()
+	client := NewHTTPClientRecorder(set, SubsystemHTTPClient)
+	invalid := HTTPRequestData{
+		Host: strings.Repeat("x", maxLabelBytes+1), Path: "/\xff", Method: http.MethodPost, StatusCode: http.StatusOK,
+	}
+	client.RecordRequest(invalid)
+	for i := range maxDynamicPairs + 1 {
+		client.RecordRequest(HTTPRequestData{
+			Host: "example.org", Path: "/" + strconv.Itoa(i), Method: http.MethodPost, StatusCode: http.StatusOK,
+		})
+	}
+	client.RecordRequest(invalid)
+	configured := NewObservedHTTPTransport(roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}), client, WithHTTPClientHostLabel("provider"), WithHTTPClientPathLabel("/configured"))
+	resp, err := configured.RoundTrip(httptest.NewRequest(http.MethodPost, "https://example.org", nil))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	body := scrapeMetrics(t, set)
+	require.NotContains(t, body, `path="/configured"`)
+	require.Equal(t, maxDynamicPairs+1, strings.Count(body, "omnara_http_client_requests_total{"))
+	requireSample(t, body, `omnara_http_client_label_overflows_total{field="pair",reason="cardinality"} 2`)
+	requireSample(t, body, `omnara_http_client_label_overflows_total{field="host",reason="size"} 2`)
+	requireSample(t, body, `omnara_http_client_label_overflows_total{field="path",reason="encoding"} 2`)
 }
 
 func TestHTTPLabelBudgetLeavesRequestIntact(t *testing.T) {
@@ -117,7 +155,7 @@ func TestHTTPLabelBudgetLeavesRequestIntact(t *testing.T) {
 		require.Equal(t, path+"?a=b", r.URL.RequestURI())
 		require.Equal(t, "example-signature", r.Header.Get("Authorization"))
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	}), NewHTTPClientRecorder(set, SubsystemHTTPClient), WithHTTPClientPathLabel(path), WithDynamicHTTPClientLabels())
+	}), NewHTTPClientRecorder(set, SubsystemHTTPClient), WithHTTPClientPathLabel(path))
 	res, err := transport.RoundTrip(req)
 	require.NoError(t, err)
 	require.NoError(t, res.Body.Close())

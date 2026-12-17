@@ -257,6 +257,7 @@ func stableHashUint64(value string) uint64 {
 }
 
 func (s *daemonSocket) writeLoop(ctx context.Context) error {
+	defer s.requestTimer.Finish(http.StatusSwitchingProtocols)
 	pingTicker := time.NewTicker(20 * time.Second)
 	defer pingTicker.Stop()
 	for {
@@ -301,6 +302,7 @@ func (s *daemonSocket) readLoop(ctx context.Context, cancel context.CancelCauseF
 			msg, err := s.wire.Read(readCtx)
 			readCancel()
 			if err != nil {
+				s.requestTimer.Finish(http.StatusSwitchingProtocols)
 				if errors.Is(err, daemonprotocol.ErrInvalidMessage) {
 					s.close(websocket.StatusInvalidFramePayloadData, "failed to unmarshal JSON")
 				}
@@ -359,7 +361,8 @@ func (s *daemonSocket) handleSkillReport(ctx context.Context, msg daemonprotocol
 		return errors.New("skill_report payload is required")
 	}
 	report := *msg.SkillReport
-	s.recordSocketEvent("skill_report", string(report.State), report.ErrorCode)
+	state, reason := skillReportMetricLabels(report)
+	s.recordSocketEvent("skill_report", state, reason)
 	if s.server == nil || s.server.daemonHub == nil {
 		return nil
 	}
@@ -379,6 +382,22 @@ func (s *daemonSocket) handleSkillReport(ctx context.Context, msg daemonprotocol
 		s.recordSocketEvent("skill_report", "publish_error", "")
 	}
 	return nil
+}
+
+func skillReportMetricLabels(report daemonprotocol.SkillReport) (string, string) {
+	switch report.State {
+	case daemonprotocol.SkillStateReady, daemonprotocol.SkillStateFailed,
+		daemonprotocol.SkillStateTimeout, daemonprotocol.SkillStateUnreachable:
+	default:
+		report.State = "unknown"
+	}
+	switch report.ErrorCode {
+	case "", "skillsync_unavailable", "invalid_skill_path", "download_failed", "digest_mismatch",
+		"unknown_archive_format", "extract_failed", "mkdir_failed", "install_rename_failed":
+	default:
+		report.ErrorCode = "unknown"
+	}
+	return string(report.State), report.ErrorCode
 }
 
 func encodeSkillReportReply(machineID uuid.UUID, report daemonprotocol.SkillReport) ([]byte, error) {

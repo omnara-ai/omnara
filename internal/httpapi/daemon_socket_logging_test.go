@@ -17,20 +17,51 @@ import (
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type unavailablePresence struct {
+type failedRuntimePut struct {
 	notifications.DaemonPresenceStore
+	claims            int
+	onPut, onRollback func()
 }
 
-func (unavailablePresence) PutIfRuntime(context.Context, uuid.UUID, notifications.DaemonPresence, time.Duration) error {
+func (p *failedRuntimePut) PutIfRuntime(context.Context, uuid.UUID, notifications.DaemonPresence, time.Duration) error {
+	p.claims++
+	if p.claims == 1 {
+		return notifications.ErrPresenceNotOwned
+	}
+	return nil
+}
+
+func (*failedRuntimePut) Get(context.Context, uuid.UUID) (notifications.DaemonPresence, bool, error) {
+	return notifications.DaemonPresence{}, false, nil
+}
+
+func (p *failedRuntimePut) PutRuntime(context.Context, uuid.UUID, notifications.DaemonPresence, time.Duration) error {
+	p.onPut()
 	return net.ErrClosed
 }
 
-func TestDaemonSocketRegistrationFailureStopsTimerBeforePeerClose(t *testing.T) {
+func (p *failedRuntimePut) DeleteIfOwned(context.Context, uuid.UUID, notifications.PresenceOwner) error {
+	p.onRollback()
+	return nil
+}
+
+func TestDaemonSocketRegistrationFailureStopsTimerBeforeRollbackAndPeerClose(t *testing.T) {
 	set := metrics.New()
-	s := &Server{daemonHub: &daemonSocketHub{presence: unavailablePresence{}}}
+	rolledBack := make(chan struct{})
+	presence := &failedRuntimePut{
+		onPut: func() {
+			assert.Contains(t, apiMetricsBody(set), `streams_active{kind="daemon_websocket"} 1`)
+		},
+		onRollback: func() {
+			assert.Contains(t, apiMetricsBody(set), `streams_active{kind="daemon_websocket"} 0`)
+			close(rolledBack)
+		},
+	}
+	s := &Server{daemonHub: &daemonSocketHub{presence: presence}}
 	_, logger := newRequestEventCapture()
 	handler := requestEventsWithTiming(logger, nil, nil, metrics.NewAPIRequestRecorder(set))
 	finished := make(chan struct{})
@@ -46,6 +77,12 @@ func TestDaemonSocketRegistrationFailureStopsTimerBeforePeerClose(t *testing.T) 
 	}
 	require.NoError(t, err)
 	defer func() { _ = conn.CloseNow() }()
+	select {
+	case <-rolledBack:
+		require.Equal(t, 2, presence.claims)
+	case <-time.After(2 * time.Second):
+		t.Fatal("runtime presence was not rolled back")
+	}
 	requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="daemon_websocket"} 1`)
 	requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 0`)
 	select {
@@ -55,60 +92,26 @@ func TestDaemonSocketRegistrationFailureStopsTimerBeforePeerClose(t *testing.T) 
 	}
 }
 
-type failedRuntimePut struct {
-	notifications.DaemonPresenceStore
-	err        error
-	onRollback func()
-}
-
-func (*failedRuntimePut) PutIfRuntime(context.Context, uuid.UUID, notifications.DaemonPresence, time.Duration) error {
-	return nil
-}
-
-func (p *failedRuntimePut) PutRuntime(context.Context, uuid.UUID, notifications.DaemonPresence, time.Duration) error {
-	err := p.err
-	p.err = nil
-	return err
-}
-
-func (*failedRuntimePut) Get(context.Context, uuid.UUID) (notifications.DaemonPresence, bool, error) {
-	return notifications.DaemonPresence{}, false, nil
-}
-
-func (p *failedRuntimePut) DeleteIfOwned(context.Context, uuid.UUID, notifications.PresenceOwner) error {
-	p.onRollback()
-	return nil
-}
-
-func TestDaemonSocketTimingDuringPresenceRollback(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		writeErr   error
-		wantErr    error
-		wantActive string
-	}{
-		{"terminal failure", net.ErrClosed, net.ErrClosed, "0"},
-		{"ownership retry", notifications.ErrPresenceNotOwned, nil, "1"},
+func TestDaemonSkillReportMetricLabels(t *testing.T) {
+	for _, code := range []string{
+		"skillsync_unavailable", "invalid_skill_path", "download_failed", "digest_mismatch",
+		"unknown_archive_format", "extract_failed", "mkdir_failed", "install_rename_failed",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			set := metrics.New()
-			timer := metrics.NewAPIRequestRecorder(set).Start(false)
-			timer.Attempt(metrics.DaemonWebSocket)
-			timer.Open()
-			defer timer.Finish(http.StatusSwitchingProtocols)
-			ctx := context.WithValue(t.Context(), apiRequestTimerKey{}, timer)
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/socket", nil)
-			rollbacks := 0
-			presence := &failedRuntimePut{err: tc.writeErr, onRollback: func() {
-				rollbacks++
-				requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} `+tc.wantActive)
-			}}
-			s := &Server{daemonHub: &daemonSocketHub{presence: presence}}
-			err := s.putDaemonRuntimePresence(req, uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New())
-			require.Equal(t, 1, rollbacks)
-			require.ErrorIs(t, err, tc.wantErr)
-		})
+		report := daemonprotocol.SkillReport{State: daemonprotocol.SkillStateFailed, ErrorCode: code}
+		state, reason := skillReportMetricLabels(report)
+		require.Equal(t, "failed", state)
+		require.Equal(t, code, reason)
 	}
+	set := metrics.New()
+	socket := &daemonSocket{server: &Server{daemonRecorder: metrics.NewDaemonRecorder(set)}}
+	for i := range 100 {
+		report := &daemonprotocol.SkillReport{
+			State: daemonprotocol.SkillState(fmt.Sprintf("other-%d", i)), ErrorCode: fmt.Sprintf("custom-%d", i),
+		}
+		require.NoError(t, socket.handleSkillReport(t.Context(), daemonprotocol.Message{SkillReport: report}))
+	}
+	require.Contains(t, apiMetricsBody(set),
+		`omnara_daemon_socket_events_total{event="skill_report",reason="unknown",result="unknown"} 100`)
 }
 
 func TestDaemonSocketExitAppearsInRequestLog(t *testing.T) {
@@ -152,6 +155,7 @@ func TestDaemonSocketExitAppearsInRequestLog(t *testing.T) {
 				defer cancel(nil)
 				traceCtx := recorder.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: "-- name: InFlightQuery :one"})
 				socket.readLoop(ctx, cancel, nil)
+				assert.Contains(t, apiMetricsBody(set), `streams_active{kind="daemon_websocket"} 0`)
 				recorder.TraceQueryEnd(traceCtx, nil, pgx.TraceQueryEndData{Err: ctx.Err()})
 			}))
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

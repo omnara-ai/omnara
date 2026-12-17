@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/observability/metrics"
@@ -56,22 +59,26 @@ func TestMCPSubscriptionTiming(t *testing.T) {
 	set := metrics.New()
 	server := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
 	handler := requestEventsWithTiming(server.log, server.recorder, nil, server.apiRequests)
-	ts := httptest.NewServer(handler(apimcp.NewHandler(server.apiMCP)))
+	ts := httptest.NewServer(handler(server.apiMCPHandler()))
 	defer ts.Close()
 	client := ts.Client()
 	client.Timeout = 5 * time.Second
-	send := func(method, params string) *http.Response {
-		t.Helper()
-		body := `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":{"_meta":{` +
+	message := func(method, params string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"` + method + `","params":{"_meta":{` +
 			`"io.modelcontextprotocol/protocolVersion":"2026-07-28",` +
 			`"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},` +
 			`"io.modelcontextprotocol/clientCapabilities":{}}` + params + `}}`
+	}
+	send := func(version, method, body string) *http.Response {
+		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+apimcp.Path, strings.NewReader(body))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
-		req.Header.Set("Mcp-Method", method)
+		req.Header.Set("Mcp-Protocol-Version", version)
+		if method != "" {
+			req.Header.Set("Mcp-Method", method)
+		}
 		resp, err := client.Do(req)
 		require.NoError(t, err)
 		return resp
@@ -80,19 +87,61 @@ func TestMCPSubscriptionTiming(t *testing.T) {
 		{"tools/list", ""},
 		{"subscriptions/listen", `,"notifications":{}`},
 	} {
-		resp := send(tc.method, tc.params)
+		resp := send("2026-07-28", tc.method, message(tc.method, tc.params))
 		require.NoError(t, resp.Body.Close())
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 	}
 	requireAPIRequestMetric(t, set, `stream_unopened_total{kind="mcp_subscription"} 1`)
 	requireAPIRequestMetric(t, set, `non_stream_request_duration_seconds_count{kind="mcp",status_class="2xx"} 2`)
-	resp := send("subscriptions/listen", `,"notifications":{"toolsListChanged":true}`)
+	listen := message("subscriptions/listen", `,"notifications":{"toolsListChanged":true}`)
+	rejected := send("2026-07-28", "tools/list", listen)
+	require.NoError(t, rejected.Body.Close())
+	require.Equal(t, http.StatusBadRequest, rejected.StatusCode)
+	requireAPIRequestMetric(t, set, `stream_unopened_total{kind="mcp_subscription"} 2`)
+
+	resp := send("2026-07-28", "subscriptions/listen", listen)
 	requireAPIRequestMetric(t, set, `streams_active{kind="mcp_subscription"} 1`)
 	requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="mcp_subscription"} 0`)
 	require.NoError(t, resp.Body.Close())
 	requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="mcp_subscription"} 1`)
 	requireAPIRequestMetric(t, set, `streams_active{kind="mcp_subscription"} 0`)
+	batch := send("2025-03-26", "", `[{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen",`+
+		`"params":{"notifications":{"toolsListChanged":true}}}]`)
+	requireAPIRequestMetric(t, set, `streams_active{kind="mcp_subscription"} 1`)
+	require.NoError(t, batch.Body.Close())
+	requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="mcp_subscription"} 2`)
 	requireAPIRequestMetric(t, set, `non_stream_request_duration_seconds_count{kind="mcp",status_class="2xx"} 2`)
+}
+
+type failedMCPFlush struct{ *httptest.ResponseRecorder }
+
+func (failedMCPFlush) FlushError() error { return io.ErrClosedPipe }
+
+func TestMCPSubscriptionFlushFailure(t *testing.T) {
+	t.Parallel()
+	set := metrics.New()
+	server := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	server.apiMCP.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if method == "notifications/subscriptions/acknowledged" {
+				cancel()
+			}
+			return result, err
+		}
+	})
+	handler := requestEventsWithTiming(server.log, server.recorder, nil, server.apiRequests)
+	body := `{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true}}}`
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, apimcp.Path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	w := failedMCPFlush{httptest.NewRecorder()}
+	handler(server.apiMCPHandler()).ServeHTTP(w, req)
+	require.Contains(t, w.Body.String(), "notifications/subscriptions/acknowledged")
+	requireAPIRequestMetric(t, set, `stream_unopened_total{kind="mcp_subscription"} 1`)
+	requireAPIRequestMetric(t, set, `stream_setup_duration_seconds_count{kind="mcp_subscription"} 0`)
 }
 
 func TestAPIMCPToolsMapToOperationPolicies(t *testing.T) {

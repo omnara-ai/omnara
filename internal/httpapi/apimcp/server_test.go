@@ -439,7 +439,7 @@ func TestDispatchPanicDoesNotKillTheServer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})}
-	httpServer := httptest.NewServer(NewHandler(newServer(t, Tools, options)))
+	httpServer := httptest.NewServer(NewHandler(newServer(t, Tools, options), nil))
 	t.Cleanup(httpServer.Close)
 	session := connectClient(t, &mcp.StreamableClientTransport{Endpoint: httpServer.URL + Path})
 

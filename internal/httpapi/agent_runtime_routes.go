@@ -18,7 +18,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
-	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -629,7 +628,6 @@ func (s strictOpenAPIServer) StreamEvents(
 	ctx context.Context,
 	request openapi.StreamEventsRequestObject,
 ) (openapi.StreamEventsResponseObject, error) {
-	apiRequestTimer(ctx).Attempt(metrics.AgentSSE)
 	scope, err := agentScopeFromContext(ctx)
 	if err != nil {
 		return nil, err

@@ -151,13 +151,37 @@ func TestAppHandlerRootIsEmpty404WithCSP(t *testing.T) {
 	require.Contains(t, unknownRec.Body.String(), `"error":"not found"`, "unknown route response status")
 }
 
+func apiMetricsBody(set *metrics.Set) string {
+	w := httptest.NewRecorder()
+	set.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+	return w.Body.String()
+}
+
 func requireAPIRequestMetric(t *testing.T, set *metrics.Set, sample string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		w := httptest.NewRecorder()
-		set.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
-		return strings.Contains(w.Body.String(), "omnara_api_"+sample+"\n")
+		return strings.Contains(apiMetricsBody(set), "omnara_api_"+sample+"\n")
 	}, 2*time.Second, 10*time.Millisecond, "missing sample %s", sample)
+}
+
+func TestStreamAttemptsBeforeAuthentication(t *testing.T) {
+	t.Parallel()
+	set := metrics.New()
+	handler := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set))).Handler()
+	for _, path := range []string{
+		"/api/v1/orgs/o/projects/p/agents/a/events/stream",
+		"/api/v1/daemon/runtimes/r/socket",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+		}
+	}
+	body := apiMetricsBody(set)
+	require.Contains(t, body, `stream_unopened_total{kind="agent_sse"} 1`)
+	require.Contains(t, body, `stream_unopened_total{kind="daemon_websocket"} 1`)
+	require.Contains(t, body, `non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 6`)
 }
 
 func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {

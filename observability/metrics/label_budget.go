@@ -42,6 +42,9 @@ func (b *labelBudget) value(field, value string) string {
 }
 
 func (b *labelBudget) dynamicPair(first, second string) (string, string) {
+	if first == overflowLabel && second == overflowLabel {
+		return first, second
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if pair, ok := b.pairs[[2]string{first, second}]; ok {
