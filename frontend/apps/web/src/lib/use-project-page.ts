@@ -12,17 +12,22 @@ export function useProjectPage() {
   const project = useInfiniteQueryItems(projectsQuery).find(
     (candidate) => candidate.id === projectId,
   )
-  const { fetchNextPage, hasNextPage, isFetchingNextPage } = projectsQuery
+  const { fetchNextPage, hasNextPage, fetchStatus, isError } = projectsQuery
+  const nextCursor =
+    projectId && !project && !isError ? projectsQuery.data.pages.at(-1)?.next_cursor : null
 
   useEffect(() => {
-    if (!projectId || project || !hasNextPage || isFetchingNextPage) return
-    void fetchNextPage()
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage, project, projectId])
+    if (nextCursor && fetchStatus === 'idle') void fetchNextPage({ cancelRefetch: false })
+  }, [fetchNextPage, fetchStatus, nextCursor])
 
   return {
     activeOrg,
     projectId,
     project,
-    isPending: projectId !== '' && !project && hasNextPage,
+    isPending: Boolean(nextCursor) && fetchStatus !== 'paused',
+    listUnavailable: isError || fetchStatus === 'paused',
+    isRefreshing: projectsQuery.isRefetching,
+    isMissing:
+      !project && !hasNextPage && !isError && fetchStatus === 'idle' && !projectsQuery.isStale,
   }
 }

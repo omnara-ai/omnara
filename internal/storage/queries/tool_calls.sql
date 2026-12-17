@@ -2,7 +2,8 @@
 WITH selected_call AS MATERIALIZED (
   SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id, tc.source_event_id, tc.source_event_sequence,
          tc.model_call_context_id, tc.model_output_id, tc.provider_call_id, tc.name, tc.input,
-         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.caller, tc.parent_tool_call_id
+         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.caller, tc.parent_tool_call_id,
+         tc.timeout_seconds
   FROM tool_call_read_projection tc
   WHERE tc.project_id = sqlc.arg(project_id)
     AND tc.agent_id = sqlc.arg(agent_id)
@@ -17,7 +18,8 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tc.created_at,
   result.completed_at,
   tc.caller,
-  tc.parent_tool_call_id
+  tc.parent_tool_call_id,
+  tc.timeout_seconds
 FROM selected_call tc
 LEFT JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -53,7 +55,8 @@ SELECT EXISTS (
 SELECT call.id, call.agent_id, source_event.turn_id, call.provider_call_id,
   call.name, call.input, call.type, call.state,
   coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at,
-  call.caller, call.parent_tool_call_id
+  call.caller, call.parent_tool_call_id,
+  call.timeout_seconds, call.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM tool_calls call
 LEFT JOIN tool_calls parent ON parent.agent_id = call.agent_id
   AND parent.id = call.parent_tool_call_id
@@ -81,11 +84,20 @@ WHERE tool_call.project_id = sqlc.arg(project_id)
   AND tool_call.id = sqlc.arg(id)
   AND tool_call.type = 'custom';
 
+-- name: ListExpiredCustomToolCalls :many
+SELECT tool_call.project_id, tool_call.agent_id, tool_call.id
+FROM tool_calls tool_call
+WHERE tool_call.state = 'ready'
+  AND tool_call.type = 'custom'
+  AND tool_call.expires_at <= transaction_timestamp()
+ORDER BY tool_call.expires_at, tool_call.id
+LIMIT sqlc.arg(limit_count);
+
 -- name: GetToolCallByProviderCall :one
 WITH selected_call AS MATERIALIZED (
   SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id, tc.source_event_id, tc.source_event_sequence,
          tc.model_call_context_id, tc.model_output_id, tc.provider_call_id, tc.name, tc.input,
-         tc.type, tc.state, tc.runtime_lock_id, tc.created_at
+         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.timeout_seconds
   FROM tool_call_read_projection tc
   WHERE tc.project_id = sqlc.arg(project_id)
     AND tc.agent_id = sqlc.arg(agent_id)
@@ -106,7 +118,8 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tc.runtime_lock_id,
   coalesce(result_blocks.content_parts, '[]'::jsonb)::jsonb AS result_content_parts,
   tc.created_at,
-  result.completed_at
+  result.completed_at,
+  tc.timeout_seconds
 FROM selected_call tc
 LEFT JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -136,11 +149,13 @@ WITH agent AS (
   SELECT DISTINCT agent_id FROM unnest(sqlc.arg(agent_ids)::uuid[]) AS agent_ids(agent_id)
 ), page AS (
   SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
-         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id,
+         tool_call.timeout_seconds, tool_call.expires_at
   FROM agent
   CROSS JOIN LATERAL (
     SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
-           tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+           tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id,
+           tool_call.timeout_seconds, tool_call.expires_at
     FROM tool_calls tool_call
     WHERE tool_call.agent_id = agent.agent_id
       AND tool_call.project_id = sqlc.arg(project_id)
@@ -161,7 +176,8 @@ SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
   page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
   page.created_at, result.completed_at,
-  page.caller, page.parent_tool_call_id
+  page.caller, page.parent_tool_call_id,
+  page.timeout_seconds, page.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
@@ -179,7 +195,8 @@ ORDER BY page.created_at ASC, page.id ASC;
 -- Pages the base table by the program parent index, then reads each call's source turn.
 WITH page AS (
   SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
-         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id,
+         tool_call.timeout_seconds, tool_call.expires_at
   FROM tool_calls tool_call
   WHERE tool_call.project_id = sqlc.arg(project_id)
     AND tool_call.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
@@ -199,7 +216,8 @@ SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
   page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
   page.created_at, result.completed_at,
-  page.caller, page.parent_tool_call_id
+  page.caller, page.parent_tool_call_id,
+  page.timeout_seconds, page.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
@@ -241,12 +259,14 @@ SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
   call.type, call.state,
   ''::text AS outcome,
   call.created_at, NULL::timestamptz AS completed_at,
-  call.caller, call.parent_tool_call_id
+  call.caller, call.parent_tool_call_id,
+  call.timeout_seconds, call.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
   SELECT lookup.id, lookup.agent_id, lookup.turn_id, lookup.provider_call_id, lookup.name, lookup.input,
-         lookup.type, lookup.state, lookup.created_at, lookup.caller, lookup.parent_tool_call_id
+         lookup.type, lookup.state, lookup.created_at, lookup.caller, lookup.parent_tool_call_id,
+         lookup.timeout_seconds, lookup.expires_at
   FROM tool_call_read_projection lookup
   WHERE lookup.agent_id = page.agent_id
     AND lookup.id = page.id

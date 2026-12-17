@@ -1,4 +1,8 @@
-import type { AgentConfigDefinition, AgentConfigDefinitionInteractionHandler } from '@omnara/sdk'
+import type {
+  AgentConfigDefinition,
+  AgentConfigDefinitionInteractionHandler,
+  CompiledAgentConfig,
+} from '@omnara/sdk'
 import { useMemo, useState } from 'react'
 
 import { type BasicMemoryStore } from '@/components/agents/agentConfigBasicExtract'
@@ -119,6 +123,7 @@ export function useAgentBuilderForm(
   session: BasicConfigSession,
   seedConfig: BasicConfig | undefined,
   scope: { orgId: string; projectId: string },
+  saved?: CompiledAgentConfig,
 ) {
   const [draft, setDraft] = useState<BasicConfig>(
     seedConfig
@@ -129,7 +134,7 @@ export function useAgentBuilderForm(
       : (session.initialDraft ?? emptyBasicConfig),
   )
   const [initialDraft] = useState(draft)
-  const tools = useAgentBuilderTools(draft, scope, session.sourceFormat)
+  const tools = useAgentBuilderTools(draft, scope, session.sourceFormat, saved === undefined)
   const [unavailableSkillIds, setUnavailableSkillIds] = useState<string[]>([])
   const [unavailableSourceIds, setUnavailableSourceIds] = useState<string[]>([])
   const [modelUnavailable, setModelUnavailable] = useState(false)
@@ -181,6 +186,8 @@ export function useAgentBuilderForm(
       }),
     yaml: evaluated.yaml,
     problems,
+    locked: saved !== undefined,
+    savedTools: saved ? (saved.tools ?? {}) : undefined,
     resolvedTools: tools.data?.tools,
     toolsPending: tools.isPending,
     toolsError: tools.isError,

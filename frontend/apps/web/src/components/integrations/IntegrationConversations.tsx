@@ -1,8 +1,8 @@
 import { useDeleteIntegrationSubscription, useIntegrationSubscriptions } from '@omnara/react'
 import type { Integration, IntegrationSubscription } from '@omnara/sdk'
-import { Link } from '@tanstack/react-router'
 
 import { AgentCard, agentCardLinkClass, AgentCardTime } from '@/components/agents/AgentCardList'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
@@ -96,13 +96,13 @@ function ConversationCard({
     <AgentCard
       icon={agentIcon(undefined, subscription.agent_id)}
       title={
-        <Link
-          to="/projects/$projectId/agents/$agentId/events"
-          params={{ projectId, agentId: subscription.agent_id }}
+        <PreferredAgentLink
+          projectId={projectId}
+          agentId={subscription.agent_id}
           className={agentCardLinkClass}
         >
           {agentName}
-        </Link>
+        </PreferredAgentLink>
       }
       subtitle={
         <>
