@@ -377,9 +377,9 @@ func runLiveMachineProviderJourney(
 	defer model.Close()
 	env.updateServiceE2EProviderBaseURL(t, ctx, project.projectID, "openai-prod", model.URL)
 
-	createSecret := func(name, value string) string {
+	createSecret := func(name, value string, owner map[string]string) string {
 		secret := env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+project.orgID+"/secrets", map[string]any{
-			"owner":    map[string]any{"kind": "org"},
+			"owner":    owner,
 			"name":     seed + "-" + name,
 			"material": map[string]any{"kind": "generic", "value": value},
 		}, "", project.adminToken, http.StatusCreated)
@@ -388,10 +388,7 @@ func runLiveMachineProviderJourney(
 	poolName := seed + "-pool"
 	pool["name"] = poolName
 	pool["provider"] = cmp.Or(provider.provider, provider.name)
-	pool["provider_auth_secret_id"] = createSecret("credential", credential)
-	pool["default_machine_secret_env"] = map[string]string{
-		"CI_DOWNLOAD_TOKEN": createSecret("download", stack.downloadToken),
-	}
+	pool["provider_auth_secret_id"] = createSecret("credential", credential, map[string]string{"kind": "org"})
 	pool["max_total_machines"] = 1
 	created := env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+project.orgID+"/machine-pools",
 		pool, "", project.adminToken, http.StatusCreated)
@@ -423,8 +420,13 @@ FROM machines WHERE machine_pool_id = $1`, poolUUID).Scan(&remaining, &detail)
 				maintenance.logExcerpt()
 		})
 	})
-	env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/machine-pool-grants",
-		map[string]any{"machine_pool_id": poolID}, "", project.adminToken, http.StatusCreated)
+	downloadSecretID := createSecret("download", stack.downloadToken, map[string]string{
+		"kind": "project", "project_id": project.projectID,
+	})
+	env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/machine-pool-grants", map[string]any{
+		"machine_pool_id":                    poolID,
+		"default_machine_secret_env_overlay": map[string]string{"CI_DOWNLOAD_TOKEN": downloadSecretID},
+	}, "", project.adminToken, http.StatusCreated)
 	config := env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/agent-configs", map[string]any{
 		"source_format": "yaml",
 		"source": `instruction: Move the file with the tools you are given.
