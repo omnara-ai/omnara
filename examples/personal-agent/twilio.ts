@@ -147,6 +147,9 @@ export function createTwilioClient(options: TwilioClientOptions) {
     if (plan.kind === 'content') {
       contentSid ??= await createContentSid(plan, target.signal)
       form.set('ContentSid', contentSid)
+      if (plan.contentVariables && Object.keys(plan.contentVariables).length > 0) {
+        form.set('ContentVariables', JSON.stringify(plan.contentVariables))
+      }
     } else {
       if (plan.body) form.set('Body', plan.body)
       for (const url of plan.mediaUrl ?? []) form.append('MediaUrl', url)

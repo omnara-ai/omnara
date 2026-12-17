@@ -20,9 +20,12 @@ import { bodyLimit } from 'hono/body-limit'
 import {
   interactionToTwilioPlan,
   isRichCardMedia,
+  isSupportedRcsMediaType,
+  MODEL_ACTION_ID_PREFIX,
   MODEL_BUTTON_ID_PREFIX,
   parseArtifactPath,
   parseInteractionButtonID,
+  RCS_SUPPORTED_MEDIA_HINT,
   type SendUserMessageInput,
   toTwilioPlans,
   type TwilioSendPlan,
@@ -42,14 +45,36 @@ import {
 const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response/>'
 const MAX_INLINE_MEDIA_BYTES = 10 * 1024 * 1024
 const MAX_COMBINED_INLINE_MEDIA_BYTES = 24 * 1024 * 1024
+const MAX_LINK_CARD_BYTES = 256 * 1024
 const MAX_OUTBOUND_ARTIFACTS = 10
-const MAX_OUTBOUND_ARTIFACT_BYTES = 25 * 1024 * 1024
-const MAX_COMBINED_OUTBOUND_ARTIFACT_BYTES = 50 * 1024 * 1024
+const MAX_OUTBOUND_ARTIFACT_BYTES = 16 * 1000 * 1000
+const MAX_COMBINED_OUTBOUND_ARTIFACT_BYTES = 50 * 1000 * 1000
 const OUTBOUND_MEDIA_CONCURRENCY = 3
 const RECOVERY_ITEM_TIMEOUT_MS = 10_000
 const RECOVERY_MIN_AGE_MS = 11 * 60_000
 const MAX_RECOVERY_TOOL_CALLS = 6
 const MAX_RECOVERY_PAGES = 3
+
+const LINK_CARD_MEDIA_TYPES = new Set([
+  'text/uri-list',
+  'text/x-url',
+  'application/x-url',
+  'text/vcard',
+  'text/x-vcard',
+  'text/directory',
+  'text/html',
+  'application/xml',
+  'text/xml',
+  'application/x-plist',
+  'application/json',
+  'application/octet-stream',
+])
+
+const INTERNAL_MEDIA_HOSTS = new Set([
+  'api.twilio.com',
+  'media.twiliocdn.com',
+  'storage.googleapis.com',
+])
 
 type InlineMediaType = InlineMediaContentBlock['media_type']
 
@@ -431,19 +456,25 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     let combinedBytes = 0
     for (const { req, meta } of metas) {
       const declaredType = meta.content_type || ''
-      if (
-        req.richCardOnly &&
-        declaredType &&
-        !isRichCardMedia(`https://x/${meta.filename ?? ''}`, declaredType)
-      ) {
-        throw new Error(
-          `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support image or video media (got ${declaredType}); use kind "media" for PDFs or audio`,
-        )
+      if (declaredType && declaredType !== 'application/octet-stream') {
+        if (!isSupportedRcsMediaType(declaredType)) {
+          throw new Error(
+            `${req.richCardFieldPath ?? 'media_url'}: unsupported RCS media type "${declaredType}"; Twilio RCS only accepts ${RCS_SUPPORTED_MEDIA_HINT} — convert the file in your sandbox first`,
+          )
+        }
+        if (
+          req.richCardOnly &&
+          !isRichCardMedia(`https://x/${meta.filename ?? ''}`, declaredType)
+        ) {
+          throw new Error(
+            `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support JPEG/PNG/GIF images or MP4/MPEG/WebM video (got ${declaredType}); use kind "media" for PDFs or audio`,
+          )
+        }
       }
       const sizeBytes = meta.size_bytes ?? 0
       if (sizeBytes > MAX_OUTBOUND_ARTIFACT_BYTES) {
         throw new Error(
-          `Artifact ${req.artifactID} exceeds the ${MAX_OUTBOUND_ARTIFACT_BYTES} byte limit (${sizeBytes} bytes).`,
+          `Artifact ${req.artifactID} exceeds Twilio RCS's 16 MB limit (${sizeBytes} bytes); compress or resize it in your sandbox first.`,
         )
       }
       combinedBytes += sizeBytes
@@ -468,13 +499,19 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         meta.content_type ||
         response.headers.get('content-type')?.split(';')[0]?.trim() ||
         'application/octet-stream'
+      if (!isSupportedRcsMediaType(contentType)) {
+        await response.body?.cancel().catch(() => {})
+        throw new Error(
+          `${req.richCardFieldPath ?? 'media_url'}: unsupported RCS media type "${contentType}"; Twilio RCS only accepts ${RCS_SUPPORTED_MEDIA_HINT} — convert the file in your sandbox first`,
+        )
+      }
       if (
         req.richCardOnly &&
         !isRichCardMedia(`https://x/${meta.filename ?? ''}`, contentType)
       ) {
         await response.body?.cancel().catch(() => {})
         throw new Error(
-          `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support image or video media (got ${contentType}); use kind "media" for PDFs or audio`,
+          `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support JPEG/PNG/GIF images or MP4/MPEG/WebM video (got ${contentType}); use kind "media" for PDFs or audio`,
         )
       }
       if (!response.body) {
@@ -736,13 +773,18 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       const url = params.get(`MediaUrl${index}`)
       if (!url) continue
       const declaredType = params.get(`MediaContentType${index}`)
+      const normalizedDeclared = declaredType?.split(';')[0]?.trim().toLowerCase() ?? ''
       const precheckedType = declaredType ? normalizeInlineMediaType(declaredType) : undefined
-      if (declaredType && !precheckedType) {
+      const inspectAsLinkCard =
+        !precheckedType && (!normalizedDeclared || LINK_CARD_MEDIA_TYPES.has(normalizedDeclared))
+      if (declaredType && !precheckedType && !inspectAsLinkCard) {
         notes.push(`Unsupported attachment (${declaredType}): ${url}`)
         continue
       }
       const remaining = MAX_COMBINED_INLINE_MEDIA_BYTES - totalBytes
-      const cap = Math.min(MAX_INLINE_MEDIA_BYTES, remaining)
+      const cap = inspectAsLinkCard
+        ? Math.min(MAX_LINK_CARD_BYTES, remaining)
+        : Math.min(MAX_INLINE_MEDIA_BYTES, remaining)
       if (cap <= 0) {
         notes.push(`Attachment skipped (24 MiB combined limit): ${url}`)
         continue
@@ -751,10 +793,23 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         const downloaded = await twilio.fetchMedia(url, { maxBytes: cap, signal })
         const mediaType = precheckedType ?? normalizeInlineMediaType(downloaded.contentType)
         if (!mediaType) {
-          notes.push(
-            `Unsupported attachment (${downloaded.contentType || declaredType || 'unknown'}): ${url}`,
+          const cardNotes = extractLinkCardNotes(
+            downloaded.bytes,
+            downloaded.contentType || normalizedDeclared,
+            downloaded.filename,
           )
+          if (cardNotes.length > 0) {
+            notes.push(...cardNotes)
+          } else {
+            notes.push(
+              `Unsupported attachment (${downloaded.contentType || declaredType || 'unknown'}): ${url}`,
+            )
+          }
           continue
+        }
+        if (mediaType === 'text/plain') {
+          const cardNotes = extractLinkCardNotes(downloaded.bytes, mediaType, downloaded.filename)
+          if (cardNotes.length > 0) notes.push(...cardNotes)
         }
         totalBytes += downloaded.bytes.byteLength
         const ext = extensionFor(downloaded.filename, mediaType)
@@ -775,7 +830,8 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
   /** Returns whether Omnara accepted something for the agent. */
   async function deliverInbound(params: URLSearchParams, signal: AbortSignal): Promise<boolean> {
     const messageSid = params.get('MessageSid') || undefined
-    const tap = parseInteractionButtonID(params.get('ButtonPayload'))
+    const rawPayload = params.get('ButtonPayload')
+    const tap = parseInteractionButtonID(rawPayload)
     if (tap) {
       const interaction = await findOpenInteraction(tap.interactionID, signal, inboundClient)
       // Keep interaction taps scoped to their target interaction so a late, retried, or
@@ -818,6 +874,11 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       }
       return true
     }
+    // Tapping a link, map, or calendar button posts an ACTION webhook; ignore passive action taps
+    // (anything without a shared location or media) so opening a link never starts a turn or
+    // cancels an open approval.
+    if (isPassiveActionTap(params)) return false
+
     const { mediaBlocks, notes: mediaNotes } = await extractInboundMedia(params, signal)
     const text = inboundText(params, undefined, mediaNotes)
     const contentBlocks: CreateAgentInputContentBlock[] = [
@@ -954,11 +1015,20 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
   return { app, recover }
 }
 
+function parseJSON(raw: string | null): unknown {
+  if (!raw) return undefined
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
+
 function findCoordinates(
   value: unknown,
   depth = 0,
 ): { latitude: number; longitude: number } | undefined {
-  if (typeof value !== 'object' || value === null || depth > 4) return undefined
+  if (typeof value !== 'object' || value === null || depth > 6) return undefined
   const record = value as Record<string, unknown>
   const rawLat = record.latitude ?? record.Latitude
   const rawLng = record.longitude ?? record.Longitude
@@ -976,7 +1046,242 @@ function findCoordinates(
   return undefined
 }
 
-/** Message text plus bracketed notes for button payloads, shared locations, and fallback attachment notes. */
+function extractLocation(
+  params: URLSearchParams,
+  interactiveData: unknown,
+  channelMetadata: unknown,
+): { latitude: number; longitude: number } | undefined {
+  const latitude = Number(params.get('Latitude'))
+  const longitude = Number(params.get('Longitude'))
+  if (
+    params.get('Latitude') &&
+    params.get('Longitude') &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude)
+  ) {
+    return { latitude, longitude }
+  }
+  return findCoordinates(interactiveData) ?? findCoordinates(channelMetadata)
+}
+
+function findButtonType(params: URLSearchParams, channelMetadata: unknown): string | undefined {
+  const direct = params.get('ButtonType')?.trim().toUpperCase()
+  if (direct) return direct
+  const data = (channelMetadata as { data?: { context?: Record<string, unknown> } } | undefined)
+    ?.data?.context
+  const fromContext =
+    typeof data?.buttonType === 'string'
+      ? data.buttonType
+      : typeof (data?.suggestionResponse as { type?: unknown } | undefined)?.type === 'string'
+        ? ((data?.suggestionResponse as { type: string }).type)
+        : undefined
+  return fromContext?.trim().toUpperCase()
+}
+
+function isPassiveActionTap(params: URLSearchParams): boolean {
+  const mediaCount = Number(params.get('NumMedia') ?? 0) || 0
+  if (mediaCount > 0) return false
+  const interactiveData = parseJSON(params.get('InteractiveData'))
+  const channelMetadata = parseJSON(params.get('ChannelMetadata'))
+  if (extractLocation(params, interactiveData, channelMetadata)) return false
+  const payload = params.get('ButtonPayload')?.trim() ?? ''
+  if (payload.startsWith(MODEL_ACTION_ID_PREFIX)) return true
+  return findButtonType(params, channelMetadata) === 'ACTION'
+}
+
+function isUserLinkURL(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    if (!host || INTERNAL_MEDIA_HOSTS.has(host) || host.endsWith('.rbm.goog')) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+function cleanURL(raw: string): string | undefined {
+  const trimmed = raw.replace(/[.,;!?)\]]+$/, '')
+  return isUserLinkURL(trimmed) ? trimmed : undefined
+}
+
+function extractURLsFromText(text: string): string[] {
+  const found: string[] = []
+  const seen = new Set<string>()
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"'\x00-\x1f\x7f\uFFFC]+/gi)) {
+    const url = cleanURL(match[0])
+    if (url && !seen.has(url)) {
+      seen.add(url)
+      found.push(url)
+    }
+  }
+  return found
+}
+
+function decodeUTF16BEPrintable(bytes: Uint8Array, startOffset = 0): string {
+  // Binary Apple plists (bplist00 / LPLinkMetadata) can store strings as UTF-16BE at any offset.
+  let out = ''
+  for (let i = startOffset; i + 1 < bytes.length; i += 2) {
+    const code = (bytes[i]! << 8) | bytes[i + 1]!
+    out += code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : ' '
+  }
+  return out
+}
+
+function extractLinkCardsFromJSON(
+  value: unknown,
+  seenURLs: Set<string>,
+  notes: string[],
+  depth = 0,
+): void {
+  if (value === null || value === undefined || depth > 8) return
+  if (typeof value === 'string') {
+    const url = cleanURL(value.trim())
+    if (url && !seenURLs.has(url)) {
+      seenURLs.add(url)
+      notes.push(`Shared link: ${url}`)
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) extractLinkCardsFromJSON(item, seenURLs, notes, depth + 1)
+    return
+  }
+  if (typeof value !== 'object') return
+  const record = value as Record<string, unknown>
+  const urlCandidate = [
+    record.url,
+    record.uri,
+    record.link,
+    record.openUrl,
+    record.webUrl,
+    record.canonicalUrl,
+    record.originalUrl,
+  ].find((entry): entry is string => typeof entry === 'string')
+  const titleCandidate = [record.title, record.name, record.headline].find(
+    (entry): entry is string => typeof entry === 'string' && entry.trim() !== '',
+  )
+  const descCandidate = [record.description, record.subtitle].find(
+    (entry): entry is string => typeof entry === 'string' && entry.trim() !== '',
+  )
+  if (urlCandidate) {
+    const url = cleanURL(urlCandidate.trim())
+    if (url && !seenURLs.has(url)) {
+      seenURLs.add(url)
+      const label = [titleCandidate?.trim(), descCandidate?.trim()].filter(Boolean).join(' — ')
+      notes.push(label ? `Shared link (${label}): ${url}` : `Shared link: ${url}`)
+    }
+  }
+  for (const [key, nested] of Object.entries(record)) {
+    if (key === 'fileUri' || key === 'thumbnailUri') continue
+    extractLinkCardsFromJSON(nested, seenURLs, notes, depth + 1)
+  }
+}
+
+/**
+ * Extract shared URLs and card metadata from iOS RCS link cards, .url/.webloc shortcuts,
+ * binary plist LPLinkMetadata attachments, HTML link previews, and vCard place cards.
+ */
+function extractLinkCardNotes(
+  bytes: Uint8Array,
+  contentType: string,
+  filename?: string,
+): string[] {
+  const normalizedType = contentType.split(';')[0]?.trim().toLowerCase() ?? ''
+  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  const trimmed = utf8.trim()
+
+  // vCard (for example Apple Maps place cards or contact cards).
+  if (
+    normalizedType === 'text/vcard' ||
+    normalizedType === 'text/x-vcard' ||
+    normalizedType === 'text/directory' ||
+    /^BEGIN:VCARD/i.test(trimmed)
+  ) {
+    const unfolded = utf8.replace(/\r?\n[ \t]/g, '')
+    const lines = unfolded.split(/\r?\n/)
+    const name = lines
+      .find((line) => /^FN(?:;[^:]*)?:/i.test(line))
+      ?.replace(/^FN(?:;[^:]*)?:/i, '')
+      .trim()
+    const address = lines
+      .find((line) => /^ADR(?:;[^:]*)?:/i.test(line))
+      ?.replace(/^ADR(?:;[^:]*)?:/i, '')
+      .split(';')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join(', ')
+    const urls = lines
+      .filter((line) => /^(?:item\d+\.)?URL(?:;[^:]*)?:/i.test(line))
+      .map((line) => cleanURL(line.replace(/^(?:item\d+\.)?URL(?:;[^:]*)?:/i, '').trim()))
+      .filter((url): url is string => Boolean(url))
+    const parts = [name, address, ...urls].filter(Boolean)
+    return parts.length > 0 ? [`Shared card: ${parts.join(' — ')}`] : []
+  }
+
+  // JSON link/card payloads.
+  if (normalizedType === 'application/json' || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const parsed = parseJSON(trimmed)
+    if (parsed !== undefined) {
+      const notes: string[] = []
+      extractLinkCardsFromJSON(parsed, new Set(), notes)
+      if (notes.length > 0) return notes
+    }
+  }
+
+  // XML .webloc plist or HTML link preview.
+  const xmlTitle =
+    /<key>\s*title\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim() ||
+    /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i.exec(utf8)?.[1]?.trim() ||
+    /<title>([^<]+)<\/title>/i.exec(utf8)?.[1]?.trim()
+
+  const iniURL = /^URL\s*=\s*(.+)$/im.exec(utf8)?.[1]?.trim()
+  const plistURL = /<key>\s*URL\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim()
+  const ogURL = /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i
+    .exec(utf8)?.[1]
+    ?.trim()
+
+  const urls: string[] = []
+  const seen = new Set<string>()
+  const add = (candidate: string | undefined) => {
+    const url = candidate ? cleanURL(candidate) : undefined
+    if (url && !seen.has(url)) {
+      seen.add(url)
+      urls.push(url)
+    }
+  }
+  add(iniURL)
+  add(plistURL)
+  add(ogURL)
+  // Ignore comment lines in text/uri-list.
+  const textToScan =
+    normalizedType === 'text/uri-list'
+      ? utf8
+          .split(/\r?\n/)
+          .filter((line) => !line.trimStart().startsWith('#'))
+          .join('\n')
+      : utf8
+  for (const url of extractURLsFromText(textToScan)) add(url)
+
+  // Apple binary plists (bplist00) may encode URLs in UTF-16BE as well as ASCII/UTF-8.
+  if (bytes.length >= 8 && utf8.startsWith('bplist00')) {
+    for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 0))) add(url)
+    for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 1))) add(url)
+  }
+
+  if (urls.length === 0) return []
+  const isLinkFilename = Boolean(filename && /\.(?:url|webloc|uri|uris|link)$/i.test(filename))
+  // For plain-text files that aren't link files, only emit link notes when the file is essentially a link card.
+  if (normalizedType === 'text/plain' && !isLinkFilename && !iniURL && trimmed.length > 512) {
+    return []
+  }
+  return urls.map((url, index) =>
+    index === 0 && xmlTitle ? `Shared link (${xmlTitle}): ${url}` : `Shared link: ${url}`,
+  )
+}
+
+/** Message text plus bracketed notes for button payloads, shared links/locations, and attachment notes. */
 export function inboundText(
   params: URLSearchParams,
   tapNote?: string,
@@ -986,40 +1291,45 @@ export function inboundText(
   const rawPayload = params.get('ButtonPayload')
   const payload = rawPayload?.startsWith(MODEL_BUTTON_ID_PREFIX)
     ? rawPayload.slice(MODEL_BUTTON_ID_PREFIX.length)
-    : rawPayload
+    : rawPayload?.startsWith(MODEL_ACTION_ID_PREFIX)
+      ? rawPayload.slice(MODEL_ACTION_ID_PREFIX.length)
+      : rawPayload
   const buttonText = params.get('ButtonText')
   if (payload)
     notes.push(`Tapped RCS button${buttonText ? ` "${buttonText}"` : ''} with payload: ${payload}`)
   if (tapNote) notes.push(tapNote)
 
   const interactive = params.get('InteractiveData')
-  let location: { latitude: number; longitude: number } | undefined
-  const latitude = Number(params.get('Latitude'))
-  const longitude = Number(params.get('Longitude'))
-  if (
-    params.get('Latitude') &&
-    params.get('Longitude') &&
-    Number.isFinite(latitude) &&
-    Number.isFinite(longitude)
-  ) {
-    location = { latitude, longitude }
-  } else if (interactive) {
-    try {
-      location = findCoordinates(JSON.parse(interactive))
-    } catch {}
-  }
+  const interactiveData = parseJSON(interactive)
+  const channelMetadata = parseJSON(params.get('ChannelMetadata'))
+  const location = extractLocation(params, interactiveData, channelMetadata)
   if (location) {
     const address = params.get('Address') || params.get('Label')
     notes.push(
       `Shared location: ${location.latitude}, ${location.longitude}${address ? ` (${address})` : ''} https://maps.google.com/?q=${location.latitude},${location.longitude}`,
     )
-  } else if (interactive) {
+  }
+
+  // Strip iOS Object Replacement Characters (U+FFFC) that Messages inserts for inline link cards.
+  const body = (params.get('Body') ?? '').replaceAll('\uFFFC', '').trim()
+
+  // Extract any shared link cards carried in InteractiveData or ChannelMetadata (avoiding duplicates
+  // already present in Body or extracted from attachments).
+  const seenURLs = new Set<string>([
+    ...extractURLsFromText(body),
+    ...extraNotes.flatMap(extractURLsFromText),
+  ])
+  const metadataLinkNotes: string[] = []
+  extractLinkCardsFromJSON(interactiveData, seenURLs, metadataLinkNotes)
+  extractLinkCardsFromJSON(channelMetadata, seenURLs, metadataLinkNotes)
+  notes.push(...metadataLinkNotes)
+
+  if (!location && interactive && metadataLinkNotes.length === 0) {
     notes.push(`Interactive data: ${interactive}`)
   }
 
   notes.push(...extraNotes)
 
-  const body = params.get('Body')?.trim() ?? ''
   // A button tap's Body repeats its title; keep it so the agent sees what the user saw.
   return [body, ...notes.map((note) => `[${note}]`)].filter(Boolean).join('\n')
 }

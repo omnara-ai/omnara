@@ -65,14 +65,56 @@ const ACTION_FIELDS: Record<RcsActionType, readonly string[]> = {
   calendar_event: ['event_title', 'event_description', 'start_time', 'end_time', 'fallback_url'],
 }
 const COMMON_ACTION_FIELDS = ['type', 'title', 'id', 'chip_list']
-const NON_RICH_CARD_EXTENSIONS = new Set([
-  'pdf',
-  'mp3',
-  'm4a',
+
+/** Twilio RCS accepted MIME types for rich cards/carousels (image & video only). */
+export const RCS_RICH_CARD_MEDIA_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'video/mp4',
+  'video/mpeg',
+  'video/mpeg4',
+  'video/webm',
+  'video/h263',
+])
+
+/** Twilio RCS accepted MIME types for standalone media messages (audio & PDF, not cards). */
+export const RCS_STANDALONE_MEDIA_TYPES = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/ogg',
+  'audio/3gpp',
+  'application/pdf',
+])
+
+export const RCS_SUPPORTED_MEDIA_TYPES = new Set([
+  ...RCS_RICH_CARD_MEDIA_TYPES,
+  ...RCS_STANDALONE_MEDIA_TYPES,
+])
+
+export const RCS_SUPPORTED_MEDIA_HINT =
+  'JPEG/PNG/GIF images, MP4/MPEG/WebM video, MP3/M4A/OGG audio, or PDF (up to 16 MB)'
+
+const STANDALONE_ONLY_EXTENSIONS = new Set(['pdf', 'mp3', 'm4a', 'ogg', '3gp', '3gpp'])
+const UNSUPPORTED_RCS_EXTENSIONS = new Set([
+  'webp',
+  'heic',
+  'heif',
+  'tif',
+  'tiff',
+  'bmp',
+  'svg',
+  'mov',
+  'qt',
+  'avi',
+  'mkv',
   'wav',
-  'aac',
-  'ogg',
   'flac',
+  'aac',
+  'amr',
   'txt',
   'md',
   'csv',
@@ -85,28 +127,44 @@ const NON_RICH_CARD_EXTENSIONS = new Set([
   'pptx',
   'rtf',
   'zip',
+  'vcf',
+  'ics',
 ])
 
+function extensionFromURL(ref: string): string | undefined {
+  try {
+    const pathname = new URL(ref).pathname
+    return /\.([a-z0-9]{1,8})$/i.exec(pathname)?.[1]?.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+export function isSupportedRcsMediaType(contentType: string): boolean {
+  const normalized = contentType.split(';')[0]?.trim().toLowerCase()
+  return Boolean(normalized && RCS_SUPPORTED_MEDIA_TYPES.has(normalized))
+}
+
 /**
- * RCS rich cards (and Twilio's automatic MediaUrl+Body rich-card packaging) only support image or
- * video media. PDFs, audio, and documents must be sent as standalone media without a caption/card.
+ * RCS rich cards (and Twilio's automatic MediaUrl+Body rich-card packaging) only support Twilio's
+ * RCS image or video types. PDFs and audio must be sent as standalone media without a caption/card.
  */
 export function isRichCardMedia(ref: string, contentType?: string): boolean {
   const normalizedType = contentType?.split(';')[0]?.trim().toLowerCase()
   if (normalizedType && normalizedType !== 'application/octet-stream') {
-    return normalizedType.startsWith('image/') || normalizedType.startsWith('video/')
+    return RCS_RICH_CARD_MEDIA_TYPES.has(normalizedType)
   }
-  try {
-    const pathname = new URL(ref).pathname
-    const ext = /\.([a-z0-9]{1,8})$/i.exec(pathname)?.[1]?.toLowerCase()
-    if (ext && NON_RICH_CARD_EXTENSIONS.has(ext)) return false
-  } catch {}
+  const ext = extensionFromURL(ref)
+  if (ext && (STANDALONE_ONLY_EXTENSIONS.has(ext) || UNSUPPORTED_RCS_EXTENSIONS.has(ext))) {
+    return false
+  }
   return true
 }
 const E164 = /^\+[1-9]\d{6,14}$/
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
 const ARTIFACT_PATH = /^\/artifacts\/(art_[a-z0-9]+)$/i
 export const MODEL_BUTTON_ID_PREFIX = 'msg:'
+export const MODEL_ACTION_ID_PREFIX = 'act:'
 
 export function parseArtifactPath(value: string): string | undefined {
   return ARTIFACT_PATH.exec(value.trim())?.[1]
@@ -169,10 +227,17 @@ class Checker {
     if (ref === undefined) return undefined
     if (parseArtifactPath(ref)) return ref
     if (isURL(ref, ['https:'])) {
+      const ext = extensionFromURL(ref)
+      if (ext && UNSUPPORTED_RCS_EXTENSIONS.has(ext)) {
+        return this.fail(
+          path,
+          `unsupported RCS media extension ".${ext}"; Twilio RCS only supports ${RCS_SUPPORTED_MEDIA_HINT} — convert the file first`,
+        )
+      }
       if (options.richCardOnly && !isRichCardMedia(ref)) {
         return this.fail(
           path,
-          'must be an image or video URL for RCS cards/carousels (use kind "media" for PDFs or audio)',
+          'must be a JPEG/PNG/GIF image or MP4/MPEG/WebM video URL for RCS cards/carousels (use kind "media" for PDFs or audio)',
         )
       }
       return ref
@@ -480,51 +545,133 @@ export type TwilioContentAction = Record<string, string | boolean>
 export interface TwilioContent {
   friendly_name: string
   language: string
+  variables?: Record<string, string>
   types: Record<string, Record<string, unknown>>
 }
 export type TwilioSendPlan =
   | { kind: 'message'; body?: string; mediaUrl?: string[] }
-  | { kind: 'content'; content: TwilioContent }
+  | { kind: 'content'; content: TwilioContent; contentVariables?: Record<string, string> }
 
 function optional<T extends string | boolean>(key: string, value: T | undefined) {
   return value === undefined ? {} : { [key]: value }
 }
 
-export function toTwilioAction(action: RcsAction): TwilioContentAction {
+/**
+ * Collects dynamic text and URL paths into Twilio ContentVariables so Content API templates only
+ * store generic non-PII placeholders and sample values.
+ */
+class VariableCollector {
+  private next = 1
+  readonly samples: Record<string, string> = {}
+  readonly values: Record<string, string> = {}
+
+  add(value: string, sample: string): string {
+    const key = String(this.next++)
+    this.samples[key] = sample
+    this.values[key] = value
+    return `{{${key}}}`
+  }
+
+  url(raw: string, samplePath: string): string {
+    try {
+      const parsed = new URL(raw)
+      const suffix = `${parsed.pathname.replace(/^\//, '')}${parsed.search}${parsed.hash}`
+      if (!suffix) return raw
+      return `${parsed.origin}/${this.add(suffix, samplePath)}`
+    } catch {
+      return raw
+    }
+  }
+}
+
+function actionPayload(action: RcsAction): string {
+  const prefix =
+    action.type === 'quick_reply' || action.type === 'request_location'
+      ? MODEL_BUTTON_ID_PREFIX
+      : MODEL_ACTION_ID_PREFIX
+  return `${prefix}${action.id ?? action.title}`
+}
+
+export function toTwilioAction(
+  action: RcsAction,
+  vars?: VariableCollector,
+  options: { inCarousel?: boolean } = {},
+): TwilioContentAction {
   const { title } = action
-  // Always emit an explicit msg:-prefixed id so model-authored buttons can never collide with
-  // receiver-issued omnara:int:... payloads (nor fall back to title/label/card.title in Twilio).
-  const id = { id: `${MODEL_BUTTON_ID_PREFIX}${action.id ?? title}` }
+  const payload = actionPayload(action)
   const chip = optional('chip_list', action.chip_list)
   switch (action.type) {
     case 'quick_reply':
-      return { type: 'QUICK_REPLY', title, ...id, ...chip }
+      return {
+        type: 'QUICK_REPLY',
+        title: vars ? vars.add(title, 'Option') : title,
+        id: vars ? vars.add(payload, 'msg:option') : payload,
+        ...chip,
+      }
     case 'url':
-      return { type: 'URL', title, url: action.url ?? '', ...id, webview_size: 'NONE', ...chip }
+      return {
+        type: 'URL',
+        title: vars && !options.inCarousel ? vars.add(title, 'Open link') : title,
+        url: vars ? vars.url(action.url ?? '', 'page') : (action.url ?? ''),
+        id: vars ? vars.add(payload, 'act:link') : payload,
+        webview_size: 'NONE',
+        ...chip,
+      }
     case 'phone_number':
+      // Twilio Content API does not support variables on PHONE_NUMBER title or phone.
       return { type: 'PHONE_NUMBER', title, phone: action.phone ?? '', ...chip }
     case 'view_location':
       return {
         type: 'VIEW_LOCATION',
-        title,
-        latitude: String(action.latitude),
-        longitude: String(action.longitude),
-        ...optional('label', action.label),
-        ...id,
+        title: vars ? vars.add(title, 'Directions') : title,
+        latitude: vars ? vars.add(String(action.latitude), '37.7749') : String(action.latitude),
+        longitude: vars ? vars.add(String(action.longitude), '-122.4194') : String(action.longitude),
+        ...optional(
+          'label',
+          action.label !== undefined
+            ? vars
+              ? vars.add(action.label, 'Location')
+              : action.label
+            : undefined,
+        ),
+        id: vars ? vars.add(payload, 'act:location') : payload,
         ...chip,
       }
     case 'request_location':
-      return { type: 'REQUEST_LOCATION', title, ...id, ...chip }
+      return {
+        type: 'REQUEST_LOCATION',
+        title: vars ? vars.add(title, 'Share location') : title,
+        id: vars ? vars.add(payload, 'msg:location') : payload,
+        ...chip,
+      }
     case 'calendar_event':
       return {
         type: 'CALENDAR_EVENT',
-        title,
-        startTime: action.start_time ?? '',
-        endTime: action.end_time ?? '',
-        eventTitle: action.event_title ?? '',
-        ...optional('eventDescription', action.event_description),
-        ...optional('fallbackURL', action.fallback_url),
-        ...id,
+        title: vars ? vars.add(title, 'Add event') : title,
+        startTime: vars
+          ? vars.add(action.start_time ?? '', '2026-01-01T09:00:00Z')
+          : (action.start_time ?? ''),
+        endTime: vars
+          ? vars.add(action.end_time ?? '', '2026-01-01T10:00:00Z')
+          : (action.end_time ?? ''),
+        eventTitle: vars ? vars.add(action.event_title ?? '', 'Event') : (action.event_title ?? ''),
+        ...optional(
+          'eventDescription',
+          action.event_description !== undefined
+            ? vars
+              ? vars.add(action.event_description, 'Details')
+              : action.event_description
+            : undefined,
+        ),
+        ...optional(
+          'fallbackURL',
+          action.fallback_url !== undefined
+            ? vars
+              ? vars.url(action.fallback_url, 'event')
+              : action.fallback_url
+            : undefined,
+        ),
+        id: vars ? vars.add(payload, 'act:event') : payload,
         ...chip,
       }
   }
@@ -542,8 +689,18 @@ function truncate(value: string, max: number) {
 
 const contentName = () => `omnara_personal_agent_${crypto.randomUUID().replaceAll('-', '')}`
 
-function content(types: TwilioContent['types']): TwilioSendPlan {
-  return { kind: 'content', content: { friendly_name: contentName(), language: 'en', types } }
+function content(types: TwilioContent['types'], vars: VariableCollector): TwilioSendPlan {
+  const hasVars = Object.keys(vars.values).length > 0
+  return {
+    kind: 'content',
+    content: {
+      friendly_name: contentName(),
+      language: 'en',
+      ...(hasVars ? { variables: vars.samples } : {}),
+      types,
+    },
+    ...(hasVars ? { contentVariables: vars.values } : {}),
+  }
 }
 
 /**
@@ -578,15 +735,23 @@ export function toTwilioPlans(
 
 /**
  * Plain text and media without buttons use the Messages API directly. Anything with buttons,
- * cards, or carousels uses a Content API template.
+ * cards, or carousels uses a Content API template with dynamic text passed via ContentVariables.
  */
 export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
   switch (message.kind) {
-    case 'text':
+    case 'text': {
       if (!message.actions) return { kind: 'message', body: message.text }
-      return content({
-        'twilio/card': { body: message.text, actions: message.actions.map(toTwilioAction) },
-      })
+      const vars = new VariableCollector()
+      return content(
+        {
+          'twilio/card': {
+            body: vars.add(message.text ?? '', 'Message'),
+            actions: message.actions.map((action) => toTwilioAction(action, vars)),
+          },
+        },
+        vars,
+      )
+    }
     case 'media': {
       const media = message.media_url ?? ''
       if (!message.actions)
@@ -595,41 +760,64 @@ export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
           mediaUrl: [media],
           ...(message.text ? { body: message.text } : {}),
         }
-      return content({
-        'twilio/card': {
-          body: message.text,
-          media: [media],
-          actions: message.actions.map(toTwilioAction),
+      const vars = new VariableCollector()
+      return content(
+        {
+          'twilio/card': {
+            body: vars.add(message.text ?? '', 'Caption'),
+            media: [vars.url(media, 'media.jpg')],
+            actions: message.actions.map((action) => toTwilioAction(action, vars)),
+          },
         },
-      })
+        vars,
+      )
     }
     case 'card': {
       const card = message.card ?? {}
-      return content({
-        'twilio/card': {
-          ...optional('title', card.title),
-          ...optional('body', card.body),
-          ...(card.media_url ? { media: [card.media_url] } : {}),
-          ...optional('orientation', card.orientation),
-          ...optional('thumbnailImageAlignment', card.thumbnail_alignment),
-          ...(card.actions ? { actions: card.actions.map(toTwilioAction) } : {}),
+      const vars = new VariableCollector()
+      return content(
+        {
+          'twilio/card': {
+            ...optional('title', card.title !== undefined ? vars.add(card.title, 'Title') : undefined),
+            ...optional('body', card.body !== undefined ? vars.add(card.body, 'Body') : undefined),
+            ...(card.media_url ? { media: [vars.url(card.media_url, 'media.jpg')] } : {}),
+            ...optional('orientation', card.orientation),
+            ...optional('thumbnailImageAlignment', card.thumbnail_alignment),
+            ...(card.actions
+              ? { actions: card.actions.map((action) => toTwilioAction(action, vars)) }
+              : {}),
+          },
         },
-      })
+        vars,
+      )
     }
     case 'carousel': {
       const cards = message.carousel?.cards ?? []
-      return content({
-        'twilio/carousel': {
-          // RCS drops the carousel body, but Twilio requires a non-empty string.
-          body: truncate(cards.map((card) => card.title ?? card.body).join(' · ') || 'Options', 1024),
-          cards: cards.map((card) => ({
-            ...optional('title', card.title),
-            body: card.body,
-            media: card.media_url,
-            actions: card.actions.map(({ chip_list: _, ...action }) => toTwilioAction(action)),
-          })),
+      const vars = new VariableCollector()
+      const carouselBody = truncate(
+        cards.map((card) => card.title ?? card.body).join(' · ') || 'Options',
+        1024,
+      )
+      return content(
+        {
+          'twilio/carousel': {
+            // RCS drops the carousel body, but Twilio requires a non-empty string.
+            body: vars.add(carouselBody, 'Options'),
+            cards: cards.map((card) => ({
+              ...optional(
+                'title',
+                card.title !== undefined ? vars.add(card.title, 'Title') : undefined,
+              ),
+              body: vars.add(card.body, 'Body'),
+              media: vars.url(card.media_url, 'media.jpg'),
+              actions: card.actions.map(({ chip_list: _, ...action }) =>
+                toTwilioAction(action, vars, { inCarousel: true }),
+              ),
+            })),
+          },
         },
-      })
+        vars,
+      )
     }
   }
 }
@@ -757,11 +945,20 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
   const finalBody = truncatedPermission
     ? `${truncate(fullBody, 1600 - length(consoleNotice) - 2)}\n\n${consoleNotice}`
     : truncate(fullBody, 1600)
-  return content({
-    'twilio/card': {
-      title: truncate(cardTitle, 200),
-      body: finalBody,
-      ...(finalButtons.length > 0 ? { actions: finalButtons } : {}),
+  const vars = new VariableCollector()
+  const parameterizedButtons = finalButtons.map((button) => ({
+    type: 'QUICK_REPLY',
+    title: vars.add(String(button.title), 'Option'),
+    id: vars.add(String(button.id), 'omnara:int:id:q0:o0'),
+  }))
+  return content(
+    {
+      'twilio/card': {
+        title: vars.add(truncate(cardTitle, 200), 'Prompt'),
+        body: vars.add(finalBody, 'Details'),
+        ...(parameterizedButtons.length > 0 ? { actions: parameterizedButtons } : {}),
+      },
     },
-  })
+    vars,
+  )
 }

@@ -8,9 +8,9 @@ instruction: |
   - Before starting a slow or multi-step task, send a brief 1-line heads-up so the user isn't left waiting in silence.
   - To ask a question or offer choices, send a `send_user_message` with `quick_reply` buttons (or a card/carousel with actions) and end your turn — button taps and replies come back as your next message.
   - Keep card titles/bodies short so iOS doesn't truncate them, and put links in `url` buttons rather than card descriptions (links inside card descriptions aren't clickable on iOS).
-  - For reminders or recurring tasks, call `get_current_time` first before computing relative times.
+  - For reminders or recurring tasks, call `get_current_time` first before computing relative times. Check `/memory/personal/` for the user's IANA time zone (e.g. `America/Los_Angeles`); if you don't know it yet, ask them once, save it under `/memory/personal/`, and always pass that time zone when scheduling.
   - Save lasting preferences, contacts, routines, and ongoing context under `/memory/personal/` (and check it when relevant).
-  - Use your sandbox (`/workspace`) for code, scripts, and files; upload anything you want to send via `storage_upload` to `/artifacts` and pass `/artifacts/art_...` as `media_url`.
+  - Use your sandbox (`/workspace`) for code, scripts, and files; upload anything you want to send via `storage_upload` to `/artifacts` and pass `/artifacts/art_...` as `media_url`. Twilio RCS accepts JPEG/PNG/GIF images, MP4/MPEG/WebM video, MP3/M4A/OGG audio, and PDFs up to 16 MB — convert other formats (like WebP, HEIC, MOV, or WAV) in `/workspace` before uploading.
 model:
   # Change this to any model granted to your project.
   provider_config: omnara-openrouter
@@ -65,7 +65,7 @@ tools:
                 description: The message body for kind text, or an optional caption for kind media. Required for media with actions.
               media_url:
                 type: string
-                description: A public HTTPS URL or an Omnara artifact path (/artifacts/art_...) for kind media (image, video, audio, or PDF).
+                description: A public HTTPS URL or an Omnara artifact path (/artifacts/art_...) for kind media. Must be JPEG/PNG/GIF image, MP4/MPEG/WebM video, MP3/M4A/OGG audio, or PDF (up to 16 MB).
               actions:
                 type: array
                 maxItems: 11
@@ -134,7 +134,7 @@ tools:
                     description: Short description. Links here aren't clickable on iOS, so use a url action instead.
                   media_url:
                     type: string
-                    description: Optional public HTTPS image/video URL or Omnara artifact path (/artifacts/art_...). Required for HORIZONTAL cards.
+                    description: Optional public HTTPS JPEG/PNG/GIF image or MP4/MPEG/WebM video URL (or /artifacts/art_..., up to 16 MB). Required for HORIZONTAL cards.
                   orientation:
                     type: string
                     enum: [VERTICAL, HORIZONTAL]
@@ -217,7 +217,7 @@ tools:
                           type: string
                         media_url:
                           type: string
-                          description: A public HTTPS image/video URL or Omnara artifact path (/artifacts/art_...).
+                          description: A public HTTPS JPEG/PNG/GIF image or MP4/MPEG/WebM video URL (or /artifacts/art_..., up to 16 MB).
                         actions:
                           type: array
                           minItems: 1

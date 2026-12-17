@@ -237,7 +237,40 @@ function setup(
   const content = () => twilio().filter((request) => request.host === 'content.twilio.com')
   const messages = () => twilio().filter((request) => request.path.endsWith('/Messages.json'))
   const results = () => omnara().filter((request) => request.path.endsWith('/result'))
-  return { app, recover, requests, webhook, inbound, twilio, omnara, content, messages, results }
+  const renderedContent = (index = 0) => {
+    const created = content()[index]
+    const message = messages().filter((m) => m.form?.get('ContentSid'))[index]
+    const vars = JSON.parse(message?.form?.get('ContentVariables') ?? '{}') as Record<
+      string,
+      string
+    >
+    const substitute = (value: unknown): any => {
+      if (typeof value === 'string') {
+        return value.replaceAll(/\{\{(\d+)\}\}/g, (_, key: string) => vars[key] ?? `{{${key}}}`)
+      }
+      if (Array.isArray(value)) return value.map(substitute)
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(
+          Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, substitute(v)]),
+        )
+      }
+      return value
+    }
+    return substitute(created?.json.types)
+  }
+  return {
+    app,
+    recover,
+    requests,
+    webhook,
+    inbound,
+    twilio,
+    omnara,
+    content,
+    messages,
+    results,
+    renderedContent,
+  }
 }
 
 function sign(fields: Record<string, string>, url = 'http://localhost/twilio/inbound') {
@@ -423,8 +456,8 @@ test('awaits Twilio sends before submitting results and reports partial failures
   assert.ok(resultIndex > lastTwilioIndex)
 })
 
-test('sends text with suggestion chips as a twilio/card', async () => {
-  const { content, messages } = await sendTool({
+test('sends text with suggestion chips as a twilio/card using ContentVariables', async () => {
+  const { content, messages, renderedContent } = await sendTool({
     kind: 'text',
     text: 'Want me to book it?',
     actions: [
@@ -435,7 +468,9 @@ test('sends text with suggestion chips as a twilio/card', async () => {
   const [created] = content()
   assert.equal(created?.path, '/v1/Content')
   assert.equal(created?.json.language, 'en')
-  assert.deepEqual(created?.json.types, {
+  // Private message text must not be stored directly in the Content API template.
+  assert.ok(!JSON.stringify(created?.json).includes('Want me to book it?'))
+  assert.deepEqual(renderedContent(0), {
     'twilio/card': {
       body: 'Want me to book it?',
       actions: [
@@ -494,7 +529,7 @@ test('sends media with and without a caption or actions, auto-splitting PDFs and
   ])
   assert.equal(pdfWithButtons.messages()[0]?.form?.get('Body'), null)
   assert.equal(pdfWithButtons.messages()[1]?.form?.get('ContentSid'), 'HX1')
-  assert.deepEqual(pdfWithButtons.content()[0]?.json.types, {
+  assert.deepEqual(pdfWithButtons.renderedContent(0), {
     'twilio/card': {
       body: 'Quarterly summary',
       actions: [{ type: 'QUICK_REPLY', title: 'Looks good', id: 'msg:ok' }],
@@ -508,7 +543,10 @@ test('sends media with and without a caption or actions, auto-splitting PDFs and
   })
   assert.equal(pdfCard.twilio().length, 0)
   assert.equal(pdfCard.result.outcome, 'failed')
-  assert.match(pdfCard.result.content_blocks[0].text, /card\.media_url: must be an image or video URL/)
+  assert.match(
+    pdfCard.result.content_blocks[0].text,
+    /card\.media_url: must be a JPEG\/PNG\/GIF image or MP4\/MPEG\/WebM video URL/,
+  )
 
   const pdfCarousel = await sendTool({
     kind: 'carousel',
@@ -533,7 +571,7 @@ test('sends media with and without a caption or actions, auto-splitting PDFs and
   assert.equal(pdfCarousel.result.outcome, 'failed')
   assert.match(
     pdfCarousel.result.content_blocks[0].text,
-    /carousel\.cards\[0\]\.media_url: must be an image or video URL/,
+    /carousel\.cards\[0\]\.media_url: must be a JPEG\/PNG\/GIF image or MP4\/MPEG\/WebM video URL/,
   )
 
   const rich = await sendTool({
@@ -542,7 +580,7 @@ test('sends media with and without a caption or actions, auto-splitting PDFs and
     text: 'Like it?',
     actions: [{ type: 'quick_reply', title: 'Love it' }],
   })
-  assert.deepEqual(rich.content()[0]?.json.types, {
+  assert.deepEqual(rich.renderedContent(0), {
     'twilio/card': {
       body: 'Like it?',
       media: ['https://example.com/a.jpg'],
@@ -552,7 +590,7 @@ test('sends media with and without a caption or actions, auto-splitting PDFs and
 })
 
 test('maps a rich card with every iOS action type', async () => {
-  const { content, result } = await sendTool({
+  const { content, renderedContent, result } = await sendTool({
     kind: 'card',
     card: {
       title: 'Dinner at Nopa',
@@ -585,7 +623,10 @@ test('maps a rich card with every iOS action type', async () => {
     },
   })
   assert.equal(result.outcome, 'succeeded')
-  const card = content()[0]?.json.types['twilio/card']
+  // Private card text and coordinates live in ContentVariables, not the Content API template.
+  assert.ok(!JSON.stringify(content()[0]?.json).includes('Dinner at Nopa'))
+  assert.ok(!JSON.stringify(content()[0]?.json).includes('Tonight 7:30 PM'))
+  const card = renderedContent(0)['twilio/card']
   assert.deepEqual(card, {
     title: 'Dinner at Nopa',
     body: 'Tonight 7:30 PM, party of 2',
@@ -594,7 +635,7 @@ test('maps a rich card with every iOS action type', async () => {
     thumbnailImageAlignment: 'RIGHT',
     actions: [
       { type: 'QUICK_REPLY', title: 'Confirm', id: 'msg:confirm', chip_list: false },
-      { type: 'URL', title: 'Menu', url: 'https://nopa.com/menu', id: 'msg:Menu', webview_size: 'NONE' },
+      { type: 'URL', title: 'Menu', url: 'https://nopa.com/menu', id: 'act:Menu', webview_size: 'NONE' },
       { type: 'PHONE_NUMBER', title: 'Call', phone: '+14155550199' },
       {
         type: 'VIEW_LOCATION',
@@ -602,7 +643,7 @@ test('maps a rich card with every iOS action type', async () => {
         latitude: '37.77',
         longitude: '-122.43',
         label: 'Nopa',
-        id: 'msg:Directions',
+        id: 'act:Directions',
       },
       { type: 'REQUEST_LOCATION', title: 'Share location', id: 'msg:loc' },
       {
@@ -613,7 +654,7 @@ test('maps a rich card with every iOS action type', async () => {
         eventTitle: 'Dinner at Nopa',
         eventDescription: 'Party of 2',
         fallbackURL: 'https://nopa.com',
-        id: 'msg:Add to calendar',
+        id: 'act:Add to calendar',
       },
     ],
   })
@@ -633,11 +674,11 @@ const carouselCard = (
 })
 
 test('sends a carousel with a required body and per-card media and actions', async () => {
-  const { content } = await sendTool({
+  const { renderedContent } = await sendTool({
     kind: 'carousel',
     carousel: { cards: [carouselCard('Tacos'), carouselCard('Sushi')] },
   })
-  const carousel = content()[0]?.json.types['twilio/carousel']
+  const carousel = renderedContent(0)['twilio/carousel']
   assert.ok(carousel.body.length > 0)
   assert.deepEqual(carousel.cards[1], {
     title: 'Sushi',
@@ -649,7 +690,7 @@ test('sends a carousel with a required body and per-card media and actions', asy
         type: 'URL',
         title: 'Details',
         url: 'https://example.com',
-        id: 'msg:Details',
+        id: 'act:Details',
         webview_size: 'NONE',
       },
     ],
@@ -774,7 +815,8 @@ test('presents an open ask_question as an RCS card with quick-reply buttons', as
   const harness = setup({ interactions: [interaction()] })
   assert.equal((await harness.webhook(interactionUpdate())).status, 204)
   assert.equal(harness.content().length, 1)
-  assert.deepEqual(harness.content()[0]?.json.types, {
+  assert.ok(!JSON.stringify(harness.content()[0]?.json).includes('Where should we eat?'))
+  assert.deepEqual(harness.renderedContent(0), {
     'twilio/card': {
       title: 'Dinner tonight?',
       body: 'Where should we eat?',
@@ -823,7 +865,8 @@ test('truncates long option labels and caps buttons, listing every option in the
     ],
   })
   assert.equal((await harness.webhook(interactionUpdate())).status, 204)
-  const card = harness.content()[0]?.json.types['twilio/card']
+  assert.ok(!JSON.stringify(harness.content()[0]?.json).includes('rm -rf /workspace/tmp'))
+  const card = harness.renderedContent(0)['twilio/card']
   assert.equal(card.title, 'Permission to run a command')
   assert.equal(card.actions.length, 11)
   assert.equal(card.actions[1].title, 'Reschedule to next…')
@@ -853,7 +896,7 @@ test('truncates long option labels and caps buttons, listing every option in the
     ],
   })
   assert.equal((await mcpPerm.webhook(interactionUpdate())).status, 204)
-  const mcpCard = mcpPerm.content()[0]?.json.types['twilio/card']
+  const mcpCard = mcpPerm.renderedContent(0)['twilio/card']
   assert.equal(mcpCard.title, 'Permission to use agents update on omnara')
   assert.equal(mcpCard.body, 'Allow agents update on omnara?')
 })
@@ -1083,7 +1126,7 @@ test('publishes outbound /artifacts/art_... media to R2 and sends the public HTT
   assert.equal(uploads[0]?.contentType, 'image/png')
   assert.deepEqual(uploads[0]?.bytes, pngBytes)
   const expectedURL = `https://pub-demo.r2.dev/${uploads[0]?.key}`
-  assert.deepEqual(harness.content()[0]?.json.types['twilio/card'].media, [expectedURL])
+  assert.deepEqual(harness.renderedContent(0)['twilio/card'].media, [expectedURL])
   assert.equal(harness.results()[0]?.json.outcome, 'succeeded')
 
   // Without R2 configured, returns an explicit failed tool result without calling Twilio.
@@ -1227,7 +1270,7 @@ test('an "Other" tap asks for text, multi-question taps steer, and closed taps a
   })
   // Multi-question prompts omit quick-reply buttons and ask the user to reply in text or console.
   assert.equal((await multi.webhook(interactionUpdate('open'))).status, 204)
-  const multiCard = multi.content()[0]?.json.types['twilio/card']
+  const multiCard = multi.renderedContent(0)['twilio/card']
   assert.equal(multiCard.actions, undefined)
   assert.match(multiCard.body, /1\. When\?/)
   assert.match(multiCard.body, /2\. Where\?/)
@@ -1387,10 +1430,10 @@ test('namespaces model-authored button payloads with msg: so they can never reso
     },
   })
   assert.equal(injected.result.outcome, 'succeeded')
-  const actions = injected.content()[0]?.json.types['twilio/card'].actions as { id?: string }[]
+  const actions = injected.renderedContent(0)['twilio/card'].actions as { id?: string }[]
   assert.deepEqual(
     actions.map((action) => action.id),
-    [`msg:omnara:int:${interactionID}:q0:o0`, 'msg:Directions', 'msg:Share location'],
+    [`msg:omnara:int:${interactionID}:q0:o0`, 'act:Directions', 'msg:Share location'],
   )
 
   // phone_number actions reject id (they open the dialer and do not send postback payloads).
@@ -1488,7 +1531,7 @@ test('omits the Allow button when a permission prompt exceeds 1,600 characters',
     ],
   })
   assert.equal((await harness.webhook(interactionUpdate('open'))).status, 204)
-  const card = harness.content()[0]?.json.types['twilio/card']
+  const card = harness.renderedContent(0)['twilio/card']
   assert.ok(Array.from(card.body).length <= 1600)
   assert.match(card.body, /Inspect and approve this request in the Omnara console/)
   assert.deepEqual(
@@ -1693,7 +1736,7 @@ test('deduplicates outbound artifacts, validates metadata before download, and s
   assert.equal(pdfReject.results()[0]?.json.outcome, 'failed')
   assert.match(
     pdfReject.results()[0]?.json.content_blocks[0].text,
-    /only support image or video media/,
+    /only support JPEG\/PNG\/GIF images or MP4\/MPEG\/WebM video/,
   )
 
   // Rejects batches with more than 10 unique outbound artifacts before downloading anything.
@@ -1884,4 +1927,253 @@ test('recover() caps aged ready tool calls processed per tick', async () => {
   })
   await budgeted.recover()
   assert.equal(budgeted.results().length, 6)
+})
+
+test('ignores passive ACTION taps (links, maps, calendar) while forwarding location shares', async () => {
+  const harness = setup({ override: () => assert.fail('no API calls expected for passive ACTION') })
+
+  // 1. Direct ButtonType=ACTION on a URL tap.
+  const urlTap = await harness.inbound(
+    inboundMessage({
+      Body: 'Menu',
+      ButtonType: 'ACTION',
+      ButtonText: 'Menu',
+      ButtonPayload: 'act:Menu',
+    }),
+  )
+  assert.equal(urlTap.status, 200)
+
+  // 2. ACTION indicated only inside ChannelMetadata (calendar or map button).
+  const calTap = await harness.inbound(
+    inboundMessage({
+      Body: 'Add to calendar',
+      ButtonText: 'Add to calendar',
+      ButtonPayload: 'cal_1',
+      ChannelMetadata: JSON.stringify({
+        type: 'rcs',
+        data: { context: { buttonType: 'ACTION', suggestionResponse: { type: 'ACTION' } } },
+      }),
+    }),
+  )
+  assert.equal(calTap.status, 200)
+
+  // 3. act:-prefixed payload even if carrier omits ButtonType.
+  const mapTap = await harness.inbound(
+    inboundMessage({
+      Body: 'Directions',
+      ButtonText: 'Directions',
+      ButtonPayload: 'act:Directions',
+    }),
+  )
+  assert.equal(mapTap.status, 200)
+  assert.equal(harness.requests.length, 0)
+
+  // 4. REQUEST_LOCATION ACTION WITH shared coordinates IS forwarded to Omnara.
+  const locationShare = setup()
+  const locResp = await locationShare.inbound(
+    inboundMessage({
+      Body: '',
+      ButtonType: 'ACTION',
+      ButtonPayload: 'msg:loc',
+      Latitude: '37.7749',
+      Longitude: '-122.4194',
+      Label: 'San Francisco',
+    }),
+  )
+  assert.equal(locResp.status, 200)
+  const input = locationShare.requests.find((request) => request.path.endsWith('/inputs'))
+  assert.match(
+    input?.json.content_blocks[0].text,
+    /\[Shared location: 37\.7749, -122\.4194 \(San Francisco\)/,
+  )
+  assert.ok(locationShare.requests.at(-1)?.path.endsWith('/Typing.json'))
+})
+
+test('rejects unsupported RCS media formats (webp, heic, mov, wav) and artifacts over 16 MB before calling Twilio', async () => {
+  // Public URLs with unsupported RCS extensions fail validation immediately.
+  for (const url of [
+    'https://example.com/photo.webp',
+    'https://example.com/photo.heic',
+    'https://example.com/clip.mov',
+    'https://example.com/note.wav',
+  ]) {
+    const res = await sendTool({ kind: 'media', media_url: url })
+    assert.equal(res.twilio().length, 0)
+    assert.equal(res.result.outcome, 'failed')
+    assert.match(res.result.content_blocks[0].text, /unsupported RCS media extension/)
+  }
+
+  // Artifacts with unsupported MIME types or > 16 MB fail on metadata before downloading content or writing to R2.
+  const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
+  for (const [contentType, filename, sizeBytes, pattern] of [
+    ['image/webp', 'photo.webp', 1024, /unsupported RCS media type "image\/webp"/],
+    ['image/heic', 'photo.heic', 1024, /unsupported RCS media type "image\/heic"/],
+    ['video/quicktime', 'clip.mov', 1024, /unsupported RCS media type "video\/quicktime"/],
+    ['audio/wav', 'note.wav', 1024, /unsupported RCS media type "audio\/wav"/],
+    ['image/jpeg', 'huge.jpg', 17 * 1000 * 1000, /exceeds Twilio RCS's 16 MB limit/],
+  ] as const) {
+    let contentFetched = false
+    const input = { kind: 'media', media_url: `/artifacts/${artifactID}` }
+    const harness = setup({
+      input,
+      mediaBucket: { async put() { assert.fail('must not upload rejected artifact') } },
+      mediaPublicBaseURL: 'https://pub-demo.r2.dev',
+      override: (request) => {
+        if (request.path === `${agentPath}/artifacts/${artifactID}`) {
+          return Response.json({
+            id: artifactID,
+            org_id: orgID,
+            project_id: projectID,
+            agent_id: agentID,
+            content_type: contentType,
+            filename,
+            size_bytes: sizeBytes,
+            created_at: now,
+          })
+        }
+        if (request.path === `${agentPath}/artifacts/${artifactID}/content`) {
+          contentFetched = true
+          return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+        }
+        return undefined
+      },
+    })
+    assert.equal((await harness.webhook(toolCallUpdate(input))).status, 204)
+    assert.equal(contentFetched, false)
+    assert.equal(harness.twilio().length, 0)
+    assert.equal(harness.results()[0]?.json.outcome, 'failed')
+    assert.match(harness.results()[0]?.json.content_blocks[0].text, pattern)
+  }
+})
+
+test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and ChannelMetadata', async () => {
+  // 1. XML .webloc plist attachment with empty/U+FFFC Body.
+  const weblocXML = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>title</key><string>Omnara Docs</string>
+  <key>URL</key><string>https://docs.omnara.com/tools/custom</string>
+</dict></plist>`
+  const webloc = setup({
+    override: (request) =>
+      request.host === 'api.twilio.com' && request.path === '/media/WEBLOC'
+        ? new Response(weblocXML, {
+            status: 200,
+            headers: { 'content-type': 'application/xml', 'content-disposition': 'inline; filename="link.webloc"' },
+          })
+        : undefined,
+  })
+  await webloc.inbound(
+    inboundMessage({
+      Body: '\uFFFC',
+      NumMedia: '1',
+      MediaUrl0: 'https://api.twilio.com/media/WEBLOC',
+      MediaContentType0: 'application/xml',
+    }),
+  )
+  assert.equal(
+    webloc.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    '[Shared link (Omnara Docs): https://docs.omnara.com/tools/custom]',
+  )
+
+  // 2. Binary Apple plist (bplist00 / LPLinkMetadata) sent as application/octet-stream.
+  const bplistBytes = new TextEncoder().encode(
+    'bplist00\x00\x01LPLinkMetadata\x00https://example.com/article?id=42\x00end',
+  )
+  const bplist = setup({
+    override: (request) =>
+      request.host === 'api.twilio.com' && request.path === '/media/BPLIST'
+        ? new Response(bplistBytes, {
+            status: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          })
+        : undefined,
+  })
+  await bplist.inbound(
+    inboundMessage({
+      Body: '',
+      NumMedia: '1',
+      MediaUrl0: 'https://api.twilio.com/media/BPLIST',
+      MediaContentType0: 'application/octet-stream',
+    }),
+  )
+  assert.equal(
+    bplist.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    '[Shared link: https://example.com/article?id=42]',
+  )
+
+  // 3. .url / text/x-url InternetShortcut attachment.
+  const shortcut = setup({
+    override: (request) =>
+      request.host === 'api.twilio.com' && request.path === '/media/URLFILE'
+        ? new Response('[InternetShortcut]\r\nURL=https://news.ycombinator.com/item?id=1\r\n', {
+            status: 200,
+            headers: { 'content-type': 'text/x-url' },
+          })
+        : undefined,
+  })
+  await shortcut.inbound(
+    inboundMessage({
+      Body: 'Check this out',
+      NumMedia: '1',
+      MediaUrl0: 'https://api.twilio.com/media/URLFILE',
+      MediaContentType0: 'text/x-url',
+    }),
+  )
+  assert.equal(
+    shortcut.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    'Check this out\n[Shared link: https://news.ycombinator.com/item?id=1]',
+  )
+
+  // 4. Apple Maps place card sent as text/vcard.
+  const vcardBody = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'FN:Nopa',
+    'ADR;TYPE=WORK:;;560 Divisadero St;San Francisco;CA;94117;USA',
+    'URL:https://maps.apple.com/?ll=37.7749,-122.4376',
+    'END:VCARD',
+  ].join('\r\n')
+  const vcard = setup({
+    override: (request) =>
+      request.host === 'api.twilio.com' && request.path === '/media/VCF'
+        ? new Response(vcardBody, { status: 200, headers: { 'content-type': 'text/vcard' } })
+        : undefined,
+  })
+  await vcard.inbound(
+    inboundMessage({
+      Body: '',
+      NumMedia: '1',
+      MediaUrl0: 'https://api.twilio.com/media/VCF',
+      MediaContentType0: 'text/vcard',
+    }),
+  )
+  assert.equal(
+    vcard.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    '[Shared card: Nopa — 560 Divisadero St, San Francisco, CA, 94117, USA — https://maps.apple.com/?ll=37.7749,-122.4376]',
+  )
+
+  // 5. Link card embedded inside ChannelMetadata when Body is empty (ignores internal Twilio/Google URIs).
+  const metaCard = setup()
+  await metaCard.inbound(
+    inboundMessage({
+      Body: '',
+      ChannelMetadata: JSON.stringify({
+        type: 'rcs',
+        data: {
+          context: {
+            richCard: {
+              title: 'Flight deals',
+              description: 'Nonstop SFO to NRT',
+              url: 'https://flights.example.com/sfo-nrt',
+              fileUri: 'https://storage.googleapis.com/internal/thumb.jpg',
+            },
+          },
+        },
+      }),
+    }),
+  )
+  assert.equal(
+    metaCard.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    '[Shared link (Flight deals — Nonstop SFO to NRT): https://flights.example.com/sfo-nrt]',
+  )
 })
