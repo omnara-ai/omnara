@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -169,7 +170,12 @@ func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {
 	var encodeErr error
 	synctest.Test(t, func(t *testing.T) {
 		malformed := func(context.Context) ([]executionstore.AgentEventReadRecord, error) {
-			return []executionstore.AgentEventReadRecord{{}}, nil
+			return []executionstore.AgentEventReadRecord{{
+				ID: testHTTPID(12), Sequence: 417, EventKind: "agent_input",
+				OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID,
+				RootAgentID: httpTestAgentID, TurnID: httpTestTurnID, AgentInputID: httpTestInputID,
+				InputKind: "content", ContentBlocks: []byte(`[{"type":"text","text":"private-value"},{"type":"text"}]`),
+			}}, nil
 		}
 		_, encodeErr = buildHistory(t.Context(), nil, malformed,
 			func(ctx context.Context, rows []executionstore.AgentEventReadRecord) (*streamBatch, error) {
@@ -178,10 +184,10 @@ func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {
 				return batch, err
 			})
 	})
-	require.Error(t, encodeErr)
+	require.ErrorIs(t, encodeErr, errInvalidStreamEvent)
 	for _, started := range []bool{false, true} {
 		w := httptest.NewRecorder()
-		writeStreamBatchError(t.Context(), w, readErr, started)
+		writeStreamError(t.Context(), w, readErr, started)
 		require.Contains(t, w.Body.String(), "service_unavailable")
 		if started {
 			require.Contains(t, w.Body.String(), "event: error")
@@ -190,12 +196,20 @@ func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {
 			require.Equal(t, "1", w.Header().Get("Retry-After"))
 		}
 		w = httptest.NewRecorder()
-		writeStreamBatchError(t.Context(), w, encodeErr, started)
+		buf, logger := newRequestEventCapture()
+		ctx, event := logpkg.Start(logpkg.WithLogger(t.Context(), logger), "http.request")
+		writeStreamError(ctx, w, encodeErr, started)
+		event.Done(ctx)
+		require.Contains(t, buf.String(), "sequence 417: text content block 1 is missing text")
+		require.NotContains(t, buf.String(), "private-value")
 		require.Equal(t, http.StatusOK, w.Code)
 		if !started {
 			require.Equal(t, "text/event-stream", w.Header().Get("Content-Type"))
 		}
 		require.Contains(t, w.Body.String(), "event: error")
 		require.Contains(t, w.Body.String(), "internal_error")
+		require.NotContains(t, w.Body.String(), "417")
+		require.NotContains(t, w.Body.String(), "missing text")
+		require.NotContains(t, w.Body.String(), "private-value")
 	}
 }

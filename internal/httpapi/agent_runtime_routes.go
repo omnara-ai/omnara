@@ -774,7 +774,7 @@ func (s *Server) streamAgentEvents(
 			return
 		}
 		if err != nil {
-			writeStreamBatchError(streamCtx, w, err, false)
+			writeStreamError(streamCtx, w, err, false)
 			return
 		}
 	}
@@ -792,7 +792,7 @@ func (s *Server) streamAgentEvents(
 			batch, err = nextBatch()
 			if err != nil {
 				if streamCtx.Err() == nil {
-					writeStreamBatchError(streamCtx, w, err, true)
+					writeStreamError(streamCtx, w, err, true)
 				}
 				return
 			}
@@ -811,7 +811,7 @@ func (s *Server) streamAgentEvents(
 				}
 				replay, err = s.bulkHistory.reserve(&stats, agent.OrgID)
 				if err != nil {
-					writeStreamBatchError(streamCtx, w, err, true)
+					writeStreamError(streamCtx, w, err, true)
 					return
 				}
 			}
@@ -852,13 +852,15 @@ func (s *Server) streamAgentEvents(
 						s.log.Warn("subagent stream refresh failed", "agent_id", agent.ID, "error", err)
 					}
 				}
-				if !writeToolCallUpdateFrame(w, update.ToolCallUpdatedCommitted, update.agent) {
-					flusher.Flush()
+				if err := writeToolCallUpdateFrame(w, update.ToolCallUpdatedCommitted, update.agent); err != nil {
+					if errors.Is(err, errInvalidStreamEvent) {
+						writeStreamError(streamCtx, w, err, true)
+					}
 					return
 				}
 				flusher.Flush()
 			case payload := <-streamDeltas:
-				if !writeModelOutputDeltaFrame(w, payload, completedModelCallContexts) {
+				if err := writeModelOutputDeltaFrame(w, payload, completedModelCallContexts); err != nil {
 					return
 				}
 				flusher.Flush()
@@ -901,24 +903,34 @@ func encodeStreamBatch(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		event, err := publicevents.EventFromReadRecord(record)
-		id := strconv.FormatInt(record.Sequence, 10)
-		if err != nil || !writeSSEJSONFrame(&batch.frames, record.EventKind, id, event) {
-			return nil, errInvalidStreamEvent
+		if err := batch.append(record, completed); err != nil {
+			return nil, fmt.Errorf("%w at sequence %d: %w", errInvalidStreamEvent, record.Sequence, err)
 		}
-		if record.EventKind == "model_output" && record.ModelCallContextID != uuid.Nil {
-			contextID, err := publicID(publicid.KindModelCallContext, record.ModelCallContextID)
-			if err != nil {
-				return nil, errInvalidStreamEvent
-			}
-			completed[contextID] = struct{}{}
-		}
-		batch.last = record.Sequence
 	}
 	return batch, nil
 }
 
-func writeStreamBatchError(ctx context.Context, w http.ResponseWriter, err error, started bool) {
+func (b *streamBatch) append(record executionstore.AgentEventReadRecord, completed map[string]struct{}) error {
+	event, err := publicevents.EventFromReadRecord(record)
+	if err != nil {
+		return err
+	}
+	id := strconv.FormatInt(record.Sequence, 10)
+	if err := writeSSEJSONFrame(&b.frames, record.EventKind, id, event); err != nil {
+		return err
+	}
+	if record.EventKind == "model_output" && record.ModelCallContextID != uuid.Nil {
+		contextID, err := publicID(publicid.KindModelCallContext, record.ModelCallContextID)
+		if err != nil {
+			return err
+		}
+		completed[contextID] = struct{}{}
+	}
+	b.last = record.Sequence
+	return nil
+}
+
+func writeStreamError(ctx context.Context, w http.ResponseWriter, err error, started bool) {
 	var response apierror.ResponseError
 	if errors.As(err, &response) && response.Code == openapi.ErrorCodeRateLimited {
 		logpkg.Escalate(ctx, logpkg.WarnLevel)
@@ -940,7 +952,7 @@ func writeStreamBatchError(ctx context.Context, w http.ResponseWriter, err error
 		body = apierror.Body(openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
 	}
 	defer responseWriteDeadline(w, 0)()
-	if writeSSEJSONFrame(w, "error", "", body) {
+	if writeSSEJSONFrame(w, "error", "", body) == nil {
 		_ = http.NewResponseController(w).Flush()
 	}
 }
@@ -949,15 +961,14 @@ func writeToolCallUpdateFrame(
 	w http.ResponseWriter,
 	update notifications.ToolCallUpdatedCommitted,
 	agent publicevents.AgentContext,
-) bool {
+) error {
 	state := openapi.ToolCallState(update.State)
 	if !state.Valid() {
-		return true
+		return nil
 	}
 	response, err := publicevents.ToolCallUpdate(update, agent)
 	if err != nil {
-		_ = writeSSEJSONFrame(w, "error", "", apierror.Body(openapi.ErrorCodeInternalError))
-		return false
+		return fmt.Errorf("%w: tool call update: %w", errInvalidStreamEvent, err)
 	}
 	return writeSSEJSONFrame(w, "tool_call_update", "", response)
 }
@@ -966,60 +977,56 @@ func writeModelOutputDeltaFrame(
 	w http.ResponseWriter,
 	payload json.RawMessage,
 	completedModelCallContexts map[string]struct{},
-) bool {
+) error {
 	var envelope struct {
 		ModelCallContextID string `json:"model_call_context_id"`
 	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
-		return true
-	}
-	if envelope.ModelCallContextID != "" {
-		if _, completed := completedModelCallContexts[envelope.ModelCallContextID]; completed {
-			return true
+	if json.Unmarshal(payload, &envelope) == nil {
+		_, completed := completedModelCallContexts[envelope.ModelCallContextID]
+		if envelope.ModelCallContextID == "" || !completed {
+			return writeSSEFrame(w, "model_output_delta", "", string(payload))
 		}
 	}
-	return writeSSEFrame(w, "model_output_delta", "", string(payload))
+	return nil
 }
 
 func int64Ptr(value int64) *int64 {
 	return &value
 }
 
-func writeSSEJSONFrame(w io.Writer, eventName, id string, value any) bool {
+func writeSSEJSONFrame(w io.Writer, eventName, id string, value any) error {
 	body, err := json.Marshal(value)
 	if err != nil {
-		return false
+		return err
 	}
 	return writeSSEFrame(w, eventName, id, string(body))
 }
 
-func writeSSEFrame(w io.Writer, eventName, id, data string) bool {
+func writeSSEFrame(w io.Writer, eventName, id, data string) error {
 	if strings.ContainsAny(eventName, "\r\n") || strings.ContainsAny(id, "\x00\r\n") {
-		return false
+		return errors.New("invalid SSE event name or ID")
 	}
 	if id != "" {
 		if _, err := fmt.Fprintf(w, "id: %s\n", id); err != nil {
-			return false
+			return err
 		}
 	}
 	if eventName != "" {
 		if _, err := fmt.Fprintf(w, "event: %s\n", eventName); err != nil {
-			return false
+			return err
 		}
 	}
 	if !strings.ContainsAny(data, "\r\n") {
 		_, err := fmt.Fprintf(w, "data: %s\n\n", data)
-		return err == nil
+		return err
 	}
 	data = strings.ReplaceAll(data, "\r\n", "\n")
 	data = strings.ReplaceAll(data, "\r", "\n")
 	for _, line := range strings.Split(data, "\n") {
 		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
-			return false
+			return err
 		}
 	}
-	if _, err := fmt.Fprint(w, "\n"); err != nil {
-		return false
-	}
-	return true
+	_, err := fmt.Fprint(w, "\n")
+	return err
 }

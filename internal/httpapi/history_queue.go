@@ -48,28 +48,33 @@ type historyRead struct {
 }
 
 type historyStats struct {
+	last        historyAdmission
+	wait        time.Duration
+	encoderWait time.Duration
+	delivery    time.Duration
+}
+
+type historyAdmission struct {
 	class          string
 	outstanding    int
 	orgOutstanding int
-	wait           time.Duration
-	encoderWait    time.Duration
-	delivery       time.Duration
 	rejected       metrics.HistoryRejection
 }
 
 func (s *historyStats) log(ctx context.Context) {
-	if s.class == "" {
+	last := s.last
+	if last.class == "" {
 		return
 	}
 	fields := logpkg.Fields{
-		"history.class": s.class, "history.outstanding": s.outstanding, "history.org_outstanding": s.orgOutstanding,
+		"history.class": last.class, "history.outstanding": last.outstanding, "history.org_outstanding": last.orgOutstanding,
 		"history.wait_ms": s.wait.Milliseconds(), "history.encoder_wait_ms": s.encoderWait.Milliseconds(),
 	}
 	if s.delivery > 0 {
 		fields["history.delivery_ms"] = s.delivery.Milliseconds()
 	}
-	if s.rejected != "" {
-		fields["history.rejected"] = s.rejected
+	if last.rejected != "" {
+		fields["history.rejected"] = last.rejected
 	}
 	logpkg.Attach(ctx, fields)
 }
@@ -87,7 +92,7 @@ func WithHistoryMetrics(set *metrics.Set) Option {
 }
 
 func (q *historyQueue) reject(stats *historyStats, reason metrics.HistoryRejection) {
-	stats.rejected = reason
+	stats.last.rejected = reason
 	q.recorder.Reject(reason)
 }
 
@@ -101,10 +106,10 @@ func newHistoryQueue(name string, perOrg, total int, wait time.Duration) *histor
 func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	*stats = historyStats{class: q.name, outstanding: q.outstanding}
+	stats.last = historyAdmission{class: q.name, outstanding: q.outstanding}
 	org := q.orgs[id]
 	if org != nil {
-		stats.orgOutstanding = org.outstanding
+		stats.last.orgOutstanding = org.outstanding
 		if org.outstanding >= q.perOrg {
 			q.reject(stats, metrics.HistoryOrganizationLimit)
 			return nil, apierror.FromCode(openapi.ErrorCodeRateLimited, "too many concurrent history reads"+historyRetryHint)
