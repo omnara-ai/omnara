@@ -1146,25 +1146,33 @@ function cleanURL(raw: string): string | undefined {
   return isUserLinkURL(trimmed) ? trimmed : undefined
 }
 
+const NAMED_XML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+}
+
 function decodeXMLEntities(value: string): string {
-  return value
-    .replaceAll(/&#(\d+);/g, (match, dec: string) => {
-      const code = Number(dec)
-      return Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match
-    })
-    .replaceAll(/&#x([0-9a-f]+);/gi, (match, hex: string) => {
-      const code = Number.parseInt(hex, 16)
-      return Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match
-    })
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
+  return value.replaceAll(
+    /&(?:#(\d+)|#x([0-9a-f]+)|(amp|lt|gt|quot|apos));/gi,
+    (match, dec: string | undefined, hex: string | undefined, named: string | undefined) => {
+      if (dec !== undefined) {
+        const code = Number(dec)
+        return Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : match
+      }
+      if (hex !== undefined) {
+        const code = Number.parseInt(hex, 16)
+        return Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : match
+      }
+      return NAMED_XML_ENTITIES[named?.toLowerCase() ?? ''] ?? match
+    },
+  )
 }
 
 /** Validate a standalone, whitespace-free URL without stripping trailing punctuation like `!`. */
@@ -1174,14 +1182,16 @@ function exactUserLinkURL(raw: string): string | undefined {
   return isUserLinkURL(trimmed) ? trimmed : undefined
 }
 
-/** Extract the `content` attribute of a `<meta>` tag matching `property` regardless of attribute order. */
+/** Extract the `content` attribute of a `<meta>` tag matching `property` regardless of attribute order or quoting. */
 function extractMetaContent(html: string, property: string): string | undefined {
   const target = property.toLowerCase()
   for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
     const attrs = new Map<string, string>()
-    for (const attr of tag[0].matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    for (const attr of tag[0].matchAll(
+      /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g,
+    )) {
       const name = attr[1]?.toLowerCase()
-      const value = attr[2] ?? attr[3] ?? ''
+      const value = attr[2] ?? attr[3] ?? attr[4] ?? ''
       if (name) attrs.set(name, value)
     }
     const prop = (attrs.get('property') ?? attrs.get('name'))?.trim().toLowerCase()

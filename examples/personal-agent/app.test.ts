@@ -2156,10 +2156,10 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
     "[Shared link: https://en.wikipedia.org/wiki/O'Brien]\n[Shared link: https://en.wikipedia.org/wiki/Yahoo!]",
   )
 
-  // 2b. HTML preview with content-before-property og:url + numeric entity &#038; ignores script assets.
+  // 2b. HTML preview with unquoted property=og:url, content-first order, and single-pass entity decoding.
   const htmlPreview =
-    '<!doctype html><html><head><meta content="https://example.org/a?a=1&#038;b=2" property="og:url">' +
-    '<meta content="My Page" property="og:title">' +
+    '<!doctype html><html><head><meta content="https://example.org/a?a=1&#038;b=2" property=og:url>' +
+    '<meta content="Write &#38;lt; literally" property=og:title>' +
     '<script src="https://cdn.example.org/app.js"></script></head><body></body></html>'
   const htmlNoOg =
     '<!doctype html><html><head><script src="https://cdn.example.org/app.js"></script></head></html>'
@@ -2186,7 +2186,7 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
   )
   assert.equal(
     htmlHarness.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
-    '[Shared link (My Page): https://example.org/a?a=1&b=2]\n[Unsupported attachment (text/html): https://api.twilio.com/media/HTML2]',
+    '[Shared link (Write &lt; literally): https://example.org/a?a=1&b=2]\n[Unsupported attachment (text/html): https://api.twilio.com/media/HTML2]',
   )
 
   // 3. .url / text/x-url InternetShortcut attachment.
