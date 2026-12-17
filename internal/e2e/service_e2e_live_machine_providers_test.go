@@ -508,6 +508,7 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 		headers      map[string]string
 		want         int
 	}{
+		{http.MethodGet, "/omnarad-releases/install/omnarad.sh", nil, http.StatusForbidden},
 		{http.MethodGet, "/omnarad-releases/linux-amd64.txt", nil, http.StatusForbidden},
 		{http.MethodHead, "/omnarad-releases/omnarad-linux-amd64", nil, http.StatusForbidden},
 		{http.MethodHead, "/omnarad-releases/omnarad-linux-arm64", map[string]string{
@@ -544,6 +545,7 @@ func startLiveMachineAPI(
 	var publicURL atomic.Value
 	publicURL.Store(tunnelURL)
 	releases := http.NewServeMux()
+	checksums := make(map[string]string)
 	for _, arch := range []string{"amd64", "arm64"} {
 		binary := filepath.Join(env.root, "omnarad-linux-"+arch)
 		build := exec.CommandContext(ctx, goBin(env.repoRoot), "build", "-ldflags",
@@ -554,9 +556,10 @@ func startLiveMachineAPI(
 		require.NoError(t, err, "build linux/%s %s", arch, output)
 		daemon, err := os.ReadFile(binary)
 		require.NoError(t, err)
-		digest := sha256.Sum256(daemon)
+		digest := fmt.Sprintf("%x", sha256.Sum256(daemon))
+		checksums[arch] = digest
 		releases.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%x\n",
+			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%s\n",
 				liveMachineDaemonVersion, publicURL.Load(), arch, digest)
 		})
 		releases.HandleFunc("GET /omnarad-releases/omnarad-linux-"+arch, func(w http.ResponseWriter, r *http.Request) {
@@ -565,14 +568,17 @@ func startLiveMachineAPI(
 	}
 	apiURL, err := url.Parse(env.apiURL)
 	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(apiURL)
+	releases.Handle("GET /omnarad-releases/install/omnarad.sh", http.StripPrefix("/omnarad-releases", proxy))
 	mux := http.NewServeMux()
-	mux.Handle("/api/v1/daemon/", httputil.NewSingleHostReverseProxy(apiURL))
+	mux.Handle("/api/v1/daemon/", proxy)
 	mux.HandleFunc("/omnarad-releases/", func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get(liveDownloadHeader)
 		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(downloadToken)) != 1 {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		r.Header.Del(liveDownloadHeader)
 		releases.ServeHTTP(w, r)
 	})
 	runID := rand.Text()
@@ -634,35 +640,35 @@ func startLiveMachineAPI(
 	t.Setenv("OMNARA_PUBLIC_API_URL", tunnelURL+"/api/v1")
 	t.Setenv("OMNARA_DAEMON_RELEASE_URL", tunnelURL+"/omnarad-releases")
 	env.startAPI(t, ctx)
-	mux.Handle("GET /install/omnarad.sh", liveMachineInstaller(t, ctx, env))
+	mux.Handle("GET /install/omnarad.sh", liveMachineBootstrap(tunnelURL, checksums))
 }
 
-func liveMachineInstaller(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) http.Handler {
-	t.Helper()
-	req, err := env.newAPIRequest(ctx, http.MethodGet, "/install/omnarad.sh", nil)
-	require.NoError(t, err)
-	resp, err := liveMachineTunnelClient.Do(req)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-
-	// A private header file keeps the token out of curl's command line.
-	const hook = `run_public() {`
-	const auth = `
-  if [ "$1" = curl ]; then
-    case "$download_url" in
-      "$default_release_url/linux-$platform_arch.txt"|"$default_release_url/omnarad-linux-$platform_arch") ;;
-      *) die "unexpected CI download URL" ;;
-    esac
-    printf '` + liveDownloadHeader + `: %s\n' "${CI_DOWNLOAD_TOKEN:?}" > "$staging_dir/ci-header"
-    set -- "$@" --header "@$staging_dir/ci-header" --max-redirs 0
-  fi
-`
-	before, after, ok := strings.Cut(string(body), hook)
-	require.True(t, ok, "installer no longer defines run_public")
-	script := before + hook + auth + after
+func liveMachineBootstrap(tunnelURL string, checksums map[string]string) http.Handler {
+	script := fmt.Sprintf(`#!/bin/sh
+set -eu
+umask 077
+base='%s/omnarad-releases'
+case "$(uname -m)" in
+  x86_64|amd64) arch=amd64; digest=%s ;;
+  arm64|aarch64) arch=arm64; digest=%s ;;
+  *) echo "unsupported machine architecture" >&2; exit 1 ;;
+esac
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' 0
+trap 'exit 1' HUP INT TERM
+printf '%s: %%s\n' "${CI_DOWNLOAD_TOKEN:?}" |
+  curl -qfsSL --fail-early --proto '=https' --max-redirs 0 --header @- \
+    --connect-timeout 10 --max-time 60 --max-filesize 268435456 \
+    -o "$dir/install.sh" "$base/install/omnarad.sh" \
+    -o "$dir/omnarad" "$base/omnarad-linux-$arch"
+unset CI_DOWNLOAD_TOKEN
+verify() {
+  printf '%%s  %%s\n' "$digest" "$1" | sha256sum -c -
+}
+verify "$dir/omnarad"
+OMNARA_DAEMON_SEED_PATH="$dir/omnarad" /bin/sh "$dir/install.sh" "$@"
+verify "${OMNARA_HOME:-$HOME/.omnarad}/bin/omnarad"
+`, tunnelURL, checksums["amd64"], checksums["arm64"], liveDownloadHeader)
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
