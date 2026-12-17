@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,57 @@ func (lt longTranscript) id(name string, turn int) uuid.UUID {
 }
 
 func longTranscriptBase(turn int) int64 { return int64(2 + 6*turn) }
+
+func TestHistoryPagePlans(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	lt := newLongTranscriptAgent(t, ctx)
+	for range 128 {
+		_, err := lt.store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
+			ProjectID: testProjectID, CurrentConfigID: lt.configIDs[0],
+		})
+		require.NoError(t, err)
+	}
+	tx := integrationdb.BeginTx(t, ctx, lt.store.pool)
+	_, err := tx.Exec(ctx, `ANALYZE agents, agent_events, agent_turns, agent_inputs, model_outputs,
+		model_call_contexts, tool_call_results, content_blocks, tool_calls, context_checkpoints`)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name  string
+		bound int64
+		limit int32
+	}{
+		{"ListAgentEventsForRead", 0, executionstore.DefaultAgentEventsReadPageLimit + 1},
+		{"ListAgentEventsForRead", lt.watermark - 1, 1},
+		{"ListAgentEventsBeforeForRead", math.MaxInt64, executionstore.DefaultAgentEventsReadPageLimit + 1},
+		{"ListAgentEventsBeforeForRead", math.MaxInt64, executionstore.MaxAgentEventsReadPageLimit + 1},
+		{"ListAgentEventsBeforeForRead", 1, 1},
+		{"ListAgentTurnsForRead", math.MaxInt64, executionstore.DefaultAgentTurnsReadPageLimit + 1},
+		{"ListAgentTurnsForRead", 1, 1},
+	} {
+		query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_turns.sql.go", tc.name)
+		for _, project := range []uuid.UUID{testProjectID, uuid.New()} {
+			want := float64(tc.limit)
+			if project != testProjectID {
+				want = 0
+			}
+			for mode, raw := range integrationdb.PreparedPlans(t, tx, query, project, lt.agentID, tc.bound, tc.limit) {
+				label := fmt.Sprintf("%s %s bound=%d limit=%d", tc.name, mode, tc.bound, tc.limit)
+				plan := integrationdb.ReadPlan(t, raw)
+				require.Equal(t, want, plan.Rows, label)
+				var examined, joinRemoved float64
+				plan.Walk(func(node integrationdb.PlanNode) {
+					joinRemoved += node.JoinRemoved * node.Loops
+					if node.Relation == "agent_events" || node.Relation == "agent_turns" {
+						examined += (node.Rows + node.Removed) * node.Loops
+					}
+				})
+				require.LessOrEqual(t, examined, 8*want, "%s: %s", label, raw)
+				require.LessOrEqual(t, joinRemoved, 100*want, "%s: %s", label, raw)
+			}
+		}
+	}
+}
 
 func TestContextEventsPageLongTranscript(t *testing.T) {
 	t.Parallel()

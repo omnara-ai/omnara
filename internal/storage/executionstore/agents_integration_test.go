@@ -112,6 +112,22 @@ func TestOverviewAgentPlans(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")
 	require.NoError(t, err)
+	list := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_runtime.sql.go",
+		"ListAgentsForProjectsByCreatedAtDesc")
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, list, "", fmt.Sprintf("{%s}", testProjectID),
+		false, "", nil, nil, false, false, nil, nil, 5) {
+		plan := integrationdb.ReadPlan(t, raw)
+		require.Equal(t, float64(5), plan.Rows, mode)
+		plan.Walk(func(node integrationdb.PlanNode) {
+			if mode == "force_custom_plan" && node.Relation == "agents" {
+				require.Less(t, (node.Rows+node.Removed)*node.Loops, float64(250), "%s: %s", mode, raw)
+			}
+			if node.Relation == "agent_configs" || node.Relation == "integration_targets" || node.Relation == "agent_wakeups" {
+				require.LessOrEqual(t, node.Loops, float64(5), "%s: %s", mode, raw)
+			}
+		})
+	}
+
 	projects := fmt.Sprintf("'{%s,%s}'", testProjectID, uuid.New())
 	for _, q := range []struct {
 		file, name, args string
@@ -275,11 +291,34 @@ func TestProjectScopedAgentStorageHidesCrossProjectResources(t *testing.T) {
 	agentID := mustCreateAgent(t, ctx, store)
 	otherProjectID := testID("cross_project_agent_storage")
 
-	_, err := store.Execution().ListAgentEventsForRead(ctx, otherProjectID, agentID, 0, 10)
-	require.ErrorIs(t, err, storeerr.ErrNotFound, "list cross-project events error = %v, want ErrNotFound", err)
+	for _, tc := range []struct {
+		project, agent uuid.UUID
+		wantErr        error
+	}{
+		{testProjectID, agentID, nil},
+		{otherProjectID, agentID, storeerr.ErrNotFound},
+		{testProjectID, uuid.New(), storeerr.ErrNotFound},
+	} {
+		events, err := store.Execution().ListAgentEventsForRead(ctx, tc.project, tc.agent, 0, 10)
+		require.ErrorIs(t, err, tc.wantErr)
+		if tc.wantErr == nil {
+			require.Len(t, events, 1)
+		} else {
+			require.Empty(t, events)
+		}
+		events, err = store.Execution().ListAgentEventsForRead(ctx, tc.project, tc.agent, 1, 10)
+		require.ErrorIs(t, err, tc.wantErr)
+		require.Empty(t, events)
+		events, err = store.Execution().ListAgentEventsBeforeForRead(ctx, tc.project, tc.agent, 1, 10)
+		require.ErrorIs(t, err, tc.wantErr)
+		require.Empty(t, events)
+		turns, err := store.Execution().ListAgentTurnsForRead(ctx, tc.project, tc.agent, 1, 10)
+		require.ErrorIs(t, err, tc.wantErr)
+		require.Empty(t, turns)
+	}
 	_,
 		_,
-		_, err = store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		_, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      otherProjectID,
 		AgentID:        agentID,
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"cross-project input"}]`),

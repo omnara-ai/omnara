@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -106,9 +107,6 @@ func (s *Store) ListAgentEventsForRead(
 	if limit > maxAgentEventsReadLimit {
 		limit = maxAgentEventsReadLimit
 	}
-	if err := s.requireAgentInProject(ctx, projectID, agentID); err != nil {
-		return nil, err
-	}
 	rows, err := s.q.ListAgentEventsForRead(
 		ctx,
 		dbsqlc.ListAgentEventsForReadParams{
@@ -120,6 +118,19 @@ func (s *Store) ListAgentEventsForRead(
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list agent events for read: %w", err)
+	}
+	return s.agentEventPage(ctx, projectID, agentID, rows)
+}
+
+func (s *Store) agentEventPage(
+	ctx context.Context,
+	projectID, agentID uuid.UUID,
+	rows []dbsqlc.AgentEventReadProjection,
+) ([]AgentEventReadRecord, error) {
+	if len(rows) == 0 {
+		if err := s.requireAgentInProject(ctx, projectID, agentID); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]AgentEventReadRecord, 0, len(rows))
 	for _, row := range rows {
@@ -152,6 +163,13 @@ func (s *Store) ListAgentEventFrontiers(
 	return frontiers, nil
 }
 
+func historyUpperBound(before int64) int64 {
+	if before <= 0 {
+		return math.MaxInt64
+	}
+	return before - 1
+}
+
 // ListAgentEventsBeforeForRead returns one older event page for an agent,
 // chronological within the page. A beforeSequence of 0 means the latest
 // events; page beyond limit rows to detect older history.
@@ -170,27 +188,20 @@ func (s *Store) ListAgentEventsBeforeForRead(
 	if limit > maxAgentEventsReadLimit {
 		limit = maxAgentEventsReadLimit
 	}
-	if err := s.requireAgentInProject(ctx, projectID, agentID); err != nil {
-		return nil, err
-	}
 	rows, err := s.q.ListAgentEventsBeforeForRead(
 		ctx,
 		dbsqlc.ListAgentEventsBeforeForReadParams{
-			ProjectID:      projectID,
-			AgentID:        agentID,
-			BeforeSequence: beforeSequence,
-			PageLimit:      limit,
+			ProjectID:   projectID,
+			AgentID:     agentID,
+			MaxSequence: historyUpperBound(beforeSequence),
+			PageLimit:   limit,
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list agent events before for read: %w", err)
 	}
-	out := make([]AgentEventReadRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, agentEventReadRecordFromSQLC(row))
-	}
-	slices.Reverse(out)
-	return out, nil
+	slices.Reverse(rows)
+	return s.agentEventPage(ctx, projectID, agentID, rows)
 }
 
 func (s *Store) ListTurnEventsForRead(
@@ -257,10 +268,16 @@ func (s *Store) ListAgentTurnsForRead(
 	if limit > maxAgentTurnsReadLimit {
 		limit = maxAgentTurnsReadLimit
 	}
-	if err := s.requireAgentInProject(ctx, projectID, agentID); err != nil {
+	turns, err := listAgentTurnsForReadTx(ctx, s.q, projectID, agentID, beforeTurnSequence, limit)
+	if err != nil {
 		return nil, err
 	}
-	return listAgentTurnsForReadTx(ctx, s.q, projectID, agentID, beforeTurnSequence, limit)
+	if len(turns) == 0 {
+		if err := s.requireAgentInProject(ctx, projectID, agentID); err != nil {
+			return nil, err
+		}
+	}
+	return turns, nil
 }
 
 func listAgentTurnsForReadTx(
@@ -273,10 +290,10 @@ func listAgentTurnsForReadTx(
 	rows, err := qtx.ListAgentTurnsForRead(
 		ctx,
 		dbsqlc.ListAgentTurnsForReadParams{
-			ProjectID:          projectID,
-			AgentID:            agentID,
-			BeforeTurnSequence: beforeTurnSequence,
-			PageLimit:          limit,
+			ProjectID:       projectID,
+			AgentID:         agentID,
+			MaxTurnSequence: historyUpperBound(beforeTurnSequence),
+			PageLimit:       limit,
 		},
 	)
 	if err != nil {

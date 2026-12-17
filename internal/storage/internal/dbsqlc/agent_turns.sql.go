@@ -115,29 +115,49 @@ SELECT projection.id, projection.org_id, projection.project_id, projection.agent
        projection.output_tokens_total, projection.reasoning_output_tokens,
        projection.provider_metadata, projection.agent_profile_id,
        projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-WHERE projection.project_id = $1
-  AND projection.agent_id = $2
-  AND (
-    $3::bigint <= 0
-    OR projection.sequence < $3::bigint
+FROM agent_events event
+CROSS JOIN LATERAL (
+    SELECT p.id, p.org_id, p.project_id, p.agent_id, p.turn_id, p.turn_sequence,
+           p.is_opening_event, p.sequence, p.event_kind, p.input_kind, p.actor_id,
+           p.idempotency_scope, p.input_idempotency_key, p.agent_input_id,
+           p.control_type, p.target_interaction_id, p.agent_config_id,
+           p.tool_call_id, p.tool_outcome, p.model_call_context_id, p.model_stop_reason,
+           p.context_checkpoint_id, p.summarized_through_event_sequence, p.checkpoint_summary,
+           p.content_blocks, p.created_at, p.input_tokens_total, p.uncached_input_tokens,
+           p.cache_read_input_tokens, p.cache_write_input_tokens, p.output_tokens_total,
+           p.reasoning_output_tokens, p.provider_metadata, p.agent_profile_id,
+           p.parent_agent_id, p.root_agent_id
+    FROM agent_event_read_projection p
+    WHERE p.id = event.id
+      AND p.turn_id = event.turn_id
+      AND p.turn_sequence = (
+        SELECT turn.turn_sequence FROM agent_turns turn WHERE turn.id = event.turn_id
+      )
+      AND p.project_id = $1
+    LIMIT 1
+) projection
+WHERE event.agent_id = $2
+  AND EXISTS (
+    SELECT 1 FROM agents agent
+    WHERE agent.project_id = $1 AND agent.id = $2
   )
-ORDER BY projection.sequence DESC
+  AND event.sequence <= $3
+ORDER BY event.sequence DESC
 LIMIT $4
 `
 
 type ListAgentEventsBeforeForReadParams struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	BeforeSequence int64
-	PageLimit      int32
+	ProjectID   uuid.UUID
+	AgentID     uuid.UUID
+	MaxSequence int64
+	PageLimit   int32
 }
 
 func (q *Queries) ListAgentEventsBeforeForRead(ctx context.Context, arg ListAgentEventsBeforeForReadParams) ([]AgentEventReadProjection, error) {
 	rows, err := q.db.Query(ctx, listAgentEventsBeforeForRead,
 		arg.ProjectID,
 		arg.AgentID,
-		arg.BeforeSequence,
+		arg.MaxSequence,
 		arg.PageLimit,
 	)
 	if err != nil {
@@ -211,11 +231,34 @@ SELECT projection.id, projection.org_id, projection.project_id, projection.agent
        projection.output_tokens_total, projection.reasoning_output_tokens,
        projection.provider_metadata, projection.agent_profile_id,
        projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-WHERE projection.project_id = $1
-  AND projection.agent_id = $2
-  AND projection.sequence > $3
-ORDER BY projection.sequence ASC
+FROM agent_events event
+CROSS JOIN LATERAL (
+    SELECT p.id, p.org_id, p.project_id, p.agent_id, p.turn_id, p.turn_sequence,
+           p.is_opening_event, p.sequence, p.event_kind, p.input_kind, p.actor_id,
+           p.idempotency_scope, p.input_idempotency_key, p.agent_input_id,
+           p.control_type, p.target_interaction_id, p.agent_config_id,
+           p.tool_call_id, p.tool_outcome, p.model_call_context_id, p.model_stop_reason,
+           p.context_checkpoint_id, p.summarized_through_event_sequence, p.checkpoint_summary,
+           p.content_blocks, p.created_at, p.input_tokens_total, p.uncached_input_tokens,
+           p.cache_read_input_tokens, p.cache_write_input_tokens, p.output_tokens_total,
+           p.reasoning_output_tokens, p.provider_metadata, p.agent_profile_id,
+           p.parent_agent_id, p.root_agent_id
+    FROM agent_event_read_projection p
+    WHERE p.id = event.id
+      AND p.turn_id = event.turn_id
+      AND p.turn_sequence = (
+        SELECT turn.turn_sequence FROM agent_turns turn WHERE turn.id = event.turn_id
+      )
+      AND p.project_id = $1
+    LIMIT 1
+) projection
+WHERE event.agent_id = $2
+  AND EXISTS (
+    SELECT 1 FROM agents agent
+    WHERE agent.project_id = $1 AND agent.id = $2
+  )
+  AND event.sequence > $3
+ORDER BY event.sequence ASC
 LIMIT $4
 `
 
@@ -290,7 +333,7 @@ func (q *Queries) ListAgentEventsForRead(ctx context.Context, arg ListAgentEvent
 
 const listAgentTurnsForRead = `-- name: ListAgentTurnsForRead :many
 SELECT turn.id,
-       agent.project_id,
+       $1::uuid AS project_id,
        turn.agent_id,
        turn.turn_sequence,
        turn.latest_event_id,
@@ -302,22 +345,21 @@ SELECT turn.id,
            AND event.turn_id = turn.id
        ) AS event_count
 FROM agent_turns turn
-JOIN agents agent ON agent.id = turn.agent_id
-WHERE agent.project_id = $1
-  AND turn.agent_id = $2
-  AND (
-    $3::bigint <= 0
-    OR turn.turn_sequence < $3::bigint
+WHERE turn.agent_id = $2
+  AND EXISTS (
+    SELECT 1 FROM agents agent
+    WHERE agent.project_id = $1 AND agent.id = $2
   )
+  AND turn.turn_sequence <= $3
 ORDER BY turn.turn_sequence DESC
 LIMIT $4
 `
 
 type ListAgentTurnsForReadParams struct {
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	BeforeTurnSequence int64
-	PageLimit          int32
+	ProjectID       uuid.UUID
+	AgentID         uuid.UUID
+	MaxTurnSequence int64
+	PageLimit       int32
 }
 
 type ListAgentTurnsForReadRow struct {
@@ -334,7 +376,7 @@ func (q *Queries) ListAgentTurnsForRead(ctx context.Context, arg ListAgentTurnsF
 	rows, err := q.db.Query(ctx, listAgentTurnsForRead,
 		arg.ProjectID,
 		arg.AgentID,
-		arg.BeforeTurnSequence,
+		arg.MaxTurnSequence,
 		arg.PageLimit,
 	)
 	if err != nil {
