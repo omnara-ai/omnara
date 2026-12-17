@@ -27,7 +27,7 @@ require (
 	github.com/kaptinlin/jsonschema v0.9.12
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/modal-labs/modal-client/go v0.12.0
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/oapi-codegen/nethttp-middleware v1.3.1
 	github.com/oapi-codegen/nullable v1.2.0
 	github.com/oapi-codegen/runtime v1.7.0
