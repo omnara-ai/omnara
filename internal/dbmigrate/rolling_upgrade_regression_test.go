@@ -308,6 +308,55 @@ func testChangedDefaults(t *testing.T) {
 	require.Contains(t, warnings[0], "records.n")
 }
 
+func testQueryTargetSwap(t *testing.T) {
+	conn := upgradeSchemaFixture(t)
+	apply := func(sql string) upgradeSchema {
+		t.Helper()
+		_, err := conn.Exec(t.Context(), sql)
+		require.NoError(t, err)
+		return readUpgradeSchema(t, conn)
+	}
+	released := apply(`CREATE TABLE records (id int NOT NULL, n int DEFAULT 1);
+CREATE TABLE replacement (n int NOT NULL, id int NOT NULL)`)
+	_, reads := prepareUpgradeChecks(t, conn, []integrationdb.SQLCQuery{
+		{Name: "ReadID", SQL: "SELECT id AS record_id FROM records"},
+	})
+	bridge := apply(`ALTER TABLE records RENAME TO archive;
+CREATE VIEW records AS SELECT * FROM archive`)
+	warnings, err := released.compareTables(bridge, released, reads)
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "records was replaced")
+
+	relaxed := apply("ALTER TABLE archive ALTER COLUMN id DROP NOT NULL")
+	_, err = bridge.compareTables(relaxed, released, reads)
+	require.ErrorContains(t, err, "ReadID")
+
+	swapped := apply(`DROP VIEW records;
+ALTER TABLE replacement RENAME TO records;
+ALTER TABLE archive ADD COLUMN retired_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE archive ALTER COLUMN retired_at DROP DEFAULT`)
+	for _, before := range []upgradeSchema{released, bridge} {
+		_, err = before.compareTables(swapped, released, reads)
+		require.NoError(t, err)
+		changes := before.changedWriteChecks(released, swapped, "swap.sql")
+		_, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{
+			{Name: "Omit", SQL: "INSERT INTO records (id) VALUES (1)"},
+		}, changes)
+		require.ErrorContains(t, err, "Omit (INSERT) would violate records.")
+		warnings, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{
+			{Name: "Bind", SQL: "INSERT INTO records (id, n) VALUES (1, $1)"},
+		}, changes)
+		require.NoError(t, err)
+		require.Len(t, warnings, 1)
+		require.Contains(t, warnings[0], "Bind")
+	}
+
+	nullable := apply("ALTER TABLE records ALTER COLUMN id DROP NOT NULL")
+	_, err = swapped.compareTables(nullable, released, reads)
+	require.ErrorContains(t, err, "ReadID")
+}
+
 func testUpgradeStorage(t *testing.T) {
 	ctx := t.Context()
 	conn := upgradeSchemaFixture(t)

@@ -36,6 +36,7 @@ func TestRollingUpgradeSQL(t *testing.T) {
 	t.Run("enforced checks protect released inserts", testUpgradeCheckConstraints)
 	t.Run("check released writes against changed constraints", testReleasedWrites)
 	t.Run("review changed defaults used by released writes", testChangedDefaults)
+	t.Run("recheck released queries when a table changes identity", testQueryTargetSwap)
 	t.Run("protect released reads and existing tables", testUpgradeStorage)
 	t.Run("require validated checks before SET NOT NULL", testNotNullValidation)
 	t.Run("compare physical indexes on surviving tables", testUpgradeIndexStorage)
@@ -407,8 +408,10 @@ type upgradeConstraint struct {
 }
 
 type upgradeTable struct {
+	name                 string
 	oid                  uint32
 	file                 uint32
+	isView               bool
 	numbers              map[string]uint16
 	byNumber             map[uint16]string
 	nullable             map[string]bool
@@ -435,7 +438,7 @@ type upgradeWriteCheck struct {
 func readUpgradeSchema(t *testing.T, conn *pgx.Conn) upgradeSchema {
 	t.Helper()
 	rows, err := conn.Query(t.Context(), `
-SELECT current_schema(), c.relname, c.oid, c.relfilenode,
+SELECT current_schema(), c.relname, c.oid, c.relfilenode, c.relkind = 'v',
        (SELECT jsonb_object_agg(a.attname, a.attnum)
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
        (SELECT jsonb_object_agg(a.attname, NOT a.attnotnull)
@@ -468,20 +471,19 @@ SELECT current_schema(), c.relname, c.oid, c.relfilenode,
              WHERE t.tgrelid = c.oid AND t.tgtype & 3 = 3 AND (t.tgtype & 4 <> 0 OR t.tgtype & 16 <> 0)
                AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal ORDER BY t.tgname)
 FROM pg_class c
-WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'm')`)
+WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'm', 'v')`)
 	require.NoError(t, err)
 	defer rows.Close()
 	schema := upgradeSchema{byName: make(map[string]upgradeTable), byOID: make(map[uint32]upgradeTable)}
 	for rows.Next() {
-		var name string
 		var table upgradeTable
-		require.NoError(t, rows.Scan(&schema.namespace, &name, &table.oid, &table.file, &table.numbers, &table.nullable,
-			&table.requiredWithoutValue, &table.indexes, &table.constraints, &table.beforeTriggers))
+		require.NoError(t, rows.Scan(&schema.namespace, &table.name, &table.oid, &table.file, &table.isView, &table.numbers,
+			&table.nullable, &table.requiredWithoutValue, &table.indexes, &table.constraints, &table.beforeTriggers))
 		table.byNumber = make(map[uint16]string, len(table.numbers))
 		for column, number := range table.numbers {
 			table.byNumber[number] = column
 		}
-		schema.byName[name] = table
+		schema.byName[table.name] = table
 		schema.byOID[table.oid] = table
 	}
 	require.NoError(t, rows.Err())
@@ -515,13 +517,36 @@ func (table upgradeTable) required(number uint16) bool {
 	return exists && !table.nullable[name]
 }
 
+func (table upgradeTable) queryTarget(current upgradeSchema) upgradeTable {
+	if target, ok := current.byName[table.name]; ok && !target.isView {
+		return target
+	}
+	return current.byOID[table.oid]
+}
+
 func (previous upgradeSchema) compareTables(
 	current, released upgradeSchema, reads map[columnOrigin]string,
 ) ([]string, error) {
+	for origin, query := range reads {
+		base := released.byOID[origin.table]
+		if !base.required(origin.number) {
+			continue
+		}
+		target := base.queryTarget(current)
+		col := base.byNumber[origin.number]
+		if target.oid == base.oid {
+			col = target.byNumber[origin.number]
+		}
+		if target.nullable[col] {
+			return nil, fmt.Errorf("released query %s reads %s.%s as required, but it can now be NULL. "+
+				"First release a version that omits the column or returns a NULL-safe expression", query, base.name, col)
+		}
+	}
+
 	var warnings []string
 	for name, table := range current.byName {
 		if old, ok := previous.byName[name]; ok && old.oid != table.oid {
-			warnings = append(warnings, fmt.Sprintf("table %s was replaced. Verify data preservation", name))
+			warnings = append(warnings, fmt.Sprintf("table %s was replaced. Verify data and released writes", name))
 		}
 		old, ok := previous.byOID[table.oid]
 		if !ok {
@@ -537,10 +562,6 @@ func (previous upgradeSchema) compareTables(
 			}
 			if !table.nullable[col] || !old.required(number) || !base.required(number) {
 				continue
-			}
-			if query := reads[columnOrigin{table.oid, number}]; query != "" {
-				return nil, fmt.Errorf("CI blocks DROP NOT NULL on %s.%s while released query %s returns it directly. "+
-					"First release a version that omits the column or returns a NULL-safe expression", name, col, query)
 			}
 			warnings = append(warnings, fmt.Sprintf("review indirect reads of %s.%s before dropping NOT NULL", name, col))
 		}
@@ -654,24 +675,22 @@ func (previous upgradeSchema) validationChecks(
 	return proofs, nil
 }
 
-func (previous upgradeSchema) originalTable(name string, oid uint32) (upgradeTable, bool) {
-	if table, ok := previous.byOID[oid]; ok {
-		return table, true
-	}
-	table, ok := previous.byName[name]
-	return table, ok
-}
-
 func (previous upgradeSchema) changedWriteChecks(
 	released, current upgradeSchema, migration string,
 ) []upgradeWriteCheck {
 	var changes []upgradeWriteCheck
 	for name, table := range current.byName {
-		base, ok := released.originalTable(name, table.oid)
+		base, ok := released.byName[name]
 		if !ok {
+			base, ok = released.byOID[table.oid]
+		}
+		if !ok || base.queryTarget(current).oid != table.oid {
 			continue
 		}
-		before := previous.byName[name]
+		before := previous.byOID[table.oid]
+		if before.name != name {
+			before = upgradeTable{}
+		}
 		lostTrigger := slices.ContainsFunc(before.beforeTriggers, func(trigger string) bool {
 			return !slices.Contains(table.beforeTriggers, trigger)
 		})

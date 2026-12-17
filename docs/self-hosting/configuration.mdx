@@ -162,8 +162,10 @@ Direct PostgreSQL, RDS Proxy, and PgBouncer session pooling work with these
 settings. PgBouncer transaction pooling requires `max_prepared_statements > 0`;
 statement pooling is not supported.
 
-The migrator defaults to a 30-second lock timeout and a 15-minute statement
-timeout. Explicit values in `OMNARA_DATABASE_URL` take precedence.
+The migrator defaults to a 3-second lock timeout for transactional migrations
+(30 seconds otherwise) and a 15-minute statement timeout. Transactional
+migrations retry lock conflicts up to twice. Explicit values in
+`OMNARA_DATABASE_URL` take precedence.
 
 ## Web serving and proxy
 

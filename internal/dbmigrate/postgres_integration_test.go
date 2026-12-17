@@ -16,6 +16,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/omnara-ai/omnara/internal/dbmigrate"
@@ -23,6 +24,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	schemamigrations "github.com/omnara-ai/omnara/migrations"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -470,6 +472,102 @@ SELECT current_setting('application_name'),
 		if applicationName != "omnara-migrate" || lockTimeout != "30s" || statementTimeout != "15min" {
 			t.Fatalf("migration session settings = (%q, %q, %q)", applicationName, lockTimeout, statementTimeout)
 		}
+	}
+}
+
+func TestMigrationLockTimeoutScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, override, transactional, session string }{
+		{"default", "", "3s", "30s"},
+		{"explicit", "7s", "7s", "7s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := integrationdb.OpenUnmigratedPool(t, ctx)
+			u, err := url.Parse(generatedDatabaseURL(t, pool))
+			require.NoError(t, err)
+			if tc.override != "" {
+				q := u.Query()
+				q.Set("lock_timeout", tc.override)
+				u.RawQuery = q.Encode()
+			}
+			const init = "-- +goose Up\nCREATE TABLE settings (id int GENERATED ALWAYS AS IDENTITY, val text);\n"
+			const record = "INSERT INTO settings (val) VALUES (current_setting('lock_timeout'));"
+			files := fstest.MapFS{
+				"000001_tx.sql":    {Data: []byte(init + record)},
+				"000002_no_tx.sql": {Data: []byte("-- +goose NO TRANSACTION\n-- +goose Up\n" + record)},
+			}
+			txMigration := goose.NewGoMigration(3, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, record)
+				return err
+			}}, nil)
+			dbMigration := goose.NewGoMigration(4, &goose.GoFunc{RunDB: func(ctx context.Context, db *sql.DB) error {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if _, err := tx.ExecContext(ctx, record); err != nil {
+					return err
+				}
+				return tx.Commit()
+			}}, nil)
+			require.NoError(t, dbmigrate.RunPostgres(ctx, u.String(), files, 10*time.Second, txMigration, dbMigration))
+			var settings []string
+			require.NoError(t, pool.QueryRow(ctx, "SELECT array_agg(val ORDER BY id) FROM settings").Scan(&settings))
+			require.Equal(t, []string{tc.transactional, tc.session, tc.transactional, tc.session}, settings)
+		})
+	}
+}
+
+func TestMigrationLockRetries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, header, statement, code string
+		attempts, effects             int
+	}{
+		{"recovers per version", "", "SELECT pg_advisory_xact_lock(42) WHERE currval('attempts') % 2 = 1;", "", 6, 3},
+		{"exhausted", "", "SELECT pg_advisory_xact_lock(42);", "55P03", 3, 0},
+		{"nontransactional", "-- +goose NO TRANSACTION\n", "SELECT pg_advisory_xact_lock(42);", "55P03", 1, 1},
+		{"unrelated error", "", "SELECT 1 / 0;", "22012", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := integrationdb.OpenUnmigratedPool(t, ctx)
+			holder, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			_, err = holder.Exec(ctx, "SELECT pg_advisory_xact_lock(42)")
+			require.NoError(t, err)
+			work := &fstest.MapFile{Data: []byte(tc.header + "-- +goose Up\n" +
+				"INSERT INTO effects VALUES (nextval('attempts'));\n" + tc.statement + "\n")}
+			files := fstest.MapFS{
+				"000001_base.sql": {Data: []byte("-- +goose Up\nCREATE SEQUENCE attempts;\nCREATE TABLE effects (n bigint);\n")},
+				"000002_work.sql": work,
+				"000003_work.sql": work,
+				"000004_work.sql": work,
+			}
+			u, err := url.Parse(generatedDatabaseURL(t, pool))
+			require.NoError(t, err)
+			q := u.Query()
+			q.Set("lock_timeout", "50ms")
+			u.RawQuery = q.Encode()
+			err = dbmigrate.RunPostgres(ctx, u.String(), files, 30*time.Second)
+			if tc.code == "" {
+				require.NoError(t, err)
+			} else {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				require.Equal(t, tc.code, pgErr.Code)
+			}
+			var attempts, effects int
+			require.NoError(t, pool.QueryRow(ctx,
+				"SELECT last_value, (SELECT count(*) FROM effects) FROM attempts").Scan(&attempts, &effects))
+			require.Equal(t, tc.attempts, attempts)
+			require.Equal(t, tc.effects, effects)
+		})
 	}
 }
 
