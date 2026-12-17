@@ -16,14 +16,19 @@ const server = serve(
 )
 
 const stop = new AbortController()
-async function runRecovery() {
-  try {
-    await recover(stop.signal)
-  } catch (error) {
-    if (!stop.signal.aborted) {
-      console.error('Recovery check failed:', error instanceof Error ? error.message : error)
-    }
-  }
+let recovering: Promise<void> | undefined
+function runRecovery() {
+  if (recovering) return recovering
+  recovering = recover(stop.signal)
+    .catch((error) => {
+      if (!stop.signal.aborted) {
+        console.error('Recovery check failed:', error instanceof Error ? error.message : error)
+      }
+    })
+    .finally(() => {
+      recovering = undefined
+    })
+  return recovering
 }
 void runRecovery()
 const timer = setInterval(() => void runRecovery(), 60_000)

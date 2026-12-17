@@ -1,4 +1,5 @@
 import {
+  type AgentInteraction,
   type AgentInteractionUpdate,
   ApiError,
   bearerToken,
@@ -41,6 +42,12 @@ import {
 const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response/>'
 const MAX_INLINE_MEDIA_BYTES = 10 * 1024 * 1024
 const MAX_COMBINED_INLINE_MEDIA_BYTES = 24 * 1024 * 1024
+const MAX_OUTBOUND_ARTIFACTS = 10
+const MAX_OUTBOUND_ARTIFACT_BYTES = 25 * 1024 * 1024
+const MAX_COMBINED_OUTBOUND_ARTIFACT_BYTES = 50 * 1024 * 1024
+const OUTBOUND_MEDIA_CONCURRENCY = 3
+const IN_FLIGHT_LEASE_MS = 30_000
+const MAX_MEMORY_STORE_ENTRIES = 1_000
 
 type InlineMediaType = InlineMediaContentBlock['media_type']
 
@@ -93,9 +100,281 @@ const MIME_EXTENSIONS: Record<string, string> = {
 export interface R2BucketLike {
   put(
     key: string,
-    value: ArrayBuffer | Uint8Array | string,
+    value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string,
     options?: { httpMetadata?: { contentType?: string } },
   ): Promise<unknown>
+}
+
+export interface DurableObjectStorageLike {
+  get<T = unknown>(key: string): Promise<T | undefined>
+  put(key: string, value: unknown): Promise<void>
+  delete(key: string): Promise<boolean | void>
+}
+
+export interface DurableObjectStateLike {
+  storage: DurableObjectStorageLike
+}
+
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown
+  get(id: unknown): { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> }
+}
+
+export type ToolCallClaim =
+  | { status: 'claimed'; sentSids: string[] }
+  | { status: 'in_flight' }
+  | { status: 'done'; result: SubmitToolCallResultRequest }
+
+export type InteractionClaim = 'claimed' | 'in_flight' | 'presented'
+
+/** Durable (or in-memory) delivery state keyed by tool-call ID and interaction ID. */
+export interface DeliveryStore {
+  claimToolCall(toolCallID: string): Promise<ToolCallClaim>
+  recordToolCallProgress(toolCallID: string, sentSids: string[]): Promise<void>
+  completeToolCall(toolCallID: string, result: SubmitToolCallResultRequest): Promise<void>
+  releaseToolCall(toolCallID: string, sentSids: string[]): Promise<void>
+  claimInteraction(interactionID: string): Promise<InteractionClaim>
+  completeInteraction(interactionID: string, sid?: string): Promise<void>
+  releaseInteraction(interactionID: string): Promise<void>
+}
+
+interface ToolCallRecord {
+  status: 'in_flight' | 'done'
+  leaseUntil?: number
+  sentSids: string[]
+  result?: SubmitToolCallResultRequest
+}
+
+interface InteractionRecord {
+  status: 'in_flight' | 'presented'
+  leaseUntil?: number
+  sid?: string
+}
+
+function createStorageDeliveryStore(
+  storage: DurableObjectStorageLike,
+  now: () => number = Date.now,
+): DeliveryStore {
+  let queue: Promise<unknown> = Promise.resolve()
+  function serialized<T>(work: () => Promise<T>): Promise<T> {
+    const run = queue.then(work, work)
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  const tcKey = (id: string) => `tc:${id}`
+  const intKey = (id: string) => `int:${id}`
+
+  return {
+    claimToolCall(toolCallID) {
+      return serialized(async () => {
+        const key = tcKey(toolCallID)
+        const existing = await storage.get<ToolCallRecord>(key)
+        if (existing?.status === 'done' && existing.result) {
+          return { status: 'done', result: existing.result }
+        }
+        const timestamp = now()
+        if (existing?.status === 'in_flight' && (existing.leaseUntil ?? 0) > timestamp) {
+          return { status: 'in_flight' }
+        }
+        const sentSids = existing?.sentSids ? [...existing.sentSids] : []
+        await storage.put(key, {
+          status: 'in_flight',
+          leaseUntil: timestamp + IN_FLIGHT_LEASE_MS,
+          sentSids,
+        } satisfies ToolCallRecord)
+        return { status: 'claimed', sentSids }
+      })
+    },
+    recordToolCallProgress(toolCallID, sentSids) {
+      return serialized(async () => {
+        const key = tcKey(toolCallID)
+        const existing = await storage.get<ToolCallRecord>(key)
+        if (existing?.status === 'done') return
+        await storage.put(key, {
+          status: 'in_flight',
+          leaseUntil: now() + IN_FLIGHT_LEASE_MS,
+          sentSids: [...sentSids],
+        } satisfies ToolCallRecord)
+      })
+    },
+    completeToolCall(toolCallID, result) {
+      return serialized(async () => {
+        const key = tcKey(toolCallID)
+        const existing = await storage.get<ToolCallRecord>(key)
+        await storage.put(key, {
+          status: 'done',
+          sentSids: existing?.sentSids ?? [],
+          result,
+        } satisfies ToolCallRecord)
+      })
+    },
+    releaseToolCall(toolCallID, sentSids) {
+      return serialized(async () => {
+        const key = tcKey(toolCallID)
+        const existing = await storage.get<ToolCallRecord>(key)
+        if (existing?.status === 'done') return
+        if (sentSids.length === 0) {
+          await storage.delete(key)
+          return
+        }
+        await storage.put(key, {
+          status: 'in_flight',
+          leaseUntil: 0,
+          sentSids: [...sentSids],
+        } satisfies ToolCallRecord)
+      })
+    },
+    claimInteraction(interactionID) {
+      return serialized(async () => {
+        const key = intKey(interactionID)
+        const existing = await storage.get<InteractionRecord>(key)
+        if (existing?.status === 'presented') return 'presented'
+        const timestamp = now()
+        if (existing?.status === 'in_flight' && (existing.leaseUntil ?? 0) > timestamp) {
+          return 'in_flight'
+        }
+        await storage.put(key, {
+          status: 'in_flight',
+          leaseUntil: timestamp + IN_FLIGHT_LEASE_MS,
+        } satisfies InteractionRecord)
+        return 'claimed'
+      })
+    },
+    completeInteraction(interactionID, sid) {
+      return serialized(async () => {
+        await storage.put(intKey(interactionID), {
+          status: 'presented',
+          ...(sid ? { sid } : {}),
+        } satisfies InteractionRecord)
+      })
+    },
+    releaseInteraction(interactionID) {
+      return serialized(async () => {
+        const key = intKey(interactionID)
+        const existing = await storage.get<InteractionRecord>(key)
+        if (existing?.status === 'presented') return
+        await storage.delete(key)
+      })
+    },
+  }
+}
+
+export function createMemoryDeliveryStore(now: () => number = Date.now): DeliveryStore {
+  const entries = new Map<string, unknown>()
+  const storage: DurableObjectStorageLike = {
+    async get<T = unknown>(key: string) {
+      return entries.get(key) as T | undefined
+    },
+    async put(key: string, value: unknown) {
+      entries.delete(key)
+      entries.set(key, value)
+      while (entries.size > MAX_MEMORY_STORE_ENTRIES) {
+        const oldest = entries.keys().next().value
+        if (oldest === undefined) break
+        entries.delete(oldest)
+      }
+    },
+    async delete(key: string) {
+      return entries.delete(key)
+    },
+  }
+  return createStorageDeliveryStore(storage, now)
+}
+
+type DeliveryStateRequest =
+  | { op: 'claimToolCall'; toolCallID: string }
+  | { op: 'recordToolCallProgress'; toolCallID: string; sentSids: string[] }
+  | { op: 'completeToolCall'; toolCallID: string; result: SubmitToolCallResultRequest }
+  | { op: 'releaseToolCall'; toolCallID: string; sentSids: string[] }
+  | { op: 'claimInteraction'; interactionID: string }
+  | { op: 'completeInteraction'; interactionID: string; sid?: string }
+  | { op: 'releaseInteraction'; interactionID: string }
+
+/** Cloudflare Durable Object storing per-agent tool-call results and presented interaction IDs. */
+export class DeliveryState {
+  private readonly store: DeliveryStore
+
+  constructor(state: DurableObjectStateLike) {
+    this.store = createStorageDeliveryStore(state.storage)
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (request.method !== 'POST') return new Response('method not allowed', { status: 405 })
+    const body = (await request.json()) as DeliveryStateRequest
+    switch (body.op) {
+      case 'claimToolCall':
+        return Response.json(await this.store.claimToolCall(body.toolCallID))
+      case 'recordToolCallProgress':
+        await this.store.recordToolCallProgress(body.toolCallID, body.sentSids)
+        return Response.json({ ok: true })
+      case 'completeToolCall':
+        await this.store.completeToolCall(body.toolCallID, body.result)
+        return Response.json({ ok: true })
+      case 'releaseToolCall':
+        await this.store.releaseToolCall(body.toolCallID, body.sentSids)
+        return Response.json({ ok: true })
+      case 'claimInteraction':
+        return Response.json(await this.store.claimInteraction(body.interactionID))
+      case 'completeInteraction':
+        await this.store.completeInteraction(body.interactionID, body.sid)
+        return Response.json({ ok: true })
+      case 'releaseInteraction':
+        await this.store.releaseInteraction(body.interactionID)
+        return Response.json({ ok: true })
+    }
+  }
+}
+
+export function createDurableObjectDeliveryStore(
+  namespace: DurableObjectNamespaceLike,
+  agentID: string,
+): DeliveryStore {
+  const stub = namespace.get(namespace.idFromName(agentID))
+  async function rpc<T>(payload: DeliveryStateRequest): Promise<T> {
+    const response = await stub.fetch('https://delivery-state/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (!response.ok) throw new Error(`DeliveryState HTTP ${response.status}`)
+    return (await response.json()) as T
+  }
+  return {
+    claimToolCall: (toolCallID) => rpc<ToolCallClaim>({ op: 'claimToolCall', toolCallID }),
+    recordToolCallProgress: (toolCallID, sentSids) =>
+      rpc<void>({ op: 'recordToolCallProgress', toolCallID, sentSids }),
+    completeToolCall: (toolCallID, result) =>
+      rpc<void>({ op: 'completeToolCall', toolCallID, result }),
+    releaseToolCall: (toolCallID, sentSids) =>
+      rpc<void>({ op: 'releaseToolCall', toolCallID, sentSids }),
+    claimInteraction: (interactionID) =>
+      rpc<InteractionClaim>({ op: 'claimInteraction', interactionID }),
+    completeInteraction: (interactionID, sid) =>
+      rpc<void>({ op: 'completeInteraction', interactionID, sid }),
+    releaseInteraction: (interactionID) => rpc<void>({ op: 'releaseInteraction', interactionID }),
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  async function run() {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await worker(items[index]!, index)
+    }
+  }
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => run())
+  await Promise.all(workers)
+  return results
 }
 
 function normalizeInlineMediaType(raw: string | null | undefined): InlineMediaType | undefined {
@@ -123,6 +402,37 @@ function describeError(error: unknown): string {
   return 'unknown error'
 }
 
+function isPermanentTwilioError(error: unknown): boolean {
+  return (
+    error instanceof TwilioError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 429
+  )
+}
+
+function isRetryableOmnaraError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return error.status === 429 || error.status >= 500
+  }
+  return !(error instanceof Error && error.name === 'AbortError')
+}
+
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 const failed = (text: string): SubmitToolCallResultRequest => ({
   outcome: 'failed',
   content_blocks: [{ type: 'text', text }],
@@ -147,6 +457,8 @@ export interface PersonalAgentOptions {
   /** Optional R2 bucket + public HTTPS base URL for hosting /artifacts/art_... outbound RCS media. */
   mediaBucket?: R2BucketLike
   mediaPublicBaseURL?: string
+  /** Optional durable delivery store (Durable Object on Workers, in-memory map locally). */
+  deliveryStore?: DeliveryStore
   /** Public origin Twilio calls, when a proxy rewrites the request URL used for signature checks. */
   publicBaseURL?: string
   /** Run best-effort background work (like typing indicators) without delaying HTTP responses. */
@@ -156,6 +468,7 @@ export interface PersonalAgentOptions {
 export function createPersonalAgentApp(options: PersonalAgentOptions) {
   const { client, twilio } = options
   const inboundClient = options.inboundClient ?? client
+  const deliveryStore = options.deliveryStore ?? createMemoryDeliveryStore()
   const agentPath = { orgID: options.orgID, projectID: options.projectID, agentID: options.agentID }
   const userPhone = normalizePhoneNumber(options.userPhone)
   const target = (signal?: AbortSignal) => ({
@@ -174,13 +487,18 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         }
       : {}
 
-  async function background(work: () => Promise<void>) {
+  async function background(c: Context, work: () => Promise<void>) {
     const promise = work()
     if (options.waitUntil) {
       options.waitUntil(promise)
       return
     }
-    await promise
+    try {
+      c.executionCtx.waitUntil(promise)
+      return
+    } catch {
+      await promise
+    }
   }
 
   async function sendTyping(signal: AbortSignal) {
@@ -192,6 +510,14 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       })
     } catch (error) {
       console.warn(`Could not send the RCS typing indicator (${describeError(error)}).`)
+    }
+  }
+
+  async function notifyUser(body: string, signal: AbortSignal) {
+    try {
+      await twilio.sendRcsMessage({ kind: 'message', body }, target(signal))
+    } catch (error) {
+      console.warn(`Could not send RCS delivery notice (${describeError(error)}).`)
     }
   }
 
@@ -207,81 +533,168 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     }
   }
 
-  async function publishArtifactToR2(
-    artifactID: string,
+  async function prepareOutboundMessages(
+    messages: SendUserMessageInput[],
     signal: AbortSignal,
-    optionsOverride: { richCardOnly?: boolean; fieldPath?: string } = {},
-  ): Promise<{ url: string; contentType: string }> {
-    if (!options.mediaBucket || !options.mediaPublicBaseURL) {
+  ): Promise<{ message: SendUserMessageInput; mediaContentType?: string }[]> {
+    const requirements = new Map<
+      string,
+      { artifactID: string; richCardOnly: boolean; richCardFieldPath?: string }
+    >()
+    const recordArtifact = (ref: string | undefined, richCardOnly: boolean, fieldPath: string) => {
+      if (!ref) return
+      const artifactID = parseArtifactPath(ref)
+      if (!artifactID) return
+      const existing = requirements.get(artifactID)
+      if (!existing) {
+        requirements.set(artifactID, {
+          artifactID,
+          richCardOnly,
+          ...(richCardOnly ? { richCardFieldPath: fieldPath } : {}),
+        })
+      } else if (richCardOnly && !existing.richCardOnly) {
+        existing.richCardOnly = true
+        existing.richCardFieldPath = fieldPath
+      }
+    }
+
+    messages.forEach((message, index) => {
+      const prefix = messages.length > 1 ? `messages[${index}].` : ''
+      if (message.kind === 'media') {
+        recordArtifact(message.media_url, false, `${prefix}media_url`)
+      } else if (message.kind === 'card') {
+        recordArtifact(message.card?.media_url, true, `${prefix}card.media_url`)
+      } else if (message.kind === 'carousel' && message.carousel) {
+        message.carousel.cards.forEach((card, cardIndex) => {
+          recordArtifact(card.media_url, true, `${prefix}carousel.cards[${cardIndex}].media_url`)
+        })
+      }
+    })
+
+    if (requirements.size === 0) {
+      return messages.map((message) => ({ message }))
+    }
+
+    const mediaBucket = options.mediaBucket
+    const mediaPublicBaseURL = options.mediaPublicBaseURL
+    if (!mediaBucket || !mediaPublicBaseURL) {
       throw new Error(
         'Cannot send /artifacts/... media because MEDIA_BUCKET and MEDIA_PUBLIC_BASE_URL are not configured; pass a public https:// URL instead.',
       )
     }
-    const path = { ...agentPath, artifactID }
-    const [{ data: meta }, { data: blob }] = await Promise.all([
-      sdk.getArtifact({ client, path, signal, throwOnError: true }),
-      sdk.getArtifactContent({ client, path, parseAs: 'blob', signal, throwOnError: true }),
-    ])
-    const contentType = meta.content_type || blob.type || 'application/octet-stream'
-    if (optionsOverride.richCardOnly && !isRichCardMedia(`https://x/${meta.filename ?? ''}`, contentType)) {
+    if (requirements.size > MAX_OUTBOUND_ARTIFACTS) {
       throw new Error(
-        `${optionsOverride.fieldPath ?? 'media_url'}: RCS cards and carousels only support image or video media (got ${contentType}); use kind "media" for PDFs or audio`,
+        `Too many unique /artifacts/... attachments in one send_user_message call (${requirements.size}; max ${MAX_OUTBOUND_ARTIFACTS}). Split them across separate calls or pass public https:// URLs.`,
       )
     }
-    const ext = extensionFor(meta.filename, contentType)
-    const key = `outbound/${artifactID}/${crypto.randomUUID()}${ext ? `.${ext}` : ''}`
-    await options.mediaBucket.put(key, await blob.arrayBuffer(), {
-      httpMetadata: { contentType },
-    })
-    return { url: `${options.mediaPublicBaseURL.replace(/\/+$/, '')}/${key}`, contentType }
-  }
 
-  async function resolveMediaURL(
-    ref: string,
-    signal: AbortSignal,
-    optionsOverride: { richCardOnly?: boolean; fieldPath?: string } = {},
-  ): Promise<{ url: string; contentType?: string }> {
-    const artifactID = parseArtifactPath(ref)
-    return artifactID ? publishArtifactToR2(artifactID, signal, optionsOverride) : { url: ref }
-  }
-
-  async function resolveOutboundMedia(
-    message: SendUserMessageInput,
-    signal: AbortSignal,
-  ): Promise<{ message: SendUserMessageInput; mediaContentType?: string }> {
-    if (message.kind === 'media' && message.media_url) {
-      const resolved = await resolveMediaURL(message.media_url, signal)
-      return {
-        message: { ...message, media_url: resolved.url },
-        mediaContentType: resolved.contentType,
-      }
-    }
-    if (message.kind === 'card' && message.card?.media_url) {
-      const resolved = await resolveMediaURL(message.card.media_url, signal, {
-        richCardOnly: true,
-        fieldPath: 'card.media_url',
+    const reqList = [...requirements.values()]
+    // Fetch and validate all metadata before downloading any artifact content.
+    const metas = await mapWithConcurrency(reqList, OUTBOUND_MEDIA_CONCURRENCY, async (req) => {
+      const { data: meta } = await sdk.getArtifact({
+        client,
+        path: { ...agentPath, artifactID: req.artifactID },
+        signal,
+        throwOnError: true,
       })
-      return {
-        message: {
-          ...message,
-          card: { ...message.card, media_url: resolved.url },
-        },
-        mediaContentType: resolved.contentType,
+      return { req, meta }
+    })
+
+    let combinedBytes = 0
+    for (const { req, meta } of metas) {
+      const declaredType = meta.content_type || ''
+      if (
+        req.richCardOnly &&
+        declaredType &&
+        !isRichCardMedia(`https://x/${meta.filename ?? ''}`, declaredType)
+      ) {
+        throw new Error(
+          `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support image or video media (got ${declaredType}); use kind "media" for PDFs or audio`,
+        )
+      }
+      const sizeBytes = meta.size_bytes ?? 0
+      if (sizeBytes > MAX_OUTBOUND_ARTIFACT_BYTES) {
+        throw new Error(
+          `Artifact ${req.artifactID} exceeds the ${MAX_OUTBOUND_ARTIFACT_BYTES} byte limit (${sizeBytes} bytes).`,
+        )
+      }
+      combinedBytes += sizeBytes
+      if (combinedBytes > MAX_COMBINED_OUTBOUND_ARTIFACT_BYTES) {
+        throw new Error(
+          `Combined outbound /artifacts/... size exceeds the ${MAX_COMBINED_OUTBOUND_ARTIFACT_BYTES} byte limit.`,
+        )
       }
     }
-    if (message.kind === 'carousel' && message.carousel) {
-      const cards = await Promise.all(
-        message.carousel.cards.map(async (card, index) => {
-          const resolved = await resolveMediaURL(card.media_url, signal, {
-            richCardOnly: true,
-            fieldPath: `carousel.cards[${index}].media_url`,
-          })
-          return { ...card, media_url: resolved.url }
-        }),
-      )
-      return { message: { ...message, carousel: { cards } } }
+
+    const baseURL = mediaPublicBaseURL.replace(/\/+$/, '')
+    const published = new Map<string, { url: string; contentType: string }>()
+    await mapWithConcurrency(metas, OUTBOUND_MEDIA_CONCURRENCY, async ({ req, meta }) => {
+      const { response } = await sdk.getArtifactContent({
+        client,
+        path: { ...agentPath, artifactID: req.artifactID },
+        parseAs: 'stream',
+        signal,
+        throwOnError: true,
+      })
+      const contentType =
+        meta.content_type ||
+        response.headers.get('content-type')?.split(';')[0]?.trim() ||
+        'application/octet-stream'
+      if (
+        req.richCardOnly &&
+        !isRichCardMedia(`https://x/${meta.filename ?? ''}`, contentType)
+      ) {
+        await response.body?.cancel().catch(() => {})
+        throw new Error(
+          `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support image or video media (got ${contentType}); use kind "media" for PDFs or audio`,
+        )
+      }
+      if (!response.body) {
+        throw new Error(`Artifact ${req.artifactID} returned an empty response body.`)
+      }
+      const ext = extensionFor(meta.filename, contentType)
+      const key = `outbound/${req.artifactID}/${crypto.randomUUID()}${ext ? `.${ext}` : ''}`
+      await mediaBucket.put(key, response.body, {
+        httpMetadata: { contentType },
+      })
+      published.set(req.artifactID, { url: `${baseURL}/${key}`, contentType })
+    })
+
+    const resolveRef = (ref: string) => {
+      const artifactID = parseArtifactPath(ref)
+      return artifactID ? published.get(artifactID)! : { url: ref, contentType: undefined }
     }
-    return { message }
+
+    return messages.map((message) => {
+      if (message.kind === 'media' && message.media_url) {
+        const resolved = resolveRef(message.media_url)
+        return {
+          message: { ...message, media_url: resolved.url },
+          mediaContentType: resolved.contentType,
+        }
+      }
+      if (message.kind === 'card' && message.card?.media_url) {
+        const resolved = resolveRef(message.card.media_url)
+        return {
+          message: { ...message, card: { ...message.card, media_url: resolved.url } },
+          mediaContentType: resolved.contentType,
+        }
+      }
+      if (message.kind === 'carousel' && message.carousel) {
+        return {
+          message: {
+            ...message,
+            carousel: {
+              cards: message.carousel.cards.map((card) => ({
+                ...card,
+                media_url: resolveRef(card.media_url).url,
+              })),
+            },
+          },
+        }
+      }
+      return { message }
+    })
   }
 
   const sendUserMessage: CustomToolHandler = async ({ toolCallID, input, signal }) => {
@@ -291,86 +704,92 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         `Nothing was sent. Fix these iOS RCS problems and call send_user_message again:\n- ${parsed.errors.join('\n- ')}`,
       )
     }
+
+    const claim = await deliveryStore.claimToolCall(toolCallID)
+    if (claim.status === 'done') return claim.result
+    if (claim.status === 'in_flight') return { outcome: 'deferred' }
+
+    const sentSids = [...claim.sentSids]
     let resolved: { message: SendUserMessageInput; mediaContentType?: string }[]
     try {
-      resolved = await Promise.all(
-        parsed.value.map((message) => resolveOutboundMedia(message, signal)),
-      )
+      resolved = await prepareOutboundMessages(parsed.value, signal)
     } catch (error) {
-      signal.throwIfAborted()
-      return failed(
-        `Could not prepare outbound media (${describeError(error)}). Nothing was delivered.`,
-      )
+      if (signal.aborted) {
+        await deliveryStore.releaseToolCall(toolCallID, sentSids)
+        signal.throwIfAborted()
+      }
+      const result =
+        sentSids.length === 0
+          ? failed(`Could not prepare outbound media (${describeError(error)}). Nothing was delivered.`)
+          : failed(
+              `Sent ${sentSids.length} messages (${sentSids.join(', ')}) before preparing remaining media failed (${describeError(error)}).`,
+            )
+      await deliveryStore.completeToolCall(toolCallID, result)
+      return result
     }
+
     const plans = resolved.flatMap(({ message, mediaContentType }) =>
       toTwilioPlans(message, mediaContentType),
     )
+    const remainingPlans = plans.slice(sentSids.length)
     let contentSids: (string | undefined)[]
     try {
-      contentSids = await twilio.prepareContentSids(plans, signal)
+      contentSids = await twilio.prepareContentSids(remainingPlans, signal)
     } catch (error) {
-      signal.throwIfAborted()
-      return failed(
-        `Twilio could not prepare the message (${describeError(error)}). Nothing was delivered.`,
-      )
+      if (signal.aborted) {
+        await deliveryStore.releaseToolCall(toolCallID, sentSids)
+        signal.throwIfAborted()
+      }
+      const result =
+        sentSids.length === 0
+          ? failed(`Twilio could not prepare the message (${describeError(error)}). Nothing was delivered.`)
+          : failed(
+              `Sent ${sentSids.length} of ${plans.length} messages (${sentSids.join(', ')}) before Twilio could not prepare the remaining messages (${describeError(error)}).`,
+            )
+      await deliveryStore.completeToolCall(toolCallID, result)
+      return result
     }
 
+    const startOffset = sentSids.length
+    for (let index = startOffset; index < plans.length; index++) {
+      try {
+        const sent = await twilio.sendPrepared(
+          plans[index]!,
+          target(signal),
+          contentSids[index - startOffset],
+        )
+        sentSids.push(sent.sid ?? 'sent')
+        if (index + 1 < plans.length) {
+          await deliveryStore.recordToolCallProgress(toolCallID, sentSids)
+        }
+      } catch (error) {
+        if (signal.aborted) {
+          await deliveryStore.releaseToolCall(toolCallID, sentSids)
+          signal.throwIfAborted()
+        }
+        console.error(`Twilio send failed for ${toolCallID} (${describeError(error)}).`)
+        const result =
+          sentSids.length === 0
+            ? failed(`Twilio could not send the message (${describeError(error)}). Nothing was delivered.`)
+            : failed(
+                `Sent ${sentSids.length} of ${plans.length} messages (${sentSids.join(', ')}) before Twilio failed on message ${index + 1} (${describeError(error)}).`,
+              )
+        await deliveryStore.completeToolCall(toolCallID, result)
+        return result
+      }
+    }
+
+    const sidSuffix = sentSids.length > 0 ? ` (${sentSids.join(', ')})` : ''
     const summary =
       plans.length === 1
-        ? `Sent a ${resolved[0]!.message.kind} message to the user's phone.`
-        : `Sent ${plans.length} messages in order to the user's phone.`
-    const resultBody: SubmitToolCallResultRequest = {
+        ? `Sent a ${resolved[0]!.message.kind} message to the user's phone${sidSuffix}.`
+        : `Sent ${plans.length} messages in order to the user's phone${sidSuffix}.`
+    const result: SubmitToolCallResultRequest = {
       outcome: 'succeeded',
       content_blocks: [{ type: 'text', text: summary }],
     }
-
-    // Fire Twilio Messages.json (Hop 4) and Omnara submitToolCallResult (Hop 5) in parallel
-    // once validation, R2 uploads, and Content API templates have all succeeded.
-    const twilioSend = (async () => {
-      for (let index = 0; index < plans.length; index++) {
-        await twilio.sendPrepared(plans[index]!, target(signal), contentSids[index])
-      }
-    })()
-
-    const omnaraSubmit = sdk.submitToolCallResult({
-      client,
-      path: { ...agentPath, toolCallID },
-      body: resultBody,
-      signal,
-      throwOnError: true,
-    })
-
-    const [twilioOutcome, submitOutcome] = await Promise.allSettled([twilioSend, omnaraSubmit])
-    if (twilioOutcome.status === 'rejected') {
-      signal.throwIfAborted()
-      console.error(
-        `Twilio send failed for ${toolCallID} (${describeError(twilioOutcome.reason)}).`,
-      )
-      if (submitOutcome.status === 'rejected') {
-        // Omnara hasn't accepted a result yet, so report the Twilio error back to the agent.
-        return failed(
-          `Twilio could not send the message (${describeError(twilioOutcome.reason)}).`,
-        )
-      }
-      return { outcome: 'deferred' }
-    }
-
-    if (submitOutcome.status === 'rejected') {
-      const error = submitOutcome.reason
-      if (error instanceof ApiError && error.status === 409 && error.code === 'tool_call_already_completed') {
-        return { outcome: 'deferred' }
-      }
-      if (error instanceof ApiError && [400, 413, 422].includes(error.status)) {
-        console.error(
-          `Result rejected for ${toolCallID}; inspect the payload and submit a corrected or explicit failed result (${describeError(error)}).`,
-        )
-        return { outcome: 'deferred' }
-      }
-      // Transient Omnara failure: hand back to createCustomToolWorker so it surfaces CustomToolDeliveryError (500).
-      return resultBody
-    }
-
-    return { outcome: 'deferred' }
+    await deliveryStore.completeToolCall(toolCallID, result)
+    return result
   }
 
   const worker = createCustomToolWorker({
@@ -379,12 +798,12 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     tools: { send_user_message: sendUserMessage },
   })
 
-  async function* openInteractions(signal?: AbortSignal) {
+  async function* openInteractions(signal?: AbortSignal, omnaraClient: OmnaraClient = client) {
     let cursor: string | undefined
     do {
       signal?.throwIfAborted()
       const { data: page } = await sdk.listAgentInteractions({
-        client,
+        client: omnaraClient,
         path: agentPath,
         query: { state: 'open', cursor },
         signal,
@@ -395,18 +814,39 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     } while (cursor !== undefined)
   }
 
-  async function findOpenInteraction(id: string, signal?: AbortSignal) {
-    for await (const interaction of openInteractions(signal))
+  async function findOpenInteraction(
+    id: string,
+    signal?: AbortSignal,
+    omnaraClient: OmnaraClient = client,
+  ) {
+    for await (const interaction of openInteractions(signal, omnaraClient))
       if (interaction.id === id) return interaction
     return undefined
   }
 
-  async function onInteractionUpdate(update: AgentInteractionUpdate, signal: AbortSignal) {
-    if (update.state !== 'open') return
-    const interaction = await findOpenInteraction(update.id, signal)
-    if (interaction) {
-      await twilio.sendRcsMessage(interactionToTwilioPlan(interaction), target(signal))
+  async function presentInteraction(interaction: AgentInteraction, signal: AbortSignal) {
+    const claim = await deliveryStore.claimInteraction(interaction.id)
+    if (claim !== 'claimed') return false
+    try {
+      const sent = await twilio.sendRcsMessage(interactionToTwilioPlan(interaction), target(signal))
+      await deliveryStore.completeInteraction(interaction.id, sent.sid)
+      return true
+    } catch (error) {
+      if (isPermanentTwilioError(error)) {
+        // Record permanently rejected interactions so cron and retries stop re-sending them.
+        await deliveryStore.completeInteraction(interaction.id)
+      } else {
+        await deliveryStore.releaseInteraction(interaction.id)
+      }
+      throw error
     }
+  }
+
+  async function onInteractionUpdate(update: AgentInteractionUpdate, signal: AbortSignal) {
+    if (update.state !== 'open') return false
+    const interaction = await findOpenInteraction(update.id, signal)
+    if (!interaction) return false
+    return presentInteraction(interaction, signal)
   }
 
   const app = new Hono()
@@ -426,7 +866,7 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     }
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(4_500)])
     if (payload.event !== 'tool_call_update') {
-      await background(() => syncTyping(AbortSignal.timeout(4_500)))
+      await background(c, () => syncTyping(AbortSignal.timeout(4_500)))
       return c.body(null, 204)
     }
     const interaction = payload.data.interaction_update
@@ -434,10 +874,16 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       try {
         await onInteractionUpdate(interaction, signal)
       } catch (error) {
-        console.error(
-          `Presenting interaction ${interaction.id} failed; Omnara will redeliver the webhook (${describeError(error)}).`,
-        )
-        return c.text('interaction failed', 500)
+        if (isPermanentTwilioError(error)) {
+          console.error(
+            `Presenting interaction ${interaction.id} was rejected permanently by Twilio; answer it in the Omnara console (${describeError(error)}).`,
+          )
+        } else {
+          console.error(
+            `Presenting interaction ${interaction.id} failed; Omnara will redeliver the webhook (${describeError(error)}).`,
+          )
+          return c.text('interaction failed', 500)
+        }
       }
     }
     try {
@@ -463,7 +909,7 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     const sentToUser =
       interaction?.state === 'open' ||
       (payload.data.state === 'ready' && payload.data.name === 'send_user_message')
-    if (!sentToUser) await background(() => syncTyping(AbortSignal.timeout(4_500)))
+    if (!sentToUser) await background(c, () => syncTyping(AbortSignal.timeout(4_500)))
     return c.body(null, 204)
   })
 
@@ -549,11 +995,15 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     const tap = parseInteractionButtonID(params.get('ButtonPayload'))
     let tapNote: string | undefined
     if (tap) {
-      const interaction = await findOpenInteraction(tap.interactionID, signal)
-      const question = interaction?.request.questions[tap.question]
+      const interaction = await findOpenInteraction(tap.interactionID, signal, inboundClient)
+      // Keep interaction taps scoped to their target interaction so a late or retried tap never
+      // falls through to steering with cancel_open_interactions: true and cancels a newer prompt.
+      if (!interaction) return false
+      const question = interaction.request.questions[tap.question]
       const option = question?.options[tap.option]
-      if (interaction && option && interaction.request.questions.length === 1) {
-        if (option.allows_text) {
+      if (interaction.request.questions.length === 1) {
+        if (!option) return false
+        if (option.allows_text && interaction.interaction_kind !== 'permission') {
           // The next text message answers it as steering, which cancels the open question.
           const prompt: TwilioSendPlan = {
             kind: 'message',
@@ -563,25 +1013,34 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
           return false
         }
         try {
-          await sdk.resolveAgentInteraction({
-            client,
-            path: { ...agentPath, interactionID: interaction.id },
-            body: { answers: [{ option_indices: [tap.option] }], ...actor() },
-            signal,
-            throwOnError: true,
-          })
+          // @omnara/sdk does not auto-retry POST /resolve, so retry transient errors explicitly
+          // (identical replays return 200 on Omnara, while conflicts return 409).
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              await sdk.resolveAgentInteraction({
+                client: inboundClient,
+                path: { ...agentPath, interactionID: interaction.id },
+                body: { answers: [{ option_indices: [tap.option] }], ...actor() },
+                signal,
+                throwOnError: true,
+              })
+              break
+            } catch (error) {
+              if (attempt === 2 || signal.aborted || !isRetryableOmnaraError(error)) throw error
+              await delay(150 * (attempt + 1), signal)
+            }
+          }
         } catch (error) {
-          // Already resolved, for example by Twilio redelivering the same tap.
-          if (!(error instanceof ApiError && error.status === 409)) throw error
+          // 409 means the interaction was canceled or resolved differently; ignore without steering.
+          if (error instanceof ApiError && error.status === 409) return false
+          throw error
         }
         return true
       }
       const where = question
         ? `question ${tap.question + 1} ("${question.prompt}"), option ${tap.option + 1}${option ? ` ("${option.label}")` : ''}`
         : `question ${tap.question + 1}, option ${tap.option + 1}`
-      tapNote = interaction
-        ? `The user tapped an answer to ${where} of your multi-question prompt "${interaction.request.title}".`
-        : `The user tapped an answer to ${where} of interaction ${tap.interactionID}, which is no longer open.`
+      tapNote = `The user tapped an answer to ${where} of your multi-question prompt "${interaction.request.title}".`
     }
     const { mediaBlocks, notes: mediaNotes } = await extractInboundMedia(params, signal)
     const text = inboundText(params, tapNote, mediaNotes)
@@ -603,12 +1062,16 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       params,
     })
     if (!valid) {
-      console.warn(`Rejected inbound Twilio webhook (${params.get('MessageSid') ?? 'no-sid'}): invalid signature.`)
+      console.warn(
+        `Rejected inbound Twilio webhook (${params.get('MessageSid') ?? 'no-sid'}): invalid signature.`,
+      )
       return c.text('invalid signature', 403)
     }
     const inboundAccountSid = params.get('AccountSid')
     if (inboundAccountSid !== options.twilioAccountSid) {
-      console.warn(`Rejected inbound Twilio webhook (${params.get('MessageSid') ?? 'no-sid'}): invalid AccountSid.`)
+      console.warn(
+        `Rejected inbound Twilio webhook (${params.get('MessageSid') ?? 'no-sid'}): invalid AccountSid.`,
+      )
       return c.text('invalid account', 403)
     }
     const expectedTo = ensureRcsPrefix(options.rcsSenderId).toLowerCase()
@@ -628,13 +1091,26 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     } catch (error) {
       if (error instanceof ApiError && [400, 404, 409, 413, 422].includes(error.status)) {
         console.error(`Omnara rejected the inbound message (${describeError(error)}).`)
+        const notice =
+          error.status === 404
+            ? 'Could not deliver your message: this agent is no longer active.'
+            : error.status === 409
+              ? 'Could not deliver your message right now because the agent queue is unavailable or full. Please try again shortly.'
+              : 'Could not deliver your message to the agent.'
+        await background(c, () => notifyUser(notice, AbortSignal.timeout(4_500)))
         return twiml(c)
       }
       console.error(`Could not deliver the inbound message to Omnara (${describeError(error)}).`)
+      await background(c, () =>
+        notifyUser(
+          'Could not reach your agent right now. Please try sending your message again.',
+          AbortSignal.timeout(4_500),
+        ),
+      )
       return c.text('delivery failed', 500)
     }
     // Only after Omnara accepted the input, so the user never sees "typing" for a lost message.
-    if (accepted) await background(() => sendTyping(AbortSignal.timeout(4_500)))
+    if (accepted) await background(c, () => sendTyping(AbortSignal.timeout(4_500)))
     return twiml(c)
   })
 
@@ -652,8 +1128,8 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
   })
 
   // Scoped to the one agent rather than worker.check(), which scans the whole project.
-  // Only recovers ready custom tool calls; open interactions stay in Omnara and are presented
-  // from interaction_update webhooks so the 1-minute cron never re-texts unanswered questions.
+  // Recovers both ready send_user_message calls and any open interactions that missed webhook
+  // presentation; deliveryStore prevents duplicate sends across retries and cron ticks.
   async function recover(signal?: AbortSignal) {
     let cursor: string | undefined
     do {
@@ -675,6 +1151,16 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       }
       cursor = page.next_cursor ?? undefined
     } while (cursor !== undefined)
+
+    for await (const interaction of openInteractions(signal, client)) {
+      try {
+        await presentInteraction(interaction, signal ?? AbortSignal.timeout(4_500))
+      } catch (error) {
+        console.error(
+          `Recovery failed for interaction ${interaction.id} (${describeError(error)}).`,
+        )
+      }
+    }
   }
 
   return { app, recover }
@@ -748,10 +1234,15 @@ export function inboundText(
 }
 
 type Env = Record<string, string | undefined>
+type WaitUntil = (promise: Promise<unknown>) => void
 
 export function createPersonalAgentAppFromEnv(
   env: Env,
-  extras: { mediaBucket?: R2BucketLike; waitUntil?: WaitUntil } = {},
+  extras: {
+    mediaBucket?: R2BucketLike
+    deliveryStore?: DeliveryStore
+    waitUntil?: WaitUntil
+  } = {},
 ) {
   function required(name: string) {
     const value = env[name]
@@ -795,12 +1286,11 @@ export function createPersonalAgentAppFromEnv(
     userPhone,
     mediaBucket: extras.mediaBucket,
     mediaPublicBaseURL,
+    deliveryStore: extras.deliveryStore,
     publicBaseURL: env.PUBLIC_BASE_URL || undefined,
     waitUntil: extras.waitUntil,
   })
 }
-
-type WaitUntil = (promise: Promise<unknown>) => void
 
 function readEnv(bindings: unknown): Env {
   const env: Env = {}
@@ -818,24 +1308,75 @@ function readMediaBucket(bindings: unknown): R2BucketLike | undefined {
   return typeof bucket?.put === 'function' ? (bucket as R2BucketLike) : undefined
 }
 
-// Stateless Cloudflare Worker entrypoint: construct from bindings on each request / cron tick.
+function readDeliveryState(bindings: unknown): DurableObjectNamespaceLike | undefined {
+  const ns = (bindings as { DELIVERY_STATE?: Partial<DurableObjectNamespaceLike> } | undefined)
+    ?.DELIVERY_STATE
+  return typeof ns?.idFromName === 'function' && typeof ns?.get === 'function'
+    ? (ns as DurableObjectNamespaceLike)
+    : undefined
+}
+
+type Runtime = ReturnType<typeof createPersonalAgentApp> & {
+  key: string
+  mediaBucket?: R2BucketLike
+  deliveryState?: DurableObjectNamespaceLike
+  recovering?: Promise<void>
+}
+
+let runtime: Runtime | undefined
+
+function runtimeFor(bindings: unknown): Runtime {
+  const env = readEnv(bindings)
+  const mediaBucket = readMediaBucket(bindings)
+  const deliveryState = readDeliveryState(bindings)
+  const key = JSON.stringify([
+    env.OMNARA_API_KEY,
+    env.OMNARA_ORG_ID,
+    env.OMNARA_PROJECT_ID,
+    env.OMNARA_AGENT_ID,
+    env.OMNARA_API_URL,
+    env.OMNARA_WEBHOOK_SIGNING_SECRET,
+    env.TWILIO_ACCOUNT_SID,
+    env.TWILIO_AUTH_TOKEN,
+    env.TWILIO_RCS_SENDER_ID,
+    env.USER_PHONE_NUMBER,
+    env.MEDIA_PUBLIC_BASE_URL,
+    env.PUBLIC_BASE_URL,
+  ])
+  if (
+    runtime?.key !== key ||
+    runtime.mediaBucket !== mediaBucket ||
+    runtime.deliveryState !== deliveryState
+  ) {
+    const agentID = env.OMNARA_AGENT_ID
+    const deliveryStore =
+      deliveryState && agentID
+        ? createDurableObjectDeliveryStore(deliveryState, agentID)
+        : undefined
+    runtime = {
+      ...createPersonalAgentAppFromEnv(env, { mediaBucket, deliveryStore }),
+      key,
+      mediaBucket,
+      deliveryState,
+    }
+  }
+  return runtime
+}
+
 export default {
   fetch(request: Request, bindings: unknown, ctx?: { waitUntil?: WaitUntil }) {
-    const waitUntil =
-      typeof ctx?.waitUntil === 'function' ? (p: Promise<unknown>) => ctx.waitUntil!(p) : undefined
-    return createPersonalAgentAppFromEnv(readEnv(bindings), {
-      mediaBucket: readMediaBucket(bindings),
-      waitUntil,
-    }).app.fetch(request)
+    return runtimeFor(bindings).app.fetch(request, bindings as Record<string, unknown>, ctx as never)
   },
   // Cloudflare Cron Triggers (wrangler.jsonc) call this once a minute.
   scheduled(_controller: unknown, bindings: unknown, ctx: { waitUntil: WaitUntil }) {
-    ctx.waitUntil(
-      createPersonalAgentAppFromEnv(readEnv(bindings), {
-        mediaBucket: readMediaBucket(bindings),
+    const current = runtimeFor(bindings)
+    if (current.recovering) return
+    current.recovering = current
+      .recover()
+      .catch((error: unknown) => console.error(`Recovery check failed (${describeError(error)}).`))
+      .finally(() => {
+        current.recovering = undefined
       })
-        .recover()
-        .catch((error: unknown) => console.error(`Recovery check failed (${describeError(error)}).`)),
-    )
+    ctx.waitUntil(current.recovering)
   },
 }

@@ -10,8 +10,6 @@ instruction: |
   - Keep card titles/bodies short so iOS doesn't truncate them, and put links in `url` buttons rather than card descriptions (links inside card descriptions aren't clickable on iOS).
   - For reminders or recurring tasks, call `get_current_time` first before computing relative times.
   - Save lasting preferences, contacts, routines, and ongoing context under `/memory/personal/` (and check it when relevant).
-  - You can inspect and edit your own Omnara setup via the `omnara` MCP server (deferred — load with `tool_search` or call via `omnarad call`). Discover your own `orgID`, `projectID`, `agentID`, and granted models with `orgs_list`, `projects_list`, `agents_list`, and `grant_models_list`; always read `configs_get` first and preserve `send_user_message` and `mcp.omnara`.
-  - Use your `opus` subagent (`anthropic/claude-opus-5.5`) when you need deeper reasoning, complex coding, or a second opinion on a tough question.
   - Use your sandbox (`/workspace`) for code, scripts, and files; upload anything you want to send via `storage_upload` to `/artifacts` and pass `/artifacts/art_...` as `media_url`.
 model:
   # Change this to any model granted to your project.
@@ -26,21 +24,6 @@ memory_stores:
     access: read_write
 code_mode:
   enabled: true
-subagents:
-  opus:
-    type: self
-    description: >-
-      Deep reasoning, complex coding, architecture, and hard analysis powered by Claude Opus 5.5.
-      Spawn this subagent when you need stronger intelligence or a second opinion on a tough problem.
-    model:
-      provider_config: omnara-openrouter
-      name: anthropic/claude-opus-5.5
-    max_instances: 3
-    archive_after_idle_minutes: 30
-    instruction:
-      append: >-
-        You are a subagent invoked by the user's personal assistant. Do NOT call send_user_message
-        directly — return your answer clearly and concisely to the parent agent.
 tools:
   get_current_time: {}
   create_scheduled_message: {}
@@ -256,23 +239,3 @@ tools:
                                 type: string
                               phone:
                                 type: string
-
-# Omnara MCP server scoped to this project via a project-owned Org API key secret
-# (org role "member", project role "developer" only on this project). Replace
-# {{OMNARA_API_KEY_SECRET_ID}} with that secret's sec_... ID before creating the config.
-mcp:
-  omnara:
-    url: https://app.omnara.com/mcp
-    auth:
-      type: bearer
-      secret_id: "{{OMNARA_API_KEY_SECRET_ID}}"
-    deferred: true
-    permission:
-      mode: always_allow
-    tools:
-      agents_update:
-        permission:
-          mode: always_ask
-      profiles_update:
-        permission:
-          mode: always_ask

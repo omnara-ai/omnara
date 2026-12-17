@@ -29,11 +29,11 @@ The receiver serves exactly one agent (`OMNARA_AGENT_ID`). Webhooks for other ag
 
 Actions map to Twilio Content API buttons: `quick_reply` (title ≤ 20 characters), `url` (opens in Safari, `webview_size: NONE`), `phone_number` (E.164), `view_location`, `request_location`, and `calendar_event` (RFC 3339 times). Titles for every action except `quick_reply` can be up to 25 characters. A message can carry up to 11 actions as chips, with up to 4 buttons embedded in a card. Links in card descriptions aren't clickable on iOS, so the instruction tells the agent to put them in `url` buttons.
 
-**Questions** are sent as a `twilio/card` with one `QUICK_REPLY` per option (up to 11). Each button's payload is `omnara:int:<interactionID>:q<question>:o<option>`. Labels over 20 characters are shortened on the button and listed in full in the card body. The body also shows context, such as the command a permission prompt guards. A tap on a single-question prompt resolves the interaction. A tap on an option that `allows_text` (such as "Other") asks you to reply with text instead. Multi-question taps, and taps on prompts that are no longer open, become steering input, so no tap is lost.
+**Questions and permissions** are sent as a `twilio/card` with one `QUICK_REPLY` per option (up to 11). Each button's payload is `omnara:int:<interactionID>:q<question>:o<option>` (model-authored `send_user_message` buttons cannot use the reserved `omnara:` prefix). Labels over 20 characters are shortened on the button and listed in full in the card body. The body also shows context, such as the command a permission prompt guards. If a permission prompt's details exceed RCS's 1,600-character limit, the **Allow** button is omitted and the card directs you to inspect and approve the full request in the Omnara console. A tap on a single-question prompt or permission button (**Allow** or **Deny**) resolves the interaction immediately. A tap on a non-permission question option that `allows_text` (such as "Other") asks you to reply with text instead. Taps on open multi-question prompts become steering input; late or retried taps on prompts that are no longer open are ignored so they never cancel a newer prompt.
 
-**Everything else you send** becomes `steering` input with `cancel_open_interactions: true`, so a free-text reply replaces any open prompt. This matches Omnara's Slack and Discord integrations. Each input uses `Idempotency-Key: twilio:<MessageSid>`, so a Twilio retry is never delivered twice. Photos, audio, PDFs, and documents you text are downloaded from Twilio (authenticating only to `*.twilio.com` and following redirects without leaking credentials) and attached inline as Omnara `media` content blocks (up to 10 MiB per file / 24 MiB combined). Unsupported media types, button payloads, and shared locations are added as bracketed notes.
+**Everything else you send** becomes `steering` input with `cancel_open_interactions: true`, so a free-text reply replaces any open prompt. This matches Omnara's Slack and Discord integrations. Each input uses `Idempotency-Key: twilio:<MessageSid>`, so a Twilio retry is never delivered twice. If Omnara rejects an inbound message (for example, an archived agent or full backlog) or retries are exhausted, the receiver sends you a brief RCS notice instead of silently dropping it. Photos, audio, PDFs, and documents you text are streamed from Twilio with a strict byte cap (authenticating only to `*.twilio.com` and following redirects without leaking credentials) and attached inline as Omnara `media` content blocks (up to 10 MiB per file / 24 MiB combined). Unsupported media types, button payloads, and shared locations are added as bracketed notes.
 
-**Outbound sandbox media via R2**: `media_url` on `media`, `card`, and `carousel` messages accepts either a public `https://` URL or an Omnara artifact path (`/artifacts/art_...`, created via `storage_upload`). When `MEDIA_BUCKET` (Cloudflare R2) and `MEDIA_PUBLIC_BASE_URL` are configured, the worker fetches the artifact from Omnara, uploads it to R2 with its content type and extension, and passes the public R2 HTTPS URL to Twilio.
+**Outbound sandbox media via R2**: `media_url` on `media`, `card`, and `carousel` messages accepts either a public `https://` URL or an Omnara artifact path (`/artifacts/art_...`, created via `storage_upload`). When `MEDIA_BUCKET` (Cloudflare R2) and `MEDIA_PUBLIC_BASE_URL` are configured, the worker fetches and validates artifact metadata first (deduplicating repeated artifact IDs and capping unique artifacts per call), streams each artifact directly into R2 with its content type and extension, and passes the public R2 HTTPS URL to Twilio.
 
 ## Deploy
 
@@ -109,19 +109,56 @@ The Omnara webhook follows the same rules as [custom-tool-webhook](../custom-too
 
 - **Success (`204`)**: The message was sent and the result submitted, or the question was presented.
 - **Transient failure (`500`)**: Omnara redelivers with backoff for up to 10 minutes.
-- **Permanent rejection (`400`, `413`, `422`)**: Logged and acknowledged with `204`.
+- **Permanent rejection (`400`, `413`, `422` from Omnara, or permanent `4xx` from Twilio when presenting an interaction)**: Logged and acknowledged with `204` so Omnara does not retry indefinitely.
 
-When Twilio itself rejects a send, the agent gets a failed tool result that explains why, so it can adjust or retry.
+`send_user_message` awaits every Twilio send in order before submitting the observed result (including accepted message SIDs, or partial-delivery details if a later message in a batch fails). When Twilio rejects a send, the agent gets a failed tool result that explains what was or wasn't delivered so it can adjust or retry.
 
-A [recovery pass](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) picks up any `send_user_message` calls still `ready` for this agent after redelivery stops. It runs at startup and every minute locally, and every minute from the Cloudflare Cron Trigger in [wrangler.jsonc](wrangler.jsonc). The worker itself is completely stateless — Omnara's API is the source of truth for tool-call state, open interactions, and agent activity.
+Delivery state is tracked per agent in the `DeliveryState` SQLite Durable Object configured in [wrangler.jsonc](wrangler.jsonc) (and in memory when running locally via [server.ts](server.ts)). It records accepted Twilio SIDs, the computed tool result, and presented interaction IDs with an in-flight lease:
+
+- If Twilio accepts a send and `submitToolCallResult` fails transiently, webhook redelivery or cron recovery resubmits the saved result without texting you twice.
+- Overlapping webhook and cron recovery runs share the per-agent lease so they do not duplicate outbound messages or interaction cards.
+- A [recovery pass](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) runs at startup and every minute locally, and every minute from the Cloudflare Cron Trigger in [wrangler.jsonc](wrangler.jsonc), picking up both `ready` `send_user_message` calls and any open interactions that missed webhook presentation.
 
 Each rich message creates a Twilio Content template, because the content is dynamic. Prune old `omnara_personal_agent_*` templates in the Twilio Console if you send a lot of them.
 
-## Self-configuration via Omnara MCP
+## Optional: self-configuration via Omnara MCP
 
-[agent.yaml](agent.yaml) connects the agent to Omnara's MCP server (`https://app.omnara.com/mcp`) so it can inspect or update its own instructions, tools, or model mid-conversation, scoped strictly to its own project:
+By default, [agent.yaml](agent.yaml) does not grant Omnara admin tools. If you want your assistant to inspect or propose edits to its own config mid-conversation, add an allowlisted `mcp.omnara` block with `default_enabled: false` so admin tools like `agents_interactions_resolve`, `agents_launch`, `configs_create`, and destructive delete tools stay disabled:
 
 1. Keep this agent in its own dedicated Omnara project.
 2. In **All projects → Access → API Tokens**, create an **Org API key** (`omnara_org_v1_...`) with org role **`member`** and project role **`developer`** on **only** that project (`developer` grants `Manage project` without `Manage access`).
 3. Save the token as a project-owned secret (`sec_...`) — pass it only to `mcp.omnara.auth.secret_id`, never into `machine_sources[].secret_env_overlay`.
-4. Replace `{{OMNARA_API_KEY_SECRET_ID}}` in [agent.yaml](agent.yaml) with that `sec_...` ID. Because `agents_update` and `profiles_update` use `permission.mode: always_ask`, self-edits appear on your iPhone as **Allow / Deny** RCS buttons before taking effect.
+4. Add this snippet to [agent.yaml](agent.yaml), replacing `{{OMNARA_MCP_URL}}` (for example `https://app.omnara.com/mcp` on Omnara Cloud, or your self-hosted MCP URL) and `{{OMNARA_API_KEY_SECRET_ID}}`:
+
+```yaml
+mcp:
+  omnara:
+    url: "{{OMNARA_MCP_URL}}"
+    auth:
+      type: bearer
+      secret_id: "{{OMNARA_API_KEY_SECRET_ID}}"
+    deferred: true
+    default_enabled: false
+    permission:
+      mode: always_allow
+    tools:
+      orgs_list: { enabled: true }
+      projects_list: { enabled: true }
+      agents_list: { enabled: true }
+      agents_get: { enabled: true }
+      configs_get: { enabled: true }
+      profiles_list: { enabled: true }
+      profiles_get: { enabled: true }
+      grant_models_list: { enabled: true }
+      tools_catalog: { enabled: true }
+      agents_update:
+        enabled: true
+        permission:
+          mode: always_ask
+      profiles_update:
+        enabled: true
+        permission:
+          mode: always_ask
+```
+
+Because `agents_update` and `profiles_update` use `permission.mode: always_ask`, self-edits require approval before taking effect (large config diffs over 1,600 characters omit the phone **Allow** button and direct you to approve in the Omnara console).

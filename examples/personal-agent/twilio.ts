@@ -231,6 +231,7 @@ export function createTwilioClient(options: TwilioClientOptions) {
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location')
         if (!location) break
+        await response.body?.cancel().catch(() => {})
         current = new URL(location, current)
         if (current.protocol !== 'https:') throw new Error('media redirect must use https')
         continue
@@ -239,15 +240,44 @@ export function createTwilioClient(options: TwilioClientOptions) {
     }
     if (!response) throw new Error('no response fetching Twilio media')
     if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
       throw new TwilioError(response.status, `Twilio media HTTP ${response.status}`)
     }
     const declaredLength = Number(response.headers.get('content-length'))
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel().catch(() => {})
       throw new Error(`media exceeds ${maxBytes} bytes`)
     }
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.byteLength > maxBytes) {
-      throw new Error(`media exceeds ${maxBytes} bytes`)
+    let bytes: Uint8Array
+    if (response.body) {
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let total = 0
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          total += value.byteLength
+          if (total > maxBytes) {
+            throw new Error(`media exceeds ${maxBytes} bytes`)
+          }
+          chunks.push(value)
+        }
+      } catch (error) {
+        await reader.cancel().catch(() => {})
+        throw error
+      }
+      bytes = new Uint8Array(total)
+      let offset = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+    } else {
+      bytes = new Uint8Array(await response.arrayBuffer())
+      if (bytes.byteLength > maxBytes) {
+        throw new Error(`media exceeds ${maxBytes} bytes`)
+      }
     }
     const contentType =
       response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''

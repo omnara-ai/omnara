@@ -4,7 +4,14 @@ import { test } from 'node:test'
 
 import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 
-import entrypoint, { createPersonalAgentApp, type R2BucketLike } from './app.js'
+import entrypoint, {
+  createDurableObjectDeliveryStore,
+  createPersonalAgentApp,
+  DeliveryState,
+  type DeliveryStore,
+  type DurableObjectNamespaceLike,
+  type R2BucketLike,
+} from './app.js'
 import { parseInteractionButtonID, validateSendUserMessage } from './rcs.js'
 import {
   createTwilioClient,
@@ -79,6 +86,8 @@ function setup(
     rcsSenderId?: string
     mediaBucket?: R2BucketLike
     mediaPublicBaseURL?: string
+    deliveryStore?: DeliveryStore
+    inboundMaxRetries?: number
     input?: unknown
     readyCalls?: unknown[]
     interactions?: AgentInteraction[]
@@ -184,6 +193,11 @@ function setup(
 
   const { app, recover } = createPersonalAgentApp({
     client: createOmnaraClient({ baseUrl: 'https://api.example.com/v1', fetch, maxRetries: 0 }),
+    inboundClient: createOmnaraClient({
+      baseUrl: 'https://api.example.com/v1',
+      fetch,
+      maxRetries: config.inboundMaxRetries ?? 0,
+    }),
     orgID,
     projectID,
     agentID,
@@ -195,6 +209,7 @@ function setup(
     rcsSenderId: config.rcsSenderId ?? 'rcs:my_agent',
     mediaBucket: config.mediaBucket,
     mediaPublicBaseURL: config.mediaPublicBaseURL,
+    deliveryStore: config.deliveryStore,
     userPhone,
   })
 
@@ -337,7 +352,10 @@ test('sends multiple messages sequentially in one send_user_message call and val
     ],
   })
   assert.equal(result.outcome, 'succeeded')
-  assert.equal(result.content_blocks[0].text, "Sent 3 messages in order to the user's phone.")
+  assert.equal(
+    result.content_blocks[0].text,
+    "Sent 3 messages in order to the user's phone (SM2, SM3, SM4).",
+  )
   assert.equal(content().length, 1)
   assert.deepEqual(
     messages().map((m) => m.form?.get('Body') ?? m.form?.get('ContentSid')),
@@ -374,62 +392,44 @@ test('sends plain text through the Messages API directly over RCS', async () => 
     Body: 'Hello from your assistant',
   })
   assert.equal(result.outcome, 'succeeded')
-  assert.equal(result.content_blocks[0].text, "Sent a text message to the user's phone.")
+  assert.equal(result.content_blocks[0].text, "Sent a text message to the user's phone (SM1).")
 })
 
-test('fires Twilio Messages.json and Omnara submitToolCallResult concurrently', async () => {
-  const input = { kind: 'text', text: 'Parallel hops 4 & 5' }
-  let releaseTwilio!: () => void
-  let releaseOmnara!: () => void
-  let twilioStarted = false
-  let omnaraStarted = false
-  let bothInFlight = false
-  const checkBoth = () => {
-    if (twilioStarted && omnaraStarted) {
-      bothInFlight = true
-      releaseTwilio()
-      releaseOmnara()
-    }
+test('awaits Twilio sends before submitting results and reports partial failures accurately', async (context) => {
+  context.mock.method(console, 'error', () => {})
+  const input = {
+    messages: [
+      { kind: 'text', text: 'First bubble' },
+      { kind: 'text', text: 'Second bubble' },
+      { kind: 'text', text: 'Third bubble' },
+    ],
   }
+  let sendCount = 0
   const harness = setup({
     input,
     override: (request) => {
       if (request.path.endsWith('/Messages.json')) {
-        twilioStarted = true
-        return new Promise<Response>((resolve) => {
-          releaseTwilio = () => resolve(Response.json({ sid: 'SM_PAR' }, { status: 201 }))
-          checkBoth()
-        })
-      }
-      if (request.path.endsWith('/result')) {
-        omnaraStarted = true
-        return new Promise<Response>((resolve) => {
-          releaseOmnara = () =>
-            resolve(
-              Response.json(
-                {
-                  tool_call: { ...readyCall(input), state: 'completed', outcome: 'succeeded' },
-                  tool_result: {
-                    ...request.json,
-                    event_id: 'evt_5n6a2bfgik7mv4qtrwz3jehcyd',
-                    agent_id: agentID,
-                    tool_call_id: toolCallID,
-                    created_at: now,
-                  },
-                },
-                { status: 201 },
-              ),
-            )
-          checkBoth()
-        })
+        sendCount++
+        if (sendCount === 2) {
+          return Response.json({ message: 'Queue overflow', code: 30001 }, { status: 429 })
+        }
       }
       return undefined
     },
   })
   assert.equal((await harness.webhook(toolCallUpdate(input))).status, 204)
-  assert.equal(bothInFlight, true)
+  assert.equal(harness.messages().length, 2)
   assert.equal(harness.results().length, 1)
-  assert.equal(harness.messages().length, 1)
+  const [result] = harness.results()
+  assert.equal(result?.json.outcome, 'failed')
+  assert.match(
+    result?.json.content_blocks[0].text,
+    /Sent 1 of 3 messages \(SM1\) before Twilio failed on message 2 \(Twilio HTTP 429: Queue overflow\)/,
+  )
+  // Result submission must happen strictly after Twilio sends finish.
+  const lastTwilioIndex = harness.requests.findLastIndex((r) => r.path.endsWith('/Messages.json'))
+  const resultIndex = harness.requests.findIndex((r) => r.path.endsWith('/result'))
+  assert.ok(resultIndex > lastTwilioIndex)
 })
 
 test('sends text with suggestion chips as a twilio/card', async () => {
@@ -752,7 +752,7 @@ test('returns RCS validation errors to the agent without calling Twilio', async 
   )
 })
 
-test('returns 500 when result submission fails transiently so Omnara redelivers', async (context) => {
+test('returns 500 when result submission fails transiently and resubmits without duplicating Twilio sends', async (context) => {
   context.mock.method(console, 'error', () => {})
   const input = { kind: 'text', text: 'Retry me' }
   let failSubmissions = true
@@ -766,8 +766,10 @@ test('returns 500 when result submission fails transiently so Omnara redelivers'
     },
   })
   assert.equal((await harness.webhook(toolCallUpdate(input))).status, 500)
+  assert.equal(harness.messages().length, 1)
   failSubmissions = false
   assert.equal((await harness.webhook(toolCallUpdate(input))).status, 204)
+  assert.equal(harness.messages().length, 1)
   assert.equal(harness.results().at(-1)?.json.outcome, 'succeeded')
 })
 
@@ -1033,12 +1035,16 @@ test('publishes outbound /artifacts/art_... media to R2 and sends the public HTT
   const uploads: { key: string; bytes: Uint8Array; contentType?: string }[] = []
   const mediaBucket: R2BucketLike = {
     async put(key, value, options) {
-      const bytes =
-        value instanceof Uint8Array
-          ? value
-          : value instanceof ArrayBuffer
-            ? new Uint8Array(value)
-            : new TextEncoder().encode(value)
+      let bytes: Uint8Array
+      if (value instanceof ReadableStream) {
+        bytes = new Uint8Array(await new Response(value).arrayBuffer())
+      } else if (value instanceof Uint8Array) {
+        bytes = value
+      } else if (value instanceof ArrayBuffer) {
+        bytes = new Uint8Array(value)
+      } else {
+        bytes = new TextEncoder().encode(value)
+      }
       uploads.push({ key, bytes, contentType: options?.httpMetadata?.contentType })
     },
   }
@@ -1094,7 +1100,7 @@ test('publishes outbound /artifacts/art_... media to R2 and sends the public HTT
   )
 })
 
-test('returns 500 without a typing indicator when Omnara does not accept the input', async (context) => {
+test('returns 500 with a failure notice and no typing indicator when Omnara does not accept the input', async (context) => {
   context.mock.method(console, 'error', () => {})
   const harness = setup({
     override: (request) =>
@@ -1103,10 +1109,12 @@ test('returns 500 without a typing indicator when Omnara does not accept the inp
         : undefined,
   })
   assert.equal((await harness.inbound(inboundMessage())).status, 500)
-  assert.equal(harness.twilio().length, 0)
+  assert.ok(!harness.requests.some((request) => request.path.endsWith('/Typing.json')))
+  assert.equal(harness.messages().length, 1)
+  assert.match(harness.messages()[0]?.form?.get('Body') ?? '', /Could not reach your agent/)
 })
 
-test('a question button tap resolves the interaction, idempotently', async () => {
+test('a question button tap resolves the interaction, and 409 conflicts do not steer or type', async () => {
   const tap = inboundMessage({
     Body: 'Sushi',
     ButtonText: 'Sushi',
@@ -1132,10 +1140,11 @@ test('a question button tap resolves the interaction, idempotently', async () =>
         : undefined,
   })
   assert.equal((await conflict.inbound(tap)).status, 200)
-  assert.ok(conflict.requests.at(-1)?.path.endsWith('/Typing.json'))
+  assert.ok(!conflict.requests.some((request) => request.path.endsWith('/inputs')))
+  assert.ok(!conflict.requests.some((request) => request.path.endsWith('/Typing.json')))
 })
 
-test('an "Other" tap asks for text, and closed or multi-question taps fall back to steering', async () => {
+test('an "Other" tap asks for text, multi-question taps steer, and closed taps are ignored without canceling newer prompts', async () => {
   const other = setup({
     interactions: [
       interaction({
@@ -1161,13 +1170,50 @@ test('an "Other" tap asks for text, and closed or multi-question taps fall back 
   )
   assert.equal(other.messages()[0]?.form?.get('Body'), 'Reply with your answer for "Other".')
 
-  const closed = setup({ interactions: [] })
-  await closed.inbound(
-    inboundMessage({ Body: 'Sushi', ButtonPayload: `omnara:int:${interactionID}:q0:o1` }),
+  // Stateful replay: resolve interaction A, open interaction B, then replay A's tap.
+  const interactionB = 'int_7777777777777777777777777b'
+  let openList: AgentInteraction[] = [interaction()]
+  const stateful = setup({
+    override: (request) => {
+      if (request.path === `${agentPath}/interactions` && request.method === 'GET') {
+        return Response.json({ data: openList, next_cursor: null })
+      }
+      if (request.path === `${agentPath}/interactions/${interactionID}/resolve`) {
+        openList = [
+          interaction({
+            id: interactionB,
+            request: {
+              title: 'Next prompt',
+              questions: [{ prompt: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+            },
+          }),
+        ]
+        return Response.json({
+          ...interaction(),
+          state: 'resolved',
+          resolution: request.json,
+          resolved_at: now,
+        })
+      }
+      return undefined
+    },
+  })
+  const tapA = inboundMessage({
+    MessageSid: 'SM_TAP_A',
+    Body: 'Sushi',
+    ButtonPayload: `omnara:int:${interactionID}:q0:o1`,
+  })
+  assert.equal((await stateful.inbound(tapA)).status, 200)
+  assert.equal(
+    stateful.requests.filter((request) => request.path.endsWith('/resolve')).length,
+    1,
   )
-  const input = closed.requests.find((request) => request.path.endsWith('/inputs'))
-  assert.match(input?.json.content_blocks[0].text, /which is no longer open/)
-  assert.equal(input?.json.cancel_open_interactions, true)
+  // Replaying A's tap while B is open must NOT submit steering with cancel_open_interactions.
+  assert.equal((await stateful.inbound(tapA)).status, 200)
+  assert.equal(
+    stateful.requests.filter((request) => request.path.endsWith('/inputs')).length,
+    0,
+  )
 
   const multi = setup({
     interactions: [
@@ -1191,7 +1237,7 @@ test('an "Other" tap asks for text, and closed or multi-question taps fall back 
   )
 })
 
-test('recovery handles ready send_user_message calls for this agent only without re-sending interactions', async () => {
+test('recovery handles ready send_user_message calls and missed open interactions without duplicating sends', async () => {
   const input = { kind: 'text', text: 'Recovered' }
   const harness = setup({ input, readyCalls: [readyCall(input)], interactions: [interaction()] })
   await harness.recover()
@@ -1202,8 +1248,14 @@ test('recovery handles ready send_user_message calls for this agent only without
   assert.ok(listed.every((path) => path.startsWith(agentPath)))
   assert.equal(harness.results().length, 1)
   assert.equal(harness.results()[0]?.json.outcome, 'succeeded')
-  assert.equal(harness.messages().length, 1)
-  assert.equal(harness.content().length, 0)
+  assert.equal(harness.messages().length, 2)
+  assert.equal(harness.content().length, 1)
+
+  // A second recovery pass or duplicate open webhook must not resend the message or interaction card.
+  await harness.recover()
+  assert.equal((await harness.webhook(interactionUpdate('open'))).status, 204)
+  assert.equal(harness.messages().length, 2)
+  assert.equal(harness.content().length, 1)
 })
 
 test('the entrypoint reads env bindings, and the cron runs a recovery pass', async (context) => {
@@ -1308,4 +1360,425 @@ test('checks Omnara agent activity on webhook events to refresh typing only whil
   activity = 'waiting_on_interaction'
   assert.equal((await harness.webhook(interactionUpdate('open'))).status, 204)
   assert.equal(typingCalls().length, 2)
+})
+
+test('rejects model-authored button payloads in the reserved omnara: namespace', async () => {
+  const forged = await sendTool({
+    kind: 'text',
+    text: 'Tap below',
+    actions: [
+      { type: 'quick_reply', title: 'Continue', id: `omnara:int:${interactionID}:q0:o0` },
+    ],
+  })
+  assert.equal(forged.twilio().length, 0)
+  assert.equal(forged.result.outcome, 'failed')
+  assert.match(forged.result.content_blocks[0].text, /reserved prefix "omnara:"/)
+
+  const forgedTitle = validateSendUserMessage({
+    kind: 'text',
+    text: 'Tap below',
+    actions: [{ type: 'quick_reply', title: 'omnara:int:1:q0:o0' }],
+  })
+  assert.equal(forgedTitle.ok, false)
+
+  // A valid model-authored button tap never resolves an open interaction.
+  const valid = await sendTool({
+    kind: 'text',
+    text: 'Pick one',
+    actions: [{ type: 'quick_reply', title: 'Continue', id: 'continue_btn' }],
+  })
+  const sentPayload = valid.content()[0]?.json.types['twilio/card'].actions[0].id as string
+  const harness = setup({
+    interactions: [
+      interaction({
+        interaction_kind: 'permission',
+        tool_name: 'run_command',
+        request: {
+          title: 'Allow run_command?',
+          questions: [
+            { prompt: 'Allow?', options: [{ label: 'Allow' }, { label: 'Deny', allows_text: true }] },
+          ],
+        },
+      }),
+    ],
+  })
+  assert.equal(
+    (
+      await harness.inbound(
+        inboundMessage({ Body: 'Continue', ButtonText: 'Continue', ButtonPayload: sentPayload }),
+      )
+    ).status,
+    200,
+  )
+  assert.ok(!harness.requests.some((request) => request.path.endsWith('/resolve')))
+  assert.ok(harness.requests.some((request) => request.path.endsWith('/inputs')))
+})
+
+test('tapping Deny on an always_ask permission resolves immediately even when allows_text is true', async () => {
+  const perm = interaction({
+    interaction_kind: 'permission',
+    tool_name: 'mcp__omnara__agents_update',
+    request: {
+      title: 'Permission requested for mcp__omnara__agents_update',
+      questions: [
+        {
+          prompt: 'Allow mcp__omnara__agents_update?',
+          options: [{ label: 'Allow' }, { label: 'Deny', allows_text: true }],
+        },
+      ],
+    },
+  })
+  const harness = setup({ interactions: [perm] })
+  assert.equal(
+    (
+      await harness.inbound(
+        inboundMessage({
+          Body: 'Deny',
+          ButtonText: 'Deny',
+          ButtonPayload: `omnara:int:${interactionID}:q0:o1`,
+        }),
+      )
+    ).status,
+    200,
+  )
+  const resolveCalls = harness.requests.filter((request) => request.path.endsWith('/resolve'))
+  assert.equal(resolveCalls.length, 1)
+  assert.deepEqual(resolveCalls[0]?.json.answers, [{ option_indices: [1] }])
+  assert.equal(harness.messages().length, 0)
+  assert.ok(harness.requests.at(-1)?.path.endsWith('/Typing.json'))
+})
+
+test('omits the Allow button when a permission prompt exceeds 1,600 characters', async () => {
+  const harness = setup({
+    interactions: [
+      interaction({
+        interaction_kind: 'permission',
+        tool_name: 'mcp__omnara__agents_update',
+        request: {
+          title: 'Permission requested for mcp__omnara__agents_update',
+          context: [{ label: 'Config YAML', value: 'x'.repeat(2_000) }],
+          questions: [
+            {
+              prompt: 'Allow mcp__omnara__agents_update?',
+              options: [{ label: 'Allow' }, { label: 'Deny', allows_text: true }],
+            },
+          ],
+        },
+      }),
+    ],
+  })
+  assert.equal((await harness.webhook(interactionUpdate('open'))).status, 204)
+  const card = harness.content()[0]?.json.types['twilio/card']
+  assert.ok(Array.from(card.body).length <= 1600)
+  assert.match(card.body, /Inspect and approve this request in the Omnara console/)
+  assert.deepEqual(
+    card.actions.map((action: { title: string }) => action.title),
+    ['Deny'],
+  )
+})
+
+test('acknowledges permanent Twilio 4xx interaction failures with 204 and retries transient 5xx once', async (context) => {
+  context.mock.method(console, 'error', () => {})
+  const permanent = setup({
+    interactions: [interaction()],
+    override: (request) =>
+      request.path.endsWith('/Messages.json')
+        ? Response.json({ message: 'Invalid recipient', code: 21211 }, { status: 400 })
+        : undefined,
+  })
+  assert.equal((await permanent.webhook(interactionUpdate('open'))).status, 204)
+  assert.equal(permanent.messages().length, 1)
+  // Recovery must not keep hammering Twilio for a permanently rejected interaction.
+  await permanent.recover()
+  assert.equal(permanent.messages().length, 1)
+
+  let failOnce = true
+  const transient = setup({
+    interactions: [interaction()],
+    override: (request) => {
+      if (request.path.endsWith('/Messages.json') && failOnce) {
+        failOnce = false
+        return Response.json({ message: 'Temporary error' }, { status: 503 })
+      }
+      return undefined
+    },
+  })
+  assert.equal((await transient.webhook(interactionUpdate('open'))).status, 500)
+  assert.equal((await transient.webhook(interactionUpdate('open'))).status, 204)
+  // Subsequent duplicate delivery must not send a second card.
+  assert.equal((await transient.webhook(interactionUpdate('open'))).status, 204)
+  assert.equal(transient.messages().length, 2)
+})
+
+test('DeliveryState Durable Object shares delivery state across isolates to prevent duplicate sends', async (context) => {
+  context.mock.method(console, 'error', () => {})
+  const backing = new Map<string, unknown>()
+  const state = new DeliveryState({
+    storage: {
+      async get<T>(key: string) {
+        return backing.get(key) as T | undefined
+      },
+      async put(key: string, value: unknown) {
+        backing.set(key, value)
+      },
+      async delete(key: string) {
+        return backing.delete(key)
+      },
+    },
+  })
+  const namespace: DurableObjectNamespaceLike = {
+    idFromName: (name) => name,
+    get: () => ({
+      fetch: (input, init) => state.fetch(new Request(input, init)),
+    }),
+  }
+
+  const input = { kind: 'text', text: 'Send exactly once across isolates' }
+  let failResult = true
+  const isolateA = setup({
+    input,
+    deliveryStore: createDurableObjectDeliveryStore(namespace, agentID),
+    override: (request) =>
+      request.path.endsWith('/result') && failResult
+        ? Response.json({ code: 'service_unavailable', error: 'try again' }, { status: 503 })
+        : undefined,
+  })
+  assert.equal((await isolateA.webhook(toolCallUpdate(input))).status, 500)
+  assert.equal(isolateA.messages().length, 1)
+
+  failResult = false
+  const isolateB = setup({
+    input,
+    readyCalls: [readyCall(input)],
+    deliveryStore: createDurableObjectDeliveryStore(namespace, agentID),
+  })
+  await isolateB.recover()
+  assert.equal(isolateB.messages().length, 0)
+  assert.equal(isolateB.results().length, 1)
+  assert.equal(isolateB.results()[0]?.json.outcome, 'succeeded')
+})
+
+test('inbound button taps use inboundClient retries and permanent rejections notify the phone', async (context) => {
+  context.mock.method(console, 'error', () => {})
+  let listAttempts = 0
+  let resolveAttempts = 0
+  const retryHarness = setup({
+    inboundMaxRetries: 2,
+    interactions: [interaction()],
+    override: (request) => {
+      if (request.path === `${agentPath}/interactions` && request.method === 'GET') {
+        listAttempts++
+        if (listAttempts === 1) {
+          return Response.json({ code: 'service_unavailable', error: 'retry' }, { status: 503 })
+        }
+      }
+      if (request.path.endsWith('/resolve')) {
+        resolveAttempts++
+        if (resolveAttempts === 1) {
+          return Response.json({ code: 'service_unavailable', error: 'retry' }, { status: 503 })
+        }
+      }
+      return undefined
+    },
+  })
+  const tap = inboundMessage({
+    Body: 'Sushi',
+    ButtonText: 'Sushi',
+    ButtonPayload: `omnara:int:${interactionID}:q0:o1`,
+  })
+  assert.equal((await retryHarness.inbound(tap)).status, 200)
+  assert.equal(listAttempts, 2)
+  assert.equal(resolveAttempts, 2)
+  assert.ok(retryHarness.requests.at(-1)?.path.endsWith('/Typing.json'))
+
+  for (const [status, pattern] of [
+    [404, /no longer active/],
+    [409, /unavailable or full/],
+    [422, /Could not deliver your message/],
+  ] as const) {
+    const rejected = setup({
+      override: (request) =>
+        request.path.endsWith('/inputs')
+          ? Response.json({ code: 'rejected', error: 'nope' }, { status })
+          : undefined,
+    })
+    assert.equal((await rejected.inbound(inboundMessage())).status, 200)
+    assert.equal(rejected.messages().length, 1)
+    assert.match(rejected.messages()[0]?.form?.get('Body') ?? '', pattern)
+    assert.ok(!rejected.requests.some((request) => request.path.endsWith('/Typing.json')))
+  }
+})
+
+test('deduplicates outbound artifacts, validates metadata before download, and streams inbound media with a cap', async () => {
+  const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+  let uploads = 0
+  let streamed = false
+  const mediaBucket: R2BucketLike = {
+    async put(_key, value) {
+      uploads++
+      if (value instanceof ReadableStream) {
+        streamed = true
+        await new Response(value).arrayBuffer()
+      }
+    },
+  }
+  const carouselInput = {
+    kind: 'carousel',
+    carousel: {
+      cards: [
+        {
+          title: 'Card 1',
+          body: 'First',
+          media_url: `/artifacts/${artifactID}`,
+          actions: [{ type: 'quick_reply', title: 'Pick 1' }],
+        },
+        {
+          title: 'Card 2',
+          body: 'Second',
+          media_url: `/artifacts/${artifactID}`,
+          actions: [{ type: 'quick_reply', title: 'Pick 2' }],
+        },
+      ],
+    },
+  }
+  const dedup = setup({
+    input: carouselInput,
+    mediaBucket,
+    mediaPublicBaseURL: 'https://pub-demo.r2.dev',
+    override: (request) => {
+      if (request.path === `${agentPath}/artifacts/${artifactID}`) {
+        return Response.json({
+          id: artifactID,
+          org_id: orgID,
+          project_id: projectID,
+          agent_id: agentID,
+          content_type: 'image/png',
+          filename: 'chart.png',
+          size_bytes: pngBytes.byteLength,
+          created_at: now,
+        })
+      }
+      if (request.path === `${agentPath}/artifacts/${artifactID}/content`) {
+        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+      }
+      return undefined
+    },
+  })
+  assert.equal((await dedup.webhook(toolCallUpdate(carouselInput))).status, 204)
+  assert.equal(uploads, 1)
+  assert.equal(streamed, true)
+  assert.equal(
+    dedup.omnara().filter((r) => r.path === `${agentPath}/artifacts/${artifactID}`).length,
+    1,
+  )
+  assert.equal(
+    dedup.omnara().filter((r) => r.path === `${agentPath}/artifacts/${artifactID}/content`).length,
+    1,
+  )
+
+  // Metadata-first validation: a PDF artifact on a card must fail before downloading content or writing to R2.
+  let pdfContentFetched = false
+  let pdfUploads = 0
+  const pdfCardInput = {
+    kind: 'card',
+    card: {
+      title: 'Doc',
+      body: 'Should fail on metadata',
+      media_url: `/artifacts/${artifactID}`,
+    },
+  }
+  const pdfReject = setup({
+    input: pdfCardInput,
+    mediaBucket: {
+      async put() {
+        pdfUploads++
+      },
+    },
+    mediaPublicBaseURL: 'https://pub-demo.r2.dev',
+    override: (request) => {
+      if (request.path === `${agentPath}/artifacts/${artifactID}`) {
+        return Response.json({
+          id: artifactID,
+          org_id: orgID,
+          project_id: projectID,
+          agent_id: agentID,
+          content_type: 'application/pdf',
+          filename: 'report.pdf',
+          size_bytes: 1024,
+          created_at: now,
+        })
+      }
+      if (request.path === `${agentPath}/artifacts/${artifactID}/content`) {
+        pdfContentFetched = true
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
+      }
+      return undefined
+    },
+  })
+  assert.equal((await pdfReject.webhook(toolCallUpdate(pdfCardInput))).status, 204)
+  assert.equal(pdfContentFetched, false)
+  assert.equal(pdfUploads, 0)
+  assert.equal(pdfReject.results()[0]?.json.outcome, 'failed')
+  assert.match(
+    pdfReject.results()[0]?.json.content_blocks[0].text,
+    /only support image or video media/,
+  )
+
+  // Rejects batches with more than 10 unique outbound artifacts before downloading anything.
+  const tooManyInput = {
+    messages: [
+      {
+        kind: 'carousel',
+        carousel: {
+          cards: Array.from({ length: 10 }, (_, i) => ({
+            title: `C${i}`,
+            body: `B${i}`,
+            media_url: `/artifacts/art_${String(i).padStart(26, 'a')}`,
+            actions: [{ type: 'quick_reply', title: 'Pick' }],
+          })),
+        },
+      },
+      { kind: 'media', media_url: `/artifacts/art_${'z'.repeat(26)}` },
+    ],
+  }
+  const capped = setup({
+    input: tooManyInput,
+    mediaBucket: { async put() {} },
+    mediaPublicBaseURL: 'https://pub-demo.r2.dev',
+  })
+  assert.equal((await capped.webhook(toolCallUpdate(tooManyInput))).status, 204)
+  assert.equal(capped.results()[0]?.json.outcome, 'failed')
+  assert.match(
+    capped.results()[0]?.json.content_blocks[0].text,
+    /Too many unique \/artifacts\/\.\.\. attachments/,
+  )
+  assert.ok(!capped.omnara().some((r) => r.path.includes('/artifacts/')))
+
+  // Inbound fetchMedia cancels chunked responses exceeding maxBytes without consuming later chunks.
+  let pulledChunks = 0
+  let canceled = false
+  const twilioClient = createTwilioClient({
+    accountSid: 'AC123',
+    authToken: twilioToken,
+    fetch: async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulledChunks++
+            controller.enqueue(new Uint8Array(64))
+          },
+          cancel() {
+            canceled = true
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'image/png' } },
+      ),
+  })
+  await assert.rejects(
+    () => twilioClient.fetchMedia('https://api.twilio.com/media/BIG', { maxBytes: 100 }),
+    /media exceeds 100 bytes/,
+  )
+  assert.equal(canceled, true)
+  assert.ok(pulledChunks <= 3)
 })

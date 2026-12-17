@@ -106,6 +106,10 @@ export function isRichCardMedia(ref: string, contentType?: string): boolean {
 const E164 = /^\+[1-9]\d{6,14}$/
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
 const ARTIFACT_PATH = /^\/artifacts\/(art_[a-z0-9]+)$/i
+const RESERVED_BUTTON_ID_PREFIX = 'omnara:'
+
+const isReservedButtonPayload = (value: string) =>
+  value.trim().toLowerCase().startsWith(RESERVED_BUTTON_ID_PREFIX)
 
 export function parseArtifactPath(value: string): string | undefined {
   return ARTIFACT_PATH.exec(value.trim())?.[1]
@@ -236,7 +240,15 @@ class Checker {
       title: this.string(`${path}.title`, raw.title, { required: true, max: titleLimit }) ?? '',
     }
     const id = this.string(`${path}.id`, raw.id, { max: 1000 })
-    if (id !== undefined) action.id = id
+    if (id !== undefined) {
+      if (isReservedButtonPayload(id)) {
+        this.fail(`${path}.id`, 'cannot start with reserved prefix "omnara:"')
+      } else {
+        action.id = id
+      }
+    } else if (isReservedButtonPayload(action.title)) {
+      this.fail(`${path}.title`, 'cannot start with reserved prefix "omnara:" when id is omitted')
+    }
     if (raw.chip_list !== undefined) {
       if (typeof raw.chip_list === 'boolean') action.chip_list = raw.chip_list
       else this.fail(`${path}.chip_list`, 'must be a boolean')
@@ -484,6 +496,9 @@ function optional<T extends string | boolean>(key: string, value: T | undefined)
 }
 
 export function toTwilioAction(action: RcsAction): TwilioContentAction {
+  if (action.id !== undefined && isReservedButtonPayload(action.id)) {
+    throw new Error('action id cannot start with reserved prefix "omnara:"')
+  }
   const { title } = action
   const id = optional('id', action.id)
   const chip = optional('chip_list', action.chip_list)
@@ -695,7 +710,7 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
       : undefined
   const cardTitle = permission ? `Permission to ${permission.phrase}` : request.title
   const multipleQuestions = request.questions.length > 1
-  const buttons: TwilioContentAction[] = []
+  const buttons: { action: TwilioContentAction; label: string }[] = []
   let truncated = false
   let overflow = false
   request.questions.forEach((question, q) => {
@@ -707,7 +722,10 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
       const label = multipleQuestions ? `${q + 1}. ${option.label}` : option.label
       const title = truncate(label, 20)
       if (title !== label) truncated = true
-      buttons.push({ type: 'QUICK_REPLY', title, id: interactionButtonID(interaction.id, q, o) })
+      buttons.push({
+        label: option.label,
+        action: { type: 'QUICK_REPLY', title, id: interactionButtonID(interaction.id, q, o) },
+      })
     })
   })
   const context = (request.context ?? []).map((item) => `${item.label}: ${item.value}`)
@@ -726,11 +744,24 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
 
   const body = [context.join('\n'), ...questionText(listOptions)]
   if (overflow) body.push('Reply with text for options without a button.')
+  const fullBody = body.filter(Boolean).join('\n\n')
+  const truncatedPermission =
+    interaction.interaction_kind === 'permission' && length(fullBody) > 1600
+  const finalButtons = (
+    truncatedPermission
+      ? buttons.filter((button) => !/^allow\b/i.test(button.label.trim()))
+      : buttons
+  ).map((button) => button.action)
+  const consoleNotice =
+    'Details were truncated for RCS. Inspect and approve this request in the Omnara console.'
+  const finalBody = truncatedPermission
+    ? `${truncate(fullBody, 1600 - length(consoleNotice) - 2)}\n\n${consoleNotice}`
+    : truncate(fullBody, 1600)
   return content({
     'twilio/card': {
       title: truncate(cardTitle, 200),
-      body: truncate(body.filter(Boolean).join('\n\n'), 1600),
-      actions: buttons,
+      body: finalBody,
+      ...(finalButtons.length > 0 ? { actions: finalButtons } : {}),
     },
   })
 }
