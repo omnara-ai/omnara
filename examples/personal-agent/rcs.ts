@@ -557,8 +557,9 @@ function optional<T extends string | boolean>(key: string, value: T | undefined)
 }
 
 /**
- * Collects dynamic text and URL paths into Twilio ContentVariables so Content API templates only
- * store generic non-PII placeholders and sample values.
+ * Collects dynamic text into Twilio ContentVariables so Content API templates only store generic
+ * non-PII placeholders and sample values. Media and button URLs stay literal because Twilio
+ * requires URL template samples to resolve publicly.
  */
 class VariableCollector {
   private next = 1
@@ -570,17 +571,6 @@ class VariableCollector {
     this.samples[key] = sample
     this.values[key] = value
     return `{{${key}}}`
-  }
-
-  url(raw: string, samplePath: string): string {
-    try {
-      const parsed = new URL(raw)
-      const suffix = `${parsed.pathname.replace(/^\//, '')}${parsed.search}${parsed.hash}`
-      if (!suffix) return raw
-      return `${parsed.origin}/${this.add(suffix, samplePath)}`
-    } catch {
-      return raw
-    }
   }
 }
 
@@ -614,14 +604,14 @@ export function toTwilioAction(
         return {
           type: 'URL',
           title,
-          url: vars ? vars.url(action.url ?? '', 'page') : (action.url ?? ''),
+          url: action.url ?? '',
           ...chip,
         }
       }
       return {
         type: 'URL',
         title: vars ? vars.add(title, 'Open link') : title,
-        url: vars ? vars.url(action.url ?? '', 'page') : (action.url ?? ''),
+        url: action.url ?? '',
         id: vars ? vars.add(payload, 'act:link') : payload,
         webview_size: 'NONE',
         ...chip,
@@ -670,14 +660,7 @@ export function toTwilioAction(
               : eventDescription
             : undefined,
         ),
-        ...optional(
-          'fallbackURL',
-          action.fallback_url !== undefined
-            ? vars
-              ? vars.url(action.fallback_url, 'event')
-              : action.fallback_url
-            : undefined,
-        ),
+        ...optional('fallbackURL', action.fallback_url),
         id: vars ? vars.add(payload, 'act:event') : payload,
         ...chip,
       }

@@ -623,9 +623,13 @@ test('maps a rich card with every iOS action type', async () => {
     },
   })
   assert.equal(result.outcome, 'succeeded')
-  // Private card text and coordinates live in ContentVariables, not the Content API template.
+  // Private card text and coordinates live in ContentVariables, while non-root button URLs stay literal.
   assert.ok(!JSON.stringify(content()[0]?.json).includes('Dinner at Nopa'))
   assert.ok(!JSON.stringify(content()[0]?.json).includes('Tonight 7:30 PM'))
+  assert.equal(
+    content()[0]?.json.types['twilio/card'].actions[1].url,
+    'https://nopa.com/menu',
+  )
   const card = renderedContent(0)['twilio/card']
   assert.deepEqual(card, {
     title: 'Dinner at Nopa',
@@ -676,11 +680,23 @@ const carouselCard = (
 test('sends a carousel with a required body and per-card media and actions', async () => {
   const { content, renderedContent } = await sendTool({
     kind: 'carousel',
-    carousel: { cards: [carouselCard('Tacos'), carouselCard('Sushi')] },
+    carousel: {
+      cards: [
+        carouselCard('Tacos', [
+          { type: 'quick_reply', title: 'Pick' },
+          { type: 'url', title: 'Details', url: 'https://example.com/deals/tacos' },
+        ]),
+        carouselCard('Sushi', [
+          { type: 'quick_reply', title: 'Pick' },
+          { type: 'url', title: 'Details', url: 'https://example.com/deals/sushi' },
+        ]),
+      ],
+    },
   })
-  // Carousel media URLs stay literal (no fake 'media.jpg' sample), and URL actions omit webview_size/id.
+  // Carousel media and button URLs stay literal (no fake sample paths), and URL actions omit webview_size/id.
   const rawCarousel = content()[0]?.json.types['twilio/carousel']
   assert.equal(rawCarousel.cards[1].media, 'https://example.com/Sushi.jpg')
+  assert.equal(rawCarousel.cards[1].actions[1].url, 'https://example.com/deals/sushi')
   assert.equal(rawCarousel.cards[1].actions[1].webview_size, undefined)
   assert.equal(rawCarousel.cards[1].actions[1].id, undefined)
   const carousel = renderedContent(0)['twilio/carousel']
@@ -694,7 +710,7 @@ test('sends a carousel with a required body and per-card media and actions', asy
       {
         type: 'URL',
         title: 'Details',
-        url: 'https://example.com',
+        url: 'https://example.com/deals/sushi',
       },
     ],
   })
@@ -2013,6 +2029,7 @@ test('rejects unsupported RCS media formats (webp, heic, mov, wav) and artifacts
     ['image/heic', 'photo.heic', 1024, /unsupported RCS media type "image\/heic"/],
     ['video/quicktime', 'clip.mov', 1024, /unsupported RCS media type "video\/quicktime"/],
     ['audio/wav', 'note.wav', 1024, /unsupported RCS media type "audio\/wav"/],
+    ['application/octet-stream', 'blob.bin', 1024, /unsupported RCS media type "application\/octet-stream"/],
     ['image/jpeg', 'huge.jpg', 17 * 1000 * 1000, /exceeds Twilio RCS's 16 MB limit/],
   ] as const) {
     let contentFetched = false
@@ -2083,29 +2100,38 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
     '[Shared link (Omnara & Docs): https://docs.omnara.com/tools/custom?a=1&b=2]',
   )
 
-  // 2. Real Apple bplist00 binary plist with back-to-back ASCII string objects (adjacent printable markers).
-  const urlStr = 'https://en.wikipedia.org/wiki/RCS_(protocol)'
-  const urlBytes = new TextEncoder().encode(urlStr)
-  const nextStrBytes = new TextEncoder().encode('TitleNext')
-  // Object 0 at offset 8: 0x5f 0x10 <len> <urlBytes> (extended ASCII string)
-  // Object 1 immediately after: 0x59 <nextStrBytes> (0x59 = 'Y', printable ASCII!)
-  const obj0Offset = 8
-  const obj0 = new Uint8Array([0x5f, 0x10, urlBytes.length, ...urlBytes])
-  const obj1Offset = obj0Offset + obj0.length
-  const obj1 = new Uint8Array([0x50 | nextStrBytes.length, ...nextStrBytes])
-  const offsetTableOffset = obj1Offset + obj1.length
-  const offsetTable = new Uint8Array([obj0Offset, obj1Offset])
-  const trailer = new Uint8Array(32)
-  trailer[6] = 1 // offsetIntSize = 1 byte
-  trailer[7] = 1 // objectRefSize = 1 byte
-  trailer[15] = 2 // numObjects = 2
-  trailer[31] = offsetTableOffset
-  const realBplist = new Uint8Array([
-    ...new TextEncoder().encode('bplist00'),
-    ...obj0,
-    ...obj1,
-    ...offsetTable,
-    ...trailer,
+  // 2. Real Apple bplist00 binary plist with apostrophe + trailing '!' URLs and adjacent printable markers.
+  const makeBplist = (strings: string[]) => {
+    const encoder = new TextEncoder()
+    const objects: Uint8Array[] = []
+    const offsets: number[] = []
+    let cursor = 8
+    for (const s of strings) {
+      offsets.push(cursor)
+      const bytes = encoder.encode(s)
+      const obj =
+        bytes.length < 15
+          ? new Uint8Array([0x50 | bytes.length, ...bytes])
+          : new Uint8Array([0x5f, 0x10, bytes.length, ...bytes])
+      objects.push(obj)
+      cursor += obj.length
+    }
+    const trailer = new Uint8Array(32)
+    trailer[6] = 1
+    trailer[7] = 1
+    trailer[15] = strings.length
+    trailer[31] = cursor
+    return new Uint8Array([
+      ...encoder.encode('bplist00'),
+      ...objects.flatMap((o) => [...o]),
+      ...offsets,
+      ...trailer,
+    ])
+  }
+  const realBplist = makeBplist([
+    "https://en.wikipedia.org/wiki/O'Brien",
+    'https://en.wikipedia.org/wiki/Yahoo!',
+    'TitleNext',
   ])
   const bplist = setup({
     override: (request) =>
@@ -2124,10 +2150,43 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
       MediaContentType0: 'application/octet-stream',
     }),
   )
-  // Exact-length bplist parsing must NOT glue adjacent 'YTitleNext' onto the URL, and balanced parens stay intact.
+  // Exact-length bplist URLs must not emit a duplicate truncated '/wiki/O' or drop trailing '!'.
   assert.equal(
     bplist.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
-    '[Shared link: https://en.wikipedia.org/wiki/RCS_(protocol)]',
+    "[Shared link: https://en.wikipedia.org/wiki/O'Brien]\n[Shared link: https://en.wikipedia.org/wiki/Yahoo!]",
+  )
+
+  // 2b. HTML preview with content-before-property og:url + numeric entity &#038; ignores script assets.
+  const htmlPreview =
+    '<!doctype html><html><head><meta content="https://example.org/a?a=1&#038;b=2" property="og:url">' +
+    '<meta content="My Page" property="og:title">' +
+    '<script src="https://cdn.example.org/app.js"></script></head><body></body></html>'
+  const htmlNoOg =
+    '<!doctype html><html><head><script src="https://cdn.example.org/app.js"></script></head></html>'
+  const htmlHarness = setup({
+    override: (request) => {
+      if (request.host === 'api.twilio.com' && request.path === '/media/HTML1') {
+        return new Response(htmlPreview, { status: 200, headers: { 'content-type': 'text/html' } })
+      }
+      if (request.host === 'api.twilio.com' && request.path === '/media/HTML2') {
+        return new Response(htmlNoOg, { status: 200, headers: { 'content-type': 'text/html' } })
+      }
+      return undefined
+    },
+  })
+  await htmlHarness.inbound(
+    inboundMessage({
+      Body: '',
+      NumMedia: '2',
+      MediaUrl0: 'https://api.twilio.com/media/HTML1',
+      MediaContentType0: 'text/html',
+      MediaUrl1: 'https://api.twilio.com/media/HTML2',
+      MediaContentType1: 'text/html',
+    }),
+  )
+  assert.equal(
+    htmlHarness.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    '[Shared link (My Page): https://example.org/a?a=1&b=2]\n[Unsupported attachment (text/html): https://api.twilio.com/media/HTML2]',
   )
 
   // 3. .url / text/x-url InternetShortcut attachment.
@@ -2315,34 +2374,4 @@ test('never emits empty ContentVariables, keeps media URLs literal, and preserve
     .text as string
   assert.match(edgeText, /\[Shared link: https:\/\/example\.com\/meta\]/)
   assert.match(edgeText, /\[Interactive data: \{"flowResponse":\{"step":"ok"\}\}\]/)
-
-  // 5. Outbound artifact with meta.content_type='application/octet-stream' falls back to response Content-Type header.
-  const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
-  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
-  const octetInput = { kind: 'media', media_url: `/artifacts/${artifactID}` }
-  const octetHarness = setup({
-    input: octetInput,
-    mediaBucket: { async put() {} },
-    mediaPublicBaseURL: 'https://pub-demo.r2.dev',
-    override: (request) => {
-      if (request.path === `${agentPath}/artifacts/${artifactID}`) {
-        return Response.json({
-          id: artifactID,
-          org_id: orgID,
-          project_id: projectID,
-          agent_id: agentID,
-          content_type: 'application/octet-stream',
-          filename: 'chart.png',
-          size_bytes: pngBytes.byteLength,
-          created_at: now,
-        })
-      }
-      if (request.path === `${agentPath}/artifacts/${artifactID}/content`) {
-        return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
-      }
-      return undefined
-    },
-  })
-  assert.equal((await octetHarness.webhook(toolCallUpdate(octetInput))).status, 204)
-  assert.equal(octetHarness.results()[0]?.json.outcome, 'succeeded')
 })

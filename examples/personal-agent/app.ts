@@ -455,21 +455,19 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
 
     let combinedBytes = 0
     for (const { req, meta } of metas) {
-      const declaredType = meta.content_type || ''
-      if (declaredType && declaredType !== 'application/octet-stream') {
-        if (!isSupportedRcsMediaType(declaredType)) {
-          throw new Error(
-            `${req.richCardFieldPath ?? 'media_url'}: unsupported RCS media type "${declaredType}"; Twilio RCS only accepts ${RCS_SUPPORTED_MEDIA_HINT} — convert the file in your sandbox first`,
-          )
-        }
-        if (
-          req.richCardOnly &&
-          !isRichCardMedia(`https://x/${meta.filename ?? ''}`, declaredType)
-        ) {
-          throw new Error(
-            `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support JPEG/PNG/GIF images or MP4/MPEG/WebM video (got ${declaredType}); use kind "media" for PDFs or audio`,
-          )
-        }
+      const declaredType = meta.content_type || 'application/octet-stream'
+      if (!isSupportedRcsMediaType(declaredType)) {
+        throw new Error(
+          `${req.richCardFieldPath ?? 'media_url'}: unsupported RCS media type "${declaredType}"; Twilio RCS only accepts ${RCS_SUPPORTED_MEDIA_HINT} — convert the file in your sandbox first`,
+        )
+      }
+      if (
+        req.richCardOnly &&
+        !isRichCardMedia(`https://x/${meta.filename ?? ''}`, declaredType)
+      ) {
+        throw new Error(
+          `${req.richCardFieldPath ?? 'media_url'}: RCS cards and carousels only support JPEG/PNG/GIF images or MP4/MPEG/WebM video (got ${declaredType}); use kind "media" for PDFs or audio`,
+        )
       }
       const sizeBytes = meta.size_bytes ?? 0
       if (sizeBytes > MAX_OUTBOUND_ARTIFACT_BYTES) {
@@ -495,12 +493,8 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
         signal,
         throwOnError: true,
       })
-      const metaType =
-        meta.content_type && meta.content_type.toLowerCase() !== 'application/octet-stream'
-          ? meta.content_type
-          : undefined
       const contentType =
-        metaType ||
+        meta.content_type ||
         response.headers.get('content-type')?.split(';')[0]?.trim() ||
         'application/octet-stream'
       if (!isSupportedRcsMediaType(contentType)) {
@@ -1154,12 +1148,47 @@ function cleanURL(raw: string): string | undefined {
 
 function decodeXMLEntities(value: string): string {
   return value
+    .replaceAll(/&#(\d+);/g, (match, dec: string) => {
+      const code = Number(dec)
+      return Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match
+    })
+    .replaceAll(/&#x([0-9a-f]+);/gi, (match, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isInteger(code) && code >= 0x20 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match
+    })
     .replaceAll('&amp;', '&')
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
     .replaceAll('&apos;', "'")
+}
+
+/** Validate a standalone, whitespace-free URL without stripping trailing punctuation like `!`. */
+function exactUserLinkURL(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return undefined
+  return isUserLinkURL(trimmed) ? trimmed : undefined
+}
+
+/** Extract the `content` attribute of a `<meta>` tag matching `property` regardless of attribute order. */
+function extractMetaContent(html: string, property: string): string | undefined {
+  const target = property.toLowerCase()
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = new Map<string, string>()
+    for (const attr of tag[0].matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      const name = attr[1]?.toLowerCase()
+      const value = attr[2] ?? attr[3] ?? ''
+      if (name) attrs.set(name, value)
+    }
+    const prop = (attrs.get('property') ?? attrs.get('name'))?.trim().toLowerCase()
+    const content = attrs.get('content')?.trim()
+    if (prop === target && content) return decodeXMLEntities(content)
+  }
+  return undefined
 }
 
 function readBigEndianUInt(bytes: Uint8Array, offset: number, size: number): number | undefined {
@@ -1354,22 +1383,31 @@ function extractLinkCardNotes(
     const parsedStrings = parseBinaryPlistStrings(bytes)
     const urls: string[] = []
     const seen = new Set<string>()
-    const add = (candidate: string | undefined) => {
-      const url = candidate ? cleanURL(candidate) : undefined
+    const addExact = (candidate: string | undefined) => {
+      const url = candidate ? exactUserLinkURL(candidate) : undefined
       if (url && !seen.has(url)) {
         seen.add(url)
         urls.push(url)
       }
+      return Boolean(url)
+    }
+    const addProse = (candidate: string) => {
+      for (const url of extractURLsFromText(candidate)) {
+        if (!seen.has(url)) {
+          seen.add(url)
+          urls.push(url)
+        }
+      }
     }
     if (parsedStrings) {
       for (const value of parsedStrings) {
-        add(value.trim())
-        for (const url of extractURLsFromText(value)) add(url)
+        // If the string is already a complete standalone URL, keep it intact without prose scanning.
+        if (!addExact(value)) addProse(value)
       }
     } else {
-      for (const url of extractURLsFromText(utf8)) add(url)
-      for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 0))) add(url)
-      for (const url of extractURLsFromText(decodeUTF16BEPrintable(bytes, 1))) add(url)
+      addProse(utf8)
+      addProse(decodeUTF16BEPrintable(bytes, 0))
+      addProse(decodeUTF16BEPrintable(bytes, 1))
     }
     return urls.map((url) => `Shared link: ${url}`)
   }
@@ -1377,33 +1415,31 @@ function extractLinkCardNotes(
   // XML .webloc plist, .url shortcut, or HTML link preview.
   const rawTitle =
     /<key>\s*title\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim() ||
-    /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i.exec(utf8)?.[1]?.trim() ||
     /<title>([^<]+)<\/title>/i.exec(utf8)?.[1]?.trim()
-  const xmlTitle = rawTitle ? decodeXMLEntities(rawTitle) : undefined
+  const xmlTitle = extractMetaContent(utf8, 'og:title') ?? (rawTitle ? decodeXMLEntities(rawTitle) : undefined)
 
   const iniURL = /^URL\s*=\s*(.+)$/im.exec(utf8)?.[1]?.trim()
   const rawPlistURL = /<key>\s*URL\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim()
-  const rawOgURL = /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i
-    .exec(utf8)?.[1]
-    ?.trim()
   const plistURL = rawPlistURL ? decodeXMLEntities(rawPlistURL) : undefined
-  const ogURL = rawOgURL ? decodeXMLEntities(rawOgURL) : undefined
+  const ogURL = extractMetaContent(utf8, 'og:url')
 
   const urls: string[] = []
   const seen = new Set<string>()
-  const add = (candidate: string | undefined) => {
-    const url = candidate ? cleanURL(candidate) : undefined
+  const addExact = (candidate: string | undefined) => {
+    const url = candidate ? exactUserLinkURL(candidate) : undefined
     if (url && !seen.has(url)) {
       seen.add(url)
       urls.push(url)
     }
   }
-  add(iniURL)
-  add(plistURL)
-  add(ogURL)
-  // Only fall back to free-text scanning if no structured URL was found, so real .webloc DTDs
-  // (apple.com/DTDs/PropertyList-1.0.dtd) and HTML <script>/<link> boilerplate aren't leaked.
-  if (urls.length === 0) {
+  addExact(iniURL)
+  addExact(plistURL)
+  addExact(ogURL)
+  const isHTML =
+    normalizedType === 'text/html' || /^(?:<!doctype\s+html|<html\b)/i.test(trimmed)
+  // Only fall back to free-text scanning on non-HTML inputs when no structured URL was found, so
+  // real .webloc DTDs (apple.com/DTDs/PropertyList-1.0.dtd) and HTML asset URLs aren't leaked.
+  if (urls.length === 0 && !isHTML) {
     const textToScan =
       normalizedType === 'text/uri-list'
         ? utf8
@@ -1411,7 +1447,12 @@ function extractLinkCardNotes(
             .filter((line) => !line.trimStart().startsWith('#'))
             .join('\n')
         : utf8
-    for (const url of extractURLsFromText(textToScan)) add(url)
+    for (const url of extractURLsFromText(textToScan)) {
+      if (!seen.has(url)) {
+        seen.add(url)
+        urls.push(url)
+      }
+    }
   }
 
   if (urls.length === 0) return []

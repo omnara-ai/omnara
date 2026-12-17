@@ -115,7 +115,7 @@ The Omnara webhook follows the same rules as [custom-tool-webhook](../custom-too
 
 A [recovery pass](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) picks up any `send_user_message` calls still `ready` for this agent after redelivery stops. It runs at startup and every minute locally, and every minute from the Cloudflare Cron Trigger in [wrangler.jsonc](wrangler.jsonc). The worker itself is completely stateless — Omnara's API is the source of truth for tool-call state, open interactions, and agent activity, and delivery failures are handled with simple at-least-once retries rather than durable worker state.
 
-Each rich message creates a Twilio Content template with generic placeholder variables, passing all private text, approval context, coordinates, calendar details, and URL paths via `ContentVariables` on `Messages.json` so no PII is stored in Content API templates. Prune old `omnara_personal_agent_*` templates in the Twilio Console if you send a lot of them.
+Each rich message creates a Twilio Content template with generic placeholder variables, passing private text, approval context, coordinates, and calendar details via `ContentVariables` on `Messages.json` so private message text isn't stored in Content API templates. Media and button URLs (including paths and query strings) are stored literally in the template because Twilio requires sample URLs to resolve publicly, so keep them public and free of secret query tokens. Prune old `omnara_personal_agent_*` templates in the Twilio Console if you send a lot of them.
 
 ## Optional: self-configuration via Omnara MCP
 
