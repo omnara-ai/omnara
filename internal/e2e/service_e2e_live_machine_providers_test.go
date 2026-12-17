@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -592,19 +591,18 @@ func startLiveMachineAPI(
 	front.Start()
 	t.Cleanup(front.Close)
 
+	tunnel := startLiveMachineTunnel(t, ctx, cloudflared, front.URL, tunnelToken)
 	if tunnelURL == "" {
-		tunnelURL = startQuickTunnel(t, ctx, cloudflared, front.URL)
-	} else {
-		tunnel := exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "run")
-		tunnel.Env = []string{"TUNNEL_TOKEN=" + tunnelToken}
-		require.NoError(t, tunnel.Start(), "start named tunnel")
-		t.Cleanup(func() {
-			_ = tunnel.Process.Kill()
-			_ = tunnel.Wait()
+		pattern := regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
+		waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(time.Minute), func() (bool, string) {
+			requireTunnelRunning(t, tunnel)
+			tunnelURL = pattern.FindString(tunnel.fullLogString())
+			return tunnelURL != "", "waiting for cloudflared to report a tunnel URL"
 		})
 	}
 	publicURL.Store(tunnelURL)
 	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(3*time.Minute), func() (bool, string) {
+		requireTunnelRunning(t, tunnel)
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, tunnelURL+"/omnarad-releases/linux-amd64.txt", nil)
 		if err != nil {
 			return false, err.Error()
@@ -670,36 +668,29 @@ func liveMachineInstaller(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 	})
 }
 
-func startQuickTunnel(t *testing.T, ctx context.Context, cloudflared, localURL string) string {
+func startLiveMachineTunnel(t *testing.T, ctx context.Context, cloudflared, localURL, token string) serviceProcess {
 	t.Helper()
-	tunnel := exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "--url", localURL)
-	stderr, err := tunnel.StderrPipe()
-	require.NoError(t, err)
-	require.NoError(t, tunnel.Start(), "start cloudflared")
-	t.Cleanup(func() {
-		_ = tunnel.Process.Kill()
-		_ = tunnel.Wait()
-	})
-	tunnelURLs := make(chan string, 1)
-	tunnelLogs := &safeLogBuffer{}
-	go func() {
-		pattern := regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
-		scanner := bufio.NewScanner(stderr)
-		for scanner.Scan() {
-			_, _ = fmt.Fprintln(tunnelLogs, scanner.Text())
-			if found := pattern.FindString(scanner.Text()); found != "" {
-				select {
-				case tunnelURLs <- found:
-				default:
-				}
-			}
-		}
-	}()
+	var cmd *exec.Cmd
+	logs := &safeLogBuffer{}
+	if token == "" {
+		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "--url", localURL)
+		cmd.Stderr = logs
+	} else {
+		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "run")
+		cmd.Env = []string{"TUNNEL_TOKEN=" + token}
+	}
+	prepareServiceProcess(t, cmd)
+	require.NoError(t, cmd.Start(), "start cloudflared")
+	tunnel := newServiceProcess(cmd, logs)
+	registerSubprocessCleanup(t, "cloudflared", tunnel)
+	return tunnel
+}
+
+func requireTunnelRunning(t *testing.T, tunnel serviceProcess) {
+	t.Helper()
 	select {
-	case tunnelURL := <-tunnelURLs:
-		return tunnelURL
-	case <-time.After(time.Minute):
-		t.Fatalf("cloudflared did not report a tunnel URL: %s", tunnelLogs.String())
-		return ""
+	case <-tunnel.exited():
+		t.Fatalf("cloudflared exited during startup (%s)", tunnel.cmd.ProcessState)
+	default:
 	}
 }
