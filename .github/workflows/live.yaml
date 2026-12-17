@@ -1,13 +1,5 @@
 name: Live Tests
 
-# Runs provider-backed live tests against real credentials. They run on every
-# push to main and on manual dispatch. On pull requests they are opt-in: add the
-# `live-tests` label to the PR. Adding an unrelated label to an already-labeled
-# PR does not retrigger a run. Only users with triage access or higher can add
-# labels. Pull requests from forks never receive repository secrets, so the
-# jobs fail early with a clear message instead of silently skipping.
-# Live machine tests use a protected environment and only run on main.
-
 on:
   pull_request:
     types:
@@ -229,7 +221,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: live-machine-tests
-    # All connectors for the same tunnel receive traffic. Only run one at a time.
+    # Overlapping runs could route a machine's requests to the wrong runner.
     concurrency:
       group: live-machine-tunnel
       queue: max

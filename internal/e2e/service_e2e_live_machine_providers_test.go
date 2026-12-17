@@ -206,7 +206,7 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		tunnelURL = os.Getenv("CI_TUNNEL_URL")
 		tunnelToken = os.Getenv("CF_TUNNEL_TOKEN")
-		t.Setenv("CF_TUNNEL_TOKEN", "") // Keep the token out of builds and service processes.
+		t.Setenv("CF_TUNNEL_TOKEN", "")
 		require.Regexp(t, `^https://[a-z0-9-]+(\.[a-z0-9-]+)+$`, tunnelURL, "set CI_TUNNEL_URL to an HTTPS origin")
 		require.True(t, tunnelToken != "", "CF_TUNNEL_TOKEN is required in CI")
 	}
@@ -585,7 +585,6 @@ func startLiveMachineAPI(
 		mux.ServeHTTP(w, r)
 	}))
 	if tunnelURL != "" {
-		// Bind the configured origin before connecting the named tunnel.
 		require.NoError(t, front.Listener.Close())
 		front.Listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:8787")
 		require.NoError(t, err)
@@ -638,8 +637,6 @@ func startLiveMachineAPI(
 	mux.Handle("GET /install/omnarad.sh", liveMachineInstaller(t, ctx, env))
 }
 
-// Adapt only the copy served to test machines. The public script reads the
-// run credential from the machine's secret environment at install time.
 func liveMachineInstaller(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) http.Handler {
 	t.Helper()
 	req, err := env.newAPIRequest(ctx, http.MethodGet, "/install/omnarad.sh", nil)
@@ -651,8 +648,7 @@ func liveMachineInstaller(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 
-	// run_public clears the environment before exec. Use the installer's
-	// private staging directory to keep the token out of curl's arguments.
+	// A private header file keeps the token out of curl's command line.
 	const hook = `run_public() {`
 	const auth = `
   if [ "$1" = curl ]; then
