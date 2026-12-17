@@ -37,6 +37,7 @@ func TestParsePostgresConfigDefaultsAndExplicitPrecedence(t *testing.T) {
 		databaseURL      string
 		applicationName  string
 		lockTimeout      string
+		useLocalTimeout  bool
 		statementTimeout string
 	}{
 		{
@@ -44,6 +45,33 @@ func TestParsePostgresConfigDefaultsAndExplicitPrecedence(t *testing.T) {
 			databaseURL:      "postgres://user:password@database.invalid/omnara?pool_max_conns=5",
 			applicationName:  "omnara-migrate",
 			lockTimeout:      "30s",
+			useLocalTimeout:  true,
+			statementTimeout: "15min",
+		},
+		{
+			name:             "startup options override",
+			databaseURL:      "host=database.invalid dbname=omnara options='-c lock_timeout=5s'",
+			applicationName:  "omnara-migrate",
+			statementTimeout: "15min",
+		},
+		{
+			name: "other startup options preserve the transactional lock default",
+			databaseURL: "host=database.invalid dbname=omnara " +
+				"options='-c statement_timeout=1h --application-name=operator'",
+			lockTimeout:     "30s",
+			useLocalTimeout: true,
+		},
+		{
+			name: "mixed case keys do not get duplicate defaults",
+			databaseURL: "host=database.invalid dbname=omnara " +
+				"LOCK_TIMEOUT=9s Statement_Timeout=31s APPLICATION_NAME=operator",
+		},
+		{
+			name:             "unrelated startup options",
+			databaseURL:      "host=database.invalid dbname=omnara options='-c deadlock_timeout=5s'",
+			applicationName:  "omnara-migrate",
+			lockTimeout:      "30s",
+			useLocalTimeout:  true,
 			statementTimeout: "15min",
 		},
 		{
@@ -57,8 +85,9 @@ func TestParsePostgresConfigDefaultsAndExplicitPrecedence(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cfg, err := parsePostgresConfig(test.databaseURL)
+			cfg, useLocalTimeout, err := parsePostgresConfig(test.databaseURL)
 			require.NoError(t, err, "parse migration config")
+			require.Equal(t, test.useLocalTimeout, useLocalTimeout)
 			params := cfg.Config.RuntimeParams
 			require.Equal(t, test.applicationName, params["application_name"], "migration runtime params = %+v", params)
 			require.Equal(t, test.lockTimeout, params["lock_timeout"], "migration runtime params = %+v", params)
@@ -88,8 +117,10 @@ func TestDeadlineSessionLockerBoundsDetachedUnlock(t *testing.T) {
 
 	delegate := &blockingSessionLocker{}
 	locker := deadlineSessionLocker{delegate: delegate, timeout: 20 * time.Millisecond}
+	locker.rolledBack.Store(true)
 	err := locker.SessionUnlock(detached, nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded, "unlock error = %v, want deadline exceeded", err)
+	require.False(t, locker.rolledBack.Load(), "failed unlock must prevent retry")
 	require.True(t, delegate.unlockHadDeadline, "delegate unlock context had no deadline")
 }
 

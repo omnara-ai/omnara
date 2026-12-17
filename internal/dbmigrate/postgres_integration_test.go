@@ -3,6 +3,7 @@
 package dbmigrate_test
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -10,13 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/omnara-ai/omnara/internal/dbmigrate"
@@ -24,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	schemamigrations "github.com/omnara-ai/omnara/migrations"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,8 +42,7 @@ func TestPostgresMigrationsReplayIdempotently(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM goose_db_version
 		 WHERE version_id > 0 AND is_applied`).Scan(&applied))
-	migrationFiles, err := productionMigrationFiles()
-	require.NoError(t, err)
+	migrationFiles := integrationdb.MigrationFiles(t, "../../migrations")
 	require.Equal(t, len(migrationFiles), applied, "applied production migrations")
 }
 
@@ -475,6 +476,110 @@ SELECT current_setting('application_name'),
 	}
 }
 
+func TestMigrationLockTimeoutScope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, override, transactional, session string }{
+		{"default", "", "3s", "30s"},
+		{"explicit", "7s", "7s", "7s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := integrationdb.OpenUnmigratedPool(t, ctx)
+			u, err := url.Parse(generatedDatabaseURL(t, pool))
+			require.NoError(t, err)
+			if tc.override != "" {
+				q := u.Query()
+				q.Set("lock_timeout", tc.override)
+				u.RawQuery = q.Encode()
+			}
+			const init = "-- +goose Up\nCREATE TABLE settings (id int GENERATED ALWAYS AS IDENTITY, val text);\n"
+			const record = "INSERT INTO settings (val) VALUES (current_setting('lock_timeout'));"
+			files := fstest.MapFS{
+				"000001_tx.sql":    {Data: []byte(init + record)},
+				"000002_no_tx.sql": {Data: []byte("-- +goose NO TRANSACTION\n-- +goose Up\n" + record)},
+			}
+			txMigration := goose.NewGoMigration(3, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, record)
+				return err
+			}}, nil)
+			dbMigration := goose.NewGoMigration(4, &goose.GoFunc{RunDB: func(ctx context.Context, db *sql.DB) error {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback() }()
+				if _, err := tx.ExecContext(ctx, record); err != nil {
+					return err
+				}
+				return tx.Commit()
+			}}, nil)
+			require.NoError(t, dbmigrate.RunPostgres(ctx, u.String(), files, 10*time.Second, txMigration, dbMigration))
+			var settings []string
+			require.NoError(t, pool.QueryRow(ctx, "SELECT array_agg(val ORDER BY id) FROM settings").Scan(&settings))
+			require.Equal(t, []string{tc.transactional, tc.session, tc.transactional, tc.session}, settings)
+		})
+	}
+}
+
+func TestMigrationLockRetries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, header, statement, code string
+		attempts, effects             int
+		backoffDeadline               time.Duration
+	}{
+		{"recovers per version", "", "SELECT pg_advisory_xact_lock(42) WHERE currval('attempts') % 2 = 1;", "", 6, 3, 0},
+		{"exhausted", "", "SELECT pg_advisory_xact_lock(42);", "55P03", 3, 0, 0},
+		{"deadline during backoff", "", "SELECT pg_advisory_xact_lock(42);", "55P03", 1, 0, 2 * time.Second},
+		{"nontransactional", "-- +goose NO TRANSACTION\n", "SELECT pg_advisory_xact_lock(42);", "55P03", 1, 1, 0},
+		{"unrelated error", "", "SELECT 1 / 0;", "22012", 1, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := integrationdb.OpenUnmigratedPool(t, ctx)
+			holder, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			_, err = holder.Exec(ctx, "SELECT pg_advisory_xact_lock(42)")
+			require.NoError(t, err)
+			work := &fstest.MapFile{Data: []byte(tc.header + "-- +goose Up\n" +
+				"INSERT INTO effects VALUES (nextval('attempts'));\n" + tc.statement + "\n")}
+			files := fstest.MapFS{
+				"000001_base.sql": {Data: []byte("-- +goose Up\nCREATE SEQUENCE attempts;\nCREATE TABLE effects (n bigint);\n")},
+				"000002_work.sql": work,
+				"000003_work.sql": work,
+				"000004_work.sql": work,
+			}
+			u, err := url.Parse(generatedDatabaseURL(t, pool))
+			require.NoError(t, err)
+			q := u.Query()
+			q.Set("lock_timeout", "50ms")
+			u.RawQuery = q.Encode()
+			err = dbmigrate.RunPostgres(ctx, u.String(), files, cmp.Or(tc.backoffDeadline, 30*time.Second))
+			if tc.backoffDeadline != 0 {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				var failed *goose.PartialError
+				require.ErrorAs(t, err, &failed)
+				require.Equal(t, int64(2), failed.Failed.Source.Version)
+			}
+			if tc.code == "" {
+				require.NoError(t, err)
+			} else {
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr)
+				require.Equal(t, tc.code, pgErr.Code)
+			}
+			var attempts, effects int
+			require.NoError(t, pool.QueryRow(ctx,
+				"SELECT last_value, (SELECT count(*) FROM effects) FROM attempts").Scan(&attempts, &effects))
+			require.Equal(t, tc.attempts, attempts)
+			require.Equal(t, tc.effects, effects)
+		})
+	}
+}
+
 func TestRunPostgresHonorsWholeRunTimeout(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -746,6 +851,14 @@ func applyProductionPostgresMigrationsThrough(
 	maximum int64,
 ) error {
 	t.Helper()
+	files := integrationdb.MigrationFiles(t, "../../migrations")
+	return applyPostgresFilesThrough(t, ctx, db, files, maximum)
+}
+
+func applyPostgresFilesThrough(
+	t *testing.T, ctx context.Context, db *sql.DB, files []string, maximum int64,
+) error {
+	t.Helper()
 	goMigrations := schemamigrations.GoMigrations()
 	selectedGoMigrations := goMigrations[:0]
 	for _, migration := range goMigrations {
@@ -753,7 +866,7 @@ func applyProductionPostgresMigrationsThrough(
 			selectedGoMigrations = append(selectedGoMigrations, migration)
 		}
 	}
-	return dbmigrate.ApplyPostgres(ctx, db, migrationFilesThrough(t, maximum), selectedGoMigrations...)
+	return dbmigrate.ApplyPostgres(ctx, db, migrationFilesThrough(t, files, maximum), selectedGoMigrations...)
 }
 
 func currentPostgresMigrationVersion(t *testing.T, ctx context.Context, db *sql.DB) int64 {
@@ -765,58 +878,18 @@ func currentPostgresMigrationVersion(t *testing.T, ctx context.Context, db *sql.
 	return version
 }
 
-func migrationFilesThrough(t *testing.T, maximum int64) fstest.MapFS {
+func migrationFilesThrough(t *testing.T, files []string, maximum int64) fstest.MapFS {
 	t.Helper()
-	entries, err := os.ReadDir("../../migrations")
-	require.NoError(t, err)
 	migrations := make(fstest.MapFS)
-	for _, entry := range entries {
-		if entry.IsDir() || !isProductionMigrationFile(entry.Name()) {
-			continue
+	for i, path := range files {
+		if int64(i+1) > maximum {
+			break
 		}
-		prefix, _, ok := strings.Cut(entry.Name(), "_")
-		if !ok {
-			t.Fatalf("migration file lacks version prefix: %s", entry.Name())
-		}
-		version, err := strconv.ParseInt(prefix, 10, 64)
-		if err != nil {
-			t.Fatalf("parse migration version %s: %v", entry.Name(), err)
-		}
-		if version > maximum {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join("../../migrations", entry.Name()))
+		data, err := os.ReadFile(path)
 		require.NoError(t, err)
-		migrations[entry.Name()] = &fstest.MapFile{Data: data}
+		migrations[filepath.Base(path)] = &fstest.MapFile{Data: data}
 	}
 	return migrations
-}
-
-func productionMigrationFiles() ([]string, error) {
-	entries, err := os.ReadDir("../../migrations")
-	if err != nil {
-		return nil, err
-	}
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !isProductionMigrationFile(entry.Name()) {
-			continue
-		}
-		files = append(files, filepath.Join("../../migrations", entry.Name()))
-	}
-	return files, nil
-}
-
-func isProductionMigrationFile(name string) bool {
-	version, _, found := strings.Cut(name, "_")
-	if !found || len(version) != 6 {
-		return false
-	}
-	if _, err := strconv.ParseUint(version, 10, 64); err != nil {
-		return false
-	}
-	extension := filepath.Ext(name)
-	return extension == ".sql" || extension == ".go" && !strings.HasSuffix(name, "_test.go")
 }
 
 func testDatabaseURL(t *testing.T) string {
