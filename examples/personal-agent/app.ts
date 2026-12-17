@@ -20,6 +20,7 @@ import { bodyLimit } from 'hono/body-limit'
 import {
   interactionToTwilioPlan,
   isRichCardMedia,
+  MODEL_BUTTON_ID_PREFIX,
   parseArtifactPath,
   parseInteractionButtonID,
   type SendUserMessageInput,
@@ -46,6 +47,7 @@ const MAX_OUTBOUND_ARTIFACT_BYTES = 25 * 1024 * 1024
 const MAX_COMBINED_OUTBOUND_ARTIFACT_BYTES = 50 * 1024 * 1024
 const OUTBOUND_MEDIA_CONCURRENCY = 3
 const RECOVERY_ITEM_TIMEOUT_MS = 10_000
+const RECOVERY_MIN_AGE_MS = 11 * 60_000
 const MAX_RECOVERY_TOOL_CALLS = 6
 const MAX_RECOVERY_PAGES = 3
 
@@ -178,12 +180,25 @@ async function uploadStreamToR2(
     expectedBytes <= maxBytes
   ) {
     const fixed = new FixedLengthStreamImpl(expectedBytes)
-    const [pipeOutcome, putOutcome] = await Promise.allSettled([
-      stream.pipeTo(fixed.writable, { signal }),
-      bucket.put(key, fixed.readable, { httpMetadata: { contentType } }),
-    ])
-    if (pipeOutcome.status === 'rejected') throw pipeOutcome.reason
-    if (putOutcome.status === 'rejected') throw putOutcome.reason
+    const abort = new AbortController()
+    const pipeSignal = AbortSignal.any([signal, abort.signal])
+    const pipePromise = stream
+      .pipeTo(fixed.writable, { signal: pipeSignal })
+      .then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
+    let putError: unknown
+    try {
+      await bucket.put(key, fixed.readable, { httpMetadata: { contentType } })
+    } catch (error) {
+      putError = error
+      abort.abort(error)
+      await fixed.readable.cancel(error).catch(() => {})
+    }
+    const pipeOutcome = await pipePromise
+    if (putError !== undefined) throw putError
+    if (!pipeOutcome.ok) throw pipeOutcome.error
     return
   }
   const bytes = await readStreamWithCap(stream, maxBytes)
@@ -693,7 +708,6 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
     contentBlocks: CreateAgentInputContentBlock[],
     idempotencyKey: string | undefined,
     signal: AbortSignal,
-    cancelOpenInteractions = true,
   ) {
     await sdk.createAgentInput({
       client: inboundClient,
@@ -701,7 +715,7 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       body: {
         content_blocks: contentBlocks,
         delivery_mode: 'steering',
-        cancel_open_interactions: cancelOpenInteractions,
+        cancel_open_interactions: true,
         ...actor(),
       },
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
@@ -762,70 +776,56 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
   async function deliverInbound(params: URLSearchParams, signal: AbortSignal): Promise<boolean> {
     const messageSid = params.get('MessageSid') || undefined
     const tap = parseInteractionButtonID(params.get('ButtonPayload'))
-    let tapNote: string | undefined
     if (tap) {
       const interaction = await findOpenInteraction(tap.interactionID, signal, inboundClient)
-      // Keep interaction taps scoped to their target interaction so a late or retried tap never
-      // falls through to steering with cancel_open_interactions: true and cancels a newer prompt.
-      if (!interaction) return false
+      // Keep interaction taps scoped to their target interaction so a late, retried, or
+      // non-resolvable tap never falls through to steering or cancels a newer prompt.
+      if (!interaction || interaction.request.questions.length !== 1) return false
       const question = interaction.request.questions[tap.question]
       const option = question?.options[tap.option]
-      if (interaction.request.questions.length === 1) {
-        if (!option) return false
-        if (option.allows_text && interaction.interaction_kind !== 'permission') {
-          // The next text message answers it as steering, which cancels the open question.
-          const prompt: TwilioSendPlan = {
-            kind: 'message',
-            body: `Reply with your answer for "${option.label}".`,
-          }
-          await twilio.sendRcsMessage(prompt, target(signal))
-          return false
+      if (!option) return false
+      if (option.allows_text && interaction.interaction_kind !== 'permission') {
+        // The next text message answers it as steering, which cancels the open question.
+        const prompt: TwilioSendPlan = {
+          kind: 'message',
+          body: `Reply with your answer for "${option.label}".`,
         }
-        try {
-          // @omnara/sdk does not auto-retry POST /resolve, so retry transient errors explicitly
-          // (identical replays return 200 on Omnara, while conflicts return 409).
-          for (let attempt = 0; attempt < 3; attempt++) {
-            try {
-              await sdk.resolveAgentInteraction({
-                client: inboundClient,
-                path: { ...agentPath, interactionID: interaction.id },
-                body: { answers: [{ option_indices: [tap.option] }], ...actor() },
-                signal,
-                throwOnError: true,
-              })
-              break
-            } catch (error) {
-              if (attempt === 2 || signal.aborted || !isRetryableOmnaraError(error)) throw error
-              await delay(150 * (attempt + 1), signal)
-            }
-          }
-        } catch (error) {
-          // 409 means the interaction was canceled or resolved differently; ignore without steering.
-          if (error instanceof ApiError && error.status === 409) return false
-          throw error
-        }
-        return true
+        await twilio.sendRcsMessage(prompt, target(signal))
+        return false
       }
-      const where = question
-        ? `question ${tap.question + 1} ("${question.prompt}"), option ${tap.option + 1}${option ? ` ("${option.label}")` : ''}`
-        : `question ${tap.question + 1}, option ${tap.option + 1}`
-      tapNote = `The user tapped an answer to ${where} of your multi-question prompt "${interaction.request.title}".`
+      try {
+        // @omnara/sdk does not auto-retry POST /resolve, so retry transient errors explicitly
+        // (identical replays return 200 on Omnara, while conflicts return 409).
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await sdk.resolveAgentInteraction({
+              client: inboundClient,
+              path: { ...agentPath, interactionID: interaction.id },
+              body: { answers: [{ option_indices: [tap.option] }], ...actor() },
+              signal,
+              throwOnError: true,
+            })
+            break
+          } catch (error) {
+            if (attempt === 2 || signal.aborted || !isRetryableOmnaraError(error)) throw error
+            await delay(150 * (attempt + 1), signal)
+          }
+        }
+      } catch (error) {
+        // 409 means the interaction was canceled or resolved differently; ignore without steering.
+        if (error instanceof ApiError && error.status === 409) return false
+        throw error
+      }
+      return true
     }
     const { mediaBlocks, notes: mediaNotes } = await extractInboundMedia(params, signal)
-    const text = inboundText(params, tapNote, mediaNotes)
+    const text = inboundText(params, undefined, mediaNotes)
     const contentBlocks: CreateAgentInputContentBlock[] = [
       ...(text ? [{ type: 'text' as const, text }] : []),
       ...mediaBlocks,
     ]
     if (contentBlocks.length === 0) return false
-    // Never send cancel_open_interactions: true for an interaction button tap (e.g. multi-question),
-    // so it cannot cancel an unrelated or newly opened prompt.
-    await submitSteering(
-      contentBlocks,
-      messageSid ? `twilio:${messageSid}` : undefined,
-      signal,
-      !tap,
-    )
+    await submitSteering(contentBlocks, messageSid ? `twilio:${messageSid}` : undefined, signal)
     return true
   }
 
@@ -930,6 +930,12 @@ export function createPersonalAgentApp(options: PersonalAgentOptions) {
       for (const call of page.data) {
         if (handledCalls >= MAX_RECOVERY_TOOL_CALLS) break
         if (call.name !== 'send_user_message') continue
+        // Age-gate past Omnara's 10-minute webhook retry window so the 1-minute cron does not race
+        // live webhook deliveries while keeping the worker completely stateless.
+        const createdAtMs = Date.parse(call.created_at)
+        if (Number.isFinite(createdAtMs) && Date.now() - createdAtMs < RECOVERY_MIN_AGE_MS) {
+          continue
+        }
         handledCalls++
         try {
           await worker.handle(toUpdate(call), { signal: itemSignal(signal) })
@@ -977,7 +983,10 @@ export function inboundText(
   extraNotes: string[] = [],
 ): string {
   const notes: string[] = []
-  const payload = params.get('ButtonPayload')
+  const rawPayload = params.get('ButtonPayload')
+  const payload = rawPayload?.startsWith(MODEL_BUTTON_ID_PREFIX)
+    ? rawPayload.slice(MODEL_BUTTON_ID_PREFIX.length)
+    : rawPayload
   const buttonText = params.get('ButtonText')
   if (payload)
     notes.push(`Tapped RCS button${buttonText ? ` "${buttonText}"` : ''} with payload: ${payload}`)

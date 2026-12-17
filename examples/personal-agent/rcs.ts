@@ -106,10 +106,7 @@ export function isRichCardMedia(ref: string, contentType?: string): boolean {
 const E164 = /^\+[1-9]\d{6,14}$/
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
 const ARTIFACT_PATH = /^\/artifacts\/(art_[a-z0-9]+)$/i
-const RESERVED_BUTTON_ID_PREFIX = 'omnara:'
-
-const isReservedButtonPayload = (value: string) =>
-  value.trim().toLowerCase().startsWith(RESERVED_BUTTON_ID_PREFIX)
+export const MODEL_BUTTON_ID_PREFIX = 'msg:'
 
 export function parseArtifactPath(value: string): string | undefined {
   return ARTIFACT_PATH.exec(value.trim())?.[1]
@@ -233,21 +230,19 @@ class Checker {
     const type = this.enumValue(`${path}.type`, raw.type, allowedTypes)
     if (raw.type === undefined) this.fail(`${path}.type`, 'is required')
     if (!type) return undefined
-    this.allowOnly(path, raw, [...COMMON_ACTION_FIELDS, ...ACTION_FIELDS[type]])
+    const allowedFields =
+      type === 'phone_number'
+        ? ['type', 'title', 'chip_list', 'phone']
+        : [...COMMON_ACTION_FIELDS, ...ACTION_FIELDS[type]]
+    this.allowOnly(path, raw, allowedFields)
     const titleLimit = type === 'quick_reply' ? 20 : 25
     const action: RcsAction = {
       type,
       title: this.string(`${path}.title`, raw.title, { required: true, max: titleLimit }) ?? '',
     }
-    const id = this.string(`${path}.id`, raw.id, { max: 1000 })
-    if (id !== undefined) {
-      if (isReservedButtonPayload(id)) {
-        this.fail(`${path}.id`, 'cannot start with reserved prefix "omnara:"')
-      } else {
-        action.id = id
-      }
-    } else if (isReservedButtonPayload(action.title)) {
-      this.fail(`${path}.title`, 'cannot start with reserved prefix "omnara:" when id is omitted')
+    if (type !== 'phone_number') {
+      const id = this.string(`${path}.id`, raw.id, { max: 1000 - MODEL_BUTTON_ID_PREFIX.length })
+      if (id !== undefined) action.id = id
     }
     if (raw.chip_list !== undefined) {
       if (typeof raw.chip_list === 'boolean') action.chip_list = raw.chip_list
@@ -268,16 +263,7 @@ class Checker {
         action.latitude = this.number(`${path}.latitude`, raw.latitude, -90, 90)
         action.longitude = this.number(`${path}.longitude`, raw.longitude, -180, 180)
         const label = this.string(`${path}.label`, raw.label, { max: 100 })
-        if (label !== undefined) {
-          if (id === undefined && isReservedButtonPayload(label)) {
-            this.fail(
-              `${path}.label`,
-              'cannot start with reserved prefix "omnara:" when id is omitted',
-            )
-          } else {
-            action.label = label
-          }
-        }
+        if (label !== undefined) action.label = label
         break
       }
       case 'calendar_event': {
@@ -393,16 +379,6 @@ export function validateSendUserMessage(input: unknown): Validation<SendUserMess
       if (orientation) card.orientation = orientation
       if (alignment) card.thumbnail_alignment = alignment
       if (actions?.length) card.actions = actions
-      if (
-        card.title &&
-        isReservedButtonPayload(card.title) &&
-        card.actions?.some((action) => action.id === undefined)
-      ) {
-        check.fail(
-          'card.title',
-          'cannot start with reserved prefix "omnara:" when an action omits id',
-        )
-      }
       if (!card.title && !card.body) check.fail('card', 'needs a title or a body')
       else if ([card.title, card.body, card.media_url, card.actions].filter(Boolean).length < 2)
         check.fail(
@@ -442,16 +418,6 @@ export function validateSendUserMessage(input: unknown): Validation<SendUserMess
           (action, actionIndex) =>
             check.action(`${path}.actions[${actionIndex}]`, action, CAROUSEL_ACTION_TYPES) ?? [],
         )
-        if (
-          title?.trim() &&
-          isReservedButtonPayload(title) &&
-          actions.some((action) => action.id === undefined)
-        ) {
-          check.fail(
-            `${path}.title`,
-            'cannot start with reserved prefix "omnara:" when an action omits id',
-          )
-        }
         cards.push({
           ...(title?.trim() ? { title } : {}),
           body: body ?? '',
@@ -525,19 +491,10 @@ function optional<T extends string | boolean>(key: string, value: T | undefined)
 }
 
 export function toTwilioAction(action: RcsAction): TwilioContentAction {
-  if (action.id !== undefined && isReservedButtonPayload(action.id)) {
-    throw new Error('action id cannot start with reserved prefix "omnara:"')
-  }
-  if (action.id === undefined) {
-    if (isReservedButtonPayload(action.title)) {
-      throw new Error('action title cannot start with reserved prefix "omnara:" when id is omitted')
-    }
-    if (action.label !== undefined && isReservedButtonPayload(action.label)) {
-      throw new Error('action label cannot start with reserved prefix "omnara:" when id is omitted')
-    }
-  }
   const { title } = action
-  const id = optional('id', action.id)
+  // Always emit an explicit msg:-prefixed id so model-authored buttons can never collide with
+  // receiver-issued omnara:int:... payloads (nor fall back to title/label/card.title in Twilio).
+  const id = { id: `${MODEL_BUTTON_ID_PREFIX}${action.id ?? title}` }
   const chip = optional('chip_list', action.chip_list)
   switch (action.type) {
     case 'quick_reply':
@@ -648,13 +605,6 @@ export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
     }
     case 'card': {
       const card = message.card ?? {}
-      if (
-        card.title &&
-        isReservedButtonPayload(card.title) &&
-        card.actions?.some((action) => action.id === undefined)
-      ) {
-        throw new Error('card title cannot start with reserved prefix "omnara:" when an action omits id')
-      }
       return content({
         'twilio/card': {
           ...optional('title', card.title),
@@ -757,21 +707,26 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
   const buttons: { action: TwilioContentAction; label: string }[] = []
   let truncated = false
   let overflow = false
-  request.questions.forEach((question, q) => {
-    question.options.forEach((option, o) => {
-      if (buttons.length >= MAX_BUTTONS) {
-        overflow = true
-        return
-      }
-      const label = multipleQuestions ? `${q + 1}. ${option.label}` : option.label
-      const title = truncate(label, 20)
-      if (title !== label) truncated = true
-      buttons.push({
-        label: option.label,
-        action: { type: 'QUICK_REPLY', title, id: interactionButtonID(interaction.id, q, o) },
+  // Multi-question forms require answering every question together; omit quick-reply buttons so
+  // users reply in text or answer in the Omnara console rather than tapping buttons that can't
+  // resolve the interaction.
+  if (!multipleQuestions) {
+    request.questions.forEach((question, q) => {
+      question.options.forEach((option, o) => {
+        if (buttons.length >= MAX_BUTTONS) {
+          overflow = true
+          return
+        }
+        const label = option.label
+        const title = truncate(label, 20)
+        if (title !== label) truncated = true
+        buttons.push({
+          label: option.label,
+          action: { type: 'QUICK_REPLY', title, id: interactionButtonID(interaction.id, q, o) },
+        })
       })
     })
-  })
+  }
   const context = (request.context ?? []).map((item) => `${item.label}: ${item.value}`)
   const listOptions = truncated || overflow || multipleQuestions || context.length > 0
   const questionText = (numbered: boolean) =>
@@ -787,7 +742,8 @@ export function interactionToTwilioPlan(interaction: AgentInteraction): TwilioSe
     })
 
   const body = [context.join('\n'), ...questionText(listOptions)]
-  if (overflow) body.push('Reply with text for options without a button.')
+  if (multipleQuestions) body.push('Reply with your answers in text, or answer in the Omnara console.')
+  else if (overflow) body.push('Reply with text for options without a button.')
   const fullBody = body.filter(Boolean).join('\n\n')
   const truncatedPermission =
     interaction.interaction_kind === 'permission' && length(fullBody) > 1600
