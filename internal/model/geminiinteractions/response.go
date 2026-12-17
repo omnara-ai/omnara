@@ -16,13 +16,12 @@ import (
 
 func (p protocol) ParseResponse(ctx context.Context, resp route.Response) (model.Response, error) {
 	_ = ctx
-	return p.parseResponse(resp, nil, nil)
+	return p.parseResponse(resp, nil)
 }
 
 func (p protocol) parseResponse(
 	resp route.Response,
-	syntheticIDs map[int]string,
-	incompleteCallIndices map[int]bool,
+	incompleteCallIDs map[string]bool,
 ) (model.Response, error) {
 	body := resp.Body
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -118,16 +117,11 @@ func (p protocol) parseResponse(
 		case "function_call":
 			callID := strings.TrimSpace(step.ID)
 			if callID == "" {
-				if id := syntheticIDs[toolIndex]; id != "" {
-					callID = id
-				} else {
-					if fallbackID == "" {
-						fallbackID = uuid.NewString()
-					}
-					callID = syntheticToolCallID(fallbackID, toolIndex)
+				if fallbackID == "" {
+					fallbackID = uuid.NewString()
 				}
+				callID = syntheticToolCallID(fallbackID, toolIndex)
 			}
-			currentToolIdx := toolIndex
 			toolIndex++
 			args := bytes.TrimSpace(step.Arguments)
 			argsMissing := len(args) == 0
@@ -136,7 +130,7 @@ func (p protocol) parseResponse(
 			}
 			toolName, toolInput, deferredOK := unwrapDeferredToolCall(step.Name, args)
 			toolCall := model.NewToolCallPart(callID, toolName, toolInput)
-			if (argsMissing || incompleteCallIndices[currentToolIdx]) && toolCall.ToolCallError == "" {
+			if (argsMissing || incompleteCallIDs[callID]) && toolCall.ToolCallError == "" {
 				toolCall.ToolCallError = model.IncompleteToolCallError
 			}
 			if !deferredOK && toolCall.ToolCallError == "" {

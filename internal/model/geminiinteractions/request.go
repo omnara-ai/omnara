@@ -532,7 +532,12 @@ func modelStepsForEntry(
 	}
 	steps := make([]any, 0, len(entries)+1)
 	callRefs := make(map[string]toolCallRef, len(results))
-	hasThought := false
+	for _, entry := range entries {
+		if _, ok := entry.(modelcontext.AssistantToolCallEntry); ok {
+			steps = append(steps, thoughtStep{Type: "thought", Signature: model.GeminiSkipThoughtSignature})
+			break
+		}
+	}
 	var pendingOutput []any
 	flushModelOutput := func() {
 		if len(pendingOutput) == 0 {
@@ -548,10 +553,6 @@ func modelStepsForEntry(
 		switch entry := entry.(type) {
 		case modelcontext.AssistantToolCallEntry:
 			flushModelOutput()
-			if !hasThought {
-				steps = append(steps, thoughtStep{Type: "thought", Signature: model.GeminiSkipThoughtSignature})
-				hasThought = true
-			}
 			wireName := entry.ToolCall.Name
 			wireArgs := entry.ToolCall.Input
 			if deferredNames[wireName] {
