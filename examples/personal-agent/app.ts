@@ -1182,21 +1182,37 @@ function exactUserLinkURL(raw: string): string | undefined {
   return isUserLinkURL(trimmed) ? trimmed : undefined
 }
 
+function parseHTMLTagAttrs(tag: string): Map<string, string> {
+  const attrs = new Map<string, string>()
+  for (const attr of tag.matchAll(
+    /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g,
+  )) {
+    const name = attr[1]?.toLowerCase()
+    const value = attr[2] ?? attr[3] ?? attr[4] ?? ''
+    if (name) attrs.set(name, value)
+  }
+  return attrs
+}
+
 /** Extract the `content` attribute of a `<meta>` tag matching `property` regardless of attribute order or quoting. */
 function extractMetaContent(html: string, property: string): string | undefined {
   const target = property.toLowerCase()
   for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
-    const attrs = new Map<string, string>()
-    for (const attr of tag[0].matchAll(
-      /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g,
-    )) {
-      const name = attr[1]?.toLowerCase()
-      const value = attr[2] ?? attr[3] ?? attr[4] ?? ''
-      if (name) attrs.set(name, value)
-    }
+    const attrs = parseHTMLTagAttrs(tag[0])
     const prop = (attrs.get('property') ?? attrs.get('name'))?.trim().toLowerCase()
     const content = attrs.get('content')?.trim()
     if (prop === target && content) return decodeXMLEntities(content)
+  }
+  return undefined
+}
+
+/** Extract the `href` of `<link rel="canonical">` regardless of attribute order or quoting. */
+function extractCanonicalLink(html: string): string | undefined {
+  for (const tag of html.matchAll(/<link\b[^>]*>/gi)) {
+    const attrs = parseHTMLTagAttrs(tag[0])
+    const relTokens = (attrs.get('rel') ?? '').trim().toLowerCase().split(/\s+/)
+    const href = attrs.get('href')?.trim()
+    if (relTokens.includes('canonical') && href) return decodeXMLEntities(href)
   }
   return undefined
 }
@@ -1431,7 +1447,7 @@ function extractLinkCardNotes(
   const iniURL = /^URL\s*=\s*(.+)$/im.exec(utf8)?.[1]?.trim()
   const rawPlistURL = /<key>\s*URL\s*<\/key>\s*<string>([^<]+)<\/string>/i.exec(utf8)?.[1]?.trim()
   const plistURL = rawPlistURL ? decodeXMLEntities(rawPlistURL) : undefined
-  const ogURL = extractMetaContent(utf8, 'og:url')
+  const htmlURL = extractMetaContent(utf8, 'og:url') ?? extractCanonicalLink(utf8)
 
   const urls: string[] = []
   const seen = new Set<string>()
@@ -1444,7 +1460,7 @@ function extractLinkCardNotes(
   }
   addExact(iniURL)
   addExact(plistURL)
-  addExact(ogURL)
+  addExact(htmlURL)
   const isHTML =
     normalizedType === 'text/html' || /^(?:<!doctype\s+html|<html\b)/i.test(trimmed)
   // Only fall back to free-text scanning on non-HTML inputs when no structured URL was found, so

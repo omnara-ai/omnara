@@ -2156,11 +2156,15 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
     "[Shared link: https://en.wikipedia.org/wiki/O'Brien]\n[Shared link: https://en.wikipedia.org/wiki/Yahoo!]",
   )
 
-  // 2b. HTML preview with unquoted property=og:url, content-first order, and single-pass entity decoding.
+  // 2b. HTML preview with unquoted property=og:url, <link rel="canonical"> fallback, and single-pass entity decoding.
   const htmlPreview =
     '<!doctype html><html><head><meta content="https://example.org/a?a=1&#038;b=2" property=og:url>' +
     '<meta content="Write &#38;lt; literally" property=og:title>' +
     '<script src="https://cdn.example.org/app.js"></script></head><body></body></html>'
+  const htmlCanonical =
+    '<!doctype html><html><head><title>Canonical Post</title>' +
+    '<link rel="stylesheet" href="https://cdn.example.org/site.css">' +
+    '<link href="https://example.org/post?x=1&amp;y=2" rel=canonical></head></html>'
   const htmlNoOg =
     '<!doctype html><html><head><script src="https://cdn.example.org/app.js"></script></head></html>'
   const htmlHarness = setup({
@@ -2169,6 +2173,9 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
         return new Response(htmlPreview, { status: 200, headers: { 'content-type': 'text/html' } })
       }
       if (request.host === 'api.twilio.com' && request.path === '/media/HTML2') {
+        return new Response(htmlCanonical, { status: 200, headers: { 'content-type': 'text/html' } })
+      }
+      if (request.host === 'api.twilio.com' && request.path === '/media/HTML3') {
         return new Response(htmlNoOg, { status: 200, headers: { 'content-type': 'text/html' } })
       }
       return undefined
@@ -2177,16 +2184,22 @@ test('forwards iOS RCS link cards from .webloc, binary plist, .url, vCard, and C
   await htmlHarness.inbound(
     inboundMessage({
       Body: '',
-      NumMedia: '2',
+      NumMedia: '3',
       MediaUrl0: 'https://api.twilio.com/media/HTML1',
       MediaContentType0: 'text/html',
       MediaUrl1: 'https://api.twilio.com/media/HTML2',
       MediaContentType1: 'text/html',
+      MediaUrl2: 'https://api.twilio.com/media/HTML3',
+      MediaContentType2: 'text/html',
     }),
   )
   assert.equal(
     htmlHarness.requests.find((r) => r.path.endsWith('/inputs'))?.json.content_blocks[0].text,
-    '[Shared link (Write &lt; literally): https://example.org/a?a=1&b=2]\n[Unsupported attachment (text/html): https://api.twilio.com/media/HTML2]',
+    [
+      '[Shared link (Write &lt; literally): https://example.org/a?a=1&b=2]',
+      '[Shared link (Canonical Post): https://example.org/post?x=1&y=2]',
+      '[Unsupported attachment (text/html): https://api.twilio.com/media/HTML3]',
+    ].join('\n'),
   )
 
   // 3. .url / text/x-url InternetShortcut attachment.
