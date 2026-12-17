@@ -81,12 +81,12 @@ func buildHistory[Data, Result any](
 }
 
 func historyJSON[
-	Row any, T openapi.ListAgentEventsResponse | openapi.ListTurnEventsResponse | openapi.ListAgentTurnsResponse,
+	Data any, T openapi.ListAgentEventsResponse | openapi.ListTurnEventsResponse | openapi.ListAgentTurnsResponse,
 ](
 	parent context.Context, q *historyQueue, org uuid.UUID,
-	fetch func(context.Context) ([]Row, error), project func([]Row) (*T, error),
+	fetch func(context.Context, *historyMemory) (Data, error), project func(Data) (*T, error),
 ) historyResponse {
-	return serveHistory(parent, q, org, fetch, func(ctx context.Context, rows []Row) (*bytes.Buffer, error) {
+	return serveHistory(parent, q, org, fetch, func(ctx context.Context, rows Data) (*bytes.Buffer, error) {
 		page, err := project(rows)
 		if err != nil {
 			return nil, err
@@ -95,13 +95,15 @@ func historyJSON[
 			return nil, err
 		}
 		var buf bytes.Buffer
-		return &buf, json.NewEncoder(&buf).Encode(page)
+		encoder := json.NewEncoder(&buf)
+		encoder.SetEscapeHTML(ctx.Value(mcpDeliveryKey{}) != nil)
+		return &buf, encoder.Encode(page)
 	})
 }
 
 func serveHistory[Data any](
 	parent context.Context, q *historyQueue, org uuid.UUID,
-	fetch func(context.Context) (Data, error), encode func(context.Context, Data) (*bytes.Buffer, error),
+	fetch func(context.Context, *historyMemory) (Data, error), encode func(context.Context, Data) (*bytes.Buffer, error),
 ) historyResponse {
 	return func(w http.ResponseWriter) error {
 		ctx := parent
@@ -125,14 +127,23 @@ func serveHistory[Data any](
 				read.release()
 			}
 		}()
-		data, err := buildHistory(ctx, read, fetch, encode)
+		data, err := buildHistory(ctx, read, func(ctx context.Context) (Data, error) {
+			return fetch(ctx, &read.historyMemory)
+		}, encode)
 		if err != nil || ctx.Err() != nil {
 			return historyError(ctx, w, err)
 		}
 
+		size := data.Cap()
+		if delivery != nil {
+			size += data.Len()
+		}
+		if err := read.reserveBytes(int64(size)); err != nil {
+			return historyError(ctx, w, err)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if delivery != nil {
-			delivery.hold(read)
+			delivery.hold(read, data.Len())
 			read = nil
 			_, _ = data.WriteTo(w)
 		} else {
@@ -167,9 +178,9 @@ func setHistoryRetry(w http.ResponseWriter, err error) {
 func (r *historyRead) write(w http.ResponseWriter, data []byte) error {
 	if r != nil {
 		start := time.Now()
-		r.queue.recorder.StartDelivery()
+		r.queue.recorder.StartDelivery(len(data))
 		defer func() {
-			r.queue.recorder.FinishDelivery()
+			r.queue.recorder.FinishDelivery(len(data))
 			r.stats.delivery += time.Since(start)
 		}()
 	}

@@ -64,8 +64,11 @@ SET state = 'canceled',
 WHERE id = $1
 `, queuedInput.ID, now.Add(time.Second))
 	assertPgErrorMessage(t, err, "25006", "agent_input delivery may change only while content remains received")
-	beforeCancelEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agentID, 0, 100)
+	beforeCancelEventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, agentID, 0, executionstore.HistoryPageRequest{Limit: 100},
+	)
 	require.NoError(t, err, "list events before no-op cancel")
+	beforeCancelEvents := beforeCancelEventsPage.Events
 	cancelResult, err := store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
 		ProjectID: testProjectID,
 		AgentID:   agentID,
@@ -75,8 +78,11 @@ WHERE id = $1
 	require.Equal(t, uuid.Nil, cancelResult.Event.ID, "idle cancel should be a no-op event=%+v", cancelResult.Event)
 	require.False(t, cancelResult.RuntimeCancelRequested, "idle cancel should be a no-op event=%+v", cancelResult.Event)
 	require.False(t, cancelResult.Affected, "idle cancel should be a no-op event=%+v", cancelResult.Event)
-	afterCancelEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agentID, 0, 100)
+	afterCancelEventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, agentID, 0, executionstore.HistoryPageRequest{Limit: 100},
+	)
 	require.NoError(t, err, "list events after no-op cancel")
+	afterCancelEvents := afterCancelEventsPage.Events
 	require.Equal(t, len(beforeCancelEvents), len(afterCancelEvents), "idle cancel appended events: before")
 	var queuedState, steeringState string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id = $1`, queuedInput.ID).

@@ -34,7 +34,9 @@ func (s strictOpenAPIServer) GetTurnTrace(
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "unsupported variant")
 		}
 	}
-	return serveHistory(ctx, s.server.bulkHistory, scope.agent.OrgID, func(ctx context.Context) (oteltrace.Turn, error) {
+	return serveHistory(ctx, s.server.bulkHistory, scope.agent.OrgID, func(
+		ctx context.Context, _ *historyMemory,
+	) (oteltrace.Turn, error) {
 		return s.server.store.Execution().LoadTurnTrace(ctx, scope.project.ID, scope.agent.ID, turnID)
 	}, func(ctx context.Context, turn oteltrace.Turn) (*bytes.Buffer, error) {
 		trace := oteltrace.Build(turn, variant)

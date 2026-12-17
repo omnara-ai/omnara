@@ -4,7 +4,9 @@ package httpapi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -72,7 +75,7 @@ func blockHistoryFlush(t *testing.T, handler http.Handler, r *http.Request) (*bl
 	select {
 	case <-w.started:
 	case <-done:
-		t.Fatalf("response ended before flush: %s", w.Body)
+		t.Fatalf("response ended before flush with status %d", w.Code)
 	case <-r.Context().Done():
 		t.Fatal("response did not flush")
 	}
@@ -198,7 +201,10 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	rest.Header.Set("Authorization", "Bearer "+project.AdminToken)
 	page, resumePage := blockHistoryFlush(t, api, rest)
 	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_reservations{class="small"} 1`)
+	require.Contains(t, scrapeHistoryMetrics(set),
+		fmt.Sprintf(`omnara_api_history_delivery_bytes{class="small"} %d`, page.Body.Len()))
 	resumePage()
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_delivery_bytes{class="small"} 0`)
 	require.True(t, page.deadline.IsZero())
 	require.Equal(t, strconv.Itoa(page.Body.Len()), page.Result().Header.Get("Content-Length"))
 	require.Equal(t, http.StatusOK, get("/events").Code)
@@ -247,6 +253,112 @@ func TestBulkHistoryLeavesRoomForAnotherOrganizationDuringSlowDownloads(t *testi
 	body = scrapeHistoryMetrics(set)
 	require.Contains(t, body, `omnara_api_history_reservations{class="bulk"} 0`)
 	require.Contains(t, body, `omnara_api_history_delivering{class="bulk"} 0`)
+}
+
+func TestHistoryBytePaginationPreservesLargeEvents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	store := newIntegrationStore(pool)
+	server := mustNewServer(t, store)
+	api := server.Handler()
+	handler := newIntegrationHTTPHandler(api, pool, store)
+	project := bootstrapPublicHTTPProject(t, handler, "large-history")
+	launch := launchPublicHTTPAgent(t, handler, project, "large-history", project.AdminToken, http.StatusCreated)
+	agent := testutil.RequireType[map[string]any](t, launch["agent"])
+	id := testutil.RequireType[string](t, agent["id"])
+	agentID := mustPublicHTTPID(t, publicid.KindAgent, id)
+	path := project.ProjectPath + "/agents/" + id
+	runtime, call := claimHTTPModelCallForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		executionstore.AgentRecord{ID: agentID})
+	identity := loadModelCallProviderIdentityForHTTPTest(t, ctx, store, project.ProjectUUID, call.Context)
+	text := strings.Repeat("<&", executionstore.HistoryPagePayloadBytes/2+1)
+	response, err := model.NewResponseEnvelopeForStorage(identity.Slug, identity.APIFormat, identity.APIVariant,
+		model.Response{
+			ID: "oversized", StopReason: model.StopReasonEndTurn,
+			Content: []model.ResponsePart{{Type: "text", Text: text}},
+		})
+	require.NoError(t, err)
+	_, err = store.Execution().RecordModelOutputAndCompleteContext(ctx,
+		executionstore.RecordModelOutputAndCompleteContextInput{
+			ProjectID: project.ProjectUUID, AgentID: agentID, RuntimeLockID: runtime.ID,
+			ModelCallContextID: call.Context.ID, ProviderResponse: response,
+		})
+	require.NoError(t, err)
+
+	get := func(suffix string) map[string]any {
+		return requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusOK,
+			authHeaders(project.AdminToken))
+	}
+	first := get("/events?limit=500")
+	require.Equal(t, true, first["has_more"])
+	require.EqualValues(t, 2, first["next_after_sequence"])
+	last := get("/events?after_sequence=2")
+	require.Equal(t, false, last["has_more"])
+	require.EqualValues(t, 3, last["next_after_sequence"])
+	data := testutil.RequireType[[]any](t, last["data"])
+	require.Len(t, data, 1)
+	output := testutil.RequireType[map[string]any](t, data[0])
+	require.True(t, publicEventContainsText(output, text))
+	latest := get("/events?before_sequence=0")
+	require.EqualValues(t, 3, latest["next_before_sequence"])
+	require.Nil(t, get("/events?before_sequence=3")["next_before_sequence"])
+	overflow := server.smallHistory.overflow
+	held := int64(historyExtraBytes - 6*1024*1024)
+	require.True(t, overflow.TryAcquire(held))
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/turns?limit=1", nil)
+	req.Header.Set("Authorization", "Bearer "+project.AdminToken)
+	blocked, resume := blockHistoryFlush(t, api, req)
+	require.Less(t, blocked.Body.Len(), 3*len(text))
+	busy := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/turns?limit=100", nil)
+	busy.Header = req.Header.Clone()
+	result := performRequest(handler, busy)
+	require.Equal(t, http.StatusServiceUnavailable, result.Code)
+	require.Equal(t, "1", result.Header().Get("Retry-After"))
+	require.EqualValues(t, 2, get("/events?limit=500")["next_after_sequence"])
+	resume()
+	turns := get("/turns?limit=100")
+	overflow.Release(held)
+	require.EqualValues(t, 2, turns["next_before_turn_sequence"])
+	turnID := testutil.RequireType[string](t, output["turn_id"])
+	sequences := pageThroughTurnEventSequences(t, handler, path+"/turns/"+turnID+"/events", project.AdminToken, 500)
+	require.Equal(t, []int64{3, 2}, sequences)
+	requireHistoryReplay(t, handler, path, project.AdminToken, 3)
+	require.True(t, overflow.TryAcquire(historyExtraBytes))
+	overflow.Release(historyExtraBytes)
+}
+
+func requireHistoryReplay(t *testing.T, handler http.Handler, path, token string, last int) {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+path+"/events/stream", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := server.Client().Do(req)
+	require.NoError(t, err)
+	defer func() { _ = res.Body.Close() }()
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	scan := bufio.NewScanner(res.Body)
+	scan.Buffer(nil, 2*executionstore.HistoryPagePayloadBytes)
+	for seq := 1; seq <= last; seq++ {
+		for {
+			require.True(t, scan.Scan(), "missing event %d: %v", seq, scan.Err())
+			if strings.HasPrefix(scan.Text(), "id: ") {
+				break
+			}
+		}
+		require.Equal(t, fmt.Sprintf("id: %d", seq), scan.Text())
+		require.True(t, scan.Scan())
+		require.True(t, strings.HasPrefix(scan.Text(), "event: "))
+		require.True(t, scan.Scan())
+		data, ok := bytes.CutPrefix(scan.Bytes(), []byte("data: "))
+		require.True(t, ok && json.Valid(data), "missing or incomplete data for event %d", seq)
+		require.True(t, scan.Scan())
+		require.Empty(t, scan.Bytes())
+	}
 }
 
 func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
@@ -334,22 +446,7 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_rejections_total{class="bulk",reason="timeout"} 2`)
 	release()
 
-	httpServer := httptest.NewServer(handler)
-	defer httpServer.Close()
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+path+"/events/stream", nil)
-	require.NoError(t, err)
-	r.Header.Set("Authorization", "Bearer "+project.AdminToken)
-	res, err := http.DefaultClient.Do(r)
-	require.NoError(t, err)
-	defer res.Body.Close()
-	require.Equal(t, http.StatusOK, res.StatusCode)
-	scanner := bufio.NewScanner(res.Body)
-	for i := 1; i <= int(defaultEventPageLimit)+2; i++ {
-		for scanner.Scan() && !strings.HasPrefix(scanner.Text(), "id: ") {
-		}
-		require.NoError(t, scanner.Err())
-		require.Equal(t, fmt.Sprintf("id: %d", i), scanner.Text())
-	}
+	requireHistoryReplay(t, handler, path, project.AdminToken, int(defaultEventPageLimit)+2)
 	require.Eventually(t, func() bool {
 		server.bulkHistory.mu.Lock()
 		defer server.bulkHistory.mu.Unlock()
@@ -398,4 +495,13 @@ func checkGrowingHistory(t *testing.T, server *Server, project publicHTTPProject
 	record := decodeRequestEvent(t, buf)
 	require.Equal(t, "bulk", record["history.class"])
 	require.Contains(t, record, "history.delivery_ms", "the first batch was delivered before bulk admission failed")
+
+	agent.NextEventSequence = 1
+	stream = httptest.NewRecorder()
+	require.True(t, server.liveEventBytes.TryAcquire(historyExtraBytes))
+	server.streamAgentEvents(stream, httptest.NewRequestWithContext(parent, http.MethodGet, "/events/stream", nil),
+		owner, agent, 0, false)
+	server.liveEventBytes.Release(historyExtraBytes)
+	require.Contains(t, stream.Body.String(), "service_unavailable")
+	require.NotContains(t, stream.Body.String(), "id: 1\n", "the first live batch must reserve space before delivery")
 }

@@ -41,22 +41,23 @@ type controlledAgentNotificationSubscriber struct {
 	toolCallbacks  chan func(context.Context, notifications.ToolCallUpdatedCommitted)
 }
 
-type eventProjectionQueryCounter struct {
+type eventPageQueryCounter struct {
 	count atomic.Int64
 }
 
-func (c *eventProjectionQueryCounter) TraceQueryStart(
+func (c *eventPageQueryCounter) TraceQueryStart(
 	ctx context.Context,
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	if strings.HasPrefix(data.SQL, "-- name: ListAgentEventsForRead :many") {
+	if strings.HasPrefix(data.SQL, "-- name: ListAgentEventPageSizes :many") ||
+		strings.HasPrefix(data.SQL, "-- name: ListAgentEventsForRead :many") {
 		c.count.Add(1)
 	}
 	return ctx
 }
 
-func (*eventProjectionQueryCounter) TraceQueryEnd(
+func (*eventPageQueryCounter) TraceQueryEnd(
 	context.Context,
 	*pgx.Conn,
 	pgx.TraceQueryEndData,
@@ -150,7 +151,7 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	t.Parallel()
 	setupCtx := context.Background()
 	basePool := openIntegrationDB(t, setupCtx)
-	queryCounter := &eventProjectionQueryCounter{}
+	queryCounter := &eventPageQueryCounter{}
 	pool := poolWithQueryTracer(t, setupCtx, basePool, queryCounter)
 	store := newIntegrationStore(pool)
 	timer := clock.NewMock()
@@ -220,8 +221,8 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatalf("wait for heartbeat: %v", ctx.Err())
 	}
-	projectionQueriesAfterInitialDrain := queryCounter.count.Load()
-	require.Equal(t, int64(1), projectionQueriesAfterInitialDrain, "initial event projection queries")
+	queriesAfterInitialDrain := queryCounter.count.Load()
+	require.Equal(t, int64(1), queriesAfterInitialDrain, "initial event page queries")
 
 	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
 		`{"content_blocks":[{"type":"text","text":"found after durable wakeup"}]}`, "idem-sse-heartbeat",
@@ -278,8 +279,8 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 			t.Fatalf("wait for heartbeat %d: %v", heartbeatNumber, ctx.Err())
 		}
 	}
-	require.Equal(t, projectionQueriesAfterInitialDrain, queryCounter.count.Load(),
-		"event projection queries after tool update, delta, and heartbeats")
+	require.Equal(t, queriesAfterInitialDrain, queryCounter.count.Load(),
+		"event page queries after tool update, delta, and heartbeats")
 	wakeup(ctx)
 	sawID := false
 	for {
@@ -293,8 +294,8 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 			}
 			if sawID && strings.HasPrefix(result.line, "data: ") &&
 				strings.Contains(result.line, "found after durable wakeup") {
-				require.Equal(t, projectionQueriesAfterInitialDrain+1, queryCounter.count.Load(),
-					"event projection queries after durable wakeup")
+				require.Equal(t, queriesAfterInitialDrain+2, queryCounter.count.Load(),
+					"event page queries after durable wakeup")
 				return
 			}
 		case <-ctx.Done():

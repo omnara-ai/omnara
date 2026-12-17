@@ -9,17 +9,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
+	historyExtraBytes   = 64 * 1024 * 1024
 	historyActiveOrgs   = 2
 	historyRetrySeconds = "1"
 	historyRetryHint    = ", retry after " + historyRetrySeconds + "s"
 )
 
 type historyQueue struct {
+	overflow      *semaphore.Weighted
 	name          string
 	perOrg, total int
 	wait          time.Duration
@@ -39,9 +43,40 @@ type historyOrg struct {
 	reads       []*historyRead
 }
 
+type historyMemory struct {
+	queue    *historyQueue
+	stats    *historyStats
+	budget   *semaphore.Weighted
+	included int64
+	extra    int64
+}
+
+func (m *historyMemory) page(limit int32) executionstore.HistoryPageRequest {
+	return executionstore.HistoryPageRequest{Limit: limit, ReserveBytes: m.reserveBytes}
+}
+
+func (m *historyMemory) reserveBytes(size int64) error {
+	extra := min(size-m.included, historyExtraBytes)
+	if extra <= m.extra {
+		return nil
+	}
+	if !m.budget.TryAcquire(extra - m.extra) {
+		m.queue.reject(m.stats, metrics.HistoryMemoryLimit)
+		return historyBusy()
+	}
+	m.extra = extra
+	return nil
+}
+
+func (m *historyMemory) releaseBytes() {
+	if m.extra > 0 {
+		m.budget.Release(m.extra)
+		m.extra = 0
+	}
+}
+
 type historyRead struct {
-	queue *historyQueue
-	stats *historyStats
+	historyMemory
 	org   *historyOrg
 	orgID uuid.UUID
 	ready chan struct{}
@@ -96,9 +131,15 @@ func (q *historyQueue) reject(stats *historyStats, reason metrics.HistoryRejecti
 	q.recorder.Reject(reason)
 }
 
-func newHistoryQueue(name string, perOrg, total int, wait time.Duration) *historyQueue {
+func newHistoryQueues() (*historyQueue, *historyQueue) {
+	overflow := semaphore.NewWeighted(historyExtraBytes)
+	return newHistoryQueue("small", 12, 32, 250*time.Millisecond, overflow),
+		newHistoryQueue("bulk", 8, 20, 600*time.Millisecond, overflow)
+}
+
+func newHistoryQueue(name string, perOrg, total int, wait time.Duration, overflow *semaphore.Weighted) *historyQueue {
 	return &historyQueue{
-		name: name, perOrg: perOrg, total: total, wait: wait,
+		name: name, perOrg: perOrg, total: total, wait: wait, overflow: overflow,
 		orgs: make(map[uuid.UUID]*historyOrg), encoder: make(chan struct{}, 1),
 	}
 }
@@ -125,7 +166,12 @@ func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead,
 	}
 	org.outstanding++
 	q.outstanding++
-	return &historyRead{queue: q, stats: stats, org: org, orgID: id}, nil
+	return &historyRead{
+		historyMemory: historyMemory{
+			queue: q, stats: stats, budget: q.overflow, included: executionstore.HistoryPagePayloadBytes,
+		},
+		org: org, orgID: id,
+	}, nil
 }
 
 func historyBusy() error {
@@ -213,6 +259,7 @@ func (r *historyRead) yieldLocked() {
 }
 
 func (r *historyRead) release() {
+	r.releaseBytes()
 	q := r.queue
 	q.mu.Lock()
 	defer q.mu.Unlock()

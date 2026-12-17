@@ -10,9 +10,22 @@ SELECT turn.id,
          FROM agent_events event
          WHERE event.agent_id = turn.agent_id
            AND event.turn_id = turn.id
-       ) AS event_count
+       ) AS event_count,
+       boundaries.payload_bytes::bigint AS payload_bytes,
+       boundaries.sequences::bigint[] AS sequences
 FROM agent_turns turn
 JOIN agents agent ON agent.id = turn.agent_id
+CROSS JOIN LATERAL (
+    SELECT sum(event.payload_bytes * (
+               event.is_opening_event::integer
+               + (event.id = turn.latest_event_id)::integer
+               + (event.id = turn.latest_semantic_event_id)::integer
+           )) AS payload_bytes,
+           array_agg(event.sequence) AS sequences
+    FROM agent_event_payload_sizes event
+    WHERE event.agent_id = turn.agent_id AND event.turn_id = turn.id
+      AND (event.is_opening_event OR event.id = turn.latest_event_id OR event.id = turn.latest_semantic_event_id)
+) boundaries
 WHERE agent.project_id = sqlc.arg(project_id)
   AND turn.agent_id = sqlc.arg(agent_id)
   AND (
@@ -51,92 +64,41 @@ SELECT projection.id, projection.org_id, projection.project_id, projection.agent
 FROM agent_event_read_projection projection
 WHERE projection.project_id = sqlc.arg(project_id)
   AND projection.agent_id = sqlc.arg(agent_id)
-  AND projection.sequence > sqlc.arg(after_sequence)
-ORDER BY projection.sequence ASC
-LIMIT sqlc.arg(page_limit);
+  AND projection.sequence = ANY(sqlc.arg(sequences)::bigint[])
+ORDER BY projection.sequence;
 
--- name: ListAgentEventsBeforeForRead :many
-SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
-       projection.turn_id, projection.turn_sequence, projection.is_opening_event,
-       projection.sequence, projection.event_kind, projection.input_kind,
-       projection.actor_id, projection.idempotency_scope, projection.input_idempotency_key,
-       projection.agent_input_id,
-       projection.control_type, projection.target_interaction_id, projection.agent_config_id,
-       projection.tool_call_id, projection.tool_outcome, projection.model_call_context_id,
-       projection.model_stop_reason, projection.context_checkpoint_id,
-       projection.summarized_through_event_sequence, projection.checkpoint_summary,
-       projection.content_blocks, projection.created_at,
-       projection.input_tokens_total, projection.uncached_input_tokens,
-       projection.cache_read_input_tokens, projection.cache_write_input_tokens,
-       projection.output_tokens_total, projection.reasoning_output_tokens,
-       projection.provider_metadata, projection.agent_profile_id,
-       projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-WHERE projection.project_id = sqlc.arg(project_id)
-  AND projection.agent_id = sqlc.arg(agent_id)
-  AND (
-    sqlc.arg(before_sequence)::bigint <= 0
-    OR projection.sequence < sqlc.arg(before_sequence)::bigint
-  )
-ORDER BY projection.sequence DESC
-LIMIT sqlc.arg(page_limit);
-
--- name: ListTurnEventsForRead :many
-SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
-       projection.turn_id, projection.turn_sequence, projection.is_opening_event,
-       projection.sequence, projection.event_kind, projection.input_kind,
-       projection.actor_id, projection.idempotency_scope, projection.input_idempotency_key,
-       projection.agent_input_id,
-       projection.control_type, projection.target_interaction_id, projection.agent_config_id,
-       projection.tool_call_id, projection.tool_outcome, projection.model_call_context_id,
-       projection.model_stop_reason, projection.context_checkpoint_id,
-       projection.summarized_through_event_sequence, projection.checkpoint_summary,
-       projection.content_blocks, projection.created_at,
-       projection.input_tokens_total, projection.uncached_input_tokens,
-       projection.cache_read_input_tokens, projection.cache_write_input_tokens,
-       projection.output_tokens_total, projection.reasoning_output_tokens,
-       projection.provider_metadata, projection.agent_profile_id,
-       projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-WHERE projection.project_id = sqlc.arg(project_id)
-  AND projection.agent_id = sqlc.arg(agent_id)
-  AND projection.turn_id = sqlc.arg(turn_id)
-  AND (
-    sqlc.arg(before_sequence)::bigint <= 0
-    OR projection.sequence < sqlc.arg(before_sequence)::bigint
-  )
-ORDER BY projection.sequence DESC
-LIMIT sqlc.arg(page_limit);
-
--- name: ListTurnBoundaryEventsForRead :many
-SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
-       projection.turn_id, projection.turn_sequence, projection.is_opening_event,
-       projection.sequence, projection.event_kind, projection.input_kind,
-       projection.actor_id, projection.idempotency_scope, projection.input_idempotency_key,
-       projection.agent_input_id,
-       projection.control_type, projection.target_interaction_id, projection.agent_config_id,
-       projection.tool_call_id, projection.tool_outcome, projection.model_call_context_id,
-       projection.model_stop_reason, projection.context_checkpoint_id,
-       projection.summarized_through_event_sequence, projection.checkpoint_summary,
-       projection.content_blocks, projection.created_at,
-       projection.input_tokens_total, projection.uncached_input_tokens,
-       projection.cache_read_input_tokens, projection.cache_write_input_tokens,
-       projection.output_tokens_total, projection.reasoning_output_tokens,
-       projection.provider_metadata, projection.agent_profile_id,
-       projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-JOIN agent_turns turn
-  ON turn.agent_id = projection.agent_id
- AND turn.id = projection.turn_id
-WHERE projection.project_id = sqlc.arg(project_id)
-  AND projection.agent_id = sqlc.arg(agent_id)
-  AND projection.turn_id = ANY(sqlc.arg(turn_ids)::uuid[])
-  AND (
-    projection.is_opening_event
-    OR projection.id = turn.latest_event_id
-    OR projection.id = turn.latest_semantic_event_id
-  )
-ORDER BY projection.turn_sequence DESC, projection.sequence ASC;
+-- name: ListAgentEventPageSizes :many
+SELECT page.sequence, page.payload_bytes
+FROM (
+    (SELECT event.sequence, event.payload_bytes
+     FROM agent_event_payload_sizes event
+     WHERE NOT sqlc.arg(backwards)::boolean AND sqlc.narg(turn_id)::uuid IS NULL
+       AND event.agent_id = sqlc.arg(agent_id)
+       AND event.sequence > sqlc.arg(cursor_sequence)::bigint
+     ORDER BY event.sequence
+     LIMIT sqlc.arg(page_limit))
+    UNION ALL
+    (SELECT event.sequence, event.payload_bytes
+     FROM agent_event_payload_sizes event
+     WHERE sqlc.arg(backwards)::boolean AND sqlc.narg(turn_id)::uuid IS NULL
+       AND event.agent_id = sqlc.arg(agent_id)
+       AND event.sequence < sqlc.arg(cursor_sequence)::bigint
+     ORDER BY event.sequence DESC
+     LIMIT sqlc.arg(page_limit))
+    UNION ALL
+    (SELECT event.sequence, event.payload_bytes
+     FROM agent_event_payload_sizes event
+     WHERE sqlc.arg(backwards)::boolean AND sqlc.narg(turn_id)::uuid IS NOT NULL
+       AND event.agent_id = sqlc.arg(agent_id)
+       AND event.turn_id = sqlc.narg(turn_id)::uuid
+       AND event.sequence < sqlc.arg(cursor_sequence)::bigint
+     ORDER BY event.sequence DESC
+     LIMIT sqlc.arg(page_limit))
+) page
+WHERE EXISTS (
+    SELECT 1 FROM agents WHERE id = sqlc.arg(agent_id) AND project_id = sqlc.arg(project_id)
+)
+ORDER BY CASE WHEN sqlc.arg(backwards) THEN -page.sequence ELSE page.sequence END;
 
 -- name: IsOutputLimitBoundary :one
 SELECT EXISTS (

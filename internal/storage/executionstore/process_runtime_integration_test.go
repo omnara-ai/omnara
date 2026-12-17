@@ -1212,9 +1212,10 @@ WHERE result.agent_id = $1 AND result.tool_call_id = $2
 				require.Equal(t, "artifact", blockKind, "upload artifact block kind")
 				require.Equal(t, artifactID, storedArtifactID, "upload artifact block artifact id")
 				require.Equal(t, wantExcluded, excludeFromModelContext, "upload artifact block model-context exclusion")
-				events, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID, 0,
-					100)
+				eventsPage, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID, 0,
+					executionstore.HistoryPageRequest{Limit: 100})
 				require.NoError(t, err, "list upload events")
+				events := eventsPage.Events
 				foundEvent := false
 				for _, event := range events {
 					if event.ToolCallID == toolCallID {

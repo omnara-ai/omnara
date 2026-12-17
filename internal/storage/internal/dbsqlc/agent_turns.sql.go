@@ -99,92 +99,71 @@ func (q *Queries) IsOutputLimitBoundary(ctx context.Context, arg IsOutputLimitBo
 	return column_1, err
 }
 
-const listAgentEventsBeforeForRead = `-- name: ListAgentEventsBeforeForRead :many
-SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
-       projection.turn_id, projection.turn_sequence, projection.is_opening_event,
-       projection.sequence, projection.event_kind, projection.input_kind,
-       projection.actor_id, projection.idempotency_scope, projection.input_idempotency_key,
-       projection.agent_input_id,
-       projection.control_type, projection.target_interaction_id, projection.agent_config_id,
-       projection.tool_call_id, projection.tool_outcome, projection.model_call_context_id,
-       projection.model_stop_reason, projection.context_checkpoint_id,
-       projection.summarized_through_event_sequence, projection.checkpoint_summary,
-       projection.content_blocks, projection.created_at,
-       projection.input_tokens_total, projection.uncached_input_tokens,
-       projection.cache_read_input_tokens, projection.cache_write_input_tokens,
-       projection.output_tokens_total, projection.reasoning_output_tokens,
-       projection.provider_metadata, projection.agent_profile_id,
-       projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-WHERE projection.project_id = $1
-  AND projection.agent_id = $2
-  AND (
-    $3::bigint <= 0
-    OR projection.sequence < $3::bigint
-  )
-ORDER BY projection.sequence DESC
-LIMIT $4
+const listAgentEventPageSizes = `-- name: ListAgentEventPageSizes :many
+SELECT page.sequence, page.payload_bytes
+FROM (
+    (SELECT event.sequence, event.payload_bytes
+     FROM agent_event_payload_sizes event
+     WHERE NOT $1::boolean AND $2::uuid IS NULL
+       AND event.agent_id = $3
+       AND event.sequence > $4::bigint
+     ORDER BY event.sequence
+     LIMIT $5)
+    UNION ALL
+    (SELECT event.sequence, event.payload_bytes
+     FROM agent_event_payload_sizes event
+     WHERE $1::boolean AND $2::uuid IS NULL
+       AND event.agent_id = $3
+       AND event.sequence < $4::bigint
+     ORDER BY event.sequence DESC
+     LIMIT $5)
+    UNION ALL
+    (SELECT event.sequence, event.payload_bytes
+     FROM agent_event_payload_sizes event
+     WHERE $1::boolean AND $2::uuid IS NOT NULL
+       AND event.agent_id = $3
+       AND event.turn_id = $2::uuid
+       AND event.sequence < $4::bigint
+     ORDER BY event.sequence DESC
+     LIMIT $5)
+) page
+WHERE EXISTS (
+    SELECT 1 FROM agents WHERE id = $3 AND project_id = $6
+)
+ORDER BY CASE WHEN $1 THEN -page.sequence ELSE page.sequence END
 `
 
-type ListAgentEventsBeforeForReadParams struct {
-	ProjectID      uuid.UUID
+type ListAgentEventPageSizesParams struct {
+	Backwards      bool
+	TurnID         *uuid.UUID
 	AgentID        uuid.UUID
-	BeforeSequence int64
+	CursorSequence int64
 	PageLimit      int32
+	ProjectID      uuid.UUID
 }
 
-func (q *Queries) ListAgentEventsBeforeForRead(ctx context.Context, arg ListAgentEventsBeforeForReadParams) ([]AgentEventReadProjection, error) {
-	rows, err := q.db.Query(ctx, listAgentEventsBeforeForRead,
-		arg.ProjectID,
+type ListAgentEventPageSizesRow struct {
+	Sequence     int64
+	PayloadBytes int64
+}
+
+func (q *Queries) ListAgentEventPageSizes(ctx context.Context, arg ListAgentEventPageSizesParams) ([]ListAgentEventPageSizesRow, error) {
+	rows, err := q.db.Query(ctx, listAgentEventPageSizes,
+		arg.Backwards,
+		arg.TurnID,
 		arg.AgentID,
-		arg.BeforeSequence,
+		arg.CursorSequence,
 		arg.PageLimit,
+		arg.ProjectID,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AgentEventReadProjection{}
+	items := []ListAgentEventPageSizesRow{}
 	for rows.Next() {
-		var i AgentEventReadProjection
-		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.ProjectID,
-			&i.AgentID,
-			&i.TurnID,
-			&i.TurnSequence,
-			&i.IsOpeningEvent,
-			&i.Sequence,
-			&i.EventKind,
-			&i.InputKind,
-			&i.ActorID,
-			&i.IdempotencyScope,
-			&i.InputIdempotencyKey,
-			&i.AgentInputID,
-			&i.ControlType,
-			&i.TargetInteractionID,
-			&i.AgentConfigID,
-			&i.ToolCallID,
-			&i.ToolOutcome,
-			&i.ModelCallContextID,
-			&i.ModelStopReason,
-			&i.ContextCheckpointID,
-			&i.SummarizedThroughEventSequence,
-			&i.CheckpointSummary,
-			&i.ContentBlocks,
-			&i.CreatedAt,
-			&i.InputTokensTotal,
-			&i.UncachedInputTokens,
-			&i.CacheReadInputTokens,
-			&i.CacheWriteInputTokens,
-			&i.OutputTokensTotal,
-			&i.ReasoningOutputTokens,
-			&i.ProviderMetadata,
-			&i.AgentProfileID,
-			&i.ParentAgentID,
-			&i.RootAgentID,
-		); err != nil {
+		var i ListAgentEventPageSizesRow
+		if err := rows.Scan(&i.Sequence, &i.PayloadBytes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -214,25 +193,18 @@ SELECT projection.id, projection.org_id, projection.project_id, projection.agent
 FROM agent_event_read_projection projection
 WHERE projection.project_id = $1
   AND projection.agent_id = $2
-  AND projection.sequence > $3
-ORDER BY projection.sequence ASC
-LIMIT $4
+  AND projection.sequence = ANY($3::bigint[])
+ORDER BY projection.sequence
 `
 
 type ListAgentEventsForReadParams struct {
-	ProjectID     uuid.UUID
-	AgentID       uuid.UUID
-	AfterSequence int64
-	PageLimit     int32
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+	Sequences []int64
 }
 
 func (q *Queries) ListAgentEventsForRead(ctx context.Context, arg ListAgentEventsForReadParams) ([]AgentEventReadProjection, error) {
-	rows, err := q.db.Query(ctx, listAgentEventsForRead,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.AfterSequence,
-		arg.PageLimit,
-	)
+	rows, err := q.db.Query(ctx, listAgentEventsForRead, arg.ProjectID, arg.AgentID, arg.Sequences)
 	if err != nil {
 		return nil, err
 	}
@@ -300,9 +272,22 @@ SELECT turn.id,
          FROM agent_events event
          WHERE event.agent_id = turn.agent_id
            AND event.turn_id = turn.id
-       ) AS event_count
+       ) AS event_count,
+       boundaries.payload_bytes::bigint AS payload_bytes,
+       boundaries.sequences::bigint[] AS sequences
 FROM agent_turns turn
 JOIN agents agent ON agent.id = turn.agent_id
+CROSS JOIN LATERAL (
+    SELECT sum(event.payload_bytes * (
+               event.is_opening_event::integer
+               + (event.id = turn.latest_event_id)::integer
+               + (event.id = turn.latest_semantic_event_id)::integer
+           )) AS payload_bytes,
+           array_agg(event.sequence) AS sequences
+    FROM agent_event_payload_sizes event
+    WHERE event.agent_id = turn.agent_id AND event.turn_id = turn.id
+      AND (event.is_opening_event OR event.id = turn.latest_event_id OR event.id = turn.latest_semantic_event_id)
+) boundaries
 WHERE agent.project_id = $1
   AND turn.agent_id = $2
   AND (
@@ -328,6 +313,8 @@ type ListAgentTurnsForReadRow struct {
 	LatestEventID         uuid.UUID
 	LatestSemanticEventID uuid.UUID
 	EventCount            int64
+	PayloadBytes          int64
+	Sequences             []int64
 }
 
 func (q *Queries) ListAgentTurnsForRead(ctx context.Context, arg ListAgentTurnsForReadParams) ([]ListAgentTurnsForReadRow, error) {
@@ -352,6 +339,8 @@ func (q *Queries) ListAgentTurnsForRead(ctx context.Context, arg ListAgentTurnsF
 			&i.LatestEventID,
 			&i.LatestSemanticEventID,
 			&i.EventCount,
+			&i.PayloadBytes,
+			&i.Sequences,
 		); err != nil {
 			return nil, err
 		}
@@ -563,199 +552,6 @@ func (q *Queries) ListContextEvents(ctx context.Context, arg ListContextEventsPa
 			&i.StopReason,
 			&i.OutputNoProgressRetries,
 			&i.ContentParts,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTurnBoundaryEventsForRead = `-- name: ListTurnBoundaryEventsForRead :many
-SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
-       projection.turn_id, projection.turn_sequence, projection.is_opening_event,
-       projection.sequence, projection.event_kind, projection.input_kind,
-       projection.actor_id, projection.idempotency_scope, projection.input_idempotency_key,
-       projection.agent_input_id,
-       projection.control_type, projection.target_interaction_id, projection.agent_config_id,
-       projection.tool_call_id, projection.tool_outcome, projection.model_call_context_id,
-       projection.model_stop_reason, projection.context_checkpoint_id,
-       projection.summarized_through_event_sequence, projection.checkpoint_summary,
-       projection.content_blocks, projection.created_at,
-       projection.input_tokens_total, projection.uncached_input_tokens,
-       projection.cache_read_input_tokens, projection.cache_write_input_tokens,
-       projection.output_tokens_total, projection.reasoning_output_tokens,
-       projection.provider_metadata, projection.agent_profile_id,
-       projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-JOIN agent_turns turn
-  ON turn.agent_id = projection.agent_id
- AND turn.id = projection.turn_id
-WHERE projection.project_id = $1
-  AND projection.agent_id = $2
-  AND projection.turn_id = ANY($3::uuid[])
-  AND (
-    projection.is_opening_event
-    OR projection.id = turn.latest_event_id
-    OR projection.id = turn.latest_semantic_event_id
-  )
-ORDER BY projection.turn_sequence DESC, projection.sequence ASC
-`
-
-type ListTurnBoundaryEventsForReadParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	TurnIds   []uuid.UUID
-}
-
-func (q *Queries) ListTurnBoundaryEventsForRead(ctx context.Context, arg ListTurnBoundaryEventsForReadParams) ([]AgentEventReadProjection, error) {
-	rows, err := q.db.Query(ctx, listTurnBoundaryEventsForRead, arg.ProjectID, arg.AgentID, arg.TurnIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []AgentEventReadProjection{}
-	for rows.Next() {
-		var i AgentEventReadProjection
-		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.ProjectID,
-			&i.AgentID,
-			&i.TurnID,
-			&i.TurnSequence,
-			&i.IsOpeningEvent,
-			&i.Sequence,
-			&i.EventKind,
-			&i.InputKind,
-			&i.ActorID,
-			&i.IdempotencyScope,
-			&i.InputIdempotencyKey,
-			&i.AgentInputID,
-			&i.ControlType,
-			&i.TargetInteractionID,
-			&i.AgentConfigID,
-			&i.ToolCallID,
-			&i.ToolOutcome,
-			&i.ModelCallContextID,
-			&i.ModelStopReason,
-			&i.ContextCheckpointID,
-			&i.SummarizedThroughEventSequence,
-			&i.CheckpointSummary,
-			&i.ContentBlocks,
-			&i.CreatedAt,
-			&i.InputTokensTotal,
-			&i.UncachedInputTokens,
-			&i.CacheReadInputTokens,
-			&i.CacheWriteInputTokens,
-			&i.OutputTokensTotal,
-			&i.ReasoningOutputTokens,
-			&i.ProviderMetadata,
-			&i.AgentProfileID,
-			&i.ParentAgentID,
-			&i.RootAgentID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTurnEventsForRead = `-- name: ListTurnEventsForRead :many
-SELECT projection.id, projection.org_id, projection.project_id, projection.agent_id,
-       projection.turn_id, projection.turn_sequence, projection.is_opening_event,
-       projection.sequence, projection.event_kind, projection.input_kind,
-       projection.actor_id, projection.idempotency_scope, projection.input_idempotency_key,
-       projection.agent_input_id,
-       projection.control_type, projection.target_interaction_id, projection.agent_config_id,
-       projection.tool_call_id, projection.tool_outcome, projection.model_call_context_id,
-       projection.model_stop_reason, projection.context_checkpoint_id,
-       projection.summarized_through_event_sequence, projection.checkpoint_summary,
-       projection.content_blocks, projection.created_at,
-       projection.input_tokens_total, projection.uncached_input_tokens,
-       projection.cache_read_input_tokens, projection.cache_write_input_tokens,
-       projection.output_tokens_total, projection.reasoning_output_tokens,
-       projection.provider_metadata, projection.agent_profile_id,
-       projection.parent_agent_id, projection.root_agent_id
-FROM agent_event_read_projection projection
-WHERE projection.project_id = $1
-  AND projection.agent_id = $2
-  AND projection.turn_id = $3
-  AND (
-    $4::bigint <= 0
-    OR projection.sequence < $4::bigint
-  )
-ORDER BY projection.sequence DESC
-LIMIT $5
-`
-
-type ListTurnEventsForReadParams struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         uuid.UUID
-	BeforeSequence int64
-	PageLimit      int32
-}
-
-func (q *Queries) ListTurnEventsForRead(ctx context.Context, arg ListTurnEventsForReadParams) ([]AgentEventReadProjection, error) {
-	rows, err := q.db.Query(ctx, listTurnEventsForRead,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.TurnID,
-		arg.BeforeSequence,
-		arg.PageLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []AgentEventReadProjection{}
-	for rows.Next() {
-		var i AgentEventReadProjection
-		if err := rows.Scan(
-			&i.ID,
-			&i.OrgID,
-			&i.ProjectID,
-			&i.AgentID,
-			&i.TurnID,
-			&i.TurnSequence,
-			&i.IsOpeningEvent,
-			&i.Sequence,
-			&i.EventKind,
-			&i.InputKind,
-			&i.ActorID,
-			&i.IdempotencyScope,
-			&i.InputIdempotencyKey,
-			&i.AgentInputID,
-			&i.ControlType,
-			&i.TargetInteractionID,
-			&i.AgentConfigID,
-			&i.ToolCallID,
-			&i.ToolOutcome,
-			&i.ModelCallContextID,
-			&i.ModelStopReason,
-			&i.ContextCheckpointID,
-			&i.SummarizedThroughEventSequence,
-			&i.CheckpointSummary,
-			&i.ContentBlocks,
-			&i.CreatedAt,
-			&i.InputTokensTotal,
-			&i.UncachedInputTokens,
-			&i.CacheReadInputTokens,
-			&i.CacheWriteInputTokens,
-			&i.OutputTokensTotal,
-			&i.ReasoningOutputTokens,
-			&i.ProviderMetadata,
-			&i.AgentProfileID,
-			&i.ParentAgentID,
-			&i.RootAgentID,
 		); err != nil {
 			return nil, err
 		}

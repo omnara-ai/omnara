@@ -50,24 +50,6 @@ func (s *Store) GetEventWebhookEndpoint(
 	}, nil
 }
 
-func (s *Store) GetAgentEventForWebhook(
-	ctx context.Context, projectID, agentID uuid.UUID, sequence int64,
-) (AgentEventReadRecord, error) {
-	if projectID == uuid.Nil || agentID == uuid.Nil || sequence <= 0 {
-		return AgentEventReadRecord{}, errors.New("project, agent, and positive event sequence are required")
-	}
-	rows, err := s.q.ListAgentEventsForRead(ctx, dbsqlc.ListAgentEventsForReadParams{
-		ProjectID: projectID, AgentID: agentID, AfterSequence: sequence - 1, PageLimit: 1,
-	})
-	if err != nil {
-		return AgentEventReadRecord{}, fmt.Errorf("load event for webhook: %w", err)
-	}
-	if len(rows) != 1 || rows[0].Sequence != sequence {
-		return AgentEventReadRecord{}, storeerr.ErrNotFound
-	}
-	return agentEventReadRecordFromSQLC(rows[0]), nil
-}
-
 type EventWebhookDelivery struct {
 	OrgID             uuid.UUID
 	WebhookID         uuid.UUID

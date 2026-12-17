@@ -55,8 +55,11 @@ func TestAlternatingPeerTimelineReadsStayWithinByteBudget(t *testing.T) {
 	var calls [2][]model.ToolCall
 	for i := range peers {
 		target := peers[1-i].Agent.ID
-		turns, err := store.ListAgentTurnsForRead(ctx, toolsTestProjectID, target, 0, 1)
+		turnsPage, err := store.ListAgentTurnsForRead(
+			ctx, toolsTestProjectID, target, 0, executionstore.HistoryPageRequest{Limit: 1},
+		)
 		require.NoError(t, err)
+		turns := turnsPage.Turns
 		require.Len(t, turns, 1)
 		turnID, err := publicid.Encode(publicid.KindAgentTurn, turns[0].ID)
 		require.NoError(t, err)
@@ -157,8 +160,11 @@ func TestReadAgentDispatchReturnsCompactTimeline(t *testing.T) {
 		{"type":"media_ref","artifact_id":"` + hiddenArtifact.ID.String() + `","exclude_from_model_context":true}]`),
 	})
 	require.NoError(t, err)
-	turns, err := fixture.Store.Execution().ListAgentTurnsForRead(ctx, toolsTestProjectID, child.Agent.ID, 0, 10)
+	turnsPage, err := fixture.Store.Execution().ListAgentTurnsForRead(
+		ctx, toolsTestProjectID, child.Agent.ID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.NoError(t, err)
+	turns := turnsPage.Turns
 	require.NotEmpty(t, turns)
 	childID, err := publicid.Encode(publicid.KindAgent, child.Agent.ID)
 	require.NoError(t, err)
@@ -172,9 +178,10 @@ func TestReadAgentDispatchReturnsCompactTimeline(t *testing.T) {
 			`{"agent_id":"` + childID + `","turn_id":"` + turnID + `"}`)},
 		{ID: "read_non_child", Name: "read_agent", Input: json.RawMessage(`{"agent_id":"` + parentID + `"}`)},
 	}
-	storedEvents, err := fixture.Store.Execution().ListTurnEventsForRead(
-		ctx, toolsTestProjectID, child.Agent.ID, turns[0].ID, 0, 20)
+	storedEventsPage, err := fixture.Store.Execution().ListTurnEventsForRead(
+		ctx, toolsTestProjectID, child.Agent.ID, turns[0].ID, 0, executionstore.HistoryPageRequest{Limit: 20})
 	require.NoError(t, err)
+	storedEvents := storedEventsPage.Events
 	var publicJSON []byte
 	for _, event := range storedEvents {
 		public, err := publicevents.EventFromReadRecord(event)

@@ -32,6 +32,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"golang.org/x/sync/semaphore"
 )
 
 type Server struct {
@@ -45,6 +46,7 @@ type Server struct {
 	apiRateLimit                        *apiRateLimit
 	smallHistory                        *historyQueue
 	bulkHistory                         *historyQueue
+	liveEventBytes                      *semaphore.Weighted
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -405,12 +407,14 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	if log == nil {
 		log = slog.Default()
 	}
+	smallHistory, bulkHistory := newHistoryQueues()
 	server := &Server{
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
-		smallHistory:                      newHistoryQueue("small", 12, 32, 250*time.Millisecond),
-		bulkHistory:                       newHistoryQueue("bulk", 8, 20, 600*time.Millisecond),
+		smallHistory:                      smallHistory,
+		bulkHistory:                       bulkHistory,
+		liveEventBytes:                    semaphore.NewWeighted(historyExtraBytes),
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,

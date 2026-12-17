@@ -105,8 +105,11 @@ func TestPrepareNormalModelCallValidatesOwnershipAndSelectedWork(t *testing.T) {
 				require.Equal(t, []uuid.UUID{first.ID, second.ID}, work.Model.InputIDs)
 				admitted := work.Model.AdmittedInputTurn
 				require.Len(t, admitted.Events, 2)
-				turns, err := f.Store.Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, 1)
+				turnsPage, err := f.Store.Execution().ListAgentTurnsForRead(
+					ctx, testProjectID, f.AgentID, 0, executionstore.HistoryPageRequest{Limit: 1},
+				)
 				require.NoError(t, err)
+				turns := turnsPage.Turns
 				require.Len(t, turns, 1)
 				require.Equal(t, admitted.Turn.ID, turns[0].ID)
 				require.True(t, turns[0].StartedAt.Equal(admitted.Events[0].At))

@@ -175,8 +175,11 @@ model:
 		launch.ConfigChange.AgentInput.AgentConfigID != launch.AgentConfig.ID {
 		t.Fatalf("initial config change should be resolved with launch config: %+v", launch.ConfigChange.AgentInput)
 	}
-	events, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, launch.Agent.ID, 0, 10)
+	eventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, launch.Agent.ID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.NoError(t, err, "list events")
+	events := eventsPage.Events
 	require.Len(t, events, 1, "launch should append exactly initial config_change event")
 	require.Equal(t, "agent_input", events[0].EventKind, "launch should append exactly initial config_change event")
 	replayed, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
@@ -275,7 +278,9 @@ func TestProjectScopedAgentStorageHidesCrossProjectResources(t *testing.T) {
 	agentID := mustCreateAgent(t, ctx, store)
 	otherProjectID := testID("cross_project_agent_storage")
 
-	_, err := store.Execution().ListAgentEventsForRead(ctx, otherProjectID, agentID, 0, 10)
+	_, err := store.Execution().ListAgentEventsForRead(
+		ctx, otherProjectID, agentID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.ErrorIs(t, err, storeerr.ErrNotFound, "list cross-project events error = %v, want ErrNotFound", err)
 	_,
 		_,
@@ -298,8 +303,11 @@ func TestSystemConfigChangeHasNoActor(t *testing.T) {
 		CurrentConfigID: configID,
 	})
 	require.NoError(t, err, "create agent")
-	readEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agent.ID, 0, 10)
+	readEventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, agent.ID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.NoError(t, err, "list read events")
+	readEvents := readEventsPage.Events
 	require.Len(t, readEvents, 1, "system config_change read record")
 	require.Equal(t, "agent_input", readEvents[0].EventKind, "create agent should append one config_change event")
 	require.Equal(t, uuid.Nil, readEvents[0].ActorID, "system config_change read record")

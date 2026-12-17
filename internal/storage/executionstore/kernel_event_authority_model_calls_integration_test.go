@@ -226,9 +226,10 @@ WHERE agent.project_id = $1 AND event.agent_id = $2 AND event.id = $3`,
 				t.Fatalf("model call provider metadata = %+v, want %+v", completedContext.ProviderMetadata,
 					providerResponse.ProviderMetadata)
 			}
-			readEvents, err := fixture.Store.Execution().
-				ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID, 0, 100)
+			readEventsPage, err := fixture.Store.Execution().
+				ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID, 0, executionstore.HistoryPageRequest{Limit: 100})
 			require.NoError(t, err, "list agent events for read")
+			readEvents := readEventsPage.Events
 			var readModelOutput *executionstore.AgentEventReadRecord
 			for index := range readEvents {
 				if readEvents[index].ID == event.ID {

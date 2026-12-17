@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 )
 
 func holdHistoryRead(t *testing.T, q *historyQueue, org uuid.UUID) *historyRead {
@@ -28,7 +29,7 @@ func holdHistoryRead(t *testing.T, q *historyQueue, org uuid.UUID) *historyRead 
 
 func TestHistoryQueueRotatesOrganizationsAndPreservesArrivalOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := newHistoryQueue("bulk", 3, 8, time.Second)
+		q := newHistoryQueue("bulk", 3, 8, time.Second, semaphore.NewWeighted(historyExtraBytes))
 		a, b, c := uuid.New(), uuid.New(), uuid.New()
 		first := holdHistoryRead(t, q, a)
 		second := holdHistoryRead(t, q, uuid.New())
@@ -66,7 +67,7 @@ func TestHistoryQueueRotatesOrganizationsAndPreservesArrivalOrder(t *testing.T) 
 
 func TestHistoryQueueCleansUpOnTimeoutAndCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := newHistoryQueue("small", 3, 5, time.Second)
+		q := newHistoryQueue("small", 3, 5, time.Second, semaphore.NewWeighted(historyExtraBytes))
 		a, b := uuid.New(), uuid.New()
 		first := holdHistoryRead(t, q, a)
 		wait := func(ctx context.Context, org uuid.UUID) <-chan error {
@@ -114,10 +115,10 @@ func TestHistoryQueueCleansUpOnTimeoutAndCancellation(t *testing.T) {
 
 func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		q := newHistoryQueue("bulk", 2, 3, time.Second)
-		fetch := func(context.Context) ([]int, error) { return []int{1}, nil }
+		q := newHistoryQueue("bulk", 2, 3, time.Second, semaphore.NewWeighted(historyExtraBytes))
+		fetch := func(context.Context, *historyMemory) ([]int, error) { return []int{1}, nil }
 		project := func([]int) (*openapi.ListAgentEventsResponse, error) { return &openapi.ListAgentEventsResponse{}, nil }
-		stalled := historyJSON(t.Context(), q, uuid.New(), func(ctx context.Context) ([]int, error) {
+		stalled := historyJSON(t.Context(), q, uuid.New(), func(ctx context.Context, _ *historyMemory) ([]int, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}, project)
@@ -140,9 +141,9 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		fetched := false
-		waiting := historyJSON(ctx, q, uuid.New(), func(ctx context.Context) ([]int, error) {
+		waiting := historyJSON(ctx, q, uuid.New(), func(ctx context.Context, _ *historyMemory) ([]int, error) {
 			fetched = true
-			return fetch(ctx)
+			return fetch(ctx, nil)
 		}, project)
 		w = httptest.NewRecorder()
 		err := waiting(w)
@@ -159,26 +160,26 @@ func TestHistoryPageIsolatesStalledQueriesAndSerializesEncoding(t *testing.T) {
 }
 
 func TestHistoryStreamDistinguishesReadAndEncodingFailures(t *testing.T) {
-	fetch := func(context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return nil, errors.New("database unavailable")
+	fetch := func(context.Context) (executionstore.AgentEventPage, error) {
+		return executionstore.AgentEventPage{}, errors.New("database unavailable")
 	}
-	encode := func(ctx context.Context, rows []executionstore.AgentEventReadRecord) (*streamBatch, error) {
+	encode := func(ctx context.Context, rows executionstore.AgentEventPage) (*streamBatch, error) {
 		return encodeStreamBatch(ctx, rows, nil)
 	}
 	_, readErr := buildHistory(t.Context(), nil, fetch, encode)
 	require.Error(t, readErr)
 	var encodeErr error
 	synctest.Test(t, func(t *testing.T) {
-		malformed := func(context.Context) ([]executionstore.AgentEventReadRecord, error) {
-			return []executionstore.AgentEventReadRecord{{
+		malformed := func(context.Context) (executionstore.AgentEventPage, error) {
+			return executionstore.AgentEventPage{Events: []executionstore.AgentEventReadRecord{{
 				ID: testHTTPID(12), Sequence: 417, EventKind: "agent_input",
 				OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID,
 				RootAgentID: httpTestAgentID, TurnID: httpTestTurnID, AgentInputID: httpTestInputID,
 				InputKind: "content", ContentBlocks: []byte(`[{"type":"text","text":"private-value"},{"type":"text"}]`),
-			}}, nil
+			}}}, nil
 		}
 		_, encodeErr = buildHistory(t.Context(), nil, malformed,
-			func(ctx context.Context, rows []executionstore.AgentEventReadRecord) (*streamBatch, error) {
+			func(ctx context.Context, rows executionstore.AgentEventPage) (*streamBatch, error) {
 				batch, err := encode(ctx, rows)
 				<-ctx.Done()
 				return batch, err

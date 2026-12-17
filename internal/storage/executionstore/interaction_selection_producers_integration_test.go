@@ -74,9 +74,10 @@ func TestSubagentCompletedReportPreservesInteractionSelection(t *testing.T) {
 	require.True(t, found)
 	require.Len(t, admitted.Inputs, 1)
 	require.Equal(t, uuid.Nil, admitted.Inputs[0].IntegrationTargetID)
-	turnEvents, err := f.store.Execution().ListTurnEventsForRead(f.ctx, testProjectID, parent.ID, admitted.Turn.ID, 0,
-		10)
+	turnEventsPage, err := f.store.Execution().ListTurnEventsForRead(f.ctx, testProjectID, parent.ID, admitted.Turn.ID, 0,
+		executionstore.HistoryPageRequest{Limit: 10})
 	require.NoError(t, err)
+	turnEvents := turnEventsPage.Events
 	require.Len(t, turnEvents, 1)
 	require.Equal(t, admitted.Inputs[0].ID, turnEvents[0].AgentInputID)
 	require.Contains(t, string(turnEvents[0].ContentBlocks), report)
@@ -108,9 +109,10 @@ func TestCronTriggerAgentInputPreservesInteractionSelection(t *testing.T) {
 	require.True(t, found)
 	require.Len(t, admitted.Inputs, 1)
 	require.Equal(t, uuid.Nil, admitted.Inputs[0].IntegrationTargetID)
-	turnEvents, err := f.store.Execution().ListTurnEventsForRead(f.ctx, testProjectID, f.process.AgentID,
-		admitted.Turn.ID, 0, 10)
+	turnEventsPage, err := f.store.Execution().ListTurnEventsForRead(f.ctx, testProjectID, f.process.AgentID,
+		admitted.Turn.ID, 0, executionstore.HistoryPageRequest{Limit: 10})
 	require.NoError(t, err)
+	turnEvents := turnEventsPage.Events
 	require.Len(t, turnEvents, 1)
 	require.Equal(t, admitted.Inputs[0].ID, turnEvents[0].AgentInputID)
 	require.Contains(t, string(turnEvents[0].ContentBlocks), input.MessageTemplate)

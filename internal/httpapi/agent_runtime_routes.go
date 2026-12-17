@@ -82,20 +82,13 @@ func (s strictOpenAPIServer) cancelAgent(
 	if cancelResult.Event.ID == uuid.Nil {
 		return openapi.CancelAgent200JSONResponse(response), nil
 	}
-	records, err := s.server.store.Execution().ListAgentEventsForRead(
-		ctx,
-		project.ID,
-		agent.ID,
-		cancelResult.Event.Sequence-1,
-		1,
+	record, err := s.server.store.Execution().GetAgentEventForRead(
+		ctx, project.ID, agent.ID, cancelResult.Event.Sequence,
 	)
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
-	if len(records) != 1 {
-		return nil, errors.New("cancel event not readable")
-	}
-	eventResponse, err := publicevents.EventFromReadRecord(records[0])
+	eventResponse, err := publicevents.EventFromReadRecord(record)
 	if err != nil {
 		return nil, err
 	}
@@ -466,23 +459,23 @@ func (s strictOpenAPIServer) ListEvents(
 		after, before = 0, cursor
 	}
 	queue, limit := s.server.eventQueue(agent.NextEventSequence, after, before, limit)
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return load(ctx, scope.project.ID, agent.ID, cursor, limit+1)
-	}, func(events []executionstore.AgentEventReadRecord) (*openapi.ListAgentEventsResponse, error) {
-		page := &openapi.ListAgentEventsResponse{NextAfterSequence: cursor, HasMore: len(events) > int(limit)}
+	return historyJSON(ctx, queue, agent.OrgID, func(
+		ctx context.Context, memory *historyMemory,
+	) (executionstore.AgentEventPage, error) {
+		return load(ctx, scope.project.ID, agent.ID, cursor, memory.page(limit))
+	}, func(page executionstore.AgentEventPage) (*openapi.ListAgentEventsResponse, error) {
+		data, err := publicevents.EventsFromReadRecords(page.Events)
+		if err != nil {
+			return nil, err
+		}
+		response := &openapi.ListAgentEventsResponse{Data: data, NextAfterSequence: cursor, HasMore: page.HasMore}
 		if backwards {
-			var nextBefore *int64
-			events, nextBefore = publicevents.TrimEventsBeforePage(events, limit)
-			page.NextBeforeSequence = nullableFromPtr(nextBefore)
-		} else if page.HasMore {
-			events = events[:limit]
+			response.NextBeforeSequence = nullableFromPtr(page.NextBeforeSequence())
 		}
-		if len(events) > 0 {
-			page.NextAfterSequence = events[len(events)-1].Sequence
+		if len(page.Events) > 0 {
+			response.NextAfterSequence = page.Events[len(page.Events)-1].Sequence
 		}
-		data, err := publicevents.EventsFromReadRecords(events)
-		page.Data = data
-		return page, err
+		return response, nil
 	}), nil
 }
 
@@ -507,18 +500,18 @@ func (s strictOpenAPIServer) ListTurns(
 	if limit > defaultTurnPageLimit {
 		queue = s.server.bulkHistory
 	}
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentTurnReadRecord, error) {
-		return s.server.store.Execution().ListAgentTurnsForRead(ctx, project.ID, agent.ID, beforeTurnSequence, limit+1)
-	}, func(turns []executionstore.AgentTurnReadRecord) (*openapi.ListAgentTurnsResponse, error) {
-		hasMore := len(turns) > int(limit)
-		if hasMore {
-			turns = turns[:limit]
-		}
+	return historyJSON(ctx, queue, agent.OrgID, func(
+		ctx context.Context, memory *historyMemory,
+	) (executionstore.AgentTurnPage, error) {
+		return s.server.store.Execution().ListAgentTurnsForRead(
+			ctx, project.ID, agent.ID, beforeTurnSequence, memory.page(limit),
+		)
+	}, func(page executionstore.AgentTurnPage) (*openapi.ListAgentTurnsResponse, error) {
 		var nextBeforeTurnSequence *int64
-		if hasMore && len(turns) > 0 {
-			nextBeforeTurnSequence = int64Ptr(turns[len(turns)-1].TurnSequence)
+		if page.HasMore {
+			nextBeforeTurnSequence = int64Ptr(page.Turns[len(page.Turns)-1].TurnSequence)
 		}
-		response, err := publicevents.TurnsFromReadRecords(turns)
+		response, err := publicevents.TurnsFromReadRecords(page.Turns)
 		if err != nil {
 			return nil, err
 		}
@@ -551,17 +544,20 @@ func (s strictOpenAPIServer) ListTurnEvents(
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
 	queue, limit := s.server.eventQueue(agent.NextEventSequence, 0, beforeSequence, limit)
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return s.server.store.Execution().ListTurnEventsForRead(ctx, project.ID, agent.ID, turnID, beforeSequence, limit+1)
-	}, func(events []executionstore.AgentEventReadRecord) (*openapi.ListTurnEventsResponse, error) {
-		events, nextBeforeSequence := publicevents.TrimEventsBeforePage(events, limit)
-		response, err := publicevents.EventsFromReadRecords(events)
+	return historyJSON(ctx, queue, agent.OrgID, func(
+		ctx context.Context, memory *historyMemory,
+	) (executionstore.AgentEventPage, error) {
+		return s.server.store.Execution().ListTurnEventsForRead(
+			ctx, project.ID, agent.ID, turnID, beforeSequence, memory.page(limit),
+		)
+	}, func(page executionstore.AgentEventPage) (*openapi.ListTurnEventsResponse, error) {
+		response, err := publicevents.EventsFromReadRecords(page.Events)
 		if err != nil {
 			return nil, err
 		}
 		return &openapi.ListTurnEventsResponse{
 			Data:               response,
-			NextBeforeSequence: nullableFromPtr(nextBeforeSequence),
+			NextBeforeSequence: nullableFromPtr(page.NextBeforeSequence()),
 		}, nil
 	}), nil
 }
@@ -762,8 +758,28 @@ func (s *Server) streamAgentEvents(
 		return
 	}
 	completedModelCallContexts := map[string]struct{}{}
+	live := historyMemory{queue: s.smallHistory, stats: &stats, budget: s.liveEventBytes}
+	defer live.releaseBytes()
+	var memory *historyMemory
 	nextBatch := func() (*streamBatch, error) {
-		return s.streamEventBatch(streamCtx, replay, project.ID, agent.ID, after, completedModelCallContexts)
+		memory = &live
+		if replay != nil {
+			memory = &replay.historyMemory
+		}
+		return buildHistory(streamCtx, replay, func(ctx context.Context) (executionstore.AgentEventPage, error) {
+			return s.store.Execution().ListAgentEventsForRead(
+				ctx, project.ID, agent.ID, after, memory.page(defaultEventPageLimit),
+			)
+		}, func(ctx context.Context, page executionstore.AgentEventPage) (*streamBatch, error) {
+			batch, err := encodeStreamBatch(ctx, page, completedModelCallContexts)
+			if err != nil {
+				return nil, err
+			}
+			if err := memory.reserveBytes(int64(batch.frames.Cap())); err != nil {
+				return nil, err
+			}
+			return batch, nil
+		})
 	}
 	var batch *streamBatch
 	var err error
@@ -804,6 +820,7 @@ func (s *Server) streamAgentEvents(
 			after = batch.last
 			reconciliation.advance(after)
 		}
+		memory.releaseBytes()
 		if batch.hasMore {
 			if replay == nil || replay.queue != s.bulkHistory {
 				if replay != nil {
@@ -882,24 +899,11 @@ type streamBatch struct {
 	last    int64
 }
 
-func (s *Server) streamEventBatch(
-	ctx context.Context, replay *historyRead, projectID, agentID uuid.UUID, after int64, completed map[string]struct{},
-) (*streamBatch, error) {
-	return buildHistory(ctx, replay, func(queryCtx context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return s.store.Execution().ListAgentEventsForRead(queryCtx, projectID, agentID, after, defaultEventPageLimit+1)
-	}, func(ctx context.Context, records []executionstore.AgentEventReadRecord) (*streamBatch, error) {
-		return encodeStreamBatch(ctx, records, completed)
-	})
-}
-
 func encodeStreamBatch(
-	ctx context.Context, records []executionstore.AgentEventReadRecord, completed map[string]struct{},
+	ctx context.Context, page executionstore.AgentEventPage, completed map[string]struct{},
 ) (*streamBatch, error) {
-	batch := &streamBatch{hasMore: len(records) > int(defaultEventPageLimit)}
-	if batch.hasMore {
-		records = records[:defaultEventPageLimit]
-	}
-	for _, record := range records {
+	batch := &streamBatch{hasMore: page.HasMore}
+	for _, record := range page.Events {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -916,7 +920,11 @@ func (b *streamBatch) append(record executionstore.AgentEventReadRecord, complet
 		return err
 	}
 	id := strconv.FormatInt(record.Sequence, 10)
-	if err := writeSSEJSONFrame(&b.frames, record.EventKind, id, event); err != nil {
+	body, err := event.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	if err := writeSSEFrame(&b.frames, record.EventKind, id, string(body)); err != nil {
 		return err
 	}
 	if record.EventKind == "model_output" && record.ModelCallContextID != uuid.Nil {

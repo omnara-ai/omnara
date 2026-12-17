@@ -179,8 +179,13 @@ type mcpDelivery struct {
 	http.ResponseWriter
 	request   *http.Request
 	mu        sync.Mutex
-	reads     []*historyRead
+	reads     []mcpHistoryResult
 	writeTime time.Duration
+}
+
+type mcpHistoryResult struct {
+	read *historyRead
+	size int
 }
 
 type mcpDeliveryKey struct{}
@@ -194,19 +199,19 @@ func (d *mcpDelivery) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func (d *mcpDelivery) hold(read *historyRead) {
+func (d *mcpDelivery) hold(read *historyRead, size int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	read.queue.recorder.StartDelivery()
-	d.reads = append(d.reads, read)
+	read.queue.recorder.StartDelivery(size)
+	d.reads = append(d.reads, mcpHistoryResult{read, size})
 }
 
 func (d *mcpDelivery) finish(ctx context.Context) {
 	if d.writeTime > 0 {
 		logpkg.Attach(ctx, logpkg.Fields{"mcp.response_write_ms": d.writeTime.Milliseconds()})
 	}
-	for _, read := range d.reads {
-		read.queue.recorder.FinishDelivery()
-		read.release()
+	for _, result := range d.reads {
+		result.read.queue.recorder.FinishDelivery(result.size)
+		result.read.release()
 	}
 }
