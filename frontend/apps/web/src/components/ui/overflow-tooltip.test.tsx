@@ -1,37 +1,13 @@
 /** @vitest-environment happy-dom */
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 
 import { OverflowTooltip } from '@/components/ui/overflow-tooltip'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { translateTextNodes } from '@/test/translate-text-nodes'
 
-let container: HTMLDivElement
-let root: Root
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-
-afterAll(() => {
-  restoreActEnvironment()
-})
-
-beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-})
+const dom = setupTestRoot()
 
 it('closes after a browser translator rewrites the tooltip text', () => {
   const animations = document.createElement('style')
@@ -44,7 +20,7 @@ it('closes after a browser translator rewrites the tooltip text', () => {
     animations.remove()
   })
   act(() => {
-    root.render(
+    dom.root.render(
       <OverflowTooltip>
         <button type="button" style={{ overflowX: 'hidden' }}>
           openai/gpt-5.6-sol · omnara-openrouter
@@ -52,7 +28,7 @@ it('closes after a browser translator rewrites the tooltip text', () => {
       </OverflowTooltip>,
     )
   })
-  const trigger = container.querySelector('button')
+  const trigger = dom.container.querySelector('button')
   if (!trigger) throw new Error('Missing tooltip trigger')
   Object.defineProperty(trigger, 'scrollWidth', { value: 200 })
   Object.defineProperty(trigger, 'clientWidth', { value: 100 })

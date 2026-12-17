@@ -39,7 +39,14 @@ type LaunchAgentInput struct {
 	Subagent                *SubagentLaunch
 	InitialInput            *LaunchInitialInput
 	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
-	admission               *launchAdmission
+	Budgets                 []identitystore.BudgetAttachment
+	CronTriggered           bool
+	// TraceParent is the W3C traceparent of the launching request. The turn the
+	// initial input opens joins that trace.
+	TraceParent                string
+	AssistantDefinitionVersion int32
+	admission                  *launchAdmission
+	spawnSourceToolCallID      uuid.UUID
 }
 
 type LaunchAgentResult struct {
@@ -102,6 +109,16 @@ func validateLaunchAgentInput(input LaunchAgentInput) (LaunchAgentInput, error) 
 		input.Name = &name
 	}
 	return input, nil
+}
+
+func (s *Store) LaunchAgentInUnit(
+	ctx context.Context, unit *agentexecution.Unit, input LaunchAgentInput,
+) (LaunchAgentResult, error) {
+	input, err := validateLaunchAgentInput(input)
+	if err != nil {
+		return LaunchAgentResult{}, err
+	}
+	return s.launchAgentTx(ctx, unit, dbsqlc.New(unit.DB()), input)
 }
 
 func (s *Store) launchAgentOnce(
@@ -261,6 +278,13 @@ func (s *Store) launchAgentTx(
 	if err != nil {
 		return LaunchAgentResult{}, err
 	}
+	if input.CronTriggered || (input.admission != nil && input.admission.Scheduled) {
+		if err := requireCronTriggerWorkAllowedTx(ctx, qtx, dbsqlc.CronTriggerManagedWorkDeniedParams{
+			ProjectID: input.ProjectID, AgentConfigID: &config.ID,
+		}); err != nil {
+			return LaunchAgentResult{}, err
+		}
+	}
 	machineSources, err := decodeLaunchMachineSources(contract)
 	if err != nil {
 		return LaunchAgentResult{}, err
@@ -272,6 +296,8 @@ func (s *Store) launchAgentTx(
 		CurrentConfigID:         config.ID,
 		IdempotencyKey:          input.IdempotencyKey,
 		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	if input.admission != nil {
 		insertInput.ID = input.admission.AgentID
@@ -345,6 +371,11 @@ func (s *Store) launchAgentTx(
 		subscriptions[i].AgentID = agent.ID
 	}
 	if _, err := integrationstore.RegisterIntegrationSubscriptionsTx(ctx, tx, subscriptions); err != nil {
+		return LaunchAgentResult{}, err
+	}
+	if err := identitystore.CreateBudgetsTx(ctx, tx, identitystore.CreateBudgetInput{
+		OrgID: project.OrgID, ProjectID: &input.ProjectID, AgentID: &agent.ID,
+	}, input.Budgets); err != nil {
 		return LaunchAgentResult{}, err
 	}
 
@@ -583,7 +614,7 @@ func createAgentMCPConnectionsTx(
 	}
 	out := make([]MCPConnectionRecord, 0, len(servers))
 	for _, server := range servers {
-		configHash, err := mcpServerConfigHash(server)
+		configHash, err := MCPServerConfigHash(server)
 		if err != nil {
 			return nil, fmt.Errorf("hash mcp server %q config: %w", server.ServerKey, err)
 		}

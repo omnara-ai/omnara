@@ -12,15 +12,17 @@ import (
 )
 
 type ModelUsageTotals struct {
-	ModelCalls                 int64
-	ModelCallsWithReportedCost int64
-	InputTokensTotal           int64
-	UncachedInputTokens        int64
-	CacheReadInputTokens       int64
-	CacheWriteInputTokens      int64
-	OutputTokensTotal          int64
-	ReasoningOutputTokens      int64
-	ProviderReportedCostUSD    modelenvelope.ProviderReportedCostUSD
+	ModelCalls                  int64
+	ModelCallsWithReportedCost  int64
+	ModelCallsWithEffectiveCost int64
+	InputTokensTotal            int64
+	UncachedInputTokens         int64
+	CacheReadInputTokens        int64
+	CacheWriteInputTokens       int64
+	OutputTokensTotal           int64
+	ReasoningOutputTokens       int64
+	ProviderReportedCostUSD     modelenvelope.ProviderReportedCostUSD
+	EffectiveCostUSD            modelenvelope.ProviderReportedCostUSD
 }
 
 type ModelUsageRecord struct {
@@ -37,9 +39,14 @@ type UsageWindow struct {
 	Until *time.Time
 }
 
-func (w UsageWindow) validate() error {
+func (w UsageWindow) Validate() error {
+	for _, at := range []*time.Time{w.Since, w.Until} {
+		if at != nil && !at.Equal(at.Truncate(time.Hour)) {
+			return errors.New("since and until must fall on a UTC hour")
+		}
+	}
 	if w.Since != nil && w.Until != nil && !w.Until.After(*w.Since) {
-		return errors.New("usage window until must be after since")
+		return errors.New("until must be after since")
 	}
 	return nil
 }
@@ -47,6 +54,7 @@ func (w UsageWindow) validate() error {
 type SumOrgModelUsageInput struct {
 	OrgID             uuid.UUID
 	Window            UsageWindow
+	AllProjects       bool
 	IncludeProjectIDs []uuid.UUID
 	ExcludeProjectIDs []uuid.UUID
 }
@@ -76,26 +84,34 @@ func (s *Store) SumOrgModelUsage(ctx context.Context, input SumOrgModelUsageInpu
 	if input.OrgID == uuid.Nil {
 		return nil, errors.New("org is required")
 	}
-	if len(input.IncludeProjectIDs) > 0 && len(input.ExcludeProjectIDs) > 0 {
-		return nil, errors.New("include and exclude project filters are mutually exclusive")
-	}
-	if err := input.Window.validate(); err != nil {
+	if err := input.Window.Validate(); err != nil {
 		return nil, err
 	}
-	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
-		OrgID:             input.OrgID,
-		IncludeProjectIds: nilIfEmpty(input.IncludeProjectIDs),
-		ExcludeProjectIds: nilIfEmpty(input.ExcludeProjectIDs),
-		Since:             input.Window.Since,
-		Until:             input.Window.Until,
-	})
+	params := dbsqlc.SumModelCallUsageByModelParams{
+		OrgID: input.OrgID, Since: input.Window.Since, Until: input.Window.Until,
+	}
+	if input.AllProjects {
+		if len(input.IncludeProjectIDs) > 0 {
+			return nil, errors.New("cannot combine all projects with included project ids")
+		}
+		params.ExcludeProjectIds = input.ExcludeProjectIDs
+	} else {
+		if len(input.ExcludeProjectIDs) > 0 {
+			return nil, errors.New("excluding projects requires all projects")
+		}
+		if len(input.IncludeProjectIDs) == 0 {
+			return []ModelUsageRecord{}, nil
+		}
+		params.IncludeProjectIds = input.IncludeProjectIDs
+	}
+	return s.sumModelUsage(ctx, params)
 }
 
 func (s *Store) SumProjectModelUsage(ctx context.Context, input SumProjectModelUsageInput) ([]ModelUsageRecord, error) {
 	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil {
 		return nil, errors.New("org and project are required")
 	}
-	if err := input.Window.validate(); err != nil {
+	if err := input.Window.Validate(); err != nil {
 		return nil, err
 	}
 	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
@@ -113,7 +129,7 @@ func (s *Store) SumAgentProfileModelUsage(
 	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil || input.AgentProfileID == uuid.Nil {
 		return nil, errors.New("org, project, and agent profile are required")
 	}
-	if err := input.Window.validate(); err != nil {
+	if err := input.Window.Validate(); err != nil {
 		return nil, err
 	}
 	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
@@ -133,7 +149,7 @@ func (s *Store) SumAgentsModelUsage(ctx context.Context, input SumAgentsModelUsa
 	if len(input.AgentIDs) == 0 {
 		return nil, errors.New("at least one agent is required")
 	}
-	if err := input.Window.validate(); err != nil {
+	if err := input.Window.Validate(); err != nil {
 		return nil, err
 	}
 	return s.sumModelUsage(ctx, dbsqlc.SumModelCallUsageByModelParams{
@@ -143,13 +159,6 @@ func (s *Store) SumAgentsModelUsage(ctx context.Context, input SumAgentsModelUsa
 		Since:     input.Window.Since,
 		Until:     input.Window.Until,
 	})
-}
-
-func nilIfEmpty(ids []uuid.UUID) []uuid.UUID {
-	if len(ids) == 0 {
-		return nil
-	}
-	return ids
 }
 
 func (s *Store) sumModelUsage(
@@ -162,9 +171,10 @@ func (s *Store) sumModelUsage(
 	}
 	records := make([]ModelUsageRecord, 0, len(rows))
 	for _, row := range rows {
-		cost, ok := modelenvelope.ParseProviderReportedCostUSD(row.ProviderReportedCostUsd)
+		cost, effective, ok := usageCosts(row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		if !ok {
-			return nil, fmt.Errorf("sum model usage: invalid cost total %q", row.ProviderReportedCostUsd)
+			return nil, fmt.Errorf("sum model usage: invalid cost totals %q, %q",
+				row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		}
 		records = append(records, ModelUsageRecord{
 			ConfiguredModelID:       row.ConfiguredModelID,
@@ -173,15 +183,17 @@ func (s *Store) sumModelUsage(
 			ModelProviderConfigID:   row.ModelProviderConfigID,
 			ModelProviderConfigName: row.ModelProviderConfigName,
 			Totals: ModelUsageTotals{
-				ModelCalls:                 row.ModelCalls,
-				ModelCallsWithReportedCost: row.ModelCallsWithReportedCost,
-				InputTokensTotal:           row.InputTokensTotal,
-				UncachedInputTokens:        row.UncachedInputTokens,
-				CacheReadInputTokens:       row.CacheReadInputTokens,
-				CacheWriteInputTokens:      row.CacheWriteInputTokens,
-				OutputTokensTotal:          row.OutputTokensTotal,
-				ReasoningOutputTokens:      row.ReasoningOutputTokens,
-				ProviderReportedCostUSD:    cost,
+				ModelCalls:                  row.ModelCalls,
+				ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
+				ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
+				InputTokensTotal:            row.InputTokensTotal,
+				UncachedInputTokens:         row.UncachedInputTokens,
+				CacheReadInputTokens:        row.CacheReadInputTokens,
+				CacheWriteInputTokens:       row.CacheWriteInputTokens,
+				OutputTokensTotal:           row.OutputTokensTotal,
+				ReasoningOutputTokens:       row.ReasoningOutputTokens,
+				ProviderReportedCostUSD:     cost,
+				EffectiveCostUSD:            effective,
 			},
 		})
 	}
@@ -189,20 +201,20 @@ func (s *Store) sumModelUsage(
 }
 
 func SumModelUsageTotals(records []ModelUsageRecord) (ModelUsageTotals, error) {
-	totals := make([]ModelUsageTotals, 0, len(records))
-	for _, record := range records {
-		totals = append(totals, record.Totals)
-	}
-	return sumModelUsageTotals(totals)
+	return sumModelUsageTotals(records, func(record ModelUsageRecord) ModelUsageTotals { return record.Totals })
 }
 
-func sumModelUsageTotals(items []ModelUsageTotals) (ModelUsageTotals, error) {
+func sumModelUsageTotals[T any](items []T, totalsOf func(T) ModelUsageTotals) (ModelUsageTotals, error) {
 	var totals ModelUsageTotals
 	costs := make([]string, 0, len(items)+1)
 	costs = append(costs, "0")
-	for _, item := range items {
+	effectiveCosts := make([]string, 0, len(items)+1)
+	effectiveCosts = append(effectiveCosts, "0")
+	for _, each := range items {
+		item := totalsOf(each)
 		totals.ModelCalls += item.ModelCalls
 		totals.ModelCallsWithReportedCost += item.ModelCallsWithReportedCost
+		totals.ModelCallsWithEffectiveCost += item.ModelCallsWithEffectiveCost
 		totals.InputTokensTotal += item.InputTokensTotal
 		totals.UncachedInputTokens += item.UncachedInputTokens
 		totals.CacheReadInputTokens += item.CacheReadInputTokens
@@ -210,16 +222,36 @@ func sumModelUsageTotals(items []ModelUsageTotals) (ModelUsageTotals, error) {
 		totals.OutputTokensTotal += item.OutputTokensTotal
 		totals.ReasoningOutputTokens += item.ReasoningOutputTokens
 		costs = append(costs, string(item.ProviderReportedCostUSD))
+		effectiveCosts = append(effectiveCosts, string(item.EffectiveCostUSD))
 	}
-	cost, ok := modelenvelope.SumProviderReportedCostUSD(costs...)
+	cost, ok := modelenvelope.SumCostTotalsUSD(costs...)
 	if !ok {
 		return ModelUsageTotals{}, errors.New("sum model usage: invalid cost totals")
 	}
+	effective, ok := modelenvelope.SumCostTotalsUSD(effectiveCosts...)
+	if !ok {
+		return ModelUsageTotals{}, errors.New("sum model usage: invalid effective cost totals")
+	}
 	totals.ProviderReportedCostUSD = cost
+	totals.EffectiveCostUSD = effective
 	return totals, nil
 }
 
+func usageCosts(reported, effective string) (
+	modelenvelope.ProviderReportedCostUSD,
+	modelenvelope.ProviderReportedCostUSD,
+	bool,
+) {
+	reportedCost, ok := modelenvelope.ParseCostTotalUSD(reported)
+	if !ok {
+		return "", "", false
+	}
+	effectiveCost, ok := modelenvelope.ParseCostTotalUSD(effective)
+	return reportedCost, effectiveCost, ok
+}
+
 type AgentProfileStatsInput struct {
+	OrgID           uuid.UUID
 	ProjectIDs      []uuid.UUID
 	AgentProfileIDs []uuid.UUID
 	// Window.Since starts the usage window; nil tallies from the earliest call.
@@ -240,7 +272,7 @@ func (s *Store) AgentProfileStats(
 	ctx context.Context,
 	input AgentProfileStatsInput,
 ) (map[uuid.UUID]AgentProfileStats, error) {
-	noUsage, err := sumModelUsageTotals(nil)
+	noUsage, err := SumModelUsageTotals(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -250,6 +282,12 @@ func (s *Store) AgentProfileStats(
 	}
 	if len(input.AgentProfileIDs) == 0 || len(input.ProjectIDs) == 0 {
 		return stats, nil
+	}
+	if input.OrgID == uuid.Nil {
+		return nil, errors.New("org is required")
+	}
+	if err := (UsageWindow{Since: input.Window.Since}).Validate(); err != nil {
+		return nil, err
 	}
 	counts, err := s.q.CountActiveAgentsByProfile(ctx, dbsqlc.CountActiveAgentsByProfileParams{
 		ProjectIds: input.ProjectIDs, AgentProfileIds: input.AgentProfileIDs,
@@ -263,27 +301,31 @@ func (s *Store) AgentProfileStats(
 		stats[row.AgentProfileID] = entry
 	}
 	usage, err := s.q.SumModelCallUsageByAgentProfile(ctx, dbsqlc.SumModelCallUsageByAgentProfileParams{
-		ProjectIds: input.ProjectIDs, AgentProfileIds: input.AgentProfileIDs, Since: input.Window.Since,
+		OrgID: input.OrgID, ProjectIds: input.ProjectIDs, AgentProfileIds: input.AgentProfileIDs,
+		Since: input.Window.Since,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sum model usage by profile: %w", err)
 	}
 	for _, row := range usage {
-		cost, ok := modelenvelope.ParseProviderReportedCostUSD(row.ProviderReportedCostUsd)
+		cost, effective, ok := usageCosts(row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		if !ok {
-			return nil, fmt.Errorf("sum model usage by profile: invalid cost total %q", row.ProviderReportedCostUsd)
+			return nil, fmt.Errorf("sum model usage by profile: invalid cost totals %q, %q",
+				row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		}
 		entry := stats[row.AgentProfileID]
 		entry.Usage = ModelUsageTotals{
-			ModelCalls:                 row.ModelCalls,
-			ModelCallsWithReportedCost: row.ModelCallsWithReportedCost,
-			InputTokensTotal:           row.InputTokensTotal,
-			UncachedInputTokens:        row.UncachedInputTokens,
-			CacheReadInputTokens:       row.CacheReadInputTokens,
-			CacheWriteInputTokens:      row.CacheWriteInputTokens,
-			OutputTokensTotal:          row.OutputTokensTotal,
-			ReasoningOutputTokens:      row.ReasoningOutputTokens,
-			ProviderReportedCostUSD:    cost,
+			ModelCalls:                  row.ModelCalls,
+			ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
+			ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
+			InputTokensTotal:            row.InputTokensTotal,
+			UncachedInputTokens:         row.UncachedInputTokens,
+			CacheReadInputTokens:        row.CacheReadInputTokens,
+			CacheWriteInputTokens:       row.CacheWriteInputTokens,
+			OutputTokensTotal:           row.OutputTokensTotal,
+			ReasoningOutputTokens:       row.ReasoningOutputTokens,
+			ProviderReportedCostUSD:     cost,
+			EffectiveCostUSD:            effective,
 		}
 		stats[row.AgentProfileID] = entry
 	}
@@ -291,6 +333,7 @@ func (s *Store) AgentProfileStats(
 }
 
 type AgentUsageTotalsInput struct {
+	OrgID      uuid.UUID
 	ProjectIDs []uuid.UUID
 	AgentIDs   []uuid.UUID
 }
@@ -302,7 +345,7 @@ func (s *Store) AgentUsageTotals(
 	ctx context.Context,
 	input AgentUsageTotalsInput,
 ) (map[uuid.UUID]ModelUsageTotals, error) {
-	noUsage, err := sumModelUsageTotals(nil)
+	noUsage, err := SumModelUsageTotals(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -313,27 +356,33 @@ func (s *Store) AgentUsageTotals(
 	if len(input.AgentIDs) == 0 || len(input.ProjectIDs) == 0 {
 		return totals, nil
 	}
+	if input.OrgID == uuid.Nil {
+		return nil, errors.New("org is required")
+	}
 	rows, err := s.q.SumModelCallUsageByAgentTree(ctx, dbsqlc.SumModelCallUsageByAgentTreeParams{
-		ProjectIds: input.ProjectIDs, AgentIds: input.AgentIDs,
+		OrgID: input.OrgID, ProjectIds: input.ProjectIDs, AgentIds: input.AgentIDs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sum model usage by agent: %w", err)
 	}
 	for _, row := range rows {
-		cost, ok := modelenvelope.ParseProviderReportedCostUSD(row.ProviderReportedCostUsd)
+		cost, effective, ok := usageCosts(row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		if !ok {
-			return nil, fmt.Errorf("sum model usage by agent: invalid cost total %q", row.ProviderReportedCostUsd)
+			return nil, fmt.Errorf("sum model usage by agent: invalid cost totals %q, %q",
+				row.ProviderReportedCostUsd, row.EffectiveCostUsd)
 		}
 		totals[row.AgentID] = ModelUsageTotals{
-			ModelCalls:                 row.ModelCalls,
-			ModelCallsWithReportedCost: row.ModelCallsWithReportedCost,
-			InputTokensTotal:           row.InputTokensTotal,
-			UncachedInputTokens:        row.UncachedInputTokens,
-			CacheReadInputTokens:       row.CacheReadInputTokens,
-			CacheWriteInputTokens:      row.CacheWriteInputTokens,
-			OutputTokensTotal:          row.OutputTokensTotal,
-			ReasoningOutputTokens:      row.ReasoningOutputTokens,
-			ProviderReportedCostUSD:    cost,
+			ModelCalls:                  row.ModelCalls,
+			ModelCallsWithReportedCost:  row.ModelCallsWithReportedCost,
+			ModelCallsWithEffectiveCost: row.ModelCallsWithEffectiveCost,
+			InputTokensTotal:            row.InputTokensTotal,
+			UncachedInputTokens:         row.UncachedInputTokens,
+			CacheReadInputTokens:        row.CacheReadInputTokens,
+			CacheWriteInputTokens:       row.CacheWriteInputTokens,
+			OutputTokensTotal:           row.OutputTokensTotal,
+			ReasoningOutputTokens:       row.ReasoningOutputTokens,
+			ProviderReportedCostUSD:     cost,
+			EffectiveCostUSD:            effective,
 		}
 	}
 	return totals, nil

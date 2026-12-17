@@ -57,8 +57,12 @@ not narrow the installation access granted through [Git credentials](#git-creden
 
 1. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
    you control. Give it repository **Pull requests: Read-only**, or **Read & write**
-   if agents will comment, and **Issues: Read-only** for incoming PR conversation
-   comments. For Git credentials, also request **Contents: Read & write**.
+   if agents will comment, resolve threads or open PRs. Give it **Issues: Read & write**
+   if agents will create or update issues; **Read-only** is enough for incoming PR conversation
+   comments. For Git credentials or resolving review threads, also request
+   **Contents: Read & write**. To show a check on the PR while the agent works, also request
+   **Checks: Read & write**. For `gh` to read CI results, also request at least **Read-only** for
+   **Actions**, **Checks** and **Commit statuses**.
 2. Enable webhooks with URL `https://YOUR_OMNARA_HOST/api/integrations/github/events`
    and a webhook secret. Subscribe to the [events](https://docs.github.com/en/webhooks/webhook-events-and-payloads)
    `pull_request`, `issue_comment`,
@@ -135,14 +139,25 @@ tools:
     permission: {mode: always_ask}
   int__reviews__discard_review:
     permission: {mode: always_ask}
+  int__reviews__resolve_thread:
+    permission: {mode: always_ask}
+  int__reviews__attach_pull_request: {}
+  int__reviews__detach_pull_request: {}
+  int__reviews__list_attached_pull_requests: {}
 ```
 
-The GitHub launcher assigns one pull request to the agent. Every tool operates on
-that PR, so the model supplies neither repository nor PR identifiers. Adding these
-tools to an agent without an assigned PR is insufficient; calls fail before
-contacting GitHub. Subscriptions independently control incoming events and do not
-assign or change the tools' PR. Machine Git authentication uses the separate
-`git_credentials` capability described below.
+`attach_pull_request` attaches a PR in any repository the installation can reach;
+`launcher.repository_id` doesn't narrow it. Attaching subscribes the agent, so the PR's
+comments, reviews and commits reach it. `list_attached_pull_requests` lists the agent's
+PRs. `detach_pull_request` reverses attaching; an agent can't detach the PR it was
+launched for.
+
+The other tools act on the agent's pull requests: the one the GitHub launcher assigned,
+plus any attached with `attach_pull_request` or the subscriptions API. With one PR, the
+model supplies neither repository nor PR identifiers. With several, or in a response that
+also attaches or detaches a PR, calls must pass `repository_id` and `pull_request`. Calls fail
+before contacting GitHub if the agent has no PR or names one that isn't attached.
+Machine Git authentication uses the separate `git_credentials` capability described below.
 
 `read` returns PR details by default. Its `section` can select `diff`, `files`,
 `discussion_comments`, `review_comments`, `reviews`, `review`, `pending_review` or
@@ -165,6 +180,12 @@ and accept a `limit` of 1–100. Oversized `diff` reads fail with guidance to us
 `side` (`LEFT` or `RIGHT`); provide `start_line` and `start_side` together for a
 multiline comment. `reply` uses `comment_id` and `body` to reply to an existing
 review comment. These publish individual comments.
+
+`resolve_thread` resolves a review thread. Pass the thread's `id` from
+`review_threads` as `review_thread_id`. Already resolved threads are left
+unchanged. Resolving requires the App's
+**Pull requests: Read & write** and **Contents: Read & write** permissions, which Apps
+registered through Omnara have.
 
 To build a review incrementally, first use `read` with `section: pending_review`.
 It returns this bot's pending review, or `null`. GitHub allows one pending review
@@ -190,7 +211,7 @@ enabled in their configuration; their saved tool selection does not change autom
 
 ## Git credentials
 
-Agents can use a connected integration for HTTPS Git access on `github.com`:
+Agents can use a connected integration for HTTPS Git and GitHub CLI (`gh`) access on `github.com`:
 
 ```yaml
 git_credentials:
@@ -207,13 +228,21 @@ Git commands with HTTPS repository URLs.
 
 Credentials inherit **all repositories granted to the connected installation**
 unless `repository_ids` lists a subset; find an ID with `gh api repos/OWNER/REPO --jq .id`.
-They are read-only unless **Let agents push code** (`code_write`) is enabled on
-the integration and `read_only` isn't set. The assigned PR and `launcher.repository_id` do not narrow
-these credentials. Existing PR tools retain their assigned-PR restrictions.
+The assigned PR and `launcher.repository_id` do not narrow these credentials.
 See GitHub's [installation token scope](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
 
-Apps registered through Omnara get **Contents: Read & write**. If an App only
-has **Read-only**, its write credentials fail while **Let agents push code** is
+Enable **Let agents push code** (`code_write`) to let agents push code and manage
+pull requests and issues through Git and `gh`. Credentials are read-only by default;
+an agent's `read_only` setting always blocks writes.
+
+Apps registered through Omnara get **Contents**, **Pull requests**, **Issues** and **Checks: Read & write**, plus
+**Actions** and **Commit statuses: Read-only**. Agent credentials keep **Checks**,
+**Actions** and **Commit statuses** read-only.
+
+Existing Apps need **Issues: Read & write** approved by the installation owner to
+write issues. Permission changes take effect when credentials refresh.
+
+If an App only has **Contents: Read-only**, its write credentials fail while **Let agents push code** is
 enabled; grant **Read & write** in the App's settings and have the installation
 owner approve it. Pushes remain subject to GitHub's repository rules and can't
 change files under `.github/workflows`. See GitHub's [permission guidance](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app).
@@ -228,7 +257,11 @@ authentication are unaffected; global Git config is unchanged. To opt out on a
 machine, run `OMNARA_GIT_CREDENTIALS=0 omnarad install`; the installer persists
 `git_credentials_disabled`. Commands requesting Git credentials fail during
 preparation on an opted-out machine. This also applies to GitHub-launched agents,
-since their launcher adds the capability automatically.
+since their launcher adds the capability automatically. `gh` uses the same credentials, even on
+machines with a `gh auth login`, unless you set `GH_TOKEN` or `GITHUB_TOKEN` yourself. `gh`
+commands that read CI results, such as `gh pr checks` and plain `gh pr view`, need the App's
+**Actions**, **Checks** and **Commit statuses** access; if the App lacks them, add them in its
+settings and have the installation owner approve them.
 
 The helper supplies tokens to local workload code; it does not isolate credentials
 from other code running as the same OS user. Tokens refresh on use; disconnecting
@@ -273,7 +306,8 @@ For PR-open and mention launches through the API, update the saved integration w
 ```
 
 The launcher derives the PR tools and Git credentials, adding missing capabilities
-and preserving explicit entries from the profile. It attaches a subscription for
+and preserving explicit entries from the profile. It doesn't add `attach_pull_request`,
+`detach_pull_request` or `list_attached_pull_requests`. It attaches a subscription for
 the triggering PR. An unrestricted launcher applies to repositories granted to this installation. Set
 `launcher.repository_id` to a numeric repository ID string to narrow it. Use
 `trigger: "mention"` for mention-only launches, or `"pull_request_opened"` for
@@ -290,14 +324,22 @@ checks apply even when the launcher is disabled.
 Other comments remain readable as context. Once a PR is subscribed, new commits
 continue to reach its agent.
 
-Human discussion/review input steers the agent and cancels open interactions;
-PR opens and synchronization events queue. Bot comments, edits and unrelated
+Human discussion/review input and new commits steer the agent; only discussion/review
+input cancels open interactions. Bot comments, edits and unrelated
 issue comments do not become agent input.
 
 Omnara adds an 👀 reaction to PR discussion comments and inline review comments
 after accepting them for an agent. This means the input was accepted, not that
 the agent has finished. Reactions are best effort; a failed reaction does not
 prevent the agent from receiving the comment.
+
+With the **Checks** permission, the PR also shows a check named after your GitHub App
+and integration, such as `my-app (github-bot)`: **Working** while the agent, its
+subagents or commands they started are running, **Waiting for input** when it needs
+an answer or approval, and **Finished** when it stops. The check follows work that
+GitHub starts: the PR opening, new commits and comments the agent receives. Follow-ups
+sent only through Omnara (the dashboard or API) may not update a finished check. Like
+reactions, check updates are best effort.
 
 GitHub does not automatically retry failed webhook deliveries. If Omnara cannot
 persist an event and returns a non-2xx response, explicitly

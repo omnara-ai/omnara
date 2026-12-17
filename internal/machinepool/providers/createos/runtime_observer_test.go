@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func testRuntimeTarget(t *testing.T, resourceID string) (providers.RuntimeTarget, string) {
@@ -39,9 +41,7 @@ func TestCreateOSRuntimeStateMapsSandboxStatus(t *testing.T) {
 		{sandboxStatus("something-new"), providers.RuntimeStateUnknown},
 		{sandboxStatus(""), providers.RuntimeStateUnknown},
 	} {
-		if got := createOSRuntimeState(test.status); got != test.want {
-			t.Errorf("runtime state for %q = %v, want %v", test.status, got, test.want)
-		}
+		assert.Equal(t, test.want, createOSRuntimeState(test.status), "runtime state for %q", test.status)
 	}
 }
 
@@ -50,9 +50,7 @@ func TestCreateOSObserveRuntimeStateReportsRunningSandbox(t *testing.T) {
 	target, name := testRuntimeTarget(t, "sb-123")
 	api.created = sandbox{ID: "sb-123", Name: name, Status: sandboxStatusRunning}
 	observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe runtime state: %v", err)
-	}
+	require.NoError(t, err, "observe runtime state")
 	providercontract.AssertRuntimeObservation(t, target, observation, providers.RuntimeStateRunning)
 }
 
@@ -61,9 +59,7 @@ func TestCreateOSObserveRuntimeStateReportsMissingSandboxAsTerminated(t *testing
 	api.getFound = false
 	target, _ := testRuntimeTarget(t, "sb-123")
 	observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe runtime state: %v", err)
-	}
+	require.NoError(t, err, "observe runtime state")
 	providercontract.AssertRuntimeObservation(t, target, observation, providers.RuntimeStateTerminated)
 }
 
@@ -72,9 +68,7 @@ func TestCreateOSObserveRuntimeStateIgnoresForeignSandbox(t *testing.T) {
 	target, _ := testRuntimeTarget(t, "sb-123")
 	api.created = sandbox{ID: "sb-123", Name: "omnara-someone-else", Status: sandboxStatusRunning}
 	observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe runtime state: %v", err)
-	}
+	require.NoError(t, err, "observe runtime state")
 	providercontract.AssertRuntimeObservation(t, target, observation, providers.RuntimeStateUnknown)
 }
 
@@ -92,15 +86,9 @@ func TestCreateOSObserveRuntimeStateSkipsInvalidTargets(t *testing.T) {
 	} {
 		api := newFakeAPI()
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil {
-			t.Fatalf("%s: observe runtime state: %v", name, err)
-		}
-		if observation.State != providers.RuntimeStateUnknown {
-			t.Errorf("%s: state = %v, want unknown", name, observation.State)
-		}
-		if len(api.getLookups) != 0 {
-			t.Errorf("%s: sandbox lookups = %v, want none", name, api.getLookups)
-		}
+		require.NoError(t, err, "%s: observe runtime state", name)
+		assert.Equal(t, providers.RuntimeStateUnknown, observation.State, "%s", name)
+		assert.Len(t, api.getLookups, 0, "%s", name)
 	}
 }
 
@@ -109,9 +97,8 @@ func TestCreateOSObserveRuntimeStateWrapsLookupFailures(t *testing.T) {
 	lookupErr := errors.New("control plane is unavailable")
 	api.getErrs = []error{lookupErr}
 	target, _ := testRuntimeTarget(t, "sb-123")
-	if _, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target); !errors.Is(err, lookupErr) {
-		t.Fatal("observe runtime state hid the lookup failure")
-	}
+	_, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
+	require.ErrorIs(t, err, lookupErr, "observe runtime state hid the lookup failure")
 }
 
 func TestCreateOSObserveRuntimeStatesKeepsTargetOrder(t *testing.T) {
@@ -122,34 +109,20 @@ func TestCreateOSObserveRuntimeStatesKeepsTargetOrder(t *testing.T) {
 		{ID: "sb-first", Name: firstName, Status: sandboxStatusRunning},
 		{ID: "sb-second", Name: secondName, Status: sandboxStatusPaused},
 	}
-	observations, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{first, second},
-	)
-	if err != nil {
-		t.Fatalf("observe runtime states: %v", err)
-	}
-	if len(observations) != 2 {
-		t.Fatalf("observations = %d, want 2", len(observations))
-	}
-	if observations[0].State != providers.RuntimeStateRunning {
-		t.Errorf("first state = %v, want running", observations[0].State)
-	}
-	if observations[1].State != providers.RuntimeStateInactive {
-		t.Errorf("second state = %v, want inactive", observations[1].State)
-	}
+	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{first, second})
+	require.NoError(t, err, "observe runtime states")
+	require.Equal(t, 2, len(observations), "observations")
+	assert.Equal(t, providers.RuntimeStateRunning, observations[0].State, "first state")
+	assert.Equal(t, providers.RuntimeStateInactive, observations[1].State, "second state")
 }
 
 func TestCreateOSObserveRuntimeStatesFailsWholeBatch(t *testing.T) {
 	api := newFakeAPI()
 	api.getErrs = []error{errors.New("control plane is unavailable")}
 	target, _ := testRuntimeTarget(t, "sb-123")
-	if _, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target},
-	); err == nil {
-		t.Fatal("observe runtime states hid the lookup failure")
-	}
+	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{target})
+	require.Error(t, err, "observe runtime states hid the lookup failure")
 }
 
 func TestCreateOSObserveRuntimeStatesTreatsDuplicateTargetsAsUnknown(t *testing.T) {
@@ -161,17 +134,11 @@ func TestCreateOSObserveRuntimeStatesTreatsDuplicateTargetsAsUnknown(t *testing.
 	sharedMachineB.ProviderResourceID = "sb-machine-b"
 	unique, uniqueName := testRuntimeTarget(t, "sb-unique")
 	api.getResults = []sandbox{{ID: "sb-unique", Name: uniqueName, Status: sandboxStatusRunning}}
-	observations, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{sharedResourceA, sharedResourceB, sharedMachineA, sharedMachineB, unique},
-	)
-	if err != nil {
-		t.Fatalf("observe runtime states: %v", err)
-	}
+	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{sharedResourceA, sharedResourceB, sharedMachineA, sharedMachineB, unique})
+	require.NoError(t, err, "observe runtime states")
 	for index, observation := range observations[:4] {
-		if observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("duplicate target %d state = %v, want unknown", index, observation.State)
-		}
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "duplicate target %d", index)
 	}
 	if observations[4].State != providers.RuntimeStateRunning || len(api.getLookups) != 1 {
 		t.Fatalf("unique observation = %+v lookups = %v, want one exact read", observations[4], api.getLookups)
@@ -186,15 +153,9 @@ func TestCreateOSObserveRuntimeStatesBoundsEachObservation(t *testing.T) {
 		{ID: "sb-first", Name: firstName, Status: sandboxStatusRunning},
 		{ID: "sb-second", Name: secondName, Status: sandboxStatusRunning},
 	}
-	if _, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{first, second},
-	); err != nil {
-		t.Fatalf("observe runtime states: %v", err)
-	}
-	if len(api.getDeadlines) != 2 {
-		t.Fatalf("bounded lookups = %d, want 2", len(api.getDeadlines))
-	}
+	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{first, second})
+	require.NoError(t, err, "observe runtime states")
+	require.Equal(t, 2, len(api.getDeadlines), "bounded lookups")
 	for _, remaining := range api.getDeadlines {
 		if remaining <= 0 || remaining > runtimeObservationTimeout {
 			t.Fatalf("lookup deadline = %v, want at most %v", remaining, runtimeObservationTimeout)

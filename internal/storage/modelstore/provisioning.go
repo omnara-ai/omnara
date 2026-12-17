@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/resourcename"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/management"
@@ -22,6 +23,7 @@ const (
 )
 
 type DefaultModelProviderTemplate struct {
+	AssistantModel       string                           `json:"-"`
 	Provisioner          string                           `json:"provisioner"`
 	Name                 string                           `json:"name"`
 	CredentialSecretName string                           `json:"credential_secret_name"`
@@ -54,6 +56,7 @@ type DefaultConfiguredModelTemplate struct {
 
 func PrepareDefaultModelProviderTemplate(
 	template DefaultModelProviderTemplate,
+	endpointAllowlist *ssrf.Allowlist,
 ) (DefaultModelProviderTemplate, error) {
 	template = cloneDefaultModelProviderTemplate(template)
 	var err error
@@ -68,13 +71,17 @@ func PrepareDefaultModelProviderTemplate(
 	if err != nil {
 		return DefaultModelProviderTemplate{}, err
 	}
+	template.AssistantModel, err = resourcename.CanonicalizeAllowEmpty("assistant_model", template.AssistantModel)
+	if err != nil {
+		return DefaultModelProviderTemplate{}, err
+	}
 	template.Provisioner = strings.TrimSpace(template.Provisioner)
 	template.APIFormat = modelprotocol.APIFormat(strings.TrimSpace(string(template.APIFormat)))
 	template.APIVariant = modelprotocol.APIVariant(strings.TrimSpace(string(template.APIVariant)))
 	if template.APIVariant == "" {
 		template.APIVariant = modelprotocol.APIVariantDefault
 	}
-	baseURL, err := normalizeModelProviderBaseURL(template.BaseURL)
+	baseURL, err := normalizeModelProviderBaseURL(template.BaseURL, endpointAllowlist)
 	if err != nil {
 		return DefaultModelProviderTemplate{}, err
 	}
@@ -163,6 +170,9 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 			return fmt.Errorf("model name %q is duplicated", model.Name)
 		}
 		seen[model.Name] = struct{}{}
+		if model.Name == template.AssistantModel && !boolPtrDefault(model.SupportsTools, true) {
+			return fmt.Errorf("assistant_model %q must support tools", model.Name)
+		}
 		input := configuredModelInputFromDefaultTemplate(model)
 		if err := validateConfiguredModelOptions(
 			apiFormat,
@@ -173,6 +183,9 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 		if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
 			return err
 		}
+	}
+	if _, found := seen[template.AssistantModel]; template.AssistantModel != "" && !found {
+		return fmt.Errorf("assistant_model %q must name a configured model in models", template.AssistantModel)
 	}
 	return nil
 }
@@ -237,7 +250,7 @@ func (s *Store) ProvisionDefaultTx(
 	if orgID == uuid.Nil || defaultProjectID == uuid.Nil || createdByUserID == uuid.Nil || credentialSecretID == uuid.Nil {
 		return errors.New("org, default project, creator, and credential are required")
 	}
-	prepared, err := PrepareDefaultModelProviderTemplate(template)
+	prepared, err := PrepareDefaultModelProviderTemplate(template, s.endpointAllowlist)
 	if err != nil {
 		return fmt.Errorf("default model provider %q: %w", template.Name, err)
 	}

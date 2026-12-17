@@ -13,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/stretchr/testify/require"
 )
 
 func createHTTPRuntimeAgent(
@@ -23,22 +24,21 @@ func createHTTPRuntimeAgent(
 	name string,
 ) executionstore.LaunchAgentResult {
 	t.Helper()
-	return createHTTPRuntimeAgentWithMachineSource(t, ctx, store, orgID, projectID, userID, name, "")
+	return launchHTTPRuntimeAgent(t, ctx, store, orgID, projectID, userID, name, "http-test", "")
 }
 
-func createHTTPRuntimeAgentWithMachineSource(
+func launchHTTPRuntimeAgent(
 	t *testing.T,
 	ctx context.Context,
 	store *storage.Store,
 	orgID, projectID, userID uuid.UUID,
-	name string,
-	machineName string,
+	name, model, machineName string,
 ) executionstore.LaunchAgentResult {
 	t.Helper()
 	sourceYAML := `instruction: HTTP integration test agent.
 model:
   provider_config: openai-prod
-  name: http-test
+  name: ` + model + `
 `
 	if machineName != "" {
 		sourceYAML += `machine_sources:
@@ -74,21 +74,14 @@ model:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create %s config: %v", name, err)
-	}
-	profile, err := store.Execution().CreateAgentProfile(
-		ctx,
-		executionstore.CreateAgentProfileInput{
-			ProjectID:       projectID,
-			Name:            name,
-			CurrentConfigID: config.ID,
-			IdempotencyKey:  "http-profile-" + name,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create %s profile: %v", name, err)
-	}
+	require.NoError(t, err, "create %s config", name)
+	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+		ProjectID:       projectID,
+		Name:            name,
+		CurrentConfigID: config.ID,
+		IdempotencyKey:  "http-profile-" + name,
+	})
+	require.NoError(t, err, "create %s profile", name)
 	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      projectID,
 		ProfileID:      profile.ID,
@@ -96,9 +89,7 @@ model:
 		LaunchedBy:     httpUserPrincipal(userID),
 		IdempotencyKey: "http-launch-" + name,
 	})
-	if err != nil {
-		t.Fatalf("launch %s agent: %v", name, err)
-	}
+	require.NoError(t, err, "launch %s agent", name)
 	return launch
 }
 
@@ -111,9 +102,7 @@ func compileHTTPAgentYAMLResolved(
 ) agentconfig.Result {
 	t.Helper()
 	source, err := agentconfig.ParseSource(agentconfig.SourceFormatYAML, []byte(sourceYAML))
-	if err != nil {
-		t.Fatalf("parse agent config source: %v", err)
-	}
+	require.NoError(t, err, "parse agent config source")
 	provider := storagefixture.EnsureModelProvider(t, ctx, store.Models(), store.Secrets(),
 		storagefixture.ModelProviderInput{OrgID: orgID, UserID: userID, Name: source.Model.ProviderConfig})
 	configuredModel := storagefixture.EnsureModelAccess(t, ctx, store.Models(), projectID,
@@ -133,18 +122,13 @@ func compileHTTPAgentYAMLResolved(
 			return machineID, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile resolved agent config: %v", err)
-	}
+	require.NoError(t, err, "compile resolved agent config")
 	return compiled
 }
 
 func resolvedHTTPAgentConfigModel(configuredModel modelstore.ConfiguredModelRecord) agentconfig.ResolvedModelSelection {
 	supportsTools := configuredModel.SupportsTools
-	return agentconfig.ResolvedModelSelection{
-		ConfiguredModelID: configuredModel.ID,
-		SupportsTools:     &supportsTools,
-	}
+	return agentconfig.ResolvedModelSelection{ConfiguredModelID: configuredModel.ID, SupportsTools: &supportsTools}
 }
 
 func parseConfiguredModelID(t *testing.T, compiled agentconfig.Result) uuid.UUID {

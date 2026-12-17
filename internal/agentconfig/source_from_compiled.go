@@ -22,6 +22,10 @@ type SourceNames struct {
 }
 
 func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource, error) {
+	agents, err := PublicAgentAccess(compiled.Agents)
+	if err != nil {
+		return AgentConfigSource{}, err
+	}
 	providerConfig, modelName, err := names.Model(compiled.Model.ConfiguredModelID)
 	try := func(value string, valueErr error) string {
 		if err == nil {
@@ -30,7 +34,7 @@ func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource
 		return value
 	}
 	source := AgentConfigSource{
-		Version:     compiled.Version,
+		Agents: agents, Version: compiled.Version,
 		Instruction: compiled.Instruction,
 		Model: AgentConfigModelSource{
 			ProviderConfig:         providerConfig,
@@ -45,12 +49,6 @@ func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource
 		Subagents:           make(map[string]AgentConfigSubagentSource, len(compiled.Subagents)),
 		MaxSubagents:        compiled.MaxSubagents,
 		MaxDepth:            compiled.MaxDepth,
-	}
-	if webhook := compiled.EventWebhook; webhook != nil {
-		source.EventWebhook = &EventWebhook{URL: webhook.URL, Events: webhook.Events}
-		if webhook.SigningSecretID != uuid.Nil {
-			source.EventWebhook.SigningSecretID = try(publicid.Encode(publicid.KindSecret, webhook.SigningSecretID))
-		}
 	}
 	for _, machine := range compiled.MachineSources {
 		entry := AgentConfigMachineSource{
@@ -81,6 +79,7 @@ func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource
 		entry := AgentConfigMCPSource{
 			URL:      server.URL,
 			Deferred: server.Deferred,
+			CodeMode: server.CodeMode,
 			Tools:    make(map[string]AgentConfigMCPToolSource, len(server.Tools)),
 		}
 		if !server.DefaultEnabled {
@@ -111,6 +110,9 @@ func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource
 			Integration:   compiled.GitCredentials.Integration,
 			RepositoryIDs: compiled.GitCredentials.RepositoryIDs, ReadOnly: compiled.GitCredentials.ReadOnly,
 		}
+	}
+	if codeMode := compiled.CodeMode; codeMode != nil {
+		source.CodeMode = &CodeModeSource{Enabled: &codeMode.Enabled, DefaultAllowed: codeMode.DefaultAllowed}
 	}
 	for _, skill := range compiled.Skills {
 		source.Skills = append(source.Skills, try(publicid.Encode(publicid.KindSkill, skill.ID)))
@@ -164,7 +166,7 @@ func toolSourcesFromCompiled(
 	}
 	tools := make(map[string]AgentConfigToolSource, len(compiled))
 	for name, tool := range compiled {
-		entry := AgentConfigToolSource{Deferred: tool.Deferred}
+		entry := AgentConfigToolSource{Deferred: tool.Deferred, CodeMode: tool.CodeMode}
 		if !tool.Enabled {
 			entry.Enabled = new(false)
 		}
@@ -172,12 +174,8 @@ func toolSourcesFromCompiled(
 		switch {
 		case toolcatalog.UsesIntegrationToolNamespace(name):
 		case tool.Type == toolcatalog.ToolTypeCustom:
-			entry.Type, entry.Description = tool.Type, tool.Description
-			if len(tool.InputSchema) > 0 {
-				if err := json.Unmarshal(tool.InputSchema, &entry.InputSchema); err != nil {
-					return nil, err
-				}
-			}
+			entry.Type, entry.Description, entry.InputSchema = tool.Type, tool.Description, tool.InputSchema
+			entry.TimeoutSeconds = tool.TimeoutSeconds
 			defaultPermission = new(toolcatalog.DefaultCustomToolPermission())
 		default:
 			if catalogEntry, ok := catalog.Lookup(name); ok {
@@ -211,25 +209,53 @@ func EncodeSource(source AgentConfigSource, format SourceFormat) (string, error)
 	if format == SourceFormatJSON {
 		return raw.String(), nil
 	}
-	var document yaml.Node
-	if err := yaml.Unmarshal(raw.Bytes(), &document); err != nil {
+	decoder := json.NewDecoder(&raw)
+	decoder.UseNumber()
+	document, err := sourceYAMLNode(decoder)
+	if err != nil {
 		return "", err
 	}
-	blockStyle(&document)
 	var out bytes.Buffer
 	encoder := yaml.NewEncoder(&out)
 	encoder.SetIndent(2)
-	if err := encoder.Encode(&document); err != nil {
+	if err := encoder.Encode(document); err != nil {
 		return "", err
 	}
 	return out.String(), nil
 }
 
-func blockStyle(node *yaml.Node) {
-	node.Style = 0
-	for _, child := range node.Content {
-		blockStyle(child)
+func sourceYAMLNode(decoder *json.Decoder) (*yaml.Node, error) {
+	value, err := decoder.Token()
+	if err != nil {
+		return nil, err
 	}
+	node := &yaml.Node{}
+	switch value := value.(type) {
+	case json.Delim:
+		node.Kind = yaml.SequenceNode
+		if value == '{' {
+			node.Kind = yaml.MappingNode
+		}
+		for decoder.More() {
+			child, err := sourceYAMLNode(decoder)
+			if err != nil {
+				return nil, err
+			}
+			node.Content = append(node.Content, child)
+		}
+		_, err = decoder.Token()
+	case json.Number:
+		node.Kind, node.Value = yaml.ScalarNode, string(value)
+	case string:
+		var native yaml.Node
+		node.Kind, node.Tag, node.Value, node.Style = yaml.ScalarNode, "!!str", value, yaml.DoubleQuotedStyle
+		if native.Encode(value) == nil && native.Value == value && value != "<<" && !yamlOverflowedNumber(value) {
+			node.Style = native.Style
+		}
+	default:
+		err = node.Encode(value)
+	}
+	return node, err
 }
 
 func sourcePermission(permission *toolpermission.Selection) *toolpermission.Selection {

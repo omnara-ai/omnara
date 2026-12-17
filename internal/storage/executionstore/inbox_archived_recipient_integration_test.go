@@ -115,9 +115,7 @@ func TestInboxInputArchiveRechecksStateAfterAgentLockWait(t *testing.T) {
 	require.NoError(t, err)
 	archiveActor := mustOmnaraActorParams(t, f.user.ID)
 	archive := integrationdb.RunAsyncError(func() error {
-		_, _, err := f.store.Execution().IntegrationArchiveAgentOnce(
-			f.ctx, testProjectID, agent.Agent.ID, archiveActor,
-		)
+		_, _, err := f.store.Execution().IntegrationArchiveAgentOnce(f.ctx, testProjectID, agent.Agent.ID, archiveActor)
 		return err
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
@@ -190,10 +188,7 @@ func TestInboxInputOutcomesSurviveArchivalAndDeletedTargets(t *testing.T) {
 	for _, tc := range []struct {
 		receipt integrationstore.IntegrationInboxRecord
 		outcome executionstore.InboxRecipientOutcome
-	}{
-		{delivered, executionstore.InboxRecipientDelivered},
-		{pending, executionstore.InboxRecipientSkipped},
-	} {
+	}{{delivered, executionstore.InboxRecipientDelivered}, {pending, executionstore.InboxRecipientSkipped}} {
 		saved, err := f.store.Integrations().GetIntegrationInbox(f.ctx, testProjectID, tc.receipt.ID)
 		require.NoError(t, err)
 		outcomes, err := f.store.Execution().GetIntegrationInboxOutcomes(f.ctx, saved)

@@ -9,7 +9,7 @@
 
 <h1 align="center">The open-source managed agent platform</h1>
 
-<p align="center">A self-hostable alternative to Claude Managed Agents and OpenAI's Agents API.</p>
+<p align="center">The open-source, self-hostable alternative to Claude Managed Agents and OpenAI's Agents API.</p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/github/license/omnara-ai/omnara"></a>
@@ -45,7 +45,7 @@ instruction: |
   You are an engineering assistant. Use your machine to run commands.
 model:
   provider_config: omnara-openrouter
-  name: anthropic/claude-fable-5.1
+  name: anthropic/claude-fable-5.2
 machine_sources:
   - machine_pool_name: default-pool
 ```
@@ -135,9 +135,11 @@ In `agent.yaml`, use your provider and model names, and replace the
 `machine_pool_name` entry with `machine_name: <your machine>`. Then launch it
 with the same command as above.
 
-The local defaults are intentionally insecure. For a real deployment, follow
-the [self-hosting guide](https://docs.omnara.com/self-hosting/deployment) and
-the [configuration reference](https://docs.omnara.com/self-hosting/configuration).
+This Compose setup uses local development defaults, such as built-in
+encryption keys and email links printed to the logs. For production, set your
+own keys and follow the
+[self-hosting guide](https://docs.omnara.com/self-hosting/deployment) and the
+[configuration reference](https://docs.omnara.com/self-hosting/configuration).
 
 ## How it works
 
@@ -222,14 +224,18 @@ memory filesystem. The
 - **[Machines](https://docs.omnara.com/machines/overview).** Machines are tools
   the agent uses. Install the Omnara daemon on any macOS or Linux laptop, VM, or
   container and your agents can run commands and edit files there, with no inbound ports or
-  SSH keys. Or use sandboxes from eleven providers (Arker, Blaxel, boxd, CreateOS,
-  Daytona, E2B, Freestyle, Modal, Superserve, Tenki, Unikraft). An agent can use several machines
+  SSH keys. Or use sandboxes from thirteen providers (Agent37, Arker, Blaxel, boxd, CreateOS,
+  Daytona, E2B, Freestyle, Modal, Novita, Superserve, Tenki, Unikraft). An agent can use several machines
   at once (for example, a set of GPU servers) and move between them. If your
   laptop goes offline, the agent can continue in a sandbox and sync its work
   back with git.
-- **[Durable state](https://docs.omnara.com/agents/overview).** Every step is
+- **[Durable state](https://docs.omnara.com/agents/failure-handling).** Every step is
   saved, so agents pick up where they left off after crashes, restarts, and
-  machine disconnects.
+  machine disconnects, and crash recovery doesn't rerun tools.
+- **[Live config changes](https://docs.omnara.com/events/sending-input#change-the-config-mid-conversation).**
+  Change a running agent's model, tools, permissions, or instructions through
+  the API. The change applies at its next model call, without restarting the
+  conversation or redeploying.
 - **[Schedules](https://docs.omnara.com/api-reference/endpoints/configs-and-profiles/create-cron-trigger).**
   Cron triggers with time zones can message an existing agent, launch a new one
   from a profile, or
@@ -274,24 +280,26 @@ memory filesystem. The
 
 [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview)
 and OpenAI's [Agents API](https://developers.openai.com/api/docs/guides/agents-api/overview)
-are hosted services for running agents on one company's models. Omnara does the
-same job as an open-source platform you can run anywhere, with any model.
+are proprietary hosted services that run one company's models on that
+company's cloud, with your agent history stored by the vendor. Omnara does the
+same job as an open-source platform you can run anywhere, with any model, and
+keep every agent's history in your own Postgres.
 
 | | Omnara | Claude Managed Agents | OpenAI's Agents API |
 | --- | --- | --- | --- |
 | Source | Open source (Apache 2.0) | Closed | Open-source harness (Codex). The hosted service is OpenAI's. |
 | Models | Any compatible model | Claude | OpenAI |
 | Agent loop | Omnara's, works with any model | Anthropic's, built for Claude | Codex, run and updated by OpenAI |
-| Where the platform runs | Omnara Cloud, or your own infrastructure | Anthropic's cloud | OpenAI's cloud |
+| Where the platform runs | Omnara Cloud, or your own cloud account or data center | Anthropic's cloud | OpenAI's cloud |
 | Where agents run | Sandboxes from many providers, or your own machines | Anthropic sandboxes, or your own sandboxes | OpenAI sandboxes, partner sandboxes, or your own machines |
-| Operations | Managed on Omnara Cloud. You operate it when self-hosting. | Managed by Anthropic. You run the sandbox side if you self-host sandboxes. | Managed by OpenAI. You run the environment if you bring your own. |
+| Operations | Your choice: we run it on Omnara Cloud, we deploy and manage it in your own cloud (BYOC) or on premises, or you self-host it. | Managed by Anthropic. You run the sandbox side if you self-host sandboxes. | Managed by OpenAI. You run the environment if you bring your own. |
 | Agent history | Stored by Omnara on Omnara Cloud and queryable through the API. In your own Postgres when self-hosted. | Stored by Anthropic, readable and deletable through the API. Not currently eligible for Zero Data Retention or HIPAA BAA coverage. | Stored by OpenAI. No Zero Data Retention support. US data residency only. |
 | Pricing | Free to self-host. On Omnara Cloud, free with your own keys and machines, or pay as you go for our models and sandboxes. | Claude token rates plus $0.08 per active session-hour | OpenAI model rates, plus standard rates for OpenAI tools and hosted sandboxes |
 
-Choose Claude Managed Agents or the Agents API if you use one company's models
-and want that company to run everything for you. Choose Omnara if you want to
-pick your models and machines, run the platform yourself, or keep agent data in
-your own database.
+For production agents, choose Omnara. Of the three, it's the only one that's
+fully open source, runs any model, and can be self-hosted in full, and Omnara
+Cloud has no platform fee. A lab's service makes sense if you'll stay on that
+company's models and are fine with it holding your agents' history.
 
 ## Where Omnara fits
 
@@ -307,10 +315,16 @@ your own database.
 Each of these is an `agent.yaml` plus a `SKILL.md` in [`examples/`](examples),
 and you can deploy any of them with one prompt to your coding agent.
 
+- [In-app guide](examples/in-app-guide) shows your users how to do things in
+  your web app, with a cursor on the page they are on.
 - [Slack coding agent](examples/slack-coding-agent) fixes issues you mention in
   Slack, Discord, or a GitHub pull request and opens a PR.
 - [PR review agent](examples/pr-review-agent) reviews your GitHub pull requests
   against a checkout of the repository and leaves inline findings.
+- [PR video agent](examples/pr-video-agent) records a short video of a pull
+  request's change working in your app and posts it on the pull request.
+- [Dependency roll-up agent](examples/dependency-rollup-agent) rolls your
+  Dependabot pull requests into one pull request a day that passes CI.
 - [SRE agent](examples/sre-agent) investigates production problems such as a
   5xx spike.
 - [Browser agent](examples/browser-agent) works in a real browser on
@@ -356,8 +370,15 @@ coding agent through setting up Omnara for your project.
 
 ## FAQ
 
-**What is Omnara?** An open-source managed agent platform for running AI agents
-on any model and any machine.
+**What is Omnara?** The open-source managed agent platform for running AI
+agents in production on any model and any machine, hosted on Omnara Cloud or
+self-hosted.
+
+**How is Omnara different from Claude Managed Agents and OpenAI's Agents API?**
+Those are proprietary services that run one company's models and store your agents'
+history on that company's cloud. Omnara is open source under Apache 2.0, works
+with any model on your own keys, runs on any machine, and can be self-hosted in
+full, so the agent loop and its history stay on your infrastructure.
 
 **How much does it cost?** Nothing to self-host. Omnara Cloud has no platform
 fee. You can bring your own model keys and machines for free, or pay as you go
@@ -366,8 +387,9 @@ retained storage. See [pricing](https://www.omnara.com/pricing).
 
 **Can I self-host it?** Yes. Run it with Docker Compose locally, then follow
 the [self-hosting guide](https://docs.omnara.com/self-hosting/deployment) for
-production. The API, CLI, SDK, and config format are the same on Omnara Cloud
-and self-hosted deployments.
+production. Or we can deploy and manage it for you in your own cloud (BYOC) or
+on premises: [book a call with the founders](https://cal.com/ishaan-sehgal-8kc22w/chat-with-omnara). The API, CLI, SDK, and config format
+are the same on Omnara Cloud and self-hosted deployments.
 
 **Which models work?** Any model behind an OpenAI Responses, OpenAI Chat
 Completions, or Anthropic Messages compatible endpoint, including OpenAI,
@@ -385,7 +407,7 @@ expectations.
 
 [Discord](https://discord.gg/Dc46sYk6e3) ·
 [GitHub Issues](https://github.com/omnara-ai/omnara/issues) ·
-[X](https://x.com/omnaraai) ·
+[X](https://x.com/omnara) ·
 [Security](SECURITY.md)
 
 ## License

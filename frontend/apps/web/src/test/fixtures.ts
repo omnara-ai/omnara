@@ -7,6 +7,7 @@ import type {
   MachinePool,
   OrgInvitation,
   ProjectMachinePoolGrant,
+  ProjectModelGrantListItem,
 } from '@omnara/sdk'
 
 const timestamp = '2026-01-01T00:00:00Z'
@@ -98,6 +99,42 @@ export function agentConfigModel(overrides: Partial<AgentConfigModel> = {}): Age
   }
 }
 
+export function projectModelGrant({
+  id = fakeId('mdl'),
+  name = 'tool-model',
+  supports_tools = true,
+} = {}): ProjectModelGrantListItem {
+  return {
+    grant: {
+      id: id.replace('mdl', 'pmog'),
+      org_id: fakeId('org'),
+      project_id: fakeId('proj'),
+      configured_model_id: id,
+      supported_reasoning_efforts: [],
+      input_modalities: [],
+      output_modalities: [],
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+    model: {
+      id,
+      org_id: fakeId('org'),
+      model_provider_config_id: fakeId('mpc'),
+      name,
+      provider_config: 'openrouter',
+      provider_model_slug: name,
+      created_at: timestamp,
+      updated_at: timestamp,
+    },
+    effective_reasoning: {
+      supports_reasoning: false,
+      default_reasoning_effort: '',
+      supported_reasoning_efforts: [],
+    },
+    supports_tools,
+  }
+}
+
 export function currentUserOrg(overrides: Partial<CurrentUserOrg> = {}): CurrentUserOrg {
   return { id: fakeId('org'), name: 'Org 1', role: 'owner', created_at: timestamp, ...overrides }
 }
@@ -157,16 +194,22 @@ export function integrationDefinition(
           'opening_message_template',
           'message_template',
         ],
-        'x-omnara-field-order': [
-          'agent_profile_id',
-          'channel_id',
-          'opening_message_template',
-          'message_template',
+        'x-omnara-sections': [
+          {
+            icon: 'omnara',
+            title: 'In Omnara',
+            fields: ['agent_profile_id', 'message_template'],
+          },
+          {
+            icon: 'integration',
+            title: integrationKind === 'slack_thread' ? 'In Slack' : 'In Discord',
+            fields: ['channel_id', 'opening_message_template'],
+          },
         ],
         properties: {
           message_template: {
             type: 'string',
-            title: 'Task instructions',
+            title: 'Message',
             minLength: 1,
             description: 'The initial task for each new agent.',
             'x-omnara-control': 'textarea',

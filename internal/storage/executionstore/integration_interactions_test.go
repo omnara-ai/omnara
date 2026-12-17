@@ -55,18 +55,10 @@ func TestIntegrationInteractionSnapshotAndReceiptBounds(t *testing.T) {
 		`null`, `[]`, `{} {}`, `{"id":"bad\u0000id"}`,
 		`{"id":"` + strings.Repeat("x", InteractionReceiptMaxBytes) + `"}`,
 	} {
-		require.Error(
-			t,
-			validateInteractionObject(json.RawMessage(raw), InteractionReceiptMaxBytes),
-		)
+		require.Error(t, validateInteractionObject(json.RawMessage(raw), InteractionReceiptMaxBytes))
 	}
-	require.NoError(
-		t,
-		validateInteractionObject(
-			json.RawMessage(`{"channel_id":"C123","message_ts":"111.222"}`),
-			InteractionReceiptMaxBytes,
-		),
-	)
+	require.NoError(t, validateInteractionObject(json.RawMessage(`{"channel_id":"C123","message_ts":"111.222"}`),
+		InteractionReceiptMaxBytes))
 }
 
 func TestIntegrationInteractionPendingSelectionToolPermission(t *testing.T) {
@@ -74,18 +66,23 @@ func TestIntegrationInteractionPendingSelectionToolPermission(t *testing.T) {
 	original := agentconfig.RuntimeContract{
 		Tools: []agentconfig.RuntimeTool{
 			{
-				Name:       toolcatalog.ToolNameSetInteractionHandler,
+				Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameSetInteractionHandler,
 				Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
 			},
 		},
 	}
 	require.True(t, interactionSelectionToolAuthorized(original, original))
+	customTool := original.Tools[0]
+	customTool.Type = toolcatalog.ToolTypeCustom
+	custom := agentconfig.RuntimeContract{Tools: []agentconfig.RuntimeTool{customTool}}
+	require.False(t, interactionSelectionToolAuthorized(original, custom))
+	require.False(t, interactionSelectionToolAuthorized(custom, original))
 	require.False(t, interactionSelectionToolAuthorized(original, agentconfig.RuntimeContract{}))
 	for _, mode := range []string{toolpermission.ModeAlwaysDeny, toolpermission.ModeAlwaysAllow} {
 		current := agentconfig.RuntimeContract{
 			Tools: []agentconfig.RuntimeTool{
 				{
-					Name:       toolcatalog.ToolNameSetInteractionHandler,
+					Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameSetInteractionHandler,
 					Permission: toolpermission.DefaultSelection(mode),
 				},
 			},

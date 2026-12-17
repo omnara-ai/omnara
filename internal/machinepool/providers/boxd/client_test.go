@@ -23,6 +23,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers/boxd/boxdv1"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeServer struct {
@@ -261,9 +262,7 @@ func newTestClient(t *testing.T, server *fakeServer, exchange *exchangeServer) *
 		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
-	if err != nil {
-		t.Fatalf("dial bufconn: %v", err)
-	}
+	require.NoError(t, err, "dial bufconn")
 	t.Cleanup(func() {
 		_ = conn.Close()
 		grpcServer.Stop()
@@ -321,19 +320,13 @@ func TestBoxdGRPCClientExchangesAPIKeyOnceAndAuthenticatesCalls(t *testing.T) {
 	if err != nil || size.VCPU != 2 || size.MemoryBytes != 8192*mebibyte {
 		t.Fatalf("org defaults = %+v, error %v", size, err)
 	}
-	if err := client.DestroyVM(ctx, "vm-omnara-mch-a"); err != nil || len(server.destroyed) != 1 {
-		t.Fatalf("destroy = error %v destroyed %v", err, server.destroyed)
-	}
-	if err := client.DestroyVM(ctx, "missing"); err != nil {
-		t.Fatalf("destroy missing = %v, want nil", err)
-	}
-	if exchange.calls != 1 || exchange.apiKeys[0] != "bxd_test_key" {
-		t.Fatalf("exchange calls = %d keys %v, want one exchange", exchange.calls, exchange.apiKeys)
-	}
+	require.NoError(t, client.DestroyVM(ctx, "vm-omnara-mch-a"), "destroy")
+	require.Len(t, server.destroyed, 1, "destroy")
+	require.NoError(t, client.DestroyVM(ctx, "missing"), "destroy missing")
+	require.Equal(t, 1, exchange.calls, "exchange calls keys %v, want one exchange", exchange.apiKeys)
+	require.Equal(t, "bxd_test_key", exchange.apiKeys[0], "exchange calls keys %v, want one exchange", exchange.apiKeys)
 	for _, authorization := range server.authorizations {
-		if authorization != "Bearer jwt-1" {
-			t.Fatalf("authorization = %q, want bearer session token", authorization)
-		}
+		require.Equal(t, "Bearer jwt-1", authorization, "authorization")
 	}
 }
 
@@ -343,25 +336,16 @@ func TestBoxdGRPCClientExecStreamsStdinAndReportsExitCode(t *testing.T) {
 	client := newTestClient(t, server, newExchangeServer(t))
 	payload := []byte(strings.Repeat("x", execStdinChunkBytes*2+17))
 	result, err := client.Exec(context.Background(), "vm-1", "sh -c 'cat >/dev/null'", payload)
-	if err != nil {
-		t.Fatalf("exec: %v", err)
-	}
-	if result.ExitCode != 0 {
-		t.Fatalf("exec result = %+v", result)
-	}
-	if server.execCommand != "sh -c 'cat >/dev/null'" || string(server.execStdin) != string(payload) {
-		t.Fatalf(
-			"server saw command %q and %d stdin bytes, want %d",
-			server.execCommand,
-			len(server.execStdin),
-			len(payload),
-		)
-	}
+	require.NoError(t, err, "exec")
+	require.Equal(t, 0, result.ExitCode, "exec result = %+v", result)
+	require.Equal(t, "sh -c 'cat >/dev/null'", server.execCommand, "server saw command and %d stdin bytes, want %d",
+		len(server.execStdin), len(payload))
+	require.Equal(t, string(payload), string(server.execStdin), "server saw command and %d stdin bytes, want %d",
+		len(server.execStdin), len(payload))
 	server.execExitCode = 3
 	result, err = client.Exec(context.Background(), "vm-1", "false", nil)
-	if err != nil || result.ExitCode != 3 {
-		t.Fatalf("exit code result = %+v, error %v", result, err)
-	}
+	require.NoError(t, err, "exit code result = %+v", result)
+	require.Equal(t, 3, result.ExitCode, "exit code result = %+v", result)
 	server.execFail = status.Error(codes.Unavailable, "cannot connect to VM agent")
 	_, err = client.Exec(context.Background(), "vm-1", "true", nil)
 	if !isTransient(err) || !isCode(err, codes.Unavailable) || !strings.Contains(err.Error(), "VM agent") {
@@ -377,9 +361,8 @@ func TestBoxdGRPCClientRefreshesExpiringSessionTokens(t *testing.T) {
 	client.tokens.now = func() time.Time { return now }
 	expiresAt := now.Add(30 * time.Minute)
 	exchange.response = map[string]any{"token": "jwt-1", "expires_at": expiresAt.Unix()}
-	if _, err := client.ListVMs(context.Background()); err != nil {
-		t.Fatalf("first list: %v", err)
-	}
+	_, err := client.ListVMs(context.Background())
+	require.NoError(t, err, "first list")
 	now = expiresAt.Add(-sessionTokenRefreshSkew - 2*time.Second)
 	if _, err := client.ListVMs(context.Background()); err != nil || exchange.calls != 1 {
 		t.Fatalf("second list = error %v exchange calls %d, want cached token", err, exchange.calls)
@@ -388,9 +371,8 @@ func TestBoxdGRPCClientRefreshesExpiringSessionTokens(t *testing.T) {
 	exchange.response = map[string]any{"token": "jwt-fresh", "expires_at": expiresAt.Add(time.Hour).Unix()}
 	exchange.mu.Unlock()
 	now = now.Add(3 * time.Second)
-	if _, err := client.ListVMs(context.Background()); err != nil {
-		t.Fatalf("third list: %v", err)
-	}
+	_, err = client.ListVMs(context.Background())
+	require.NoError(t, err, "third list")
 	if exchange.calls != 2 || server.authorizations[2] != "Bearer jwt-fresh" {
 		t.Fatalf("exchange calls = %d authorizations %v", exchange.calls, server.authorizations)
 	}
@@ -400,24 +382,20 @@ func TestBoxdGRPCClientEvictsRejectedSessionTokens(t *testing.T) {
 	server := newFakeServer()
 	exchange := newExchangeServer(t)
 	client := newTestClient(t, server, exchange)
-	if _, err := client.ListVMs(context.Background()); err != nil {
-		t.Fatalf("first list: %v", err)
-	}
+	_, err := client.ListVMs(context.Background())
+	require.NoError(t, err, "first list")
 	server.mu.Lock()
 	server.rejectedToken = "jwt-1"
 	server.mu.Unlock()
 	exchange.mu.Lock()
 	exchange.response = map[string]any{"token": "jwt-2", "expires_at": time.Now().Add(time.Hour).Unix()}
 	exchange.mu.Unlock()
-	if _, err := client.ListVMs(context.Background()); !isCode(err, codes.Unauthenticated) {
-		t.Fatalf("rejected token error = %v", err)
-	}
-	if _, err := client.ListVMs(context.Background()); err != nil {
-		t.Fatalf("list after eviction: %v", err)
-	}
-	if exchange.calls != 2 || server.authorizations[2] != "Bearer jwt-2" {
-		t.Fatalf("exchange calls = %d authorizations %v", exchange.calls, server.authorizations)
-	}
+	_, err = client.ListVMs(context.Background())
+	require.True(t, isCode(err, codes.Unauthenticated), "rejected token error = %v", err)
+	_, err = client.ListVMs(context.Background())
+	require.NoError(t, err, "list after eviction")
+	require.Equal(t, 2, exchange.calls, "exchange calls authorizations %v", server.authorizations)
+	require.Equal(t, "Bearer jwt-2", server.authorizations[2], "exchange calls authorizations %v", server.authorizations)
 	client.tokens.evict(client, "jwt-1")
 	if _, err := client.ListVMs(context.Background()); err != nil || exchange.calls != 2 {
 		t.Fatalf("late rejection of the old token = error %v exchange calls %d, want the new token kept", err, exchange.calls)
@@ -430,9 +408,8 @@ func TestBoxdSessionTokenCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	token := func(apiKey string) {
 		t.Helper()
 		client := &grpcClient{authURL: exchange.URL, apiKey: apiKey, httpClient: exchange.Client()}
-		if _, err := cache.token(context.Background(), client); err != nil {
-			t.Fatalf("token for %q: %v", apiKey, err)
-		}
+		_, err := cache.token(context.Background(), client)
+		require.NoError(t, err, "token for %q", apiKey)
 	}
 	token("first")
 	token("second")
@@ -452,9 +429,7 @@ func TestBoxdSessionTokenCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	if exchange.calls != maxSessionTokens+2 {
 		t.Fatal("least recently used credential was not evicted")
 	}
-	if got := cache.tokens.Len(); got != maxSessionTokens {
-		t.Fatalf("cache entries = %d, want %d", got, maxSessionTokens)
-	}
+	require.Equal(t, maxSessionTokens, cache.tokens.Len(), "cache entries")
 }
 
 func TestBoxdSessionTokenRefreshDoesNotBlockOtherCredentials(t *testing.T) {
@@ -481,10 +456,8 @@ func TestBoxdSessionTokenRefreshDoesNotBlockOtherCredentials(t *testing.T) {
 	token := func(apiKey string) chan error {
 		done := make(chan error, 1)
 		go func() {
-			_, err := cache.token(
-				context.Background(),
-				&grpcClient{authURL: exchange.URL, apiKey: apiKey, httpClient: exchange.Client()},
-			)
+			_, err := cache.token(context.Background(),
+				&grpcClient{authURL: exchange.URL, apiKey: apiKey, httpClient: exchange.Client()})
 			done <- err
 		}()
 		return done
@@ -494,16 +467,12 @@ func TestBoxdSessionTokenRefreshDoesNotBlockOtherCredentials(t *testing.T) {
 	<-started
 	select {
 	case err := <-token("bxd_fast"):
-		if err != nil {
-			t.Fatalf("fast credential token: %v", err)
-		}
+		require.NoError(t, err, "fast credential token")
 	case <-time.After(5 * time.Second):
 		t.Fatal("token for one credential waited on another credential's exchange")
 	}
 	releaseExchange()
-	if err := <-slow; err != nil {
-		t.Fatalf("slow credential token: %v", err)
-	}
+	require.NoError(t, <-slow, "slow credential token")
 }
 
 func TestBoxdGRPCClientReportsExchangeFailures(t *testing.T) {
@@ -512,9 +481,8 @@ func TestBoxdGRPCClientReportsExchangeFailures(t *testing.T) {
 	exchange.status = http.StatusUnauthorized
 	client := newTestClient(t, server, exchange)
 	_, err := client.ListVMs(context.Background())
-	if !isCode(err, codes.Unauthenticated) || !strings.Contains(err.Error(), "HTTP 401") {
-		t.Fatalf("unauthorized exchange error = %v", err)
-	}
+	require.True(t, isCode(err, codes.Unauthenticated), "unauthorized exchange error = %v", err)
+	require.Contains(t, err.Error(), "HTTP 401", "unauthorized exchange error = %v", err)
 	exchange.status = http.StatusTooManyRequests
 	client.tokens = newSessionTokenCache()
 	_, err = client.ListVMs(context.Background())
@@ -534,18 +502,13 @@ func TestBoxdGRPCClientReportsExchangeFailures(t *testing.T) {
 	}
 	exchange.Close()
 	client.tokens = newSessionTokenCache()
-	if _, err := client.ListVMs(context.Background()); !isTransient(err) {
-		t.Fatalf("unreachable exchange error = %v, want transient", err)
-	}
-	if len(server.authorizations) != 0 {
-		t.Fatalf("server saw %d calls without a session token", len(server.authorizations))
-	}
+	_, err = client.ListVMs(context.Background())
+	require.True(t, isTransient(err), "unreachable exchange error = %v, want transient", err)
+	require.Equal(t, 0, len(server.authorizations), "server saw")
 }
 
 func TestBoxdErrorClassification(t *testing.T) {
-	if fromGRPC(nil) != nil {
-		t.Fatal("nil error must stay nil")
-	}
+	require.NoError(t, fromGRPC(nil), "nil error must stay nil")
 	err := fromGRPC(status.Error(codes.NotFound, "VM not found"))
 	if !isNotFound(err) || isTransient(err) || err.Error() != "boxd API returned NotFound: VM not found" {
 		t.Fatalf("not found = %v", err)
@@ -554,37 +517,29 @@ func TestBoxdErrorClassification(t *testing.T) {
 		t.Fatalf("plain error = %v", err)
 	}
 	for _, code := range []codes.Code{codes.PermissionDenied, codes.InvalidArgument, codes.FailedPrecondition} {
-		if isTransient(apiError{Code: code}) {
-			t.Fatalf("%s must not be transient", code)
-		}
+		require.False(t, isTransient(apiError{Code: code}), "%s must not be transient", code)
 	}
-	if !isTransient(apiError{Code: codes.ResourceExhausted}) {
-		t.Fatal("resource exhausted must be transient")
-	}
-	if isTransient(errors.New("not an api error")) {
-		t.Fatal("non-API errors must not be transient")
-	}
+	require.True(t, isTransient(apiError{Code: codes.ResourceExhausted}), "resource exhausted must be transient")
+	require.False(t, isTransient(errors.New("not an api error")), "non-API errors must not be transient")
 }
 
 func TestBoxdGRPCClientAlwaysSendsAnExplicitIdleWindow(t *testing.T) {
 	server := newFakeServer()
 	client := newTestClient(t, server, newExchangeServer(t))
 	ctx := context.Background()
-	if _, err := client.CreateVM(ctx, createVMRequest{Name: "plain", VCPU: 1, MemoryBytes: 4096 * mebibyte}); err != nil {
-		t.Fatalf("create without a sleep window: %v", err)
-	}
+	_, err := client.CreateVM(ctx, createVMRequest{Name: "plain", VCPU: 1, MemoryBytes: 4096 * mebibyte})
+	require.NoError(t, err, "create without a sleep window")
 	srf := server.created[0].GetConfig().GetSrf()
 	if srf == nil || srf.AutoSuspendTimeoutSecs == nil || srf.GetAutoSuspendTimeoutSecs() != 0 {
 		t.Fatalf("create without a sleep window sent %+v, want an explicit 0", srf)
 	}
-	if _, err := client.CreateVM(ctx, createVMRequest{
+	_, err = client.CreateVM(ctx, createVMRequest{
 		Name:                   "sleepy",
 		VCPU:                   1,
 		MemoryBytes:            4096 * mebibyte,
 		AutoSuspendTimeoutSecs: 60,
-	}); err != nil {
-		t.Fatalf("create with a sleep window: %v", err)
-	}
+	})
+	require.NoError(t, err, "create with a sleep window")
 	if server.created[1].GetConfig().GetSrf().GetAutoSuspendTimeoutSecs() != 60 {
 		t.Fatalf("create with a sleep window sent %+v", server.created[1].GetConfig().GetSrf())
 	}
@@ -608,11 +563,7 @@ func TestBoxdGRPCClientExchangesOnceUnderConcurrency(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent list: %v", err)
-		}
+		require.NoError(t, err, "concurrent list")
 	}
-	if exchange.calls != 1 {
-		t.Fatalf("exchange calls = %d, want one exchange shared by %d callers", exchange.calls, callers)
-	}
+	require.Equal(t, 1, exchange.calls, "exchange calls exchange shared by %d callers", callers)
 }

@@ -2,11 +2,13 @@ package omnarad
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/alexflint/go-arg"
 	"github.com/omnara-ai/omnara/internal/daemonversion"
@@ -18,6 +20,7 @@ import (
 var version = daemonversion.Development
 
 const (
+	callSubcommand              = "call"
 	versionFlag                 = "--version"
 	restartSubcommand           = "restart"
 	runServiceSubcommand        = "run-service"
@@ -42,11 +45,24 @@ type daemonCommand struct {
 	Uninstall *struct {
 		Yes bool `arg:"--yes"`
 	} `arg:"subcommand:uninstall"`
+	Call *struct {
+		Tool    string        `arg:"positional,required" help:"tool name, such as storage_list"`
+		Input   string        `arg:"positional" help:"JSON object input, or - to read it from stdin [default: {}]"`
+		Output  string        `arg:"--output" default:"result" help:"result (one JSON value), envelope or text"`
+		Timeout time.Duration `arg:"--timeout" default:"10m" help:"how long to wait for the tool call to complete"`
+		Key     string        `arg:"--idempotency-key" help:"name this call so running it again with the same key returns the same call instead of making another"` //nolint:lll // struct tag
+	} `arg:"subcommand:call" help:"call one of the agent's tools from inside a run_command process"`
 	GitCredential *struct {
 		Endpoint  string `arg:"positional,required"`
 		ProcessID string `arg:"positional,required"`
 		Operation string `arg:"positional,required"`
 	} `arg:"subcommand:__omnara_git_credential,hidden"`
+	GitHubCLI *struct {
+		Endpoint   string   `arg:"positional,required"`
+		ProcessID  string   `arg:"positional,required"`
+		WrapperDir string   `arg:"positional,required"`
+		Args       []string `arg:"positional"`
+	} `arg:"subcommand:__omnara_gh,hidden"`
 	ProcessRunner *struct {
 		BootstrapPath string `arg:"positional,required"`
 		LockFD        int    `arg:"positional,required"`
@@ -215,6 +231,9 @@ func Run(
 		}
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
 		_ = parser.WriteUsageForSubcommand(stderr, parser.SubcommandNames()...)
+		if names := parser.SubcommandNames(); len(names) > 0 && names[0] == callSubcommand {
+			return machinedaemon.ProgramToolCallExitUnavailable
+		}
 		return 1
 	}
 
@@ -222,6 +241,14 @@ func Run(
 	case command.Version:
 		_, _ = fmt.Fprintln(stdout, version)
 		return 0
+	case command.Call != nil:
+		return machinedaemon.RunProgramToolCall(ctx, machinedaemon.ProgramToolCallOptions{
+			Tool:           command.Call.Tool,
+			Input:          command.Call.Input,
+			Output:         machinedaemon.ProgramToolCallOutput(command.Call.Output),
+			IdempotencyKey: command.Call.Key,
+			Timeout:        command.Call.Timeout,
+		}, stdin, stdout, stderr)
 	case command.GitCredential != nil:
 		if err := machinedaemon.RunGitCredentialHelper(
 			ctx, command.GitCredential.Endpoint, command.GitCredential.ProcessID,
@@ -231,6 +258,14 @@ func Run(
 			return 1
 		}
 		return 0
+	case command.GitHubCLI != nil:
+		err := machinedaemon.RunGitHubCLI(ctx, command.GitHubCLI.Endpoint, command.GitHubCLI.ProcessID,
+			command.GitHubCLI.WrapperDir, command.GitHubCLI.Args)
+		_, _ = fmt.Fprintln(stderr, err)
+		if errors.Is(err, machinedaemon.ErrGitHubCLINotFound) {
+			return 127
+		}
+		return 1
 	case command.ProcessRunner != nil:
 		if err := machinedaemon.RunCommandSupervisorFromBootstrap(
 			ctx,
@@ -248,9 +283,22 @@ func Run(
 			_, _ = fmt.Fprintln(stderr, "file transfer requires a result pipe")
 			return 1
 		}
+		var connection machinedaemon.FileTransferConnection
+		connectionFile := os.NewFile(4, "file-transfer-connection")
+		err := json.NewDecoder(connectionFile).Decode(&connection)
+		_ = connectionFile.Close()
+		if err == nil {
+			err = errors.Join(
+				os.Setenv("SSL_CERT_FILE", connection.SSLCertFile), os.Setenv("SSL_CERT_DIR", connection.SSLCertDir),
+			)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "file transfer requires its connection:", err)
+			return 1
+		}
 		if err := runFileTransfer(
 			ctx, processcmd.FileTransferDirection(command.FileTransfer.Direction),
-			command.FileTransfer.ProcessID, command.FileTransfer.LocalPath, result,
+			command.FileTransfer.ProcessID, command.FileTransfer.LocalPath, connection, result,
 		); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/storage/management"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateDaemonMachineRejectsWhitespaceDisplayName(t *testing.T) {
@@ -16,30 +17,23 @@ func TestCreateDaemonMachineRejectsWhitespaceDisplayName(t *testing.T) {
 		OrgID:       uuid.New(),
 		DisplayName: " \t\n ",
 	})
-	if err == nil || !strings.Contains(err.Error(), "display name") {
-		t.Fatalf("CreateDaemonMachine whitespace display name error = %v, want display name rejection", err)
-	}
+	require.Error(t, err, "CreateDaemonMachine whitespace display name error")
+	require.Contains(t, err.Error(), "display name", "CreateDaemonMachine whitespace display name error")
 }
 
 func TestPoolMachineDisplayNameStaysWithinResourceNameLimit(t *testing.T) {
 	displayName := poolMachineDisplayName(strings.Repeat("😀", resourcename.MaxCodePoints))
-	if got := len([]rune(displayName)); got != resourcename.MaxCodePoints {
-		t.Fatalf("pool machine display name length = %d, want %d", got, resourcename.MaxCodePoints)
-	}
-	if _, err := resourcename.CanonicalizeRequired("machine display name", displayName); err != nil {
-		t.Fatalf("pool machine display name is invalid: %v", err)
-	}
+	require.Equal(t, resourcename.MaxCodePoints, len([]rune(displayName)), "pool machine display name length")
+	_, err := resourcename.CanonicalizeRequired("machine display name", displayName)
+	require.NoError(t, err, "pool machine display name is invalid")
 }
 
 func TestPoolMachineDisplayNameDoesNotCreateTrailingSpaceWhenTruncated(t *testing.T) {
 	poolName := strings.Repeat("a", 51) + " " + strings.Repeat("b", 12)
 	displayName := poolMachineDisplayName(poolName)
-	if strings.HasSuffix(displayName, " ") {
-		t.Fatalf("pool machine display name %q has a trailing space", displayName)
-	}
-	if _, err := resourcename.CanonicalizeRequired("machine display name", displayName); err != nil {
-		t.Fatalf("pool machine display name is invalid: %v", err)
-	}
+	require.False(t, strings.HasSuffix(displayName, " "), "pool machine display name %q has a trailing space", displayName)
+	_, err := resourcename.CanonicalizeRequired("machine display name", displayName)
+	require.NoError(t, err, "pool machine display name is invalid")
 }
 
 func TestCreateMachinePoolRejectsClusterManagedKind(t *testing.T) {

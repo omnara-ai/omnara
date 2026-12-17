@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
@@ -22,13 +23,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"golang.org/x/net/http/httpguts"
 )
 
 type Resolver struct {
 	Models                *modelstore.Store
 	Secrets               *secretstore.Store
 	HTTPRecorder          *metrics.HTTPClientRecorder
-	AllowLoopback         bool
+	HTTPTransport         http.RoundTripper
 	SigV4CredentialCache  *sigv4.CredentialCache
 	OpenRouterAttribution OpenRouterAttribution
 }
@@ -39,12 +41,15 @@ type OpenRouterAttribution struct {
 	AppCategories []string
 }
 
-var (
-	defaultHTTPTransport  = ssrf.NewTransport(ssrf.TransportOptions{DisableResponseHeaderTimeout: true})
-	loopbackHTTPTransport = ssrf.NewTransport(
-		ssrf.TransportOptions{AllowLoopback: true, DisableResponseHeaderTimeout: true},
-	)
-)
+var defaultHTTPTransport = NewHTTPTransport(false, nil)
+
+func NewHTTPTransport(allowLoopback bool, endpointAllowlist *ssrf.Allowlist) http.RoundTripper {
+	return ssrf.NewTransport(ssrf.TransportOptions{
+		AllowLoopback:                allowLoopback,
+		Allowlist:                    endpointAllowlist,
+		DisableResponseHeaderTimeout: true,
+	})
+}
 
 func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model.ResolvedClient, error) {
 	if r.Models == nil || r.Secrets == nil {
@@ -152,74 +157,9 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 			err,
 		)
 	}
-	credentialKind, err := modelstore.ModelProviderCredentialSecretKind(providerConfig.AuthKind)
-	if err != nil {
-		return model.ResolvedClient{}, resolverError(
-			model.ErrorKindInvalidRequest,
-			"invalid_model_provider_auth",
-			"The configured model provider authentication settings are invalid.",
-			err,
-		)
-	}
-	credential, err := r.Secrets.ReadOrgOwnedSecretPayload(
-		ctx,
-		secretstore.ReadOrgOwnedSecretPayloadInput{
-			OrgID:          orgID,
-			SecretID:       providerConfig.CredentialSecretID,
-			ManagementKind: providerConfig.ManagementKind,
-			Kind:           credentialKind,
-		},
-	)
-	if err != nil {
-		if storeerr.IsNotFound(err) {
-			return model.ResolvedClient{}, resolverError(
-				model.ErrorKindAuth,
-				"model_credential_unavailable",
-				"The configured model provider credential is unavailable.",
-				err,
-			)
-		}
-		return model.ResolvedClient{}, err
-	}
-	if credentialKind == secrets.KindGeneric && credential.Payload[secrets.KeyValue] == "" {
-		return model.ResolvedClient{}, resolverError(
-			model.ErrorKindAuth,
-			"model_credential_unavailable",
-			"The configured model provider credential is empty.",
-			errors.New("model provider credential secret value is required"),
-		)
-	}
-	var auth route.Auth
-	if providerConfig.AuthKind == modelstore.ModelProviderAuthKindSigV4 {
-		auth, err = r.sigV4RouteAuth(providerConfig, credential)
-	} else {
-		auth, err = routeAuthForProviderConfig(providerConfig, credential.Payload[secrets.KeyValue])
-	}
-	if err != nil {
-		return model.ResolvedClient{}, resolverError(
-			model.ErrorKindInvalidRequest,
-			"invalid_model_provider_auth",
-			"The configured model provider authentication settings are invalid.",
-			err,
-		)
-	}
-	customHeaders, err := ProviderHeaders(ctx, r.Secrets, providerConfig)
-	if errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		return model.ResolvedClient{}, resolverError(
-			model.ErrorKindInvalidRequest,
-			"invalid_model_provider_headers",
-			"The configured model provider headers are invalid.",
-			err,
-		)
-	}
+	auth, credentials, err := r.providerAuth(ctx, providerConfig)
 	if err != nil {
 		return model.ResolvedClient{}, err
-	}
-	if len(customHeaders) > 0 {
-		auth = route.Chain{route.Headers(customHeaders), auth}
-	}
-	if headers := r.routeHeadersForProviderConfig(providerConfig); len(headers) > 0 {
-		auth = route.Chain{route.Headers(headers), auth}
 	}
 	capabilities := capabilitiesForRevision(effectiveRevision)
 	if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages &&
@@ -237,12 +177,14 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 	}
 	resolved := model.ResolvedClient{
 		ConfiguredModelRevisionID: revision.ID.String(),
+		BaseURL:                   providerConfig.BaseURL,
 	}
 	switch providerConfig.APIFormat {
 	case modelprotocol.APIFormatOpenAIResponses:
 		resolved.Client = openairesponses.Client{
 			ModelProviderConfigID: providerConfig.ID.String(),
 			Auth:                  auth,
+			Credentials:           credentials,
 			BaseURL:               providerConfig.BaseURL,
 			EndpointPath:          providerConfig.EndpointPath,
 			ProviderModelSlug:     revision.ProviderModelSlug,
@@ -257,6 +199,7 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 		resolved.Client = openaichatcompletions.Client{
 			ModelProviderConfigID: providerConfig.ID.String(),
 			Auth:                  auth,
+			Credentials:           credentials,
 			BaseURL:               providerConfig.BaseURL,
 			EndpointPath:          providerConfig.EndpointPath,
 			ProviderModelSlug:     revision.ProviderModelSlug,
@@ -271,6 +214,7 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 		resolved.Client = anthropicmessages.Client{
 			ModelProviderConfigID: providerConfig.ID.String(),
 			Auth:                  auth,
+			Credentials:           credentials,
 			BaseURL:               providerConfig.BaseURL,
 			EndpointPath:          providerConfig.EndpointPath,
 			ProviderModelSlug:     revision.ProviderModelSlug,
@@ -289,6 +233,133 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 			fmt.Errorf("unsupported api_format %q", providerConfig.APIFormat),
 		)
 	}
+}
+
+func (r Resolver) providerAuth(
+	ctx context.Context,
+	providerConfig modelstore.ModelProviderConfigRecord,
+) (route.Auth, []route.Auth, error) {
+	credentialKind, err := modelstore.ModelProviderCredentialSecretKind(providerConfig.AuthKind)
+	if err != nil {
+		return nil, nil, resolverError(
+			model.ErrorKindInvalidRequest,
+			"invalid_model_provider_auth",
+			"The configured model provider authentication settings are invalid.",
+			err,
+		)
+	}
+	reads, err := r.Secrets.ReadOrgOwnedSecretPayloads(ctx, secretstore.ReadOrgOwnedSecretPayloadsInput{
+		OrgID:          providerConfig.OrgID,
+		SecretIDs:      append([]uuid.UUID{providerConfig.CredentialSecretID}, providerConfig.FallbackCredentialSecretIDs...),
+		ManagementKind: providerConfig.ManagementKind,
+		Kind:           credentialKind,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	read := reads[providerConfig.CredentialSecretID]
+	if storeerr.IsNotFound(read.Err) {
+		return nil, nil, resolverError(
+			model.ErrorKindAuth,
+			"model_credential_unavailable",
+			"The configured model provider credential is unavailable.",
+			read.Err,
+		)
+	}
+	if read.Err != nil {
+		return nil, nil, read.Err
+	}
+	primary, err := r.credentialAuth(providerConfig, credentialKind, providerConfig.CredentialSecretID, read.Record)
+	if err != nil {
+		return nil, nil, err
+	}
+	credentials := []route.Auth{primary}
+	for _, secretID := range providerConfig.FallbackCredentialSecretIDs {
+		if credential, ok := r.fallbackCredential(ctx, providerConfig, credentialKind, secretID, reads[secretID]); ok {
+			credentials = append(credentials, credential)
+		}
+	}
+	customHeaders, err := ProviderHeaders(ctx, r.Secrets, providerConfig)
+	if errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
+		return nil, nil, resolverError(
+			model.ErrorKindInvalidRequest,
+			"invalid_model_provider_headers",
+			"The configured model provider headers are invalid.",
+			err,
+		)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var shared route.Chain
+	if headers := r.routeHeadersForProviderConfig(providerConfig); len(headers) > 0 {
+		shared = append(shared, route.Headers(headers))
+	}
+	if len(customHeaders) > 0 {
+		shared = append(shared, route.Headers(customHeaders))
+	}
+	if len(shared) == 0 {
+		return nil, credentials, nil
+	}
+	return shared, credentials, nil
+}
+
+func (r Resolver) fallbackCredential(
+	ctx context.Context,
+	providerConfig modelstore.ModelProviderConfigRecord,
+	credentialKind secrets.Kind,
+	secretID uuid.UUID,
+	read secretstore.SecretPayloadRead,
+) (route.Auth, bool) {
+	if storeerr.IsNotFound(read.Err) {
+		return nil, false
+	}
+	err := read.Err
+	if err == nil && credentialKind == secrets.KindGeneric &&
+		!httpguts.ValidHeaderFieldValue(read.Record.Payload[secrets.KeyValue]) {
+		err = errors.New("credential is not a valid header value")
+	}
+	var credential route.Auth
+	if err == nil {
+		credential, err = r.credentialAuth(providerConfig, credentialKind, secretID, read.Record)
+	}
+	if err != nil {
+		logent.ModelProviderFallbackCredentialSkipped(ctx, providerConfig.ID, secretID, err.Error())
+		return nil, false
+	}
+	return credential, true
+}
+
+func (r Resolver) credentialAuth(
+	providerConfig modelstore.ModelProviderConfigRecord,
+	credentialKind secrets.Kind,
+	secretID uuid.UUID,
+	credential secretstore.SecretPayloadRecord,
+) (route.Auth, error) {
+	if credentialKind == secrets.KindGeneric && credential.Payload[secrets.KeyValue] == "" {
+		return nil, resolverError(
+			model.ErrorKindAuth,
+			"model_credential_unavailable",
+			"The configured model provider credential is empty.",
+			errors.New("model provider credential secret value is required"),
+		)
+	}
+	var auth route.Auth
+	var err error
+	if providerConfig.AuthKind == modelstore.ModelProviderAuthKindSigV4 {
+		auth, err = r.sigV4RouteAuth(providerConfig, secretID, credential)
+	} else {
+		auth, err = routeAuthForProviderConfig(providerConfig, credential.Payload[secrets.KeyValue])
+	}
+	if err != nil {
+		return nil, resolverError(
+			model.ErrorKindInvalidRequest,
+			"invalid_model_provider_auth",
+			"The configured model provider authentication settings are invalid.",
+			err,
+		)
+	}
+	return auth, nil
 }
 
 func resolverError(kind model.ErrorKind, code, message string, cause error) error {
@@ -385,6 +456,7 @@ func routeAuthForProviderConfig(
 
 func (r Resolver) sigV4RouteAuth(
 	providerConfig modelstore.ModelProviderConfigRecord,
+	secretID uuid.UUID,
 	credential secretstore.SecretPayloadRecord,
 ) (route.Auth, error) {
 	service, region, err := modelstore.ModelProviderSigV4ServiceRegion(providerConfig.AuthOptions)
@@ -393,7 +465,7 @@ func (r Resolver) sigV4RouteAuth(
 	}
 	provider, err := sigv4.ResolveCredentialProvider(
 		r.SigV4CredentialCache,
-		providerConfig.CredentialSecretID,
+		secretID,
 		credential.CurrentVersionID,
 		region,
 		credential.Payload,
@@ -411,8 +483,14 @@ func (r Resolver) sigV4RouteAuth(
 func (r Resolver) httpClientForProviderConfig(
 	providerConfig modelstore.ModelProviderConfigRecord,
 ) (*http.Client, error) {
-	base := newSSRFHTTPClient(r.AllowLoopback)
-	base.Timeout = time.Duration(providerConfig.RequestTimeoutMS) * time.Millisecond
+	transport := r.HTTPTransport
+	if transport == nil {
+		transport = defaultHTTPTransport
+	}
+	base := &http.Client{
+		Transport: transport,
+		Timeout:   time.Duration(providerConfig.RequestTimeoutMS) * time.Millisecond,
+	}
 	if r.HTTPRecorder == nil {
 		return base, nil
 	}
@@ -421,13 +499,6 @@ func (r Resolver) httpClientForProviderConfig(
 		r.HTTPRecorder,
 		metrics.WithHTTPClientPathLabel(providerConfig.EndpointPath),
 	), nil
-}
-
-func newSSRFHTTPClient(allowLoopback bool) *http.Client {
-	if allowLoopback {
-		return &http.Client{Transport: loopbackHTTPTransport}
-	}
-	return &http.Client{Transport: defaultHTTPTransport}
 }
 
 func capabilitiesForRevision(record modelstore.ConfiguredModelRevisionRecord) model.Capabilities {

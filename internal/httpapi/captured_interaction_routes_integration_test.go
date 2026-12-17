@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -136,17 +137,13 @@ func newCapturedHTTPFixtureWithDismiss(
 			if r.Method == http.MethodPost {
 				prompts <- payload
 			}
-			writeJSON(
-				w,
-				200,
-				map[string]any{
-					"id":         "400",
-					"channel_id": "301",
-					"guild_id":   "500",
-					"author":     map[string]any{"id": "200"},
-					"nonce":      payload["nonce"],
-				},
-			)
+			writeJSON(w, 200, map[string]any{
+				"id":         "400",
+				"channel_id": "301",
+				"guild_id":   "500",
+				"author":     map[string]any{"id": "200"},
+				"nonce":      payload["nonce"],
+			})
 			if r.Method == http.MethodPatch {
 				dismissed <- struct{}{}
 			}
@@ -194,12 +191,9 @@ func newCapturedHTTPFixtureWithDismiss(
 	integrationKinds := integrationdefinition.IntegrationKindsForProvider(provider)
 	require.Len(t, integrationKinds, 1)
 	integrationKind := integrationdefinition.Kind(integrationKinds[0])
-	integration, err := project.Store.Integrations().CreateIntegration(
-		ctx,
-		integrationstore.SaveIntegrationInput{
-			OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, Name: "support", IntegrationKind: integrationKind,
-		},
-	)
+	integration, err := project.Store.Integrations().CreateIntegration(ctx, integrationstore.SaveIntegrationInput{
+		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, Name: "support", IntegrationKind: integrationKind,
+	})
 	require.NoError(t, err)
 	integration, err = project.Store.Integrations().ConfigureIntegration(
 		ctx,
@@ -229,40 +223,14 @@ func newCapturedHTTPFixtureWithDismiss(
 			toolcatalog.ToolNameSetInteractionHandler:   map[string]any{},
 		},
 	}
-	agentConfig := createPublicHTTPAgentConfig(
-		t,
-		handler,
-		project,
-		"captured",
-		"json",
-		integrationHTTPJSON(t, source),
-		project.AdminToken,
-		201,
-	)
+	agentConfig := createPublicHTTPAgentConfig(t, handler, project, "captured", "json", integrationHTTPJSON(t, source),
+		project.AdminToken, 201)
 	configID := testutil.RequireType[string](t, agentConfig["id"])
-	profile := createPublicHTTPAgentProfile(
-		t,
-		handler,
-		project,
-		"captured",
-		"Captured",
-		configID,
-		project.AdminToken,
-		201,
-	)
-	launched := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		integrationHTTPJSON(
-			t,
-			map[string]any{"profile": profile["id"], "config": configID},
-		),
-		"launch",
-		201,
-		authHeaders(project.AdminToken),
-	)
+	profile := createPublicHTTPAgentProfile(t, handler, project, "captured", "Captured", configID, project.AdminToken,
+		201)
+	launched := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents",
+		integrationHTTPJSON(t, map[string]any{"profile": profile["id"], "config": configID}), "launch", 201,
+		authHeaders(project.AdminToken))
 	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launched["agent"])["id"])
 	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, agentID)
 	tx, err := pool.Begin(ctx)
@@ -276,9 +244,8 @@ func newCapturedHTTPFixtureWithDismiss(
 	require.NoError(t, integrationstore.LockConversationTx(ctx, tx, project.ProjectUUID, integration.ID, address))
 	_, err = tx.Exec(ctx, "SELECT id FROM agents WHERE id=$1 FOR UPDATE", agentUUID)
 	require.NoError(t, err)
-	require.NoError(t, project.Store.Integrations().AssignAgentIntegrationConversationTx(
-		ctx, tx, project.ProjectUUID, agentUUID, integration.ID, address,
-	))
+	require.NoError(t, project.Store.Integrations().AssignAgentIntegrationConversationTx(ctx, tx, project.ProjectUUID,
+		agentUUID, integration.ID, address))
 	origin, err := project.Store.Integrations().
 		EnsureConversationTargetTx(ctx, tx, integrationstore.EnsureConversationTargetInput{
 			ProjectID: project.ProjectUUID, AgentID: agentUUID, IntegrationID: integration.ID,
@@ -545,11 +512,9 @@ func TestCapturedInteractionCallbacksResolveVerifiedSurface(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Equal(t, executionstore.AgentInteractionStateOpen, current.State)
-				_, err = f.pool.Exec(
-					t.Context(),
+				_, err = f.pool.Exec(t.Context(),
 					"UPDATE agents SET interaction_target_id=NULL, interaction_handler_key=NULL WHERE id=$1",
-					f.record.AgentID,
-				)
+					f.record.AgentID)
 				require.NoError(t, err)
 				if provider == integrationdefinition.ProviderSlack {
 					response := f.slackRequest(t, false, slackChoice)
@@ -563,7 +528,8 @@ func TestCapturedInteractionCallbacksResolveVerifiedSurface(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Equal(t, executionstore.AgentInteractionStateResolved, current.State)
-				require.NotEqual(t, uuid.Nil, current.ResolvedByInputID)
+				require.NotEqual(t, uuid.Nil, current.ResolvedByActorID)
+				require.Equal(t, uuid.Nil, current.ResolvedByInputID)
 				require.Equal(t, f.record.Request, current.Request)
 				require.JSONEq(t, string(f.record.Destination), string(current.Destination))
 				require.JSONEq(t, string(f.record.PresentationReceipt), string(current.PresentationReceipt))
@@ -628,6 +594,7 @@ func assertCapturedPermissionPrompt(t *testing.T, f capturedHTTPFixture) {
 }
 
 func TestCapturedDiscordModalTextAndReplay(t *testing.T) {
+	t.Parallel()
 	f := newCapturedHTTPFixture(t, "discord", "permission")
 	first := f.discordRequest(t, "t1", false, false)
 	require.Equal(t, float64(9), first["type"])
@@ -641,12 +608,15 @@ func TestCapturedDiscordModalTextAndReplay(t *testing.T) {
 }
 
 func TestCapturedCallbackRevocationLeavesDashboardAvailable(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		for _, revoked := range []string{"integration", "assignment", "target"} {
 			t.Run(string(provider)+"/"+revoked, func(t *testing.T) {
+				t.Parallel()
+
 				f := newCapturedHTTPFixture(t, provider, "question")
 				switch revoked {
 				case "integration":
@@ -673,8 +643,7 @@ func TestCapturedCallbackRevocationLeavesDashboardAvailable(t *testing.T) {
 					destination, err := f.record.CapturedDestination()
 					require.NoError(t, err)
 					changed, err := f.pool.Exec(t.Context(),
-						`UPDATE integration_targets SET deleted_at=now() WHERE id=$1`,
-						destination.IntegrationTargetID)
+						`UPDATE integration_targets SET deleted_at=now() WHERE id=$1`, destination.IntegrationTargetID)
 					require.NoError(t, err)
 					require.EqualValues(t, 1, changed.RowsAffected())
 				}
@@ -701,25 +670,57 @@ func TestCapturedCallbackRevocationLeavesDashboardAvailable(t *testing.T) {
 					t,
 					publicid.KindAgent,
 					f.record.AgentID,
-				) + "/interactions/" + testPublicID(
-					t,
-					publicid.KindAgentInteraction,
-					f.record.ID,
-				) + "/resolve"
-				response := requestJSONWithHeaders(
-					t,
-					f.handler,
-					http.MethodPost,
-					path,
-					`{"answers":[{"option_indices":[0]}]}`,
-					"",
-					200,
-					f.project.adminBrowserAuthHeaders(),
-				)
+				) + "/interactions/" + testPublicID(t, publicid.KindAgentInteraction, f.record.ID) + "/resolve"
+				response := requestJSONWithHeaders(t, f.handler, http.MethodPost, path,
+					`{"answers":[{"option_indices":[0]}]}`, "", 200, f.project.adminBrowserAuthHeaders())
 				require.Equal(t, "resolved", response["state"])
 			})
 		}
 	}
+}
+
+func TestSlackExternalAccessControlsQuestionsAndPermissions(t *testing.T) {
+	t.Parallel()
+	external := func(payload map[string]any) {
+		payload["user"] = map[string]string{"id": "U_EXTERNAL", "team_id": "TEXTERNAL"}
+	}
+	for _, kind := range []string{"question", "permission"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newCapturedHTTPFixture(t, "slack", kind)
+			f.callbackStatus = http.StatusForbidden
+			f.slackRequest(t, false, external)
+			setSlackExternalUsers(t, f.project, f.integration, true)
+			f.slackRequest(t, false, external, func(payload map[string]any) { payload["api_app_id"] = "A_OTHER" })
+			f.slackRequest(t, false, external, func(payload map[string]any) {
+				payload["team"] = map[string]string{"id": "TOTHER"}
+			})
+			f.callbackStatus = http.StatusOK
+			require.Equal(t, "resolved", f.slackRequest(t, false, external)["ok"])
+		})
+	}
+}
+
+func TestSlackActionsVerifyMissingUserTeam(t *testing.T) {
+	t.Parallel()
+	f := newCapturedHTTPFixtureWithDismiss(t, "slack", "permission", nil, capturedHTTPFixtureOptions{
+		providerOverride: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/users.info" {
+				return false
+			}
+			user := r.FormValue("user")
+			team := map[string]string{"U_MEMBER": "T123", "U_EXTERNAL": "TOTHER"}[user]
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": map[string]string{"id": user, "team_id": team}})
+			return true
+		},
+	})
+	withoutTeam := func(user string) func(map[string]any) {
+		return func(payload map[string]any) { payload["user"] = map[string]string{"id": user} }
+	}
+	f.callbackStatus = http.StatusForbidden
+	f.slackRequest(t, false, withoutTeam("U_EXTERNAL"))
+	f.callbackStatus = http.StatusOK
+	require.Equal(t, "resolved", f.slackRequest(t, false, withoutTeam("U_MEMBER"))["ok"])
 }
 
 func TestSlackActionsResolveQuestionAsIntegrationActor(t *testing.T) {
@@ -733,15 +734,11 @@ DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.update
 		f.project.ProjectUUID, "slack:T123")
 	require.NoError(t, err)
 	require.Equal(t, "resolved", f.slackRequest(t, false)["ok"])
-	actorID, inputKind := interactionResolvingInput(
-		t,
-		t.Context(),
-		f.pool,
-		f.project.ProjectUUID,
-		f.record.AgentID,
-		f.record.ID,
-	)
-	require.Equal(t, "interaction_response", inputKind)
+	var actorID uuid.UUID
+	err = f.pool.QueryRow(t.Context(),
+		`SELECT resolved_by_actor_id FROM agent_interactions WHERE agent_id = $1 AND id = $2`,
+		f.record.AgentID, f.record.ID).Scan(&actorID)
+	require.NoError(t, err)
 	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, actorID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider)
@@ -749,13 +746,8 @@ DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.update
 	require.Equal(t, "Grace Hopper", actor.DisplayName)
 	require.JSONEq(t, `{"source_label":"Slack"}`, string(actor.Metadata))
 	require.Equal(t, "U_OTHER", actor.ProviderUserID)
-	names, err := f.project.Store.Execution().ListActorDisplayNames(
-		t.Context(),
-		f.project.ProjectUUID,
-		executionstore.ActorProviderIntegration,
-		"slack:T123",
-		[]string{"U_OTHER"},
-	)
+	names, err := f.project.Store.Execution().ListActorDisplayNames(t.Context(), f.project.ProjectUUID,
+		executionstore.ActorProviderIntegration, "slack:T123", []string{"U_OTHER"})
 	require.NoError(t, err)
 	require.Equal(t, "Grace Hopper", names["U_OTHER"], "retain the stored name over the signed payload name")
 }
@@ -838,15 +830,7 @@ func TestSlackActionsResolvePermissionAsIntegrationActor(t *testing.T) {
 	var resolution interactionform.Resolution
 	require.NoError(t, json.Unmarshal(current.Resolution, &resolution))
 	require.Equal(t, []int{toolpermission.AllowOptionIndex}, resolution.Answers[0].OptionIndices)
-	actorID, _ := interactionResolvingInput(
-		t,
-		t.Context(),
-		f.pool,
-		f.project.ProjectUUID,
-		f.record.AgentID,
-		f.record.ID,
-	)
-	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, actorID)
+	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, current.ResolvedByActorID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider)
 	require.Equal(t, "U_OTHER", actor.ProviderUserID)
@@ -860,8 +844,7 @@ func TestSlackActionsResolvePermissionAsIntegrationActor(t *testing.T) {
 		require.Equal(t, "none", update["parse"])
 		require.Equal(t,
 			"Permission requested for run_command\nAllow this tool call?\n• Allow\n• Deny\n\nApproved: run_command",
-			update["text"],
-		)
+			update["text"])
 	case <-time.After(3 * time.Second):
 		t.Fatal("confirmed prompt was not dismissed")
 	}
@@ -954,10 +937,11 @@ func TestCapturedInteractionPublicVisibilityAndResolution(t *testing.T) {
 					integrationHTTPJSON(t, resolved["resolution"]))
 				require.Equal(t, captured, resolved["destination"])
 				require.Equal(t, receipt, resolved["presentation_receipt"])
-				require.Equal(t, resolved, read(apiHeaders))
-				require.Equal(t, resolved, read(browserHeaders))
-				assertInteractionResponseAgentInput(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
-				assertInteractionResponseLedgerEvent(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
+				expectedListed := maps.Clone(resolved)
+				expectedListed["agent_name"] = "Captured"
+				require.Equal(t, expectedListed, read(apiHeaders))
+				require.Equal(t, expectedListed, read(browserHeaders))
+				assertNoInteractionResponseAgentInput(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
 			})
 		}
 	}
@@ -1086,15 +1070,15 @@ func (f capturedHTTPFixture) runtimeLockID(t *testing.T) uuid.UUID {
 }
 
 func TestCapturedDiscordThreadGuardsPromptAndRuntimeMessage(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"prompt", "runtime"} {
 		for _, resource := range []struct {
 			name, guild string
 			kind        int
-		}{
-			{"not_a_thread", "500", 0},
-			{"missing_guild", "", 11},
-		} {
+		}{{"not_a_thread", "500", 0}, {"missing_guild", "", 11}} {
 			t.Run(operation+"/"+resource.name, func(t *testing.T) {
+				t.Parallel()
+
 				var sends atomic.Int32
 				f := newCapturedHTTPFixtureWithDismiss(t, "discord", "question", nil, capturedHTTPFixtureOptions{
 					prepareOnly: true,
@@ -1136,8 +1120,11 @@ func TestCapturedDiscordThreadGuardsPromptAndRuntimeMessage(t *testing.T) {
 }
 
 func TestCapturedDiscordPresentationRejectsInvalidReceipt(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"guild_id", "channel_id", "author", "nonce"} {
 		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+
 			var sends atomic.Int32
 			f := newCapturedHTTPFixtureWithDismiss(t, "discord", "question", nil, capturedHTTPFixtureOptions{
 				prepareOnly: true,
@@ -1181,11 +1168,14 @@ func TestCapturedDiscordPresentationRejectsInvalidReceipt(t *testing.T) {
 }
 
 func TestCapturedInteractionFailedSendLeavesDashboardAvailable(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			var sends atomic.Int32
 			f := newCapturedHTTPFixtureWithDismiss(t, provider, "question", nil, capturedHTTPFixtureOptions{
 				prepareOnly: true,
@@ -1271,9 +1261,12 @@ func TestCapturedDiscordCallbackRequiresReceiptAndBot(t *testing.T) {
 }
 
 func TestCapturedSlackRotatedTokenIdentityBeforeProviderIO(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"prompt", "dismiss", "runtime"} {
 		for _, identity := range []string{"same", "other_workspace", "other_bot", "non_bot"} {
 			t.Run(operation+"/"+identity, func(t *testing.T) {
+				t.Parallel()
+
 				var rotated atomic.Bool
 				var sends atomic.Int32
 				f := newCapturedHTTPFixtureWithDismiss(t, "slack", "question", nil, capturedHTTPFixtureOptions{
@@ -1338,6 +1331,7 @@ func TestCapturedSlackRotatedTokenIdentityBeforeProviderIO(t *testing.T) {
 }
 
 func TestCapturedDiscordRuntimeMessageWithoutInteractionKey(t *testing.T) {
+	t.Parallel()
 	var requests, sends atomic.Int32
 	f := newCapturedHTTPFixtureWithDismiss(t, "discord", "question", nil, capturedHTTPFixtureOptions{
 		prepareOnly: true,
@@ -1349,18 +1343,11 @@ func TestCapturedDiscordRuntimeMessageWithoutInteractionKey(t *testing.T) {
 			return false
 		},
 	})
-	_, err := f.pool.Exec(
-		t.Context(),
-		`UPDATE integrations SET provider_config='{}' WHERE id=$1`,
-		f.integration.ID,
-	)
+	_, err := f.pool.Exec(t.Context(), `UPDATE integrations SET provider_config='{}' WHERE id=$1`, f.integration.ID)
 	require.NoError(t, err)
 	p := integrationruntime.InteractionPresenter{Store: f.project.Store, HTTPClient: f.client}
-	require.ErrorIs(
-		t,
-		p.Present(t.Context(), f.integration.ProjectID, f.record.AgentID, f.record.ID),
-		storeerr.ErrUnauthorized,
-	)
+	require.ErrorIs(t, p.Present(t.Context(), f.integration.ProjectID, f.record.AgentID, f.record.ID),
+		storeerr.ErrUnauthorized)
 	require.Zero(t, requests.Load(), "a missing callback key must reject prompts before any provider request")
 	require.NoError(t, (integrationruntime.RuntimeFailureNotifier{Store: f.project.Store, HTTPClient: f.client}).
 		Notify(t.Context(), f.integration.ProjectID, f.record.AgentID, f.runtimeLockID(t)))
@@ -1371,6 +1358,7 @@ func TestCapturedDiscordRuntimeMessageWithoutInteractionKey(t *testing.T) {
 }
 
 func TestCapturedDiscordDismissWithoutInteractionKey(t *testing.T) {
+	t.Parallel()
 	var dismissals atomic.Int32
 	f := newCapturedHTTPFixtureWithDismiss(t, "discord", "question", nil, capturedHTTPFixtureOptions{
 		providerOverride: func(w http.ResponseWriter, r *http.Request) bool {
@@ -1383,7 +1371,8 @@ func TestCapturedDiscordDismissWithoutInteractionKey(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return true
 			}
-			assert.Equal(t, "Question\nShip?\n• Yes\n• No\n\nDismissed because a newer message was sent.", payload["content"])
+			assert.Equal(t, "Question\nShip?\n• Yes\n• No\n\nDismissed because a newer message was sent.",
+				payload["content"])
 			assert.Equal(t, []any{}, payload["components"], "dismissal must clear the original buttons")
 			dismissals.Add(1)
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -1392,11 +1381,7 @@ func TestCapturedDiscordDismissWithoutInteractionKey(t *testing.T) {
 			return true
 		},
 	})
-	_, err := f.pool.Exec(
-		t.Context(),
-		`UPDATE integrations SET provider_config='{}' WHERE id=$1`,
-		f.integration.ID,
-	)
+	_, err := f.pool.Exec(t.Context(), `UPDATE integrations SET provider_config='{}' WHERE id=$1`, f.integration.ID)
 	require.NoError(t, err)
 	_, err = f.project.Store.Execution().CancelAgent(t.Context(), executionstore.CancelAgentInput{
 		ProjectID: f.integration.ProjectID, AgentID: f.record.AgentID,

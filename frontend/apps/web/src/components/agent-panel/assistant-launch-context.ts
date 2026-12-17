@@ -1,0 +1,90 @@
+import { useUpdateCurrentOrgMembership } from '@omnara/react'
+import type { CurrentOrgMembership } from '@omnara/sdk'
+import { useRouter, useRouterState } from '@tanstack/react-router'
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
+
+import type { AssistantAccess } from './useAssistantDetails'
+import type { SetupOrigin } from './useFloatingWindow'
+
+export const AssistantSetupExpanded = createContext(true)
+
+export interface AssistantLaunch {
+  access: AssistantAccess
+  membership: CurrentOrgMembership | undefined
+  open: (invoker: HTMLElement) => void
+  prepare: () => void
+  send: (() => boolean) | null
+  panelShown: boolean
+  promptVisible: boolean
+  overviewLauncher: RefObject<HTMLFormElement | null>
+  creating: boolean
+  activeSetupRef: RefObject<SetupOrigin | null>
+  setup: ReactNode
+  welcome: ReturnType<typeof useWelcome>
+}
+
+export const AssistantLaunchContext = createContext<AssistantLaunch | null>(null)
+
+export function useLauncherHome(membership: CurrentOrgMembership | undefined) {
+  const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
+  if (route !== '/' && route !== '/projects/$projectId') return 'orb'
+  if (membership == null) return 'unknown'
+  return membership.assistant == null ? 'none' : 'bar'
+}
+
+export function useAssistantLauncher(agentID: string | undefined, shown: boolean) {
+  const router = useRouter()
+  const idle = useRouterState({ select: (state) => state.status === 'idle' })
+  const [preparedFor, setPreparedFor] = useState<string>()
+  const [ask, setAsk] = useState<{ send: () => boolean } | null>(null)
+  if (shown && preparedFor !== agentID) setPreparedFor(agentID)
+
+  const send = idle && ask != null ? () => router.state.status === 'idle' && ask.send() : null
+  return {
+    mounted: shown || (agentID != null && preparedFor === agentID),
+    prepare: () => {
+      setPreparedFor(agentID)
+    },
+    setAsk,
+    send,
+  } as const
+}
+
+export function useWelcome(
+  orgID: string,
+  membership: CurrentOrgMembership | undefined,
+  pending: boolean,
+  creatingFromWelcome: boolean,
+) {
+  const overview = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath === '/' })
+  const update = useUpdateCurrentOrgMembership(orgID)
+  const welcomePending =
+    !update.isSuccess &&
+    (membership?.welcome_pending ?? (pending && creatingFromWelcome ? true : undefined))
+  const canDismiss = welcomePending === true && !update.isPending
+  const live = useRef(false)
+  useLayoutEffect(() => {
+    live.current = canDismiss
+    return () => {
+      live.current = false
+    }
+  }, [canDismiss, update.error])
+
+  return {
+    shown: overview && (welcomePending ?? (pending ? undefined : false)),
+    saving: update.isPending,
+    failed: update.isError,
+    dismiss: () => {
+      if (!live.current) return
+      live.current = false
+      update.mutate({ welcome_pending: false })
+    },
+  }
+}

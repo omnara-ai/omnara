@@ -1,7 +1,9 @@
 import { schemas } from '@omnara/sdk'
 import { expect, type Page, test } from '@playwright/test'
+import { parse, stringify } from 'yaml'
 import { z } from 'zod'
 
+import { exerciseProjectWebhooks } from './event-webhooks'
 import {
   connectIntegrationWithCredentialRetry,
   expectIntegrationCapabilities,
@@ -15,7 +17,13 @@ import {
   readIntegration,
   requiredEnvironmentVariable,
 } from './fixtures'
-import { signIn, signInThroughLoginForm } from './helpers'
+import {
+  createProfile,
+  replaceConfigEditor,
+  selectConfiguredModel,
+  signIn,
+  typeInConfigEditor,
+} from './helpers'
 import { exerciseGuidedGitHubSetup } from './integration-github'
 import { exerciseDiscordIntegrationSchedule } from './integration-schedules'
 import { exerciseSlackIntegrationSetup } from './integration-slack'
@@ -25,74 +33,17 @@ import {
 } from './integration-subscriptions'
 
 const projectID = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROJECT_ID')
-const orgName = requiredEnvironmentVariable('OMNARA_WEB_E2E_ORG_NAME')
-const switchOrgName = requiredEnvironmentVariable('OMNARA_WEB_E2E_SWITCH_ORG_NAME')
-const createdOrgName = 'zz web created organization'
 const modelGrantRequest = z.object({ configured_model_id: z.string() })
 const adminEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_ADMIN_EMAIL')
 const viewerEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_VIEWER_EMAIL')
-const inviteeEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_INVITEE_EMAIL')
-const onboardingEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_ONBOARDING_EMAIL')
 const providerConfig = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROVIDER_CONFIG')
 const modelName = requiredEnvironmentVariable('OMNARA_WEB_E2E_MODEL_NAME')
 const ungrantedModelName = requiredEnvironmentVariable('OMNARA_WEB_E2E_UNGRANTED_MODEL')
 const createAgentPath = `/projects/${projectID}/agents/new`
 
-async function selectConfiguredModel(page: Page) {
-  const modelPicker = page.getByRole('combobox', { name: 'Model', exact: true })
-  await modelPicker.click()
-  await page.getByPlaceholder('Search shared models…').fill(modelName)
-  await page
-    .getByRole('option')
-    .filter({ hasText: modelName })
-    .filter({ hasText: providerConfig })
-    .click()
-}
-
-async function createProfile(page: Page, name: string, instruction: string) {
-  await signIn(page, adminEmail, createAgentPath)
-  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name)
-  await page.getByLabel('Instruction').fill(instruction)
-  await selectConfiguredModel(page)
-  await expect(page.getByRole('button', { name: 'Create profile' })).toBeEnabled()
-  const created = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'POST' &&
-      new URL(response.url()).pathname.endsWith('/agent-profiles'),
-  )
-  await page.getByRole('button', { name: 'Create profile' }).click()
-  await expect(page).toHaveURL(
-    new RegExp(`/projects/${projectID}/agent-profiles/aprf_[a-z2-7]+/configuration$`),
-  )
-  return schemas.zAgentProfile.parse(await (await created).json())
-}
-
 function uniqueName(base: string) {
   const retry = test.info().retry
   return retry === 0 ? base : `${base} (retry ${retry})`
-}
-
-async function typeInConfigEditor(page: Page, text: string) {
-  const editor = page.getByRole('textbox', { name: 'Config (YAML)' })
-  await expect(editor).toBeVisible()
-  await editor.focus()
-  await page.keyboard.insertText(text)
-}
-
-async function replaceConfigEditor(page: Page, text: string) {
-  const editor = page.getByRole('textbox', { name: 'Config (YAML)' })
-  await expect(editor).toBeVisible()
-  await editor.focus()
-  // Desktop Chrome uses a Windows user agent, which selects Monaco's Ctrl
-  // bindings even on macOS. Paste avoids typing auto-closing extra JSON quotes.
-  await page.keyboard.press('Control+A')
-  await editor.evaluate((element, value) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', value)
-    element.dispatchEvent(
-      new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
-    )
-  }, text)
 }
 
 async function visitAgentsTabAndReturn(page: Page) {
@@ -101,108 +52,50 @@ async function visitAgentsTabAndReturn(page: Page) {
   await page.getByRole('button', { name: 'Configuration' }).click()
 }
 
-test('returns to a protected deep link after login', async ({ page }) => {
-  const failures = installFailureTracking(page)
-  await signInThroughLoginForm(page, adminEmail, `${createAgentPath}?source=e2e#yaml`)
-  await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeVisible()
-  expect(failures).toEqual([])
-})
+for (const format of ['YAML', 'JSON']) {
+  test(`creates an agent from ${format} text`, async ({ page }) => {
+    const failures = installFailureTracking(page)
+    await signIn(page, adminEmail, createAgentPath)
 
-test('switches organizations from a project page', async ({ page }) => {
-  const failures = installFailureTracking(page)
-  await signIn(page, adminEmail, `/projects/${projectID}/agents`)
+    await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'YAML' })).toBeVisible()
 
-  await page.getByRole('button', { name: orgName }).click()
-  await page.getByRole('menuitem', { name: switchOrgName }).click()
+    await page.getByRole('button', { name: 'YAML' }).click()
+    await expect(page.getByRole('textbox', { name: 'Config (YAML)' })).toHaveAttribute(
+      'aria-required',
+      'true',
+    )
 
-  await expect(page).toHaveURL('/')
-  await expect(page.getByRole('button', { name: switchOrgName })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Project not found' })).toHaveCount(0)
-  expect(failures).toEqual([])
-})
+    const agentName = uniqueName(`${format} E2E Agent`)
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(agentName)
+    const definition = {
+      instruction: 'Test agent creation from source.',
+      model: { provider_config: providerConfig, name: modelName },
+      tools: {
+        lookup_item: {
+          type: 'custom',
+          description: 'Look up an example item.',
+          input_schema: { type: 'object' },
+        },
+      },
+    }
+    await replaceConfigEditor(
+      page,
+      format === 'YAML' ? stringify(definition) : JSON.stringify(definition, null, 2),
+    )
+    await page.getByRole('button', { name: 'Builder', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Edit lookup_item' })).toBeVisible()
+    await page.getByRole('button', { name: 'YAML', exact: true }).click()
+    await expect(page.getByRole('textbox', { name: 'Config (YAML)' })).toBeVisible()
+    await page.getByRole('button', { name: 'Create & launch agent' }).click()
 
-test('creates an organization from a project page', async ({ page }) => {
-  const failures = installFailureTracking(page)
-  await signIn(page, adminEmail, `/projects/${projectID}/agents`)
-
-  await page.getByRole('button', { name: orgName }).click()
-  await page.getByRole('menuitem', { name: 'New organization' }).click()
-  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(createdOrgName)
-  await page.getByRole('button', { name: 'Create organization' }).click()
-
-  await expect(page).toHaveURL('/')
-  await expect(page.getByRole('button', { name: createdOrgName })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Project not found' })).toHaveCount(0)
-  expect(failures).toEqual([])
-})
-
-test('opens and answers pending invitations outside onboarding', async ({ page }) => {
-  const failures = installFailureTracking(page)
-  await signIn(page, inviteeEmail, '/')
-
-  const pendingInvitations = page.getByRole('link', {
-    name: /^Pending invitations, [1-3]$/,
+    await expect(page).toHaveURL(new RegExp(`/projects/${projectID}/agents/agt_[a-z2-7]+/events$`))
+    await expect(page.locator('[data-slot="breadcrumb"] [aria-current="page"]')).toHaveText(
+      agentName,
+    )
+    expect(failures).toEqual([])
   })
-  await expect(pendingInvitations).toBeVisible()
-  await pendingInvitations.click()
-
-  await expect(page).toHaveURL('/invitations')
-  await expect(page.getByRole('heading', { name: 'Pending invitations' })).toBeVisible()
-
-  const declineButtons = page.getByRole('button', { name: /^Decline invitation to / })
-  await expect(declineButtons.first()).toBeVisible()
-  const invitationCount = await declineButtons.count()
-  expect(invitationCount).toBeGreaterThan(0)
-
-  const invitationLabel = await declineButtons.first().getAttribute('aria-label')
-  const invitationName = invitationLabel?.replace('Decline invitation to ', '').trim()
-  if (!invitationName) throw new Error('Pending invitation organization name is missing')
-  await declineButtons.first().click()
-
-  await expect(
-    page.getByRole('button', { name: `Decline invitation to ${invitationName}` }),
-  ).toHaveCount(0)
-  await expect(declineButtons).toHaveCount(invitationCount - 1)
-
-  const acceptButton = page.getByRole('button', { name: /^Accept invitation to / }).first()
-  const acceptLabel = await acceptButton.getAttribute('aria-label')
-  const acceptedOrgName = acceptLabel?.replace('Accept invitation to ', '').trim()
-  if (!acceptedOrgName) throw new Error('Accepted invitation organization name is missing')
-  await acceptButton.click()
-
-  await expect(page).toHaveURL('/')
-  await expect(page.getByRole('button', { name: acceptedOrgName })).toBeVisible()
-
-  expect(failures).toEqual([])
-})
-
-test('creates an agent from YAML', async ({ page }) => {
-  const failures = installFailureTracking(page)
-  await signIn(page, adminEmail, createAgentPath)
-
-  await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'YAML' })).toBeVisible()
-
-  await page.getByRole('button', { name: 'YAML' }).click()
-  await expect(page.getByRole('textbox', { name: 'Config (YAML)' })).toHaveAttribute(
-    'aria-required',
-    'true',
-  )
-
-  const agentName = uniqueName('YAML E2E Agent')
-  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(agentName)
-  const yamlLines = [
-    'instruction: Test agent creation from YAML.',
-    `model: { provider_config: "${providerConfig}", name: "${modelName}" }`,
-  ]
-  await replaceConfigEditor(page, yamlLines.join('\n'))
-  await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeEnabled()
-  await page.getByRole('button', { name: 'Create & launch agent' }).click()
-
-  await expect(page).toHaveURL(new RegExp(`/projects/${projectID}/agents/agt_[a-z2-7]+/events$`))
-  await expect(page.locator('[data-slot="breadcrumb"] [aria-current="page"]')).toHaveText(agentName)
-  expect(failures).toEqual([])
-})
+}
 
 test('creates an agent with the Builder', async ({ page }) => {
   const failures = installFailureTracking(page)
@@ -215,11 +108,6 @@ test('creates an agent with the Builder', async ({ page }) => {
   )
   await expect(page.getByText('web_search', { exact: true })).toBeVisible()
   await expect(page.getByText('web_fetch', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Toolsets' })).toHaveCount(0)
-  await expect(page.getByLabel('First message (optional)')).toHaveCount(0)
-  await expect(page.getByText('No machine sources', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('No skills attached', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('No MCP servers', { exact: true })).toHaveCount(0)
 
   const agentName = uniqueName('Builder Agent')
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill(agentName)
@@ -240,10 +128,10 @@ test('creates an agent with the Builder', async ({ page }) => {
 
   await page.getByRole('button', { name: `Clear ${modelName} · ${providerConfig}` }).click()
   await expect(modelPicker).not.toContainText(modelName)
-  await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Create & launch agent' }).click()
+  await expect(page.getByText('Choose a model.', { exact: true })).toBeVisible()
   await selectConfiguredModel(page)
 
-  await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeEnabled()
   await page.getByRole('button', { name: 'Create & launch agent' }).click()
 
   await expect(page).toHaveURL(new RegExp(`/projects/${projectID}/agents/agt_[a-z2-7]+/events$`))
@@ -256,6 +144,18 @@ test('creates a profile without launching an agent', async ({ page }) => {
   const profileName = uniqueName('Profile Only Agent')
   await createProfile(page, profileName, 'Save this config as a profile without launching.')
   await expect(page.getByText(profileName).first()).toBeVisible()
+  expect(failures).toEqual([])
+})
+
+test('manages every webhook selection from the project Webhooks tab', async ({ page }) => {
+  test.setTimeout(60_000)
+  const failures = installFailureTracking(page)
+  const profile = await createProfile(
+    page,
+    uniqueName('Webhook Browser Profile'),
+    'Exercise webhook subscription management.',
+  )
+  await exerciseProjectWebhooks(page, profile)
   expect(failures).toEqual([])
 })
 
@@ -383,7 +283,8 @@ test('keeps profile config edits across tabs and confirms launching with unsaved
 
   await page.getByRole('button', { name: 'Discard changes' }).click()
   await expect(page.getByText('# draft edit')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Save revision' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Save revision' }).click()
+  await expect(page.getByText('No changes to save.', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Launch' }).click()
   await expect(page).toHaveURL(new RegExp(`/projects/${projectID}/agents/agt_[a-z2-7]+/events$`))
@@ -429,7 +330,7 @@ test('keeps the save pending across tab switches while the revision uploads', as
   releaseSave()
   expect((await saveResponse).ok()).toBe(true)
 
-  await expect(saveButton).toBeDisabled()
+  await expect(saveButton).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Discard changes' })).toHaveCount(0)
   expect(failures).toEqual([])
 })
@@ -482,21 +383,66 @@ test('deletes a profile from its detail page', async ({ page }) => {
 
 test('edits a profile with the Builder', async ({ page }) => {
   const failures = installFailureTracking(page)
+  const helperName = uniqueName('Builder Edit Helper')
+  await createProfile(page, helperName, 'Help the parent agent.')
   await createProfile(page, uniqueName('Builder Edit Agent'), 'Original instruction.')
 
   await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeVisible()
   const instruction = page.getByLabel('Instruction')
   await expect(instruction).toHaveValue('Original instruction.')
-  const save = page.getByRole('button', { name: 'Save revision' })
-  await expect(save).toBeDisabled()
 
   await instruction.fill('Updated instruction.')
-  await expect(save).toBeEnabled()
-  await save.click()
-  await expect(save).toBeDisabled()
+  const add = page.getByRole('button', { name: 'Add agent connection' })
+  await add.click()
+  await page.getByRole('menuitem', { name: 'Add subagent' }).click()
+  await page.getByRole('textbox', { name: 'Subagent name' }).fill('helper')
+  await page.getByRole('button', { name: 'Save revision' }).click()
+  await expect(page.getByText('Subagent “helper”: Choose an agent profile.')).toBeVisible()
+  await page.getByRole('combobox').filter({ hasText: 'Search agent profiles…' }).click()
+  const profileResults = page.waitForResponse(
+    (response) => new URL(response.url()).searchParams.get('name') === `*${helperName}*`,
+  )
+  await page.getByPlaceholder('Search agent profiles…').fill(helperName)
+  await profileResults
+  await expect(page.getByRole('option', { name: helperName })).toBeVisible()
+  await page.getByPlaceholder('Search agent profiles…').press('Enter')
+  await expect(page.getByText('Subagent “helper”: Choose an agent profile.')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Save revision' }).click()
+  await expect(page.getByText('Version 2', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'YAML' }).click()
   await expect(page.locator('.monaco-editor')).toContainText('Updated instruction.')
+  await expect(page.locator('.monaco-editor')).toContainText(`profile: ${helperName}`)
+
+  expect(failures).toEqual([])
+})
+
+test('turns on code mode with the Builder', async ({ page }) => {
+  const failures = installFailureTracking(page)
+  const profile = await createProfile(
+    page,
+    uniqueName('Builder Code Mode Agent'),
+    'Call tools from commands.',
+  )
+
+  await page.getByRole('button', { name: 'Advanced' }).click()
+  await page.getByLabel('Code mode', { exact: true }).check()
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith(`/agent-profiles/${profile.id}/config`),
+  )
+  await page.getByRole('button', { name: 'Save revision' }).click()
+  expect((await saved).ok()).toBe(true)
+  await expect(page.getByText('Version 2', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'YAML' }).click()
+  const editor = page.locator('.monaco-editor')
+  await expect(editor).toContainText('code_mode:')
+  await expect(editor).toContainText('enabled: true')
+  await page.getByRole('button', { name: 'Builder' }).click()
+  await page.getByRole('button', { name: 'Advanced' }).click()
+  await expect(page.getByLabel('Code mode', { exact: true })).toBeChecked()
 
   expect(failures).toEqual([])
 })
@@ -510,59 +456,6 @@ test('denies agent creation when the project lacks manage permission', async ({ 
     page.getByText('You don’t have permission to create agents in this project.'),
   ).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create & launch agent' })).toHaveCount(0)
-  expect(failures).toEqual([])
-})
-
-test('walks a new organization through onboarding to its first chat', async ({ page }) => {
-  const failures = installFailureTracking(page)
-  await signIn(page, onboardingEmail, '/')
-
-  await expect(page.getByRole('heading', { name: 'Launch your first agent' })).toBeVisible()
-  const step = (index: number) => page.locator(`[data-step="${index}"]`)
-
-  await expect(step(1)).toHaveAttribute('data-status', 'active')
-  await expect(step(1)).toContainText('npx omnara login')
-  await expect(step(2)).toHaveAttribute('data-status', 'upcoming')
-  await expect(step(3)).toHaveAttribute('data-status', 'upcoming')
-
-  await page.getByRole('tab', { name: 'Browser' }).click()
-  await expect(step(1)).toHaveAttribute('data-status', 'active')
-  await expect(page.getByRole('radio', { name: /General agent/ })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  )
-  await page.getByRole('radio', { name: /Deep researcher/ }).click()
-  await page.getByRole('button', { name: 'Customize first' }).click()
-  await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(
-    'Deep researcher',
-  )
-  await page.getByRole('button', { name: 'OK' }).click()
-  await expect(page.getByText('Customized as Deep researcher')).toBeVisible()
-  await page.getByRole('button', { name: 'Create profile' }).click()
-
-  await expect(step(1)).toHaveAttribute('data-status', 'done')
-  await expect(step(1).getByRole('link', { name: 'Deep researcher' })).toBeVisible()
-  await expect(step(2)).toHaveAttribute('data-status', 'active')
-  await expect(page.getByRole('button', { name: 'Create chat' })).toBeVisible()
-
-  await page.getByRole('tab', { name: 'CLI' }).click()
-  await expect(step(1)).toHaveAttribute('data-status', 'done')
-  await expect(step(2)).toHaveAttribute('data-status', 'done')
-  await expect(step(3)).toHaveAttribute('data-status', 'active')
-  await expect(step(3)).toContainText('npx omnara agents launch')
-  await page.getByRole('tab', { name: 'TypeScript SDK' }).click()
-  await expect(step(3)).toContainText('sdk.createAgent(')
-  await page.getByRole('tab', { name: 'cURL' }).click()
-  await expect(step(3)).toContainText('curl "')
-  await page.getByRole('button', { name: 'Run' }).click()
-
-  await expect(step(3)).toHaveAttribute('data-status', 'done')
-  await expect(step(3).getByRole('button', { name: 'Run' })).toHaveCount(0)
-  const openChat = step(3).getByRole('link', { name: 'Open chat' })
-  await expect(openChat).toBeVisible()
-  await openChat.click()
-  await expect(page).toHaveURL(new RegExp(`/projects/proj_[a-z2-7]+/agents/agt_[a-z2-7]+/chat$`))
-
   expect(failures).toEqual([])
 })
 
@@ -621,7 +514,6 @@ for (const integrationKind of ['github_pr', 'discord_thread'] as const) {
     } else {
       await expect(launch.getByRole('checkbox')).toHaveCount(0)
       await expect(launch.getByLabel('Channel ID', { exact: true })).toHaveCount(0)
-      await expect(launch.getByLabel('Respond to mentions in', { exact: true })).toHaveCount(0)
     }
     await page
       .getByPlaceholder(
@@ -723,7 +615,8 @@ for (const integrationKind of ['github_pr', 'discord_thread'] as const) {
     const previewRequest = schemas.zResolveAgentConfigToolsRequest.parse(
       previewResponse.request().postDataJSON(),
     )
-    expect(previewRequest.source).toMatchObject({
+    expect(previewRequest.source_format).toBe('yaml')
+    expect(parse(z.string().parse(previewRequest.source))).toMatchObject({
       tools: { [selectedTool]: {} },
       interaction_handlers: selectedHandlers,
     })
@@ -742,7 +635,6 @@ for (const integrationKind of ['github_pr', 'discord_thread'] as const) {
     )
     await page.getByRole('button', { name: 'Save revision', exact: true }).click()
     expect((await savedRevision).status()).toBe(200)
-    await expect(page.getByRole('button', { name: 'Save revision', exact: true })).toBeDisabled()
 
     const conversation = await exerciseIntegrationConversations(
       page,
@@ -815,7 +707,6 @@ for (const integrationKind of ['github_pr', 'discord_thread'] as const) {
       )
       await expect(page.getByRole('link', { name: 'Add bot to server', exact: true })).toBeVisible()
     }
-    // The Conversations tab stays selected through reconnecting; the profile lives on the launcher tab.
     await openIntegrationTab(page, integrationKind === 'github_pr' ? 'Pull requests' : 'Mentions')
     await expect(selectedProfile).toBeVisible()
     if (integrationKind === 'github_pr') await expect(selectedProfile).toContainText(profileName)

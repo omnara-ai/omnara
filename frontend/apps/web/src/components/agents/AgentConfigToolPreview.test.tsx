@@ -1,5 +1,4 @@
 /** @vitest-environment happy-dom */
-
 import { OmnaraClientProvider } from '@omnara/react'
 import {
   createOmnaraClient,
@@ -18,6 +17,7 @@ import { act, createContext, type ReactNode, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
+import { z } from 'zod'
 
 import { AgentConfigBasicForm } from '@/components/agents/AgentConfigBasicForm'
 import { newSubagent } from '@/components/agents/agentConfigSubagents'
@@ -205,7 +205,7 @@ function BasicFormHarness({
   source?: string
   projectId?: string
 }) {
-  const form = useAgentBuilderForm(createBasicConfigSession(source), undefined, {
+  const form = useAgentBuilderForm(createBasicConfigSession(source, 'yaml'), undefined, {
     orgId: 'org-test',
     projectId,
   })
@@ -266,14 +266,6 @@ function BasicFormHarness({
         }}
       >
         Remove subagent
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          form.setMachineSources([{ ...newMachineSource('pool'), name: 'pool' }])
-        }}
-      >
-        Select pool
       </button>
       <button
         type="button"
@@ -440,9 +432,7 @@ it('preserves expanded tools after a failed refresh and updates them on retry', 
   click('[aria-label="Remove web_search"]')
   expect(container.querySelector('[aria-label="Remove web_search"]')).toBeNull()
   await vi.waitFor(() => {
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Couldn’t load built-in tools',
-    )
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load tools')
   })
   expect(builtInToolsTrigger()).toBe(trigger)
   expect(trigger?.getAttribute('aria-expanded')).toBe('true')
@@ -459,40 +449,6 @@ it('preserves expanded tools after a failed refresh and updates them on retry', 
   expect(container.querySelector('[aria-label="storage_read permission"]')).toBe(readFile)
 })
 
-it('does not offer the Slack tool when it is absent from the source', async () => {
-  const requests: unknown[] = []
-  Providers = testProviders([
-    {
-      method: 'POST',
-      path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
-      respond: ({ body }) => {
-        requests.push(body)
-        return jsonResponse({ tools: [] })
-      },
-    },
-  ])
-  await renderAndFlush(<BasicFormHarness />)
-  await vi.waitFor(() => {
-    expect(requests).toHaveLength(1)
-  })
-  expect(builtInToolsTrigger()).toBeNull()
-  expect(container.querySelector('output')?.textContent).toBe(includedSource)
-  expect(requests).toEqual([
-    {
-      source: {
-        interaction_handlers: {},
-        tools: { web_search: { type: 'built_in', permission: { mode: 'always_ask' } } },
-        mcp: {},
-        machine_sources: [],
-        skills: [],
-        memory_stores: [],
-        subagents: {},
-      },
-      source_format: 'json',
-    },
-  ])
-})
-
 it('includes configured MCP servers in previews and removes them after deletion', async () => {
   const requests: unknown[] = []
   Providers = testProviders([
@@ -500,7 +456,7 @@ it('includes configured MCP servers in previews and removes them after deletion'
       ...previewToolsRoute(() => []),
       respond: ({ body }) => {
         const request = schemas.zResolveAgentConfigToolsRequest.parse(body)
-        requests.push(request.source)
+        requests.push(parse(z.string().parse(request.source)))
         return toolResponse([])
       },
     },
@@ -521,50 +477,6 @@ it('includes configured MCP servers in previews and removes them after deletion'
   })
 })
 
-it('displays backend defaults without saving them and preserves user overrides', async () => {
-  let preview: string[] = []
-  Providers = testProviders([previewToolsRoute(() => preview)])
-  await renderAndFlush(<BasicFormHarness />)
-  preview = ['run_command']
-  act(() => {
-    ;[...container.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Select pool')
-      ?.click()
-  })
-  await vi.waitFor(() => {
-    expect(container.textContent).toContain('Built-in tools')
-  })
-  act(() => {
-    ;[...container.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Built-in tools')
-      ?.click()
-  })
-  expect(container.querySelector('[aria-label="run_command permission"]')?.textContent).toBe(
-    'Always allow',
-  )
-  expect(parse(container.querySelector('output')?.textContent ?? '')).not.toHaveProperty(
-    'tools.run_command',
-  )
-  expect(container.textContent).not.toContain('create_machine')
-  await selectIncludedPermission('run_command', 'Always ask')
-  expect(parse(container.querySelector('output')?.textContent ?? '')).toMatchObject({
-    tools: { run_command: { permission: { mode: 'always_ask' } } },
-  })
-  preview = []
-  act(() => {
-    ;[...container.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Remove pool')
-      ?.click()
-  })
-  await vi.waitFor(() => {
-    expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
-  })
-  expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty(
-    'tools.run_command.permission.mode',
-    'always_ask',
-  )
-})
-
 it('shows a preview failure and lets the user retry without editing the draft', async () => {
   let attempts = 0
   Providers = testProviders([
@@ -581,9 +493,7 @@ it('shows a preview failure and lets the user retry without editing the draft', 
   ])
   await renderAndFlush(<BasicFormHarness />)
   await vi.waitFor(() => {
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Couldn’t load built-in tools',
-    )
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t load tools')
   })
   click('[role="alert"] button')
   await vi.waitFor(() => {
@@ -643,7 +553,7 @@ it('displays retrieval defaults without changing source and saves only edited ov
     expect(parse(saved)).toHaveProperty('tools.storage_read.enabled', false)
     expect(parse(saved)).toHaveProperty('tools.storage_search.permission.mode', 'always_ask')
     expect(
-      createBasicConfigSession(saved).initialDraft?.tools.find(
+      createBasicConfigSession(saved, 'yaml').initialDraft?.tools.find(
         (tool) => tool.name === 'storage_read',
       )?.enabled,
     ).toBe(false)
@@ -670,7 +580,7 @@ it('updates resource defaults without writing or removing explicit entries', asy
       ...previewToolsRoute(() => preview),
       respond: ({ body }) => {
         const request = schemas.zResolveAgentConfigToolsRequest.parse(body)
-        requests.push(request.source)
+        requests.push(parse(z.string().parse(request.source)))
         return toolResponse(preview)
       },
     },
@@ -718,12 +628,13 @@ skills: [skl_aaaaaaaaaaaaaaaaaaaaaaaaaa]
   })
 })
 
-it.each(['Always ask', 'Disabled'])('removes spawn_agent override: %s', async (mode) => {
+it.each(['Always ask', 'Disabled', null])('removes subagent tool defaults: %s', async (mode) => {
   let preview = ['spawn_agent', 'list_agents']
-  Providers = testProviders([previewToolsRoute(() => preview)])
+  const resolve = vi.fn(() => preview)
+  Providers = testProviders([previewToolsRoute(resolve)])
   await renderAndFlush(
     <BasicFormHarness
-      source={`${includedSource}  read_agent: {enabled: false}\nsubagents: {worker: {type: self}}\nmax_depth: 2\n`}
+      source={`${includedSource}  read_agent: {enabled: false}\nsubagents: {__proto__: {type: self}}\nmax_depth: 2\n`}
     />,
   )
   await vi.waitFor(() => {
@@ -741,21 +652,25 @@ it.each(['Always ask', 'Disabled'])('removes spawn_agent override: %s', async (m
   expect(parse(container.querySelector('output')?.textContent ?? '')).not.toHaveProperty(
     'tools.spawn_agent',
   )
-  await selectIncludedPermission('spawn_agent', mode)
-  expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty(
-    'tools.spawn_agent',
-  )
+  if (mode !== null) {
+    await selectIncludedPermission('spawn_agent', mode)
+    expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty(
+      'tools.spawn_agent',
+    )
+  }
   expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty(
     'tools.read_agent.enabled',
     false,
   )
   preview = []
+  const beforeRemoval = resolve.mock.calls.length
   clickLabel('Remove subagent')
   expect(parse(container.querySelector('output')?.textContent ?? '')).not.toHaveProperty(
     'tools.spawn_agent',
   )
   expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty('max_depth', 2)
   await vi.waitFor(() => {
+    expect(resolve).toHaveBeenCalledTimes(beforeRemoval + 1)
     expect(container.querySelector('[aria-label="spawn_agent permission"]')).toBeNull()
     expect(container.querySelector('[aria-label="list_agents permission"]')).toBeNull()
   })

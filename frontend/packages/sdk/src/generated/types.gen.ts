@@ -8,19 +8,65 @@ export type ClientOptions = {
  * An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.
  */
 export type AgentConfigDefinition = {
-    event_webhook?: AgentConfigDefinitionEventWebhook;
+    /**
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
+     */
+    agents?: AgentConfigDefinitionAgents;
+    /**
+     * Lets commands the agent runs call its tools with `omnarad call`. Off by default.
+     */
+    code_mode?: AgentConfigDefinitionCodeMode;
+    /**
+     * GitHub integration whose credentials the agent's machine processes use for Git and gh. Not passed to subagents.
+     */
     git_credentials?: AgentConfigDefinitionGitCredentials;
+    /**
+     * System prompt: the agent's job, boundaries, and when to ask a human.
+     */
     instruction: string;
+    /**
+     * Integrations that show the agent's questions and approvals outside the dashboard, keyed by integration name. Not passed to subagents.
+     */
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
+    /**
+     * BYO machines and machine pools the agent can run commands on.
+     */
     machine_sources?: AgentConfigDefinitionMachineSources;
+    /**
+     * Maximum subagent nesting depth. Defaults to 1, so subagents cannot spawn their own.
+     */
     max_depth?: number;
+    /**
+     * Maximum active subagents across all keys. Unset means no overall limit.
+     */
     max_subagents?: number;
+    /**
+     * MCP servers the agent can use, keyed by server name. Their tools are named mcp__{server}__{tool}.
+     */
     mcp?: AgentConfigDefinitionMcpServers;
+    /**
+     * Project memory stores the agent can access at /memory/{name}/.
+     */
     memory_stores?: AgentConfigDefinitionMemoryStores;
+    /**
+     * Model the agent runs on, with optional overrides of its defaults.
+     */
     model: AgentConfigDefinitionModel;
+    /**
+     * Skills the agent can load. The project must own or be granted each one.
+     */
     skills?: AgentConfigDefinitionSkills;
+    /**
+     * Subagents the agent can spawn, keyed by name.
+     */
     subagents?: AgentConfigDefinitionSubagents;
+    /**
+     * Built-in and custom tools, keyed by tool name. {} enables a tool with its defaults.
+     */
     tools?: AgentConfigDefinitionTools;
+    /**
+     * Config format version. Optional; set it to pin the format.
+     */
     version?: 'v1';
 };
 
@@ -28,6 +74,10 @@ export type AgentConfigDefinition = {
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export type AgentConfigToolsDefinition = {
+    /**
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
+     */
+    agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
     machine_sources?: AgentConfigDefinitionMachineSources;
@@ -39,23 +89,52 @@ export type AgentConfigToolsDefinition = {
     [key: string]: unknown;
 };
 
-export type AgentConfigDefinitionEventWebhook = {
-    events: Array<'agent_input' | 'model_output' | 'tool_result' | 'context_checkpoint' | 'tool_call_update'>;
-    signing_secret_id?: string;
-    url: string;
+/**
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
+ */
+export type AgentConfigDefinitionAgents = {
+    /**
+     * Allow all other top-level agents in the project. Defaults to false.
+     */
+    all_project_agents?: boolean;
+    /**
+     * Grant access to these top-level agents in this project, in addition to profile grants.
+     */
+    agent_ids?: Array<string>;
+    /**
+     * Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.
+     */
+    agent_profile_ids?: Array<string>;
+};
+
+/**
+ * Code mode lets commands started by run_command call the agent's tools with `omnarad call <tool> '<json input>'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.
+ */
+export type AgentConfigDefinitionCodeMode = {
+    /**
+     * Whether commands can call tools that support code mode when the tool or its MCP server does not set `code_mode`. Defaults to true.
+     */
+    default_allowed?: boolean | null;
+    /**
+     * Whether commands the agent runs can call its tools with `omnarad call`.
+     */
+    enabled: boolean;
 };
 
 /**
  * Integration whose git credentials the agent's machines use.
  */
 export type AgentConfigDefinitionGitCredentials = {
+    /**
+     * Name of a GitHub integration in the project.
+     */
     integration: string;
     /**
      * GitHub repository IDs the credentials can access. Defaults to every repository the installation can access.
      */
     repository_ids?: Array<number>;
     /**
-     * Prevents pushing, even if the integration allows it.
+     * Prevents writes through this agent's GitHub credentials, even if the integration allows them.
      */
     read_only?: boolean;
 };
@@ -75,20 +154,54 @@ export type AgentConfigDefinitionInteractionHandlers = {
 } | null;
 
 export type AgentConfigDefinitionMcpAuth = {
+    /**
+     * AWS region to sign for. Required for sigv4 only.
+     */
     region?: string;
+    /**
+     * Secret holding the credential: generic for bearer, oauth_token_set for oauth, aws_credentials for sigv4.
+     */
     secret_id: string;
+    /**
+     * AWS service to sign for, such as aws-mcp. Required for sigv4 only.
+     */
     service?: string;
+    /**
+     * bearer sends a static token, oauth uses tokens from Omnara's MCP OAuth flow, and sigv4 signs requests with AWS SigV4.
+     */
     type: 'bearer' | 'oauth' | 'sigv4';
 };
 
 export type AgentConfigDefinitionMcpServer = {
+    /**
+     * How to authenticate to the server. Omit if it needs none.
+     */
     auth?: AgentConfigDefinitionMcpAuth;
+    /**
+     * Whether commands can call the server's tools with `omnarad call` when code mode is on. Null follows code_mode.default_allowed.
+     */
+    code_mode?: boolean | null;
+    /**
+     * Whether tools are enabled unless overridden in tools. Defaults to true.
+     */
     default_enabled?: boolean | null;
+    /**
+     * Keep the server's tools out of context until tool_search loads them. Defaults to false.
+     */
     deferred?: boolean;
+    /**
+     * Default permission for the server's tools. Defaults to always_ask.
+     */
     permission?: AgentConfigDefinitionToolPermission;
+    /**
+     * Per-tool overrides, keyed by the tool's name on the server.
+     */
     tools?: {
         [key: string]: AgentConfigDefinitionMcpTool;
     };
+    /**
+     * HTTPS URL of the server's MCP endpoint.
+     */
     url: string;
 };
 
@@ -97,8 +210,21 @@ export type AgentConfigDefinitionMcpServers = {
 } | null;
 
 export type AgentConfigDefinitionMcpTool = {
+    /**
+     * Overrides the server's code_mode setting. Null inherits it.
+     */
+    code_mode?: boolean | null;
+    /**
+     * Overrides the server's deferred setting. Null inherits it.
+     */
     deferred?: boolean | null;
+    /**
+     * Enables or hides the tool. Null follows the server's default_enabled.
+     */
     enabled?: boolean | null;
+    /**
+     * Overrides the server's permission for this tool.
+     */
     permission?: AgentConfigDefinitionToolPermission;
 };
 
@@ -107,21 +233,57 @@ export type AgentConfigDefinitionMachineSource = ({
 } | {
     [key: string]: unknown;
 }) & {
+    /**
+     * Working directory for the agent's processes. Overrides the machine or pool default.
+     */
     cwd?: string;
+    /**
+     * Pools only. Delete a machine after this many idle minutes; 0 disables. Unset inherits the grant or pool setting.
+     */
     delete_after_idle_minutes?: 0 | number;
+    /**
+     * Describes this source to the agent.
+     */
     description?: string;
+    /**
+     * Environment variables for the agent's processes. A null value removes an inherited variable.
+     */
     env_overlay?: {
         [key in EnvironmentVariableName]?: string | null;
     } | null;
+    /**
+     * Pools only. Machines to create at launch. Defaults to 1 and cannot exceed max_machines.
+     */
     initial_num_machines?: number;
+    /**
+     * Pools only. vCPUs for new machines, within pool and project limits.
+     */
     machine_cpu?: number;
+    /**
+     * Pools only. Memory in MB for new machines, within pool and project limits.
+     */
     machine_memory_mb?: number;
+    /**
+     * Name of a BYO machine granted to the project. Set this or machine_pool_name.
+     */
     machine_name?: ResourceNameReference;
+    /**
+     * Name of a machine pool granted to the project. Set this or machine_name.
+     */
     machine_pool_name?: ResourceNameReference;
+    /**
+     * Pools only. Provider options applied over the pool and grant options.
+     */
     machine_provider_options_overlay?: {
         [key: string]: unknown;
     } | null;
+    /**
+     * Pools only. Most machines the agent can hold from this pool. Defaults to 1.
+     */
     max_machines?: number;
+    /**
+     * Environment variables set from secrets, keyed by variable name. A null value removes an inherited variable.
+     */
     secret_env_overlay?: {
         [key in EnvironmentVariableName]?: string | null;
     } | null;
@@ -130,22 +292,46 @@ export type AgentConfigDefinitionMachineSource = ({
 export type AgentConfigDefinitionMachineSources = Array<AgentConfigDefinitionMachineSource> | null;
 
 export type AgentConfigDefinitionMemoryStore = {
+    /**
+     * Name of a memory store in the project.
+     */
     name: MemoryStoreName;
+    /**
+     * read, or read_write if the store also allows agent writes.
+     */
     access: 'read' | 'read_write';
 };
 
 export type AgentConfigDefinitionMemoryStores = Array<AgentConfigDefinitionMemoryStore> | null;
 
 export type AgentConfigDefinitionModel = {
+    /**
+     * Prompt caching: none, short (provider default), or long (extended where available). Unset uses the model's default.
+     */
     cache_retention?: 'none' | 'short' | 'long';
     /**
      * Context budget for input and output tokens. Triggers compaction when estimated input exceeds the remaining budget after output and safety reserves. The turn fails if compaction cannot make it fit.
      */
     context_window_tokens?: number;
+    /**
+     * Default output allowance per request. Overrides the model's default; max_output_tokens is the cap.
+     */
     default_max_output_tokens?: number;
+    /**
+     * Configured model name under provider_config.
+     */
     name: ResourceNameReference;
+    /**
+     * Name of the organization's model provider.
+     */
     provider_config: ResourceNameReference;
+    /**
+     * Reasoning effort, such as low, medium, or high, for models that support it.
+     */
     reasoning?: {
+        /**
+         * Reasoning effort, such as low, medium, or high.
+         */
         effort: string;
     };
 };
@@ -153,29 +339,71 @@ export type AgentConfigDefinitionModel = {
 export type AgentConfigDefinitionSkills = Array<string> | null;
 
 export type AgentConfigDefinitionSubagent = {
+    /**
+     * Archive these subagents after this many idle minutes. Unset never archives them for being idle.
+     */
     archive_after_idle_minutes?: number;
+    /**
+     * Tells the model when to spawn this subagent.
+     */
     description?: string;
+    /**
+     * Changes to the subagent's instruction.
+     */
     instruction?: AgentConfigDefinitionSubagentInstruction;
+    /**
+     * Maximum active subagents from this key. Unset means no per-key limit.
+     */
     max_instances?: number;
+    /**
+     * Model overrides. Omit provider_config and name to keep the base model.
+     */
     model?: AgentConfigDefinitionSubagentModel;
+    /**
+     * Agent profile to launch from. Required when type is profile.
+     */
     profile?: ResourceNameReference;
+    /**
+     * profile launches from a profile's current config; self copies this agent's config.
+     */
     type: 'profile' | 'self';
 };
 
 export type AgentConfigDefinitionSubagentInstruction = {
+    /**
+     * Text appended to the base instruction.
+     */
     append?: string;
 };
 
 export type AgentConfigDefinitionSubagentModel = {
+    /**
+     * Overrides the base model's prompt caching.
+     */
     cache_retention?: 'none' | 'short' | 'long';
     /**
      * Context budget for input and output tokens. Triggers compaction when estimated input exceeds the remaining budget after output and safety reserves. The turn fails if compaction cannot make it fit.
      */
     context_window_tokens?: number;
+    /**
+     * Overrides the base model's default output allowance.
+     */
     default_max_output_tokens?: number;
+    /**
+     * Configured model name. Set with provider_config to switch models.
+     */
     name?: ResourceNameReference;
+    /**
+     * Model provider name. Set with name to switch models.
+     */
     provider_config?: ResourceNameReference;
+    /**
+     * Overrides the base model's reasoning effort.
+     */
     reasoning?: {
+        /**
+         * Reasoning effort, such as low, medium, or high.
+         */
         effort: string;
     };
 };
@@ -185,11 +413,37 @@ export type AgentConfigDefinitionSubagents = {
 } | null;
 
 export type AgentConfigDefinitionTool = {
+    /**
+     * Whether commands can call the tool with `omnarad call` when code mode is on. Only for tools that support code mode. Null follows code_mode.default_allowed.
+     */
+    code_mode?: boolean | null;
+    /**
+     * Keep the tool out of context until tool_search loads it. Defaults to false.
+     */
     deferred?: boolean;
+    /**
+     * Custom tools only. Tells the model what the tool does.
+     */
     description?: string;
+    /**
+     * Set to false to disable the tool, including default tools.
+     */
     enabled?: boolean | null;
+    /**
+     * Custom tools only. JSON Schema for the tool's arguments.
+     */
     input_schema?: AgentConfigDefinitionToolInputSchema;
+    /**
+     * Overrides the tool's default permission. GET /tool-catalog lists defaults and modes.
+     */
     permission?: AgentConfigDefinitionToolPermission;
+    /**
+     * Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.
+     */
+    timeout_seconds?: number;
+    /**
+     * built_in for an Omnara tool, custom for a tool your system runs.
+     */
     type?: 'built_in' | 'custom';
 };
 
@@ -197,18 +451,33 @@ export type AgentConfigDefinitionTool = {
  * A JSON Schema for the tool's input. Keywords beyond those listed, such as additionalProperties or description, are allowed.
  */
 export type AgentConfigDefinitionToolInputSchema = {
+    /**
+     * Arguments, keyed by name, as JSON Schemas.
+     */
     properties?: {
         [key: string]: {
             [key: string]: unknown;
         };
     };
+    /**
+     * Names of required arguments.
+     */
     required?: Array<string>;
+    /**
+     * Root type of the argument schema.
+     */
     type: 'object';
     [key: string]: unknown;
 };
 
 export type AgentConfigDefinitionToolPermission = {
+    /**
+     * always_allow, always_ask (wait for human approval), or always_deny.
+     */
     mode: string;
+    /**
+     * Mode-specific settings. Current modes take none.
+     */
     parameters?: {
         [key: string]: unknown;
     };
@@ -246,12 +515,12 @@ export type SkillName = string;
 export type MemoryStoreName = string;
 
 /**
- * Sort order for named resources that expose created and modified timestamps.
+ * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
  */
 export type ResourceListSort = 'name' | '-name' | '-updated_at' | 'updated_at' | '-created_at' | 'created_at';
 
 /**
- * Sort order for named resources that expose a created timestamp.
+ * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
  */
 export type CreatedResourceListSort = 'name' | '-name' | '-created_at' | 'created_at';
 
@@ -296,7 +565,7 @@ export type Error = {
 /**
  * Known error codes.
  */
-export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable';
+export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable' | 'machine_token_not_injected' | 'edit_conflict';
 
 /**
  * Stable error code carried by 4XX statuses. Subset of the Error code enum whose statuses are client errors.
@@ -341,6 +610,216 @@ export type AgentConfigId = string;
 
 export type AgentProfileId = string;
 
+export type EventWebhookId = string;
+
+export type EventWebhookScopeType = 'project' | 'profile' | 'agent';
+
+export type ProjectEventWebhookScope = {
+    type: 'project';
+};
+
+export type AgentProfileEventWebhookScope = {
+    type: 'profile';
+    agent_profile_id: AgentProfileId;
+};
+
+/**
+ * Watches only this agent, not its descendants.
+ */
+export type AgentEventWebhookScope = {
+    type: 'agent';
+    agent_id: AgentId;
+};
+
+export type EventWebhookScope = ({
+    type: 'project';
+} & ProjectEventWebhookScope) | ({
+    type: 'profile';
+} & AgentProfileEventWebhookScope) | ({
+    type: 'agent';
+} & AgentEventWebhookScope);
+
+export type UpdateEventWebhookRequest = {
+    /**
+     * Replaces the complete selection. Omit to preserve the current selection.
+     */
+    scope?: EventWebhookScope;
+    /**
+     * Endpoint URL, at most 2048 bytes after URL encoding.
+     */
+    url?: string;
+    event_types?: Array<EventWebhookEventType>;
+    /**
+     * Project-available generic secret. Omit to preserve signing, or set to null to remove it.
+     */
+    signing_secret_id?: SecretId | null;
+};
+
+export type CreateEventWebhookRequest = {
+    /**
+     * Endpoint URL, at most 2048 bytes after URL encoding.
+     */
+    url: string;
+    event_types: Array<EventWebhookEventType>;
+    /**
+     * Optional project-available generic secret.
+     */
+    signing_secret_id?: SecretId;
+    scope: EventWebhookScope;
+};
+
+export type EventWebhookEventType = 'agent_input' | 'model_output' | 'tool_result' | 'context_checkpoint' | 'tool_call_update';
+
+export type EventWebhook = {
+    /**
+     * Endpoint URL, at most 2048 bytes after URL encoding.
+     */
+    url: string;
+    event_types: Array<EventWebhookEventType>;
+    /**
+     * Optional project-available generic secret.
+     */
+    signing_secret_id?: SecretId;
+    scope: EventWebhookScope;
+    /**
+     * Current name of the selected agent or profile, derived when read. Omitted for project scope or an unavailable name; use the scope ID as a display fallback.
+     */
+    scope_name?: ResourceName;
+    id: EventWebhookId;
+    org_id: OrganizationId;
+    project_id: ProjectId;
+    created_at: string;
+    updated_at: string;
+};
+
+export type ListEventWebhooksResponse = {
+    data: Array<EventWebhook>;
+    next_cursor: string | null;
+};
+
+export type OtelExporterId = string;
+
+/**
+ * Which backend-specific attributes are added on top of the GenAI semantic conventions. otel adds none.
+ */
+export type OtelTraceVariant = 'otel' | 'langfuse' | 'braintrust' | 'langsmith';
+
+/**
+ * OTLP/HTTP request body encoding. protobuf sends application/x-protobuf and is accepted by every OTLP/HTTP endpoint; json sends application/json and is available for the otel and langfuse variants only.
+ */
+export type OtelExporterEncoding = 'protobuf' | 'json';
+
+/**
+ * An OTLP ExportTraceServiceRequest in its JSON encoding. Field names follow the OTLP specification.
+ */
+export type OtelTrace = {
+    resourceSpans: Array<{
+        [key: string]: unknown;
+    }>;
+};
+
+/**
+ * How the exporter authenticates to the endpoint: none, Authorization Bearer token, a custom API key header named by auth_options.header_name, or HTTP Basic auth with auth_options.username and the secret password.
+ */
+export type OtelExporterAuthKind = 'none' | 'bearer_token' | 'api_key_header' | 'basic';
+
+/**
+ * Non-secret authentication settings. Must be empty for none and bearer_token. With api_key_header, set {"header_name":"..."}. With basic, set {"username":"..."} (for Langfuse, use the public key).
+ */
+export type OtelExporterAuthOptions = {
+    /**
+     * Header that carries the API key when auth_kind is api_key_header.
+     */
+    header_name?: string;
+    /**
+     * Non-secret username for HTTP Basic auth when auth_kind is basic (for Langfuse, the public key).
+     */
+    username?: string;
+};
+
+/**
+ * Plain request headers sent with every export, by header name. Values are stored and returned as plain text, so Authorization is not accepted here; use auth_kind or secret_headers for credentials.
+ */
+export type OtelExporterHeaders = {
+    [key: string]: string;
+};
+
+/**
+ * Extra request headers whose values come from generic secrets available to the project, by header name. Prefer auth_kind and credential_secret_id for primary endpoint credentials.
+ */
+export type OtelExporterSecretHeaders = {
+    [key: string]: SecretId;
+};
+
+/**
+ * Percentage of turns exported. The decision is made once per turn, so a trace is exported whole or not at all.
+ */
+export type OtelExporterSamplePercent = number;
+
+export type CreateOtelExporterRequest = {
+    /**
+     * Full OTLP/HTTP traces URL, used exactly as given (for example a URL ending in /v1/traces).
+     */
+    endpoint: string;
+    variant?: OtelTraceVariant;
+    encoding?: OtelExporterEncoding;
+    auth_kind?: OtelExporterAuthKind;
+    auth_options?: OtelExporterAuthOptions;
+    /**
+     * Generic secret available to the project, required when auth_kind is bearer_token, api_key_header, or basic.
+     */
+    credential_secret_id?: SecretId;
+    headers?: OtelExporterHeaders;
+    secret_headers?: OtelExporterSecretHeaders;
+    sample_percent?: OtelExporterSamplePercent;
+};
+
+export type UpdateOtelExporterRequest = {
+    /**
+     * Full OTLP/HTTP traces URL, used exactly as given.
+     */
+    endpoint?: string;
+    variant?: OtelTraceVariant;
+    encoding?: OtelExporterEncoding;
+    auth_kind?: OtelExporterAuthKind;
+    auth_options?: OtelExporterAuthOptions;
+    /**
+     * Generic secret available to the project for the selected auth_kind. Omit to preserve, or set to null when switching auth_kind to none.
+     */
+    credential_secret_id?: SecretId | null;
+    headers?: OtelExporterHeaders;
+    secret_headers?: OtelExporterSecretHeaders;
+    sample_percent?: OtelExporterSamplePercent;
+};
+
+export type OtelExporter = {
+    id: OtelExporterId;
+    org_id: OrganizationId;
+    project_id: ProjectId;
+    /**
+     * Full OTLP/HTTP traces URL.
+     */
+    endpoint: string;
+    variant: OtelTraceVariant;
+    encoding: OtelExporterEncoding;
+    auth_kind: OtelExporterAuthKind;
+    auth_options: OtelExporterAuthOptions;
+    /**
+     * Generic secret available to the project, used for authentication. Omitted when auth_kind is none.
+     */
+    credential_secret_id?: SecretId;
+    headers: OtelExporterHeaders;
+    secret_headers: OtelExporterSecretHeaders;
+    sample_percent: OtelExporterSamplePercent;
+    created_at: string;
+    updated_at: string;
+};
+
+export type ListOtelExportersResponse = {
+    data: Array<OtelExporter>;
+    next_cursor: string | null;
+};
+
 export type CronTriggerId = string;
 
 export type IntegrationTargetId = string;
@@ -372,19 +851,19 @@ export type ConfiguredModelRevisionId = string;
 export type ProjectModelGrantId = string;
 
 /**
- * Wire protocol the model endpoint speaks: openai-responses, openai-chat-completions, or anthropic-messages.
+ * Wire protocol the model endpoint speaks.
  */
 export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages';
 
 /**
- * How the credential is sent: bearer_token, api_key_header, or sigv4 (AWS).
+ * How the credential is sent: as a bearer token, in the header named by auth_options.header_name, or signed with AWS SigV4.
  */
 export type ModelProviderAuthKind = 'bearer_token' | 'api_key_header' | 'sigv4';
 
 export type ModelProviderAuthKindResponse = string;
 
 /**
- * Provider-specific flavor of the API format: default, openrouter, or bedrock.
+ * Provider-specific variant of api_format. Use default unless the endpoint is OpenRouter or Bedrock.
  */
 export type ModelProviderApiVariant = 'default' | 'openrouter' | 'bedrock';
 
@@ -408,13 +887,13 @@ export type ModelCacheRetention = 'none' | 'short' | 'long';
 export type CreateModelProviderConfigRequest = {
     name: ResourceName;
     /**
-     * Built-in provider settings: openai, openrouter, or anthropic. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
+     * Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
      */
-    preset?: 'openai' | 'openrouter' | 'anthropic';
+    preset?: 'openai' | 'openrouter' | 'anthropic' | 'openlake';
     api_format?: ModelApiFormat;
     api_variant?: ModelProviderApiVariant;
     /**
-     * Provider endpoint base URL. Normal API mode requires a public HTTPS endpoint; localhost and loopback endpoints are accepted only when the API is running in insecure dev mode.
+     * Provider endpoint base URL.
      */
     base_url?: string;
     /**
@@ -434,11 +913,24 @@ export type CreateModelProviderConfigRequest = {
      * Non-secret authentication settings. Use an empty object with bearer_token. With api_key_header, set {"header_name":"..."}; Anthropic Messages defaults to {"header_name":"x-api-key"}. With sigv4, set the AWS signing service and region.
      */
     auth_options?: {
+        /**
+         * Header that carries the API key when auth_kind is api_key_header.
+         */
         header_name?: string;
+        /**
+         * AWS service to sign for when auth_kind is sigv4.
+         */
         service?: string;
+        /**
+         * AWS region to sign for when auth_kind is sigv4.
+         */
         region?: string;
     };
     credential_secret_id: SecretId;
+    /**
+     * More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit.
+     */
+    fallback_credential_secret_ids?: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens.
      */
@@ -458,7 +950,7 @@ export type CreateModelProviderConfigRequest = {
  */
 export type UpdateModelProviderConfigRequest = {
     /**
-     * Provider endpoint base URL. Normal API mode requires a public HTTPS endpoint; localhost and loopback endpoints are accepted only when the API is running in insecure dev mode.
+     * Provider endpoint base URL.
      */
     base_url?: string;
     /**
@@ -478,11 +970,24 @@ export type UpdateModelProviderConfigRequest = {
      * Non-secret authentication settings. Use an empty object with bearer_token. With api_key_header, set {"header_name":"..."}. With sigv4, set the AWS signing service and region.
      */
     auth_options?: {
+        /**
+         * Header that carries the API key when auth_kind is api_key_header.
+         */
         header_name?: string;
+        /**
+         * AWS service to sign for when auth_kind is sigv4.
+         */
         service?: string;
+        /**
+         * AWS region to sign for when auth_kind is sigv4.
+         */
         region?: string;
     };
     credential_secret_id?: SecretId;
+    /**
+     * More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit. Replaces all fallback credentials when provided.
+     */
+    fallback_credential_secret_ids?: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens. Replaces all headers when provided.
      */
@@ -498,29 +1003,75 @@ export type UpdateModelProviderConfigRequest = {
 };
 
 export type ModelProviderConfig = {
+    /**
+     * Identifies this provider config.
+     */
     id: ModelProviderConfigId;
+    /**
+     * Organization that owns this provider config.
+     */
     org_id: OrganizationId;
+    /**
+     * Whether the organization manages this provider or the Omnara installation provisions and manages it.
+     */
     management_kind: ManagementKind;
+    /**
+     * Name agent configs use to reference this provider as model.provider_config.
+     */
     name: ResourceName;
+    /**
+     * Wire protocol Omnara speaks to this provider.
+     */
     api_format: ModelApiFormat;
+    /**
+     * Provider-specific flavor of the API format.
+     */
     api_variant: ModelProviderApiVariantResponse;
     /**
-     * Provider endpoint base URL. Normal API mode uses public HTTPS endpoints; localhost and loopback endpoints are only for insecure dev-mode configs.
+     * Provider endpoint base URL.
      */
     base_url: string;
+    /**
+     * Path under base_url that model requests are sent to.
+     */
     endpoint_path: string;
+    /**
+     * Total deadline for one provider attempt, including reasoning and response streaming.
+     */
     request_timeout_ms: number;
+    /**
+     * Longest wait for response headers or more response data; heartbeats count as activity.
+     */
     idle_timeout_ms: number;
+    /**
+     * How Omnara sends the credential to the provider.
+     */
     auth_kind: ModelProviderAuthKindResponse;
     /**
      * Non-secret authentication settings for this provider config.
      */
     auth_options: {
+        /**
+         * Header that carries the API key when auth_kind is api_key_header.
+         */
         header_name?: string;
+        /**
+         * AWS service to sign for when auth_kind is sigv4.
+         */
         service?: string;
+        /**
+         * AWS region to sign for when auth_kind is sigv4.
+         */
         region?: string;
     };
+    /**
+     * Secret holding the credential Omnara sends to the provider.
+     */
     credential_secret_id: SecretId;
+    /**
+     * Secrets holding more credentials, tried in order after credential_secret_id when the provider refuses a key.
+     */
+    fallback_credential_secret_ids: Array<SecretId>;
     /**
      * Extra HTTP headers sent with every request to this provider.
      */
@@ -533,7 +1084,13 @@ export type ModelProviderConfig = {
     secret_headers: {
         [key: string]: SecretId;
     };
+    /**
+     * When the provider config was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the provider config was last changed.
+     */
     updated_at: Timestamp;
 };
 
@@ -579,6 +1136,9 @@ export type DiscoveredProviderModel = {
      * Reasoning effort values the model accepts, when reported.
      */
     supported_reasoning_efforts?: Array<string>;
+    /**
+     * Provider-advertised list prices, present only when the provider publishes pricing in its model catalog (OpenRouter).
+     */
     pricing?: DiscoveredModelPricing;
 };
 
@@ -590,6 +1150,28 @@ export type DiscoveredModelPricing = {
     cache_read_input_usd_per_million?: string;
     cache_write_input_usd_per_million?: string;
     output_usd_per_million: string;
+};
+
+/**
+ * Your own prices in USD per million tokens, as exact decimal strings, named like genai-prices catalog entries. Missing cache prices use the input price.
+ */
+export type ModelPricing = {
+    /**
+     * USD per million input tokens.
+     */
+    input_mtok: string;
+    /**
+     * USD per million input tokens read from the prompt cache.
+     */
+    cache_read_mtok?: string;
+    /**
+     * USD per million input tokens written to the prompt cache.
+     */
+    cache_write_mtok?: string;
+    /**
+     * USD per million output tokens.
+     */
+    output_mtok: string;
 };
 
 export type ModelProviderConfigList = {
@@ -628,7 +1210,7 @@ export type CreateConfiguredModelRequest = {
      */
     supports_reasoning?: boolean;
     /**
-     * Default reasoning effort to send for models/API formats that support effort-style reasoning controls. Requires supports_reasoning=true. When supported_reasoning_efforts is present, this value must be listed there.
+     * Reasoning effort sent by default, such as low, medium, or high. Requires supports_reasoning; must be listed in supported_reasoning_efforts when that is set.
      */
     default_reasoning_effort?: string;
     /**
@@ -636,7 +1218,7 @@ export type CreateConfiguredModelRequest = {
      */
     supported_reasoning_efforts?: Array<string>;
     /**
-     * Input types this configured model accepts. Omnara recognizes text, image, and file; an empty list leaves capabilities unspecified.
+     * Input types this configured model accepts. Omnara recognizes text, image, file, and audio; an empty list leaves capabilities unspecified.
      */
     input_modalities?: Array<string>;
     /**
@@ -644,6 +1226,10 @@ export type CreateConfiguredModelRequest = {
      */
     output_modalities?: Array<string>;
     api_variant_options?: ModelApiVariantOptions;
+    /**
+     * Your own prices for this model. Calls on it are priced from these instead of the provider-reported cost or list prices. Missing cache prices use the input price.
+     */
+    pricing?: ModelPricing;
 };
 
 /**
@@ -680,7 +1266,7 @@ export type UpdateConfiguredModelRequest = {
      */
     supports_reasoning?: boolean;
     /**
-     * Default reasoning effort to send for models/API formats that support effort-style reasoning controls. Requires supports_reasoning=true. When supported_reasoning_efforts is present, this value must be listed there.
+     * Reasoning effort sent by default, such as low, medium, or high. Requires supports_reasoning; must be listed in supported_reasoning_efforts when that is set.
      */
     default_reasoning_effort?: string;
     /**
@@ -688,7 +1274,7 @@ export type UpdateConfiguredModelRequest = {
      */
     supported_reasoning_efforts?: Array<string>;
     /**
-     * Input types this configured model accepts. Omnara recognizes text, image, and file; an empty list leaves capabilities unspecified.
+     * Input types this configured model accepts. Omnara recognizes text, image, file, and audio; an empty list leaves capabilities unspecified.
      */
     input_modalities?: Array<string>;
     /**
@@ -696,6 +1282,10 @@ export type UpdateConfiguredModelRequest = {
      */
     output_modalities?: Array<string>;
     api_variant_options?: ModelApiVariantOptions;
+    /**
+     * Your own prices for this model. Omit to keep them, or set to null to remove them.
+     */
+    pricing?: ModelPricing | null;
 };
 
 export type ConfiguredModel = {
@@ -742,7 +1332,7 @@ export type ConfiguredModel = {
      */
     supported_reasoning_efforts: Array<string>;
     /**
-     * Input types this configured model accepts. Omnara recognizes text, image, and file; an empty list leaves capabilities unspecified.
+     * Input types this configured model accepts. Omnara recognizes text, image, file, and audio; an empty list leaves capabilities unspecified.
      */
     input_modalities: Array<string>;
     /**
@@ -750,6 +1340,10 @@ export type ConfiguredModel = {
      */
     output_modalities: Array<string>;
     api_variant_options: ModelApiVariantOptions;
+    /**
+     * Your own prices for this model, when set.
+     */
+    pricing?: ModelPricing;
     created_at: Timestamp;
     updated_at: Timestamp;
     revision_created_at: Timestamp;
@@ -764,6 +1358,9 @@ export type ConfiguredModelList = {
  * Grant a project access to a configured model. Optional fields can narrow the model's limits for this project; omitted fields inherit from the org-level configured model.
  */
 export type CreateProjectModelGrantRequest = {
+    /**
+     * Configured model the project can use.
+     */
     configured_model_id: ConfiguredModelId;
     /**
      * Optional project context budget for input and output tokens. Cannot exceed the configured model's budget. Triggers compaction when estimated input exceeds the remaining budget after output and safety reserves. The turn fails if compaction cannot make it fit.
@@ -774,7 +1371,7 @@ export type CreateProjectModelGrantRequest = {
      */
     max_output_tokens?: number;
     /**
-     * Optional project default per-request output-token cap.
+     * Default output allowance per request for this project; agents can raise it up to max_output_tokens. Omit to inherit the configured model's.
      */
     default_max_output_tokens?: number;
     default_cache_retention?: ModelCacheRetention;
@@ -787,11 +1384,11 @@ export type CreateProjectModelGrantRequest = {
      */
     supports_reasoning?: boolean;
     /**
-     * Optional project default reasoning effort.
+     * Reasoning effort this project uses by default, such as low or high. Omit to inherit the configured model's.
      */
     default_reasoning_effort?: string;
     /**
-     * Optional project subset of configured-model reasoning efforts. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort on the grant too.
+     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
@@ -817,9 +1414,12 @@ export type UpdateProjectModelGrantRequest = {
      */
     max_output_tokens?: number | null;
     /**
-     * Project default per-request output-token cap.
+     * Default output allowance per request for this project; agents can raise it up to max_output_tokens. Null inherits the configured model's.
      */
     default_max_output_tokens?: number | null;
+    /**
+     * Overrides the model's prompt caching for this project. Null inherits it.
+     */
     default_cache_retention?: ModelCacheRetention | null;
     /**
      * Project-level tool-use gate. Can disable tools, but cannot enable tools when the configured model does not support them.
@@ -830,19 +1430,19 @@ export type UpdateProjectModelGrantRequest = {
      */
     supports_reasoning?: boolean | null;
     /**
-     * Project default reasoning effort.
+     * Reasoning effort this project uses by default. Null inherits the configured model's.
      */
     default_reasoning_effort?: string | null;
     /**
-     * Project subset of configured-model reasoning efforts. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort on the grant too.
+     * Reasoning efforts this project may use, limited to the configured model's. If this excludes the inherited default_reasoning_effort, set default_reasoning_effort too.
      */
     supported_reasoning_efforts?: Array<string>;
     /**
-     * Project subset of configured-model input types.
+     * Input types this project may send, such as text, image, or file; limited to the configured model's.
      */
     input_modalities?: Array<string>;
     /**
-     * Project subset of configured-model output types.
+     * Output types this project may receive, limited to the configured model's.
      */
     output_modalities?: Array<string>;
 };
@@ -906,6 +1506,10 @@ export type ProjectModelGrantListItem = {
     grant: ProjectModelGrant;
     model: ConfiguredModelSummary;
     effective_reasoning: ProjectModelGrantEffectiveReasoning;
+    /**
+     * Whether the effective model after project overrides is valid and supports tool calls.
+     */
+    supports_tools: boolean;
 };
 
 /**
@@ -1110,10 +1714,25 @@ export type SkillGrantCreateRequest = {
 };
 
 export type SkillGrant = {
+    /**
+     * Identifies this grant; use it to revoke the project's access.
+     */
     id: SkillGrantId;
+    /**
+     * Organization the grant and its skill belong to.
+     */
     org_id: OrganizationId;
+    /**
+     * Skill shared by this grant.
+     */
     skill_id: SkillId;
+    /**
+     * Project that can attach the skill through this grant.
+     */
     target_project_id: ProjectId;
+    /**
+     * When the skill was granted to the project.
+     */
     created_at: Timestamp;
 };
 
@@ -1199,7 +1818,7 @@ export type McpoAuthStartRequest = {
 };
 
 /**
- * User-supplied metadata for the stored secret. A restriction of Metadata that leaves room for one reserved pair - Omnara sets mcp_url on the secret to the flow's MCP endpoint URL, so the key is reserved and at most 15 user pairs are accepted.
+ * User-supplied metadata for the stored secret. A restriction of Metadata that leaves room for one reserved pair - Omnara sets mcp_url on the secret to the flow's MCP endpoint URL when the metadata has room for it, so the key is reserved and at most 15 user pairs are accepted.
  */
 export type McpoAuthStartMetadata = {
     [key: string]: string;
@@ -1348,23 +1967,148 @@ export type ResolveAgentConfigToolsRequest = {
     source_format: 'yaml' | 'json';
 };
 
+export type EditAgentConfigsRequest = {
+    targets: Array<AgentConfigEditTarget>;
+    /**
+     * Applied in order.
+     */
+    edits: Array<AgentConfigEdit>;
+    /**
+     * continue keeps going after a failed target; ignore also saves a target's matching edits when others miss; stop skips the targets after the first failure.
+     */
+    on_failed_edit?: 'continue' | 'ignore' | 'stop';
+};
+
+export type AgentConfigEditTarget = ({
+    type: 'profile';
+} & AgentConfigEditProfileTarget) | ({
+    type: 'agent';
+} & AgentConfigEditAgentTarget);
+
+/**
+ * At least one of apply_to_profile and apply_to_instances must be true.
+ */
+export type AgentConfigEditProfileTarget = {
+    type: 'profile';
+    agent_profile_id: AgentProfileId;
+    /**
+     * Edit the profile's own config, which new agents launch with.
+     */
+    apply_to_profile?: boolean;
+    /**
+     * Edit the active top-level agents launched from the profile.
+     */
+    apply_to_instances?: boolean;
+};
+
+export type AgentConfigEditAgentTarget = {
+    type: 'agent';
+    agent_id: AgentId;
+};
+
+/**
+ * JSON Pointer into the config source, such as /instruction or /tools/web_search. Missing or null top-level sections count as empty.
+ */
+export type AgentConfigEditPath = string;
+
+/**
+ * Any JSON value, including null.
+ */
+export type AgentConfigEditValue = unknown | null;
+
+export type AgentConfigEdit = ({
+    type: 'set';
+} & SetAgentConfigEdit) | ({
+    type: 'remove';
+} & RemoveAgentConfigEdit) | ({
+    type: 'add_item';
+} & AddItemAgentConfigEdit) | ({
+    type: 'remove_item';
+} & RemoveItemAgentConfigEdit) | ({
+    type: 'replace_text';
+} & ReplaceTextAgentConfigEdit);
+
+export type SetAgentConfigEdit = {
+    type: 'set';
+    path: AgentConfigEditPath;
+    value: AgentConfigEditValue;
+};
+
+export type RemoveAgentConfigEdit = {
+    type: 'remove';
+    path: AgentConfigEditPath;
+};
+
+/**
+ * Appends value to the list at path unless an equal item is already there.
+ */
+export type AddItemAgentConfigEdit = {
+    type: 'add_item';
+    path: AgentConfigEditPath;
+    value: AgentConfigEditValue;
+};
+
+/**
+ * Removes every item equal to value from the list at path.
+ */
+export type RemoveItemAgentConfigEdit = {
+    type: 'remove_item';
+    path: AgentConfigEditPath;
+    value: AgentConfigEditValue;
+};
+
+/**
+ * Replaces every occurrence of find in the text at path.
+ */
+export type ReplaceTextAgentConfigEdit = {
+    type: 'replace_text';
+    path: AgentConfigEditPath;
+    find: string;
+    replace: string;
+};
+
+export type EditAgentConfigsResponse = {
+    data: Array<AgentConfigEditResult>;
+};
+
+export type AgentConfigEditResult = {
+    target: AgentConfigEditTarget;
+    /**
+     * unchanged also covers targets where no edit matched; skipped means stop skipped the target.
+     */
+    status: 'updated' | 'unchanged' | 'failed' | 'skipped';
+    previous_config_id?: AgentConfigId;
+    current_config_id?: AgentConfigId;
+    current_generation?: number;
+    /**
+     * One entry per request edit, in order. unchanged means the edit was already satisfied; not_applied means it would have changed a target that wasn't saved. Omitted for replayed results, for server errors (the target may have been saved, so retry with the same Idempotency-Key), and for targets that failed or were skipped before all edits ran.
+     */
+    edits?: Array<'applied' | 'unchanged' | 'text_not_found' | 'path_not_found' | 'not_applied'>;
+    code?: ErrorCode;
+    error?: string;
+};
+
 export type ResolvedAgentConfigTools = {
     tools: Array<ResolvedAgentConfigTool>;
 };
 
 export type ResolvedAgentConfigTool = {
+    type?: ToolCallType;
     name: string;
     enabled: boolean;
     permission: ToolPermissionSelection;
 };
 
 /**
- * An agent config to compile. YAML sources are stored verbatim, so comments and formatting survive; JSON sources, as text or as an object, are stored canonicalized, so the same JSON definition always maps to the same config.
+ * An agent config to compile. The source, YAML or JSON, as text or as a JSON object, is stored exactly as sent, so comments and formatting survive. Configs whose sources compile to the same definition share it, however their sources are formatted.
  */
 export type CreateAgentConfigRequest = {
+    /**
+     * Config to compile: YAML or JSON text, or a JSON object when source_format is json.
+     */
     source: AgentConfigSourceInput;
     /**
-     * Format of source: yaml or json.
+     * Encoding of source.
      */
     source_format: 'yaml' | 'json';
 };
@@ -1378,49 +2122,97 @@ export type AgentConfigSourceInput = string | AgentConfigDefinition;
  * Replaces a live agent's config. expected_current_config_id makes the change conditional on the agent still running that config, so concurrent editors get a conflict instead of silently overwriting each other.
  */
 export type UpdateAgentConfigRequest = {
+    /**
+     * Config to compile: YAML or JSON text, or a JSON object when source_format is json.
+     */
     source: AgentConfigSourceInput;
     /**
-     * Format of source: yaml or json.
+     * Encoding of source.
      */
     source_format: 'yaml' | 'json';
     expected_current_config_id?: AgentConfigId;
 };
 
 export type ToolPermissionSelection = {
+    /**
+     * Permission mode applied by default.
+     */
     mode: string;
+    /**
+     * Parameters for the default mode.
+     */
     parameters: {
         [key: string]: unknown;
     };
 };
 
 export type ToolPermissionMode = {
+    /**
+     * Mode name to set as permission.mode in an agent config.
+     */
     name: string;
+    /**
+     * Display label for the mode.
+     */
     label: string;
+    /**
+     * What the mode does when a tool is called.
+     */
     description: string;
+    /**
+     * JSON Schema for the mode's permission.parameters.
+     */
     parameters_schema: {
         [key: string]: unknown;
     };
 };
 
 export type ToolPermissionProfile = {
+    /**
+     * Permission these tools get when a config does not set one.
+     */
     default_permission: ToolPermissionSelection;
+    /**
+     * Permission modes a config can set for these tools.
+     */
     permission_modes: Array<ToolPermissionMode>;
 };
 
 export type ToolCatalogEntry = {
+    /**
+     * Name to list under tools in an agent config to enable this tool.
+     */
     name: string;
+    /**
+     * What the tool does.
+     */
     description: string;
     /**
      * Whether this tool supports implicit inclusion based on config resources or integration context, even when explicitly configured.
      */
     implicit?: boolean;
+    /**
+     * Permission the tool gets when a config does not set one.
+     */
     default_permission: ToolPermissionSelection;
+    /**
+     * Permission modes a config can set for this tool.
+     */
     permission_modes: Array<ToolPermissionMode>;
 };
 
 export type ToolCatalog = {
+    /**
+     * Built-in tools available in this deployment.
+     */
     built_in_tools: Array<ToolCatalogEntry>;
+    /**
+     * Default permission and allowed modes for custom tools.
+     */
     custom_tool_permissions: ToolPermissionProfile;
+    /**
+     * Default permission and allowed modes for MCP tools.
+     */
     mcp_tool_permissions: ToolPermissionProfile;
 };
 
@@ -1481,7 +2273,7 @@ export type ListMcpServersResponse = {
 
 export type McpServerToolsRequest = {
     /**
-     * Streamable HTTP MCP endpoint. Must use HTTPS, except that HTTP is allowed for loopback hosts during local development.
+     * Streamable HTTP MCP endpoint.
      */
     url: string;
     auth: McpServerAuth;
@@ -1646,6 +2438,7 @@ export type AgentConfigModel = {
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export type CompiledAgentConfig = {
+    agents?: AgentConfigDefinitionAgents;
     version?: string;
     instruction: string;
     model: CompiledAgentModel;
@@ -1656,11 +2449,11 @@ export type CompiledAgentConfig = {
     mcp?: {
         [key: string]: CompiledMcpServer;
     };
-    event_webhook?: CompiledEventWebhook;
     interaction_handlers?: {
         [key: string]: CompiledIntegrationCapability;
     };
     git_credentials?: CompiledGitCredentials;
+    code_mode?: CompiledCodeMode;
     skills?: Array<CompiledSkill>;
     memory_stores?: Array<CompiledMemoryStore>;
     subagents?: {
@@ -1668,12 +2461,6 @@ export type CompiledAgentConfig = {
     };
     max_subagents?: number;
     max_depth?: number;
-};
-
-export type CompiledEventWebhook = {
-    url: string;
-    events: Array<'agent_input' | 'model_output' | 'tool_result' | 'context_checkpoint' | 'tool_call_update'>;
-    signing_secret_id?: SecretId;
 };
 
 export type CompiledAgentModel = {
@@ -1715,10 +2502,15 @@ export type CompiledTool = {
     type?: 'built_in' | 'custom';
     permission: ToolPermissionSelection;
     deferred?: boolean;
+    /**
+     * The tool's own code mode setting. Absent follows the agent default.
+     */
+    code_mode?: boolean;
     description?: string;
     input_schema?: {
         [key: string]: unknown;
     };
+    timeout_seconds?: number;
 };
 
 export type CompiledIntegrationCapability = {
@@ -1735,12 +2527,27 @@ export type CompiledGitCredentials = {
     read_only?: boolean;
 };
 
+/**
+ * Present when commands started by run_command can call the agent's tools.
+ */
+export type CompiledCodeMode = {
+    enabled: boolean;
+    /**
+     * Present and false when commands can call only the tools that set code_mode to true.
+     */
+    default_allowed?: boolean;
+};
+
 export type CompiledMcpServer = {
     url: string;
     auth?: CompiledMcpAuth;
     default_enabled: boolean;
     permission: ToolPermissionSelection;
     deferred?: boolean;
+    /**
+     * The server's code mode setting. Absent follows the agent default.
+     */
+    code_mode?: boolean;
     tools?: {
         [key: string]: CompiledMcpTool;
     };
@@ -1775,6 +2582,7 @@ export type CompiledMcpTool = {
     enabled?: boolean;
     permission?: ToolPermissionSelection;
     deferred?: boolean;
+    code_mode?: boolean;
 };
 
 export type CompiledSkill = {
@@ -1836,7 +2644,7 @@ export type AgentConfig = {
     org_id: OrganizationId;
     project_id: ProjectId;
     /**
-     * Saved source text. YAML sources keep their original text; JSON sources are stored canonicalized.
+     * Saved source text, exactly as sent.
      */
     source?: string;
     source_format?: 'yaml' | 'json';
@@ -1854,6 +2662,10 @@ export type AgentConfigGeneratedSource = {
 export type CreateAgentProfileRequest = {
     name: ResourceName;
     config: AgentConfigId;
+    /**
+     * Budgets for the new profile, created atomically with it, one per interval. Requires organization management permission. Replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
 };
 
 export type UpdateAgentProfileRequest = {
@@ -1913,18 +2725,39 @@ export type ListAgentProfilesResponse = {
 };
 
 export type AgentCronTriggerTarget = {
+    /**
+     * agent: send each message to an existing agent.
+     */
     type: 'agent';
+    /**
+     * Agent that receives each message.
+     */
     agent_id: AgentId;
+    /**
+     * How each message is delivered: queued (default) or steering.
+     */
     delivery_mode?: CronTriggerDeliveryMode;
 };
 
 export type AgentProfileCronTriggerTarget = {
+    /**
+     * profile: launch a new agent on each run.
+     */
     type: 'profile';
+    /**
+     * Profile to launch a new agent from on each run.
+     */
     agent_profile_id: AgentProfileId;
 };
 
 export type IntegrationCronTriggerTarget = {
+    /**
+     * integration: hand each run to an integration.
+     */
     type: 'integration';
+    /**
+     * Integration that handles each run.
+     */
     integration_id: IntegrationId;
     /**
      * Settings validated by the target integration's published schedule input schema. Each accepted occurrence retains its own copy. Integration resource references are resolved when the integration handles the occurrence.
@@ -1975,6 +2808,17 @@ export type CronTriggerFailureReport = {
      */
     will_retry: boolean;
     failed_at: Timestamp;
+    /**
+     * Stable error code for programmatic handling; absent when none.
+     */
+    code?: string;
+};
+
+export type RunCronTriggerResponse = {
+    /**
+     * Agent that received the run, or null for integration targets.
+     */
+    agent_id: AgentId | null;
 };
 
 export type CreateCronTriggerRequest = {
@@ -2030,7 +2874,7 @@ export type CronTrigger = {
     message_template?: CronMessageTemplate;
     enabled: boolean;
     /**
-     * When the trigger last fired, or null if it has never fired. For integration targets this means durable inbox handoff.
+     * When the schedule last fired the trigger, or null if it never has. For integration targets this means durable inbox handoff.
      */
     last_fired_at: Timestamp | null;
     /**
@@ -2042,7 +2886,7 @@ export type CronTrigger = {
      */
     failure_report: CronTriggerFailureReport | null;
     /**
-     * Status of the latest accepted scheduled integration launch, scoped to this project and integration. Null for ordinary cron, before any launch is accepted, or when retained details have expired. Never falls back to an older launch. Schedule firing failures remain separate in failure_report. Deleting or disabling a schedule does not cancel launch work already accepted by the integration.
+     * Status of the latest accepted integration launch, scheduled or run manually, scoped to this project and integration. Null for ordinary cron, before any launch is accepted, or when retained details have expired. Never falls back to an older launch. Schedule firing failures remain separate in failure_report. Deleting or disabling a schedule does not cancel launch work already accepted by the integration.
      */
     last_run: CronTriggerLastRun | null;
     created_at: Timestamp;
@@ -2064,6 +2908,9 @@ export type CreateAgentRequest = ({
 } | {
     config_source: CreateAgentConfigRequest;
 }) & {
+    /**
+     * Agent profile to launch. Runs its current config unless config or config_source is set.
+     */
     profile?: AgentProfileId;
     config?: AgentConfigId;
     config_source?: CreateAgentConfigRequest;
@@ -2086,6 +2933,10 @@ export type CreateAgentRequest = ({
      */
     subscriptions?: Array<IntegrationSubscriptionAttachment>;
     /**
+     * Budgets for the new agent, created atomically with launch, one per interval. Requires organization management permission. Launch replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
+    /**
      * Additional integration interaction handlers, keyed by immutable integration name with empty object values. Slack and Discord handlers require an assigned conversation and accept empty runtime args. Adding a handler does not assign a conversation. Existing entries win unchanged. Requires project management permission.
      */
     interaction_handlers?: {
@@ -2098,6 +2949,9 @@ export type CreateAgentRequest = ({
  * Initial queued text input, committed atomically with the agent and any derived config. Mutually exclusive with message. Initial inline media is not supported; upload it through the agent input endpoint after launch.
  */
 export type AgentLaunchInitialInput = {
+    /**
+     * Text blocks that make up the agent's first message.
+     */
     content_blocks: Array<TextContentBlock>;
     /**
      * Optional external actor for API key authentication. User-authenticated requests must omit this field. Without it, the authenticated user or API key is the actor.
@@ -2139,15 +2993,44 @@ export type Agent = {
     archived_at?: Timestamp;
 };
 
+/**
+ * running while the agent has work in progress, which includes a custom tool call awaiting its result; waiting_on_interaction while it has an open question or permission request; idle otherwise; and archived once the agent is archived. Running processes and working subagents do not change it; see running_processes and working_subagents.
+ */
+export type AgentActivityState = 'running' | 'idle' | 'waiting_on_interaction' | 'archived';
+
 export type AgentActivity = {
-    /**
-     * running while the agent has work in progress, which includes a custom tool call awaiting its result; waiting_on_interaction while it has an open question or permission request; idle otherwise; and archived once the agent is archived.
-     */
-    state: 'running' | 'idle' | 'waiting_on_interaction' | 'archived';
+    state: AgentActivityState;
     /**
      * When the agent's latest event was recorded, or its creation time before any event.
      */
     last_activity_at: Timestamp;
+    open_interactions: AgentOpenInteractions;
+    running_processes: AgentRunningProcesses;
+    working_subagents: AgentWorkingSubagents;
+};
+
+/**
+ * The agent's open questions and permission requests.
+ */
+export type AgentOpenInteractions = {
+    question_count: number;
+    permission_request_count: number;
+};
+
+/**
+ * Commands the agent left running that will send it a message when they end. process_ids lists the first 20, oldest first.
+ */
+export type AgentRunningProcesses = {
+    count: number;
+    process_ids: Array<ProcessId>;
+};
+
+/**
+ * Active subagents that are still working, including through their own subagents or processes. agent_ids lists the first 20, oldest first.
+ */
+export type AgentWorkingSubagents = {
+    count: number;
+    agent_ids: Array<AgentId>;
 };
 
 export type AgentModel = {
@@ -2178,6 +3061,10 @@ export type CurrentAgentResponse = {
 
 export type GetAgentResponse = {
     agent: Agent;
+    /**
+     * True for an Omnara assistant. Omnara maintains the instruction and explicit tools. Project managers can edit the rest of the configuration, which upgrades preserve.
+     */
+    managed: boolean;
     /**
      * Machines currently attached to the agent, in binding creation order.
      */
@@ -2223,27 +3110,48 @@ export type ModelStopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal'
 export type ModelOutputStopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'content_filter' | 'error';
 
 /**
- * Arbitrary key-value metadata. Maximum 16 pairs, keys up to 64 characters, values must be strings of up to 512 characters. Keys beginning with `omnara_` are reserved for Omnara and may affect product behavior; use them only when intentionally invoking Omnara-defined behavior.
+ * Arbitrary key-value labels. Keys beginning with `omnara_` are reserved for Omnara and may affect product behavior; use them only when intentionally invoking Omnara-defined behavior.
  */
 export type ContentBlockMetadata = Metadata;
 
 export type TextContentBlock = {
+    /**
+     * text: a plain-text block.
+     */
     type: 'text';
+    /**
+     * Block text: the message in agent inputs, or text from the model or a tool in events.
+     */
     text: string;
+    /**
+     * Key-value metadata. omnara_ keys are reserved.
+     */
     metadata?: ContentBlockMetadata;
 };
 
 /**
- * Files that pass validation are stored as artifacts. Model input always includes the artifact ID, whether or not the file contents can be sent directly. Text media must contain valid UTF-8 and is sent as text. Images and PDFs are sent directly when supported by the configured provider and model; unsupported combinations are rejected. Other binary documents are sent directly only to OpenAI Responses models with file input support. Chat Completions and Anthropic Messages receive the artifact ID and the filename, if provided, instead of the contents of those documents.
+ * Files that pass validation are stored as artifacts. Model input always includes the artifact ID, whether or not the file contents can be sent directly. Text media must contain valid UTF-8 and is sent as text. Images and PDFs are sent directly when supported by the configured provider and model; unsupported combinations are rejected. Other binary documents are sent directly only to OpenAI Responses models with file input support. Chat Completions and Anthropic Messages receive the artifact ID and the filename, if provided, instead of the contents of those documents. Audio (WAV, MP3, M4A, FLAC) is sent directly only to Chat Completions models whose input modalities explicitly include audio, and M4A and FLAC only through OpenRouter; otherwise the model receives the artifact ID and the filename.
  */
 export type InlineMediaContentBlock = {
+    /**
+     * media: a base64-encoded file in data.
+     */
     type: 'media';
-    media_type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'application/pdf' | 'text/plain' | 'text/markdown' | 'text/csv' | 'text/tab-separated-values' | 'text/x-iif' | 'application/msword' | 'application/rtf' | 'application/vnd.oasis.opendocument.text' | 'application/vnd.apple.pages' | 'application/vnd.apple.keynote' | 'application/vnd.apple.iwork' | 'application/vnd.ms-powerpoint' | 'application/vnd.ms-excel' | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' | 'application/vnd.openxmlformats-officedocument.presentationml.presentation' | 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    /**
+     * MIME type of the file in data.
+     */
+    media_type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'audio/wav' | 'audio/mpeg' | 'audio/mp4' | 'audio/flac' | 'application/pdf' | 'text/plain' | 'text/markdown' | 'text/csv' | 'text/tab-separated-values' | 'text/x-iif' | 'application/msword' | 'application/rtf' | 'application/vnd.oasis.opendocument.text' | 'application/vnd.apple.pages' | 'application/vnd.apple.keynote' | 'application/vnd.apple.iwork' | 'application/vnd.ms-powerpoint' | 'application/vnd.ms-excel' | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' | 'application/vnd.openxmlformats-officedocument.presentationml.presentation' | 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    /**
+     * Filename saved with the stored file and shown to models that can't read the file directly.
+     */
     filename?: string;
     /**
      * Base64-encoded file bytes. For text media types, the decoded bytes must be valid UTF-8.
      */
     data: string;
+    /**
+     * Key-value metadata. omnara_ keys are reserved.
+     */
     metadata?: ContentBlockMetadata;
 };
 
@@ -2331,10 +3239,15 @@ export type AgentInputDeliveryMode = 'queued' | 'steering' | 'immediate';
 
 export type CreateAgentInputDeliveryMode = 'queued' | 'steering';
 
+/**
+ * scheduled while a content input waits for its scheduled_for time, received once it is waiting for the agent, resolved when the agent has processed it, or canceled.
+ */
+export type AgentInputState = 'scheduled' | 'received' | 'resolved' | 'canceled';
+
 export type AgentInput = {
     id: AgentInputId;
     agent_id: AgentId;
-    state: string;
+    state: AgentInputState;
     delivery_mode: AgentInputDeliveryMode;
     input_kind: AgentInputKind;
     /**
@@ -2347,6 +3260,10 @@ export type AgentInput = {
     input_idempotency_key?: string;
     content_blocks?: Array<AgentInputContentBlock>;
     queued_at: Timestamp;
+    /**
+     * Time this input was scheduled to join the agent's backlog. Present only for content inputs created with scheduled_for; it stays set after the input is released.
+     */
+    scheduled_for?: Timestamp;
 };
 
 export type AgentMachineBindingState = 'attached' | 'released';
@@ -2382,12 +3299,33 @@ export type AgentMachineBinding = {
  * The machine's most recent daemon-reported failure. A single slot, overwritten by newer reports. Runtime crash reports remain as historical diagnostics; recovery may clear other failure stages.
  */
 export type MachineFailureReport = {
+    /**
+     * Setup or daemon step that failed.
+     */
     stage: 'startup_script' | 'daemon_install' | 'daemon_update' | 'daemon_runtime' | 'daemon_uninstall' | 'daemon_uninstalled';
+    /**
+     * Exit status of the failed startup script or daemon install; omitted for other stages.
+     */
     exit_status?: number;
+    /**
+     * End of the failed step's output, for diagnosis.
+     */
     output_tail: string;
+    /**
+     * True when earlier output was dropped or output capture failed.
+     */
     output_truncated: boolean;
+    /**
+     * Daemon version that was running when a daemon update failed.
+     */
     daemon_version?: string;
+    /**
+     * Version the daemon was trying to update to when the update failed.
+     */
     target_version?: string;
+    /**
+     * When the failure was reported.
+     */
     reported_at: Timestamp;
 };
 
@@ -2417,7 +3355,7 @@ export type ToolInput = {
 };
 
 /**
- * Arbitrary key-value metadata. Maximum 16 pairs, keys up to 64 characters, values must be strings of up to 512 characters.
+ * Arbitrary key-value labels stored with the resource.
  */
 export type Metadata = {
     [key: string]: string;
@@ -2435,9 +3373,16 @@ export type CreateAgentInputRequest = {
      * At most 20 inline media blocks per submission, each holding up to 10 MiB of decoded media and up to 24 MiB decoded across the submission. Non-media blocks may hold up to 1 MiB combined. The whole request body is capped at 48 MiB.
      */
     content_blocks: Array<CreateAgentInputContentBlock>;
+    /**
+     * queued (default) waits until the agent is free; steering reaches it at its next model call.
+     */
     delivery_mode?: CreateAgentInputDeliveryMode;
     /**
-     * Only valid when delivery_mode is steering. When true, atomically cancels open interactions associated with the current turn's unfinished tool calls before creating the steering input. Their parent tool calls complete as canceled; the turn, runtime, and unrelated tool calls are preserved.
+     * Future time at which the message joins the agent's backlog. Until then the input has state scheduled and can be canceled. An agent holds at most 25 scheduled inputs. Delivery follows within about a minute of this time, using delivery_mode. Must be in the future and at most 90 days away.
+     */
+    scheduled_for?: Timestamp;
+    /**
+     * Only valid when delivery_mode is steering and scheduled_for is omitted. When true, atomically cancels open interactions associated with the current turn's unfinished tool calls before creating the steering input. Their parent tool calls complete as canceled; the turn, runtime, and unrelated tool calls are preserved.
      */
     cancel_open_interactions?: boolean;
     /**
@@ -2466,13 +3411,18 @@ export type ToolCallState = 'awaiting_authorization' | 'awaiting_permission' | '
 export type ToolCallOutcome = 'succeeded' | 'failed' | 'denied' | 'canceled';
 
 /**
- * A model-emitted tool call together with its current lifecycle state.
+ * A tool call together with its current lifecycle state. Calls the model emits have caller model; calls a run_command process makes with `omnarad call` have caller program, a parent_tool_call_id naming that run_command call, and never enter the model's context.
  */
 export type ToolCall = {
     id: ToolCallId;
     agent_id: AgentId;
     turn_id: AgentTurnId;
     provider_call_id: string;
+    caller: ToolCallCaller;
+    /**
+     * The run_command call whose process made this call. Present only when caller is program.
+     */
+    parent_tool_call_id?: ToolCallId;
     name: string;
     input: ToolInput;
     type: ToolCallType;
@@ -2480,23 +3430,62 @@ export type ToolCall = {
     outcome?: ToolCallOutcome;
     completed_at?: Timestamp;
     created_at: Timestamp;
+    /**
+     * Seconds a custom call waits for its result once it is ready, as its tool was configured when the call was made. Absent when the call waits indefinitely.
+     */
+    timeout_seconds?: number;
+    /**
+     * Milliseconds left before a ready call with a timeout stops waiting, measured by the server when it produced this response. Absent for a call that waits indefinitely or is not ready.
+     */
+    expires_in_ms?: number;
 };
 
 /**
  * A notification that a tool call entered a lifecycle state. On the event stream, this is ephemeral and sent for the streamed agent and every subagent beneath it, so questions, permission requests, and custom tool calls anywhere in the tree surface here; query the list endpoints with `include_subagents` for the current rows.
  */
 export type ToolCallUpdate = {
+    org_id: OrganizationId;
+    project_id: ProjectId;
     tool_call_id: ToolCallId;
     /**
      * The agent that made the call. Differs from the streamed agent when the call belongs to a subagent.
      */
-    agent_id?: AgentId;
+    agent_id: AgentId;
+    /**
+     * The emitting agent's own profile, or null when it has none. This is not the parent agent's or webhook subscription's profile.
+     */
+    agent_profile_id: AgentProfileId | null;
+    /**
+     * The emitting agent's immediate parent, or null for a top-level agent.
+     */
+    parent_agent_id: AgentId | null;
+    /**
+     * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
+     */
+    root_agent_id: AgentId;
+    /**
+     * The run_command call whose process made this call with `omnarad call`. Present on event stream frames for program calls.
+     */
+    parent_tool_call_id?: ToolCallId;
     state: ToolCallState;
+    /**
+     * The tool name. Present when a custom tool call becomes ready.
+     */
+    name?: string;
+    /**
+     * The tool arguments. Present with name when the JSON-encoded input is at most 64 KiB; for larger inputs, fetch the tool call.
+     */
+    input?: ToolInput;
     /**
      * Only present when this transition opens, resolves, or cancels an interaction.
      */
     interaction_update?: AgentInteractionUpdate;
 };
+
+/**
+ * Who made the call. model is the agent's model; program is a run_command process using `omnarad call`.
+ */
+export type ToolCallCaller = 'model' | 'program';
 
 export type AgentInteractionUpdate = {
     id: AgentInteractionId;
@@ -2521,7 +3510,10 @@ export type SubmitToolCallResultRequest = {
 };
 
 export type ToolResult = {
-    event_id: AgentEventId;
+    /**
+     * The agent event that records the result. Absent for a call with caller program: its result goes to the command that made it and never becomes an agent event.
+     */
+    event_id?: AgentEventId;
     agent_id: AgentId;
     tool_call_id: ToolCallId;
     outcome: ToolCallOutcome;
@@ -2539,6 +3531,18 @@ export type AgentInputEvent = {
     org_id: OrganizationId;
     project_id: ProjectId;
     agent_id: AgentId;
+    /**
+     * The emitting agent's own profile, or null when it has none. This is not the parent agent's or webhook subscription's profile.
+     */
+    agent_profile_id: AgentProfileId | null;
+    /**
+     * The emitting agent's immediate parent, or null for a top-level agent.
+     */
+    parent_agent_id: AgentId | null;
+    /**
+     * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
+     */
+    root_agent_id: AgentId;
     turn_id: AgentTurnId;
     turn_sequence: AgentSequence;
     is_opening_event: boolean;
@@ -2575,6 +3579,18 @@ export type ModelOutputEvent = {
     org_id: OrganizationId;
     project_id: ProjectId;
     agent_id: AgentId;
+    /**
+     * The emitting agent's own profile, or null when it has none. This is not the parent agent's or webhook subscription's profile.
+     */
+    agent_profile_id: AgentProfileId | null;
+    /**
+     * The emitting agent's immediate parent, or null for a top-level agent.
+     */
+    parent_agent_id: AgentId | null;
+    /**
+     * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
+     */
+    root_agent_id: AgentId;
     turn_id: AgentTurnId;
     turn_sequence: AgentSequence;
     is_opening_event: false;
@@ -2598,6 +3614,18 @@ export type ToolResultEvent = {
     org_id: OrganizationId;
     project_id: ProjectId;
     agent_id: AgentId;
+    /**
+     * The emitting agent's own profile, or null when it has none. This is not the parent agent's or webhook subscription's profile.
+     */
+    agent_profile_id: AgentProfileId | null;
+    /**
+     * The emitting agent's immediate parent, or null for a top-level agent.
+     */
+    parent_agent_id: AgentId | null;
+    /**
+     * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
+     */
+    root_agent_id: AgentId;
     turn_id: AgentTurnId;
     turn_sequence: AgentSequence;
     is_opening_event: false;
@@ -2614,6 +3642,18 @@ export type ContextCheckpointEvent = {
     org_id: OrganizationId;
     project_id: ProjectId;
     agent_id: AgentId;
+    /**
+     * The emitting agent's own profile, or null when it has none. This is not the parent agent's or webhook subscription's profile.
+     */
+    agent_profile_id: AgentProfileId | null;
+    /**
+     * The emitting agent's immediate parent, or null for a top-level agent.
+     */
+    parent_agent_id: AgentId | null;
+    /**
+     * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
+     */
+    root_agent_id: AgentId;
     turn_id: AgentTurnId;
     turn_sequence: AgentSequence;
     is_opening_event: false;
@@ -2626,7 +3666,7 @@ export type ContextCheckpointEvent = {
 };
 
 /**
- * JSON body posted to an agent configuration's event webhook. Each event name determines its data schema.
+ * JSON body posted to an event webhook. Each event name determines its data schema.
  */
 export type EventWebhookPayload = ({
     event: 'agent_input';
@@ -2730,7 +3770,7 @@ export type ModelOutputBlockStopDelta = {
 };
 
 /**
- * Token counts the provider reported for one model call. Cache and reasoning counts are omitted when the provider reported none.
+ * Token counts for one model call, from the provider's reported usage. An unknown count is omitted; a known zero is included.
  */
 export type ModelUsage = {
     input_tokens_total?: number;
@@ -2916,9 +3956,12 @@ export type InteractionForm = {
 };
 
 export type InteractionAnswer = {
+    /**
+     * Zero-based indices of the chosen options. Pick one unless the question allows multiple.
+     */
     option_indices: Array<number>;
     /**
-     * Optional companion text when the selected option allows it.
+     * Free text sent with an option whose allows_text is true.
      */
     text?: string;
 };
@@ -2935,6 +3978,9 @@ export type AgentInteractionKind = 'permission' | 'question';
 export type AgentInteractionState = 'open' | 'resolved' | 'canceled';
 
 export type ResolveAgentInteractionRequest = {
+    /**
+     * One answer per question, in order.
+     */
     answers: Array<InteractionAnswer>;
     /**
      * External actor to attribute to the generated interaction_response agent input, upserted by (provider_tenant_id, provider_user_id) atomically with the resolution; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor. When a non-user request omits it, the generated input has no actor attribution.
@@ -2973,9 +4019,12 @@ export type AgentInteraction = {
      * The tool whose invocation a permission interaction guards. Present only when interaction_kind is permission.
      */
     tool_name?: string;
+    /**
+     * Name of the owning agent. Included by both interaction list endpoints.
+     */
     agent_name?: AgentName;
     /**
-     * Present when the interaction belongs to a subagent of the listed agent.
+     * Key of the owning agent when it is a subagent. Included by both interaction list endpoints.
      */
     subagent_key?: string;
     interaction_kind: AgentInteractionKind;
@@ -2988,9 +4037,13 @@ export type AgentInteraction = {
     destination?: AgentInteractionDestination;
     presentation_receipt?: InteractionPresentationReceipt;
     /**
-     * The agent input that resolved the interaction — the submitted response, the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions without an attributed input. The input's actor_id attributes the resolution.
+     * The agent input that canceled the interaction — the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions that were answered directly. Present only when the interaction was canceled or superseded.
      */
     resolved_by_input_id?: AgentInputId;
+    /**
+     * The actor who resolved the interaction. Present on resolved interactions; absent on open or canceled interactions.
+     */
+    resolved_by_actor_id?: ActorId;
     created_at: Timestamp;
     resolved_at?: Timestamp;
 };
@@ -3026,9 +4079,21 @@ export type Actor = {
  * Identity and attributes of an external actor. Actors are upserted by (provider_tenant_id, provider_user_id) with the external provider. Omitted attributes keep their stored values; provided attributes are overwritten, including empty values. omnara actors are implicit and hosted integrations own their own actor identities.
  */
 export type ExternalActorParams = {
+    /**
+     * Your tenant or namespace for the user. With provider_user_id, identifies the actor.
+     */
     provider_tenant_id?: string;
+    /**
+     * The user's ID in your system. With provider_tenant_id, identifies the actor.
+     */
     provider_user_id: string;
+    /**
+     * Display name for the actor.
+     */
     display_name?: string;
+    /**
+     * Key-value attributes for the actor. Replaces stored metadata when sent.
+     */
     metadata?: Metadata;
 };
 
@@ -3043,15 +4108,27 @@ export type ListAgentInteractionsResponse = {
 };
 
 export type OrgSecretOwnerInput = {
+    /**
+     * org: owned by the organization. Projects need a grant to use it.
+     */
     kind: 'org';
 };
 
 export type ProjectSecretOwnerInput = {
+    /**
+     * project: owned by one project.
+     */
     kind: 'project';
+    /**
+     * Owning project.
+     */
     project_id: ProjectId;
 };
 
 export type UserSecretOwnerInput = {
+    /**
+     * user: owned by the calling user, for personal credentials. Projects need a grant to use it.
+     */
     kind: 'user';
 };
 
@@ -3067,16 +4144,31 @@ export type SecretOwnerInput = ({
 } & UserSecretOwnerInput);
 
 export type OrgSecretOwner = {
+    /**
+     * org: the organization owns the secret.
+     */
     kind: 'org';
 };
 
 export type ProjectSecretOwner = {
+    /**
+     * project: a single project owns the secret.
+     */
     kind: 'project';
+    /**
+     * Project that owns the secret.
+     */
     project_id: ProjectId;
 };
 
 export type UserSecretOwner = {
+    /**
+     * user: a user owns the secret.
+     */
     kind: 'user';
+    /**
+     * User who owns the secret.
+     */
     user_id: UserId;
 };
 
@@ -3089,51 +4181,117 @@ export type SecretOwner = ({
 } & UserSecretOwner);
 
 export type GenericSecretMaterial = {
+    /**
+     * generic: a single value, such as an API key.
+     */
     kind: 'generic';
+    /**
+     * The secret value, up to 64 KiB.
+     */
     value: string;
 };
 
 export type OAuthRefreshSecretMaterial = {
+    /**
+     * Refresh token exchanged at token_endpoint for new access tokens.
+     */
     refresh_token: string;
     /**
-     * Must use HTTPS, except that HTTP is allowed for loopback hosts during local development.
+     * OAuth token endpoint used to refresh the access token. Must be HTTPS, except for loopback hosts in local development.
      */
     token_endpoint: string;
+    /**
+     * OAuth client ID.
+     */
     client_id: string;
+    /**
+     * OAuth client secret sent with refresh requests. Omit if the client has none.
+     */
     client_secret?: string;
+    /**
+     * Resource indicator sent with refresh requests.
+     */
     resource: string;
 };
 
 export type OAuthTokenSetSecretMaterial = {
+    /**
+     * oauth_token_set: OAuth tokens for MCP servers that use oauth auth.
+     */
     kind: 'oauth_token_set';
+    /**
+     * Access token sent to the MCP server; replaced on each refresh.
+     */
     access_token: string;
+    /**
+     * Seconds until the access token expires. Omit if it doesn't expire.
+     */
     access_token_expires_in_seconds?: number;
+    /**
+     * Refresh material. Without it, the token can't be renewed once it expires.
+     */
     refresh?: OAuthRefreshSecretMaterial;
+    /**
+     * OpenID Connect ID token, if one was issued.
+     */
     id_token?: string;
+    /**
+     * URL of the MCP server the tokens were issued for.
+     */
     mcp_url?: string;
+    /**
+     * Granted scopes, space-separated.
+     */
     scopes?: string;
+    /**
+     * Token type, such as Bearer.
+     */
     token_type?: string;
 };
 
 export type AwsCredentialsSecretMaterial = {
+    /**
+     * aws_credentials: AWS access keys used to sign requests with SigV4.
+     */
     kind: 'aws_credentials';
+    /**
+     * AWS access key ID.
+     */
     access_key_id: string;
+    /**
+     * AWS secret access key.
+     */
     secret_access_key: string;
+    /**
+     * Session token for temporary credentials. Not refreshed automatically.
+     */
     session_token?: string;
+    /**
+     * IAM role to assume through STS before signing.
+     */
     role_arn?: string;
     /**
-     * Requires role_arn.
+     * External ID sent to STS when assuming role_arn.
      */
     external_id?: string;
 };
 
 export type GitHubAppCredentialsSecretMaterial = {
+    /**
+     * github_app_credentials: a GitHub App's ID, private key, and webhook secret.
+     */
     kind: 'github_app_credentials';
+    /**
+     * GitHub App ID, not the installation ID.
+     */
     app_id: string;
     /**
      * Unencrypted RSA private key in PEM format. Stored encrypted.
      */
     private_key: string;
+    /**
+     * The App's webhook secret, used to verify webhook signatures.
+     */
     webhook_secret: string;
 };
 
@@ -3173,16 +4331,49 @@ export type SecretGrantCreateRequest = {
 export type SecretKind = 'generic' | 'oauth_token_set' | 'slack_app_credentials' | 'aws_credentials' | 'github_app_credentials';
 
 export type Secret = {
+    /**
+     * Identifies the secret; other resources reference it by this ID instead of storing the value.
+     */
     id: SecretId;
+    /**
+     * Organization the secret belongs to.
+     */
     org_id: OrganizationId;
+    /**
+     * Whether the organization manages this secret or the Omnara installation provisions and manages it.
+     */
     management_kind: ManagementKind;
+    /**
+     * Who owns the secret; a project can use it without a grant only if the project owns it.
+     */
     owner: SecretOwner;
+    /**
+     * Display name of the secret.
+     */
     name: ResourceName;
+    /**
+     * What type of credential the secret holds, which determines its payload fields.
+     */
     kind: SecretKind;
+    /**
+     * Caller-supplied key-value labels on the secret.
+     */
     metadata: Metadata;
+    /**
+     * Version of the value currently in use; each rotation increments it.
+     */
     current_version_number: number;
+    /**
+     * Names of the fields stored in the current value, such as value or access_token; values are never returned.
+     */
     payload_keys: Array<string>;
+    /**
+     * When the secret was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the secret's name, metadata, or current version last changed.
+     */
     updated_at: Timestamp;
 };
 
@@ -3219,10 +4410,25 @@ export type ListProjectSecretAccessesResponse = {
 };
 
 export type SecretGrant = {
+    /**
+     * Identifies this grant; use it to revoke the project's access.
+     */
     id: SecretGrantId;
+    /**
+     * Organization the grant and its secret belong to.
+     */
     org_id: OrganizationId;
+    /**
+     * Secret shared by this grant.
+     */
     secret_id: SecretId;
+    /**
+     * Project that can use the secret through this grant.
+     */
     target_project_id: ProjectId;
+    /**
+     * When the secret was granted to the project.
+     */
     created_at: Timestamp;
 };
 
@@ -3238,25 +4444,62 @@ export type ListSecretGrantsResponse = {
 
 export type CreateOrganizationRequest = {
     name: ResourceName;
+    /**
+     * Budgets for the new organization, created atomically with it, one per interval. Replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
 };
 
 export type CreateOrganizationResponse = {
+    /**
+     * The newly created organization.
+     */
     org: Organization;
+    /**
+     * Default project created along with the organization.
+     */
     project: Project;
+    /**
+     * The caller's owner membership in the new organization.
+     */
     membership: OrganizationMembership;
 };
 
 export type Organization = {
+    /**
+     * Identifies the organization.
+     */
     id: OrganizationId;
+    /**
+     * Display name of the organization.
+     */
     name: ResourceName;
+    /**
+     * When the organization was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the organization record was last changed.
+     */
     updated_at: Timestamp;
 };
 
 export type OrganizationMembership = {
+    /**
+     * Organization the user belongs to.
+     */
     org_id: OrganizationId;
+    /**
+     * User who holds this membership.
+     */
     user_id: UserId;
+    /**
+     * The user's organization role, which sets what they can do in the org.
+     */
     role: string;
+    /**
+     * When the user joined the organization; role changes do not update it.
+     */
     created_at: Timestamp;
 };
 
@@ -3373,7 +4616,7 @@ export type Artifact = {
  * Pool definition. name, provider, provider_auth_secret_id, default_machine_provider_options, and max_total_machines are always required; which default machine size and CPU and memory limits are required depends on the provider; Blaxel pools reject CPU fields.
  */
 export type CreateMachinePoolRequest = CreateMachinePoolRequestBase & ({
-    provider: 'arker' | 'freestyle' | 'modal' | 'tenki' | 'unikraft';
+    provider: 'agent37' | 'arker' | 'docker' | 'freestyle' | 'modal' | 'tenki' | 'unikraft';
     default_machine_cpu: number;
     default_machine_memory_mb: number;
     max_total_cpu: number;
@@ -3381,7 +4624,7 @@ export type CreateMachinePoolRequest = CreateMachinePoolRequestBase & ({
     max_machine_cpu: number;
     max_machine_memory_mb: number;
 } | {
-    provider: 'boxd' | 'createos' | 'daytona' | 'e2b' | 'superserve';
+    provider: 'boxd' | 'createos' | 'daytona' | 'e2b' | 'novita' | 'superserve';
     max_total_cpu: number;
     max_total_memory_mb: number;
     max_machine_cpu: number;
@@ -3417,10 +4660,25 @@ export type MachinePoolConnectionCheckError = {
 };
 
 export type CreateMachinePoolRequestBase = {
+    /**
+     * Pool name, unique in the organization. Agent configs reference it as machine_pool_name.
+     */
     name: ResourceName;
+    /**
+     * Free-form description of the pool.
+     */
     description?: string;
+    /**
+     * Sandbox provider. Determines which size and limit fields are required.
+     */
     provider: string;
+    /**
+     * Default vCPUs per machine, between min_machine_cpu and max_machine_cpu.
+     */
     default_machine_cpu?: number;
+    /**
+     * Default memory per machine in MB, between min_machine_memory_mb and max_machine_memory_mb.
+     */
     default_machine_memory_mb?: number;
     /**
      * Default environment for pool machines. A machine's environment, including resolved secret_env values, is applied to the provider machine at provisioning, so the provider_options startup_script and the daemon run with it, and is resolved again for each process at launch.
@@ -3434,36 +4692,72 @@ export type CreateMachinePoolRequestBase = {
     default_machine_secret_env?: {
         [key: string]: SecretId;
     };
+    /**
+     * Provider options for new machines, such as image, region, or startup_script. Keys depend on the provider.
+     */
     default_machine_provider_options: {
         [key: string]: unknown;
     };
+    /**
+     * Default working directory for processes.
+     */
     default_cwd?: string;
+    /**
+     * Pool-wide provider settings, such as a workspace or domain, and allowlists for overrides. Keys depend on the provider.
+     */
     provider_config?: {
         [key: string]: unknown;
     };
+    /**
+     * Org-owned generic secret holding the provider API key.
+     */
     provider_auth_secret_id: SecretId;
     /**
-     * Whether Omnara should delete a pool machine when its provider remains running after its daemon becomes inactive. Defaults to false when omitted.
+     * When true, Omnara deletes pool machines that keep running at the provider after their daemon goes inactive. Defaults to false.
      */
     runtime_protection_enabled?: boolean;
+    /**
+     * Most live machines across all projects. 0 blocks new machines.
+     */
     max_total_machines: number;
+    /**
+     * Most vCPUs across live machines.
+     */
     max_total_cpu?: number;
+    /**
+     * Most memory in MB across live machines.
+     */
     max_total_memory_mb?: number;
+    /**
+     * Fewest vCPUs per machine. 0 means no minimum.
+     */
     min_machine_cpu?: number;
+    /**
+     * Least memory per machine in MB. 0 means no minimum.
+     */
     min_machine_memory_mb?: number;
+    /**
+     * Most vCPUs per machine.
+     */
     max_machine_cpu?: number;
+    /**
+     * Most memory per machine in MB.
+     */
     max_machine_memory_mb?: number;
     /**
      * Idle minutes before deleting a machine from this pool. Omit to leave the pool default unset; a grant or agent source may still override it.
      */
     delete_after_idle_minutes?: number;
+    /**
+     * Key-value metadata copied to the pool's machines.
+     */
     metadata?: MachineMetadata;
 };
 
 export type UpdateMachinePoolRequest = {
     name?: ResourceName;
     /**
-     * Optional description of the pool.
+     * Free-form description of the pool.
      */
     description?: string;
     /**
@@ -3487,7 +4781,7 @@ export type UpdateMachinePoolRequest = {
         [key: string]: SecretId;
     };
     /**
-     * Provider-specific options applied to new machines in the pool.
+     * Provider options for new machines, such as image, region, or startup_script. Keys depend on the provider.
      */
     default_machine_provider_options?: {
         [key: string]: unknown;
@@ -3497,14 +4791,14 @@ export type UpdateMachinePoolRequest = {
      */
     default_cwd?: string;
     /**
-     * Provider-specific settings for the pool.
+     * Pool-wide provider settings, such as a workspace or domain, and allowlists for overrides. Keys depend on the provider.
      */
     provider_config?: {
         [key: string]: unknown;
     };
     provider_auth_secret_id?: SecretId;
     /**
-     * Whether Omnara should delete a pool machine when its provider remains running after its daemon becomes inactive.
+     * When true, Omnara deletes pool machines that keep running at the provider after their daemon goes inactive.
      */
     runtime_protection_enabled?: boolean;
     /**
@@ -3617,33 +4911,105 @@ export type MachineAccessSourceKind = 'org_role' | 'project_machine_grant';
 export type ProjectMachineGrantSourceKind = 'explicit' | 'pool';
 
 export type Machine = {
+    /**
+     * Identifies the machine.
+     */
     id: MachineId;
+    /**
+     * Organization that owns the machine.
+     */
     org_id: OrganizationId;
+    /**
+     * Whether the machine is a bring-your-own computer or was created from a machine pool.
+     */
     source_kind: MachineSourceKind;
+    /**
+     * Pool the machine was created from; null for BYO machines.
+     */
     machine_pool_id?: MachinePoolId | null;
+    /**
+     * Machine name; agent configs reference a BYO machine by this as machine_name.
+     */
     display_name: ResourceName;
+    /**
+     * Free-form note about the machine; empty if none was set.
+     */
     description: string;
+    /**
+     * Sandbox provider that hosts a pool machine; byo for bring-your-own machines.
+     */
     provider: string;
+    /**
+     * Where the machine is in provisioning or deletion, independent of whether its daemon is connected.
+     */
     lifecycle_state: MachineLifecycleState;
+    /**
+     * Whether the machine's daemon is connected now; asleep means suspended but able to be woken.
+     */
     connection_state: MachineConnectionState;
+    /**
+     * Why the machine's latest daemon session ended, such as daemon_lease_expired.
+     */
     connection_state_reason?: string;
+    /**
+     * When the daemon last registered or sent a heartbeat; null if it has never connected.
+     */
     last_observed_at: Timestamp | null;
+    /**
+     * Default working directory for processes started on the machine.
+     */
     cwd: string;
+    /**
+     * Environment variables set for every process started on the machine.
+     */
     env: {
         [key: string]: string;
     };
+    /**
+     * Environment variable names mapped to secrets whose values are injected when processes start.
+     */
     secret_env: {
         [key: string]: SecretId;
     };
+    /**
+     * Machine-readable reason for the latest lifecycle change, such as idle_timeout; empty when none.
+     */
     lifecycle_reason_code: string;
+    /**
+     * Human-readable detail for lifecycle_reason_code; empty when none.
+     */
     lifecycle_reason_message: string;
+    /**
+     * Latest setup or daemon failure reported from the machine; omitted when none is recorded.
+     */
     failure_report?: MachineFailureReport;
+    /**
+     * When Omnara next works on provisioning or deleting the machine; null when nothing is scheduled.
+     */
     next_reconcile_after: Timestamp | null;
+    /**
+     * Number of times Omnara has tried to provision this machine.
+     */
     provision_attempts: number;
+    /**
+     * Number of times Omnara has tried to delete this machine.
+     */
     delete_attempts: number;
+    /**
+     * Key-value metadata attached to the machine.
+     */
     metadata: Metadata;
+    /**
+     * When the machine finished deleting; null while it still exists.
+     */
     deleted_at: Timestamp | null;
+    /**
+     * When the machine record was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the machine record last changed.
+     */
     updated_at: Timestamp;
 };
 
@@ -3663,7 +5029,7 @@ export type CreateMachineRequest = {
 export type ConnectByoMachineRequest = {
     display_name: ResourceName;
     /**
-     * Optional description of the machine.
+     * Free-form description stored with the machine.
      */
     description?: string;
     /**
@@ -3671,20 +5037,20 @@ export type ConnectByoMachineRequest = {
      */
     cwd?: string;
     /**
-     * Environment variables set for processes started on the machine.
+     * Environment variables for processes started on the machine.
      */
     env?: {
         [key: string]: string;
     };
     /**
-     * Environment variable names mapped to secret IDs (sec_...) whose values are set for processes started on the machine.
+     * Environment variables set from secrets, keyed by variable name, for processes started on the machine.
      */
     secret_env?: {
         [key: string]: SecretId;
     };
     metadata?: MachineMetadata;
     /**
-     * Projects to grant the machine to in the same call (up to 100).
+     * Projects to grant the machine to in the same call.
      */
     project_ids?: Array<ProjectId>;
     /**
@@ -3694,12 +5060,21 @@ export type ConnectByoMachineRequest = {
 };
 
 export type ConnectByoMachineResponse = {
+    /**
+     * Newly created BYO machine.
+     */
     machine: Machine;
     /**
      * Opaque bearer credential.
      */
     token: string;
+    /**
+     * Stored details of the issued daemon token; the token itself is never returned again.
+     */
     token_record: MachineDaemonToken;
+    /**
+     * Grants created for the requested projects; empty when none were requested.
+     */
     project_grants: Array<ProjectMachineGrant>;
 };
 
@@ -3709,13 +5084,13 @@ export type UpdateMachineRequest = {
      */
     cwd?: string;
     /**
-     * Environment variables set for processes started on the machine.
+     * Environment variables for processes started on the machine. Replaces the whole map; omit to keep the current one.
      */
     env?: {
         [key: string]: string;
     };
     /**
-     * Environment variable names mapped to secret IDs (sec_...) whose values are set for processes started on the machine.
+     * Environment variables set from secrets, keyed by variable name, for processes started on the machine.
      */
     secret_env?: {
         [key: string]: SecretId;
@@ -3726,17 +5101,53 @@ export type UpdateMachineRequest = {
  * Shared machine fields composed into machine response schemas. Composing schemas close their final shape with unevaluatedProperties.
  */
 export type MachineSummaryFields = {
+    /**
+     * Identifies the machine.
+     */
     id: MachineId;
+    /**
+     * Organization that owns the machine.
+     */
     org_id: OrganizationId;
+    /**
+     * Whether the machine is a bring-your-own computer or was created from a machine pool.
+     */
     source_kind: MachineSourceKind;
+    /**
+     * Machine name; agent configs reference a BYO machine by this as machine_name.
+     */
     display_name: ResourceName;
+    /**
+     * Free-form note about the machine; empty if none was set.
+     */
     description: string;
+    /**
+     * Sandbox provider that hosts a pool machine; byo for bring-your-own machines.
+     */
     provider: string;
+    /**
+     * Where the machine is in provisioning or deletion, independent of whether its daemon is connected.
+     */
     lifecycle_state: MachineLifecycleState;
+    /**
+     * Whether the machine's daemon is connected now.
+     */
     connection_state: MachineConnectionState;
+    /**
+     * When the daemon last registered or sent a heartbeat; null if it has never connected.
+     */
     last_observed_at: Timestamp | null;
+    /**
+     * When the machine finished deleting; null while it still exists.
+     */
     deleted_at: Timestamp | null;
+    /**
+     * When the machine record was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the machine record last changed.
+     */
     updated_at: Timestamp;
 };
 
@@ -3764,22 +5175,52 @@ export type ListVisibleMachinesResponse = {
 };
 
 export type ProjectMachineGrant = {
+    /**
+     * Identifies the machine grant.
+     */
     id: ProjectMachineGrantId;
+    /**
+     * Organization that owns the grant.
+     */
     org_id: OrganizationId;
+    /**
+     * Project the grant gives access to.
+     */
     project_id: ProjectId;
+    /**
+     * Machine the project's agents may use.
+     */
     machine_id: MachineId;
+    /**
+     * Whether the grant was made directly or created for a machine from a pool grant.
+     */
     source_kind: ProjectMachineGrantSourceKind;
+    /**
+     * Pool grant that created this grant; null for direct grants.
+     */
     project_machine_pool_grant_id?: ProjectMachinePoolGrantId | null;
+    /**
+     * Free-form note about the grant; empty if none was set.
+     */
     description: string;
+    /**
+     * Key-value metadata attached to the grant.
+     */
     metadata: Metadata;
+    /**
+     * When the grant was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the grant last changed.
+     */
     updated_at: Timestamp;
 };
 
 export type CreateProjectMachineGrantRequest = {
     machine_id: MachineId;
     /**
-     * Optional note about this grant.
+     * Free-form note stored with the grant.
      */
     description?: string;
     metadata?: Metadata;
@@ -3791,22 +5232,55 @@ export type CreateProjectMachineGrantResponse = {
 };
 
 export type ListProjectMachineGrantsResponse = {
+    /**
+     * Project's machine grants on this page, each with its machine.
+     */
     data: Array<ProjectMachineGrantListItem>;
+    /**
+     * Cursor for the next page, or null when this is the last page.
+     */
     next_cursor: string | null;
 };
 
 export type ProjectMachineGrantListItem = {
+    /**
+     * Grant that gives the project access to the machine.
+     */
     grant: ProjectMachineGrant;
+    /**
+     * Summary of the granted machine.
+     */
     machine: MachineSummary;
 };
 
 export type ProjectMachinePoolGrant = {
+    /**
+     * Identifies the pool grant.
+     */
     id: ProjectMachinePoolGrantId;
+    /**
+     * Organization that owns the grant.
+     */
     org_id: OrganizationId;
+    /**
+     * Project the grant lets create machines from the pool.
+     */
     project_id: ProjectId;
+    /**
+     * Pool the project may create machines from.
+     */
     machine_pool_id: MachinePoolId;
+    /**
+     * Free-form note about the grant; empty if none was set.
+     */
     description: string;
+    /**
+     * Default vCPUs for this project's machines from the pool; null uses the pool default.
+     */
     default_machine_cpu: number | null;
+    /**
+     * Default memory in MB for this project's machines from the pool; null uses the pool default.
+     */
     default_machine_memory_mb: number | null;
     /**
      * Env overlay merged over the pool's default_machine_env for machines materialized through this grant; a null entry removes the key.
@@ -3820,30 +5294,66 @@ export type ProjectMachinePoolGrant = {
     default_machine_secret_env_overlay: {
         [key: string]: string | null;
     };
+    /**
+     * Provider options layered over the pool's for this project's machines.
+     */
     default_machine_provider_options_overlay: {
         [key: string]: unknown;
     };
+    /**
+     * Working directory for this project's machines from the pool; empty uses the pool default.
+     */
     default_cwd: string;
+    /**
+     * Most live machines this project can have from the pool; null means only the pool limit applies.
+     */
     max_total_machines: number | null;
+    /**
+     * Most vCPUs across this project's live pool machines; null means only the pool limit applies.
+     */
     max_total_cpu: number | null;
+    /**
+     * Most memory in MB across this project's live pool machines; null means only the pool limit applies.
+     */
     max_total_memory_mb: number | null;
+    /**
+     * Fewest vCPUs one of this project's machines can request; null uses the pool minimum.
+     */
     min_machine_cpu: number | null;
+    /**
+     * Least memory in MB one of this project's machines can request; null uses the pool minimum.
+     */
     min_machine_memory_mb: number | null;
+    /**
+     * Most vCPUs one of this project's machines can request; null uses the pool maximum.
+     */
     max_machine_cpu: number | null;
+    /**
+     * Most memory in MB one of this project's machines can request; null uses the pool maximum.
+     */
     max_machine_memory_mb: number | null;
     /**
      * Idle minutes before deleting a machine created through this grant. Zero disables deletion for this grant; null inherits the pool default.
      */
     delete_after_idle_minutes: 0 | number | null;
+    /**
+     * Key-value metadata attached to the grant.
+     */
     metadata: Metadata;
+    /**
+     * When the grant was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the grant last changed.
+     */
     updated_at: Timestamp;
 };
 
 export type CreateProjectMachinePoolGrantRequest = {
     machine_pool_id: MachinePoolId;
     /**
-     * Optional note about this grant.
+     * Free-form note stored with the grant.
      */
     description?: string;
     /**
@@ -3905,7 +5415,7 @@ export type CreateProjectMachinePoolGrantRequest = {
      */
     max_machine_memory_mb?: number;
     /**
-     * Idle minutes before deleting a machine created through this grant. Use 0 to disable for this grant; omit to inherit the pool default. Values from 1 through 4 are invalid.
+     * Idle minutes before deleting a machine created through this grant. Use 0 to disable for this grant; omit to inherit the pool default.
      */
     delete_after_idle_minutes?: 0 | number;
     metadata?: Metadata;
@@ -3916,7 +5426,7 @@ export type CreateProjectMachinePoolGrantRequest = {
  */
 export type UpdateProjectMachinePoolGrantRequest = {
     /**
-     * Optional note about this grant.
+     * Free-form note stored with the grant.
      */
     description?: string;
     /**
@@ -3978,7 +5488,7 @@ export type UpdateProjectMachinePoolGrantRequest = {
      */
     max_machine_memory_mb?: number | null;
     /**
-     * Idle minutes before deleting a machine created through this grant. Use 0 to disable for this grant; null restores inheritance from the pool; omitted leaves it unchanged. Values from 1 through 4 are invalid.
+     * Idle minutes before deleting a machine created through this grant. Use 0 to disable for this grant; null restores inheritance from the pool; omitted leaves it unchanged.
      */
     delete_after_idle_minutes?: 0 | number | null;
     metadata?: Metadata;
@@ -4014,14 +5524,41 @@ export type CreateMachineDaemonTokenRequest = {
 };
 
 export type MachineDaemonToken = {
+    /**
+     * Identifies the daemon token.
+     */
     id: MachineDaemonTokenId;
+    /**
+     * Organization that owns the token.
+     */
     org_id: OrganizationId;
+    /**
+     * Machine whose daemon authenticates with this token.
+     */
     machine_id: MachineId;
+    /**
+     * Label for the token; defaults to daemon.
+     */
     name: ResourceName;
+    /**
+     * Key-value metadata attached to the token.
+     */
     metadata: Metadata;
+    /**
+     * When the token was issued.
+     */
     created_at: Timestamp;
+    /**
+     * Approximate time the daemon last authenticated with this token; null if never used.
+     */
     last_used_at: Timestamp | null;
+    /**
+     * When the token was revoked; null while it is still valid.
+     */
     revoked_at: Timestamp | null;
+    /**
+     * Why the token was revoked, such as machine_deleted; empty while valid.
+     */
     revoke_reason: string;
 };
 
@@ -4041,7 +5578,7 @@ export type ListMachineDaemonTokensResponse = {
 export type ProcessActionReconciliationClaim = {
     process_action_id: ProcessActionId;
     seq: number;
-    action_kind: 'write' | 'interrupt' | 'terminate';
+    action_kind: 'write' | 'interrupt' | 'terminate' | 'watch';
     position: 'effect_committed' | 'terminal';
 };
 
@@ -4059,7 +5596,7 @@ export type ProcessReconciliationClaim = {
 export type ProcessActionReconciliationDirective = {
     process_action_id: ProcessActionId;
     seq: number;
-    action_kind: 'write' | 'read' | 'interrupt' | 'terminate';
+    action_kind: 'write' | 'read' | 'interrupt' | 'terminate' | 'watch';
     disposition: 'apply' | 'retain' | 'settle' | 'release';
     payload?: unknown;
 };
@@ -4120,16 +5657,39 @@ export type BootstrapDaemonResponse = {
 
 export type CreateProjectRequest = {
     name: ResourceName;
+    /**
+     * Budgets for the new project, created atomically with it, one per interval. Replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
+};
+
+export type UpdateProjectRequest = {
+    name: ResourceName;
 };
 
 /**
  * Shared project fields composed into project response schemas. Composing schemas close their final shape with unevaluatedProperties.
  */
 export type ProjectFields = {
+    /**
+     * Identifies the project.
+     */
     id: ProjectId;
+    /**
+     * Organization that owns the project.
+     */
     org_id: OrganizationId;
+    /**
+     * Display name of the project.
+     */
     name: ResourceName;
+    /**
+     * When the project was created.
+     */
     created_at: Timestamp;
+    /**
+     * When the project last changed.
+     */
     updated_at: Timestamp;
 };
 
@@ -4191,10 +5751,108 @@ export type OrgOverviewAgentProfileReference = {
     agent_count: number;
 };
 
+export type BudgetId = string;
+
+export type BudgetScopeType = 'org' | 'project' | 'profile' | 'agent';
+
+export type OrgBudgetScope = {
+    type: 'org';
+};
+
+export type ProjectBudgetScope = {
+    type: 'project';
+    project_id: ProjectId;
+};
+
+/**
+ * Counts the profile's top-level agents and their subagents.
+ */
+export type AgentProfileBudgetScope = {
+    type: 'profile';
+    project_id: ProjectId;
+    agent_profile_id: AgentProfileId;
+};
+
+/**
+ * Counts a top-level agent and its subagents.
+ */
+export type AgentBudgetScope = {
+    type: 'agent';
+    project_id: ProjectId;
+    agent_id: AgentId;
+};
+
+export type BudgetScope = ({
+    type: 'org';
+} & OrgBudgetScope) | ({
+    type: 'project';
+} & ProjectBudgetScope) | ({
+    type: 'profile';
+} & AgentProfileBudgetScope) | ({
+    type: 'agent';
+} & AgentBudgetScope);
+
+export type BudgetAttachment = {
+    /**
+     * How often the budget resets.
+     */
+    interval: BudgetInterval;
+    /**
+     * Spend limit in US dollars for each interval.
+     */
+    amount_usd: BudgetAmount;
+};
+
+/**
+ * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts all recorded spend.
+ */
+export type BudgetInterval = 'day' | 'week' | 'month' | 'lifetime';
+
+/**
+ * Amount in USD as a positive decimal string.
+ */
+export type BudgetAmount = string;
+
+export type BudgetUsage = {
+    /**
+     * Model spend in USD in the current interval. Each call counts the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate. Calls that could not be priced contribute nothing.
+     */
+    amount_usd: string;
+};
+
+export type Budget = {
+    id: BudgetId;
+    org_id: OrganizationId;
+    scope: BudgetScope;
+    interval: BudgetInterval;
+    amount_usd: BudgetAmount;
+    /**
+     * Spend in the current interval. Populated when the budget is returned by the list or get endpoint.
+     */
+    usage?: BudgetUsage;
+    created_at: string;
+    updated_at: string;
+};
+
+export type CreateBudgetRequest = {
+    scope: BudgetScope;
+    interval: BudgetInterval;
+    amount_usd: BudgetAmount;
+};
+
+export type UpdateBudgetRequest = {
+    amount_usd: BudgetAmount;
+};
+
+export type ListBudgetsResponse = {
+    data: Array<Budget>;
+    next_cursor: string | null;
+};
+
 export type UsageTimeseriesInterval = 'hour' | 'day' | 'week' | 'month';
 
 /**
- * `sum_tokens` is input plus output tokens. `sum_cost` is provider-reported cost in USD. `count_model_calls` counts model calls that recorded usage.
+ * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage.
  */
 export type UsageTimeseriesMetric = 'sum_tokens' | 'sum_input_tokens' | 'sum_output_tokens' | 'sum_cost' | 'count_model_calls';
 
@@ -4213,7 +5871,7 @@ export type UsageTimeseries = {
      */
     bucket_starts: Array<Timestamp>;
     /**
-     * End of the window; usage at or after this instant is excluded.
+     * End of the window; usage at or after this instant is excluded. Without `until`, the end of the current UTC hour, so the current hour holds usage recorded so far.
      */
     until: Timestamp;
     /**
@@ -4232,7 +5890,7 @@ export type UsageTimeseries = {
 
 export type UsageTimeseriesSeries = {
     /**
-     * `no_profile` groups usage from agents launched without a profile; `other` folds together every group beyond `group_limit`.
+     * `profile` and `no_profile` follow the top-level agent's profile, so subagents count with the agent that launched them; `other` folds together every group beyond `group_limit`.
      */
     kind: 'all' | 'model' | 'profile' | 'no_profile' | 'other';
     /**
@@ -4262,7 +5920,7 @@ export type UsageTimeseriesSeries = {
 };
 
 /**
- * Summed token counts across the tallied model calls. Input totals are the sum of uncached, cache-read, and cache-write tokens; output totals include reasoning tokens.
+ * Input includes uncached, cache-read, and cache-write tokens. Output includes reasoning tokens. For each call, reports use the input and output totals when known. If either total is missing, only its known parts count, so reports can understate usage.
  */
 export type UsageTokenTotals = {
     input_tokens_total: number;
@@ -4279,6 +5937,11 @@ export type UsageCostTotals = {
      */
     provider_reported_usd: string;
     model_calls_with_reported_cost: number;
+    /**
+     * Decimal sum in USD of the cost Omnara counts for each tallied model call: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate. Calls that could not be priced contribute nothing; compare model_calls_with_effective_cost against model_calls to see how complete the figure is.
+     */
+    effective_usd: string;
+    model_calls_with_effective_cost: number;
 };
 
 export type UsageTotals = {
@@ -4342,6 +6005,57 @@ export type ListOrganizationsResponse = {
     data: Array<CurrentUserOrg>;
 };
 
+export type CurrentOrgMembership = {
+    /**
+     * Organization the user belongs to.
+     */
+    org_id: OrganizationId;
+    /**
+     * User who holds this membership.
+     */
+    user_id: UserId;
+    /**
+     * The user's organization role, which sets what they can do in the org.
+     */
+    role: string;
+    /**
+     * When the user joined the organization; role changes do not update it.
+     */
+    created_at: Timestamp;
+    /**
+     * The active assistant, or null if none is accessible.
+     */
+    assistant: MemberAssistant | null;
+    /**
+     * Automatic assistant setup for this member is pending.
+     */
+    assistant_setup_pending: boolean;
+    /**
+     * Whether to show this member the welcome screen for this organization.
+     */
+    welcome_pending: boolean;
+};
+
+export type MemberAssistant = {
+    agent_id: AgentId;
+    project_id: ProjectId;
+};
+
+export type UpdateCurrentOrgMembershipRequest = {
+    /**
+     * Pass false to dismiss the welcome screen for this membership.
+     */
+    welcome_pending: false;
+};
+
+export type CreateAssistantAgentRequest = {
+    project_id: ProjectId;
+    /**
+     * A tool-capable configured model granted to the selected project.
+     */
+    model_id: ConfiguredModelId;
+};
+
 export type CurrentUser = {
     user: CurrentUserIdentity;
     orgs: Array<CurrentUserOrg>;
@@ -4379,7 +6093,7 @@ export type ListOrgMembersResponse = {
 
 export type UpdateOrgMemberRequest = {
     /**
-     * The member's new org role (admin or member).
+     * The member's new org role (owner, admin, or member).
      */
     role: string;
 };
@@ -4408,7 +6122,7 @@ export type ListProjectMembershipGrantsResponse = {
 export type IntegrationId = string;
 
 /**
- * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. GitHub integrations use GitHubIntegrationSettings; Slack and Discord integrations use ChatIntegrationSettings.
+ * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses DiscordIntegrationSettings and GitHub uses GitHubIntegrationSettings.
  */
 export type IntegrationSettings = {
     [key: string]: unknown;
@@ -4419,7 +6133,7 @@ export type GitHubIntegrationSettings = {
     /**
      * Let agents push code
      *
-     * Git credentials can push. Off by default: read-only.
+     * Allows Git and gh writes unless the agent sets read_only. Off by default; built-in PR tools work without this.
      */
     code_write?: boolean;
 };
@@ -4438,7 +6152,17 @@ export type GitHubIntegrationLauncher = {
     repository_id?: string;
 };
 
-export type ChatIntegrationSettings = {
+export type SlackIntegrationSettings = {
+    launcher?: ChatIntegrationLauncher;
+    /**
+     * Allow external users
+     *
+     * Allow users outside the Slack workspace to interact with agents. Defaults to false.
+     */
+    allow_external_users?: boolean;
+};
+
+export type DiscordIntegrationSettings = {
     launcher?: ChatIntegrationLauncher;
 };
 
@@ -4550,7 +6274,7 @@ export type ConfigureIntegrationRequest = {
 export type IntegrationCapabilityDefinition = {
     description?: string;
     /**
-     * Static argument schema for this operation or interaction handler. Shipped integration tools accept action arguments and use the conversation assigned at launch; execution fails if no conversation is assigned. Shipped interaction handlers use the assigned conversation and accept empty arguments.
+     * Static argument schema for this operation or interaction handler. Shipped integration tools accept action arguments and, except standalone tools, use one of the agent's conversations; execution fails if it has none. Shipped interaction handlers use the assigned conversation and accept empty arguments.
      */
     input_schema: {
         [key: string]: unknown;
@@ -4567,7 +6291,13 @@ export type IntegrationConversation = {
 };
 
 export type IntegrationSubscriptionAttachment = {
+    /**
+     * Integration that forwards the conversation's activity.
+     */
     integration_id: IntegrationId;
+    /**
+     * Provider conversation to subscribe the agent to, such as a Slack channel.
+     */
     conversation: IntegrationConversation;
 };
 
@@ -4633,6 +6363,11 @@ export type ListIntegrationDefinitionsResponse = {
 };
 
 /**
+ * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
+ */
+export type AgentActivityStateFilter = AgentActivityState;
+
+/**
  * Include each agent's `usage`, so a list can show costs without a request per agent.
  */
 export type AgentIncludeUsage = boolean;
@@ -4643,17 +6378,17 @@ export type AgentIncludeUsage = boolean;
 export type AgentProfileIncludeStats = boolean;
 
 /**
- * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+ * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
  */
 export type AgentProfileStatsSince = string;
 
 /**
- * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+ * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
  */
 export type UsageSince = string;
 
 /**
- * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+ * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
  */
 export type UsageUntil = string;
 
@@ -4671,6 +6406,11 @@ export type UsageExcludeProjectIds = Array<ProjectId>;
  * Idempotency key for replay-safe mutating requests.
  */
 export type IdempotencyKey = string;
+
+/**
+ * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+ */
+export type TraceParent = string;
 
 /**
  * Maximum number of items to return in one page.
@@ -4693,14 +6433,14 @@ export type ResourceNameFilter = string;
 export type MachineSourceKindFilter = MachineSourceKind;
 
 /**
- * Metadata key/value filters, encoded as metadata[key]=value.
+ * Return only secrets whose metadata includes these key-value pairs.
  */
 export type SecretMetadataFilter = {
     [key: string]: string;
 };
 
 /**
- * Filter secrets by material kind.
+ * Return only secrets that hold this type of credential.
  */
 export type SecretKindFilter = SecretKind;
 
@@ -4710,7 +6450,7 @@ export type SecretKindFilter = SecretKind;
 export type SkillOwnerKindFilter = 'org' | 'project' | 'user';
 
 /**
- * Required with owner_kind=project and invalid with other owner kinds.
+ * Owning project to filter by. Required when owner_kind is project.
  */
 export type SkillOwnerProjectIdFilter = ProjectId;
 
@@ -4725,7 +6465,7 @@ export type SkillAvailabilitySourceFilter = 'direct' | 'grant';
 export type SecretOwnerKindFilter = 'org' | 'project' | 'user';
 
 /**
- * Required with owner_kind=project and invalid with other owner kinds.
+ * Owning project to filter by. Required when owner_kind is project.
  */
 export type SecretOwnerProjectIdFilter = ProjectId;
 
@@ -4738,6 +6478,789 @@ export type SecretMcpoAuthFlowIdFilter = McpoAuthFlowId;
  * Filter a project inventory by how the secret became available.
  */
 export type SecretAvailabilitySourceFilter = 'direct' | 'grant';
+
+export type ListEventWebhooksData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+    };
+    query?: {
+        scope_type?: EventWebhookScopeType;
+        agent_profile_id?: AgentProfileId;
+        agent_id?: AgentId;
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/event-webhooks';
+};
+
+export type ListEventWebhooksErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListEventWebhooksError = ListEventWebhooksErrors[keyof ListEventWebhooksErrors];
+
+export type ListEventWebhooksResponses = {
+    /**
+     * Webhooks matching the requested selection.
+     */
+    200: ListEventWebhooksResponse;
+};
+
+export type ListEventWebhooksResponse2 = ListEventWebhooksResponses[keyof ListEventWebhooksResponses];
+
+export type CreateEventWebhookData = {
+    body: CreateEventWebhookRequest;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/event-webhooks';
+};
+
+export type CreateEventWebhookErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateEventWebhookError = CreateEventWebhookErrors[keyof CreateEventWebhookErrors];
+
+export type CreateEventWebhookResponses = {
+    /**
+     * Webhook created.
+     */
+    201: EventWebhook;
+};
+
+export type CreateEventWebhookResponse = CreateEventWebhookResponses[keyof CreateEventWebhookResponses];
+
+export type DeleteEventWebhookData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        webhookID: EventWebhookId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/event-webhooks/{webhookID}';
+};
+
+export type DeleteEventWebhookErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type DeleteEventWebhookError = DeleteEventWebhookErrors[keyof DeleteEventWebhookErrors];
+
+export type DeleteEventWebhookResponses = {
+    /**
+     * Webhook deleted.
+     */
+    204: void;
+};
+
+export type DeleteEventWebhookResponse = DeleteEventWebhookResponses[keyof DeleteEventWebhookResponses];
+
+export type GetEventWebhookData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        webhookID: EventWebhookId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/event-webhooks/{webhookID}';
+};
+
+export type GetEventWebhookErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetEventWebhookError = GetEventWebhookErrors[keyof GetEventWebhookErrors];
+
+export type GetEventWebhookResponses = {
+    /**
+     * The event webhook.
+     */
+    200: EventWebhook;
+};
+
+export type GetEventWebhookResponse = GetEventWebhookResponses[keyof GetEventWebhookResponses];
+
+export type UpdateEventWebhookData = {
+    body: UpdateEventWebhookRequest;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        webhookID: EventWebhookId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/event-webhooks/{webhookID}';
+};
+
+export type UpdateEventWebhookErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateEventWebhookError = UpdateEventWebhookErrors[keyof UpdateEventWebhookErrors];
+
+export type UpdateEventWebhookResponses = {
+    /**
+     * Webhook updated.
+     */
+    200: EventWebhook;
+};
+
+export type UpdateEventWebhookResponse = UpdateEventWebhookResponses[keyof UpdateEventWebhookResponses];
+
+export type ListOrgOtelExportersData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/otel-exporters';
+};
+
+export type ListOrgOtelExportersErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListOrgOtelExportersError = ListOrgOtelExportersErrors[keyof ListOrgOtelExportersErrors];
+
+export type ListOrgOtelExportersResponses = {
+    /**
+     * Exporters across the caller's readable projects.
+     */
+    200: ListOtelExportersResponse;
+};
+
+export type ListOrgOtelExportersResponse = ListOrgOtelExportersResponses[keyof ListOrgOtelExportersResponses];
+
+export type ListOtelExportersData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters';
+};
+
+export type ListOtelExportersErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListOtelExportersError = ListOtelExportersErrors[keyof ListOtelExportersErrors];
+
+export type ListOtelExportersResponses = {
+    /**
+     * The project's exporters.
+     */
+    200: ListOtelExportersResponse;
+};
+
+export type ListOtelExportersResponse2 = ListOtelExportersResponses[keyof ListOtelExportersResponses];
+
+export type CreateOtelExporterData = {
+    body: CreateOtelExporterRequest;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters';
+};
+
+export type CreateOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateOtelExporterError = CreateOtelExporterErrors[keyof CreateOtelExporterErrors];
+
+export type CreateOtelExporterResponses = {
+    /**
+     * Exporter created.
+     */
+    201: OtelExporter;
+};
+
+export type CreateOtelExporterResponse = CreateOtelExporterResponses[keyof CreateOtelExporterResponses];
+
+export type DeleteOtelExporterData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        exporterID: OtelExporterId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}';
+};
+
+export type DeleteOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type DeleteOtelExporterError = DeleteOtelExporterErrors[keyof DeleteOtelExporterErrors];
+
+export type DeleteOtelExporterResponses = {
+    /**
+     * Exporter deleted.
+     */
+    204: void;
+};
+
+export type DeleteOtelExporterResponse = DeleteOtelExporterResponses[keyof DeleteOtelExporterResponses];
+
+export type GetOtelExporterData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        exporterID: OtelExporterId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}';
+};
+
+export type GetOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetOtelExporterError = GetOtelExporterErrors[keyof GetOtelExporterErrors];
+
+export type GetOtelExporterResponses = {
+    /**
+     * The exporter.
+     */
+    200: OtelExporter;
+};
+
+export type GetOtelExporterResponse = GetOtelExporterResponses[keyof GetOtelExporterResponses];
+
+export type UpdateOtelExporterData = {
+    body: UpdateOtelExporterRequest;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        exporterID: OtelExporterId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}';
+};
+
+export type UpdateOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateOtelExporterError = UpdateOtelExporterErrors[keyof UpdateOtelExporterErrors];
+
+export type UpdateOtelExporterResponses = {
+    /**
+     * Exporter updated.
+     */
+    200: OtelExporter;
+};
+
+export type UpdateOtelExporterResponse = UpdateOtelExporterResponses[keyof UpdateOtelExporterResponses];
 
 export type ListPersonalAccessTokensData = {
     body?: never;
@@ -5258,6 +7781,76 @@ export type DeleteOrganizationResponses = {
 
 export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof DeleteOrganizationResponses];
 
+export type CreateAssistantAgentData = {
+    body: CreateAssistantAgentRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/assistant-agents';
+};
+
+export type CreateAssistantAgentErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateAssistantAgentErrors];
+
+export type CreateAssistantAgentResponses = {
+    /**
+     * Your existing or newly created assistant.
+     */
+    200: MemberAssistant;
+};
+
+export type CreateAssistantAgentResponse = CreateAssistantAgentResponses[keyof CreateAssistantAgentResponses];
+
 export type DeleteCurrentUserData = {
     body?: never;
     path?: never;
@@ -5660,6 +8253,357 @@ export type GetOrgOverviewResponses = {
 
 export type GetOrgOverviewResponse = GetOrgOverviewResponses[keyof GetOrgOverviewResponses];
 
+export type ListBudgetsData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+    };
+    query?: {
+        scope_type?: BudgetScopeType;
+        project_id?: ProjectId;
+        agent_profile_id?: AgentProfileId;
+        agent_id?: AgentId;
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/budgets';
+};
+
+export type ListBudgetsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListBudgetsError = ListBudgetsErrors[keyof ListBudgetsErrors];
+
+export type ListBudgetsResponses = {
+    /**
+     * Budgets matching the requested scope.
+     */
+    200: ListBudgetsResponse;
+};
+
+export type ListBudgetsResponse2 = ListBudgetsResponses[keyof ListBudgetsResponses];
+
+export type CreateBudgetData = {
+    body: CreateBudgetRequest;
+    path: {
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets';
+};
+
+export type CreateBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateBudgetError = CreateBudgetErrors[keyof CreateBudgetErrors];
+
+export type CreateBudgetResponses = {
+    /**
+     * Budget created.
+     */
+    201: Budget;
+};
+
+export type CreateBudgetResponse = CreateBudgetResponses[keyof CreateBudgetResponses];
+
+export type DeleteBudgetData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        budgetID: BudgetId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets/{budgetID}';
+};
+
+export type DeleteBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type DeleteBudgetError = DeleteBudgetErrors[keyof DeleteBudgetErrors];
+
+export type DeleteBudgetResponses = {
+    /**
+     * Budget deleted.
+     */
+    204: void;
+};
+
+export type DeleteBudgetResponse = DeleteBudgetResponses[keyof DeleteBudgetResponses];
+
+export type GetBudgetData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        budgetID: BudgetId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets/{budgetID}';
+};
+
+export type GetBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetBudgetError = GetBudgetErrors[keyof GetBudgetErrors];
+
+export type GetBudgetResponses = {
+    /**
+     * The budget.
+     */
+    200: Budget;
+};
+
+export type GetBudgetResponse = GetBudgetResponses[keyof GetBudgetResponses];
+
+export type UpdateBudgetData = {
+    body: UpdateBudgetRequest;
+    path: {
+        orgID: OrganizationId;
+        budgetID: BudgetId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets/{budgetID}';
+};
+
+export type UpdateBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateBudgetError = UpdateBudgetErrors[keyof UpdateBudgetErrors];
+
+export type UpdateBudgetResponses = {
+    /**
+     * Budget updated.
+     */
+    200: Budget;
+};
+
+export type UpdateBudgetResponse = UpdateBudgetResponses[keyof UpdateBudgetResponses];
+
 export type GetOrgUsageData = {
     body?: never;
     path: {
@@ -5670,11 +8614,11 @@ export type GetOrgUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
@@ -5749,15 +8693,15 @@ export type GetOrgUsageTimeseriesData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
-         * IANA time zone that decides where each bucket starts.
+         * IANA time zone that decides where each bucket starts. Its offset from UTC must be a whole number of hours at each bucket start.
          */
         timezone?: string;
         /**
@@ -5876,6 +8820,10 @@ export type ListOrgAgentsData = {
          */
         include_archived?: boolean;
         /**
+         * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
+         */
+        activity_state?: AgentActivityState;
+        /**
          * Include each agent's `usage`, so a list can show costs without a request per agent.
          */
         include_usage?: boolean;
@@ -5964,7 +8912,7 @@ export type ListOrgAgentProfilesData = {
          */
         include_stats?: boolean;
         /**
-         * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
          */
         stats_since?: string;
         sort?: ResourceListSort;
@@ -6267,6 +9215,150 @@ export type DeleteProjectResponses = {
 
 export type DeleteProjectResponse = DeleteProjectResponses[keyof DeleteProjectResponses];
 
+export type GetProjectData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}';
+};
+
+export type GetProjectErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetProjectError = GetProjectErrors[keyof GetProjectErrors];
+
+export type GetProjectResponses = {
+    /**
+     * The project.
+     */
+    200: VisibleProject;
+};
+
+export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];
+
+export type UpdateProjectData = {
+    body: UpdateProjectRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}';
+};
+
+export type UpdateProjectErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateProjectError = UpdateProjectErrors[keyof UpdateProjectErrors];
+
+export type UpdateProjectResponses = {
+    /**
+     * The updated project.
+     */
+    200: Project;
+};
+
+export type UpdateProjectResponse = UpdateProjectResponses[keyof UpdateProjectResponses];
+
 export type GetProjectUsageData = {
     body?: never;
     path: {
@@ -6281,11 +9373,11 @@ export type GetProjectUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
     };
@@ -6421,6 +9513,142 @@ export type ListOrgMembersResponses = {
 };
 
 export type ListOrgMembersResponse2 = ListOrgMembersResponses[keyof ListOrgMembersResponses];
+
+export type GetCurrentOrgMembershipData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type GetCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetCurrentOrgMembershipError = GetCurrentOrgMembershipErrors[keyof GetCurrentOrgMembershipErrors];
+
+export type GetCurrentOrgMembershipResponses = {
+    /**
+     * The signed-in user's membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type GetCurrentOrgMembershipResponse = GetCurrentOrgMembershipResponses[keyof GetCurrentOrgMembershipResponses];
+
+export type UpdateCurrentOrgMembershipData = {
+    body: UpdateCurrentOrgMembershipRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type UpdateCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateCurrentOrgMembershipError = UpdateCurrentOrgMembershipErrors[keyof UpdateCurrentOrgMembershipErrors];
+
+export type UpdateCurrentOrgMembershipResponses = {
+    /**
+     * The updated membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type UpdateCurrentOrgMembershipResponse = UpdateCurrentOrgMembershipResponses[keyof UpdateCurrentOrgMembershipResponses];
 
 export type RemoveOrgMemberData = {
     body?: never;
@@ -7618,7 +10846,7 @@ export type ListSkillsData = {
          */
         owner_kind?: 'org' | 'project' | 'user';
         /**
-         * Required with owner_kind=project and invalid with other owner kinds.
+         * Owning project to filter by. Required when owner_kind is project.
          */
         owner_project_id?: ProjectId;
         sort?: ResourceListSort;
@@ -8247,6 +11475,84 @@ export type DeleteSkillGrantResponses = {
 };
 
 export type DeleteSkillGrantResponse = DeleteSkillGrantResponses[keyof DeleteSkillGrantResponses];
+
+export type GetSkillGrantData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Skill ID (skl_...).
+         */
+        skillID: SkillId;
+        /**
+         * Skill grant ID (skg_...).
+         */
+        grantID: SkillGrantId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/skills/{skillID}/grants/{grantID}';
+};
+
+export type GetSkillGrantErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * An unexpected internal server error occurred.
+     */
+    500: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetSkillGrantError = GetSkillGrantErrors[keyof GetSkillGrantErrors];
+
+export type GetSkillGrantResponses = {
+    /**
+     * The skill grant.
+     */
+    200: SkillGrant;
+};
+
+export type GetSkillGrantResponse = GetSkillGrantResponses[keyof GetSkillGrantResponses];
 
 export type ListProjectAvailableSkillsData = {
     body?: never;
@@ -9220,7 +12526,7 @@ export type ListSecretsData = {
          */
         name?: string;
         /**
-         * Filter secrets by material kind.
+         * Return only secrets that hold this type of credential.
          */
         kind?: SecretKind;
         /**
@@ -9228,7 +12534,7 @@ export type ListSecretsData = {
          */
         owner_kind?: 'org' | 'project' | 'user';
         /**
-         * Required with owner_kind=project and invalid with other owner kinds.
+         * Owning project to filter by. Required when owner_kind is project.
          */
         owner_project_id?: ProjectId;
         /**
@@ -9236,7 +12542,7 @@ export type ListSecretsData = {
          */
         mcp_oauth_flow_id?: McpoAuthFlowId;
         /**
-         * Metadata key/value filters, encoded as metadata[key]=value.
+         * Return only secrets whose metadata includes these key-value pairs.
          */
         metadata?: {
             [key: string]: string;
@@ -10020,6 +13326,84 @@ export type DeleteSecretGrantResponses = {
 
 export type DeleteSecretGrantResponse = DeleteSecretGrantResponses[keyof DeleteSecretGrantResponses];
 
+export type GetSecretGrantData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Secret ID (sec_...).
+         */
+        secretID: string;
+        /**
+         * Secret grant ID (sgr_...).
+         */
+        grantID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/secrets/{secretID}/grants/{grantID}';
+};
+
+export type GetSecretGrantErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * An unexpected internal server error occurred.
+     */
+    500: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetSecretGrantError = GetSecretGrantErrors[keyof GetSecretGrantErrors];
+
+export type GetSecretGrantResponses = {
+    /**
+     * The secret grant.
+     */
+    200: SecretGrant;
+};
+
+export type GetSecretGrantResponse = GetSecretGrantResponses[keyof GetSecretGrantResponses];
+
 export type ResolveAgentConfigToolsData = {
     body: ResolveAgentConfigToolsRequest;
     path: {
@@ -10079,6 +13463,82 @@ export type ResolveAgentConfigToolsResponses = {
 };
 
 export type ResolveAgentConfigToolsResponse = ResolveAgentConfigToolsResponses[keyof ResolveAgentConfigToolsResponses];
+
+export type EditAgentConfigsData = {
+    body: EditAgentConfigsRequest;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/agent-configs/edit';
+};
+
+export type EditAgentConfigsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type EditAgentConfigsError = EditAgentConfigsErrors[keyof EditAgentConfigsErrors];
+
+export type EditAgentConfigsResponses = {
+    /**
+     * One result per target.
+     */
+    200: EditAgentConfigsResponse;
+};
+
+export type EditAgentConfigsResponse2 = EditAgentConfigsResponses[keyof EditAgentConfigsResponses];
 
 export type CreateAgentConfigData = {
     body: CreateAgentConfigRequest;
@@ -10554,7 +14014,7 @@ export type ListAgentProfilesData = {
          */
         include_stats?: boolean;
         /**
-         * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
          */
         stats_since?: string;
         sort?: ResourceListSort;
@@ -10960,11 +14420,11 @@ export type GetAgentProfileUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
@@ -11827,6 +15287,90 @@ export type UpdateCronTriggerResponses = {
 
 export type UpdateCronTriggerResponse = UpdateCronTriggerResponses[keyof UpdateCronTriggerResponses];
 
+export type RunCronTriggerData = {
+    body?: never;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Cron trigger ID (cron_...).
+         */
+        cronTriggerID: CronTriggerId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/cron-triggers/{cronTriggerID}/run';
+};
+
+export type RunCronTriggerErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type RunCronTriggerError = RunCronTriggerErrors[keyof RunCronTriggerErrors];
+
+export type RunCronTriggerResponses = {
+    /**
+     * Cron trigger run started.
+     */
+    200: RunCronTriggerResponse;
+};
+
+export type RunCronTriggerResponse2 = RunCronTriggerResponses[keyof RunCronTriggerResponses];
+
 export type ListAgentsData = {
     body?: never;
     path: {
@@ -11860,6 +15404,10 @@ export type ListAgentsData = {
          * Include archived agents. Defaults to false.
          */
         include_archived?: boolean;
+        /**
+         * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
+         */
+        activity_state?: AgentActivityState;
         /**
          * Include each agent's `usage`, so a list can show costs without a request per agent.
          */
@@ -11938,6 +15486,10 @@ export type CreateAgentData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -12111,11 +15663,11 @@ export type GetAgentUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
          */
         until?: string;
         /**
@@ -12341,6 +15893,10 @@ export type CreateAgentInputData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -12422,6 +15978,98 @@ export type CreateAgentInputResponses = {
 
 export type CreateAgentInputResponse = CreateAgentInputResponses[keyof CreateAgentInputResponses];
 
+export type ListProjectToolCallsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+    };
+    query?: {
+        /**
+         * Same values as each call's `state`, except `completed`, which is never listed.
+         */
+        state?: 'awaiting_authorization' | 'awaiting_permission' | 'ready' | 'running' | 'waiting';
+        type?: ToolCallType;
+        /**
+         * Return only calls to these tools.
+         */
+        names?: Array<string>;
+        /**
+         * Return only calls from agents launched from this agent profile.
+         */
+        agent_profile_id?: AgentProfileId;
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/tool-calls';
+};
+
+export type ListProjectToolCallsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListProjectToolCallsError = ListProjectToolCallsErrors[keyof ListProjectToolCallsErrors];
+
+export type ListProjectToolCallsResponses = {
+    /**
+     * Unfinished tool calls in the project.
+     */
+    200: ListToolCallsResponse;
+};
+
+export type ListProjectToolCallsResponse = ListProjectToolCallsResponses[keyof ListProjectToolCallsResponses];
+
 export type ListToolCallsData = {
     body?: never;
     path: {
@@ -12441,6 +16089,10 @@ export type ListToolCallsData = {
     query?: {
         state?: ToolCallState;
         type?: ToolCallType;
+        /**
+         * Return only the calls a run_command call's process made with `omnarad call`, by that run_command call's ID.
+         */
+        parent_tool_call_id?: ToolCallId;
         /**
          * Also return tool calls from this agent's subagents at every depth. Each row's agent_id says which agent made the call.
          */
@@ -12510,6 +16162,84 @@ export type ListToolCallsResponses = {
 };
 
 export type ListToolCallsResponse2 = ListToolCallsResponses[keyof ListToolCallsResponses];
+
+export type GetToolCallData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Agent ID (agt_...).
+         */
+        agentID: string;
+        /**
+         * Tool call ID (tcl_...).
+         */
+        toolCallID: ToolCallId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls/{toolCallID}';
+};
+
+export type GetToolCallErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetToolCallError = GetToolCallErrors[keyof GetToolCallErrors];
+
+export type GetToolCallResponses = {
+    /**
+     * Tool call.
+     */
+    200: ToolCall;
+};
+
+export type GetToolCallResponse = GetToolCallResponses[keyof GetToolCallResponses];
 
 export type SubmitToolCallResultData = {
     body: SubmitToolCallResultRequest;
@@ -12763,6 +16493,89 @@ export type ListTurnEventsResponses = {
 
 export type ListTurnEventsResponse2 = ListTurnEventsResponses[keyof ListTurnEventsResponses];
 
+export type GetTurnTraceData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Agent ID (agt_...).
+         */
+        agentID: string;
+        /**
+         * Turn ID (trn_...).
+         */
+        turnID: string;
+    };
+    query?: {
+        /**
+         * Adds the attributes one tracing backend reads for fields the shared conventions do not cover. Defaults to otel, which adds none.
+         */
+        variant?: OtelTraceVariant;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns/{turnID}/trace';
+};
+
+export type GetTurnTraceErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetTurnTraceError = GetTurnTraceErrors[keyof GetTurnTraceErrors];
+
+export type GetTurnTraceResponses = {
+    /**
+     * The turn's trace.
+     */
+    200: OtelTrace;
+};
+
+export type GetTurnTraceResponse = GetTurnTraceResponses[keyof GetTurnTraceResponses];
+
 export type ListEventsData = {
     body?: never;
     path: {
@@ -13011,6 +16824,90 @@ export type CancelAgentResponses = {
 
 export type CancelAgentResponse2 = CancelAgentResponses[keyof CancelAgentResponses];
 
+export type ListProjectInteractionsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+    };
+    query?: {
+        interaction_kind?: AgentInteractionKind;
+        /**
+         * Return only interactions from agents launched from this agent profile.
+         */
+        agent_profile_id?: AgentProfileId;
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/interactions';
+};
+
+export type ListProjectInteractionsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListProjectInteractionsError = ListProjectInteractionsErrors[keyof ListProjectInteractionsErrors];
+
+export type ListProjectInteractionsResponses = {
+    /**
+     * Open interactions in the project.
+     */
+    200: ListAgentInteractionsResponse;
+};
+
+export type ListProjectInteractionsResponse = ListProjectInteractionsResponses[keyof ListProjectInteractionsResponses];
+
 export type ListAgentInteractionsData = {
     body?: never;
     path: {
@@ -13028,6 +16925,9 @@ export type ListAgentInteractionsData = {
         agentID: string;
     };
     query?: {
+        /**
+         * Return only interactions in this state. Omit to return all.
+         */
         state?: AgentInteractionState;
         /**
          * Also return interactions from every subagent beneath this agent. Resolve those against the subagent's own agent_id.
@@ -14110,6 +18010,84 @@ export type DeleteProjectMachineGrantResponses = {
 
 export type DeleteProjectMachineGrantResponse = DeleteProjectMachineGrantResponses[keyof DeleteProjectMachineGrantResponses];
 
+export type GetProjectMachineGrantData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Project machine grant ID (pmg_...).
+         */
+        grantID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/machine-grants/{grantID}';
+};
+
+export type GetProjectMachineGrantErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetProjectMachineGrantError = GetProjectMachineGrantErrors[keyof GetProjectMachineGrantErrors];
+
+export type GetProjectMachineGrantResponses = {
+    /**
+     * The machine grant and its machine.
+     */
+    200: CreateProjectMachineGrantResponse;
+};
+
+export type GetProjectMachineGrantResponse = GetProjectMachineGrantResponses[keyof GetProjectMachineGrantResponses];
+
 export type ListProjectAvailableSecretsData = {
     body?: never;
     path: {
@@ -14128,7 +18106,7 @@ export type ListProjectAvailableSecretsData = {
          */
         name?: string;
         /**
-         * Filter secrets by material kind.
+         * Return only secrets that hold this type of credential.
          */
         kind?: SecretKind;
         /**
@@ -14140,7 +18118,7 @@ export type ListProjectAvailableSecretsData = {
          */
         availability_source?: 'direct' | 'grant';
         /**
-         * Metadata key/value filters, encoded as metadata[key]=value.
+         * Return only secrets whose metadata includes these key-value pairs.
          */
         metadata?: {
             [key: string]: string;
@@ -15681,6 +19659,84 @@ export type DeleteConfiguredModelResponses = {
 
 export type DeleteConfiguredModelResponse = DeleteConfiguredModelResponses[keyof DeleteConfiguredModelResponses];
 
+export type GetConfiguredModelData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Model provider config ID (mpc_...).
+         */
+        modelProviderConfigID: string;
+        /**
+         * Configured model ID (mdl_...).
+         */
+        configuredModelID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/model-provider-configs/{modelProviderConfigID}/models/{configuredModelID}';
+};
+
+export type GetConfiguredModelErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetConfiguredModelError = GetConfiguredModelErrors[keyof GetConfiguredModelErrors];
+
+export type GetConfiguredModelResponses = {
+    /**
+     * The configured model.
+     */
+    200: ConfiguredModel;
+};
+
+export type GetConfiguredModelResponse = GetConfiguredModelResponses[keyof GetConfiguredModelResponses];
+
 export type UpdateConfiguredModelData = {
     body: UpdateConfiguredModelRequest;
     path: {
@@ -15998,6 +20054,84 @@ export type DeleteProjectModelGrantResponses = {
 };
 
 export type DeleteProjectModelGrantResponse = DeleteProjectModelGrantResponses[keyof DeleteProjectModelGrantResponses];
+
+export type GetProjectModelGrantData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Project model grant ID (pmog_...).
+         */
+        modelGrantID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/model-grants/{modelGrantID}';
+};
+
+export type GetProjectModelGrantErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetProjectModelGrantError = GetProjectModelGrantErrors[keyof GetProjectModelGrantErrors];
+
+export type GetProjectModelGrantResponses = {
+    /**
+     * The model grant.
+     */
+    200: ProjectModelGrantEnvelope;
+};
+
+export type GetProjectModelGrantResponse = GetProjectModelGrantResponses[keyof GetProjectModelGrantResponses];
 
 export type UpdateProjectModelGrantData = {
     body: UpdateProjectModelGrantRequest;
@@ -18434,6 +22568,84 @@ export type DeleteIntegrationSubscriptionResponses = {
 };
 
 export type DeleteIntegrationSubscriptionResponse = DeleteIntegrationSubscriptionResponses[keyof DeleteIntegrationSubscriptionResponses];
+
+export type GetIntegrationSubscriptionData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+        /**
+         * Integration ID (itg_...).
+         */
+        integrationID: IntegrationId;
+        /**
+         * Integration subscription ID (isub_...).
+         */
+        subscriptionID: IntegrationSubscriptionId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/subscriptions/{subscriptionID}';
+};
+
+export type GetIntegrationSubscriptionErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetIntegrationSubscriptionError = GetIntegrationSubscriptionErrors[keyof GetIntegrationSubscriptionErrors];
+
+export type GetIntegrationSubscriptionResponses = {
+    /**
+     * The subscription.
+     */
+    200: IntegrationSubscription;
+};
+
+export type GetIntegrationSubscriptionResponse = GetIntegrationSubscriptionResponses[keyof GetIntegrationSubscriptionResponses];
 
 export type ConfigureIntegrationData = {
     body: ConfigureIntegrationRequest;

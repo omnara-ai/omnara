@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/omnara-ai/omnara/internal/bearertoken"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
@@ -15,13 +17,17 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/integration/discord"
+	"github.com/omnara-ai/omnara/internal/integration/slack"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/observability/httprequest"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 type principalContextKey struct{}
@@ -35,6 +41,15 @@ const maxAttachmentRequestBodyBytes int64 = 2 * modelcontext.MaxResolvedMediaByt
 
 const maxSkillUploadRequestBodyBytes int64 = int64(skills.MaxArchiveBytes) + 1024*1024
 
+const (
+	uploadBaseTime          = 30 * time.Second
+	uploadMinBytesPerSecond = 64 * 1024
+)
+
+func uploadBudget(limitBytes int64) time.Duration {
+	return uploadBaseTime + time.Duration(limitBytes/uploadMinBytesPerSecond)*time.Second
+}
+
 func requestBodyLimit(r *http.Request) int64 {
 	if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/memory-stores/") &&
 		strings.HasSuffix(r.URL.Path, "/file") {
@@ -44,6 +59,16 @@ func requestBodyLimit(r *http.Request) int64 {
 		return maxRequestBodyBytes
 	}
 	switch {
+	case r.URL.Path == httpauth.OAuthDeviceAuthorizationPath, r.URL.Path == httpauth.OAuthTokenPath:
+		return httpauth.MaxOAuthFormBytes
+	case r.URL.Path == slackEventsPath:
+		return slack.EventBodyMaxBytes
+	case r.URL.Path == slackActionsPath:
+		return slack.ActionBodyMaxBytes
+	case r.URL.Path == GitHubEventsPath:
+		return integrationstore.IntegrationInboxMaxPayloadBytes
+	case strings.HasPrefix(r.URL.Path, "/api/integrations/discord/") && strings.HasSuffix(r.URL.Path, "/interactions"):
+		return discord.InteractionMaxBytes
 	case strings.HasSuffix(r.URL.Path, "/slack-setup"):
 		return maxSlackSetupRequestBodyBytes
 	case strings.HasSuffix(r.URL.Path, "/inputs"),
@@ -90,15 +115,53 @@ func requestEvents(log *slog.Logger, recorder *metrics.HTTPRecorder, mux *http.S
 	}
 }
 
-func maxBody(limit func(*http.Request) int64) middleware {
+func rejectCanceledRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.Context().Err(); err != nil {
+			logpkg.Error(r.Context(), err)
+			closeHTTP1Connection(w, r)
+			apierror.Write(w, openapi.ErrorCodeServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func closeHTTP1Connection(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+	}
+}
+
+func maxBody(limit func(*http.Request) int64, budget func(int64) time.Duration) middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Body != nil {
-				r.Body = http.MaxBytesReader(w, r.Body, limit(r))
+				limitBytes := limit(r)
+				if r.Body != http.NoBody {
+					_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(budget(limitBytes)))
+				}
+				r.Body = limitedBody{ReadCloser: http.MaxBytesReader(w, r.Body, limitBytes), w: w, r: r}
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+type limitedBody struct {
+	io.ReadCloser
+	w http.ResponseWriter
+	r *http.Request
+}
+
+func (b limitedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		closeHTTP1Connection(b.w, b.r)
+	}
+	return n, err
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
@@ -113,6 +176,19 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		if s.store != nil {
 			if strings.HasPrefix(header, prefix) {
 				token := strings.TrimPrefix(header, prefix)
+				if token == daemonprotocol.ProviderInjectedMachineToken {
+					token = r.Header.Get(daemonprotocol.MachineTokenHeader)
+					if token == "" {
+						logent.AuthFailed(
+							r.Context(),
+							logent.AuthSchemeBearer,
+							logent.TokenKindMachineDaemon,
+							logent.AuthResultMachineTokenNotInjected,
+						)
+						s.writeUnauthorized(w, r, openapi.ErrorCodeMachineTokenNotInjected)
+						return
+					}
+				}
 				principal, kind, err := s.authenticateBearerToken(r.Context(), r, token)
 				if err == nil {
 					logent.Authenticated(r.Context(), principal)
@@ -136,7 +212,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 					kind,
 					logent.AuthResultUnauthorized,
 				)
-				s.writeUnauthorized(w, r)
+				s.writeUnauthorized(w, r, openapi.ErrorCodeUnauthorized)
 				return
 			}
 			sessionCookie, cookieErr := httpauth.BrowserSessionCookie(r, s.publicURL)
@@ -193,15 +269,17 @@ func (s *Server) auth(next http.Handler) http.Handler {
 				logent.AuthResultUnauthorized,
 			)
 		}
-		s.writeUnauthorized(w, r)
+		s.writeUnauthorized(w, r, openapi.ErrorCodeUnauthorized)
 	})
 }
 
-func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
+func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request, code openapi.ErrorCode) {
+	challenge := "Bearer"
 	if r.URL.Path == apimcp.Path {
-		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.mcpProtectedResourceMetadataURL(r)+`"`)
+		challenge = `Bearer resource_metadata="` + s.mcpProtectedResourceMetadataURL(r) + `"`
 	}
-	apierror.Write(w, openapi.ErrorCodeUnauthorized)
+	w.Header().Set("WWW-Authenticate", challenge)
+	apierror.Write(w, code)
 }
 
 func (s *Server) authenticateBearerToken(

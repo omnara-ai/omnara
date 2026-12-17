@@ -2,11 +2,13 @@ package machinepool
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/management"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -49,6 +52,10 @@ type Manager struct {
 	Identity                   *identitystore.Store
 	Catalog                    Catalog
 	PublicAPIURL               string
+	DaemonDownloadURLs         []string
+	HTTPRecorder               *metrics.HTTPClientRecorder
+	ProviderHTTPClient         *http.Client
+	EndpointAllowlist          *ssrf.Allowlist
 	runtimeReconciliationState *runtimeReconciliationState
 }
 
@@ -56,12 +63,19 @@ func NewManager(
 	execution *executionstore.Store,
 	identity *identitystore.Store,
 	publicAPIURL string,
+	daemonDownloadURLs []string,
+	httpRecorder *metrics.HTTPClientRecorder,
+	endpointAllowlist *ssrf.Allowlist,
 ) *Manager {
 	return &Manager{
 		Execution:                  execution,
 		Identity:                   identity,
 		Catalog:                    DefaultCatalog(),
 		PublicAPIURL:               publicAPIURL,
+		DaemonDownloadURLs:         daemonDownloadURLs,
+		HTTPRecorder:               httpRecorder,
+		ProviderHTTPClient:         providers.NewSharedHTTPClient(endpointAllowlist),
+		EndpointAllowlist:          endpointAllowlist,
 		runtimeReconciliationState: newRuntimeReconciliationState(),
 	}
 }
@@ -407,7 +421,7 @@ func (m Manager) ReconcileProvisioning(ctx context.Context, limit int32) (int, e
 	if err != nil {
 		return 0, err
 	}
-	return runBoundedReconcile(
+	started, _, err := runBoundedReconcile(
 		ctx,
 		len(machines),
 		poolMachineReconcileConcurrency,
@@ -416,6 +430,7 @@ func (m Manager) ReconcileProvisioning(ctx context.Context, limit int32) (int, e
 			return m.ProvisionMachine(ctx, machine.OrgID, machine.ID)
 		},
 	)
+	return started, err
 }
 
 func (m Manager) ReconcileCleanup(ctx context.Context, limit int32) (int, error) {
@@ -427,7 +442,7 @@ func (m Manager) ReconcileCleanup(ctx context.Context, limit int32) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	return runBoundedReconcile(
+	started, _, err := runBoundedReconcile(
 		ctx,
 		len(candidates),
 		poolMachineReconcileConcurrency,
@@ -435,6 +450,7 @@ func (m Manager) ReconcileCleanup(ctx context.Context, limit int32) (int, error)
 			return m.DeleteMachine(ctx, candidates[i])
 		},
 	)
+	return started, err
 }
 
 func (m Manager) ReconcileIdleDeletion(ctx context.Context, limit int32) (int, error) {
@@ -442,7 +458,7 @@ func (m Manager) ReconcileIdleDeletion(ctx context.Context, limit int32) (int, e
 	if err != nil {
 		return 0, err
 	}
-	_, err = runBoundedReconcile(
+	_, _, err = runBoundedReconcile(
 		ctx,
 		len(candidates),
 		poolMachineReconcileConcurrency,
@@ -472,7 +488,7 @@ func (m Manager) ReconcileManagedWorkDeniedDeletion(
 	if err != nil {
 		return 0, err
 	}
-	_, err = runBoundedReconcile(
+	_, _, err = runBoundedReconcile(
 		ctx,
 		len(candidates),
 		poolMachineReconcileConcurrency,
@@ -494,22 +510,15 @@ func (m Manager) ReconcileManagedWorkDeniedDeletion(
 }
 
 func (m Manager) DeleteMachines(ctx context.Context, machines []executionstore.MachineRecord) (int, error) {
-	return runBoundedReconcile(
+	started, _, err := runBoundedReconcile(
 		ctx,
 		len(machines),
 		poolMachineReconcileConcurrency,
 		func(ctx context.Context, i int) error {
-			machine := machines[i]
-			return m.DeleteMachine(
-				ctx,
-				executionstore.PoolMachineCleanupCandidate{
-					Machine:       machine,
-					ReasonCode:    machine.LifecycleReasonCode,
-					ReasonMessage: machine.LifecycleReasonMessage,
-				},
-			)
+			return m.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{Machine: machines[i]})
 		},
 	)
+	return started, err
 }
 
 func (m Manager) DeleteMachine(ctx context.Context, candidate executionstore.PoolMachineCleanupCandidate) error {
@@ -724,8 +733,12 @@ func (m Manager) providerForMachine(
 		return nil, "provider_config_invalid", "machine provider credential is unavailable", err
 	}
 	runtimeConfig := providers.RuntimeConfig{
-		OmnaraAPIURL:      m.PublicAPIURL,
-		ProviderAuthToken: providerAuthToken,
+		OmnaraAPIURL:       m.PublicAPIURL,
+		DaemonDownloadURLs: m.DaemonDownloadURLs,
+		ProviderAuthToken:  providerAuthToken,
+		HTTPRecorder:       m.HTTPRecorder,
+		HTTPClient:         m.ProviderHTTPClient,
+		EndpointAllowlist:  m.EndpointAllowlist,
 	}
 	provider, err := definition.NewProvider(pool.ProviderConfig, runtimeConfig)
 	if err != nil {
@@ -771,6 +784,9 @@ func (m Manager) CheckPoolConnection(ctx context.Context, input PoolConnectionCh
 	provider, err := definition.NewProvider(input.ProviderConfig, providers.RuntimeConfig{
 		OmnaraAPIURL:      m.PublicAPIURL,
 		ProviderAuthToken: providerAuthToken,
+		HTTPRecorder:      m.HTTPRecorder,
+		HTTPClient:        m.ProviderHTTPClient,
+		EndpointAllowlist: m.EndpointAllowlist,
 	})
 	if err != nil {
 		return err
@@ -822,9 +838,13 @@ func connectionCheckFailure(err error) (message string, upstream bool) {
 	}
 	var dnsErr *net.DNSError
 	var urlErr *url.Error
+	var certErr *tls.CertificateVerificationError
+	var opErr *net.OpError
 	switch {
 	case errors.Is(err, ssrf.ErrBlockedAddress):
 		return "This API address isn't allowed.", false
+	case errors.As(err, &certErr), errors.As(err, &opErr) && opErr.Op == "remote error":
+		return "The TLS handshake failed. Check that the certificates match and haven't expired.", false
 	case errors.As(err, &dnsErr) && dnsErr.IsNotFound:
 		return "Couldn't find the provider's API. Check the region or API URL.", false
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &urlErr):
@@ -905,11 +925,7 @@ func (m Manager) cleanupFailedProvision(
 	if !marked {
 		return cause
 	}
-	if err := m.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{
-		Machine:       deleting,
-		ReasonCode:    deleting.LifecycleReasonCode,
-		ReasonMessage: deleting.LifecycleReasonMessage,
-	}); err != nil {
+	if err := m.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{Machine: deleting}); err != nil {
 		return err
 	}
 	return cause
@@ -957,9 +973,9 @@ func runBoundedReconcile(
 	ctx context.Context,
 	count, concurrency int,
 	run func(context.Context, int) error,
-) (int, error) {
+) (started, failed int, err error) {
 	if count == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if concurrency <= 0 {
 		concurrency = 1
@@ -973,7 +989,6 @@ func runBoundedReconcile(
 	var mu sync.Mutex
 	var reconcileErrs []error
 	var suppressedErrors int
-	started := 0
 	recordErr := func(err error) {
 		if ctxErr := ctx.Err(); ctxErr != nil && errutil.OnlyMatches(err, ctxErr) {
 			return
@@ -991,7 +1006,8 @@ func runBoundedReconcile(
 		select {
 		case <-ctx.Done():
 			wg.Wait()
-			return started, boundedReconcileError(reconcileErrs, suppressedErrors, ctx.Err())
+			failed = len(reconcileErrs) + suppressedErrors
+			return started, failed, boundedReconcileError(reconcileErrs, suppressedErrors, ctx.Err())
 		case sem <- struct{}{}:
 		}
 
@@ -1016,7 +1032,8 @@ func runBoundedReconcile(
 	}
 
 	wg.Wait()
-	return started, boundedReconcileError(reconcileErrs, suppressedErrors, ctx.Err())
+	failed = len(reconcileErrs) + suppressedErrors
+	return started, failed, boundedReconcileError(reconcileErrs, suppressedErrors, ctx.Err())
 }
 
 func boundedReconcileError(reconcileErrs []error, suppressedErrors int, interruption error) error {

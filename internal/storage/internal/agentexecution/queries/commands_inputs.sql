@@ -10,15 +10,20 @@ FROM agent_inputs WHERE agent_id=sqlc.arg(agent_id) AND
 
 -- name: ReceiveExecutionInput :one
 INSERT INTO agent_inputs(id,project_id,agent_id,state,input_rank,actor_id,input_kind,delivery_mode,
- integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata)
-SELECT sqlc.arg(id),a.project_id,a.id,'received',CASE WHEN sqlc.arg(kind)::text='content' THEN coalesce((
+ integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata,scheduled_for,
+ source_link_kind,source_tool_call_id,source_model_output_id,trace_parent)
+SELECT sqlc.arg(id),a.project_id,a.id,
+ CASE WHEN sqlc.narg(scheduled_for)::timestamptz IS NULL THEN 'received' ELSE 'scheduled' END,CASE WHEN sqlc.arg(kind)::text='content' THEN coalesce((
  SELECT i.input_rank+1024 FROM agent_inputs i WHERE i.agent_id=a.id AND i.state='received'
  AND i.input_kind='content' AND i.delivery_mode=sqlc.arg(mode)
  ORDER BY i.input_rank DESC,i.queued_at DESC,i.id DESC LIMIT 1),1024) ELSE 1024 END,
  sqlc.narg(actor_id),sqlc.arg(kind),sqlc.arg(mode),sqlc.narg(target_id),sqlc.narg(config_id),
- sqlc.narg(scope),sqlc.narg(key),statement_timestamp(),sqlc.arg(metadata)::jsonb
+ sqlc.narg(scope),sqlc.narg(key),statement_timestamp(),sqlc.arg(metadata)::jsonb,
+ sqlc.narg(scheduled_for)::timestamptz,
+ sqlc.narg(source_link_kind),sqlc.narg(source_tool_call_id),sqlc.narg(source_model_output_id),
+ sqlc.narg(trace_parent)
 FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id) AND a.state='active'
-RETURNING id,queued_at;
+RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, integration_target_id, coalesce(idempotency_scope, '') AS idempotency_scope, coalesce(input_idempotency_key, '') AS input_idempotency_key, queued_at, admitted_event_id, admitted_at, canceled_at, delivery_mode, coalesce(control_type, '') AS control_type, target_interaction_id, agent_config_id, resolved_at, metadata, scheduled_for;
 
 -- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (
@@ -93,9 +98,12 @@ FROM agent_events e WHERE i.agent_id=sqlc.arg(agent_id) AND i.id=sqlc.arg(id) AN
  AND e.agent_id=i.agent_id AND e.id=sqlc.arg(event_id) AND e.agent_input_id=i.id;
 
 -- name: ActivateExecutionConfig :execrows
-UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp()
+UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
+ omnara_assistant_definition_version=coalesce(sqlc.narg(assistant_definition_version)::integer,a.omnara_assistant_definition_version)
 FROM agent_configs c WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)
- AND c.project_id=a.project_id AND c.id=sqlc.arg(config_id);
+ AND c.project_id=a.project_id AND c.id=sqlc.arg(config_id)
+ AND (sqlc.narg(assistant_definition_version)::integer IS NULL
+  OR a.omnara_assistant_definition_version<=sqlc.narg(assistant_definition_version)::integer);
 
 -- name: CountPendingExecutionContent :one
 SELECT count(*) FROM (
@@ -103,3 +111,23 @@ SELECT count(*) FROM (
     WHERE agent_id=sqlc.arg(agent_id) AND state='received' AND input_kind='content'
     ORDER BY delivery_mode,input_rank,queued_at,id LIMIT sqlc.arg(capacity)::bigint
 ) pending;
+
+-- name: CountScheduledExecutionContent :one
+SELECT count(*) FROM (
+    SELECT 1 FROM agent_inputs
+    WHERE agent_id=sqlc.arg(agent_id) AND state='scheduled'
+    ORDER BY scheduled_for,id LIMIT sqlc.arg(capacity)::bigint
+) scheduled;
+
+-- name: ReleaseScheduledExecutionInput :one
+UPDATE agent_inputs i SET state='received',input_rank=coalesce((
+ SELECT last.input_rank+1024 FROM agent_inputs last WHERE last.agent_id=i.agent_id AND last.state='received'
+ AND last.input_kind='content' AND last.delivery_mode=i.delivery_mode
+ ORDER BY last.input_rank DESC,last.queued_at DESC,last.id DESC LIMIT 1),1024)
+WHERE i.agent_id=sqlc.arg(agent_id) AND i.id=sqlc.arg(id) AND i.state='scheduled' AND i.input_kind='content'
+ AND i.scheduled_for<=statement_timestamp()
+RETURNING i.delivery_mode,statement_timestamp()::timestamptz AS released_at;
+
+-- name: CancelScheduledExecutionInput :execrows
+UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
+WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND state='scheduled' AND input_kind='content';

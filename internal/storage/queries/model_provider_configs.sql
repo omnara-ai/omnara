@@ -2,13 +2,13 @@
 INSERT INTO model_provider_configs(
   org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
   request_timeout_ms, idle_timeout_ms, auth_kind, auth_options, credential_secret_id,
-  headers, secret_headers, created_at, updated_at
+  headers, secret_headers, fallback_credential_secret_ids, created_at, updated_at
 )
 SELECT org.id, sqlc.arg(management_kind), sqlc.arg(name), sqlc.arg(api_format), sqlc.arg(api_variant),
        sqlc.arg(base_url), sqlc.arg(endpoint_path),
        sqlc.arg(request_timeout_ms), sqlc.arg(idle_timeout_ms), sqlc.arg(auth_kind), sqlc.arg(auth_options),
        sqlc.arg(credential_secret_id), sqlc.arg(headers), sqlc.arg(secret_headers),
-       transaction_timestamp(), transaction_timestamp()
+       sqlc.arg(fallback_credential_secret_ids)::uuid[], transaction_timestamp(), transaction_timestamp()
 FROM orgs org
 JOIN secrets credential ON credential.org_id = org.id
   AND credential.id = sqlc.arg(credential_secret_id)
@@ -18,13 +18,14 @@ JOIN secrets credential ON credential.org_id = org.id
 WHERE org.id = sqlc.arg(org_id)
 RETURNING id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
           request_timeout_ms, auth_kind, auth_options,
-          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers;
+          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+          fallback_credential_secret_ids;
 
 -- name: GetModelProviderConfig :one
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = sqlc.arg(org_id)
   AND id = sqlc.arg(id)
@@ -42,7 +43,7 @@ FOR SHARE;
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = sqlc.arg(org_id)
   AND name = sqlc.arg(name)
@@ -52,7 +53,7 @@ WHERE org_id = sqlc.arg(org_id)
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = sqlc.arg(org_id)
   AND id = sqlc.arg(id)
@@ -64,6 +65,7 @@ WITH listed AS (
  SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
         request_timeout_ms, auth_kind, auth_options,
         credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+        fallback_credential_secret_ids,
         CASE sqlc.arg(sort_field)::text
           WHEN 'name' THEN lower(name)
           WHEN 'created_at' THEN to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
@@ -78,7 +80,7 @@ WITH listed AS (
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
-       sort_key, sort_is_null
+       fallback_credential_secret_ids, sort_key, sort_is_null
 FROM listed
 WHERE sqlc.arg(cursor_set)::boolean = false
    OR (sqlc.arg(sort_desc)::boolean = false AND (sort_key, id) > (sqlc.arg(cursor_key)::text, sqlc.arg(cursor_id)::uuid))
@@ -92,7 +94,8 @@ LIMIT sqlc.arg(row_limit)::bigint;
 -- name: ListClusterManagedModelProviderConfigsByName :many
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
-       credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+       fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE name = sqlc.arg(name)
   AND management_kind = 'cluster'
@@ -110,6 +113,7 @@ SET base_url = sqlc.arg(base_url),
     credential_secret_id = sqlc.arg(credential_secret_id),
     headers = sqlc.arg(headers),
     secret_headers = sqlc.arg(secret_headers),
+    fallback_credential_secret_ids = sqlc.arg(fallback_credential_secret_ids)::uuid[],
     updated_at = statement_timestamp()
 FROM secrets credential
 WHERE config.org_id = sqlc.arg(org_id)
@@ -127,7 +131,7 @@ RETURNING config.id, config.org_id, config.management_kind,
           config.request_timeout_ms, config.auth_kind,
           config.auth_options, config.credential_secret_id, config.deleted_at,
           config.created_at, config.updated_at, config.idle_timeout_ms,
-          config.headers, config.secret_headers;
+          config.headers, config.secret_headers, config.fallback_credential_secret_ids;
 
 -- name: DeleteModelProviderConfig :one
 -- Clearing the credential releases the secret for deletion.
@@ -148,7 +152,8 @@ WHERE model_provider_configs.org_id = sqlc.arg(org_id)
   )
 RETURNING id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
           request_timeout_ms, auth_kind, auth_options,
-          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers;
+          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+          fallback_credential_secret_ids;
 
 -- name: ModelProviderConfigHasActiveModels :one
 SELECT EXISTS (
@@ -189,7 +194,7 @@ revision AS (
     context_window_tokens, max_output_tokens, default_max_output_tokens,
         default_cache_retention, supports_tools, supports_reasoning, default_reasoning_effort,
         supported_reasoning_efforts, input_modalities, output_modalities,
-        api_variant_options, created_at
+        api_variant_options, pricing, created_at
   )
   SELECT configured_model.current_revision_id, configured_model.org_id, configured_model.id,
          configured_model.model_provider_config_id, sqlc.arg(provider_model_slug),
@@ -199,7 +204,7 @@ revision AS (
          sqlc.arg(supports_reasoning)::bool, sqlc.arg(default_reasoning_effort)::text,
              sqlc.arg(supported_reasoning_efforts)::text[],
              sqlc.arg(input_modalities)::text[], sqlc.arg(output_modalities)::text[],
-             sqlc.arg(api_variant_options), statement_timestamp()
+             sqlc.arg(api_variant_options), sqlc.narg(pricing), statement_timestamp()
   FROM configured_model
   RETURNING id, org_id, configured_model_id, model_provider_config_id,
             provider_model_slug, context_window_tokens, max_output_tokens,
@@ -229,7 +234,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -251,7 +256,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -271,7 +276,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -294,7 +299,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -322,7 +327,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -379,7 +384,7 @@ revision AS (
     context_window_tokens, max_output_tokens, default_max_output_tokens,
         default_cache_retention, supports_tools, supports_reasoning, default_reasoning_effort,
         supported_reasoning_efforts, input_modalities, output_modalities,
-        api_variant_options, created_at
+        api_variant_options, pricing, created_at
   )
   SELECT target_configured_model.org_id, target_configured_model.id,
          target_configured_model.model_provider_config_id, sqlc.arg(provider_model_slug),
@@ -389,7 +394,7 @@ revision AS (
          sqlc.arg(supports_reasoning)::bool, sqlc.arg(default_reasoning_effort)::text,
              sqlc.arg(supported_reasoning_efforts)::text[],
              sqlc.arg(input_modalities)::text[], sqlc.arg(output_modalities)::text[],
-             sqlc.arg(api_variant_options), statement_timestamp()
+             sqlc.arg(api_variant_options), sqlc.narg(pricing), statement_timestamp()
   FROM target_configured_model
   RETURNING id, org_id, configured_model_id, model_provider_config_id,
             provider_model_slug, context_window_tokens, max_output_tokens,
@@ -451,7 +456,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_model
@@ -477,9 +482,11 @@ SELECT EXISTS (
          JOIN agents agent ON agent.project_id = project.id
          JOIN agent_configs config ON config.project_id = agent.project_id
            AND config.id = agent.current_config_id
+         JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+           AND definition.id = config.definition_id
          WHERE project.org_id = sqlc.arg(org_id)
            AND agent.state = 'active'
-           AND config.configured_model_id = sqlc.arg(id)
+           AND definition.configured_model_id = sqlc.arg(id)
        ) AS used_by_active_agent,
        EXISTS (
          SELECT 1
@@ -491,9 +498,11 @@ SELECT EXISTS (
            AND version.deleted_at IS NULL
          JOIN agent_configs config ON config.project_id = version.project_id
            AND config.id = version.agent_config_id
+         JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+           AND definition.id = config.definition_id
          WHERE project.org_id = sqlc.arg(org_id)
            AND profile.deleted_at IS NULL
-           AND config.configured_model_id = sqlc.arg(id)
+           AND definition.configured_model_id = sqlc.arg(id)
        ) AS used_by_agent_profile;
 
 -- name: DeleteProjectModelGrantsForConfiguredModel :execrows
@@ -633,6 +642,11 @@ WITH listed AS (
   AND revision.id = configured_model.current_revision_id
  WHERE g.org_id = sqlc.arg(org_id)
   AND g.project_id = sqlc.arg(project_id)
+  AND (sqlc.narg(configured_model_filter)::uuid IS NULL OR configured_model.id = sqlc.narg(configured_model_filter))
+  AND (sqlc.narg(cluster_provider_name)::text IS NULL OR (
+       provider_config.name = sqlc.narg(cluster_provider_name)
+       AND provider_config.management_kind = 'cluster'
+       AND configured_model.management_kind = 'cluster'))
   AND (sqlc.arg(name_pattern)::text = '' OR configured_model.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
 )
 SELECT id, org_id, project_id, configured_model_id,
@@ -678,7 +692,7 @@ SELECT revision.id, revision.org_id, revision.configured_model_id,
        revision.default_reasoning_effort,
        revision.supported_reasoning_efforts, revision.input_modalities,
            revision.output_modalities, revision.api_variant_options,
-       revision.created_at
+       revision.created_at, revision.pricing
 FROM configured_model_revisions revision
 JOIN configured_models configured_model ON configured_model.org_id = revision.org_id
   AND configured_model.id = revision.configured_model_id
@@ -700,7 +714,7 @@ SELECT revision.id, revision.org_id, revision.configured_model_id,
        revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort,
        revision.supported_reasoning_efforts, revision.input_modalities,
-           revision.output_modalities, revision.api_variant_options,
+           revision.output_modalities, revision.api_variant_options, revision.pricing,
        revision.created_at,
        configured_model.name AS configured_model_name,
        provider_config.name AS provider_config_name,

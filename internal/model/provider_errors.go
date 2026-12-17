@@ -51,17 +51,20 @@ func ErrorKindFromHTTPStatus(statusCode int) ErrorKind {
 	}
 }
 
+const MinimumAffordableOutputTokens = 8_192
+
 type ProviderError struct {
-	Kind       ErrorKind       `json:"kind"`
-	Source     string          `json:"source,omitempty"`
-	StatusCode int             `json:"status_code,omitempty"`
-	Code       string          `json:"code,omitempty"`
-	Message    string          `json:"message,omitempty"`
-	RequestID  string          `json:"request_id,omitempty"`
-	RetryAfter *RetryAfter     `json:"retry_after,omitempty"`
-	Retryable  *bool           `json:"retryable,omitempty"`
-	Metadata   json.RawMessage `json:"metadata,omitempty"`
-	Cause      error           `json:"-"`
+	Kind                   ErrorKind       `json:"kind"`
+	Source                 string          `json:"source,omitempty"`
+	StatusCode             int             `json:"status_code,omitempty"`
+	Code                   string          `json:"code,omitempty"`
+	Message                string          `json:"message,omitempty"`
+	RequestID              string          `json:"request_id,omitempty"`
+	RetryAfter             *RetryAfter     `json:"retry_after,omitempty"`
+	AffordableOutputTokens *int            `json:"affordable_output_tokens,omitempty"`
+	Retryable              *bool           `json:"retryable,omitempty"`
+	Metadata               json.RawMessage `json:"metadata,omitempty"`
+	Cause                  error           `json:"-"`
 }
 
 type RetryAfter struct {
@@ -201,4 +204,13 @@ func ClassifyError(err error) (ProviderError, bool) {
 		return providerErr, true
 	}
 	return ProviderError{}, false
+}
+
+func AffordableOutputTokens(err error) (int, bool) {
+	providerErr, ok := ClassifyError(err)
+	if !ok || providerErr.AffordableOutputTokens == nil ||
+		*providerErr.AffordableOutputTokens < MinimumAffordableOutputTokens {
+		return 0, false
+	}
+	return *providerErr.AffordableOutputTokens, true
 }

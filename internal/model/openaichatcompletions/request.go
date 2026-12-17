@@ -1,8 +1,10 @@
 package openaichatcompletions
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,48 +12,50 @@ import (
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/apivariantbody"
-	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
-func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (route.BuiltRequest, error) {
-	_ = ctx
+func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 	c := p.client
 	providerModelSlug := c.RequestedProviderModelSlug()
 	if providerModelSlug == "" {
-		return route.BuiltRequest{}, errors.New("openai-chat-completions provider model slug is required")
+		return nil, errors.New("openai-chat-completions provider model slug is required")
 	}
 	supportsTools := c.ModelCapabilities.SupportsTools
 	if input.Policy.SupportsTools != nil {
 		supportsTools = input.Policy.SupportsTools
 	}
 	if supportsTools != nil && !*supportsTools && len(input.Context.ToolSpecs) > 0 {
-		return route.BuiltRequest{}, errors.New("openai-chat-completions model does not support tools")
+		return nil, errors.New("openai-chat-completions model does not support tools")
 	}
 	if err := validateToolResultProviderCallIDs(input.Context.ToolResults); err != nil {
-		return route.BuiltRequest{}, err
+		return nil, err
 	}
-	var reasoning modelcontext.ReasoningReplayAccounting
+
+	compat := c.compat()
 	messages, err := buildMessages(
-		input.Context,
+		input,
 		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
-		input.Policy,
-		&reasoning,
+		c.effortSteering(compat, input.Policy),
 	)
 	if err != nil {
-		return route.BuiltRequest{}, err
+		return nil, err
 	}
-	compat := c.compat()
+	options, err := apivariantbody.Parse(c.APIVariantOptions)
+	if err != nil {
+		return nil, err
+	}
 	payload := chatCompletionsRequest{
+		Stream:   true,
 		Model:    providerModelSlug,
 		Messages: messages,
 		Tools:    buildTools(input.Context.ToolSpecs, compat),
 		N:        1,
 	}
-	if compat.sendsStoreFalse {
+	if compat.sendsStoreFalse && options["store"] == nil {
 		store := false
 		payload.Store = &store
 	}
@@ -70,11 +74,21 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (r
 		payload.MaxCompletionTokens = input.Policy.MaxOutputTokens
 	}
 	plan := model.PlanPromptCache(c.providerRoute(), input.Context, input.Policy.CacheRetention)
-	if apivariantbody.Sets(c.APIVariantOptions, "session_id", "prompt_cache_key") {
+	if options["session_id"] != nil || options["prompt_cache_key"] != nil {
 		plan.ConversationKey = ""
 	}
 	applyPromptCachePlan(&payload, plan, compat)
 	ownedFields := chatCompletionsOwnedFields(reasoningOwned)
+	if compat.usageViaStreamOptions {
+		var streamOptions map[string]json.RawMessage
+		_ = json.Unmarshal(options["stream_options"], &streamOptions)
+		if streamOptions == nil {
+			streamOptions = make(map[string]json.RawMessage)
+		}
+		streamOptions["include_usage"] = json.RawMessage("true")
+		payload.StreamOptions = streamOptions
+		ownedFields = append(ownedFields, "stream_options")
+	}
 	baseURL := c.endpoint().ResolvedBaseURL()
 	switch id := input.Context.SafetyIdentifier; {
 	case id == "":
@@ -85,26 +99,67 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (r
 		payload.SafetyIdentifier = id
 		ownedFields = append(ownedFields, "safety_identifier")
 	}
-	body, err := apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
-	if err != nil {
-		return route.BuiltRequest{}, err
+	options.Exclude(ownedFields...)
+	payload.Options = options
+	return payload, nil
+}
+
+func (c Client) effortSteering(compat compat, policy model.RequestPolicy) *model.EffortSteering {
+	steering := model.EffortSteering{}
+	supportsReasoning := c.ModelCapabilities.SupportsReasoning
+	if policy.SupportsReasoning != nil {
+		supportsReasoning = *policy.SupportsReasoning
 	}
-	accountingMessages := make([]chatMessage, 0, len(payload.Messages))
-	for _, message := range payload.Messages {
-		if !message.AccountedByOutputUsage {
-			accountingMessages = append(accountingMessages, message)
+	slug := c.RequestedProviderModelSlug()
+	if !supportsReasoning || compat.reasoningFormat != reasoningFormatOpenRouter ||
+		!model.OpenRouterSupportsConfigurationUpdate(slug) {
+		return &steering
+	}
+	base, ok := c.topLevelEffort(policy)
+	if ok {
+		steering = model.NewEffortSteering(base, c.ModelCapabilities.SupportedReasoningEfforts)
+	}
+	return &steering
+}
+
+// OpenRouter rejects configuration updates in pro mode.
+func (c Client) topLevelEffort(policy model.RequestPolicy) (string, bool) {
+	if policy.ReasoningEffort != "" {
+		return policy.ReasoningEffort, true
+	}
+	var options struct {
+		Reasoning       json.RawMessage `json:"reasoning"`
+		ReasoningEffort json.RawMessage `json:"reasoning_effort"`
+	}
+	if raw := bytes.TrimSpace(c.APIVariantOptions); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if err := json.Unmarshal(raw, &options); err != nil {
+			return "", false
 		}
 	}
-	payload.Messages = accountingMessages
-	accountingBody, err := apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
-	if err != nil {
-		return route.BuiltRequest{}, err
+	var reasoning struct {
+		Effort string `json:"effort"`
+		Mode   string `json:"mode"`
 	}
-	inputTokens, err := reasoning.EstimateInput(accountingBody, p.ProjectRenderedMedia(input.Context))
-	if err != nil {
-		return route.BuiltRequest{}, err
+	if len(options.Reasoning) > 0 {
+		if err := json.Unmarshal(options.Reasoning, &reasoning); err != nil {
+			return "", false
+		}
+		if reasoning.Mode == "pro" {
+			return "", false
+		}
 	}
-	return route.BuiltRequest{Body: body, InputTokenEstimate: inputTokens}, nil
+	if len(options.ReasoningEffort) > 0 {
+		var effort string
+		if err := json.Unmarshal(options.ReasoningEffort, &effort); err != nil || effort == "" {
+			return "", false
+		}
+		return effort, true
+	}
+	if len(options.Reasoning) > 0 {
+		return reasoning.Effort, reasoning.Effort != ""
+	}
+	effort := model.ClaudeDefaultReasoningEffort(c.RequestedProviderModelSlug())
+	return effort, effort != ""
 }
 
 func chatCompletionsOwnedFields(reasoningOwned bool) []string {
@@ -142,20 +197,22 @@ func validateToolResultProviderCallIDs(results []modelcontext.ToolResultRef) err
 }
 
 type chatCompletionsRequest struct {
-	Model               string               `json:"model"`
-	Stream              bool                 `json:"stream"`
-	Messages            []chatMessage        `json:"messages"`
-	Tools               []chatToolDefinition `json:"tools,omitempty"`
-	ToolChoice          string               `json:"tool_choice,omitempty"`
-	MaxCompletionTokens int                  `json:"max_completion_tokens,omitempty"`
-	N                   int                  `json:"n"`
-	PromptCacheKey      string               `json:"prompt_cache_key,omitempty"`
-	SessionID           string               `json:"session_id,omitempty"`
-	User                string               `json:"user,omitempty"`
-	SafetyIdentifier    string               `json:"safety_identifier,omitempty"`
-	ReasoningEffort     string               `json:"reasoning_effort,omitempty"`
-	Reasoning           *chatReasoning       `json:"reasoning,omitempty"`
-	Store               *bool                `json:"store,omitempty"`
+	Options             apivariantbody.Options     `json:",embed"`
+	Model               string                     `json:"model"`
+	StreamOptions       map[string]json.RawMessage `json:"stream_options,omitempty"`
+	Stream              bool                       `json:"stream"`
+	Messages            []chatMessage              `json:"messages"`
+	Tools               []chatToolDefinition       `json:"tools,omitempty"`
+	ToolChoice          string                     `json:"tool_choice,omitempty"`
+	MaxCompletionTokens int                        `json:"max_completion_tokens,omitempty"`
+	N                   int                        `json:"n"`
+	PromptCacheKey      string                     `json:"prompt_cache_key,omitempty"`
+	SessionID           string                     `json:"session_id,omitempty"`
+	User                string                     `json:"user,omitempty"`
+	SafetyIdentifier    string                     `json:"safety_identifier,omitempty"`
+	ReasoningEffort     string                     `json:"reasoning_effort,omitempty"`
+	Reasoning           *chatReasoning             `json:"reasoning,omitempty"`
+	Store               *bool                      `json:"store,omitempty"`
 }
 
 type chatReasoning struct {
@@ -172,20 +229,28 @@ const (
 )
 
 type chatMessage struct {
-	Role                   chatRole        `json:"role"`
-	Content                any             `json:"content"`
-	ToolCalls              []chatToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID             string          `json:"tool_call_id,omitempty"`
-	ProviderReplay         json.RawMessage `json:"-"`
-	AccountedByOutputUsage bool            `json:"-"`
+	Role                chatRole                 `json:"role"`
+	Content             any                      `json:"content"`
+	ToolCalls           []chatToolCall           `json:"tool_calls,omitempty"`
+	ToolCallID          string                   `json:"tool_call_id,omitempty"`
+	ConfigurationUpdate *chatConfigurationUpdate `json:"configuration_update,omitempty"`
+	ReplayTokens        int                      `json:"-"`
+	ProviderReplay      json.RawMessage          `json:"-"`
 }
 
-func (m chatMessage) MarshalJSON() ([]byte, error) {
+type chatConfigurationUpdate struct {
+	Reasoning chatReasoning `json:"reasoning"`
+}
+
+func (m chatMessage) MarshalJSONTo(enc *jsontext.Encoder) error {
 	if len(m.ProviderReplay) != 0 {
-		return m.ProviderReplay, nil
+		if m.ReplayTokens > 0 {
+			return jsonv2.MarshalEncode(enc, modelcontext.AccountedValue{Value: m.ProviderReplay, Tokens: m.ReplayTokens})
+		}
+		return enc.WriteValue(m.ProviderReplay)
 	}
 	type wireMessage chatMessage
-	return json.Marshal(wireMessage(m))
+	return jsonv2.MarshalEncode(enc, wireMessage(m))
 }
 
 type chatToolDefinition struct {
@@ -211,17 +276,23 @@ type chatFunction struct {
 	Arguments model.ToolArgumentString `json:"arguments,omitempty"`
 }
 
+func configurationUpdate(effort string) chatMessage {
+	return chatMessage{
+		Role: chatRoleSystem, Content: "",
+		ConfigurationUpdate: &chatConfigurationUpdate{Reasoning: chatReasoning{Effort: effort}},
+	}
+}
+
 func buildMessages(
-	bundle modelcontext.Bundle,
+	input model.PrepareInput,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
-	policy model.RequestPolicy,
-	accounting *modelcontext.ReasoningReplayAccounting,
+	steering *model.EffortSteering,
 ) ([]chatMessage, error) {
-	history, err := modelcontext.CanonicalHistory(bundle)
+	bundle, policy := input.Context, input.Policy
+	history, err := input.History()
 	if err != nil {
 		return nil, fmt.Errorf("build openai-chat-completions history: %w", err)
 	}
-	bundle.ResolvedMedia = renderableMedia(bundle.ResolvedMedia)
 	capacity := 1 + len(bundle.Messages) + len(bundle.ToolResults)*2
 	if bundle.ContextCheckpoint != nil {
 		capacity++
@@ -245,17 +316,23 @@ func buildMessages(
 				bundle,
 				replayIdentity,
 				policy,
-				accounting,
 			)
 			if buildErr != nil {
 				return nil, buildErr
 			}
 			messages = append(messages, assistantMessages...)
+			if len(assistantMessages) > 0 {
+				if effort, ok := steering.Restore(); ok {
+					messages = append(messages, configurationUpdate(effort))
+				}
+			}
 			continue
 		}
-		message, ok := messageFromContext(entry.Message, bundle.ResolvedMedia)
-		if ok {
-			messages = append(messages, message)
+		if content := userChatContentFromParts(entry.UserContent); content != nil {
+			messages = append(messages, chatMessage{Role: chatRoleUser, Content: content})
+		}
+		if effort, ok := steering.Lower(entry.ReasoningEffortReduction); ok {
+			messages = append(messages, configurationUpdate(effort))
 		}
 	}
 	if len(messages) == 0 {
@@ -266,28 +343,6 @@ func buildMessages(
 		return messages, nil
 	default:
 		return append([]chatMessage{{Role: chatRoleUser, Content: "Continue."}}, messages...), nil
-	}
-}
-
-func messageFromContext(
-	message modelcontext.Message,
-	media map[string]modelcontext.ResolvedMedia,
-) (chatMessage, bool) {
-	switch message.Role {
-	case modelprotocol.RoleAssistant:
-		text := textContentFromParts(message.Content, nil)
-		if strings.TrimSpace(text) == "" {
-			return chatMessage{}, false
-		}
-		return chatMessage{Role: chatRoleAssistant, Content: text}, true
-	case modelprotocol.RoleUser:
-		content := userChatContentFromParts(message.Content, media)
-		if content == nil {
-			return chatMessage{}, false
-		}
-		return chatMessage{Role: chatRoleUser, Content: content}, true
-	default:
-		return chatMessage{}, false
 	}
 }
 
@@ -322,36 +377,33 @@ func buildTools(specs []modelcontext.ToolSpec, compat compat) []chatToolDefiniti
 func assistantMessagesForEntry(
 	source modelcontext.Message,
 	content []modelcontext.AssistantContentEntry,
-	group []modelcontext.ToolResultRef,
+	group []modelcontext.HistoryToolResult,
 	bundle modelcontext.Bundle,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 	policy model.RequestPolicy,
-	accounting *modelcontext.ReasoningReplayAccounting,
 ) ([]chatMessage, error) {
 	if policy.AllowsProviderReplay(source.Sequence) {
-		if replay, ok := completeChatReplay(source, content, replayIdentity, accounting); ok {
+		if replay, ok := completeChatReplay(source, content, replayIdentity); ok {
 			return appendToolResultMessages([]chatMessage{replay}, group, bundle)
 		}
 	}
 	deferred := deferredToolNames(bundle.ToolSpecs)
-	contentParts := make([]json.RawMessage, 0, len(content))
+	contentParts := make([]string, 0, len(content))
 	for _, entry := range content {
 		switch entry := entry.(type) {
 		case modelcontext.AssistantBlockEntry:
-			contentParts = append(contentParts, entry.Content)
+			if text := entry.VisibleText(); text != "" {
+				contentParts = append(contentParts, text)
+			}
 		case modelcontext.AssistantToolCallEntry:
 		default:
 			return nil, fmt.Errorf("unsupported assistant content entry %T", entry)
 		}
 	}
-	rawContent, err := json.Marshal(contentParts)
-	if err != nil {
-		return nil, err
-	}
 	calls := make([]chatToolCall, 0, len(group))
 	for _, result := range group {
 		name := result.Name
-		arguments := toolArguments(result)
+		arguments := toolArguments(result.ToolResultRef)
 		if deferred[name] {
 			wrapped, err := wrapDeferredToolCall(name, result.Input)
 			if err != nil {
@@ -371,7 +423,7 @@ func assistantMessagesForEntry(
 	}
 	assistant := chatMessage{
 		Role:      chatRoleAssistant,
-		Content:   textContentFromParts(rawContent, nil),
+		Content:   strings.Join(contentParts, "\n"),
 		ToolCalls: calls,
 	}
 	if assistant.Content == "" && len(assistant.ToolCalls) == 0 {
@@ -382,15 +434,15 @@ func assistantMessagesForEntry(
 
 func appendToolResultMessages(
 	messages []chatMessage,
-	results []modelcontext.ToolResultRef,
+	results []modelcontext.HistoryToolResult,
 	bundle modelcontext.Bundle,
 ) ([]chatMessage, error) {
 	var mediaContent []any
 	deferredEnabled := modelcontext.DeferredToolsEnabled(bundle.ToolSpecs)
 	for _, result := range results {
-		content := toolResultOutput(result, bundle.ResolvedMedia)
+		content := toolResultOutput(result.Blocks)
 		if deferredEnabled {
-			if search, ok := modelcontext.ToolSearchResultFromToolResult(result); ok {
+			if search, ok := result.ToolSearchResult(); ok {
 				output, err := toolSearchOutputContent(bundle.ToolSpecs, search)
 				if err != nil {
 					return nil, err
@@ -403,7 +455,7 @@ func appendToolResultMessages(
 			ToolCallID: result.ProviderCallID,
 			Content:    content,
 		})
-		mediaContent = append(mediaContent, toolResultMediaContent(result, bundle.ResolvedMedia)...)
+		mediaContent = append(mediaContent, toolResultMediaContent(result)...)
 	}
 	if len(mediaContent) > 0 {
 		messages = append(messages, chatMessage{Role: chatRoleUser, Content: mediaContent})
@@ -415,7 +467,6 @@ func completeChatReplay(
 	source modelcontext.Message,
 	content []modelcontext.AssistantContentEntry,
 	target modelenvelope.ProviderReplayIdentity,
-	accounting *modelcontext.ReasoningReplayAccounting,
 ) (chatMessage, bool) {
 	if !source.ProviderReplaySource.Matches(target) {
 		return chatMessage{}, false
@@ -436,10 +487,11 @@ func completeChatReplay(
 	if err != nil {
 		return chatMessage{}, false
 	}
-	return chatMessage{
-		Role: chatRoleAssistant, ProviderReplay: normalized,
-		AccountedByOutputUsage: chatMessageHasReasoningReplay(message) && accounting.UseOutputUsage(source.Usage),
-	}, true
+	replay := chatMessage{Role: chatRoleAssistant, ProviderReplay: normalized}
+	if chatMessageHasReasoningReplay(message) {
+		replay.ReplayTokens = modelcontext.ReplayOutput(source.Usage)
+	}
+	return replay, true
 }
 
 type chatReplaySemantic struct {
@@ -478,18 +530,11 @@ func chatReplaySemantics(replay chatResponseMessage) ([]chatReplaySemantic, bool
 			) != nil {
 			return nil, false
 		}
-		name, arguments := unwrapDeferredToolCall(
-			call.Function.Name,
-			json.RawMessage(call.Function.Arguments),
-		)
-		if modelenvelope.ValidateToolInput(arguments) != nil {
-			return nil, false
-		}
 		semantics = append(semantics, chatReplaySemantic{
 			kind:      "tool_call",
 			callID:    call.ID,
-			name:      name,
-			arguments: arguments,
+			name:      call.Function.Name,
+			arguments: json.RawMessage(call.Function.Arguments),
 		})
 	}
 	return semantics, true
@@ -513,22 +558,18 @@ func canonicalChatSemantics(
 				arguments: arguments,
 			})
 		case modelcontext.AssistantBlockEntry:
-			var part map[string]json.RawMessage
-			if json.Unmarshal(entry.Content, &part) != nil {
-				return nil, false
-			}
-			switch jsonFieldText(part["type"]) {
-			case "text":
+			switch entry.Type {
+			case modelcontext.BlockText:
 				semantics = append(semantics, chatReplaySemantic{
 					kind: "text",
-					text: jsonFieldText(part["text"]),
+					text: entry.Text,
 				})
-			case "reasoning":
+			case modelcontext.BlockReasoning:
 				semantics = append(semantics, chatReplaySemantic{
 					kind: "reasoning",
-					text: jsonFieldText(part["text"]),
+					text: entry.Text,
 				})
-			case "media_ref":
+			case modelcontext.BlockMediaRef:
 				semantics = append(semantics, chatReplaySemantic{kind: "media"})
 			default:
 				return nil, false
@@ -540,20 +581,22 @@ func canonicalChatSemantics(
 	return semantics, true
 }
 
-func sameChatSemantics(left, right []chatReplaySemantic) bool {
-	if len(left) != len(right) {
+func sameChatSemantics(replayed, canonical []chatReplaySemantic) bool {
+	if len(replayed) != len(canonical) {
 		return false
 	}
-	for index := range left {
-		if left[index].kind != right[index].kind ||
-			left[index].text != right[index].text ||
-			left[index].callID != right[index].callID ||
-			left[index].name != right[index].name {
+	for index, got := range replayed {
+		want := canonical[index]
+		if got.kind != want.kind || got.text != want.text || got.callID != want.callID {
 			return false
 		}
-		if left[index].kind == "tool_call" &&
-			!jsoncanonical.Equal(left[index].arguments, right[index].arguments) {
-			return false
+		if got.kind == "tool_call" {
+			if got.name != want.name {
+				got.name, got.arguments = unwrapDeferredToolCall(got.name, got.arguments)
+			}
+			if got.name != want.name || !jsoncanonical.Equal(got.arguments, want.arguments) {
+				return false
+			}
 		}
 	}
 	return true

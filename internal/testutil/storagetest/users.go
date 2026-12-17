@@ -49,11 +49,6 @@ WITH email_lock AS MATERIALIZED (
 SELECT users.id, users.display_name, users.created_at, users.updated_at
 FROM created_user users
 JOIN created_email email ON email.user_id = users.id
-`, normalizedEmail, input.DisplayName, email).Scan(
-		&user.ID,
-		&user.DisplayName,
-		&user.CreatedAt,
-		&user.UpdatedAt,
-	)
+`, normalizedEmail, input.DisplayName, email).Scan(&user.ID, &user.DisplayName, &user.CreatedAt, &user.UpdatedAt)
 	return user, err
 }

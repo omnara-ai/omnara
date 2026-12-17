@@ -24,27 +24,19 @@ func freezeInboxLaunchClaim(
 ) (integrationstore.IntegrationInboxRecord, integrationstore.InboxLaunchClaim) {
 	t.Helper()
 	var profileID uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1 LIMIT 1`, f.project).Scan(&profileID),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1 LIMIT 1`, f.project).Scan(&profileID))
 	store := integrationstore.New(f.pool, integrationstore.Config{})
-	integration, err := store.UpdateIntegration(
-		f.ctx,
-		f.integrationID,
-		integrationstore.SaveIntegrationInput{
-			OrgID: f.org, ProjectID: f.project, Name: "inbox-integration", IntegrationKind: integrationdefinition.SlackThread,
-			Settings: integrationtest.ChatSettings(profileID),
-		},
-	)
+	integration, err := store.UpdateIntegration(f.ctx, f.integrationID, integrationstore.SaveIntegrationInput{
+		OrgID: f.org, ProjectID: f.project, Name: "inbox-integration", IntegrationKind: integrationdefinition.SlackThread,
+		Settings: integrationtest.ChatSettings(profileID),
+	})
 	require.NoError(t, err)
 	claim := integrationstore.InboxLaunchClaim{IntegrationID: integration.ID,
 		Address: integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:1.2"}, LaunchKey: "a"}
 	plan, err := json.Marshal(
 		map[string]any{"message": map[string]any{}, "recipients": map[string]any{"a": map[string]any{
-			"agent_id": uuid.Must(
-				uuid.NewV7(),
-			),
+			"agent_id":     uuid.Must(uuid.NewV7()),
 			"launch_claim": claim,
 			"launch":       map[string]any{"profile_id": profileID},
 		}}},
@@ -108,20 +100,14 @@ func TestInboxTerminalFailureRetainsDedupeAndReleasesLaunchClaim(t *testing.T) {
 	plan.Recipients["a"]["agent_id"] = uuid.Must(uuid.NewV7()).String()
 	newPlan, err := json.Marshal(plan)
 	require.NoError(t, err)
-	f.mutate(
-		t,
-		fresh,
-		func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.FreezePlan(f.ctx, newPlan) },
-	)
+	f.mutate(t, fresh,
+		func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.FreezePlan(f.ctx, newPlan) })
 	require.NotEqual(t, failed.Plan, f.read(t, fresh.ID).Plan)
 	count, err := f.store.CleanupTerminalIntegrationInbox(f.ctx, 7*24*time.Hour, 100)
 	require.NoError(t, err)
 	require.Zero(t, count)
-	f.exec(
-		t,
-		`UPDATE integration_inbox SET completed_at=statement_timestamp()-interval '8 days' WHERE id=$1`,
-		receipt.ID,
-	)
+	f.exec(t, `UPDATE integration_inbox SET completed_at=statement_timestamp()-interval '8 days' WHERE id=$1`,
+		receipt.ID)
 	count, err = f.store.CleanupTerminalIntegrationInbox(f.ctx, 7*24*time.Hour, 100)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, count)
@@ -138,18 +124,11 @@ func TestInboxTerminalFailurePreservesRetainedTargets(t *testing.T) {
 			var configID uuid.UUID
 			require.NoError(
 				t,
-				f.pool.QueryRow(
-					f.ctx,
-					`SELECT id FROM agent_configs WHERE project_id=$1 LIMIT 1`,
-					f.project,
-				).Scan(
+				f.pool.QueryRow(f.ctx, `SELECT id FROM agent_configs WHERE project_id=$1 LIMIT 1`, f.project).Scan(
 					&configID,
 				),
 			)
-			launch, err := executionstore.New(
-				f.pool,
-				executionstore.Config{},
-			).LaunchAgent(
+			launch, err := executionstore.New(f.pool, executionstore.Config{}).LaunchAgent(
 				f.ctx,
 				executionstore.LaunchAgentInput{
 					ProjectID: f.project, AgentConfigID: configID, LaunchedBy: identitystore.NewUserPrincipal(f.user),

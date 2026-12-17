@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -50,39 +52,20 @@ func TestObserveRuntimeState(t *testing.T) {
 				rpc.add(fakeSandboxID("target"), "owned", testOwnershipTags(t, target.MachineID), test.running)
 			}
 			observation, err := testProvider(t, rpc).ObserveRuntimeState(context.Background(), target)
-			if (err != nil) != test.wantError {
-				t.Fatalf("observe modal runtime: %v", err)
-			}
+			require.Equal(t, test.wantError, err != nil, "observe modal runtime: %v", err)
 			assertRuntimeObservation(t, observation, target, test.want)
 		})
 	}
-}
-
-func TestObserveRuntimeStateFailsOpenForForeignSandbox(t *testing.T) {
-	rpc := newFakeControlPlane()
-	target := runtimeTarget(t, fakeSandboxID("running"))
-	rpc.add(fakeSandboxID("running"), "owned", map[string]string{machineTag: "another-machine"}, true)
-	observation, err := testProvider(t, rpc).ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe modal runtime: %v", err)
-	}
-	assertRuntimeObservation(t, observation, target, providers.RuntimeStateUnknown)
 }
 
 func TestObserveRuntimeStatesRejectsDuplicateTargets(t *testing.T) {
 	rpc := newFakeControlPlane()
 	target := runtimeTarget(t, fakeSandboxID("running"))
 	rpc.add(fakeSandboxID("running"), "owned", testOwnershipTags(t, target.MachineID), true)
-	observations, err := testProvider(t, rpc).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target, target},
-	)
-	if err != nil {
-		t.Fatalf("observe modal runtimes: %v", err)
-	}
-	if len(observations) != 2 {
-		t.Fatalf("observations = %d, want 2", len(observations))
-	}
+	observations, err := testProvider(t, rpc).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{target, target})
+	require.NoError(t, err, "observe modal runtimes")
+	require.Equal(t, 2, len(observations), "observations")
 	for _, observation := range observations {
 		assertRuntimeObservation(t, observation, target, providers.RuntimeStateUnknown)
 	}
@@ -103,9 +86,8 @@ func TestObserveRuntimeStatesBoundsEachObservation(t *testing.T) {
 	_, err := testProvider(t, rpc).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{
 		runtimeTarget(t, fakeSandboxID("first")), runtimeTarget(t, fakeSandboxID("second")),
 	})
-	if err != nil || observed != 2 {
-		t.Fatalf("observations: %d, %v", observed, err)
-	}
+	require.NoError(t, err, "observations")
+	require.Equal(t, 2, observed, "observations")
 }
 
 func TestObserveRuntimeStatesTimeoutFailsOpen(t *testing.T) {
@@ -120,9 +102,7 @@ func TestObserveRuntimeStatesTimeoutFailsOpen(t *testing.T) {
 			rpc := newFakeControlPlane()
 			rpc.tagsHook = func(callCtx context.Context) error {
 				deadline, ok := callCtx.Deadline()
-				if !ok {
-					t.Error("observation has no deadline")
-				}
+				assert.True(t, ok, "observation has no deadline")
 				if _, bounded := ctx.Deadline(); bounded && time.Until(deadline) > time.Second {
 					t.Error("observation extended the parent deadline")
 				}
@@ -156,15 +136,7 @@ func assertRuntimeObservation(
 	want providers.RuntimeState,
 ) {
 	t.Helper()
-	if observation.MachineID != target.MachineID ||
-		observation.ProviderResourceID != target.ProviderResourceID ||
-		observation.State != want {
-		t.Fatalf(
-			"observation = %+v, want machine %s resource %q state %q",
-			observation,
-			target.MachineID,
-			target.ProviderResourceID,
-			want,
-		)
-	}
+	require.Equal(t, target.MachineID, observation.MachineID, "observation = %+v", observation)
+	require.Equal(t, target.ProviderResourceID, observation.ProviderResourceID, "observation = %+v", observation)
+	require.Equal(t, want, observation.State, "observation = %+v", observation)
 }

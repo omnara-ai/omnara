@@ -7,6 +7,17 @@
 @source '../../node_modules/streamdown/dist/*.js';
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant floating-launcher (&:is(:root:has([data-floating-launcher]) *));
+@custom-variant before-pinned-actions (&:is(:has(+ .pinned-actions), :has(+ .pinned-actions) *));
+
+#agent-panel {
+  --muted-foreground: color-mix(in oklab, var(--foreground) 80%, var(--background));
+}
+
+[data-assistant-point] {
+  outline: 3px solid var(--primary);
+  outline-offset: -2px;
+}
 
 .message-scroll-fade {
   --message-scroll-fade-size: 2.5rem;
@@ -59,6 +70,32 @@
     #000 calc(100% - var(--message-scroll-fade-size)),
     transparent 100%
   );
+}
+
+.pinned-actions {
+  anchor-name: --pinned-actions;
+}
+
+.above-pinned-actions {
+  bottom: 1rem;
+}
+
+@supports (anchor-name: --pinned-actions) {
+  .above-pinned-actions {
+    bottom: max(1rem, calc(anchor(--pinned-actions top, 0px) + 0.75rem));
+  }
+
+  :root:has([data-side='right'][data-state='expanded']) .above-pinned-actions {
+    bottom: 1rem;
+  }
+}
+
+@supports not (anchor-name: --pinned-actions) {
+  :root:not(:has([data-side='right'][data-state='expanded'])) .pinned-actions {
+    @variant floating-launcher {
+      padding-inline-end: 4.5rem;
+    }
+  }
 }
 
 @theme inline {
@@ -193,8 +230,7 @@
   }
 }
 
-.code-panel-ring,
-.static-panel-ring {
+.code-panel-ring {
   padding: 1px;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -206,26 +242,18 @@
   mask-composite: exclude;
 }
 
-.static-panel-ring {
-  --ring-primary: 80%;
-  --ring-primary-soft: 35%;
-  background: conic-gradient(
-    from 200deg,
-    color-mix(in oklch, var(--primary) var(--ring-primary), transparent),
-    color-mix(in oklch, var(--border) 80%, transparent) 30%,
-    color-mix(in oklch, var(--primary) var(--ring-primary-soft), transparent) 55%,
-    color-mix(in oklch, var(--border) 80%, transparent) 75%,
-    color-mix(in oklch, var(--primary) var(--ring-primary), transparent)
-  );
-}
-
-.dark .static-panel-ring {
-  --ring-primary: 55%;
-  --ring-primary-soft: 20%;
-}
-
 .expanded-surface[data-state='open'] {
   background: color-mix(in oklab, var(--muted) 35%, var(--card));
+}
+
+/* The auth panel is translucent card over a glow, so default inputs (card on card) vanish
+   into it; give their borders the weight of text and a lift off the panel. */
+.auth-panel {
+  --input: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.auth-panel [data-slot='input'] {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
 }
 
 .dark .expanded-surface {
@@ -256,6 +284,58 @@
   .code-panel-body {
     transition: none;
   }
+}
+
+@property --ring-base {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0.08;
+}
+
+/* Mirrors the omnara.com hero ring: aurora/auroraStore.ts sets the blob centers
+   relative to each ring, and the mask confines the highlight to its 1px border. */
+.aurora-ring {
+  --spec-ax: -9999px;
+  --spec-ay: -9999px;
+  --spec-bx: -9999px;
+  --spec-by: -9999px;
+  --ring-accent: var(--palette-light-accent);
+  --ring-accent-strong: var(--palette-light-accent-strong);
+  --ring-fg: var(--palette-light-fg);
+  padding: 1px;
+  background:
+    radial-gradient(
+      560px circle at var(--spec-ax) var(--spec-ay),
+      rgb(var(--ring-accent-strong) / 0.6),
+      rgb(var(--ring-accent) / 0.18) 45%,
+      transparent 70%
+    ),
+    radial-gradient(
+      560px circle at var(--spec-bx) var(--spec-by),
+      rgb(var(--ring-accent-strong) / 0.6),
+      rgb(var(--ring-accent) / 0.18) 45%,
+      transparent 70%
+    ),
+    rgb(var(--ring-fg) / var(--ring-base, 0.08));
+  transition: --ring-base 0.35s ease;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.dark .aurora-ring {
+  --ring-accent: var(--palette-dark-accent);
+  --ring-accent-strong: var(--palette-dark-accent-strong);
+  --ring-fg: var(--palette-dark-fg);
+}
+
+.group:hover > .aurora-ring {
+  --ring-base: 0.14;
 }
 
 .code-highlight span {

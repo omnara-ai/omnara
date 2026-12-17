@@ -26,26 +26,32 @@ import (
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
 )
 
 type testStore struct {
-	retryResult executionstore.EventWebhookRetryResult
-	target      executionstore.EventWebhookTarget
-	record      executionstore.AgentEventReadRecord
-	secret      string
-	secretErr   error
-	pending     chan executionstore.EventWebhookDelivery
-	completed   atomic.Int64
-	retried     atomic.Int64
-	claims      atomic.Int64
-	perOrgLimit atomic.Int64
+	retryResult      executionstore.EventWebhookDeliveryRetryResult
+	endpoint         executionstore.EventWebhookEndpoint
+	record           executionstore.AgentEventReadRecord
+	toolCall         *executionstore.CustomToolCallInput
+	toolCallErr      error
+	parentToolCallID uuid.UUID
+	secret           string
+	secretErr        error
+	pending          chan executionstore.EventWebhookDelivery
+	completed        atomic.Int64
+	retried          atomic.Int64
+	claims           atomic.Int64
+	perOrgLimit      atomic.Int64
 }
 
-func (s *testStore) GetAgentEventWebhookTarget(context.Context, uuid.UUID) (executionstore.EventWebhookTarget, error) {
-	return s.target, nil
+func (s *testStore) GetEventWebhookEndpoint(
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID,
+) (executionstore.EventWebhookEndpoint, error) {
+	return s.endpoint, nil
 }
 
 func (s *testStore) GetAgentEventForWebhook(
@@ -57,7 +63,27 @@ func (s *testStore) GetAgentEventForWebhook(
 	return s.record, nil
 }
 
-func (s *testStore) ReadEventWebhookSigningSecret(context.Context, executionstore.EventWebhookTarget) (string, error) {
+func (s *testStore) GetCustomToolCallInput(
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID,
+) (executionstore.CustomToolCallInput, bool, error) {
+	if s.toolCallErr != nil {
+		return executionstore.CustomToolCallInput{}, false, s.toolCallErr
+	}
+	if s.toolCall == nil {
+		return executionstore.CustomToolCallInput{}, false, nil
+	}
+	return *s.toolCall, true, nil
+}
+
+func (s *testStore) GetToolCallSummary(
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID,
+) (executionstore.ToolCallSummary, error) {
+	return executionstore.ToolCallSummary{ParentToolCallID: s.parentToolCallID}, nil
+}
+
+func (s *testStore) ReadEventWebhookSigningSecret(
+	context.Context, executionstore.EventWebhookEndpoint,
+) (string, error) {
 	return s.secret, s.secretErr
 }
 
@@ -81,7 +107,7 @@ func (s *testStore) CompleteEventWebhookDelivery(context.Context, uuid.UUID, uui
 
 func (s *testStore) RetryEventWebhookDelivery(
 	context.Context, uuid.UUID, uuid.UUID, time.Duration,
-) (executionstore.EventWebhookRetryResult, error) {
+) (executionstore.EventWebhookDeliveryRetryResult, error) {
 	s.retried.Add(1)
 	return s.retryResult, nil
 }
@@ -94,26 +120,49 @@ func (transport testTransport) RoundTrip(request *http.Request) (*http.Response,
 
 func testSender() (*Sender, *testStore, executionstore.EventWebhookDelivery) {
 	store := &testStore{
-		target:  executionstore.EventWebhookTarget{ProjectID: uuid.New(), URL: "https://example.com/events"},
-		pending: make(chan executionstore.EventWebhookDelivery, 32),
+		endpoint: executionstore.EventWebhookEndpoint{ProjectID: uuid.New(), URL: "https://example.com/events"},
+		pending:  make(chan executionstore.EventWebhookDelivery, 32),
 	}
 	toolID, state := uuid.New(), "ready"
 	delivery := executionstore.EventWebhookDelivery{
-		ID: uuid.New(), AgentID: uuid.New(), OrgID: uuid.New(), ToolCallID: &toolID, ToolState: &state,
+		ID: uuid.New(), WebhookID: uuid.New(), AgentID: uuid.New(),
+		OrgID: uuid.New(), ToolCallID: &toolID, ToolState: &state,
 		ClaimToken: uuid.New(), AttemptCount: 1,
 	}
-	return New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7), store, delivery
+	store.endpoint.OrgID = delivery.OrgID
+	store.endpoint.RootAgentID = delivery.AgentID
+	return New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7, nil, nil, nil), store, delivery
+}
+
+func TestSenderReachesOnlyListedPrivateEndpoints(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(t, err)
+	listed, err := ssrf.ParseAllowlist([]string{"127.0.0.1:" + port})
+	require.NoError(t, err)
+	for _, allowlist := range []*ssrf.Allowlist{listed, nil} {
+		_, store, delivery := testSender()
+		store.endpoint.URL = server.URL + "/events"
+		sender := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7, nil, nil, allowlist)
+		sender.deliver(t.Context(), delivery)
+		require.Equal(t, allowlist != nil, store.completed.Load() == 1, "allowlist %v", allowlist != nil)
+		require.Equal(t, allowlist == nil, store.retried.Load() == 1, "allowlist %v", allowlist != nil)
+	}
 }
 
 func TestSenderSignsExactBodyAndKeepsRetryIdentity(t *testing.T) {
 	sender, store, delivery := testSender()
 	interactionID := uuid.New()
+	store.parentToolCallID = uuid.New()
 	delivery.InteractionUpdate = &notifications.AgentInteractionUpdate{
 		ID: interactionID, InteractionKind: "permission", State: "resolved",
 	}
 	key := []byte("12345678901234567890123456789012")
 	store.secret = "whsec_" + base64.StdEncoding.EncodeToString(key)
-	store.target.SigningSecretID = uuid.New()
+	store.endpoint.SigningSecretID = uuid.New()
 	var bodies [][]byte
 	sender.client = &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(req.Body)
@@ -138,6 +187,7 @@ func TestSenderSignsExactBodyAndKeepsRetryIdentity(t *testing.T) {
 	sender.deliver(t.Context(), delivery)
 	require.Equal(t, int64(1), store.completed.Load())
 	require.Equal(t, bodies[0], bodies[1])
+
 	var payload struct {
 		Event string                 `json:"event"`
 		Data  openapi.ToolCallUpdate `json:"data"`
@@ -151,11 +201,34 @@ func TestSenderSignsExactBodyAndKeepsRetryIdentity(t *testing.T) {
 		Id: publicInteractionID, InteractionKind: openapi.AgentInteractionKindPermission,
 		State: openapi.AgentInteractionStateResolved,
 	}, payload.Data.InteractionUpdate)
+	publicParentID, err := publicid.Encode(publicid.KindToolCall, store.parentToolCallID)
+	require.NoError(t, err)
+	require.Equal(t, &publicParentID, payload.Data.ParentToolCallId)
+}
+
+func TestSenderKeepsLargestToolCallUpdateUnderReceiverLimit(t *testing.T) {
+	const expressDefaultBodyLimit = 100 * 1024
+	sender, store, delivery := testSender()
+	input := `{"blob":"` + strings.Repeat("x", notifications.MaxToolCallUpdateInputBytes-len(`{"blob":""}`)) + `"}`
+	store.toolCall = &executionstore.CustomToolCallInput{Name: strings.Repeat("t", 64), Input: json.RawMessage(input)}
+	delivery.InteractionUpdate = &notifications.AgentInteractionUpdate{
+		ID: uuid.New(), InteractionKind: "permission", State: "resolved",
+	}
+	var body []byte
+	sender.client = &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})}
+	sender.deliver(t.Context(), delivery)
+	require.Contains(t, string(body), input)
+	require.LessOrEqual(t, len(body), expressDefaultBodyLimit)
 }
 
 func TestSenderRetryUsesCurrentWebhookConfiguration(t *testing.T) {
 	sender, store, delivery := testSender()
-	store.target.SigningSecretID = uuid.New()
+	store.endpoint.SigningSecretID = uuid.New()
 	store.secret = base64.StdEncoding.EncodeToString([]byte("12345678901234567890123456789012"))
 	var calls int
 	sender.client = &http.Client{Transport: testTransport(func(req *http.Request) (*http.Response, error) {
@@ -172,8 +245,8 @@ func TestSenderRetryUsesCurrentWebhookConfiguration(t *testing.T) {
 	})}
 	sender.deliver(t.Context(), delivery)
 	require.Equal(t, int64(1), store.retried.Load())
-	store.target.URL = "https://example.com/new"
-	store.target.SigningSecretID = uuid.Nil
+	store.endpoint.URL = "https://example.com/new"
+	store.endpoint.SigningSecretID = uuid.Nil
 	sender.deliver(t.Context(), delivery)
 	require.Equal(t, 2, calls)
 	require.Equal(t, int64(1), store.completed.Load())
@@ -182,7 +255,8 @@ func TestSenderRetryUsesCurrentWebhookConfiguration(t *testing.T) {
 func TestSenderUsesExistingTimelinePayload(t *testing.T) {
 	sender, store, delivery := testSender()
 	store.record = executionstore.AgentEventReadRecord{
-		ID: uuid.New(), OrgID: uuid.New(), ProjectID: store.target.ProjectID, AgentID: delivery.AgentID,
+		ID: uuid.New(), OrgID: uuid.New(), ProjectID: store.endpoint.ProjectID,
+		AgentID: delivery.AgentID, RootAgentID: delivery.AgentID,
 		TurnID: uuid.New(), Sequence: 17, EventKind: "context_checkpoint",
 		ContextCheckpointID: uuid.New(), CheckpointSummary: "summary", CreatedAt: time.Now(),
 	}
@@ -203,39 +277,12 @@ func TestSenderUsesExistingTimelinePayload(t *testing.T) {
 		require.JSONEq(t, string(encoded), string(body.Data))
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}
-	require.NoError(t, sender.send(t.Context(), delivery))
+	_, err := sender.send(t.Context(), delivery)
+	require.NoError(t, err)
 	sequence := int64(18)
 	delivery.EventSequence = &sequence
-	require.ErrorIs(t, sender.send(t.Context(), delivery), storeerr.ErrNotFound)
-}
-
-func TestSenderSkipsRemovedWebhookAndRetriesSigningErrors(t *testing.T) {
-	for _, scenario := range []string{"removed", "secret unavailable", "invalid secret"} {
-		t.Run(scenario, func(t *testing.T) {
-			sender, store, delivery := testSender()
-			sender.client = &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
-				t.Error("unexpected HTTP request")
-				return nil, errors.New("unexpected request")
-			})}
-			switch scenario {
-			case "removed":
-				store.target.URL = ""
-			case "secret unavailable":
-				store.target.SigningSecretID = uuid.New()
-				store.secretErr = errors.New("access revoked")
-			case "invalid secret":
-				store.target.SigningSecretID = uuid.New()
-				store.secret = "invalid"
-			}
-			sender.deliver(t.Context(), delivery)
-			if scenario == "secret unavailable" || scenario == "invalid secret" {
-				require.Equal(t, int64(1), store.retried.Load())
-				require.Zero(t, store.completed.Load())
-			} else {
-				require.Equal(t, int64(1), store.completed.Load())
-			}
-		})
-	}
+	_, err = sender.send(t.Context(), delivery)
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
 }
 
 func TestSenderBlocksPrivateDestinationsAndRedirects(t *testing.T) {
@@ -246,15 +293,17 @@ func TestSenderBlocksPrivateDestinationsAndRedirects(t *testing.T) {
 	}))
 	defer destination.Close()
 	sender, store, delivery := testSender()
-	store.target.URL = destination.URL
-	require.Error(t, sender.send(t.Context(), delivery))
+	store.endpoint.URL = destination.URL
+	_, err := sender.send(t.Context(), delivery)
+	require.Error(t, err)
 	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
 	}))
 	defer redirect.Close()
-	store.target.URL = redirect.URL
+	store.endpoint.URL = redirect.URL
 	sender.client = outboundhttp.CloneWithoutRedirects(redirect.Client())
-	require.ErrorContains(t, sender.send(t.Context(), delivery), "HTTP 307")
+	_, err = sender.send(t.Context(), delivery)
+	require.ErrorContains(t, err, "HTTP 307")
 	require.Zero(t, calls.Load())
 }
 
@@ -407,7 +456,7 @@ func TestSenderDrainsResponseForConnectionReuse(t *testing.T) {
 	defer server.Close()
 	sender, store, delivery := testSender()
 	sender.client = server.Client()
-	store.target.URL = server.URL
+	store.endpoint.URL = server.URL
 	for range 3 {
 		sender.deliver(t.Context(), delivery)
 	}

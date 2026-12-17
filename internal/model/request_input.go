@@ -1,15 +1,15 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"math"
-	"slices"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -19,12 +19,8 @@ func applyRequestInputMeasurement(
 	ctx context.Context,
 	prepared *PreparedRequest,
 	client Client,
-	input PrepareForSendInput,
+	input PrepareInput,
 ) {
-	projector, ok := client.(RequestProjector)
-	if !ok {
-		return
-	}
 	bundle := input.Context
 	var source *modelcontext.Message
 	var usage modelenvelope.Usage
@@ -36,8 +32,9 @@ func applyRequestInputMeasurement(
 			continue
 		}
 		candidateUsage := modelenvelope.NormalizeUsage(candidate.Usage)
-		if candidateUsage.InputTokens <= 0 || candidate.InputEventSequence <= 0 ||
-			candidate.InputEventSequence >= candidate.Sequence || candidate.InputFingerprint == "" ||
+		if !candidateUsage.InputTokens.Reported || candidateUsage.InputTokens.Count <= 0 ||
+			candidate.InputEventSequence <= 0 || candidate.InputEventSequence >= candidate.Sequence ||
+			candidate.InputFingerprint == "" ||
 			bundle.AgentConfigID == uuid.Nil || candidate.AgentConfigID != bundle.AgentConfigID ||
 			bundle.ConfiguredModelRevisionID == uuid.Nil ||
 			candidate.ConfiguredModelRevisionID != bundle.ConfiguredModelRevisionID {
@@ -58,16 +55,14 @@ func applyRequestInputMeasurement(
 	if source == nil {
 		return
 	}
-	if mediaProjector, ok := client.(modelcontext.MediaProjector); ok &&
-		!slices.EqualFunc(mediaProjector.ProjectRenderedMedia(bundle), prepared.RenderedMedia,
-			func(original, final modelcontext.RenderedMedia) bool {
-				return original.Occurrence == final.Occurrence && original.Media.ArtifactID == final.Media.ArtifactID &&
-					original.Representation == final.Representation && original.RouteParsed == final.RouteParsed
-			}) {
+	// Body-limit pruning changes earlier content, so the current and
+	// historical renderings no longer necessarily share a prefix.
+	if prepared.MediaPruned {
 		return
 	}
 
 	prefix := bundle
+	prefix.OutputNoProgressRetries = source.OutputNoProgressRetries
 	prefix.InputEventSequence = source.InputEventSequence
 	prefix.Messages = nil
 	prefix.ToolResults = nil
@@ -84,7 +79,8 @@ func applyRequestInputMeasurement(
 			return
 		}
 	}
-	previous, err := projector.Project(ctx, PrepareInput{Context: prefix, Policy: input.Policy})
+	input.Context = prefix
+	previous, err := client.Project(ctx, input)
 	if err != nil || previous.InputFingerprint != source.InputFingerprint {
 		return
 	}
@@ -96,36 +92,53 @@ func applyRequestInputMeasurement(
 		return
 	}
 	delta := currentTokens - previousTokens
-	if (delta > 0 && usage.InputTokens > math.MaxInt-delta) ||
-		(delta < 0 && usage.InputTokens <= -delta) {
+	if (delta > 0 && usage.InputTokens.Count > math.MaxInt-delta) ||
+		(delta < 0 && usage.InputTokens.Count <= -delta) {
 		return
 	}
-	prepared.InputTokenEstimate = usage.InputTokens + delta
+	prepared.InputTokenEstimate = usage.InputTokens.Count + delta
 	prepared.UsesProviderInputUsage = true
 }
 
+// RequestInputFingerprint binds a measurement to the actual request. Normalize
+// key order and escaping without converting numbers through float64. Only
+// top-level transport identity and output limits are excluded: identically
+// named fields inside tools, messages and replay are part of the input.
 func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil || request == nil {
+	canonical, err := jsontext.AppendFormat(make([]byte, 0, len(body)), body,
+		jsontext.ReorderRawObjects(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	if err != nil || len(canonical) == 0 || canonical[0] != '{' {
 		return ""
 	}
-	delete(request, "max_tokens")
-	delete(request, "max_output_tokens")
-	delete(request, "max_completion_tokens")
-	delete(request, "user")
-	delete(request, "safety_identifier")
-	delete(request, "metadata")
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return ""
-	}
-	canonical, err := jsoncanonical.Normalize(encoded)
-	if err != nil {
+	d := jsontext.NewDecoder(bytes.NewBuffer(canonical))
+	if _, err := d.ReadToken(); err != nil {
 		return ""
 	}
 	digest := sha256.New()
 	digest.Write([]byte(endpoint))
-	digest.Write([]byte{0})
-	digest.Write(canonical)
+	digest.Write([]byte{0, '{'})
+	first := true
+	for d.PeekKind() != '}' {
+		start := d.InputOffset()
+		key, err := d.ReadToken()
+		if err != nil {
+			return ""
+		}
+		name := key.String()
+		if err := d.SkipValue(); err != nil {
+			return ""
+		}
+		switch name {
+		case "max_tokens", "max_output_tokens", "max_completion_tokens", "user", "safety_identifier", "metadata":
+			continue
+		}
+		if !first {
+			digest.Write([]byte{','})
+		}
+		first = false
+		field := canonical[start:d.InputOffset()]
+		digest.Write(bytes.TrimPrefix(field, []byte{','}))
+	}
+	digest.Write([]byte{'}'})
 	return hex.EncodeToString(digest.Sum(nil))
 }

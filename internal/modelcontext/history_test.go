@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanonicalHistoryUsesStoredContentOrder(t *testing.T) {
@@ -28,32 +29,26 @@ func TestCanonicalHistoryUsesStoredContentOrder(t *testing.T) {
 			{ToolCallID: "tool-1", ModelCallContextID: "context", ProviderCallID: "call-1"},
 		},
 	})
-	if err != nil {
-		t.Fatalf("canonical history: %v", err)
-	}
-	if len(history) != 1 || len(history[0].AssistantContent) != 5 {
-		t.Fatalf("history = %+v", history)
-	}
+	require.NoError(t, err, "canonical history")
+	require.Len(t, history, 1, "history")
+	require.Len(t, history[0].AssistantContent, 5, "history")
 	got := make([]string, 0, len(history[0].AssistantContent))
 	for _, entry := range history[0].AssistantContent {
 		switch entry := entry.(type) {
 		case AssistantToolCallEntry:
 			got = append(got, entry.ToolCall.ProviderCallID)
 		case AssistantBlockEntry:
-			got = append(got, string(entry.Content))
+			got = append(got, string(entry.Type)+":"+entry.Text)
 		default:
 			t.Fatalf("unexpected assistant content entry %T", entry)
 		}
 	}
-	if strings.Join(got, "|") !=
-		`{"type":"text","text":"before"}|call-1|{"type":"reasoning","text":"between"}|call-2|{"type":"text","text":"after"}` {
-		t.Fatalf("assistant content = %s", strings.Join(got, "|"))
-	}
-	if len(history[0].ToolResults) != 2 ||
-		history[0].ToolResults[0].ProviderCallID != "call-1" ||
-		history[0].ToolResults[1].ProviderCallID != "call-2" {
-		t.Fatalf("tool result order = %+v", history[0].ToolResults)
-	}
+	require.Equal(t,
+		"text:before|call-1|reasoning:between|call-2|text:after",
+		strings.Join(got, "|"), "assistant content")
+	require.Len(t, history[0].ToolResults, 2, "tool result order")
+	require.Equal(t, "call-1", history[0].ToolResults[0].ProviderCallID, "tool result order")
+	require.Equal(t, "call-2", history[0].ToolResults[1].ProviderCallID, "tool result order")
 }
 
 func TestCanonicalHistoryKeepsPriorTurnToolsBeforeLaterMessages(t *testing.T) {
@@ -66,12 +61,7 @@ func TestCanonicalHistoryKeepsPriorTurnToolsBeforeLaterMessages(t *testing.T) {
 				Sequence:           20,
 				Content:            json.RawMessage(`[{"type":"tool_call","tool_call_id":"prior-tool"}]`),
 			},
-			{
-				ID:       "next-turn",
-				Role:     modelprotocol.RoleUser,
-				Sequence: 50,
-				Content:  json.RawMessage(`[]`),
-			},
+			{ID: "next-turn", Role: modelprotocol.RoleUser, Sequence: 50, Content: json.RawMessage(`[]`)},
 		},
 		ToolResults: []ToolResultRef{{
 			ToolCallID:          "prior-tool",
@@ -81,15 +71,11 @@ func TestCanonicalHistoryKeepsPriorTurnToolsBeforeLaterMessages(t *testing.T) {
 			ResultEventSequence: 30,
 		}},
 	})
-	if err != nil {
-		t.Fatalf("canonical history: %v", err)
-	}
-	if len(history) != 2 ||
-		history[0].Sequence != 20 ||
-		len(history[0].ToolResults) != 1 ||
-		history[1].Message.ID != "next-turn" {
-		t.Fatalf("prior tool exchange moved after next turn: %+v", history)
-	}
+	require.NoError(t, err, "canonical history")
+	require.Len(t, history, 2, "prior tool exchange moved after next turn")
+	require.Equal(t, int64(20), history[0].Sequence, "prior tool exchange moved after next turn")
+	require.Len(t, history[0].ToolResults, 1, "prior tool exchange moved after next turn")
+	require.Equal(t, "next-turn", history[1].Message.ID, "prior tool exchange moved after next turn")
 }
 
 func TestCanonicalHistoryRejectsToolResultWithoutSourceOutput(t *testing.T) {
@@ -98,9 +84,7 @@ func TestCanonicalHistoryRejectsToolResultWithoutSourceOutput(t *testing.T) {
 		ModelCallContextID: "context",
 		ProviderCallID:     "call",
 	}}})
-	if err == nil {
-		t.Fatal("tool result without its source output was accepted")
-	}
+	require.Error(t, err, "tool result without its source output was accepted")
 }
 
 func TestCanonicalHistoryRejectsToolCallWithoutResult(t *testing.T) {
@@ -111,9 +95,7 @@ func TestCanonicalHistoryRejectsToolCallWithoutResult(t *testing.T) {
 		Sequence:           1,
 		Content:            json.RawMessage(`[{"type":"tool_call","tool_call_id":"tool"}]`),
 	}}})
-	if err == nil {
-		t.Fatal("tool call without a completed result was accepted")
-	}
+	require.Error(t, err, "tool call without a completed result was accepted")
 }
 
 func TestCanonicalHistoryRejectsMissingSequence(t *testing.T) {
@@ -122,9 +104,7 @@ func TestCanonicalHistoryRejectsMissingSequence(t *testing.T) {
 		Role:    modelprotocol.RoleUser,
 		Content: json.RawMessage(`[]`),
 	}}})
-	if err == nil {
-		t.Fatal("message without an event sequence was accepted")
-	}
+	require.Error(t, err, "message without an event sequence was accepted")
 }
 
 func TestCanonicalHistoryRejectsProviderWireRole(t *testing.T) {
@@ -134,7 +114,41 @@ func TestCanonicalHistoryRejectsProviderWireRole(t *testing.T) {
 		Sequence: 1,
 		Content:  json.RawMessage(`[{"type":"text","text":"wire-only role"}]`),
 	}}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported message role") {
-		t.Fatalf("provider wire role error = %v", err)
+	require.Error(t, err, "provider wire role error")
+	require.Contains(t, err.Error(), "unsupported message role", "provider wire role error")
+}
+
+func TestHistoryProjectionsIsolateMediaAndReplacedContent(t *testing.T) {
+	const id = "019b18be-0000-7000-8000-00000000a035"
+	mediaRef := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + id + `"}]`)
+	bundle := Bundle{
+		Messages: []Message{
+			{Sequence: 1, Role: modelprotocol.RoleUser, Content: mediaRef},
+			{Sequence: 2, Role: modelprotocol.RoleAssistant, ModelCallContextID: "ctx",
+				Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"call"}]`)},
+		},
+		ToolResults: []ToolResultRef{{
+			ResultEventSequence: 3, ToolCallID: "call", ModelCallContextID: "ctx", ContentParts: mediaRef,
+		}},
+		RenderedMedia: []RenderedMedia{
+			{Occurrence: MediaOccurrenceRef{ownerKind: mediaOccurrenceOwnerToolResult}, Media: ResolvedMedia{ArtifactID: id}},
+		},
 	}
+	var builder HistoryBuilder
+	first, err := builder.Build(bundle)
+	require.NoError(t, err)
+	require.Nil(t, first[0].UserContent[0].Media)
+	require.NotNil(t, first[1].ToolResults[0].Blocks[0].Media)
+	bundle.RenderedMedia = nil
+	second, err := builder.Build(bundle)
+	require.NoError(t, err)
+	require.Nil(t, second[1].ToolResults[0].Blocks[0].Media)
+	replacement := json.RawMessage(`[{"type":"text","text":"reference only"}]`)
+	bundle.Messages[0].Content = replacement
+	bundle.ToolResults[0].ContentParts = replacement
+	third, err := builder.Build(bundle)
+	require.NoError(t, err)
+	require.Equal(t, "reference only", third[0].UserContent[0].Text)
+	require.Equal(t, "reference only", third[1].ToolResults[0].Blocks[0].Text)
+	require.NotNil(t, first[1].ToolResults[0].Blocks[0].Media)
 }

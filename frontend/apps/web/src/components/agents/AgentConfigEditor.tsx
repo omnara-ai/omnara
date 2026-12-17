@@ -1,9 +1,13 @@
-import type { AgentConfigErrorIssue } from '@omnara/sdk'
+import type { Agent, AgentConfigErrorIssue } from '@omnara/sdk'
 import type { ReactNode } from 'react'
 
 import { AgentConfigBasicForm } from '@/components/agents/AgentConfigBasicForm'
+import { AgentConfigDiagnostics } from '@/components/agents/AgentConfigDiagnostics'
 import { AgentConfigIssueList } from '@/components/agents/AgentConfigIssueList'
-import { AgentConfigModelField } from '@/components/agents/AgentConfigModelField'
+import {
+  AgentConfigModelField,
+  AgentConfigModelSelect,
+} from '@/components/agents/AgentConfigModelField'
 import { AgentConfigYamlField } from '@/components/agents/AgentConfigYamlField'
 import { ConfirmDiscardYamlDialog } from '@/components/agents/ConfirmDiscardYamlDialog'
 import { PillTabs } from '@/components/agents/PillTabs'
@@ -11,56 +15,65 @@ import type { AgentConfigEditorState } from '@/components/agents/useAgentConfigE
 
 export function AgentConfigEditorFields({
   editor,
+  agent,
   orgId,
   projectId,
   header,
   yamlFieldId,
   yamlFieldClassName,
   issues,
+  omnaraManaged,
 }: {
   editor: AgentConfigEditorState
+  agent?: Agent
   orgId: string
   projectId: string
   header?: ReactNode
   yamlFieldId: string
   yamlFieldClassName: string
   issues?: readonly AgentConfigErrorIssue[]
+  omnaraManaged?: boolean
 }) {
-  const { builderSession, canManage, dispatchMode, mode, showBuilder, source } = editor
+  const { builderAvailable, canManage, dispatchMode, mode, saved, showBuilder } = editor
   return (
     <>
-      {(header != null || builderSession != null) && (
-        <div
-          className={
-            header != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'
-          }
-        >
-          {header}
-          {builderSession != null && (
-            <PillTabs
-              value={mode.mode}
-              onValueChange={editor.switchMode}
-              tabs={[
-                { value: 'builder', label: 'Builder' },
-                { value: 'yaml', label: 'YAML' },
-              ]}
-            />
-          )}
-        </div>
+      <EditorHeader editor={editor}>{header}</EditorHeader>
+      {omnaraManaged && canManage && (
+        <p className="text-muted-foreground text-sm">
+          Omnara manages this assistant’s instructions and tools.
+        </p>
       )}
-      {builderSession != null && (
+      {builderAvailable && (
         <div className={showBuilder ? 'flex flex-col gap-5' : 'hidden'}>
-          <AgentConfigModelField
-            orgId={orgId}
-            projectId={projectId}
-            value={editor.form.model}
-            onChange={editor.form.setModel}
-            onUnavailableChange={editor.form.reportModelUnavailable}
-          />
+          {editor.form.isManaged('model') &&
+            (saved ? (
+              <AgentConfigModelSelect
+                items={[]}
+                value={null}
+                placeholder={`${saved.model.name} · ${saved.model.provider_config}`}
+                clearable={false}
+                disabled
+                effort={saved.compiled_definition.model.reasoning?.effort ?? ''}
+                pricingPending={false}
+                onValueChange={() => undefined}
+              />
+            ) : (
+              <AgentConfigModelField
+                orgId={orgId}
+                projectId={projectId}
+                value={editor.form.model}
+                requiresTools={omnaraManaged}
+                onChange={editor.form.setModel}
+                onUnavailableChange={editor.form.reportModelUnavailable}
+              />
+            ))}
           <AgentConfigBasicForm
+            agent={agent}
             orgId={orgId}
             projectId={projectId}
             form={editor.form}
+            configurationDirty={editor.dirty}
+            omnaraManaged={omnaraManaged}
             onBeforeOAuthRedirect={editor.suppressUnsavedChangesWarning}
           />
           <AgentConfigIssueList issues={issues ?? []} />
@@ -70,6 +83,7 @@ export function AgentConfigEditorFields({
         <AgentConfigYamlField
           id={yamlFieldId}
           value={editor.editorYaml}
+          format={editor.sourceFormat}
           onChange={(value) => {
             dispatchMode({
               type: 'editor-yaml-changed',
@@ -82,11 +96,7 @@ export function AgentConfigEditorFields({
           issues={issues}
         />
       )}
-      {canManage && builderSession == null && source !== '' && (
-        <p className="text-muted-foreground text-sm">
-          This configuration can’t be shown in the builder, so it’s editable as YAML only.
-        </p>
-      )}
+      {canManage && <AgentConfigDiagnostics issues={editor.compatibility} />}
       <ConfirmDiscardYamlDialog
         open={mode.confirmDiscard}
         onOpenChange={(open) => {
@@ -97,5 +107,30 @@ export function AgentConfigEditorFields({
         }}
       />
     </>
+  )
+}
+
+function EditorHeader({
+  editor,
+  children,
+}: {
+  editor: AgentConfigEditorState
+  children?: ReactNode
+}) {
+  if (!editor.canManage && !editor.builderAvailable) return children
+  return (
+    <div
+      className={children != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'}
+    >
+      {children}
+      <PillTabs
+        value={editor.mode.mode}
+        onValueChange={editor.switchMode}
+        tabs={[
+          { value: 'builder', label: 'Builder' },
+          { value: 'yaml', label: editor.sourceFormat.toUpperCase() },
+        ]}
+      />
+    </div>
   )
 }

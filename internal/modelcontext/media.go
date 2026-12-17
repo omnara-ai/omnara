@@ -437,6 +437,9 @@ func ArtifactPublicID(artifactID string) string {
 }
 
 func ResolvedMediaOccurrences(bundle Bundle) []ResolvedMediaOccurrence {
+	if len(bundle.ResolvedMedia) == 0 {
+		return nil
+	}
 	var out []ResolvedMediaOccurrence
 	for _, owner := range orderedMediaContentOwners(&bundle) {
 		content, err := owner.content(&bundle)

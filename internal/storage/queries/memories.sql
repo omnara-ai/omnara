@@ -1,24 +1,24 @@
 -- name: CreateMemoryStore :one
 INSERT INTO memory_stores(id, project_id, name, description, agent_access)
 VALUES (sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(agent_access))
-RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at;
+RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count;
 
 -- name: GetMemoryStore :one
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL;
 
 -- name: GetMemoryStoreByName :one
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = sqlc.arg(project_id)
   AND name = sqlc.arg(name)
   AND deleted_at IS NULL;
 
 -- name: LockMemoryStore :one
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
@@ -33,10 +33,10 @@ SET description = sqlc.arg(description),
 WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL
-RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at;
+RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count;
 
 -- name: ListMemoryStores :many
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = ANY(sqlc.arg(project_ids)::uuid[])
   AND deleted_at IS NULL
@@ -66,15 +66,16 @@ WHERE project_id = sqlc.arg(project_id)
 FOR SHARE;
 
 -- name: GetAgentMemoryConfig :one
-SELECT coalesce(c.compiled_definition->'memory_stores', '[]'::jsonb)::jsonb AS memory_stores
+SELECT coalesce(d.compiled_definition->'memory_stores', '[]'::jsonb)::jsonb AS memory_stores
 FROM agents a
 JOIN agent_configs c ON c.project_id = a.project_id AND c.id = a.current_config_id
+JOIN agent_config_definitions d ON d.project_id = c.project_id AND d.id = c.definition_id
 WHERE a.project_id = sqlc.arg(project_id)
   AND a.id = sqlc.arg(agent_id)
   AND a.state = 'active';
 
 -- name: LockMemoryStoreShared :one
-SELECT id
+SELECT file_count
 FROM memory_stores
 WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
@@ -109,11 +110,12 @@ SELECT s.id
 FROM memory_stores s
 JOIN agents a ON a.project_id = s.project_id AND a.id = sqlc.arg(agent_id)
 JOIN agent_configs c ON c.project_id = a.project_id AND c.id = a.current_config_id
+JOIN agent_config_definitions d ON d.project_id = c.project_id AND d.id = c.definition_id
 WHERE s.project_id = sqlc.arg(project_id)
   AND s.name = sqlc.arg(name)
   AND s.deleted_at IS NULL
   AND a.state = 'active'
-  AND c.compiled_definition->'memory_stores' @> jsonb_build_array(jsonb_build_object('id', s.id));
+  AND d.compiled_definition->'memory_stores' @> jsonb_build_array(jsonb_build_object('id', s.id));
 
 -- name: ListMemoryStoresPendingFileRemoval :many
 SELECT s.id, s.project_id, p.org_id, s.name,
@@ -140,6 +142,7 @@ JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool
 JOIN content_blocks block ON block.agent_id = result.agent_id AND block.owner_tool_call_result_id = result.id
 WHERE call.agent_id = sqlc.arg(agent_id)
   AND call.type = 'built_in'
+  AND call.caller = 'model'
   AND call.name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download')
   AND md5(call.input->>'path') = md5(sqlc.arg(path)::text)
   AND call.input->>'path' = sqlc.arg(path)::text
@@ -148,3 +151,9 @@ WHERE call.agent_id = sqlc.arg(agent_id)
   AND block.structured_data->>'digest' IS NOT NULL
 ORDER BY result.completed_at DESC, result.id DESC
 LIMIT 1;
+
+-- name: SetMemoryStoreFileCount :exec
+UPDATE memory_stores
+SET file_count = sqlc.arg(file_count)::bigint
+WHERE project_id = sqlc.arg(project_id)
+  AND id = sqlc.arg(id);

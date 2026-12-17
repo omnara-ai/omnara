@@ -45,6 +45,7 @@ const (
 	ProcessActionKindWrite     = processaction.KindWrite
 	ProcessActionKindRead      = processaction.KindRead
 	ProcessActionKindInterrupt = processaction.KindInterrupt
+	ProcessActionKindWatch     = processaction.KindWatch
 	ProcessActionKindTerminate = processaction.KindTerminate
 )
 
@@ -112,19 +113,6 @@ type MarkProcessStartedInput struct {
 type DaemonProcessReportApplication struct {
 	Process             ProcessRecord
 	ToolResultCommitted bool
-}
-
-type CompleteProcessInput struct {
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	ID                 uuid.UUID
-	RuntimeLockID      uuid.UUID
-	State              ProcessState
-	ExitCode           *int
-	ExitSignal         string
-	StateReasonCode    string
-	StateReasonMessage string
-	SourceEndedAt      time.Time
 }
 
 type CompleteDaemonProcessInput struct {

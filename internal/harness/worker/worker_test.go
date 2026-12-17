@@ -22,6 +22,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 type renewalDeadlineStore struct {
@@ -127,13 +128,11 @@ func TestExecuteWorkPreservesContinuationSourceLineage(t *testing.T) {
 	err := worker.executeWork(
 		context.Background(),
 		executionstore.ClaimedAgentWork{
-			OrgID:     orgID,
-			ProjectID: projectID,
-			AgentID:   agentID,
-			Kind:      executionstore.AgentWorkModel,
-			RuntimeLock: executionstore.AgentRuntimeLockRecord{
-				ID: runtimeLockID,
-			},
+			OrgID:       orgID,
+			ProjectID:   projectID,
+			AgentID:     agentID,
+			Kind:        executionstore.AgentWorkModel,
+			RuntimeLock: executionstore.AgentRuntimeLockRecord{ID: runtimeLockID},
 			Model: executionstore.ClaimedModelWork{
 				Kind:                     executionstore.ModelWorkContinue,
 				SourceModelCallContextID: sourceContextID,
@@ -145,25 +144,21 @@ func TestExecuteWorkPreservesContinuationSourceLineage(t *testing.T) {
 		},
 		now,
 	)
-	if err != nil {
-		t.Fatalf("execute continuation work: %v", err)
-	}
+	require.NoError(t, err, "execute continuation work")
 	got := executor.got
-	if got.Kind != executionstore.ModelWorkContinue ||
-		got.OrgID != orgID ||
-		got.ProjectID != projectID ||
-		got.AgentID != agentID ||
-		got.SourceModelCallContextID != sourceContextID ||
-		got.SourceModelOutputID != sourceOutputID ||
-		got.TurnID != turnID ||
-		len(got.InputIDs) != 2 ||
-		got.InputIDs[0] != firstInputID ||
-		got.InputIDs[1] != secondInputID ||
-		got.OpeningEventSequence != 42 ||
-		got.RuntimeLockID != runtimeLockID ||
-		!got.Now.Equal(now) {
-		t.Fatalf("continued model work lineage = %+v", got)
-	}
+	require.Equal(t, executionstore.ModelWorkContinue, got.Kind, "continued model work lineage = %+v", got)
+	require.Equal(t, orgID, got.OrgID, "continued model work lineage = %+v", got)
+	require.Equal(t, projectID, got.ProjectID, "continued model work lineage = %+v", got)
+	require.Equal(t, agentID, got.AgentID, "continued model work lineage = %+v", got)
+	require.Equal(t, sourceContextID, got.SourceModelCallContextID, "continued model work lineage = %+v", got)
+	require.Equal(t, sourceOutputID, got.SourceModelOutputID, "continued model work lineage = %+v", got)
+	require.Equal(t, turnID, got.TurnID, "continued model work lineage = %+v", got)
+	require.Len(t, got.InputIDs, 2, "continued model work lineage = %+v", got)
+	require.Equal(t, firstInputID, got.InputIDs[0], "continued model work lineage = %+v", got)
+	require.Equal(t, secondInputID, got.InputIDs[1], "continued model work lineage = %+v", got)
+	require.Equal(t, int64(42), got.OpeningEventSequence, "continued model work lineage = %+v", got)
+	require.Equal(t, runtimeLockID, got.RuntimeLockID, "continued model work lineage = %+v", got)
+	require.True(t, got.Now.Equal(now), "continued model work lineage = %+v", got)
 }
 
 func (s *retainedRuntimeStore) ClaimNextAgentWork(
@@ -311,12 +306,8 @@ func TestWorkerRetainsRuntimeWithoutConsumingTurnExecution(t *testing.T) {
 	})
 
 	worked, err := worker.RunOnce(context.Background())
-	if err != nil {
-		t.Fatalf("run worker once: %v", err)
-	}
-	if !worked {
-		t.Fatal("worker did not claim async work")
-	}
+	require.NoError(t, err, "run worker once")
+	require.True(t, worked, "worker did not claim async work")
 	<-executor.started
 	select {
 	case released := <-store.released:
@@ -326,9 +317,7 @@ func TestWorkerRetainsRuntimeWithoutConsumingTurnExecution(t *testing.T) {
 	worker.activeMu.Lock()
 	_, active := worker.active[runtimeID]
 	worker.activeMu.Unlock()
-	if !active {
-		t.Fatal("runtime was not retained for async completion")
-	}
+	require.True(t, active, "runtime was not retained for async completion")
 
 	close(executor.releaseFirst)
 	<-executor.firstDone
@@ -340,9 +329,7 @@ func TestWorkerRetainsRuntimeWithoutConsumingTurnExecution(t *testing.T) {
 	close(executor.releaseSecond)
 	select {
 	case released := <-store.released:
-		if released != runtimeID {
-			t.Fatalf("released runtime = %s, want %s", released, runtimeID)
-		}
+		require.Equal(t, runtimeID, released, "released runtime")
 	case <-time.After(time.Second):
 		t.Fatal("runtime was not released after async completion")
 	}
@@ -388,10 +375,7 @@ func TestWorkerControlCancelsRetainedAsyncExecution(t *testing.T) {
 		},
 		released: make(chan uuid.UUID, 1),
 	}
-	executor := &cancelableRetainedAsyncExecutor{
-		started:  make(chan struct{}),
-		canceled: make(chan struct{}),
-	}
+	executor := &cancelableRetainedAsyncExecutor{started: make(chan struct{}), canceled: make(chan struct{})}
 	worker := NewWorker(store, executor, Options{
 		RuntimeLockLeaseDuration: 15 * time.Second,
 		Capacity:                 1,
@@ -399,12 +383,8 @@ func TestWorkerControlCancelsRetainedAsyncExecution(t *testing.T) {
 	})
 
 	worked, err := worker.RunOnce(context.Background())
-	if err != nil {
-		t.Fatalf("run worker once: %v", err)
-	}
-	if !worked {
-		t.Fatal("worker did not claim async work")
-	}
+	require.NoError(t, err, "run worker once")
+	require.True(t, worked, "worker did not claim async work")
 	<-executor.started
 	worker.handleWorkerControlCancel(notifications.WorkerControlCancel{
 		AgentID:       agentID,
@@ -417,9 +397,7 @@ func TestWorkerControlCancelsRetainedAsyncExecution(t *testing.T) {
 	}
 	select {
 	case released := <-store.released:
-		if released != runtimeID {
-			t.Fatalf("released runtime = %s, want %s", released, runtimeID)
-		}
+		require.Equal(t, runtimeID, released, "released runtime")
 	case <-time.After(time.Second):
 		t.Fatal("runtime was not released after canceled async execution stopped")
 	}
@@ -447,11 +425,7 @@ func TestWorkerReturnsWhileRetainedAsyncExecutionDrainsAfterWorkError(t *testing
 		firstLocalLeaseBudgetStartedAt: time.Now().Add(-executionpolicy.MinimumLeaseDuration),
 	}
 	turnErr := errors.New("turn failed after starting async execution")
-	executor := &erroredAsyncExecutor{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-		err:     turnErr,
-	}
+	executor := &erroredAsyncExecutor{started: make(chan struct{}), release: make(chan struct{}), err: turnErr}
 	worker := NewWorker(store, executor, Options{
 		RuntimeLockLeaseDuration: executionpolicy.MinimumLeaseDuration,
 		Capacity:                 1,
@@ -475,12 +449,8 @@ func TestWorkerReturnsWhileRetainedAsyncExecutionDrainsAfterWorkError(t *testing
 	}
 	select {
 	case result := <-runDone:
-		if !result.worked {
-			t.Fatal("worker did not claim work")
-		}
-		if !errors.Is(result.err, turnErr) {
-			t.Fatalf("run worker once error = %v, want %v", result.err, turnErr)
-		}
+		require.True(t, result.worked, "worker did not claim work")
+		require.ErrorIs(t, result.err, turnErr, "run worker once error = %v, want %v", result.err, turnErr)
 	case <-time.After(time.Second):
 		close(executor.release)
 		t.Fatal("worker stayed occupied while async execution drained")
@@ -494,9 +464,7 @@ func TestWorkerReturnsWhileRetainedAsyncExecutionDrainsAfterWorkError(t *testing
 	close(executor.release)
 	select {
 	case released := <-store.released:
-		if released != runtimeID {
-			t.Fatalf("released runtime = %s, want %s", released, runtimeID)
-		}
+		require.Equal(t, runtimeID, released, "released runtime")
 	case <-time.After(time.Second):
 		t.Fatal("runtime was not released after async execution drained")
 	}
@@ -527,19 +495,14 @@ func TestClaimLoopDoesNotClaimAfterCancellation(t *testing.T) {
 		worker.claimLoop(ctx, context.Background(), make(chan struct{}, 1), &executions)
 		executions.Wait()
 	}
-	if got := claims.Load(); got != 0 {
-		t.Fatalf("claim loop claimed %d times after cancellation", got)
-	}
+	require.Equal(t, int32(0), claims.Load(), "claim loop claimed")
 }
 
 func TestWorkerLoopContinuesAfterTurnFailure(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		firstPanic bool
-	}{
-		{name: "returned error"},
-		{name: "panic", firstPanic: true},
-	} {
+	}{{name: "returned error"}, {name: "panic", firstPanic: true}} {
 		t.Run(test.name, func(t *testing.T) {
 			runtimeID := uuid.UUID{3}
 			store := &retainedRuntimeStore{
@@ -590,14 +553,7 @@ func TestWorkerLoopContinuesAfterTurnFailure(t *testing.T) {
 			for attempt := 1; attempt <= 2; attempt++ {
 				select {
 				case released := <-store.released:
-					if released != runtimeID {
-						t.Fatalf(
-							"attempt %d released runtime = %s, want %s",
-							attempt,
-							released,
-							runtimeID,
-						)
-					}
+					require.Equal(t, runtimeID, released, "attempt %d", attempt)
 				default:
 					t.Fatalf("attempt %d did not release its runtime", attempt)
 				}
@@ -612,10 +568,7 @@ func TestWorkerLoopRetainsMixedShutdownError(t *testing.T) {
 	ctx, cancel := context.WithCancel(logpkg.WithLogger(context.Background(), logger))
 	failure := errors.New("persist worker result")
 	worker := NewWorker(
-		&retainedRuntimeStore{
-			claimErr:          errors.Join(context.Canceled, failure),
-			beforeClaimReturn: cancel,
-		},
+		&retainedRuntimeStore{claimErr: errors.Join(context.Canceled, failure), beforeClaimReturn: cancel},
 		nil,
 		Options{Log: logger, Capacity: 1},
 	)
@@ -623,12 +576,9 @@ func TestWorkerLoopRetainsMixedShutdownError(t *testing.T) {
 	runClaimLoop(ctx, worker)
 
 	record := logs.String()
-	if !strings.Contains(record, `"level":"error"`) {
-		t.Fatalf("worker loop log level is not error: %s", record)
-	}
-	if !strings.Contains(record, failure.Error()) {
-		t.Fatalf("worker loop log does not contain genuine failure: %s", record)
-	}
+	require.Contains(t, record, `"level":"error"`, "worker loop log level is not error: %s", record)
+	require.Contains(t, record, failure.Error(), "worker loop log does not contain genuine failure: %s",
+		record)
 }
 
 func TestWorkerReturnsUnavailableModelGrantError(t *testing.T) {
@@ -648,27 +598,14 @@ func TestWorkerReturnsUnavailableModelGrantError(t *testing.T) {
 		},
 		released: make(chan uuid.UUID, 1),
 	}
-	worker := NewWorker(
-		store,
-		fixedModelErrorExecutor{err: storeerr.ErrModelGrantUnavailable},
-		Options{
-			RuntimeLockLeaseDuration: time.Minute,
-			Capacity:                 1,
-			AsyncToolCapacity:        1,
-		},
-	)
+	worker := NewWorker(store, fixedModelErrorExecutor{err: storeerr.ErrModelGrantUnavailable},
+		Options{RuntimeLockLeaseDuration: time.Minute, Capacity: 1, AsyncToolCapacity: 1})
 	worked, err := worker.RunOnce(context.Background())
-	if !worked {
-		t.Fatal("worker did not claim model work")
-	}
-	if !errors.Is(err, storeerr.ErrModelGrantUnavailable) {
-		t.Fatalf("worker error = %v, want ErrModelGrantUnavailable", err)
-	}
+	require.True(t, worked, "worker did not claim model work")
+	require.ErrorIs(t, err, storeerr.ErrModelGrantUnavailable, "worker error = %v, want ErrModelGrantUnavailable", err)
 	select {
 	case released := <-store.released:
-		if released != runtimeID {
-			t.Fatalf("released runtime = %s, want %s", released, runtimeID)
-		}
+		require.Equal(t, runtimeID, released, "released runtime")
 	default:
 		t.Fatal("worker did not release runtime after model grant failure")
 	}
@@ -676,13 +613,7 @@ func TestWorkerReturnsUnavailableModelGrantError(t *testing.T) {
 
 func TestNewWorkerUsesFixedRuntimeLockLeaseDuration(t *testing.T) {
 	worker := NewWorker(nil, nil, Options{Capacity: 1})
-	if worker.runtimeLockLeaseDuration != executionpolicy.DefaultLeaseDuration {
-		t.Fatalf(
-			"runtime-lock lease duration = %s, want %s",
-			worker.runtimeLockLeaseDuration,
-			executionpolicy.DefaultLeaseDuration,
-		)
-	}
+	require.Equal(t, executionpolicy.DefaultLeaseDuration, worker.runtimeLockLeaseDuration, "runtime-lock lease duration")
 }
 
 func (s *renewalDeadlineStore) ClaimNextAgentWork(
@@ -741,9 +672,8 @@ func TestRuntimeRenewalDelayUsesBoundedJitterRange(t *testing.T) {
 
 	for range 100 {
 		delay := runtimeRenewalDelay(leaseDuration, maximum)
-		if delay < base-jitter || delay > maximum {
-			t.Fatalf("renewal delay %s outside [%s, %s]", delay, base-jitter, maximum)
-		}
+		require.GreaterOrEqual(t, delay, base-jitter, "renewal delay")
+		require.LessOrEqual(t, delay, maximum, "renewal delay")
 	}
 }
 
@@ -759,9 +689,8 @@ func TestRuntimeRenewalRetryDelayBacksOffAndCaps(t *testing.T) {
 		jitter := test.base * 15 / 100
 		for range 100 {
 			delay := runtimeRenewalRetryDelay(test.attempt)
-			if delay < test.base-jitter || delay > test.base+jitter {
-				t.Fatalf("attempt %d retry delay %s outside [%s, %s]", test.attempt, delay, test.base-jitter, test.base+jitter)
-			}
+			require.GreaterOrEqual(t, delay, test.base-jitter, "attempt %d", test.attempt)
+			require.LessOrEqual(t, delay, test.base+jitter, "attempt %d", test.attempt)
 		}
 	}
 }
@@ -776,35 +705,22 @@ func TestRuntimeRenewalUsesLocalMonotonicBudgetAcrossClockSkew(t *testing.T) {
 		{name: "database ahead of worker", leaseExpiresAt: time.Now().Add(24 * time.Hour)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := &renewalDeadlineStore{
-				leaseExpiresAt: test.leaseExpiresAt,
-				deadlines:      make(chan time.Time, 1),
-			}
+			store := &renewalDeadlineStore{leaseExpiresAt: test.leaseExpiresAt, deadlines: make(chan time.Time, 1)}
 			worker := NewWorker(store, nil, Options{RuntimeLockLeaseDuration: leaseDuration, Capacity: 1})
 
 			startedAt := time.Now()
-			_, _, stop, err := worker.startRuntimeRenewal(
-				context.Background(),
-				uuid.UUID{1},
-				uuid.UUID{2},
+			_, _, stop, err := worker.startRuntimeRenewal(context.Background(), uuid.UUID{1}, uuid.UUID{2},
 				executionstore.AgentRuntimeLockRecord{ID: uuid.UUID{3}, LeaseExpiresAt: test.leaseExpiresAt},
-				time.Time{},
-			)
-			if err != nil {
-				t.Fatalf("start runtime renewal: %v", err)
-			}
+				time.Time{})
+			require.NoError(t, err, "start runtime renewal")
 			startedBy := time.Now()
 
 			select {
 			case deadline := <-store.deadlines:
 				budget := leaseDuration - leaseDuration/3
 				if deadline.Before(startedAt.Add(budget)) || deadline.After(startedBy.Add(budget)) {
-					t.Fatalf(
-						"renewal cutoff %s outside local monotonic window [%s, %s]",
-						deadline,
-						startedAt.Add(budget),
-						startedBy.Add(budget),
-					)
+					t.Fatalf("renewal cutoff %s outside local monotonic window [%s, %s]", deadline,
+						startedAt.Add(budget), startedBy.Add(budget))
 				}
 			case <-time.After(time.Second):
 				t.Fatal("timed out waiting for renewal attempt")
@@ -824,20 +740,11 @@ func TestInitialRuntimeRenewalRetriesTransientFailure(t *testing.T) {
 	}
 	worker := NewWorker(store, nil, Options{RuntimeLockLeaseDuration: leaseDuration, Capacity: 1})
 
-	_, _, stop, err := worker.startRuntimeRenewal(
-		context.Background(),
-		uuid.UUID{1},
-		uuid.UUID{2},
-		executionstore.AgentRuntimeLockRecord{ID: uuid.UUID{3}, LeaseExpiresAt: leaseExpiresAt},
-		time.Time{},
-	)
-	if err != nil {
-		t.Fatalf("start runtime renewal after transient failure: %v", err)
-	}
+	_, _, stop, err := worker.startRuntimeRenewal(context.Background(), uuid.UUID{1}, uuid.UUID{2},
+		executionstore.AgentRuntimeLockRecord{ID: uuid.UUID{3}, LeaseExpiresAt: leaseExpiresAt}, time.Time{})
+	require.NoError(t, err, "start runtime renewal after transient failure")
 	stop()
-	if calls := store.calls.Load(); calls != 2 {
-		t.Fatalf("renewal calls = %d, want initial failure and successful retry", calls)
-	}
+	require.Equal(t, int32(2), store.calls.Load(), "renewal calls")
 }
 
 func runClaimLoop(ctx context.Context, worker *Worker) {
@@ -991,9 +898,7 @@ func TestWorkerDispatcherBoundsClaimsAndNeverClaimsBeyondCapacity(t *testing.T) 
 		t.Fatal("dispatcher started work without an available slot")
 	case <-time.After(100 * time.Millisecond):
 	}
-	if got := store.claims.Load(); got != capacity {
-		t.Fatalf("claims with every slot busy = %d, want %d", got, capacity)
-	}
+	require.Equal(t, int32(capacity), store.claims.Load(), "claims with every slot busy")
 	executor.release <- struct{}{}
 	select {
 	case <-executor.started:
@@ -1005,15 +910,9 @@ func TestWorkerDispatcherBoundsClaimsAndNeverClaimsBeyondCapacity(t *testing.T) 
 		t.Fatalf("claims after one slot freed = %d, want %d", got, capacity+1)
 	}
 	cancel()
-	if err := <-runDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("run error = %v, want context canceled", err)
-	}
-	if got := store.maxClaims.Load(); got > claimConcurrency {
-		t.Fatalf("max concurrent claims = %d, want at most %d", got, claimConcurrency)
-	}
-	if got := executor.maxActive.Load(); got > capacity {
-		t.Fatalf("max concurrent executions = %d, want at most %d", got, capacity)
-	}
+	require.ErrorIs(t, <-runDone, context.Canceled, "run error")
+	require.LessOrEqual(t, store.maxClaims.Load(), int32(claimConcurrency), "max concurrent claims")
+	require.LessOrEqual(t, executor.maxActive.Load(), int32(capacity), "max concurrent executions")
 }
 
 func TestWorkerUsesRemainingClaimLeaseBudget(t *testing.T) {
@@ -1034,19 +933,13 @@ func TestWorkerUsesRemainingClaimLeaseBudget(t *testing.T) {
 				released: make(chan uuid.UUID, 1),
 			}
 			store.claim.LocalLeaseBudgetStartedAt = time.Now().Add(-test.age)
-			worker := NewWorker(store,
-				&recordingModelWorkExecutor{},
-				Options{RuntimeLockLeaseDuration: time.Minute})
+			worker := NewWorker(store, &recordingModelWorkExecutor{}, Options{RuntimeLockLeaseDuration: time.Minute})
 			worked, err := worker.RunOnce(t.Context())
-			if err != nil || !worked {
-				t.Fatalf("worked=%v err=%v", worked, err)
-			}
-			if len(store.released) != 1 || <-store.released != store.claim.RuntimeLock.ID {
-				t.Fatal("runtime was not released once")
-			}
-			if got := store.renewalCalls.Load(); got != test.wantRenewals {
-				t.Fatalf("renewals=%d want=%d", got, test.wantRenewals)
-			}
+			require.NoError(t, err, "worked")
+			require.True(t, worked, "worked")
+			require.Len(t, store.released, 1, "runtime was not released once")
+			require.Equal(t, store.claim.RuntimeLock.ID, <-store.released, "runtime was not released once")
+			require.Equal(t, test.wantRenewals, store.renewalCalls.Load(), "renewals")
 		})
 	}
 }
@@ -1112,28 +1005,21 @@ func TestWorkerDrainFinishesActiveThenRetainedWorkBeforeReturning(t *testing.T) 
 		drain := make(chan struct{})
 		go func() { executor.events <- fmt.Sprintf("run: %v", worker.Run(t.Context(), drain)) }()
 		synctest.Wait()
-		if got := store.claims.Load(); got != 2 {
-			t.Fatalf("claims before drain = %d, want 2", got)
-		}
+		require.Equal(t, int32(2), store.claims.Load(), "claims before drain")
 
 		close(drain)
 		renewalsAtDrain := store.renewals.Load()
 		time.Sleep(leaseDuration) //nolint:omnaralint // Advance synctest's virtual clock.
 		synctest.Wait()
-		if store.renewals.Load() <= renewalsAtDrain {
-			t.Fatal("runtime leases stopped renewing during the drain")
-		}
+		require.Greater(t, store.renewals.Load(), renewalsAtDrain, "runtime leases stopped renewing during the drain")
 		close(executor.activeRelease)
 		synctest.Wait()
 		close(executor.retainedRelease)
 		synctest.Wait()
 		want := []string{"active: <nil>", "retained: <nil>", "run: <nil>"}
-		if got := receivedEvents(executor.events); !slices.Equal(got, want) {
-			t.Fatalf("drain order = %v, want %v", got, want)
-		}
-		if got := store.claims.Load(); got != 2 {
-			t.Fatalf("claims after drain = %d, want 2", got)
-		}
+		got := receivedEvents(executor.events)
+		require.True(t, slices.Equal(got, want), "drain order = %v, want %v", got, want)
+		require.Equal(t, int32(2), store.claims.Load(), "claims after drain")
 		if got := store.releaseCounts(); !slices.Equal(got, []int{1, 1}) {
 			t.Fatalf("runtime release counts = %v, want each of the 2 runtimes released once", got)
 		}
@@ -1159,20 +1045,11 @@ func TestWorkerDrainInterruptsPendingClaimAndRunsItsLease(t *testing.T) {
 
 		close(drain)
 		drainStartedAt := time.Now()
-		if err := <-runDone; err != nil {
-			t.Fatalf("run error = %v, want nil after drain", err)
-		}
-		if elapsed := time.Since(drainStartedAt); elapsed != 0 {
-			t.Fatalf("worker returned %s after the drain started, want at once", elapsed)
-		}
-		if got := store.claims.Load(); got != 1 {
-			t.Fatalf("claims = %d, want the interrupted claim's lease", got)
-		}
-		if got := len(executor.started); got != 1 {
-			t.Fatalf("executions = %d, want the interrupted claim's lease to run once", got)
-		}
-		if got := store.releaseCounts(); !slices.Equal(got, []int{1}) {
-			t.Fatalf("runtime release counts = %v, want the lease released once", got)
-		}
+		require.NoError(t, <-runDone, "run error")
+		require.Equal(t, time.Duration(0), time.Since(drainStartedAt), "worker returned")
+		require.Equal(t, int32(1), store.claims.Load(), "claims")
+		require.Equal(t, 1, len(executor.started), "executions")
+		got := store.releaseCounts()
+		require.True(t, slices.Equal(got, []int{1}), "runtime release counts = %v, want the lease released once", got)
 	})
 }

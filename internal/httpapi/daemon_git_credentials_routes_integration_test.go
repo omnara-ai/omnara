@@ -95,9 +95,8 @@ func newDaemonGitCredentialsFixture(t *testing.T) *daemonGitCredentialsFixture {
 	agent, err := f.project.Store.Execution().GetAgentInProject(t.Context(), f.project.ProjectUUID, f.disabled.AgentUUID)
 	require.NoError(t, err)
 	var found bool
-	f.base, found, err = f.project.Store.Execution().GetAgentConfig(
-		t.Context(), f.project.ProjectUUID, agent.CurrentConfigID,
-	)
+	f.base, found, err = f.project.Store.Execution().GetAgentConfig(t.Context(), f.project.ProjectUUID,
+		agent.CurrentConfigID)
 	require.NoError(t, err)
 	require.True(t, found)
 	f.enabled = f.config(t, &agentconfig.GitCredentialsCompiled{
@@ -190,9 +189,8 @@ func (f *daemonGitCredentialsFixture) launchProcessForTool(
 
 func (f *daemonGitCredentialsFixture) accept(t *testing.T, process daemonProcessFixture) {
 	t.Helper()
-	_, found, err := acceptDaemonProcessOfferForTest(
-		t.Context(), f.project.Store, process.authority(), process.ProcessUUID,
-	)
+	_, found, err := acceptDaemonProcessOfferForTest(t.Context(), f.project.Store, process.authority(),
+		process.ProcessUUID)
 	require.NoError(t, err)
 	require.True(t, found)
 }
@@ -256,14 +254,12 @@ func TestDaemonGitCredentialsExcludeFileTransfers(t *testing.T) {
 	}
 	require.True(t, offered)
 	f.accept(t, transfer)
-	_, found, err := execution.GetDaemonGitCredentialsScope(
-		t.Context(), f.project.OrgUUID, transfer.MachineUUID, transfer.ProcessUUID,
-	)
+	_, found, err := execution.GetDaemonGitCredentialsScope(t.Context(), f.project.OrgUUID, transfer.MachineUUID,
+		transfer.ProcessUUID)
 	require.NoError(t, err)
 	require.False(t, found)
-	_, found, err = execution.GetDaemonFileProcessScope(
-		t.Context(), f.project.OrgUUID, transfer.MachineUUID, transfer.ProcessUUID, processcmd.FileTransferUpload,
-	)
+	_, found, err = execution.GetDaemonFileProcessScope(t.Context(), f.project.OrgUUID, transfer.MachineUUID,
+		transfer.ProcessUUID, processcmd.FileTransferUpload)
 	require.NoError(t, err)
 	require.True(t, found)
 	f.request(t, transfer.Token, transfer.ProcessID, http.StatusNotFound)
@@ -411,12 +407,14 @@ func TestDaemonGitCredentialsReadOnlyUnlessIntegrationAllowsCodeWrite(t *testing
 	f.accept(t, f.process)
 	f.request(t, f.process.Token, f.process.ProcessID, http.StatusOK)
 	requested, _ := f.mintBody.Load().(string)
-	require.JSONEq(t, `{"permissions":{"contents":"read","metadata":"read"}}`, requested)
+	require.JSONEq(t, `{"permissions":{"contents":"read","pull_requests":"read",`+
+		`"checks":"read","statuses":"read","actions":"read","issues":"read","metadata":"read"}}`, requested)
 	setSettings(`{"code_write":true}`)
 	f.contentsPermission = "write"
 	f.request(t, f.process.Token, f.process.ProcessID, http.StatusOK)
 	requested, _ = f.mintBody.Load().(string)
-	require.JSONEq(t, `{"permissions":{"contents":"write","metadata":"read"}}`, requested)
+	require.JSONEq(t, `{"permissions":{"contents":"write","pull_requests":"write",`+
+		`"checks":"read","statuses":"read","actions":"read","issues":"write","metadata":"read"}}`, requested)
 	require.EqualValues(t, 2, f.minted.Load(), "read-only and write credentials are cached separately")
 	setSettings(`{}`)
 	readOnly := f.request(t, f.process.Token, f.process.ProcessID, http.StatusOK)
@@ -442,7 +440,9 @@ func TestDaemonGitCredentialsHonorAgentRepositoriesAndReadOnly(t *testing.T) {
 	f.accept(t, process)
 	f.request(t, process.Token, process.ProcessID, http.StatusOK)
 	requested, _ := f.mintBody.Load().(string)
-	require.JSONEq(t, `{"permissions":{"contents":"read","metadata":"read"},"repository_ids":[1,2]}`, requested)
+	require.JSONEq(t,
+		`{"permissions":{"contents":"read","pull_requests":"read",`+
+			`"checks":"read","statuses":"read","actions":"read","issues":"read","metadata":"read"},"repository_ids":[1,2]}`, requested)
 	f.changeConfig(t, process, limited(1))
 	f.request(t, process.Token, process.ProcessID, http.StatusNotFound)
 	require.EqualValues(t, 1, f.minted.Load(), "changed Git credentials settings revoke running processes")
@@ -470,6 +470,8 @@ func TestListIntegrationGitHubRepositories(t *testing.T) {
 
 func TestDaemonGitCredentialsProviderFailureStatusAndRedaction(t *testing.T) {
 	t.Parallel()
+	f := newDaemonGitCredentialsFixture(t)
+	f.accept(t, f.process)
 	for _, test := range []struct {
 		name             string
 		provider, status int
@@ -480,14 +482,11 @@ func TestDaemonGitCredentialsProviderFailureStatusAndRedaction(t *testing.T) {
 		{"rate limited", http.StatusTooManyRequests, http.StatusServiceUnavailable},
 		{"provider unavailable", http.StatusBadGateway, http.StatusServiceUnavailable},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			f := newDaemonGitCredentialsFixture(t)
-			f.accept(t, f.process)
-			f.providerStatus = test.provider
-			f.request(t, f.process.Token, f.process.ProcessID, test.status)
-			require.EqualValues(t, 1, f.minted.Load(), "token issuance must not retry within the HTTP request")
-		})
+		minted := f.minted.Load()
+		f.providerStatus = test.provider
+		f.request(t, f.process.Token, f.process.ProcessID, test.status)
+		require.EqualValues(t, minted+1, f.minted.Load(), "%s: token issuance must not retry within the HTTP request",
+			test.name)
 	}
 }
 

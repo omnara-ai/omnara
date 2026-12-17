@@ -54,7 +54,11 @@ func TestTextOnlyReplayPricesVisibleInputInsteadOfBilledOutput(t *testing.T) {
 			}
 			prepare := func(outputTokens, reasoningTokens int, text string) model.PreparedRequest {
 				t.Helper()
-				source.Usage = modelenvelope.Usage{InputTokens: 1_000, OutputTokens: outputTokens, ReasoningTokens: reasoningTokens}
+				source.Usage = modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(1_000),
+					OutputTokens:    modelenvelope.Reported(outputTokens),
+					ReasoningTokens: modelenvelope.Reported(reasoningTokens),
+				}
 				replayDetail := setReplay(text)
 				prepared, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
 					Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
@@ -120,4 +124,103 @@ type inputMeasurementAuthCounter struct{ calls int }
 func (a *inputMeasurementAuthCounter) Apply(*http.Request) error {
 	a.calls++
 	return nil
+}
+
+func TestProjectedOptionsHaveOneOwnerPerField(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000, SupportsReasoning: true}
+	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+		t.Run(tc.name, func(t *testing.T) {
+			var client model.Client
+			switch c := tc.client.(type) {
+			case openaichatcompletions.Client:
+				c.BaseURL = "https://api.openai.com/v1"
+				c.APIVariantOptions = json.RawMessage(`{
+					"model":"override","messages":[],"max_completion_tokens":5,"max_tokens":6,"n":3,
+					"stream":false,"stream_options":{"include_usage":false,"custom":true},
+					"reasoning":{"effort":"low"},"reasoning_effort":"low","safety_identifier":"override",
+					"user":"user","session_id":"custom","prompt_cache_key":"key","store":true,
+					"tools":[],"tool_choice":"none","temperature":0.25
+				}`)
+				client = c
+			case openairesponses.Client:
+				c.BaseURL = "https://api.openai.com/v1"
+				c.APIVariantOptions = json.RawMessage(`{
+					"model":"override","instructions":"override","input":[],"max_output_tokens":5,
+					"stream":false,"include":[],"reasoning":{"effort":"low"},"safety_identifier":"override",
+					"prompt_cache_key":"key","store":true,"tools":[],"parallel_tool_calls":false,
+					"tool_choice":"none","temperature":0.25
+				}`)
+				client = c
+			case anthropicmessages.Client:
+				c.BaseURL = "https://api.anthropic.com/v1"
+				c.APIVariantOptions = json.RawMessage(`{
+					"model":"override","system":"override","messages":[],"max_tokens":5,
+					"stream":false,"output_config":{"effort":"low"},"thinking":{"type":"disabled"},
+					"metadata":{"user_id":"override"},"user":"user","tools":[],"tool_choice":"none","temperature":0.25
+				}`)
+				client = c
+			default:
+				t.Fatalf("unsupported adapter %T", tc.client)
+			}
+			in := model.PrepareInput{
+				Context: modelcontext.Bundle{
+					SystemPrompt: "system prompt", SafetyIdentifier: "test-user",
+					Messages: []modelcontext.Message{{
+						Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"question"}]`),
+					}},
+					ToolSpecs: []modelcontext.ToolSpec{{Name: "read", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+				},
+				Policy: model.RequestPolicy{ReasoningEffort: "high", MaxOutputTokens: 1000},
+			}
+			projected, err := client.Project(t.Context(), in)
+			require.NoError(t, err)
+			require.True(t, projected.Body.IsValid(), "duplicate field in %s", projected.Body)
+			require.NotEmpty(t, projected.InputFingerprint)
+			require.Contains(t, string(projected.Body), "test-user")
+			require.Contains(t, string(projected.Body), "question")
+			require.NotContains(t, string(projected.Body), "override")
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(projected.Body, &fields))
+			require.Equal(t, `"test-model"`, string(fields["model"]))
+			require.Equal(t, "true", string(fields["stream"]))
+			require.Equal(t, "1000", string(fields[tc.field]))
+			require.Equal(t, "0.25", string(fields["temperature"]))
+			prepared, err := client.Prepare(t.Context(), in)
+			require.NoError(t, err)
+			require.Equal(t, projected.Body, prepared.Body)
+			require.Equal(t, projected.InputTokenEstimate, prepared.InputTokenEstimate)
+		})
+	}
+}
+
+func TestUnloadedDeferredSchemaDoesNotConsumeLocalBudget(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
+	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+		t.Run(tc.name, func(t *testing.T) {
+			in := model.PrepareForSendInput{
+				Policy: model.RequestPolicyFromCapabilities(caps),
+				Context: modelcontext.Bundle{
+					Messages: []modelcontext.Message{{
+						Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"question"}]`),
+					}},
+					ToolSpecs: []modelcontext.ToolSpec{
+						{Name: "tool_search", InputSchema: json.RawMessage(`{"type":"object"}`)},
+						{Name: "get_weather", Deferred: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+					},
+				},
+			}
+			before, err := model.PrepareForSend(t.Context(), tc.client, in)
+			require.NoError(t, err)
+			in.Context.ToolSpecs[1].Description = strings.Repeat("out of context ", 10000)
+			after, err := model.PrepareForSend(t.Context(), tc.client, in)
+			require.NoError(t, err)
+			require.False(t, after.UsesProviderInputUsage)
+			require.Equal(t, before.InputTokenEstimate, after.InputTokenEstimate)
+			require.True(t, after.InputBudget.Fits())
+			if tc.client.APIFormat() != modelprotocol.APIFormatOpenAIChatCompletions {
+				require.Contains(t, string(after.Body), "out of context")
+				require.NotEqual(t, before.InputFingerprint, after.InputFingerprint)
+			}
+		})
+	}
 }

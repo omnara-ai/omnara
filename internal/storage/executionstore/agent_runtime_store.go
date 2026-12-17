@@ -25,42 +25,46 @@ const (
 )
 
 type insertAgentInput struct {
-	ID                      uuid.UUID
-	ProjectID               uuid.UUID
-	AgentProfileID          uuid.UUID
-	Name                    string
-	CurrentConfigID         uuid.UUID
-	IdempotencyKey          string
-	ParentAgentID           uuid.UUID
-	SubagentKey             string
-	ArchiveAfterIdleMinutes *int
+	ID                         uuid.UUID
+	ProjectID                  uuid.UUID
+	AgentProfileID             uuid.UUID
+	Name                       string
+	CurrentConfigID            uuid.UUID
+	IdempotencyKey             string
+	ParentAgentID              uuid.UUID
+	SubagentKey                string
+	ArchiveAfterIdleMinutes    *int
+	AssistantDefinitionVersion int32
 }
 
 type AgentRecord struct {
-	ID                  uuid.UUID  `json:"id"`
-	OrgID               uuid.UUID  `json:"org_id"`
-	ProjectID           uuid.UUID  `json:"project_id"`
-	AgentProfileID      uuid.UUID  `json:"agent_profile_id,omitempty"`
-	State               AgentState `json:"state"`
-	Name                string     `json:"name,omitempty"`
-	CurrentConfigID     uuid.UUID  `json:"current_config_id"`
-	Model               AgentModelDisplay
-	InteractionTargetID uuid.UUID `json:"interaction_target_id,omitempty"`
-	IntegrationTarget   IntegrationTargetDisplay
-	IdempotencyKey      string     `json:"idempotency_key,omitempty"`
-	NextEventSequence   int64      `json:"-"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	ArchivedAt          *time.Time `json:"archived_at,omitempty"`
-	ParentAgentID       uuid.UUID  `json:"parent_agent_id,omitempty"`
-	SubagentKey         string     `json:"subagent_key,omitempty"`
-	Activity            *AgentActivity
-	Created             bool `json:"-"`
+	OmnaraAssistantDefinitionVersion *int32     `json:"-"`
+	ID                               uuid.UUID  `json:"id"`
+	OrgID                            uuid.UUID  `json:"org_id"`
+	ProjectID                        uuid.UUID  `json:"project_id"`
+	AgentProfileID                   uuid.UUID  `json:"agent_profile_id,omitempty"`
+	State                            AgentState `json:"state"`
+	Name                             string     `json:"name,omitempty"`
+	CurrentConfigID                  uuid.UUID  `json:"current_config_id"`
+	Model                            AgentModelDisplay
+	InteractionTargetID              uuid.UUID `json:"interaction_target_id,omitempty"`
+	IntegrationTarget                IntegrationTargetDisplay
+	IdempotencyKey                   string     `json:"idempotency_key,omitempty"`
+	NextEventSequence                int64      `json:"-"`
+	CreatedAt                        time.Time  `json:"created_at"`
+	UpdatedAt                        time.Time  `json:"updated_at"`
+	ArchivedAt                       *time.Time `json:"archived_at,omitempty"`
+	ParentAgentID                    uuid.UUID  `json:"parent_agent_id,omitempty"`
+	RootAgentID                      uuid.UUID  `json:"root_agent_id"`
+	SubagentKey                      string     `json:"subagent_key,omitempty"`
+	Activity                         *AgentActivity
+	Created                          bool `json:"-"`
 }
 
 type AgentActivity struct {
 	State          string
 	LastActivityAt time.Time
+	AgentActivityWork
 }
 
 type AgentModelDisplay struct {
@@ -84,7 +88,8 @@ func insertAdmittedAgentTx(ctx context.Context, unit *agentexecution.Unit,
 	_, err := unit.CreateAgent(ctx, agentexecution.CreateAgentInput{ID: input.ID, ProjectID: input.ProjectID,
 		ParentID: input.ParentAgentID, ConfigID: input.CurrentConfigID, ProfileID: input.AgentProfileID,
 		Name: input.Name, SubagentKey: input.SubagentKey, IdempotencyKey: input.IdempotencyKey,
-		ArchiveAfterIdleMinutes: storeutil.Int32Ptr(input.ArchiveAfterIdleMinutes)})
+		ArchiveAfterIdleMinutes:    storeutil.Int32Ptr(input.ArchiveAfterIdleMinutes),
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentRecord{}, err
 	}
@@ -128,6 +133,7 @@ type AgentListFilters struct {
 	ParentAgentID    *uuid.UUID
 	IncludeSubagents bool
 	IncludeArchived  bool
+	ActivityState    string
 }
 
 type ListAgentsForProjectsResult struct {
@@ -155,11 +161,7 @@ func (s *Store) ListAgentsForProjects(
 		return ListAgentsForProjectsResult{}, errors.New("unsupported agent list sort")
 	}
 	if input.List.SortField == "created_at" && input.List.SortDesc {
-		result, err := s.listAgentsForProjectsByCreatedAtDesc(ctx, input)
-		if err != nil {
-			return ListAgentsForProjectsResult{}, err
-		}
-		return s.attachAgentActivity(ctx, input.ProjectIDs, result)
+		return s.listAgentsForProjectsByCreatedAtDesc(ctx, input)
 	}
 	params := dbsqlc.ListAgentsForProjectsParams{
 		ProjectIds: input.ProjectIDs, RowLimit: int64(input.Limit) + 1,
@@ -171,6 +173,7 @@ func (s *Store) ListAgentsForProjects(
 		ParentAgentID:    input.Filters.ParentAgentID,
 		IncludeSubagents: input.Filters.IncludeSubagents,
 		IncludeArchived:  input.Filters.IncludeArchived,
+		ActivityState:    input.Filters.ActivityState,
 	}
 	rows, err := s.q.ListAgentsForProjects(ctx, params)
 	if err != nil {
@@ -187,43 +190,24 @@ func (s *Store) ListAgentsForProjects(
 	}
 	result.Agents = make([]AgentRecord, 0, len(rows))
 	for _, row := range rows {
-		result.Agents = append(result.Agents, agentRecordFromListForProjectsSQLC(row))
-	}
-	return s.attachAgentActivity(ctx, input.ProjectIDs, result)
-}
-
-func (s *Store) attachAgentActivity(
-	ctx context.Context,
-	projectIDs []uuid.UUID,
-	result ListAgentsForProjectsResult,
-) (ListAgentsForProjectsResult, error) {
-	if len(result.Agents) == 0 {
-		return result, nil
-	}
-	agentIDs := make([]uuid.UUID, 0, len(result.Agents))
-	for _, agent := range result.Agents {
-		agentIDs = append(agentIDs, agent.ID)
-	}
-	rows, err := s.q.ListAgentActivityForAgents(
-		ctx, dbsqlc.ListAgentActivityForAgentsParams{ProjectIds: projectIDs, AgentIds: agentIDs},
-	)
-	if err != nil {
-		return ListAgentsForProjectsResult{}, fmt.Errorf("list agent activity: %w", err)
-	}
-	activity := make(map[uuid.UUID]AgentActivity, len(rows))
-	for _, row := range rows {
-		activity[row.ID] = agentActivityFromRow(row)
-	}
-	for i := range result.Agents {
-		if value, ok := activity[result.Agents[i].ID]; ok {
-			result.Agents[i].Activity = &value
-		}
+		agent := agentRecordFromListForProjectsSQLC(row)
+		activity := agentActivityFromColumns(
+			row.State, row.ActivityState, row.LastActivityAt,
+			row.OpenQuestionCount, row.OpenPermissionCount,
+			row.BackgroundProcessIds, row.WorkingSubagentIds,
+		)
+		agent.Activity = &activity
+		result.Agents = append(result.Agents, agent)
 	}
 	return result, nil
 }
 
 func (s *Store) GetAgentActivity(ctx context.Context, projectID, agentID uuid.UUID) (AgentActivity, error) {
-	rows, err := s.q.ListAgentActivityForAgents(
+	return getAgentActivity(ctx, s.q, projectID, agentID)
+}
+
+func getAgentActivity(ctx context.Context, q *dbsqlc.Queries, projectID, agentID uuid.UUID) (AgentActivity, error) {
+	rows, err := q.ListAgentActivityForAgents(
 		ctx,
 		dbsqlc.ListAgentActivityForAgentsParams{
 			ProjectIds: []uuid.UUID{projectID},
@@ -239,17 +223,60 @@ func (s *Store) GetAgentActivity(ctx context.Context, projectID, agentID uuid.UU
 	return agentActivityFromRow(rows[0]), nil
 }
 
+func (s *Store) ListAgentTreeStates(
+	ctx context.Context, projectIDs, agentIDs []uuid.UUID,
+) (map[uuid.UUID]string, error) {
+	rows, err := s.q.ListAgentTreeStates(ctx, dbsqlc.ListAgentTreeStatesParams{ProjectIds: projectIDs, AgentIds: agentIDs})
+	if err != nil {
+		return nil, fmt.Errorf("list agent tree states: %w", err)
+	}
+	states := make(map[uuid.UUID]string, len(rows))
+	for _, row := range rows {
+		states[row.ID] = agentTreeState(row.Archived, row.Waiting, row.Working)
+	}
+	return states, nil
+}
+
+// agentTreeState folds a subtree's flags into one state. A tree counts as running
+// while any descendant or background process works, so it cannot reuse the
+// per-agent agent_activity_state SQL function.
+func agentTreeState(archived, waiting, working bool) string {
+	switch {
+	case archived:
+		return SubagentStateArchived
+	case waiting:
+		return SubagentStateWaitingOnInteraction
+	case working:
+		return SubagentStateRunning
+	default:
+		return SubagentStateIdle
+	}
+}
+
 func agentActivityFromRow(row dbsqlc.ListAgentActivityForAgentsRow) AgentActivity {
+	return agentActivityFromColumns(
+		row.State, row.ActivityState, row.LastActivityAt,
+		row.OpenQuestionCount, row.OpenPermissionCount,
+		row.BackgroundProcessIds, row.WorkingSubagentIds,
+	)
+}
+
+func agentActivityFromColumns(
+	agentState, activityState string,
+	lastActivityAt time.Time,
+	openQuestions, openPermissions int32,
+	processIDs, subagentIDs []uuid.UUID,
+) AgentActivity {
 	return AgentActivity{
-		State: agentActivityState(
-			row.State == string(
-				AgentStateArchived,
-			),
-			row.HasOpenQuestion,
-			row.HasOpenPermission,
-			row.IsRunning,
+		State:          activityState,
+		LastActivityAt: lastActivityAt,
+		AgentActivityWork: agentActivityWork(
+			agentState == string(AgentStateArchived),
+			openQuestions,
+			openPermissions,
+			processIDs,
+			subagentIDs,
 		),
-		LastActivityAt: row.LastActivityAt,
 	}
 }
 
@@ -274,6 +301,7 @@ func (s *Store) listAgentsForProjectsByCreatedAtDesc(
 			ParentAgentID:    input.Filters.ParentAgentID,
 			IncludeSubagents: input.Filters.IncludeSubagents,
 			IncludeArchived:  input.Filters.IncludeArchived,
+			ActivityState:    input.Filters.ActivityState,
 			CursorSet:        input.List.After.Set,
 			CursorCreatedAt:  cursorCreatedAt,
 			CursorID:         input.List.After.ID,
@@ -298,7 +326,14 @@ func (s *Store) listAgentsForProjectsByCreatedAtDesc(
 	}
 	result.Agents = make([]AgentRecord, 0, len(rows))
 	for _, row := range rows {
-		result.Agents = append(result.Agents, agentRecordFromListForProjectsByCreatedAtDescSQLC(row))
+		agent := agentRecordFromListForProjectsByCreatedAtDescSQLC(row)
+		activity := agentActivityFromColumns(
+			row.State, row.ActivityState, row.LastActivityAt,
+			row.OpenQuestionCount, row.OpenPermissionCount,
+			row.BackgroundProcessIds, row.WorkingSubagentIds,
+		)
+		agent.Activity = &activity
+		result.Agents = append(result.Agents, agent)
 	}
 	return result, nil
 }

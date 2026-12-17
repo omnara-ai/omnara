@@ -67,7 +67,7 @@ func releasedExecutionFixture(t *testing.T) executionFixture {
 	db := stdlib.OpenDBFromPool(pool)
 	require.NoError(t, dbmigrate.ApplyPostgres(ctx, db, files, goMigrations...))
 	require.NoError(t, db.Close())
-	return seedExecutionFixture(t, pool)
+	return seedExecutionFixture(t, pool, seedSchema52AgentConfig(t, pool))
 }
 
 func (f executionFixture) agent(t *testing.T) uuid.UUID {
@@ -138,13 +138,9 @@ idempotency_key,created_at)
 		f.now,
 	)
 	require.NoError(t, err)
-	_, err = tx.Exec(
-		ctx,
+	_, err = tx.Exec(ctx,
 		`UPDATE agent_inputs SET state='resolved',admitted_event_id=$2,admitted_at=$3,resolved_at=$3 WHERE id=$1`,
-		input,
-		event,
-		f.now,
-	)
+		input, event, f.now)
 	require.NoError(t, err)
 	if fresh {
 		_, err = tx.Exec(
@@ -230,15 +226,9 @@ func (f executionFixture) output(
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
 	output, event, call := uuid.New(), uuid.New(), uuid.Nil
-	_, err = tx.Exec(
-		ctx,
+	_, err = tx.Exec(ctx,
 		`INSERT INTO model_outputs(id,agent_id,model_call_context_id,stop_reason,created_at) VALUES($1,$2,$3,$4,$5)`,
-		output,
-		agent,
-		model,
-		reason,
-		f.now,
-	)
+		output, agent, model, reason, f.now)
 	require.NoError(t, err)
 	_, err = tx.Exec(
 		ctx,
@@ -304,14 +294,9 @@ func (f executionFixture) complete(t *testing.T, agent, turn, call uuid.UUID, se
 	result, event := uuid.New(), uuid.New()
 	_, err = tx.Exec(ctx, `UPDATE tool_calls SET state='completed',runtime_lock_id=NULL WHERE id=$1`, call)
 	require.NoError(t, err)
-	_, err = tx.Exec(
-		ctx,
+	_, err = tx.Exec(ctx,
 		`INSERT INTO tool_call_results(id,agent_id,tool_call_id,outcome,completed_at) VALUES($1,$2,$3,'succeeded',$4)`,
-		result,
-		agent,
-		call,
-		f.now,
-	)
+		result, agent, call, f.now)
 	require.NoError(t, err)
 	_, err = tx.Exec(
 		ctx,
@@ -394,25 +379,16 @@ func (f executionFixture) handle(
 ) (*agentexecution.Unit, *agentexecution.Handle) {
 	t.Helper()
 	ctx := t.Context()
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	u, err := agentexecution.BeginTestUnit(ctx, cell)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = u.Rollback(context.Background()) })
-	plan, err := u.PlanAgents(
-		ctx,
-		[]lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: agent}},
-		nil,
-	)
+	plan, err := u.PlanAgents(ctx, []lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: agent}}, nil)
 	require.NoError(t, err)
 	require.NoError(t, u.LockAgents(ctx, plan))
 	var root uuid.UUID
-	require.NoError(
-		t,
-		u.DB().QueryRow(ctx, `SELECT root_agent_id FROM agents WHERE id=$1`, agent).Scan(&root),
-	)
-	h, err := u.Agent(
-		agentexecution.AgentRoute{ProjectID: f.project, AgentID: agent, RootAgentID: root},
-	)
+	require.NoError(t, u.DB().QueryRow(ctx, `SELECT root_agent_id FROM agents WHERE id=$1`, agent).Scan(&root))
+	h, err := u.Agent(agentexecution.AgentRoute{ProjectID: f.project, AgentID: agent, RootAgentID: root})
 	require.NoError(t, err)
 	return u, h
 }
@@ -574,6 +550,7 @@ SELECT count(*) FROM model_call_contexts WHERE state='succeeded' AND operation_k
 }
 
 func TestExecutionCutoverRejectsMultipleBatches(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	agent := f.agent(t)
 	turn, _ := f.opening(t, agent, 1, uuid.Nil, "content")
@@ -584,14 +561,13 @@ func TestExecutionCutoverRejectsMultipleBatches(t *testing.T) {
 	err := applyExecutionCutover(t.Context(), f.pool)
 	require.ErrorContains(t, err, "multiple unconsumed tool outputs")
 	var exists bool
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT to_regclass('agent_execution_state') IS NOT NULL`).Scan(&exists),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT to_regclass('agent_execution_state') IS NOT NULL`).Scan(&exists))
 	require.False(t, exists)
 }
 
 func TestExecutionCutoverRejectsEmptyContextLineage(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	agent := f.agent(t)
 	f.opening(t, agent, 1, uuid.Nil, "config_change")

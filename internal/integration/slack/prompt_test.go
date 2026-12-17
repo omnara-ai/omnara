@@ -23,12 +23,7 @@ func TestReconcilePromptBoundsPagination(t *testing.T) {
 		wantFormTS string
 	}{
 		{name: "channel", path: "/conversations.history"},
-		{
-			name:       "thread",
-			path:       "/conversations.replies",
-			threadTS:   "111.222",
-			wantFormTS: "111.222",
-		},
+		{name: "thread", path: "/conversations.replies", threadTS: "111.222", wantFormTS: "111.222"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,27 +52,19 @@ func TestReconcilePromptBoundsPagination(t *testing.T) {
 				}
 				calls++
 				writeSlackTestJSON(w, map[string]any{
-					"ok":       true,
-					"messages": []any{},
-					"response_metadata": map[string]any{
-						"next_cursor": fmt.Sprintf("cursor-%d", calls),
-					},
+					"ok":                true,
+					"messages":          []any{},
+					"response_metadata": map[string]any{"next_cursor": fmt.Sprintf("cursor-%d", calls)},
 				})
 			}))
 			defer server.Close()
 
-			messageID, result, err := ReconcilePromptReceipt(
-				t.Context(),
-				slackTestClient(server),
-				MessageTarget{Channel: "C123", ThreadTS: test.threadTS, BotToken: "xoxb-test"},
-				"interaction-question",
-			)
+			messageID, result, err := ReconcilePromptReceipt(t.Context(), slackTestClient(server),
+				MessageTarget{Channel: "C123", ThreadTS: test.threadTS, BotToken: "xoxb-test"}, "interaction-question")
 			if err != nil || messageID != "" || !result.DeliveryUnknown {
 				t.Fatalf("reconcile prompt messageID=%q result=%+v err=%v", messageID, result, err)
 			}
-			if calls != readbackMaxPages {
-				t.Fatalf("readback calls=%d want %d", calls, readbackMaxPages)
-			}
+			require.Equal(t, readbackMaxPages, calls, "readback calls")
 		})
 	}
 }
@@ -86,9 +73,7 @@ func TestReconcilePromptReceiptKeepsExistingMarkerAndActionMatchers(t *testing.T
 	for _, marker := range []bool{true, false} {
 		action, err := json.Marshal(PromptActionValue{Type: PromptType, InteractionID: "question",
 			AgentID: "agent", IntegrationTargetID: "target"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		block := HistoryBlock{Elements: []actionButton{{ActionID: PromptAction, Value: string(action)}}}
 		if marker {
 			block = HistoryBlock{BlockID: promptMarkerBlockID("question")}
@@ -205,37 +190,19 @@ func TestInteractionFormPromptBlocksUsesOneAtomicSubmission(t *testing.T) {
 	value := interactionform.Form{
 		Title: "Questions",
 		Questions: []interactionform.Question{
-			{
-				Prompt:  "Database?",
-				Options: []interactionform.Option{{Label: "Postgres"}},
-			},
-			{
-				Prompt:  "Region?",
-				Options: []interactionform.Option{{Label: "US"}},
-			},
+			{Prompt: "Database?", Options: []interactionform.Option{{Label: "Postgres"}}},
+			{Prompt: "Region?", Options: []interactionform.Option{{Label: "US"}}},
 		},
 	}
-	summary, blocks := InteractionFormPromptBlocks(
-		value,
-		PromptActionValue{
-			Type:                PromptType,
-			InteractionID:       "interaction-permission",
-			AgentID:             "agent-123",
-			IntegrationTargetID: "target-123",
-		},
-	)
-	if len(blocks) != 4 {
-		t.Fatalf("interaction form blocks = %d, want 4", len(blocks))
-	}
-	for _, want := range []string{
-		"1. Database?",
-		"1. Postgres",
-		"2. Region?",
-		"1. US",
-	} {
-		if !strings.Contains(summary, want) {
-			t.Fatalf("interaction summary %q does not contain %q", summary, want)
-		}
+	summary, blocks := InteractionFormPromptBlocks(value, PromptActionValue{
+		Type:                PromptType,
+		InteractionID:       "interaction-permission",
+		AgentID:             "agent-123",
+		IntegrationTargetID: "target-123",
+	})
+	require.Equal(t, 4, len(blocks), "interaction form blocks")
+	for _, want := range []string{"1. Database?", "1. Postgres", "2. Region?", "1. US"} {
+		require.Contains(t, summary, want, "interaction summary %q does not contain %q", summary, want)
 	}
 	if blocks[1]["block_id"] != "omnara_question_0" ||
 		blocks[2]["block_id"] != "omnara_question_1" {
@@ -255,27 +222,15 @@ func TestInteractionFormPromptBlocksFallbackIncludesQuestionsAndOptions(t *testi
 	}
 	summary, blocks := InteractionFormPromptBlocks(
 		interactionform.Form{
-			Title:   "Question",
-			Context: []interactionform.ContextItem{{Label: "Repository", Value: "omnara"}},
-			Questions: []interactionform.Question{{
-				Prompt:  "Which choice?",
-				Options: options,
-			}},
+			Title:     "Question",
+			Context:   []interactionform.ContextItem{{Label: "Repository", Value: "omnara"}},
+			Questions: []interactionform.Question{{Prompt: "Which choice?", Options: options}},
 		},
 		PromptActionValue{InteractionID: "interaction-question"},
 	)
-	if len(blocks) != 2 {
-		t.Fatalf("fallback blocks = %d, want 2", len(blocks))
-	}
-	for _, want := range []string{
-		"Repository: omnara",
-		"1. Which choice?",
-		"1. Choice 0",
-		"11. Choice 10",
-	} {
-		if !strings.Contains(summary, want) {
-			t.Fatalf("interaction summary %q does not contain %q", summary, want)
-		}
+	require.Equal(t, 2, len(blocks), "fallback blocks")
+	for _, want := range []string{"Repository: omnara", "1. Which choice?", "1. Choice 0", "11. Choice 10"} {
+		require.Contains(t, summary, want, "interaction summary %q does not contain %q", summary, want)
 	}
 	first, ok := blocks[0]["text"].(map[string]any)
 	if !ok || first["text"] != summary {
@@ -291,10 +246,7 @@ func TestInteractionFormPromptBlocksUsesCheckboxesForMultipleSelection(t *testin
 			Questions: []interactionform.Question{{
 				Prompt:   "Services?",
 				Multiple: true,
-				Options: []interactionform.Option{
-					{Label: "API"},
-					{Label: "Worker"},
-				},
+				Options:  []interactionform.Option{{Label: "API"}, {Label: "Worker"}},
 			}},
 		},
 		PromptActionValue{InteractionID: "interaction-question"},
@@ -311,10 +263,8 @@ func TestInteractionFormPromptBlocksHonorsSlackTextLimits(t *testing.T) {
 		interactionform.Form{
 			Title: "Questions",
 			Questions: []interactionform.Question{{
-				Prompt: strings.Repeat("q", promptInputLabelLimit+1),
-				Options: []interactionform.Option{{
-					Label: strings.Repeat("o", promptOptionTextLimit+1),
-				}},
+				Prompt:  strings.Repeat("q", promptInputLabelLimit+1),
+				Options: []interactionform.Option{{Label: strings.Repeat("o", promptOptionTextLimit+1)}},
 			}},
 		},
 		PromptActionValue{
@@ -336,10 +286,8 @@ func TestInteractionFormPromptBlocksHonorsSlackTextLimits(t *testing.T) {
 	if !optionOK || !optionTextOK {
 		t.Fatalf("question option = %#v", options[0])
 	}
-	if len([]rune(label)) != promptInputLabelLimit ||
-		len([]rune(optionText)) != promptOptionTextLimit {
-		t.Fatalf("Slack labels have lengths %d and %d", len([]rune(label)), len([]rune(optionText)))
-	}
+	require.Len(t, []rune(label), promptInputLabelLimit, "Slack labels have lengths")
+	require.Len(t, []rune(optionText), promptOptionTextLimit, "Slack labels have lengths")
 }
 
 func TestInteractionFormPromptBlocksAllowsOptionsWithOptionalText(t *testing.T) {
@@ -348,18 +296,13 @@ func TestInteractionFormPromptBlocksAllowsOptionsWithOptionalText(t *testing.T) 
 		interactionform.Form{
 			Title: "Question",
 			Questions: []interactionform.Question{{
-				Prompt: "Deploy?",
-				Options: []interactionform.Option{{
-					Label:      "Other",
-					AllowsText: true,
-				}},
+				Prompt:  "Deploy?",
+				Options: []interactionform.Option{{Label: "Other", AllowsText: true}},
 			}},
 		},
 		PromptActionValue{InteractionID: "interaction-question"},
 	)
-	if len(blocks) != 4 {
-		t.Fatalf("interaction form blocks = %d, want interactive question", len(blocks))
-	}
+	require.Equal(t, 4, len(blocks), "interaction form blocks")
 	text := blocks[2]
 	label, labelOK := text["label"].(map[string]any)
 	element, elementOK := text["element"].(map[string]any)

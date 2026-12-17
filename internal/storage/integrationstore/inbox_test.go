@@ -2,7 +2,6 @@ package integrationstore
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,23 +9,20 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestInboxRetentionRejectsInvalidPolicyBeforeDatabaseAccess(t *testing.T) {
 	t.Parallel()
 	for _, retention := range []time.Duration{-time.Hour, 0, time.Nanosecond, time.Second - 1} {
 		_, err := (&Store{}).CleanupTerminalIntegrationInbox(t.Context(), retention, 100)
-		if err == nil {
-			t.Fatalf("accepted invalid retention %s", retention)
-		}
+		require.Error(t, err, "accepted invalid retention %s", retention)
 	}
 	for _, limit := range []int{-1, 0, IntegrationInboxMaxBatch + 1} {
-		if _, err := (&Store{}).CleanupTerminalIntegrationInbox(t.Context(), time.Hour, limit); err == nil {
-			t.Fatalf("accepted completed cleanup limit %d", limit)
-		}
-		if _, err := (&Store{}).CleanupDeletedIntegrationInbox(t.Context(), limit); err == nil {
-			t.Fatalf("accepted deleted cleanup limit %d", limit)
-		}
+		_, err := (&Store{}).CleanupTerminalIntegrationInbox(t.Context(), time.Hour, limit)
+		require.Error(t, err, "accepted completed cleanup limit %d", limit)
+		_, err = (&Store{}).CleanupDeletedIntegrationInbox(t.Context(), limit)
+		require.Error(t, err, "accepted deleted cleanup limit %d", limit)
 	}
 }
 
@@ -34,9 +30,7 @@ func TestInboxReceiptBounds(t *testing.T) {
 	valid := VerifiedIntegrationReceipt{
 		ProjectID: uuid.New(), IntegrationID: uuid.New(), ReceiptKey: "event:1", Payload: []byte{0, 255, 1},
 	}
-	if err := validateIntegrationReceipt(valid); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, validateIntegrationReceipt(valid))
 	for _, mutate := range []func(*VerifiedIntegrationReceipt){
 		func(v *VerifiedIntegrationReceipt) { v.ProjectID = uuid.Nil },
 		func(v *VerifiedIntegrationReceipt) { v.IntegrationID = uuid.Nil },
@@ -51,15 +45,11 @@ func TestInboxReceiptBounds(t *testing.T) {
 	} {
 		value := valid
 		mutate(&value)
-		if err := validateIntegrationReceipt(value); !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("invalid receipt error = %v", err)
-		}
+		require.ErrorIs(t, validateIntegrationReceipt(value), storeerr.ErrInvalidRequest, "invalid receipt error")
 	}
 	valid.Payload = make([]byte, IntegrationInboxMaxPayloadBytes)
 	valid.ReceiptKey = strings.Repeat("x", IntegrationInboxMaxReceiptKeyBytes)
-	if err := validateIntegrationReceipt(valid); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, validateIntegrationReceipt(valid))
 }
 
 func TestInboxLaunchClaimRequiresReceiptIntegration(t *testing.T) {
@@ -68,47 +58,34 @@ func TestInboxLaunchClaimRequiresReceiptIntegration(t *testing.T) {
 		IntegrationID: integrationID, Address: ConversationAddress{Kind: "thread", Ref: "C123:1.2"}, LaunchKey: "default",
 	}
 	raw, err := json.Marshal(map[string]any{"launch_claim": claim})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	recipients := map[string]json.RawMessage{"one": raw}
 	identities, err := inboxLaunchIdentities(recipients, integrationID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if len(identities) != 1 || !identities[integrationLaunchIdentity{
 		IntegrationID: integrationID, Address: claim.Address,
 	}][claim.LaunchKey] {
 		t.Fatalf("frozen recipient claim missing: %v", identities)
 	}
-	if _, err := inboxLaunchIdentities(recipients, uuid.New()); !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("another integration's claim accepted: %v", err)
-	}
+	_, err = inboxLaunchIdentities(recipients, uuid.New())
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "another integration's claim accepted")
 	recipients["two"] = raw
-	if _, err := inboxLaunchIdentities(recipients, integrationID); !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("duplicate launch key accepted: %v", err)
-	}
-	_, _, err = ensureIntegrationProfileChoiceTx(t.Context(), nil,
-		IntegrationInboxRecord{IntegrationID: integrationID},
+	_, err = inboxLaunchIdentities(recipients, integrationID)
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "duplicate launch key accepted")
+	_, _, err = ensureIntegrationProfileChoiceTx(t.Context(), nil, IntegrationInboxRecord{IntegrationID: integrationID},
 		EnsureIntegrationProfileChoiceInput{IntegrationID: uuid.New()})
-	if !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("another integration's chooser accepted: %v", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "another integration's chooser accepted: %v", err)
 }
 
 func TestIntegrationRuntimeRequiresPositiveSetupRevision(t *testing.T) {
 	valid := IntegrationRuntimeRevision{
 		ProjectID: uuid.New(), IntegrationID: uuid.New(), SetupRevision: 1, CredentialVersionID: uuid.New(),
 	}
-	if err := valid.validate(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, valid.validate())
 	for _, revision := range []int64{-1, 0} {
 		invalid := valid
 		invalid.SetupRevision = revision
-		if err := invalid.validate(); !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("invalid setup revision %d accepted: %v", revision, err)
-		}
+		require.ErrorIs(t, invalid.validate(), storeerr.ErrInvalidRequest, "invalid setup revision %d", revision)
 	}
 }
 
@@ -116,9 +93,8 @@ func TestInboxPlanShapeAndBounds(t *testing.T) {
 	for _, raw := range []string{
 		`{"recipients":{}}`, `{"message":{},"recipients":{"one":{"agent_id":"pinned"},"two":{"config_id":"pinned"}}}`,
 	} {
-		if _, err := inboxRecipients(json.RawMessage(raw)); err != nil {
-			t.Fatalf("valid plan %s: %v", raw, err)
-		}
+		_, err := inboxRecipients(json.RawMessage(raw))
+		require.NoError(t, err, "valid plan %s", raw)
 	}
 	for _, raw := range []string{
 		"", `null`, `[]`, `{"one":null}`, `{"one":[]}`, `{" ":{}}`, `{} {}`,
@@ -126,9 +102,8 @@ func TestInboxPlanShapeAndBounds(t *testing.T) {
 		`{"recipients":{"one":{}}}`, `{"message":{},"recipients":{"one":null}}`,
 		`{"one":{"data":"` + strings.Repeat("x", IntegrationInboxMaxPlanBytes) + `"}}`,
 	} {
-		if _, err := inboxRecipients(json.RawMessage(raw)); !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("invalid plan accepted: %v", err)
-		}
+		_, err := inboxRecipients(json.RawMessage(raw))
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "invalid plan accepted: %v", err)
 	}
 }
 

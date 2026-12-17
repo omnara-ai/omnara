@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 )
@@ -28,14 +29,9 @@ func TestMostRecentlyActiveProjects(t *testing.T) {
 	visible := []identitystore.VisibleProjectRecord{idle, recentlyUpdated, recentlyActive}
 
 	got := mostRecentlyActiveProjects(visible, activity, 2)
-	if len(got) != 2 || got[0].Project.ID != recentlyActive.Project.ID ||
-		got[1].Project.ID != recentlyUpdated.Project.ID {
-		t.Fatalf("mostRecentlyActiveProjects = %+v, want the active then the updated project", got)
-	}
-	if all := mostRecentlyActiveProjects(visible, activity, 10); len(all) != 3 {
-		t.Fatalf("mostRecentlyActiveProjects with room for all = %d projects, want 3", len(all))
-	}
-	if visible[0].Project.ID != idle.Project.ID {
-		t.Fatal("mostRecentlyActiveProjects reordered its input")
-	}
+	require.Len(t, got, 2, "mostRecentlyActiveProjects")
+	require.Equal(t, recentlyActive.Project.ID, got[0].Project.ID, "mostRecentlyActiveProjects")
+	require.Equal(t, recentlyUpdated.Project.ID, got[1].Project.ID, "mostRecentlyActiveProjects")
+	require.Len(t, mostRecentlyActiveProjects(visible, activity, 10), 3, "mostRecentlyActiveProjects with room for all")
+	require.Equal(t, idle.Project.ID, visible[0].Project.ID, "mostRecentlyActiveProjects reordered its input")
 }

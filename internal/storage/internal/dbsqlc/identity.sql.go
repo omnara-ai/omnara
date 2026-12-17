@@ -14,8 +14,8 @@ import (
 )
 
 const addOrgAPIKeyOrgMembership = `-- name: AddOrgAPIKeyOrgMembership :one
-INSERT INTO org_memberships(org_id, org_api_key_id, role, created_at)
-VALUES ($1, $2::uuid, $3, transaction_timestamp())
+INSERT INTO org_memberships(org_id, org_api_key_id, role, welcome_pending, created_at)
+VALUES ($1, $2::uuid, $3, false, transaction_timestamp())
 ON CONFLICT (org_id, org_api_key_id) WHERE org_api_key_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, org_api_key_id, role, created_at
@@ -525,23 +525,6 @@ func (q *Queries) ConsumeUserAuthToken(ctx context.Context, arg ConsumeUserAuthT
 	return result.RowsAffected(), nil
 }
 
-const countOrgMemberships = `-- name: CountOrgMemberships :one
-SELECT count(*)::bigint
-FROM org_memberships
-WHERE org_id = $1
-`
-
-type CountOrgMembershipsParams struct {
-	OrgID uuid.UUID
-}
-
-func (q *Queries) CountOrgMemberships(ctx context.Context, arg CountOrgMembershipsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOrgMemberships, arg.OrgID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countOrgMembershipsForUser = `-- name: CountOrgMembershipsForUser :one
 SELECT count(*)::bigint
 FROM org_memberships om
@@ -852,16 +835,20 @@ func (q *Queries) CreateOrg(ctx context.Context, arg CreateOrgParams) (CreateOrg
 }
 
 const createOrgInvitation = `-- name: CreateOrgInvitation :one
-INSERT INTO org_invitations(org_id, email, normalized_email, org_role, created_at)
-VALUES ($1, $2, $3, $4, statement_timestamp())
-RETURNING id, org_id, email, normalized_email, org_role, created_at
+INSERT INTO org_invitations(org_id, email, normalized_email, org_role, created_by_membership_id, created_at)
+VALUES (
+  $1, $2, $3, $4,
+  $5::uuid, statement_timestamp()
+)
+RETURNING id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id
 `
 
 type CreateOrgInvitationParams struct {
-	OrgID           uuid.UUID
-	Email           string
-	NormalizedEmail string
-	OrgRole         string
+	OrgID                 uuid.UUID
+	Email                 string
+	NormalizedEmail       string
+	OrgRole               string
+	CreatedByMembershipID uuid.UUID
 }
 
 func (q *Queries) CreateOrgInvitation(ctx context.Context, arg CreateOrgInvitationParams) (OrgInvitation, error) {
@@ -870,6 +857,7 @@ func (q *Queries) CreateOrgInvitation(ctx context.Context, arg CreateOrgInvitati
 		arg.Email,
 		arg.NormalizedEmail,
 		arg.OrgRole,
+		arg.CreatedByMembershipID,
 	)
 	var i OrgInvitation
 	err := row.Scan(
@@ -879,6 +867,7 @@ func (q *Queries) CreateOrgInvitation(ctx context.Context, arg CreateOrgInvitati
 		&i.NormalizedEmail,
 		&i.OrgRole,
 		&i.CreatedAt,
+		&i.CreatedByMembershipID,
 	)
 	return i, err
 }
@@ -1354,7 +1343,7 @@ const deleteOrgInvitation = `-- name: DeleteOrgInvitation :one
 DELETE FROM org_invitations
 WHERE id = $1
   AND org_id = $2
-RETURNING id, org_id, email, normalized_email, org_role, created_at
+RETURNING id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id
 `
 
 type DeleteOrgInvitationParams struct {
@@ -1372,6 +1361,7 @@ func (q *Queries) DeleteOrgInvitation(ctx context.Context, arg DeleteOrgInvitati
 		&i.NormalizedEmail,
 		&i.OrgRole,
 		&i.CreatedAt,
+		&i.CreatedByMembershipID,
 	)
 	return i, err
 }
@@ -1524,6 +1514,23 @@ type DeleteOrganizationSkillGrantsParams struct {
 
 func (q *Queries) DeleteOrganizationSkillGrants(ctx context.Context, arg DeleteOrganizationSkillGrantsParams) error {
 	_, err := q.db.Exec(ctx, deleteOrganizationSkillGrants, arg.OrgID)
+	return err
+}
+
+const deleteOwnerOrgInvitationsFromSender = `-- name: DeleteOwnerOrgInvitationsFromSender :exec
+DELETE FROM org_invitations
+WHERE org_id = $1
+  AND created_by_membership_id = $2::uuid
+  AND org_role = 'owner'
+`
+
+type DeleteOwnerOrgInvitationsFromSenderParams struct {
+	OrgID                 uuid.UUID
+	CreatedByMembershipID uuid.UUID
+}
+
+func (q *Queries) DeleteOwnerOrgInvitationsFromSender(ctx context.Context, arg DeleteOwnerOrgInvitationsFromSenderParams) error {
+	_, err := q.db.Exec(ctx, deleteOwnerOrgInvitationsFromSender, arg.OrgID, arg.CreatedByMembershipID)
 	return err
 }
 
@@ -2884,7 +2891,7 @@ func (q *Queries) GetPasswordLoginByVerifiedEmail(ctx context.Context, arg GetPa
 }
 
 const getPendingOrgInvitationByEmail = `-- name: GetPendingOrgInvitationByEmail :one
-SELECT id, org_id, email, normalized_email, org_role, created_at
+SELECT id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id
 FROM org_invitations
 WHERE org_id = $1
   AND normalized_email = $2
@@ -2905,6 +2912,7 @@ func (q *Queries) GetPendingOrgInvitationByEmail(ctx context.Context, arg GetPen
 		&i.NormalizedEmail,
 		&i.OrgRole,
 		&i.CreatedAt,
+		&i.CreatedByMembershipID,
 	)
 	return i, err
 }
@@ -3284,7 +3292,7 @@ func (q *Queries) ListEnabledAuthConnectorSummaries(ctx context.Context) ([]List
 }
 
 const listOrgInvitations = `-- name: ListOrgInvitations :many
-SELECT id, org_id, email, normalized_email, org_role, created_at
+SELECT id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id
 FROM org_invitations
 WHERE org_id = $1
   AND (
@@ -3323,6 +3331,7 @@ func (q *Queries) ListOrgInvitations(ctx context.Context, arg ListOrgInvitations
 			&i.NormalizedEmail,
 			&i.OrgRole,
 			&i.CreatedAt,
+			&i.CreatedByMembershipID,
 		); err != nil {
 			return nil, err
 		}
@@ -4112,6 +4121,52 @@ func (q *Queries) LockOrg(ctx context.Context, arg LockOrgParams) (uuid.UUID, er
 	return id, err
 }
 
+const lockOrgForKeyShare = `-- name: LockOrgForKeyShare :one
+SELECT id FROM orgs
+WHERE id = $1 AND deleted_at IS NULL
+FOR KEY SHARE
+`
+
+type LockOrgForKeyShareParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockOrgForKeyShare(ctx context.Context, arg LockOrgForKeyShareParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockOrgForKeyShare, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockOrgMembershipForPrincipal = `-- name: LockOrgMembershipForPrincipal :one
+SELECT id, role
+FROM org_memberships
+WHERE org_id = $1
+  AND (
+    ($2::uuid IS NOT NULL AND user_id = $2::uuid)
+    OR ($3::uuid IS NOT NULL AND org_api_key_id = $3::uuid)
+  )
+FOR KEY SHARE
+`
+
+type LockOrgMembershipForPrincipalParams struct {
+	OrgID       uuid.UUID
+	UserID      *uuid.UUID
+	OrgApiKeyID *uuid.UUID
+}
+
+type LockOrgMembershipForPrincipalRow struct {
+	ID   uuid.UUID
+	Role string
+}
+
+func (q *Queries) LockOrgMembershipForPrincipal(ctx context.Context, arg LockOrgMembershipForPrincipalParams) (LockOrgMembershipForPrincipalRow, error) {
+	row := q.db.QueryRow(ctx, lockOrgMembershipForPrincipal, arg.OrgID, arg.UserID, arg.OrgApiKeyID)
+	var i LockOrgMembershipForPrincipalRow
+	err := row.Scan(&i.ID, &i.Role)
+	return i, err
+}
+
 const lockOrganizationMembershipsForDeletion = `-- name: LockOrganizationMembershipsForDeletion :exec
 SELECT id
 FROM org_memberships
@@ -4159,6 +4214,23 @@ func (q *Queries) LockUserEmailsByNormalizedEmail(ctx context.Context, arg LockU
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockUserForKeyShare = `-- name: LockUserForKeyShare :one
+SELECT id FROM users
+WHERE id = $1 AND deleted_at IS NULL
+FOR KEY SHARE
+`
+
+type LockUserForKeyShareParams struct {
+	ID uuid.UUID
+}
+
+func (q *Queries) LockUserForKeyShare(ctx context.Context, arg LockUserForKeyShareParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockUserForKeyShare, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockUserForUpdate = `-- name: LockUserForUpdate :one
@@ -4506,6 +4578,41 @@ func (q *Queries) RemoveUserOrgMembership(ctx context.Context, arg RemoveUserOrg
 		&i.UserID,
 		&i.Role,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const renameProject = `-- name: RenameProject :one
+UPDATE projects SET name = $1, updated_at = transaction_timestamp()
+WHERE org_id = $2 AND id = $3 AND deleted_at IS NULL
+RETURNING id, org_id, name, coalesce(idempotency_key, '') AS idempotency_key, created_at, updated_at
+`
+
+type RenameProjectParams struct {
+	Name  string
+	OrgID uuid.UUID
+	ID    uuid.UUID
+}
+
+type RenameProjectRow struct {
+	ID             uuid.UUID
+	OrgID          uuid.UUID
+	Name           string
+	IdempotencyKey string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+func (q *Queries) RenameProject(ctx context.Context, arg RenameProjectParams) (RenameProjectRow, error) {
+	row := q.db.QueryRow(ctx, renameProject, arg.Name, arg.OrgID, arg.ID)
+	var i RenameProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Name,
+		&i.IdempotencyKey,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

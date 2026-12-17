@@ -58,6 +58,7 @@ type IntegrationExecutionStore interface {
 		integrationstore.ConversationAddress,
 	) error
 	GetAgentProfile(context.Context, uuid.UUID, uuid.UUID) (executionstore.AgentProfileRecord, error)
+	AgentConfigManagedWorkDenied(context.Context, uuid.UUID, uuid.UUID) (bool, error)
 	GetIntegrationInboxOutcomes(
 		context.Context, integrationstore.IntegrationInboxRecord,
 	) (map[string]executionstore.InboxRecipientOutcome, error)

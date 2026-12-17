@@ -27,11 +27,13 @@ import (
 )
 
 func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{
 		"launch and reply", "reaction denied", "no launcher", "unsupported channel", "revoked before preparation",
 		"managed role launch and reply", "both mentions launch and reply",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			pool, store, ids, integrationID := integrationProviderFixture(t, "discord", "11", "22")
 			integrationSetup, err := store.Integrations().GetIntegration(ctx, ids.ProjectID, integrationID)
@@ -52,50 +54,34 @@ func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *t
 			if scenario == "unsupported channel" {
 				f.channels["300"] = discord.Channel{ID: "300", GuildID: "100", Type: 2}
 			}
-			base := storagefixture.SeedAgentConfig(
-				t,
-				ctx,
-				store.Models(),
-				store.Execution(),
-				ids.OrgID,
-				ids.ProjectID,
-				"instruction: help\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n",
-			)
+			base := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), ids.OrgID, ids.ProjectID,
+				"instruction: help\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n")
 			profile, err := store.Execution().
-				CreateAgentProfile(
-					ctx,
-					executionstore.CreateAgentProfileInput{
-						ProjectID:       ids.ProjectID,
-						Name:            "discord",
-						CurrentConfigID: base.ID,
-					},
-				)
+				CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+					ProjectID:       ids.ProjectID,
+					Name:            "discord",
+					CurrentConfigID: base.ID,
+				})
 			require.NoError(t, err)
 			if scenario != "no launcher" {
 				_, err = store.Integrations().
-					UpdateIntegration(
-						ctx, integrationID,
-						integrationstore.SaveIntegrationInput{
-							OrgID:           ids.OrgID,
-							ProjectID:       ids.ProjectID,
-							Name:            "chat",
-							IntegrationKind: integrationdefinition.DiscordThread,
-							Settings:        integrationtest.ChatSettings(profile.ID),
-						},
-					)
+					UpdateIntegration(ctx, integrationID, integrationstore.SaveIntegrationInput{
+						OrgID:           ids.OrgID,
+						ProjectID:       ids.ProjectID,
+						Name:            "chat",
+						IntegrationKind: integrationdefinition.DiscordThread,
+						Settings:        integrationtest.ChatSettings(profile.ID),
+					})
 				require.NoError(t, err)
 			}
 			accept := func(key string, message discord.Message) integrationstore.IntegrationInboxRecord {
 				receipt, _, err := store.Integrations().
-					AcceptIntegrationReceipt(
-						ctx,
-						integrationstore.VerifiedIntegrationReceipt{
-							ProjectID:     ids.ProjectID,
-							IntegrationID: integrationID,
-							ReceiptKey:    key,
-							Payload:       discordInboxPayload(t, message),
-						},
-					)
+					AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
+						ProjectID:     ids.ProjectID,
+						IntegrationID: integrationID,
+						ReceiptKey:    key,
+						Payload:       discordInboxPayload(t, message),
+					})
 				require.NoError(t, err)
 				return receipt
 			}
@@ -107,14 +93,7 @@ func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *t
 			launchers := NewIntegrationLaunchWorkflow(router, map[integrationdefinition.Kind]IntegrationLauncher{
 				integrationdefinition.DiscordThread: testProfileIntegrationLauncher,
 			}, providers)
-			consumer := NewIntegrationInboxConsumer(
-				router,
-				store.Integrations(),
-				nil,
-				providers,
-				nil,
-				launchers,
-			)
+			consumer := NewIntegrationInboxConsumer(router, store.Integrations(), nil, providers, nil, launchers)
 			var warnings bytes.Buffer
 			launchers.Log = slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			consumer.Log = launchers.Log
@@ -147,20 +126,15 @@ func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *t
 				if r.URL.Path == "/api/v10/users/@me" {
 					identityReads++
 					if scenario == "revoked before preparation" && identityReads == 2 {
-						_, err := pool.Exec(
-							ctx,
-							`UPDATE integrations SET state='disconnected',updated_at=now() WHERE id=$1`,
-							integrationID,
-						)
+						_, err := pool.Exec(ctx,
+							`UPDATE integrations SET state='disconnected',updated_at=now() WHERE id=$1`, integrationID)
 						assert.NoError(t, err)
 					}
 				}
 				if r.Method == http.MethodPost {
 					var plan json.RawMessage
-					assert.NoError(
-						t,
-						pool.QueryRow(ctx, `SELECT plan FROM integration_inbox WHERE id=$1`, receipt.ID).Scan(&plan),
-					)
+					assert.NoError(t,
+						pool.QueryRow(ctx, `SELECT plan FROM integration_inbox WHERE id=$1`, receipt.ID).Scan(&plan))
 					assert.NotEqual(t, "{}", string(plan))
 					var count int
 					assert.NoError(
@@ -218,14 +192,11 @@ func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *t
 			latest, err := store.Integrations().GetIntegrationInbox(ctx, ids.ProjectID, receipt.ID)
 			require.NoError(t, err)
 			require.Equal(t, integrationstore.IntegrationInboxCompleted, latest.State)
-			results, err := consumer.Consume(
-				ctx,
-				integrationstore.IntegrationInboxLease{
-					ProjectID: ids.ProjectID,
-					ReceiptID: receipt.ID,
-					Token:     uuid.New(),
-				},
-			)
+			results, err := consumer.Consume(ctx, integrationstore.IntegrationInboxLease{
+				ProjectID: ids.ProjectID,
+				ReceiptID: receipt.ID,
+				Token:     uuid.New(),
+			})
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			require.False(t, results[0].Launch.Created)
@@ -248,17 +219,9 @@ func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *t
 			require.NoError(t, err)
 			require.Empty(t, f.requests[beforeUnselected:], "unsubscribed non-mention must not make any provider request")
 			var count int
-			require.NoError(
-				t,
-				pool.QueryRow(
-					ctx,
-					`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_kind='content'`,
-					ids.ProjectID,
-				).
-					Scan(
-						&count,
-					),
-			)
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_kind='content'`, ids.ProjectID).
+				Scan(&count))
 			require.Equal(t, 2, count)
 			require.Equal(t, []string{
 				rootReaction, "PUT /api/v10/channels/500/messages/501/reactions/👀/@me",
@@ -294,8 +257,10 @@ func TestIntegrationDiscordConsumerPreparesOnlyAuthorizedFrozenConversation(t *t
 }
 
 func TestIntegrationDiscordEarlyReplyWaitsForLaunchOrAcceptedMenu(t *testing.T) {
+	t.Parallel()
 	for _, viaMenu := range []bool{false, true} {
 		t.Run(fmt.Sprintf("accepted_menu=%t", viaMenu), func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			_, store, ids, integrationID := integrationProviderFixture(t, "discord", "11", "22")
 			integration, err := store.Integrations().GetIntegration(ctx, ids.ProjectID, integrationID)
@@ -323,9 +288,8 @@ func TestIntegrationDiscordEarlyReplyWaitsForLaunchOrAcceptedMenu(t *testing.T) 
 				map[integrationdefinition.Provider]IntegrationInboxProvider{integrationdefinition.ProviderDiscord: provider},
 				nil, testIntegrationLaunchWorkflow(router),
 				WithIntegrationStateHandlers(map[integrationdefinition.Kind]IntegrationStateHandler{
-					integrationdefinition.DiscordThread: NewChatIntegrationLauncher(
-						store.Integrations(), store.Execution(), nil,
-					).HandleState,
+					integrationdefinition.DiscordThread: NewChatIntegrationLauncher(store.Integrations(),
+						store.Execution(), nil).HandleState,
 				}))
 			capture := func(message discord.Message) integrationstore.IntegrationInboxRecord {
 				t.Helper()
@@ -362,12 +326,10 @@ func TestIntegrationDiscordEarlyReplyWaitsForLaunchOrAcceptedMenu(t *testing.T) 
 						},
 					})
 				require.NoError(t, err)
-				require.NoError(t, store.Integrations().RecordIntegrationProfileChoiceMessage(
-					ctx, ids.ProjectID, integrationID, choice.ID, "500", "600",
-				))
-				_, err = SelectChatIntegrationProfile(
-					ctx, store.Integrations(), integration, choice.ID, profileKey, "33", "500", "600",
-				)
+				require.NoError(t, store.Integrations().RecordIntegrationProfileChoiceMessage(ctx, ids.ProjectID,
+					integrationID, choice.ID, "500", "600"))
+				_, err = SelectChatIntegrationProfile(ctx, store.Integrations(), integration, choice.ID, profileKey,
+					"33", "500", "600")
 				require.NoError(t, err)
 				_, _, err = router.Freeze(ctx, root.Lease(), nil, nil)
 				require.NoError(t, err)
@@ -409,8 +371,10 @@ func TestIntegrationDiscordEarlyReplyWaitsForLaunchOrAcceptedMenu(t *testing.T) 
 }
 
 func TestIntegrationDiscordChannelSubscriptionReceivesRootMentionWithoutLauncher(t *testing.T) {
+	t.Parallel()
 	for _, exactThread := range []bool{false, true} {
 		t.Run(fmt.Sprintf("exact_thread=%t", exactThread), func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			pool, store, ids, integrationID := integrationProviderFixture(t, "discord", "11", "22")
 			integration, err := store.Integrations().GetIntegration(ctx, ids.ProjectID, integrationID)
@@ -425,32 +389,17 @@ func TestIntegrationDiscordChannelSubscriptionReceivesRootMentionWithoutLauncher
 				AgentConfigID: config.ID,
 			})
 			require.NoError(t, err)
-			createTestIntegrationSubscription(
-				t,
-				store,
-				integration,
-				launched.Agent.ID,
-
-				`{"channel_id":"300"}`,
-			)
+			createTestIntegrationSubscription(t, store, integration, launched.Agent.ID, `{"channel_id":"300"}`)
 			if exactThread {
-				createTestIntegrationSubscription(
-					t,
-					store,
-					integration,
-					launched.Agent.ID,
-
-					`{"thread_id":"500"}`,
-				)
+				createTestIntegrationSubscription(t, store, integration, launched.Agent.ID, `{"thread_id":"500"}`)
 			}
 			router := NewIntegrationRouter(store.Execution(), store.Integrations())
 			consumer := NewIntegrationInboxConsumer(router, store.Integrations(), nil,
 				map[integrationdefinition.Provider]IntegrationInboxProvider{integrationdefinition.ProviderDiscord: provider},
 				nil, testIntegrationLaunchWorkflow(router),
 				WithIntegrationStateHandlers(map[integrationdefinition.Kind]IntegrationStateHandler{
-					integrationdefinition.DiscordThread: NewChatIntegrationLauncher(
-						store.Integrations(), store.Execution(), nil,
-					).HandleState,
+					integrationdefinition.DiscordThread: NewChatIntegrationLauncher(store.Integrations(),
+						store.Execution(), nil).HandleState,
 				}))
 			capture := func(key string, message discord.Message) integrationstore.IntegrationInboxRecord {
 				t.Helper()

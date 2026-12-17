@@ -38,8 +38,9 @@ SET attempt_count = attempt_count + 1,
     claim_expires_at = statement_timestamp() + interval '30 seconds'
 FROM candidate
 WHERE delivery.id = candidate.id
-RETURNING delivery.id, delivery.agent_id, delivery.org_id, delivery.event_sequence, delivery.tool_call_id,
-    delivery.tool_state, delivery.interaction_update, delivery.attempt_count, delivery.claim_token
+RETURNING delivery.id, delivery.webhook_id, delivery.agent_id, delivery.org_id, delivery.event_sequence, delivery.tool_call_id,
+    delivery.tool_state, delivery.interaction_update, delivery.attempt_count, delivery.claim_token, delivery.created_at,
+    delivery.next_attempt_at
 `
 
 type ClaimEventWebhookDeliveryParams struct {
@@ -49,6 +50,7 @@ type ClaimEventWebhookDeliveryParams struct {
 
 type ClaimEventWebhookDeliveryRow struct {
 	ID                uuid.UUID
+	WebhookID         uuid.UUID
 	AgentID           uuid.UUID
 	OrgID             uuid.UUID
 	EventSequence     *int64
@@ -57,6 +59,8 @@ type ClaimEventWebhookDeliveryRow struct {
 	InteractionUpdate *json.RawMessage
 	AttemptCount      int32
 	ClaimToken        *uuid.UUID
+	CreatedAt         time.Time
+	NextAttemptAt     time.Time
 }
 
 func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventWebhookDeliveryParams) (ClaimEventWebhookDeliveryRow, error) {
@@ -64,6 +68,7 @@ func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventW
 	var i ClaimEventWebhookDeliveryRow
 	err := row.Scan(
 		&i.ID,
+		&i.WebhookID,
 		&i.AgentID,
 		&i.OrgID,
 		&i.EventSequence,
@@ -72,6 +77,8 @@ func (q *Queries) ClaimEventWebhookDelivery(ctx context.Context, arg ClaimEventW
 		&i.InteractionUpdate,
 		&i.AttemptCount,
 		&i.ClaimToken,
+		&i.CreatedAt,
+		&i.NextAttemptAt,
 	)
 	return i, err
 }
@@ -87,6 +94,55 @@ type CompleteEventWebhookDeliveryParams struct {
 
 func (q *Queries) CompleteEventWebhookDelivery(ctx context.Context, arg CompleteEventWebhookDeliveryParams) error {
 	_, err := q.db.Exec(ctx, completeEventWebhookDelivery, arg.ID, arg.ClaimToken)
+	return err
+}
+
+const countProjectEventWebhooks = `-- name: CountProjectEventWebhooks :one
+SELECT count(*) FROM event_webhooks
+WHERE project_id = $1 AND deleted_at IS NULL
+`
+
+type CountProjectEventWebhooksParams struct {
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) CountProjectEventWebhooks(ctx context.Context, arg CountProjectEventWebhooksParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countProjectEventWebhooks, arg.ProjectID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deleteEventWebhook = `-- name: DeleteEventWebhook :execrows
+UPDATE event_webhooks SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
+WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL
+`
+
+type DeleteEventWebhookParams struct {
+	ProjectID uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) DeleteEventWebhook(ctx context.Context, arg DeleteEventWebhookParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteEventWebhook, arg.ProjectID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteEventWebhooksForAgentProfile = `-- name: DeleteEventWebhooksForAgentProfile :exec
+UPDATE event_webhooks SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
+WHERE project_id = $1 AND agent_profile_id = $2 AND deleted_at IS NULL
+`
+
+type DeleteEventWebhooksForAgentProfileParams struct {
+	ProjectID      uuid.UUID
+	AgentProfileID *uuid.UUID
+}
+
+func (q *Queries) DeleteEventWebhooksForAgentProfile(ctx context.Context, arg DeleteEventWebhooksForAgentProfileParams) error {
+	_, err := q.db.Exec(ctx, deleteEventWebhooksForAgentProfile, arg.ProjectID, arg.AgentProfileID)
 	return err
 }
 
@@ -118,70 +174,271 @@ func (q *Queries) DeleteExpiredEventWebhookDeliveries(ctx context.Context, arg D
 	return result.RowsAffected(), nil
 }
 
-const enqueueEventWebhookDelivery = `-- name: EnqueueEventWebhookDelivery :exec
-INSERT INTO event_webhook_deliveries (org_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-VALUES ($1, $2, $3, $4, $5, $6)
+const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :exec
+WITH deliveries AS MATERIALIZED (
+    SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
+           (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
+           item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
+    FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS delivery(item, position)
+), matched AS (
+    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
+        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
+    FROM agents agent
+    JOIN projects project ON project.id = agent.project_id
+    JOIN orgs org ON org.id = project.org_id
+    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
+        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
+        webhook.agent_profile_id = agent.agent_profile_id OR
+        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
+    )
+    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
+    WHERE agent.id IN (SELECT agent_id FROM deliveries)
+      AND webhook.deleted_at IS NULL
+      AND project.deleted_at IS NULL
+      AND org.deleted_at IS NULL
+    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
+)
+INSERT INTO event_webhook_deliveries
+    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+FROM deliveries d
+JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+ORDER BY d.position, m.id
 `
 
-type EnqueueEventWebhookDeliveryParams struct {
-	OrgID             uuid.UUID
-	AgentID           uuid.UUID
-	EventSequence     *int64
-	ToolCallID        *uuid.UUID
-	ToolState         *string
-	InteractionUpdate *json.RawMessage
+type EnqueueMatchingEventWebhooksParams struct {
+	Deliveries json.RawMessage
 }
 
-func (q *Queries) EnqueueEventWebhookDelivery(ctx context.Context, arg EnqueueEventWebhookDeliveryParams) error {
-	_, err := q.db.Exec(ctx, enqueueEventWebhookDelivery,
-		arg.OrgID,
-		arg.AgentID,
-		arg.EventSequence,
-		arg.ToolCallID,
-		arg.ToolState,
-		arg.InteractionUpdate,
-	)
+func (q *Queries) EnqueueMatchingEventWebhooks(ctx context.Context, arg EnqueueMatchingEventWebhooksParams) error {
+	_, err := q.db.Exec(ctx, enqueueMatchingEventWebhooks, arg.Deliveries)
 	return err
 }
 
-const getAgentEventWebhookTarget = `-- name: GetAgentEventWebhookTarget :one
-SELECT agent.project_id, project.org_id,
-       coalesce(config.compiled_definition->'event_webhook'->>'url', '')::text AS url,
-       coalesce((config.compiled_definition->'event_webhook'->>'signing_secret_id')::uuid,
-                '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS signing_secret_id,
-       coalesce(config.compiled_definition->'event_webhook'->'events', '[]'::jsonb)::jsonb AS events
-FROM agents agent
-JOIN agent_configs config ON config.id = agent.current_config_id AND config.project_id = agent.project_id
-JOIN projects project ON project.id = agent.project_id
-JOIN orgs org ON org.id = project.org_id
-WHERE agent.id = $1
-  AND project.deleted_at IS NULL
-  AND org.deleted_at IS NULL
+const getEventWebhook = `-- name: GetEventWebhook :one
+SELECT webhook.id, webhook.org_id, webhook.project_id, webhook.agent_profile_id, webhook.agent_id,
+       webhook.url, webhook.event_types, webhook.signing_secret_id, webhook.created_at, webhook.updated_at,
+       webhook.deleted_at, coalesce(profile.name, agent.name, '')::text AS scope_name
+FROM event_webhooks webhook
+LEFT JOIN agent_profiles profile ON profile.project_id = webhook.project_id AND profile.id = webhook.agent_profile_id AND profile.deleted_at IS NULL
+LEFT JOIN agents agent ON agent.project_id = webhook.project_id AND agent.id = webhook.agent_id
+JOIN orgs org ON org.id = webhook.org_id AND org.deleted_at IS NULL
+JOIN projects project ON project.id = webhook.project_id AND project.deleted_at IS NULL
+WHERE webhook.project_id = $1 AND webhook.id = $2 AND webhook.deleted_at IS NULL
 `
 
-type GetAgentEventWebhookTargetParams struct {
-	ID uuid.UUID
+type GetEventWebhookParams struct {
+	ProjectID uuid.UUID
+	ID        uuid.UUID
 }
 
-type GetAgentEventWebhookTargetRow struct {
-	ProjectID       uuid.UUID
+type GetEventWebhookRow struct {
+	ID              uuid.UUID
 	OrgID           uuid.UUID
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
 	Url             string
-	SigningSecretID uuid.UUID
-	Events          json.RawMessage
+	EventTypes      []string
+	SigningSecretID *uuid.UUID
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	DeletedAt       *time.Time
+	ScopeName       string
 }
 
-func (q *Queries) GetAgentEventWebhookTarget(ctx context.Context, arg GetAgentEventWebhookTargetParams) (GetAgentEventWebhookTargetRow, error) {
-	row := q.db.QueryRow(ctx, getAgentEventWebhookTarget, arg.ID)
-	var i GetAgentEventWebhookTargetRow
+func (q *Queries) GetEventWebhook(ctx context.Context, arg GetEventWebhookParams) (GetEventWebhookRow, error) {
+	row := q.db.QueryRow(ctx, getEventWebhook, arg.ProjectID, arg.ID)
+	var i GetEventWebhookRow
 	err := row.Scan(
-		&i.ProjectID,
+		&i.ID,
 		&i.OrgID,
+		&i.ProjectID,
+		&i.AgentProfileID,
+		&i.AgentID,
 		&i.Url,
+		&i.EventTypes,
 		&i.SigningSecretID,
-		&i.Events,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.ScopeName,
 	)
 	return i, err
+}
+
+const getEventWebhookEndpoint = `-- name: GetEventWebhookEndpoint :one
+SELECT webhook.org_id, webhook.project_id, webhook.url, webhook.signing_secret_id,
+       agent.agent_profile_id, agent.parent_agent_id, agent.root_agent_id
+FROM event_webhooks webhook
+JOIN orgs org ON org.id = webhook.org_id AND org.deleted_at IS NULL
+JOIN agents agent ON agent.project_id = webhook.project_id AND agent.id = $1
+JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
+WHERE webhook.org_id = $2
+  AND webhook.id = $3
+  AND webhook.deleted_at IS NULL
+`
+
+type GetEventWebhookEndpointParams struct {
+	AgentID   uuid.UUID
+	OrgID     uuid.UUID
+	WebhookID uuid.UUID
+}
+
+type GetEventWebhookEndpointRow struct {
+	OrgID           uuid.UUID
+	ProjectID       uuid.UUID
+	Url             string
+	SigningSecretID *uuid.UUID
+	AgentProfileID  *uuid.UUID
+	ParentAgentID   *uuid.UUID
+	RootAgentID     uuid.UUID
+}
+
+func (q *Queries) GetEventWebhookEndpoint(ctx context.Context, arg GetEventWebhookEndpointParams) (GetEventWebhookEndpointRow, error) {
+	row := q.db.QueryRow(ctx, getEventWebhookEndpoint, arg.AgentID, arg.OrgID, arg.WebhookID)
+	var i GetEventWebhookEndpointRow
+	err := row.Scan(
+		&i.OrgID,
+		&i.ProjectID,
+		&i.Url,
+		&i.SigningSecretID,
+		&i.AgentProfileID,
+		&i.ParentAgentID,
+		&i.RootAgentID,
+	)
+	return i, err
+}
+
+const insertEventWebhook = `-- name: InsertEventWebhook :one
+INSERT INTO event_webhooks (org_id, project_id, agent_profile_id, agent_id, url, event_types, signing_secret_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, org_id, project_id, agent_profile_id, agent_id, url, event_types, signing_secret_id,
+          created_at, updated_at, deleted_at
+`
+
+type InsertEventWebhookParams struct {
+	OrgID           uuid.UUID
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+	Url             string
+	EventTypes      []string
+	SigningSecretID *uuid.UUID
+}
+
+func (q *Queries) InsertEventWebhook(ctx context.Context, arg InsertEventWebhookParams) (EventWebhook, error) {
+	row := q.db.QueryRow(ctx, insertEventWebhook,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.AgentProfileID,
+		arg.AgentID,
+		arg.Url,
+		arg.EventTypes,
+		arg.SigningSecretID,
+	)
+	var i EventWebhook
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.ProjectID,
+		&i.AgentProfileID,
+		&i.AgentID,
+		&i.Url,
+		&i.EventTypes,
+		&i.SigningSecretID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const listEventWebhooks = `-- name: ListEventWebhooks :many
+SELECT webhook.id, webhook.org_id, webhook.project_id, webhook.agent_profile_id, webhook.agent_id,
+       webhook.url, webhook.event_types, webhook.signing_secret_id, webhook.created_at, webhook.updated_at,
+       webhook.deleted_at, coalesce(profile.name, agent.name, '')::text AS scope_name
+FROM event_webhooks webhook
+LEFT JOIN agent_profiles profile ON profile.project_id = webhook.project_id AND profile.id = webhook.agent_profile_id AND profile.deleted_at IS NULL
+LEFT JOIN agents agent ON agent.project_id = webhook.project_id AND agent.id = webhook.agent_id
+WHERE webhook.project_id = $1
+  AND (NOT $2::boolean OR (
+    webhook.agent_profile_id IS NOT DISTINCT FROM $3::uuid
+    AND webhook.agent_id IS NOT DISTINCT FROM $4::uuid
+  ))
+  AND webhook.deleted_at IS NULL
+  AND (webhook.created_at, webhook.id) > (
+    coalesce($5::timestamptz, '-infinity'::timestamptz),
+    coalesce($6::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+  )
+ORDER BY webhook.created_at, webhook.id
+LIMIT $7
+`
+
+type ListEventWebhooksParams struct {
+	ProjectID       uuid.UUID
+	FilterScope     bool
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+	CursorCreatedAt *time.Time
+	CursorID        *uuid.UUID
+	RowLimit        int32
+}
+
+type ListEventWebhooksRow struct {
+	ID              uuid.UUID
+	OrgID           uuid.UUID
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+	Url             string
+	EventTypes      []string
+	SigningSecretID *uuid.UUID
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	DeletedAt       *time.Time
+	ScopeName       string
+}
+
+func (q *Queries) ListEventWebhooks(ctx context.Context, arg ListEventWebhooksParams) ([]ListEventWebhooksRow, error) {
+	rows, err := q.db.Query(ctx, listEventWebhooks,
+		arg.ProjectID,
+		arg.FilterScope,
+		arg.AgentProfileID,
+		arg.AgentID,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListEventWebhooksRow{}
+	for rows.Next() {
+		var i ListEventWebhooksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.ProjectID,
+			&i.AgentProfileID,
+			&i.AgentID,
+			&i.Url,
+			&i.EventTypes,
+			&i.SigningSecretID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.ScopeName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const retryEventWebhookDelivery = `-- name: RetryEventWebhookDelivery :one
@@ -214,5 +471,100 @@ func (q *Queries) RetryEventWebhookDelivery(ctx context.Context, arg RetryEventW
 	)
 	var i RetryEventWebhookDeliveryRow
 	err := row.Scan(&i.NextAttemptAt, &i.GaveUp)
+	return i, err
+}
+
+const sampleEventWebhookBacklog = `-- name: SampleEventWebhookBacklog :one
+WITH queue AS (
+    SELECT created_at, next_attempt_at,
+        CASE
+            WHEN claim_expires_at > statement_timestamp() THEN 'in_flight'
+            WHEN created_at <= statement_timestamp()
+                - $1::double precision * interval '1 second' THEN 'expired'
+            WHEN next_attempt_at <= statement_timestamp() THEN 'due'
+            ELSE 'delayed'
+        END AS state
+    FROM event_webhook_deliveries
+)
+SELECT count(*) FILTER (WHERE state = 'due') AS due_count,
+       count(*) FILTER (WHERE state = 'delayed') AS delayed_count,
+       count(*) FILTER (WHERE state = 'in_flight') AS in_flight_count,
+       count(*) FILTER (WHERE state = 'expired') AS expired_count,
+       coalesce(max(extract(epoch FROM statement_timestamp() - created_at))
+           FILTER (WHERE state = 'due'), 0)::double precision AS oldest_due_age_seconds,
+       coalesce(max(extract(epoch FROM statement_timestamp() - next_attempt_at))
+           FILTER (WHERE state = 'due'), 0)::double precision AS oldest_due_lag_seconds
+FROM queue
+`
+
+type SampleEventWebhookBacklogParams struct {
+	DeliveryWindowSeconds float64
+}
+
+type SampleEventWebhookBacklogRow struct {
+	DueCount            int64
+	DelayedCount        int64
+	InFlightCount       int64
+	ExpiredCount        int64
+	OldestDueAgeSeconds float64
+	OldestDueLagSeconds float64
+}
+
+func (q *Queries) SampleEventWebhookBacklog(ctx context.Context, arg SampleEventWebhookBacklogParams) (SampleEventWebhookBacklogRow, error) {
+	row := q.db.QueryRow(ctx, sampleEventWebhookBacklog, arg.DeliveryWindowSeconds)
+	var i SampleEventWebhookBacklogRow
+	err := row.Scan(
+		&i.DueCount,
+		&i.DelayedCount,
+		&i.InFlightCount,
+		&i.ExpiredCount,
+		&i.OldestDueAgeSeconds,
+		&i.OldestDueLagSeconds,
+	)
+	return i, err
+}
+
+const updateEventWebhook = `-- name: UpdateEventWebhook :one
+UPDATE event_webhooks SET url = $3, event_types = $4, signing_secret_id = $5,
+    agent_profile_id = $6, agent_id = $7, updated_at = statement_timestamp()
+WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL
+RETURNING id, org_id, project_id, agent_profile_id, agent_id, url, event_types, signing_secret_id,
+          created_at, updated_at, deleted_at
+`
+
+type UpdateEventWebhookParams struct {
+	ProjectID       uuid.UUID
+	ID              uuid.UUID
+	Url             string
+	EventTypes      []string
+	SigningSecretID *uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+}
+
+func (q *Queries) UpdateEventWebhook(ctx context.Context, arg UpdateEventWebhookParams) (EventWebhook, error) {
+	row := q.db.QueryRow(ctx, updateEventWebhook,
+		arg.ProjectID,
+		arg.ID,
+		arg.Url,
+		arg.EventTypes,
+		arg.SigningSecretID,
+		arg.AgentProfileID,
+		arg.AgentID,
+	)
+	var i EventWebhook
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.ProjectID,
+		&i.AgentProfileID,
+		&i.AgentID,
+		&i.Url,
+		&i.EventTypes,
+		&i.SigningSecretID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
 	return i, err
 }

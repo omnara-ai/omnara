@@ -15,12 +15,8 @@ func createPoolMachineForTest(
 	transaction executionstore.ExecuteToolCallInput,
 	input executionstore.CreatePoolMachineInput,
 ) (executionstore.CreatePoolMachineResult, error) {
-	return executeToolCallCommandForTest[executionstore.CreatePoolMachineResult](
-		ctx,
-		store,
-		transaction,
-		executionstore.CreatePoolMachineForToolCall(input, acceptedPoolMachineCompletionForTest),
-	)
+	return executeToolCallCommandForTest[executionstore.CreatePoolMachineResult](ctx, store, transaction,
+		executionstore.CreatePoolMachineForToolCall(input, acceptedPoolMachineCompletionForTest))
 }
 
 func deletePoolMachineForTest(
@@ -29,12 +25,8 @@ func deletePoolMachineForTest(
 	transaction executionstore.ExecuteToolCallInput,
 	input executionstore.DeletePoolMachineInput,
 ) (executionstore.PoolMachineRecord, error) {
-	return executeToolCallCommandForTest[executionstore.PoolMachineRecord](
-		ctx,
-		store,
-		transaction,
-		executionstore.DeletePoolMachineForToolCall(input, acceptedPoolMachineCompletionForTest),
-	)
+	return executeToolCallCommandForTest[executionstore.PoolMachineRecord](ctx, store, transaction,
+		executionstore.DeletePoolMachineForToolCall(input, acceptedPoolMachineCompletionForTest))
 }
 
 func acceptedPoolMachineCompletionForTest[T any](T) (executionstore.ToolCallCompletionInput, error) {

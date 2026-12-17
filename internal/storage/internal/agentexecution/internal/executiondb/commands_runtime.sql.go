@@ -40,8 +40,9 @@ func (q *Queries) AcquireExecutionRuntime(ctx context.Context, db DBTX, arg Acqu
 
 const cancelExecutionInputs = `-- name: CancelExecutionInputs :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
-WHERE agent_id=$1 AND state='received' AND input_kind='content'
- AND (delivery_mode='steering' OR $2::boolean)
+WHERE agent_id=$1 AND input_kind='content'
+ AND ((state='received' AND (delivery_mode='steering' OR $2::boolean))
+  OR (state='scheduled' AND $2::boolean))
 `
 
 type CancelExecutionInputsParams struct {
@@ -51,6 +52,26 @@ type CancelExecutionInputsParams struct {
 
 func (q *Queries) CancelExecutionInputs(ctx context.Context, db DBTX, arg CancelExecutionInputsParams) (int64, error) {
 	result, err := db.Exec(ctx, cancelExecutionInputs, arg.AgentID, arg.IncludeQueued)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const clearExecutionGeneration = `-- name: ClearExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='',api_variant='',provider_response_id=''
+WHERE agent_id=$1 AND id=$2 AND runtime_lock_id=$3
+ AND state='started'
+`
+
+type ClearExecutionGenerationParams struct {
+	AgentID   uuid.UUID
+	ContextID uuid.UUID
+	RuntimeID uuid.UUID
+}
+
+func (q *Queries) ClearExecutionGeneration(ctx context.Context, db DBTX, arg ClearExecutionGenerationParams) (int64, error) {
+	result, err := db.Exec(ctx, clearExecutionGeneration, arg.AgentID, arg.ContextID, arg.RuntimeID)
 	if err != nil {
 		return 0, err
 	}
@@ -326,4 +347,31 @@ func (q *Queries) TryLockExecutionRuntime(ctx context.Context, db DBTX, arg TryL
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const writeExecutionGeneration = `-- name: WriteExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='openai-chat-completions',api_variant='openrouter',
+ provider_response_id=$1
+WHERE agent_id=$2 AND id=$3 AND runtime_lock_id=$4
+ AND state IN ('started','failed','canceled') AND api_format='' AND provider_response_id=''
+`
+
+type WriteExecutionGenerationParams struct {
+	GenerationID string
+	AgentID      uuid.UUID
+	ContextID    uuid.UUID
+	RuntimeID    uuid.UUID
+}
+
+func (q *Queries) WriteExecutionGeneration(ctx context.Context, db DBTX, arg WriteExecutionGenerationParams) (int64, error) {
+	result, err := db.Exec(ctx, writeExecutionGeneration,
+		arg.GenerationID,
+		arg.AgentID,
+		arg.ContextID,
+		arg.RuntimeID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

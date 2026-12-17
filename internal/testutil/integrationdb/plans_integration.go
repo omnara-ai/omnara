@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,15 +36,50 @@ func GeneratedQuery(t testing.TB, path, name string) string {
 	return query
 }
 
+func PreparedPlans(t testing.TB, tx pgx.Tx, query string, args ...any) map[string][]byte {
+	t.Helper()
+	require.NotEmpty(t, args, "custom plan coverage requires a parameterized query")
+	ctx := t.Context()
+	_, err := tx.Exec(ctx, "PREPARE plan_probe AS "+query)
+	require.NoError(t, err)
+	defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE plan_probe") }()
+
+	params := make([]string, len(args))
+	for i := range args {
+		params[i] = "$" + strconv.Itoa(i+1)
+	}
+	explain := "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE plan_probe(" + strings.Join(params, ",") + ")"
+	values := append([]any{pgx.QueryExecModeSimpleProtocol}, args...)
+	measure := func(mode string) []byte {
+		t.Helper()
+		probe, err := tx.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, probe.Rollback(ctx)) }()
+
+		_, err = probe.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)
+		require.NoError(t, err)
+		var raw []byte
+		require.NoError(t, probe.QueryRow(ctx, explain, values...).Scan(&raw), mode)
+		return raw
+	}
+	plans := make(map[string][]byte, 2)
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		plans[mode] = measure(mode)
+	}
+	return plans
+}
+
 type PlanNode struct {
-	Relation string     `json:"Relation Name"`
-	Index    string     `json:"Index Name"`
-	Type     string     `json:"Node Type"`
-	Rows     float64    `json:"Actual Rows"`
-	Loops    float64    `json:"Actual Loops"`
-	Hit      int        `json:"Shared Hit Blocks"`
-	Read     int        `json:"Shared Read Blocks"`
-	Plans    []PlanNode `json:"Plans"`
+	Relation    string     `json:"Relation Name"`
+	Index       string     `json:"Index Name"`
+	Type        string     `json:"Node Type"`
+	Rows        float64    `json:"Actual Rows"`
+	Removed     float64    `json:"Rows Removed by Filter"`
+	JoinRemoved float64    `json:"Rows Removed by Join Filter"`
+	Loops       float64    `json:"Actual Loops"`
+	Hit         int        `json:"Shared Hit Blocks"`
+	Read        int        `json:"Shared Read Blocks"`
+	Plans       []PlanNode `json:"Plans"`
 }
 
 func ReadPlan(t testing.TB, raw []byte) PlanNode {

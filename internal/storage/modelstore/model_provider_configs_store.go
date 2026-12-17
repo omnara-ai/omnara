@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/resourceguard"
@@ -89,7 +90,7 @@ func (s *Store) createModelProviderConfigTx(
 	if err := validateModelProviderAPIFormat(input.APIFormat); err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
-	input.BaseURL, err = normalizeModelProviderBaseURL(input.BaseURL)
+	input.BaseURL, err = normalizeModelProviderBaseURL(input.BaseURL, s.endpointAllowlist)
 	if err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
@@ -151,23 +152,40 @@ func (s *Store) createModelProviderConfigTx(
 	if err := validateModelProviderHeaderSecretsTx(ctx, qtx, input.OrgID, input.managementKind, headers); err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
+	if err := validateModelProviderFallbackCredentials(
+		input.CredentialSecretID,
+		input.FallbackCredentialSecretIDs,
+	); err != nil {
+		return ModelProviderConfigRecord{}, err
+	}
+	if err := validateModelProviderFallbackCredentialSecretsTx(
+		ctx,
+		qtx,
+		input.OrgID,
+		input.managementKind,
+		input.AuthKind,
+		input.FallbackCredentialSecretIDs,
+	); err != nil {
+		return ModelProviderConfigRecord{}, err
+	}
 	row, err := qtx.InsertModelProviderConfig(
 		ctx,
 		dbsqlc.InsertModelProviderConfigParams{
-			OrgID:              input.OrgID,
-			ManagementKind:     string(input.managementKind),
-			Name:               input.Name,
-			ApiFormat:          string(input.APIFormat),
-			ApiVariant:         string(input.APIVariant),
-			BaseUrl:            input.BaseURL,
-			EndpointPath:       input.EndpointPath,
-			RequestTimeoutMs:   int32(input.RequestTimeoutMS),
-			IdleTimeoutMs:      int32(input.IdleTimeoutMS),
-			AuthKind:           input.AuthKind,
-			AuthOptions:        input.AuthOptions,
-			CredentialSecretID: &input.CredentialSecretID,
-			Headers:            input.Headers,
-			SecretHeaders:      input.SecretHeaders,
+			OrgID:                       input.OrgID,
+			ManagementKind:              string(input.managementKind),
+			Name:                        input.Name,
+			ApiFormat:                   string(input.APIFormat),
+			ApiVariant:                  string(input.APIVariant),
+			BaseUrl:                     input.BaseURL,
+			EndpointPath:                input.EndpointPath,
+			RequestTimeoutMs:            int32(input.RequestTimeoutMS),
+			IdleTimeoutMs:               int32(input.IdleTimeoutMS),
+			AuthKind:                    input.AuthKind,
+			AuthOptions:                 input.AuthOptions,
+			CredentialSecretID:          &input.CredentialSecretID,
+			Headers:                     input.Headers,
+			SecretHeaders:               input.SecretHeaders,
+			FallbackCredentialSecretIds: nonNilUUIDSlice(input.FallbackCredentialSecretIDs),
 		},
 	)
 	if err != nil {
@@ -308,6 +326,69 @@ func validateModelProviderHeaderSecretsTx(
 	return nil
 }
 
+func validateModelProviderFallbackCredentials(credentialSecretID uuid.UUID, fallbackIDs []uuid.UUID) error {
+	if len(fallbackIDs) > maxModelProviderFallbackCredentials {
+		return fmt.Errorf(
+			"fallback_credential_secret_ids may contain at most %d secrets: %w",
+			maxModelProviderFallbackCredentials,
+			storeerr.ErrInvalidModelProviderConfig,
+		)
+	}
+	seen := make(map[uuid.UUID]bool, len(fallbackIDs)+1)
+	seen[credentialSecretID] = true
+	for _, secretID := range fallbackIDs {
+		if secretID == uuid.Nil || seen[secretID] {
+			return fmt.Errorf(
+				"fallback_credential_secret_ids must be distinct secrets other than credential_secret_id: %w",
+				storeerr.ErrInvalidModelProviderConfig,
+			)
+		}
+		seen[secretID] = true
+	}
+	return nil
+}
+
+func validateModelProviderFallbackCredentialSecretsTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	orgID uuid.UUID,
+	managementKind management.Kind,
+	authKind string,
+	fallbackIDs []uuid.UUID,
+) error {
+	if len(fallbackIDs) == 0 {
+		return nil
+	}
+	kind, err := ModelProviderCredentialSecretKind(authKind)
+	if err != nil {
+		return err
+	}
+	for i, secretID := range fallbackIDs {
+		field := fmt.Sprintf("fallback_credential_secret_ids[%d]", i)
+		secret, err := secretops.GetFacts(ctx, qtx, orgID, secretID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return storeerr.Tag(storeerr.ErrNotFound, fmt.Errorf(
+				"the secret for %s no longer exists; remove it or choose another secret",
+				field,
+			))
+		}
+		if err != nil {
+			return err
+		}
+		if err := validateModelProviderSecret(field, secret, managementKind, kind); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nonNilUUIDSlice(value []uuid.UUID) []uuid.UUID {
+	if value == nil {
+		return []uuid.UUID{}
+	}
+	return value
+}
+
 func validateModelProviderSecret(
 	field string,
 	secret secretops.Facts,
@@ -380,7 +461,19 @@ func (s *Store) PatchModelProviderConfig(
 			return ModelProviderConfigRecord{}, err
 		}
 	}
-	record, err := updateModelProviderConfigTx(ctx, tx, qtx, update, management.Tenant)
+	if input.FallbackCredentialSecretIDs != nil || update.AuthKind != current.AuthKind {
+		if err := validateModelProviderFallbackCredentialSecretsTx(
+			ctx,
+			qtx,
+			input.OrgID,
+			management.Tenant,
+			update.AuthKind,
+			update.FallbackCredentialSecretIDs,
+		); err != nil {
+			return ModelProviderConfigRecord{}, err
+		}
+	}
+	record, err := updateModelProviderConfigTx(ctx, tx, qtx, update, management.Tenant, s.endpointAllowlist)
 	if err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
@@ -396,10 +489,12 @@ func updateModelProviderConfigTx(
 	qtx *dbsqlc.Queries,
 	input modelProviderConfigUpdate,
 	managementKind management.Kind,
+	endpointAllowlist *ssrf.Allowlist,
 ) (ModelProviderConfigRecord, error) {
 	update, err := normalizeModelProviderConfigUpdate(
 		ctx,
 		input,
+		endpointAllowlist,
 		func(ctx context.Context, orgID, credentialSecretID uuid.UUID, authKind string) error {
 			return validateModelProviderCredentialTx(
 				ctx,
@@ -417,18 +512,19 @@ func updateModelProviderConfigTx(
 	row, err := qtx.UpdateModelProviderConfig(
 		ctx,
 		dbsqlc.UpdateModelProviderConfigParams{
-			ManagementKind:     string(managementKind),
-			OrgID:              update.OrgID,
-			ID:                 update.ID,
-			BaseUrl:            update.BaseURL,
-			EndpointPath:       update.EndpointPath,
-			RequestTimeoutMs:   int32(update.RequestTimeoutMS),
-			IdleTimeoutMs:      int32(update.IdleTimeoutMS),
-			AuthKind:           update.AuthKind,
-			AuthOptions:        update.AuthOptions,
-			CredentialSecretID: &update.CredentialSecretID,
-			Headers:            update.Headers,
-			SecretHeaders:      update.SecretHeaders,
+			ManagementKind:              string(managementKind),
+			OrgID:                       update.OrgID,
+			ID:                          update.ID,
+			BaseUrl:                     update.BaseURL,
+			EndpointPath:                update.EndpointPath,
+			RequestTimeoutMs:            int32(update.RequestTimeoutMS),
+			IdleTimeoutMs:               int32(update.IdleTimeoutMS),
+			AuthKind:                    update.AuthKind,
+			AuthOptions:                 update.AuthOptions,
+			CredentialSecretID:          &update.CredentialSecretID,
+			Headers:                     update.Headers,
+			SecretHeaders:               update.SecretHeaders,
+			FallbackCredentialSecretIds: nonNilUUIDSlice(update.FallbackCredentialSecretIDs),
 		},
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -446,6 +542,7 @@ func updateModelProviderConfigTx(
 func normalizeModelProviderConfigUpdate(
 	ctx context.Context,
 	input modelProviderConfigUpdate,
+	endpointAllowlist *ssrf.Allowlist,
 	validateCredential func(context.Context, uuid.UUID, uuid.UUID, string) error,
 ) (modelProviderConfigUpdate, error) {
 	if input.OrgID == uuid.Nil || input.ID == uuid.Nil || input.BaseURL == "" || input.EndpointPath == "" ||
@@ -456,7 +553,7 @@ func normalizeModelProviderConfigUpdate(
 		)
 	}
 	var err error
-	input.BaseURL, err = normalizeModelProviderBaseURL(input.BaseURL)
+	input.BaseURL, err = normalizeModelProviderBaseURL(input.BaseURL, endpointAllowlist)
 	if err != nil {
 		return modelProviderConfigUpdate{}, err
 	}
@@ -493,6 +590,12 @@ func normalizeModelProviderConfigUpdate(
 	if err := validateModelProviderSigV4EndpointRegion(input.BaseURL, input.AuthKind, input.AuthOptions); err != nil {
 		return modelProviderConfigUpdate{}, err
 	}
+	if err := validateModelProviderFallbackCredentials(
+		input.CredentialSecretID,
+		input.FallbackCredentialSecretIDs,
+	); err != nil {
+		return modelProviderConfigUpdate{}, err
+	}
 	if err := validateCredential(ctx, input.OrgID, input.CredentialSecretID, input.AuthKind); err != nil {
 		return modelProviderConfigUpdate{}, err
 	}
@@ -503,19 +606,20 @@ func updateModelProviderConfigInputFromCurrent(
 	current ModelProviderConfigRecord,
 ) modelProviderConfigUpdate {
 	return modelProviderConfigUpdate{
-		OrgID:              current.OrgID,
-		ID:                 current.ID,
-		BaseURL:            current.BaseURL,
-		EndpointPath:       current.EndpointPath,
-		RequestTimeoutMS:   current.RequestTimeoutMS,
-		IdleTimeoutMS:      current.IdleTimeoutMS,
-		AuthKind:           current.AuthKind,
-		AuthOptions:        current.AuthOptions,
-		CredentialSecretID: current.CredentialSecretID,
-		Headers:            current.Headers,
-		SecretHeaders:      current.SecretHeaders,
-		APIFormat:          current.APIFormat,
-		APIVariant:         current.APIVariant,
+		OrgID:                       current.OrgID,
+		ID:                          current.ID,
+		BaseURL:                     current.BaseURL,
+		EndpointPath:                current.EndpointPath,
+		RequestTimeoutMS:            current.RequestTimeoutMS,
+		IdleTimeoutMS:               current.IdleTimeoutMS,
+		AuthKind:                    current.AuthKind,
+		AuthOptions:                 current.AuthOptions,
+		CredentialSecretID:          current.CredentialSecretID,
+		Headers:                     current.Headers,
+		SecretHeaders:               current.SecretHeaders,
+		APIFormat:                   current.APIFormat,
+		APIVariant:                  current.APIVariant,
+		FallbackCredentialSecretIDs: current.FallbackCredentialSecretIDs,
 	}
 }
 
@@ -552,6 +656,9 @@ func applyModelProviderConfigPatch(
 	}
 	if patch.SecretHeaders != nil {
 		update.SecretHeaders = *patch.SecretHeaders
+	}
+	if patch.FallbackCredentialSecretIDs != nil {
+		update.FallbackCredentialSecretIDs = *patch.FallbackCredentialSecretIDs
 	}
 }
 
@@ -609,46 +716,48 @@ func (s *Store) DeleteModelProviderConfig(
 
 func modelProviderConfigRecordFromSQLC(row dbsqlc.ModelProviderConfig) ModelProviderConfigRecord {
 	return ModelProviderConfigRecord{
-		ID:                 row.ID,
-		OrgID:              row.OrgID,
-		ManagementKind:     management.Kind(row.ManagementKind),
-		Name:               row.Name,
-		APIFormat:          modelprotocol.APIFormat(row.ApiFormat),
-		APIVariant:         modelprotocol.APIVariant(row.ApiVariant),
-		BaseURL:            row.BaseUrl,
-		EndpointPath:       row.EndpointPath,
-		RequestTimeoutMS:   int(row.RequestTimeoutMs),
-		IdleTimeoutMS:      int(row.IdleTimeoutMs),
-		AuthKind:           row.AuthKind,
-		AuthOptions:        storeutil.NormalizeJSON(row.AuthOptions),
-		CredentialSecretID: storeutil.IDFromPtr(row.CredentialSecretID),
-		Headers:            storeutil.NormalizeJSON(row.Headers),
-		SecretHeaders:      storeutil.NormalizeJSON(row.SecretHeaders),
-		DeletedAt:          row.DeletedAt,
-		CreatedAt:          row.CreatedAt,
-		UpdatedAt:          row.UpdatedAt,
+		ID:                          row.ID,
+		OrgID:                       row.OrgID,
+		ManagementKind:              management.Kind(row.ManagementKind),
+		Name:                        row.Name,
+		APIFormat:                   modelprotocol.APIFormat(row.ApiFormat),
+		APIVariant:                  modelprotocol.APIVariant(row.ApiVariant),
+		BaseURL:                     row.BaseUrl,
+		EndpointPath:                row.EndpointPath,
+		RequestTimeoutMS:            int(row.RequestTimeoutMs),
+		IdleTimeoutMS:               int(row.IdleTimeoutMs),
+		AuthKind:                    row.AuthKind,
+		AuthOptions:                 storeutil.NormalizeJSON(row.AuthOptions),
+		CredentialSecretID:          storeutil.IDFromPtr(row.CredentialSecretID),
+		Headers:                     storeutil.NormalizeJSON(row.Headers),
+		SecretHeaders:               storeutil.NormalizeJSON(row.SecretHeaders),
+		FallbackCredentialSecretIDs: nonNilUUIDSlice(row.FallbackCredentialSecretIds),
+		DeletedAt:                   row.DeletedAt,
+		CreatedAt:                   row.CreatedAt,
+		UpdatedAt:                   row.UpdatedAt,
 	}
 }
 
 func modelProviderConfigRecordFromListSQLC(row dbsqlc.ListModelProviderConfigsRow) ModelProviderConfigRecord {
 	return ModelProviderConfigRecord{
-		ID:                 row.ID,
-		OrgID:              row.OrgID,
-		ManagementKind:     management.Kind(row.ManagementKind),
-		Name:               row.Name,
-		APIFormat:          modelprotocol.APIFormat(row.ApiFormat),
-		APIVariant:         modelprotocol.APIVariant(row.ApiVariant),
-		BaseURL:            row.BaseUrl,
-		EndpointPath:       row.EndpointPath,
-		RequestTimeoutMS:   int(row.RequestTimeoutMs),
-		IdleTimeoutMS:      int(row.IdleTimeoutMs),
-		AuthKind:           row.AuthKind,
-		AuthOptions:        storeutil.NormalizeJSON(row.AuthOptions),
-		CredentialSecretID: storeutil.IDFromPtr(row.CredentialSecretID),
-		Headers:            storeutil.NormalizeJSON(row.Headers),
-		SecretHeaders:      storeutil.NormalizeJSON(row.SecretHeaders),
-		DeletedAt:          row.DeletedAt,
-		CreatedAt:          row.CreatedAt,
-		UpdatedAt:          row.UpdatedAt,
+		ID:                          row.ID,
+		OrgID:                       row.OrgID,
+		ManagementKind:              management.Kind(row.ManagementKind),
+		Name:                        row.Name,
+		APIFormat:                   modelprotocol.APIFormat(row.ApiFormat),
+		APIVariant:                  modelprotocol.APIVariant(row.ApiVariant),
+		BaseURL:                     row.BaseUrl,
+		EndpointPath:                row.EndpointPath,
+		RequestTimeoutMS:            int(row.RequestTimeoutMs),
+		IdleTimeoutMS:               int(row.IdleTimeoutMs),
+		AuthKind:                    row.AuthKind,
+		AuthOptions:                 storeutil.NormalizeJSON(row.AuthOptions),
+		CredentialSecretID:          storeutil.IDFromPtr(row.CredentialSecretID),
+		Headers:                     storeutil.NormalizeJSON(row.Headers),
+		SecretHeaders:               storeutil.NormalizeJSON(row.SecretHeaders),
+		FallbackCredentialSecretIDs: nonNilUUIDSlice(row.FallbackCredentialSecretIds),
+		DeletedAt:                   row.DeletedAt,
+		CreatedAt:                   row.CreatedAt,
+		UpdatedAt:                   row.UpdatedAt,
 	}
 }

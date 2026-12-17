@@ -8,34 +8,27 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAPIDispatchEmitsRequestEvent(t *testing.T) {
+	t.Parallel()
 	buf, log := newRequestEventCapture()
-	server, err := New(
-		log,
-		nil,
-		WithAgentEventWakeupSubscriber(noopAgentNotificationSubscriber{}),
+	server, err := New(log, nil, WithAgentEventWakeupSubscriber(noopAgentNotificationSubscriber{}),
 		WithAgentToolCallUpdateSubscriber(noopAgentNotificationSubscriber{}),
-		WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}),
-	)
-	if err != nil {
-		t.Fatalf("create server: %v", err)
-	}
+		WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}))
+	require.NoError(t, err, "create server")
 	t.Cleanup(server.Close)
 	server.Handler()
 
 	request := httptest.NewRequest(http.MethodGet, openAPIBasePath+"/orgs", nil)
-	request = request.WithContext(apimcp.ContextWithToolCall(
-		request.Context(),
-		apimcp.ToolCall{Tool: "orgs_list", OperationID: "ListOrganizations"},
-	))
+	request = request.WithContext(apimcp.ContextWithToolCall(request.Context(),
+		apimcp.ToolCall{Tool: "orgs_list", OperationID: "ListOrganizations"}))
 	recorder := httptest.NewRecorder()
 	server.dispatchAPIRequest(recorder, request)
 
-	if recorder.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 without a principal", recorder.Code)
-	}
+	require.Equal(t, http.StatusForbidden, recorder.Code, "status")
 	event := decodeRequestEvent(t, buf)
 	want := map[string]any{
 		"event.name":           "http.request",
@@ -56,9 +49,7 @@ func TestAPIDispatchEmitsRequestEvent(t *testing.T) {
 func TestAPIMCPToolsMapToOperationPolicies(t *testing.T) {
 	t.Parallel()
 	spec, err := openapi.GetSpec()
-	if err != nil {
-		t.Fatalf("load spec: %v", err)
-	}
+	require.NoError(t, err, "load spec")
 	specOperationIDs := make(map[string]string)
 	for _, item := range spec.Paths.Map() {
 		for _, op := range item.Operations() {
@@ -71,8 +62,7 @@ func TestAPIMCPToolsMapToOperationPolicies(t *testing.T) {
 			t.Errorf("tool %q references unknown operation %q", tool.Name, tool.OperationID)
 			continue
 		}
-		if _, ok := openAPIOperationPolicies[operationID(specOperationID)]; !ok {
-			t.Errorf("tool %q operation %q has no policy", tool.Name, specOperationID)
-		}
+		_, ok = openAPIOperationPolicies[operationID(specOperationID)]
+		assert.True(t, ok, "tool %q operation %q has no policy", tool.Name, specOperationID)
 	}
 }

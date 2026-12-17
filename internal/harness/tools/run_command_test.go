@@ -2,7 +2,6 @@ package tools
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveRunCommandRequestKeepsShellIntentUnresolved(t *testing.T) {
@@ -81,8 +81,8 @@ func TestResolveRunCommandRequestKeepsShellIntentUnresolved(t *testing.T) {
 		},
 		{
 			name:     "max wait",
-			input:    json.RawMessage(`{"command":"echo ok","wait_ms":300000}`),
-			command:  "echo ok",
+			input:    json.RawMessage(`{"command":"make test","wait_ms":30000}`),
+			command:  "make test",
 			selector: "default",
 			waitMs:   processaction.MaxWaitMilliseconds,
 			ioMode:   "pipe",
@@ -91,15 +91,24 @@ func TestResolveRunCommandRequestKeepsShellIntentUnresolved(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			resolved, err := resolveRunCommandRequest(tc.input)
-			if err != nil {
-				t.Fatalf("resolve run_command: %v", err)
+			require.NoError(t, err, "resolve run_command")
+			wantWait := tc.waitMs
+			if wantWait == 0 {
+				wantWait = processaction.DefaultCommandWaitMilliseconds
 			}
-			if resolved.Command != tc.command || resolved.Selector != tc.selector || resolved.WaitMs != tc.waitMs ||
-				resolved.IOMode != tc.ioMode {
-				t.Fatalf("unexpected resolution: %+v", resolved)
-			}
+			require.Equal(t, tc.command, resolved.Command, "unexpected resolution: %+v", resolved)
+			require.Equal(t, tc.selector, resolved.Selector, "unexpected resolution: %+v", resolved)
+			require.Equal(t, wantWait, resolved.WaitMs, "unexpected resolution: %+v", resolved)
+			require.Equal(t, tc.ioMode, resolved.IOMode, "unexpected resolution: %+v", resolved)
 		})
 	}
+}
+
+func TestResolveRunCommandRequestAllowsZeroWait(t *testing.T) {
+	t.Parallel()
+	resolved, err := resolveRunCommandRequest(json.RawMessage(`{"command":"make test","wait_ms":0}`))
+	require.NoError(t, err, "zero wait resolution = %+v", resolved)
+	require.Equal(t, 0, resolved.WaitMs, "zero wait resolution = %+v", resolved)
 }
 
 func TestResolveRunCommandRequestRejectsInvalidInput(t *testing.T) {
@@ -147,10 +156,9 @@ func TestResolveRunCommandRequestRejectsInvalidInput(t *testing.T) {
 			raw:  json.RawMessage("{\"command\":\"echo ok\",\"cwd\":\"/tmp\\u0000x\"}"),
 			want: "cwd cannot contain NUL",
 		},
-		{name: "zero wait", raw: json.RawMessage(`{"command":"echo ok","wait_ms":0}`), want: "wait_ms must be positive"},
-		{name: "negative wait", raw: json.RawMessage(`{"command":"echo ok","wait_ms":-1}`), want: "wait_ms must be positive"},
+		{name: "negative wait", raw: json.RawMessage(`{"command":"echo ok","wait_ms":-1}`), want: "wait_ms must be non-negative"},
 		{name: "null wait", raw: json.RawMessage(`{"command":"echo ok","wait_ms":null}`), want: "wait_ms cannot be null"},
-		{name: "huge wait", raw: json.RawMessage(`{"command":"echo ok","wait_ms":300001}`), want: "wait_ms must be at most"},
+		{name: "huge wait", raw: json.RawMessage(`{"command":"echo ok","wait_ms":30001}`), want: "wait_ms must be at most"},
 		{name: "null io mode", raw: json.RawMessage(`{"command":"echo ok","io_mode":null}`), want: "io_mode cannot be null"},
 		{
 			name: "unsupported io mode",
@@ -161,97 +169,89 @@ func TestResolveRunCommandRequestRejectsInvalidInput(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := resolveRunCommandRequest(tc.raw)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("expected %q error, got %v", tc.want, err)
-			}
+			require.Error(t, err, "expected")
+			require.Contains(t, err.Error(), tc.want, "expected")
 		})
 	}
 }
 
 func TestToolCallApprovalPinsResolvedMachineBinding(t *testing.T) {
-	call := model.ToolCall{
-		ID:    "call_1",
-		Name:  "run_command",
-		Input: json.RawMessage(`{"command":"pwd"}`),
-	}
+	call := model.ToolCall{ID: "call_1", Name: "run_command", Input: json.RawMessage(`{"command":"pwd"}`)}
 	resolved, err := resolveRunCommandRequest(call.Input)
-	if err != nil {
-		t.Fatalf("resolve command: %v", err)
-	}
+	require.NoError(t, err, "resolve command")
 	bindingID := uuid.UUID{1}
 	authorizationInput, err := runCommandAuthorizationInput(bindingID, resolved)
-	if err != nil {
-		t.Fatalf("build command authorization: %v", err)
-	}
-	authorization, err := toolpermission.NewAuthorization(
-		call.Name,
-		authorizationInput,
-	)
-	if err != nil {
-		t.Fatalf("permission authorization: %v", err)
-	}
+	require.NoError(t, err, "build command authorization")
+	authorization, err := toolpermission.NewAuthorization(call.Name, authorizationInput)
+	require.NoError(t, err, "permission authorization")
 	selection := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
-	mode, ok := toolpermission.FindMode(
-		toolpermission.CommonModeDescriptors(),
-		selection.Mode,
-	)
-	if !ok {
-		t.Fatal("always_ask descriptor missing")
-	}
-	value, err := toolpermission.NewAllowDenyForm(
-		"Permission requested for run_command",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("permission interaction form: %v", err)
-	}
-	request, err := toolpermission.NewRequest(
-		mode,
-		selection,
-		authorization,
-		value,
-	)
-	if err != nil {
-		t.Fatalf("permission request: %v", err)
-	}
+	mode, ok := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), selection.Mode)
+	require.True(t, ok, "always_ask descriptor missing")
+	value, err := toolpermission.NewAllowDenyForm("Permission requested for run_command", nil)
+	require.NoError(t, err, "permission interaction form")
+	request, err := toolpermission.NewRequest(mode, selection, authorization, value)
+	require.NoError(t, err, "permission request")
 	requestJSON, err := json.Marshal(request)
-	if err != nil {
-		t.Fatalf("marshal permission request: %v", err)
-	}
+	require.NoError(t, err, "marshal permission request")
 	action := executionstore.AgentInteractionRecord{
 		ToolCallID:      uuid.Nil,
 		ProviderCallID:  "call_1",
 		InteractionKind: "permission",
 		Request:         requestJSON,
 	}
-	if !toolCallPermissionMatches(
-		action,
-		call,
-		uuid.Nil,
-		selection,
-	) {
-		t.Fatal("expected raw tool approval to match")
-	}
-	if !toolCallAuthorizationMatches(
-		action,
-		call,
-		uuid.Nil,
-		selection,
-		authorizationInput,
-	) {
-		t.Fatal("expected approved machine binding to match authorization input")
-	}
+	require.True(t, toolCallPermissionMatches(action, call, uuid.Nil, selection), "expected raw tool approval to match")
+	require.True(t, toolCallAuthorizationMatches(action, call, uuid.Nil, selection,
+		authorizationInput), "expected approved machine binding to match authorization input")
 	otherBindingInput, err := runCommandAuthorizationInput(uuid.UUID{2}, resolved)
-	if err != nil {
-		t.Fatalf("build command authorization for another binding: %v", err)
+	require.NoError(t, err, "build command authorization for another binding")
+	require.False(t, toolCallAuthorizationMatches(action, call, uuid.Nil, selection,
+		otherBindingInput), "expected a different machine binding to reject authorization input")
+}
+
+func TestRunCommandExecutionSpecGivesOnlyPTYStdin(t *testing.T) {
+	cases := []struct {
+		name    string
+		input   string
+		noStdin bool
+	}{
+		{name: "pipe", input: `{"command":"apt-get install jq"}`, noStdin: true},
+		{name: "pty", input: `{"command":"python3","io_mode":"pty"}`, noStdin: false},
 	}
-	if toolCallAuthorizationMatches(
-		action,
-		call,
-		uuid.Nil,
-		selection,
-		otherBindingInput,
-	) {
-		t.Fatal("expected a different machine binding to reject authorization input")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved, err := resolveRunCommandRequest(json.RawMessage(tc.input))
+			require.NoError(t, err, "resolve run_command")
+			spec := resolved.executionSpec()
+			require.Equal(t, tc.noStdin, spec.Shell.NoStdin, "no_stdin")
+			require.NoError(t, spec.ValidateLocal(), "validate spec")
+		})
+	}
+}
+
+func TestProcessHasNoStdinTrustsOnlySupervisorsThatHonorIt(t *testing.T) {
+	noStdin := processcmd.ForShell("apt-get install foo", processcmd.ShellDefault, processcmd.IOModePipe)
+	noStdin.Shell.NoStdin = true
+	withStdin := processcmd.ForShell("python3", processcmd.ShellDefault, processcmd.IOModePipe)
+	current := processaction.OutputWindowDaemonVersion
+	for _, test := range []struct {
+		name          string
+		spec          processcmd.ExecutionSpec
+		daemonVersion string
+		accepted      bool
+		want          bool
+	}{
+		{name: "current supervisor", spec: noStdin, daemonVersion: current, accepted: true, want: true},
+		{name: "queued on current daemon", spec: noStdin, daemonVersion: current, want: true},
+		{name: "queued with no daemon connected", spec: noStdin, want: true},
+		{name: "released supervisor keeps stdin", spec: noStdin, daemonVersion: "0.2.14", accepted: true},
+		{name: "supervisor from before versions were recorded", spec: noStdin, accepted: true},
+		{name: "stdin requested", spec: withStdin, daemonVersion: current, accepted: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			execution := executionstore.ProcessExecution{
+				Spec: test.spec, DaemonVersion: test.daemonVersion, Accepted: test.accepted,
+			}
+			require.Equal(t, test.want, processHasNoStdin(execution), "processHasNoStdin")
+		})
 	}
 }

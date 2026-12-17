@@ -93,7 +93,10 @@ func (s strictOpenAPIServer) CreateIntegrationGitHubSetup(
 		"public":                   false,
 		"request_oauth_on_install": false,
 		"setup_on_update":          false,
-		"default_permissions":      map[string]string{"pull_requests": "write", "issues": "read", "contents": "write"},
+		"default_permissions": map[string]string{
+			"pull_requests": "write", "issues": "write", "contents": "write", "checks": "write",
+			"statuses": "read", "actions": "read",
+		},
 		"default_events": []string{
 			"pull_request",
 			"issue_comment",

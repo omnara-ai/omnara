@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -125,8 +126,6 @@ func TestProviderHostsIncludeSubdomains(t *testing.T) {
 		{IsOpenRouterHost, "https://eu.openrouter.ai/api/v1", true},
 		{IsOpenRouterHost, "https://openrouter.ai.evil.test/api/v1", false},
 	} {
-		if got := tc.match(tc.baseURL); got != tc.want {
-			t.Errorf("match(%q) = %v, want %v", tc.baseURL, got, tc.want)
-		}
+		assert.Equal(t, tc.want, tc.match(tc.baseURL), "match(%q)", tc.baseURL)
 	}
 }

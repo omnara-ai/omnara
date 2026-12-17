@@ -252,6 +252,14 @@ func (s *Store) ListProjectModelGrants(
 	ctx context.Context,
 	input ListProjectModelGrantsInput,
 ) (ListProjectModelGrantsResult, error) {
+	return ListProjectModelGrants(ctx, s.q, input)
+}
+
+func ListProjectModelGrants(
+	ctx context.Context,
+	q *dbsqlc.Queries,
+	input ListProjectModelGrantsInput,
+) (ListProjectModelGrantsResult, error) {
 	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil {
 		return ListProjectModelGrantsResult{}, errors.New("org and project are required")
 	}
@@ -263,15 +271,17 @@ func (s *Store) ListProjectModelGrants(
 		return ListProjectModelGrantsResult{}, errors.New("unsupported sort")
 	}
 	params := dbsqlc.ListProjectModelGrantsParams{
-		OrgID:     input.OrgID,
-		ProjectID: input.ProjectID,
-		RowLimit:  int64(input.Limit) + 1,
-		SortField: input.List.SortField, SortDesc: input.List.SortDesc, NamePattern: input.List.NamePattern,
+		ConfiguredModelFilter: input.ConfiguredModelFilter,
+		ClusterProviderName:   input.ClusterProviderName,
+		OrgID:                 input.OrgID,
+		ProjectID:             input.ProjectID,
+		RowLimit:              int64(input.Limit) + 1,
+		SortField:             input.List.SortField, SortDesc: input.List.SortDesc, NamePattern: input.List.NamePattern,
 	}
 	if input.List.After.Set {
 		params.CursorSet, params.CursorKey, params.CursorID = true, input.List.After.Key, input.List.After.ID
 	}
-	rows, err := s.q.ListProjectModelGrants(ctx, params)
+	rows, err := q.ListProjectModelGrants(ctx, params)
 	if err != nil {
 		return ListProjectModelGrantsResult{}, fmt.Errorf("list project model grants: %w", err)
 	}
@@ -344,6 +354,23 @@ func (s *Store) ListProjectModelGrants(
 		result.Next = listing.Cursor{Set: true, IsNull: row.SortIsNull, Key: row.SortKey, ID: row.ID}
 	}
 	return result, nil
+}
+
+func (s *Store) GetProjectModelGrant(
+	ctx context.Context,
+	orgID, projectID, id uuid.UUID,
+) (ProjectModelGrantRecord, error) {
+	row, err := s.q.GetProjectModelGrant(
+		ctx,
+		dbsqlc.GetProjectModelGrantParams{OrgID: orgID, ProjectID: projectID, ID: id},
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProjectModelGrantRecord{}, storeerr.ErrNotFound
+	}
+	if err != nil {
+		return ProjectModelGrantRecord{}, fmt.Errorf("get project model grant: %w", err)
+	}
+	return projectModelGrantRecordFromSQLC(row), nil
 }
 
 func (s *Store) DeleteProjectModelGrant(

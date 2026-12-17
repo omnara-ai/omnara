@@ -39,6 +39,17 @@ UPDATE model_call_contexts SET state=sqlc.arg(state),recovery_kind=sqlc.narg(rec
  error_details=sqlc.arg(error_details)::jsonb,completed_at=statement_timestamp()
 WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND runtime_lock_id=sqlc.arg(runtime_id) AND state='started';
 
+-- name: WriteExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='openai-chat-completions',api_variant='openrouter',
+ provider_response_id=sqlc.arg(generation_id)
+WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(context_id) AND runtime_lock_id=sqlc.arg(runtime_id)
+ AND state IN ('started','failed','canceled') AND api_format='' AND provider_response_id='';
+
+-- name: ClearExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='',api_variant='',provider_response_id=''
+WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(context_id) AND runtime_lock_id=sqlc.arg(runtime_id)
+ AND state='started';
+
 -- name: ListExecutionUnfinishedTools :many
 SELECT c.id FROM tool_calls c JOIN model_outputs o ON o.agent_id=c.agent_id AND o.id=c.model_output_id
 JOIN model_call_contexts m ON m.agent_id=o.agent_id AND m.id=o.model_call_context_id
@@ -55,8 +66,9 @@ FROM agents a WHERE a.id=sqlc.arg(agent_id) RETURNING id;
 
 -- name: CancelExecutionInputs :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
-WHERE agent_id=sqlc.arg(agent_id) AND state='received' AND input_kind='content'
- AND (delivery_mode='steering' OR sqlc.arg(include_queued)::boolean);
+WHERE agent_id=sqlc.arg(agent_id) AND input_kind='content'
+ AND ((state='received' AND (delivery_mode='steering' OR sqlc.arg(include_queued)::boolean))
+  OR (state='scheduled' AND sqlc.arg(include_queued)::boolean));
 
 -- name: ConsumeExecutionWakeup :exec
 DELETE FROM agent_wakeups WHERE agent_id=sqlc.arg(agent_id);

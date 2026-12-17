@@ -2,7 +2,6 @@ package agentconfig
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -14,23 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCanonicalDefinitionJSON(t *testing.T) {
-	for name, tc := range map[string]struct{ raw, want string }{
-		"sorts keys and compacts": {
-			raw:  "{\n  \"b\": {\"y\": 1, \"x\": 2},\n  \"a\": [3, 1]\n}\n",
-			want: `{"a":[3,1],"b":{"x":2,"y":1}}`,
-		},
-		"keeps number text":    {raw: `{"n": 12345678901234567890, "f": 1.50}`, want: `{"f":1.50,"n":12345678901234567890}`},
-		"does not escape html": {raw: `{"instruction": "Use <tags> & stuff"}`, want: `{"instruction":"Use <tags> & stuff"}`},
-		"invalid json":         {raw: `{"a":`, want: `{"a":`},
-		"trailing value":       {raw: `{"a":1} {"b":2}`, want: `{"a":1} {"b":2}`},
-	} {
-		t.Run(name, func(t *testing.T) {
-			require.Equal(t, tc.want, string(CanonicalDefinitionJSON([]byte(tc.raw))))
-		})
-	}
-}
-
 func TestParseSourceRejectsOversizedMachineResources(t *testing.T) {
 	for _, field := range []string{"machine_cpu", "machine_memory_mb"} {
 		t.Run(field, func(t *testing.T) {
@@ -39,9 +21,8 @@ machine_sources:
   - machine_pool_name: Build Pool
     %s: %d
 `, field, int64(math.MaxInt32)+1))
-			if _, err := ParseSource(SourceFormatYAML, []byte(source)); err == nil {
-				t.Fatalf("expected oversized %s to be rejected", field)
-			}
+			_, err := ParseSource(SourceFormatYAML, []byte(source))
+			require.Error(t, err, "expected oversized %s to be rejected", field)
 		})
 	}
 }
@@ -72,20 +53,14 @@ func TestParseSourceValidatesIdleDeletionMinutes(t *testing.T) {
 	for _, test := range []struct {
 		minutes int
 		valid   bool
-	}{
-		{minutes: 0, valid: true},
-		{minutes: 4, valid: false},
-		{minutes: 5, valid: true},
-	} {
+	}{{minutes: 0, valid: true}, {minutes: 4, valid: false}, {minutes: 5, valid: true}} {
 		source := validAgentSource(fmt.Sprintf(`
 machine_sources:
   - machine_pool_name: Build Pool
     delete_after_idle_minutes: %d
 `, test.minutes))
 		_, err := ParseSource(SourceFormatYAML, []byte(source))
-		if (err == nil) != test.valid {
-			t.Fatalf("delete_after_idle_minutes %d error = %v, valid = %v", test.minutes, err, test.valid)
-		}
+		require.Equal(t, test.valid, err == nil, "delete_after_idle_minutes %d error = %v", test.minutes, err)
 	}
 }
 
@@ -136,9 +111,8 @@ machine_sources:
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := ParseSource(SourceFormatYAML, []byte(tt.source))
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("ParseSource error = %v, want %q", err, tt.want)
-			}
+			require.Error(t, err, "ParseSource error")
+			require.Contains(t, err.Error(), tt.want, "ParseSource error")
 		})
 	}
 }
@@ -152,12 +126,19 @@ model:
   name: %q
 machine_sources:
   - machine_pool_name: %q
-`, decomposed, "Cafe\u0301", "Build Cafe\u0301")
+subagents:
+  worker:
+    type: profile
+    profile: %q
+    model: {provider_config: %q, name: %q}
+`, decomposed, "Cafe\u0301", "Build Cafe\u0301", "Researche\u0301r", "Cafe\u0301", "Mini Cafe\u0301")
 	parsed, err := ParseSource(SourceFormatYAML, []byte(source))
 	require.NoError(t, err)
+	worker := parsed.Subagents["worker"]
 	if parsed.Model.ProviderConfig != strings.Repeat("é", 64) ||
 		parsed.Model.Name != "Café" ||
-		parsed.MachineSources[0].MachinePoolName != "Build Café" {
+		parsed.MachineSources[0].MachinePoolName != "Build Café" ||
+		worker.Profile != "Researchér" || worker.Model.ProviderConfig != "Café" || worker.Model.Name != "Mini Café" {
 		t.Fatalf("normalized references = %+v", parsed)
 	}
 }
@@ -183,9 +164,9 @@ instruction: Help the user make progress.
 model:
   provider_config: openai-prod
   name: gpt-test
-machine:
-  grant_id: pmg_test
-  unknown: true
+machine_sources:
+  - machine_name: x
+    unknown: true
 `,
 		"tool": `
 instruction: Help the user make progress.
@@ -234,12 +215,8 @@ mcp:
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseSource(SourceFormatYAML, []byte(source))
-			if err == nil {
-				t.Fatal("expected JSON Schema validation to reject the unknown field")
-			}
-			if !strings.Contains(err.Error(), "unknown field") {
-				t.Fatalf("expected unknown field error, got %v", err)
-			}
+			require.Error(t, err, "expected JSON Schema validation to reject the unknown field")
+			require.ErrorContains(t, err, "unknown field", "expected unknown field error, got %v", err)
 		})
 	}
 }
@@ -253,19 +230,12 @@ mcp:
 // missing one would reject valid configs.
 func TestSourceSchemaIsAtLeastAsStrictAsGoStructs(t *testing.T) {
 	schemaJSON, err := SourceJSONSchema()
-	if err != nil {
-		t.Fatalf("generate source schema: %v", err)
-	}
+	require.NoError(t, err, "generate source schema")
 	var schema map[string]any
-	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
-		t.Fatalf("decode source schema: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(schemaJSON, &schema), "decode source schema")
 	defs, ok := schema["$defs"].(map[string]any)
-	if !ok {
-		t.Fatal("source schema has no $defs object")
-	}
+	require.True(t, ok, "source schema has no $defs object")
 	structsByDef := map[string]reflect.Type{
-		"AgentConfigDefinitionEventWebhook":        reflect.TypeOf(EventWebhook{}),
 		"AgentConfigDefinitionGitCredentials":      reflect.TypeOf(GitCredentialsSource{}),
 		"AgentConfigDefinitionInteractionHandler":  reflect.TypeOf(AgentConfigIntegrationCapabilitySource{}),
 		"AgentConfigDefinitionModel":               reflect.TypeOf(AgentConfigModelSource{}),
@@ -275,10 +245,12 @@ func TestSourceSchemaIsAtLeastAsStrictAsGoStructs(t *testing.T) {
 		"AgentConfigDefinitionMCPAuth":             reflect.TypeOf(AgentConfigMCPAuthSource{}),
 		"AgentConfigDefinitionMCPTool":             reflect.TypeOf(AgentConfigMCPToolSource{}),
 		"AgentConfigDefinitionToolPermission":      reflect.TypeOf(toolpermission.Selection{}),
+		"AgentConfigDefinitionAgents":              reflect.TypeOf(AgentAccess[string]{}),
 		"AgentConfigDefinitionSubagent":            reflect.TypeOf(AgentConfigSubagentSource{}),
 		"AgentConfigDefinitionSubagentModel":       reflect.TypeOf(AgentConfigSubagentModelSource{}),
 		"AgentConfigDefinitionSubagentInstruction": reflect.TypeOf(AgentConfigSubagentInstructionSource{}),
 		"AgentConfigDefinitionMemoryStore":         reflect.TypeOf(MemoryStoreSource{}),
+		"AgentConfigDefinitionCodeMode":            reflect.TypeOf(CodeModeSource{}),
 	}
 	openDefs := map[string]bool{
 		"AgentConfigDefinitionToolInputSchema":     true,
@@ -314,13 +286,9 @@ func TestParseSourceRejectsInvalidShapeBeforeCompilerValidation(t *testing.T) {
 		"instruction": "Help the user make progress.",
 		"model": {"provider_config": 123, "id": "gpt-test"}
 	}`))
-	if err == nil {
-		t.Fatal("expected JSON Schema validation to reject an invalid model.provider_config type")
-	}
+	require.Error(t, err, "expected JSON Schema validation to reject an invalid model.provider_config type")
 	var validationErr *ValidationError
-	if !errors.As(err, &validationErr) {
-		t.Fatalf("expected JSON Schema validation error, got %v", err)
-	}
+	require.ErrorAs(t, err, &validationErr, "expected JSON Schema validation error, got %v", err)
 }
 
 func TestParseSourceValidatesMachineSourceEnvNames(t *testing.T) {
@@ -351,9 +319,8 @@ machine_sources:
 `,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := ParseSource(SourceFormatYAML, []byte(validAgentSource(source))); err == nil {
-				t.Fatal("expected invalid env name to be rejected")
-			}
+			_, err := ParseSource(SourceFormatYAML, []byte(validAgentSource(source)))
+			require.Error(t, err, "expected invalid env name to be rejected")
 		})
 	}
 
@@ -365,7 +332,5 @@ machine_sources:
     secret_env_overlay:
       "lower.name": sec_aaaaaaaaaaaaaaaaaaaaaaaaaa
 `)))
-	if err != nil {
-		t.Fatalf("parse source with raw process env names: %v", err)
-	}
+	require.NoError(t, err, "parse source with raw process env names")
 }

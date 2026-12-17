@@ -6,8 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestUnikraftRESTClientCreatePayloadAndDelete(t *testing.T) {
@@ -77,10 +78,8 @@ func TestUnikraftRESTClientCreatePayloadAndDelete(t *testing.T) {
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
-	if _, err := client.CreateInstance(context.Background(), createInstanceRequest{
+	require.NoError(t, err, "new rest client")
+	_, err = client.CreateInstance(context.Background(), createInstanceRequest{
 		Name:          "omnara-test",
 		Image:         "image",
 		Args:          []string{},
@@ -89,15 +88,11 @@ func TestUnikraftRESTClientCreatePayloadAndDelete(t *testing.T) {
 		VCPUs:         1,
 		Autostart:     true,
 		RestartPolicy: "never",
-	}); err != nil {
-		t.Fatalf("create instance: %v", err)
-	}
-	if err := client.DeleteInstanceByUUID(context.Background(), "uuid-1"); err != nil {
-		t.Fatalf("delete instance: %v", err)
-	}
-	if !sawCreate || !sawDelete {
-		t.Fatalf("saw create=%v delete=%v", sawCreate, sawDelete)
-	}
+	})
+	require.NoError(t, err, "create instance")
+	require.NoError(t, client.DeleteInstanceByUUID(context.Background(), "uuid-1"), "delete instance")
+	require.True(t, sawCreate, "saw create")
+	require.True(t, sawDelete, "saw create")
 }
 
 func TestUnikraftRESTClientValidatesBaseURL(t *testing.T) {
@@ -158,25 +153,18 @@ func TestUnikraftRESTClientNameLookupUsesExactServerSideFilter(t *testing.T) {
 			http.Error(w, "test handler failed", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write(
-			[]byte(
-				`{"status":"success","data":{"instances":[{"status":"success","uuid":"uuid-wanted","name":"omnara-wanted"}]}}`,
-			),
-		)
+		_, _ = w.Write([]byte(
+			`{"status":"success","data":{"instances":[{"status":"success","uuid":"uuid-wanted","name":"omnara-wanted"}]}}`,
+		))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
+	require.NoError(t, err, "new rest client")
 	instance, found, err := client.GetInstanceByName(context.Background(), "omnara-wanted")
-	if err != nil {
-		t.Fatalf("get instance by name: %v", err)
-	}
-	if !found || instance.UUID != "uuid-wanted" {
-		t.Fatalf("lookup = %+v found=%t, want uuid-wanted", instance, found)
-	}
+	require.NoError(t, err, "get instance by name")
+	require.True(t, found, "lookup = %+v", instance)
+	require.Equal(t, "uuid-wanted", instance.UUID, "lookup = %+v", instance)
 }
 
 func TestUnikraftRESTClientNameLookupTreatsItemNotFoundAsMissing(t *testing.T) {
@@ -186,26 +174,16 @@ func TestUnikraftRESTClientNameLookupTreatsItemNotFoundAsMissing(t *testing.T) {
 			http.Error(w, "test handler failed", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write(
-			[]byte(
-				`{"status":"error","message":"Failed to perform all operations",` +
-					`"data":{"instances":[{"status":"error","name":"omnara-missing","error":8}]}}`,
-			),
-		)
+		_, _ = w.Write([]byte(`{"status":"error","message":"Failed to perform all operations",` +
+			`"data":{"instances":[{"status":"error","name":"omnara-missing","error":8}]}}`))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
+	require.NoError(t, err, "new rest client")
 	_, found, err := client.GetInstanceByName(context.Background(), "omnara-missing")
-	if err != nil {
-		t.Fatalf("get instance by name: %v", err)
-	}
-	if found {
-		t.Fatal("expected missing instance to be classified as not found")
-	}
+	require.NoError(t, err, "get instance by name")
+	require.False(t, found, "expected missing instance to be classified as not found")
 }
 
 func TestUnikraftRESTClientNameLookupRejectsTopLevelErrors(t *testing.T) {
@@ -215,23 +193,16 @@ func TestUnikraftRESTClientNameLookupRejectsTopLevelErrors(t *testing.T) {
 			http.Error(w, "test handler failed", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write(
-			[]byte(
-				`{"status":"error","errors":[{"status":404}],` +
-					`"data":{"instances":[{"status":"error","name":"omnara-missing","error":8}]}}`,
-			),
-		)
+		_, _ = w.Write([]byte(`{"status":"error","errors":[{"status":404}],` +
+			`"data":{"instances":[{"status":"error","name":"omnara-missing","error":8}]}}`))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
+	require.NoError(t, err, "new rest client")
 	_, found, err := client.GetInstanceByName(context.Background(), "omnara-missing")
-	if err == nil || found {
-		t.Fatalf("lookup with top-level errors = found %t error %v, want an error", found, err)
-	}
+	require.Error(t, err, "lookup with top-level errors")
+	require.False(t, found, "lookup with top-level errors")
 }
 
 func TestUnikraftRESTClientNameLookupRejectsAmbiguousResponses(t *testing.T) {
@@ -239,14 +210,8 @@ func TestUnikraftRESTClientNameLookupRejectsAmbiguousResponses(t *testing.T) {
 		name     string
 		response string
 	}{
-		{
-			name:     "success envelope with no item",
-			response: `{"status":"success","data":{"instances":[]}}`,
-		},
-		{
-			name:     "error envelope with no item",
-			response: `{"status":"error","data":{"instances":[]}}`,
-		},
+		{name: "success envelope with no item", response: `{"status":"success","data":{"instances":[]}}`},
+		{name: "error envelope with no item", response: `{"status":"error","data":{"instances":[]}}`},
 		{
 			name: "duplicate exact matches",
 			response: `{"status":"success","data":{"instances":[` +
@@ -282,13 +247,10 @@ func TestUnikraftRESTClientNameLookupRejectsAmbiguousResponses(t *testing.T) {
 			defer server.Close()
 
 			client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-			if err != nil {
-				t.Fatalf("new rest client: %v", err)
-			}
+			require.NoError(t, err, "new rest client")
 			_, found, err := client.GetInstanceByName(context.Background(), "omnara-duplicate")
-			if err == nil || found {
-				t.Fatalf("ambiguous lookup = found %t error %v, want an error", found, err)
-			}
+			require.Error(t, err, "ambiguous lookup")
+			require.False(t, found, "ambiguous lookup")
 		})
 	}
 }
@@ -319,67 +281,46 @@ func TestUnikraftRESTClientRuntimeBatchLookupRequestsStateAndPreservesPartialRes
 			http.Error(w, "test handler failed", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(
-			`{"status":"partial_success","data":{"instances":[` +
-				`{"status":"success","uuid":"uuid-running","name":"owned","state":"running"},` +
-				`{"status":"error","uuid":"uuid-missing","error":8}]}}`,
-		))
+		_, _ = w.Write([]byte(`{"status":"partial_success","data":{"instances":[` +
+			`{"status":"success","uuid":"uuid-running","name":"owned","state":"running"},` +
+			`{"status":"error","uuid":"uuid-missing","error":8}]}}`))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
-	batch, err := client.GetInstancesByUUIDs(
-		context.Background(),
-		[]string{"uuid-running", "uuid-missing"},
-	)
-	if err != nil {
-		t.Fatalf("get instances by uuid: %v", err)
-	}
-	if batch.cleanEnvelope() {
-		t.Fatal("partial-success batch must not be authoritative for exact confirmation")
-	}
-	if !batch.successfulItemsAuthoritative() {
-		t.Fatal("partial-success batch must preserve authoritative per-item results")
-	}
+	require.NoError(t, err, "new rest client")
+	batch, err := client.GetInstancesByUUIDs(context.Background(), []string{"uuid-running", "uuid-missing"})
+	require.NoError(t, err, "get instances by uuid")
+	require.False(t, batch.cleanEnvelope(), "partial-success batch must not be authoritative for exact confirmation")
+	require.True(t, batch.successfulItemsAuthoritative(),
+		"partial-success batch must preserve authoritative per-item results")
 	if batch.EnvelopeStatus != responseStatusPartialSuccess || batch.HasEnvelopeErrors {
 		t.Fatalf("batch envelope = %+v, want partial success without envelope errors", batch)
 	}
-	if len(batch.Instances) != 2 || batch.Instances[0].State != "running" ||
-		batch.Instances[0].Status != "success" ||
-		batch.Instances[1].Error != instanceNotFoundErrorCode {
-		t.Fatalf("batch results = %+v", batch.Instances)
-	}
+	require.Len(t, batch.Instances, 2, "batch results")
+	require.Equal(t, instanceState("running"), batch.Instances[0].State, "batch results")
+	require.Equal(t, responseStatus("success"), batch.Instances[0].Status, "batch results")
+	require.Equal(t, instanceNotFoundErrorCode, batch.Instances[1].Error, "batch results")
 }
 
 func TestUnikraftRESTClientRuntimeBatchPreservesMalformedErrorEnvelopeForFailOpenHandling(
 	t *testing.T,
 ) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"status":"error","data":{"instances":[` +
-				`{"status":"success","uuid":"uuid-standby","name":"owned","state":"standby"}` +
-				`]}}`,
-		))
+		_, _ = w.Write([]byte(`{"status":"error","data":{"instances":[` +
+			`{"status":"success","uuid":"uuid-standby","name":"owned","state":"standby"}` +
+			`]}}`))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
+	require.NoError(t, err, "new rest client")
 	batch, err := client.GetInstancesByUUIDs(context.Background(), []string{"uuid-standby"})
-	if err != nil {
-		t.Fatalf("get instances by uuid: %v", err)
-	}
-	if batch.cleanEnvelope() || batch.successfulItemsAuthoritative() {
-		t.Fatalf("error batch unexpectedly authoritative: %+v", batch)
-	}
-	if len(batch.Instances) != 1 || batch.Instances[0].State != instanceStateStandby {
-		t.Fatalf("batch results = %+v, want preserved standby item", batch.Instances)
-	}
+	require.NoError(t, err, "get instances by uuid")
+	require.False(t, batch.cleanEnvelope(), "error batch unexpectedly authoritative: %+v", batch)
+	require.False(t, batch.successfulItemsAuthoritative(), "error batch unexpectedly authoritative: %+v", batch)
+	require.Len(t, batch.Instances, 1, "batch results")
+	require.Equal(t, instanceStateStandby, batch.Instances[0].State, "batch results")
 }
 
 func TestUnikraftRESTClientUUIDLookupTreatsTypedErrorNotFoundAsMissing(t *testing.T) {
@@ -389,24 +330,16 @@ func TestUnikraftRESTClientUUIDLookupTreatsTypedErrorNotFoundAsMissing(t *testin
 			http.Error(w, "test handler failed", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(
-			`{"status":"error","data":{"instances":[` +
-				`{"status":"error","uuid":"uuid-missing","error":8}]}}`,
-		))
+		_, _ = w.Write([]byte(`{"status":"error","data":{"instances":[` +
+			`{"status":"error","uuid":"uuid-missing","error":8}]}}`))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
+	require.NoError(t, err, "new rest client")
 	_, found, err := client.GetInstanceByUUID(context.Background(), "uuid-missing")
-	if err != nil {
-		t.Fatalf("get instance by uuid: %v", err)
-	}
-	if found {
-		t.Fatal("typed per-item not-found must be classified as missing")
-	}
+	require.NoError(t, err, "get instance by uuid")
+	require.False(t, found, "typed per-item not-found must be classified as missing")
 }
 
 func TestUnikraftRESTClientUUIDLookupRejectsAmbiguousSuccess(t *testing.T) {
@@ -421,10 +354,7 @@ func TestUnikraftRESTClientUUIDLookupRejectsAmbiguousSuccess(t *testing.T) {
 				`{"status":"success","uuid":"uuid-1"},` +
 				`{"status":"success","uuid":"uuid-1"}]}`,
 		},
-		{
-			name: "missing uuid",
-			data: `{"instances":[{"status":"success","state":"running"}]}`,
-		},
+		{name: "missing uuid", data: `{"instances":[{"status":"success","state":"running"}]}`},
 		{
 			name: "mismatched uuid",
 			data: `{"instances":[` +
@@ -439,15 +369,9 @@ func TestUnikraftRESTClientUUIDLookupRejectsAmbiguousSuccess(t *testing.T) {
 			defer server.Close()
 
 			client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-			if err != nil {
-				t.Fatalf("new rest client: %v", err)
-			}
-			if _, _, err := client.GetInstanceByUUID(
-				context.Background(),
-				"uuid-1",
-			); err == nil {
-				t.Fatal("ambiguous uuid lookup must fail open with an error")
-			}
+			require.NoError(t, err, "new rest client")
+			_, _, err = client.GetInstanceByUUID(context.Background(), "uuid-1")
+			require.Error(t, err, "ambiguous uuid lookup must fail open with an error")
 		})
 	}
 }
@@ -481,13 +405,10 @@ func TestUnikraftRESTClientUUIDLookupRejectsMismatchedNotFoundIdentity(t *testin
 			defer server.Close()
 
 			client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-			if err != nil {
-				t.Fatalf("new rest client: %v", err)
-			}
+			require.NoError(t, err, "new rest client")
 			_, found, err := client.GetInstanceByUUID(context.Background(), "uuid-wanted")
-			if err == nil || found {
-				t.Fatalf("ambiguous not-found lookup = found %t error %v, want an error", found, err)
-			}
+			require.Error(t, err, "ambiguous not-found lookup")
+			require.False(t, found, "ambiguous not-found lookup")
 		})
 	}
 }
@@ -500,19 +421,16 @@ func TestUnikraftRESTClientRejectsLogicalErrorEnvelope(t *testing.T) {
 		{
 			name: "create",
 			call: func(client *restClient) error {
-				_, err := client.CreateInstance(
-					context.Background(),
-					createInstanceRequest{
-						Name:          "omnara-test",
-						Image:         "image",
-						Args:          []string{},
-						Env:           map[string]string{},
-						MemoryMB:      1024,
-						VCPUs:         1,
-						Autostart:     true,
-						RestartPolicy: "never",
-					},
-				)
+				_, err := client.CreateInstance(context.Background(), createInstanceRequest{
+					Name:          "omnara-test",
+					Image:         "image",
+					Args:          []string{},
+					Env:           map[string]string{},
+					MemoryMB:      1024,
+					VCPUs:         1,
+					Autostart:     true,
+					RestartPolicy: "never",
+				})
 				return err
 			},
 		},
@@ -533,28 +451,19 @@ func TestUnikraftRESTClientRejectsLogicalErrorEnvelope(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write(
-					[]byte(
-						`{"status":"error","message":"bad env OMNARA_MACHINE_TOKEN=secret","errors":[{"status":409,"message":"secret"}]}`,
-					),
-				)
+				_, _ = w.Write([]byte(
+					`{"status":"error","message":"bad env OMNARA_MACHINE_TOKEN=secret","errors":[{"status":409,"message":"secret"}]}`,
+				))
 			}))
 			defer server.Close()
 
 			client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-			if err != nil {
-				t.Fatalf("new rest client: %v", err)
-			}
+			require.NoError(t, err, "new rest client")
 			err = tt.call(client)
-			if err == nil {
-				t.Fatal("expected logical error envelope to fail")
-			}
-			if !strings.Contains(err.Error(), "status 409") {
-				t.Fatalf("error = %v, want sanitized provider status", err)
-			}
-			if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "OMNARA_MACHINE_TOKEN") {
-				t.Fatalf("provider error leaked response text: %v", err)
-			}
+			require.Error(t, err, "expected logical error envelope to fail")
+			require.ErrorContains(t, err, "status 409", "error = %v, want sanitized provider status", err)
+			require.NotContains(t, err.Error(), "secret", "provider error leaked response text: %v", err)
+			require.NotContains(t, err.Error(), "OMNARA_MACHINE_TOKEN", "provider error leaked response text: %v", err)
 		})
 	}
 }
@@ -562,23 +471,16 @@ func TestUnikraftRESTClientRejectsLogicalErrorEnvelope(t *testing.T) {
 func TestUnikraftAPIErrorDoesNotExposeProviderMessage(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write(
-			[]byte(
-				`{"status":"error","message":"bad env OMNARA_MACHINE_TOKEN=secret","errors":[{"status":400,"message":"secret"}]}`,
-			),
-		)
+		_, _ = w.Write([]byte(
+			`{"status":"error","message":"bad env OMNARA_MACHINE_TOKEN=secret","errors":[{"status":400,"message":"secret"}]}`,
+		))
 	}))
 	defer server.Close()
 
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatalf("new rest client: %v", err)
-	}
+	require.NoError(t, err, "new rest client")
 	err = client.DeleteInstanceByUUID(context.Background(), "uuid-1")
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "OMNARA_MACHINE_TOKEN") {
-		t.Fatalf("provider error leaked response text: %v", err)
-	}
+	require.Error(t, err, "expected error")
+	require.NotContains(t, err.Error(), "secret", "provider error leaked response text: %v", err)
+	require.NotContains(t, err.Error(), "OMNARA_MACHINE_TOKEN", "provider error leaked response text: %v", err)
 }

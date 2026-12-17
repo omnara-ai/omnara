@@ -14,19 +14,46 @@ import (
 )
 
 const activateExecutionConfig = `-- name: ActivateExecutionConfig :execrows
-UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp()
-FROM agent_configs c WHERE a.id=$1 AND a.project_id=$2
- AND c.project_id=a.project_id AND c.id=$3
+UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
+ omnara_assistant_definition_version=coalesce($1::integer,a.omnara_assistant_definition_version)
+FROM agent_configs c WHERE a.id=$2 AND a.project_id=$3
+ AND c.project_id=a.project_id AND c.id=$4
+ AND ($1::integer IS NULL
+  OR a.omnara_assistant_definition_version<=$1::integer)
 `
 
 type ActivateExecutionConfigParams struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-	ConfigID  uuid.UUID
+	AssistantDefinitionVersion *int32
+	AgentID                    uuid.UUID
+	ProjectID                  uuid.UUID
+	ConfigID                   uuid.UUID
 }
 
 func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg ActivateExecutionConfigParams) (int64, error) {
-	result, err := db.Exec(ctx, activateExecutionConfig, arg.AgentID, arg.ProjectID, arg.ConfigID)
+	result, err := db.Exec(ctx, activateExecutionConfig,
+		arg.AssistantDefinitionVersion,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.ConfigID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const cancelScheduledExecutionInput = `-- name: CancelScheduledExecutionInput :execrows
+UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
+WHERE agent_id=$1 AND id=$2 AND state='scheduled' AND input_kind='content'
+`
+
+type CancelScheduledExecutionInputParams struct {
+	AgentID uuid.UUID
+	ID      uuid.UUID
+}
+
+func (q *Queries) CancelScheduledExecutionInput(ctx context.Context, db DBTX, arg CancelScheduledExecutionInputParams) (int64, error) {
+	result, err := db.Exec(ctx, cancelScheduledExecutionInput, arg.AgentID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -79,6 +106,26 @@ type CountPendingExecutionContentParams struct {
 
 func (q *Queries) CountPendingExecutionContent(ctx context.Context, db DBTX, arg CountPendingExecutionContentParams) (int64, error) {
 	row := db.QueryRow(ctx, countPendingExecutionContent, arg.AgentID, arg.Capacity)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countScheduledExecutionContent = `-- name: CountScheduledExecutionContent :one
+SELECT count(*) FROM (
+    SELECT 1 FROM agent_inputs
+    WHERE agent_id=$1 AND state='scheduled'
+    ORDER BY scheduled_for,id LIMIT $2::bigint
+) scheduled
+`
+
+type CountScheduledExecutionContentParams struct {
+	AgentID  uuid.UUID
+	Capacity int64
+}
+
+func (q *Queries) CountScheduledExecutionContent(ctx context.Context, db DBTX, arg CountScheduledExecutionContentParams) (int64, error) {
+	row := db.QueryRow(ctx, countScheduledExecutionContent, arg.AgentID, arg.Capacity)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -309,39 +356,69 @@ func (q *Queries) RebalanceExecutionBacklog(ctx context.Context, db DBTX, arg Re
 
 const receiveExecutionInput = `-- name: ReceiveExecutionInput :one
 INSERT INTO agent_inputs(id,project_id,agent_id,state,input_rank,actor_id,input_kind,delivery_mode,
- integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata)
-SELECT $1,a.project_id,a.id,'received',CASE WHEN $2::text='content' THEN coalesce((
+ integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata,scheduled_for,
+ source_link_kind,source_tool_call_id,source_model_output_id,trace_parent)
+SELECT $1,a.project_id,a.id,
+ CASE WHEN $2::timestamptz IS NULL THEN 'received' ELSE 'scheduled' END,CASE WHEN $3::text='content' THEN coalesce((
  SELECT i.input_rank+1024 FROM agent_inputs i WHERE i.agent_id=a.id AND i.state='received'
- AND i.input_kind='content' AND i.delivery_mode=$3
+ AND i.input_kind='content' AND i.delivery_mode=$4
  ORDER BY i.input_rank DESC,i.queued_at DESC,i.id DESC LIMIT 1),1024) ELSE 1024 END,
- $4,$2,$3,$5,$6,
- $7,$8,statement_timestamp(),$9::jsonb
-FROM agents a WHERE a.id=$10 AND a.project_id=$11 AND a.state='active'
-RETURNING id,queued_at
+ $5,$3,$4,$6,$7,
+ $8,$9,statement_timestamp(),$10::jsonb,
+ $2::timestamptz,
+ $11,$12,$13,
+ $14
+FROM agents a WHERE a.id=$15 AND a.project_id=$16 AND a.state='active'
+RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, integration_target_id, coalesce(idempotency_scope, '') AS idempotency_scope, coalesce(input_idempotency_key, '') AS input_idempotency_key, queued_at, admitted_event_id, admitted_at, canceled_at, delivery_mode, coalesce(control_type, '') AS control_type, target_interaction_id, agent_config_id, resolved_at, metadata, scheduled_for
 `
 
 type ReceiveExecutionInputParams struct {
-	ID        uuid.UUID
-	Kind      string
-	Mode      string
-	ActorID   *uuid.UUID
-	TargetID  *uuid.UUID
-	ConfigID  *uuid.UUID
-	Scope     *string
-	Key       *string
-	Metadata  json.RawMessage
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
+	ID                  uuid.UUID
+	ScheduledFor        *time.Time
+	Kind                string
+	Mode                string
+	ActorID             *uuid.UUID
+	TargetID            *uuid.UUID
+	ConfigID            *uuid.UUID
+	Scope               *string
+	Key                 *string
+	Metadata            json.RawMessage
+	SourceLinkKind      *string
+	SourceToolCallID    *uuid.UUID
+	SourceModelOutputID *uuid.UUID
+	TraceParent         *string
+	AgentID             uuid.UUID
+	ProjectID           uuid.UUID
 }
 
 type ReceiveExecutionInputRow struct {
-	ID       uuid.UUID
-	QueuedAt time.Time
+	ID                  uuid.UUID
+	ProjectID           uuid.UUID
+	AgentID             uuid.UUID
+	State               string
+	InputRank           int64
+	ActorID             *uuid.UUID
+	InputKind           string
+	IntegrationTargetID *uuid.UUID
+	IdempotencyScope    string
+	InputIdempotencyKey string
+	QueuedAt            time.Time
+	AdmittedEventID     *uuid.UUID
+	AdmittedAt          *time.Time
+	CanceledAt          *time.Time
+	DeliveryMode        string
+	ControlType         string
+	TargetInteractionID *uuid.UUID
+	AgentConfigID       *uuid.UUID
+	ResolvedAt          *time.Time
+	Metadata            json.RawMessage
+	ScheduledFor        *time.Time
 }
 
 func (q *Queries) ReceiveExecutionInput(ctx context.Context, db DBTX, arg ReceiveExecutionInputParams) (ReceiveExecutionInputRow, error) {
 	row := db.QueryRow(ctx, receiveExecutionInput,
 		arg.ID,
+		arg.ScheduledFor,
 		arg.Kind,
 		arg.Mode,
 		arg.ActorID,
@@ -350,11 +427,64 @@ func (q *Queries) ReceiveExecutionInput(ctx context.Context, db DBTX, arg Receiv
 		arg.Scope,
 		arg.Key,
 		arg.Metadata,
+		arg.SourceLinkKind,
+		arg.SourceToolCallID,
+		arg.SourceModelOutputID,
+		arg.TraceParent,
 		arg.AgentID,
 		arg.ProjectID,
 	)
 	var i ReceiveExecutionInputRow
-	err := row.Scan(&i.ID, &i.QueuedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.State,
+		&i.InputRank,
+		&i.ActorID,
+		&i.InputKind,
+		&i.IntegrationTargetID,
+		&i.IdempotencyScope,
+		&i.InputIdempotencyKey,
+		&i.QueuedAt,
+		&i.AdmittedEventID,
+		&i.AdmittedAt,
+		&i.CanceledAt,
+		&i.DeliveryMode,
+		&i.ControlType,
+		&i.TargetInteractionID,
+		&i.AgentConfigID,
+		&i.ResolvedAt,
+		&i.Metadata,
+		&i.ScheduledFor,
+	)
+	return i, err
+}
+
+const releaseScheduledExecutionInput = `-- name: ReleaseScheduledExecutionInput :one
+UPDATE agent_inputs i SET state='received',input_rank=coalesce((
+ SELECT last.input_rank+1024 FROM agent_inputs last WHERE last.agent_id=i.agent_id AND last.state='received'
+ AND last.input_kind='content' AND last.delivery_mode=i.delivery_mode
+ ORDER BY last.input_rank DESC,last.queued_at DESC,last.id DESC LIMIT 1),1024)
+WHERE i.agent_id=$1 AND i.id=$2 AND i.state='scheduled' AND i.input_kind='content'
+ AND i.scheduled_for<=statement_timestamp()
+RETURNING i.delivery_mode,statement_timestamp()::timestamptz AS released_at
+`
+
+type ReleaseScheduledExecutionInputParams struct {
+	AgentID uuid.UUID
+	ID      uuid.UUID
+}
+
+type ReleaseScheduledExecutionInputRow struct {
+	DeliveryMode string
+	ReleasedAt   time.Time
+}
+
+func (q *Queries) ReleaseScheduledExecutionInput(ctx context.Context, db DBTX, arg ReleaseScheduledExecutionInputParams) (ReleaseScheduledExecutionInputRow, error) {
+	row := db.QueryRow(ctx, releaseScheduledExecutionInput, arg.AgentID, arg.ID)
+	var i ReleaseScheduledExecutionInputRow
+	err := row.Scan(&i.DeliveryMode, &i.ReleasedAt)
 	return i, err
 }
 

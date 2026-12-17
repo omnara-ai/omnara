@@ -1,11 +1,48 @@
 version: 2
 updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 100
+    ignore:
+      - dependency-name: "*node"
+        update-types:
+          - version-update:semver-major
+      - dependency-name: "*golang"
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 100
+    ignore:
+      - dependency-name: postgres
+        update-types:
+          - version-update:semver-major
+      - dependency-name: valkey/valkey
+        update-types:
+          - version-update:semver-major
+    cooldown:
+      default-days: 7
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
       day: monday
-      time: "09:00"
+      time: "05:00"
       timezone: America/Los_Angeles
     groups:
       actions-minor-and-patch:
@@ -28,8 +65,26 @@ updates:
     schedule:
       interval: weekly
       day: monday
-      time: "09:00"
+      time: "05:00"
       timezone: America/Los_Angeles
+    open-pull-requests-limit: 100
+    allow:
+      - dependency-type: direct
+      # Dependabot skips Go tool dependencies: dependabot/dependabot-core#12050.
+      - dependency-name: github.com/air-verse/air
+        dependency-type: indirect
+      - dependency-name: github.com/golangci/golangci-lint/v2
+        dependency-type: indirect
+      - dependency-name: github.com/oapi-codegen/oapi-codegen/v2
+        dependency-type: indirect
+      - dependency-name: github.com/oasdiff/oasdiff
+        dependency-type: indirect
+      - dependency-name: github.com/pressly/goose/v3
+        dependency-type: indirect
+      - dependency-name: github.com/sqlc-dev/sqlc
+        dependency-type: indirect
+      - dependency-name: golang.org/x/vuln
+        dependency-type: indirect
     groups:
       aws-sdk-minor-and-patch:
         applies-to: version-updates
@@ -47,16 +102,23 @@ updates:
           - patch
       shared-go-dependencies:
         group-by: dependency-name
+        exclude-patterns:
+          - github.com/aws/aws-sdk-go-v2*
+          - golang.org/x/*
     cooldown:
       default-days: 7
 
   - package-ecosystem: npm
-    directory: /frontend
+    directories:
+      - /frontend
+      - /examples/custom-tool-webhook
+      - /examples/in-app-guide
     schedule:
       interval: weekly
       day: monday
-      time: "09:00"
+      time: "05:00"
       timezone: America/Los_Angeles
+    open-pull-requests-limit: 100
     groups:
       # Dependency-type filters can drop transitive fixes: dependabot/dependabot-core#16250.
       npm-security-updates:
@@ -75,17 +137,5 @@ updates:
         update-types:
           - minor
           - patch
-    ignore:
-      # Dependabot leaves pnpm overrides unchanged: dependabot/dependabot-core#16529.
-      - dependency-name: react
-        update-types:
-          - version-update:semver-major
-          - version-update:semver-minor
-          - version-update:semver-patch
-      - dependency-name: react-dom
-        update-types:
-          - version-update:semver-major
-          - version-update:semver-minor
-          - version-update:semver-patch
     cooldown:
       default-days: 7

@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationredis"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSubscriptionContinuesAfterHandlerPanic(t *testing.T) {
@@ -21,36 +22,25 @@ func TestSubscriptionContinuesAfterHandlerPanic(t *testing.T) {
 	var calls atomic.Int32
 	first := make(chan struct{})
 	second := make(chan struct{})
-	sub, err := client.Subscribe(
-		ctx,
-		channel,
-		nil,
-		func(context.Context, string, []byte) {
-			switch calls.Add(1) {
-			case 1:
-				close(first)
-				panic("subscriber failure")
-			case 2:
-				close(second)
-			}
-		},
-	)
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	sub, err := client.Subscribe(ctx, channel, nil, func(context.Context, string, []byte) {
+		switch calls.Add(1) {
+		case 1:
+			close(first)
+			panic("subscriber failure")
+		case 2:
+			close(second)
+		}
+	})
+	require.NoError(t, err, "subscribe")
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 
-	if err := client.Publish(ctx, channel, []byte("first")); err != nil {
-		t.Fatalf("publish first message: %v", err)
-	}
+	require.NoError(t, client.Publish(ctx, channel, []byte("first")), "publish first message")
 	select {
 	case <-first:
 	case <-ctx.Done():
 		t.Fatalf("wait for first message: %v", ctx.Err())
 	}
-	if err := client.Publish(ctx, channel, []byte("second")); err != nil {
-		t.Fatalf("publish second message: %v", err)
-	}
+	require.NoError(t, client.Publish(ctx, channel, []byte("second")), "publish second message")
 	select {
 	case <-second:
 	case <-ctx.Done():
@@ -64,25 +54,13 @@ func TestSubscriptionUnsubscribeAfterContextCancelAndClientCloseIsIdempotent(t *
 
 	client := integrationredis.OpenClient(t)
 	subCtx, cancelSubCtx := context.WithCancel(parentCtx)
-	sub, err := client.Subscribe(
-		subCtx,
-		"omnara:test:subscription:"+uuid.NewString(),
-		nil,
-		func(context.Context, string, []byte) {},
-	)
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	sub, err := client.Subscribe(subCtx, "omnara:test:subscription:"+uuid.NewString(), nil,
+		func(context.Context, string, []byte) {})
+	require.NoError(t, err, "subscribe")
 
 	cancelSubCtx()
-	if err := client.Close(); err != nil {
-		t.Fatalf("close client: %v", err)
-	}
+	require.NoError(t, client.Close(), "close client")
 
-	if err := sub.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe after context cancel and client close: %v", err)
-	}
-	if err := sub.Unsubscribe(); err != nil {
-		t.Fatalf("second unsubscribe: %v", err)
-	}
+	require.NoError(t, sub.Unsubscribe(), "unsubscribe after context cancel and client close")
+	require.NoError(t, sub.Unsubscribe(), "second unsubscribe")
 }

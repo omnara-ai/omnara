@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sync"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,6 +28,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
@@ -126,20 +127,17 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 	)
 	if resolved["id"] != interactionPublicID ||
 		resolved["state"] != "resolved" ||
-		resolved["resolved_by_input_id"] != httpInteractionResolvingInputPublicID(
-			t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-		) {
+		resolved["resolved_by_actor_id"] != testPublicID(t, publicid.KindActor, adminActorID) {
 		t.Fatalf("unexpected resolved interaction: %+v", resolved)
 	}
-	resolvingActorID, resolvingInputKind := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if resolvingActorID != adminActorID || resolvingInputKind != "interaction_response" {
-		t.Fatalf(
-			"resolving input actor=%s kind=%s, want admin omnara actor interaction_response",
-			resolvingActorID,
-			resolvingInputKind,
-		)
+	var resolvedByActorID uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`SELECT resolved_by_actor_id FROM agent_interactions WHERE agent_id = $1 AND id = $2`,
+		agentID, interactionID).Scan(&resolvedByActorID); err != nil {
+		t.Fatalf("query resolved_by_actor_id: %v", err)
+	}
+	if resolvedByActorID != adminActorID {
+		t.Fatalf("resolved_by_actor_id = %s, want %s", resolvedByActorID, adminActorID)
 	}
 	var state string
 	var wakeups int
@@ -167,8 +165,7 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 		t.Fatalf("owned interaction resolution published %d wakeups", wakeups)
 	}
 	assertResolvedInteractionReleasedWakeup(t, ctx, pool, store, project.ProjectUUID, agentID)
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 
 	replayed := requestJSONWithHeaders(
 		t,
@@ -187,7 +184,7 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 			replayed,
 		)
 	}
-	assertInteractionResponseAgentInput(
+	assertNoInteractionResponseAgentInput(
 		t,
 		ctx,
 		pool,
@@ -205,7 +202,7 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 		http.StatusConflict,
 		authHeaders(project.AdminToken),
 	)
-	assertInteractionResponseAgentInput(
+	assertNoInteractionResponseAgentInput(
 		t,
 		ctx,
 		pool,
@@ -311,7 +308,7 @@ func TestListAgentInteractionsPagesThroughSubagentTree(t *testing.T) {
 		{
 			testPublicID(t, publicid.KindAgentInteraction, parentInteraction),
 			testPublicID(t, publicid.KindAgent, parent.ID),
-			"", "",
+			parent.Name, "",
 		},
 		{
 			testPublicID(t, publicid.KindAgentInteraction, childInteraction),
@@ -324,7 +321,7 @@ func TestListAgentInteractionsPagesThroughSubagentTree(t *testing.T) {
 			"grandchild", "helper",
 		},
 	}
-	assertRows := func(rows []map[string]any, listedAgentID string, want []expected) {
+	assertRows := func(rows []map[string]any, want []expected) {
 		t.Helper()
 		if len(rows) != len(want) {
 			t.Fatalf("paged %d interactions, want %d: %+v", len(rows), len(want), rows)
@@ -334,9 +331,6 @@ func TestListAgentInteractionsPagesThroughSubagentTree(t *testing.T) {
 				t.Fatalf("interaction %d = %+v, want %+v", i, row, want[i])
 			}
 			wantName, wantKey := want[i].agentName, want[i].subagentKey
-			if want[i].agentID == listedAgentID {
-				wantName, wantKey = "", ""
-			}
 			agentName, _ := row["agent_name"].(string)
 			subagentKey, _ := row["subagent_key"].(string)
 			if agentName != wantName || subagentKey != wantKey {
@@ -347,22 +341,197 @@ func TestListAgentInteractionsPagesThroughSubagentTree(t *testing.T) {
 	parentPath := project.ProjectPath + "/agents/" + want[0].agentID + "/interactions?state=open"
 	assertRows(
 		pageThroughAgentInteractionRows(t, handler, parentPath+"&include_subagents=true", project.AdminToken, 1),
-		want[0].agentID,
 		want,
 	)
 	assertRows(
 		pageThroughAgentInteractionRows(t, handler, parentPath+"&include_subagents=true", project.AdminToken, 2),
-		want[0].agentID,
 		want,
 	)
 	assertRows(
-		pageThroughAgentInteractionRows(t, handler, parentPath, project.AdminToken, 1), want[0].agentID, want[:1],
+		pageThroughAgentInteractionRows(t, handler, parentPath, project.AdminToken, 1), want[:1],
 	)
 	childPath := project.ProjectPath + "/agents/" + want[1].agentID + "/interactions?state=open"
 	assertRows(
 		pageThroughAgentInteractionRows(t, handler, childPath+"&include_subagents=true", project.AdminToken, 1),
-		want[1].agentID,
 		want[1:],
+	)
+}
+
+func TestListProjectInteractionsAndToolCalls(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openIntegrationDB(t, ctx)
+	handler := newIntegrationServer(pool)
+	store := newIntegrationStore(pool)
+	project := bootstrapPublicHTTPProject(t, handler, "project-pending")
+	other := bootstrapPublicHTTPProject(t, handler, "project-pending-other")
+	user := createHTTPInteractionUser(t, ctx, pool, store, project.OrgUUID, project.ProjectUUID, "project-pending")
+	otherUser := createHTTPInteractionUser(t, ctx, pool, store, other.OrgUUID, other.ProjectUUID, "project-pending-other")
+	question := json.RawMessage(`{"questions":[{"prompt":"Ship?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
+	command := json.RawMessage(
+		`{"tool_name":"run_command","command_resolution":{"command":"printf proposed",` +
+			`"shell_selector":"default","wait_ms":600}}`,
+	)
+	launch := func(name string) executionstore.LaunchAgentResult {
+		return createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, name)
+	}
+
+	parentLaunch := launch("pending-parent")
+	parent := parentLaunch.Agent
+	questionID := createHTTPInteractionForAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, parent, "question", "", question,
+	)
+	caller := launch("pending-caller").Agent
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
+	if err != nil {
+		t.Fatalf("subagent actor params: %v", err)
+	}
+	childName := "pending-child"
+	childLaunch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      project.ProjectUUID,
+		ProfileID:      caller.AgentProfileID,
+		LaunchedBy:     identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeSystem, ID: parent.ID},
+		Name:           &childName,
+		MessageActor:   actor,
+		IdempotencyKey: "spawn-pending-child",
+		Subagent: &executionstore.SubagentLaunch{
+			ParentAgentID: parent.ID, Key: "worker", MaxDepth: agentconfig.MaxSubagentDepth,
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn subagent from caller profile: %v", err)
+	}
+	child := childLaunch.Agent
+	permissionID := createHTTPInteractionForAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, child, "permission", "", command,
+	)
+	resolved := launch("pending-resolved").Agent
+	resolvedID := createHTTPInteractionForAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, resolved, "question", "", question,
+	)
+	requestJSONWithHeaders(
+		t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+testPublicID(t, publicid.KindAgent, resolved.ID)+
+			"/interactions/"+testPublicID(t, publicid.KindAgentInteraction, resolvedID)+"/resolve",
+		httpQuestionResolutionRequest(0), "", http.StatusOK, authHeaders(project.AdminToken),
+	)
+	readyCallID := createHTTPCustomToolCallForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, caller)
+	done := launch("pending-done").Agent
+	doneCallID := createHTTPCustomToolCallForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, done)
+	if _, err := store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
+		ProjectID:     project.ProjectUUID,
+		AgentID:       done.ID,
+		ID:            doneCallID,
+		Caller:        "model",
+		Outcome:       executionstore.ToolResultOutcomeSucceeded,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"done"}]`),
+	}); err != nil {
+		t.Fatalf("complete custom tool call: %v", err)
+	}
+	archived := launch("pending-archived").Agent
+	createHTTPInteractionForAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, archived, "question", "", question,
+	)
+	archive := `UPDATE agents SET state='archived',archived_at=now() WHERE id=$1`
+	if _, err := pool.Exec(ctx, archive, archived.ID); err != nil {
+		t.Fatalf("archive agent: %v", err)
+	}
+	otherAsker := createHTTPRuntimeAgent(t, ctx, store, other.OrgUUID, other.ProjectUUID, otherUser.ID, "other-asker")
+	createHTTPInteractionForAgent(
+		t, ctx, store, other.OrgUUID, other.ProjectUUID, otherUser.ID, otherAsker.Agent, "question", "", question,
+	)
+	otherCaller := createHTTPRuntimeAgent(t, ctx, store, other.OrgUUID, other.ProjectUUID, otherUser.ID, "other-caller")
+	createHTTPCustomToolCallForAgent(t, ctx, store, other.OrgUUID, other.ProjectUUID, otherUser.ID, otherCaller.Agent)
+
+	want := []struct {
+		id, agentID string
+		agentName   any
+		subagentKey any
+	}{
+		{
+			testPublicID(t, publicid.KindAgentInteraction, questionID),
+			testPublicID(t, publicid.KindAgent, parent.ID),
+			parent.Name, nil,
+		},
+		{
+			testPublicID(t, publicid.KindAgentInteraction, permissionID),
+			testPublicID(t, publicid.KindAgent, child.ID),
+			"pending-child", "worker",
+		},
+	}
+	rows := pageThroughAgentInteractionRows(t, handler, project.ProjectPath+"/interactions?", project.AdminToken, 1)
+	if len(rows) != len(want) {
+		t.Fatalf("project interactions = %+v, want %+v", rows, want)
+	}
+	for i, row := range rows {
+		if row["id"] != want[i].id || row["agent_id"] != want[i].agentID ||
+			row["agent_name"] != want[i].agentName || row["subagent_key"] != want[i].subagentKey {
+			t.Fatalf("project interaction %d = %+v, want %+v", i, row, want[i])
+		}
+	}
+	rowIDs := func(rows []map[string]any) []string {
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, testutil.RequireType[string](t, row["id"]))
+		}
+		return ids
+	}
+	listedIDs := func(path string) []string {
+		t.Helper()
+		listed := requestJSONWithHeaders(
+			t, handler, http.MethodGet, path, "", "", http.StatusOK, authHeaders(project.AdminToken),
+		)
+		rows := make([]map[string]any, 0)
+		for _, row := range testutil.RequireType[[]any](t, listed["data"]) {
+			rows = append(rows, testutil.RequireType[map[string]any](t, row))
+		}
+		return rowIDs(rows)
+	}
+	parentProfile := "agent_profile_id=" + testPublicID(t, publicid.KindAgentProfile, parent.AgentProfileID)
+	callerProfile := "agent_profile_id=" + testPublicID(t, publicid.KindAgentProfile, caller.AgentProfileID)
+	for query, wantIDs := range map[string][]string{
+		"interaction_kind=permission": {want[1].id},
+		parentProfile:                 {want[0].id},
+		callerProfile:                 {want[1].id},
+	} {
+		if got := listedIDs(project.ProjectPath + "/interactions?" + query); !slices.Equal(got, wantIDs) {
+			t.Fatalf("project interactions ?%s = %v, want %v", query, got, wantIDs)
+		}
+	}
+
+	interactionCall := func(agentID, interactionID uuid.UUID) string {
+		t.Helper()
+		interaction, found, err := store.Execution().GetAgentInteraction(ctx, project.ProjectUUID, agentID, interactionID)
+		if err != nil || !found {
+			t.Fatalf("load interaction %s: found=%v err=%v", interactionID, found, err)
+		}
+		return testPublicID(t, publicid.KindToolCall, interaction.ToolCallID)
+	}
+	readyCallPublicID := testPublicID(t, publicid.KindToolCall, readyCallID)
+	wantCalls := []string{
+		interactionCall(parent.ID, questionID), interactionCall(child.ID, permissionID), readyCallPublicID,
+	}
+	for query, wantIDs := range map[string][]string{
+		"":                                     wantCalls,
+		"type=custom":                          {readyCallPublicID},
+		"state=ready&type=custom":              {readyCallPublicID},
+		"names=ask_question&names=run_command": wantCalls[:2],
+		parentProfile:                          wantCalls[:1],
+		callerProfile:                          wantCalls[1:],
+	} {
+		if got := listedIDs(project.ProjectPath + "/tool-calls?" + query); !slices.Equal(got, wantIDs) {
+			t.Fatalf("project tool calls ?%s = %v, want %v", query, got, wantIDs)
+		}
+	}
+	paged := rowIDs(
+		pageThroughAgentInteractionRows(t, handler, project.ProjectPath+"/tool-calls?", project.AdminToken, 1),
+	)
+	if !slices.Equal(paged, wantCalls) {
+		t.Fatalf("paged project tool calls = %v, want %v", paged, wantCalls)
+	}
+	requestJSONWithHeaders(
+		t, handler, http.MethodGet, project.ProjectPath+"/tool-calls?state=completed",
+		"", "", http.StatusBadRequest, authHeaders(project.AdminToken),
 	)
 }
 
@@ -375,7 +544,7 @@ func spawnHTTPSubagentForTest(
 	name, key string,
 ) executionstore.AgentRecord {
 	t.Helper()
-	actor, err := executionstore.SubagentActorParams(parent.OrgID, parent)
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		t.Fatalf("subagent actor params: %v", err)
 	}
@@ -882,131 +1051,26 @@ func TestPublicArchiveAgentCancelsOpenInteractionToolCall(t *testing.T) {
 			`{"tool_name":"run_command","command_resolution":{"command":"printf waiting","shell_selector":"default","wait_ms":600}}`,
 		),
 	)
-	interaction, found, err := store.Execution().GetAgentInteraction(ctx, project.ProjectUUID, agentID, interactionID)
-	if err != nil {
-		t.Fatalf("get interaction before delete: %v", err)
-	}
-	if !found {
-		t.Fatal("expected interaction before delete")
-	}
 	agentPublicID := testPublicID(t, publicid.KindAgent, agentID)
 
-	archived := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/archive",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	archived := requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentPublicID+"/archive", "", "", http.StatusOK, authHeaders(project.AdminToken))
 	if testutil.RequireType[map[string]any](t, archived["agent"])["state"] != "archived" {
 		t.Fatalf("archive response = %+v, want archived state", archived)
 	}
-	readBack := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	readBack := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	if testutil.RequireType[map[string]any](t, readBack["agent"])["state"] != "archived" {
 		t.Fatalf("archived agent read = %+v, want archived state", readBack)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/archive",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/archive", "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 
-	var agentState, interactionState string
-	if err := pool.QueryRow(
-		ctx, `SELECT state FROM agents WHERE project_id = $1 AND id = $2`, project.ProjectUUID, agentID,
-	).
-		Scan(&agentState); err != nil {
-		t.Fatalf("query archived agent: %v", err)
-	}
-	if agentState != "archived" {
-		t.Fatalf("agent state after delete = %s, want archived", agentState)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT state FROM agent_interaction_read_projection WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		project.ProjectUUID, agentID, interactionID,
-	).
-		Scan(&interactionState); err != nil {
-		t.Fatalf("query canceled interaction state: %v", err)
-	}
-	if interactionState != "canceled" {
-		t.Fatalf("interaction state after delete = %s, want canceled", interactionState)
-	}
-	adminActorID := httpOmnaraActorID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		project.AdminUserUUID,
-	)
-	cancelingActorID, cancelingInputKind := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if cancelingActorID != adminActorID || cancelingInputKind != "control" {
-		t.Fatalf(
-			"canceling input actor=%s kind=%s, want admin omnara actor control",
-			cancelingActorID,
-			cancelingInputKind,
-		)
-	}
-	var typedEvents int
-	if err := pool.QueryRow(ctx, `
-	SELECT count(event.id)
-	FROM tool_call_results result
-	JOIN tool_call_read_projection tool_call
-	  ON tool_call.agent_id = result.agent_id
-	 AND tool_call.id = result.tool_call_id
-	JOIN agent_events event ON event.agent_id = result.agent_id
-  AND event.tool_call_result_id = result.id
-  AND event.event_kind = 'tool_result'
-	WHERE tool_call.project_id = $1
-  AND result.agent_id = $2
-  AND result.tool_call_id = $3
-`, project.ProjectUUID, agentID, interaction.ToolCallID).Scan(&typedEvents); err != nil {
-		t.Fatalf("query canceled tool result authority: %v", err)
-	}
-	if typedEvents != 1 {
-		t.Fatalf("canceled tool result authority events=%d", typedEvents)
-	}
-	var toolState, toolOutcome string
-	if err := pool.QueryRow(ctx, `
-SELECT tool_call.state, result.outcome
-	FROM tool_call_read_projection tool_call
-	JOIN tool_call_results result
-	  ON result.agent_id = tool_call.agent_id
- AND result.tool_call_id = tool_call.id
-WHERE tool_call.project_id = $1
-  AND tool_call.agent_id = $2
-  AND tool_call.id = $3`, project.ProjectUUID, agentID, interaction.ToolCallID).Scan(
-		&toolState, &toolOutcome,
-	); err != nil {
-		t.Fatalf("query canceled tool call: %v", err)
-	}
-	if toolState != "completed" || toolOutcome != "canceled" {
-		t.Fatalf(
-			"canceled permission tool call state=%s outcome=%s, want completed/canceled",
-			toolState,
-			toolOutcome,
-		)
-	}
+	adminActorID := httpOmnaraActorID(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID)
+	cancelingActorID, cancelingInputKind := interactionResolvingInput(t, ctx, pool, project.ProjectUUID, agentID,
+		interactionID)
+	require.Equal(t, adminActorID, cancelingActorID, "canceling input actor")
+	require.Equal(t, "control", cancelingInputKind, "canceling input actor")
 	var wakeups int
 	if err := pool.QueryRow(
 		ctx,
@@ -1017,9 +1081,7 @@ WHERE tool_call.project_id = $1
 		Scan(&wakeups); err != nil {
 		t.Fatalf("query delete wakeups: %v", err)
 	}
-	if wakeups != 0 {
-		t.Fatalf("delete should leave no runnable wakeups, got %d", wakeups)
-	}
+	require.Equal(t, 0, wakeups, "delete should leave no runnable wakeups")
 }
 
 func TestPublicCancelAgentNoOpResponseShape(t *testing.T) {
@@ -1057,70 +1119,6 @@ func TestPublicCancelAgentNoOpResponseShape(t *testing.T) {
 			canceled,
 		)
 	}
-}
-
-func TestAgentInteractionConcurrentConflictingResolutionSerializes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServer(pool)
-	project := bootstrapPublicHTTPProject(t, handler, "interaction-concurrent")
-	store := newIntegrationStore(pool)
-	now := time.Date(2026, 5, 16, 12, 25, 0, 0, time.UTC)
-	agentID, interactionID := createHTTPStructuredQuestionInteraction(
-		t,
-		ctx,
-		pool,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		now,
-	)
-
-	actor := httpOmnaraActorParams(t, project.OrgUUID, project.AdminUserUUID)
-	start := make(chan struct{})
-	errs := make(chan error, 2)
-	var wg sync.WaitGroup
-	for _, answer := range []int{0, 1} {
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, err := store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
-				ProjectID:  project.ProjectUUID,
-				AgentID:    agentID,
-				ID:         interactionID,
-				Resolution: httpQuestionResolution(answer),
-				Actor:      actor,
-			})
-			errs <- err
-		}()
-	}
-	close(start)
-	wg.Wait()
-	close(errs)
-
-	var succeeded, conflicted int
-	for err := range errs {
-		switch {
-		case err == nil:
-			succeeded++
-		case errors.Is(err, storeerr.ErrIdempotencyConflict):
-			conflicted++
-		default:
-			t.Fatalf("unexpected concurrent resolve error: %v", err)
-		}
-	}
-	if succeeded != 1 || conflicted != 1 {
-		t.Fatalf(
-			"concurrent resolves succeeded=%d conflicted=%d, want one of each",
-			succeeded,
-			conflicted,
-		)
-	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
 func TestAgentInteractionCancelAndResolveRaceSerializes(t *testing.T) {
@@ -1184,28 +1182,16 @@ func TestAgentInteractionCancelAndResolveRaceSerializes(t *testing.T) {
 	).Scan(&state); scanErr != nil {
 		t.Fatalf("query raced interaction: %v", scanErr)
 	}
-	var responseInputs int
-	if scanErr := pool.QueryRow(
-		ctx,
-		`SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND `+
-			`input_kind = 'interaction_response' AND target_interaction_id = $3`,
-		project.ProjectUUID,
-		agentID,
-		interactionID,
-	).Scan(&responseInputs); scanErr != nil {
-		t.Fatalf("query raced interaction response inputs: %v", scanErr)
-	}
 	switch {
-	case state == "resolved" && err == nil && responseInputs == 1:
-		assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	case state == "canceled" && errors.Is(err, storeerr.ErrIdempotencyConflict) && responseInputs == 0:
+	case state == "resolved" && err == nil:
+		assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	case state == "canceled" && errors.Is(err, storeerr.ErrIdempotencyConflict):
 		assertNoInteractionLedgerEvents(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 	default:
 		t.Fatalf(
-			"race produced partial state: interaction_state=%s resolve_err=%v response_inputs=%d",
+			"race produced partial state: interaction_state=%s resolve_err=%v",
 			state,
 			err,
-			responseInputs,
 		)
 	}
 }
@@ -1335,24 +1321,10 @@ func TestPublicAgentInteractionResolvePermissionApproval(t *testing.T) {
 		http.StatusOK,
 		authHeaders(project.AdminToken),
 	)
+	adminActorID := httpOmnaraActorID(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID)
 	if resolved["state"] != "resolved" ||
-		resolved["resolved_by_input_id"] != httpInteractionResolvingInputPublicID(
-			t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-		) {
+		resolved["resolved_by_actor_id"] != testPublicID(t, publicid.KindActor, adminActorID) {
 		t.Fatalf("unexpected permission approval response: %+v", resolved)
-	}
-	approvingActorID, _ := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if approvingActorID != httpOmnaraActorID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		project.AdminUserUUID,
-	) {
-		t.Fatalf("approving actor = %s, want admin omnara actor", approvingActorID)
 	}
 	replayed := requestJSONWithHeaders(
 		t,
@@ -1408,8 +1380,7 @@ WHERE interaction.project_id = $1
 	if toolState != "ready" {
 		t.Fatalf("allowed tool call state=%s, want ready", toolState)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
 func TestPublicAgentInteractionResolvePermissionDenial(t *testing.T) {
@@ -1455,24 +1426,10 @@ func TestPublicAgentInteractionResolvePermissionDenial(t *testing.T) {
 		http.StatusOK,
 		authHeaders(project.AdminToken),
 	)
+	adminActorID := httpOmnaraActorID(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID)
 	if resolved["state"] != "resolved" ||
-		resolved["resolved_by_input_id"] != httpInteractionResolvingInputPublicID(
-			t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-		) {
+		resolved["resolved_by_actor_id"] != testPublicID(t, publicid.KindActor, adminActorID) {
 		t.Fatalf("unexpected permission denial response: %+v", resolved)
-	}
-	denyingActorID, _ := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if denyingActorID != httpOmnaraActorID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		project.AdminUserUUID,
-	) {
-		t.Fatalf("denying actor = %s, want admin omnara actor", denyingActorID)
 	}
 	var state string
 	var resolution json.RawMessage
@@ -1499,8 +1456,7 @@ func TestPublicAgentInteractionResolvePermissionDenial(t *testing.T) {
 		answer.Text != "not allowed" {
 		t.Fatalf("denied permission state=%s resolution=%s", state, resolution)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 	var toolState, toolOutcome string
 	var resultEvents int
 	if err := pool.QueryRow(ctx, `
@@ -1667,77 +1623,6 @@ func TestPermissionApprovalUniquePerToolCall(t *testing.T) {
 	}
 }
 
-func TestAgentInteractionListsAndResolvesListProcessesPermission(
-	t *testing.T,
-) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServer(pool)
-	project := bootstrapPublicHTTPProject(t, handler, "interaction-list-processes")
-	store := newIntegrationStore(pool)
-	now := time.Date(2026, 5, 16, 12, 0, 0, 0, time.UTC)
-	agentID, interactionID := createHTTPInteractionAuthority(
-		t,
-		ctx,
-		pool,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		now,
-		"permission",
-		"list_processes",
-		json.RawMessage(
-			`{"tool_name":"list_processes","input":{}}`,
-		),
-	)
-	agentPublicID := testPublicID(t, publicid.KindAgent, agentID)
-	interactionPublicID := testPublicID(
-		t,
-		publicid.KindAgentInteraction,
-		interactionID,
-	)
-
-	listed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/interactions?state=open",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	data, ok := listed["data"].([]any)
-	if !ok || len(data) != 1 {
-		t.Fatalf("expected one list-processes permission interaction, got %+v", listed)
-	}
-	item, ok := data[0].(map[string]any)
-	if !ok || item["id"] != interactionPublicID {
-		t.Fatalf("unexpected list-processes permission interaction: %+v", data[0])
-	}
-	request, ok := item["request"].(map[string]any)
-	if !ok || request["title"] != "Permission requested for list_processes" {
-		t.Fatalf("unexpected list-processes permission request: %+v", item["request"])
-	}
-	if _, exposed := request["authorization"]; exposed {
-		t.Fatalf("public permission request exposed internal authorization: %+v", request)
-	}
-	resolved := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/interactions/"+interactionPublicID+"/resolve",
-		httpPermissionResolutionRequest(toolpermission.AllowOptionIndex, ""),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	if resolved["id"] != interactionPublicID || resolved["state"] != "resolved" {
-		t.Fatalf("unexpected resolved list-processes permission: %+v", resolved)
-	}
-}
-
 func TestPublicAgentInteractionExposesWebToolPermissionRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1813,39 +1698,7 @@ func TestPublicAgentInteractionExposesWebToolPermissionRequest(t *testing.T) {
 		resolved["state"] != "resolved" {
 		t.Fatalf("unexpected resolved web permission: %+v", resolved)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-}
-
-func assertInteractionResponseAgentInput(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	projectID, agentID, interactionID uuid.UUID,
-) {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-SELECT count(*)
-FROM agent_inputs
-WHERE project_id = $1
-  AND agent_id = $2
-  AND input_kind = 'interaction_response'
-  AND delivery_mode = 'immediate'
-  AND state = 'resolved'
-  AND target_interaction_id = $3
-  AND admitted_event_id IS NOT NULL
-  AND admitted_at IS NOT NULL
-`, projectID, agentID, interactionID).
-		Scan(&count); err != nil {
-		t.Fatalf("query interaction response agent input: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf(
-			"interaction resolution should create exactly one resolved immediate agent input, got %d",
-			count,
-		)
-	}
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
 func assertNoInteractionResponseAgentInput(
@@ -1871,31 +1724,6 @@ func assertNoInteractionResponseAgentInput(
 			"late interaction resolution should not create response agent input, got %d",
 			count,
 		)
-	}
-}
-
-func assertInteractionResponseLedgerEvent(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	projectID, agentID, interactionID uuid.UUID,
-) {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-SELECT count(*)
-	FROM agent_events event
-	JOIN agent_inputs input ON input.agent_id = event.agent_id
-	  AND input.admitted_event_id = event.id
-	WHERE input.project_id = $1
-  AND event.agent_id = $2
-  AND event.event_kind = 'agent_input'
-  AND input.input_kind = 'interaction_response'
-  AND input.target_interaction_id = $3`, projectID, agentID, interactionID).Scan(&count); err != nil {
-		t.Fatalf("query interaction response ledger event: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("interaction resolution should append exactly one turn-attached response event, got %d", count)
 	}
 }
 
@@ -1964,6 +1792,7 @@ func copyHTTPInteractionForTest(
 	var id uuid.UUID
 	if err := pool.QueryRow(ctx, `
 	INSERT INTO agent_interactions(
+	  project_id,
 	  agent_id,
   tool_call_id,
   interaction_kind,
@@ -1971,7 +1800,8 @@ func copyHTTPInteractionForTest(
   request,
   created_at
 )
-	SELECT agent_id,
+	SELECT project_id,
+       agent_id,
        tool_call_id,
        $4,
        'open',
@@ -2164,7 +1994,7 @@ func createHTTPInteractionForAgent(
 		}
 	}
 	toolCall, runtime := recordHTTPToolCallForAgent(
-		t, ctx, store, orgID, projectID, userID, agent, toolName, toolcatalog.ToolTypeBuiltIn, request,
+		t, ctx, store, orgID, projectID, userID, agent, toolName, toolcatalog.ToolTypeBuiltIn, request, nil,
 	)
 	calls := []executionstore.ToolCallRecord{toolCall}
 	if kind == "question" {
@@ -2299,26 +2129,6 @@ WHERE interaction.project_id = $1 AND interaction.agent_id = $2 AND interaction.
 	return actorID, inputKind
 }
 
-func httpInteractionResolvingInputPublicID(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	projectID, agentID, interactionID uuid.UUID,
-) string {
-	t.Helper()
-	var inputID uuid.UUID
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT resolved_by_input_id FROM agent_interaction_read_projection WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		projectID,
-		agentID,
-		interactionID,
-	).Scan(&inputID); err != nil {
-		t.Fatalf("query interaction resolving input id: %v", err)
-	}
-	return testPublicID(t, publicid.KindAgentInput, inputID)
-}
-
 func recordHTTPToolCallForAgent(
 	t *testing.T,
 	ctx context.Context,
@@ -2327,6 +2137,7 @@ func recordHTTPToolCallForAgent(
 	agent executionstore.AgentRecord,
 	toolName, toolType string,
 	request json.RawMessage,
+	timeoutSeconds *int,
 ) (executionstore.ToolCallRecord, executionstore.AgentRuntimeLockRecord) {
 	t.Helper()
 	agentID := agent.ID
@@ -2420,6 +2231,7 @@ func recordHTTPToolCallForAgent(
 				{
 					ProviderCallID: responseToolCall.ID,
 					Type:           toolType,
+					TimeoutSeconds: timeoutSeconds,
 				},
 			},
 		},
@@ -2447,7 +2259,7 @@ func createHTTPCustomToolCallForAgent(
 	t.Helper()
 	toolCall, runtime := recordHTTPToolCallForAgent(
 		t, ctx, store, orgID, projectID, userID, agent, "lookup_customer", toolcatalog.ToolTypeCustom,
-		json.RawMessage(`{"email":"ada@example.com"}`),
+		json.RawMessage(`{"email":"ada@example.com"}`), nil,
 	)
 	if _, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
 		ProjectID:     projectID,

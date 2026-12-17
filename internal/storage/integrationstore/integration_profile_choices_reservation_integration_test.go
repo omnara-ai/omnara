@@ -174,10 +174,8 @@ func TestIntegrationProfileChoiceFailedUnplannedAllowsNewRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created, "failed unplanned receipt must not trap users behind a stale menu")
 	require.NotEqual(t, choice.ID, fresh.ID)
-	require.NoError(
-		t,
-		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, fresh.ID, "C123", "new-menu"),
-	)
+	require.NoError(t,
+		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, fresh.ID, "C123", "new-menu"))
 	fresh = f.readChoice(t, fresh.ID)
 	_, err = f.store.ChooseIntegrationProfile(f.ctx, f.chooseInput(t, fresh, "review"))
 	require.NoError(t, err)
@@ -191,12 +189,8 @@ func TestIntegrationProfileChoiceFailedUnplannedAllowsNewRequest(t *testing.T) {
 			return work.FreezePlan(f.ctx, f.launchClaimPlan(t, f.integration.ID, "support"))
 		})
 	require.ErrorIs(t, err, integrationstore.ErrIntegrationInboxLeaseLost)
-	retained, found, err := f.store.GetIntegrationProfileChoiceBySource(
-		f.ctx,
-		f.project,
-		f.integration.ID,
-		choice.SourceKey,
-	)
+	retained, found, err := f.store.GetIntegrationProfileChoiceBySource(f.ctx, f.project, f.integration.ID,
+		choice.SourceKey)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, f.input.Options[0].Key, retained.SelectedKey)
@@ -236,23 +230,17 @@ func TestIntegrationProfileChoiceRechecksSettledLaunchOwnerAfterRoutingSnapshot(
 			execution := executionstore.New(f.pool, executionstore.Config{})
 			profile, err := execution.GetAgentProfile(f.ctx, f.project, f.input.Options[0].ProfileID)
 			require.NoError(t, err)
-			launch, err := execution.LaunchAgent(f.ctx,
-				executionstore.LaunchAgentInput{
-					ProjectID: f.project, AgentConfigID: profile.CurrentConfig.ID,
-					LaunchedBy: identitystore.NewUserPrincipal(f.user),
-				})
+			launch, err := execution.LaunchAgent(f.ctx, executionstore.LaunchAgentInput{
+				ProjectID: f.project, AgentConfigID: profile.CurrentConfig.ID,
+				LaunchedBy: identitystore.NewUserPrincipal(f.user),
+			})
 			require.NoError(t, err)
 			tx, err := f.pool.Begin(f.ctx)
 			require.NoError(t, err)
 			defer func() { _ = tx.Rollback(f.ctx) }()
 			require.NoError(t, lifecyclelock.EnterActiveProject(f.ctx, tx, f.org, f.project))
-			require.NoError(
-				t,
-				dbsqlc.New(tx).LockIntegrationLifecycleShared(
-					f.ctx,
-					dbsqlc.LockIntegrationLifecycleSharedParams{IntegrationID: f.integrationID},
-				),
-			)
+			require.NoError(t, dbsqlc.New(tx).LockIntegrationLifecycleShared(f.ctx,
+				dbsqlc.LockIntegrationLifecycleSharedParams{IntegrationID: f.integrationID}))
 			require.NoError(t, integrationstore.LockConversationTx(f.ctx, tx, f.project, f.integrationID, f.input.Address))
 			require.NoError(t, lifecyclelock.Agents(f.ctx, tx,
 				[]lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: launch.Agent.ID}}))
@@ -418,16 +406,10 @@ func TestIntegrationProfileChoiceExplicitExpiryPreservesAcceptedWork(t *testing.
 	t.Parallel()
 	f := newProfileChoiceFixture(t)
 	choice := f.menu(t)
-	require.ErrorIs(
-		t,
-		f.store.ExpireIntegrationProfileChoice(f.ctx, uuid.New(), f.integrationID, choice.ID),
-		storeerr.ErrNotFound,
-	)
-	require.ErrorIs(
-		t,
-		f.store.ExpireIntegrationProfileChoice(f.ctx, f.project, uuid.New(), choice.ID),
-		storeerr.ErrNotFound,
-	)
+	require.ErrorIs(t, f.store.ExpireIntegrationProfileChoice(f.ctx, uuid.New(), f.integrationID, choice.ID),
+		storeerr.ErrNotFound)
+	require.ErrorIs(t, f.store.ExpireIntegrationProfileChoice(f.ctx, f.project, uuid.New(), choice.ID),
+		storeerr.ErrNotFound)
 	require.NoError(t, f.store.ExpireIntegrationProfileChoice(f.ctx, f.project, f.integrationID, choice.ID))
 	expired := f.readChoice(t, choice.ID)
 	require.True(t, expired.ExpiresAt.Before(choice.ExpiresAt))

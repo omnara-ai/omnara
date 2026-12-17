@@ -55,6 +55,31 @@ func (q *Queries) CountIntegrationConversationSubscriptions(ctx context.Context,
 	return column_1, err
 }
 
+const deleteAgentIntegrationSubscription = `-- name: DeleteAgentIntegrationSubscription :exec
+DELETE FROM integration_subscriptions
+WHERE project_id = $1 AND agent_id = $2 AND integration_id = $3
+  AND scope_kind = $4 AND scope_ref = $5
+`
+
+type DeleteAgentIntegrationSubscriptionParams struct {
+	ProjectID     uuid.UUID
+	AgentID       uuid.UUID
+	IntegrationID uuid.UUID
+	ScopeKind     string
+	ScopeRef      string
+}
+
+func (q *Queries) DeleteAgentIntegrationSubscription(ctx context.Context, arg DeleteAgentIntegrationSubscriptionParams) error {
+	_, err := q.db.Exec(ctx, deleteAgentIntegrationSubscription,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.IntegrationID,
+		arg.ScopeKind,
+		arg.ScopeRef,
+	)
+	return err
+}
+
 const deleteAgentIntegrationSubscriptions = `-- name: DeleteAgentIntegrationSubscriptions :exec
 DELETE FROM integration_subscriptions WHERE project_id = $1 AND agent_id = $2
 `
@@ -135,6 +160,56 @@ func (q *Queries) GetIntegrationSubscription(ctx context.Context, arg GetIntegra
 		&i.ScopeKind,
 		&i.ScopeRef,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getIntegrationSubscriptionDisplay = `-- name: GetIntegrationSubscriptionDisplay :one
+SELECT subscription.id, subscription.project_id, subscription.agent_id, subscription.integration_id,
+       subscription.scope_kind, subscription.scope_ref,
+       subscription.created_at, agent.name AS agent_name,
+       COALESCE(target.display_name, '') AS conversation_name
+FROM integration_subscriptions subscription
+JOIN agents agent ON agent.project_id = subscription.project_id AND agent.id = subscription.agent_id
+LEFT JOIN integration_targets target ON target.project_id = subscription.project_id
+  AND target.integration_id = subscription.integration_id AND target.agent_id = subscription.agent_id
+  AND target.scope_kind = subscription.scope_kind AND target.scope_ref = subscription.scope_ref
+  AND target.deleted_at IS NULL
+WHERE subscription.project_id = $1 AND subscription.integration_id = $2
+  AND subscription.id = $3
+`
+
+type GetIntegrationSubscriptionDisplayParams struct {
+	ProjectID     uuid.UUID
+	IntegrationID uuid.UUID
+	ID            uuid.UUID
+}
+
+type GetIntegrationSubscriptionDisplayRow struct {
+	ID               uuid.UUID
+	ProjectID        uuid.UUID
+	AgentID          uuid.UUID
+	IntegrationID    uuid.UUID
+	ScopeKind        string
+	ScopeRef         string
+	CreatedAt        time.Time
+	AgentName        string
+	ConversationName string
+}
+
+func (q *Queries) GetIntegrationSubscriptionDisplay(ctx context.Context, arg GetIntegrationSubscriptionDisplayParams) (GetIntegrationSubscriptionDisplayRow, error) {
+	row := q.db.QueryRow(ctx, getIntegrationSubscriptionDisplay, arg.ProjectID, arg.IntegrationID, arg.ID)
+	var i GetIntegrationSubscriptionDisplayRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.IntegrationID,
+		&i.ScopeKind,
+		&i.ScopeRef,
+		&i.CreatedAt,
+		&i.AgentName,
+		&i.ConversationName,
 	)
 	return i, err
 }
@@ -243,6 +318,55 @@ func (q *Queries) InsertIntegrationSubscription(ctx context.Context, arg InsertI
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const listAgentIntegrationSubscriptions = `-- name: ListAgentIntegrationSubscriptions :many
+SELECT subscription.scope_kind, subscription.scope_ref
+FROM integration_subscriptions subscription
+WHERE subscription.project_id = $1 AND subscription.agent_id = $2
+  AND subscription.integration_id = $3
+  AND ($4::uuid IS NULL OR subscription.created_at <= (
+      SELECT tool_call.created_at FROM tool_calls tool_call
+      WHERE tool_call.project_id = subscription.project_id AND tool_call.agent_id = subscription.agent_id
+        AND tool_call.id = $4))
+ORDER BY subscription.created_at, subscription.id
+`
+
+type ListAgentIntegrationSubscriptionsParams struct {
+	ProjectID     uuid.UUID
+	AgentID       uuid.UUID
+	IntegrationID uuid.UUID
+	ToolCallID    *uuid.UUID
+}
+
+type ListAgentIntegrationSubscriptionsRow struct {
+	ScopeKind string
+	ScopeRef  string
+}
+
+func (q *Queries) ListAgentIntegrationSubscriptions(ctx context.Context, arg ListAgentIntegrationSubscriptionsParams) ([]ListAgentIntegrationSubscriptionsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentIntegrationSubscriptions,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.IntegrationID,
+		arg.ToolCallID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentIntegrationSubscriptionsRow{}
+	for rows.Next() {
+		var i ListAgentIntegrationSubscriptionsRow
+		if err := rows.Scan(&i.ScopeKind, &i.ScopeRef); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listIntegrationSubscriptions = `-- name: ListIntegrationSubscriptions :many

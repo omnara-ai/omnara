@@ -32,7 +32,6 @@ type ProvisionOrganizationInput struct {
 
 type GetOrgCreationReplayInput struct {
 	UserID         uuid.UUID
-	Name           string
 	IdempotencyKey string
 }
 
@@ -41,6 +40,7 @@ type CreateProjectForPrincipalInput struct {
 	Creator        PrincipalRecord
 	Name           string
 	IdempotencyKey string
+	Budgets        []BudgetAttachment
 }
 
 type ProjectRecord struct {
@@ -349,9 +349,10 @@ type DenyDeviceAuthFlowInput struct {
 }
 
 type CreateOrgInvitationInput struct {
-	OrgID uuid.UUID
-	Email string
-	Role  string
+	OrgID          uuid.UUID
+	Email          string
+	Role           string
+	ActorPrincipal PrincipalRecord
 }
 
 type OrgInvitationRecord struct {
@@ -425,14 +426,16 @@ type ProjectMembershipRecord struct {
 }
 
 type UpdateOrgMemberRoleInput struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
-	Role   string
+	OrgID          uuid.UUID
+	UserID         uuid.UUID
+	Role           string
+	ActorPrincipal PrincipalRecord
 }
 
 type RemoveOrgMemberInput struct {
-	OrgID  uuid.UUID
-	UserID uuid.UUID
+	OrgID          uuid.UUID
+	UserID         uuid.UUID
+	ActorPrincipal PrincipalRecord
 }
 
 type RemoveProjectMembershipInput struct {

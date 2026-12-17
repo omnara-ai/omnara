@@ -4,14 +4,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
+	"github.com/omnara-ai/omnara/internal/jsonschema"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
@@ -20,6 +24,8 @@ const (
 	defaultPoolMaxMachines        = 1
 	defaultPoolInitialNumMachines = 1
 )
+
+const MaxCustomToolTimeoutSeconds = 86400
 
 type MemoryStoreCompiled struct {
 	ID     uuid.UUID         `json:"id"`
@@ -36,21 +42,16 @@ type Compiled struct {
 	InteractionHandlers map[string]IntegrationCapabilityCompiled `json:"interaction_handlers,omitempty"`
 	GitCredentials      *GitCredentialsCompiled                  `json:"git_credentials,omitempty"`
 	Skills              []SkillCompiled                          `json:"skills,omitempty"`
+	Agents              *AgentAccess[uuid.UUID]                  `json:"agents,omitempty"`
 	Subagents           map[string]SubagentCompiled              `json:"subagents,omitempty"`
 	MaxSubagents        *int                                     `json:"max_subagents,omitempty"`
 	MaxDepth            *int                                     `json:"max_depth,omitempty"`
-	EventWebhook        *EventWebhookCompiled                    `json:"event_webhook,omitempty"`
 	MemoryStores        []MemoryStoreCompiled                    `json:"memory_stores,omitempty"`
+	CodeMode            *CodeModeCompiled                        `json:"code_mode,omitempty"`
 }
 
 type SkillCompiled struct {
 	ID uuid.UUID `json:"id"`
-}
-
-type EventWebhookCompiled struct {
-	Events          []string  `json:"events"`
-	SigningSecretID uuid.UUID `json:"signing_secret_id,omitzero"`
-	URL             string    `json:"url"`
 }
 
 // SkillResolution is what a ResolveSkillID callback returns at compile time.
@@ -117,13 +118,15 @@ type MachineSourceCompiled struct {
 }
 
 type ToolCompiled struct {
-	IntegrationID uuid.UUID                `json:"integration_id,omitzero"`
-	Enabled       bool                     `json:"enabled"`
-	Type          string                   `json:"type,omitempty"`
-	Permission    toolpermission.Selection `json:"permission"`
-	Deferred      bool                     `json:"deferred,omitempty"`
-	Description   string                   `json:"description,omitempty"`
-	InputSchema   json.RawMessage          `json:"input_schema,omitempty"`
+	IntegrationID  uuid.UUID                `json:"integration_id,omitzero"`
+	Enabled        bool                     `json:"enabled"`
+	Type           string                   `json:"type,omitempty"`
+	Permission     toolpermission.Selection `json:"permission"`
+	Deferred       bool                     `json:"deferred,omitempty"`
+	CodeMode       *bool                    `json:"code_mode,omitempty"`
+	Description    string                   `json:"description,omitempty"`
+	InputSchema    json.RawMessage          `json:"input_schema,omitempty"`
+	TimeoutSeconds *int                     `json:"timeout_seconds,omitempty"`
 }
 
 type MCPServerCompiled struct {
@@ -132,6 +135,7 @@ type MCPServerCompiled struct {
 	DefaultEnabled bool                       `json:"default_enabled"`
 	Permission     toolpermission.Selection   `json:"permission"`
 	Deferred       bool                       `json:"deferred,omitempty"`
+	CodeMode       *bool                      `json:"code_mode,omitempty"`
 	Tools          map[string]MCPToolCompiled `json:"tools,omitempty"`
 }
 
@@ -146,6 +150,7 @@ type MCPToolCompiled struct {
 	Enabled    *bool                     `json:"enabled,omitempty"`
 	Permission *toolpermission.Selection `json:"permission,omitempty"`
 	Deferred   *bool                     `json:"deferred,omitempty"`
+	CodeMode   *bool                     `json:"code_mode,omitempty"`
 }
 
 // Result is the complete compiler output for one agent config source. It is
@@ -163,13 +168,17 @@ type CompileOptions struct {
 	ResolveIntegrationName    func(name string) (IntegrationResolution, error)
 	ResolveMemoryStoreName    func(string) (uuid.UUID, error)
 	AllowInsecureLocalMCPHTTP bool
+	EndpointAllowlist         *ssrf.Allowlist
 	ResolveModelSelection     func(providerConfig string, configuredModelName string) (ResolvedModelSelection, error)
 	ValidateSecretID          func(secretID uuid.UUID, expectedKind secrets.Kind) error
 	ResolveMachineName        func(machineName string) (uuid.UUID, error)
 	ResolveMachinePoolName    func(machinePoolName string) (uuid.UUID, error)
 	ResolveSkillID            func(skillID string) (SkillResolution, error)
 	ResolveAgentProfileName   func(profileName string) (uuid.UUID, error)
+	ValidateAgentAccess       func(AgentAccess[uuid.UUID]) error
 }
+
+var ErrModelDoesNotSupportTools = errors.New("does not support tools")
 
 type ResolvedModelSelection struct {
 	ConfiguredModelID uuid.UUID
@@ -208,21 +217,15 @@ func EncodeCompiled(compiled Compiled) (EncodedCompiled, error) {
 	if err != nil {
 		return EncodedCompiled{}, fmt.Errorf("marshal compiled agent config: %w", err)
 	}
-	canonical = canonicalizeJSON(canonical)
-	sum := sha256.Sum256(canonical)
-	return EncodedCompiled{CanonicalJSON: canonical, Hash: hex.EncodeToString(sum[:])}, nil
+	if canonical, err = jsoncanonical.Canonical(canonical); err != nil {
+		return EncodedCompiled{}, fmt.Errorf("canonicalize compiled agent config: %w", err)
+	}
+	return EncodedCompiled{CanonicalJSON: canonical, Hash: DefinitionHash(canonical)}, nil
 }
 
-func canonicalizeJSON(raw []byte) []byte {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return raw
-	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
-		return raw
-	}
-	return canonical
+func DefinitionHash(canonical []byte) string {
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
 }
 
 func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
@@ -235,25 +238,13 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 		Instruction: strings.TrimSpace(source.Instruction),
 		Model:       compiledModel.model,
 	}
-	if source.EventWebhook != nil {
-		webhookURL, err := ValidateEventWebhookURL(source.EventWebhook.URL)
-		if err != nil {
-			return Compiled{}, issueAt("/event_webhook/url", err)
-		}
-		var secretID uuid.UUID
-		if raw := strings.TrimSpace(source.EventWebhook.SigningSecretID); raw != "" {
-			secretID, err = publicid.Decode(publicid.KindSecret, raw)
-			if err != nil {
-				return Compiled{}, issueAt("/event_webhook/signing_secret_id", err)
-			}
-			if opts.ValidateSecretID != nil {
-				if err := opts.ValidateSecretID(secretID, secrets.KindGeneric); err != nil {
-					return Compiled{}, issueOr("/event_webhook/signing_secret_id", err)
-				}
-			}
-		}
-		compiled.EventWebhook = &EventWebhookCompiled{
-			URL: webhookURL, SigningSecretID: secretID, Events: source.EventWebhook.Events,
+	compiled.Agents, err = convertAgentAccess(source.Agents, publicid.Decode)
+	if err != nil {
+		return Compiled{}, err
+	}
+	if compiled.Agents != nil && opts.ValidateAgentAccess != nil {
+		if err := opts.ValidateAgentAccess(*compiled.Agents); err != nil {
+			return Compiled{}, err
 		}
 	}
 	machines, err := compileMachineSources(source.MachineSources, opts)
@@ -267,6 +258,12 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 	compiled.Tools, err = compileTools(source, opts)
 	if err != nil {
 		return Compiled{}, err
+	}
+	if search, ok := compiled.Tools[toolcatalog.ToolNameToolSearch]; ok && !search.Enabled && sourceDefersAnyTool(source) {
+		return Compiled{}, issuef(
+			jsonPointer("tools", toolcatalog.ToolNameToolSearch, "enabled"),
+			"tool_search cannot be disabled while any tool is deferred",
+		)
 	}
 	if len(source.MCP) > 0 {
 		mcpServers, err := compileMCPServers(source.MCP, opts)
@@ -315,11 +312,15 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 		compiled.MaxSubagents = source.MaxSubagents
 	}
 	compiled.MaxDepth = source.MaxDepth
+	if err := compileCodeMode(source.CodeMode, &compiled); err != nil {
+		return Compiled{}, err
+	}
 	if compiledModel.supportsTools != nil && !*compiledModel.supportsTools && requiresModelToolSupport(compiled) {
 		return Compiled{}, issuef(
 			jsonPointer("model", "name"),
-			"model %q does not support tools",
+			"model %q %w",
 			compiledModel.sourceName,
+			ErrModelDoesNotSupportTools,
 		)
 	}
 	return compiled, nil
@@ -380,8 +381,16 @@ func missingDefaultToolNames(source AgentConfigSource) []string {
 	if len(source.Skills) > 0 {
 		names = append(names, toolcatalog.ToolNameSkill)
 	}
+	if source.GitCredentials != nil {
+		names = append(names, toolcatalog.ToolNameListGitHubRepositories)
+	}
 	if len(source.Subagents) > 0 {
-		names = append(names, toolcatalog.SubagentToolNames()...)
+		names = append(names, toolcatalog.ToolNameSpawnAgent, toolcatalog.ToolNameStopAgent)
+	}
+	if len(source.Subagents) > 0 || (source.Agents != nil && source.Agents.HasPeers()) {
+		names = append(names,
+			toolcatalog.ToolNameListAgents, toolcatalog.ToolNameReadAgent, toolcatalog.ToolNameSendAgentMessage,
+		)
 	}
 	for _, store := range source.MemoryStores {
 		if store.Access == MemoryStoreAccessReadWrite {
@@ -424,11 +433,19 @@ func sourceDefersAnyTool(source AgentConfigSource) bool {
 		}
 	}
 	for _, server := range source.MCP {
-		if server.Deferred {
+		defaultEnabled := server.DefaultEnabled == nil || *server.DefaultEnabled
+		if server.Deferred && defaultEnabled {
 			return true
 		}
 		for _, tool := range server.Tools {
-			if tool.Deferred != nil && *tool.Deferred {
+			enabled, deferred := defaultEnabled, server.Deferred
+			if tool.Enabled != nil {
+				enabled = *tool.Enabled
+			}
+			if tool.Deferred != nil {
+				deferred = *tool.Deferred
+			}
+			if enabled && deferred {
 				return true
 			}
 		}
@@ -477,46 +494,56 @@ func compileSkills(skillIDs []string, opts CompileOptions) ([]SkillCompiled, err
 func compileBuiltInTool(
 	name string,
 	source AgentConfigToolSource,
-	enabled bool,
 	catalog toolcatalog.Catalog,
 ) (ToolCompiled, error) {
 	if source.Type != "" && source.Type != toolcatalog.ToolTypeBuiltIn {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "type"), "must be built_in or custom")
 	}
-	if source.Description != "" || source.InputSchema != nil {
+	if source.Description != "" || len(source.InputSchema) > 0 {
 		return ToolCompiled{}, issuef(
 			jsonPointer("tools", name),
 			"built-in tools cannot redefine description or input_schema",
 		)
 	}
+	if source.TimeoutSeconds != nil {
+		return ToolCompiled{}, issuef(jsonPointer("tools", name, "timeout_seconds"), "applies to custom tools only")
+	}
 	entry, ok := catalog.Lookup(name)
 	if !ok {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name), "tool %q is not registered", name)
 	}
+	if source.Deferred && name == toolcatalog.ToolNameToolSearch {
+		return ToolCompiled{}, issuef(jsonPointer("tools", name, "deferred"), "tool_search cannot be deferred")
+	}
+	return compileCatalogTool(entry, source)
+}
+
+func compileCatalogTool(entry toolcatalog.Entry, source AgentConfigToolSource) (ToolCompiled, error) {
 	permission := entry.DefaultPermission
 	if source.Permission != nil {
 		var err error
 		permission, err = toolpermission.ValidateSelection(*source.Permission, entry.PermissionModes)
 		if err != nil {
-			return ToolCompiled{}, issueAt(jsonPointer("tools", name, "permission"), err)
+			return ToolCompiled{}, issueAt(jsonPointer("tools", entry.Name, "permission"), err)
 		}
 	}
-	if source.Deferred && name == toolcatalog.ToolNameToolSearch {
-		return ToolCompiled{}, issuef(jsonPointer("tools", name, "deferred"), "tool_search cannot be deferred")
+	if source.CodeMode != nil && !entry.CodeMode {
+		return ToolCompiled{}, issuef(
+			jsonPointer("tools", entry.Name, "code_mode"), "tool %q cannot be called from commands", entry.Name,
+		)
 	}
-	compiled := ToolCompiled{
-		Enabled:    enabled,
+	return ToolCompiled{
+		CodeMode:   source.CodeMode,
+		Enabled:    source.Enabled == nil || *source.Enabled,
 		Permission: permission,
 		Deferred:   source.Deferred,
-	}
-	return compiled, nil
+	}, nil
 }
 
 func compileCustomTool(
 	name string,
 	source AgentConfigToolSource,
 	enabled bool,
-	catalog toolcatalog.Catalog,
 ) (ToolCompiled, error) {
 	if strings.TrimSpace(source.Description) == "" {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "description"), "is required")
@@ -527,18 +554,18 @@ func compileCustomTool(
 			"custom tool name uses a reserved integration or MCP tool namespace",
 		)
 	}
-	if _, ok := catalog.Lookup(name); ok {
-		return ToolCompiled{}, issuef(jsonPointer("tools", name), "custom tool name collides with a built-in tool")
-	}
 	if toolcatalog.IsReservedWireToolName(name) {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name), "custom tool name is reserved")
 	}
-	schema, err := valueToCanonicalJSON(source.InputSchema)
+	schema, err := jsoncanonical.Canonical(source.InputSchema)
 	if err != nil {
 		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "input_schema"), err)
 	}
 	if err := validateCustomInputSchema(schema); err != nil {
 		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "input_schema"), err)
+	}
+	if location, err := jsonschema.SchemaIssue(schema); err != nil {
+		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "input_schema")+location, err)
 	}
 	permission := toolcatalog.DefaultCustomToolPermission()
 	if source.Permission != nil {
@@ -547,22 +574,23 @@ func compileCustomTool(
 			return ToolCompiled{}, issueAt(jsonPointer("tools", name, "permission"), err)
 		}
 	}
-	return ToolCompiled{
-		Enabled:     enabled,
-		Type:        toolcatalog.ToolTypeCustom,
-		Permission:  permission,
-		Deferred:    source.Deferred,
-		Description: strings.TrimSpace(source.Description),
-		InputSchema: schema,
-	}, nil
-}
-
-func valueToCanonicalJSON(value any) (json.RawMessage, error) {
-	rawJSON, err := json.Marshal(value)
-	if err != nil {
-		return nil, fmt.Errorf("marshal JSON: %w", err)
+	if timeout := source.TimeoutSeconds; timeout != nil && (*timeout < 0 || *timeout > MaxCustomToolTimeoutSeconds) {
+		return ToolCompiled{}, issuef(
+			jsonPointer("tools", name, "timeout_seconds"),
+			"must be between 0 and %d",
+			MaxCustomToolTimeoutSeconds,
+		)
 	}
-	return json.RawMessage(canonicalizeJSON(rawJSON)), nil
+	return ToolCompiled{
+		Enabled:        enabled,
+		Type:           toolcatalog.ToolTypeCustom,
+		Permission:     permission,
+		Deferred:       source.Deferred,
+		CodeMode:       source.CodeMode,
+		Description:    strings.TrimSpace(source.Description),
+		InputSchema:    schema,
+		TimeoutSeconds: source.TimeoutSeconds,
+	}, nil
 }
 
 func compileMachineSources(sources []AgentConfigMachineSource, opts CompileOptions) ([]MachineSourceCompiled, error) {
@@ -773,8 +801,6 @@ func compilePoolMachineCounts(source AgentConfigMachineSource, index int) (int, 
 	return maxMachines, initialNumMachines, nil
 }
 
-// validateCustomInputSchema enforces the one constraint the source JSON
-// Schema cannot express: every required field must be declared in properties.
 func validateCustomInputSchema(raw json.RawMessage) error {
 	var schema struct {
 		Properties map[string]json.RawMessage `json:"properties"`

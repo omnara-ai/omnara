@@ -60,16 +60,18 @@ config_change AS MATERIALIZED (
   ORDER BY event.sequence DESC
   LIMIT 1
 )
-SELECT config.id, config.org_id, config.project_id, config.configured_model_id,
+SELECT config.id, config.org_id, config.project_id, definition.configured_model_id,
        config.source, config.source_format, config.source_hash,
-       config.compiled_definition,
-       config.effective_definition_hash,
+       definition.compiled_definition,
+       definition.effective_definition_hash,
        config.created_at,
        $1::bigint AS input_event_sequence
 FROM existing_agent
 JOIN config_change ON true
 JOIN agent_configs config ON config.project_id = existing_agent.project_id
   AND config.id = config_change.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 `
 
 type CaptureAgentConfigForEventWatermarkParams struct {
@@ -141,15 +143,17 @@ config_change AS MATERIALIZED (
   ORDER BY event.sequence DESC
   LIMIT 1
 )
-SELECT config.id, config.org_id, config.project_id, config.configured_model_id,
+SELECT config.id, config.org_id, config.project_id, definition.configured_model_id,
        config.source, config.source_format, config.source_hash,
-       config.compiled_definition,
-       config.effective_definition_hash,
+       definition.compiled_definition,
+       definition.effective_definition_hash,
        config.created_at,
        watermark.input_event_sequence
 FROM existing_agent
 JOIN agent_configs config ON config.project_id = existing_agent.project_id
   AND config.id = existing_agent.current_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 JOIN watermark ON true
 JOIN config_change ON config_change.agent_config_id = existing_agent.current_config_id
 `
@@ -189,6 +193,38 @@ func (q *Queries) CaptureAgentConfigForModelContext(ctx context.Context, arg Cap
 		&i.CreatedAt,
 		&i.InputEventSequence,
 	)
+	return i, err
+}
+
+const checkAgentConfigEditTargets = `-- name: CheckAgentConfigEditTargets :one
+SELECT
+    ARRAY(SELECT profile.id FROM agent_profiles profile
+     WHERE profile.project_id = $1
+       AND profile.deleted_at IS NULL
+       AND profile.id = ANY($2::uuid[]))::uuid[] AS profiles,
+    least(statement_timestamp(), (
+        SELECT min(version.created_at) FROM agent_profile_versions version
+        WHERE version.project_id = $1
+          AND version.profile_id = ANY($2::uuid[])
+          AND version.idempotency_key = ANY($3::text[])
+    ))::timestamptz AS cutoff
+`
+
+type CheckAgentConfigEditTargetsParams struct {
+	ProjectID   uuid.UUID
+	ProfileIds  []uuid.UUID
+	ProfileKeys []string
+}
+
+type CheckAgentConfigEditTargetsRow struct {
+	Profiles []uuid.UUID
+	Cutoff   time.Time
+}
+
+func (q *Queries) CheckAgentConfigEditTargets(ctx context.Context, arg CheckAgentConfigEditTargetsParams) (CheckAgentConfigEditTargetsRow, error) {
+	row := q.db.QueryRow(ctx, checkAgentConfigEditTargets, arg.ProjectID, arg.ProfileIds, arg.ProfileKeys)
+	var i CheckAgentConfigEditTargetsRow
+	err := row.Scan(&i.Profiles, &i.Cutoff)
 	return i, err
 }
 
@@ -273,12 +309,54 @@ func (q *Queries) DeleteAgentProfileVersions(ctx context.Context, arg DeleteAgen
 	return err
 }
 
-const getAgentConfig = `-- name: GetAgentConfig :one
-SELECT id, org_id, project_id, configured_model_id, source, source_format, source_hash,
-          compiled_definition, effective_definition_hash,
-       created_at
+const findAgentConfigVersion = `-- name: FindAgentConfigVersion :one
+SELECT id, created_at
 FROM agent_configs
-WHERE project_id = $1 AND id = $2
+WHERE project_id = $1
+  AND definition_id = $2
+  -- source_hash is never '', so coalesce keeps the NULL-safe match indexable.
+  AND coalesce(source_hash, '') = coalesce($3::text, '')
+  AND source_format IS NOT DISTINCT FROM $4::text
+  AND source IS NOT DISTINCT FROM $5::text
+ORDER BY created_at, id
+LIMIT 1
+`
+
+type FindAgentConfigVersionParams struct {
+	ProjectID    uuid.UUID
+	DefinitionID uuid.UUID
+	SourceHash   *string
+	SourceFormat *string
+	Source       *string
+}
+
+type FindAgentConfigVersionRow struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
+}
+
+func (q *Queries) FindAgentConfigVersion(ctx context.Context, arg FindAgentConfigVersionParams) (FindAgentConfigVersionRow, error) {
+	row := q.db.QueryRow(ctx, findAgentConfigVersion,
+		arg.ProjectID,
+		arg.DefinitionID,
+		arg.SourceHash,
+		arg.SourceFormat,
+		arg.Source,
+	)
+	var i FindAgentConfigVersionRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
+const getAgentConfig = `-- name: GetAgentConfig :one
+SELECT config.id, config.org_id, config.project_id, definition.configured_model_id,
+       config.source, config.source_format, config.source_hash,
+       definition.compiled_definition, definition.effective_definition_hash,
+       config.created_at
+FROM agent_configs config
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+WHERE config.project_id = $1 AND config.id = $2
 `
 
 type GetAgentConfigParams struct {
@@ -286,9 +364,22 @@ type GetAgentConfigParams struct {
 	ID        uuid.UUID
 }
 
-func (q *Queries) GetAgentConfig(ctx context.Context, arg GetAgentConfigParams) (AgentConfig, error) {
+type GetAgentConfigRow struct {
+	ID                      uuid.UUID
+	OrgID                   uuid.UUID
+	ProjectID               uuid.UUID
+	ConfiguredModelID       uuid.UUID
+	Source                  *string
+	SourceFormat            *string
+	SourceHash              *string
+	CompiledDefinition      json.RawMessage
+	EffectiveDefinitionHash string
+	CreatedAt               time.Time
+}
+
+func (q *Queries) GetAgentConfig(ctx context.Context, arg GetAgentConfigParams) (GetAgentConfigRow, error) {
 	row := q.db.QueryRow(ctx, getAgentConfig, arg.ProjectID, arg.ID)
-	var i AgentConfig
+	var i GetAgentConfigRow
 	err := row.Scan(
 		&i.ID,
 		&i.OrgID,
@@ -304,40 +395,27 @@ func (q *Queries) GetAgentConfig(ctx context.Context, arg GetAgentConfigParams) 
 	return i, err
 }
 
-const getAgentConfigByHash = `-- name: GetAgentConfigByHash :one
-SELECT id, org_id, project_id, configured_model_id, source, source_format, source_hash,
-          compiled_definition, effective_definition_hash,
-       created_at
-FROM agent_configs
+const getAgentConfigDefinitionByHash = `-- name: GetAgentConfigDefinitionByHash :one
+SELECT id, org_id, project_id, configured_model_id, compiled_definition,
+       effective_definition_hash, created_at
+FROM agent_config_definitions
 WHERE project_id = $1
   AND effective_definition_hash = $2::text
-  AND source_format IS NOT DISTINCT FROM $3::text
-  AND source_hash IS NOT DISTINCT FROM $4::text
 `
 
-type GetAgentConfigByHashParams struct {
+type GetAgentConfigDefinitionByHashParams struct {
 	ProjectID               uuid.UUID
 	EffectiveDefinitionHash string
-	SourceFormat            *string
-	SourceHash              *string
 }
 
-func (q *Queries) GetAgentConfigByHash(ctx context.Context, arg GetAgentConfigByHashParams) (AgentConfig, error) {
-	row := q.db.QueryRow(ctx, getAgentConfigByHash,
-		arg.ProjectID,
-		arg.EffectiveDefinitionHash,
-		arg.SourceFormat,
-		arg.SourceHash,
-	)
-	var i AgentConfig
+func (q *Queries) GetAgentConfigDefinitionByHash(ctx context.Context, arg GetAgentConfigDefinitionByHashParams) (AgentConfigDefinition, error) {
+	row := q.db.QueryRow(ctx, getAgentConfigDefinitionByHash, arg.ProjectID, arg.EffectiveDefinitionHash)
+	var i AgentConfigDefinition
 	err := row.Scan(
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
 		&i.ConfiguredModelID,
-		&i.Source,
-		&i.SourceFormat,
-		&i.SourceHash,
 		&i.CompiledDefinition,
 		&i.EffectiveDefinitionHash,
 		&i.CreatedAt,
@@ -649,6 +727,46 @@ func (q *Queries) GetProjectByID(ctx context.Context, arg GetProjectByIDParams) 
 	return i, err
 }
 
+const insertAgentConfigVersion = `-- name: InsertAgentConfigVersion :one
+INSERT INTO agent_configs(
+    org_id, project_id, definition_id, source, source_format, source_hash, created_at
+)
+VALUES (
+    $1, $2, $3,
+    $4, $5, $6,
+    transaction_timestamp()
+)
+RETURNING id, created_at
+`
+
+type InsertAgentConfigVersionParams struct {
+	OrgID        uuid.UUID
+	ProjectID    uuid.UUID
+	DefinitionID uuid.UUID
+	Source       *string
+	SourceFormat *string
+	SourceHash   *string
+}
+
+type InsertAgentConfigVersionRow struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
+}
+
+func (q *Queries) InsertAgentConfigVersion(ctx context.Context, arg InsertAgentConfigVersionParams) (InsertAgentConfigVersionRow, error) {
+	row := q.db.QueryRow(ctx, insertAgentConfigVersion,
+		arg.OrgID,
+		arg.ProjectID,
+		arg.DefinitionID,
+		arg.Source,
+		arg.SourceFormat,
+		arg.SourceHash,
+	)
+	var i InsertAgentConfigVersionRow
+	err := row.Scan(&i.ID, &i.CreatedAt)
+	return i, err
+}
+
 const insertAgentProfile = `-- name: InsertAgentProfile :one
 WITH seed AS (
     SELECT uuidv7() AS profile_id,
@@ -728,6 +846,50 @@ func (q *Queries) InsertAgentProfile(ctx context.Context, arg InsertAgentProfile
 	return i, err
 }
 
+const listAgentConfigEditProfileAgentIDs = `-- name: ListAgentConfigEditProfileAgentIDs :many
+SELECT agent.id
+FROM agents agent
+WHERE agent.project_id = $1
+  AND agent.agent_profile_id = $2
+  AND agent.state = 'active'
+  AND agent.parent_agent_id IS NULL
+  AND agent.created_at <= $3::timestamptz
+ORDER BY agent.created_at, agent.id
+LIMIT $4::bigint
+`
+
+type ListAgentConfigEditProfileAgentIDsParams struct {
+	ProjectID      uuid.UUID
+	AgentProfileID *uuid.UUID
+	CreatedBefore  time.Time
+	RowLimit       int64
+}
+
+func (q *Queries) ListAgentConfigEditProfileAgentIDs(ctx context.Context, arg ListAgentConfigEditProfileAgentIDsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAgentConfigEditProfileAgentIDs,
+		arg.ProjectID,
+		arg.AgentProfileID,
+		arg.CreatedBefore,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentProfilesForProjects = `-- name: ListAgentProfilesForProjects :many
 WITH listed AS (
 SELECT profile.id, project.org_id AS org_id, profile.project_id, profile.name,
@@ -737,11 +899,11 @@ SELECT profile.id, project.org_id AS org_id, profile.project_id, profile.name,
        profile.created_at, profile.updated_at,
        config.id AS config_id, config.org_id AS config_org_id,
        config.project_id AS config_project_id,
-       config.configured_model_id AS config_configured_model_id,
+       definition.configured_model_id AS config_configured_model_id,
        config.source AS config_source, config.source_format AS config_source_format,
        config.source_hash AS config_source_hash,
-       config.compiled_definition AS config_compiled_definition,
-       config.effective_definition_hash AS config_effective_definition_hash,
+       definition.compiled_definition AS config_compiled_definition,
+       definition.effective_definition_hash AS config_effective_definition_hash,
        config.created_at AS config_created_at,
        CASE $6::text
          WHEN 'name' THEN lower(profile.name)
@@ -762,8 +924,10 @@ JOIN agent_profile_versions version
  AND version.deleted_at IS NULL
 JOIN agent_configs config ON config.project_id = profile.project_id
   AND config.id = version.agent_config_id
-JOIN configured_models model ON model.org_id = config.org_id
-  AND model.id = config.configured_model_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+JOIN configured_models model ON model.org_id = definition.org_id
+  AND model.id = definition.configured_model_id
 JOIN model_provider_configs provider ON provider.org_id = model.org_id
   AND provider.id = model.model_provider_config_id
 WHERE profile.project_id = ANY($7::uuid[])
@@ -932,25 +1096,34 @@ func (q *Queries) ListAgentProfilesWithAgentCounts(ctx context.Context, arg List
 }
 
 const listProjectLastActivity = `-- name: ListProjectLastActivity :many
+WITH agent_projects AS (
+  SELECT DISTINCT unnest($2::uuid[]) AS project_id
+)
 SELECT activity.project_id, max(activity.active_at)::timestamptz AS last_active_at
 FROM (
-  SELECT agent.project_id, agent.updated_at AS active_at
-  FROM agents agent
-  WHERE agent.project_id = ANY($1::uuid[])
-    AND agent.state = 'active'
-    AND agent.parent_agent_id IS NULL
+  SELECT latest.project_id, latest.updated_at AS active_at
+  FROM agent_projects
+  CROSS JOIN LATERAL (
+    SELECT agent.project_id, agent.updated_at
+    FROM agents agent
+    WHERE agent.project_id = agent_projects.project_id
+      AND agent.state = 'active'
+      AND agent.parent_agent_id IS NULL
+    ORDER BY agent.updated_at DESC
+    LIMIT 1
+  ) latest
   UNION ALL
   SELECT profile.project_id, profile.updated_at AS active_at
   FROM agent_profiles profile
-  WHERE profile.project_id = ANY($2::uuid[])
+  WHERE profile.project_id = ANY($1::uuid[])
     AND profile.deleted_at IS NULL
 ) activity
 GROUP BY activity.project_id
 `
 
 type ListProjectLastActivityParams struct {
-	AgentProjectIds   []uuid.UUID
 	ProfileProjectIds []uuid.UUID
+	AgentProjectIds   []uuid.UUID
 }
 
 type ListProjectLastActivityRow struct {
@@ -961,7 +1134,7 @@ type ListProjectLastActivityRow struct {
 // When each project last had an active top-level agent or a live profile updated,
 // matching what the overview's recent agents and profiles count as activity.
 func (q *Queries) ListProjectLastActivity(ctx context.Context, arg ListProjectLastActivityParams) ([]ListProjectLastActivityRow, error) {
-	rows, err := q.db.Query(ctx, listProjectLastActivity, arg.AgentProjectIds, arg.ProfileProjectIds)
+	rows, err := q.db.Query(ctx, listProjectLastActivity, arg.ProfileProjectIds, arg.AgentProjectIds)
 	if err != nil {
 		return nil, err
 	}
@@ -988,11 +1161,11 @@ SELECT profile.id, project.org_id AS org_id, profile.project_id, profile.name,
        profile.created_at, profile.updated_at,
        config.id AS config_id, config.org_id AS config_org_id,
        config.project_id AS config_project_id,
-       config.configured_model_id AS config_configured_model_id,
+       definition.configured_model_id AS config_configured_model_id,
        config.source AS config_source, config.source_format AS config_source_format,
        config.source_hash AS config_source_hash,
-       config.compiled_definition AS config_compiled_definition,
-       config.effective_definition_hash AS config_effective_definition_hash,
+       definition.compiled_definition AS config_compiled_definition,
+       definition.effective_definition_hash AS config_effective_definition_hash,
        config.created_at AS config_created_at
 FROM agent_profiles profile
 JOIN projects project ON project.id = profile.project_id
@@ -1003,6 +1176,8 @@ JOIN agent_profile_versions version
  AND version.deleted_at IS NULL
 JOIN agent_configs config ON config.project_id = profile.project_id
   AND config.id = version.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 WHERE profile.project_id = ANY($1::uuid[])
   AND profile.deleted_at IS NULL
 ORDER BY profile.updated_at DESC, profile.id DESC
@@ -1074,6 +1249,26 @@ func (q *Queries) ListRecentAgentProfilesForProjects(ctx context.Context, arg Li
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAgentConfigVersionKey = `-- name: LockAgentConfigVersionKey :exec
+SELECT pg_advisory_xact_lock(hashtextextended(
+    'agent_config_version:' || $1::uuid::text
+        || ':' || $2::uuid::text
+        || ':' || coalesce($3::text, ''),
+    0
+))
+`
+
+type LockAgentConfigVersionKeyParams struct {
+	ProjectID    uuid.UUID
+	DefinitionID uuid.UUID
+	SourceHash   *string
+}
+
+func (q *Queries) LockAgentConfigVersionKey(ctx context.Context, arg LockAgentConfigVersionKeyParams) error {
+	_, err := q.db.Exec(ctx, lockAgentConfigVersionKey, arg.ProjectID, arg.DefinitionID, arg.SourceHash)
+	return err
 }
 
 const lockAgentProfile = `-- name: LockAgentProfile :one
@@ -1233,91 +1428,69 @@ func (q *Queries) RetargetAgentProfile(ctx context.Context, arg RetargetAgentPro
 	return i, err
 }
 
-const upsertAgentConfigByHash = `-- name: UpsertAgentConfigByHash :one
-WITH inserted_config AS (
-INSERT INTO agent_configs(
-    org_id, project_id, configured_model_id, source, source_format, source_hash,
-    compiled_definition, effective_definition_hash,
-    created_at
+const upsertAgentConfigDefinition = `-- name: UpsertAgentConfigDefinition :one
+WITH inserted_definition AS (
+INSERT INTO agent_config_definitions(
+    org_id, project_id, configured_model_id, compiled_definition,
+    effective_definition_hash, created_at
 )
 VALUES (
     $1, $2,
-    $3,
-    $4, $5,
-    $6, $7,
-    $8,
+    $3, $4,
+    $5,
     transaction_timestamp()
 )
-ON CONFLICT (project_id, effective_definition_hash, source_format, source_hash) DO NOTHING
-RETURNING id, org_id, project_id, configured_model_id, source, source_format, source_hash,
-          compiled_definition, effective_definition_hash,
-          created_at, true AS inserted
+ON CONFLICT (project_id, effective_definition_hash) DO NOTHING
+RETURNING id, org_id, project_id, configured_model_id, compiled_definition,
+          effective_definition_hash, created_at
 )
-SELECT id, org_id, project_id, configured_model_id, source, source_format, source_hash,
-          compiled_definition, effective_definition_hash,
-       created_at, inserted
-FROM inserted_config
+SELECT id, org_id, project_id, configured_model_id, compiled_definition,
+       effective_definition_hash, created_at
+FROM inserted_definition
 UNION ALL
-SELECT id, org_id, project_id, configured_model_id, source, source_format, source_hash,
-          compiled_definition, effective_definition_hash,
-       created_at, false AS inserted
-FROM agent_configs
+SELECT id, org_id, project_id, configured_model_id, compiled_definition,
+       effective_definition_hash, created_at
+FROM agent_config_definitions
 WHERE project_id = $2
-  AND effective_definition_hash = $8::text
-  AND source_format IS NOT DISTINCT FROM $5::text
-  AND source_hash IS NOT DISTINCT FROM $6::text
+  AND effective_definition_hash = $5::text
 LIMIT 1
 `
 
-type UpsertAgentConfigByHashParams struct {
+type UpsertAgentConfigDefinitionParams struct {
 	OrgID                   uuid.UUID
 	ProjectID               uuid.UUID
 	ConfiguredModelID       uuid.UUID
-	Source                  *string
-	SourceFormat            *string
-	SourceHash              *string
 	CompiledDefinition      json.RawMessage
 	EffectiveDefinitionHash string
 }
 
-type UpsertAgentConfigByHashRow struct {
+type UpsertAgentConfigDefinitionRow struct {
 	ID                      uuid.UUID
 	OrgID                   uuid.UUID
 	ProjectID               uuid.UUID
 	ConfiguredModelID       uuid.UUID
-	Source                  *string
-	SourceFormat            *string
-	SourceHash              *string
 	CompiledDefinition      json.RawMessage
 	EffectiveDefinitionHash string
 	CreatedAt               time.Time
-	Inserted                bool
 }
 
-func (q *Queries) UpsertAgentConfigByHash(ctx context.Context, arg UpsertAgentConfigByHashParams) (UpsertAgentConfigByHashRow, error) {
-	row := q.db.QueryRow(ctx, upsertAgentConfigByHash,
+func (q *Queries) UpsertAgentConfigDefinition(ctx context.Context, arg UpsertAgentConfigDefinitionParams) (UpsertAgentConfigDefinitionRow, error) {
+	row := q.db.QueryRow(ctx, upsertAgentConfigDefinition,
 		arg.OrgID,
 		arg.ProjectID,
 		arg.ConfiguredModelID,
-		arg.Source,
-		arg.SourceFormat,
-		arg.SourceHash,
 		arg.CompiledDefinition,
 		arg.EffectiveDefinitionHash,
 	)
-	var i UpsertAgentConfigByHashRow
+	var i UpsertAgentConfigDefinitionRow
 	err := row.Scan(
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
 		&i.ConfiguredModelID,
-		&i.Source,
-		&i.SourceFormat,
-		&i.SourceHash,
 		&i.CompiledDefinition,
 		&i.EffectiveDefinitionHash,
 		&i.CreatedAt,
-		&i.Inserted,
 	)
 	return i, err
 }

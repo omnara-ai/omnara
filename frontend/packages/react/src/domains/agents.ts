@@ -4,6 +4,7 @@ import {
   type GetAgentResponse,
   type ListAgentsData,
   type ListOrgAgentsData,
+  type OmnaraClient,
   sdk,
 } from '@omnara/sdk'
 import {
@@ -20,6 +21,7 @@ import {
 } from '@omnara/sdk/tanstack'
 import {
   keepPreviousData,
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -28,7 +30,7 @@ import {
 } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
-import { activeAgentsRefetchInterval } from './agent-activity'
+import { activeAgentPollIntervalMs, activeAgentsRefetchInterval } from './agent-activity'
 import {
   type ListFilters,
   type ListSort,
@@ -40,15 +42,20 @@ import { useScopedMutation } from './scoped-mutation'
 
 export type AgentListFilters = ListFilters<ListAgentsData>
 export type AgentListSort = ListSort<ListAgentsData>
-export type AgentListOptions = PaginatedListOptions<ListAgentsData>
+export type AgentListOptions = PaginatedListOptions<ListAgentsData> & {
+  /** Defaults to true. */
+  poll?: boolean
+}
 
-/** Polls a list while any agent loaded so far is active. */
-const agentListRefetchInterval = activeAgentsRefetchInterval(
-  (data: { pages: { data: Agent[] }[] } | undefined) =>
-    data?.pages.flatMap((page) => page.data) ?? [],
-)
+function agentListRefetchInterval(activityState: AgentListFilters['activity_state']) {
+  const filtersOnLiveStatus = activityState !== undefined && activityState !== 'archived'
+  return activeAgentsRefetchInterval(
+    (data: { pages: { data: Agent[] }[] } | undefined) =>
+      data?.pages.flatMap((page) => page.data) ?? [],
+    filtersOnLiveStatus ? () => activeAgentPollIntervalMs : undefined,
+  )
+}
 
-/** Polls one agent while it is active. */
 function agentRefetchInterval(
   refetchInterval?: (data: GetAgentResponse | undefined) => number | false,
 ) {
@@ -71,7 +78,8 @@ export function useAgents(orgID: string, projectID: string, options?: AgentListO
     ),
     enabled: list.enabled,
     placeholderData: keepPreviousData,
-    refetchInterval: agentListRefetchInterval,
+    refetchInterval:
+      options?.poll === false ? false : agentListRefetchInterval(options?.filters?.activity_state),
   })
 }
 
@@ -90,7 +98,7 @@ export function useOrgAgents(orgID: string, options?: OrgAgentListOptions) {
     ),
     enabled: list.enabled,
     placeholderData: keepPreviousData,
-    refetchInterval: agentListRefetchInterval,
+    refetchInterval: agentListRefetchInterval(options?.filters?.activity_state),
   })
 }
 
@@ -153,6 +161,43 @@ export function useUpdateAgentConfig(orgID: string, projectID: string, agentID: 
   )
 }
 
+export function invalidateAgentLists(
+  queryClient: QueryClient,
+  client: OmnaraClient,
+  orgID: string,
+  projectID: string,
+) {
+  return Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
+    }),
+  ])
+}
+
+export function invalidateAgentListsAndCounts(
+  queryClient: QueryClient,
+  client: OmnaraClient,
+  orgID: string,
+  projectID: string,
+) {
+  return Promise.all([
+    invalidateAgentLists(queryClient, client, orgID, projectID),
+    queryClient.invalidateQueries({
+      queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
+    }),
+    // Profile lists carry each profile's agent count.
+    queryClient.invalidateQueries({
+      queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
+    }),
+  ])
+}
+
 export function useCreateAgent(orgID: string, projectID: string) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
@@ -161,24 +206,7 @@ export function useCreateAgent(orgID: string, projectID: string) {
     { orgID, projectID },
     {
       onSuccess: async () => {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
-          }),
-          // Profile lists carry each profile's agent count.
-          queryClient.invalidateQueries({
-            queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
-          }),
-        ])
+        await invalidateAgentListsAndCounts(queryClient, client, orgID, projectID)
       },
     },
   )
@@ -199,21 +227,7 @@ export function useArchiveAgent(orgID: string, projectID: string) {
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: agentQueryKey }),
-        queryClient.invalidateQueries({
-          queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
-        }),
+        invalidateAgentListsAndCounts(queryClient, client, orgID, projectID),
       ])
     },
   })

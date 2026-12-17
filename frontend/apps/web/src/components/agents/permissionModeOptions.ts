@@ -4,7 +4,6 @@ import type { ComponentType, SVGProps } from 'react'
 import {
   CheckCircleIcon,
   CircleHelp,
-  CircleIcon,
   HandRaisedIcon,
   NoSymbolIcon,
   XCircleIcon,
@@ -29,10 +28,11 @@ const hiddenMode = 'always_deny'
 
 export function permissionModeOptions(
   modes: readonly ToolPermissionMode[] | undefined,
-  current?: string,
+  ...selectable: (string | undefined)[]
 ): PermissionModeOption[] {
+  const shown = new Set(selectable)
   return (modes ?? [])
-    .filter((mode) => mode.name !== hiddenMode || mode.name === current)
+    .filter((mode) => mode.name !== hiddenMode || shown.has(mode.name))
     .map((mode) => ({
       value: mode.name,
       label: mode.label,
@@ -41,11 +41,9 @@ export function permissionModeOptions(
     }))
 }
 
-export const inheritPermissionOption: PermissionModeOption = {
-  value: 'inherit',
-  label: 'Inherit',
-  description: 'Follow the default permission.',
-  icon: CircleIcon,
+export function savedPermissionOption(mode: string): PermissionModeOption {
+  const label = mode.charAt(0).toUpperCase() + mode.slice(1).replaceAll('_', ' ')
+  return { value: mode, label, icon: modeIcons.get(mode) ?? CircleHelp }
 }
 
 export const disabledPermissionOption: PermissionModeOption = {

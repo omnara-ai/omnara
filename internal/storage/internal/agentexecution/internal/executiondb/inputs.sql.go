@@ -20,20 +20,23 @@ WITH boundary AS MATERIALIZED (
                   ORDER BY output.sequence DESC LIMIT 1),0),
         $3::bigint
     )::bigint AS sequence
+), content_openings AS NOT MATERIALIZED (
+    SELECT i.id,e.turn_id,e.sequence,e.created_at FROM agent_events e
+    CROSS JOIN LATERAL (
+        SELECT id FROM agent_inputs i
+        WHERE i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
+          AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+        LIMIT 1
+    ) i
+    WHERE e.agent_id=$1 AND e.is_opening_event AND e.sequence<=$2
 ), unanswered AS MATERIALIZED (
-    SELECT i.id,e.sequence,e.created_at FROM boundary b
-    JOIN agent_events e ON e.agent_id=$1 AND e.is_opening_event
-        AND e.sequence>b.sequence AND e.sequence<=$2
-    JOIN agent_inputs i ON i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
-        AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+    SELECT id,sequence,created_at FROM content_openings
+    WHERE sequence>(SELECT sequence FROM boundary)
 )
 SELECT id,sequence,created_at FROM unanswered
 UNION ALL
-SELECT i.id,e.sequence,e.created_at FROM agent_events e
-JOIN agent_inputs i ON i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
-    AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
-WHERE e.agent_id=$1 AND e.turn_id=$5 AND e.is_opening_event
-  AND e.sequence<=$2 AND NOT EXISTS(SELECT 1 FROM unanswered)
+SELECT opening.id,opening.sequence,opening.created_at FROM content_openings opening
+WHERE opening.turn_id=$5::uuid AND NOT EXISTS(SELECT 1 FROM unanswered)
 ORDER BY sequence
 `
 

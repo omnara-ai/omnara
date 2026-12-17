@@ -69,3 +69,30 @@ func TestCurrentOrgSecretPayloadTracksRotationAndChecksAuthority(t *testing.T) {
 	_, err = store.Secrets().ReadOrgOwnedSecretPayload(ctx, input)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 }
+
+func TestCurrentOrgSecretPayloadsReadInOneQuery(t *testing.T) {
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	store := newSecretIntegrationStore(pool)
+	admin := createSecretTestUser(t, ctx, store, "Payload owner", "admin")
+	createSecret := func(value string) uuid.UUID {
+		record, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID: testOrgID, OwnerKind: secretstore.SecretOwnerOrg, Name: value,
+			Material: secrets.GenericMaterial{Value: value}, Actor: userPrincipal(admin.ID),
+		})
+		require.NoError(t, err)
+		return record.ID
+	}
+	first, second, missing := createSecret("first"), createSecret("second"), uuid.New()
+	before := pool.Stat().AcquireCount()
+	reads, err := store.Secrets().ReadOrgOwnedSecretPayloads(ctx, secretstore.ReadOrgOwnedSecretPayloadsInput{
+		OrgID: testOrgID, SecretIDs: []uuid.UUID{first, second, missing},
+		ManagementKind: management.Tenant, Kind: secretstore.SecretKindGeneric,
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pool.Stat().AcquireCount()-before)
+	require.Equal(t, "first", reads[first].Record.Payload[secrets.KeyValue])
+	require.Equal(t, "second", reads[second].Record.Payload[secrets.KeyValue])
+	require.ErrorIs(t, reads[missing].Err, storeerr.ErrNotFound)
+}

@@ -1,5 +1,5 @@
 import { abbreviate, agentEventPreview } from '@omnara/react'
-import type { ListAgentEventsResponse } from '@omnara/sdk'
+import type { ListAgentEventsResponse, ToolCallType } from '@omnara/sdk'
 import * as z from 'zod'
 
 import type { OutputFormat } from './format.ts'
@@ -34,8 +34,10 @@ function summaryValue(value: JsonValue): string {
 export function toolCallSummary(
   name: string,
   input: Record<string, JsonValue>,
+  type: ToolCallType | undefined,
 ): string | undefined {
-  const runCommand = name === 'run_command' ? zRunCommandInput.safeParse(input) : undefined
+  const runCommand =
+    type === 'built_in' && name === 'run_command' ? zRunCommandInput.safeParse(input) : undefined
   if (runCommand?.success) return `command: ${abbreviate(runCommand.data.command, summaryWidth)}`
   const entries = Object.entries(input)
   if (entries.length === 0) return undefined

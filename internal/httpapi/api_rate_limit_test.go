@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 type countingRateLimiter struct {
@@ -67,45 +67,34 @@ func TestLimitAPIRequestsSharesBudgetsPerAccountAndBucket(t *testing.T) {
 	path := openAPIBasePath + "/me"
 
 	for _, principal := range []identitystore.PrincipalRecord{pat, oauth, firstOrgKey, secondOrgKey} {
-		if code := serveAs(handler, principal, http.MethodGet, path).Code; code != http.StatusNotFound {
-			t.Fatalf("read within budget status = %d, want 404", code)
-		}
+		require.Equal(t, http.StatusNotFound, serveAs(handler, principal, http.MethodGet, path).Code,
+			"read within budget status")
 	}
 	for _, principal := range []identitystore.PrincipalRecord{pat, firstOrgKey} {
 		limited := serveAs(handler, principal, http.MethodGet, path)
-		if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") != "180" ||
-			!strings.Contains(limited.Body.String(), "retry after 180s") {
-			t.Fatalf(
-				"over-budget read = %d with Retry-After %q and body %s, want 429 with 180",
-				limited.Code,
-				limited.Header().Get("Retry-After"),
-				limited.Body.String(),
-			)
-		}
+		require.Equal(t, http.StatusTooManyRequests, limited.Code, "over-budget read")
+		require.Equal(t, "180", limited.Header().Get("Retry-After"), "over-budget read")
+		require.Contains(t, limited.Body.String(), "retry after 180s", "over-budget read")
 	}
-	if code := serveAs(handler, oauth, http.MethodPost, path).Code; code != http.StatusNotFound {
-		t.Fatalf("write after reads ran out status = %d, want 404", code)
-	}
+	require.Equal(t, http.StatusNotFound, serveAs(handler, oauth, http.MethodPost, path).Code,
+		"write after reads ran out status")
 	browser := identitystore.NewBrowserSessionPrincipal(userID, uuid.New())
 	uncharged := []struct {
 		principal identitystore.PrincipalRecord
 		path      string
 	}{{pat, apimcp.Path}, {browser, "/api/auth/security/revoke-all"}}
 	for _, request := range uncharged {
-		if code := serveAs(handler, request.principal, http.MethodPost, request.path).Code; code != http.StatusNotFound {
-			t.Fatalf("%s status = %d, want it passed through uncharged", request.path, code)
-		}
+		require.Equal(t, http.StatusNotFound, serveAs(handler, request.principal, http.MethodPost, request.path).Code, "%s",
+			request.path)
 	}
 	for _, browserPath := range []string{path, integrationOAuthCallbackPath} {
-		if code := serveAs(handler, browser, http.MethodGet, browserPath).Code; code != http.StatusTooManyRequests {
-			t.Fatalf("browser read of %s after the user's reads ran out status = %d, want 429", browserPath, code)
-		}
+		require.Equal(t, http.StatusTooManyRequests, serveAs(handler, browser, http.MethodGet, browserPath).Code,
+			"browser read of %s", browserPath)
 	}
 	machineID := uuid.New()
 	daemon := identitystore.NewMachineDaemonPrincipal(orgID, machineID, uuid.New())
-	if code := serveAs(handler, daemon, http.MethodGet, path).Code; code != http.StatusNotFound {
-		t.Fatalf("daemon read after the org's reads ran out status = %d, want 404", code)
-	}
+	require.Equal(t, http.StatusNotFound, serveAs(handler, daemon, http.MethodGet, path).Code,
+		"daemon read after the org's reads ran out status")
 
 	want := map[string]int{
 		"api:20:2:user:" + userID.String() + ":read":       5,
@@ -164,18 +153,15 @@ func TestLimitAPIRequestsLogsOnlyLimitsAndErrors(t *testing.T) {
 			)))
 			principal := identitystore.NewPersonalAccessTokenPrincipal(uuid.New(), uuid.New())
 
-			if code := serveAs(handler, principal, http.MethodGet, openAPIBasePath+"/me").Code; code != tc.wantStatus {
-				t.Fatalf("status = %d, want %d", code, tc.wantStatus)
-			}
+			require.Equal(t, tc.wantStatus, serveAs(handler, principal, http.MethodGet, openAPIBasePath+"/me").Code, "status")
 			event := decodeRequestEvent(t, buf)
 			var wantAccount any
 			if tc.wantResult != nil {
 				wantAccount = "user:" + principal.ID.String()
 			}
 			got := []any{event["rate_limit.result"], event["rate_limit.account"], event["rate_limit.error"]}
-			if want := []any{tc.wantResult, wantAccount, tc.wantError}; !slices.Equal(got, want) {
-				t.Fatalf("rate limit result, account, error = %v, want %v", got, want)
-			}
+			want := []any{tc.wantResult, wantAccount, tc.wantError}
+			require.True(t, slices.Equal(got, want), "rate limit result, account, error = %v, want %v", got, want)
 		})
 	}
 }

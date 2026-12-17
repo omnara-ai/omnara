@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 const backlogRankStride int64 = 1024
@@ -22,9 +22,7 @@ const backlogRankStride int64 = 1024
 func TestQueuedBacklogMutationsRemainAvailableAfterCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 5, 18, 17, 0, 0, 0, time.UTC)
 	var agentID uuid.UUID
 	user := mustCreateProjectOperatorUser(t, ctx, store, "backlog-mutation@example.com", "Backlog Mutation")
@@ -40,9 +38,7 @@ func TestQueuedBacklogMutationsRemainAvailableAfterCancel(t *testing.T) {
 			IdempotencyKey: "idem-stopped-backlog-queued",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create queued input: %v", err)
-	}
+	require.NoError(t, err, "create queued input")
 	steeringInput, _, _, err := store.Execution().CreateAgentContentInput(
 		ctx,
 		executionstore.CreateAgentContentInputInput{
@@ -54,9 +50,7 @@ func TestQueuedBacklogMutationsRemainAvailableAfterCancel(t *testing.T) {
 			IdempotencyKey: "idem-stopped-backlog-steering",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create steering input: %v", err)
-	}
+	require.NoError(t, err, "create steering input")
 	_, err = pool.Exec(ctx, `UPDATE agent_inputs SET metadata = '{"mutated":true}'::jsonb WHERE id = $1`, queuedInput.ID)
 	assertPgErrorMessage(t, err, "25006", "agent_input intent and identity are immutable")
 	_, err = pool.Exec(ctx, `DELETE FROM agent_inputs WHERE id = $1`, queuedInput.ID)
@@ -69,156 +63,97 @@ SET state = 'canceled',
     input_rank = input_rank + 1
 WHERE id = $1
 `, queuedInput.ID, now.Add(time.Second))
-	assertPgErrorMessage(
-		t,
-		err,
-		"25006",
-		"agent_input delivery may change only while content remains received",
-	)
+	assertPgErrorMessage(t, err, "25006", "agent_input delivery may change only while content remains received")
 	beforeCancelEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agentID, 0, 100)
-	if err != nil {
-		t.Fatalf("list events before no-op cancel: %v", err)
-	}
-	cancelResult, err := store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   agentID,
-			Actor:     mustOmnaraActorParams(t, user.ID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	if cancelResult.Event.ID != uuid.Nil || cancelResult.RuntimeCancelRequested || cancelResult.Affected {
-		t.Fatalf(
-			"idle cancel should be a no-op event=%+v runtime_cancel_requested=%v affected=%v",
-			cancelResult.Event,
-			cancelResult.RuntimeCancelRequested,
-			cancelResult.Affected,
-		)
-	}
+	require.NoError(t, err, "list events before no-op cancel")
+	cancelResult, err := store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   agentID,
+		Actor:     mustOmnaraActorParams(t, user.ID),
+	})
+	require.NoError(t, err, "cancel agent")
+	require.Equal(t, uuid.Nil, cancelResult.Event.ID, "idle cancel should be a no-op event=%+v", cancelResult.Event)
+	require.False(t, cancelResult.RuntimeCancelRequested, "idle cancel should be a no-op event=%+v", cancelResult.Event)
+	require.False(t, cancelResult.Affected, "idle cancel should be a no-op event=%+v", cancelResult.Event)
 	afterCancelEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agentID, 0, 100)
-	if err != nil {
-		t.Fatalf("list events after no-op cancel: %v", err)
-	}
-	if len(afterCancelEvents) != len(beforeCancelEvents) {
-		t.Fatalf("idle cancel appended events: before=%d after=%d", len(beforeCancelEvents), len(afterCancelEvents))
-	}
+	require.NoError(t, err, "list events after no-op cancel")
+	require.Equal(t, len(beforeCancelEvents), len(afterCancelEvents), "idle cancel appended events: before")
 	var queuedState, steeringState string
-	if err := pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id = $1`, queuedInput.ID).
-		Scan(&queuedState); err != nil {
-		t.Fatalf("load queued input state after no-op cancel: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id = $1`, steeringInput.ID).
-		Scan(&steeringState); err != nil {
-		t.Fatalf("load steering input state after no-op cancel: %v", err)
-	}
-	if queuedState != "received" || steeringState != "received" {
-		t.Fatalf("idle cancel changed input states: queued=%s steering=%s", queuedState, steeringState)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id = $1`, queuedInput.ID).
+		Scan(&queuedState), "load queued input state after no-op cancel")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id = $1`, steeringInput.ID).
+		Scan(&steeringState), "load steering input state after no-op cancel")
+	require.Equal(t, "received", queuedState, "idle cancel changed input states")
+	require.Equal(t, "received", steeringState, "idle cancel changed input states")
 
-	if err := store.Execution().MoveQueuedBacklogInput(
-		ctx,
-		executionstore.MoveQueuedBacklogInputInput{
-			ProjectID: testProjectID,
-			AgentID:   agentID,
-			InputID:   queuedInput.ID,
-			Position:  executionstore.MoveQueuedBacklogInputToFront,
-		},
-	); err != nil {
-		t.Fatalf("move queued input after cancel: %v", err)
-	}
-	if err := store.Execution().PromoteQueuedInputToSteering(
+	require.NoError(t, store.Execution().MoveQueuedBacklogInput(ctx, executionstore.MoveQueuedBacklogInputInput{
+		ProjectID: testProjectID,
+		AgentID:   agentID,
+		InputID:   queuedInput.ID,
+		Position:  executionstore.MoveQueuedBacklogInputToFront,
+	}), "move queued input after cancel")
+	require.NoError(t, store.Execution().PromoteQueuedInputToSteering(
 		ctx,
 		executionstore.PromoteQueuedInputToSteeringInput{
 			ProjectID: testProjectID,
 			AgentID:   agentID,
 			InputID:   queuedInput.ID,
 		},
-	); err != nil {
-		t.Fatalf("promote queued input after cancel: %v", err)
-	}
-	if err := store.Execution().DemoteSteeringInputToQueued(
+	), "promote queued input after cancel")
+	require.NoError(t, store.Execution().DemoteSteeringInputToQueued(
 		ctx,
 		executionstore.DemoteSteeringInputToQueuedInput{
 			ProjectID: testProjectID,
 			AgentID:   agentID,
 			InputID:   steeringInput.ID,
 		},
-	); err != nil {
-		t.Fatalf("demote steering input after cancel: %v", err)
-	}
+	), "demote steering input after cancel")
 }
 
 func TestCancelQueuedBacklogInputReconcilesWakeupAndResetsEmptyQueueRank(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	user := mustCreateProjectOperatorUser(t, ctx, store, "backlog-cancel@example.com", "Backlog Cancel")
 	agentID := mustCreateAgent(t, ctx, store)
 	createQueued := func(label string) executionstore.AgentInputRecord {
-		input, _, _, err := store.Execution().CreateAgentContentInput(
-			ctx,
-			executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          mustOmnaraActorParams(t, user.ID),
-				ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + label + `"}]`),
-				IdempotencyKey: "idem-backlog-cancel-" + label,
-			},
-		)
-		if err != nil {
-			t.Fatalf("create %s input: %v", label, err)
-		}
+		input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID:      testProjectID,
+			AgentID:        agentID,
+			Actor:          mustOmnaraActorParams(t, user.ID),
+			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + label + `"}]`),
+			IdempotencyKey: "idem-backlog-cancel-" + label,
+		})
+		require.NoError(t, err, "create %s input", label)
 		return input
 	}
 	first := createQueued("first")
 	second := createQueued("second")
 	if first.InputRank != backlogRankStride || second.InputRank != 2*backlogRankStride {
-		t.Fatalf(
-			"initial ranks = (%d, %d), want (%d, %d)",
-			first.InputRank,
-			second.InputRank,
-			backlogRankStride,
-			2*backlogRankStride,
-		)
+		t.Fatalf("initial ranks = (%d, %d), want (%d, %d)", first.InputRank, second.InputRank, backlogRankStride,
+			2*backlogRankStride)
 	}
-	if err := store.Execution().CancelQueuedBacklogInput(ctx, executionstore.CancelQueuedBacklogInputInput{
+	require.NoError(t, store.Execution().CancelQueuedBacklogInput(ctx, executionstore.CancelQueuedBacklogInputInput{
 		ProjectID: testProjectID,
 		AgentID:   agentID,
 		InputID:   first.ID,
-	}); err != nil {
-		t.Fatalf("cancel first input: %v", err)
-	}
-	if count := countAgentWakeups(t, ctx, store, agentID); count != 1 {
-		t.Fatalf("wakeup count with one queued input = %d, want 1", count)
-	}
-	if err := store.Execution().CancelQueuedBacklogInput(ctx, executionstore.CancelQueuedBacklogInputInput{
+	}), "cancel first input")
+	require.Equal(t, 1, countAgentWakeups(t, ctx, store, agentID), "wakeup count with one queued input")
+	require.NoError(t, store.Execution().CancelQueuedBacklogInput(ctx, executionstore.CancelQueuedBacklogInputInput{
 		ProjectID: testProjectID,
 		AgentID:   agentID,
 		InputID:   second.ID,
-	}); err != nil {
-		t.Fatalf("cancel second input: %v", err)
-	}
-	if count := countAgentWakeups(t, ctx, store, agentID); count != 0 {
-		t.Fatalf("wakeup count with empty queue = %d, want 0", count)
-	}
+	}), "cancel second input")
+	require.Equal(t, 0, countAgentWakeups(t, ctx, store, agentID), "wakeup count with empty queue")
 
 	third := createQueued("third")
-	if third.InputRank != backlogRankStride {
-		t.Fatalf("rank after queue emptied = %d, want %d", third.InputRank, backlogRankStride)
-	}
+	require.Equal(t, backlogRankStride, third.InputRank, "rank after queue emptied")
 }
 
 func TestListQueuedBacklogInputsPaginatesSteeringBeforeQueueOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	user := mustCreateProjectOperatorUser(t, ctx, store, "backlog-pagination@example.com", "Backlog Pagination")
 	agentID := mustCreateAgent(t, ctx, store)
 	createInput := func(label string, mode executionstore.AgentInputDeliveryMode) executionstore.AgentInputRecord {
@@ -230,9 +165,7 @@ func TestListQueuedBacklogInputsPaginatesSteeringBeforeQueueOrder(t *testing.T) 
 			DeliveryMode:   mode,
 			IdempotencyKey: "idem-backlog-page-" + label,
 		})
-		if err != nil {
-			t.Fatalf("create %s input: %v", label, err)
-		}
+		require.NoError(t, err, "create %s input", label)
 		return input
 	}
 
@@ -241,70 +174,45 @@ func TestListQueuedBacklogInputsPaginatesSteeringBeforeQueueOrder(t *testing.T) 
 	third := createInput("third", executionstore.DeliveryModeQueued)
 	move := func(inputID uuid.UUID, position executionstore.MoveQueuedBacklogInputPosition, anchorID uuid.UUID) {
 		t.Helper()
-		if err := store.Execution().MoveQueuedBacklogInput(ctx, executionstore.MoveQueuedBacklogInputInput{
+		require.NoError(t, store.Execution().MoveQueuedBacklogInput(ctx, executionstore.MoveQueuedBacklogInputInput{
 			ProjectID:     testProjectID,
 			AgentID:       agentID,
 			InputID:       inputID,
 			Position:      position,
 			AnchorInputID: anchorID,
-		}); err != nil {
-			t.Fatalf("move input %s %s: %v", inputID, position, err)
-		}
+		}), "move input %s %s", inputID, position)
 	}
 	assertOrder := func(want ...uuid.UUID) {
 		t.Helper()
-		got, err := store.Execution().ListQueuedBacklogInputs(
-			ctx,
-			executionstore.ListQueuedBacklogInputsInput{
-				ProjectID: testProjectID,
-				AgentID:   agentID,
-				Limit:     len(want),
-			},
-		)
-		if err != nil {
-			t.Fatalf("list reordered backlog: %v", err)
-		}
-		if len(got.Inputs) != len(want) {
-			t.Fatalf("reordered backlog length = %d, want %d", len(got.Inputs), len(want))
-		}
+		got, err := store.Execution().ListQueuedBacklogInputs(ctx, executionstore.ListQueuedBacklogInputsInput{
+			ProjectID: testProjectID,
+			AgentID:   agentID,
+			Limit:     len(want),
+		})
+		require.NoError(t, err, "list reordered backlog")
+		require.Equal(t, len(want), len(got.Inputs), "reordered backlog length")
 		for i, input := range got.Inputs {
-			if input.ID != want[i] {
-				t.Fatalf("reordered backlog position %d = %s, want %s", i, input.ID, want[i])
-			}
+			require.Equal(t, want[i], input.ID, "reordered backlog position %d", i)
 		}
 	}
 	move(third.ID, executionstore.MoveQueuedBacklogInputBefore, second.ID)
-	if firstRank := loadAgentInputRank(t, ctx, pool, first.ID); firstRank != backlogRankStride {
-		t.Fatalf("unmoved first input rank = %d, want %d", firstRank, backlogRankStride)
-	}
+	require.Equal(t, backlogRankStride, loadAgentInputRank(t, ctx, pool, first.ID), "unmoved first input rank")
 	wantMidpoint := 3 * backlogRankStride / 2
-	if thirdRank := loadAgentInputRank(t, ctx, pool, third.ID); thirdRank != wantMidpoint {
-		t.Fatalf("moved third input rank = %d, want midpoint %d", thirdRank, wantMidpoint)
-	}
+	require.Equal(t, wantMidpoint, loadAgentInputRank(t, ctx, pool, third.ID), "moved third input rank")
 	if secondRank := loadAgentInputRank(t, ctx, pool, second.ID); secondRank != 2*backlogRankStride {
 		t.Fatalf("unmoved second input rank = %d, want %d", secondRank, 2*backlogRankStride)
 	}
 
 	firstSteering := createInput("first-steering", executionstore.DeliveryModeSteering)
 	secondSteering := createInput("second-steering", executionstore.DeliveryModeSteering)
-	page1, err := store.Execution().ListQueuedBacklogInputs(
-		ctx,
-		executionstore.ListQueuedBacklogInputsInput{ProjectID: testProjectID, AgentID: agentID, Limit: 3},
-	)
-	if err != nil {
-		t.Fatalf("list first page: %v", err)
-	}
-	if !page1.HasMore {
-		t.Fatal("first page HasMore = false, want true")
-	}
-	if len(page1.Inputs) != 3 {
-		t.Fatalf("first page length = %d, want 3", len(page1.Inputs))
-	}
-	if page1.Inputs[0].ID != firstSteering.ID ||
-		page1.Inputs[1].ID != secondSteering.ID ||
-		page1.Inputs[2].ID != first.ID {
-		t.Fatalf("first page ids = %v, want steering inputs followed by %s", page1.Inputs, first.ID)
-	}
+	page1, err := store.Execution().ListQueuedBacklogInputs(ctx,
+		executionstore.ListQueuedBacklogInputsInput{ProjectID: testProjectID, AgentID: agentID, Limit: 3})
+	require.NoError(t, err, "list first page")
+	require.True(t, page1.HasMore, "first page HasMore = false, want true")
+	require.Equal(t, 3, len(page1.Inputs), "first page length")
+	require.Equal(t, firstSteering.ID, page1.Inputs[0].ID, "first page ids = %v", page1.Inputs)
+	require.Equal(t, secondSteering.ID, page1.Inputs[1].ID, "first page ids = %v", page1.Inputs)
+	require.Equal(t, first.ID, page1.Inputs[2].ID, "first page ids = %v", page1.Inputs)
 
 	last := page1.Inputs[len(page1.Inputs)-1]
 	page2, err := store.Execution().ListQueuedBacklogInputs(ctx, executionstore.ListQueuedBacklogInputsInput{
@@ -319,18 +227,11 @@ func TestListQueuedBacklogInputsPaginatesSteeringBeforeQueueOrder(t *testing.T) 
 			ID:           last.ID,
 		},
 	})
-	if err != nil {
-		t.Fatalf("list second page: %v", err)
-	}
-	if page2.HasMore {
-		t.Fatal("second page HasMore = true, want false")
-	}
-	if len(page2.Inputs) != 2 {
-		t.Fatalf("second page length = %d, want 2", len(page2.Inputs))
-	}
-	if page2.Inputs[0].ID != third.ID || page2.Inputs[1].ID != second.ID {
-		t.Fatalf("second page ids = %v, want [%s %s]", page2.Inputs, third.ID, second.ID)
-	}
+	require.NoError(t, err, "list second page")
+	require.False(t, page2.HasMore, "second page HasMore = true, want false")
+	require.Equal(t, 2, len(page2.Inputs), "second page length")
+	require.Equal(t, third.ID, page2.Inputs[0].ID, "second page ids = %v", page2.Inputs)
+	require.Equal(t, second.ID, page2.Inputs[1].ID, "second page ids = %v", page2.Inputs)
 
 	move(second.ID, executionstore.MoveQueuedBacklogInputToFront, uuid.Nil)
 	assertOrder(firstSteering.ID, secondSteering.ID, second.ID, first.ID, third.ID)
@@ -343,48 +244,38 @@ func TestListQueuedBacklogInputsPaginatesSteeringBeforeQueueOrder(t *testing.T) 
 func TestMoveQueuedBacklogInputRejectsMissingAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	user := mustCreateProjectOperatorUser(t, ctx, store, "backlog-rebalance@example.com", "Backlog Rebalance")
 	agentID := mustCreateAgent(t, ctx, store)
 	createQueued := func(label string) executionstore.AgentInputRecord {
-		input, _, _, err := store.Execution().CreateAgentContentInput(
-			ctx,
-			executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          mustOmnaraActorParams(t, user.ID),
-				ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + label + `"}]`),
-				IdempotencyKey: "idem-backlog-rebalance-" + label,
-			},
-		)
-		if err != nil {
-			t.Fatalf("create %s input: %v", label, err)
-		}
+		input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID:      testProjectID,
+			AgentID:        agentID,
+			Actor:          mustOmnaraActorParams(t, user.ID),
+			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + label + `"}]`),
+			IdempotencyKey: "idem-backlog-rebalance-" + label,
+		})
+		require.NoError(t, err, "create %s input", label)
 		return input
 	}
 	first := createQueued("first")
 	second := createQueued("second")
 	third := createQueued("third")
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 UPDATE agent_inputs
 SET input_rank = CASE id WHEN $1 THEN 1 WHEN $2 THEN 2 ELSE input_rank END
 WHERE project_id = $3
   AND agent_id = $4
   AND id IN ($1, $2)
-`, first.ID, second.ID, testProjectID, agentID); err != nil {
-		t.Fatalf("exhaust rank gap: %v", err)
-	}
-	if err := store.Execution().MoveQueuedBacklogInput(ctx, executionstore.MoveQueuedBacklogInputInput{
+`, first.ID, second.ID, testProjectID, agentID)
+	require.NoError(t, err, "exhaust rank gap")
+	require.ErrorIs(t, store.Execution().MoveQueuedBacklogInput(ctx, executionstore.MoveQueuedBacklogInputInput{
 		ProjectID:     testProjectID,
 		AgentID:       agentID,
 		InputID:       third.ID,
 		Position:      executionstore.MoveQueuedBacklogInputBefore,
 		AnchorInputID: testID("missing-backlog-anchor"),
-	}); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("move before missing anchor error = %v, want state transition conflict", err)
-	}
+	}), storeerr.ErrStateTransitionConflict, "move before missing anchor error")
 	if firstRank, secondRank := loadAgentInputRank(t, ctx, pool, first.ID),
 		loadAgentInputRank(t, ctx, pool, second.ID); firstRank != 1 || secondRank != 2 {
 		t.Fatalf("invalid move changed exhausted ranks to (%d, %d)", firstRank, secondRank)
@@ -395,31 +286,19 @@ WHERE project_id = $3
 func TestConcurrentQueuedBacklogMovesSerializePerAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectOperatorUser(
-		t,
-		ctx,
-		store,
-		"backlog-concurrent-moves@example.com",
-		"Backlog Concurrent Moves",
-	)
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectOperatorUser(t, ctx, store, "backlog-concurrent-moves@example.com",
+		"Backlog Concurrent Moves")
 	agentID := mustCreateAgent(t, ctx, store)
 	createQueued := func(label string) executionstore.AgentInputRecord {
-		input, _, _, err := store.Execution().CreateAgentContentInput(
-			ctx,
-			executionstore.CreateAgentContentInputInput{
-				ProjectID:      testProjectID,
-				AgentID:        agentID,
-				Actor:          mustOmnaraActorParams(t, user.ID),
-				ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + label + `"}]`),
-				IdempotencyKey: "idem-backlog-concurrent-" + label,
-			},
-		)
-		if err != nil {
-			t.Fatalf("create %s input: %v", label, err)
-		}
+		input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID:      testProjectID,
+			AgentID:        agentID,
+			Actor:          mustOmnaraActorParams(t, user.ID),
+			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + label + `"}]`),
+			IdempotencyKey: "idem-backlog-concurrent-" + label,
+		})
+		require.NoError(t, err, "create %s input", label)
 		return input
 	}
 
@@ -427,27 +306,21 @@ func TestConcurrentQueuedBacklogMovesSerializePerAgent(t *testing.T) {
 	second := createQueued("second")
 	third := createQueued("third")
 	fourth := createQueued("fourth")
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 UPDATE agent_inputs
 SET input_rank = CASE id WHEN $1 THEN 1 WHEN $2 THEN 2 ELSE input_rank END
 WHERE project_id = $3
   AND agent_id = $4
   AND id IN ($1, $2)
-`, first.ID, second.ID, testProjectID, agentID); err != nil {
-		t.Fatalf("exhaust rank gap: %v", err)
-	}
+`, first.ID, second.ID, testProjectID, agentID)
+	require.NoError(t, err, "exhaust rank gap")
 
 	blockingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin blocking transaction: %v", err)
-	}
+	require.NoError(t, err, "begin blocking transaction")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
-	if _, err := store.q.WithTx(blockingTx).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID},
-	); err != nil {
-		t.Fatalf("lock agent before concurrent moves: %v", err)
-	}
+	_, err = store.q.WithTx(blockingTx).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID})
+	require.NoError(t, err, "lock agent before concurrent moves")
 
 	moveResults := make(chan error, 2)
 	moveBeforeSecond := func(inputID uuid.UUID) {
@@ -466,96 +339,64 @@ WHERE project_id = $3
 	go moveBeforeSecond(fourth.ID)
 	integrationdb.WaitForLockWaiters(t, ctx, pool, "FROM agents", 2)
 
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("release agent lock: %v", err)
-	}
+	require.NoError(t, blockingTx.Commit(ctx), "release agent lock")
 	for range 2 {
 		select {
 		case err := <-moveResults:
-			if err != nil {
-				t.Fatalf("concurrent backlog move: %v", err)
-			}
+			require.NoError(t, err, "concurrent backlog move")
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for concurrent backlog moves")
 		}
 	}
 
-	backlog, err := store.Execution().ListQueuedBacklogInputs(
-		ctx,
-		executionstore.ListQueuedBacklogInputsInput{
-			ProjectID: testProjectID,
-			AgentID:   agentID,
-			Limit:     4,
-		},
-	)
-	if err != nil {
-		t.Fatalf("list backlog after concurrent moves: %v", err)
-	}
-	if len(backlog.Inputs) != 4 {
-		t.Fatalf("backlog length = %d, want 4", len(backlog.Inputs))
-	}
+	backlog, err := store.Execution().ListQueuedBacklogInputs(ctx,
+		executionstore.ListQueuedBacklogInputsInput{ProjectID: testProjectID, AgentID: agentID, Limit: 4})
+	require.NoError(t, err, "list backlog after concurrent moves")
+	require.Equal(t, 4, len(backlog.Inputs), "backlog length")
 	if backlog.Inputs[0].ID != first.ID || backlog.Inputs[3].ID != second.ID {
 		t.Fatalf("concurrent move order = %v, want first input first and second input last", backlog.Inputs)
 	}
 	middleIsSerialOrder :=
 		(backlog.Inputs[1].ID == third.ID && backlog.Inputs[2].ID == fourth.ID) ||
 			(backlog.Inputs[1].ID == fourth.ID && backlog.Inputs[2].ID == third.ID)
-	if !middleIsSerialOrder {
-		t.Fatalf("concurrent move order = %v, want one of the two valid serial orders", backlog.Inputs)
-	}
+	require.True(t, middleIsSerialOrder, "concurrent move order = %v, want one of the two valid serial orders",
+		backlog.Inputs)
 	for i := 1; i < len(backlog.Inputs); i++ {
-		if backlog.Inputs[i-1].InputRank >= backlog.Inputs[i].InputRank {
-			t.Fatalf("backlog ranks are not strictly increasing: %v", backlog.Inputs)
-		}
+		require.Less(t, backlog.Inputs[i-1].InputRank, backlog.Inputs[i].InputRank,
+			"backlog ranks are not strictly increasing: %v", backlog.Inputs)
 	}
 }
 
 func loadAgentInputRank(t *testing.T, ctx context.Context, pool *pgxpool.Pool, inputID uuid.UUID) int64 {
 	t.Helper()
 	var rank int64
-	if err := pool.QueryRow(ctx, `SELECT input_rank FROM agent_inputs WHERE id = $1`, inputID).Scan(&rank); err != nil {
-		t.Fatalf("load agent input rank: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT input_rank FROM agent_inputs WHERE id = $1`, inputID).Scan(&rank),
+		"load agent input rank")
 	return rank
 }
 
 func TestCreateAgentContentInputOrdersQueueTimeAfterAgentLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectOperatorUser(
-		t,
-		ctx,
-		store,
-		"backlog-lock-order@example.com",
-		"Backlog Lock Order")
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectOperatorUser(t, ctx, store, "backlog-lock-order@example.com", "Backlog Lock Order")
 
 	agentID := mustCreateAgent(t, ctx, store)
 	actor := mustOmnaraActorParams(t, user.ID)
 
 	waitingTx, err := store.Execution().IntegrationBeginUnit(ctx)
-	if err != nil {
-		t.Fatalf("begin waiting input transaction: %v", err)
-	}
+	require.NoError(t, err, "begin waiting input transaction")
 	defer func() { _ = waitingTx.Rollback(ctx) }()
 	blockingTx, err := store.Execution().IntegrationBeginUnit(ctx)
-	if err != nil {
-		t.Fatalf("begin blocking input transaction: %v", err)
-	}
+	require.NoError(t, err, "begin blocking input transaction")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	blockingQueries := dbsqlc.New(blockingTx.DB())
-	if _, err := blockingQueries.LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID},
-	); err != nil {
-		t.Fatalf("lock agent for first input: %v", err)
-	}
+	_, err = blockingQueries.LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID})
+	require.NoError(t, err, "lock agent for first input")
 	var blockingPID int32
-	if err := blockingTx.DB().QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get blocking input backend: %v", err)
-	}
+	require.NoError(t, blockingTx.DB().QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get blocking input backend")
 
 	type createResult struct {
 		input executionstore.AgentInputRecord
@@ -563,9 +404,7 @@ func TestCreateAgentContentInputOrdersQueueTimeAfterAgentLock(t *testing.T) {
 	}
 	secondContent := json.RawMessage(`[{"type":"text","text":"second"}]`)
 	secondBlocks, err := executionstore.IntegrationParseAgentInputContentBlocks(secondContent)
-	if err != nil {
-		t.Fatalf("parse second input content: %v", err)
-	}
+	require.NoError(t, err, "parse second input content")
 	waitingResult := make(chan createResult, 1)
 	go func() {
 		result, err := executionstore.IntegrationCreateAgentContentInputTx(
@@ -590,9 +429,7 @@ func TestCreateAgentContentInputOrdersQueueTimeAfterAgentLock(t *testing.T) {
 
 	firstContent := json.RawMessage(`[{"type":"text","text":"first"}]`)
 	firstBlocks, err := executionstore.IntegrationParseAgentInputContentBlocks(firstContent)
-	if err != nil {
-		t.Fatalf("parse first input content: %v", err)
-	}
+	require.NoError(t, err, "parse first input content")
 	first, err := executionstore.IntegrationCreateAgentContentInputTx(
 		ctx,
 		blockingTx,
@@ -606,35 +443,18 @@ func TestCreateAgentContentInputOrdersQueueTimeAfterAgentLock(t *testing.T) {
 		},
 		firstBlocks,
 	)
-	if err != nil {
-		t.Fatalf("create first input: %v", err)
-	}
+	require.NoError(t, err, "create first input")
 	var releaseFloor time.Time
-	if err := blockingTx.DB().QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releaseFloor); err != nil {
-		t.Fatalf("read input lock release floor: %v", err)
-	}
-	if err := blockingTx.Commit(ctx, "first input"); err != nil {
-		t.Fatalf("commit first input: %v", err)
-	}
+	require.NoError(t, blockingTx.DB().QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releaseFloor),
+		"read input lock release floor")
+	require.NoError(t, blockingTx.Commit(ctx, "first input"), "commit first input")
 
 	second := <-waitingResult
-	if second.err != nil {
-		t.Fatalf("create second input after lock wait: %v", second.err)
-	}
-	if first.AgentInput.InputRank != 1024 || second.input.InputRank != 2048 {
-		t.Fatalf(
-			"input ranks = (%d, %d), want (1024, 2048)",
-			first.AgentInput.InputRank,
-			second.input.InputRank,
-		)
-	}
-	if second.input.QueuedAt.Before(first.AgentInput.QueuedAt) ||
-		second.input.QueuedAt.Before(releaseFloor) {
-		t.Fatalf(
-			"queue times = first %s second %s release %s",
-			first.AgentInput.QueuedAt,
-			second.input.QueuedAt,
-			releaseFloor,
-		)
-	}
+	require.NoError(t, second.err, "create second input after lock wait")
+	require.Equal(t, int64(1024), first.AgentInput.InputRank, "input ranks")
+	require.Equal(t, int64(2048), second.input.InputRank, "input ranks")
+	require.False(t, second.input.QueuedAt.Before(first.AgentInput.QueuedAt),
+		"queue times = first %s second %s release %s", first.AgentInput.QueuedAt, second.input.QueuedAt, releaseFloor)
+	require.False(t, second.input.QueuedAt.Before(releaseFloor), "queue times = first %s second %s release %s",
+		first.AgentInput.QueuedAt, second.input.QueuedAt, releaseFloor)
 }

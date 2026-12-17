@@ -14,6 +14,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import type { PaginationControls } from '@/hooks/use-paged-query'
+import { registerViewOnlyControl } from '@/lib/dashboard-page'
 import { cn } from '@/lib/utils'
 
 export interface DataTableColumn<TData> {
@@ -50,7 +51,7 @@ export function DataTable<TData>({
   rowExpanded?: (item: TData) => ReactNode
   /** Row click handler for rows that navigate instead of expanding. */
   onRowClick?: (item: TData) => void
-  /** Cursor-style paging controls (see usePagedQuery / useArrayPagination). */
+  /** Cursor-style paging controls (see usePagedQuery). */
   pagination?: PaginationControls
   /** Whether the caller's search is narrowing `data`, so an empty table means "no results". */
   isFiltered?: boolean
@@ -299,6 +300,8 @@ function DataRow<TData>({
   return (
     <>
       <TableRow
+        ref={rowExpanded ? registerViewOnlyControl : undefined}
+        aria-expanded={rowExpanded ? expanded : undefined}
         className={cn('group/row h-11', onClick && 'cursor-pointer', expanded && 'border-b-0')}
         onClick={onClick}
       >
@@ -306,6 +309,7 @@ function DataRow<TData>({
           <TableCell
             key={column.id}
             className={cn('truncate px-4 py-0', column.className)}
+            data-click-boundary={column.isActions ? '' : undefined}
             onClick={
               column.isActions
                 ? (event) => {

@@ -17,10 +17,11 @@ import (
 )
 
 type PoolMachineRecord struct {
-	Binding         AgentMachineBindingRecord `json:"binding"`
-	Machine         MachineRecord             `json:"machine"`
-	MachinePoolName string                    `json:"machine_pool_name"`
-	FailureReport   json.RawMessage           `json:"failure_report,omitempty"`
+	Binding          AgentMachineBindingRecord `json:"binding"`
+	Machine          MachineRecord             `json:"machine"`
+	MachinePoolName  string                    `json:"machine_pool_name"`
+	FailureReport    json.RawMessage           `json:"failure_report,omitempty"`
+	DeleteReasonCode string                    `json:"delete_reason_code,omitempty"`
 }
 
 type MachinePoolSourceRecord struct {
@@ -75,6 +76,9 @@ func (t *toolCallTransaction) createPoolMachine(
 	ctx context.Context,
 	input CreatePoolMachineInput,
 ) (CreatePoolMachineResult, error) {
+	if err := t.requireRuntime(); err != nil {
+		return CreatePoolMachineResult{}, err
+	}
 	if input.MachinePoolID == uuid.Nil {
 		return CreatePoolMachineResult{}, errors.New("machine pool is required")
 	}
@@ -296,6 +300,9 @@ func (t *toolCallTransaction) deletePoolMachine(
 	ctx context.Context,
 	input DeletePoolMachineInput,
 ) (PoolMachineRecord, error) {
+	if err := t.requireRuntime(); err != nil {
+		return PoolMachineRecord{}, err
+	}
 	if input.MachineID == uuid.Nil {
 		return PoolMachineRecord{}, errors.New("machine ID is required")
 	}
@@ -869,9 +876,10 @@ func poolMachineRecordFromSQLC(row dbsqlc.SelectPoolMachinesRow) PoolMachineReco
 	)
 	machine.ConnectionStateReason = row.ConnectionStateReason
 	return PoolMachineRecord{
-		Binding:         binding,
-		Machine:         machine,
-		MachinePoolName: row.PoolName,
-		FailureReport:   rawMessageFromSQLCPtr(row.FailureReport),
+		Binding:          binding,
+		Machine:          machine,
+		MachinePoolName:  row.PoolName,
+		FailureReport:    rawMessageFromSQLCPtr(row.FailureReport),
+		DeleteReasonCode: row.DeleteReasonCode,
 	}
 }

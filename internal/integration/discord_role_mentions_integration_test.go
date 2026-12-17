@@ -21,6 +21,7 @@ import (
 )
 
 func TestIntegrationDiscordRoleMentionRetriesThenChoosesOnce(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool, store, ids, integrationID := integrationProviderFixture(t, "discord", "11", "22")
 	_, err := pool.Exec(ctx, `UPDATE integrations SET provider_config=$2 WHERE id=$1`, integrationID,

@@ -26,7 +26,13 @@ import { Input } from '@/components/ui/input'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError } from '@/lib/submit-status'
 
-import { awsRegionPattern } from './CreateModelProviderDialogState'
+import {
+  awsRegionPattern,
+  type FallbackKeyRow,
+  fallbackKeyRowsValid,
+  newFallbackKeyRow,
+} from './CreateModelProviderDialogState'
+import { FallbackKeysEditor } from './FallbackKeysEditor'
 
 interface EditModelProviderState {
   baseUrl: string
@@ -34,9 +40,16 @@ interface EditModelProviderState {
   timeout: string
   idleTimeout: string
   region: string
+  fallbackKeyRows: FallbackKeyRow[]
   headerRows: TextRow[]
   secretHeaderRows: SecretRow[]
   status: SubmitStatus
+}
+
+function changedFallbackKeys(rows: FallbackKeyRow[], saved: string[]) {
+  const ids = rows.map((row) => row.secretId)
+  const unchanged = ids.length === saved.length && ids.every((id, index) => id === saved[index])
+  return unchanged ? undefined : ids
 }
 
 export function EditModelProviderDialog({
@@ -58,6 +71,9 @@ export function EditModelProviderDialog({
     timeout: String(provider.request_timeout_ms),
     idleTimeout: String(provider.idle_timeout_ms),
     region: provider.auth_options.region ?? '',
+    fallbackKeyRows: provider.fallback_credential_secret_ids.map((secretId) =>
+      newFallbackKeyRow(secretId),
+    ),
     headerRows: textRowsFromRecord(provider.headers),
     secretHeaderRows: secretRowsFromRecord(provider.secret_headers),
     status: idle,
@@ -81,6 +97,10 @@ export function EditModelProviderDialog({
                 region: state.region.trim(),
               }
             : undefined,
+        fallback_credential_secret_ids: changedFallbackKeys(
+          state.fallbackKeyRows,
+          provider.fallback_credential_secret_ids,
+        ),
         headers: recordFromTextRows(state.headerRows) ?? {},
         secret_headers: recordFromSecretRows(state.secretHeaderRows) ?? {},
       })
@@ -175,6 +195,15 @@ export function EditModelProviderDialog({
                 />
               </Field>
             )}
+            <FallbackKeysEditor
+              orgId={orgId}
+              enabled={open}
+              kind={provider.auth_kind === 'sigv4' ? 'aws_credentials' : 'generic'}
+              rows={state.fallbackKeyRows}
+              onChange={(update) => {
+                setState((prev) => ({ ...prev, fallbackKeyRows: update(prev.fallbackKeyRows) }))
+              }}
+            />
             <KeyValueEditor
               orgId={orgId}
               enabled={open}
@@ -199,6 +228,7 @@ export function EditModelProviderDialog({
                   mutation.isPending ||
                   state.baseUrl.trim() === '' ||
                   (provider.auth_kind === 'sigv4' && !awsRegionPattern.test(state.region.trim())) ||
+                  !fallbackKeyRowsValid(state.fallbackKeyRows, provider.credential_secret_id) ||
                   !textRowsValid(state.headerRows) ||
                   !secretRowsValid(state.secretHeaderRows)
                 }

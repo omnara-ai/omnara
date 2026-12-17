@@ -2,6 +2,7 @@ package route
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,30 +13,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/providererrors"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	"golang.org/x/net/http/httpguts"
 )
 
 type Protocol interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
-	BuildRequest(context.Context, model.PrepareInput) (BuiltRequest, error)
+	BuildPayload(model.PrepareInput) (any, error)
 	ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.RenderedMedia
 	ParseResponse(context.Context, Response) (model.Response, error)
-}
-
-type BuiltRequest struct {
-	Body               json.RawMessage
-	InputTokenEstimate int
 }
 
 type StreamProtocol interface {
 	StreamAccept() string
 	IsStreamingResponse(contentType string) bool
-	BuildStreamRequest(body json.RawMessage) (json.RawMessage, error)
 	ConsumeStream(
 		ctx context.Context,
 		body io.Reader,
@@ -152,6 +151,85 @@ func (c Chain) Apply(req *http.Request) error {
 		}
 	}
 	return nil
+}
+
+func CredentialAuths(shared Auth, credentials []Auth) []Auth {
+	if len(credentials) == 0 {
+		return []Auth{shared}
+	}
+	auths := make([]Auth, len(credentials))
+	for i, credential := range credentials {
+		auths[i] = Chain{shared, credential}
+	}
+	return auths
+}
+
+type heldErrorSink struct {
+	next   model.StreamSink
+	output bool
+	errors []model.StreamEvent
+}
+
+func (s *heldErrorSink) Emit(ctx context.Context, event model.StreamEvent) {
+	if event.Kind == model.StreamEventError {
+		s.errors = append(s.errors, event)
+		return
+	}
+	s.output = true
+	if s.next != nil {
+		s.next.Emit(ctx, event)
+	}
+}
+
+type credentialAttempt struct {
+	response model.Response
+	err      error
+	sink     *heldErrorSink
+	record   *logent.ModelCallRecord
+}
+
+func (a credentialAttempt) releaseErrors(ctx context.Context) {
+	if a.sink.next != nil {
+		for _, event := range a.sink.errors {
+			a.sink.next.Emit(ctx, event)
+		}
+	}
+}
+
+func (a credentialAttempt) result(ctx context.Context) (model.Response, error) {
+	a.releaseErrors(ctx)
+	return a.response, a.err
+}
+
+func (a credentialAttempt) final() bool {
+	return a.sink.output || a.response.Billed()
+}
+
+func (a credentialAttempt) refused(resendsAffordable bool) bool {
+	if a.err == nil || a.final() || model.IsAmbiguousProviderOutcome(a.err) {
+		return false
+	}
+	if errors.As(a.err, &SetupError{}) {
+		return credentialUnavailable(a.err)
+	}
+	providerErr, ok := model.ClassifyError(a.err)
+	if !ok || providerErr.Retryable != nil && *providerErr.Retryable {
+		return false
+	}
+	if _, affordable := model.AffordableOutputTokens(a.err); affordable && resendsAffordable {
+		return false
+	}
+	switch providerErr.Kind {
+	case model.ErrorKindAuth, model.ErrorKindBillingAccount:
+		return true
+	default:
+		return providerErr.Code == providererrors.ModelNotFoundCode
+	}
+}
+
+func credentialUnavailable(err error) bool {
+	setupErr := SetupError{}
+	return errors.As(err, &setupErr) && setupErr.Kind == model.ErrorKindAuth
 }
 
 type HTTPTransport struct {
@@ -285,6 +363,7 @@ type Client struct {
 	ModelCapabilities model.Capabilities
 	Endpoint          Endpoint
 	Auth              Auth
+	Credentials       []Auth
 	Transport         HTTPTransport
 	Protocol          Protocol
 }
@@ -331,7 +410,7 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
 		streamMediaType = streamProtocol.StreamAccept()
 	}
-	if err := c.Transport.validateRequest(ctx, endpoint, prepared.Body, c.Auth, streamMediaType); err != nil {
+	if err := c.validateWithCredentials(ctx, endpoint, prepared.Body, streamMediaType); err != nil {
 		return model.PreparedRequest{}, err
 	}
 	return prepared, nil
@@ -339,6 +418,9 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 
 // Project renders the same request as Prepare without consulting credentials.
 func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return model.PreparedRequest{}, err
+	}
 	if c.Protocol == nil {
 		return model.PreparedRequest{}, SetupError{Err: errors.New("model route protocol is required")}
 	}
@@ -349,36 +431,170 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	built, err := c.Protocol.BuildRequest(ctx, input)
+	input.Context.RenderedMedia = c.Protocol.ProjectRenderedMedia(input.Context)
+	payload, err := c.Protocol.BuildPayload(input)
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	body := built.Body
-	if !json.Valid(body) {
-		return model.PreparedRequest{}, SetupError{Err: errors.New("model protocol built an invalid JSON request")}
+	body, estimate, err := modelcontext.MarshalRequest(payload)
+	if err != nil {
+		return model.PreparedRequest{}, SetupError{Err: fmt.Errorf("model protocol built an invalid JSON request: %w", err)}
 	}
 	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
-		streamBody, streamErr := streamProtocol.BuildStreamRequest(body)
-		if streamErr != nil {
-			return model.PreparedRequest{}, SetupError{Err: streamErr}
-		}
-		if !json.Valid(streamBody) {
-			return model.PreparedRequest{}, SetupError{Err: errors.New("model protocol built an invalid JSON stream request")}
-		}
-		body = streamBody
 		streamMediaType := streamProtocol.StreamAccept()
 		if strings.TrimSpace(streamMediaType) == "" {
 			return model.PreparedRequest{}, SetupError{Err: errors.New("model stream media type is required")}
 		}
 	}
-	renderedMedia := c.Protocol.ProjectRenderedMedia(input.Context)
 	return model.PreparedRequest{
-		Body: body, InputTokenEstimate: built.InputTokenEstimate, RenderedMedia: renderedMedia,
+		Body: body, InputTokenEstimate: estimate, RenderedMedia: input.Context.RenderedMedia,
 		InputFingerprint: model.RequestInputFingerprint(body, endpoint),
 	}, nil
 }
 
+func (c Client) validateWithCredentials(
+	ctx context.Context,
+	endpoint string,
+	body json.RawMessage,
+	streamMediaType string,
+) error {
+	auths := CredentialAuths(c.Auth, c.Credentials)
+	err := c.Transport.validateRequest(ctx, endpoint, body, auths[0], streamMediaType)
+	if !credentialUnavailable(err) {
+		return err
+	}
+	for _, auth := range auths[1:] {
+		if ctx.Err() != nil {
+			break
+		}
+		if c.Transport.validateRequest(ctx, endpoint, body, auth, streamMediaType) == nil {
+			return nil
+		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
 func (c Client) RespondStream(ctx context.Context, input model.Request) (model.Response, error) {
+	auths := CredentialAuths(c.Auth, c.Credentials)
+	var primary *credentialAttempt
+	tried := 0
+	for _, auth := range auths {
+		tried++
+		sink := &heldErrorSink{next: input.DeltaSink}
+		attemptInput := input
+		attemptInput.DeltaSink = sink
+		c.Auth = auth
+		response, record, err := c.respondAttempt(ctx, attemptInput, tried-1, len(auths))
+		attempt := &credentialAttempt{response: response, err: err, sink: sink, record: record}
+		if !attempt.refused(input.ResendsWithAffordableOutput) {
+			return attempt.result(ctx)
+		}
+		if primary == nil {
+			primary = attempt
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if errors.As(err, &SetupError{}) && len(auths) > 1 {
+			logent.ModelCall(ctx, *record)
+		}
+		if len(auths) == 1 || input.ClearGenerationID == nil {
+			continue
+		}
+		open, clearErr := input.ClearGenerationID(ctx)
+		if clearErr != nil {
+			attempt.releaseErrors(ctx)
+			return model.Response{}, clearErr
+		}
+		if !open || ctx.Err() != nil {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return model.Response{}, err
+	}
+	if tried > 1 {
+		logent.ModelCall(ctx, *primary.record)
+	}
+	return primary.result(ctx)
+}
+
+func (c Client) respondAttempt(
+	ctx context.Context,
+	input model.Request,
+	credentialIndex int,
+	credentialCount int,
+) (model.Response, *logent.ModelCallRecord, error) {
+	attempt := &callAttempt{started: time.Now()}
+	response, err := c.respondStream(context.WithValue(ctx, callAttemptKey{}, attempt), input, attempt)
+	duration := time.Since(attempt.started)
+	outcome, providerErr := modelCallOutcome(ctx, err)
+	scope := model.CallScopeFromContext(ctx)
+	host := endpointHost(c.Endpoint)
+	record := logent.ModelCallRecord{
+		CallID:                      uuid.NewString(),
+		Purpose:                     string(scope.Purpose),
+		ModelCallContextID:          scope.ModelCallContextID,
+		Attempt:                     scope.Attempt,
+		CredentialIndex:             credentialIndex,
+		CredentialCount:             credentialCount,
+		SourceExcerptReductionCount: scope.SourceExcerptReductionCount,
+		APIFormat:                   string(c.APIFormat()),
+		APIVariant:                  string(c.ModelAPIVariant()),
+		Model:                       c.ProviderModelSlug,
+		ServedModel:                 response.ServedProviderModelSlug,
+		EndpointHost:                host,
+		ProviderRequestID:           cmp.Or(response.ProviderRequestID, providerErr.RequestID),
+		Streamed:                    attempt.streamed,
+		StatusCode:                  cmp.Or(attempt.statusCode, providerErr.StatusCode),
+		Outcome:                     outcome,
+		ErrorKind:                   string(providerErr.Kind),
+		ErrorCode:                   providerErr.Code,
+		RequestBytes:                len(input.ProviderRequest),
+		Usage:                       response.Usage,
+		StartedAt:                   attempt.started,
+		Headers:                     attempt.headers,
+		TTFT:                        attempt.ttft,
+		StreamComplete:              attempt.streamComplete,
+		Duration:                    duration,
+	}
+	if setupErr := (SetupError{}); errors.As(err, &setupErr) {
+		return response, &record, err
+	}
+	logent.ModelCall(ctx, record)
+	if recorder, ok := ctx.Value(modelCallMetricsKey{}).(*metrics.ModelCallRecorder); ok {
+		_, cacheReported := record.CacheRatio()
+		recorder.Observe(metrics.ModelCallSample{
+			APIFormat:         record.APIFormat,
+			APIVariant:        record.APIVariant,
+			EndpointHost:      host,
+			Model:             record.Model,
+			Purpose:           record.Purpose,
+			Outcome:           string(outcome),
+			ErrorKind:         record.ErrorKind,
+			RequestBytes:      record.RequestBytes,
+			UsageReported:     record.UsageReported(),
+			InputTokens:       response.Usage.InputTokens.Count,
+			CachedInputTokens: response.Usage.CacheReadTokens.Count,
+			CacheWriteTokens:  response.Usage.CacheWriteTokens.Count,
+			CacheReported:     cacheReported,
+			OutputTokens:      response.Usage.OutputTokens.Count,
+			ReasoningTokens:   response.Usage.ReasoningTokens.Count,
+			TTFT:              attempt.ttft,
+			Duration:          duration,
+		})
+	}
+	return response, &record, err
+}
+
+func (c Client) respondStream(
+	ctx context.Context,
+	input model.Request,
+	attempt *callAttempt,
+) (model.Response, error) {
 	if c.Protocol == nil {
 		return model.Response{}, SetupError{Err: errors.New("model route protocol is required")}
 	}
@@ -409,8 +625,11 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 		if errors.As(err, &setupErr) {
 			return model.Response{}, setupErr
 		}
+		attempt.statusCode = resp.StatusCode
 		return model.Response{}, ambiguousTransportError(endpoint, resp.StatusCode, resp.Header, err)
 	}
+	attempt.markHeaders()
+	attempt.statusCode = resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, exceeded, readErr := ReadAllAndClose(resp, c.Transport.errorResponseByteLimit())
 		if readErr != nil {
@@ -460,12 +679,17 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 				"The model provider returned a response larger than the supported limit.",
 			))
 		}
-		return c.parseResponse(ctx, endpoint, Response{
+		parsed, parseErr := c.parseResponse(ctx, endpoint, Response{
 			StatusCode: resp.StatusCode,
 			Header:     resp.Header,
 			Body:       respBody,
 		})
+		if parseErr == nil {
+			attempt.markComplete()
+		}
+		return parsed, parseErr
 	}
+	attempt.streamed = true
 	defer func() { _ = resp.Body.Close() }()
 	limitedBody := &responseLimitReader{
 		reader:    resp.Body,
@@ -476,8 +700,11 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 		limitedBody,
 		resp.StatusCode,
 		resp.Header,
-		input.DeltaSink,
+		timingSink{next: input.DeltaSink, attempt: attempt},
 	)
+	if consumeErr == nil {
+		attempt.markComplete()
+	}
 	response.ProviderRequestID = model.RequestIDFromHeader(resp.Header)
 	if limitedBody.exceeded || errors.Is(consumeErr, ErrProviderResponseTooLarge) {
 		return response, model.AmbiguousProviderOutcome(oversizedProviderResponseError(
@@ -617,4 +844,97 @@ func ambiguousTransportError(source string, statusCode int, header http.Header, 
 func MatchesMediaType(contentType, expected string) bool {
 	mediaType, _, _ := strings.Cut(strings.ToLower(contentType), ";")
 	return strings.TrimSpace(mediaType) == strings.ToLower(strings.TrimSpace(expected))
+}
+
+type callAttempt struct {
+	started        time.Time
+	statusCode     int
+	streamed       bool
+	headers        *time.Duration
+	ttft           *time.Duration
+	streamComplete *time.Duration
+}
+
+func (a *callAttempt) since() *time.Duration {
+	elapsed := time.Since(a.started)
+	return &elapsed
+}
+
+func (a *callAttempt) markHeaders() {
+	a.headers = a.since()
+}
+
+func (a *callAttempt) markToken(payload string) {
+	if payload != "" && a.ttft == nil {
+		a.ttft = a.since()
+	}
+}
+
+func (a *callAttempt) markComplete() {
+	a.streamComplete = a.since()
+}
+
+type callAttemptKey struct{}
+
+type modelCallMetricsKey struct{}
+
+func WithModelCallMetrics(ctx context.Context, recorder *metrics.ModelCallRecorder) context.Context {
+	if recorder == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, modelCallMetricsKey{}, recorder)
+}
+
+func MarkToken(ctx context.Context, payload string) {
+	if attempt, ok := ctx.Value(callAttemptKey{}).(*callAttempt); ok {
+		attempt.markToken(payload)
+	}
+}
+
+func endpointHost(endpoint Endpoint) string {
+	if endpoint == nil {
+		return ""
+	}
+	raw, err := endpoint.URL()
+	if err != nil {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
+func modelCallOutcome(ctx context.Context, err error) (logent.ModelCallOutcome, model.ProviderError) {
+	switch {
+	case err == nil:
+		return logent.ModelCallSuccess, model.ProviderError{}
+	case ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
+		return logent.ModelCallCanceled, model.ProviderError{}
+	}
+	if providerErr, ok := model.ClassifyError(err); ok {
+		return logent.ModelCallError, providerErr
+	}
+	return logent.ModelCallError, model.ProviderError{Kind: model.ErrorKindUnknown}
+}
+
+type timingSink struct {
+	next    model.StreamSink
+	attempt *callAttempt
+}
+
+func (s timingSink) Emit(ctx context.Context, event model.StreamEvent) {
+	switch event.Kind {
+	case model.StreamEventTextDelta, model.StreamEventThinkingDelta, model.StreamEventToolArgsDelta:
+		s.attempt.markToken(event.Delta)
+	case model.StreamEventBlockStart:
+		if event.Block != nil && event.Block.Kind == model.StreamBlockToolUse {
+			s.attempt.markToken(event.Block.ToolName)
+		}
+	case model.StreamEventBlockStop, model.StreamEventMessageStop, model.StreamEventError:
+	}
+	if s.next != nil {
+		s.next.Emit(ctx, event)
+	}
 }

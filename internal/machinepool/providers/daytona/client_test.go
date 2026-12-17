@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaytonaRESTClientUsesMainAndToolboxAPIs(t *testing.T) {
@@ -82,9 +84,8 @@ func TestDaytonaRESTClientUsesMainAndToolboxAPIs(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newRESTClient(server.URL, "test-token", server.Client())
-	if _, err := client.GetSnapshot(context.Background(), "team-snapshot"); err != nil {
-		t.Fatalf("get snapshot: %v", err)
-	}
+	_, err := client.GetSnapshot(context.Background(), "team-snapshot")
+	require.NoError(t, err, "get snapshot")
 	created, err := client.CreateSandbox(context.Background(), createSandboxRequest{
 		Name:               "machine-1",
 		Snapshot:           "team-snapshot",
@@ -94,26 +95,18 @@ func TestDaytonaRESTClientUsesMainAndToolboxAPIs(t *testing.T) {
 		AutoStopInterval:   0,
 		AutoDeleteInterval: -1,
 	})
-	if err != nil || created.ID != "sandbox-1" {
-		t.Fatalf("create sandbox = %+v error %v", created, err)
-	}
-	session, found, err := client.GetSession(
-		context.Background(),
-		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"},
-		"session-1",
-	)
+	require.NoError(t, err, "create sandbox = %+v", created)
+	require.Equal(t, "sandbox-1", created.ID, "create sandbox = %+v", created)
+	session, found, err := client.GetSession(context.Background(),
+		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"}, "session-1")
 	if err != nil || !found || len(session.Commands) != 0 {
 		t.Fatalf("get session = %+v found %v error %v", session, found, err)
 	}
-	executed, err := client.ExecuteSessionCommand(
-		context.Background(),
-		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"},
-		"session-1",
-		sessionExecuteRequest{Command: "run daemon", RunAsync: true},
-	)
-	if err != nil || executed.CommandID != "command-1" {
-		t.Fatalf("execute session = %+v error %v", executed, err)
-	}
+	executed, err := client.ExecuteSessionCommand(context.Background(),
+		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"}, "session-1",
+		sessionExecuteRequest{Command: "run daemon", RunAsync: true})
+	require.NoError(t, err, "execute session = %+v", executed)
+	require.Equal(t, "command-1", executed.CommandID, "execute session = %+v", executed)
 }
 
 func TestDaytonaRESTClientListsSandboxesWithCursorAndStateFilters(t *testing.T) {
@@ -168,9 +161,7 @@ func TestDaytonaRESTClientListsSandboxesWithCursorAndStateFilters(t *testing.T) 
 		Limit:  200,
 		States: []sandboxState{sandboxStateStarted, sandboxStateStopped},
 	})
-	if err != nil {
-		t.Fatalf("list sandboxes: %v", err)
-	}
+	require.NoError(t, err, "list sandboxes")
 	if len(page.Items) != 1 || page.Items[0].ID != "sandbox-1" ||
 		page.Items[0].Name != "omnara-mch-example" ||
 		page.Items[0].State != sandboxStateStarted ||
@@ -178,5 +169,44 @@ func TestDaytonaRESTClientListsSandboxesWithCursorAndStateFilters(t *testing.T) 
 		page.Items[0].Labels["omnara-machine"] != "omnara-mch-example" ||
 		page.NextCursor == nil || *page.NextCursor != nextCursor {
 		t.Fatalf("list response = %+v", page)
+	}
+}
+
+func TestDaytonaRESTClientManagesMachineTokenSecrets(t *testing.T) {
+	var deleted []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/secret":
+			var request createSecretRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Name != "omnara-mch-a" ||
+				request.Value != "token" || len(request.Hosts) != 1 || request.Hosts[0] != "api.omnara.test" {
+				t.Errorf("create secret request = %+v err %v", request, err)
+			}
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == "/secret/paginated":
+			if r.URL.Query().Get("name") != "omnara-mch-a" {
+				t.Errorf("find secret query = %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":"id-ab","name":"omnara-mch-ab"},{"id":"id-a","name":"omnara-mch-a"}]}`))
+		case r.Method == http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+			http.NotFound(w, r)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+		}
+	}))
+	defer server.Close()
+	client := newRESTClient(server.URL, "test-token", server.Client())
+	ctx := context.Background()
+	require.NoError(t, client.CreateSecret(ctx, createSecretRequest{
+		Name: "omnara-mch-a", Value: "token", Hosts: []string{"api.omnara.test"},
+	}), "create secret")
+	id, found, err := client.FindSecret(ctx, "omnara-mch-a")
+	if err != nil || !found || id != "id-a" {
+		t.Fatalf("find secret = %q %v %v, want the exact name match", id, found, err)
+	}
+	if err := client.DeleteSecret(ctx, id); err != nil || len(deleted) != 1 || deleted[0] != "/secret/id-a" {
+		t.Fatalf("delete secret error = %v requests %v, want a quiet 404 by id", err, deleted)
 	}
 }

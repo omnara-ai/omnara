@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -31,7 +32,7 @@ func TestInputAccountingUsesUsageOnlyForEmittedReasoning(t *testing.T) {
 	require.Contains(t, string(large.Body), strings.Repeat("opaque-signature", 2_000))
 	require.False(t, large.UsesProviderInputUsage, "replay output accounting also applies without an input measurement")
 
-	input.Context.Messages[1].Usage.OutputTokens = 0
+	input.Context.Messages[1].Usage.OutputTokens = modelenvelope.Reported(0)
 	unknown, err := client.Project(t.Context(), input)
 	require.NoError(t, err)
 	require.Greater(t, unknown.InputTokenEstimate, large.InputTokenEstimate+5_000)
@@ -54,13 +55,33 @@ func TestInputAccountingUsesUsageOnlyForEmittedReasoning(t *testing.T) {
 			tc.change(&candidate)
 			withoutUsage, err := client.Project(t.Context(), candidate)
 			require.NoError(t, err)
-			candidate.Context.Messages[1].Usage.OutputTokens = 50_000
+			candidate.Context.Messages[1].Usage.OutputTokens = modelenvelope.Reported(50_000)
 			withUsage, err := client.Project(t.Context(), candidate)
 			require.NoError(t, err)
 			require.Equal(t, withoutUsage.InputTokenEstimate, withUsage.InputTokenEstimate)
 			require.NotContains(t, string(withUsage.Body), "opaque-signature")
 		})
 	}
+}
+
+func TestClaudeModelSwitchPreservesReplayWithoutReusingSourceTokenCount(t *testing.T) {
+	client := accountingClient()
+	client.ProviderModelSlug = "claude-opus-5-5"
+	reply := accountingReasoningMessage(2, "signed-by-sonnet", 100)
+	reply.ProviderReplaySource.RequestedProviderModelSlug = "claude-sonnet-4-6"
+	input := model.PrepareInput{
+		Context: modelcontext.Bundle{Messages: []modelcontext.Message{
+			anthropicTextMessage(modelprotocol.RoleUser, "question"), reply,
+		}},
+		Policy: model.RequestPolicy{MaxOutputTokens: 64},
+	}
+	before, err := client.Project(t.Context(), input)
+	require.NoError(t, err)
+	require.Contains(t, string(before.Body), "signed-by-sonnet")
+	input.Context.Messages[1].Usage.OutputTokens = modelenvelope.Reported(5_000)
+	after, err := client.Project(t.Context(), input)
+	require.NoError(t, err)
+	require.Equal(t, before.InputTokenEstimate, after.InputTokenEstimate)
 }
 
 func TestInputAccountingKeepsMergedFailureAndContinuationNotice(t *testing.T) {
@@ -105,7 +126,7 @@ func TestInputAccountingFollowsReplayAdmissionWithDuplicateToolIDs(t *testing.T)
 	client := accountingClient()
 	firstReplay := testProviderReplay("claude-test", modelprotocol.APIFormatAnthropicMessages,
 		json.RawMessage(`[{"type":"tool_use","id":"toolu_shared","name":"run_command","input":{}}]`))
-	first := messageAtSequence(withToolCallLinks(anthropicReplayMessage("first", firstReplay), "first-call"), 2)
+	first := messageAtSequence(modeltest.WithToolCallLinks(anthropicReplayMessage("first", firstReplay), "first-call"), 2)
 	secondReplay := testProviderReplay("claude-test", modelprotocol.APIFormatAnthropicMessages,
 		json.RawMessage(`[{"type":"thinking","thinking":"thought","signature":"second-signature"},{"type":"tool_use","id":"toolu_shared","name":"run_command","input":{}}]`))
 	second := messageAtSequence(anthropicReplayMessage("second", secondReplay), 4)
@@ -125,7 +146,7 @@ func TestInputAccountingFollowsReplayAdmissionWithDuplicateToolIDs(t *testing.T)
 	unknown, err := client.Project(t.Context(), input)
 	require.NoError(t, err)
 	require.NotContains(t, string(unknown.Body), "second-signature")
-	input.Context.Messages[2].Usage.OutputTokens = 10_000
+	input.Context.Messages[2].Usage.OutputTokens = modelenvelope.Reported(10_000)
 	known, err := client.Project(t.Context(), input)
 	require.NoError(t, err)
 	require.Equal(t, unknown.InputTokenEstimate, known.InputTokenEstimate, "unreplayed output is estimated canonically")
@@ -232,6 +253,6 @@ func accountingReasoningMessage(sequence int64, signature string, outputTokens i
 	message := messageAtSequence(anthropicReplayMessage("", replay), sequence)
 	message.Content = json.RawMessage(`[{"type":"reasoning","text":"thought"},{"type":"text","text":"answer"}]`)
 	message.StopReason = modelenvelope.StopReasonEndTurn
-	message.Usage.OutputTokens = outputTokens
+	message.Usage.OutputTokens = modelenvelope.Reported(outputTokens)
 	return message
 }

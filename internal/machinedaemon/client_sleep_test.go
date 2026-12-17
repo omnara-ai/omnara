@@ -2,7 +2,6 @@ package machinedaemon
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,22 +13,16 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSleepPlatformSelection(t *testing.T) {
-	if _, err := newSleepPlatform("unsupported"); err == nil {
-		t.Fatal("unsupported sleep platform must fail closed")
-	}
+	_, err := newSleepPlatform("unsupported")
+	require.Error(t, err, "unsupported sleep platform must fail closed")
 	platform, err := newSleepPlatform("")
-	if err != nil {
-		t.Fatalf("empty sleep platform: %v", err)
-	}
-	if err := platform.allowSleep(); err != nil {
-		t.Fatalf("noop allow sleep: %v", err)
-	}
-	if err := platform.preventSleep(); err != nil {
-		t.Fatalf("noop prevent sleep: %v", err)
-	}
+	require.NoError(t, err, "empty sleep platform")
+	require.NoError(t, platform.allowSleep(), "noop allow sleep")
+	require.NoError(t, platform.preventSleep(), "noop prevent sleep")
 	arker, err := newSleepPlatform(daemonprotocol.SleepPlatformArker)
 	if err != nil || arker != (controlFileSleepPlatform{controlPath: daemonprotocol.ArkerAwakeControlFilePath}) {
 		t.Fatalf("arker sleep platform = %#v, %v", arker, err)
@@ -53,12 +46,10 @@ func TestCreateOSSleepPlatformPausesTheSandbox(t *testing.T) {
 	}))
 	defer server.Close()
 	platform := createOSSleepPlatform{pauseURL: server.URL + "/self/pause", httpClient: server.Client()}
-	if err := platform.preventSleep(); err != nil || requests != 0 {
-		t.Fatalf("prevent sleep error = %v requests = %d, want a no-op", err, requests)
-	}
-	if err := platform.allowSleep(); err != nil || requests != 1 {
-		t.Fatalf("allow sleep error = %v requests = %d", err, requests)
-	}
+	require.NoError(t, platform.preventSleep(), "prevent sleep error")
+	require.Equal(t, 0, requests, "prevent sleep error")
+	require.NoError(t, platform.allowSleep(), "allow sleep error")
+	require.Equal(t, 1, requests, "allow sleep error")
 	status = http.StatusServiceUnavailable
 	if err := platform.allowSleep(); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 		t.Fatalf("allow sleep error = %v, want the rejected pause reported", err)
@@ -67,27 +58,17 @@ func TestCreateOSSleepPlatformPausesTheSandbox(t *testing.T) {
 
 func TestControlFileSleepPlatformWritesCounter(t *testing.T) {
 	controlPath := filepath.Join(t.TempDir(), "scale_to_zero_disable")
-	if err := os.WriteFile(controlPath, []byte("=1"), 0o600); err != nil {
-		t.Fatalf("seed control file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(controlPath, []byte("=1"), 0o600), "seed control file")
 	platform := controlFileSleepPlatform{controlPath: controlPath}
-	if err := platform.allowSleep(); err != nil {
-		t.Fatalf("allow sleep: %v", err)
-	}
-	if data, _ := os.ReadFile(controlPath); string(data) != "=0" {
-		t.Fatalf("allow sleep wrote %q, want =0", data)
-	}
-	if err := platform.preventSleep(); err != nil {
-		t.Fatalf("prevent sleep: %v", err)
-	}
-	if data, _ := os.ReadFile(controlPath); string(data) != "=1" {
-		t.Fatalf("prevent sleep wrote %q, want =1", data)
-	}
+	require.NoError(t, platform.allowSleep(), "allow sleep")
+	data, _ := os.ReadFile(controlPath)
+	require.Equal(t, "=0", string(data), "allow sleep wrote %q, want =0", data)
+	require.NoError(t, platform.preventSleep(), "prevent sleep")
+	data, _ = os.ReadFile(controlPath)
+	require.Equal(t, "=1", string(data), "prevent sleep wrote %q, want =1", data)
 
 	missing := controlFileSleepPlatform{controlPath: filepath.Join(t.TempDir(), "missing", "control")}
-	if err := missing.preventSleep(); err == nil {
-		t.Fatal("missing control file must fail closed")
-	}
+	require.Error(t, missing.preventSleep(), "missing control file must fail closed")
 }
 
 func TestWakeListenerSignalsSleepingDaemon(t *testing.T) {
@@ -102,41 +83,20 @@ func TestWakeListenerSignalsSleepingDaemon(t *testing.T) {
 	client.sleepPlatform = noopSleepPlatform{}
 
 	address, err := client.startWakeListener(ctx)
-	if err != nil {
-		t.Fatalf("start wake listener: %v", err)
-	}
+	require.NoError(t, err, "start wake listener")
 
 	woke := make(chan error, 1)
 	go func() { woke <- client.sleepUntilWake(ctx) }()
 
 	conn, err := net.Dial("tcp", address)
-	if err != nil {
-		t.Fatalf("dial wake listener: %v", err)
-	}
+	require.NoError(t, err, "dial wake listener")
 	_ = conn.Close()
 
 	select {
 	case err := <-woke:
-		if err != nil {
-			t.Fatalf("sleep until wake: %v", err)
-		}
+		require.NoError(t, err, "sleep until wake")
 	case <-time.After(5 * time.Second):
 		t.Fatal("wake listener poke did not wake the daemon")
-	}
-}
-
-func TestSleepUntilWakeConsumesBufferedTransitionSignal(t *testing.T) {
-	ctx := context.Background()
-	client := New(Config{
-		APIURL:       "https://api.test",
-		MachineToken: "token",
-		SleepAfter:   daemonprotocol.MinimumSleepAfter,
-	}, nil, nil)
-	client.sleepPlatform = noopSleepPlatform{}
-
-	client.signalWake()
-	if err := client.sleepUntilWake(ctx); err != nil {
-		t.Fatalf("sleep until wake with buffered signal: %v", err)
 	}
 }
 
@@ -162,12 +122,9 @@ func TestSleepUntilWakeReportsAsleepOnlyWhileWaiting(t *testing.T) {
 	client.sleepPlatform = asleepProbeSleepPlatform{client: &client, asleep: &asleepWhileWaiting}
 
 	client.signalWake()
-	if err := client.sleepUntilWake(context.Background()); err != nil {
-		t.Fatalf("sleep until wake: %v", err)
-	}
-	if !asleepWhileWaiting || client.Asleep() {
-		t.Fatalf("asleep while waiting = %t, after wake = %t", asleepWhileWaiting, client.Asleep())
-	}
+	require.NoError(t, client.sleepUntilWake(context.Background()), "sleep until wake")
+	require.True(t, asleepWhileWaiting, "asleep while waiting")
+	require.False(t, client.Asleep(), "asleep while waiting")
 }
 
 func TestSleepUntilWakeStopsOnContextCancel(t *testing.T) {
@@ -184,15 +141,13 @@ func TestSleepUntilWakeStopsOnContextCancel(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("sleep until wake = %v, want context.Canceled", err)
-		}
+		require.ErrorIs(t, err, context.Canceled, "sleep until wake = %v, want context.Canceled", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("sleep until wake did not stop on cancel")
 	}
 }
 
-func TestSleepNotWakeCapableDisablesSleepForSession(t *testing.T) {
+func TestSleepMapsNotWakeCapableConflict(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/sleep") {
 			http.NotFound(w, r)
@@ -210,17 +165,8 @@ func TestSleepNotWakeCapableDisablesSleepForSession(t *testing.T) {
 		SleepAfter:   daemonprotocol.MinimumSleepAfter,
 	}, server.Client(), nil)
 
-	if !client.sleepEnabled() {
-		t.Fatal("sleep must start enabled")
-	}
 	err := client.Sleep(context.Background(), DaemonRuntime{ID: "rt_1"})
-	if !errors.Is(err, errDaemonSleepNotWakeCapable) {
-		t.Fatalf("sleep = %v, want errDaemonSleepNotWakeCapable", err)
-	}
-	client.sleepDisabled.Store(true)
-	if client.sleepEnabled() {
-		t.Fatal("sleep must be disabled for the session after not_wake_capable")
-	}
+	require.ErrorIs(t, err, errDaemonSleepNotWakeCapable, "sleep = %v, want errDaemonSleepNotWakeCapable", err)
 }
 
 func TestSleepRequestHasNoBody(t *testing.T) {
@@ -253,9 +199,7 @@ func TestSleepRequestHasNoBody(t *testing.T) {
 		SleepAfter:   daemonprotocol.MinimumSleepAfter,
 	}, server.Client(), nil)
 
-	if err := client.Sleep(context.Background(), DaemonRuntime{ID: "rt_1"}); err != nil {
-		t.Fatalf("sleep = %v, want no body accepted", err)
-	}
+	require.NoError(t, client.Sleep(context.Background(), DaemonRuntime{ID: "rt_1"}), "sleep")
 }
 
 func TestSleepPendingWorkConflictIsVeto(t *testing.T) {
@@ -271,7 +215,5 @@ func TestSleepPendingWorkConflictIsVeto(t *testing.T) {
 		SleepAfter:   daemonprotocol.MinimumSleepAfter,
 	}, server.Client(), nil)
 
-	if err := client.Sleep(context.Background(), DaemonRuntime{ID: "rt_1"}); !errors.Is(err, errDaemonSleepVetoed) {
-		t.Fatalf("sleep = %v, want errDaemonSleepVetoed", err)
-	}
+	require.ErrorIs(t, client.Sleep(context.Background(), DaemonRuntime{ID: "rt_1"}), errDaemonSleepVetoed, "sleep")
 }

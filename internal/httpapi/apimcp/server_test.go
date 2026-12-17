@@ -15,6 +15,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -32,6 +34,7 @@ type echoedRequest struct {
 	Body           json.RawMessage     `json:"body,omitempty"`
 	ContentType    string              `json:"content_type"`
 	IdempotencyKey string              `json:"idempotency_key"`
+	TraceParent    string              `json:"trace_parent"`
 }
 
 type allowOperations map[string]bool
@@ -63,6 +66,7 @@ func echoDispatch(t *testing.T) http.Handler {
 			Body:           body,
 			ContentType:    r.Header.Get("Content-Type"),
 			IdempotencyKey: r.Header.Get(idempotencyHeader),
+			TraceParent:    r.Header.Get(traceParentHeader),
 		}); err != nil {
 			t.Errorf("encode echoed request: %v", err)
 		}
@@ -72,18 +76,14 @@ func echoDispatch(t *testing.T) http.Handler {
 func loadSpec(t *testing.T) *openapi3.T {
 	t.Helper()
 	spec, err := openapi.GetSpec()
-	if err != nil {
-		t.Fatalf("load spec: %v", err)
-	}
+	require.NoError(t, err, "load spec")
 	return spec
 }
 
 func newServer(t *testing.T, tools []Tool, options Options) *mcp.Server {
 	t.Helper()
 	server, err := NewServer(loadSpec(t), tools, options)
-	if err != nil {
-		t.Fatalf("build mcp server: %v", err)
-	}
+	require.NoError(t, err, "build mcp server")
 	return server
 }
 
@@ -93,9 +93,7 @@ func connect(t *testing.T, tools []Tool, options Options) *mcp.ClientSession {
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
-	if err != nil {
-		t.Fatalf("connect server: %v", err)
-	}
+	require.NoError(t, err, "connect server")
 	t.Cleanup(func() { _ = serverSession.Close() })
 	return connectClient(t, clientTransport)
 }
@@ -104,9 +102,7 @@ func connectClient(t *testing.T, transport mcp.Transport) *mcp.ClientSession {
 	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	session, err := client.Connect(context.Background(), transport, nil)
-	if err != nil {
-		t.Fatalf("connect client: %v", err)
-	}
+	require.NoError(t, err, "connect client")
 	t.Cleanup(func() { _ = session.Close() })
 	return session
 }
@@ -123,10 +119,20 @@ func callEcho(
 	arguments map[string]any,
 ) (echoedRequest, *mcp.CallToolResult) {
 	t.Helper()
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: arguments})
-	if err != nil {
-		t.Fatalf("call %s: %v", name, err)
-	}
+	return callEchoWithMeta(t, session, name, arguments, nil)
+}
+
+func callEchoWithMeta(
+	t *testing.T,
+	session *mcp.ClientSession,
+	name string,
+	arguments map[string]any,
+	meta mcp.Meta,
+) (echoedRequest, *mcp.CallToolResult) {
+	t.Helper()
+	result, err := session.CallTool(context.Background(),
+		&mcp.CallToolParams{Meta: meta, Name: name, Arguments: arguments})
+	require.NoError(t, err, "call %s", name)
 	if result.IsError {
 		return echoedRequest{}, result
 	}
@@ -141,9 +147,7 @@ func callEcho(
 func listTools(t *testing.T, session *mcp.ClientSession) *mcp.ListToolsResult {
 	t.Helper()
 	listed, err := session.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
+	require.NoError(t, err, "list tools")
 	return listed
 }
 
@@ -182,9 +186,7 @@ func TestManifestCompiles(t *testing.T) {
 	t.Parallel()
 	session := connect(t, Tools, echoOptions(t))
 	listed := listTools(t, session)
-	if len(listed.Tools) != len(Tools) {
-		t.Fatalf("listed %d tools, want %d", len(listed.Tools), len(Tools))
-	}
+	require.Equal(t, len(Tools), len(listed.Tools), "listed")
 	for _, tool := range listed.Tools {
 		schema := testutil.RequireType[map[string]any](t, tool.InputSchema)
 		encoded, err := json.Marshal(schema)
@@ -197,9 +199,7 @@ func TestManifestCompiles(t *testing.T) {
 		if containsKey(schema, defaultKey) {
 			t.Errorf("%s schema carries a default, which the sdk would inject into the request", tool.Name)
 		}
-		if tool.Description == "" {
-			t.Errorf("%s has no description", tool.Name)
-		}
+		assert.NotEmpty(t, tool.Description, "%s has no description", tool.Name)
 		if tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title != tool.Title {
 			t.Errorf("%s title=%q annotations=%+v, want matching titles", tool.Name, tool.Title, tool.Annotations)
 		}
@@ -272,9 +272,7 @@ func TestDispatchMapsArguments(t *testing.T) {
 	if got := echoed.Query["limit"]; len(got) != 1 || got[0] != "25" {
 		t.Fatalf("limit query = %v", got)
 	}
-	if len(echoed.Body) > 0 {
-		t.Fatalf("GET carried a body: %s", echoed.Body)
-	}
+	require.LessOrEqual(t, len(echoed.Body), 0, "GET carried a body: %s", echoed.Body)
 	if result.StructuredContent == nil {
 		t.Fatal("object responses should populate structuredContent")
 	}
@@ -286,22 +284,29 @@ func TestDispatchMapsArguments(t *testing.T) {
 		"name":      "Nightly",
 		"message":   "hello",
 	})
-	if echoed.Method != http.MethodPost || echoed.ContentType != "application/json" {
-		t.Fatalf("unexpected launch request %s %q", echoed.Method, echoed.ContentType)
-	}
+	require.Equal(t, http.MethodPost, echoed.Method, "unexpected launch request")
+	require.Equal(t, "application/json", echoed.ContentType, "unexpected launch request")
 	var body map[string]any
-	if err := json.Unmarshal(echoed.Body, &body); err != nil {
-		t.Fatalf("decode launch body: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(echoed.Body, &body), "decode launch body")
 	if body["name"] != "Nightly" || body["message"] != "hello" {
 		t.Fatalf("launch body = %v", body)
 	}
-	if _, leaked := body["orgID"]; leaked {
-		t.Fatal("path params leaked into the body")
-	}
-	if echoed.IdempotencyKey == "" {
-		t.Fatal("createAgent should carry a generated Idempotency-Key")
-	}
+	_, leaked := body["orgID"]
+	require.False(t, leaked, "path params leaked into the body")
+	require.NotEmpty(t, echoed.IdempotencyKey, "createAgent should carry a generated Idempotency-Key")
+	require.Empty(t, echoed.TraceParent, "a call without trace context sent traceparent")
+
+	// MCP carries W3C trace context in _meta; it reaches operations that take the header.
+	const traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	meta := mcp.Meta{traceParentMetaKey: traceParent}
+	echoed, _ = callEchoWithMeta(t, session, "agents_launch", map[string]any{
+		"orgID": testOrgID, "projectID": testProject, "config": testConfigID, "message": "hello",
+	}, meta)
+	require.Equal(t, traceParent, echoed.TraceParent, "launch traceparent")
+	echoed, _ = callEchoWithMeta(t, session, "agents_list", map[string]any{
+		"orgID": testOrgID, "projectID": testProject,
+	}, meta)
+	require.Empty(t, echoed.TraceParent, "an operation without the header was sent traceparent")
 
 	echoed, _ = callEcho(t, session, "secrets_list", map[string]any{
 		"orgID":    testOrgID,
@@ -325,12 +330,8 @@ func TestDispatchMapsArguments(t *testing.T) {
 		"orgID": testOrgID, "projectID": testProject,
 		"name": "daily-review", "cron": "0 9 * * *", "target": target,
 	})
-	if result.IsError {
-		t.Fatalf("integration cron rejected: %+v", result.Content)
-	}
-	if err := json.Unmarshal(echoed.Body, &body); err != nil {
-		t.Fatalf("decode cron body: %v", err)
-	}
+	require.False(t, result.IsError, "integration cron rejected: %+v", result.Content)
+	require.NoError(t, json.Unmarshal(echoed.Body, &body), "decode cron body")
 	if !reflect.DeepEqual(body["target"], target) {
 		t.Fatalf("cron target = %v, want %v", body["target"], target)
 	}
@@ -370,9 +371,7 @@ func TestInputSchemaIsEnforced(t *testing.T) {
 	}
 	for _, tc := range cases {
 		_, result := callEcho(t, session, tc.tool, tc.arguments)
-		if !result.IsError {
-			t.Errorf("%s: expected a tool error", tc.name)
-		}
+		assert.True(t, result.IsError, "%s: expected a tool error", tc.name)
 	}
 }
 
@@ -383,9 +382,7 @@ func TestGrantsFilterDiscoveryAndCalls(t *testing.T) {
 	session := connect(t, Tools, options)
 
 	listed := listTools(t, session)
-	if listed.CacheScope != cacheScopePrivate {
-		t.Fatalf("cacheScope = %q, want %q", listed.CacheScope, cacheScopePrivate)
-	}
+	require.Equal(t, cacheScopePrivate, listed.CacheScope, "cacheScope")
 	names := make(map[string]bool, len(listed.Tools))
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
@@ -402,17 +399,13 @@ func TestGrantsFilterDiscoveryAndCalls(t *testing.T) {
 		"orgID": testOrgID, "projectID": testProject,
 	}})
 	_, unknownErr := session.CallTool(ctx, &mcp.CallToolParams{Name: "does_not_exist"})
-	if hiddenErr == nil || unknownErr == nil {
-		t.Fatalf("hidden/unknown tools must be protocol errors, got %v / %v", hiddenErr, unknownErr)
-	}
+	require.Error(t, hiddenErr, "hidden/unknown tools must be protocol errors")
+	require.Error(t, unknownErr, "hidden/unknown tools must be protocol errors")
 	hiddenMessage := strings.ReplaceAll(hiddenErr.Error(), "agents_launch", "does_not_exist")
-	if hiddenMessage != unknownErr.Error() {
-		t.Fatalf("hidden tool error %q is distinguishable from unknown tool error %q", hiddenErr, unknownErr)
-	}
+	require.Equal(t, unknownErr.Error(), hiddenMessage,
+		"hidden tool error %q is distinguishable from unknown tool error %q", hiddenErr, unknownErr)
 	echoed, _ := callEcho(t, session, "agents_list", map[string]any{"orgID": testOrgID, "projectID": testProject})
-	if echoed.Method != http.MethodGet {
-		t.Fatalf("granted tool did not dispatch: %+v", echoed)
-	}
+	require.Equal(t, http.MethodGet, echoed.Method, "granted tool did not dispatch: %+v", echoed)
 }
 
 func TestGrantResolutionFailuresAreOpaque(t *testing.T) {
@@ -429,12 +422,9 @@ func TestGrantResolutionFailuresAreOpaque(t *testing.T) {
 		},
 	} {
 		err := call()
-		if err == nil {
-			t.Fatal("expected a protocol error")
-		}
-		if strings.Contains(err.Error(), "SQLSTATE") || !strings.Contains(err.Error(), "internal server error") {
-			t.Fatalf("error %q leaks the underlying failure", err)
-		}
+		require.Error(t, err, "expected a protocol error")
+		require.NotContains(t, err.Error(), "SQLSTATE", "error %q leaks the underlying failure", err)
+		require.Contains(t, err.Error(), "internal server error", "error %q leaks the underlying failure", err)
 	}
 }
 
@@ -455,19 +445,15 @@ func TestDispatchPanicDoesNotKillTheServer(t *testing.T) {
 
 	ctx := context.Background()
 	_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "whoami"})
-	if err == nil || !strings.Contains(err.Error(), "internal server error") {
-		t.Fatalf("panicking dispatch returned %v, want an internal protocol error", err)
-	}
+	require.Error(t, err, "panicking dispatch returned")
+	require.Contains(t, err.Error(), "internal server error", "panicking dispatch returned")
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "whoami"})
-	if err != nil || result.IsError {
-		t.Fatalf("server did not survive the panic: err=%v result=%+v", err, result)
-	}
+	require.NoError(t, err, "server did not survive the panic result=%+v", result)
+	require.False(t, result.IsError, "server did not survive the panic result=%+v", result)
 }
 
 func TestManifestRejectsUnknownOperation(t *testing.T) {
 	t.Parallel()
 	_, err := NewServer(loadSpec(t), []Tool{{Name: "nope", OperationID: "doesNotExist"}}, echoOptions(t))
-	if err == nil {
-		t.Fatal("expected an error for an unknown operation id")
-	}
+	require.Error(t, err, "expected an error for an unknown operation id")
 }

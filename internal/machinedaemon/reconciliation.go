@@ -83,8 +83,8 @@ func (c *Client) scanLocalProcessesForRegistration(
 				"local supervisor probe failed; retrying registration snapshot",
 				"error",
 				err,
-				"retry_after",
-				backoff,
+				"retry_after_ms",
+				backoff.Milliseconds(),
 			)
 			if err := sleepContext(ctx, backoff); err != nil {
 				return localStartupState{}, err

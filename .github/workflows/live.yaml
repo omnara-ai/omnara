@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -85,6 +85,16 @@ jobs:
           BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
           DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
           UNIKRAFT_API_KEY: ${{ secrets.UNIKRAFT_API_KEY }}
+          ARKER_API_KEY: ${{ secrets.ARKER_API_KEY }}
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
+          SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+          AGENT37_API_KEY: ${{ secrets.AGENT37_API_KEY }}
+          CREATEOS_API_KEY: ${{ secrets.CREATEOS_API_KEY }}
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          TENKI_API_KEY: ${{ secrets.TENKI_API_KEY }}
         run: |
           configured=false
           if [ -z "$OPENAI_API_KEY" ]; then
@@ -109,37 +119,57 @@ jobs:
             configured=true
           fi
           if { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
-             [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ]; then
+             [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ] || \
+             [ -n "$ARKER_API_KEY" ] || [ -n "$E2B_API_KEY" ] || [ -n "$SUPERSERVE_API_KEY" ] || \
+             [ -n "$NOVITA_API_KEY" ] || { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || \
+             [ -n "$AGENT37_API_KEY" ] || [ -n "$CREATEOS_API_KEY" ] || [ -n "$FREESTYLE_API_KEY" ] || \
+             [ -n "$TENKI_API_KEY" ]; then
             echo "sandboxes=true" >> "$GITHUB_OUTPUT"
             configured=true
           else
             echo "sandboxes=false" >> "$GITHUB_OUTPUT"
             echo "No complete sandbox-provider credentials are configured; skipping live sandbox tests."
           fi
+          if [ -n "$ARKER_API_KEY" ] || { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
+             [ -n "$DAYTONA_API_KEY" ] || [ -n "$E2B_API_KEY" ] || \
+             { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || [ -n "$NOVITA_API_KEY" ] || \
+             [ -n "$SUPERSERVE_API_KEY" ]; then
+            echo "machines=true" >> "$GITHUB_OUTPUT"
+            configured=true
+          else
+            echo "machines=false" >> "$GITHUB_OUTPUT"
+            echo "No machine-provider credentials are configured; skipping live machine provider tests."
+          fi
           echo "configured=$configured" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.secrets.outputs.configured == 'true'
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         if: steps.secrets.outputs.configured == 'true'
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.secrets.outputs.configured == 'true'
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-live-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-live-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.secrets.outputs.configured == 'true'
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-live-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-live-
 
       - uses: ./.github/actions/setup-test-db
         id: testdb
-        if: steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true'
+        if: steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true'
 
       - run: make test-live-openai-responses || { echo "::warning::make test-live-openai-responses failed, retrying once"; make test-live-openai-responses; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' }}
@@ -176,11 +206,49 @@ jobs:
           BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
           DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
           UNIKRAFT_API_KEY: ${{ secrets.UNIKRAFT_API_KEY }}
+          ARKER_API_KEY: ${{ secrets.ARKER_API_KEY }}
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          OMNARA_MODAL_TEST_APP: omnara-live-tests
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
+          SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+          AGENT37_API_KEY: ${{ secrets.AGENT37_API_KEY }}
+          CREATEOS_API_KEY: ${{ secrets.CREATEOS_API_KEY }}
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          TENKI_API_KEY: ${{ secrets.TENKI_API_KEY }}
+
+      - name: Install cloudflared
+        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.machines == 'true' }}
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cloudflared" \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.10.3/cloudflared-linux-amd64
+          echo "053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0  $RUNNER_TEMP/cloudflared" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/cloudflared" /usr/local/bin/cloudflared
+
+      - run: make test-live-machine-providers || { echo "::warning::make test-live-machine-providers failed, retrying once"; make test-live-machine-providers; }
+        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.machines == 'true' }}
+        env:
+          ARKER_API_KEY: ${{ secrets.ARKER_API_KEY }}
+          BL_API_KEY: ${{ secrets.BL_API_KEY }}
+          BL_WORKSPACE: ${{ secrets.BL_WORKSPACE }}
+          DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
+          SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.secrets.outputs.configured == 'true' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
-        if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true')
+        if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')
         run: docker compose logs postgres redis
 
       - name: Stop test database
-        if: always() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true')
+        if: always() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')
         run: docker compose down -v

@@ -24,15 +24,6 @@ func (p protocol) IsStreamingResponse(contentType string) bool {
 	return route.MatchesMediaType(contentType, route.ServerSentEventsMediaType)
 }
 
-func (p protocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return nil, fmt.Errorf("decode anthropic request for streaming: %w", err)
-	}
-	decoded["stream"] = json.RawMessage(`true`)
-	return json.Marshal(decoded)
-}
-
 func (p protocol) ConsumeStream(
 	ctx context.Context,
 	body io.Reader,
@@ -154,11 +145,9 @@ type anthropicStreamToolInput struct {
 }
 
 func (a *anthropicStreamAccumulator) partialResponse() model.Response {
-	return model.Response{
-		ID:                      a.id,
-		ServedProviderModelSlug: a.servedModel,
-		Usage:                   usageFromResponse(a.usageRaw),
-	}
+	out := anthropicResponseEvidence(messagesResponse{ID: a.id, Model: a.servedModel, Usage: a.usageRaw})
+	out.Usage.Incomplete = out.Usage != (model.Usage{})
+	return out
 }
 
 type anthropicStreamBlock struct {
@@ -488,17 +477,31 @@ func (a *anthropicStreamAccumulator) responseBody() (json.RawMessage, error) {
 }
 
 func mergeAnthropicUsage(into, delta usage) usage {
-	if delta.InputTokens > into.InputTokens {
-		into.InputTokens = delta.InputTokens
+	into.InputTokens = mergeReportedCount(into.InputTokens, delta.InputTokens)
+	into.OutputTokens = mergeReportedCount(into.OutputTokens, delta.OutputTokens)
+	into.CacheCreationInputTokens = mergeReportedCount(into.CacheCreationInputTokens, delta.CacheCreationInputTokens)
+	into.CacheReadInputTokens = mergeReportedCount(into.CacheReadInputTokens, delta.CacheReadInputTokens)
+	into.OutputTokensDetails.ThinkingTokens = mergeReportedCount(
+		into.OutputTokensDetails.ThinkingTokens, delta.OutputTokensDetails.ThinkingTokens,
+	)
+	if delta.CacheCreation.Ephemeral1hInputTokens.Reported {
+		into.CacheCreation = delta.CacheCreation
 	}
-	if delta.OutputTokens > into.OutputTokens {
-		into.OutputTokens = delta.OutputTokens
+	if delta.Speed != "" {
+		into.Speed = delta.Speed
 	}
-	if delta.CacheCreationInputTokens > into.CacheCreationInputTokens {
-		into.CacheCreationInputTokens = delta.CacheCreationInputTokens
+	if delta.InferenceGeo != "" {
+		into.InferenceGeo = delta.InferenceGeo
 	}
-	if delta.CacheReadInputTokens > into.CacheReadInputTokens {
-		into.CacheReadInputTokens = delta.CacheReadInputTokens
+	if delta.ServiceTier != "" {
+		into.ServiceTier = delta.ServiceTier
+	}
+	return into
+}
+
+func mergeReportedCount(into, delta modelenvelope.ReportedCount) modelenvelope.ReportedCount {
+	if delta.Reported {
+		return delta
 	}
 	return into
 }

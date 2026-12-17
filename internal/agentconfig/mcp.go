@@ -3,7 +3,6 @@ package agentconfig
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"sort"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/omnara-ai/omnara/internal/urlpolicy"
 )
 
 const (
@@ -29,6 +29,7 @@ type RuntimeMCPServer struct {
 	DefaultEnabled bool
 	Permission     toolpermission.Selection
 	Deferred       bool
+	CodeMode       *bool
 	Tools          map[string]RuntimeMCPTool
 }
 
@@ -44,11 +45,13 @@ type RuntimeMCPTool struct {
 	Enabled    *bool
 	Permission *toolpermission.Selection
 	Deferred   *bool
+	CodeMode   *bool
 }
 
 type RuntimeMCPToolResolution struct {
 	Permission toolpermission.Selection
 	Deferred   bool
+	CodeMode   *bool
 }
 
 // ResolveTool returns the effective permission for a remote tool and whether the
@@ -59,11 +62,15 @@ func (s RuntimeMCPServer) ResolveTool(remoteName string) (RuntimeMCPToolResoluti
 	var enabled *bool
 	var specificPermission *toolpermission.Selection
 	deferred := s.Deferred
+	codeMode := s.CodeMode
 	if hasSpecific {
 		enabled = specific.Enabled
 		specificPermission = specific.Permission
 		if specific.Deferred != nil {
 			deferred = *specific.Deferred
+		}
+		if specific.CodeMode != nil {
+			codeMode = specific.CodeMode
 		}
 	}
 	permission, enabledValue := resolveToolPermission(
@@ -75,19 +82,7 @@ func (s RuntimeMCPServer) ResolveTool(remoteName string) (RuntimeMCPToolResoluti
 	if !enabledValue {
 		return RuntimeMCPToolResolution{}, false
 	}
-	return RuntimeMCPToolResolution{Permission: permission, Deferred: deferred}, true
-}
-
-func (s RuntimeMCPServer) DefersAnyTool() bool {
-	if s.Deferred {
-		return true
-	}
-	for _, tool := range s.Tools {
-		if tool.Deferred != nil && *tool.Deferred {
-			return true
-		}
-	}
-	return false
+	return RuntimeMCPToolResolution{Permission: permission, Deferred: deferred, CodeMode: codeMode}, true
 }
 
 func compileMCPServers(
@@ -96,7 +91,7 @@ func compileMCPServers(
 ) (map[string]MCPServerCompiled, error) {
 	compiled := make(map[string]MCPServerCompiled, len(source))
 	for serverKey, server := range source {
-		endpoint, err := ValidateMCPURL(server.URL, opts.AllowInsecureLocalMCPHTTP)
+		endpoint, err := ValidateMCPURL(server.URL, opts.AllowInsecureLocalMCPHTTP, opts.EndpointAllowlist)
 		if err != nil {
 			return nil, issueAt(jsonPointer("mcp", serverKey, "url"), err)
 		}
@@ -131,6 +126,7 @@ func compileMCPServers(
 			DefaultEnabled: defaultEnabled,
 			Permission:     permission,
 			Deferred:       server.Deferred,
+			CodeMode:       server.CodeMode,
 			Tools:          tools,
 		}
 	}
@@ -187,7 +183,7 @@ func mcpAuthSecretKind(authType string) (secrets.Kind, error) {
 	}
 }
 
-func ValidateMCPURL(raw string, allowInsecureLocalHTTP bool) (string, error) {
+func ValidateMCPURL(raw string, allowInsecureLocalHTTP bool, endpointAllowlist *ssrf.Allowlist) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("url is required")
@@ -199,43 +195,17 @@ func ValidateMCPURL(raw string, allowInsecureLocalHTTP bool) (string, error) {
 	if parsed.Host == "" || parsed.Hostname() == "" {
 		return "", errors.New("url host is required")
 	}
-	host := classifyURLHost(parsed.Hostname())
+	host := ssrf.ClassifyURLHost(parsed.Hostname())
 
-	switch parsed.Scheme {
-	case "https":
-	case "http":
-		if !host.LocalDev {
-			return "", errors.New("url scheme must be https")
-		}
-		if !allowInsecureLocalHTTP {
-			return "", fmt.Errorf(
-				"url %q targets loopback; enable AllowInsecureLocalMCPHTTP "+
-					"(set OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1 on the API for local development) "+
-					"to compile loopback MCP endpoints",
-				raw,
-			)
-		}
-	default:
+	plainHTTPAllowed := urlpolicy.PermitsPlainHTTP(parsed, endpointAllowlist) || (host.LocalDev && allowInsecureLocalHTTP)
+	if parsed.Scheme != "https" && (parsed.Scheme != "http" || !plainHTTPAllowed) {
 		return "", errors.New("url scheme must be https")
 	}
-	if host.IP != nil && !ssrf.IsAllowedIP(host.IP, allowInsecureLocalHTTP && parsed.Scheme == "http") {
+	if host.IP != nil &&
+		!endpointAllowlist.PermitsIP(host.IP, ssrf.URLPort(parsed), allowInsecureLocalHTTP && parsed.Scheme == "http") {
 		return "", fmt.Errorf("url host IP is not permitted: %s", host.IP.String())
 	}
 	return parsed.String(), nil
-}
-
-type urlHost struct {
-	IP       net.IP
-	LocalDev bool
-}
-
-func classifyURLHost(host string) urlHost {
-	normalized := strings.TrimSuffix(strings.ToLower(host), ".")
-	ip := net.ParseIP(normalized)
-	return urlHost{
-		IP:       ip,
-		LocalDev: normalized == "localhost" || (ip != nil && ip.IsLoopback()),
-	}
 }
 
 func compileMCPTools(
@@ -267,6 +237,7 @@ func compileMCPTools(
 			Enabled:    tool.Enabled,
 			Permission: permission,
 			Deferred:   tool.Deferred,
+			CodeMode:   tool.CodeMode,
 		}
 	}
 	return compiled, nil
@@ -306,6 +277,7 @@ func runtimeMCPServers(compiled map[string]MCPServerCompiled) ([]RuntimeMCPServe
 			DefaultEnabled: server.DefaultEnabled,
 			Permission:     permission,
 			Deferred:       server.Deferred,
+			CodeMode:       server.CodeMode,
 			Tools:          map[string]RuntimeMCPTool{},
 		}
 		if server.Auth != nil {
@@ -344,6 +316,7 @@ func runtimeMCPServers(compiled map[string]MCPServerCompiled) ([]RuntimeMCPServe
 				Enabled:    tool.Enabled,
 				Permission: permission,
 				Deferred:   tool.Deferred,
+				CodeMode:   tool.CodeMode,
 			}
 		}
 		out = append(out, runtime)

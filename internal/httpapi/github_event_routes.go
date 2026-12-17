@@ -38,6 +38,7 @@ type githubIntakeStore interface {
 	AcceptIntegrationReceipt(context.Context, integrationstore.VerifiedIntegrationReceipt) (
 		integrationstore.IntegrationInboxRecord, bool, error,
 	)
+	RestartGitHubCheckRuns(context.Context, uuid.UUID, uuid.UUID, integrationstore.ConversationAddress) error
 }
 
 type githubIntakeSecrets interface {
@@ -90,7 +91,7 @@ func (h *githubIntakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		apierror.Write(w, openapi.ErrorCodeNotFound)
 		return
 	}
-	raw, ok := readIntegrationCallbackBody(w, r, integrationstore.IntegrationInboxMaxPayloadBytes)
+	raw, ok := readIntegrationCallbackBody(w, r)
 	if !ok {
 		return
 	}
@@ -123,6 +124,9 @@ func (h *githubIntakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				_, relevant, normalizeErr := integrationruntime.NormalizeGitHubIntegrationEvent(integration, raw)
 				if normalizeErr == nil && !relevant {
 					h.recorder.Record("github", metrics.IntegrationInboxIntakeOutcomeFiltered)
+					if address, ok := integrationruntime.GitHubSelfPush(integration, raw); ok {
+						return true, h.store.RestartGitHubCheckRuns(ctx, integration.ProjectID, integration.ID, address)
+					}
 					return true, nil
 				}
 				_, created, err := h.store.AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
@@ -139,6 +143,7 @@ func (h *githubIntakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				return true, err
 			})
 		if err != nil {
+			logIntegrationCredentialError(ctx, "accept GitHub webhook", err)
 			apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "GitHub intake unavailable")
 			return
 		}
@@ -161,6 +166,7 @@ func (h *githubIntakeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		if verified {
 			apierror.Write(w, openapi.ErrorCodeInvalidRequest, "invalid GitHub webhook")
 		} else {
+			logIntegrationCredentialError(ctx, "verify GitHub webhook", err)
 			apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "GitHub credentials unavailable")
 		}
 		return

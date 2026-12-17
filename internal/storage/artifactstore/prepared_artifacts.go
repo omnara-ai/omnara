@@ -42,24 +42,31 @@ func (p PreparedArtifact) Validate() error {
 	return nil
 }
 
+func ValidatePreparedArtifacts(projectID, agentID uuid.UUID, artifacts []PreparedArtifact) error {
+	if projectID == uuid.Nil || agentID == uuid.Nil {
+		return storeerr.InvalidRequest(errors.New("project and agent are required"))
+	}
+	seen := make(map[uuid.UUID]bool, len(artifacts))
+	for _, artifact := range artifacts {
+		if err := artifact.Validate(); err != nil {
+			return err
+		}
+		if seen[artifact.ID] {
+			return storeerr.InvalidRequest(errors.New("duplicate prepared artifact ID"))
+		}
+		seen[artifact.ID] = true
+	}
+	return nil
+}
+
 func InsertPreparedArtifactsTx(
 	ctx context.Context,
 	tx dbsqlc.DBTX,
 	projectID, agentID uuid.UUID,
 	artifacts []PreparedArtifact,
 ) ([]ArtifactRecord, error) {
-	if projectID == uuid.Nil || agentID == uuid.Nil {
-		return nil, storeerr.InvalidRequest(errors.New("project and agent are required"))
-	}
-	seen := make(map[uuid.UUID]bool, len(artifacts))
-	for _, artifact := range artifacts {
-		if err := artifact.Validate(); err != nil {
-			return nil, err
-		}
-		if seen[artifact.ID] {
-			return nil, storeerr.InvalidRequest(errors.New("duplicate prepared artifact ID"))
-		}
-		seen[artifact.ID] = true
+	if err := ValidatePreparedArtifacts(projectID, agentID, artifacts); err != nil {
+		return nil, err
 	}
 	if len(artifacts) == 0 {
 		return nil, nil

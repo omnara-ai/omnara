@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -181,9 +182,7 @@ func TestGatewayReplayBurstBackpressure(t *testing.T) {
 						writePacket(t, ctx, conn, `{"op":11,"d":null}`)
 					}
 				}
-				if calls.Load() != 1 {
-					t.Error("dispatches committed concurrently with the blocked first write")
-				}
+				assert.Equal(t, int32(1), calls.Load(), "dispatches committed concurrently with the blocked first write")
 				if drain {
 					close(release)
 					if !waitGatewayBarrier(t, ctx, allCommitted) {

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,7 +79,9 @@ func TestSearchDeferredToolsRejectsBadPatterns(t *testing.T) {
 
 func TestToolSearchResultFromToolResult(t *testing.T) {
 	result := ToolResultRef{
-		Name: "tool_search",
+		Name:    toolcatalog.ToolNameToolSearch,
+		Type:    toolcatalog.ToolTypeBuiltIn,
+		Outcome: executionstore.ToolResultOutcomeSucceeded,
 		ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
 			`{"type":"text","text":"Loaded 1 tool(s)"},` +
 			`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":2,` +
@@ -101,12 +105,18 @@ func TestToolSearchResultFromToolResult(t *testing.T) {
 		search,
 	)
 
-	_, ok = ToolSearchResultFromToolResult(ToolResultRef{Name: "web_search", ContentParts: result.ContentParts})
-	require.False(t, ok)
-	_, ok = ToolSearchResultFromToolResult(ToolResultRef{
-		Name:         "tool_search",
-		ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"error":"bad pattern"}}]`),
-	})
+	for _, other := range []ToolResultRef{
+		{Name: "web_search", Type: result.Type, Outcome: result.Outcome},
+		{Name: result.Name, Type: toolcatalog.ToolTypeCustom, Outcome: result.Outcome},
+		{Name: result.Name, Outcome: result.Outcome},
+		{Name: result.Name, Type: result.Type, Outcome: executionstore.ToolResultOutcomeFailed},
+	} {
+		other.ContentParts = result.ContentParts
+		_, ok := ToolSearchResultFromToolResult(other)
+		require.False(t, ok, "name=%q type=%q outcome=%q", other.Name, other.Type, other.Outcome)
+	}
+	result.ContentParts = json.RawMessage(`[{"type":"structured_data","value":{"error":"bad pattern"}}]`)
+	_, ok = ToolSearchResultFromToolResult(result)
 	require.False(t, ok)
 }
 
@@ -130,4 +140,52 @@ func TestDeferredToolSearchDefinitionsUsesCurrentSpecs(t *testing.T) {
 	require.Equal(t, "get_weather", definitions[0].Name)
 	require.Equal(t, "Get the current weather for a city.", definitions[0].Description)
 	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(definitions[0].InputSchema))
+}
+
+func TestSearchToolsReturnsOutputSchemas(t *testing.T) {
+	specs := deferredTestSpecs()
+	specs[2].OutputSchema = json.RawMessage(`{"type":"object","properties":{"celsius":{"type":"number"}}}`)
+
+	search, err := SearchTools(specs, "get_", 0)
+	require.NoError(t, err)
+	require.Equal(t, 3, search.Total)
+	schemas := map[string]string{}
+	for _, tool := range search.Tools {
+		schemas[tool.Name] = string(tool.OutputSchema)
+	}
+	require.Equal(t, map[string]string{
+		"get_stock_price": "",
+		"get_time":        "",
+		"get_weather":     `{"type":"object","properties":{"celsius":{"type":"number"}}}`,
+	}, schemas)
+	encoded, err := json.Marshal(search.Tools[0])
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "output_schema", "tools without one omit it")
+
+	deferred, err := SearchDeferredTools(specs, "weather", 0)
+	require.NoError(t, err)
+	require.Empty(t, deferred.Tools[0].OutputSchema, "model-facing tool_search does not load output schemas")
+}
+
+func TestSearchDeferredToolsIgnoresCodeMode(t *testing.T) {
+	specs := []ToolSpec{
+		{Name: "orders_list", Deferred: true, CodeMode: true, OutputSchema: json.RawMessage(`{"type":"array"}`)},
+		{Name: "orders_write", Deferred: true},
+		{Name: "orders_loaded", CodeMode: true},
+	}
+	search, err := SearchDeferredTools(specs, "orders", 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"orders_list", "orders_write"}, search.ToolNames,
+		"a deferred tool commands can call is still loaded for the model")
+	require.Equal(t, 2, search.TotalDeferredTools)
+	loaded := DeferredToolSearchDefinitions(specs, search)
+	require.Len(t, loaded, 2)
+	encoded, err := json.Marshal(search)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "code_mode")
+	require.NotContains(t, string(encoded), "output_schema")
+
+	limited, err := SearchDeferredTools(specs, "orders", 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"orders_list"}, limited.ToolNames)
 }

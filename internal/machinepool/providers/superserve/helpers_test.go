@@ -8,25 +8,20 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
-}
+const testStartupScriptEnvVar = "OMNARA_STARTUP_SCRIPT_PAYLOAD"
 
 func testOptions(t *testing.T, templateName, startupScript string) map[string]json.RawMessage {
 	t.Helper()
 	options := map[string]json.RawMessage{}
 	if templateName != "" {
-		options["template"] = mustRawJSON(t, templateName)
+		options["template"] = testutil.MustRawJSON(t, templateName)
 	}
 	if startupScript != "" {
-		options["startup_script"] = mustRawJSON(t, startupScript)
+		options["startup_script"] = testutil.MustRawJSON(t, startupScript)
 	}
 	return options
 }
@@ -64,9 +59,7 @@ func testPoolPolicy(
 func mustOwnershipMetadata(t *testing.T, installationID, machineID uuid.UUID) map[string]string {
 	t.Helper()
 	metadata, err := ownershipMetadata(installationID, machineID)
-	if err != nil {
-		t.Fatalf("ownership metadata: %v", err)
-	}
+	require.NoError(t, err, "ownership metadata")
 	return metadata
 }
 
@@ -82,11 +75,7 @@ func ownedSandbox(t *testing.T, id string, status sandboxStatus, installationID,
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-		pollDelay:    time.Millisecond,
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1", pollDelay: time.Millisecond}
 }
 
 type fakeAPI struct {
@@ -118,6 +107,15 @@ type fakeAPI struct {
 	deleteCalls int
 	deletedID   string
 
+	secretRequests  []createSecretRequest
+	secretErr       error
+	attachSandboxes []string
+	attachRequests  []attachSecretRequest
+	attachErr       error
+	deletedSecrets  []string
+	deleteSecretErr error
+	calls           []string
+
 	execCalls    int
 	execSessions []execSession
 	execRequests []execRequest
@@ -133,12 +131,7 @@ func newFakeAPI() *fakeAPI {
 			VCPU:      1,
 			MemoryMiB: 1024,
 		}},
-		created: sandbox{
-			ID:        "sb-123",
-			Status:    sandboxStatusActive,
-			VCPUCount: 1,
-			MemoryMiB: 1024,
-		},
+		created:  sandbox{ID: "sb-123", Status: sandboxStatusActive, VCPUCount: 1, MemoryMiB: 1024},
 		getFound: true,
 	}
 }
@@ -227,12 +220,33 @@ func (a *fakeAPI) ActivateSandbox(_ context.Context, id string) (sandbox, error)
 }
 
 func (a *fakeAPI) DeleteSandbox(_ context.Context, id string) error {
+	a.calls = append(a.calls, "delete-sandbox")
 	a.deleteCalls++
 	a.deletedID = id
 	return nil
 }
 
+func (a *fakeAPI) CreateSecret(_ context.Context, request createSecretRequest) error {
+	a.calls = append(a.calls, "create-secret")
+	a.secretRequests = append(a.secretRequests, request)
+	return a.secretErr
+}
+
+func (a *fakeAPI) AttachSecret(_ context.Context, sandboxID string, request attachSecretRequest) error {
+	a.calls = append(a.calls, "attach-secret")
+	a.attachSandboxes = append(a.attachSandboxes, sandboxID)
+	a.attachRequests = append(a.attachRequests, request)
+	return a.attachErr
+}
+
+func (a *fakeAPI) DeleteSecret(_ context.Context, name string) error {
+	a.calls = append(a.calls, "delete-secret")
+	a.deletedSecrets = append(a.deletedSecrets, name)
+	return a.deleteSecretErr
+}
+
 func (a *fakeAPI) Exec(_ context.Context, session execSession, request execRequest) (execResult, error) {
+	a.calls = append(a.calls, "exec")
 	a.execCalls++
 	a.execSessions = append(a.execSessions, session)
 	a.execRequests = append(a.execRequests, request)

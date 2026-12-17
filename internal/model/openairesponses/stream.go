@@ -25,15 +25,6 @@ func (p protocol) IsStreamingResponse(contentType string) bool {
 	return route.MatchesMediaType(contentType, route.ServerSentEventsMediaType)
 }
 
-func (p protocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return nil, fmt.Errorf("decode openai request for streaming: %w", err)
-	}
-	decoded["stream"] = json.RawMessage(`true`)
-	return json.Marshal(decoded)
-}
-
 func (p protocol) ConsumeStream(
 	ctx context.Context,
 	body io.Reader,
@@ -161,7 +152,8 @@ func (a *openAIStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent)
 	case "response.function_call_arguments.delta":
 		return a.handleFunctionCallArgsDelta(ctx, ev.Data)
 	case "response.reasoning_summary_text.delta",
-		"response.reasoning_text.delta":
+		"response.reasoning_text.delta",
+		"response.reasoning.delta":
 		return a.handleReasoningDelta(ctx, ev.Data)
 	case "response.content_part.done":
 		return a.handleContentPartDone(ctx, ev.Data)
@@ -235,6 +227,7 @@ func (a *openAIStreamAccumulator) handleResponseEvidence(event, data string) err
 	}
 	if evidence.Usage != (model.Usage{}) {
 		a.out.Usage = evidence.Usage
+		a.out.Usage.Incomplete = true
 	}
 	return nil
 }

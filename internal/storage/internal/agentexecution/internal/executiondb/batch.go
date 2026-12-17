@@ -182,20 +182,23 @@ WHERE c.agent_id=$1 AND c.model_output_id=$2 AND NOT b.incomplete
                     ORDER BY e.sequence DESC LIMIT 1),0),$5::bigint)::bigint AS sequence
     FROM scope WHERE $6::bigint<scope.first_opening_sequence
  AND $5::bigint<=scope.first_opening_sequence
+), content_openings AS NOT MATERIALIZED (
+    SELECT i.id,e.turn_id,e.sequence,e.created_at FROM agent_events e
+    CROSS JOIN LATERAL (
+        SELECT id FROM agent_inputs i
+        WHERE i.agent_id=e.agent_id AND i.id=e.agent_input_id
+          AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+        LIMIT 1
+    ) i
+    WHERE e.agent_id=$1 AND e.is_opening_event AND e.sequence<=(SELECT last_opening_sequence FROM scope)
 ), unanswered AS MATERIALIZED (
-    SELECT i.id,e.sequence,e.created_at FROM boundary b
-    JOIN agent_events e ON e.agent_id=$1 AND e.is_opening_event
-        AND e.sequence>b.sequence AND e.sequence<=(SELECT last_opening_sequence FROM scope)
-    JOIN agent_inputs i ON i.agent_id=e.agent_id AND i.id=e.agent_input_id
-        AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+    SELECT id,sequence,created_at FROM content_openings
+    WHERE sequence>(SELECT sequence FROM boundary)
 ), opening AS (
     SELECT id,sequence,created_at FROM unanswered
     UNION ALL
-    SELECT i.id,e.sequence,e.created_at FROM boundary b
-    JOIN agent_events e ON e.agent_id=$1 AND e.turn_id=$3 AND e.is_opening_event
-        AND e.sequence<=(SELECT last_opening_sequence FROM scope)
-    JOIN agent_inputs i ON i.agent_id=e.agent_id AND i.id=e.agent_input_id
-        AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+    SELECT opening.id,opening.sequence,opening.created_at FROM boundary b
+    JOIN content_openings opening ON opening.turn_id=$3
     WHERE NOT EXISTS(SELECT 1 FROM unanswered)
 )
 SELECT s.id AS agent_id,s.root_agent_id,s.state,s.database_now,s.turn_id,

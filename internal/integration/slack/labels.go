@@ -32,9 +32,12 @@ type userInfoResponse struct {
 }
 
 type slackUserInfo struct {
-	Name     string       `json:"name"`
-	RealName string       `json:"real_name"`
-	Profile  *UserProfile `json:"profile"`
+	ID         string       `json:"id"`
+	TeamID     string       `json:"team_id"`
+	IsStranger bool         `json:"is_stranger"`
+	Name       string       `json:"name"`
+	RealName   string       `json:"real_name"`
+	Profile    *UserProfile `json:"profile"`
 }
 
 type conversationInfoResponse struct {
@@ -169,14 +172,41 @@ func liveDisplayNames(
 	return users, channels, errors.Join(lookupErrors...)
 }
 
+func VerifyWorkspaceMember(
+	ctx context.Context, config OAuthConfig, token, userID, workspaceID string,
+) (string, bool, error) {
+	user, result, err := lookupUser(ctx, config, token, userID)
+	if err != nil {
+		return "", false, err
+	}
+	switch result.ProviderCode {
+	case "user_not_found", "user_not_visible":
+		return "", false, nil
+	}
+	if result != (APIResult{}) {
+		return "", false, apiResultError("verify Slack sender", result)
+	}
+	member := user.ID == userID && user.TeamID == workspaceID && !user.IsStranger
+	return userInfoDisplayName(user), member, nil
+}
+
 func LookupUserDisplayName(
 	ctx context.Context,
 	config OAuthConfig,
 	token, userID string,
 ) (string, APIResult, error) {
+	user, result, err := lookupUser(ctx, config, token, userID)
+	return userInfoDisplayName(user), result, err
+}
+
+func lookupUser(
+	ctx context.Context,
+	config OAuthConfig,
+	token, userID string,
+) (slackUserInfo, APIResult, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
-		return "", APIResult{}, nil
+		return slackUserInfo{}, APIResult{}, nil
 	}
 	var out userInfoResponse
 	result, err := callFormAt(
@@ -189,15 +219,15 @@ func LookupUserDisplayName(
 		&out,
 	)
 	if err != nil {
-		return "", APIResult{}, err
+		return slackUserInfo{}, APIResult{}, err
 	}
 	if result.RateLimited || result.TransientFailure || result.PermanentFailure || result.DeliveryUnknown {
-		return "", result, nil
+		return slackUserInfo{}, result, nil
 	}
 	if !out.OK {
-		return "", ErrorResult(out.Error), nil
+		return slackUserInfo{}, ErrorResult(out.Error), nil
 	}
-	return userInfoDisplayName(out.User), APIResult{}, nil
+	return out.User, APIResult{}, nil
 }
 
 func LookupConversationName(

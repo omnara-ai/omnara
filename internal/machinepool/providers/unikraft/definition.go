@@ -67,6 +67,8 @@ func newProvider(
 		apiToken:     runtimeConfig.ProviderAuthToken,
 		apiBaseURL:   config.APIBaseURL,
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
+		httpRecorder: runtimeConfig.HTTPRecorder,
+		httpClient:   runtimeConfig.HTTPClient,
 	}, nil
 }
 

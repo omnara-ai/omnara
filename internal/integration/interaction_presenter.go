@@ -121,15 +121,11 @@ func (a interactionAccess) slackTarget(ctx context.Context, client *http.Client)
 	if err != nil {
 		return slack.MessageTarget{}, err
 	}
-	identity, err := slack.ParseInstallIdentity(a.integrationSetup.ProviderIdentity)
+	identity, err := SlackIdentity(a.integrationSetup)
 	if err != nil {
 		return slack.MessageTarget{}, err
 	}
-	if err := slack.CheckIdentity(ctx, slack.OAuthConfig{HTTPClient: client}, credentials.BotToken, slack.Identity{
-		AppID:       a.integrationSetup.ProviderAccountRef,
-		WorkspaceID: a.integrationSetup.ProviderTenantID,
-		BotUserID:   identity.BotUserID,
-	}); err != nil {
+	if err := slack.CheckIdentity(ctx, slack.OAuthConfig{HTTPClient: client}, credentials.BotToken, identity); err != nil {
 		return slack.MessageTarget{}, err
 	}
 	channel, thread, err := slack.Destination(a.destination.Address.Kind, a.destination.Address.Ref)

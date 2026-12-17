@@ -41,8 +41,12 @@ func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 				ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 				ProviderReplaySource:      model.ProviderReplayIdentityForClient("", tc.client),
 				Content:                   json.RawMessage(`[{"type":"text","text":"answer"}]`),
-				Usage:                     modelenvelope.Usage{InputTokens: 1000, OutputTokens: 8000, ReasoningTokens: 7990},
-				StopReason:                modelenvelope.StopReasonEndTurn,
+				Usage: modelenvelope.Usage{
+					InputTokens:     modelenvelope.Reported(1000),
+					OutputTokens:    modelenvelope.Reported(8000),
+					ReasoningTokens: modelenvelope.Reported(7990),
+				},
+				StopReason: modelenvelope.StopReasonEndTurn,
 			}, modelcontext.Message{
 				ID: "error", Role: modelprotocol.RoleAssistant, Sequence: 3,
 				StopReason: modelenvelope.StopReasonError,
@@ -91,13 +95,13 @@ func TestMeasurementSelectionSkipsMissingEvidenceButVerifiesChosenPrefix(t *test
 					ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 					ProviderReplaySource:      model.ProviderReplayIdentityForClient("", tc.client),
 					Content:                   json.RawMessage(`[{"type":"text","text":"success"}]`),
-					Usage:                     modelenvelope.Usage{InputTokens: 1000},
+					Usage:                     modelenvelope.Usage{InputTokens: modelenvelope.Reported(1000)},
 				},
 				modelcontext.Message{
 					ID: "unmeasured", Role: modelprotocol.RoleAssistant, Sequence: 3,
 					StopReason: modelenvelope.StopReasonEndTurn,
 					Content:    json.RawMessage(`[{"type":"text","text":"failed attempt"}]`),
-					Usage:      modelenvelope.Usage{InputTokens: 5000},
+					Usage:      modelenvelope.Usage{InputTokens: modelenvelope.Reported(5000)},
 				},
 			)
 			next, err := model.PrepareForSend(context.Background(), tc.client, input)

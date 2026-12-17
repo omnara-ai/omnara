@@ -1,60 +1,61 @@
 # Custom tools over signed webhooks
 
-A small TypeScript receiver runs a `text_length` custom tool and posts the
-result back to Omnara. It verifies Standard Webhooks signatures before parsing
-the payload and subscribes only to `tool_call_update`.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/omnara-ai/omnara/tree/main/examples/custom-tool-webhook)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fomnara-ai%2Fomnara%2Ftree%2Fmain%2Fexamples%2Fcustom-tool-webhook&project-name=omnara-custom-tool-webhook&repository-name=omnara-custom-tool-webhook&env=OMNARA_API_KEY,OMNARA_ORG_ID,OMNARA_PROJECT_ID,WEBHOOK_SIGNING_SECRET&envDescription=Your%20Omnara%20personal%20access%20token%2C%20organization%20and%20project%20IDs%2C%20and%20the%20base64%20webhook%20signing%20secret.&envLink=https%3A%2F%2Fgithub.com%2Fomnara-ai%2Fomnara%2Ftree%2Fmain%2Fexamples%2Fcustom-tool-webhook%23deploy)
 
-## Run
+A TypeScript webhook receiver for Omnara [custom tools](https://docs.omnara.com/tools/custom). It verifies Standard Webhooks signatures, executes a `text_length` tool with `createCustomToolWorker`, and submits the result inline before returning `204`.
 
-Requires Node 22+ and pnpm. From the repository root:
+The same Hono app in [app.ts](app.ts) runs on Cloudflare Workers, Vercel, and locally via [server.ts](server.ts)—all serving `POST /webhook`.
+
+## Deploy
+
+1. **Create a signing secret.** Run `openssl rand -base64 32` and save the value as a project-accessible **generic secret** in Omnara. Keep it out of agent machines and tool inputs.
+2. **Deploy the receiver** with one of the buttons above (or run locally below) using these environment variables:
+
+   | Variable | Description |
+   | --- | --- |
+   | `OMNARA_API_KEY` | Personal access token (`omnara_pat_v1_...`) |
+   | `OMNARA_ORG_ID` | Organization ID (`org_...`) |
+   | `OMNARA_PROJECT_ID` | Project ID (`proj_...`) |
+   | `WEBHOOK_SIGNING_SECRET` | Base64 signing secret from step 1 (not the `sec_...` ID) |
+   | `OMNARA_AGENT_PROFILE_ID` | Optional: handle calls only from this agent profile |
+   | `OMNARA_API_URL` | Optional: defaults to `https://api.omnara.com/v1` |
+
+3. **Configure Omnara.** Create an agent profile from [agent.yaml](agent.yaml) (change the model if `omnara-openrouter` / `openai/gpt-6.2-sol` isn't granted to your project). In the project's **Webhooks** tab, add `https://<your-host>/webhook`, filter to that profile, subscribe to **Tool-call updates**, and select your signing secret.
+4. **Test it.** Launch the profile and send `Count the characters in "hello 🌍".` — the tool returns `7`.
+
+## Run locally
+
+Requires Node 22+ and pnpm:
 
 ```sh
-pnpm --dir frontend install --frozen-lockfile
 cd examples/custom-tool-webhook
-pnpm install
-cp .env.example .env
+pnpm install --frozen-lockfile
+cp .env.example .env   # fill in your values (optional: PORT=3000)
+pnpm start
 ```
 
-This example uses the SDK from this checkout.
+Expose `http://127.0.0.1:3000/webhook` over HTTPS (for example with `cloudflared` or `ngrok`).
 
-1. Generate a signing key with `openssl rand -base64 32`. Save it as a
-   project-accessible **generic secret** in Omnara and keep the same value for
-   the receiver.
-2. Fill in `.env` with your personal access token, organization and project
-   IDs, and the signing key from step 1.
-3. Run `pnpm start`. Expose `http://127.0.0.1:3000` through an HTTPS tunnel.
-   Set `event_webhook.url` in `agent.yaml` to the public URL ending in
-   `/webhook` and `signing_secret_id` to the secret's `sec_…` ID. The config
-   uses `omnara-openrouter` / `openai/gpt-6.1-sol`; choose another model if
-   that one isn't available to your project.
-4. In the Omnara dashboard, select the same organization and project, create
-   an agent using `agent.yaml`, and send: **Count the characters in
-   "hello 🌍".** The tool returns 7 Unicode code points.
-
-`OMNARA_API_URL` optionally overrides `https://api.omnara.com/v1`; `PORT`
-optionally overrides 3000.
-
-## Delivery handling
-
-The receiver verifies the original request bytes, signature, and timestamp,
-then validates with `zEventWebhookPayload`. It queries the notified agent's
-ready custom calls, following pagination to find the tool-call ID. Completed
-or canceled calls are skipped. Other lifecycle states are acknowledged
-without executing anything.
-
-The receiver acknowledges only after result submission; API failures return
-`500` so Omnara can retry. If another receiver already submitted a result or
-the call stopped being ready, the API returns `409`, which is acknowledged.
-
-Duplicate deliveries can repeat the calculation, which is safe because this
-tool has no external side effects. For a tool that changes external state,
-use its tool-call ID as an idempotency key in that system. Keep synchronous
-work within Omnara's five-second delivery timeout; longer work needs a
-durable job queue before acknowledging.
-
-## Check
+Run tests and type-checking:
 
 ```sh
 pnpm test
 pnpm run typecheck
 ```
+
+## How delivery works
+
+Each webhook runs the tool and submits its result before replying:
+
+- **Success (`204`)**: Result submitted; Omnara stops retrying.
+- **Transient failure (`500` or timeout)**: Omnara times out deliveries after 5 seconds and redelivers with backoff for up to 10 minutes. Duplicate submissions return `409`, which the SDK treats as completed.
+- **Permanent rejection (`400`, `413`, `422`)**: Logged and acknowledged with `204` since retrying the same payload won't help.
+
+Redelivery stops after 10 minutes, so the receiver also runs a [recovery check](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) that lists calls still `ready` and runs them:
+
+- **Locally** (`pnpm start`): at startup and every minute.
+- **Cloudflare**: every minute from a Cron Trigger in [wrangler.jsonc](wrangler.jsonc), and after a webhook if a minute has passed since the last check.
+- **Vercel**: after a webhook if a minute has passed since the last check, in the background with `waitUntil`. Hobby plans can't schedule a cron more than once a day, so a call that is still `ready` when traffic stops waits for the next webhook.
+
+Inline handling works because `text_length` is fast and repeatable. For slow or side-effecting tools, enqueue durable jobs with idempotency keys instead—see the [custom-tool](https://docs.omnara.com/tools/custom#typescript-helper) and [webhook](https://docs.omnara.com/events/webhooks) guides.

@@ -23,6 +23,7 @@ import (
 type scheduledTestProvider struct {
 	integrationConsumerProvider
 	posts, ensures int
+	openings       []string
 	root           integrationdefinition.Scope
 	publish        func(context.Context) error
 	ensure         func(context.Context) error
@@ -31,7 +32,7 @@ type scheduledTestProvider struct {
 func (p *scheduledTestProvider) PublishScheduledRoot(
 	ctx context.Context,
 	_ integrationstore.IntegrationRecord,
-	_ integrationdefinition.ScheduledThreadLaunch,
+	launch integrationdefinition.ScheduledThreadLaunch,
 	_ uuid.UUID,
 	check func(context.Context) error,
 ) (integrationdefinition.Scope, error) {
@@ -39,6 +40,7 @@ func (p *scheduledTestProvider) PublishScheduledRoot(
 		return integrationdefinition.Scope{}, err
 	}
 	p.posts++
+	p.openings = append(p.openings, launch.OpeningMessage)
 	if p.publish != nil {
 		if err := p.publish(ctx); err != nil {
 			return integrationdefinition.Scope{}, err
@@ -137,12 +139,8 @@ func newScheduledProviderJourney(t *testing.T, providerName integrationdefinitio
 
 func (f *scheduledJourney) fire() integrationstore.IntegrationInboxRecord {
 	f.t.Helper()
-	_, err := f.pool.Exec(
-		f.t.Context(),
-		"UPDATE cron_triggers SET next_fire_after=$2 WHERE id=$1",
-		f.trigger.ID,
-		time.Now().UTC().Truncate(time.Minute).Add(-24*time.Hour+time.Duration(f.firings)*time.Minute),
-	)
+	_, err := f.pool.Exec(f.t.Context(), "UPDATE cron_triggers SET next_fire_after=$2 WHERE id=$1", f.trigger.ID,
+		time.Now().UTC().Truncate(time.Minute).Add(-24*time.Hour+time.Duration(f.firings)*time.Minute))
 	require.NoError(f.t, err)
 	claims, err := f.store.Execution().ClaimDueCronTriggers(f.t.Context(), 10)
 	require.NoError(f.t, err)
@@ -167,13 +165,13 @@ func (f *scheduledJourney) claim() integrationstore.IntegrationInboxRecord {
 }
 
 func TestScheduledLaunchHasConversationContextWithoutMentionLauncher(t *testing.T) {
+	t.Parallel()
 	f := newScheduledJourney(t)
 	receipt := f.fire()
 	require.Equal(t, integrationstore.IntegrationInboxSourceScheduled, receipt.Source)
 	var count int
-	require.NoError(t, f.pool.QueryRow(
-		t.Context(), "SELECT count(*) FROM agents WHERE project_id=$1", f.ids.ProjectID,
-	).Scan(&count))
+	require.NoError(t, f.pool.QueryRow(t.Context(), "SELECT count(*) FROM agents WHERE project_id=$1",
+		f.ids.ProjectID).Scan(&count))
 	require.Zero(t, count)
 	results, err := f.consumer.Consume(t.Context(), receipt.Lease())
 	require.NoError(t, err)
@@ -187,9 +185,8 @@ func TestScheduledLaunchHasConversationContextWithoutMentionLauncher(t *testing.
 	require.NoError(t, err)
 	require.True(t, found)
 	raw := string(config.CompiledDefinition)
-	context, found, err := f.store.Integrations().GetAgentIntegrationConversation(
-		t.Context(), f.ids.ProjectID, launched.Agent.ID, f.integrationID,
-	)
+	context, found, err := f.store.Integrations().GetAgentIntegrationConversation(t.Context(), f.ids.ProjectID,
+		launched.Agent.ID, f.integrationID)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "C123:100.1", context.Ref)
@@ -204,11 +201,8 @@ func TestScheduledLaunchHasConversationContextWithoutMentionLauncher(t *testing.
 	require.NoError(t, err)
 	require.Len(t, subscriptions.Subscriptions, 1)
 	require.Equal(t, launched.Agent.ID, subscriptions.Subscriptions[0].AgentID)
-	require.Equal(
-		t,
-		integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:100.1"},
-		subscriptions.Subscriptions[0].Address,
-	)
+	require.Equal(t, integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:100.1"},
+		subscriptions.Subscriptions[0].Address)
 	require.NotEqual(t, uuid.Nil, launched.IntegrationTarget.ID)
 	selected, err := f.store.Execution().GetInteractionSelection(t.Context(), f.ids.ProjectID, launched.Agent.ID)
 	require.NoError(t, err)
@@ -225,11 +219,9 @@ func TestScheduledLaunchHasConversationContextWithoutMentionLauncher(t *testing.
 	require.Equal(t, launched.IntegrationTarget.ID, selected.IntegrationTargetID, "the first admitted turn has its thread")
 	require.Equal(t, "chat", selected.HandlerKey)
 	var provider string
-	require.NoError(t, f.pool.QueryRow(
-		t.Context(),
+	require.NoError(t, f.pool.QueryRow(t.Context(),
 		`SELECT actor.provider FROM agent_inputs input JOIN actors actor ON actor.id=input.actor_id WHERE input.id=$1`,
-		launched.AgentInput.ID,
-	).Scan(&provider))
+		launched.AgentInput.ID).Scan(&provider))
 	require.Equal(t, string(executionstore.ActorProviderOmnara), provider)
 	again, err := f.consumer.Consume(t.Context(), receipt.Lease())
 	require.NoError(t, err)
@@ -245,6 +237,7 @@ func TestScheduledLaunchHasConversationContextWithoutMentionLauncher(t *testing.
 }
 
 func TestScheduledLaunchRetriesFrozenPlanAndBlocksEarlyFollowup(t *testing.T) {
+	t.Parallel()
 	f := newScheduledJourney(t)
 	receipt := f.fire()
 	f.provider.ensure = func(context.Context) error { return errors.New("thread preparation unavailable") }
@@ -261,11 +254,8 @@ func TestScheduledLaunchRetriesFrozenPlanAndBlocksEarlyFollowup(t *testing.T) {
 	require.Len(t, plan.Recipients[integrationdefinition.ScheduledLaunchKey].Launch.Subscriptions, 1)
 	require.Equal(t, f.integrationID,
 		plan.Recipients[integrationdefinition.ScheduledLaunchKey].Launch.Subscriptions[0].IntegrationID)
-	require.JSONEq(
-		t,
-		`{"channel_id":"C123","thread_ts":"100.1"}`,
-		string(plan.Recipients[integrationdefinition.ScheduledLaunchKey].Launch.Subscriptions[0].Conversation),
-	)
+	require.JSONEq(t, `{"channel_id":"C123","thread_ts":"100.1"}`,
+		string(plan.Recipients[integrationdefinition.ScheduledLaunchKey].Launch.Subscriptions[0].Conversation))
 	follow, _, err := f.store.Integrations().AcceptIntegrationReceipt(
 		t.Context(),
 		integrationstore.VerifiedIntegrationReceipt{

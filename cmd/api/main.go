@@ -7,9 +7,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -20,28 +22,35 @@ import (
 	"github.com/omnara-ai/omnara/internal/blobstore"
 	"github.com/omnara-ai/omnara/internal/config"
 	"github.com/omnara-ai/omnara/internal/email"
+	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/httpapi"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/machinepool"
+	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/mcpregistry"
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
 	"github.com/omnara-ai/omnara/internal/redistore"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/omnara-ai/omnara/internal/sigv4"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/omnara-ai/omnara/internal/webaccess"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const (
-	outboundHTTPClientTimeout  = 30 * time.Second
-	apiRateLimitRedisTimeout   = 100 * time.Millisecond
-	defaultReconciliationPlan  = "plan"
-	defaultReconciliationApply = "apply"
+	serverIdleTimeout                 = 180 * time.Second
+	outboundHTTPClientTimeout         = 30 * time.Second
+	apiRateLimitRedisTimeout          = 100 * time.Millisecond
+	programToolIntegrationHTTPTimeout = 5 * time.Minute
+	defaultReconciliationPlan         = "plan"
+	defaultReconciliationApply        = "apply"
 )
 
 func main() {
@@ -114,6 +123,7 @@ func main() {
 		os.Exit(1)
 	}
 	daemonRecorder := metrics.NewDaemonRecorder(metricSet)
+	httpRecorder := metrics.NewHTTPClientRecorder(metricSet, metrics.SubsystemHTTPClient)
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
 			DaemonWakeups:     redisBus,
@@ -139,6 +149,7 @@ func main() {
 		storage.WithPostCommitPublisher(publisher),
 		storage.WithSecretKeyWrapper(secretKeyWrapper),
 		storage.WithMachinePoolProviders(machinepool.DefaultCatalog()),
+		storage.WithEndpointAllowlist(cfg.EndpointAllowlist),
 	}
 	blobs, err := blobstore.NewS3Store(context.Background(), cfg.BlobStoreS3Config())
 	if err != nil {
@@ -153,6 +164,9 @@ func main() {
 	}
 	defer func() { _ = memoryFS.Close() }()
 	storeOpts = append(storeOpts, storage.WithMemoryFilesystem(memoryFS))
+	if err := tools.CheckFileSearchSupport(context.Background()); err != nil {
+		logent.APIFileToolsUnavailable(logpkg.WithLogger(context.Background(), log), err)
+	}
 	store := storage.NewStore(db, storeOpts...)
 	if err := bootstrapAuthConnectors(context.Background(), store, cfg); err != nil {
 		log.Error("bootstrap auth connectors", "error", err)
@@ -160,7 +174,10 @@ func main() {
 	}
 	replicaID := uuid.New()
 
-	machinePoolManager := machinepool.NewManager(store.Execution(), store.Identity(), cfg.PublicAPIURL)
+	machinePoolManager := machinepool.NewManager(
+		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
+		cfg.EndpointAllowlist,
+	)
 	for _, defaultPoolTemplate := range cfg.DefaultMachinePools {
 		if err := machinePoolManager.ValidateDefaultMachinePool(defaultPoolTemplate); err != nil {
 			log.Error("validate default machine pool", "error", err)
@@ -171,6 +188,7 @@ func main() {
 		cfg,
 		metricSet,
 		daemonRecorder,
+		httpRecorder,
 		machinePoolManager,
 		redisClient,
 		rateLimitRedisClient,
@@ -199,6 +217,24 @@ func main() {
 		)
 		apiOpts = append(apiOpts, httpapi.WithMCPRegistry(mcpRegistry))
 	}
+	backgroundCtx, cancelBackground := context.WithCancel(context.Background())
+	defer cancelBackground()
+	backgroundRunner, err := tools.NewBackgroundExecutionRunner(
+		backgroundCtx, log, cfg.WorkerBackgroundToolCapacity, metricSet,
+	)
+	if err != nil {
+		log.Error("configure background tool runner", "error", err)
+		os.Exit(1)
+	}
+	programTools, err := programToolExecutor(cfg, store, httpRecorder, backgroundRunner, log)
+	if err != nil {
+		log.Error("configure program tool executor", "error", err)
+		os.Exit(1)
+	}
+	apiOpts = append(apiOpts, httpapi.WithProgramToolExecutor(programTools),
+		httpapi.WithProgramToolCapacity(cfg.APIProgramToolCapacity),
+		httpapi.WithProgramToolPendingLimit(cfg.APIProgramToolPendingLimit),
+		httpapi.WithProgramToolCallMetrics(metricSet))
 	apiServer, err := httpapi.New(log, store, apiOpts...)
 	if err != nil {
 		log.Error("create api server", "error", err)
@@ -208,6 +244,7 @@ func main() {
 		Addr:              cfg.APIAddr,
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       serverIdleTimeout,
 	}
 
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -250,6 +287,7 @@ func main() {
 		log.Error("api shutdown failed", "error", err)
 		exitCode = 1
 	}
+	backgroundRunner.Shutdown()
 	if !metricsDrained {
 		<-metricsErr
 	}
@@ -295,7 +333,11 @@ func runDefaultReconciliation(
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer db.Close()
-	store := storage.NewStore(db, storage.WithMachinePoolProviders(machinepool.DefaultCatalog()))
+	store := storage.NewStore(
+		db,
+		storage.WithMachinePoolProviders(machinepool.DefaultCatalog()),
+		storage.WithEndpointAllowlist(cfg.EndpointAllowlist),
+	)
 	result, reconcileErr := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
 		Apply:                mode == defaultReconciliationApply,
 		DefaultMachinePools:  cfg.DefaultMachinePools,
@@ -315,18 +357,27 @@ func writeDefaultReconciliationResult(
 	mode string,
 	result orglifecycle.ReconcileDefaultsResult,
 ) error {
-	for _, change := range result.Changes {
-		if _, err := fmt.Fprintf(output, "%s: change: %s\n", mode, change); err != nil {
-			return err
-		}
+	if err := writeDefaultReconciliationLines(output, mode, "change", result.Changes); err != nil {
+		return err
 	}
-	for _, warning := range result.Warnings {
-		if _, err := fmt.Fprintf(output, "%s: warning: %s\n", mode, warning); err != nil {
-			return err
-		}
+	if err := writeDefaultReconciliationLines(output, mode, "warning", result.Warnings); err != nil {
+		return err
 	}
 	_, err := fmt.Fprintf(output, "%s: changes=%d warnings=%d\n", mode, len(result.Changes), len(result.Warnings))
 	return err
+}
+
+func writeDefaultReconciliationLines(output io.Writer, mode, kind string, lines []string) error {
+	orgs := make(map[string]int)
+	for _, line := range lines {
+		orgs[line]++
+	}
+	for _, line := range slices.Sorted(maps.Keys(orgs)) {
+		if _, err := fmt.Fprintf(output, "%s: %s: %s (orgs=%d)\n", mode, kind, line, orgs[line]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func bootstrapAuthConnectors(ctx context.Context, store *storage.Store, cfg config.Config) error {
@@ -384,10 +435,51 @@ func requireWebIndex(assets fs.FS, label string) error {
 	return nil
 }
 
+func programToolExecutor(
+	cfg config.Config,
+	store *storage.Store,
+	httpRecorder *metrics.HTTPClientRecorder,
+	backgroundRunner tools.BackgroundRunner,
+	log *slog.Logger,
+) (tools.Executor, error) {
+	sigV4CredentialCache, err := sigv4.NewCredentialCache()
+	if err != nil {
+		return tools.Executor{}, fmt.Errorf("configure SigV4 credential cache: %w", err)
+	}
+	mcpAuth := mcp.NewAuthOptions(cfg.AllowInsecureDev, cfg.EndpointAllowlist)
+	return tools.Executor{
+		Store:  store,
+		Skills: store.Skills(),
+		MCP:    mcp.New(mcp.Options{HTTPClient: mcpAuth.EndpointHTTPClient}),
+		IntegrationHTTPClient: metrics.NewObservedHTTPClient(
+			outboundhttp.NewPublicClient(
+				outboundhttp.PublicClientOptions{Timeout: programToolIntegrationHTTPTimeout},
+			),
+			httpRecorder,
+		),
+		MCPAuthHTTPClient:    mcpAuth.HTTPClient,
+		SigV4CredentialCache: sigV4CredentialCache,
+		WebSearch: webaccess.ExaProvider{
+			APIKey: cfg.ExaAPIKey,
+			HTTPClient: metrics.NewObservedHTTPClient(
+				outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{}),
+				httpRecorder,
+				metrics.WithHTTPClientPathLabel("/search"),
+			),
+		},
+		WebFetcher: webaccess.NewFetcher(
+			webaccess.FetcherOptions{AllowLoopback: cfg.AllowInsecureDev, Allowlist: cfg.WebFetchAllowlist},
+		),
+		BackgroundRunner: backgroundRunner,
+		Log:              log,
+	}, nil
+}
+
 func apiOptions(
 	cfg config.Config,
 	metricSet *metrics.Set,
 	daemonRecorder *metrics.DaemonRecorder,
+	httpRecorder *metrics.HTTPClientRecorder,
 	machinePoolManager *machinepool.Manager,
 	redisClient *redistore.Client,
 	rateLimitRedisClient *redistore.Client,
@@ -396,7 +488,6 @@ func apiOptions(
 	replicaID uuid.UUID,
 	secretKeyWrapper secrets.KeyWrapper,
 ) ([]httpapi.Option, error) {
-	httpRecorder := metrics.NewHTTPClientRecorder(metricSet, metrics.SubsystemHTTPClient)
 	operatorHTTPClient := metrics.NewObservedHTTPClient(
 		&http.Client{Timeout: outboundHTTPClientTimeout},
 		httpRecorder,
@@ -411,6 +502,7 @@ func apiOptions(
 	}
 	opts := []httpapi.Option{
 		httpapi.WithHTTPRecorder(metrics.NewHTTPRecorder(metricSet, metrics.SubsystemAPI)),
+		httpapi.WithAgentStreamRecorder(metrics.NewAgentStreamRecorder(metricSet)),
 		httpapi.WithIntegrationInboxIntakeRecorder(metrics.NewIntegrationInboxIntakeRecorder(metricSet)),
 		httpapi.WithDaemonRecorder(daemonRecorder),
 		httpapi.WithDaemonNotifications(redisBus, presence, replicaID),
@@ -421,7 +513,8 @@ func apiOptions(
 		httpapi.WithSecretKeyWrapper(secretKeyWrapper),
 		httpapi.WithDefaultMachinePools(cfg.DefaultMachinePools),
 		httpapi.WithDefaultModelProvider(cfg.DefaultModelProvider),
-		httpapi.WithModelDiscoverer(modelprovider.NewDiscoverer(modelprovider.NewLimitsCatalog())),
+		httpapi.WithModelLimitsCatalog(modelprovider.NewLimitsCatalog()),
+		httpapi.WithEndpointAllowlist(cfg.EndpointAllowlist),
 		httpapi.WithHostedCredentialProvisioner(modelprovider.HTTPHostedCredentialProvisioner{
 			BaseURL:    cfg.HostedAPIURL,
 			Token:      cfg.HostedAPIToken,
@@ -436,6 +529,9 @@ func apiOptions(
 	}
 	if serveWeb {
 		opts = append(opts, httpapi.WithWebAssets(assets))
+	}
+	if cfg.DockerPoolsEnabled {
+		opts = append(opts, httpapi.WithDockerPoolsEnabled())
 	}
 	if cfg.AllowInsecureDev {
 		opts = append(opts,

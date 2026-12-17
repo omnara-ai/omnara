@@ -41,8 +41,11 @@ func TestProviderBaselineSurvivesFailedOutputsWithOpaqueReplay(t *testing.T) {
 					Role: modelprotocol.RoleAssistant, Sequence: 15, InputEventSequence: 13,
 					AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 					InputFingerprint: previous.InputFingerprint,
-					Usage:            modelenvelope.Usage{InputTokens: 4_000, OutputTokens: 500},
-					StopReason:       modelenvelope.StopReasonEndTurn,
+					Usage: modelenvelope.Usage{
+						InputTokens:  modelenvelope.Reported(4_000),
+						OutputTokens: modelenvelope.Reported(500),
+					},
+					StopReason: modelenvelope.StopReasonEndTurn,
 				},
 			)
 			setReasoningReplay(&bundle.Messages[3], tc.client, providerID, strings.Repeat("recent", 2_000))
@@ -64,7 +67,7 @@ func TestProviderBaselineSurvivesFailedOutputsWithOpaqueReplay(t *testing.T) {
 					Content: json.RawMessage(`[{"type":"text","text":"` + strings.Repeat("new input ", 100) + `"}]`),
 				})
 				if attempt == 1 {
-					bundle.Messages[len(bundle.Messages)-2].Usage = modelenvelope.Usage{InputTokens: 90_000}
+					bundle.Messages[len(bundle.Messages)-2].Usage = modelenvelope.Usage{InputTokens: modelenvelope.Reported(90_000)}
 				}
 				bundle.InputEventSequence = sequence + 1
 				after, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
@@ -73,7 +76,7 @@ func TestProviderBaselineSurvivesFailedOutputsWithOpaqueReplay(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, after.UsesProviderInputUsage)
 				require.True(t, after.InputBudget.Fits())
-				require.Greater(t, modelcontext.EstimatePreparedRequest(after.Body, after.RenderedMedia), caps.ContextWindowTokens)
+				require.Greater(t, modelcontext.EstimateSerializedTextTokens(after.Body), caps.ContextWindowTokens)
 				require.InDelta(t, 625, after.InputTokenEstimate-before.InputTokenEstimate, 100,
 					"each failed output and later input must be charged, including adjacent assistant messages")
 				require.Contains(t, string(after.Body), oldReplay, "estimation must preserve provider replay")
@@ -124,6 +127,36 @@ func TestProviderBaselineSurvivesFailedOutputsWithOpaqueReplay(t *testing.T) {
 					require.True(t, prepared.InputBudget.OverBudget(), "measured usage must not hide later growth")
 				})
 			}
+		})
+	}
+}
+
+func TestMeasuredPrefixReconstructsTheSuccessfulRetryNotice(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
+	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := measuredInputBundle(t, tc.client)
+			retry := bundle
+			retry.Messages = retry.Messages[:1]
+			retry.InputEventSequence = 1
+			retry.OutputNoProgressRetries = 1
+			policy := model.RequestPolicyFromCapabilities(caps)
+			sent, err := tc.client.Prepare(t.Context(), model.PrepareInput{Context: retry, Policy: policy})
+			require.NoError(t, err)
+
+			bundle.Messages[1].OutputNoProgressRetries = 1
+			bundle.Messages[1].InputFingerprint = sent.InputFingerprint
+			bundle.Messages = append(bundle.Messages, modelcontext.Message{
+				Role: modelprotocol.RoleUser, Sequence: 4, Content: json.RawMessage(`[{"type":"text","text":"next"}]`),
+			})
+			bundle.InputEventSequence = 4
+			next, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
+				Context: bundle, Policy: policy,
+			})
+			require.NoError(t, err)
+			require.True(t, next.UsesProviderInputUsage)
+			require.Equal(t, 1, strings.Count(string(next.Body), modelcontext.OutputNoProgressNotice))
+			require.InDelta(t, 1_000, next.InputTokenEstimate, 65, "the provider already counted the notice")
 		})
 	}
 }

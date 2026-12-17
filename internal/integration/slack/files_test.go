@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestUploadFile(t *testing.T) {
@@ -96,37 +98,22 @@ func TestUploadFile(t *testing.T) {
 	}))
 	defer server.Close()
 
-	fileID, result, err := UploadFile(
-		context.Background(),
-		slackTestClient(server),
-		MessageTarget{Channel: "C123", ThreadTS: "111.222", BotToken: "xoxb-test"},
-		"report.txt",
-		content,
-		allowFileUploadRequest,
-	)
-	if err != nil {
-		t.Fatalf("upload file: %v", err)
-	}
+	fileID, result, err := UploadFile(context.Background(), slackTestClient(server),
+		MessageTarget{Channel: "C123", ThreadTS: "111.222", BotToken: "xoxb-test"}, "report.txt", content,
+		allowFileUploadRequest)
+	require.NoError(t, err, "upload file")
 	if fileID != "F123" || result != (APIResult{}) {
 		t.Fatalf("upload file id=%q result=%+v", fileID, result)
 	}
-	result, err = CompleteFileUploads(
-		context.Background(),
-		slackTestClient(server),
+	result, err = CompleteFileUploads(context.Background(), slackTestClient(server),
 		MessageTarget{Channel: "C123", ThreadTS: "111.222", BotToken: "xoxb-test"},
-		[]UploadedFile{{ID: fileID, Title: "report.txt"}, {ID: "F456", Title: "chart.png"}},
-		"here is the report",
-	)
-	if err != nil {
-		t.Fatalf("complete file upload: %v", err)
-	}
+		[]UploadedFile{{ID: fileID, Title: "report.txt"}, {ID: "F456", Title: "chart.png"}}, "here is the report")
+	require.NoError(t, err, "complete file upload")
 	if result != (APIResult{}) {
 		t.Fatalf("completion result = %+v", result)
 	}
 	want := []string{"/files.getUploadURLExternal", "/upload/v1/test", "/files.completeUploadExternal"}
-	if strings.Join(requests, ",") != strings.Join(want, ",") {
-		t.Fatalf("requests = %v, want %v", requests, want)
-	}
+	require.Equal(t, strings.Join(want, ","), strings.Join(requests, ","), "requests = %v, want %v", requests, want)
 }
 
 func TestCompleteFileUploadsServerErrorIsDeliveryUnknown(t *testing.T) {
@@ -142,22 +129,13 @@ func TestCompleteFileUploadsServerErrorIsDeliveryUnknown(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := CompleteFileUploads(
-		context.Background(),
-		slackTestClient(server),
-		MessageTarget{Channel: "C123", BotToken: "xoxb-test"},
-		[]UploadedFile{{ID: "F123", Title: "report.txt"}},
-		"here is the report",
-	)
-	if err != nil {
-		t.Fatalf("complete file upload: %v", err)
-	}
-	if !result.DeliveryUnknown || result.TransientFailure {
-		t.Fatalf("upload result = %+v, want delivery unknown", result)
-	}
-	if requests != 1 {
-		t.Fatalf("completion requests = %d, want 1", requests)
-	}
+	result, err := CompleteFileUploads(context.Background(), slackTestClient(server),
+		MessageTarget{Channel: "C123", BotToken: "xoxb-test"}, []UploadedFile{{ID: "F123", Title: "report.txt"}},
+		"here is the report")
+	require.NoError(t, err, "complete file upload")
+	require.True(t, result.DeliveryUnknown, "upload result = %+v, want delivery unknown", result)
+	require.False(t, result.TransientFailure, "upload result = %+v, want delivery unknown", result)
+	require.Equal(t, 1, requests, "completion requests")
 }
 
 func TestUploadFileRejectsUnsafeUploadURL(t *testing.T) {
@@ -170,35 +148,21 @@ func TestUploadFileRejectsUnsafeUploadURL(t *testing.T) {
 	}))
 	defer server.Close()
 
-	fileID, result, err := UploadFile(
-		context.Background(),
-		slackTestClient(server),
-		MessageTarget{Channel: "C123", BotToken: "xoxb-test"},
-		"report.txt",
-		[]byte("artifact contents"),
-		allowFileUploadRequest,
-	)
-	if err != nil {
-		t.Fatalf("upload file: %v", err)
-	}
+	fileID, result, err := UploadFile(context.Background(), slackTestClient(server),
+		MessageTarget{Channel: "C123", BotToken: "xoxb-test"}, "report.txt", []byte("artifact contents"),
+		allowFileUploadRequest)
+	require.NoError(t, err, "upload file")
 	if fileID != "" || !result.PermanentFailure || result.Code != InvalidFileURL {
 		t.Fatalf("upload result = %+v", result)
 	}
 }
 
 func TestUploadFileContentHidesSignedURLOnTransportFailure(t *testing.T) {
-	result, err := uploadFileContent(
-		context.Background(),
-		&http.Client{Transport: failingUploadTransport{}},
-		"https://files.slack.com/upload/v1/signed-secret",
-		[]byte("artifact contents"),
-	)
-	if err != nil {
-		t.Fatalf("upload file content: %v", err)
-	}
-	if !result.DeliveryUnknown || result.Message != "Slack file upload request failed." {
-		t.Fatalf("upload result = %+v", result)
-	}
+	result, err := uploadFileContent(context.Background(), &http.Client{Transport: failingUploadTransport{}},
+		"https://files.slack.com/upload/v1/signed-secret", []byte("artifact contents"))
+	require.NoError(t, err, "upload file content")
+	require.True(t, result.DeliveryUnknown, "upload result = %+v", result)
+	require.Equal(t, "Slack file upload request failed.", result.Message, "upload result = %+v", result)
 }
 
 func TestFilePreShareResultExplainsMissingScope(t *testing.T) {
@@ -263,19 +227,11 @@ func TestDownloadEventFilesHydratesMissingPrivateURL(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := DownloadEventFiles(
-		context.Background(),
-		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
-		"xoxb-token",
-		[]File{{ID: "F_MISSING_URL", Name: "stub"}},
-		testFileDownloadOptions(),
-	)
-	if err != nil {
-		t.Fatalf("download event files: %v", err)
-	}
-	if len(result) != 1 {
-		t.Fatalf("downloaded files = %+v, want one file", result)
-	}
+	result, err := DownloadEventFiles(context.Background(),
+		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}, "xoxb-token",
+		[]File{{ID: "F_MISSING_URL", Name: "stub"}}, testFileDownloadOptions())
+	require.NoError(t, err, "download event files")
+	require.Len(t, result, 1, "downloaded files")
 	file := result[0]
 	if file.FileID != "F_MISSING_URL" || file.ContentType != "image/png" ||
 		file.Filename != "pixel.png" || string(file.Content) != string(content) {
@@ -297,52 +253,29 @@ func TestDownloadEventFilesResultUsesSlackErrorCode(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := DownloadEventFiles(
-		context.Background(),
-		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
-		"xoxb-token",
-		[]File{{ID: "F_MISSING_URL"}},
-		testFileDownloadOptions(),
-	)
-	if err != nil {
-		t.Fatalf("download event files: %v", err)
-	}
-	if len(result) != 1 {
-		t.Fatalf("result = %+v, want one skipped file", result)
-	}
+	result, err := DownloadEventFiles(context.Background(),
+		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}, "xoxb-token", []File{{ID: "F_MISSING_URL"}},
+		testFileDownloadOptions())
+	require.NoError(t, err, "download event files")
+	require.Len(t, result, 1, "result")
 	file := result[0]
-	if file.Status != EventFileStatusSkipped || file.SkipReason != "file_not_found" {
-		t.Fatalf("file status=%q reason=%q, want skipped file_not_found", file.Status, file.SkipReason)
-	}
-	if !strings.Contains(file.Error, "file_not_found") {
-		t.Fatalf("file error = %q, want slack error detail", file.Error)
-	}
+	require.Equal(t, EventFileStatusSkipped, file.Status, "file status")
+	require.Equal(t, "file_not_found", file.SkipReason, "file status")
+	require.Contains(t, file.Error, "file_not_found", "file error = %q, want slack error detail", file.Error)
 }
 
 func TestAttachmentFilenameFallsBackForNUL(t *testing.T) {
 	t.Parallel()
-	got := attachmentFilename(
-		File{Name: "before\x00after.png"},
-		"image/png",
-		func(string, string) string { return "attachment.png" },
-		255,
-	)
-	if got != "attachment.png" {
-		t.Fatalf("attachment filename = %q, want fallback", got)
-	}
+	got := attachmentFilename(File{Name: "before\x00after.png"}, "image/png",
+		func(string, string) string { return "attachment.png" }, 255)
+	require.Equal(t, "attachment.png", got, "attachment filename")
 }
 
 func TestAttachmentMediaTypeRejectsInvalidUTF8Text(t *testing.T) {
 	t.Parallel()
-	got := attachmentMediaType(
-		File{Name: "data.csv", Mimetype: "text/csv"},
-		"text/csv",
-		[]byte{0xff},
-		func(mediaType string) bool { return mediaType == "text/csv" },
-	)
-	if got != "" {
-		t.Fatalf("attachment media type = %q, want none", got)
-	}
+	got := attachmentMediaType(File{Name: "data.csv", Mimetype: "text/csv"}, "text/csv", []byte{0xff},
+		func(mediaType string) bool { return mediaType == "text/csv" })
+	require.Equal(t, "", got, "attachment media type")
 }
 
 func TestAttachmentMediaTypePrefersUTF8CSVFilename(t *testing.T) {
@@ -355,9 +288,7 @@ func TestAttachmentMediaTypePrefersUTF8CSVFilename(t *testing.T) {
 			return mediaType == "text/csv" || mediaType == "application/vnd.ms-excel"
 		},
 	)
-	if got != "text/csv" {
-		t.Fatalf("attachment media type = %q, want text/csv", got)
-	}
+	require.Equal(t, "text/csv", got, "attachment media type")
 }
 
 func TestDownloadEventFilesSkipsDeclaredOversize(t *testing.T) {
@@ -381,16 +312,11 @@ func TestDownloadEventFilesSkipsDeclaredOversize(t *testing.T) {
 		}},
 		testFileDownloadOptions(),
 	)
-	if err != nil {
-		t.Fatalf("download event files: %v", err)
-	}
-	if len(result) != 1 {
-		t.Fatalf("result = %+v, want one skipped file", result)
-	}
+	require.NoError(t, err, "download event files")
+	require.Len(t, result, 1, "result")
 	file := result[0]
-	if file.Status != EventFileStatusSkipped || file.SkipReason != "too_large" {
-		t.Fatalf("file status=%q reason=%q, want skipped too_large", file.Status, file.SkipReason)
-	}
+	require.Equal(t, EventFileStatusSkipped, file.Status, "file status")
+	require.Equal(t, "too_large", file.SkipReason, "file status")
 }
 
 func TestDownloadEventFilesSkipsDownloadedOversize(t *testing.T) {
@@ -420,16 +346,11 @@ func TestDownloadEventFilesSkipsDownloadedOversize(t *testing.T) {
 		}},
 		testFileDownloadOptions(),
 	)
-	if err != nil {
-		t.Fatalf("download event files: %v", err)
-	}
-	if len(result) != 1 {
-		t.Fatalf("result = %+v, want one skipped file", result)
-	}
+	require.NoError(t, err, "download event files")
+	require.Len(t, result, 1, "result")
 	file := result[0]
-	if file.Status != EventFileStatusSkipped || file.SkipReason != "file_too_large" {
-		t.Fatalf("file status=%q reason=%q, want skipped file_too_large", file.Status, file.SkipReason)
-	}
+	require.Equal(t, EventFileStatusSkipped, file.Status, "file status")
+	require.Equal(t, "file_too_large", file.SkipReason, "file status")
 }
 
 func TestDownloadEventFilesRecordsTooManyAttachments(t *testing.T) {
@@ -446,15 +367,10 @@ func TestDownloadEventFilesRecordsTooManyAttachments(t *testing.T) {
 		},
 		options,
 	)
-	if err != nil {
-		t.Fatalf("download event files: %v", err)
-	}
-	if len(result) != 2 {
-		t.Fatalf("result = %+v, want one skipped file and attachment count result", result)
-	}
-	if result[0].Status != EventFileStatusSkipped || result[0].SkipReason != "too_large" {
-		t.Fatalf("first file status=%q reason=%q, want skipped too_large", result[0].Status, result[0].SkipReason)
-	}
+	require.NoError(t, err, "download event files")
+	require.Len(t, result, 2, "result")
+	require.Equal(t, EventFileStatusSkipped, result[0].Status, "first file status")
+	require.Equal(t, "too_large", result[0].SkipReason, "first file status")
 	if result[1].Status != EventFileStatusSkipped ||
 		result[1].SkipReason != "too_many_attachments" ||
 		result[1].Count != 1 {
@@ -516,42 +432,25 @@ func TestDownloadEventFilesReturnsErrorForRetryableFailures(t *testing.T) {
 			}))
 			defer server.Close()
 
-			result, err := DownloadEventFiles(
-				context.Background(),
-				OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
-				"xoxb-token",
-				test.files(server.URL),
-				testFileDownloadOptions(),
-			)
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("err = %v, want containing %q", err, test.wantErr)
-			}
-			if len(result) != 0 {
-				t.Fatalf("result = %+v, want none on retryable failure", result)
-			}
+			result, err := DownloadEventFiles(context.Background(),
+				OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}, "xoxb-token", test.files(server.URL),
+				testFileDownloadOptions())
+			require.Error(t, err, "err")
+			require.Contains(t, err.Error(), test.wantErr, "err")
+			require.Len(t, result, 0, "result")
 		})
 	}
 }
 
 func TestDownloadFileRejectsUnsafeURL(t *testing.T) {
 	t.Parallel()
-	tests := []string{
-		"http://files.slack.com/files-pri/T123-F123/file.png",
-		"https://example.com/file.png",
-	}
+	tests := []string{"http://files.slack.com/files-pri/T123-F123/file.png", "https://example.com/file.png"}
 	for _, fileURL := range tests {
 		t.Run(fileURL, func(t *testing.T) {
 			t.Parallel()
-			content, contentType, result, err := DownloadFile(
-				context.Background(),
-				OAuthConfig{},
-				"xoxb-token",
-				fileURL,
-				1024,
-			)
-			if err != nil {
-				t.Fatalf("download file: %v", err)
-			}
+			content, contentType, result, err := DownloadFile(context.Background(), OAuthConfig{}, "xoxb-token",
+				fileURL, 1024)
+			require.NoError(t, err, "download file")
 			if len(content) != 0 || contentType != "" || !result.PermanentFailure || result.Code != InvalidFileURL {
 				t.Fatalf("result content=%q contentType=%q api=%+v", content, contentType, result)
 			}
@@ -571,22 +470,13 @@ func TestDownloadFileDoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer source.Close()
 
-	content, contentType, result, err := DownloadFile(
-		context.Background(),
-		OAuthConfig{APIURL: source.URL, HTTPClient: source.Client()},
-		"xoxb-token",
-		source.URL+"/file",
-		1024,
-	)
-	if err != nil {
-		t.Fatalf("download file: %v", err)
-	}
+	content, contentType, result, err := DownloadFile(context.Background(),
+		OAuthConfig{APIURL: source.URL, HTTPClient: source.Client()}, "xoxb-token", source.URL+"/file", 1024)
+	require.NoError(t, err, "download file")
 	if len(content) != 0 || contentType != "" || !result.PermanentFailure {
 		t.Fatalf("result content=%q contentType=%q api=%+v", content, contentType, result)
 	}
-	if targetRequests.Load() != 0 {
-		t.Fatalf("redirect target requests = %d, want 0", targetRequests.Load())
-	}
+	require.Equal(t, int32(0), targetRequests.Load(), "redirect target requests")
 }
 
 func testFileDownloadOptions() FileDownloadOptions {

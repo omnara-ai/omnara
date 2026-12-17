@@ -7,6 +7,7 @@ import type {
   InteractionAnswer,
   ListAgentEventsResponse,
   OmnaraClient,
+  ToolCallType,
 } from '@omnara/sdk'
 import { ApiError, openAgentEventStream, sdk } from '@omnara/sdk'
 
@@ -258,8 +259,8 @@ function abbreviate(text: string, max = 100): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }
 
-function toolCallSummary(name: string, input: Record<string, unknown>): string | undefined {
-  if (name === 'run_command' && typeof input.command === 'string') return `command: ${abbreviate(input.command)}`
+function toolCallSummary(name: string, input: Record<string, unknown>, type: ToolCallType): string | undefined {
+  if (type === 'built_in' && name === 'run_command' && typeof input.command === 'string') return `command: ${abbreviate(input.command)}`
   const entries = Object.entries(input)
   if (entries.length === 0) return undefined
   return abbreviate(entries.map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`).join(', '))
@@ -284,7 +285,7 @@ function printEvent(
           case 'tool_call':
             toolCalls.set(block.tool_call_id, {
               name: block.name,
-              summary: toolCallSummary(block.name, block.input),
+              summary: toolCallSummary(block.name, block.input, block.tool_type),
             })
             break
           case 'error':

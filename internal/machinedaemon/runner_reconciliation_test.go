@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,9 +29,8 @@ func TestEmptyRegistrationSnapshotIsAnExhaustiveEmptyArray(t *testing.T) {
 	startup, err := client.scanLocalProcessesForRegistrationOnce(ctx)
 	require.NoError(t, err)
 	defer startup.releaseResources()
-	if startup.Claims == nil || len(startup.Claims) != 0 {
-		t.Fatalf("empty registration claims = %#v", startup.Claims)
-	}
+	require.NotNil(t, startup.Claims, "empty registration claims")
+	require.Len(t, startup.Claims, 0, "empty registration claims")
 }
 
 func TestReleaseTerminationFailureKeepsSupervisorForReconciliation(
@@ -78,30 +76,20 @@ func TestReleaseTerminationFailureKeepsSupervisorForReconciliation(
 	err = client.applyProcessDisposition(
 		ctx,
 		&startup,
-		ProcessReconciliationClaim{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-		},
+		ProcessReconciliationClaim{ProcessID: processID, SupervisorInstanceID: supervisorInstanceID},
 		ProcessReconciliationDirective{
 			ProcessID:            processID,
 			SupervisorInstanceID: supervisorInstanceID,
 			Disposition:          daemonprotocol.ProcessDispositionRelease,
 		},
 	)
-	if !errors.Is(err, terminationErr) {
-		t.Fatalf("release error = %v", err)
-	}
+	require.ErrorIs(t, err, terminationErr, "release error = %v", err)
 	if startup.Runners[processID] != runtime {
 		t.Fatal("failed termination discarded the live supervisor")
 	}
 	process, found, err := store.Process(ctx, processID)
 	if err != nil || !found || !process.ServerReleased {
-		t.Fatalf(
-			"released process state: found=%t process=%+v err=%v",
-			found,
-			process,
-			err,
-		)
+		t.Fatalf("released process state: found=%t process=%+v err=%v", found, process, err)
 	}
 }
 
@@ -121,40 +109,26 @@ func TestRegistrationRejectsMissingTerminalLifetimeLock(t *testing.T) {
 		processID            = "prc_missing_terminal_lock"
 		supervisorInstanceID = "supervisor-instance-missing-terminal-lock"
 	)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-missing-terminal-lock",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-missing-terminal-lock",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 	process, found, err := store.Process(ctx, processID)
-	if err != nil || !found {
-		t.Fatalf("read accepted process: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "read accepted process")
+	require.True(t, found, "read accepted process")
 	report, err := client.stoppedProcessTerminalReport(process)
 	require.NoError(t, err)
-	if _, err := store.FreezeRecoveredTerminalReport(
-		ctx,
-		processID,
-		supervisorInstanceID,
-		report,
-	); err != nil {
-		t.Fatal(err)
-	}
-	require.NoError(t, store.MarkServerReleased(
-		ctx,
-		processID,
-		supervisorInstanceID,
-	))
+	_, err = store.FreezeRecoveredTerminalReport(ctx, processID, supervisorInstanceID, report)
+	require.NoError(t, err)
+	require.NoError(t, store.MarkServerReleased(ctx, processID, supervisorInstanceID))
 
 	startup, err := client.scanLocalProcessesForRegistrationOnce(ctx)
 	startup.releaseResources()
-	if err == nil || !strings.Contains(err.Error(), "missing its lifetime lock") {
-		t.Fatalf("registration missing-lock error = %v", err)
-	}
+	require.Error(t, err, "registration missing-lock error")
+	require.Contains(t, err.Error(), "missing its lifetime lock", "registration missing-lock error")
 }
 
 func TestRegistrationReclaimsMissingPreparedLifetimeLock(t *testing.T) {
@@ -176,33 +150,23 @@ func TestRegistrationReclaimsMissingPreparedLifetimeLock(t *testing.T) {
 		processID            = "prc_missing_prepared_lock"
 		supervisorInstanceID = "supervisor-instance-missing-prepared-lock"
 	)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-missing-prepared-lock",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-missing-prepared-lock",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 
 	startup, err := client.scanLocalProcessesForRegistrationOnce(ctx)
 	require.NoError(t, err)
 	defer startup.releaseResources()
-	if len(startup.Claims) != 1 ||
-		startup.Claims[0].ProcessID != processID ||
-		startup.Claims[0].Phase != statedb.ProcessPrepared ||
-		startup.Claims[0].SupervisorLive {
-		t.Fatalf("missing prepared-lock claim = %+v", startup.Claims)
-	}
-	if startup.stoppedLocks[processID] == nil {
-		t.Fatal("missing prepared lifetime lock was not safely reacquired")
-	}
-	require.NoError(t, client.recoverStoppedReleasedProcess(
-		ctx,
-		processID,
-		supervisorInstanceID,
-		startup.stoppedLocks[processID],
-	))
+	require.Len(t, startup.Claims, 1, "missing prepared-lock claim")
+	require.Equal(t, processID, startup.Claims[0].ProcessID, "missing prepared-lock claim")
+	require.Equal(t, statedb.ProcessPrepared, startup.Claims[0].Phase, "missing prepared-lock claim")
+	require.False(t, startup.Claims[0].SupervisorLive, "missing prepared-lock claim")
+	require.NotNil(t, startup.stoppedLocks[processID], "missing prepared lifetime lock was not safely reacquired")
+	require.NoError(t, client.recoverStoppedReleasedProcess(ctx, processID, supervisorInstanceID,
+		startup.stoppedLocks[processID]))
 	if _, found, err := store.Process(ctx, processID); err != nil || found {
 		t.Fatalf("recovered prepared process: found=%t err=%v", found, err)
 	}
@@ -223,19 +187,12 @@ func newRegistrationProbeFixture(
 ) registrationProbeFixture {
 	t.Helper()
 	client := New(Config{OmnaraHome: t.TempDir()}, nil, nil)
-	client.bootstrap = daemonBootstrap{
-		InstallationID: installationID,
-		MachineID:      machineID,
-	}
+	client.bootstrap = daemonBootstrap{InstallationID: installationID, MachineID: machineID}
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.closeState() })
 	require.NoError(t, store.ReserveProcess(ctx, process))
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
+	require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
 	machine, err := client.machineStore()
 	require.NoError(t, err)
 	lockPath, err := machine.LifetimeLockPath(process.ProcessID)
@@ -281,13 +238,7 @@ func TestRegistrationRetriesSameCountSupervisorIdentityReplacement(
 		SupervisorInstanceID: oldSupervisorInstanceID,
 		SupervisorToken:      oldSupervisorToken,
 	}
-	fixture := newRegistrationProbeFixture(
-		t,
-		ctx,
-		installationID,
-		machineID,
-		oldProcess,
-	)
+	fixture := newRegistrationProbeFixture(t, ctx, installationID, machineID, oldProcess)
 	replacement := statedb.Process{
 		ProcessID:            processID,
 		SupervisorInstanceID: newSupervisorInstanceID,
@@ -311,30 +262,19 @@ func TestRegistrationRetriesSameCountSupervisorIdentityReplacement(
 		if request.Method != "begin_reconciliation" ||
 			request.SupervisorInstanceID != oldSupervisorInstanceID ||
 			request.SupervisorToken != oldSupervisorToken {
-			serverDone <- unexpectedRunnerRequestError(
-				string(request.Method) + "/" + request.SupervisorInstanceID,
-			)
+			serverDone <- unexpectedRunnerRequestError(string(request.Method) + "/" + request.SupervisorInstanceID)
 			return
 		}
-		if err := fixture.store.DeleteRejectedPreparationAfterArtifacts(
-			ctx,
-			processID,
-			oldSupervisorInstanceID,
-		); err != nil {
+		if err := fixture.store.DeleteRejectedPreparationAfterArtifacts(ctx, processID,
+			oldSupervisorInstanceID); err != nil {
 			serverDone <- err
 			return
 		}
-		if err := fixture.store.ReserveProcess(
-			ctx,
-			replacement); err != nil {
+		if err := fixture.store.ReserveProcess(ctx, replacement); err != nil {
 			serverDone <- err
 			return
 		}
-		if err := fixture.store.MarkPrepared(
-			ctx,
-			processID,
-			newSupervisorInstanceID,
-		); err != nil {
+		if err := fixture.store.MarkPrepared(ctx, processID, newSupervisorInstanceID); err != nil {
 			serverDone <- err
 			return
 		}
@@ -342,11 +282,7 @@ func TestRegistrationRetriesSameCountSupervisorIdentityReplacement(
 			serverDone <- err
 			return
 		}
-		if err := writeRunnerMessage(
-			ctx,
-			conn,
-			runnerResponse{OK: true},
-		); err != nil {
+		if err := writeRunnerMessage(ctx, conn, runnerResponse{OK: true}); err != nil {
 			serverDone <- err
 			return
 		}
@@ -363,11 +299,7 @@ func TestRegistrationRetriesSameCountSupervisorIdentityReplacement(
 				serverDone <- unexpectedRunnerRequestError(request.Method)
 				return
 			}
-			if err := writeRunnerMessage(
-				ctx,
-				conn,
-				runnerResponse{OK: true},
-			); err != nil {
+			if err := writeRunnerMessage(ctx, conn, runnerResponse{OK: true}); err != nil {
 				serverDone <- err
 				return
 			}
@@ -383,18 +315,13 @@ func TestRegistrationRetriesSameCountSupervisorIdentityReplacement(
 	case <-time.After(time.Second):
 		t.Fatal("stale supervisor reconciliation fence was not released")
 	}
-	if len(startup.Claims) != 1 ||
-		startup.Claims[0].ProcessID != processID ||
-		startup.Claims[0].SupervisorInstanceID != newSupervisorInstanceID ||
-		startup.Claims[0].SupervisorLive {
-		t.Fatalf(
-			"registration claim after identity replacement = %+v",
-			startup.Claims,
-		)
-	}
-	if _, found := startup.Runners[processID]; found {
-		t.Fatal("replacement process inherited the old supervisor")
-	}
+	require.Len(t, startup.Claims, 1, "registration claim after identity replacement")
+	require.Equal(t, processID, startup.Claims[0].ProcessID, "registration claim after identity replacement")
+	require.Equal(t, newSupervisorInstanceID, startup.Claims[0].SupervisorInstanceID,
+		"registration claim after identity replacement")
+	require.False(t, startup.Claims[0].SupervisorLive, "registration claim after identity replacement")
+	_, found := startup.Runners[processID]
+	require.False(t, found, "replacement process inherited the old supervisor")
 }
 
 func TestRunnerReconciliationSessionFencesMutationsUntilDisconnect(
@@ -411,30 +338,16 @@ func TestRunnerReconciliationSessionFencesMutationsUntilDisconnect(
 		supervisorToken      = "supervisor-token-reconciliation"
 	)
 	root := t.TempDir()
-	store, err := statedb.Open(
-		ctx,
-		filepath.Join(root, "state.sqlite"),
-		installationID,
-		machineID,
-	)
+	store, err := statedb.Open(ctx, filepath.Join(root, "state.sqlite"), installationID, machineID)
 	require.NoError(t, err)
 	defer store.Close()
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      supervisorToken,
-		}))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		filepath.Join(root, "state.sqlite"),
-		installationID,
-		machineID,
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      supervisorToken,
+	}))
+	supervisor, err := statedb.OpenSupervisor(ctx, filepath.Join(root, "state.sqlite"), installationID, machineID,
+		processID, supervisorInstanceID, supervisorToken)
 	require.NoError(t, err)
 	defer supervisor.Close()
 
@@ -475,9 +388,7 @@ func TestRunnerReconciliationSessionFencesMutationsUntilDisconnect(
 	}
 	require.NoError(t, owner.BeginReconciliation(ctx))
 
-	if err := owner.Terminate(ctx, "test"); err == nil {
-		t.Fatal("terminate of an unstarted process unexpectedly succeeded")
-	}
+	require.Error(t, owner.Terminate(ctx, "test"), "terminate of an unstarted process unexpectedly succeeded")
 
 	outsider := &ipcProcessRunner{
 		endpoint:             endpoint,
@@ -498,18 +409,14 @@ func TestRunnerReconciliationSessionFencesMutationsUntilDisconnect(
 	require.NoError(t, owner.EndReconciliation())
 	select {
 	case err := <-result:
-		if err == nil {
-			t.Fatal("terminate of an unstarted process unexpectedly succeeded")
-		}
+		require.Error(t, err, "terminate of an unstarted process unexpectedly succeeded")
 	case <-time.After(time.Second):
 		t.Fatal("mutation did not resume after reconciliation disconnect")
 	}
 
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	if execute, err := supervisor.AuthorizeSpawnOnce(
-		ctx,
-	); err != nil || !execute {
+	if execute, err := supervisor.AuthorizeSpawnOnce(ctx); err != nil || !execute {
 		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
 	}
 	require.NoError(t, owner.BeginReconciliation(ctx))
@@ -530,15 +437,10 @@ func TestRunnerReconciliationSessionFencesMutationsUntilDisconnect(
 	}()
 	time.Sleep(100 * time.Millisecond) //nolint:omnaralint // Go exposes no event for a goroutine parking at the fence.
 	process, found, err := store.Process(ctx, processID)
-	if err != nil || !found {
-		t.Fatalf("read fenced process: found=%t err=%v", found, err)
-	}
-	if process.Phase != statedb.ProcessAccepted {
-		t.Fatalf(
-			"autonomous terminal write crossed reconciliation fence: %+v",
-			process,
-		)
-	}
+	require.NoError(t, err, "read fenced process")
+	require.True(t, found, "read fenced process")
+	require.Equal(t, statedb.ProcessAccepted, process.Phase, "autonomous terminal write crossed reconciliation fence: %+v",
+		process)
 	select {
 	case <-terminalDone:
 		t.Fatal("autonomous terminal transition finished under the fence")
@@ -552,12 +454,10 @@ func TestRunnerReconciliationSessionFencesMutationsUntilDisconnect(
 		t.Fatal("autonomous terminal transition did not resume after the fence")
 	}
 	process, found, err = store.Process(ctx, processID)
-	if err != nil || !found {
-		t.Fatalf("read terminal process: found=%t err=%v", found, err)
-	}
-	if process.Phase != statedb.ProcessTerminal || !process.LocalClosed {
-		t.Fatalf("terminal process after fence = %+v", process)
-	}
+	require.NoError(t, err, "read terminal process")
+	require.True(t, found, "read terminal process")
+	require.Equal(t, statedb.ProcessTerminal, process.Phase, "terminal process after fence = %+v", process)
+	require.True(t, process.LocalClosed, "terminal process after fence = %+v", process)
 
 	_ = listener.Close()
 	select {
@@ -586,18 +486,8 @@ func TestRegistrationRetriesSupervisorClosureDuringLivenessProbe(
 		SupervisorInstanceID: supervisorInstanceID,
 		SupervisorToken:      supervisorToken,
 	}
-	fixture := newRegistrationProbeFixture(
-		t,
-		ctx,
-		installationID,
-		machineID,
-		process,
-	)
-	require.NoError(t, fixture.store.MarkAccepted(
-		ctx,
-		processID,
-		supervisorInstanceID,
-	))
+	fixture := newRegistrationProbeFixture(t, ctx, installationID, machineID, process)
+	require.NoError(t, fixture.store.MarkAccepted(ctx, processID, supervisorInstanceID))
 
 	supervisorClosed := make(chan error, 1)
 	go func() {
@@ -614,26 +504,13 @@ func TestRegistrationRetriesSupervisorClosureDuringLivenessProbe(
 		}
 		report, err := fixture.client.stoppedProcessTerminalReport(process)
 		if err == nil {
-			_, err = fixture.store.FreezeRecoveredTerminalReport(
-				ctx,
-				processID,
-				supervisorInstanceID,
-				report,
-			)
+			_, err = fixture.store.FreezeRecoveredTerminalReport(ctx, processID, supervisorInstanceID, report)
 		}
 		if err == nil {
-			err = fixture.store.MarkContainmentEmpty(
-				ctx,
-				processID,
-				supervisorInstanceID,
-			)
+			err = fixture.store.MarkContainmentEmpty(ctx, processID, supervisorInstanceID)
 		}
 		if err == nil {
-			err = fixture.store.MarkRecoveredLocalClosed(
-				ctx,
-				processID,
-				supervisorInstanceID,
-			)
+			err = fixture.store.MarkRecoveredLocalClosed(ctx, processID, supervisorInstanceID)
 		}
 		if releaseErr := fixture.releaseLifetime(); err == nil {
 			err = releaseErr
@@ -645,10 +522,8 @@ func TestRegistrationRetriesSupervisorClosureDuringLivenessProbe(
 	require.NoError(t, err)
 	defer startup.releaseResources()
 	require.NoError(t, <-supervisorClosed)
-	if len(startup.Claims) != 1 ||
-		startup.Claims[0].ProcessID != processID ||
-		startup.Claims[0].Phase != statedb.ProcessTerminal ||
-		startup.Claims[0].SupervisorLive {
-		t.Fatalf("registration claim after supervisor closure = %+v", startup.Claims)
-	}
+	require.Len(t, startup.Claims, 1, "registration claim after supervisor closure")
+	require.Equal(t, processID, startup.Claims[0].ProcessID, "registration claim after supervisor closure")
+	require.Equal(t, statedb.ProcessTerminal, startup.Claims[0].Phase, "registration claim after supervisor closure")
+	require.False(t, startup.Claims[0].SupervisorLive, "registration claim after supervisor closure")
 }

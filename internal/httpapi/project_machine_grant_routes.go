@@ -19,7 +19,7 @@ func (s strictOpenAPIServer) CreateProjectMachineGrant(
 	if request.Body == nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "request body is required")
 	}
-	org, project, scopeErr := s.server.projectScope(
+	scope, scopeErr := s.server.projectScope(
 		ctx,
 		request.OrgID,
 		request.ProjectID,
@@ -41,7 +41,7 @@ func (s strictOpenAPIServer) CreateProjectMachineGrant(
 	if scopeErr != nil {
 		return nil, *scopeErr
 	}
-	return s.createProjectMachineGrant(ctx, request, org, project, machineID, machine)
+	return s.createProjectMachineGrant(ctx, request, scope.org, scope.project, machineID, machine)
 }
 
 func (s strictOpenAPIServer) createProjectMachineGrant(
@@ -166,6 +166,42 @@ func (s strictOpenAPIServer) listProjectMachineGrants(
 	), nil
 }
 
+func (s strictOpenAPIServer) GetProjectMachineGrant(
+	ctx context.Context,
+	request openapi.GetProjectMachineGrantRequestObject,
+) (openapi.GetProjectMachineGrantResponseObject, error) {
+	scope, err := projectScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	grantID, ok := parseOpenAPIPublicID(publicid.KindProjectMachineGrant, request.GrantID)
+	if !ok {
+		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
+	}
+	grant, err := s.server.store.Execution().GetProjectMachineGrant(ctx, scope.org.ID, scope.project.ID, grantID)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	if grant.SourceKind != executionstore.ProjectMachineGrantSourceKindExplicit {
+		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
+	}
+	machine, err := s.server.store.Execution().GetMachine(ctx, scope.org.ID, grant.MachineID)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	grantResponse, err := projectMachineGrantResponse(grant)
+	if err != nil {
+		return nil, err
+	}
+	machineResponse, err := machineResponse(machine)
+	if err != nil {
+		return nil, err
+	}
+	return openapi.GetProjectMachineGrant200JSONResponse(
+		openapi.CreateProjectMachineGrantResponse{Grant: grantResponse, Machine: machineResponse},
+	), nil
+}
+
 func (s strictOpenAPIServer) ListVisibleProjectMachines(
 	ctx context.Context,
 	request openapi.ListVisibleProjectMachinesRequestObject,
@@ -250,7 +286,7 @@ func (s strictOpenAPIServer) DeleteProjectMachineGrant(
 	ctx context.Context,
 	request openapi.DeleteProjectMachineGrantRequestObject,
 ) (openapi.DeleteProjectMachineGrantResponseObject, error) {
-	org, project, scopeErr := s.server.projectScope(
+	scope, scopeErr := s.server.projectScope(
 		ctx,
 		request.OrgID,
 		request.ProjectID,
@@ -263,7 +299,7 @@ func (s strictOpenAPIServer) DeleteProjectMachineGrant(
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
 	}
-	grant, err := s.server.store.Execution().GetProjectMachineGrant(ctx, org.ID, project.ID, grantID)
+	grant, err := s.server.store.Execution().GetProjectMachineGrant(ctx, scope.org.ID, scope.project.ID, grantID)
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
@@ -282,7 +318,7 @@ func (s strictOpenAPIServer) DeleteProjectMachineGrant(
 	); scopeErr != nil {
 		return nil, *scopeErr
 	}
-	return s.deleteProjectMachineGrant(ctx, org, project, grantID)
+	return s.deleteProjectMachineGrant(ctx, scope.org, scope.project, grantID)
 }
 
 func (s strictOpenAPIServer) deleteProjectMachineGrant(

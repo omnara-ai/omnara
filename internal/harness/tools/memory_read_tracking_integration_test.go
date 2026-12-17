@@ -19,6 +19,7 @@ import (
 )
 
 func TestMemoryReadTracking(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "memory-tracking",
 		toolFixtureOptions{withMemory: true, memoryReadWrite: true, withSubagents: true})

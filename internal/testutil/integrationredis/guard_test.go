@@ -1,6 +1,10 @@
 package integrationredis
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestValidateTestRedisURL(t *testing.T) {
 	tests := []struct {
@@ -17,9 +21,7 @@ func TestValidateTestRedisURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := validateTestRedisURL(tt.raw)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("ValidateTestRedisURL(%q) error = %v, wantErr %t", tt.raw, err, tt.wantErr)
-			}
+			require.Equal(t, tt.wantErr, err != nil, "ValidateTestRedisURL(%q) error = %v", tt.raw, err)
 		})
 	}
 }

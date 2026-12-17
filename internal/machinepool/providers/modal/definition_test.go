@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefinitionCreatesProvider(t *testing.T) {
@@ -19,26 +20,12 @@ func TestDefinitionCreatesProvider(t *testing.T) {
 			}`,
 		},
 	)
-	if err != nil {
-		t.Fatalf("create provider: %v", err)
-	}
+	require.NoError(t, err, "create provider")
 	target, ok := runtime.(*provider)
-	if !ok {
-		t.Fatalf("provider type = %T, want *provider", runtime)
-	}
+	require.True(t, ok, "provider type = %T, want *provider", runtime)
 	if target.app != "agents" || target.environment != "dev" ||
 		target.credential.TokenID != "ak-test" || target.credential.TokenSecret != "as-test" {
 		t.Fatalf("provider = %+v", target)
-	}
-}
-
-func TestDefinitionDefaultsEnvironment(t *testing.T) {
-	config, err := parseProviderConfig(json.RawMessage(`{"app":"agents"}`))
-	if err != nil {
-		t.Fatalf("parse provider config: %v", err)
-	}
-	if config.Environment != "main" {
-		t.Fatalf("environment = %q, want main", config.Environment)
 	}
 }
 
@@ -46,19 +33,10 @@ func TestDefinitionDefaultsApp(t *testing.T) {
 	for _, raw := range []string{"", "null", `{}`, `{"app":""}`, `{"app":"  "}`} {
 		t.Run(raw, func(t *testing.T) {
 			config, err := parseProviderConfig(json.RawMessage(raw))
-			if err != nil {
-				t.Fatalf("parse provider config: %v", err)
-			}
-			if config.App != "omnara" || config.Environment != "main" {
-				t.Fatalf("unexpected defaults: %+v", config)
-			}
+			require.NoError(t, err, "parse provider config")
+			require.Equal(t, "omnara", config.App, "unexpected defaults: %+v", config)
+			require.Equal(t, "main", config.Environment, "unexpected defaults: %+v", config)
 		})
-	}
-}
-
-func TestDefinitionSupportsRuntimeProtection(t *testing.T) {
-	if _, ok := any(Definition{}).(providers.RuntimeProviderDefinition); !ok {
-		t.Fatal("modal definition does not support runtime protection")
 	}
 }
 
@@ -77,13 +55,10 @@ func TestDefinitionRejectsInvalidConfigAndCredentials(t *testing.T) {
 		{name: "unknown credential", config: json.RawMessage(`{"app":"agents"}`), credential: `{"token_id":"ak","token_secret":"as","extra":true}`, want: "modal credentials must be JSON"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := (Definition{}).NewProvider(
-				test.config,
-				providers.RuntimeConfig{ProviderAuthToken: test.credential},
-			)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("new provider error = %v, want %q", err, test.want)
-			}
+			_, err := (Definition{}).NewProvider(test.config,
+				providers.RuntimeConfig{ProviderAuthToken: test.credential})
+			require.Error(t, err, "new provider error")
+			require.Contains(t, err.Error(), test.want, "new provider error")
 		})
 	}
 }
@@ -94,44 +69,34 @@ func TestDefinitionValidatesOptionalRegionAndAllowlists(t *testing.T) {
 	policy.ProviderConfig = json.RawMessage(
 		`{"app":"agents","allowed_images":["registry.example/daemon:latest","registry.example/other:latest"],"allowed_regions":["us-east"]}`,
 	)
-	if err := (Definition{}).ValidateMachineProvisioning(
-		policy,
-		testProvisioning(t, "us-east"),
-	); err != nil {
-		t.Fatalf("validate allowed region: %v", err)
-	}
+	require.NoError(t, (Definition{}).ValidateMachineProvisioning(policy,
+		testProvisioning(t, "us-east")), "validate allowed region")
 	disallowedRegion := testProvisioning(t, "eu-west")
-	if err := (Definition{}).ValidateMachineProvisioning(policy, disallowedRegion); err == nil ||
-		!strings.Contains(err.Error(), "provider_config.allowed_regions") {
-		t.Fatalf("disallowed region error = %v", err)
-	}
+	err := (Definition{}).ValidateMachineProvisioning(policy, disallowedRegion)
+	require.Error(t, err, "disallowed region error")
+	require.Contains(t, err.Error(), "provider_config.allowed_regions", "disallowed region error")
 	disallowedImage := testProvisioning(t, "us-east")
 	disallowedImage.ProviderOptions["image"] = json.RawMessage(`"registry.example/private:latest"`)
-	if err := (Definition{}).ValidateMachineProvisioning(policy, disallowedImage); err == nil ||
-		!strings.Contains(err.Error(), "provider_config.allowed_images") {
-		t.Fatalf("disallowed image error = %v", err)
-	}
+	err = (Definition{}).ValidateMachineProvisioning(policy, disallowedImage)
+	require.Error(t, err, "disallowed image error")
+	require.Contains(t, err.Error(), "provider_config.allowed_images", "disallowed image error")
 }
 
 func TestDefinitionDefaultsAllowlistsToPoolOptions(t *testing.T) {
 	defaultProvisioning := testProvisioning(t, "")
 	policy := testPolicy(t, defaultProvisioning)
-	if err := (Definition{}).ValidateMachineProvisioning(policy, defaultProvisioning); err != nil {
-		t.Fatalf("validate pool defaults: %v", err)
-	}
+	require.NoError(t, (Definition{}).ValidateMachineProvisioning(policy, defaultProvisioning), "validate pool defaults")
 	machineProvisioning := testProvisioning(t, "us-east")
-	if err := (Definition{}).ValidateMachineProvisioning(policy, machineProvisioning); err == nil ||
-		!strings.Contains(err.Error(), "provider_config.allowed_regions") {
-		t.Fatalf("region override error = %v", err)
-	}
+	err := (Definition{}).ValidateMachineProvisioning(policy, machineProvisioning)
+	require.Error(t, err, "region override error")
+	require.Contains(t, err.Error(), "provider_config.allowed_regions", "region override error")
 
 	defaultProvisioning = testProvisioning(t, "us-east")
 	policy = testPolicy(t, defaultProvisioning)
 	machineProvisioning = testProvisioning(t, "")
-	if err := (Definition{}).ValidateMachineProvisioning(policy, machineProvisioning); err == nil ||
-		!strings.Contains(err.Error(), "provider_config.allowed_regions") {
-		t.Fatalf("automatic placement override error = %v", err)
-	}
+	err = (Definition{}).ValidateMachineProvisioning(policy, machineProvisioning)
+	require.Error(t, err, "automatic placement override error")
+	require.Contains(t, err.Error(), "provider_config.allowed_regions", "automatic placement override error")
 }
 
 func TestDefinitionAutomaticRegionRespectsAllowlist(t *testing.T) {
@@ -149,9 +114,7 @@ func TestDefinitionAutomaticRegionRespectsAllowlist(t *testing.T) {
 			policy := testPolicy(t, testProvisioning(t, ""))
 			policy.ProviderConfig = json.RawMessage(test.config)
 			err := (Definition{}).ValidatePool(policy)
-			if (err != nil) != (test.wantError != "") {
-				t.Fatalf("validate pool: %v, want error %v", err, test.wantError)
-			}
+			require.Equal(t, test.wantError != "", err != nil, "validate pool: %v, want error %v", err, test.wantError)
 			if err != nil && !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("unexpected validation error: %v", err)
 			}

@@ -45,19 +45,53 @@ type SubagentStatus struct {
 	State             string
 	LastActivityAt    time.Time
 	Archived          bool
-	IsRunning         bool
 	HasOpenQuestion   bool
 	HasOpenPermission bool
+	AgentActivityWork
 }
 
-func SubagentActorParams(orgID uuid.UUID, agent AgentRecord) (*ActorParams, error) {
+const MaxAgentActivityIDs = 20
+
+type AgentActivityWork struct {
+	OpenQuestionCount          int
+	OpenPermissionRequestCount int
+	RunningProcesses           AgentActivityIDs
+	WorkingSubagents           AgentActivityIDs
+}
+
+type AgentActivityIDs struct {
+	Count int
+	IDs   []uuid.UUID
+}
+
+func agentActivityIDs(ids []uuid.UUID) AgentActivityIDs {
+	return AgentActivityIDs{Count: len(ids), IDs: ids[:min(len(ids), MaxAgentActivityIDs)]}
+}
+
+func agentActivityWork(
+	archived bool,
+	openQuestions, openPermissions int32,
+	processIDs, subagentIDs []uuid.UUID,
+) AgentActivityWork {
+	if archived {
+		return AgentActivityWork{}
+	}
+	return AgentActivityWork{
+		OpenQuestionCount:          int(openQuestions),
+		OpenPermissionRequestCount: int(openPermissions),
+		RunningProcesses:           agentActivityIDs(processIDs),
+		WorkingSubagents:           agentActivityIDs(subagentIDs),
+	}
+}
+
+func AgentActorParams(orgID uuid.UUID, agent AgentRecord) (*ActorParams, error) {
 	tenantID, err := publicid.Encode(publicid.KindOrganization, orgID)
 	if err != nil {
-		return nil, fmt.Errorf("encode subagent actor tenant: %w", err)
+		return nil, fmt.Errorf("encode agent actor tenant: %w", err)
 	}
 	agentPublicID, err := publicid.Encode(publicid.KindAgent, agent.ID)
 	if err != nil {
-		return nil, fmt.Errorf("encode subagent actor principal: %w", err)
+		return nil, fmt.Errorf("encode agent actor principal: %w", err)
 	}
 	return &ActorParams{
 		Provider:         ActorProviderOmnara,
@@ -232,31 +266,19 @@ func subagentStatusFromSQLC(row dbsqlc.ListChildAgentsRow) SubagentStatus {
 		Name:              row.Name,
 		Key:               row.SubagentKey,
 		LastActivityAt:    row.LastActivityAt,
+		State:             row.ActivityState,
 		Archived:          row.State == string(AgentStateArchived),
-		IsRunning:         row.IsRunning,
-		HasOpenQuestion:   row.HasOpenQuestion,
-		HasOpenPermission: row.HasOpenPermission,
+		HasOpenQuestion:   row.OpenQuestionCount > 0,
+		HasOpenPermission: row.OpenPermissionCount > 0,
 	}
-	status.State = agentActivityState(
+	status.AgentActivityWork = agentActivityWork(
 		status.Archived,
-		status.HasOpenQuestion,
-		status.HasOpenPermission,
-		status.IsRunning,
+		row.OpenQuestionCount,
+		row.OpenPermissionCount,
+		row.BackgroundProcessIds,
+		row.WorkingSubagentIds,
 	)
 	return status
-}
-
-func agentActivityState(archived, hasOpenQuestion, hasOpenPermission, isRunning bool) string {
-	switch {
-	case archived:
-		return SubagentStateArchived
-	case hasOpenQuestion, hasOpenPermission:
-		return SubagentStateWaitingOnInteraction
-	case isRunning:
-		return SubagentStateRunning
-	default:
-		return SubagentStateIdle
-	}
 }
 
 func listChildAgentsTx(
@@ -278,12 +300,6 @@ func listChildAgentsTx(
 		out = append(out, subagentStatusFromSQLC(row))
 	}
 	return out, nil
-}
-
-func (r *ToolCallReader) ListSubagents(ctx context.Context, includeArchived bool) ([]SubagentStatus, error) {
-	return listChildAgentsTx(
-		ctx, r.transaction.q, r.transaction.input.ProjectID, r.transaction.input.AgentID, includeArchived,
-	)
 }
 
 func (r *ToolCallReader) ResolveSubagent(ctx context.Context, agentPublicID string) (SubagentStatus, error) {
@@ -352,6 +368,9 @@ func (s *Store) ListAgentInteractions(
 	ctx context.Context,
 	input ListAgentInteractionsInput,
 ) (ListAgentInteractionsResult, error) {
+	if input.State != "" && !input.State.Valid() {
+		return ListAgentInteractionsResult{}, fmt.Errorf("invalid interaction state %q", input.State)
+	}
 	if input.ProjectID == uuid.Nil || len(input.AgentIDs) == 0 {
 		return ListAgentInteractionsResult{}, errors.New("project and at least one agent are required")
 	}
@@ -370,14 +389,83 @@ func (s *Store) ListAgentInteractions(
 		params.CursorCreatedAt = &createdAt
 		params.CursorID = &id
 	}
+	if len(input.AgentIDs) == 1 {
+		rows, err := s.q.ListAgentInteractionsForAgent(ctx, dbsqlc.ListAgentInteractionsForAgentParams{
+			ProjectID:       params.ProjectID,
+			AgentID:         input.AgentIDs[0],
+			State:           params.State,
+			CursorCreatedAt: params.CursorCreatedAt,
+			CursorID:        params.CursorID,
+			RowLimit:        params.RowLimit,
+		})
+		if err != nil {
+			return ListAgentInteractionsResult{}, fmt.Errorf("list agent interactions: %w", err)
+		}
+		converted := make([]dbsqlc.ListAgentInteractionsForAgentsRow, 0, len(rows))
+		for _, row := range rows {
+			converted = append(converted, dbsqlc.ListAgentInteractionsForAgentsRow(row))
+		}
+		return agentTreeInteractionsPage(converted, input.Limit), nil
+	}
 	rows, err := s.q.ListAgentInteractionsForAgents(ctx, params)
 	if err != nil {
 		return ListAgentInteractionsResult{}, fmt.Errorf("list agent interactions: %w", err)
 	}
+	return agentTreeInteractionsPage(rows, input.Limit), nil
+}
+
+type ListOpenProjectInteractionsInput struct {
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	InteractionKind AgentInteractionKind
+	Limit           int
+	After           listing.KeysetCursor
+}
+
+func (s *Store) ListOpenProjectInteractions(
+	ctx context.Context,
+	input ListOpenProjectInteractionsInput,
+) (ListAgentInteractionsResult, error) {
+	if input.ProjectID == uuid.Nil {
+		return ListAgentInteractionsResult{}, errors.New("project is required")
+	}
+	if input.Limit <= 0 {
+		return ListAgentInteractionsResult{}, errors.New("limit must be positive")
+	}
+	if input.InteractionKind != "" && !input.InteractionKind.Valid() {
+		return ListAgentInteractionsResult{}, fmt.Errorf("invalid interaction kind %q", input.InteractionKind)
+	}
+	params := dbsqlc.ListOpenAgentInteractionsForProjectParams{
+		ProjectID:       input.ProjectID,
+		AgentProfileID:  input.AgentProfileID,
+		InteractionKind: string(input.InteractionKind),
+		RowLimit:        int64(input.Limit) + 1,
+	}
+	if input.After.Set {
+		createdAt := input.After.CreatedAt
+		id := input.After.ID
+		params.CursorCreatedAt = &createdAt
+		params.CursorID = &id
+	}
+	rows, err := s.q.ListOpenAgentInteractionsForProject(ctx, params)
+	if err != nil {
+		return ListAgentInteractionsResult{}, fmt.Errorf("list open project interactions: %w", err)
+	}
+	converted := make([]dbsqlc.ListAgentInteractionsForAgentsRow, 0, len(rows))
+	for _, row := range rows {
+		converted = append(converted, dbsqlc.ListAgentInteractionsForAgentsRow(row))
+	}
+	return agentTreeInteractionsPage(converted, input.Limit), nil
+}
+
+func agentTreeInteractionsPage(
+	rows []dbsqlc.ListAgentInteractionsForAgentsRow,
+	limit int,
+) ListAgentInteractionsResult {
 	result := ListAgentInteractionsResult{}
-	if len(rows) > input.Limit {
+	if len(rows) > limit {
 		result.HasMore = true
-		rows = rows[:input.Limit]
+		rows = rows[:limit]
 	}
 	result.Interactions = make([]AgentTreeInteraction, 0, len(rows))
 	for _, row := range rows {
@@ -395,6 +483,7 @@ func (s *Store) ListAgentInteractions(
 				Request:             row.Request,
 				Resolution:          row.Resolution,
 				ResolvedByInputID:   row.ResolvedByInputID,
+				ResolvedByActorID:   row.ResolvedByActorID,
 				CreatedAt:           row.CreatedAt,
 				ResolvedAt:          row.ResolvedAt,
 				Destination:         row.Destination,
@@ -404,85 +493,7 @@ func (s *Store) ListAgentInteractions(
 			SubagentKey: row.SubagentKey,
 		})
 	}
-	return result, nil
-}
-
-type SendSubagentMessageInput struct {
-	TargetAgentID uuid.UUID
-	Message       string
-}
-
-func SendSubagentMessageForToolCall(
-	input SendSubagentMessageInput,
-	completion ToolCallCompletionInput,
-) ToolCallCommand {
-	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
-		if err := tx.sendSubagentMessage(ctx, input); err != nil {
-			return nil, err
-		}
-		if _, err := tx.completeToolCall(ctx, completion); err != nil {
-			return nil, err
-		}
-		return nil, nil
-	})
-}
-
-func (t *toolCallTransaction) sendSubagentMessage(ctx context.Context, input SendSubagentMessageInput) error {
-	if err := t.unit.LockAgentRefs(ctx, []lifecyclelock.AgentRef{
-		{ProjectID: t.input.ProjectID, AgentID: t.input.AgentID},
-		{ProjectID: t.input.ProjectID, AgentID: input.TargetAgentID},
-	},
-		&agentexecution.RuntimeAuthority{AgentID: t.input.AgentID,
-			RuntimeLockID: t.input.RuntimeLockID}); err != nil {
-		return err
-	}
-	if err := t.lockForMutation(ctx); err != nil {
-		return err
-	}
-	parent, err := loadAgentInProjectTx(ctx, t.tx, t.input.ProjectID, t.input.AgentID)
-	if err != nil {
-		return err
-	}
-	child, err := loadAgentInProjectTx(ctx, t.tx, t.input.ProjectID, input.TargetAgentID)
-	if err != nil {
-		return err
-	}
-	if child.ParentAgentID != parent.ID {
-		return storeerr.InvalidRequest(errors.New("target agent is not a subagent of this agent"))
-	}
-	if child.State != AgentStateActive {
-		return storeerr.InvalidRequest(errors.New("subagent is archived"))
-	}
-	actor, err := SubagentActorParams(parent.OrgID, parent)
-	if err != nil {
-		return err
-	}
-	contentBlocks, contentBlocksJSON, err := textInputContentBlocks(input.Message)
-	if err != nil {
-		return err
-	}
-	parentPublicID, err := publicid.Encode(publicid.KindAgent, parent.ID)
-	if err != nil {
-		return fmt.Errorf("encode parent agent id: %w", err)
-	}
-	metadata, err := marshalJSON(map[string]any{"parent_message": map[string]any{"agent_id": parentPublicID}})
-	if err != nil {
-		return fmt.Errorf("marshal parent message metadata: %w", err)
-	}
-	if _, err := admitAgentContentInputTx(ctx, t.unit, t.q, CreateAgentContentInputInput{
-		ProjectID:              child.ProjectID,
-		AgentID:                child.ID,
-		Actor:                  actor,
-		ContentBlocks:          contentBlocksJSON,
-		Metadata:               metadata,
-		DeliveryMode:           DeliveryModeSteering,
-		CancelOpenInteractions: true,
-		IdempotencyScope:       subagentMessageIdempotencyScope,
-		IdempotencyKey:         "tool_call:" + t.input.ToolCallID.String(),
-	}, contentBlocks); err != nil {
-		return fmt.Errorf("deliver message to subagent: %w", err)
-	}
-	return nil
+	return result
 }
 
 func LaunchSubagentForToolCall(
@@ -500,6 +511,7 @@ func LaunchSubagentForToolCall(
 		if input.Subagent == nil || input.Subagent.ParentAgentID != tx.input.AgentID {
 			return nil, errors.New("subagent launch must name the calling agent as parent")
 		}
+		input.spawnSourceToolCallID = tx.input.ToolCallID
 		result, err := tx.store.launchAgentTx(ctx, tx.unit, tx.q, input)
 		if err != nil {
 			return nil, err
@@ -565,6 +577,9 @@ func StopSubagentForToolCall(
 }
 
 func (t *toolCallTransaction) cancelSubagent(ctx context.Context, child AgentRecord) error {
+	if err := t.requireRuntime(); err != nil {
+		return err
+	}
 	if child.State != AgentStateActive {
 		return storeerr.InvalidRequest(errors.New("subagent is archived"))
 	}
@@ -580,7 +595,7 @@ func (t *toolCallTransaction) cancelSubagent(ctx context.Context, child AgentRec
 	if err != nil {
 		return err
 	}
-	actor, err := SubagentActorParams(parent.OrgID, parent)
+	actor, err := AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		return err
 	}
@@ -602,7 +617,7 @@ type idleArchiveCandidate struct {
 	ID        uuid.UUID
 }
 
-func (s *Store) ArchiveIdleAgents(ctx context.Context, limit int) ([]MachineRecord, int, error) {
+func (s *Store) ArchiveIdleAgents(ctx context.Context, limit int) ([]MachineRecord, int, bool, error) {
 	return s.archiveIdleAgents(ctx, nil, limit)
 }
 
@@ -610,7 +625,7 @@ func (s *Store) archiveIdleAgents(
 	ctx context.Context,
 	asOf *time.Time,
 	limit int,
-) ([]MachineRecord, int, error) {
+) ([]MachineRecord, int, bool, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -618,13 +633,14 @@ func (s *Store) archiveIdleAgents(
 		ctx, dbsqlc.ListIdleAgentsForArchiveParams{AsOf: asOf, RowLimit: int32(limit)},
 	)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list idle agents: %w", err)
+		return nil, 0, false, fmt.Errorf("list idle agents: %w", err)
 	}
 	candidates := make([]idleArchiveCandidate, 0, len(rows))
 	for _, row := range rows {
 		candidates = append(candidates, idleArchiveCandidate{ProjectID: row.ProjectID, ID: row.ID})
 	}
-	return s.archiveIdleCandidates(ctx, candidates, asOf)
+	machines, archived, err := s.archiveIdleCandidates(ctx, candidates, asOf)
+	return machines, archived, len(rows) >= limit, err
 }
 
 var errIdleArchiveNoLongerEligible = errors.New("agent is no longer idle")
@@ -697,63 +713,6 @@ func (s *Store) archiveIdleCandidateOnce(
 	return released, nil
 }
 
-func (r *ToolCallReader) ReadSubagentTurns(
-	ctx context.Context,
-	agentPublicID string,
-	beforeTurnSequence int64,
-	limit int32,
-) (SubagentStatus, []AgentTurnReadRecord, error) {
-	status, err := r.ResolveSubagent(ctx, agentPublicID)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	turns, err := listAgentTurnsForReadTx(
-		ctx, r.transaction.q, r.transaction.input.ProjectID, status.AgentID, beforeTurnSequence, limit,
-	)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	return status, turns, nil
-}
-
-func (r *ToolCallReader) ReadSubagentTurnEvents(
-	ctx context.Context,
-	agentPublicID string,
-	turnID uuid.UUID,
-	beforeSequence int64,
-	limit int32,
-) (SubagentStatus, []AgentEventReadRecord, error) {
-	status, err := r.ResolveSubagent(ctx, agentPublicID)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	projectID := r.transaction.input.ProjectID
-	owned, err := r.transaction.q.AgentTurnExistsInProject(
-		ctx, dbsqlc.AgentTurnExistsInProjectParams{ProjectID: projectID, AgentID: status.AgentID, ID: turnID},
-	)
-	if err != nil {
-		return SubagentStatus{}, nil, fmt.Errorf("check subagent turn ownership: %w", err)
-	}
-	if !owned {
-		return SubagentStatus{}, nil, storeerr.InvalidRequest(
-			errors.New("no turn with that turn_id belongs to the subagent"),
-		)
-	}
-	events, err := listTurnEventsForReadTx(
-		ctx,
-		r.transaction.q,
-		projectID,
-		status.AgentID,
-		turnID,
-		beforeSequence,
-		limit,
-	)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	return status, events, nil
-}
-
 func (s *Store) ListSubagents(
 	ctx context.Context,
 	projectID, parentAgentID uuid.UUID,
@@ -764,18 +723,44 @@ func (s *Store) ListSubagents(
 	return listChildAgentsTx(ctx, s.q, projectID, parentAgentID, true)
 }
 
-func (s *Store) ListAgentDescendantIDs(
+type AgentDescendant struct {
+	ID             uuid.UUID
+	AgentProfileID uuid.UUID
+	ParentAgentID  uuid.UUID
+	RootAgentID    uuid.UUID
+}
+
+func (s *Store) ListAgentDescendantIDs(ctx context.Context, projectID, agentID uuid.UUID) ([]uuid.UUID, error) {
+	descendants, err := s.ListAgentDescendants(ctx, projectID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(descendants))
+	for _, agent := range descendants {
+		ids = append(ids, agent.ID)
+	}
+	return ids, nil
+}
+
+func (s *Store) ListAgentDescendants(
 	ctx context.Context,
 	projectID, agentID uuid.UUID,
-) ([]uuid.UUID, error) {
+) ([]AgentDescendant, error) {
 	if projectID == uuid.Nil || agentID == uuid.Nil {
 		return nil, errors.New("project and agent are required")
 	}
-	rows, err := s.q.ListAgentDescendantIDs(
-		ctx, dbsqlc.ListAgentDescendantIDsParams{ProjectID: projectID, AgentID: &agentID},
+	rows, err := s.q.ListAgentDescendants(
+		ctx, dbsqlc.ListAgentDescendantsParams{ProjectID: projectID, AgentID: &agentID},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list agent descendants: %w", err)
 	}
-	return rows, nil
+	out := make([]AgentDescendant, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, AgentDescendant{
+			ID: row.ID, AgentProfileID: storeutil.IDFromPtr(row.AgentProfileID),
+			ParentAgentID: storeutil.IDFromPtr(row.ParentAgentID), RootAgentID: row.RootAgentID,
+		})
+	}
+	return out, nil
 }

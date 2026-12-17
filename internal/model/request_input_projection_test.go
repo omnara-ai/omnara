@@ -21,7 +21,7 @@ func TestProviderBaselineLocallyPricesUnknownReasoningAndCancelsMeasuredPrefix(t
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			setReasoningReplay(&bundle.Messages[1], tc.client, providerID, strings.Repeat("opaque", 20_000))
-			bundle.Messages[1].Usage.OutputTokens = 0
+			bundle.Messages[1].Usage.OutputTokens = modelenvelope.Reported(0)
 			bundle.InputEventSequence = 3
 			policy := model.RequestPolicyFromCapabilities(caps)
 			previous, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
@@ -34,7 +34,7 @@ func TestProviderBaselineLocallyPricesUnknownReasoningAndCancelsMeasuredPrefix(t
 				Role: modelprotocol.RoleAssistant, Sequence: 5, InputEventSequence: 3,
 				AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 				Content: json.RawMessage(`[]`), StopReason: modelenvelope.StopReasonEndTurn,
-				InputFingerprint: previous.InputFingerprint, Usage: modelenvelope.Usage{InputTokens: 2_000},
+				InputFingerprint: previous.InputFingerprint, Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(2_000)},
 				ProviderReplaySource: model.ProviderReplayIdentityForClient(providerID, tc.client),
 			})
 			bundle.InputEventSequence = 5
@@ -63,7 +63,7 @@ func TestFallbackPricesActualReasoningReplayByUsage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			bundle.AgentConfigID = uuid.Nil // No eligible measured input: exercise fallback.
-			bundle.Messages[1].Usage.OutputTokens = 500
+			bundle.Messages[1].Usage.OutputTokens = modelenvelope.Reported(500)
 			prepare := func(opaque string) model.PreparedRequest {
 				t.Helper()
 				setReasoningReplay(&bundle.Messages[1], tc.client, providerID, opaque)
@@ -128,7 +128,7 @@ func TestResponsesProviderOnlyResultsStayOutsideOutputUsage(t *testing.T) {
 				t.Helper()
 				bundle := measuredInputBundle(t, client)
 				setReasoningReplay(&bundle.Messages[1], client, providerID, strings.Repeat("opaque", 2_000))
-				bundle.Messages[1].Usage.OutputTokens = 500
+				bundle.Messages[1].Usage.OutputTokens = modelenvelope.Reported(500)
 				var replay []json.RawMessage
 				require.NoError(t, json.Unmarshal(bundle.Messages[1].ProviderReplay, &replay))
 				item, err := json.Marshal(map[string]any{
@@ -157,7 +157,7 @@ func TestUnknownReasoningDoesNotDiscardKnownPrefixBudget(t *testing.T) {
 	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
-			bundle.Messages[1].Usage = modelenvelope.Usage{InputTokens: 19_000}
+			bundle.Messages[1].Usage = modelenvelope.Usage{InputTokens: modelenvelope.Reported(19_000)}
 			bundle.Messages[1].StopReason = modelenvelope.StopReasonEndTurn
 			setReasoningReplay(&bundle.Messages[1], tc.client, providerID, strings.Repeat("opaque", 1_333))
 			setMeasuredInputFingerprint(t, tc.client, &bundle)
@@ -202,7 +202,10 @@ func TestProviderBaselineSurvivesSuccessfulOutputWithoutCompatibleMeasurement(t 
 					Role: modelprotocol.RoleAssistant, Sequence: 5, InputEventSequence: 3,
 					AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 					StopReason: modelenvelope.StopReasonEndTurn, InputFingerprint: previous.InputFingerprint,
-					Usage:                modelenvelope.Usage{InputTokens: 7_000, OutputTokens: 10},
+					Usage: modelenvelope.Usage{
+						InputTokens:  modelenvelope.Reported(7_000),
+						OutputTokens: modelenvelope.Reported(10),
+					},
 					Content:              json.RawMessage(`[{"type":"text","text":"` + strings.Repeat("later answer ", 400) + `"}]`),
 					ProviderReplaySource: model.ProviderReplayIdentityForClient("", tc.client),
 				}
@@ -218,5 +221,91 @@ func TestProviderBaselineSurvivesSuccessfulOutputWithoutCompatibleMeasurement(t 
 					"reuse the older 1000-token measurement and count the later successful output locally")
 			})
 		}
+	}
+}
+
+func TestResponsesPricesReasoningAcrossUserTurns(t *testing.T) {
+	caps := model.Capabilities{
+		ContextWindowTokens: 128_000, DefaultMaxOutputTokens: 32_000,
+		SupportsReasoning: true, DefaultReasoningEffort: "medium",
+	}
+	for _, tc := range []struct {
+		name, mode, baseURL    string
+		missingSplit, discount bool
+	}{
+		{name: "current turn", mode: "current_turn", discount: true},
+		{name: "all turns", mode: "all_turns"},
+		{name: "model default", mode: "auto"},
+		{name: "unknown split", mode: "current_turn", missingSplit: true},
+		{name: "compatible endpoint", mode: "current_turn", baseURL: "https://example.test/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			providerID := uuid.NewString()
+			client := openairesponses.Client{
+				EndpointPath: "/responses", ProviderModelSlug: "test-model", ModelCapabilities: caps,
+				ModelProviderConfigID: providerID, BaseURL: tc.baseURL,
+				APIVariantOptions: json.RawMessage(`{"reasoning":{"effort":"low","context":"` + tc.mode + `","summary":"auto"}}`),
+			}
+			bundle := measuredInputBundle(t, client)
+			source := &bundle.Messages[1]
+			source.ModelCallContextID = "ctx"
+			source.StopReason = modelenvelope.StopReasonToolUse
+			source.Content = json.RawMessage(`[{"type":"reasoning","text":"thinking"},{"type":"tool_call","tool_call_id":"call"}]`)
+			source.ProviderReplaySource = model.ProviderReplayIdentityForClient(providerID, client)
+			source.ProviderReplay = json.RawMessage(`[
+				{"type":"reasoning","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"thinking"}]},
+				{"type":"function_call","call_id":"read","name":"read","arguments":"{}"}
+			]`)
+			source.Usage = modelenvelope.Usage{
+				InputTokens: modelenvelope.Reported(80_000), OutputTokens: modelenvelope.Reported(32_000),
+			}
+			if !tc.missingSplit {
+				source.Usage.ReasoningTokens = modelenvelope.Reported(31_990)
+			}
+			bundle.ToolResults = []modelcontext.ToolResultRef{{
+				ToolCallID: "call", ProviderCallID: "read", ModelCallContextID: "ctx", Name: "read",
+				Input: json.RawMessage(`{}`), SourceEventSequence: 3, ResultEventSequence: 4, Outcome: "succeeded",
+				ContentParts: json.RawMessage(`[{"type":"text","text":"tool result"}]`),
+			}}
+			bundle.InputEventSequence = 4
+			prepare := func() model.PreparedRequest {
+				t.Helper()
+				p, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
+					Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
+				})
+				require.NoError(t, err)
+				require.True(t, p.UsesProviderInputUsage)
+				require.Contains(t, string(p.Body), "opaque")
+				require.Contains(t, string(p.Body), "tool result")
+				var payload struct {
+					Reasoning json.RawMessage `json:"reasoning"`
+				}
+				require.NoError(t, json.Unmarshal(p.Body, &payload))
+				require.JSONEq(t, `{"effort":"medium","context":"`+tc.mode+`","summary":"auto"}`, string(payload.Reasoning))
+				return p
+			}
+			continuation := prepare()
+			require.InDelta(t, 112_000, continuation.InputTokenEstimate, 100)
+			// The latest measurement already includes the previous reasoning.
+			// Apply the signed difference once, even when the anchor moves.
+			bundle.Messages = append(bundle.Messages, modelcontext.Message{
+				Role: modelprotocol.RoleAssistant, Sequence: 5, InputEventSequence: 4,
+				AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
+				ProviderReplaySource: model.ProviderReplayIdentityForClient(providerID, client),
+				InputFingerprint:     continuation.InputFingerprint, StopReason: modelenvelope.StopReasonEndTurn,
+				Usage:   modelenvelope.Usage{InputTokens: modelenvelope.Reported(110_000)},
+				Content: json.RawMessage(`[{"type":"text","text":"done"}]`),
+			}, modelcontext.Message{
+				Role: modelprotocol.RoleUser, Sequence: 6, Content: json.RawMessage(`[{"type":"text","text":"next task"}]`),
+			})
+			bundle.InputEventSequence = 6
+			next := prepare()
+			want := 110_000
+			if tc.discount {
+				want -= 31_990
+			}
+			require.InDelta(t, want, next.InputTokenEstimate, 100)
+			require.Equal(t, tc.discount, next.InputBudget.Fits())
+		})
 	}
 }

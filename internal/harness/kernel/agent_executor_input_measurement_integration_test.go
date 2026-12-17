@@ -31,6 +31,7 @@ import (
 )
 
 func TestAgentExecutorReusesPersistedMeasuredInputForActualAdapterRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/measured-input", fixture.Now,
@@ -78,9 +79,8 @@ func TestAgentExecutorReusesPersistedMeasuredInputForActualAdapterRequest(t *tes
 	`, agentID).Scan(&measuredTokens, &servedModel))
 	require.Equal(t, 1000, measuredTokens)
 	require.Equal(t, "measured-input-2026-10-01", servedModel)
-	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx, kernelTestProjectID, agentID, first.RuntimeLockID,
-	))
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		first.RuntimeLockID))
 
 	second := fixture.admitContentInputTurn(t, ctx, agentID, userID,
 		"continue "+strings.Repeat("new task detail ", 400), fixture.Now.Add(3*time.Second))
@@ -91,7 +91,7 @@ func TestAgentExecutorReusesPersistedMeasuredInputForActualAdapterRequest(t *tes
 	}
 	require.NoError(t, executor.ExecuteModelWork(ctx, second))
 	require.Len(t, requests, 2, "measured request should go directly to normal generation")
-	freshEstimate := modelcontext.EstimatePreparedRequest(requests[1], nil)
+	freshEstimate := modelcontext.EstimateSerializedTextTokens(requests[1])
 	require.Greater(t, freshEstimate, model.UsableInputTokensForRequest(
 		client.ModelCapabilities, model.RequestPolicyFromCapabilities(client.ModelCapabilities)),
 		"fixture must need the stored measurement to avoid unnecessary compaction")
@@ -108,6 +108,7 @@ func TestAgentExecutorReusesPersistedMeasuredInputForActualAdapterRequest(t *tes
 }
 
 func TestAgentExecutorInvalidatesMeasuredInputAfterLiveSkillChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	var skills []skillstore.SkillRecord
@@ -152,7 +153,7 @@ func TestAgentExecutorInvalidatesMeasuredInputAfterLiveSkillChange(t *testing.T)
 				return nil, err
 			}
 			requests = append(requests, append(json.RawMessage(nil), body...))
-			measured := modelcontext.EstimatePreparedRequest(body, nil) + 1000
+			measured := modelcontext.EstimateSerializedTextTokens(body) + 1000
 			observedInput = append(observedInput, measured)
 			response := fmt.Sprintf(
 				`{"id":"measurement_response_%d","object":"chat.completion","model":"live-static-shrink",`+
@@ -176,9 +177,8 @@ func TestAgentExecutorInvalidatesMeasuredInputAfterLiveSkillChange(t *testing.T)
 	first := fixture.admitContentInputTurn(t, ctx, agentID, kernelTestUserID, history, fixture.Now.Add(time.Second))
 	require.NoError(t, executor.ExecuteModelWork(ctx, first))
 	require.Len(t, requests, 1)
-	target := model.UsableInputTokensForRequest(
-		client.ModelCapabilities, model.RequestPolicyFromCapabilities(client.ModelCapabilities),
-	)
+	target := model.UsableInputTokensForRequest(client.ModelCapabilities,
+		model.RequestPolicyFromCapabilities(client.ModelCapabilities))
 	require.Greater(t, observedInput[0], target, "provider usage can exceed the local estimate and trigger stale pressure")
 	require.LessOrEqual(t, observedInput[0]+1024, 10000, "first request fits even a strict total input/output window")
 	var persistedInput, firstCheckpoints int
@@ -202,9 +202,8 @@ func TestAgentExecutorInvalidatesMeasuredInputAfterLiveSkillChange(t *testing.T)
 	}
 	require.Equal(t, config.ID, fixture.currentAgentConfig(t, ctx, agentID).ID)
 	require.Equal(t, revisionID, currentRevisionIDForKernelConfig(t, ctx, fixture.Store, config))
-	second := fixture.admitContentInputTurn(
-		t, ctx, agentID, kernelTestUserID, "Continue using the original details.", fixture.Now.Add(3*time.Second),
-	)
+	second := fixture.admitContentInputTurn(t, ctx, agentID, kernelTestUserID, "Continue using the original details.",
+		fixture.Now.Add(3*time.Second))
 	now = fixture.Now.Add(4 * time.Second)
 	require.NoError(t, executor.ExecuteModelWork(ctx, second))
 	var compactions int
@@ -217,6 +216,7 @@ func TestAgentExecutorInvalidatesMeasuredInputAfterLiveSkillChange(t *testing.T)
 }
 
 func TestAgentExecutorKeepsFittingHistoryAfterProviderMediaPruning(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "anthropic/media-pressure", fixture.Now,

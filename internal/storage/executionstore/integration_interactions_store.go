@@ -267,11 +267,11 @@ func SetInteractionHandlerForToolCall(
 
 func interactionSelectionToolAuthorized(original, current agentconfig.RuntimeContract) bool {
 	for _, before := range original.Tools {
-		if before.Name != toolcatalog.ToolNameSetInteractionHandler {
+		if before.Name != toolcatalog.ToolNameSetInteractionHandler || before.Type != toolcatalog.ToolTypeBuiltIn {
 			continue
 		}
 		for _, after := range current.Tools {
-			if after.Name == before.Name {
+			if after.Name == before.Name && after.Type == toolcatalog.ToolTypeBuiltIn {
 				return after.Permission.Mode != toolpermission.ModeAlwaysDeny &&
 					reflect.DeepEqual(before.Permission, after.Permission)
 			}

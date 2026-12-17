@@ -35,9 +35,8 @@ func EnsureModelProvider(
 		return provider
 	}
 	credentialName := input.Name + "-credential"
-	credential, err := credentials.GetSecretByOwnerName(
-		ctx, input.OrgID, secretstore.SecretOwnerOrg, uuid.Nil, uuid.Nil, credentialName,
-	)
+	credential, err := credentials.GetSecretByOwnerName(ctx, input.OrgID, secretstore.SecretOwnerOrg, uuid.Nil,
+		uuid.Nil, credentialName)
 	if storeerr.IsNotFound(err) {
 		credential, _, err = credentials.CreateSecret(ctx, secretstore.CreateSecretInput{
 			OrgID: input.OrgID, OwnerKind: secretstore.SecretOwnerOrg, Name: credentialName,

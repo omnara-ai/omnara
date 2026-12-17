@@ -33,16 +33,12 @@ func pendingPermissionPresentation(
 	}
 	call := f.recordPendingToolCall(t, ctx, "pending-presentation", "list_processes", `{}`, f.Now)
 	require.NoError(t, (Executor{Store: f.Store, BackgroundRunner: runner}).PrepareToolCallPermission(ctx, turn, call))
-	return integrationToolInteraction(
-		t,
-		ctx,
-		f,
-		f.toolCallID(t, ctx, call.ID),
-		executionstore.AgentInteractionKindPermission,
-	)
+	return integrationToolInteraction(t, ctx, f, f.toolCallID(t, ctx, call.ID),
+		executionstore.AgentInteractionKindPermission)
 }
 
 func TestInteractionDeliveryRetriesOnlyConfirmedReceipt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixture(t, ctx, "retry-presentation-receipt")
 	interaction := pendingPermissionPresentation(t, f, nil)
@@ -81,11 +77,14 @@ func TestInteractionDeliveryRetriesOnlyConfirmedReceipt(t *testing.T) {
 }
 
 func TestInteractionDeliveryRetriesPreflightWithinAttempt(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{
 		"identity_transient", "identity_short_throttle", "identity_long_throttle", "identity_forbidden",
 		"identity_exhausted", "revoked_during_retry", "send_5xx_ratelimited",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixture(t, ctx, "preflight-presentation")
 			interaction := pendingPermissionPresentation(t, f, nil)
@@ -194,6 +193,7 @@ func (w *presentationReadKeyWrapper) UnwrapDataKey(
 }
 
 func TestInteractionDeliveryRetriesCredentialRead(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixture(t, ctx, "credential-preflight")
 	interaction := pendingPermissionPresentation(t, f, nil)

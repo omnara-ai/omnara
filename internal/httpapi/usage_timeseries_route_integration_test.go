@@ -14,7 +14,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetOrgUsageTimeseries(t *testing.T) {
@@ -26,39 +28,30 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	project := bootstrapPublicHTTPProject(t, handler, "usage-series")
 	firstProjectID := testPublicID(t, publicid.KindProject, project.ProjectUUID)
 
-	secondCreated := requestJSONWithHeaders(
-		t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
+	secondCreated := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
 		`{"name":"Usage Series Second"}`, "idem-usage-series-second", http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+		authHeaders(project.AdminToken))
 	secondProjectID := testutil.RequireType[string](t, secondCreated["id"])
 	secondProjectUUID := mustPublicHTTPID(t, publicid.KindProject, secondProjectID)
 
-	first := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "usage-series-first",
-	)
-	recordHTTPModelUsageForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, first.Agent,
-		modelenvelope.Usage{InputTokens: 100, UncachedInputTokens: 60, CacheReadTokens: 40, OutputTokens: 20},
-		"0.0125",
-	)
-	second := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, secondProjectUUID, project.AdminUserUUID, "usage-series-second",
-	)
-	recordHTTPModelUsageForAgent(
-		t, ctx, store, project.OrgUUID, secondProjectUUID, project.AdminUserUUID, second.Agent,
-		modelenvelope.Usage{InputTokens: 50, UncachedInputTokens: 50, OutputTokens: 10}, "",
-	)
-	child := spawnHTTPSubagentForTest(
-		t, ctx, store, first.Agent, first.AgentConfig.ID, "usage-series-child", "worker",
-	)
-	recordHTTPModelUsageForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
-		modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 2}, "",
-	)
-	if err := store.Execution().DeleteAgentProfile(ctx, secondProjectUUID, second.Agent.AgentProfileID); err != nil {
-		t.Fatalf("delete second profile: %v", err)
-	}
+	first := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"usage-series-first")
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		first.Agent,
+		modelenvelope.Usage{
+			UncachedInputTokens: modelenvelope.Reported(60),
+			CacheReadTokens:     modelenvelope.Reported(40),
+			OutputTokens:        modelenvelope.Reported(20),
+		}, "0.0125")
+	second := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, secondProjectUUID, project.AdminUserUUID,
+		"usage-series-second")
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, secondProjectUUID, project.AdminUserUUID, second.Agent,
+		modeltest.UncachedUsage(50, 10), "")
+	child := spawnHTTPSubagentForTest(t, ctx, store, first.Agent, first.AgentConfig.ID, "usage-series-child", "worker")
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
+		modeltest.UncachedUsage(10, 2), "")
+	require.NoError(t, store.Execution().DeleteAgentProfile(ctx, secondProjectUUID, second.Agent.AgentProfileID, true),
+		"delete second profile")
 
 	firstOnly := expectedUsage{
 		modelCalls: 1, withCost: 1, cost: "0.0125", input: 100, uncached: 60, cacheRead: 40, output: 20,
@@ -72,9 +65,7 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 
 	zone := overviewNoonTimezone(time.Now())
 	location, err := time.LoadLocation(zone)
-	if err != nil {
-		t.Fatalf("load location: %v", err)
-	}
+	require.NoError(t, err, "load location")
 	now := time.Now().In(location)
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, location)
 	since := todayStart.AddDate(0, 0, -29)
@@ -87,9 +78,8 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	}
 	getIn := func(orgID, token string, query url.Values, status int) map[string]any {
 		t.Helper()
-		return requestJSONWithHeaders(
-			t, handler, http.MethodGet, orgUsageTimeseriesPath(orgID, query), "", "", status, authHeaders(token),
-		)
+		return requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(orgID, query), "", "", status,
+			authHeaders(token))
 	}
 	get := func(token string, query url.Values, status int) map[string]any {
 		t.Helper()
@@ -103,19 +93,14 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	assertUsageTotals(t, "totals", overviewUsageObject(t, byModel, "totals"), all)
 	assertOverviewActiveAgents(t, byModel, 2)
 	bucketStarts := testutil.RequireType[[]any](t, byModel["bucket_starts"])
-	if len(bucketStarts) != 30 {
-		t.Fatalf("bucket_starts = %d, want 30", len(bucketStarts))
-	}
+	require.Equal(t, 30, len(bucketStarts), "bucket_starts")
 	for index, raw := range bucketStarts {
 		start := parseOverviewUsageTime(t, raw).In(location)
-		if want := since.AddDate(0, 0, index); !start.Equal(want) {
-			t.Fatalf("bucket_starts[%d] = %v, want %v", index, start, want)
-		}
+		want := since.AddDate(0, 0, index)
+		require.True(t, start.Equal(want), "bucket_starts[%d] = %v, want %v", index, start, want)
 	}
 	models := testutil.RequireType[[]any](t, byModel["series"])
-	if len(models) != 1 {
-		t.Fatalf("model series = %+v, want one model", models)
-	}
+	require.Len(t, models, 1, "model series")
 	model := testutil.RequireType[map[string]any](t, models[0])
 	if _, err := publicid.Decode(publicid.KindConfiguredModel, testutil.RequireType[string](t, model["id"])); err != nil ||
 		model["kind"] != "model" || model["name"] != "http-test" ||
@@ -124,14 +109,18 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	}
 	assertUsageSeriesValues(t, model, 30, expectedTokens(all))
 
+	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), merged)
+
 	byProfile := get(project.AdminToken, window(url.Values{"group_by": {"profile"}}), http.StatusOK)
 	assertUsageSeries(t, byProfile["series"], []usageSeriesExpectation{
-		{kind: "profile", id: firstProfileID, name: "usage-series-first", total: expectedTokens(firstOnly)},
+		{kind: "profile", id: firstProfileID, name: "usage-series-first",
+			total: expectedTokens(firstOnly) + expectedTokens(childOnly)},
 		{kind: "profile", id: secondProfileID, name: "usage-series-second", total: expectedTokens(secondOnly)},
-		{kind: "no_profile", total: expectedTokens(childOnly)},
 	})
 	profileSeries := testutil.RequireType[[]any](t, byProfile["series"])
-	for index, want := range []string{"Default", "Usage Series Second", ""} {
+	for index, want := range []string{"Default", "Usage Series Second"} {
 		item := testutil.RequireType[map[string]any](t, profileSeries[index])
 		if projectName, ok := item["project_name"]; want == "" && ok || want != "" && projectName != want {
 			t.Fatalf("profile series[%d] project_name = %v, want %q", index, projectName, want)
@@ -139,8 +128,9 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	}
 	limited := get(project.AdminToken, window(url.Values{"group_by": {"profile"}, "group_limit": {"1"}}), http.StatusOK)
 	assertUsageSeries(t, limited["series"], []usageSeriesExpectation{
-		{kind: "profile", id: firstProfileID, name: "usage-series-first", total: expectedTokens(firstOnly)},
-		{kind: "other", total: expectedTokens(secondOnly) + expectedTokens(childOnly)},
+		{kind: "profile", id: firstProfileID, name: "usage-series-first",
+			total: expectedTokens(firstOnly) + expectedTokens(childOnly)},
+		{kind: "other", total: expectedTokens(secondOnly)},
 	})
 	cost := get(project.AdminToken, window(url.Values{"metric": {"sum_cost"}, "group_by": {"profile"}}), http.StatusOK)
 	assertUsageSeries(t, cost["series"], []usageSeriesExpectation{
@@ -155,11 +145,13 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	})
 	profileOnly := get(project.AdminToken, window(url.Values{"agent_profile_ids": {firstProfileID}}), http.StatusOK)
 	assertUsageTotals(t, "profile", overviewUsageObject(t, profileOnly, "totals"), firstOnly)
+	assertOverviewActiveAgents(t, profileOnly, 1)
 	withSubagents := get(project.AdminToken, window(url.Values{
 		"agent_profile_ids": {firstProfileID}, "include_subagents": {"true"},
 	}), http.StatusOK)
 	assertUsageTotals(t, "profile with subagents", overviewUsageObject(t, withSubagents, "totals"),
 		addExpectedUsage(firstOnly, childOnly))
+	assertOverviewActiveAgents(t, withSubagents, 1)
 	allTime := get(project.AdminToken, url.Values{"timezone": {zone}}, http.StatusOK)
 	allTimeStarts := testutil.RequireType[[]any](t, allTime["bucket_starts"])
 	if allTime["interval"] != "day" || len(allTimeStarts) != 1 ||
@@ -196,30 +188,23 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	viewer, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		Email: "usage-series-viewer@example.com", DisplayName: "Usage Series Viewer",
 	})
-	if err != nil {
-		t.Fatalf("create viewer: %v", err)
-	}
-	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx, identitystore.CreatePersonalAccessTokenInput{UserID: viewer.ID, Name: "viewer"},
-	)
-	if err != nil {
-		t.Fatalf("create viewer token: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	require.NoError(t, err, "create viewer")
+	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: viewer.ID, Name: "viewer"})
+	require.NoError(t, err, "create viewer token")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID: project.OrgUUID, UserID: viewer.ID, Role: "member",
-	}); err != nil {
-		t.Fatalf("add viewer org membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add viewer org membership")
 	unscoped := get(viewerPAT.Token, window(nil), http.StatusOK)
 	assertUsageTotals(t, "viewer without projects", overviewUsageObject(t, unscoped, "totals"), nothing)
 	assertOverviewActiveAgents(t, unscoped, 0)
 	assertUsageSeries(t, unscoped["series"], []usageSeriesExpectation{{kind: "all"}})
 	get(viewerPAT.Token, window(url.Values{"project_ids": {secondProjectID}}), http.StatusNotFound)
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID: project.OrgUUID, ProjectID: secondProjectUUID, UserID: viewer.ID, Role: "viewer",
-	}); err != nil {
-		t.Fatalf("add viewer project membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add viewer project membership")
 	scoped := get(viewerPAT.Token, window(url.Values{"group_by": {"profile"}}), http.StatusOK)
 	assertUsageTotals(t, "viewer usage", overviewUsageObject(t, scoped, "totals"), secondOnly)
 	assertOverviewActiveAgents(t, scoped, 1)
@@ -229,11 +214,9 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 
 	// A deleted project's past usage still counts for org admins, but no longer
 	// for members who could read it.
-	if _, err := store.Organizations().DeleteProject(
-		ctx, project.OrgUUID, secondProjectUUID, httpUserPrincipal(project.AdminUserUUID),
-	); err != nil {
-		t.Fatalf("delete second project: %v", err)
-	}
+	_, err = store.Organizations().DeleteProject(ctx, project.OrgUUID, secondProjectUUID,
+		httpUserPrincipal(project.AdminUserUUID))
+	require.NoError(t, err, "delete second project")
 	afterDelete := get(project.AdminToken, window(nil), http.StatusOK)
 	assertUsageTotals(t, "admin after delete", overviewUsageObject(t, afterDelete, "totals"), all)
 	viewerAfterDelete := get(viewerPAT.Token, window(nil), http.StatusOK)
@@ -244,10 +227,10 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 		{"metric": {"sum_everything"}},
 		{"interval": {"minute"}},
 		{"since": {since.Format(time.RFC3339)}, "interval": {"hour"}},
-		{"since": {now.Format(time.RFC3339)}, "until": {now.Add(-time.Hour).Format(time.RFC3339)}},
-		// until defaults to now, so a future since is a bad request too.
-		{"since": {now.Add(24 * time.Hour).Format(time.RFC3339)}},
-		{"since": {now.AddDate(-2, 0, 0).Format(time.RFC3339)}, "interval": {"day"}},
+		{"since": {hourStart.Add(-30 * time.Minute).Format(time.RFC3339)}},
+		{"since": {hourStart.Format(time.RFC3339)}, "until": {hourStart.Add(-time.Hour).Format(time.RFC3339)}},
+		{"since": {hourStart.Add(24 * time.Hour).Format(time.RFC3339)}},
+		{"since": {hourStart.AddDate(-2, 0, 0).Format(time.RFC3339)}, "interval": {"day"}},
 		{"project_ids": {"not-a-project"}},
 	} {
 		get(project.AdminToken, query, http.StatusBadRequest)
@@ -256,32 +239,87 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	get(otherOrg.AdminToken, window(nil), http.StatusNotFound)
 	otherUsage := getIn(otherOrg.OrgID, otherOrg.AdminToken, window(nil), http.StatusOK)
 	assertUsageTotals(t, "other org", overviewUsageObject(t, otherUsage, "totals"), nothing)
+	assertOverviewActiveAgents(t, otherUsage, 0)
 }
 
-func TestGetOrgUsageTimeseriesRequiresMembership(t *testing.T) {
+func TestUsageWindowsMustFallOnUTCHours(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	handler := newIntegrationServer(pool)
 	store := integrationStoreForHandler(t, handler)
-	project := bootstrapPublicHTTPProject(t, handler, "usage-series-outsider")
-	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
-		Email: "usage-series-orgless@example.com", DisplayName: "Orgless",
-	})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
+	project := bootstrapPublicHTTPProject(t, handler, "usage-utc-hours")
+	agent := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"usage-utc-hours")
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		agent.Agent, modeltest.UncachedUsage(10, 5), "0.5")
+	admin := authHeaders(project.AdminToken)
+	var hour time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT date_trunc('hour', created_at, 'UTC') FROM model_call_contexts
+WHERE agent_id = $1`, agent.Agent.ID).Scan(&hour))
+	hour = hour.UTC()
+	window := func(since, until time.Time) url.Values {
+		return url.Values{"since": {since.Format(time.RFC3339)}, "until": {until.Format(time.RFC3339)}}
 	}
-	token, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx, identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "orgless"},
-	)
-	if err != nil {
-		t.Fatalf("create token: %v", err)
+	for _, path := range []string{"/api/v1/orgs/" + project.OrgID + "/usage", project.ProjectPath + "/usage"} {
+		report := requestJSONWithHeaders(t, handler, http.MethodGet, path+"?"+window(hour, hour.Add(time.Hour)).Encode(),
+			"", "", http.StatusOK, admin)
+		require.Equal(t, float64(1), overviewUsageObject(t, report, "totals")["model_calls"], path)
+		for _, query := range []url.Values{
+			window(hour.Add(30*time.Minute), hour.Add(2*time.Hour)),
+			window(hour, hour.Add(90*time.Minute)),
+		} {
+			requestJSONWithHeaders(t, handler, http.MethodGet, path+"?"+query.Encode(), "", "", http.StatusBadRequest,
+				admin)
+		}
 	}
-
-	requestJSONWithHeaders(
-		t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, url.Values{}), "", "",
-		http.StatusNotFound, authHeaders(token.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agent-profiles?"+url.Values{
+		"include_stats": {"true"}, "stats_since": {hour.Add(time.Minute).Format(time.RFC3339)},
+	}.Encode(), "", "", http.StatusBadRequest, admin)
+	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), merged)
+	hourly := url.Values{"since": {hour.Format(time.RFC3339)}, "interval": {"hour"}}
+	before := time.Now()
+	defaulted := requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, hourly),
+		"", "", http.StatusOK, admin)
+	after := time.Now()
+	require.Equal(t, float64(1), overviewUsageObject(t, defaulted, "totals")["model_calls"])
+	until := parseOverviewUsageTime(t, defaulted["until"])
+	require.True(t, until.Equal(before.Truncate(time.Hour).Add(time.Hour)) ||
+		until.Equal(after.Truncate(time.Hour).Add(time.Hour)), "the default until ends the current UTC hour: %v", until)
+	hourly.Set("until", until.Format(time.RFC3339))
+	passedBack := requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, hourly),
+		"", "", http.StatusOK, admin)
+	require.Equal(t, defaulted["totals"], passedBack["totals"], "the returned until can be passed back")
+	for _, test := range []struct {
+		timezone, interval string
+		status             int
+	}{
+		{"America/New_York", "day", http.StatusOK},
+		{"Etc/GMT-1", "hour", http.StatusOK},
+		{"Asia/Kolkata", "day", http.StatusBadRequest},
+		{"Asia/Kolkata", "hour", http.StatusBadRequest},
+	} {
+		query := window(hour.Add(-48*time.Hour), hour.Add(time.Hour))
+		query.Set("timezone", test.timezone)
+		query.Set("interval", test.interval)
+		series := requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, query),
+			"", "", test.status, admin)
+		if test.status == http.StatusOK {
+			require.Equal(t, float64(1), overviewUsageObject(t, series, "totals")["model_calls"],
+				"%s %s", test.timezone, test.interval)
+		}
+	}
+	for until, status := range map[string]int{
+		"2026-04-04T14:00:00Z": http.StatusOK,
+		"2026-04-04T17:00:00Z": http.StatusBadRequest,
+	} {
+		query := url.Values{"since": {"2026-04-04T11:00:00Z"}, "until": {until},
+			"timezone": {"Australia/Lord_Howe"}, "interval": {"hour"}}
+		requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, query), "", "",
+			status, admin)
+	}
 }
 
 func orgUsageTimeseriesPath(orgID string, query url.Values) string {
@@ -308,9 +346,7 @@ type usageSeriesExpectation struct {
 func assertUsageSeries(t *testing.T, raw any, want []usageSeriesExpectation) {
 	t.Helper()
 	series := testutil.RequireType[[]any](t, raw)
-	if len(series) != len(want) {
-		t.Fatalf("series = %+v, want %d", series, len(want))
-	}
+	require.Len(t, series, len(want), "series")
 	for index, expected := range want {
 		item := testutil.RequireType[map[string]any](t, series[index])
 		id, hasID := item["id"]
@@ -350,9 +386,7 @@ func expectedTokens(usage expectedUsage) float64 {
 
 func assertOverviewActiveAgents(t *testing.T, timeseries map[string]any, want float64) {
 	t.Helper()
-	if got := testutil.RequireType[float64](t, timeseries["active_agents"]); got != want {
-		t.Fatalf("active_agents = %v, want %v", got, want)
-	}
+	require.Equal(t, want, testutil.RequireType[float64](t, timeseries["active_agents"]), "active_agents")
 }
 
 func overviewUsageObject(t *testing.T, body map[string]any, field string) map[string]any {
@@ -363,9 +397,7 @@ func overviewUsageObject(t *testing.T, body map[string]any, field string) map[st
 func parseOverviewUsageTime(t *testing.T, raw any) time.Time {
 	t.Helper()
 	parsed, err := time.Parse(time.RFC3339Nano, testutil.RequireType[string](t, raw))
-	if err != nil {
-		t.Fatalf("parse bucket start: %v", err)
-	}
+	require.NoError(t, err, "parse bucket start")
 	return parsed
 }
 

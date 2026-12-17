@@ -20,6 +20,7 @@ import {
 } from '@/components/agents/AgentCardList'
 import { AgentIcon } from '@/components/agents/AgentIcon'
 import { AgentOrigin } from '@/components/agents/AgentOrigin'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { ResourceListToolbar } from '@/components/data-table/ResourceListToolbar'
 import { Ellipsis, SettingsIcon } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
@@ -31,12 +32,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { ReportedCost } from '@/components/usage/ReportedCost'
+import { CostInfo } from '@/components/usage/CostInfo'
+import { UsageCost } from '@/components/usage/UsageCost'
 import { type PaginationControls, usePagedQuery } from '@/hooks/use-paged-query'
 import { useProjectDirectory } from '@/hooks/use-project-directory'
 import { resourceSortOptions, useResourceList } from '@/hooks/use-resource-list'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
-import { agentStatusLabel } from '@/lib/agent-status'
+import {
+  activityFilterOptions,
+  type ActivityFilterValue,
+  agentStatusLabel,
+} from '@/lib/agent-status'
 
 type AgentListControls = ReturnType<typeof useAgentListControls>
 
@@ -44,18 +50,23 @@ function useAgentListControls() {
   const list = useResourceList<AgentListSort>('-updated_at')
   const [includeSubagents, setIncludeSubagents] = useState(false)
   const [includeArchived, setIncludeArchived] = useState(false)
+  const [activity, setActivity] = useState<ActivityFilterValue>('all')
   // Each card's cost, with its subagents, comes with the list rather than a request per card.
   const filters: AgentListFilters = { ...list.apiFilters, include_usage: true }
   if (includeSubagents) filters.include_subagents = true
   if (includeArchived) filters.include_archived = true
+  if (activity !== 'all') filters.activity_state = activity
   return {
     list,
     filters,
+    isFiltering: list.isFiltering || activity !== 'all',
     includeSubagents,
     setIncludeSubagents,
     includeArchived,
     setIncludeArchived,
-    resetKey: `${list.queryKey}:${includeSubagents ? 'all' : 'top'}:${includeArchived ? 'archived' : 'active'}`,
+    activity,
+    setActivity,
+    resetKey: `${list.queryKey}:${includeSubagents ? 'all' : 'top'}:${includeArchived ? 'archived' : 'active'}:${activity}`,
   }
 }
 
@@ -172,6 +183,11 @@ function AgentList({
           showSearch
           sort={{ value: list.sort, options: resourceSortOptions, onChange: list.setSort }}
           filters={{
+            activity: {
+              value: controls.activity,
+              options: activityFilterOptions,
+              onChange: controls.setActivity,
+            },
             subagents: {
               checked: controls.includeSubagents,
               onChange: controls.setIncludeSubagents,
@@ -192,7 +208,7 @@ function AgentList({
             canManage={canManage(agent)}
           />
         )}
-        isFiltered={list.isFiltering}
+        isFiltered={controls.isFiltering}
         pagination={pagination}
         isPending={isPending}
         isError={isError}
@@ -245,13 +261,13 @@ function AgentInstanceCard({
       animated={isAgentActive(agent)}
       title={
         <>
-          <Link
-            to="/projects/$projectId/agents/$agentId"
-            params={{ projectId, agentId: agent.id }}
+          <PreferredAgentLink
+            projectId={projectId}
+            agentId={agent.id}
             className={agentCardLinkClass}
           >
             {agent.name || 'Agent'}
-          </Link>
+          </PreferredAgentLink>
           {agent.parent_agent_id && (
             <Badge variant="outline" title={`Subagent of ${agent.parent_agent_id}`}>
               subagent
@@ -264,7 +280,8 @@ function AgentInstanceCard({
         <>
           {agent.usage && (
             <span className="text-muted-foreground inline-flex shrink-0 items-center gap-1.5 text-xs tabular-nums">
-              <ReportedCost modelCalls={agent.usage.model_calls} cost={agent.usage.cost} />
+              <UsageCost modelCalls={agent.usage.model_calls} cost={agent.usage.cost} />
+              <CostInfo />
               <span className="ml-0.5" aria-hidden="true">
                 ·
               </span>
@@ -273,7 +290,7 @@ function AgentInstanceCard({
           <AgentCardTime
             label="Last active"
             value={agent.activity?.last_activity_at ?? agent.updated_at}
-            status={agent.activity?.state === 'idle' ? undefined : agentStatusLabel(agent)}
+            status={agentStatusLabel(agent) === 'Idle' ? undefined : agentStatusLabel(agent)}
           />
           <AgentActionsMenu
             orgId={orgId}
@@ -316,14 +333,10 @@ function AgentActionsMenu({
         {profileId && <ProfileMenuItem orgId={orgId} projectId={projectId} profileId={profileId} />}
         {canEditConfig && (
           <DropdownMenuItem asChild>
-            <Link
-              to="/projects/$projectId/agents/$agentId/events"
-              params={{ projectId, agentId: agent.id }}
-              search={{ config: true }}
-            >
+            <PreferredAgentLink projectId={projectId} agentId={agent.id} search={{ config: true }}>
               <SettingsIcon />
               Edit config
-            </Link>
+            </PreferredAgentLink>
           </DropdownMenuItem>
         )}
         {onArchive && (
@@ -351,7 +364,10 @@ function ProfileMenuItem({
   const { data: profile } = useAgentProfileQuery(orgId, projectId, profileId)
   return (
     <DropdownMenuItem asChild>
-      <Link to="/projects/$projectId/agent-profiles/$profileId" params={{ projectId, profileId }}>
+      <Link
+        to="/projects/$projectId/agent-profiles/$profileId/configuration"
+        params={{ projectId, profileId }}
+      >
         <AgentIcon icon={profileIcon(profileId)} className="size-4 rounded-[2px]" />
         <span className="truncate">{profile?.name ?? 'Agent profile'}</span>
       </Link>

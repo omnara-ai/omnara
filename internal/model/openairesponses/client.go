@@ -17,6 +17,7 @@ import (
 type Client struct {
 	ModelProviderConfigID string
 	Auth                  route.Auth
+	Credentials           []route.Auth
 	BaseURL               string
 	EndpointPath          string
 	ProviderModelSlug     string
@@ -28,7 +29,7 @@ type Client struct {
 }
 
 var _ modelcontext.MediaProjector = Client{}
-var _ model.RequestProjector = Client{}
+var _ model.Client = Client{}
 
 func (c Client) RequestedProviderModelSlug() string {
 	return c.ProviderModelSlug
@@ -64,6 +65,7 @@ func (c Client) routeClient() route.Client {
 		ModelCapabilities: c.ModelCapabilities,
 		Endpoint:          c.endpoint(),
 		Auth:              c.Auth,
+		Credentials:       c.Credentials,
 		Transport:         route.HTTPTransport{Client: c.HTTPClient, Method: http.MethodPost, IdleTimeout: c.IdleTimeout},
 		Protocol:          protocol{client: c},
 	}

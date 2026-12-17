@@ -19,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // The suite bootstraps one throwaway organization per run and creates every
@@ -261,22 +263,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "blackbox suite: bootstrap against %s failed: %v\n", baseURL, err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(
-		os.Stderr,
-		"blackbox suite: target=%s run=%s org=%s project=%s\nblackbox suite: full request/response log: %s\n",
-		baseURL,
-		fx.runID,
-		fx.orgID,
-		fx.projectID,
-		log.path,
-	)
+	fmt.Fprintf(os.Stderr,
+		"blackbox suite: target=%s run=%s org=%s project=%s\nblackbox suite: full request/response log: %s\n", baseURL,
+		fx.runID, fx.orgID, fx.projectID, log.path)
 
 	code := m.Run()
 	fx.sweepAgents()
 	if !fx.teardownModelStacks() && code == 0 {
-		fmt.Fprintln(
-			os.Stderr, "blackbox suite: teardown left resources (possibly credentials) on the target; failing the run",
-		)
+		fmt.Fprintln(os.Stderr,
+			"blackbox suite: teardown left resources (possibly credentials) on the target; failing the run")
 		code = 1
 	}
 	log.printf("suite", "run finished: exit code %d", code)
@@ -307,8 +302,7 @@ func bootstrapFixture(baseURL, token string, log *runLog) (*fixture, error) {
 	defer cancel()
 
 	// Validate the token and target before creating anything.
-	if _, err := f.jsonStep(ctx, "verify token",
-		http.MethodGet, "/api/v1/me", nil, "", http.StatusOK); err != nil {
+	if _, err := f.jsonStep(ctx, "verify token", http.MethodGet, "/api/v1/me", nil, "", http.StatusOK); err != nil {
 		return f, fmt.Errorf("verify token via GET /api/v1/me: %w", err)
 	}
 
@@ -317,10 +311,8 @@ func bootstrapFixture(baseURL, token string, log *runLog) (*fixture, error) {
 	// timeout, canceled CI job) strands that run's model stacks inside its org.
 	// Once org deletion exists, bootstrap should sweep stale "API Blackbox"
 	// orgs left by crashed runs and teardown should delete this run's org.
-	created, err := f.jsonStep(ctx, "create suite org",
-		http.MethodPost, "/api/v1/orgs",
-		map[string]any{"name": "API Blackbox " + runID},
-		"bb-"+runID+"-org", http.StatusCreated)
+	created, err := f.jsonStep(ctx, "create suite org", http.MethodPost, "/api/v1/orgs",
+		map[string]any{"name": "API Blackbox " + runID}, "bb-"+runID+"-org", http.StatusCreated)
 	if err != nil {
 		return f, fmt.Errorf("create suite org: %w", err)
 	}
@@ -349,10 +341,8 @@ func bootstrapFixture(baseURL, token string, log *runLog) (*fixture, error) {
 		return f, err
 	}
 
-	config, err := f.jsonStep(ctx, "create shared agent config",
-		http.MethodPost, f.projectPath+"/agent-configs",
-		map[string]any{"source_format": "yaml", "source": agentConfigYAML()},
-		"", http.StatusCreated)
+	config, err := f.jsonStep(ctx, "create shared agent config", http.MethodPost, f.projectPath+"/agent-configs",
+		map[string]any{"source_format": "yaml", "source": agentConfigYAML()}, "", http.StatusCreated)
 	if err != nil {
 		return f, fmt.Errorf("create agent config: %w", err)
 	}
@@ -360,10 +350,8 @@ func bootstrapFixture(baseURL, token string, log *runLog) (*fixture, error) {
 		return f, fmt.Errorf("create agent config: %w", err)
 	}
 
-	profile, err := f.jsonStep(ctx, "create shared agent profile",
-		http.MethodPost, f.projectPath+"/agent-profiles",
-		map[string]any{"name": "Blackbox Agent", "config": f.configID},
-		"bb-"+runID+"-profile", http.StatusCreated)
+	profile, err := f.jsonStep(ctx, "create shared agent profile", http.MethodPost, f.projectPath+"/agent-profiles",
+		map[string]any{"name": "Blackbox Agent", "config": f.configID}, "bb-"+runID+"-profile", http.StatusCreated)
 	if err != nil {
 		return f, fmt.Errorf("create agent profile: %w", err)
 	}
@@ -446,10 +434,8 @@ func (f *fixture) bootstrapModelStack(ctx context.Context, spec modelStackSpec) 
 	}
 	stack.modelID, _ = configuredModel["id"].(string)
 
-	granted, err := f.jsonStep(ctx, "grant "+spec.label+" model to project",
-		http.MethodPost, f.projectPath+"/model-grants",
-		map[string]any{"configured_model_id": stack.modelID},
-		"", http.StatusCreated)
+	granted, err := f.jsonStep(ctx, "grant "+spec.label+" model to project", http.MethodPost,
+		f.projectPath+"/model-grants", map[string]any{"configured_model_id": stack.modelID}, "", http.StatusCreated)
 	if err != nil {
 		return fmt.Errorf("grant %s model to project: %w", spec.label, err)
 	}
@@ -488,10 +474,8 @@ func (f *fixture) bootstrapLiveModel(ctx context.Context, runID string) error {
 		return err
 	}
 
-	config, err := f.jsonStep(ctx, "create live agent config",
-		http.MethodPost, f.projectPath+"/agent-configs",
-		map[string]any{"source_format": "yaml", "source": liveAgentConfigYAML()},
-		"", http.StatusCreated)
+	config, err := f.jsonStep(ctx, "create live agent config", http.MethodPost, f.projectPath+"/agent-configs",
+		map[string]any{"source_format": "yaml", "source": liveAgentConfigYAML()}, "", http.StatusCreated)
 	if err != nil {
 		return fmt.Errorf("create live agent config: %w", err)
 	}
@@ -499,10 +483,9 @@ func (f *fixture) bootstrapLiveModel(ctx context.Context, runID string) error {
 		return fmt.Errorf("create live agent config: %w", err)
 	}
 
-	profile, err := f.jsonStep(ctx, "create live agent profile",
-		http.MethodPost, f.projectPath+"/agent-profiles",
-		map[string]any{"name": "Blackbox Live Agent", "config": f.liveConfigID},
-		"bb-"+runID+"-live-profile", http.StatusCreated)
+	profile, err := f.jsonStep(ctx, "create live agent profile", http.MethodPost, f.projectPath+"/agent-profiles",
+		map[string]any{"name": "Blackbox Live Agent", "config": f.liveConfigID}, "bb-"+runID+"-live-profile",
+		http.StatusCreated)
 	if err != nil {
 		return fmt.Errorf("create live agent profile: %w", err)
 	}
@@ -556,8 +539,7 @@ func (f *fixture) sweepAgents() {
 		if cursor != "" {
 			path += "&cursor=" + url.QueryEscape(cursor)
 		}
-		listed, err := f.jsonStep(ctx, "find leftover agents",
-			http.MethodGet, path, nil, "", http.StatusOK)
+		listed, err := f.jsonStep(ctx, "find leftover agents", http.MethodGet, path, nil, "", http.StatusOK)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "blackbox suite: leftover-agent sweep failed: %v\n", err)
 			return
@@ -616,10 +598,9 @@ func (f *fixture) teardownModelStacks() bool {
 		if stack.secretID == "" {
 			continue
 		}
-		if _, err := f.jsonStep(ctx, "scrub "+stack.name+" secret value",
-			http.MethodPost, f.orgPath+"/secrets/"+stack.secretID+"/versions",
-			map[string]any{"payload": map[string]any{"value": "blackbox-scrubbed"}},
-			"", http.StatusOK); err != nil {
+		if _, err := f.jsonStep(ctx, "scrub "+stack.name+" secret value", http.MethodPost,
+			f.orgPath+"/secrets/"+stack.secretID+"/versions",
+			map[string]any{"payload": map[string]any{"value": "blackbox-scrubbed"}}, "", http.StatusOK); err != nil {
 			fmt.Fprintf(os.Stderr, "blackbox suite: teardown: scrub %s secret failed: %v\n", stack.name, err)
 			ok = false
 		}
@@ -737,9 +718,7 @@ func apiWith(t *testing.T, method, path string, body any, opts requestOptions) a
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	res, err := fx.client.do(ctx, method, path, body, opts)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
+	require.NoError(t, err, "request failed")
 	return res
 }
 
@@ -824,14 +803,10 @@ func getString(t *testing.T, obj map[string]any, dottedPath string) string {
 			t.Fatalf("field %q: %q is not an object", dottedPath, strings.Join(parts[:i], "."))
 		}
 		current, ok = asMap[part]
-		if !ok {
-			t.Fatalf("field %q is missing (at %q)", dottedPath, part)
-		}
+		require.True(t, ok, "field %q is missing (at %q)", dottedPath, part)
 	}
 	value, ok := current.(string)
-	if !ok {
-		t.Fatalf("field %q is %T, expected string", dottedPath, current)
-	}
+	require.True(t, ok, "field %q is %T, expected string", dottedPath, current)
 	return value
 }
 
@@ -877,8 +852,7 @@ func logAgentEventTimeline(t *testing.T, agentID string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := fx.client.do(ctx, http.MethodGet,
-		fx.projectPath+"/agents/"+agentID+"/events?limit=500", nil,
+	res, err := fx.client.do(ctx, http.MethodGet, fx.projectPath+"/agents/"+agentID+"/events?limit=500", nil,
 		requestOptions{useAuth: true, scope: t.Name() + "/timeline", note: "fetch event timeline"})
 	if err != nil || res.status != http.StatusOK {
 		t.Logf("timeline: could not fetch events for %s: err=%v status=%d", agentID, err, res.status)
@@ -975,12 +949,9 @@ func awaitAgentEvent(
 	afterSequence := int64(0)
 	for {
 		res, err := fx.client.do(ctx, http.MethodGet,
-			fmt.Sprintf("%s/agents/%s/events?after_sequence=%d&limit=500", fx.projectPath, agentID, afterSequence),
-			nil,
+			fmt.Sprintf("%s/agents/%s/events?after_sequence=%d&limit=500", fx.projectPath, agentID, afterSequence), nil,
 			requestOptions{useAuth: true, scope: t.Name(), note: "backfill events (" + what + ")"})
-		if err != nil {
-			t.Fatalf("backfill events: %v", err)
-		}
+		require.NoError(t, err, "backfill events")
 		if res.status != http.StatusOK {
 			t.Fatalf("backfill events: unexpected status\n%s", res.describe())
 		}
@@ -1017,9 +988,7 @@ func streamAgentEventUntilMatch(
 	t.Helper()
 	streamPath := fmt.Sprintf("%s/agents/%s/events/stream?after_sequence=%d", fx.projectPath, agentID, afterSequence)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fx.client.baseURL+streamPath, nil)
-	if err != nil {
-		t.Fatalf("build event stream request: %v", err)
-	}
+	require.NoError(t, err, "build event stream request")
 	req.Header.Set("Authorization", "Bearer "+fx.client.token)
 	req.Header.Set("Accept", "text/event-stream")
 	fx.log.printf(t.Name(), "GET %s -> streaming (%s)", streamPath, what)
@@ -1047,13 +1016,10 @@ func streamAgentEventUntilMatch(
 		case line == "":
 			if len(data) > 0 {
 				frame := strings.Join(data, "\n")
-				if eventName == "error" {
-					t.Fatalf("event stream error frame: %s (agent %s, waiting for %s)", frame, agentID, what)
-				}
+				require.NotEqual(t, "error", eventName, "event stream error frame: %s (agent %s, waiting for %s)", frame, agentID,
+					what)
 				var event agentEvent
-				if err := json.Unmarshal([]byte(frame), &event); err != nil {
-					t.Fatalf("decode event stream frame: %v\nframe: %s", err, frame)
-				}
+				require.NoError(t, json.Unmarshal([]byte(frame), &event), "decode event stream frame frame: %s", frame)
 				if match(event) {
 					return event
 				}
@@ -1071,9 +1037,7 @@ func streamAgentEventUntilMatch(
 		logAgentEventTimeline(t, agentID)
 		t.Fatalf("timed out after %s waiting for %s (agent %s)", timeout, what, agentID)
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("event stream read: %v (agent %s, waiting for %s)", err, agentID, what)
-	}
+	require.NoError(t, scanner.Err(), "event stream read (agent %s, waiting for %s)", agentID, what)
 	t.Fatalf("event stream ended before %s (agent %s)", what, agentID)
 	return agentEvent{}
 }
@@ -1081,11 +1045,8 @@ func streamAgentEventUntilMatch(
 // createInput posts a text input to an agent and returns the input id.
 func createInput(t *testing.T, note, agentID, text, idempotencyKey string) string {
 	t.Helper()
-	created := apiIdem(t, note,
-		http.MethodPost, fx.projectPath+"/agents/"+agentID+"/inputs",
-		map[string]any{
-			"content_blocks": []map[string]any{{"type": "text", "text": text}},
-		}, idempotencyKey).
+	created := apiIdem(t, note, http.MethodPost, fx.projectPath+"/agents/"+agentID+"/inputs",
+		map[string]any{"content_blocks": []map[string]any{{"type": "text", "text": text}}}, idempotencyKey).
 		requireStatus(t, http.StatusCreated).json(t)
 	return getString(t, created, "agent_input.id")
 }

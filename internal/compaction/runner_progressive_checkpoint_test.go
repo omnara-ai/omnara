@@ -7,6 +7,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRunnerCheckpointControlEventDoesNotMakeOpeningCompactable(t *testing.T) {
@@ -21,9 +22,8 @@ func TestRunnerCheckpointControlEventDoesNotMakeOpeningCompactable(t *testing.T)
 	input.OpeningEventSequence = 2
 
 	_, err := testRunner(store, &summaryModel{}).RunClaimed(context.Background(), input, store.addStartedClaim(input))
-	if err == nil || !strings.Contains(err.Error(), "retain unanswered opening events") {
-		t.Fatalf("checkpoint control opening protection error = %v", err)
-	}
+	require.Error(t, err, "checkpoint control opening protection error")
+	require.Contains(t, err.Error(), "retain unanswered opening events", "checkpoint control opening protection error")
 
 }
 
@@ -43,18 +43,12 @@ func TestRunnerUsesPriorCumulativeCheckpointAndNextClosedRange(t *testing.T) {
 	compactionInput := runInput(testPlan(3, 5, 5))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run cumulative compaction: %v", err)
-	}
-	if result.Checkpoint == nil ||
-		result.Checkpoint.SummarizedThroughEventSequence != 5 {
-		t.Fatalf("checkpoint lineage = %+v", result.Checkpoint)
-	}
+	require.NoError(t, err, "run cumulative compaction")
+	require.NotNil(t, result.Checkpoint, "checkpoint lineage")
+	require.Equal(t, int64(5), result.Checkpoint.SummarizedThroughEventSequence, "checkpoint lineage")
 	prompt := string(client.preparedBundles[0].Messages[0].Content)
-	if !strings.Contains(prompt, "Earlier cumulative state.") {
-		t.Fatalf("prompt omitted prior cumulative checkpoint: %s", prompt)
-	}
-	if strings.Contains(prompt, "context_checkpoint") || !strings.Contains(prompt, "New durable fact.") {
-		t.Fatalf("prompt rendered checkpoint control or omitted new content: %s", prompt)
-	}
+	require.Contains(t, prompt, "Earlier cumulative state.",
+		"prompt omitted prior cumulative checkpoint: %s", prompt)
+	require.NotContains(t, prompt, "context_checkpoint", "prompt rendered checkpoint control or omitted new content")
+	require.Contains(t, prompt, "New durable fact.", "prompt rendered checkpoint control or omitted new content")
 }

@@ -3,6 +3,7 @@ package model_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -29,7 +30,7 @@ func TestProviderBaselineSurvivesEmptySuccessfulOutput(t *testing.T) {
 				bundle.SystemPrompt = strings.Repeat("retained instructions ", 6_000)
 				bundle.Messages[1].Content = json.RawMessage(`[]`)
 				bundle.Messages[1].StopReason = stop
-				bundle.Messages[1].Usage = modelenvelope.Usage{InputTokens: 1_000}
+				bundle.Messages[1].Usage = modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000)}
 				setMeasuredInputFingerprint(t, tc.client, &bundle)
 				bundle.Messages = append(bundle.Messages, modelcontext.Message{
 					Role: modelprotocol.RoleUser, Sequence: 4,
@@ -66,8 +67,8 @@ func TestProviderBaselineSurvivesEmptySuccessfulOutput(t *testing.T) {
 	}
 }
 
-func TestProviderBaselineRequiresKnownRequestAccounting(t *testing.T) {
-	client := unknownAccountingClient{}
+func TestProviderBaselineFallsBackOnProjectionError(t *testing.T) {
+	client := failedProjectionClient{}
 	bundle := measuredInputBundle(t, client)
 	bundle.Messages = append(bundle.Messages, modelcontext.Message{
 		Role: modelprotocol.RoleUser, Sequence: 4,
@@ -78,26 +79,26 @@ func TestProviderBaselineRequiresKnownRequestAccounting(t *testing.T) {
 		Context: bundle, Policy: model.RequestPolicyFromCapabilities(client.Capabilities()),
 	})
 	require.NoError(t, err)
-	require.False(t, prepared.UsesProviderInputUsage, "unknown accounting is different from a known empty output")
+	require.False(t, prepared.UsesProviderInputUsage, "a failed projection must preserve the local estimate")
 	require.Equal(t, 50_000, prepared.InputTokenEstimate)
 }
 
-type unknownAccountingClient struct{}
+type failedProjectionClient struct{}
 
-func (unknownAccountingClient) RequestedProviderModelSlug() string { return "unknown-accounting" }
-func (unknownAccountingClient) APIFormat() modelprotocol.APIFormat {
+func (failedProjectionClient) RequestedProviderModelSlug() string { return "unknown-accounting" }
+func (failedProjectionClient) APIFormat() modelprotocol.APIFormat {
 	return modelprotocol.APIFormatOpenAIResponses
 }
-func (unknownAccountingClient) ModelAPIVariant() modelprotocol.APIVariant {
+func (failedProjectionClient) ModelAPIVariant() modelprotocol.APIVariant {
 	return modelprotocol.APIVariantDefault
 }
-func (unknownAccountingClient) Capabilities() model.Capabilities {
+func (failedProjectionClient) Capabilities() model.Capabilities {
 	return model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000}
 }
-func (unknownAccountingClient) Respond(context.Context, model.Request) (model.Response, error) {
+func (failedProjectionClient) Respond(context.Context, model.Request) (model.Response, error) {
 	return model.Response{}, nil
 }
-func (unknownAccountingClient) Prepare(_ context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+func (failedProjectionClient) Prepare(_ context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
 	body, err := json.Marshal(map[string]any{"contents": input.Context.Messages})
 	return model.PreparedRequest{Body: body, InputTokenEstimate: 50_000}, err
 }
@@ -112,7 +113,10 @@ func TestProviderBaselineWithOnlyReasoningOutputIgnoresByteAlignment(t *testing.
 					bundle := measuredInputBundle(t, tc.client)
 					bundle.Messages[0].Content = json.RawMessage(`[{"type":"text","text":"question` + strings.Repeat("x", padding) + `"}]`)
 					bundle.Messages[1].StopReason = modelenvelope.StopReasonEndTurn
-					bundle.Messages[1].Usage = modelenvelope.Usage{InputTokens: 1_000, OutputTokens: 500}
+					bundle.Messages[1].Usage = modelenvelope.Usage{
+						InputTokens:  modelenvelope.Reported(1_000),
+						OutputTokens: modelenvelope.Reported(500),
+					}
 					setMeasuredInputFingerprint(t, tc.client, &bundle)
 					setReasoningReplay(&bundle.Messages[1], tc.client, providerID,
 						strings.Repeat("opaque", 2_000)+strings.Repeat("x", padding))
@@ -149,7 +153,8 @@ func TestProviderBaselineDoesNotRechargeLoadedAnthropicToolSchema(t *testing.T) 
 		bundle.Messages[1].Content = json.RawMessage(`[{"type":"tool_call","tool_call_id":"first-search-call"}]`)
 		bundle.ToolResults = []modelcontext.ToolResultRef{{
 			ToolCallID: "first-search-call", ModelCallContextID: "first-search-context", ProviderCallID: "first-search",
-			SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
+			SourceEventSequence: 3, ResultEventSequence: 4,
+			Type: toolcatalog.ToolTypeBuiltIn, Name: "tool_search", Outcome: "succeeded",
 			Input: json.RawMessage(`{"pattern":"weather"}`), ContentParts: parts,
 		}}
 		setMeasuredInputFingerprint(t, client, &bundle)
@@ -162,13 +167,17 @@ func TestProviderBaselineDoesNotRechargeLoadedAnthropicToolSchema(t *testing.T) 
 			Role: modelprotocol.RoleAssistant, Sequence: 6, InputEventSequence: 4, ModelCallContextID: "second-search-context",
 			AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 			InputFingerprint: measured.InputFingerprint, StopReason: modelenvelope.StopReasonToolUse,
-			Content:              json.RawMessage(`[{"type":"tool_call","tool_call_id":"second-search-call"}]`),
-			Usage:                modelenvelope.Usage{InputTokens: 2_000, OutputTokens: 10},
+			Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"second-search-call"}]`),
+			Usage: modelenvelope.Usage{
+				InputTokens:  modelenvelope.Reported(2_000),
+				OutputTokens: modelenvelope.Reported(10),
+			},
 			ProviderReplaySource: model.ProviderReplayIdentityForClient("", client),
 		})
 		bundle.ToolResults = append(bundle.ToolResults, modelcontext.ToolResultRef{
 			ToolCallID: "second-search-call", ModelCallContextID: "second-search-context", ProviderCallID: "second-search",
-			SourceEventSequence: 6, ResultEventSequence: 7, Name: "tool_search", Outcome: "succeeded",
+			SourceEventSequence: 6, ResultEventSequence: 7,
+			Type: toolcatalog.ToolTypeBuiltIn, Name: "tool_search", Outcome: "succeeded",
 			Input: json.RawMessage(`{"pattern":"weather"}`), ContentParts: parts,
 		})
 		bundle.InputEventSequence = 7
@@ -204,7 +213,11 @@ func TestProviderBaselineUsesOutputUsageForResponsesToolSearchCall(t *testing.T)
 		source.ModelCallContextID = "search-context"
 		source.StopReason = modelenvelope.StopReasonToolUse
 		source.Content = json.RawMessage(`[{"type":"reasoning","text":"thinking"},{"type":"tool_call","tool_call_id":"search-call"}]`)
-		source.Usage = modelenvelope.Usage{InputTokens: 1_000, OutputTokens: 500, ReasoningTokens: 400}
+		source.Usage = modelenvelope.Usage{
+			InputTokens:     modelenvelope.Reported(1_000),
+			OutputTokens:    modelenvelope.Reported(500),
+			ReasoningTokens: modelenvelope.Reported(400),
+		}
 		source.ProviderReplaySource = model.ProviderReplayIdentityForClient(providerID, client)
 		arguments, err := json.Marshal(map[string]string{"pattern": pattern})
 		require.NoError(t, err)
@@ -222,7 +235,8 @@ func TestProviderBaselineUsesOutputUsageForResponsesToolSearchCall(t *testing.T)
 		require.NoError(t, err)
 		bundle.ToolResults = []modelcontext.ToolResultRef{{
 			ToolCallID: "search-call", ModelCallContextID: "search-context", ProviderCallID: "search",
-			SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
+			SourceEventSequence: 3, ResultEventSequence: 4,
+			Type: toolcatalog.ToolTypeBuiltIn, Name: "tool_search", Outcome: "succeeded",
 			Input: arguments, ContentParts: parts,
 		}}
 		setMeasuredInputFingerprint(t, client, &bundle)
@@ -255,4 +269,8 @@ func TestProviderBaselineUsesOutputUsageForResponsesToolSearchCall(t *testing.T)
 	require.JSONEq(t, string(smallResult), string(largeResult),
 		"only source call arguments grow; the tool result is unchanged")
 	require.InDelta(t, small, large, 2, "source call arguments are already covered by its output usage")
+}
+
+func (failedProjectionClient) Project(context.Context, model.PrepareInput) (model.PreparedRequest, error) {
+	return model.PreparedRequest{}, errors.New("cannot project historical input")
 }

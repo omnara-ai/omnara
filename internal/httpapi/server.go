@@ -24,10 +24,10 @@ import (
 	"github.com/omnara-ai/omnara/internal/mcpregistry"
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/notifications"
-	"github.com/omnara-ai/omnara/internal/outboundhttp"
 	"github.com/omnara-ai/omnara/internal/redistore"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/sigv4"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -61,19 +61,30 @@ type Server struct {
 	agentStreamDeltaSubscriber          notifications.AgentStreamDeltaSubscriber
 	agentEventStreamReconciler          *agentEventStreamReconciler
 	daemonHub                           *daemonSocketHub
+	programToolExecutor                 ProgramToolExecutor
+	programToolRuns                     programToolRuns
+	programToolMetricSet                *metrics.Set
+	programToolMetrics                  *metrics.ProgramToolCallRecorder
+	programToolDriver                   *programToolDriver
+	programToolRecoveryInterval         time.Duration
+	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
+	agentStreamRecorder                 *metrics.AgentStreamRecorder
 	agentConfigOptions                  agentconfig.CompileOptions
 	allowInsecureModelProviderEndpoints bool
+	dockerPoolsEnabled                  bool
+	endpointAllowlist                   *ssrf.Allowlist
 	modelDiscoverer                     modelprovider.DiscoverFunc
+	modelLimitsCatalog                  *modelprovider.LimitsCatalog
 	allowInsecureLocalHostBypass        bool
 	defaultPools                        []executionstore.DefaultMachinePoolTemplate
 	defaultModelProvider                *modelstore.DefaultModelProviderTemplate
 	hostedCredentialProvisioner         modelprovider.HostedCredentialProvisioner
 	daemonNotifications                 *daemonNotificationConfig
 	replyPublisher                      replyChannelPublisher
-	mcpOAuthHTTPClient                  *http.Client
+	mcpAuth                             mcp.AuthOptions
 	mcpClient                           mcp.Client
 	sigV4CredentialCache                *sigv4.CredentialCache
 	integrationHTTPClient               *http.Client
@@ -85,6 +96,7 @@ type Server struct {
 	openAPIRequestValidator             middleware
 	openAPIAuthorizer                   operationAuthorizer
 	apiMCP                              *mcpsdk.Server
+	apiMCPVersion                       string
 	apiDispatch                         atomic.Pointer[http.Handler]
 	webAssets                           fs.FS
 	closeOnce                           sync.Once
@@ -251,6 +263,10 @@ func WithMCPRegistry(registry *mcpregistry.Registry) Option {
 	}
 }
 
+func WithAgentStreamRecorder(recorder *metrics.AgentStreamRecorder) Option {
+	return func(s *Server) { s.agentStreamRecorder = recorder }
+}
+
 func WithHTTPRecorder(recorder *metrics.HTTPRecorder) Option {
 	return func(s *Server) {
 		s.recorder = recorder
@@ -350,6 +366,24 @@ func WithAllowInsecureModelProviderEndpoints() Option {
 	}
 }
 
+func WithDockerPoolsEnabled() Option {
+	return func(s *Server) {
+		s.dockerPoolsEnabled = true
+	}
+}
+
+func WithEndpointAllowlist(endpointAllowlist *ssrf.Allowlist) Option {
+	return func(s *Server) {
+		s.endpointAllowlist = endpointAllowlist
+	}
+}
+
+func WithModelLimitsCatalog(catalog *modelprovider.LimitsCatalog) Option {
+	return func(s *Server) {
+		s.modelLimitsCatalog = catalog
+	}
+}
+
 func WithModelDiscoverer(discoverer modelprovider.DiscoverFunc) Option {
 	return func(s *Server) {
 		s.modelDiscoverer = discoverer
@@ -379,8 +413,8 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
 		daemonSocketFallbackDrainJitter:   defaultDaemonSocketFallbackDrainJitter,
 		agentEventReconciliationInterval:  defaultAgentEventReconciliationInterval,
-		modelDiscoverer:                   modelprovider.DiscoverModels,
 		timer:                             clock.New(),
+		programToolShutdownGrace:          programToolShutdownGrace,
 	}
 	var authStore httpauth.Store
 	var compromiseRevoker httpauth.CompromiseRevoker
@@ -389,11 +423,6 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		authStore = store.Identity()
 		compromiseRevoker = store.AccountSecurity()
 	}
-	openAPIRequestValidator, err := newOpenAPIRequestValidator()
-	if err != nil {
-		return nil, fmt.Errorf("create openapi request validator: %w", err)
-	}
-	server.openAPIRequestValidator = openAPIRequestValidator
 	openAPIAuthorizer, err := newOpenAPIAuthorizer()
 	if err != nil {
 		return nil, fmt.Errorf("create openapi operation authorizer: %w", err)
@@ -405,6 +434,26 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	}
 	for _, opt := range opts {
 		opt(server)
+	}
+	if server.programToolRuns.slots == nil {
+		WithProgramToolCapacity(defaultProgramToolCapacity)(server)
+	}
+	if server.programToolRuns.pending == nil {
+		WithProgramToolPendingLimit(defaultProgramToolPendingLimit)(server)
+	}
+	if server.programToolMetricSet != nil {
+		runs := &server.programToolRuns
+		server.programToolMetrics = metrics.NewProgramToolCallRecorder(server.programToolMetricSet,
+			metrics.ProgramToolCallGauges{
+				Capacity: cap(runs.slots), Running: func() int { return len(runs.slots) },
+				PendingLimit: cap(runs.pending), Pending: func() int { return len(runs.pending) },
+			})
+	}
+	server.agentConfigOptions.EndpointAllowlist = server.endpointAllowlist
+	if server.modelDiscoverer == nil {
+		server.modelDiscoverer = modelprovider.NewDiscoverer(
+			server.modelLimitsCatalog, server.allowInsecureModelProviderEndpoints, server.endpointAllowlist,
+		)
 	}
 	gitHTTPClient := server.githubClientConfig.HTTPClient
 	if gitHTTPClient == nil {
@@ -423,6 +472,10 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	publicAPIOrigin, err := parseConfiguredOrigin(server.publicAPIURL)
 	if err != nil {
 		return nil, err
+	}
+	server.openAPIRequestValidator, err = newOpenAPIRequestValidator(publicAPIOrigin.url)
+	if err != nil {
+		return nil, fmt.Errorf("create openapi request validator: %w", err)
 	}
 	if publicOrigin.host != "" {
 		server.publicOrigins = append(server.publicOrigins, publicOrigin)
@@ -490,10 +543,11 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 			return nil, fmt.Errorf("create daemon socket hub: %w", err)
 		}
 	}
-	server.mcpOAuthHTTPClient = outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
-		AllowLoopback: server.agentConfigOptions.AllowInsecureLocalMCPHTTP,
-	})
-	server.mcpClient = mcp.New(mcp.Options{HTTPClient: server.mcpOAuthHTTPClient})
+	if server.daemonHub != nil && server.programToolExecutor != nil {
+		server.startProgramToolDriver()
+	}
+	server.mcpAuth = mcp.NewAuthOptions(server.agentConfigOptions.AllowInsecureLocalMCPHTTP, server.endpointAllowlist)
+	server.mcpClient = mcp.New(mcp.Options{HTTPClient: server.mcpAuth.EndpointHTTPClient})
 	server.sigV4CredentialCache, err = sigv4.NewCredentialCache()
 	if err != nil {
 		return nil, err
@@ -507,11 +561,13 @@ func (s *Server) Handler() http.Handler {
 	apiDispatch := chain(mux, s.apiDispatchMiddlewares(mux)...)
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
+		maxBody(requestBodyLimit, uploadBudget),
 		requestEvents(s.log, s.recorder, mux),
-		maxBody(requestBodyLimit),
+		rejectCanceledRequests,
 		s.publicHostGuard,
 		s.auth,
 		s.limitAPIRequests,
+		dropRepeatedTraceParent,
 		s.openAPIRequestValidator,
 	)
 }
@@ -524,8 +580,16 @@ func (s *Server) Close() {
 		if s.agentEventStreamReconciler != nil {
 			s.agentEventStreamReconciler.close()
 		}
+		s.programToolDriver.close()
 		if s.daemonHub != nil {
+			// Stop taking tool calls, give running ones a short window to finish while their
+			// daemons stay connected to receive results, then cancel what is left.
+			s.programToolRuns.close()
+			if !s.programToolRuns.drain(s.timer, s.programToolShutdownGrace) {
+				s.log.Warn("canceling program tool calls still running at shutdown")
+			}
 			s.daemonHub.Close()
+			s.programToolRuns.stop()
 		}
 	})
 }

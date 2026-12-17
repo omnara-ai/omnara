@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,11 +14,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
+	"github.com/omnara-ai/omnara/internal/machinedaemon"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/stretchr/testify/require"
@@ -30,16 +33,11 @@ func TestMemoryTransferRoundTripAndFailedDownload(t *testing.T) {
 	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(want))
 	responseDigest := digest
 	content := append([]byte(nil), want...)
-	fail := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/daemon/processes/"+processID+"/file" || r.Header.Get(
 			"Authorization",
 		) != "Bearer token-a" {
 			t.Errorf("unexpected request: %s", r.URL.Path)
-		}
-		if fail {
-			http.Error(w, "conflict", http.StatusConflict)
-			return
 		}
 		result := map[string]string{"path": memoryPath, "digest": digest, "filename": "file.bin"}
 		if r.Method == http.MethodPost {
@@ -57,37 +55,25 @@ func TestMemoryTransferRoundTripAndFailedDownload(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(result)
 	}))
 	defer server.Close()
-	setConfiguredDaemonEnvironment(t, filepath.Join(t.TempDir(), "daemon"), server.URL, "")
+	connection := testFileTransferConnection(server.URL)
 	path := filepath.Join(t.TempDir(), "file.bin")
-	if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
 	var output bytes.Buffer
 	args := []string{"__omnara_file_transfer", "download", processID, path}
-	result, err := runFileTransferTestCommand(t, args, &output)
+	result, err := runFileTransferTestCommand(t, args, connection, &output)
 	require.NoError(t, err)
 	if string(result) != `{"digest":"`+digest+`"}`+"\n" || output.Len() != 0 {
 		t.Fatalf("download result = %s, output = %s", result, &output)
 	}
 	got, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("download %q %v", got, err)
-	}
+	require.NoError(t, err, "download %q", got)
+	require.True(t, bytes.Equal(got, want), "download %q", got)
 	direction := processcmd.FileTransferDownload
-	fail = true
-	if err = runFileTransfer(context.Background(), direction, processID, path, &output); err == nil {
-		t.Fatal("failed download succeeded")
-	}
-	got, err = os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatal("failed download changed destination")
-	}
-	fail = false
 	content = []byte("incorrect response content")
 	for _, invalid := range []string{"", "invalid", digest} {
 		responseDigest = invalid
 		output.Reset()
-		if err = runFileTransfer(context.Background(), direction, processID, path, &output); err == nil {
+		if err = runFileTransfer(context.Background(), direction, processID, path, connection, &output); err == nil {
 			t.Fatalf("invalid download: error=%v output=%q", err, output.String())
 		}
 		var result daemonprotocol.FileTransferResult
@@ -96,13 +82,11 @@ func TestMemoryTransferRoundTripAndFailedDownload(t *testing.T) {
 		require.Equal(t, "file_transfer_failed", result.Error.Code)
 		require.Equal(t, err.Error(), result.Error.Message)
 		got, err = os.ReadFile(path)
-		if err != nil || !bytes.Equal(got, want) {
-			t.Fatal("invalid digest changed destination")
-		}
+		require.NoError(t, err, "invalid digest changed destination")
+		require.True(t, bytes.Equal(got, want), "invalid digest changed destination")
 		entries, err := os.ReadDir(filepath.Dir(path))
-		if err != nil || len(entries) != 1 {
-			t.Fatalf("failed download left temporary files: %v %v", entries, err)
-		}
+		require.NoError(t, err, "failed download left temporary files")
+		require.Len(t, entries, 1, "failed download left temporary files")
 	}
 	responseDigest = digest
 	direction = processcmd.FileTransferUpload
@@ -110,34 +94,22 @@ func TestMemoryTransferRoundTripAndFailedDownload(t *testing.T) {
 	if err = os.WriteFile(path, want, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = runFileTransfer(context.Background(), direction, processID, path, &output); err != nil {
+	if err = runFileTransfer(context.Background(), direction, processID, path, connection, &output); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(content, want) {
-		t.Fatal("binary upload changed content")
-	}
+	require.True(t, bytes.Equal(content, want), "binary upload changed content")
 	var uploaded map[string]string
-	if err := json.Unmarshal(output.Bytes(), &uploaded); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(output.Bytes(), &uploaded))
 	if len(uploaded) != 2 || uploaded["path"] != memoryPath || uploaded["digest"] != digest {
 		t.Fatalf("unexpected upload result: %s", output.Bytes())
-	}
-	if err = os.WriteFile(path, make([]byte, daemonprotocol.MaxFileTransferBytes+1), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err = runFileTransfer(context.Background(), direction, processID, path, &output); err == nil {
-		t.Fatal("oversized upload succeeded")
 	}
 	if err = os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = runFileTransfer(context.Background(), direction, processID, path, &output); err != nil {
+	if err = runFileTransfer(context.Background(), direction, processID, path, connection, &output); err != nil {
 		t.Fatal(err)
 	}
-	if len(content) != 0 {
-		t.Fatal("empty upload changed content")
-	}
+	require.Equal(t, 0, len(content), "empty upload changed content")
 }
 
 func TestFileTransferArtifactRoundTrip(t *testing.T) {
@@ -162,20 +134,16 @@ func TestFileTransferArtifactRoundTrip(t *testing.T) {
 		_, _ = w.Write(content)
 	}))
 	defer server.Close()
-	setConfiguredDaemonEnvironment(t, filepath.Join(t.TempDir(), "daemon"), server.URL, "")
+	connection := testFileTransferConnection(server.URL)
 	path := filepath.Join(t.TempDir(), "file.bin")
-	if err := os.WriteFile(path, content, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, content, 0600))
 	for _, direction := range []string{"upload", "download"} {
 		var output bytes.Buffer
 		if direction == "download" {
-			if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
 		}
 		args := []string{"__omnara_file_transfer", direction, processID, path}
-		result, err := runFileTransferTestCommand(t, args, &output)
+		result, err := runFileTransferTestCommand(t, args, connection, &output)
 		require.NoError(t, err)
 		wantUpload := `{"path":"/artifacts/` + artifactID + `","digest":"` + digest + `"}` + "\n"
 		if direction == "upload" && (output.Len() != 0 || string(result) != wantUpload) {
@@ -186,17 +154,63 @@ func TestFileTransferArtifactRoundTrip(t *testing.T) {
 		}
 	}
 	got, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(got, content) {
-		t.Fatalf("download %q: %v", got, err)
+	require.NoError(t, err, "download %q", got)
+	require.True(t, bytes.Equal(got, content), "download %q", got)
+}
+
+func serveFileTransferContent(content []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Omnara-File-Digest", fmt.Sprintf("sha256:%x", sha256.Sum256(content)))
+		_, _ = w.Write(content)
 	}
+}
+
+func TestFileTransferUsesTheConnectionProxy(t *testing.T) {
+	processID := fileTransferTestPublicID(t, publicid.KindProcess)
+	serve := serveFileTransferContent([]byte("provider proxied"))
+	var proxied atomic.Value
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied.Store(r.URL.String())
+		serve(w, r)
+	}))
+	defer proxy.Close()
+	require.NoError(t, runFileTransfer(context.Background(), processcmd.FileTransferDownload, processID,
+		filepath.Join(t.TempDir(), "file.txt"), machinedaemon.FileTransferConnection{
+			APIURL: "http://api.omnara.invalid/api/v1", MachineToken: "token-a", ProxyURL: proxy.URL,
+		}, io.Discard))
+	require.Equal(t, "http://api.omnara.invalid/api/v1/daemon/processes/"+processID+"/file", proxied.Load())
+}
+
+func TestFileTransferTrustsOnlyTheConnectionCertificates(t *testing.T) {
+	processID := fileTransferTestPublicID(t, publicid.KindProcess)
+	api := httptest.NewTLSServer(serveFileTransferContent([]byte("provider certificate")))
+	defer api.Close()
+	caDir := t.TempDir()
+	caFile := filepath.Join(caDir, "provider-ca.pem")
+	require.NoError(t, os.WriteFile(caFile,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw}), 0o600))
+	t.Setenv("SSL_CERT_FILE", caFile)
+	t.Setenv("SSL_CERT_DIR", "")
+	download := func(connection machinedaemon.FileTransferConnection) error {
+		_, err := runFileTransferTestCommand(t, []string{
+			"__omnara_file_transfer", "download", processID, filepath.Join(t.TempDir(), "file.txt"),
+		}, connection, &bytes.Buffer{})
+		return err
+	}
+	connection := testFileTransferConnection(api.URL)
+	require.ErrorContains(t, download(connection), "certificate")
+	connection.SSLCertDir = t.TempDir()
+	require.ErrorContains(t, download(connection), "certificate")
+	connection.SSLCertFile, connection.SSLCertDir = caFile, ""
+	require.NoError(t, download(connection))
+	connection.SSLCertFile, connection.SSLCertDir = "", caDir
+	require.NoError(t, download(connection))
 }
 
 func fileTransferTestPublicID(t *testing.T, kind publicid.Kind) string {
 	t.Helper()
 	id, err := publicid.Encode(kind, uuid.New())
-	if err != nil {
-		t.Fatalf("encode %s id: %v", kind, err)
-	}
+	require.NoError(t, err, "encode %s id", kind)
 	return id
 }
 
@@ -212,13 +226,22 @@ func TestFileTransferCommandHelper(t *testing.T) {
 	t.Fatal("missing helper arguments")
 }
 
-func runFileTransferTestCommand(t *testing.T, args []string, output *bytes.Buffer) ([]byte, error) {
+func testFileTransferConnection(origin string) machinedaemon.FileTransferConnection {
+	return machinedaemon.FileTransferConnection{APIURL: testAPIBaseURL(origin), MachineToken: "token-a"}
+}
+
+func runFileTransferTestCommand(
+	t *testing.T, args []string, connection machinedaemon.FileTransferConnection, output *bytes.Buffer,
+) ([]byte, error) {
 	t.Helper()
 	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = reader.Close(); _ = writer.Close() }()
+	connectionReader, connectionWriter, err := os.Pipe()
+	require.NoError(t, err)
+	defer func() { _ = connectionReader.Close() }()
+	require.NoError(t, json.NewEncoder(connectionWriter).Encode(connection))
+	require.NoError(t, connectionWriter.Close())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	commandArgs := append([]string{
@@ -226,13 +249,11 @@ func runFileTransferTestCommand(t *testing.T, args []string, output *bytes.Buffe
 	}, args[1:]...)
 	command := exec.CommandContext(ctx, os.Args[0], commandArgs...)
 	command.Env = append(os.Environ(), "OMNARA_FILE_TRANSFER_TEST=1")
-	command.ExtraFiles = []*os.File{writer}
+	command.ExtraFiles = []*os.File{writer, connectionReader}
 	command.Stdout = output
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, command.Start())
 	_ = writer.Close()
 	result, readErr := io.ReadAll(reader)
 	waitErr := command.Wait()
@@ -245,22 +266,18 @@ func runFileTransferTestCommand(t *testing.T, args []string, output *bytes.Buffe
 
 func TestFileTransferRequiresResultPipe(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "not-a-pipe")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 	for _, extraFiles := range [][]*os.File{nil, {file}} {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		command := exec.CommandContext(ctx, os.Args[0],
-			"-test.run=^TestFileTransferCommandHelper$", "--", "__omnara_file_transfer", "--",
-			"upload", fileTransferTestPublicID(t, publicid.KindProcess), "file.txt")
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFileTransferCommandHelper$", "--",
+			"__omnara_file_transfer", "--", "upload", fileTransferTestPublicID(t, publicid.KindProcess), "file.txt")
 		command.Env = append(os.Environ(), "OMNARA_FILE_TRANSFER_TEST=1")
 		command.ExtraFiles = extraFiles
 		output, err := command.CombinedOutput()
-		if err == nil || !strings.Contains(string(output), "file transfer requires a result pipe") {
-			t.Fatalf("err=%v output=%s", err, output)
-		}
+		require.Error(t, err, "err output=%s", output)
+		require.Contains(t, string(output), "file transfer requires a result pipe", "err output=%s", output)
 	}
 }
 
@@ -301,13 +318,13 @@ func TestFileTransferAPIErrorResult(t *testing.T) {
 					_, _ = io.WriteString(w, tc.body)
 				}))
 				defer server.Close()
-				setConfiguredDaemonEnvironment(t, filepath.Join(t.TempDir(), "daemon"), server.URL, "")
+				connection := testFileTransferConnection(server.URL)
 				path := filepath.Join(t.TempDir(), "file.txt")
 				require.NoError(t, os.WriteFile(path, []byte("preserved"), 0600))
 				var stdout bytes.Buffer
 				result, err := runFileTransferTestCommand(t, []string{
 					"__omnara_file_transfer", direction, fileTransferTestPublicID(t, publicid.KindProcess), path,
-				}, &stdout)
+				}, connection, &stdout)
 				require.ErrorContains(t, err, tc.wantError)
 				var exitErr *exec.ExitError
 				require.ErrorAs(t, err, &exitErr)

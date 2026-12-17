@@ -3,10 +3,11 @@ package createos
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func newTestRESTClient(t *testing.T, handler http.HandlerFunc) *restClient {
@@ -31,9 +32,7 @@ func TestCreateOSRESTClientSendsTheAPIKeyAndUnwrapsTheEnvelope(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"data":[{"id":"s-1vcpu-1gb","vcpu":1,"mem_mib":1024}]}}`))
 	})
 	shapes, err := client.ListShapes(context.Background())
-	if err != nil {
-		t.Fatalf("list shapes: %v", err)
-	}
+	require.NoError(t, err, "list shapes")
 	if len(shapes) != 1 || shapes[0].ID != "s-1vcpu-1gb" || shapes[0].VCPU != 1 || shapes[0].MemMiB != 1024 {
 		t.Fatalf("shapes = %+v, want the catalog entry", shapes)
 	}
@@ -60,12 +59,8 @@ func TestCreateOSRESTClientCreatesSandboxesWithTheRequestedShape(t *testing.T) {
 		Name:   "omnara-abc",
 		Envs:   map[string]string{"OMNARA_API_URL": "https://api.omnara.test/v1"},
 	})
-	if err != nil {
-		t.Fatalf("create sandbox: %v", err)
-	}
-	if created.ID != "sb-123" {
-		t.Fatalf("created sandbox = %+v, want sb-123", created)
-	}
+	require.NoError(t, err, "create sandbox")
+	require.Equal(t, "sb-123", created.ID, "created sandbox = %+v, want sb-123", created)
 	if _, ok := received["region"]; ok {
 		t.Fatalf("create request = %s, want region omitted", received["region"])
 	}
@@ -74,15 +69,10 @@ func TestCreateOSRESTClientCreatesSandboxesWithTheRequestedShape(t *testing.T) {
 	}
 	var shape string
 	var envs map[string]string
-	if err := json.Unmarshal(received["shape"], &shape); err != nil {
-		t.Fatalf("decode shape: %v", err)
-	}
-	if err := json.Unmarshal(received["envs"], &envs); err != nil {
-		t.Fatalf("decode envs: %v", err)
-	}
-	if shape != "s-1vcpu-1gb" || envs["OMNARA_API_URL"] == "" {
-		t.Fatalf("create request = %+v, want the shape and env carried through", received)
-	}
+	require.NoError(t, json.Unmarshal(received["shape"], &shape), "decode shape")
+	require.NoError(t, json.Unmarshal(received["envs"], &envs), "decode envs")
+	require.Equal(t, "s-1vcpu-1gb", shape, "create request = %+v, want the shape and env carried through", received)
+	require.NotEmpty(t, envs["OMNARA_API_URL"], "create request = %+v, want the shape and env carried through", received)
 }
 
 func TestCreateOSRESTClientPagesThroughSandboxes(t *testing.T) {
@@ -96,12 +86,9 @@ func TestCreateOSRESTClientPagesThroughSandboxes(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"data":[{"id":"sb-1"}],"pagination":{"total":1001}}}`))
 	})
 	items, total, err := client.ListSandboxes(context.Background(), sandboxStatusRunning, 500, 1000)
-	if err != nil {
-		t.Fatalf("list sandboxes: %v", err)
-	}
-	if len(items) != 1 || total != 1001 {
-		t.Fatalf("list sandboxes = %d items of %d total", len(items), total)
-	}
+	require.NoError(t, err, "list sandboxes")
+	require.Len(t, items, 1, "list sandboxes")
+	require.Equal(t, 1001, total, "list sandboxes")
 }
 
 func TestCreateOSRESTClientTreatsAMissingSandboxAsAbsent(t *testing.T) {
@@ -109,12 +96,9 @@ func TestCreateOSRESTClientTreatsAMissingSandboxAsAbsent(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	})
 	target, found, err := client.GetSandbox(context.Background(), "sb-gone")
-	if err != nil {
-		t.Fatalf("get sandbox: %v", err)
-	}
-	if found || target.ID != "" {
-		t.Fatalf("get sandbox = %+v found %v, want an absent sandbox", target, found)
-	}
+	require.NoError(t, err, "get sandbox")
+	require.False(t, found, "get sandbox = %+v", target)
+	require.Empty(t, target.ID, "get sandbox = %+v", target)
 }
 
 func TestCreateOSRESTClientDeletingAMissingSandboxSucceeds(t *testing.T) {
@@ -124,9 +108,7 @@ func TestCreateOSRESTClientDeletingAMissingSandboxSucceeds(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	})
-	if err := client.DeleteSandbox(context.Background(), "sb-gone"); err != nil {
-		t.Fatalf("delete sandbox: %v", err)
-	}
+	require.NoError(t, client.DeleteSandbox(context.Background(), "sb-gone"), "delete sandbox")
 }
 
 func TestCreateOSRESTClientResumesSandboxes(t *testing.T) {
@@ -137,9 +119,7 @@ func TestCreateOSRESTClientResumesSandboxes(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte(`{"status":"success","data":{"id":"sb-123","status":"resuming"}}`))
 	})
-	if err := client.ResumeSandbox(context.Background(), "sb-123"); err != nil {
-		t.Fatalf("resume sandbox: %v", err)
-	}
+	require.NoError(t, client.ResumeSandbox(context.Background(), "sb-123"), "resume sandbox")
 }
 
 func TestCreateOSRESTClientExecRequiresASuccessfulExit(t *testing.T) {
@@ -160,9 +140,8 @@ func TestCreateOSRESTClientExecRequiresASuccessfulExit(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		})
 		err := client.Exec(context.Background(), "sb-123", commandRequest{Command: "curl", Args: []string{"-q"}})
-		if (err != nil) != wantErr || received.Command != "curl" {
-			t.Fatalf("exec with %s error = %v request = %+v", body, err, received)
-		}
+		require.Equal(t, wantErr, err != nil, "exec with %s error = %v request = %+v", body, err, received)
+		require.Equal(t, "curl", received.Command, "exec with %s error = %v request = %+v", body, err, received)
 	}
 }
 
@@ -172,9 +151,8 @@ func TestCreateOSRESTClientReportsAPIFailures(t *testing.T) {
 	})
 	_, err := client.ListShapes(context.Background())
 	var apiErr apiError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("list shapes error = %v, want an API error carrying the status code", err)
-	}
+	require.ErrorAs(t, err, &apiErr, "list shapes error")
+	require.Equal(t, http.StatusInternalServerError, apiErr.StatusCode, "list shapes error")
 }
 
 func TestCreateOSRESTClientEscapesSandboxIDsInPaths(t *testing.T) {
@@ -183,12 +161,9 @@ func TestCreateOSRESTClientEscapesSandboxIDsInPaths(t *testing.T) {
 		path = r.URL.EscapedPath()
 		_, _ = w.Write([]byte(`{"status":"success","data":{"id":"sb-1"}}`))
 	})
-	if _, _, err := client.GetSandbox(context.Background(), "sb/../secret"); err != nil {
-		t.Fatalf("get sandbox: %v", err)
-	}
-	if path != "/v1/sandboxes/sb%2F..%2Fsecret" {
-		t.Fatalf("request path = %q, want the id escaped", path)
-	}
+	_, _, err := client.GetSandbox(context.Background(), "sb/../secret")
+	require.NoError(t, err, "get sandbox")
+	require.Equal(t, "/v1/sandboxes/sb%2F..%2Fsecret", path, "request path")
 }
 
 func TestCreateOSRESTClientListsProcesses(t *testing.T) {
@@ -203,9 +178,7 @@ func TestCreateOSRESTClientListsProcesses(t *testing.T) {
 		))
 	})
 	processes, err := client.ListProcesses(context.Background(), "sb-123")
-	if err != nil {
-		t.Fatalf("list processes: %v", err)
-	}
+	require.NoError(t, err, "list processes")
 	if len(processes) != 1 || processes[0].ID != "proc-1" || processes[0].State != "running" {
 		t.Fatalf("processes = %+v, want the running daemon", processes)
 	}
@@ -230,12 +203,8 @@ func TestCreateOSRESTClientStartsProcesses(t *testing.T) {
 		Command: "/bin/sh",
 		Args:    []string{"-c", "true"},
 	})
-	if err != nil {
-		t.Fatalf("create process: %v", err)
-	}
-	if created.ID != "proc-1" {
-		t.Fatalf("created process = %+v, want proc-1", created)
-	}
+	require.NoError(t, err, "create process")
+	require.Equal(t, "proc-1", created.ID, "created process = %+v, want proc-1", created)
 	if received.Command != "/bin/sh" || len(received.Args) != 2 {
 		t.Fatalf("create process request = %+v, want the command and args carried through", received)
 	}

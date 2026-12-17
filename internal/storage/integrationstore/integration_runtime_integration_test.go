@@ -85,10 +85,8 @@ func TestPersistentIntegrationsMergeTypesAndPageByIdentity(t *testing.T) {
 		}
 	}
 	for _, integrationKinds := range [][]string{nil, {}} {
-		rows, err := query.ListPersistentIntegrations(
-			f.ctx,
-			dbsqlc.ListPersistentIntegrationsParams{IntegrationKinds: integrationKinds, RowLimit: 3},
-		)
+		rows, err := query.ListPersistentIntegrations(f.ctx,
+			dbsqlc.ListPersistentIntegrationsParams{IntegrationKinds: integrationKinds, RowLimit: 3})
 		require.NoError(t, err)
 		require.Empty(t, rows, "an empty transport registration cannot discover integrations")
 	}
@@ -471,7 +469,8 @@ func TestIntegrationRuntimeReconfigureThenDeleteOldSecret(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found, "reconfiguration bypasses the old setup's backoff")
 				require.Empty(t, replacement.Checkpoint)
-				require.NoError(t, f.store.CommitIntegrationRuntime(f.ctx, replacement.Lease, json.RawMessage(`{"session_id":"new"}`), nil))
+				require.NoError(t,
+					f.store.CommitIntegrationRuntime(f.ctx, replacement.Lease, json.RawMessage(`{"session_id":"new"}`), nil))
 			}
 			_, err = secretStore.DeleteSecret(f.ctx, secretstore.DeleteSecretInput{
 				OrgID: f.org, SecretID: oldSecretID, Actor: identitystore.NewUserPrincipal(f.user),
@@ -499,7 +498,8 @@ func TestIntegrationRuntimeReconfigureThenDeleteOldSecret(t *testing.T) {
 			} else {
 				require.Empty(t, replacement.Checkpoint, "a deleted credential's session cannot resume")
 			}
-			require.NoError(t, f.store.CommitIntegrationRuntime(f.ctx, replacement.Lease, json.RawMessage(`{"sequence":1}`), nil))
+			require.NoError(t,
+				f.store.CommitIntegrationRuntime(f.ctx, replacement.Lease, json.RawMessage(`{"sequence":1}`), nil))
 		})
 	}
 }
@@ -561,21 +561,15 @@ func TestIntegrationRuntimeFailureUsesCurrentSetupAndCredential(t *testing.T) {
 			require.NotNil(t, failure)
 			require.Equal(t, "Discord Gateway closed: 4014", failure.Message)
 			require.WithinDuration(t, started.Add(time.Hour), failure.RetryAt, 5*time.Second)
-			wrongProject, err := f.store.GetIntegrationRuntimeFailure(
-				f.ctx,
-				uuid.New(),
-				integration.ID,
-				integration.SetupRevision,
-			)
+			wrongProject, err := f.store.GetIntegrationRuntimeFailure(f.ctx, uuid.New(), integration.ID,
+				integration.SetupRevision)
 			require.ErrorIs(t, err, storeerr.ErrNotFound)
 			require.Zero(t, wrongProject)
 			switch scenario {
 			case "retry_due", "reclaimed":
-				f.exec(
-					t,
+				f.exec(t,
 					`UPDATE integration_runtime SET next_attempt_at=now()-interval '1 second' WHERE integration_id=$1`,
-					integration.ID,
-				)
+					integration.ID)
 				if scenario == "reclaimed" {
 					_, found, err := f.store.ClaimIntegrationRuntime(f.ctx, revision, 30*time.Second)
 					require.NoError(t, err)
@@ -637,11 +631,8 @@ func TestIntegrationRuntimeFencesOwnershipAndCommitsReceiptWithCheckpoint(t *tes
 			require.False(t, found)
 			if scenario == "commit" {
 				owner := integrationdb.BeginTx(t, f.ctx, f.pool)
-				_, err := owner.Exec(
-					f.ctx,
-					`SELECT integration_id FROM integration_runtime WHERE integration_id=$1 FOR UPDATE`,
-					integration.ID,
-				)
+				_, err := owner.Exec(f.ctx,
+					`SELECT integration_id FROM integration_runtime WHERE integration_id=$1 FOR UPDATE`, integration.ID)
 				require.NoError(t, err)
 				probeCtx, cancel := context.WithTimeout(f.ctx, time.Second)
 				_, found, err := f.store.ClaimIntegrationRuntime(probeCtx, revision, 30*time.Second)
@@ -665,21 +656,16 @@ func TestIntegrationRuntimeFencesOwnershipAndCommitsReceiptWithCheckpoint(t *tes
       CREATE TRIGGER reject_runtime_checkpoint BEFORE UPDATE ON integration_runtime
       FOR EACH ROW EXECUTE FUNCTION reject_runtime_checkpoint()`)
 			case "expired":
-				f.exec(
-					t,
+				f.exec(t,
 					`UPDATE integration_runtime SET claim_expires_at=now()-interval '1 second' WHERE integration_id=$1`,
-					integration.ID,
-				)
+					integration.ID)
 			case "rotation":
-				_, _, err := secretStore.CreateSecretVersion(
-					f.ctx,
-					secretstore.CreateSecretVersionInput{
-						OrgID:    f.org,
-						SecretID: integration.CredentialSecretID,
-						Actor:    identitystore.NewUserPrincipal(f.user),
-						Material: secrets.GenericMaterial{Value: "rotated"},
-					},
-				)
+				_, _, err := secretStore.CreateSecretVersion(f.ctx, secretstore.CreateSecretVersionInput{
+					OrgID:    f.org,
+					SecretID: integration.CredentialSecretID,
+					Actor:    identitystore.NewUserPrincipal(f.user),
+					Material: secrets.GenericMaterial{Value: "rotated"},
+				})
 				require.NoError(t, err)
 			case "disable":
 				_, err := f.store.DisconnectIntegration(f.ctx, integrationstore.DisconnectIntegrationInput{
@@ -708,33 +694,20 @@ func TestIntegrationRuntimeFencesOwnershipAndCommitsReceiptWithCheckpoint(t *tes
 					return work.Complete(f.ctx)
 				})
 				require.Empty(t, f.read(t, accepted.ID).Payload)
-				require.NoError(
-					t,
-					f.store.CommitIntegrationRuntime(f.ctx, claim.Lease, json.RawMessage(`{"sequence":8}`), &receipt),
-				)
+				require.NoError(t,
+					f.store.CommitIntegrationRuntime(f.ctx, claim.Lease, json.RawMessage(`{"sequence":8}`), &receipt))
 				var count int
-				require.NoError(
-					t,
-					f.pool.QueryRow(
-						f.ctx,
-						`SELECT count(*) FROM integration_inbox WHERE integration_id=$1`,
-						integration.ID,
-					).
-						Scan(
-							&count,
-						),
-				)
+				require.NoError(t, f.pool.QueryRow(f.ctx,
+					`SELECT count(*) FROM integration_inbox WHERE integration_id=$1`, integration.ID).
+					Scan(&count))
 				require.Equal(t, 1, count)
 				require.NoError(t, f.store.ReleaseIntegrationRuntime(f.ctx, claim.Lease, 0, ""))
 				replacement, found, err := f.store.ClaimIntegrationRuntime(f.ctx, revision, 30*time.Second)
 				require.NoError(t, err)
 				require.True(t, found)
 				require.JSONEq(t, `{"sequence":8}`, string(replacement.Checkpoint))
-				require.ErrorIs(
-					t,
-					f.store.CommitIntegrationRuntime(f.ctx, claim.Lease, checkpoint, &receipt),
-					integrationstore.ErrIntegrationRuntimeLeaseLost,
-				)
+				require.ErrorIs(t, f.store.CommitIntegrationRuntime(f.ctx, claim.Lease, checkpoint, &receipt),
+					integrationstore.ErrIntegrationRuntimeLeaseLost)
 				return
 			}
 			require.Error(t, err)
@@ -766,22 +739,17 @@ func TestIntegrationRuntimeRechecksExpiryAfterWaiting(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	tx := integrationdb.BeginTx(t, f.ctx, f.pool)
-	_, err = tx.Exec(
-		f.ctx,
+	_, err = tx.Exec(f.ctx,
 		`UPDATE integration_runtime SET claim_expires_at=now()-interval '1 second' WHERE integration_id=$1`,
-		integration.ID,
-	)
+		integration.ID)
 	require.NoError(t, err)
 	done := integrationdb.RunAsyncError(
 		func() error { return f.store.RenewIntegrationRuntime(f.ctx, claim.Lease, 30*time.Second) },
 	)
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.pool, "LockIntegrationRuntime", 1)
 	require.NoError(t, tx.Commit(f.ctx))
-	require.ErrorIs(
-		t,
-		integrationdb.Await(t, done, "renew expired runtime"),
-		integrationstore.ErrIntegrationRuntimeLeaseLost,
-	)
+	require.ErrorIs(t, integrationdb.Await(t, done, "renew expired runtime"),
+		integrationstore.ErrIntegrationRuntimeLeaseLost)
 	wrong := claim.Lease
 	wrong.IntegrationID = uuid.New()
 	require.Error(t, f.store.CommitIntegrationRuntime(f.ctx, wrong, nil, nil))
@@ -799,10 +767,8 @@ func TestIntegrationRuntimeSettingsPreserveLeaseCheckpointAndBackoff(t *testing.
 	checkpoint := json.RawMessage(`{"session_id":"resume","sequence":9}`)
 	require.NoError(t, f.store.CommitIntegrationRuntime(f.ctx, claim.Lease, checkpoint, nil))
 	var profileID uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1`, f.project).Scan(&profileID),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1`, f.project).Scan(&profileID))
 	updated, err := f.store.UpdateIntegration(f.ctx, integration.ID, integrationstore.SaveIntegrationInput{
 		OrgID: f.org, ProjectID: f.project, Name: integration.Name, IntegrationKind: integration.IntegrationKind,
 		Settings: integrationtest.ChatSettings(profileID),

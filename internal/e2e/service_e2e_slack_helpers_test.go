@@ -64,24 +64,21 @@ func seedServiceSlackIntegration(
 		},
 	})
 	require.NoError(t, err)
-	integration, err = store.Integrations().ConfigureIntegration(
-		ctx,
-		integrationstore.ConfigureIntegrationInput{
-			OrgID:                    integration.OrgID,
-			ProjectID:                projectID,
-			IntegrationID:            integration.ID,
-			ExpectedSetupRevision:    integration.SetupRevision,
-			InstalledByUserID:        userID,
-			Provider:                 "slack",
-			ProviderTenantID:         "T123",
-			ProviderAccountRef:       "A123",
-			ProviderAgentDisplayName: "Scheduled bot",
-			CredentialSecretID:       credential.ID,
-			CredentialVersionID:      version.ID,
-			OAuthFlowID:              uuid.Must(uuid.NewV7()),
-			ProviderIdentity:         json.RawMessage(`{"bot_user_id":"U_BOT"}`),
-		},
-	)
+	integration, err = store.Integrations().ConfigureIntegration(ctx, integrationstore.ConfigureIntegrationInput{
+		OrgID:                    integration.OrgID,
+		ProjectID:                projectID,
+		IntegrationID:            integration.ID,
+		ExpectedSetupRevision:    integration.SetupRevision,
+		InstalledByUserID:        userID,
+		Provider:                 "slack",
+		ProviderTenantID:         "T123",
+		ProviderAccountRef:       "A123",
+		ProviderAgentDisplayName: "Scheduled bot",
+		CredentialSecretID:       credential.ID,
+		CredentialVersionID:      version.ID,
+		OAuthFlowID:              uuid.Must(uuid.NewV7()),
+		ProviderIdentity:         json.RawMessage(`{"bot_user_id":"U_BOT"}`),
+	})
 	require.NoError(t, err)
 	return integration
 }
@@ -97,14 +94,15 @@ func startServiceSlackWorkers(
 		ContextBuilder: modelcontext.Builder{
 			Store: modelcontext.NewStore(store.Execution(), store.Artifacts(), store.Integrations()),
 		},
-		ModelResolver:   modelprovider.Resolver{Models: store.Models(), Secrets: store.Secrets(), AllowLoopback: true},
+		ModelResolver: modelprovider.Resolver{
+			Models: store.Models(), Secrets: store.Secrets(), HTTPTransport: modelprovider.NewHTTPTransport(true, nil),
+		},
 		ToolExecutor:    tools.Executor{Store: store, IntegrationHTTPClient: client, Log: log},
 		StreamPublisher: bus, StreamLog: log,
 	}, worker.Options{Log: log, Capacity: 1, ControlSubscriber: bus})
 	router := integrationruntime.NewIntegrationRouter(store.Execution(), store.Integrations())
-	slackProvider := integrationruntime.NewSlackIntegrationInboxProvider(
-		slack.OAuthConfig{HTTPClient: client}, store.Secrets(), store.Integrations(), store.Execution(),
-	)
+	slackProvider := integrationruntime.NewSlackIntegrationInboxProvider(slack.OAuthConfig{HTTPClient: client},
+		store.Secrets(), store.Integrations(), store.Execution())
 	providers := map[integrationdefinition.Provider]integrationruntime.IntegrationInboxProvider{
 		integrationdefinition.ProviderSlack: slackProvider,
 	}

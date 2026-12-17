@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
@@ -61,9 +62,8 @@ func TestPreparedModelCallTranscriptIgnoresLaterEvents(t *testing.T) {
 			ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: f.Lock.ID,
 			ModelCallContextID: prepared.Claim.Context.ID,
 			ProviderResponse: modelenvelope.ResponseEnvelope{
-				RequestedProviderModelSlug: modelProviderSlugForContext(
-					t, ctx, f.Store, testProjectID, f.AgentID, prepared.Claim.Context.ID,
-				),
+				RequestedProviderModelSlug: modelProviderSlugForContext(t, ctx, f.Store, testProjectID, f.AgentID,
+					prepared.Claim.Context.ID),
 				APIFormat:  modelprotocol.APIFormatOpenAIResponses,
 				APIVariant: modelprotocol.APIVariantDefault,
 				Normalized: modelenvelope.ResponseNormalized{
@@ -138,11 +138,11 @@ BEGIN
     INSERT INTO model_outputs(id,agent_id,model_call_context_id,stop_reason,provider_replay,created_at)
     VALUES (turn.output1_id, turn.agent_id, turn.context1_id, 'tool_use',
       CASE WHEN turn.k % 2 = 0 THEN jsonb_build_object('turn', turn.k) END, now());
-    INSERT INTO tool_calls(id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
-    VALUES (turn.call_a_id, turn.agent_id, turn.output1_id, 'call_a_' || turn.k, 'read_file',
+    INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
+    VALUES (turn.call_a_id, turn.project_id, turn.agent_id, turn.output1_id, 'call_a_' || turn.k, 'read_file',
         jsonb_build_object('k', turn.k), 'built_in', 'awaiting_authorization', now()),
-      (turn.call_b_id, turn.agent_id, turn.output1_id, 'call_b_' || turn.k, 'list_files', '{}', 'built_in',
-        'awaiting_authorization', now());
+      (turn.call_b_id, turn.project_id, turn.agent_id, turn.output1_id, 'call_b_' || turn.k, 'list_files', '{}',
+        'built_in', 'awaiting_authorization', now());
     INSERT INTO content_blocks(agent_id,owner_kind,owner_model_output_id,ordinal,block_kind,text_content,tool_call_id,
       exclude_from_model_context,created_at)
     VALUES (turn.agent_id, 'model_output', turn.output1_id, 0, 'reasoning', 'thinking ' || turn.k, NULL, false, now()),
@@ -207,8 +207,7 @@ const multiTenantTranscriptStatistics = `
 ALTER TABLE model_outputs ALTER COLUMN agent_id SET (n_distinct = -0.02);
 ALTER TABLE model_call_contexts ALTER COLUMN agent_id SET (n_distinct = -0.1),
   ALTER COLUMN project_id SET (n_distinct = -0.02);
-ANALYZE agents, agent_events, agent_inputs, model_outputs, model_call_contexts, tool_calls, tool_call_results,
-  content_blocks`
+ANALYZE`
 
 type longTranscript struct {
 	store         *Store
@@ -303,6 +302,11 @@ func TestTranscriptReadsStayAgentBound(t *testing.T) {
 		})
 		require.NoError(t, err)
 		contextID := lt.id("context1", last)
+		_, err = reads.GetToolCallByProviderCall(ctx, dbsqlc.GetToolCallByProviderCallParams{
+			ProjectID: testProjectID, AgentID: lt.agentID, ModelCallContextID: contextID,
+			ProviderCallID: fmt.Sprintf("call_a_%d", last),
+		})
+		require.NoError(t, err)
 		_, err = reads.GetModelCallContext(ctx, dbsqlc.GetModelCallContextParams{
 			ProjectID: testProjectID, AgentID: lt.agentID, ID: contextID,
 		})
@@ -315,7 +319,7 @@ func TestTranscriptReadsStayAgentBound(t *testing.T) {
 			ProjectID: testProjectID, AgentID: lt.agentID, ModelCallContextID: contextID,
 		})
 		require.NoError(t, err)
-		_, err = reads.GetProviderReplaySuppressionCutoff(ctx, dbsqlc.GetProviderReplaySuppressionCutoffParams{
+		_, err = reads.ListProviderReplayRejectionCutoffs(ctx, dbsqlc.ListProviderReplayRejectionCutoffsParams{
 			ProjectID: testProjectID, AgentID: lt.agentID, ModelCallContextID: contextID,
 		})
 		require.NoError(t, err)
@@ -452,7 +456,7 @@ func expectedLongTranscriptToolCall(t *testing.T, lt longTranscript, turn int) e
 		CreatedAt: lt.createdAt, State: executionstore.ToolCallStateCompleted, CompletedAt: &lt.createdAt,
 		Outcome: executionstore.ToolResultOutcomeSucceeded, ToolCallResultID: id("result_a"),
 		ToolResultEventID: id("result_a_event"), SourceEventSequence: sourceSequence,
-		ToolResultEventSequence: sourceSequence + 1,
+		ToolResultEventSequence: sourceSequence + 1, Caller: "model",
 		ResultContentParts: canonicalJSON(t, []any{
 			map[string]any{"type": "text", "text": fmt.Sprintf("result %d", turn)},
 			map[string]any{"type": "structured_data", "value": map[string]any{"k": turn}},
@@ -479,7 +483,9 @@ func expectedLongTranscriptEvents(
 SELECT model.current_revision_id, revision.model_provider_config_id, revision.provider_model_slug
 FROM agents agent
 JOIN agent_configs config ON config.project_id = agent.project_id AND config.id = agent.current_config_id
-JOIN configured_models model ON model.org_id = config.org_id AND model.id = config.configured_model_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+JOIN configured_models model ON model.org_id = definition.org_id AND model.id = definition.configured_model_id
 JOIN configured_model_revisions revision ON revision.org_id = model.org_id
   AND revision.id = model.current_revision_id
 WHERE agent.id = $1`, lt.agentID).Scan(&model.ConfiguredModelRevisionID, &model.ModelProviderConfigID,
@@ -521,8 +527,10 @@ WHERE agent.id = $1`, lt.agentID).Scan(&model.ConfiguredModelRevisionID, &model.
 		}
 		toolUse := output("output1", base+1, "context1", base, modelenvelope.StopReasonToolUse, toolParts...)
 		toolUse.InputFingerprint = strings.Repeat("a", 64)
-		toolUse.Usage = modelenvelope.Usage{InputTokens: 100 + turn, UncachedInputTokens: 100 + turn,
-			OutputTokens: 10, ReasoningTokens: 5}
+		toolUse.Usage = modelenvelope.Usage{
+			InputTokens: modelenvelope.Reported(100 + turn), UncachedInputTokens: modelenvelope.Reported(100 + turn),
+			OutputTokens: modelenvelope.Reported(10), ReasoningTokens: modelenvelope.Reported(5),
+		}
 		if turn%2 == 0 {
 			toolUse.ProviderReplay = canonicalJSON(t, map[string]any{"turn": turn})
 		}
@@ -539,7 +547,7 @@ WHERE agent.id = $1`, lt.agentID).Scan(&model.ConfiguredModelRevisionID, &model.
 		}
 		if answer.StopReason != modelenvelope.StopReasonError {
 			answer.InputFingerprint = strings.Repeat("b", 64)
-			answer.Usage = modelenvelope.Usage{InputTokens: 200 + turn, UncachedInputTokens: 200 + turn, OutputTokens: 10}
+			answer.Usage = modeltest.UncachedUsage(200+turn, 10)
 		}
 		events = append(events, opening, toolUse, answer)
 		if turn%2 == 0 {
@@ -580,7 +588,9 @@ SELECT k, agent.id AS agent_id, agent.org_id, agent.project_id,
   k = $2::int - 2 AS call_b_excluded
 FROM agents agent
 JOIN agent_configs config ON config.project_id = agent.project_id AND config.id = agent.current_config_id
-JOIN configured_models model ON model.org_id = config.org_id AND model.id = config.configured_model_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
+JOIN configured_models model ON model.org_id = definition.org_id AND model.id = definition.configured_model_id
 CROSS JOIN generate_series(0, $2::int - 1) k
 WHERE agent.id = $1`, lt.agentID, longTranscriptTurns, lt.configIDs[1])
 	require.NoError(t, err)
@@ -651,10 +661,10 @@ FROM model_call_contexts WHERE agent_id = $1 AND id = $2`,
 	_, err = tx.Exec(ctx, `INSERT INTO model_outputs(id,agent_id,model_call_context_id,stop_reason,created_at)
 VALUES ($1, $2, $3, 'tool_use', now())`, outputID, lt.agentID, contextID)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `INSERT INTO tool_calls(id,agent_id,model_output_id,provider_call_id,name,input,type,state,
-  created_at)
-VALUES ($1, $2, $3, 'git_call', 'run_command', '{}', 'built_in', 'awaiting_authorization', now())`,
-		callID, lt.agentID, outputID)
+	_, err = tx.Exec(ctx, `INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,
+  type,state,created_at)
+VALUES ($1, $4, $2, $3, 'git_call', 'run_command', '{}', 'built_in', 'awaiting_authorization', now())`,
+		callID, lt.agentID, outputID, testProjectID)
 	require.NoError(t, err)
 	return createGrantedShellProcess(t, ctx, tx, lt, machineID, bindingID, callID), outputID
 }

@@ -126,15 +126,19 @@ func (r toolImplementationRegistry) Lookup(name string) (toolImplementation, boo
 	return implementation, ok
 }
 
-func toolImplementationFor(name string) (toolImplementation, bool, error) {
+func toolImplementationFor(toolType, name string) (toolImplementation, bool, error) {
+	if toolType == toolcatalog.ToolTypeMCP {
+		implementation, ok := mcpToolImplementation(name)
+		return implementation, ok, nil
+	}
+	if toolType != toolcatalog.ToolTypeBuiltIn {
+		return toolImplementation{}, false, nil
+	}
 	registry, err := loadBuiltInToolImplementations()
 	if err != nil {
 		return toolImplementation{}, false, err
 	}
 	if implementation, ok := integrationToolImplementation(name); ok {
-		return implementation, true, nil
-	}
-	if implementation, ok := mcpToolImplementation(name); ok {
 		return implementation, true, nil
 	}
 	implementation, ok := registry.Lookup(name)
@@ -158,6 +162,11 @@ func mcpToolImplementation(name string) (toolImplementation, bool) {
 func (tool toolImplementation) validateInput(input json.RawMessage) error {
 	if tool.inputSchemaValidator != nil {
 		if err := tool.inputSchemaValidator.Validate(input); err != nil {
+			if tool.semanticInputValidator != nil {
+				if semanticErr := tool.semanticInputValidator(input); semanticErr != nil {
+					return fmt.Errorf("tool %q input: %w\n%w", tool.name, semanticErr, err)
+				}
+			}
 			return fmt.Errorf("tool %q input: %w", tool.name, err)
 		}
 	}
@@ -224,6 +233,12 @@ func builtInToolRegistrations() []toolRegistration {
 			),
 		},
 		{
+			name:                   toolcatalog.ToolNameWatchProcess,
+			semanticInputValidator: validateWatchProcessInput,
+			handler:                toolHandler{Transactional: watchProcess},
+			permissionModes:        commonPermissionModeHandlers(watchProcessPermissionChallenge),
+		},
+		{
 			name:                   toolcatalog.ToolNameStopProcess,
 			semanticInputValidator: validateStopProcessInput,
 			handler:                toolHandler{Transactional: stopProcess},
@@ -274,6 +289,11 @@ func builtInToolRegistrations() []toolRegistration {
 			permissionModes:        commonPermissionModeHandlers(inspectMachinePermissionChallenge),
 		},
 		{
+			name:            toolcatalog.ToolNameListGitHubRepositories,
+			handler:         toolHandler{Async: runListGitHubRepositories},
+			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
 			name:                   toolcatalog.ToolNameSpawnAgent,
 			semanticInputValidator: validateSpawnAgentInput,
 			handler: toolHandler{
@@ -286,13 +306,13 @@ func builtInToolRegistrations() []toolRegistration {
 			name:                   toolcatalog.ToolNameReadAgent,
 			semanticInputValidator: validateReadAgentInput,
 			handler:                toolHandler{Transactional: readAgent},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameSendAgentMessage,
 			semanticInputValidator: validateSendAgentMessageInput,
 			handler:                toolHandler{Transactional: sendAgentMessage},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameStopAgent,
@@ -304,9 +324,32 @@ func builtInToolRegistrations() []toolRegistration {
 			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),
 		},
 		{
-			name:                   toolcatalog.ToolNameListAgents,
-			semanticInputValidator: validateListAgentsInput,
-			handler:                toolHandler{Transactional: listAgents},
+			name:            toolcatalog.ToolNameListAgents,
+			handler:         toolHandler{Transactional: listAgents},
+			permissionModes: commonPermissionModeHandlers(listAgentsPermissionChallenge),
+		},
+		{
+			name:                   toolcatalog.ToolNameGetCurrentTime,
+			semanticInputValidator: validateGetCurrentTimeInput,
+			handler:                toolHandler{Transactional: getCurrentTime},
+			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
+			name:                   toolcatalog.ToolNameListScheduledMessages,
+			semanticInputValidator: validateListScheduledMessagesInput,
+			handler:                toolHandler{Transactional: listScheduledMessages},
+			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
+			name:                   toolcatalog.ToolNameCreateScheduledMessage,
+			semanticInputValidator: validateCreateScheduledMessageInput,
+			handler:                toolHandler{Transactional: createScheduledMessage},
+			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
+			name:                   toolcatalog.ToolNameDeleteScheduledMessage,
+			semanticInputValidator: validateDeleteScheduledMessageInput,
+			handler:                toolHandler{Transactional: deleteScheduledMessage},
 			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
 		},
 		{
@@ -357,6 +400,11 @@ func processObservationInputValidator(
 		_, err := resolveProcessObservationRequest(input, mode)
 		return err
 	}
+}
+
+func validateWatchProcessInput(input json.RawMessage) error {
+	_, _, err := watchProcessPayload(input)
+	return err
 }
 
 func validateStopProcessInput(input json.RawMessage) error {

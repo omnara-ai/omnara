@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
-	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
 type AgentConfigIntegrationCapabilitySource struct{}
@@ -53,11 +52,14 @@ func compileIntegrationTool(name string, source AgentConfigToolSource, opts Comp
 	if !ok {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name), "invalid qualified integration tool name")
 	}
-	if source.Type != "" || source.Description != "" || source.InputSchema != nil {
+	if source.Type != "" || source.Description != "" || len(source.InputSchema) > 0 {
 		return ToolCompiled{}, issuef(
 			jsonPointer("tools", name),
 			"integration tools cannot redefine type, description or input_schema",
 		)
+	}
+	if source.TimeoutSeconds != nil {
+		return ToolCompiled{}, issuef(jsonPointer("tools", name, "timeout_seconds"), "applies to custom tools only")
 	}
 	integration, err := opts.ResolveIntegrationName(integrationName)
 	if err != nil {
@@ -71,19 +73,12 @@ func compileIntegrationTool(name string, source AgentConfigToolSource, opts Comp
 	if err != nil {
 		return ToolCompiled{}, issueOr(jsonPointer("tools", name), err)
 	}
-	permission := entry.DefaultPermission
-	if source.Permission != nil {
-		permission, err = toolpermission.ValidateSelection(*source.Permission, entry.PermissionModes)
-		if err != nil {
-			return ToolCompiled{}, issueOr(jsonPointer("tools", name, "permission"), err)
-		}
+	compiled, err := compileCatalogTool(entry, source)
+	if err != nil {
+		return ToolCompiled{}, err
 	}
-	return ToolCompiled{
-		IntegrationID: integration.IntegrationID,
-		Enabled:       source.Enabled == nil || *source.Enabled,
-		Permission:    permission,
-		Deferred:      source.Deferred,
-	}, nil
+	compiled.IntegrationID = integration.IntegrationID
+	return compiled, nil
 }
 
 func compileIntegrationCapabilities(source AgentConfigSource, opts CompileOptions, compiled *Compiled) error {

@@ -39,7 +39,7 @@ func TestPrepareUsesOutputUsageOnlyForAcceptedReasoningReplay(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.replay, strings.Contains(string(first.Body), "opaqueopaque"))
 			require.Less(t, first.InputTokenEstimate, 700)
-			input.Context.Messages[1].Usage.OutputTokens += 500
+			input.Context.Messages[1].Usage.OutputTokens.Count += 500
 			second, err := client.Prepare(t.Context(), input)
 			require.NoError(t, err)
 			require.JSONEq(t, string(first.Body), string(second.Body), "accounting must not rewrite the request")
@@ -122,7 +122,7 @@ func chatReasoningAccountingInput() model.PrepareInput {
 			Role: modelprotocol.RoleAssistant, Sequence: 2, StopReason: modelenvelope.StopReasonEndTurn,
 			Content:        json.RawMessage(`[{"type":"reasoning","text":"thinking"},{"type":"text","text":"answer"}]`),
 			ProviderReplay: replay.payload, ProviderReplaySource: replay.source,
-			Usage: modelenvelope.Usage{OutputTokens: 500},
+			Usage: modelenvelope.Usage{OutputTokens: modelenvelope.Reported(500)},
 		},
 	}}}
 }

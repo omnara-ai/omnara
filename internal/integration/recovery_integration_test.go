@@ -34,14 +34,7 @@ func TestIntegrationRouterFailedMixedPlanPreservesAdmittedSubscriptionInput(t *t
 	require.NoError(t, err)
 	integrationRecord, err := inbox.GetIntegration(ctx, ids.ProjectID, integrationSetup)
 	require.NoError(t, err)
-	createTestIntegrationSubscription(
-		t,
-		store,
-		integrationRecord,
-		existing.Agent.ID,
-
-		`{"channel_id":"C123"}`,
-	)
+	createTestIntegrationSubscription(t, store, integrationRecord, existing.Agent.ID, `{"channel_id":"C123"}`)
 
 	createProfile := func(name string) executionstore.AgentProfileRecord {
 		t.Helper()

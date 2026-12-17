@@ -30,9 +30,10 @@ const (
 type AuthResult string
 
 const (
-	AuthResultUnauthorized AuthResult = "unauthorized"
-	AuthResultUnavailable  AuthResult = "unavailable"
-	AuthResultCSRFFailed   AuthResult = "csrf_failed"
+	AuthResultUnauthorized            AuthResult = "unauthorized"
+	AuthResultUnavailable             AuthResult = "unavailable"
+	AuthResultCSRFFailed              AuthResult = "csrf_failed"
+	AuthResultMachineTokenNotInjected AuthResult = "machine_token_not_injected"
 )
 
 type ProjectAuthResult string
@@ -76,6 +77,11 @@ func AuthFailedError(ctx context.Context, scheme AuthScheme, kind TokenKind, res
 		log.Attach(ctx, log.Fields{"auth.error": err.Error()})
 		log.Error(ctx, err)
 	}
+}
+
+func ExternalLoginFailed(ctx context.Context, connector string, err error) {
+	log.Attach(ctx, log.Fields{"auth.connector": connector})
+	log.Error(ctx, err)
 }
 
 func OrgAuthorization(ctx context.Context, in identitystore.AuthorizeOrgInput, result OrgAuthResult) {

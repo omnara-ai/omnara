@@ -21,6 +21,9 @@ import { cn } from '@/lib/utils'
 export const agentCardMoreLinkClass =
   'text-muted-foreground hover:text-foreground relative inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs hover:underline'
 
+/** A row's own action (e.g. Launch), as a ghost button in the card's meta. */
+export const agentCardActionClass = 'text-primary hover:text-primary h-9 px-2 sm:h-7'
+
 export const agentCardLinkClass =
   'truncate font-medium outline-none underline-offset-2 after:absolute after:inset-0 after:rounded-xl hover:underline'
 
@@ -178,13 +181,13 @@ export function AgentCardStat({
   value,
 }: {
   icon?: ComponentType<SVGProps<SVGSVGElement>>
-  label: string
+  label: ReactNode
   value: ReactNode
 }) {
   return (
     <div className="flex items-center gap-1.5">
       {Icon && <Icon className="text-muted-foreground size-4" aria-hidden="true" />}
-      <dt className="text-muted-foreground order-last">{label}</dt>
+      <dt className="text-muted-foreground order-last flex items-center gap-1">{label}</dt>
       <dd className="font-medium tabular-nums">{value ?? '—'}</dd>
     </div>
   )

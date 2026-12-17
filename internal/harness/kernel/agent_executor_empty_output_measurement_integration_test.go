@@ -18,6 +18,7 @@ import (
 )
 
 func TestAgentExecutorRetainsInputMeasurementAfterEmptyResponsesOutput(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		response     string
@@ -27,33 +28,28 @@ func TestAgentExecutorRetainsInputMeasurementAfterEmptyResponsesOutput(t *testin
 		{
 			name: "empty output", stopReason: modelenvelope.StopReasonEndTurn,
 			response: `{"id":"empty-response","status":"completed","model":"empty-output","output":[],` +
-				`"usage":{"input_tokens":4200,"output_tokens":0}}`,
+				`"usage":{"input_tokens":7200,"output_tokens":0}}`,
 		},
 		{
 			name: "unreplayable reasoning", stopReason: modelenvelope.StopReasonEndTurn, outputTokens: 300,
 			response: `{"id":"empty-response","status":"completed","model":"empty-output","output":[` +
 				`{"type":"reasoning","id":"empty-reasoning","encrypted_content":"short","summary":[]}],` +
-				`"usage":{"input_tokens":4200,"output_tokens":300,"output_tokens_details":{"reasoning_tokens":300}}}`,
+				`"usage":{"input_tokens":7200,"output_tokens":300,"output_tokens_details":{"reasoning_tokens":300}}}`,
 		},
 		{
 			name: "content filter", stopReason: modelenvelope.StopReasonContentFilter,
 			response: `{"id":"empty-response","status":"incomplete","incomplete_details":{"reason":"content_filter"},` +
-				`"model":"empty-output","output":[],"usage":{"input_tokens":4200,"output_tokens":0}}`,
+				`"model":"empty-output","output":[],"usage":{"input_tokens":7200,"output_tokens":0}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			f := newKernelFixture(t, ctx)
 			agentID, userID := f.createAgentWithModelOptions(t, ctx, "openai/empty-output", f.Now,
-				kernelConfiguredModelOptions{ContextWindowTokens: new(20_000), MaxOutputTokens: new(1_000)})
-			var providerID string
-			require.NoError(t, f.Pool.QueryRow(ctx, `
-				SELECT revision.model_provider_config_id
-				FROM agents agent
-				JOIN agent_configs config ON config.id = agent.current_config_id
-				JOIN configured_models model ON model.id = config.configured_model_id
-				JOIN configured_model_revisions revision ON revision.id = model.current_revision_id
-				WHERE agent.id = $1`, agentID).Scan(&providerID))
+				kernelConfiguredModelOptions{ContextWindowTokens: new(20_000), MaxOutputTokens: new(16_000)})
+			config := f.currentAgentConfig(t, ctx, agentID)
+			providerID := currentConfiguredModelForKernelConfig(t, ctx, f.Store, config).ModelProviderConfigID.String()
 			opaque := strings.Repeat("opaque", 20_000)
 			responses := []string{
 				`{"id":"reasoning-response","status":"completed","model":"empty-output","output":[` +
@@ -63,14 +59,14 @@ func TestAgentExecutorRetainsInputMeasurementAfterEmptyResponsesOutput(t *testin
 				tc.response,
 				`{"id":"continued-response","status":"completed","model":"empty-output","output":[` +
 					`{"type":"message","id":"continued-message","role":"assistant","content":[{"type":"output_text","text":"Continuing."}]}],` +
-					`"usage":{"input_tokens":4300,"output_tokens":10}}`,
+					`"usage":{"input_tokens":7300,"output_tokens":10}}`,
 			}
 			var requests []json.RawMessage
 			client := openairesponses.Client{
 				ModelProviderConfigID: providerID, ProviderModelSlug: "empty-output",
 				BaseURL: "https://provider.test", EndpointPath: "/responses",
 				ModelCapabilities: model.Capabilities{
-					ContextWindowTokens: 20_000, MaxOutputTokens: new(1_000), SupportsReasoning: true,
+					ContextWindowTokens: 20_000, MaxOutputTokens: new(16_000), SupportsReasoning: true,
 				},
 				HTTPClient: &http.Client{Transport: kernelSlackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 					body, err := io.ReadAll(req.Body)
@@ -97,6 +93,9 @@ func TestAgentExecutorRetainsInputMeasurementAfterEmptyResponsesOutput(t *testin
 				if turn > 0 {
 					require.True(t, strings.Contains(string(requests[turn]), opaque), "historical encrypted replay must remain intact")
 				}
+				if turn == 2 {
+					assertMeasuredOutputAllowance(t, requests[turn], 7_200)
+				}
 				if turn == 1 {
 					var inputTokens, outputTokens, contentBlocks int
 					var stopReason string
@@ -110,7 +109,7 @@ func TestAgentExecutorRetainsInputMeasurementAfterEmptyResponsesOutput(t *testin
 						WHERE context.agent_id = $1 AND context.turn_id = $2
 						  AND context.operation_kind = 'normal' AND context.state = 'succeeded'`, agentID, work.TurnID).
 						Scan(&inputTokens, &outputTokens, &hasFingerprint, &stopReason, &contentBlocks))
-					require.Equal(t, 4_200, inputTokens)
+					require.Equal(t, 7_200, inputTokens)
 					require.Equal(t, tc.outputTokens, outputTokens)
 					require.Equal(t, string(tc.stopReason), stopReason)
 					require.True(t, hasFingerprint)

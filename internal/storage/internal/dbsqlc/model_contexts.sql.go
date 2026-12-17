@@ -51,6 +51,51 @@ func (q *Queries) CountModelCallRetries(ctx context.Context, arg CountModelCallR
 	return retry_count, err
 }
 
+const countModelCallRetriesWithErrorCode = `-- name: CountModelCallRetriesWithErrorCode :one
+SELECT (
+  SELECT count(*) FROM model_call_contexts failure
+  WHERE failure.project_id = context.project_id
+    AND failure.agent_id = context.agent_id
+    AND failure.input_event_sequence = context.input_event_sequence
+    AND failure.operation_kind = context.operation_kind
+    AND failure.state = 'failed' AND failure.recovery_kind = 'retry'
+    AND failure.error_code = $1::text
+    AND (
+      failure.source_event_sequence_end > context.source_event_sequence_end
+      OR (failure.source_event_sequence_end IS NOT DISTINCT FROM context.source_event_sequence_end
+          AND failure.attempt_number <= context.attempt_number)
+    )
+)::bigint AS retry_count
+FROM model_call_contexts context
+WHERE context.agent_id = $2
+  AND context.id = $3
+  AND EXISTS (
+    SELECT 1
+    FROM agents scoped_agent
+    WHERE scoped_agent.project_id = $4
+      AND scoped_agent.id = $2
+  )
+`
+
+type CountModelCallRetriesWithErrorCodeParams struct {
+	ErrorCode          string
+	AgentID            uuid.UUID
+	ModelCallContextID uuid.UUID
+	ProjectID          uuid.UUID
+}
+
+func (q *Queries) CountModelCallRetriesWithErrorCode(ctx context.Context, arg CountModelCallRetriesWithErrorCodeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countModelCallRetriesWithErrorCode,
+		arg.ErrorCode,
+		arg.AgentID,
+		arg.ModelCallContextID,
+		arg.ProjectID,
+	)
+	var retry_count int64
+	err := row.Scan(&retry_count)
+	return retry_count, err
+}
+
 const getModelCallContext = `-- name: GetModelCallContext :one
 SELECT context.id, context.org_id, context.project_id, context.agent_id,
   context.operation_kind, context.attempt_number, context.agent_config_id,
@@ -171,7 +216,105 @@ func (q *Queries) GetModelCallContext(ctx context.Context, arg GetModelCallConte
 	return i, err
 }
 
-const getProviderReplaySuppressionCutoff = `-- name: GetProviderReplaySuppressionCutoff :one
+const listModelUsageRecoveries = `-- name: ListModelUsageRecoveries :many
+WITH schedule AS (
+  SELECT delay.microseconds * interval '1 microsecond' AS delay,
+    lead(delay.microseconds) OVER (ORDER BY delay.microseconds) * interval '1 microsecond' AS next_delay
+  FROM unnest($3::bigint[]) AS delay(microseconds)
+), bounds AS (
+  SELECT schedule.delay, schedule.next_delay,
+    greatest($4::timestamptz - schedule.delay,
+      $1::timestamptz - schedule.next_delay) AS start_at,
+    CASE WHEN $1::timestamptz - schedule.next_delay
+        >= $4::timestamptz - schedule.delay
+      THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid
+      ELSE $5::uuid END AS start_id
+  FROM schedule
+)
+SELECT due.org_id, due.project_id, due.agent_id, due.id, due.provider_response_id,
+  revision.model_provider_config_id, due.due_at::timestamptz AS due_at,
+  (bounds.next_delay IS NULL)::boolean AS final
+FROM bounds
+CROSS JOIN LATERAL (
+  SELECT context.org_id, context.project_id, context.agent_id, context.id, context.provider_response_id,
+    context.configured_model_revision_id, context.completed_at + bounds.delay AS due_at
+  FROM model_call_contexts context
+  WHERE context.state IN ('failed', 'canceled')
+    AND context.api_variant = 'openrouter'
+    AND context.provider_response_id <> ''
+    AND context.provider_reported_cost_usd IS NULL
+    AND context.input_tokens_total IS NULL
+    AND context.output_tokens_total IS NULL
+    AND context.uncached_input_tokens IS NULL
+    AND context.cache_read_input_tokens IS NULL
+    AND context.cache_write_input_tokens IS NULL
+    AND context.reasoning_output_tokens IS NULL
+    AND (context.completed_at, context.id) > (bounds.start_at, bounds.start_id)
+    AND context.completed_at <= $1::timestamptz - bounds.delay
+  ORDER BY context.completed_at, context.id
+  LIMIT $2
+) due
+JOIN configured_model_revisions revision ON revision.org_id = due.org_id
+  AND revision.id = due.configured_model_revision_id
+ORDER BY due.due_at, due.id
+LIMIT $2
+`
+
+type ListModelUsageRecoveriesParams struct {
+	Until             time.Time
+	LimitCount        int32
+	DelayMicroseconds []int64
+	AfterDueAt        time.Time
+	AfterID           uuid.UUID
+}
+
+type ListModelUsageRecoveriesRow struct {
+	OrgID                 uuid.UUID
+	ProjectID             uuid.UUID
+	AgentID               uuid.UUID
+	ID                    uuid.UUID
+	ProviderResponseID    string
+	ModelProviderConfigID uuid.UUID
+	DueAt                 time.Time
+	Final                 bool
+}
+
+func (q *Queries) ListModelUsageRecoveries(ctx context.Context, arg ListModelUsageRecoveriesParams) ([]ListModelUsageRecoveriesRow, error) {
+	rows, err := q.db.Query(ctx, listModelUsageRecoveries,
+		arg.Until,
+		arg.LimitCount,
+		arg.DelayMicroseconds,
+		arg.AfterDueAt,
+		arg.AfterID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListModelUsageRecoveriesRow{}
+	for rows.Next() {
+		var i ListModelUsageRecoveriesRow
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.ProjectID,
+			&i.AgentID,
+			&i.ID,
+			&i.ProviderResponseID,
+			&i.ModelProviderConfigID,
+			&i.DueAt,
+			&i.Final,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProviderReplayRejectionCutoffs = `-- name: ListProviderReplayRejectionCutoffs :many
 WITH current_replay_identity AS MATERIALIZED (
   SELECT context.project_id, context.agent_id, context.input_event_sequence,
          revision.model_provider_config_id, revision.provider_model_slug,
@@ -190,8 +333,14 @@ WITH current_replay_identity AS MATERIALIZED (
         AND scoped_agent.id = $1
     )
 )
-SELECT COALESCE((
-  SELECT MAX(failure.input_event_sequence)
+SELECT current.provider_model_slug AS current_provider_model_slug,
+       current.api_format AS current_api_format,
+       COALESCE(failure.provider_model_slug, '')::text AS rejected_provider_model_slug,
+       COALESCE(failure.cutoff_event_sequence, 0)::bigint AS cutoff_event_sequence
+FROM current_replay_identity current
+LEFT JOIN LATERAL (
+  SELECT failure_revision.provider_model_slug,
+         MAX(failure.input_event_sequence) AS cutoff_event_sequence
   FROM model_call_contexts failure
   JOIN configured_model_revisions failure_revision
     ON failure_revision.org_id = failure.org_id
@@ -203,24 +352,61 @@ SELECT COALESCE((
     AND failure.error_kind = 'replay_rejected'
     AND failure.input_event_sequence <= current.input_event_sequence
     AND failure_revision.model_provider_config_id = current.model_provider_config_id
-    AND failure_revision.provider_model_slug = current.provider_model_slug
     AND failure.api_format = current.api_format
     AND failure.api_variant = current.api_variant
-), 0)::bigint AS cutoff_event_sequence
-FROM current_replay_identity current
+  GROUP BY failure_revision.provider_model_slug
+) failure ON true
 `
 
-type GetProviderReplaySuppressionCutoffParams struct {
+type ListProviderReplayRejectionCutoffsParams struct {
 	AgentID            uuid.UUID
 	ModelCallContextID uuid.UUID
 	ProjectID          uuid.UUID
 }
 
+type ListProviderReplayRejectionCutoffsRow struct {
+	CurrentProviderModelSlug  string
+	CurrentApiFormat          string
+	RejectedProviderModelSlug string
+	CutoffEventSequence       int64
+}
+
 // @sqlc-vet-disable model-provider-configs-deleted-at
 // Replay safety remains part of immutable call lineage after provider soft deletion.
-func (q *Queries) GetProviderReplaySuppressionCutoff(ctx context.Context, arg GetProviderReplaySuppressionCutoffParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getProviderReplaySuppressionCutoff, arg.AgentID, arg.ModelCallContextID, arg.ProjectID)
-	var cutoff_event_sequence int64
-	err := row.Scan(&cutoff_event_sequence)
-	return cutoff_event_sequence, err
+// One row per rejected model slug, or a single row with a zero cutoff when
+// there are none; callers decide which slugs share replay with the current one.
+func (q *Queries) ListProviderReplayRejectionCutoffs(ctx context.Context, arg ListProviderReplayRejectionCutoffsParams) ([]ListProviderReplayRejectionCutoffsRow, error) {
+	rows, err := q.db.Query(ctx, listProviderReplayRejectionCutoffs, arg.AgentID, arg.ModelCallContextID, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProviderReplayRejectionCutoffsRow{}
+	for rows.Next() {
+		var i ListProviderReplayRejectionCutoffsRow
+		if err := rows.Scan(
+			&i.CurrentProviderModelSlug,
+			&i.CurrentApiFormat,
+			&i.RejectedProviderModelSlug,
+			&i.CutoffEventSequence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readModelUsageRecoveryClock = `-- name: ReadModelUsageRecoveryClock :one
+SELECT statement_timestamp()::timestamptz AS database_now
+`
+
+func (q *Queries) ReadModelUsageRecoveryClock(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, readModelUsageRecoveryClock)
+	var database_now time.Time
+	err := row.Scan(&database_now)
+	return database_now, err
 }

@@ -82,11 +82,10 @@ func TestDiscordRoleLookupFailureCannotFreezeUnroutedMessage(t *testing.T) {
 		return true
 	}
 	raw := discordInboxPayload(t, f.message)
-	expansion, err := provider.ExpandRouted(t.Context(), f.integrationSetup, raw,
-		func(IntegrationEvent) (bool, error) {
-			t.Error("unresolved role mention reached routing")
-			return false, nil
-		})
+	expansion, err := provider.ExpandRouted(t.Context(), f.integrationSetup, raw, func(IntegrationEvent) (bool, error) {
+		t.Error("unresolved role mention reached routing")
+		return false, nil
+	})
 	var apiErr *discord.APIError
 	require.ErrorAs(t, err, &apiErr)
 	require.Equal(t, discord.RateLimited, apiErr.Code)

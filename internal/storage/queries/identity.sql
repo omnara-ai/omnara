@@ -166,6 +166,11 @@ SELECT id, org_id, name, coalesce(idempotency_key, '') AS idempotency_key, creat
 FROM projects
 WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL;
 
+-- name: RenameProject :one
+UPDATE projects SET name = sqlc.arg(name), updated_at = transaction_timestamp()
+WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id) AND deleted_at IS NULL
+RETURNING id, org_id, name, coalesce(idempotency_key, '') AS idempotency_key, created_at, updated_at;
+
 -- name: DeleteProject :execrows
 UPDATE projects SET deleted_at = transaction_timestamp(), updated_at = transaction_timestamp()
 WHERE org_id = sqlc.arg(org_id) AND id = sqlc.arg(id) AND deleted_at IS NULL;
@@ -425,6 +430,11 @@ SELECT id
 FROM users
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL
 FOR UPDATE;
+
+-- name: LockUserForKeyShare :one
+SELECT id FROM users
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
+FOR KEY SHARE;
 
 -- name: CreateUserEmail :one
 INSERT INTO user_emails(user_id, email, normalized_email, verified_at, is_primary, created_at, updated_at)
@@ -790,8 +800,8 @@ DO UPDATE SET role = excluded.role
 RETURNING id, org_id, user_id, role, created_at;
 
 -- name: AddOrgAPIKeyOrgMembership :one
-INSERT INTO org_memberships(org_id, org_api_key_id, role, created_at)
-VALUES (sqlc.arg(org_id), sqlc.arg(org_api_key_id)::uuid, sqlc.arg(role), transaction_timestamp())
+INSERT INTO org_memberships(org_id, org_api_key_id, role, welcome_pending, created_at)
+VALUES (sqlc.arg(org_id), sqlc.arg(org_api_key_id)::uuid, sqlc.arg(role), false, transaction_timestamp())
 ON CONFLICT (org_id, org_api_key_id) WHERE org_api_key_id IS NOT NULL
 DO UPDATE SET role = excluded.role
 RETURNING id, org_id, org_api_key_id, role, created_at;
@@ -1178,12 +1188,15 @@ USING candidates
 WHERE flow.id = candidates.id;
 
 -- name: CreateOrgInvitation :one
-INSERT INTO org_invitations(org_id, email, normalized_email, org_role, created_at)
-VALUES (sqlc.arg(org_id), sqlc.arg(email), sqlc.arg(normalized_email), sqlc.arg(org_role), statement_timestamp())
-RETURNING id, org_id, email, normalized_email, org_role, created_at;
+INSERT INTO org_invitations(org_id, email, normalized_email, org_role, created_by_membership_id, created_at)
+VALUES (
+  sqlc.arg(org_id), sqlc.arg(email), sqlc.arg(normalized_email), sqlc.arg(org_role),
+  sqlc.arg(created_by_membership_id)::uuid, statement_timestamp()
+)
+RETURNING id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id;
 
 -- name: GetPendingOrgInvitationByEmail :one
-SELECT id, org_id, email, normalized_email, org_role, created_at
+SELECT id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id
 FROM org_invitations
 WHERE org_id = sqlc.arg(org_id)
   AND normalized_email = sqlc.arg(normalized_email);
@@ -1212,7 +1225,7 @@ ORDER BY invitation.created_at ASC, invitation.id ASC
 LIMIT sqlc.arg(row_limit)::bigint;
 
 -- name: ListOrgInvitations :many
-SELECT id, org_id, email, normalized_email, org_role, created_at
+SELECT id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id
 FROM org_invitations
 WHERE org_id = sqlc.arg(org_id)
   AND (
@@ -1243,13 +1256,24 @@ JOIN orgs org ON org.id = consumed.org_id AND org.deleted_at IS NULL;
 DELETE FROM org_invitations
 WHERE id = sqlc.arg(id)
   AND org_id = sqlc.arg(org_id)
-RETURNING id, org_id, email, normalized_email, org_role, created_at;
+RETURNING id, org_id, email, normalized_email, org_role, created_at, created_by_membership_id;
+
+-- name: DeleteOwnerOrgInvitationsFromSender :exec
+DELETE FROM org_invitations
+WHERE org_id = sqlc.arg(org_id)
+  AND created_by_membership_id = sqlc.arg(created_by_membership_id)::uuid
+  AND org_role = 'owner';
 
 -- name: LockOrg :one
 SELECT id
 FROM orgs
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE;
+
+-- name: LockOrgForKeyShare :one
+SELECT id FROM orgs
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
+FOR KEY SHARE;
 
 -- name: ListProjectAuthorizationRolesForPrincipal :many
 SELECT role
@@ -1269,6 +1293,16 @@ WHERE org_id = sqlc.arg(org_id)
     (sqlc.narg(user_id)::uuid IS NOT NULL AND user_id = sqlc.narg(user_id)::uuid)
     OR (sqlc.narg(org_api_key_id)::uuid IS NOT NULL AND org_api_key_id = sqlc.narg(org_api_key_id)::uuid)
   );
+
+-- name: LockOrgMembershipForPrincipal :one
+SELECT id, role
+FROM org_memberships
+WHERE org_id = sqlc.arg(org_id)
+  AND (
+    (sqlc.narg(user_id)::uuid IS NOT NULL AND user_id = sqlc.narg(user_id)::uuid)
+    OR (sqlc.narg(org_api_key_id)::uuid IS NOT NULL AND org_api_key_id = sqlc.narg(org_api_key_id)::uuid)
+  )
+FOR KEY SHARE;
 
 -- name: ListAgentInputProducerAuthorizationRoles :many
 SELECT roles.role
@@ -1491,8 +1525,3 @@ SELECT encrypted_private_key FROM oidc_signing_keys WHERE id = 'default';
 INSERT INTO oidc_signing_keys(id, encrypted_private_key)
 VALUES ('default', sqlc.arg(encrypted_private_key))
 ON CONFLICT (id) DO NOTHING;
-
--- name: CountOrgMemberships :one
-SELECT count(*)::bigint
-FROM org_memberships
-WHERE org_id = sqlc.arg(org_id);

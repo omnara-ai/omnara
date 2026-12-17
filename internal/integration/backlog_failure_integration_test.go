@@ -12,6 +12,7 @@ import (
 )
 
 func TestIntegrationInboxFullBacklogExhaustionNotice(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newChoiceJourney(t, 1)
 	agent := launcherObserver(t, f)

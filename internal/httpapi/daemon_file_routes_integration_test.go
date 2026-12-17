@@ -24,15 +24,15 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServerWithStoreOptions(
-		pool,
-		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))},
-	)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
 	project := bootstrapPublicHTTPProject(t, handler, "daemon-artifact-upload")
 	store := integrationStoreForHandler(t, handler)
 	now := time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)
@@ -49,58 +49,30 @@ func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
 			return json.RawMessage(`{"path":"/artifacts","source":"screenshot.png"}`)
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		fixture.authority(),
-		fixture.ProcessUUID,
-	); err != nil {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, fixture.authority(),
+		fixture.ProcessUUID); err != nil {
 		t.Fatalf("accept upload process: %v", err)
 	} else if !found {
 		t.Fatal("upload process offer was not found")
 	}
 
 	var pngContent bytes.Buffer
-	if err := png.Encode(&pngContent, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&pngContent, image.NewGray(image.Rect(0, 0, 1, 1))))
 	content := pngContent.Bytes()
-	response := requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		fixture,
-		"screenshot.png",
-		content,
-		http.StatusCreated,
-	)
+	response := requestDaemonFileArtifactUpload(t, handler, fixture, "screenshot.png", content, http.StatusCreated)
 	artifactPath, ok := response["path"].(string)
 	if !ok || !strings.HasPrefix(artifactPath, "/artifacts/") || response["digest"] != blobstore.ContentDigest(content) {
 		t.Fatalf("upload response = %+v", response)
 	}
-	replayResponse := requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		fixture,
-		"screenshot.png",
-		content,
-		http.StatusCreated,
-	)
+	replayResponse := requestDaemonFileArtifactUpload(t, handler, fixture, "screenshot.png", content,
+		http.StatusCreated)
 	if replayResponse["path"] != artifactPath || replayResponse["digest"] != response["digest"] {
 		t.Fatalf("replay upload response = %+v, want path %q", replayResponse, artifactPath)
 	}
 	artifactID, err := publicid.Decode(publicid.KindArtifact, strings.TrimPrefix(artifactPath, "/artifacts/"))
-	if err != nil {
-		t.Fatalf("decode artifact id: %v", err)
-	}
-	stored, artifact, err := store.Artifacts().GetArtifactBlob(
-		ctx,
-		project.ProjectUUID,
-		fixture.AgentUUID,
-		artifactID,
-	)
-	if err != nil {
-		t.Fatalf("load uploaded artifact: %v", err)
-	}
+	require.NoError(t, err, "decode artifact id")
+	stored, artifact, err := store.Artifacts().GetArtifactBlob(ctx, project.ProjectUUID, fixture.AgentUUID, artifactID)
+	require.NoError(t, err, "load uploaded artifact")
 	if !bytes.Equal(stored, content) || artifact.Filename != "screenshot.png" ||
 		artifact.ContentType != "image/png" ||
 		artifact.IdempotencyKey != "upload-artifact:"+fixture.ToolCallUUID.String() {
@@ -120,22 +92,11 @@ func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
 			return json.RawMessage(`{"path":"/memory","source":"notes.md"}`)
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		wrongVFSRoot.authority(),
-		wrongVFSRoot.ProcessUUID,
-	); err != nil || !found {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, wrongVFSRoot.authority(),
+		wrongVFSRoot.ProcessUUID); err != nil || !found {
 		t.Fatalf("accept wrong-root vfs upload process: found=%t err=%v", found, err)
 	}
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		wrongVFSRoot,
-		"notes.md",
-		[]byte("notes"),
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactUpload(t, handler, wrongVFSRoot, "notes.md", []byte("notes"), http.StatusNotFound)
 
 	otherProject := bootstrapPublicHTTPProject(t, handler, "daemon-artifact-upload-other-org")
 	otherFixture := createDaemonProcessFixtureWithToolInputBuilder(
@@ -151,44 +112,18 @@ func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
 			return json.RawMessage(`{"path":"/artifacts","source":"screenshot.png"}`)
 		},
 	)
-	requestDaemonFileArtifactUploadForProcess(
-		t,
-		handler,
-		otherFixture.Token,
-		fixture.ProcessUUID,
-		"other.png",
-		[]byte("other"),
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactUploadForProcess(t, handler, otherFixture.Token, fixture.ProcessUUID, "other.png",
+		[]byte("other"), http.StatusNotFound)
 
-	wrongTool := createDaemonProcessFixture(
-		t,
-		ctx,
-		pool,
-		store,
-		project,
-		now.Add(4*time.Second),
-		"daemon-artifact-upload-wrong-tool",
-		"run_command",
-	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		wrongTool.authority(),
-		wrongTool.ProcessUUID,
-	); err != nil {
+	wrongTool := createDaemonProcessFixture(t, ctx, pool, store, project, now.Add(4*time.Second),
+		"daemon-artifact-upload-wrong-tool", "run_command")
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, wrongTool.authority(),
+		wrongTool.ProcessUUID); err != nil {
 		t.Fatalf("accept wrong-tool process: %v", err)
 	} else if !found {
 		t.Fatal("wrong-tool process offer was not found")
 	}
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		wrongTool,
-		"wrong.png",
-		[]byte("wrong"),
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactUpload(t, handler, wrongTool, "wrong.png", []byte("wrong"), http.StatusNotFound)
 
 	ungranted := createDaemonProcessFixtureWithToolInputBuilder(
 		t,
@@ -203,14 +138,7 @@ func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
 			return json.RawMessage(`{"path":"/artifacts","source":"screenshot.png"}`)
 		},
 	)
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		ungranted,
-		"ungranted.png",
-		[]byte("ungranted"),
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactUpload(t, handler, ungranted, "ungranted.png", []byte("ungranted"), http.StatusNotFound)
 
 	terminal := createDaemonProcessFixtureWithToolInputBuilder(
 		t,
@@ -225,12 +153,8 @@ func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
 			return json.RawMessage(`{"path":"/artifacts","source":"screenshot.png"}`)
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		terminal.authority(),
-		terminal.ProcessUUID,
-	); err != nil {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, terminal.authority(),
+		terminal.ProcessUUID); err != nil {
 		t.Fatalf("accept terminal process: %v", err)
 	} else if !found {
 		t.Fatal("terminal process offer was not found")
@@ -241,23 +165,15 @@ func TestUploadDaemonFileArtifactAuthorizationAndPersistence(t *testing.T) {
 		State:           "failed",
 		StateReasonCode: "test_terminal",
 	})
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		terminal,
-		"terminal.png",
-		[]byte("terminal"),
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactUpload(t, handler, terminal, "terminal.png", []byte("terminal"), http.StatusNotFound)
 }
 
 func TestUploadDaemonFileArtifactValidatesFilenameAndBody(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServerWithStoreOptions(
-		pool,
-		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))},
-	)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
 	project := bootstrapPublicHTTPProject(t, handler, "daemon-artifact-validation")
 	store := integrationStoreForHandler(t, handler)
 	fixture := createDaemonProcessFixtureWithToolInputBuilder(
@@ -273,60 +189,30 @@ func TestUploadDaemonFileArtifactValidatesFilenameAndBody(t *testing.T) {
 			return json.RawMessage(`{"path":"/artifacts","source":"screenshot.png"}`)
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		fixture.authority(),
-		fixture.ProcessUUID,
-	); err != nil {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, fixture.authority(),
+		fixture.ProcessUUID); err != nil {
 		t.Fatalf("accept upload process: %v", err)
 	} else if !found {
 		t.Fatal("upload process offer was not found")
 	}
 
 	requestDaemonFileArtifactUpload(t, handler, fixture, "", []byte("content"), http.StatusBadRequest)
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		fixture,
-		strings.Repeat("界", 255),
-		[]byte("content"),
-		http.StatusCreated,
-	)
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		fixture,
-		strings.Repeat("界", 256),
-		[]byte("content"),
-		http.StatusBadRequest,
-	)
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		fixture,
-		string([]byte{0xff}),
-		[]byte("content"),
-		http.StatusBadRequest,
-	)
+	requestDaemonFileArtifactUpload(t, handler, fixture, strings.Repeat("界", 255), []byte("content"),
+		http.StatusCreated)
+	requestDaemonFileArtifactUpload(t, handler, fixture, strings.Repeat("界", 256), []byte("content"),
+		http.StatusBadRequest)
+	requestDaemonFileArtifactUpload(t, handler, fixture, string([]byte{0xff}), []byte("content"), http.StatusBadRequest)
 	requestDaemonFileArtifactUpload(t, handler, fixture, "empty.txt", nil, http.StatusBadRequest)
-	requestDaemonFileArtifactUpload(
-		t,
-		handler,
-		fixture,
-		"large.bin",
-		bytes.Repeat([]byte("x"), int(daemonprotocol.MaxFileTransferBytes)+1),
-		http.StatusRequestEntityTooLarge,
-	)
+	requestDaemonFileArtifactUpload(t, handler, fixture, "large.bin",
+		bytes.Repeat([]byte("x"), int(daemonprotocol.MaxFileTransferBytes)+1), http.StatusRequestEntityTooLarge)
 }
 
 func TestDownloadDaemonFileArtifactAuthorizationAndContent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServerWithStoreOptions(
-		pool,
-		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))},
-	)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
 	project := bootstrapPublicHTTPProject(t, handler, "daemon-artifact-download")
 	store := integrationStoreForHandler(t, handler)
 	now := time.Date(2026, 8, 27, 12, 0, 0, 0, time.UTC)
@@ -349,33 +235,19 @@ func TestDownloadDaemonFileArtifactAuthorizationAndContent(t *testing.T) {
 				Filename:    "report.pdf",
 				Content:     []byte("pdf bytes"),
 			})
-			if err != nil {
-				t.Fatalf("create artifact: %v", err)
-			}
+			require.NoError(t, err, "create artifact")
 			artifactID = testPublicID(t, publicid.KindArtifact, artifact.ID)
 			input, err := json.Marshal(map[string]string{"path": "/artifacts/" + artifactID, "destination": "report.pdf"})
-			if err != nil {
-				t.Fatalf("marshal download tool input: %v", err)
-			}
+			require.NoError(t, err, "marshal download tool input")
 			return input
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		fixture.authority(),
-		fixture.ProcessUUID,
-	); err != nil || !found {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, fixture.authority(),
+		fixture.ProcessUUID); err != nil || !found {
 		t.Fatalf("accept download process: found=%t err=%v", found, err)
 	}
 
-	recorder := requestDaemonFileArtifactDownload(
-		t,
-		handler,
-		fixture.Token,
-		fixture.ProcessUUID,
-		http.StatusOK,
-	)
+	recorder := requestDaemonFileArtifactDownload(t, handler, fixture.Token, fixture.ProcessUUID, http.StatusOK)
 	disposition, params, err := mime.ParseMediaType(recorder.Header().Get("Content-Disposition"))
 	if recorder.Body.String() != "pdf bytes" ||
 		recorder.Header().Get("Content-Type") != "application/pdf" ||
@@ -383,16 +255,8 @@ func TestDownloadDaemonFileArtifactAuthorizationAndContent(t *testing.T) {
 		t.Fatalf("download response headers=%v body=%q", recorder.Header(), recorder.Body.String())
 	}
 
-	otherFixture := createDaemonProcessFixture(
-		t,
-		ctx,
-		pool,
-		store,
-		project,
-		now.Add(2*time.Second),
-		"daemon-artifact-download-other-agent",
-		"storage_download",
-	)
+	otherFixture := createDaemonProcessFixture(t, ctx, pool, store, project, now.Add(2*time.Second),
+		"daemon-artifact-download-other-agent", "storage_download")
 	otherAgentArtifact, err := store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
 		ProjectID:   project.ProjectUUID,
 		AgentID:     otherFixture.AgentUUID,
@@ -400,9 +264,7 @@ func TestDownloadDaemonFileArtifactAuthorizationAndContent(t *testing.T) {
 		Filename:    "private.txt",
 		Content:     []byte("private bytes"),
 	})
-	if err != nil {
-		t.Fatalf("create other-agent artifact: %v", err)
-	}
+	require.NoError(t, err, "create other-agent artifact")
 	otherAgentArtifactID := testPublicID(t, publicid.KindArtifact, otherAgentArtifact.ID)
 	crossAgent := createDaemonProcessFixtureWithToolInputBuilder(
 		t,
@@ -419,27 +281,15 @@ func TestDownloadDaemonFileArtifactAuthorizationAndContent(t *testing.T) {
 				"path":        "/artifacts/" + otherAgentArtifactID,
 				"destination": "private.txt",
 			})
-			if err != nil {
-				t.Fatalf("marshal cross-agent tool input: %v", err)
-			}
+			require.NoError(t, err, "marshal cross-agent tool input")
 			return input
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		crossAgent.authority(),
-		crossAgent.ProcessUUID,
-	); err != nil || !found {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, crossAgent.authority(),
+		crossAgent.ProcessUUID); err != nil || !found {
 		t.Fatalf("accept cross-agent process: found=%t err=%v", found, err)
 	}
-	requestDaemonFileArtifactDownload(
-		t,
-		handler,
-		crossAgent.Token,
-		crossAgent.ProcessUUID,
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactDownload(t, handler, crossAgent.Token, crossAgent.ProcessUUID, http.StatusNotFound)
 
 	wrongTool := createDaemonProcessFixtureWithToolInputBuilder(
 		t,
@@ -453,27 +303,15 @@ func TestDownloadDaemonFileArtifactAuthorizationAndContent(t *testing.T) {
 		nil,
 		func(uuid.UUID) json.RawMessage {
 			input, err := json.Marshal(map[string]string{"path": "/artifacts/" + artifactID, "destination": "report.pdf"})
-			if err != nil {
-				t.Fatalf("marshal wrong-tool input: %v", err)
-			}
+			require.NoError(t, err, "marshal wrong-tool input")
 			return input
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		wrongTool.authority(),
-		wrongTool.ProcessUUID,
-	); err != nil || !found {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, wrongTool.authority(),
+		wrongTool.ProcessUUID); err != nil || !found {
 		t.Fatalf("accept wrong-tool process: found=%t err=%v", found, err)
 	}
-	requestDaemonFileArtifactDownload(
-		t,
-		handler,
-		wrongTool.Token,
-		wrongTool.ProcessUUID,
-		http.StatusNotFound,
-	)
+	requestDaemonFileArtifactDownload(t, handler, wrongTool.Token, wrongTool.ProcessUUID, http.StatusNotFound)
 }
 
 func requestDaemonFileArtifactDownload(
@@ -491,15 +329,11 @@ func requestDaemonFileArtifactDownload(
 	req.Header.Set("Authorization", "Bearer "+token)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
-	if recorder.Code != wantStatus {
-		t.Fatalf("artifact download status = %d, want %d body=%s", recorder.Code, wantStatus, recorder.Body.String())
-	}
+	require.Equal(t, wantStatus, recorder.Code, "artifact download status body=%s", recorder.Body.String())
 	if wantStatus == http.StatusOK {
 		digest := blobstore.ContentDigest(recorder.Body.Bytes())
-		if recorder.Header().Get("ETag") != `"`+digest+`"` ||
-			recorder.Header().Get("X-Omnara-File-Digest") != digest {
-			t.Fatal("artifact download returned incorrect digest")
-		}
+		require.Equal(t, `"`+digest+`"`, recorder.Header().Get("ETag"), "artifact download returned incorrect digest")
+		require.Equal(t, digest, recorder.Header().Get("X-Omnara-File-Digest"), "artifact download returned incorrect digest")
 	}
 	return recorder
 }
@@ -513,15 +347,8 @@ func requestDaemonFileArtifactUpload(
 	wantStatus int,
 ) map[string]any {
 	t.Helper()
-	return requestDaemonFileArtifactUploadForProcess(
-		t,
-		handler,
-		fixture.Token,
-		fixture.ProcessUUID,
-		filename,
-		body,
-		wantStatus,
-	)
+	return requestDaemonFileArtifactUploadForProcess(t, handler, fixture.Token, fixture.ProcessUUID, filename, body,
+		wantStatus)
 }
 
 func requestDaemonFileArtifactUploadForProcess(
@@ -542,9 +369,7 @@ func requestDaemonFileArtifactUploadForProcess(
 	req.Header.Set("Content-Type", "application/octet-stream")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != wantStatus {
-		t.Fatalf("artifact upload status = %d, want %d body=%s", rec.Code, wantStatus, rec.Body.String())
-	}
+	require.Equal(t, wantStatus, rec.Code, "artifact upload status body=%s", rec.Body.String())
 	if rec.Body.Len() == 0 {
 		return nil
 	}
@@ -560,6 +385,7 @@ func requestDaemonFileArtifactUploadForProcess(
 }
 
 func TestDaemonFileProcessScopeRejectsWrongMachine(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	handler := newIntegrationServer(pool)
@@ -578,25 +404,12 @@ func TestDaemonFileProcessScopeRejectsWrongMachine(t *testing.T) {
 			return json.RawMessage(`{"path":"/artifacts","source":"screenshot.png"}`)
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		fixture.authority(),
-		fixture.ProcessUUID,
-	); err != nil || !found {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, fixture.authority(),
+		fixture.ProcessUUID); err != nil || !found {
 		t.Fatalf("accept upload process: found=%t err=%v", found, err)
 	}
-	_, found, err := store.Execution().GetDaemonFileProcessScope(
-		ctx,
-		fixture.OrgUUID,
-		uuid.UUID{1},
-		fixture.ProcessUUID,
-		processcmd.FileTransferUpload,
-	)
-	if err != nil {
-		t.Fatalf("load wrong-machine scope: %v", err)
-	}
-	if found {
-		t.Fatal("wrong machine was authorized for artifact upload")
-	}
+	_, found, err := store.Execution().GetDaemonFileProcessScope(ctx, fixture.OrgUUID, uuid.UUID{1},
+		fixture.ProcessUUID, processcmd.FileTransferUpload)
+	require.NoError(t, err, "load wrong-machine scope")
+	require.False(t, found, "wrong machine was authorized for artifact upload")
 }

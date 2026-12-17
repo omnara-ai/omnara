@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest'
 
 import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
 import {
+  isInsufficientCreditsCode,
   isInsufficientCreditsError,
   isInsufficientCreditsModelError,
-  isInsufficientCreditsToolError,
 } from '@/lib/insufficient-credits'
 
 describe('insufficient credits', () => {
@@ -24,9 +24,9 @@ describe('insufficient credits', () => {
     expect(isInsufficientCreditsModelError('The model provider request failed.')).toBe(false)
   })
 
-  it('recognizes only the managed-work tool error code', () => {
-    expect(isInsufficientCreditsToolError('managed_work_admission_denied')).toBe(true)
-    expect(isInsufficientCreditsToolError('tool_work_no_progress')).toBe(false)
+  it('recognizes only the managed-work code', () => {
+    expect(isInsufficientCreditsCode('managed_work_admission_denied')).toBe(true)
+    expect(isInsufficientCreditsCode('tool_work_no_progress')).toBe(false)
   })
 
   it('links admins to billing and directs members to an admin', () => {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOpenRouterReportedCost(t *testing.T) {
@@ -53,10 +54,8 @@ func TestOpenRouterReportedCost(t *testing.T) {
 			issue: openRouterCostIssueBYOKStateInvalid,
 		},
 		{
-			name: "malformed BYOK identity remains observable without a reported cost",
-			usage: chatUsage{
-				OpenRouterIsBYOK: json.RawMessage(`"unknown"`),
-			},
+			name:  "malformed BYOK identity remains observable without a reported cost",
+			usage: chatUsage{OpenRouterIsBYOK: json.RawMessage(`"unknown"`)},
 			issue: openRouterCostIssueBYOKStateInvalid,
 		},
 		{
@@ -78,11 +77,8 @@ func TestOpenRouterReportedCost(t *testing.T) {
 			want: "19.95",
 		},
 		{
-			name: "BYOK request without upstream evidence remains unavailable",
-			usage: chatUsage{
-				OpenRouterCost:   json.RawMessage(`0`),
-				OpenRouterIsBYOK: json.RawMessage(`true`),
-			},
+			name:  "BYOK request without upstream evidence remains unavailable",
+			usage: chatUsage{OpenRouterCost: json.RawMessage(`0`), OpenRouterIsBYOK: json.RawMessage(`true`)},
 			issue: openRouterCostIssueBYOKComponentMissing,
 		},
 		{
@@ -114,9 +110,8 @@ func TestOpenRouterReportedCost(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, issue := openRouterReportedCost(test.usage)
-			if got != test.want || issue != test.issue {
-				t.Fatalf("openRouterReportedCost() = %q, %v; want %q, %v", got, issue, test.want, test.issue)
-			}
+			require.Equal(t, test.want, got, "openRouterReportedCost()")
+			require.Equal(t, test.issue, issue, "openRouterReportedCost()")
 		})
 	}
 }

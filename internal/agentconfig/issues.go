@@ -1,6 +1,7 @@
 package agentconfig
 
 import (
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	kjsonschema "github.com/kaptinlin/jsonschema"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"gopkg.in/yaml.v3"
 )
 
@@ -62,7 +64,10 @@ func issueOr(path string, err error) error {
 
 type ValidationError struct {
 	Issues []Issue
+	cause  error
 }
+
+func (err *ValidationError) Unwrap() error { return err.cause }
 
 func (err *ValidationError) Error() string {
 	messages := make([]string, 0, len(err.Issues))
@@ -81,10 +86,20 @@ func validationErrorFrom(err error, root *yaml.Node) error {
 		return validationErr
 	}
 	var wrapped issueError
-	if errors.As(err, &wrapped) {
-		return newValidationError([]Issue{wrapped.issue}, root)
+	var syntax *jsontext.SyntacticError
+	var value *jsoncanonical.ValueError
+	switch {
+	case errors.As(err, &wrapped):
+	case errors.As(err, &syntax):
+		wrapped.issue = Issue{Path: string(syntax.JSONPointer), Message: syntax.Err.Error()}
+	case errors.As(err, &value):
+		wrapped.issue = Issue{Path: string(value.Pointer), Message: value.Err.Error()}
+	default:
+		return err
 	}
-	return err
+	result := newValidationError([]Issue{wrapped.issue}, root)
+	result.cause = err
+	return result
 }
 
 func newValidationError(issues []Issue, root *yaml.Node) *ValidationError {

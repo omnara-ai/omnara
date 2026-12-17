@@ -13,11 +13,14 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/management"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/urlpolicy"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -100,6 +103,18 @@ func normalizeConfiguredModelUpdate(input configuredModelUpdate) configuredModel
 	)
 	input.APIVariantOptions = storeutil.NormalizeJSON(input.APIVariantOptions)
 	return input
+}
+
+func normalizePricing(pricing **modelprice.Pricing) error {
+	if *pricing == nil {
+		return nil
+	}
+	normalized, err := (*pricing).Normalized()
+	if err != nil {
+		return storeerr.InvalidRequest(err)
+	}
+	*pricing = &normalized
+	return nil
 }
 
 func normalizeConfiguredModelOptionFields(
@@ -225,7 +240,7 @@ func normalizeModelProviderEndpointPath(apiFormat modelprotocol.APIFormat, endpo
 	return endpointPath
 }
 
-func normalizeModelProviderBaseURL(baseURL string) (string, error) {
+func normalizeModelProviderBaseURL(baseURL string, endpointAllowlist *ssrf.Allowlist) (string, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return "", fmt.Errorf("base_url is required: %w", storeerr.ErrInvalidModelProviderConfig)
@@ -243,11 +258,9 @@ func normalizeModelProviderBaseURL(baseURL string) (string, error) {
 	if parsed.User != nil {
 		return "", fmt.Errorf("base_url cannot include user information: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
-	if parsed.Scheme == "http" && !isLocalModelProviderHTTPHost(parsed.Hostname()) {
-		return "", fmt.Errorf(
-			"base_url must use https unless it targets localhost or a loopback IP: %w",
-			storeerr.ErrInvalidModelProviderConfig,
-		)
+	if parsed.Scheme == "http" && !isLocalModelProviderHTTPHost(parsed.Hostname()) &&
+		!urlpolicy.PermitsPlainHTTP(parsed, endpointAllowlist) {
+		return "", fmt.Errorf("base_url must use https: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", fmt.Errorf("base_url cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
@@ -606,10 +619,7 @@ func validateTenantModelOnClusterProvider(
 		return nil
 	}
 	if reachesSharedOpenRouterPool(providerModelSlug) {
-		return fmt.Errorf(
-			"provider_model_slug %q is not allowed on a cluster-managed provider: %w",
-			providerModelSlug, storeerr.ErrInvalidModelProviderConfig,
-		)
+		return sharedOpenRouterSlugError("provider_model_slug", providerModelSlug)
 	}
 	var options map[string]json.RawMessage
 	if err := json.Unmarshal(storeutil.NormalizeJSON(apiVariantOptions), &options); err != nil {
@@ -637,13 +647,15 @@ func validateTenantModelOnClusterProvider(
 	}
 	for _, fallback := range fallbacks {
 		if reachesSharedOpenRouterPool(fallback) {
-			return fmt.Errorf(
-				"api_variant_options.models entry %q is not allowed on a cluster-managed provider: %w",
-				fallback, storeerr.ErrInvalidModelProviderConfig,
-			)
+			return sharedOpenRouterSlugError("api_variant_options.models entry", fallback)
 		}
 	}
 	return nil
+}
+
+func sharedOpenRouterSlugError(field, slug string) error {
+	return fmt.Errorf("%w: %s %q requires an OpenRouter provider with your own API key",
+		storeerr.ErrInvalidModelProviderConfig, field, slug)
 }
 
 func reachesSharedOpenRouterPool(modelID string) bool {

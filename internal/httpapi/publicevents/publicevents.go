@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"github.com/google/uuid"
+	"github.com/oapi-codegen/nullable"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/notifications"
@@ -24,20 +25,50 @@ func publicID(kind publicid.Kind, id uuid.UUID) (string, error) {
 	return encoded, nil
 }
 
+func setVariant(dst json.Unmarshaler, variant any) error {
+	raw, err := json.Marshal(variant)
+	if err != nil {
+		return err
+	}
+	return dst.UnmarshalJSON(raw)
+}
+
+func encodeEvent[T openapi.AgentInputEvent | openapi.ModelOutputEvent |
+	openapi.ToolResultEvent | openapi.ContextCheckpointEvent](v T) (openapi.AgentEvent, error) {
+	var event openapi.AgentEvent
+	err := setVariant(&event, v)
+	return event, err
+}
+
+func setInputBlock[T openapi.TextContentBlock | openapi.MediaRefContentBlock](
+	dst *openapi.AgentInputContentBlock, v T,
+) error {
+	return setVariant(dst, v)
+}
+
+func setOutputBlock[T openapi.TextContentBlock | openapi.MediaRefContentBlock |
+	openapi.ReasoningContentBlock | openapi.ModelToolCallContentBlock | openapi.ErrorContentBlock](
+	dst *openapi.ModelOutputContentBlock, v T,
+) error {
+	return setVariant(dst, v)
+}
+
+func setResultBlock[T openapi.TextContentBlock | openapi.MediaRefContentBlock | openapi.StructuredDataContentBlock](
+	dst *openapi.ToolResultContentBlock, v T,
+) error {
+	return setVariant(dst, v)
+}
+
 func EventFromReadRecord(record executionstore.AgentEventReadRecord) (openapi.AgentEvent, error) {
 	id, err := publicID(publicid.KindAgentEvent, record.ID)
 	if err != nil {
 		return openapi.AgentEvent{}, err
 	}
-	orgID, err := publicID(publicid.KindOrganization, record.OrgID)
-	if err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	projectID, err := publicID(publicid.KindProject, record.ProjectID)
-	if err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	agentID, err := publicID(publicid.KindAgent, record.AgentID)
+	agent, err := (AgentContext{
+		OrgID: record.OrgID, ProjectID: record.ProjectID, AgentID: record.AgentID,
+		AgentProfileID: record.AgentProfileID, ParentAgentID: record.ParentAgentID,
+		RootAgentID: record.RootAgentID,
+	}).encode()
 	if err != nil {
 		return openapi.AgentEvent{}, err
 	}
@@ -47,13 +78,13 @@ func EventFromReadRecord(record executionstore.AgentEventReadRecord) (openapi.Ag
 	}
 	switch record.EventKind {
 	case "agent_input":
-		return publicAgentInputEvent(record, id, orgID, projectID, agentID, turnID)
+		return publicAgentInputEvent(record, id, turnID, agent)
 	case "model_output":
-		return publicModelOutputEvent(record, id, orgID, projectID, agentID, turnID)
+		return publicModelOutputEvent(record, id, turnID, agent)
 	case "tool_result":
-		return publicToolResultEvent(record, id, orgID, projectID, agentID, turnID)
+		return publicToolResultEvent(record, id, turnID, agent)
 	case "context_checkpoint":
-		return publicContextCheckpointEvent(record, id, orgID, projectID, agentID, turnID)
+		return publicContextCheckpointEvent(record, id, turnID, agent)
 	default:
 		return openapi.AgentEvent{}, fmt.Errorf("unsupported agent event kind %q", record.EventKind)
 	}
@@ -61,7 +92,8 @@ func EventFromReadRecord(record executionstore.AgentEventReadRecord) (openapi.Ag
 
 func publicContextCheckpointEvent(
 	record executionstore.AgentEventReadRecord,
-	id, orgID, projectID, agentID, turnID string,
+	id, turnID string,
+	agent encodedAgentContext,
 ) (openapi.AgentEvent, error) {
 	if record.IsOpeningEvent {
 		return openapi.AgentEvent{}, errors.New("context checkpoint cannot open a turn")
@@ -74,10 +106,14 @@ func publicContextCheckpointEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.ContextCheckpointEvent{
+		EventKind:                      openapi.ContextCheckpointEventEventKindContextCheckpoint,
+		AgentProfileId:                 agent.profileID,
+		ParentAgentId:                  agent.parentID,
+		RootAgentId:                    agent.rootID,
 		Id:                             id,
-		OrgId:                          orgID,
-		ProjectId:                      projectID,
-		AgentId:                        agentID,
+		OrgId:                          agent.orgID,
+		ProjectId:                      agent.projectID,
+		AgentId:                        agent.agentID,
 		TurnId:                         turnID,
 		TurnSequence:                   record.TurnSequence,
 		IsOpeningEvent:                 openapi.ContextCheckpointEventIsOpeningEventFalse,
@@ -87,16 +123,13 @@ func publicContextCheckpointEvent(
 		Summary:                        record.CheckpointSummary,
 		CreatedAt:                      record.CreatedAt,
 	}
-	var response openapi.AgentEvent
-	if err := response.FromContextCheckpointEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func publicAgentInputEvent(
 	record executionstore.AgentEventReadRecord,
-	id, orgID, projectID, agentID, turnID string,
+	id, turnID string,
+	agent encodedAgentContext,
 ) (openapi.AgentEvent, error) {
 	agentInputID, err := publicID(publicid.KindAgentInput, record.AgentInputID)
 	if err != nil {
@@ -111,10 +144,14 @@ func publicAgentInputEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.AgentInputEvent{
+		EventKind:      openapi.AgentInputEventEventKindAgentInput,
+		AgentProfileId: agent.profileID,
+		ParentAgentId:  agent.parentID,
+		RootAgentId:    agent.rootID,
 		Id:             id,
-		OrgId:          orgID,
-		ProjectId:      projectID,
-		AgentId:        agentID,
+		OrgId:          agent.orgID,
+		ProjectId:      agent.projectID,
+		AgentId:        agent.agentID,
 		TurnId:         turnID,
 		TurnSequence:   record.TurnSequence,
 		IsOpeningEvent: record.IsOpeningEvent,
@@ -155,16 +192,13 @@ func publicAgentInputEvent(
 		}
 		event.AgentConfigId = &agentConfigID
 	}
-	var response openapi.AgentEvent
-	if err := response.FromAgentInputEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func publicModelOutputEvent(
 	record executionstore.AgentEventReadRecord,
-	id, orgID, projectID, agentID, turnID string,
+	id, turnID string,
+	agent encodedAgentContext,
 ) (openapi.AgentEvent, error) {
 	if record.IsOpeningEvent {
 		return openapi.AgentEvent{}, errors.New("model output cannot open a turn")
@@ -188,10 +222,14 @@ func publicModelOutputEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.ModelOutputEvent{
+		EventKind:          openapi.ModelOutputEventEventKindModelOutput,
+		AgentProfileId:     agent.profileID,
+		ParentAgentId:      agent.parentID,
+		RootAgentId:        agent.rootID,
 		Id:                 id,
-		OrgId:              orgID,
-		ProjectId:          projectID,
-		AgentId:            agentID,
+		OrgId:              agent.orgID,
+		ProjectId:          agent.projectID,
+		AgentId:            agent.agentID,
 		TurnId:             turnID,
 		TurnSequence:       record.TurnSequence,
 		IsOpeningEvent:     openapi.ModelOutputEventIsOpeningEventFalse,
@@ -209,16 +247,13 @@ func publicModelOutputEvent(
 		}
 		event.ProviderMetadata = providerMetadata
 	}
-	var response openapi.AgentEvent
-	if err := response.FromModelOutputEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func publicToolResultEvent(
 	record executionstore.AgentEventReadRecord,
-	id, orgID, projectID, agentID, turnID string,
+	id, turnID string,
+	agent encodedAgentContext,
 ) (openapi.AgentEvent, error) {
 	if record.IsOpeningEvent {
 		return openapi.AgentEvent{}, errors.New("tool result cannot open a turn")
@@ -236,10 +271,14 @@ func publicToolResultEvent(
 		return openapi.AgentEvent{}, err
 	}
 	event := openapi.ToolResultEvent{
+		EventKind:      openapi.ToolResultEventEventKindToolResult,
+		AgentProfileId: agent.profileID,
+		ParentAgentId:  agent.parentID,
+		RootAgentId:    agent.rootID,
 		Id:             id,
-		OrgId:          orgID,
-		ProjectId:      projectID,
-		AgentId:        agentID,
+		OrgId:          agent.orgID,
+		ProjectId:      agent.projectID,
+		AgentId:        agent.agentID,
 		TurnId:         turnID,
 		TurnSequence:   record.TurnSequence,
 		IsOpeningEvent: openapi.ToolResultEventIsOpeningEventFalse,
@@ -249,11 +288,7 @@ func publicToolResultEvent(
 		ContentBlocks:  blocks,
 		CreatedAt:      record.CreatedAt,
 	}
-	var response openapi.AgentEvent
-	if err := response.FromToolResultEvent(event); err != nil {
-		return openapi.AgentEvent{}, err
-	}
-	return response, nil
+	return encodeEvent(event)
 }
 
 func ToolCallOutcome(
@@ -334,12 +369,12 @@ func ModelUsage(usage modelenvelope.Usage) *openapi.ModelUsage {
 		return nil
 	}
 	return &openapi.ModelUsage{
-		InputTokensTotal:      &usage.InputTokens,
-		UncachedInputTokens:   &usage.UncachedInputTokens,
-		CacheReadInputTokens:  modelenvelope.OptionalCount(usage.CacheReadTokens),
-		CacheWriteInputTokens: modelenvelope.OptionalCount(usage.CacheWriteTokens),
-		OutputTokensTotal:     &usage.OutputTokens,
-		ReasoningOutputTokens: modelenvelope.OptionalCount(usage.ReasoningTokens),
+		InputTokensTotal:      usage.InputTokens.Optional(),
+		UncachedInputTokens:   usage.UncachedInputTokens.Optional(),
+		CacheReadInputTokens:  usage.CacheReadTokens.Optional(),
+		CacheWriteInputTokens: usage.CacheWriteTokens.Optional(),
+		OutputTokensTotal:     usage.OutputTokens.Optional(),
+		ReasoningOutputTokens: usage.ReasoningTokens.Optional(),
 	}
 }
 
@@ -379,9 +414,10 @@ type storedContentBlockType struct {
 }
 
 type storedTextContentBlock struct {
-	Type     string                `json:"type"`
-	Text     *string               `json:"text"`
-	Metadata resourcemeta.Metadata `json:"metadata,omitempty"`
+	ExcludeFromModelContext bool                  `json:"exclude_from_model_context,omitempty"`
+	Type                    string                `json:"type"`
+	Text                    *string               `json:"text"`
+	Metadata                resourcemeta.Metadata `json:"metadata,omitempty"`
 }
 
 type storedMediaRefContentBlock struct {
@@ -392,18 +428,20 @@ type storedMediaRefContentBlock struct {
 }
 
 type storedToolCallContentBlock struct {
-	Type       string                `json:"type"`
-	ToolCallID string                `json:"tool_call_id"`
-	ToolType   string                `json:"tool_type"`
-	Name       string                `json:"name"`
-	Input      json.RawMessage       `json:"input"`
-	Metadata   resourcemeta.Metadata `json:"metadata,omitempty"`
+	ExcludeFromModelContext bool                  `json:"exclude_from_model_context,omitempty"`
+	Type                    string                `json:"type"`
+	ToolCallID              string                `json:"tool_call_id"`
+	ToolType                string                `json:"tool_type"`
+	Name                    string                `json:"name"`
+	Input                   json.RawMessage       `json:"input"`
+	Metadata                resourcemeta.Metadata `json:"metadata,omitempty"`
 }
 
 type storedStructuredDataContentBlock struct {
-	Type     string                `json:"type"`
-	Value    json.RawMessage       `json:"value"`
-	Metadata resourcemeta.Metadata `json:"metadata,omitempty"`
+	ExcludeFromModelContext bool                  `json:"exclude_from_model_context,omitempty"`
+	Type                    string                `json:"type"`
+	Value                   json.RawMessage       `json:"value"`
+	Metadata                resourcemeta.Metadata `json:"metadata,omitempty"`
 }
 
 func decodeStoredContentBlocks(raw json.RawMessage) ([]json.RawMessage, error) {
@@ -474,7 +512,7 @@ func AgentInputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromTextContentBlock(text); err != nil {
+			if err := setInputBlock(&public, text); err != nil {
 				return nil, err
 			}
 		case "media_ref":
@@ -482,7 +520,7 @@ func AgentInputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromMediaRefContentBlock(media); err != nil {
+			if err := setInputBlock(&public, media); err != nil {
 				return nil, err
 			}
 		default:
@@ -517,7 +555,7 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromTextContentBlock(text); err != nil {
+			if err := setOutputBlock(&public, text); err != nil {
 				return nil, err
 			}
 		case "media_ref":
@@ -525,7 +563,7 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromMediaRefContentBlock(media); err != nil {
+			if err := setOutputBlock(&public, media); err != nil {
 				return nil, err
 			}
 		case "reasoning":
@@ -533,7 +571,8 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromReasoningContentBlock(openapi.ReasoningContentBlock{
+			if err := setOutputBlock(&public, openapi.ReasoningContentBlock{
+				Type:     openapi.Reasoning,
 				Text:     reasoning,
 				Metadata: metadata,
 			}); err != nil {
@@ -544,7 +583,7 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromModelToolCallContentBlock(toolCall); err != nil {
+			if err := setOutputBlock(&public, toolCall); err != nil {
 				return nil, err
 			}
 		case "error":
@@ -552,7 +591,8 @@ func ModelOutputContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromErrorContentBlock(openapi.ErrorContentBlock{
+			if err := setOutputBlock(&public, openapi.ErrorContentBlock{
+				Type:     openapi.ErrorContentBlockTypeError,
 				Text:     errorText,
 				Metadata: metadata,
 			}); err != nil {
@@ -590,7 +630,7 @@ func ToolResultContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromTextContentBlock(text); err != nil {
+			if err := setResultBlock(&public, text); err != nil {
 				return nil, err
 			}
 		case "media_ref":
@@ -598,7 +638,7 @@ func ToolResultContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromMediaRefContentBlock(media); err != nil {
+			if err := setResultBlock(&public, media); err != nil {
 				return nil, err
 			}
 		case "structured_data":
@@ -620,7 +660,8 @@ func ToolResultContentBlocks(
 			if err != nil {
 				return nil, err
 			}
-			if err := public.FromStructuredDataContentBlock(openapi.StructuredDataContentBlock{
+			if err := setResultBlock(&public, openapi.StructuredDataContentBlock{
+				Type:     openapi.StructuredData,
 				Value:    value,
 				Metadata: stored.Metadata,
 			}); err != nil {
@@ -646,7 +687,7 @@ func publicTextContentBlock(
 	if err != nil {
 		return openapi.TextContentBlock{}, err
 	}
-	return openapi.TextContentBlock{Text: text, Metadata: metadata}, nil
+	return openapi.TextContentBlock{Type: openapi.TextContentBlockTypeText, Text: text, Metadata: metadata}, nil
 }
 
 func decodeStoredTextContentBlock(
@@ -699,6 +740,7 @@ func publicMediaRefContentBlock(
 		return openapi.MediaRefContentBlock{}, err
 	}
 	return openapi.MediaRefContentBlock{
+		Type:                    openapi.MediaRef,
 		ArtifactId:              artifactID,
 		ExcludeFromModelContext: block.ExcludeFromModelContext,
 		Metadata:                block.Metadata,
@@ -753,6 +795,7 @@ func publicModelToolCallContentBlock(
 		return openapi.ModelToolCallContentBlock{}, err
 	}
 	return openapi.ModelToolCallContentBlock{
+		Type:       openapi.ModelToolCallContentBlockTypeToolCall,
 		Input:      input,
 		Metadata:   block.Metadata,
 		Name:       block.Name,
@@ -789,7 +832,66 @@ func publicJSONValue(
 	return json.RawMessage(bytes.Clone(trimmed)), nil
 }
 
-func ToolCallUpdate(update notifications.ToolCallUpdatedCommitted) (openapi.ToolCallUpdate, error) {
+type AgentContext struct {
+	OrgID          uuid.UUID
+	ProjectID      uuid.UUID
+	AgentID        uuid.UUID
+	AgentProfileID uuid.UUID
+	ParentAgentID  uuid.UUID
+	RootAgentID    uuid.UUID
+}
+
+type encodedAgentContext struct {
+	orgID     openapi.OrganizationID
+	projectID openapi.ProjectID
+	agentID   openapi.AgentID
+	profileID nullable.Nullable[openapi.AgentProfileID]
+	parentID  nullable.Nullable[openapi.AgentID]
+	rootID    openapi.AgentID
+}
+
+func (agent AgentContext) encode() (encodedAgentContext, error) {
+	var result encodedAgentContext
+	if (agent.ParentAgentID == uuid.Nil) != (agent.RootAgentID == agent.AgentID) {
+		return result, errors.New("agent lineage must have no parent exactly when the agent is its own root")
+	}
+	var err error
+	result.orgID, err = publicID(publicid.KindOrganization, agent.OrgID)
+	if err != nil {
+		return result, err
+	}
+	result.projectID, err = publicID(publicid.KindProject, agent.ProjectID)
+	if err != nil {
+		return result, err
+	}
+	result.agentID, err = publicID(publicid.KindAgent, agent.AgentID)
+	if err != nil {
+		return result, err
+	}
+	result.rootID, err = publicID(publicid.KindAgent, agent.RootAgentID)
+	if err != nil {
+		return result, err
+	}
+	result.profileID = nullable.NewNullNullable[openapi.AgentProfileID]()
+	if agent.AgentProfileID != uuid.Nil {
+		profileID, err := publicID(publicid.KindAgentProfile, agent.AgentProfileID)
+		if err != nil {
+			return result, err
+		}
+		result.profileID.Set(profileID)
+	}
+	result.parentID = nullable.NewNullNullable[openapi.AgentID]()
+	if agent.ParentAgentID != uuid.Nil {
+		parentID, err := publicID(publicid.KindAgent, agent.ParentAgentID)
+		if err != nil {
+			return result, err
+		}
+		result.parentID.Set(parentID)
+	}
+	return result, nil
+}
+
+func ToolCallUpdate(update notifications.ToolCallUpdatedCommitted, agent AgentContext) (openapi.ToolCallUpdate, error) {
 	state := openapi.ToolCallState(update.State)
 	if !state.Valid() {
 		return openapi.ToolCallUpdate{}, fmt.Errorf("invalid tool call state %q", update.State)
@@ -798,11 +900,29 @@ func ToolCallUpdate(update notifications.ToolCallUpdatedCommitted) (openapi.Tool
 	if err != nil {
 		return openapi.ToolCallUpdate{}, err
 	}
-	agentID, err := publicID(publicid.KindAgent, update.AgentID)
+	if update.AgentID != agent.AgentID {
+		return openapi.ToolCallUpdate{}, errors.New("tool call update agent does not match routing context")
+	}
+	context, err := agent.encode()
 	if err != nil {
 		return openapi.ToolCallUpdate{}, err
 	}
-	response := openapi.ToolCallUpdate{ToolCallId: toolCallID, AgentId: &agentID, State: state}
+	response := openapi.ToolCallUpdate{
+		ToolCallId: toolCallID, State: state,
+		OrgId: context.orgID, ProjectId: context.projectID, AgentId: context.agentID,
+		AgentProfileId: context.profileID, ParentAgentId: context.parentID, RootAgentId: context.rootID,
+	}
+	if state == openapi.ToolCallStateReady && update.Name != "" {
+		response.Name = &update.Name
+		response.Input = notifications.ToolCallUpdateInput(update.Input)
+	}
+	if update.ParentToolCallID != uuid.Nil {
+		parentID, err := publicID(publicid.KindToolCall, update.ParentToolCallID)
+		if err != nil {
+			return openapi.ToolCallUpdate{}, err
+		}
+		response.ParentToolCallId = &parentID
+	}
 	if interaction := update.InteractionUpdate; interaction != nil {
 		kind := openapi.AgentInteractionKind(interaction.InteractionKind)
 		interactionState := openapi.AgentInteractionState(interaction.State)

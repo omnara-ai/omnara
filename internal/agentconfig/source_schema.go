@@ -10,6 +10,7 @@ import (
 
 	kjsonschema "github.com/kaptinlin/jsonschema"
 	openapispec "github.com/omnara-ai/omnara/api/openapi"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"gopkg.in/yaml.v3"
@@ -26,12 +27,6 @@ const (
 	SourceFormatYAML SourceFormat = "yaml"
 )
 
-type EventWebhook struct {
-	Events          []string `json:"events"`
-	SigningSecretID string   `json:"signing_secret_id,omitempty"`
-	URL             string   `json:"url"`
-}
-
 type AgentConfigSource struct {
 	Version             string                                            `json:"version,omitempty"`
 	Instruction         string                                            `json:"instruction"`
@@ -42,11 +37,12 @@ type AgentConfigSource struct {
 	InteractionHandlers map[string]AgentConfigIntegrationCapabilitySource `json:"interaction_handlers,omitempty"`
 	GitCredentials      *GitCredentialsSource                             `json:"git_credentials,omitempty"`
 	Skills              []string                                          `json:"skills,omitempty"`
+	Agents              *AgentAccess[string]                              `json:"agents,omitempty"`
 	Subagents           map[string]AgentConfigSubagentSource              `json:"subagents,omitempty"`
 	MaxSubagents        *int                                              `json:"max_subagents,omitempty"`
 	MaxDepth            *int                                              `json:"max_depth,omitempty"`
-	EventWebhook        *EventWebhook                                     `json:"event_webhook,omitempty"`
 	MemoryStores        []MemoryStoreSource                               `json:"memory_stores,omitempty"`
+	CodeMode            *CodeModeSource                                   `json:"code_mode,omitempty"`
 }
 
 type MemoryStoreAccess string
@@ -94,12 +90,14 @@ type AgentConfigMachineSource struct {
 }
 
 type AgentConfigToolSource struct {
-	Type        string                    `json:"type,omitempty"`
-	Enabled     *bool                     `json:"enabled,omitempty"`
-	Permission  *toolpermission.Selection `json:"permission,omitempty"`
-	Deferred    bool                      `json:"deferred,omitempty"`
-	Description string                    `json:"description,omitempty"`
-	InputSchema map[string]any            `json:"input_schema,omitempty"`
+	Type           string                    `json:"type,omitempty"`
+	Enabled        *bool                     `json:"enabled,omitempty"`
+	Permission     *toolpermission.Selection `json:"permission,omitempty"`
+	Deferred       bool                      `json:"deferred,omitempty"`
+	CodeMode       *bool                     `json:"code_mode,omitempty"`
+	Description    string                    `json:"description,omitempty"`
+	InputSchema    json.RawMessage           `json:"input_schema,omitempty"`
+	TimeoutSeconds *int                      `json:"timeout_seconds,omitempty"`
 }
 
 type AgentConfigMCPSource struct {
@@ -108,6 +106,7 @@ type AgentConfigMCPSource struct {
 	DefaultEnabled *bool                               `json:"default_enabled,omitempty"`
 	Permission     *toolpermission.Selection           `json:"permission,omitempty"`
 	Deferred       bool                                `json:"deferred,omitempty"`
+	CodeMode       *bool                               `json:"code_mode,omitempty"`
 	Tools          map[string]AgentConfigMCPToolSource `json:"tools,omitempty"`
 }
 
@@ -122,30 +121,12 @@ type AgentConfigMCPToolSource struct {
 	Enabled    *bool                     `json:"enabled,omitempty"`
 	Permission *toolpermission.Selection `json:"permission,omitempty"`
 	Deferred   *bool                     `json:"deferred,omitempty"`
+	CodeMode   *bool                     `json:"code_mode,omitempty"`
 }
 
 func ParseSource(format SourceFormat, raw []byte) (AgentConfigSource, error) {
 	parsed, _, err := parseSource(format, raw)
 	return parsed, err
-}
-
-func CanonicalDefinitionJSON(raw []byte) []byte {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return raw
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return raw
-	}
-	var canonical bytes.Buffer
-	encoder := json.NewEncoder(&canonical)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return raw
-	}
-	return bytes.TrimSuffix(canonical.Bytes(), []byte("\n"))
 }
 
 func parseSource(format SourceFormat, raw []byte) (AgentConfigSource, *yaml.Node, error) {
@@ -267,7 +248,8 @@ func canonicalizeJSONResourceReferences(root map[string]any) (bool, error) {
 func sourceJSON(format SourceFormat, raw []byte) ([]byte, *yaml.Node, error) {
 	switch format {
 	case SourceFormatJSON:
-		return raw, nil, nil
+		canonical, err := jsoncanonical.Canonical(raw)
+		return canonical, nil, err
 	case SourceFormatYAML:
 		var root yaml.Node
 		decoder := yaml.NewDecoder(bytes.NewReader(raw))
@@ -282,13 +264,9 @@ func sourceJSON(format SourceFormat, raw []byte) ([]byte, *yaml.Node, error) {
 			}
 			return nil, &root, yamlSyntaxIssue(err)
 		}
-		var value any
-		if err := root.Decode(&value); err != nil {
-			return nil, &root, yamlSyntaxIssue(err)
-		}
-		normalized, err := normalizeYAMLValue(value)
+		normalized, err := yamlJSONValue(&root)
 		if err != nil {
-			return nil, &root, NewIssue("", err)
+			return nil, &root, err
 		}
 		out, err := json.Marshal(normalized)
 		if err != nil {
@@ -297,47 +275,6 @@ func sourceJSON(format SourceFormat, raw []byte) ([]byte, *yaml.Node, error) {
 		return out, &root, nil
 	default:
 		return nil, nil, fmt.Errorf("unsupported agent config source format %q", format)
-	}
-}
-
-func normalizeYAMLValue(value any) (any, error) {
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			normalized, err := normalizeYAMLValue(item)
-			if err != nil {
-				return nil, err
-			}
-			out[key] = normalized
-		}
-		return out, nil
-	case map[any]any:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			keyString, ok := key.(string)
-			if !ok {
-				return nil, fmt.Errorf("mapping key %v is not a string", key)
-			}
-			normalized, err := normalizeYAMLValue(item)
-			if err != nil {
-				return nil, err
-			}
-			out[keyString] = normalized
-		}
-		return out, nil
-	case []any:
-		out := make([]any, len(typed))
-		for i, item := range typed {
-			normalized, err := normalizeYAMLValue(item)
-			if err != nil {
-				return nil, err
-			}
-			out[i] = normalized
-		}
-		return out, nil
-	default:
-		return value, nil
 	}
 }
 

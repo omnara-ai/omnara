@@ -54,16 +54,23 @@ func (r *ToolCallReader) RuntimeContract(
 	ctx context.Context,
 	modelCallContextID uuid.UUID,
 ) (agentconfig.RuntimeContract, AgentConfigRecord, error) {
-	contextRow, found, err := r.GetModelCallContext(ctx, modelCallContextID)
-	if err != nil {
-		return agentconfig.RuntimeContract{}, AgentConfigRecord{}, err
-	}
-	if !found {
+	t := r.transaction
+	return loadToolRuntimeContract(ctx, t.q, t.input.ProjectID, t.input.AgentID, modelCallContextID)
+}
+
+func loadToolRuntimeContract(
+	ctx context.Context, q *dbsqlc.Queries, projectID, agentID, modelCallContextID uuid.UUID,
+) (agentconfig.RuntimeContract, AgentConfigRecord, error) {
+	contextRow, err := loadModelCallContextByID(ctx, q, projectID, agentID, modelCallContextID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return agentconfig.RuntimeContract{}, AgentConfigRecord{}, fmt.Errorf(
 			"model call context %s not found", modelCallContextID,
 		)
 	}
-	config, err := r.GetAgentConfig(ctx, contextRow.AgentConfigID)
+	if err != nil {
+		return agentconfig.RuntimeContract{}, AgentConfigRecord{}, err
+	}
+	config, err := loadAgentConfigTx(ctx, q, projectID, contextRow.AgentConfigID)
 	if err != nil {
 		return agentconfig.RuntimeContract{}, AgentConfigRecord{}, err
 	}

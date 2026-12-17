@@ -40,6 +40,10 @@ SET endpoint_url = EXCLUDED.endpoint_url,
       WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.initialize_error
       ELSE NULL
     END,
+    initialize_retryable = CASE
+      WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.initialize_retryable
+      ELSE false
+    END,
     generation = CASE
       WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.generation
       ELSE agent_mcp_connections.generation + 1
@@ -48,11 +52,15 @@ SET endpoint_url = EXCLUDED.endpoint_url,
       WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.catalog_id
       ELSE NULL
     END,
+    session_open_lease_expires_at = CASE
+      WHEN agent_mcp_connections.config_hash = EXCLUDED.config_hash THEN agent_mcp_connections.session_open_lease_expires_at
+      ELSE NULL
+    END,
     updated_at = statement_timestamp()
 RETURNING id, agent_id, server_key, endpoint_url, config_hash, state,
           protocol_version, mcp_session_id, server_capabilities, server_info,
           tools_snapshot, initialize_error, generation, request_sequence,
-          created_at, updated_at, catalog_id;
+          created_at, updated_at, catalog_id, session_open_lease_expires_at, initialize_retryable;
 
 -- name: GetMCPConnection :one
 SELECT connection.id, connection.agent_id, connection.server_key,
@@ -61,7 +69,8 @@ SELECT connection.id, connection.agent_id, connection.server_key,
        connection.server_capabilities, connection.server_info,
        connection.tools_snapshot, connection.initialize_error,
        connection.generation, connection.request_sequence,
-       connection.created_at, connection.updated_at, connection.catalog_id
+       connection.created_at, connection.updated_at, connection.catalog_id,
+       connection.session_open_lease_expires_at, connection.initialize_retryable
 FROM agent_mcp_connections connection
 JOIN agents agent ON agent.id = connection.agent_id
 WHERE agent.project_id = sqlc.arg(project_id)
@@ -75,7 +84,8 @@ SELECT connection.id, connection.agent_id, connection.server_key,
        connection.server_capabilities, connection.server_info,
        connection.tools_snapshot, connection.initialize_error,
        connection.generation, connection.request_sequence,
-       connection.created_at, connection.updated_at, connection.catalog_id
+       connection.created_at, connection.updated_at, connection.catalog_id,
+       connection.session_open_lease_expires_at, connection.initialize_retryable
 FROM agent_mcp_connections connection
 JOIN agents agent ON agent.id = connection.agent_id
 WHERE agent.project_id = sqlc.arg(project_id)
@@ -89,7 +99,8 @@ SELECT connection.id, connection.agent_id, connection.server_key,
        connection.server_capabilities, connection.server_info,
        connection.tools_snapshot, connection.initialize_error,
        connection.generation, connection.request_sequence,
-       connection.created_at, connection.updated_at, connection.catalog_id
+       connection.created_at, connection.updated_at, connection.catalog_id,
+       connection.session_open_lease_expires_at, connection.initialize_retryable
 FROM agent_mcp_connections connection
 JOIN agents agent ON agent.id = connection.agent_id
 WHERE agent.project_id = sqlc.arg(project_id)
@@ -98,7 +109,9 @@ WHERE agent.project_id = sqlc.arg(project_id)
 
 -- name: MarkMCPConnectionReady :one
 UPDATE agent_mcp_connections connection
-SET state = 'ready',
+SET state = CASE WHEN sqlc.arg(defer_session)::boolean THEN 'initializing' ELSE 'ready' END,
+    generation = connection.generation + CASE WHEN sqlc.arg(defer_session)::boolean THEN 1 ELSE 0 END,
+    session_open_lease_expires_at = NULL,
     protocol_version = sqlc.arg(protocol_version),
     mcp_session_id = sqlc.arg(mcp_session_id),
     server_capabilities = '{}'::jsonb,
@@ -106,6 +119,7 @@ SET state = 'ready',
     tools_snapshot = '[]'::jsonb,
     catalog_id = sqlc.arg(catalog_id)::uuid,
     initialize_error = NULL,
+    initialize_retryable = false,
     updated_at = transaction_timestamp()
 FROM agents agent
 WHERE agent.project_id = sqlc.arg(project_id)
@@ -120,21 +134,28 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id;
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_open_lease_expires_at, connection.initialize_retryable;
 
 -- name: BeginMCPConnectionInitialization :one
 UPDATE agent_mcp_connections connection
 SET state = 'initializing',
+    generation = connection.generation + CASE WHEN connection.session_open_lease_expires_at IS NULL THEN 0 ELSE 1 END,
+    session_open_lease_expires_at = NULL,
     protocol_version = CASE WHEN connection.state IN ('failed', 'expired') THEN '' ELSE connection.protocol_version END,
     mcp_session_id = CASE WHEN connection.state IN ('failed', 'expired') THEN '' ELSE connection.mcp_session_id END,
     initialize_error = NULL,
+    initialize_retryable = false,
     updated_at = transaction_timestamp()
 FROM agents agent
 WHERE agent.project_id = sqlc.arg(project_id)
   AND agent.id = connection.agent_id
   AND connection.agent_id = sqlc.arg(agent_id)
   AND connection.id = sqlc.arg(id)
-  AND (connection.state IN ('initializing', 'failed', 'expired')
+  AND (connection.session_open_lease_expires_at IS NULL
+       OR connection.session_open_lease_expires_at <= statement_timestamp())
+  AND (connection.state IN ('failed', 'expired')
+       OR (connection.state = 'initializing' AND (connection.catalog_id IS NULL OR connection.protocol_version <> ''))
        OR (connection.state = 'ready' AND EXISTS (
            SELECT 1 FROM mcp_server_catalogs catalog
            WHERE catalog.id = connection.catalog_id AND catalog.refresh_error <> ''
@@ -145,7 +166,8 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id;
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_open_lease_expires_at, connection.initialize_retryable;
 
 -- name: MarkMCPConnectionFailed :one
 UPDATE agent_mcp_connections connection
@@ -156,14 +178,17 @@ SET state = 'failed',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = NULL,
+    session_open_lease_expires_at = NULL,
     initialize_error = NULLIF(sqlc.arg(initialize_error)::text, ''),
+    initialize_retryable = sqlc.arg(initialize_retryable),
     updated_at = transaction_timestamp()
 FROM agents agent
 WHERE agent.project_id = sqlc.arg(project_id)
   AND agent.id = connection.agent_id
   AND connection.agent_id = sqlc.arg(agent_id)
   AND connection.id = sqlc.arg(id)
-  AND connection.state IN ('initializing', 'ready')
+  AND (connection.state = 'initializing'
+       OR (connection.state = 'ready' AND NOT sqlc.arg(initializing_only)::boolean))
   AND connection.generation = sqlc.arg(generation_observed)
 RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.endpoint_url, connection.config_hash, connection.state,
@@ -171,7 +196,8 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id;
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_open_lease_expires_at, connection.initialize_retryable;
 
 -- name: ExpireRemovedMCPConnections :exec
 UPDATE agent_mcp_connections connection
@@ -182,6 +208,7 @@ SET state = 'expired',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = NULL,
+    session_open_lease_expires_at = NULL,
     generation = connection.generation + 1,
     updated_at = transaction_timestamp()
 FROM agents agent
@@ -200,6 +227,7 @@ SET state = 'expired',
     server_info = '{}'::jsonb,
     tools_snapshot = '[]'::jsonb,
     catalog_id = NULL,
+    session_open_lease_expires_at = NULL,
     generation = generation + 1,
     updated_at = transaction_timestamp()
 FROM agents agent
@@ -207,6 +235,8 @@ WHERE agent.project_id = sqlc.arg(project_id)
   AND agent.id = connection.agent_id
   AND connection.agent_id = sqlc.arg(agent_id)
   AND connection.id = sqlc.arg(id)
+  AND (connection.session_open_lease_expires_at IS NULL
+       OR connection.session_open_lease_expires_at <= statement_timestamp())
   AND connection.generation = sqlc.arg(generation_observed)
 RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.endpoint_url, connection.config_hash, connection.state,
@@ -214,7 +244,8 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id;
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_open_lease_expires_at, connection.initialize_retryable;
 
 -- name: NextMCPRequestSequence :one
 UPDATE agent_mcp_connections connection
@@ -245,4 +276,32 @@ RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.server_capabilities, connection.server_info,
           connection.tools_snapshot, connection.initialize_error,
           connection.generation, connection.request_sequence,
-          connection.created_at, connection.updated_at, connection.catalog_id;
+          connection.created_at, connection.updated_at, connection.catalog_id,
+          connection.session_open_lease_expires_at, connection.initialize_retryable;
+
+-- name: ClaimDeferredMCPSession :one
+UPDATE agent_mcp_connections connection
+SET generation = generation + 1,
+    session_open_lease_expires_at = statement_timestamp() + sqlc.arg(ttl_ms)::bigint * interval '1 millisecond'
+FROM agents agent
+WHERE agent.project_id = sqlc.arg(project_id)
+  AND agent.id = connection.agent_id
+  AND connection.agent_id = sqlc.arg(agent_id)
+  AND connection.id = sqlc.arg(id)
+  AND connection.state = 'initializing'
+  AND connection.catalog_id IS NOT NULL AND connection.protocol_version = ''
+  AND connection.generation = sqlc.arg(generation_observed)
+  AND (connection.session_open_lease_expires_at IS NULL
+       OR connection.session_open_lease_expires_at <= statement_timestamp())
+RETURNING connection.generation;
+
+-- name: ReleaseDeferredMCPSession :exec
+UPDATE agent_mcp_connections connection
+SET session_open_lease_expires_at = NULL
+FROM agents agent
+WHERE agent.project_id = sqlc.arg(project_id)
+  AND agent.id = connection.agent_id
+  AND connection.agent_id = sqlc.arg(agent_id)
+  AND connection.id = sqlc.arg(id)
+  AND connection.state = 'initializing'
+  AND connection.generation = sqlc.arg(generation_observed);

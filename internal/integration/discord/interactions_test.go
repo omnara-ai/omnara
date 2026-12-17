@@ -18,23 +18,20 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func callbackID(t *testing.T) string {
 	t.Helper()
 	id, err := publicid.Encode(publicid.KindAgentInteraction, uuid.MustParse("11111111-2222-4333-8444-555555555555"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	custom, err := EncodeCustomID(CustomID{InteractionID: id, Action: "approve"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return custom
 }
 
 func signedRequest(private ed25519.PrivateKey, body string, timestamp time.Time) *http.Request {
-	r := httptest.NewRequest(http.MethodPost, "/discord/interactions", strings.NewReader(body))
+	r := httptest.NewRequest(http.MethodPost, "/discord/interactions", nil)
 	ts := strconv.FormatInt(timestamp.Unix(), 10)
 	sig := ed25519.Sign(private, []byte(ts+body))
 	r.Header.Set("X-Signature-Timestamp", ts)
@@ -45,13 +42,9 @@ func signedRequest(private ed25519.PrivateKey, body string, timestamp time.Time)
 func interactionFixture(t *testing.T, intake InteractionIntake) (*InteractionHandler, ed25519.PrivateKey) {
 	t.Helper()
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	handler, err := NewInteractionHandler("111", hex.EncodeToString(pub), intake)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return handler, private
 }
 
@@ -78,7 +71,7 @@ func TestInteractionSignaturePingAndActor(t *testing.T) {
 			`{"id":"999","application_id":"111","type":3,"channel_id":"555","user":{"id":"777"},"data":{"custom_id":%q}}`, callbackID(t)), 6, "777"},
 	} {
 		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, signedRequest(private, test.body, time.Now()))
+		handler.Serve(w, signedRequest(private, test.body, time.Now()), []byte(test.body))
 		var response InteractionResponse
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Type != test.responseType {
 			t.Fatalf("status=%d, response=%s", w.Code, w.Body.String())
@@ -87,9 +80,7 @@ func TestInteractionSignaturePingAndActor(t *testing.T) {
 			t.Error("wrong actor")
 		}
 	}
-	if len(receipts) != 2 {
-		t.Fatal("ping required durable application intake")
-	}
+	require.Equal(t, 2, len(receipts), "ping required durable application intake")
 }
 
 func TestInteractionsRejectUnverifiedOrWrongIdentity(t *testing.T) {
@@ -114,7 +105,6 @@ func TestInteractionsRejectUnverifiedOrWrongIdentity(t *testing.T) {
 				want = http.StatusBadRequest
 			case "oversized":
 				payload = strings.Repeat("x", InteractionMaxBytes+1)
-				want = http.StatusBadRequest
 			case "bad custom ID":
 				payload = `{"id":"999","application_id":"111","type":3,"channel_id":"555",` +
 					`"user":{"id":"777"},"data":{"custom_id":"scope:other"}}`
@@ -131,10 +121,9 @@ func TestInteractionsRejectUnverifiedOrWrongIdentity(t *testing.T) {
 				r.Header.Set("X-Signature-Timestamp", strconv.FormatInt(time.Now().Unix()+1, 10))
 			}
 			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
-			if w.Code != want || calls != 0 {
-				t.Fatalf("status=%d, intake calls=%d", w.Code, calls)
-			}
+			handler.Serve(w, r, []byte(payload))
+			require.Equal(t, want, w.Code, "status")
+			require.Equal(t, 0, calls, "calls")
 		})
 	}
 }
@@ -165,18 +154,16 @@ func TestInteractionAckWaitsForDurableIntake(t *testing.T) {
 				}
 				return Acknowledge(i), nil
 			})
-			r := signedRequest(private,
-				`{"id":"999","application_id":"111","type":2,"channel_id":"555","user":{"id":"777"}}`, time.Now())
+			body := `{"id":"999","application_id":"111","type":2,"channel_id":"555","user":{"id":"777"}}`
+			r := signedRequest(private, body, time.Now())
 			w := &ackRecorder{ResponseRecorder: httptest.NewRecorder()}
-			go func() { handler.ServeHTTP(w, r); close(done) }()
+			go func() { handler.Serve(w, r, []byte(body)); close(done) }()
 			select {
 			case <-entered:
 			case <-time.After(time.Second):
 				t.Fatal("intake not called")
 			}
-			if w.written.Load() {
-				t.Fatal("acknowledged before durable commit")
-			}
+			require.False(t, w.written.Load(), "acknowledged before durable commit")
 			close(release)
 			select {
 			case <-done:
@@ -187,9 +174,8 @@ func TestInteractionAckWaitsForDurableIntake(t *testing.T) {
 			if fail {
 				want = http.StatusServiceUnavailable
 			}
-			if w.Code != want || strings.Contains(w.Body.String(), "private") {
-				t.Fatalf("response=%s", w.Body.String())
-			}
+			require.Equal(t, want, w.Code, "response")
+			require.NotContains(t, w.Body.String(), "private", "response")
 		})
 	}
 }
@@ -201,44 +187,32 @@ func TestExpiredIntakeDoesNotAckSuccess(t *testing.T) {
 		cancel()
 		return Acknowledge(i), nil
 	})
-	r := signedRequest(private,
-		`{"id":"999","application_id":"111","type":2,"channel_id":"555","user":{"id":"777"}}`, time.Now())
+	body := `{"id":"999","application_id":"111","type":2,"channel_id":"555","user":{"id":"777"}}`
+	r := signedRequest(private, body, time.Now())
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, r.WithContext(ctx))
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatal("acknowledged after deadline/cancellation")
-	}
+	handler.Serve(w, r.WithContext(ctx), []byte(body))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "acknowledged after deadline/cancellation")
 }
 
 func TestCustomIDsButtonsAndModalResponses(t *testing.T) {
 	raw := callbackID(t)
-	if len(raw) > 100 {
-		t.Fatal("custom ID exceeds Discord limit")
-	}
+	require.LessOrEqual(t, len(raw), 100, "custom ID exceeds Discord limit")
 	id, err := DecodeCustomID(raw)
-	if err != nil || id.Action != "approve" {
-		t.Fatal("custom ID did not round trip")
-	}
+	require.NoError(t, err, "custom ID did not round trip")
+	require.Equal(t, "approve", id.Action, "custom ID did not round trip")
 	for _, raw := range []string{"om1:agent_id:approve", raw + ":scope",
 		"om1:" + id.InteractionID + ":" + strings.Repeat("x", 33)} {
-		if _, err := DecodeCustomID(raw); err == nil {
-			t.Fatal("accepted malformed custom ID")
-		}
+		_, err := DecodeCustomID(raw)
+		require.Error(t, err, "accepted malformed custom ID")
 	}
 	button := Component{Type: 2, Style: 3, Label: "Approve", CustomID: raw}
-	if err := validateRows([]ActionRow{{Type: 1, Components: []Component{button}}}, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateRows([]ActionRow{{Type: 1, Components: []Component{button, button}}}, false); err == nil {
-		t.Fatal("accepted duplicate component identities")
-	}
+	require.NoError(t, validateRows([]ActionRow{{Type: 1, Components: []Component{button}}}, false))
+	require.Error(t, validateRows([]ActionRow{{Type: 1, Components: []Component{button, button}}}, false),
+		"accepted duplicate component identities")
 	input := Component{Type: 4, Style: 2, Label: "Your answer", CustomID: "answer", MaxLength: 4000}
 	modal := InteractionResponse{Type: 9, Data: &InteractionResponseData{Title: "Answer", CustomID: raw,
 		Components: []ActionRow{{Type: 1, Components: []Component{input}}}}}
-	if !validResponse(3, modal) || validResponse(5, modal) {
-		t.Fatal("invalid modal response eligibility")
-	}
-	if validResponse(2, InteractionResponse{Type: 6}) {
-		t.Fatal("slash command allowed component-only ack")
-	}
+	require.True(t, validResponse(3, modal), "invalid modal response eligibility")
+	require.False(t, validResponse(5, modal), "invalid modal response eligibility")
+	require.False(t, validResponse(2, InteractionResponse{Type: 6}), "slash command allowed component-only ack")
 }

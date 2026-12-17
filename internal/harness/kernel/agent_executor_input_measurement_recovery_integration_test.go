@@ -13,34 +13,30 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorRetainsInputMeasurementAcrossBillingFailures(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newKernelFixture(t, ctx)
 	agentID, userID := f.createAgentWithModelOptions(t, ctx, "openai/input-measurement", f.Now,
-		kernelConfiguredModelOptions{ContextWindowTokens: new(20_000), MaxOutputTokens: new(1_000)})
-	var providerID string
-	require.NoError(t, f.Pool.QueryRow(ctx, `
-		SELECT revision.model_provider_config_id
-		FROM agents agent
-		JOIN agent_configs config ON config.id = agent.current_config_id
-		JOIN configured_models model ON model.id = config.configured_model_id
-		JOIN configured_model_revisions revision ON revision.id = model.current_revision_id
-		WHERE agent.id = $1`, agentID).Scan(&providerID))
+		kernelConfiguredModelOptions{ContextWindowTokens: new(20_000), MaxOutputTokens: new(16_000)})
+	config := f.currentAgentConfig(t, ctx, agentID)
+	providerID := currentConfiguredModelForKernelConfig(t, ctx, f.Store, config).ModelProviderConfigID.String()
 	opaque := strings.Repeat("opaque", 20_000)
 	client := &inputMeasurementKernelModel{
 		Client: openairesponses.Client{
 			ModelProviderConfigID: providerID, ProviderModelSlug: "input-measurement", EndpointPath: "/responses",
 			ModelCapabilities: model.Capabilities{
-				ContextWindowTokens: 20_000, MaxOutputTokens: new(1_000), SupportsReasoning: true,
+				ContextWindowTokens: 20_000, MaxOutputTokens: new(16_000), SupportsReasoning: true,
 			},
 		},
 		response: model.Response{
 			ID: "reasoning-output", StopReason: model.StopReasonEndTurn,
 			Content: []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "Ready to continue."}},
-			Usage:   model.Usage{InputTokens: 4_000, OutputTokens: 100},
+			Usage:   model.Usage{InputTokens: modelenvelope.Reported(4_000), OutputTokens: modelenvelope.Reported(100)},
 			ProviderReplay: json.RawMessage(`[{"type":"reasoning","encrypted_content":"` + opaque + `",` +
 				`"summary":[]},{"type":"message","role":"assistant",` +
 				`"content":[{"type":"output_text","text":"Ready to continue."}]}]`),
@@ -54,7 +50,7 @@ func TestAgentExecutorRetainsInputMeasurementAcrossBillingFailures(t *testing.T)
 			client.response = model.Response{
 				ID: "text-output", StopReason: model.StopReasonEndTurn,
 				Content: []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "Continuing."}},
-				Usage:   model.Usage{InputTokens: 4_200, OutputTokens: 10},
+				Usage:   model.Usage{InputTokens: modelenvelope.Reported(7_200), OutputTokens: modelenvelope.Reported(10)},
 			}
 			client.failure = nil
 		}
@@ -71,8 +67,11 @@ func TestAgentExecutorRetainsInputMeasurementAcrossBillingFailures(t *testing.T)
 		require.Len(t, client.requests, turn+1, "each turn must reach the normal provider request")
 		if turn > 0 {
 			require.True(t, strings.Contains(string(client.requests[turn]), opaque), "normal request must preserve replay")
-			require.Greater(t, modelcontext.EstimatePreparedRequest(client.requests[turn], nil), 20_000,
-				"the fallback estimate alone would trigger compaction")
+			require.Greater(t, modelcontext.EstimateSerializedTextTokens(client.requests[turn]), 20_000,
+				"estimating the raw request would trigger compaction")
+		}
+		if turn == 4 {
+			assertMeasuredOutputAllowance(t, client.requests[turn], 7_200)
 		}
 		if turn == 2 || turn == 3 {
 			assertDurableModelErrorForKernelTest(t, ctx, f, agentID, work.TurnID,
@@ -104,4 +103,17 @@ func (m *inputMeasurementKernelModel) Respond(_ context.Context, request model.R
 		return model.Response{}, m.failure
 	}
 	return m.response, nil
+}
+
+// The measured input leaves less room than the configured 16k output limit.
+// Local estimation or reuse of the earlier 4k measurement would allow more.
+func assertMeasuredOutputAllowance(t *testing.T, body json.RawMessage, measuredInput int) {
+	t.Helper()
+	var request struct {
+		MaxOutputTokens int `json:"max_output_tokens"`
+	}
+	require.NoError(t, json.Unmarshal(body, &request))
+	remaining := 20_000 - modelcontext.DefaultSafetyMarginTokens(20_000) - measuredInput
+	require.Less(t, request.MaxOutputTokens, remaining, "new messages must count against the remaining budget")
+	require.Greater(t, request.MaxOutputTokens, remaining-500, "only the short follow-ups should consume additional input")
 }

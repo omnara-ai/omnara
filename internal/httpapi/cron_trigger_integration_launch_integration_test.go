@@ -47,67 +47,27 @@ func TestCronTriggerIntegrationHTTP(t *testing.T) {
 		"name": "Unsafe integration task", "cron": "0 9 * * *",
 		"target": map[string]any{"type": "integration", "integration_id": integrationID, "settings": unsafeSettings},
 	}), "", http.StatusBadRequest, headers)
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"integration-cron",
-		http.StatusCreated,
-		headers,
-	)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body),
+		"integration-cron", http.StatusCreated, headers)
 	require.Equal(t, target, created["target"])
 	require.Nil(t, created["last_run"])
 	require.NotContains(t, created, "message_template")
 	id := testutil.RequireType[string](t, created["id"])
-	replay := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"integration-cron",
-		http.StatusOK,
-		headers,
-	)
+	replay := requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body),
+		"integration-cron", http.StatusOK, headers)
 	require.Equal(t, id, replay["id"])
 	page := requestJSONWithHeaders(t, handler, http.MethodGet, path+
 		"?integration_id="+integrationID, "", "", http.StatusOK, headers)
 	require.Len(t, testutil.RequireType[[]any](t, page["data"]), 1)
-	page = requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		path+"?agent_profile_id="+profileID,
-		"",
-		"",
-		http.StatusOK,
-		headers,
-	)
+	page = requestJSONWithHeaders(t, handler, http.MethodGet, path+"?agent_profile_id="+profileID, "", "",
+		http.StatusOK, headers)
 	require.Len(t, testutil.RequireType[[]any](t, page["data"]), 0)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		path+"?integration_id="+profileID,
-		"",
-		"",
-		http.StatusBadRequest,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, path+"?integration_id="+profileID, "", "", http.StatusBadRequest,
+		headers)
 	settings["channel_id"] = "G456"
 	settings["opening_message_template"] = "Revised {{.trigger.local_date}}"
-	updated := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		path+"/"+id,
-		integrationHTTPJSON(t, map[string]any{"target": target}),
-		"",
-		http.StatusOK,
-		headers,
-	)
+	updated := requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,
+		integrationHTTPJSON(t, map[string]any{"target": target}), "", http.StatusOK, headers)
 	require.Equal(t, target, updated["target"])
 	for _, channel := range []string{"", "D123", "bad"} {
 		settings["channel_id"] = channel
@@ -120,16 +80,8 @@ func TestCronTriggerIntegrationHTTP(t *testing.T) {
 		integrationHTTPJSON(t, map[string]any{"target": target}), "", http.StatusBadRequest, headers)
 	delete(settings, "guild_id")
 	settings["opening_message_template"] = strings.Repeat("🚀", 2001)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		path+"/"+id,
-		integrationHTTPJSON(t, map[string]any{"target": target}),
-		"",
-		http.StatusBadRequest,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,
+		integrationHTTPJSON(t, map[string]any{"target": target}), "", http.StatusBadRequest, headers)
 	for _, opening := range []string{
 		`{{printf "%1024s" "a"}}{{printf "%1024s" "b"}}`, "Daily\x00", `Daily{{printf "%c" 0}}`,
 	} {
@@ -147,49 +99,17 @@ func TestCronTriggerIntegrationHTTP(t *testing.T) {
 	require.NoError(t, err)
 	target["integration_id"] = foreignIntegrationID
 	body["name"] = "Foreign integration schedule"
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusNotFound,
-		headers,
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		path+"/"+id,
-		integrationHTTPJSON(t, map[string]any{"target": target}),
-		"",
-		http.StatusBadRequest,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "", http.StatusNotFound,
+		headers)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,
+		integrationHTTPJSON(t, map[string]any{"target": target}), "", http.StatusBadRequest, headers)
 	target["integration_id"] = integrationID
 	settings["agent_profile_id"] = testutil.RequireType[string](t, foreignProfile["id"])
 	body["name"] = "Foreign profile schedule"
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusCreated,
-		headers,
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		path+"/"+id,
-		integrationHTTPJSON(t, map[string]any{"target": target}),
-		"",
-		http.StatusOK,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "", http.StatusCreated,
+		headers)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,
+		integrationHTTPJSON(t, map[string]any{"target": target}), "", http.StatusOK, headers)
 	triggerUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, id)
 	_, err = pool.Exec(
 		ctx,
@@ -208,15 +128,7 @@ func TestCronTriggerIntegrationHTTP(t *testing.T) {
 	require.Equal(t, "Scheduled integration action failed.", last["failure_message"])
 	require.NotContains(t, integrationHTTPJSON(t, last), "private provider error")
 	require.Nil(t, got["failure_report"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		project.ProjectPath+"/integrations/"+integrationID,
-		"",
-		"",
-		http.StatusNoContent,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, project.ProjectPath+"/integrations/"+integrationID, "", "",
+		http.StatusNoContent, headers)
 	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/"+id, "", "", http.StatusNotFound, headers)
 }

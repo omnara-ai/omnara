@@ -34,10 +34,8 @@ func TestConcurrentRetryClaimsReuseOneDurableContext(t *testing.T) {
 		})
 	claim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim initial model call: %v", err)
-	}
-	if _, err := fixture.Store.Execution().RecordRetryableModelCallFailure(
+	require.NoError(t, err, "claim initial model call")
+	_, err = fixture.Store.Execution().RecordRetryableModelCallFailure(
 		ctx,
 		executionstore.RecordRecoverableModelCallFailureInput{
 			ProjectID:          testProjectID,
@@ -49,25 +47,18 @@ func TestConcurrentRetryClaimsReuseOneDurableContext(t *testing.T) {
 			ErrorMessage:       "provider is temporarily unavailable",
 			RetryDelay:         0,
 		},
-	); err != nil {
-		t.Fatalf("record retryable failure: %v", err)
-	}
+	)
+	require.NoError(t, err, "record retryable failure")
 
 	blocker, err := fixture.Store.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin retry-claim blocker: %v", err)
-	}
+	require.NoError(t, err, "begin retry-claim blocker")
 	defer func() { _ = blocker.Rollback(ctx) }()
-	if _, err := dbsqlc.New(blocker).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.AgentID},
-	); err != nil {
-		t.Fatalf("lock agent before concurrent retry claims: %v", err)
-	}
+	_, err = dbsqlc.New(blocker).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.AgentID})
+	require.NoError(t, err, "lock agent before concurrent retry claims")
 	var blockerPID int32
-	if err := blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
-		t.Fatalf("load retry-claim blocker backend: %v", err)
-	}
+	require.NoError(t, blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID),
+		"load retry-claim blocker backend")
 
 	type claimResult struct {
 		claim executionstore.ModelCallClaim
@@ -92,42 +83,24 @@ func TestConcurrentRetryClaimsReuseOneDurableContext(t *testing.T) {
 	}
 	close(start)
 
-	integrationdb.WaitForNamedLockWaitersBlockedByChain(
-		t,
-		ctx,
-		fixture.Store.pool,
-		"LockAgentInProject",
-		blockerPID,
-		2,
-	)
-	if err := blocker.Commit(ctx); err != nil {
-		t.Fatalf("release retry-claim blocker: %v", err)
-	}
+	integrationdb.WaitForNamedLockWaitersBlockedByChain(t, ctx, fixture.Store.pool, "LockAgentInProject", blockerPID, 2)
+	require.NoError(t, blocker.Commit(ctx), "release retry-claim blocker")
 
 	first := <-results
 	second := <-results
-	if first.err != nil || second.err != nil {
-		t.Fatalf("concurrent retry claims errors = %v / %v", first.err, second.err)
-	}
+	require.NoError(t, first.err, "concurrent retry claims errors")
+	require.NoError(t, second.err, "concurrent retry claims errors")
 	if first.claim.Context.ID != second.claim.Context.ID ||
 		first.claim.Context.ID == claim.Context.ID ||
 		first.claim.Context.AttemptNumber != 2 || second.claim.Context.AttemptNumber != 2 {
-		t.Fatalf(
-			"concurrent retry claims = %+v / %+v, want one shared retry context 2",
-			first.claim,
-			second.claim,
-		)
+		t.Fatalf("concurrent retry claims = %+v / %+v, want one shared retry context 2", first.claim, second.claim)
 	}
 	if first.claim.Created == second.claim.Created || first.claim.Claimed == second.claim.Claimed ||
 		first.claim.Created != first.claim.Claimed || second.claim.Created != second.claim.Claimed {
-		t.Fatalf(
-			"concurrent retry claims = %+v / %+v, want exactly one creator and sender",
-			first.claim,
-			second.claim,
-		)
+		t.Fatalf("concurrent retry claims = %+v / %+v, want exactly one creator and sender", first.claim, second.claim)
 	}
 	var contextRows, liveRows int
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT count(*)::integer,
        count(*) FILTER (WHERE state = 'started')::integer
 FROM model_call_contexts
@@ -141,24 +114,17 @@ WHERE project_id = $1
 		fixture.AgentID,
 		claim.Context.InputEventSequence,
 		claim.Context.AgentConfigID,
-	).Scan(&contextRows, &liveRows); err != nil {
-		t.Fatalf("count concurrent retry contexts: %v", err)
-	}
-	if contextRows != 1 || liveRows != 1 {
-		t.Fatalf("concurrent retry context rows=%d live=%d, want one", contextRows, liveRows)
-	}
+	).Scan(&contextRows, &liveRows), "count concurrent retry contexts")
+	require.Equal(t, 1, contextRows, "concurrent retry context rows")
+	require.Equal(t, 1, liveRows, "concurrent retry context rows")
 }
 
 func TestRetryClaimRejectedAfterStopEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, _, claim := newStartedNormalModelCallTestFixture(
-		t,
-		ctx,
-		"retry_claim_after_stop",
-	)
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "retry_claim_after_stop")
 	retryAt := fixture.Now.Add(2 * time.Second)
-	if _, err := fixture.Store.Execution().RecordRetryableModelCallFailure(
+	_, err := fixture.Store.Execution().RecordRetryableModelCallFailure(
 		ctx,
 		executionstore.RecordRecoverableModelCallFailureInput{
 			ProjectID:          testProjectID,
@@ -170,26 +136,17 @@ func TestRetryClaimRejectedAfterStopEvent(t *testing.T) {
 			ErrorMessage:       "provider is temporarily unavailable",
 			RetryDelay:         0,
 		},
-	); err != nil {
-		t.Fatalf("record retryable failure: %v", err)
-	}
+	)
+	require.NoError(t, err, "record retryable failure")
 	var turnID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT turn_id
 FROM model_call_contexts
 WHERE project_id = $1
   AND agent_id = $2
   AND id = $3
-`, testProjectID, fixture.AgentID, claim.Context.ID).Scan(&turnID); err != nil {
-		t.Fatalf("load failed context turn: %v", err)
-	}
-	appendCancelStopEventForContinuationSeedTest(
-		t,
-		ctx,
-		fixture,
-		turnID,
-		retryAt.Add(time.Millisecond),
-	)
+`, testProjectID, fixture.AgentID, claim.Context.ID).Scan(&turnID), "load failed context turn")
+	appendCancelStopEventForContinuationSeedTest(t, ctx, fixture, turnID, retryAt.Add(time.Millisecond))
 
 	next, err := fixture.Store.Execution().ClaimNextModelCallContext(ctx, executionstore.ClaimNextModelCallContextInput{
 		ProjectID:                     testProjectID,
@@ -197,9 +154,7 @@ WHERE project_id = $1
 		PredecessorModelCallContextID: claim.Context.ID,
 		RuntimeLockID:                 fixture.Lock.ID,
 	})
-	if err != nil {
-		t.Fatalf("claim retry after stop: %v", err)
-	}
+	require.NoError(t, err, "claim retry after stop")
 	if next.Created || next.Claimed || next.Context.ID != claim.Context.ID {
 		t.Fatalf("retry after stop = %+v, want existing unclaimed context", next)
 	}
@@ -208,11 +163,7 @@ WHERE project_id = $1
 func TestExhaustedNormalContextCanHandOffAndTerminalizeCompaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, work, claim := claimExhaustedNormalModelContext(
-		t,
-		ctx,
-		"exhausted_normal_context_compaction_handoff",
-	)
+	fixture, work, claim := claimExhaustedNormalModelContext(t, ctx, "exhausted_normal_context_compaction_handoff")
 	if claim.Context.AttemptNumber != executionpolicy.MaxModelCallRetriesPerOperation+1 ||
 		claim.Context.State != executionstore.ModelCallContextStarted {
 		t.Fatalf("exhausted normal context = %+v", claim.Context)
@@ -236,9 +187,7 @@ func TestExhaustedNormalContextCanHandOffAndTerminalizeCompaction(t *testing.T) 
 			SourceEventSequenceEnd: claim.Context.InputEventSequence,
 		},
 	)
-	if err != nil {
-		t.Fatalf("handoff exhausted normal context to compaction: %v", err)
-	}
+	require.NoError(t, err, "handoff exhausted normal context to compaction")
 	if handoff.BoundaryPreempted ||
 		handoff.ParentContext.AttemptNumber != executionpolicy.MaxModelCallRetriesPerOperation+1 ||
 		handoff.ParentContext.RecoveryKind != executionstore.ModelCallRecoveryCompact {
@@ -250,7 +199,7 @@ func TestExhaustedNormalContextCanHandOffAndTerminalizeCompaction(t *testing.T) 
 		t.Fatalf("fresh compaction budget = %+v", handoff.CompactionCall)
 	}
 
-	if err := fixture.Store.Execution().RecordTerminalCompactionFailure(
+	require.NoError(t, fixture.Store.Execution().RecordTerminalCompactionFailure(
 		ctx,
 		executionstore.RecordTerminalCompactionFailureInput{
 			ProjectID:          testProjectID,
@@ -262,63 +211,37 @@ func TestExhaustedNormalContextCanHandOffAndTerminalizeCompaction(t *testing.T) 
 			ErrorMessage:       "The model provider rejected its credentials.",
 			ErrorDetails:       json.RawMessage(`{"test":"exhausted_parent"}`),
 		},
-	); err != nil {
-		t.Fatalf("terminalize failed compaction with exhausted parent: %v", err)
-	}
+	), "terminalize failed compaction with exhausted parent")
 
-	parentContext, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		claim.Context.ID,
-	)
+	parentContext, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		claim.Context.ID)
 	if err != nil || !found || parentContext.State != executionstore.ModelCallContextFailed ||
 		parentContext.RecoveryKind != executionstore.ModelCallRecoveryCompact {
 		t.Fatalf("terminal parent context = %+v found=%v err=%v", parentContext, found, err)
 	}
-	output, found, err := fixture.Store.Execution().GetModelOutputForContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		handoff.CompactionCall.Context.ID,
-	)
+	output, found, err := fixture.Store.Execution().GetModelOutputForContext(ctx, testProjectID, fixture.AgentID,
+		handoff.CompactionCall.Context.ID)
 	if err != nil || !found || output.StopReason != "error" ||
 		output.ModelCallContextID != handoff.CompactionCall.Context.ID {
 		t.Fatalf("terminal compaction output = %+v found=%v err=%v", output, found, err)
 	}
-	terminalContext, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		output.ModelCallContextID,
-	)
+	terminalContext, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		output.ModelCallContextID)
 	if err != nil || !found || terminalContext.AttemptNumber != 1 ||
 		terminalContext.State != executionstore.ModelCallContextFailed ||
 		terminalContext.RecoveryKind != "" {
 		t.Fatalf("terminal compaction context = %+v found=%v err=%v", terminalContext, found, err)
 	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		work.RuntimeLock.ID,
-	); err != nil {
-		t.Fatalf("release runtime after terminal compaction failure: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		work.RuntimeLock.ID), "release runtime after terminal compaction failure")
 }
 
 func TestParentRetryWaitsWhileCompactionContextIsLive(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "one_live_model_context_per_agent")
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release one-live fixture runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release one-live fixture runtime")
 	now := time.Now().UTC()
 	input, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      testProjectID,
@@ -327,13 +250,8 @@ func TestParentRetryWaitsWhileCompactionContextIsLive(t *testing.T) {
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"exercise runtime context uniqueness"}]`),
 		IdempotencyKey: "one-live-model-context-per-runtime",
 	})
-	if err != nil {
-		t.Fatalf("create one-live input: %v", err)
-	}
-	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
+	require.NoError(t, err, "create one-live input")
+	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
 	if err != nil || !found || work.Kind != executionstore.AgentWorkModel || !claimedOpeningInputIDsEqual(work, input.ID) {
 		t.Fatalf("claim one-live work = %+v found=%v err=%v", work, found, err)
 	}
@@ -355,12 +273,9 @@ func TestParentRetryWaitsWhileCompactionContextIsLive(t *testing.T) {
 			SourceEventSequenceEnd: work.Model.OpeningEventSequence,
 		},
 	)
-	if err != nil {
-		t.Fatalf("record one-live compaction handoff: %v", err)
-	}
-	if !handoff.CompactionCall.Created || !handoff.CompactionCall.Claimed {
-		t.Fatalf("one-live compaction handoff = %+v", handoff)
-	}
+	require.NoError(t, err, "record one-live compaction handoff")
+	require.True(t, handoff.CompactionCall.Created, "one-live compaction handoff = %+v", handoff)
+	require.True(t, handoff.CompactionCall.Claimed, "one-live compaction handoff = %+v", handoff)
 
 	retry, err := fixture.Store.Execution().ClaimNextModelCallContext(ctx, executionstore.ClaimNextModelCallContextInput{
 		ProjectID:                     testProjectID,
@@ -368,9 +283,7 @@ func TestParentRetryWaitsWhileCompactionContextIsLive(t *testing.T) {
 		PredecessorModelCallContextID: parent.Context.ID,
 		RuntimeLockID:                 work.RuntimeLock.ID,
 	})
-	if err != nil {
-		t.Fatalf("claim parent retry during live compaction: %v", err)
-	}
+	require.NoError(t, err, "claim parent retry during live compaction")
 	if retry.Created || retry.Claimed || retry.Context.ID != parent.Context.ID {
 		t.Fatalf("parent retry during live compaction = %+v, want existing unclaimed parent", retry)
 	}
@@ -403,21 +316,10 @@ func TestTerminalModelCallFailureSettlesBeforeNewModelReadyFrontier(t *testing.T
 							ErrorDetails:       json.RawMessage(`{"test":"boundary"}`),
 						},
 					)
-					if err != nil {
-						t.Fatalf("record normal terminal failure before frontier: %v", err)
-					}
-					if result.ID == uuid.Nil {
-						t.Fatalf("terminal result = %+v, want a durable error output", result)
-					}
-					assertTerminalFailureSettledBeforeModelReadyFrontier(
-						t,
-						ctx,
-						fixture,
-						claim.Context.ID,
-						uuid.Nil,
-						claim.Context.ID,
-						steeringID,
-					)
+					require.NoError(t, err, "record normal terminal failure before frontier")
+					require.NotEqual(t, uuid.Nil, result.ID, "terminal result = %+v, want a durable error output", result)
+					assertTerminalFailureSettledBeforeModelReadyFrontier(t, ctx, fixture, claim.Context.ID, uuid.Nil,
+						claim.Context.ID, steeringID)
 					return
 				}
 
@@ -436,12 +338,9 @@ func TestTerminalModelCallFailureSettlesBeforeNewModelReadyFrontier(t *testing.T
 						ErrorDetails:       json.RawMessage(`{"test":"boundary"}`),
 					},
 				)
-				if err != nil {
-					t.Fatalf("record compaction terminal failure before frontier: %v", err)
-				}
-				assertTerminalFailureSettledBeforeModelReadyFrontier(
-					t, ctx, fixture, parent.Context.ID, claim.Context.ID, claim.Context.ID, steeringID,
-				)
+				require.NoError(t, err, "record compaction terminal failure before frontier")
+				assertTerminalFailureSettledBeforeModelReadyFrontier(t, ctx, fixture, parent.Context.ID,
+					claim.Context.ID, claim.Context.ID, steeringID)
 			})
 		}
 	}
@@ -476,30 +375,16 @@ func TestExhaustedRuntimeRecoverySettlesBeforeNewModelReadyFrontier(t *testing.T
 					}
 					steeringID := injectModelReadyFrontier(t, ctx, fixture, frontier, name)
 					if recovery == "release" {
-						if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-							ctx,
-							testProjectID,
-							fixture.AgentID,
-							work.RuntimeLock.ID,
-						); err != nil {
-							t.Fatalf("release exhausted runtime before frontier: %v", err)
-						}
+						require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID,
+							fixture.AgentID, work.RuntimeLock.ID), "release exhausted runtime before frontier")
 					} else {
 						expireAgentRuntimeLockForTest(t, ctx, fixture.Store, work.RuntimeLock.ID)
 						reaped, err := fixture.Store.Execution().ReapExpiredAgentRuntimeLocks(ctx, 100)
-						if err != nil || reaped != 1 {
-							t.Fatalf("reap exhausted runtime before frontier: reaped=%d err=%v", reaped, err)
-						}
+						require.NoError(t, err, "reap exhausted runtime before frontier")
+						require.Equal(t, int64(1), reaped, "reap exhausted runtime before frontier")
 					}
-					assertTerminalFailureSettledBeforeModelReadyFrontier(
-						t,
-						ctx,
-						fixture,
-						parentContextID,
-						compactionContextID,
-						terminalContextID,
-						steeringID,
-					)
+					assertTerminalFailureSettledBeforeModelReadyFrontier(t, ctx, fixture, parentContextID,
+						compactionContextID, terminalContextID, steeringID)
 				})
 			}
 		}
@@ -511,14 +396,8 @@ func TestTerminalModelCallErrorStopsUntilNewInput(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "terminal_model_error_then_new_input")
 	now := fixture.Now.Add(time.Minute)
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release fixture runtime lock: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release fixture runtime lock")
 	input, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      testProjectID,
 		AgentID:        fixture.AgentID,
@@ -526,13 +405,9 @@ func TestTerminalModelCallErrorStopsUntilNewInput(t *testing.T) {
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"try the provider"}]`),
 		IdempotencyKey: "terminal-model-error",
 	})
-	if err != nil {
-		t.Fatalf("create content input: %v", err)
-	}
+	require.NoError(t, err, "create content input")
 	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
-	if err != nil {
-		t.Fatalf("claim input work: %v", err)
-	}
+	require.NoError(t, err, "claim input work")
 	if !found || claim.Kind != executionstore.AgentWorkModel || !claimedOpeningInputIDsEqual(claim, input.ID) {
 		t.Fatalf("claim = %+v found=%v, want executable input %s", claim, found, input.ID)
 	}
@@ -553,99 +428,61 @@ func TestTerminalModelCallErrorStopsUntilNewInput(t *testing.T) {
 		ProviderReportedCostUSD: "0.0000015",
 	}
 	errorEvent, err := fixture.Store.Execution().RecordModelCallErrorAndCompleteContext(ctx, terminalErrorInput)
-	if err != nil {
-		t.Fatalf("record terminal model error: %v", err)
-	}
+	require.NoError(t, err, "record terminal model error")
 	if errorEvent.Kind != "model_output" {
 		t.Fatalf("terminal error event = %+v, want model_output", errorEvent)
 	}
 	replayedErrorEvent, err := fixture.Store.Execution().RecordModelCallErrorAndCompleteContext(ctx, terminalErrorInput)
-	if err != nil {
-		t.Fatalf("replay terminal model error after ambiguous commit: %v", err)
-	}
-	if replayedErrorEvent.ID != errorEvent.ID {
-		t.Fatalf("replayed terminal error = %+v, want existing event %s", replayedErrorEvent, errorEvent.ID)
-	}
+	require.NoError(t, err, "replay terminal model error after ambiguous commit")
+	require.Equal(t, errorEvent.ID, replayedErrorEvent.ID, "replayed terminal error = %+v", replayedErrorEvent)
 	changedErrorInput := terminalErrorInput
 	changedErrorInput.ErrorMessage = "different terminal error"
 	replayedErrorEvent, err = fixture.Store.Execution().RecordModelCallErrorAndCompleteContext(ctx, changedErrorInput)
 	require.NoError(t, err)
 	require.Equal(t, errorEvent.ID, replayedErrorEvent.ID)
 
-	output, found, err := fixture.Store.Execution().GetModelOutputForContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		modelClaim.Context.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load terminal error output: found=%v err=%v", found, err)
-	}
+	output, found, err := fixture.Store.Execution().GetModelOutputForContext(ctx, testProjectID, fixture.AgentID,
+		modelClaim.Context.ID)
+	require.NoError(t, err, "load terminal error output")
+	require.True(t, found, "load terminal error output")
 	if output.StopReason != "error" || output.ModelCallContextID != modelClaim.Context.ID {
 		t.Fatalf("terminal error output = %+v, want error from the failed context", output)
 	}
 	var blockKind, blockText string
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 		SELECT block_kind, text_content
 		FROM content_blocks block
 		JOIN agents agent ON agent.id = block.agent_id
 		WHERE agent.project_id = $1 AND block.agent_id = $2 AND block.owner_model_output_id = $3`,
 		testProjectID, fixture.AgentID, output.ID,
-	).Scan(&blockKind, &blockText); err != nil {
-		t.Fatalf("load terminal error content block: %v", err)
-	}
-	if blockKind != "error" || blockText != "The model provider rejected its credentials." {
-		t.Fatalf("terminal error block = %q/%q", blockKind, blockText)
-	}
-	forwardEvents, err := fixture.Store.Execution().ListAgentEventsForRead(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		errorEvent.Sequence-1,
-		1,
-	)
-	if err != nil || len(forwardEvents) != 1 {
-		t.Fatalf("read terminal error forward: events=%+v err=%v", forwardEvents, err)
-	}
-	backwardEvents, err := fixture.Store.Execution().ListAgentEventsBeforeForRead(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		errorEvent.Sequence+1,
-		1,
-	)
-	if err != nil || len(backwardEvents) != 1 {
-		t.Fatalf("read terminal error backward: events=%+v err=%v", backwardEvents, err)
-	}
+	).Scan(&blockKind, &blockText), "load terminal error content block")
+	require.Equal(t, "error", blockKind, "terminal error block")
+	require.Equal(t, "The model provider rejected its credentials.", blockText, "terminal error block")
+	forwardEvents, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID,
+		errorEvent.Sequence-1, 1)
+	require.NoError(t, err, "read terminal error forward")
+	require.Len(t, forwardEvents, 1, "read terminal error forward")
+	backwardEvents, err := fixture.Store.Execution().ListAgentEventsBeforeForRead(ctx, testProjectID, fixture.AgentID,
+		errorEvent.Sequence+1, 1)
+	require.NoError(t, err, "read terminal error backward")
+	require.Len(t, backwardEvents, 1, "read terminal error backward")
 	const publicErrorBlock = `[{"text":"The model provider rejected its credentials.","type":"error"}]`
 	assertJSONRawEqual(t, forwardEvents[0].ContentBlocks, publicErrorBlock)
 	assertJSONRawEqual(t, backwardEvents[0].ContentBlocks, publicErrorBlock)
 	var contextErrorDetails json.RawMessage
 	var hasProviderReportedCost bool
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 		SELECT error_details, provider_reported_cost_usd = 0.0000015
 		FROM model_call_contexts
 		WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
 		testProjectID, fixture.AgentID, modelClaim.Context.ID,
-	).Scan(&contextErrorDetails, &hasProviderReportedCost); err != nil {
-		t.Fatalf("load terminal context error details: %v", err)
-	}
+	).Scan(&contextErrorDetails, &hasProviderReportedCost), "load terminal context error details")
 	assertJSONRawEqual(t, contextErrorDetails, `{"retryable":false}`)
-	if !hasProviderReportedCost {
-		t.Fatal("terminal context did not retain provider-reported cost")
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		claim.RuntimeLock.ID,
-	); err != nil {
-		t.Fatalf("release runtime after terminal model error: %v", err)
-	}
+	require.True(t, hasProviderReportedCost, "terminal context did not retain provider-reported cost")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		claim.RuntimeLock.ID), "release runtime after terminal model error")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 0 {
-		t.Fatalf("terminal-model-error wakeups = %d, want 0", wakeups)
-	}
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "terminal-model-error wakeups")
 	if seed, found, err := fixture.Store.Execution().NextAgentModelWork(ctx, testProjectID, fixture.AgentID); err != nil {
 		t.Fatalf("load seed after terminal model error: %v", err)
 	} else if found {
@@ -661,27 +498,14 @@ func TestTerminalModelCallErrorStopsUntilNewInput(t *testing.T) {
 			IdempotencyKey: "after-terminal-model-error",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create input after terminal model error: %v", err)
-	}
-	newWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim input after terminal model error: %v", err)
-	}
+	require.NoError(t, err, "create input after terminal model error")
+	newWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err, "claim input after terminal model error")
 	if !found || newWork.Kind != executionstore.AgentWorkModel || !claimedOpeningInputIDsEqual(newWork, newInput.ID) ||
 		newWork.Model.TurnID == claim.Model.TurnID {
 		t.Fatalf("new work after terminal model error = %+v found=%v, want a fresh turn", newWork, found)
 	}
-	newModelClaim := claimTestNormalModelCallForWork(
-		t,
-		ctx,
-		fixture,
-		newWork,
-		now.Add(7*time.Second),
-	)
+	newModelClaim := claimTestNormalModelCallForWork(t, ctx, fixture, newWork, now.Add(7*time.Second))
 	if newModelClaim.Context.ID == modelClaim.Context.ID ||
 		newModelClaim.Context.AttemptNumber != 1 {
 		t.Fatalf("new input model claim = %+v, want a fresh context at attempt 1", newModelClaim)

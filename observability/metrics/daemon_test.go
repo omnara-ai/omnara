@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -17,9 +16,7 @@ func TestDaemonRecorderEmitsSocketEvents(t *testing.T) {
 		`omnara_daemon_socket_events_total{event="send_queue",reason="queue_full",result="dropped"} 1`,
 		`omnara_daemon_socket_events_total{event="send_queue",reason="none",result="delivered"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 }
 
@@ -39,8 +36,6 @@ func TestNotificationRecorderEmitsMetrics(t *testing.T) {
 		`omnara_notifications_total{intent="agent_event",reason="none",result="published"} 1`,
 		`omnara_notifications_total{intent="agent_event",reason="queue_full",result="dropped"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 }

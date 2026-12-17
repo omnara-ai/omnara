@@ -74,9 +74,7 @@ func newProfileChoiceHTTPFixture(t *testing.T, provider integrationdefinition.Pr
 	require.NoError(t, err)
 	material := secrets.Material(secrets.GenericMaterial{Value: "test-bot-token"})
 	tenant, account := "100", "200"
-	config := json.RawMessage(
-		integrationHTTPJSON(t, map[string]string{"public_key": hex.EncodeToString(publicKey)}),
-	)
+	config := json.RawMessage(integrationHTTPJSON(t, map[string]string{"public_key": hex.EncodeToString(publicKey)}))
 	identity := json.RawMessage(`{}`)
 	integrationKind := integrationdefinition.DiscordThread
 	if provider == integrationdefinition.ProviderSlack {
@@ -132,10 +130,8 @@ func newProfileChoiceHTTPFixture(t *testing.T, provider integrationdefinition.Pr
 		require.NoError(t, err)
 		key := testPublicID(t, publicid.KindAgentProfile, profile.ID)
 		profiles = append(profiles, profile.ID)
-		f.options = append(
-			f.options,
-			integrationstore.IntegrationProfileChoiceOption{Key: key, ProfileID: profile.ID, Name: name},
-		)
+		f.options = append(f.options,
+			integrationstore.IntegrationProfileChoiceOption{Key: key, ProfileID: profile.ID, Name: name})
 	}
 	f.integration, err = project.Store.Integrations().UpdateIntegration(
 		t.Context(),
@@ -317,6 +313,23 @@ func (f profileChoiceHTTPFixture) assertAccepted(
 	}
 }
 
+func TestSlackExternalProfileSelectionRequiresAccess(t *testing.T) {
+	t.Parallel()
+	f := newProfileChoiceHTTPFixture(t, integrationdefinition.ProviderSlack)
+	menu := f.menu(t, false)
+	selectProfile := func() *httptest.ResponseRecorder {
+		return f.callback(t, menu, menu.ID, "reviewer", "U_EXTERNAL", false, func(payload map[string]any) {
+			payload["user"] = map[string]string{"id": "U_EXTERNAL", "team_id": "TEXTERNAL"}
+		})
+	}
+	require.Equal(t, http.StatusForbidden, selectProfile().Code)
+	f.assertReceiptCount(t, menu.ID, 0)
+	setSlackExternalUsers(t, f.project, f.integration, true)
+	f.assertAccepted(t, selectProfile(), menu)
+	require.Equal(t, "U_EXTERNAL", f.readChoice(t, menu.ID).SelectedBy)
+	f.assertReceiptCount(t, menu.ID, 1)
+}
+
 func TestIntegrationProfileChoiceSignedCallbacksOnlyQueueOriginalRequest(t *testing.T) {
 	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
@@ -367,11 +380,14 @@ func TestIntegrationProfileChoiceSignedCallbacksOnlyQueueOriginalRequest(t *test
 }
 
 func TestIntegrationProfileChoiceCallbacksRejectForgedAndCrossMenuChoices(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
+
 			f := newProfileChoiceHTTPFixture(t, provider)
 			menu, other := f.menu(t, false), f.menu(t, true)
 			for _, test := range []struct {
@@ -565,11 +581,8 @@ func TestIntegrationProfileChoiceRejectsSetupChangedAfterAuthentication(t *testi
 	t.Parallel()
 	f := newProfileChoiceHTTPFixture(t, integrationdefinition.ProviderDiscord)
 	menu := f.menu(t, false)
-	credential, err := f.project.Store.Secrets().GetSecret(
-		t.Context(),
-		f.integration.OrgID,
-		f.integration.CredentialSecretID,
-	)
+	credential, err := f.project.Store.Secrets().GetSecret(t.Context(), f.integration.OrgID,
+		f.integration.CredentialSecretID)
 	require.NoError(t, err)
 	updated, err := f.project.Store.Integrations().
 		ConfigureIntegration(t.Context(), integrationstore.ConfigureIntegrationInput{

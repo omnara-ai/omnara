@@ -9,25 +9,24 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	sjsonschema "github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
-// Configure the process-wide error policy before concurrent construction or validation.
-func init() {
-	openapi3.SchemaErrorDetailsDisabled = true
-}
-
-func newOpenAPIRequestValidator() (middleware, error) {
+func newOpenAPIRequestValidator(publicAPIOrigin string) (middleware, error) {
 	spec, err := openapi.GetSpec()
 	if err != nil {
 		return nil, fmt.Errorf("load generated openapi spec: %w", err)
@@ -40,12 +39,23 @@ func newOpenAPIRequestValidator() (middleware, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build openapi query validator: %w", err)
 	}
+	options := openapi3filter.Options{
+		AuthenticationFunc:  openapi3filter.NoopAuthenticationFunc,
+		SkipSettingDefaults: true,
+	}
+	options.WithCustomSchemaErrorFunc(openAPISchemaErrorMessage)
+	hints, err := newRouteHints(spec)
+	if err != nil {
+		return nil, err
+	}
+	var specURL string
+	if publicAPIOrigin != "" {
+		specURL = publicAPIOrigin + openAPIYAMLPath
+	}
 	validator := nethttpmiddleware.OapiRequestValidatorWithOptions(spec, &nethttpmiddleware.Options{
-		Options: openapi3filter.Options{
-			AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
-		},
+		Options:               options,
 		SilenceServersWarning: true,
-		ErrorHandlerWithOpts:  openAPIValidationErrorHandler,
+		ErrorHandlerWithOpts:  openAPIValidationErrorHandler(hints, specURL),
 	})
 
 	return func(next http.Handler) http.Handler {
@@ -56,12 +66,8 @@ func newOpenAPIRequestValidator() (middleware, error) {
 				return
 			}
 			if route, _, err := queryRouter.FindRoute(r); err == nil {
-				if err := rejectUndeclaredOpenAPIQueryParams(
-					r,
-					route.PathItem.Parameters,
-					route.Operation.Parameters,
-				); err != nil {
-					writeOpenAPIRequestError(w, r, err)
+				if err := rejectUndeclaredOpenAPIQueryParams(r, route); err != nil {
+					writeOpenAPIRequestError(w, r, err, specURL)
 					return
 				}
 				if route.Operation.OperationID == string(operationUploadDaemonFile) ||
@@ -71,11 +77,11 @@ func newOpenAPIRequestValidator() (middleware, error) {
 				}
 				if route.Operation.RequestBody == nil {
 					if err := rejectUnexpectedOpenAPIRequestBody(r); err != nil {
-						writeOpenAPIRequestError(w, r, err)
+						writeOpenAPIRequestError(w, r, err, specURL)
 						return
 					}
 				} else if err := rejectTrailingJSONRequestBody(r); err != nil {
-					writeOpenAPIRequestError(w, r, err)
+					writeOpenAPIRequestError(w, r, err, specURL)
 					return
 				}
 			}
@@ -106,7 +112,6 @@ func rejectUnexpectedOpenAPIRequestBody(r *http.Request) error {
 		return nil
 	}
 	raw, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	if err != nil {
@@ -123,7 +128,6 @@ func rejectTrailingJSONRequestBody(r *http.Request) error {
 		return nil
 	}
 	raw, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 	if err != nil {
@@ -147,71 +151,78 @@ func isJSONContentType(value string) bool {
 	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 
-func openAPIValidationErrorHandler(
-	ctx context.Context,
-	err error,
-	w http.ResponseWriter,
-	r *http.Request,
-	opts nethttpmiddleware.ErrorHandlerOpts,
-) {
-	logpkg.Error(ctx, err)
-	switch opts.StatusCode {
-	case 0, http.StatusBadRequest:
-		writeOpenAPIRequestError(w, r, err)
-	case http.StatusNotFound:
-		apierror.Write(w, openapi.ErrorCodeNotFound)
-	case http.StatusUnauthorized:
-		apierror.Write(w, openapi.ErrorCodeUnauthorized, err.Error())
-	case http.StatusForbidden:
-		apierror.Write(w, openapi.ErrorCodeForbidden, err.Error())
-	default:
-		apierror.Write(w, openapi.ErrorCodeInternalError)
+func openAPISchemaErrorMessage(err *openapi3.SchemaError) string {
+	var cause *sjsonschema.ValidationError
+	if !errors.As(err, &cause) {
+		var prefix string
+		if path := err.JSONPointer(); len(path) > 0 {
+			prefix = fmt.Sprintf("Error at %q: ", "/"+strings.Join(path, "/"))
+		}
+		if err.Reason == "" {
+			return prefix + fmt.Sprintf("doesn't match schema %q", err.SchemaField)
+		}
+		return prefix + err.Reason
+	}
+	detail := fmt.Sprintf("doesn't match %q", err.SchemaField)
+	switch k := cause.ErrorKind.(type) {
+	case *kind.AdditionalProperties:
+		if err.SchemaField == "additionalProperties" {
+			detail = fmt.Sprintf("unsupported properties %q", k.Properties)
+		}
+	case *kind.Required:
+		if err.SchemaField == "required" {
+			detail = fmt.Sprintf("missing properties %q", k.Missing)
+		}
+	}
+	if err.SchemaField == "" {
+		detail = "doesn't match the schema"
+	}
+	return fmt.Sprintf("Error at %q: %s", "/"+strings.Join(err.JSONPointer(), "/"), detail)
+}
+
+func openAPIValidationErrorHandler(hints routeHints, specURL string) nethttpmiddleware.ErrorHandlerWithOpts {
+	return func(
+		ctx context.Context,
+		err error,
+		w http.ResponseWriter,
+		r *http.Request,
+		opts nethttpmiddleware.ErrorHandlerOpts,
+	) {
+		logpkg.Error(ctx, err)
+		switch opts.StatusCode {
+		case 0, http.StatusBadRequest:
+			writeOpenAPIRequestError(w, r, err, specURL)
+		case http.StatusNotFound:
+			detail, allow := hints.notFound(r.Method, r.URL.EscapedPath(), errors.Is(err, routers.ErrMethodNotAllowed))
+			if allow != "" {
+				w.Header().Set("Allow", allow)
+			}
+			apierror.Write(w, openapi.ErrorCodeNotFound, withOpenAPISpecLink(detail, specURL))
+		case http.StatusUnauthorized:
+			apierror.Write(w, openapi.ErrorCodeUnauthorized, err.Error())
+		case http.StatusForbidden:
+			apierror.Write(w, openapi.ErrorCodeForbidden, err.Error())
+		default:
+			apierror.Write(w, openapi.ErrorCodeInternalError)
+		}
 	}
 }
 
-func rejectUndeclaredOpenAPIQueryParams(
-	r *http.Request,
-	pathParams openapi3.Parameters,
-	operationParams openapi3.Parameters,
-) error {
+func rejectUndeclaredOpenAPIQueryParams(r *http.Request, route *routers.Route) error {
 	values := r.URL.Query()
 	if len(values) == 0 {
 		return nil
 	}
-	allowed := map[string]bool{}
-	deepObject := map[string]bool{}
-	for _, params := range []openapi3.Parameters{pathParams, operationParams} {
-		for _, item := range params {
-			if item == nil || item.Value == nil || item.Value.In != openapi3.ParameterInQuery {
-				continue
-			}
-			if item.Value.Style == "deepObject" {
-				deepObject[item.Value.Name] = true
-				continue
-			}
-			allowed[item.Value.Name] = true
-		}
-	}
+	accepted := queryParameters(route.PathItem, route.Operation)
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if allowed[key] {
-			continue
+		if !slices.ContainsFunc(accepted, func(p queryParameter) bool { return p.accepts(key) }) {
+			return errors.New(unsupportedQuery(route, key, accepted))
 		}
-		allowedDeepObjectKey := false
-		for name := range deepObject {
-			if strings.HasPrefix(key, name+"[") && strings.HasSuffix(key, "]") {
-				allowedDeepObjectKey = true
-				break
-			}
-		}
-		if allowedDeepObjectKey {
-			continue
-		}
-		return fmt.Errorf("unsupported query parameter: %s", key)
 	}
 	return nil
 }

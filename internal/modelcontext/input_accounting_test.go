@@ -11,26 +11,46 @@ import (
 
 func TestReasoningAccountingRejectsOverflow(t *testing.T) {
 	for _, count := range []int{1, 2} {
-		var accounting ReasoningReplayAccounting
+		var items []any
 		for range count {
-			require.True(t, accounting.UseOutputUsage(modelenvelope.Usage{OutputTokens: math.MaxInt}))
+			items = append(items, AccountedValue{Value: "reasoning", Tokens: math.MaxInt})
 		}
-		_, err := accounting.EstimateInput(json.RawMessage(`{"input":[]}`), nil)
+		_, _, err := MarshalRequest(items)
 		require.ErrorContains(t, err, "overflows")
 	}
 }
 
 func TestReasoningAccountingPreservesUnknownUsage(t *testing.T) {
-	var accounting ReasoningReplayAccounting
 	for _, usage := range []modelenvelope.Usage{
-		{},
-		{OutputTokens: 1, ReasoningTokens: 2},
+		{}, {OutputTokens: modelenvelope.Reported(1), ReasoningTokens: modelenvelope.Reported(2)},
 	} {
-		require.False(t, accounting.UseOutputUsage(usage))
+		require.Zero(t, ReplayOutput(usage))
 	}
-	require.True(t, accounting.UseOutputUsage(modelenvelope.Usage{OutputTokens: 500}))
-	body := json.RawMessage(`{"input":[{"type":"reasoning","encrypted_content":"still-counted"}]}`)
-	result, err := accounting.EstimateInput(body, nil)
+	tokens := ReplayOutput(modelenvelope.Usage{OutputTokens: modelenvelope.Reported(500)})
+	require.Equal(t, 500, tokens)
+	for _, value := range []any{"<opaque>&你好", json.RawMessage(`{"encrypted_content":"你好"}`)} {
+		items := []any{"before", AccountedValue{Value: value, Tokens: tokens}, "after"}
+		body, estimate, err := MarshalRequest(items)
+		require.NoError(t, err)
+		expected, err := json.Marshal([]any{"before", value, "after"})
+		require.NoError(t, err)
+		require.Equal(t, expected, []byte(body))
+		require.Equal(t, 500+EstimateSerializedTextTokens([]byte(`["before","after"]`)), estimate)
+	}
+}
+
+func TestAccountedValueOnWireAndInsideAnotherValue(t *testing.T) {
+	items := map[string]any{
+		"content": AccountedValue{Tokens: 120, Value: []any{
+			AccountedValue{Value: "opaque", Tokens: math.MaxInt}, "你好",
+		}},
+		"other": "text",
+	}
+	body, estimate, err := MarshalRequest(items)
 	require.NoError(t, err)
-	require.Equal(t, 500+EstimatePreparedRequest(body, nil), result)
+	plain, err := json.Marshal(items)
+	require.NoError(t, err)
+	require.Equal(t, plain, []byte(body))
+	require.JSONEq(t, `{"content":["opaque","你好"],"other":"text"}`, string(body))
+	require.Equal(t, 120+EstimateSerializedTextTokens([]byte(`{"content","other":"text"}`)), estimate)
 }

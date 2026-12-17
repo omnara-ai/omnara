@@ -36,6 +36,7 @@ func TestGitCredentialHelperWithRealGit(t *testing.T) {
 	require.NoError(t, err)
 	var calls atomic.Int32
 	var transientFailures atomic.Int32
+	var transientStatus atomic.Int32
 	var rateLimits atomic.Int32
 	var permanentFailure atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,11 +44,16 @@ func TestGitCredentialHelperWithRealGit(t *testing.T) {
 		assert.Equal(t, "/daemon/processes/"+processID+"/git-credentials", r.URL.Path)
 		assert.Equal(t, "Bearer machine-secret", r.Header.Get("Authorization"))
 		if status := permanentFailure.Load(); status != 0 {
-			http.Error(w, "do-not-echo-upstream-body", int(status))
+			code := strings.ToLower(http.StatusText(int(status)))
+			http.Error(w, `{"code":"`+code+`","error":"do-not-echo-upstream-body"}`, int(status))
 			return
 		}
 		if transientFailures.Add(-1) >= 0 {
-			http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+			body := "temporary failure"
+			if transientStatus.Load() == http.StatusUnauthorized {
+				body = `{"code":"` + daemonprotocol.ErrorCodeMachineTokenNotInjected + `"}`
+			}
+			http.Error(w, body, int(transientStatus.Load()))
 			return
 		}
 		if rateLimits.Add(-1) >= 0 {
@@ -120,12 +126,15 @@ func TestGitCredentialHelperWithRealGit(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Symlink(executable, alias+".next"))
 	require.NoError(t, os.Rename(alias+".next", alias))
-	transientFailures.Store(2)
-	beforeRetry := calls.Load()
-	output, stderr, err = run("fill", "github.com", env)
-	require.NoError(t, err, stderr)
-	require.Contains(t, output, "password=fresh-token")
-	require.Equal(t, beforeRetry+3, calls.Load())
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized} {
+		transientStatus.Store(int32(status))
+		transientFailures.Store(2)
+		beforeRetry := calls.Load()
+		output, stderr, err = run("fill", "github.com", env)
+		require.NoError(t, err, stderr)
+		require.Contains(t, output, "password=fresh-token")
+		require.Equal(t, beforeRetry+3, calls.Load())
+	}
 	rateLimits.Store(1)
 	beforeRateLimit := calls.Load()
 	rateLimitedAt := time.Now()
@@ -134,7 +143,7 @@ func TestGitCredentialHelperWithRealGit(t *testing.T) {
 	require.Contains(t, output, "password=fresh-token")
 	require.Equal(t, beforeRateLimit+2, calls.Load())
 	require.GreaterOrEqual(t, time.Since(rateLimitedAt), time.Second, "the helper must wait out Retry-After")
-	for _, status := range []int{http.StatusForbidden, http.StatusConflict} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict} {
 		permanentFailure.Store(int32(status))
 		beforeFailure := calls.Load()
 		output, stderr, err = run("fill", "github.com", env)
@@ -231,6 +240,64 @@ func testGitCredentialsRunningShellRestart(t *testing.T, mode processcmd.IOMode)
 	fixture.waitClosed(t, 5*time.Second)
 }
 
+func TestGitHubCLIWrapperAuthenticatesGH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the gh wrapper is POSIX-only")
+	}
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	for _, mode := range []string{"fetches", "explicit-token", "empty-token", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.NoError(t, json.NewEncoder(w).Encode(daemonprotocol.GitCredentials{
+					Token: "installation-token", ExpiresAt: time.Now().Add(time.Hour),
+				}))
+			}))
+			defer upstream.Close()
+			processID, err := publicid.Encode(publicid.KindProcess, uuid.New())
+			require.NoError(t, err)
+			tools := t.TempDir()
+			if mode != "missing" {
+				require.NoError(t, os.Symlink(executable, filepath.Join(tools, "gh")))
+			}
+			env := map[string]string{"PATH": tools}
+			switch mode {
+			case "explicit-token":
+				env["GH_TOKEN"] = "agent-token"
+			case "empty-token":
+				env["GH_TOKEN"] = ""
+			}
+			fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx,
+				Config{APIURL: upstream.URL, MachineToken: "machine-token"}, ProcessAssignment{
+					ID: processID, GitCredentials: true, TimeoutSeconds: 25, Env: env,
+					Process: Process{
+						ExecutionSpec: processcmd.ForShell("gh pr create --title 'two words' --help; echo exit=$?",
+							processcmd.ShellSH, processcmd.IOModePipe),
+						Cwd: t.TempDir(),
+					},
+				})
+			stop, err := fixture.client.startGitCredentialServer(ctx)
+			require.NoError(t, err)
+			defer stop()
+			fixture.acceptAndStart(t, ctx)
+			want, wantCalls := "args=pr|create|--title|two words|--help|token=installation-token\nexit=3", int32(1)
+			switch mode {
+			case "explicit-token":
+				want, wantCalls = "args=pr|create|--title|two words|--help|token=agent-token\nexit=3", 0
+			case "missing":
+				want, wantCalls = "gh: command not found\nexit=127", 0
+			}
+			fixture.waitForOutput(t, ctx, want)
+			fixture.waitClosed(t, 5*time.Second)
+			require.Equal(t, wantCalls, calls.Load())
+		})
+	}
+}
+
 func TestGitCredentialPreparationHonorsMachineOptOut(t *testing.T) {
 	client := New(Config{GitCredentialsDisabled: true}, nil, nil)
 	process := Process{ExecutionSpec: processcmd.ForShell("git clone", processcmd.ShellSH, processcmd.IOModePipe)}
@@ -263,5 +330,19 @@ func TestGitCredentialHelperRejectsInvalidInputWithoutTokenDisclosure(t *testing
 	}
 	for _, operation := range []string{"store", "erase"} {
 		require.NoError(t, RunGitCredentialHelper(t.Context(), "", "", operation, nil, io.Discard))
+	}
+}
+
+func TestGitCredentialEnvironmentMatchesNamesExactly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows env names ignore case")
+	}
+	helper := &processServiceHelper{Executable: "/bin/helper", Endpoint: "endpoint", Capability: "capability"}
+	env := gitCredentialEnvironment([]string{"git_config_parameters=user"}, "prc_exact", helper)
+	require.Contains(t, env, "git_config_parameters=user")
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_CONFIG_PARAMETERS=") {
+			require.NotContains(t, entry, "user")
+		}
 	}
 }

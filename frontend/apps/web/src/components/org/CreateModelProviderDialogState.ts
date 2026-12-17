@@ -34,6 +34,12 @@ export const modelProviderOptions = [
     endpoint: undefined,
   },
   {
+    value: 'openlake',
+    label: 'OpenLake',
+    keyPlaceholder: 'OpenLake API key',
+    endpoint: { baseUrl: 'https://api.theopenlake.com/v1', apiFormat: 'openai-chat-completions' },
+  },
+  {
     value: 'custom',
     label: 'Custom endpoint',
     keyPlaceholder: 'API key',
@@ -63,6 +69,7 @@ export function modelProviderKind(
   }
   const matches = (domain: string) => host === domain || host.endsWith(`.${domain}`)
   if (matches('openrouter.ai')) return 'openrouter'
+  if (matches('theopenlake.com')) return 'openlake'
   if (matches('anthropic.com')) return 'anthropic'
   if (matches('openai.com')) return 'openai'
   if (host.startsWith('bedrock') && host.endsWith('.api.aws')) return 'bedrock'
@@ -142,6 +149,7 @@ export interface CreateModelProviderFormValues {
   apiFormat: ModelApiFormat
   baseUrl: string
   secretId: string
+  fallbackKeyRows: FallbackKeyRow[]
   headerRows: TextRow[]
   secretHeaderRows: SecretRow[]
 }
@@ -155,6 +163,7 @@ export const createModelProviderFormDefaults: CreateModelProviderFormValues = {
   apiFormat: 'openai-responses',
   baseUrl: 'https://api.openai.com/v1',
   secretId: '',
+  fallbackKeyRows: [],
   headerRows: [],
   secretHeaderRows: [],
 }
@@ -165,9 +174,26 @@ export function createModelProviderFormValid(values: CreateModelProviderFormValu
     values.secretId !== '' &&
     (values.provider !== 'bedrock' || awsRegionPattern.test(values.region.trim())) &&
     (values.provider === 'bedrock' || baseUrlPattern.test(values.baseUrl.trim())) &&
+    fallbackKeyRowsValid(values.fallbackKeyRows, values.secretId) &&
     textRowsValid(values.headerRows) &&
     secretRowsValid(values.secretHeaderRows)
   )
+}
+
+export const maxFallbackKeys = 10
+
+export interface FallbackKeyRow {
+  id: string
+  secretId: string
+}
+
+export function newFallbackKeyRow(secretId = ''): FallbackKeyRow {
+  return { id: crypto.randomUUID(), secretId }
+}
+
+export function fallbackKeyRowsValid(rows: FallbackKeyRow[], primarySecretId: string) {
+  const ids = rows.map((row) => row.secretId)
+  return ids.every((id) => id !== '' && id !== primarySecretId) && new Set(ids).size === ids.length
 }
 
 export function providerSecretName(provider: ModelProviderOption) {

@@ -14,6 +14,20 @@ SELECT id, project_id, agent_id, integration_id, scope_kind, scope_ref, created_
 FROM integration_subscriptions
 WHERE project_id = sqlc.arg(project_id) AND integration_id = sqlc.arg(integration_id) AND id = sqlc.arg(id);
 
+-- name: GetIntegrationSubscriptionDisplay :one
+SELECT subscription.id, subscription.project_id, subscription.agent_id, subscription.integration_id,
+       subscription.scope_kind, subscription.scope_ref,
+       subscription.created_at, agent.name AS agent_name,
+       COALESCE(target.display_name, '') AS conversation_name
+FROM integration_subscriptions subscription
+JOIN agents agent ON agent.project_id = subscription.project_id AND agent.id = subscription.agent_id
+LEFT JOIN integration_targets target ON target.project_id = subscription.project_id
+  AND target.integration_id = subscription.integration_id AND target.agent_id = subscription.agent_id
+  AND target.scope_kind = subscription.scope_kind AND target.scope_ref = subscription.scope_ref
+  AND target.deleted_at IS NULL
+WHERE subscription.project_id = sqlc.arg(project_id) AND subscription.integration_id = sqlc.arg(integration_id)
+  AND subscription.id = sqlc.arg(id);
+
 -- name: ListIntegrationSubscriptions :many
 SELECT subscription.id, subscription.project_id, subscription.agent_id, subscription.integration_id,
        subscription.scope_kind, subscription.scope_ref,
@@ -77,3 +91,19 @@ DELETE FROM integration_subscriptions WHERE project_id = sqlc.arg(project_id) AN
 
 -- name: DeleteProjectSubscriptions :exec
 DELETE FROM integration_subscriptions WHERE project_id = sqlc.arg(project_id);
+
+-- name: ListAgentIntegrationSubscriptions :many
+SELECT subscription.scope_kind, subscription.scope_ref
+FROM integration_subscriptions subscription
+WHERE subscription.project_id = sqlc.arg(project_id) AND subscription.agent_id = sqlc.arg(agent_id)
+  AND subscription.integration_id = sqlc.arg(integration_id)
+  AND (sqlc.narg(tool_call_id)::uuid IS NULL OR subscription.created_at <= (
+      SELECT tool_call.created_at FROM tool_calls tool_call
+      WHERE tool_call.project_id = subscription.project_id AND tool_call.agent_id = subscription.agent_id
+        AND tool_call.id = sqlc.narg(tool_call_id)))
+ORDER BY subscription.created_at, subscription.id;
+
+-- name: DeleteAgentIntegrationSubscription :exec
+DELETE FROM integration_subscriptions
+WHERE project_id = sqlc.arg(project_id) AND agent_id = sqlc.arg(agent_id) AND integration_id = sqlc.arg(integration_id)
+  AND scope_kind = sqlc.arg(scope_kind) AND scope_ref = sqlc.arg(scope_ref);

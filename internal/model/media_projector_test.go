@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderClientsExposeRuntimeMediaProjection(t *testing.T) {
@@ -45,9 +46,8 @@ func TestProviderClientsExposeRuntimeMediaProjection(t *testing.T) {
 				t.Fatal("outer provider client does not expose its media projector")
 			}
 			projected := projector.ProjectRenderedMedia(bundle)
-			if len(projected) != 1 || projected[0].Media.ArtifactID != artifactID {
-				t.Fatalf("projected media = %+v, want artifact %s", projected, artifactID)
-			}
+			require.Len(t, projected, 1, "projected media")
+			require.Equal(t, artifactID, projected[0].Media.ArtifactID, "projected media")
 		})
 	}
 }
@@ -83,9 +83,7 @@ func TestMediaProjectorOmitsHistoricalImagesForTextOnlyModels(t *testing.T) {
 				}},
 				ResolvedMedia: resolved,
 			})
-			if len(historical) != 0 {
-				t.Fatalf("projected media = %+v, want historical images omitted", historical)
-			}
+			require.Len(t, historical, 0, "projected media")
 			opening := projector.ProjectRenderedMedia(modelcontext.Bundle{
 				OpeningInputIDs: []uuid.UUID{openingInputID},
 				Messages: []modelcontext.Message{{
@@ -96,9 +94,8 @@ func TestMediaProjectorOmitsHistoricalImagesForTextOnlyModels(t *testing.T) {
 				}},
 				ResolvedMedia: resolved,
 			})
-			if len(opening) != 1 || opening[0].Media.ArtifactID != artifactID {
-				t.Fatalf("projected media = %+v, want the opening image kept", opening)
-			}
+			require.Len(t, opening, 1, "projected media")
+			require.Equal(t, artifactID, opening[0].Media.ArtifactID, "projected media")
 		})
 	}
 }
@@ -147,10 +144,8 @@ func TestProviderMediaProjectionMatchesSerializedRepresentations(t *testing.T) {
 			},
 		},
 		{
-			name: "openrouter chat sends only supported documents",
-			client: openaichatcompletions.Client{
-				APIVariant: modelprotocol.APIVariantOpenRouter,
-			},
+			name:   "openrouter chat sends only supported documents",
+			client: openaichatcompletions.Client{APIVariant: modelprotocol.APIVariantOpenRouter},
 			want: map[string]string{
 				imageID: modelcontext.MediaRepresentationInline + "/image",
 				pdfID:   modelcontext.MediaRepresentationInline + "/",
@@ -194,9 +189,7 @@ func TestProviderMediaProjectionMatchesSerializedRepresentations(t *testing.T) {
 			for _, item := range projected {
 				got[item.Media.ArtifactID] = item.Representation + "/" + item.InputModality()
 			}
-			if !maps.Equal(got, test.want) {
-				t.Fatalf("projected media = %+v, want %+v", got, test.want)
-			}
+			require.True(t, maps.Equal(got, test.want), "projected media = %+v, want %+v", got, test.want)
 		})
 	}
 }

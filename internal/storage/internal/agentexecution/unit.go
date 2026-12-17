@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnara-ai/omnara/internal/notifications"
+	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/resourceguard"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
@@ -27,6 +28,7 @@ type Unit struct {
 	claimedAgent      uuid.UUID
 	tx                pgx.Tx
 	notifications     *notifications.TxNotifications
+	finishedTurns     map[uuid.UUID][]uuid.UUID
 	handles           map[uuid.UUID]*Handle
 	exclusiveProjects map[uuid.UUID]struct{}
 	runtimeLocked     bool
@@ -80,6 +82,9 @@ func (u *Unit) Commit(ctx context.Context, operation string) (err error) {
 	if err := u.enqueueWebhooks(ctx); err != nil {
 		return err
 	}
+	if err := u.enqueueOtelExports(ctx); err != nil {
+		return err
+	}
 	if err := resourceguard.CheckCreations(ctx, u.DB(), u.creations); err != nil {
 		return err
 	}
@@ -109,6 +114,8 @@ func (u *Unit) Rollback(ctx context.Context) error {
 
 func (u *Unit) orderedHandles() []*Handle {
 	handles := slices.Collect(maps.Values(u.handles))
-	slices.SortFunc(handles, func(a, b *Handle) int { return compareRoutes(a.route, b.route) })
+	slices.SortFunc(handles, func(a, b *Handle) int {
+		return lifecyclelock.CompareAgentRefs(a.route.ref(), b.route.ref())
+	})
 	return handles
 }

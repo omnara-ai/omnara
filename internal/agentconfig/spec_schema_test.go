@@ -8,20 +8,17 @@ import (
 	"testing"
 
 	openapispec "github.com/omnara-ai/omnara/api/openapi"
-	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSpecSchemaMatchesGoConstants(t *testing.T) {
 	raw, err := openapispec.ComponentJSONSchema(OpenAPIDefinitionComponent)
-	if err != nil {
-		t.Fatalf("load definition schema: %v", err)
-	}
+	require.NoError(t, err, "load definition schema")
 	var schema any
-	if err := json.Unmarshal(raw, &schema); err != nil {
-		t.Fatalf("decode definition schema: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &schema), "decode definition schema")
 	for pointer, want := range map[string]any{
 		"/$defs/AgentConfigDefinitionTools/anyOf/0/propertyNames/allOf/0/anyOf/0/pattern": toolcatalog.ToolNamePattern,
 		"/$defs/AgentConfigDefinitionInteractionHandlers/anyOf/0/propertyNames/pattern":   toolcatalog.IntegrationNamePattern,
@@ -41,19 +38,13 @@ func TestSpecSchemaMatchesGoConstants(t *testing.T) {
 		"/$defs/AgentConfigDefinitionMachineSource/properties/cwd/maxLength": float64(MaxMachineCwdLength),
 		"/$defs/ResourceNameReference/maxLength":                             float64(resourcename.MaxCodePoints),
 		"/properties/max_depth/maximum":                                      float64(MaxSubagentDepth),
-		"/$defs/AgentConfigDefinitionEventWebhook/properties/events/items/enum": []any{
-			string(events.KindAgentInput), string(events.KindModelOutput), string(events.KindToolResult),
-			string(events.KindContextCheckpoint), "tool_call_update",
-		},
 	} {
 		got, ok := jsonPointerValue(schema, pointer)
 		if !ok {
 			t.Errorf("%s: missing from the definition schema", pointer)
 			continue
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s = %#v, want %#v", pointer, got, want)
-		}
+		assert.True(t, reflect.DeepEqual(got, want), "%s = %#v, want %#v", pointer, got, want)
 	}
 }
 

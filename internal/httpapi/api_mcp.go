@@ -19,6 +19,9 @@ func (s *Server) newAPIMCPServer() (*mcp.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load generated openapi spec: %w", err)
 	}
+	if spec.Info != nil {
+		s.apiMCPVersion = spec.Info.Version
+	}
 	return apimcp.NewServer(spec, apimcp.Tools, apimcp.Options{
 		Dispatch:    http.HandlerFunc(s.dispatchAPIRequest),
 		APIBasePath: openAPIBasePath,
@@ -40,6 +43,7 @@ func (s *Server) apiDispatchMiddlewares(mux *http.ServeMux) []middleware {
 		requestEvents(s.log, s.recorder, mux),
 		attachMCPToolCall,
 		s.limitAPIRequests,
+		dropRepeatedTraceParent,
 		s.openAPIRequestValidator,
 	}
 }

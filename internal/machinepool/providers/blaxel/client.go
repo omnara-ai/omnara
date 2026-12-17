@@ -45,8 +45,29 @@ type resourceMetadata struct {
 }
 
 type sandboxSpec struct {
-	Region  string         `json:"region"`
-	Runtime sandboxRuntime `json:"runtime"`
+	Region  string          `json:"region"`
+	Runtime sandboxRuntime  `json:"runtime"`
+	Network *sandboxNetwork `json:"network,omitempty"`
+}
+
+type sandboxNetwork struct {
+	Firewall *sandboxFirewall `json:"firewall,omitempty"`
+	Proxy    sandboxProxy     `json:"proxy"`
+}
+
+type sandboxFirewall struct {
+	Rulesets []string `json:"rulesets"`
+}
+
+type sandboxProxy struct {
+	AllowedDomains []string            `json:"allowedDomains,omitempty"`
+	Routing        []sandboxProxyRoute `json:"routing"`
+}
+
+type sandboxProxyRoute struct {
+	Destinations []string          `json:"destinations"`
+	Headers      map[string]string `json:"headers"`
+	Secrets      map[string]string `json:"secrets"`
 }
 
 type sandboxRuntime struct {

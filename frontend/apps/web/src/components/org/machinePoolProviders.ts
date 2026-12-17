@@ -1,6 +1,4 @@
-import type { CreateMachinePoolRequest, MachinePool } from '@omnara/sdk'
-
-import { providerOptionStrings } from '@/lib/provider-options'
+import type { CreateMachinePoolRequest } from '@omnara/sdk'
 
 interface MachinePoolProviderDefinition {
   label: string
@@ -43,17 +41,6 @@ interface MachinePoolProviderDefinition {
 
 export type MachinePoolProvider = CreateMachinePoolRequest['provider']
 export type MachinePoolResourceMode = 'configured' | 'provider-resolved' | 'unsupported'
-
-export function machinePoolScopeValue(
-  provider: MachinePoolProvider,
-  config: MachinePool['provider_config'],
-) {
-  const scope = machinePoolProviderDefinitions[provider].scope
-  const value = scope ? providerOptionStrings(config)[scope.key] : undefined
-  if (provider !== 'modal') return value
-  const app = value?.trim()
-  return app === undefined || app === '' ? 'omnara' : app
-}
 
 export function machinePoolCoreProviderOptions(
   provider: MachinePoolProvider,
@@ -278,6 +265,24 @@ const e2b: MachinePoolProviderDefinition = {
   },
 }
 
+const novita: MachinePoolProviderDefinition = {
+  label: 'Novita',
+  resource: {
+    key: 'template',
+    label: 'Template',
+    placeholder: 'base',
+    description:
+      "A Novita template name or ID such as base, or one your team built. Machines take the template's CPU and memory, so the max vCPU and memory must be at least that size.",
+    descriptionHref: 'https://docs.novita.ai/guides/sandbox-template-build-operations',
+  },
+  resources: {
+    cpu: 'provider-resolved',
+    memoryMb: 'provider-resolved',
+    defaultCpu: '8',
+    defaultMemoryGb: '8',
+  },
+}
+
 const superserve: MachinePoolProviderDefinition = {
   label: 'Superserve',
   resource: {
@@ -297,10 +302,56 @@ const superserve: MachinePoolProviderDefinition = {
   },
 }
 
+const agent37: MachinePoolProviderDefinition = {
+  label: 'Agent37',
+  resource: {
+    key: 'template',
+    label: 'Template',
+    placeholder: 'agent37-omnara',
+    optional: true,
+    description:
+      "Leave empty to use agent37-omnara, Agent37's template with Omnara's default development tools, or enter a template name. Machines are 2 vCPU with 4 GB, or 4 vCPU with 8, 16, or 32 GB.",
+    descriptionHref: 'https://www.agent37.com/docs/agents-api/templates',
+  },
+  resources: {
+    cpu: 'configured',
+    memoryMb: 'configured',
+    defaultCpu: '2',
+    defaultMemoryGb: '4',
+  },
+}
+
+const docker: MachinePoolProviderDefinition = {
+  label: 'Docker',
+  resource: {
+    key: 'image',
+    label: 'Image',
+    placeholder: 'omnara/agent-sandbox',
+    description: 'A public registry image, or any image already on the Docker host.',
+    descriptionHref: 'https://docs.omnara.com/self-hosting/docker-machines',
+  },
+  scope: {
+    key: 'api_base_url',
+    label: 'Docker API URL',
+    placeholder: 'https://docker-host:2376',
+    required: true,
+    description: "The Docker host's HTTPS address. Docker pools are for demos and testing only.",
+  },
+  credential: {
+    label: 'Docker TLS certificates',
+    placeholder: 'Search secrets for your Docker TLS certificates…',
+    emptyDescription: 'No secrets yet — use New secret to store your Docker TLS certificates.',
+    defaultSecretName: 'docker-tls-certificates',
+    secretValuePlaceholder: '{"ca":"-----BEGIN CERTIFICATE-----...","cert":"...","key":"..."}',
+  },
+  resources: { cpu: 'configured', memoryMb: 'configured' },
+}
+
 export const machinePoolProviderDefinitions = {
   unikraft,
   blaxel,
   daytona,
+  docker,
   modal,
   freestyle,
   tenki,
@@ -308,7 +359,9 @@ export const machinePoolProviderDefinitions = {
   boxd,
   createos,
   e2b,
+  novita,
   superserve,
+  agent37,
 } satisfies Record<MachinePoolProvider, MachinePoolProviderDefinition>
 
 export function isMachinePoolProvider(value: string): value is MachinePoolProvider {

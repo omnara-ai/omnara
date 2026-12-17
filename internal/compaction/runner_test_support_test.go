@@ -30,7 +30,31 @@ type fakeStore struct {
 	publishInputs    []executionstore.PublishContextCheckpointInput
 	publishErrs      []error
 	published        *executionstore.ContextCheckpointRecord
+	generations      []savedGeneration
+	clearedCalls     []uuid.UUID
 	clock            func() time.Time
+}
+
+type savedGeneration struct {
+	modelCallContextID uuid.UUID
+	generationID       string
+}
+
+func (s *fakeStore) RecordModelCallGenerationID(
+	_ context.Context,
+	_, _, modelCallContextID uuid.UUID,
+	generationID string,
+) error {
+	s.generations = append(s.generations, savedGeneration{modelCallContextID, generationID})
+	return nil
+}
+
+func (s *fakeStore) ClearModelCallGenerationID(
+	_ context.Context,
+	_, _, modelCallContextID uuid.UUID,
+) (bool, error) {
+	s.clearedCalls = append(s.clearedCalls, modelCallContextID)
+	return true, nil
 }
 
 func (s *fakeStore) ListCompactionSourceEvents(
@@ -70,10 +94,7 @@ func (s *fakeStore) CaptureAgentConfigForEventWatermark(
 		config = defaultCompactionAgentConfig()
 	}
 	config.ProjectID = projectID
-	return executionstore.AgentConfigSnapshotRecord{
-		AgentConfig:        config,
-		InputEventSequence: watermark,
-	}, nil
+	return executionstore.AgentConfigSnapshotRecord{AgentConfig: config, InputEventSequence: watermark}, nil
 }
 
 func (s *fakeStore) GetLatestApplicableContextCheckpoint(
@@ -312,7 +333,7 @@ func (m *summaryModel) Prepare(
 	if err != nil {
 		return model.PreparedRequest{}, err
 	}
-	estimate := modelcontext.EstimatePreparedRequest(body, nil)
+	estimate := modelcontext.EstimateSerializedTextTokens(body)
 	if m.preparedEstimate != nil {
 		estimate = m.preparedEstimate(input, body)
 	} else if m.sourceInputTokens > 0 {
@@ -331,10 +352,8 @@ func (m *summaryModel) Respond(_ context.Context, input model.Request) (model.Re
 		m.results = m.results[1:]
 		return result.response, result.err
 	}
-	return completeSummaryResponse(
-		"## Goal\nContinue the current task.\n\n" +
-			"## Next Steps\nProceed with the next verified action.",
-	), nil
+	return completeSummaryResponse("## Goal\nContinue the current task.\n\n" +
+		"## Next Steps\nProceed with the next verified action."), nil
 }
 
 func defaultCompactionAgentConfig() executionstore.AgentConfigRecord {
@@ -351,15 +370,11 @@ model:
 	if reasoningEffort != "" {
 		source += "  reasoning:\n    effort: " + reasoningEffort + "\n"
 	}
-	compiled, err := agentconfig.Compile(
-		agentconfig.SourceFormatYAML,
-		[]byte(source),
-		agentconfig.CompileOptions{
-			ResolveModelSelection: func(_, _ string) (agentconfig.ResolvedModelSelection, error) {
-				return agentconfig.ResolvedModelSelection{ConfiguredModelID: testIDN(600)}, nil
-			},
+	compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(source), agentconfig.CompileOptions{
+		ResolveModelSelection: func(_, _ string) (agentconfig.ResolvedModelSelection, error) {
+			return agentconfig.ResolvedModelSelection{ConfiguredModelID: testIDN(600)}, nil
 		},
-	)
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -380,10 +395,7 @@ func compactionResolver(client model.Client) model.Resolver {
 }
 
 func testRunner(store *fakeStore, client model.Client, now ...func() time.Time) Runner {
-	runner := Runner{
-		Store:    store,
-		Resolver: compactionResolver(client),
-	}
+	runner := Runner{Store: store, Resolver: compactionResolver(client)}
 	if len(now) > 0 {
 		runner.Now = now[0]
 	}
@@ -447,4 +459,8 @@ func textCompactionEvent(sequence int64, text string) executionstore.CompactionS
 		panic(err)
 	}
 	return mustCompactionEvent(sequence, string(agentevents.KindModelOutput), "content", content)
+}
+
+func (m *summaryModel) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	return m.Prepare(ctx, input)
 }

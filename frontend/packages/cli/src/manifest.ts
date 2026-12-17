@@ -4,6 +4,7 @@ import * as z from 'zod'
 
 import { agentChatOp, agentEventsStreamOp } from './agent-commands.ts'
 import { formatAgentEventList } from './agent-rendering.ts'
+import { agentWaitOp } from './agent-wait.ts'
 import {
   currentProfileConfigId,
   renderConfigSource,
@@ -21,6 +22,10 @@ import { runMcpOAuth, zMcpOAuthBody } from './mcp-oauth.ts'
 import { loadMemoryUpload, memoryDownloadOp, zMemoryUploadBody } from './memory-files.ts'
 import { loadSkillArchive, zCreateSkillCliBody } from './skill-archive.ts'
 
+const zInitialBudgets = schemas.zCreateAgentProfileRequest.shape.budgets.describe(
+  'budgets created with it, one per interval',
+)
+
 export const commandGroups: CommandGroup[] = [
   ...integrationCommandGroups,
   {
@@ -33,9 +38,18 @@ export const commandGroups: CommandGroup[] = [
         summary: 'List agents in a project',
         fn: sdk.listAgents,
         format: (response) =>
-          formatTable(['id', 'name', 'state', 'model', 'parent_agent_id', 'created_at'])({
+          formatTable([
+            'id',
+            'name',
+            'state',
+            'activity',
+            'model',
+            'parent_agent_id',
+            'created_at',
+          ])({
             data: response.data.map((agent) => ({
               ...agent,
+              activity: agent.activity?.state,
               model: agent.model?.name,
               parent_agent_id: agent.parent_agent_id ?? '',
             })),
@@ -51,6 +65,7 @@ export const commandGroups: CommandGroup[] = [
         format: formatRecord(),
         path: schemas.zGetAgentPath,
       }),
+      agentWaitOp,
       op({
         verb: 'launch',
         summary: 'Launch a new agent',
@@ -63,10 +78,12 @@ export const commandGroups: CommandGroup[] = [
             .describe('agent profile ID; runs its current config unless a config is given'),
           name: schemas.zAgentName.optional(),
           message: z.string().optional(),
+          budgets: zInitialBudgets,
         }),
-        transformBody: ({ profile, name, message, ...attachment }) => ({
+        transformBody: ({ profile, name, message, budgets, ...attachment }) => ({
           name,
           message,
+          budgets,
           ...renderLaunchConfig(profile, attachment),
         }),
       }),
@@ -237,6 +254,23 @@ export const commandGroups: CommandGroup[] = [
         format: formatRecord(),
         path: schemas.zCreateProjectPath,
         body: schemas.zCreateProjectBody,
+      }),
+      op({
+        verb: 'get',
+        summary: 'Fetch a project',
+        fn: sdk.getProject,
+        format: formatRecord(),
+        path: schemas.zGetProjectPath,
+        positional: ['projectID'],
+      }),
+      op({
+        verb: 'update',
+        summary: 'Rename a project',
+        fn: sdk.updateProject,
+        format: formatRecord(),
+        path: schemas.zUpdateProjectPath,
+        body: schemas.zUpdateProjectBody,
+        positional: ['projectID'],
       }),
       op({
         verb: 'delete',
@@ -427,7 +461,7 @@ export const commandGroups: CommandGroup[] = [
         fn: sdk.connectByoMachine,
         format: formatMachineSetup,
         path: schemas.zConnectByoMachinePath,
-        body: schemas.zConnectByoMachineBody,
+        body: zMachineSetupBody,
       }),
       flowOp({
         verb: 'create-local',
@@ -570,6 +604,13 @@ export const commandGroups: CommandGroup[] = [
         query: schemas.zListConfiguredModelsQuery,
       }),
       op({
+        verb: 'get',
+        summary: 'Fetch a configured model',
+        fn: sdk.getConfiguredModel,
+        format: formatRecord(),
+        path: schemas.zGetConfiguredModelPath,
+      }),
+      op({
         verb: 'create',
         summary: 'Configure a model',
         fn: sdk.createConfiguredModel,
@@ -591,6 +632,51 @@ export const commandGroups: CommandGroup[] = [
         fn: sdk.deleteConfiguredModel,
         format: formatVoid('deleted'),
         path: schemas.zDeleteConfiguredModelPath,
+      }),
+    ],
+  },
+  {
+    name: 'budgets',
+    aliases: ['budget'],
+    summary: 'Manage model spend budgets',
+    operations: [
+      op({
+        verb: 'list',
+        summary: 'List budgets for the organization, a project, a profile, or an agent',
+        fn: sdk.listBudgets,
+        format: formatTable(['id', 'scope', 'interval', 'amount_usd', 'usage']),
+        path: schemas.zListBudgetsPath,
+        query: schemas.zListBudgetsQuery,
+      }),
+      op({
+        verb: 'get',
+        summary: 'Fetch a budget with its current spend',
+        fn: sdk.getBudget,
+        format: formatRecord(),
+        path: schemas.zGetBudgetPath,
+      }),
+      op({
+        verb: 'create',
+        summary: 'Create a budget',
+        fn: sdk.createBudget,
+        format: formatRecord(),
+        path: schemas.zCreateBudgetPath,
+        body: schemas.zCreateBudgetBody,
+      }),
+      op({
+        verb: 'update',
+        summary: "Update a budget's amount",
+        fn: sdk.updateBudget,
+        format: formatRecord(),
+        path: schemas.zUpdateBudgetPath,
+        body: schemas.zUpdateBudgetBody,
+      }),
+      op({
+        verb: 'delete',
+        summary: 'Delete a budget',
+        fn: sdk.deleteBudget,
+        format: formatVoid('deleted'),
+        path: schemas.zDeleteBudgetPath,
       }),
     ],
   },
@@ -813,9 +899,10 @@ export const commandGroups: CommandGroup[] = [
         fn: sdk.createAgentProfile,
         format: formatRecord(),
         path: schemas.zCreateAgentProfilePath,
-        body: zConfigAttachment.extend({ name: schemas.zResourceName }),
-        transformBody: async ({ name, ...attachment }, { client, path }) => ({
+        body: zConfigAttachment.extend({ name: schemas.zResourceName, budgets: zInitialBudgets }),
+        transformBody: async ({ name, budgets, ...attachment }, { client, path }) => ({
           name,
+          budgets,
           config: await resolveConfigId(client, path, attachment),
         }),
       }),
@@ -918,6 +1005,13 @@ export const commandGroups: CommandGroup[] = [
         format: formatVoid('deleted'),
         path: schemas.zDeleteCronTriggerPath,
       }),
+      op({
+        verb: 'run',
+        summary: 'Run a cron trigger now',
+        fn: sdk.runCronTrigger,
+        format: formatRecord(),
+        path: schemas.zRunCronTriggerPath,
+      }),
     ],
   },
   {
@@ -944,6 +1038,13 @@ export const commandGroups: CommandGroup[] = [
               }),
             path: schemas.zListSkillGrantsPath,
             query: schemas.zListSkillGrantsQuery,
+          }),
+          op({
+            verb: 'get',
+            summary: 'Fetch a skill grant',
+            fn: sdk.getSkillGrant,
+            format: formatRecord(),
+            path: schemas.zGetSkillGrantPath,
           }),
           op({
             verb: 'add',
@@ -983,6 +1084,13 @@ export const commandGroups: CommandGroup[] = [
             query: schemas.zListSecretGrantsQuery,
           }),
           op({
+            verb: 'get',
+            summary: 'Fetch a secret grant',
+            fn: sdk.getSecretGrant,
+            format: formatRecord(),
+            path: schemas.zGetSecretGrantPath,
+          }),
+          op({
             verb: 'add',
             summary: 'Grant a secret to a project',
             fn: sdk.createSecretGrant,
@@ -1018,6 +1126,13 @@ export const commandGroups: CommandGroup[] = [
               }),
             path: schemas.zListProjectMachineGrantsPath,
             query: schemas.zListProjectMachineGrantsQuery,
+          }),
+          op({
+            verb: 'get',
+            summary: 'Fetch a machine grant',
+            fn: sdk.getProjectMachineGrant,
+            format: (response) => formatRecord()(response.grant),
+            path: schemas.zGetProjectMachineGrantPath,
           }),
           op({
             verb: 'add',
@@ -1104,6 +1219,13 @@ export const commandGroups: CommandGroup[] = [
               }),
             path: schemas.zListProjectModelGrantsPath,
             query: schemas.zListProjectModelGrantsQuery,
+          }),
+          op({
+            verb: 'get',
+            summary: 'Fetch a model grant',
+            fn: sdk.getProjectModelGrant,
+            format: (response) => formatRecord()(response.grant),
+            path: schemas.zGetProjectModelGrantPath,
           }),
           op({
             verb: 'add',

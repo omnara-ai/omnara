@@ -39,6 +39,7 @@ type Bundle struct {
 	ContextCheckpoint         *CheckpointRef           `json:"context_checkpoint,omitempty"`
 	ResolvedMedia             map[string]ResolvedMedia `json:"resolved_media,omitempty"`
 	RenderedMedia             []RenderedMedia          `json:"-"`
+	OutputNoProgressRetries   int                      `json:"output_no_progress_retries,omitempty"`
 }
 
 type MediaProjector interface {
@@ -87,6 +88,7 @@ const (
 	InputModalityText  = "text"
 	InputModalityImage = "image"
 	InputModalityFile  = "file"
+	InputModalityAudio = "audio"
 )
 
 func (m RenderedMedia) InputModality() string {
@@ -98,6 +100,8 @@ func (m RenderedMedia) InputModality() string {
 			return ""
 		}
 		return InputModalityFile
+	case AttachmentKindAudio:
+		return InputModalityAudio
 	}
 	return ""
 }
@@ -117,15 +121,19 @@ type Message struct {
 	ProviderReplay            json.RawMessage                      `json:"-"`
 	ProviderReplaySource      modelenvelope.ProviderReplayIdentity `json:"-"`
 	StopReason                modelenvelope.StopReason             `json:"-"`
+	OutputNoProgressRetries   int                                  `json:"-"`
 }
 
 type ToolSpec struct {
-	Name        string                   `json:"name"`
-	Description string                   `json:"description"`
-	InputSchema json.RawMessage          `json:"input_schema"`
-	Deferred    bool                     `json:"deferred,omitempty"`
-	Type        string                   `json:"-"`
-	Permission  toolpermission.Selection `json:"-"`
+	Name           string                   `json:"name"`
+	Description    string                   `json:"description"`
+	InputSchema    json.RawMessage          `json:"input_schema"`
+	OutputSchema   json.RawMessage          `json:"-"`
+	Deferred       bool                     `json:"deferred,omitempty"`
+	Type           string                   `json:"-"`
+	Permission     toolpermission.Selection `json:"-"`
+	CodeMode       bool                     `json:"-"`
+	TimeoutSeconds *int                     `json:"-"`
 }
 
 type ToolResultRef struct {
@@ -137,6 +145,7 @@ type ToolResultRef struct {
 	ModelCallContextID  string                           `json:"-"`
 	ProviderCallID      string                           `json:"-"`
 	Name                string                           `json:"name"`
+	Type                string                           `json:"-"`
 	Input               json.RawMessage                  `json:"input"`
 	Outcome             executionstore.ToolResultOutcome `json:"-"`
 	ContentParts        json.RawMessage                  `json:"content_parts"`

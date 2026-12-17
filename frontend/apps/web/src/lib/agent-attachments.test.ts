@@ -34,10 +34,13 @@ describe('selectAgentAttachment', () => {
   )
 
   it('counts the filename limit in Unicode characters', async () => {
-    const filename = `${'界'.repeat(100)}.txt`
+    const filename = `${'𝄞'.repeat(251)}.txt`
     const selected = await selectAgentAttachment(new File(['text'], filename), model())
-
     expect(selected.file.name).toBe(filename)
+
+    await expect(
+      selectAgentAttachment(new File(['text'], `𝄞${filename}`), model()),
+    ).rejects.toThrow('filename longer than 255 characters')
   })
 
   it('accepts a canonical media type without a filename extension', async () => {
@@ -88,7 +91,20 @@ describe('selectAgentAttachment', () => {
         }),
         model(),
       ),
-    ).rejects.toThrow('not a supported image, document, or UTF-8 text file')
+    ).rejects.toThrow('not a supported image, audio, document, or UTF-8 text file')
+  })
+
+  it.each([
+    ['audio/x-wav', 'audio/wav'],
+    ['audio/mp3', 'audio/mpeg'],
+    ['audio/x-m4a', 'audio/mp4'],
+    ['audio/x-flac', 'audio/flac'],
+  ])('accepts an extensionless audio file declared as %s', async (type, mediaType) => {
+    const selected = await selectAgentAttachment(
+      new File([new Uint8Array([0xff])], 'take', { type }),
+      model({ input_modalities: ['text'] }),
+    )
+    expect(selected).toMatchObject({ kind: 'audio', mediaType })
   })
 
   it.each([

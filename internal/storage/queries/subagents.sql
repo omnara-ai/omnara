@@ -3,42 +3,15 @@ SELECT agent.id,
        agent.name,
        agent.state,
        agent.subagent_key,
-       coalesce((
-         SELECT event.created_at
-         FROM agent_events event
-         WHERE event.agent_id = agent.id
-         ORDER BY event.sequence DESC
-         LIMIT 1
-       ), agent.created_at) AS last_activity_at,
-       EXISTS (
-         SELECT 1
-         FROM agent_interactions interaction
-         WHERE interaction.agent_id = agent.id
-           AND interaction.interaction_kind = 'question'
-           AND interaction.state = 'open'
-       ) AS has_open_question,
-       EXISTS (
-         SELECT 1
-         FROM agent_interactions interaction
-         WHERE interaction.agent_id = agent.id
-           AND interaction.interaction_kind = 'permission'
-           AND interaction.state = 'open'
-       ) AS has_open_permission,
-       (
-         EXISTS (
-           SELECT 1
-           FROM agent_runtime_locks runtime_lock
-           WHERE runtime_lock.agent_id = agent.id
-         )
-         OR EXISTS (
-           SELECT 1
-           FROM agent_wakeups wake
-           WHERE wake.agent_id = agent.id
-         )
-         OR EXISTS (SELECT 1 FROM agent_execution_state h WHERE h.agent_id=agent.id AND h.logical_ready_at IS NOT NULL)
-         OR EXISTS (SELECT 1 FROM agent_execution_state h WHERE h.agent_id=agent.id AND h.incomplete_tools)
-       )::boolean AS is_running
+       details.last_activity_at::timestamptz AS last_activity_at,
+       details.open_question_count::integer AS open_question_count,
+       details.open_permission_count::integer AS open_permission_count,
+       activity.state::text AS activity_state,
+       details.background_process_ids::uuid[] AS background_process_ids,
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
 FROM agents agent
+CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
+CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
 WHERE agent.project_id = sqlc.arg(project_id)
   AND agent.parent_agent_id = sqlc.arg(parent_agent_id)
   AND (sqlc.arg(include_archived)::boolean OR agent.state = 'active')
@@ -47,42 +20,15 @@ ORDER BY agent.created_at, agent.id;
 -- name: ListAgentActivityForAgents :many
 SELECT agent.id,
        agent.state,
-       coalesce((
-         SELECT event.created_at
-         FROM agent_events event
-         WHERE event.agent_id = agent.id
-         ORDER BY event.sequence DESC
-         LIMIT 1
-       ), agent.created_at) AS last_activity_at,
-       EXISTS (
-         SELECT 1
-         FROM agent_interactions interaction
-         WHERE interaction.agent_id = agent.id
-           AND interaction.interaction_kind = 'question'
-           AND interaction.state = 'open'
-       ) AS has_open_question,
-       EXISTS (
-         SELECT 1
-         FROM agent_interactions interaction
-         WHERE interaction.agent_id = agent.id
-           AND interaction.interaction_kind = 'permission'
-           AND interaction.state = 'open'
-       ) AS has_open_permission,
-       (
-         EXISTS (
-           SELECT 1
-           FROM agent_runtime_locks runtime_lock
-           WHERE runtime_lock.agent_id = agent.id
-         )
-         OR EXISTS (
-           SELECT 1
-           FROM agent_wakeups wake
-           WHERE wake.agent_id = agent.id
-         )
-         OR EXISTS (SELECT 1 FROM agent_execution_state h WHERE h.agent_id=agent.id AND h.logical_ready_at IS NOT NULL)
-         OR EXISTS (SELECT 1 FROM agent_execution_state h WHERE h.agent_id=agent.id AND h.incomplete_tools)
-       )::boolean AS is_running
+       details.last_activity_at::timestamptz AS last_activity_at,
+       details.open_question_count::integer AS open_question_count,
+       details.open_permission_count::integer AS open_permission_count,
+       activity.state::text AS activity_state,
+       details.background_process_ids::uuid[] AS background_process_ids,
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
 FROM agents agent
+CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
+CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
 WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
   AND agent.id = ANY(sqlc.arg(agent_ids)::uuid[]);
 
@@ -119,20 +65,20 @@ SELECT count(*)::integer
 FROM ancestors
 WHERE ancestors.parent_agent_id IS NOT NULL;
 
--- name: ListAgentDescendantIDs :many
+-- name: ListAgentDescendants :many
 WITH RECURSIVE descendants AS (
-  SELECT agent.id, 1 AS depth
+  SELECT agent.id, agent.agent_profile_id, agent.parent_agent_id, agent.root_agent_id, 1 AS depth
   FROM agents agent
   WHERE agent.project_id = sqlc.arg(project_id)
     AND agent.parent_agent_id = sqlc.arg(agent_id)
   UNION ALL
-  SELECT child.id, descendants.depth + 1
+  SELECT child.id, child.agent_profile_id, child.parent_agent_id, child.root_agent_id, descendants.depth + 1
   FROM agents child
   JOIN descendants ON child.parent_agent_id = descendants.id
   WHERE child.project_id = sqlc.arg(project_id)
     AND descendants.depth < 64
 )
-SELECT descendants.id
+SELECT descendants.id, descendants.agent_profile_id, descendants.parent_agent_id, descendants.root_agent_id
 FROM descendants
 ORDER BY descendants.depth, descendants.id;
 
@@ -160,7 +106,7 @@ SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction
        interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,
        interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
        interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
-       interaction.destination, interaction.presentation_receipt,
+       interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
        agent.name AS agent_name, agent.subagent_key
 FROM agent_interaction_read_projection interaction
 JOIN agents agent ON agent.project_id = interaction.project_id
@@ -175,8 +121,60 @@ WHERE interaction.project_id = sqlc.arg(project_id)
 ORDER BY interaction.created_at ASC, interaction.id ASC
 LIMIT sqlc.arg(row_limit)::bigint;
 
+-- name: ListAgentInteractionsForAgent :many
+SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction.turn_id,
+       interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,
+       interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
+       interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
+       interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
+       agent.name AS agent_name, agent.subagent_key
+FROM agent_interaction_read_projection interaction
+JOIN agents agent ON agent.project_id = interaction.project_id
+  AND agent.id = interaction.agent_id
+WHERE interaction.project_id = sqlc.arg(project_id)
+  AND interaction.agent_id = sqlc.arg(agent_id)
+  AND (sqlc.arg(state)::text = '' OR interaction.state = sqlc.arg(state))
+  AND (
+    sqlc.narg(cursor_created_at)::timestamptz IS NULL
+    OR (interaction.created_at, interaction.id) > (sqlc.narg(cursor_created_at)::timestamptz, sqlc.narg(cursor_id)::uuid)
+  )
+ORDER BY interaction.created_at ASC, interaction.id ASC
+LIMIT sqlc.arg(row_limit)::bigint;
+
+-- name: ListOpenAgentInteractionsForProject :many
+WITH page AS (
+  SELECT interaction.agent_id, interaction.id
+  FROM agent_interactions interaction
+  WHERE interaction.project_id = sqlc.arg(project_id)
+    AND interaction.state = 'open'
+    AND (sqlc.arg(interaction_kind)::text = '' OR interaction.interaction_kind = sqlc.arg(interaction_kind))
+    AND (
+      SELECT agent.state = 'active'
+        AND (sqlc.narg(agent_profile_id)::uuid IS NULL OR agent.agent_profile_id = sqlc.narg(agent_profile_id)::uuid)
+      FROM agents agent
+      WHERE agent.id = interaction.agent_id
+    )
+    AND (interaction.created_at, interaction.id) > (
+      coalesce(sqlc.narg(cursor_created_at)::timestamptz, '-infinity'::timestamptz),
+      coalesce(sqlc.narg(cursor_id)::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+    )
+  ORDER BY interaction.created_at ASC, interaction.id ASC
+  LIMIT sqlc.arg(row_limit)::bigint
+)
+SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction.turn_id,
+       interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,
+       interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
+       interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
+       interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
+       agent.name AS agent_name, agent.subagent_key
+FROM page
+JOIN agent_interaction_read_projection interaction ON interaction.agent_id = page.agent_id
+  AND interaction.id = page.id
+JOIN agents agent ON agent.id = page.agent_id
+ORDER BY interaction.created_at ASC, interaction.id ASC;
+
 -- name: ListIdleAgentsForArchive :many
-WITH RECURSIVE candidate AS (
+WITH candidate AS (
   SELECT agent.project_id, agent.id, agent.created_at
   FROM agents agent
   WHERE agent.state = 'active'
@@ -189,54 +187,15 @@ WITH RECURSIVE candidate AS (
       LIMIT 1
     ), agent.created_at) < coalesce(sqlc.narg(as_of)::timestamptz, statement_timestamp())
       - make_interval(mins => agent.archive_after_idle_minutes)
-), subtree AS (
-  SELECT candidate.id AS root_id, candidate.project_id, candidate.id, 1 AS depth
-  FROM candidate
-  UNION ALL
-  SELECT subtree.root_id, child.project_id, child.id, subtree.depth + 1
-  FROM agents child
-  JOIN subtree ON child.parent_agent_id = subtree.id
-  WHERE child.project_id = subtree.project_id
-    AND child.state = 'active'
-    AND subtree.depth < 64
 )
 SELECT candidate.project_id, candidate.id
 FROM candidate
-WHERE NOT EXISTS (
-  SELECT 1
-  FROM subtree
-  WHERE subtree.root_id = candidate.id
-    AND (
-      EXISTS (
-        SELECT 1
-        FROM agent_runtime_locks runtime_lock
-        WHERE runtime_lock.agent_id = subtree.id
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM agent_wakeups wake
-        WHERE wake.agent_id = subtree.id
-      )
-      OR EXISTS (SELECT 1 FROM agent_execution_state h WHERE h.agent_id=subtree.id AND h.incomplete_tools)
-    )
-)
+WHERE NOT agent_subtree_has_work(candidate.project_id, candidate.id)
+  AND NOT agent_subtree_has_schedule(candidate.project_id, candidate.id)
 ORDER BY candidate.created_at, candidate.id
 LIMIT sqlc.arg(row_limit)::integer;
 
 -- name: AgentIdleForArchive :one
-WITH RECURSIVE subtree AS (
-  SELECT agent.project_id, agent.id, 1 AS depth
-  FROM agents agent
-  WHERE agent.project_id = sqlc.arg(project_id)
-    AND agent.id = sqlc.arg(agent_id)
-  UNION ALL
-  SELECT child.project_id, child.id, subtree.depth + 1
-  FROM agents child
-  JOIN subtree ON child.parent_agent_id = subtree.id
-  WHERE child.project_id = subtree.project_id
-    AND child.state = 'active'
-    AND subtree.depth < 64
-)
 SELECT EXISTS (
   SELECT 1
   FROM agents agent
@@ -252,19 +211,36 @@ SELECT EXISTS (
       LIMIT 1
     ), agent.created_at) < coalesce(sqlc.narg(as_of)::timestamptz, statement_timestamp())
       - make_interval(mins => agent.archive_after_idle_minutes)
-    AND NOT EXISTS (
-      SELECT 1
-      FROM subtree
-      WHERE EXISTS (
-          SELECT 1
-          FROM agent_runtime_locks runtime_lock
-          WHERE runtime_lock.agent_id = subtree.id
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM agent_wakeups wake
-          WHERE wake.agent_id = subtree.id
-        )
-        OR EXISTS (SELECT 1 FROM agent_execution_state h WHERE h.agent_id=subtree.id AND h.incomplete_tools)
-    )
+    AND NOT agent_subtree_has_work(agent.project_id, agent.id)
+    AND NOT agent_subtree_has_schedule(agent.project_id, agent.id)
 )::boolean AS idle;
+
+-- name: ListAgentTreeStates :many
+WITH RECURSIVE subtree AS (
+  SELECT agent.project_id, agent.id AS tracked_agent_id, agent.id, agent.state, 0 AS depth
+  FROM agents agent
+  WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
+    AND agent.id = ANY(sqlc.arg(agent_ids)::uuid[])
+  UNION ALL
+  SELECT child.project_id, subtree.tracked_agent_id, child.id, child.state, subtree.depth + 1
+  FROM agents child
+  JOIN subtree ON child.project_id = subtree.project_id AND child.parent_agent_id = subtree.id
+  WHERE child.state = 'active' AND subtree.depth < 64
+)
+SELECT subtree.tracked_agent_id AS id,
+       bool_or(subtree.depth = 0 AND subtree.state = 'archived')::boolean AS archived,
+       bool_or(EXISTS (
+         SELECT 1 FROM agent_interactions interaction
+         WHERE interaction.agent_id = subtree.id AND interaction.state = 'open'
+       ))::boolean AS waiting,
+       bool_or(
+         EXISTS (SELECT 1 FROM agent_runtime_locks runtime_lock WHERE runtime_lock.agent_id = subtree.id)
+         OR EXISTS (SELECT 1 FROM agent_wakeups wake WHERE wake.agent_id = subtree.id)
+         OR EXISTS (
+           SELECT 1 FROM agent_execution_state h
+           WHERE h.agent_id = subtree.id AND (h.logical_ready_at IS NOT NULL OR h.incomplete_tools)
+         )
+         OR EXISTS (SELECT 1 FROM agent_background_processes(subtree.project_id, subtree.id) process)
+       )::boolean AS working
+FROM subtree
+GROUP BY subtree.tracked_agent_id;

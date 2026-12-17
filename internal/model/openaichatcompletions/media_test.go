@@ -9,9 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/require"
 )
 
 func mediaTestPublicID(id string) string {
@@ -30,9 +33,7 @@ func TestPrepareBuildsImageAndFileParts(t *testing.T) {
 			ResolvedMedia: mediaTestResolved(),
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Messages []struct {
 			Role    string `json:"role"`
@@ -49,12 +50,9 @@ func TestPrepareBuildsImageAndFileParts(t *testing.T) {
 			} `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if len(payload.Messages) != 1 || payload.Messages[0].Role != string(chatRoleUser) {
-		t.Fatalf("unexpected messages: %s", prepared.Body)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Len(t, payload.Messages, 1, "unexpected messages: %s", prepared.Body)
+	require.Equal(t, string(chatRoleUser), payload.Messages[0].Role, "unexpected messages: %s", prepared.Body)
 	content := payload.Messages[0].Content
 	if len(content) != 5 || content[0].Type != "text" ||
 		content[1].Type != "text" ||
@@ -72,9 +70,8 @@ func TestPrepareBuildsImageAndFileParts(t *testing.T) {
 		content[4].File.FileData != "data:application/pdf;base64,cGRmIGJ5dGVz" {
 		t.Fatalf("unexpected file part: %+v", content[4].File)
 	}
-	if strings.Contains(string(prepared.Body), `"media_ref"`) {
-		t.Fatalf("resolved media must not keep the textual fallback: %s", prepared.Body)
-	}
+	require.NotContains(t, string(prepared.Body), `"media_ref"`,
+		"resolved media must not keep the textual fallback: %s", prepared.Body)
 }
 
 func TestPrepareRendersUTF8DocumentsAsText(t *testing.T) {
@@ -92,9 +89,7 @@ func TestPrepareRendersUTF8DocumentsAsText(t *testing.T) {
 			Data:       []byte("hello"),
 		}},
 	}})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	if !strings.Contains(string(prepared.Body), `File: \"notes.md\"\n\nhello`) ||
 		strings.Contains(string(prepared.Body), `"type":"file"`) {
 		t.Fatalf("UTF-8 document was not rendered as text: %s", prepared.Body)
@@ -111,12 +106,12 @@ func TestChatMediaPartRendersUTF8SpreadsheetsAsText(t *testing.T) {
 		{mediaType: "text/tab-separated-values", filename: "data.tsv", data: "a\tb"},
 		{mediaType: "text/x-iif", filename: "data.iif", data: "!TRNS\tTRNSID"},
 	} {
-		part, ok := chatMediaPart(modelcontext.ResolvedMedia{
+		part, ok := chatMediaPart(modelcontext.RenderedMedia{Media: modelcontext.ResolvedMedia{
 			Kind:      modelcontext.AttachmentKindDocument,
 			MediaType: test.mediaType,
 			Filename:  test.filename,
 			Data:      []byte(test.data),
-		})
+		}})
 		text, textOK := part["text"].(string)
 		if !ok || part["type"] != "text" || !textOK || !strings.Contains(text, test.data) {
 			t.Fatalf("spreadsheet part = %+v, ok = %t", part, ok)
@@ -139,9 +134,7 @@ func TestPrepareKeepsInvalidUTF8TextDocumentAsReference(t *testing.T) {
 			Data:       []byte{0xff},
 		}},
 	}})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
 	if strings.Contains(body, `"type":"file"`) || !strings.Contains(body, mediaTestPublicID(artifactID)) {
 		t.Fatalf("invalid UTF-8 document was not preserved as a reference: %s", prepared.Body)
@@ -156,16 +149,12 @@ func TestPrepareKeepsUnresolvedMediaAsText(t *testing.T) {
 			{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}
 		]`)}},
 	}})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
-	if strings.Contains(body, "image_url") {
-		t.Fatalf("unresolved media must not render as image_url: %s", prepared.Body)
-	}
-	if !strings.Contains(body, mediaTestPublicID(mediaTestImageID)) {
-		t.Fatalf("unresolved media ref missing textual fallback: %s", prepared.Body)
-	}
+	require.NotContains(t, body, "image_url", "unresolved media must not render as image_url: %s",
+		prepared.Body)
+	require.Contains(t, body, mediaTestPublicID(mediaTestImageID),
+		"unresolved media ref missing textual fallback: %s", prepared.Body)
 }
 
 func TestPrepareKeepsAssistantMediaReferenceWhenSwitchingFormats(t *testing.T) {
@@ -176,33 +165,12 @@ func TestPrepareKeepsAssistantMediaReferenceWhenSwitchingFormats(t *testing.T) {
 		]`)}},
 		ResolvedMedia: mediaTestResolved(),
 	}})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
-	if !strings.Contains(body, mediaTestPublicID(mediaTestImageID)) {
-		t.Fatalf("assistant media reference was lost during canonical format conversion: %s", prepared.Body)
-	}
-	if strings.Contains(body, "provider_item_id") {
-		t.Fatalf("provider-specific media metadata leaked into Chat Completions: %s", prepared.Body)
-	}
-}
-
-func TestProjectRenderedMediaIncludesToolResultImages(t *testing.T) {
-	client := Client{ProviderModelSlug: "gpt-test"}
-	rendered := client.ProjectRenderedMedia(modelcontext.Bundle{
-		ToolResults: []modelcontext.ToolResultRef{{
-			Name:                "inspect_image",
-			SourceEventSequence: 1,
-			ContentParts: json.RawMessage(
-				`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`,
-			),
-		}},
-		ResolvedMedia: mediaTestResolved(),
-	})
-	if len(rendered) != 1 || rendered[0].Media.ArtifactID != mediaTestImageID {
-		t.Fatalf("rendered media = %+v, want tool-result image", rendered)
-	}
+	require.Contains(t, body, mediaTestPublicID(mediaTestImageID),
+		"assistant media reference was lost during canonical format conversion: %s", prepared.Body)
+	require.NotContains(t, body, "provider_item_id",
+		"provider-specific media metadata leaked into Chat Completions: %s", prepared.Body)
 }
 
 func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T) {
@@ -231,37 +199,25 @@ func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T)
 			ToolResults: []modelcontext.ToolResultRef{{
 				Name:                "storage_read",
 				SourceEventSequence: 1,
-				ContentParts: json.RawMessage(
-					`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`,
-				),
+				ContentParts:        json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`),
 			}},
 			ResolvedMedia: resolved,
 		})
-		if len(rendered) != test.want {
-			t.Fatalf(
-				"%s with a %d-byte image rendered %d images, want %d",
-				test.client.ProviderModelSlug, test.sizeBytes, len(rendered), test.want,
-			)
-		}
+		require.Len(t, rendered, test.want, "%s with a %d", test.client.ProviderModelSlug, test.sizeBytes)
 	}
 }
 
 func TestToolResultOutputOmitsResolvedImageFromText(t *testing.T) {
-	content := json.RawMessage(`[
-		{"type":"text","text":"before image"},
-		{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"},
-		{"type":"text","text":"after image"}
-	]`)
-	got := toolResultOutput(modelcontext.ToolResultRef{
-		Name:         "inspect_image",
-		ContentParts: content,
-	}, mediaTestResolved())
-	if !strings.Contains(got, "before image") || !strings.Contains(got, "after image") {
-		t.Fatalf("resolved image tool result lost content: %q", got)
-	}
-	if strings.Contains(got, mediaTestPublicID(mediaTestImageID)) || strings.Contains(got, mediaTestImageData) {
-		t.Fatalf("resolved image leaked into text-only tool result: %q", got)
-	}
+	got := toolResultOutput([]modelcontext.ContentBlock{
+		{Type: modelcontext.BlockText, Text: "before image"},
+		{Type: modelcontext.BlockMediaRef, ArtifactID: mediaTestImageID,
+			Media: &modelcontext.RenderedMedia{Media: mediaTestResolved()[mediaTestImageID]}},
+		{Type: modelcontext.BlockText, Text: "after image"},
+	})
+	require.Contains(t, got, "before image", "resolved image tool result lost content")
+	require.Contains(t, got, "after image", "resolved image tool result lost content")
+	require.NotContains(t, got, mediaTestPublicID(mediaTestImageID), "resolved image leaked into text-only tool result")
+	require.NotContains(t, got, mediaTestImageData, "resolved image leaked into text-only tool result")
 }
 
 func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
@@ -274,7 +230,7 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 		Context: modelcontext.Bundle{
 			Messages: []modelcontext.Message{
 				{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"capture"}]`)},
-				messageAtSequence(assistantToolCallMessage("mcc_1", "tcl_text", "tcl_image"), 2),
+				messageAtSequence(modeltest.AssistantToolCallMessage("mcc_1", "tcl_text", "tcl_image"), 2),
 			},
 			ToolResults: []modelcontext.ToolResultRef{
 				{
@@ -300,9 +256,7 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 			ResolvedMedia: mediaTestResolved(),
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Messages []struct {
 			Role       string          `json:"role"`
@@ -310,9 +264,7 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 			ToolCallID string          `json:"tool_call_id"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	if len(payload.Messages) != 5 ||
 		payload.Messages[2].Role != string(chatRoleTool) ||
 		payload.Messages[2].ToolCallID != "call_text" ||
@@ -331,9 +283,7 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 			URL string `json:"url"`
 		} `json:"image_url"`
 	}
-	if err := json.Unmarshal(payload.Messages[4].Content, &content); err != nil {
-		t.Fatalf("decode image message: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(payload.Messages[4].Content, &content), "decode image message")
 	if len(content) != 2 || content[0].Type != "text" || content[1].Type != "image_url" ||
 		!strings.Contains(content[0].Text, "screenshot") ||
 		!strings.Contains(content[0].Text, "tool_call_id: call_image") ||
@@ -349,9 +299,7 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 		Messages: []modelcontext.Message{{
 			Sequence: 1,
 			Role:     modelprotocol.RoleUser,
-			Content: json.RawMessage(
-				`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`,
-			),
+			Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`),
 		}},
 		ResolvedMedia: map[string]modelcontext.ResolvedMedia{mediaTestImageID: media},
 	}
@@ -363,20 +311,15 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 	rendered := client.ProjectRenderedMedia(bundle)
 	fallbackEstimate := model.OpenAIImageTokenEstimate("openai/gpt-5.6", media)
 	primaryEstimate := model.OpenAIImageTokenEstimate(client.ProviderModelSlug, media)
-	if fallbackEstimate <= primaryEstimate {
-		t.Fatalf("fixture fallback estimate = %d, want greater than primary %d", fallbackEstimate, primaryEstimate)
-	}
-	if len(rendered) != 1 || rendered[0].TokenEstimate != fallbackEstimate {
-		t.Fatalf("rendered media = %+v, want fallback estimate %d", rendered, fallbackEstimate)
-	}
+	require.Greater(t, fallbackEstimate, primaryEstimate, "fixture fallback estimate")
+	require.Len(t, rendered, 1, "rendered media")
+	require.Equal(t, fallbackEstimate, rendered[0].TokenEstimate, "rendered media")
 }
 
 func resolvedPNGMedia(t *testing.T, artifactID string, width, height int) modelcontext.ResolvedMedia {
 	t.Helper()
 	var body bytes.Buffer
-	if err := png.Encode(&body, image.NewGray(image.Rect(0, 0, width, height))); err != nil {
-		t.Fatalf("encode PNG: %v", err)
-	}
+	require.NoError(t, png.Encode(&body, image.NewGray(image.Rect(0, 0, width, height))), "encode PNG")
 	return modelcontext.ResolvedMedia{
 		ArtifactID: artifactID,
 		Kind:       modelcontext.AttachmentKindImage,
@@ -384,4 +327,29 @@ func resolvedPNGMedia(t *testing.T, artifactID string, width, height int) modelc
 		SizeBytes:  int64(body.Len()),
 		Data:       body.Bytes(),
 	}
+}
+
+func TestPrepareSelectsEachOccurrenceOfRepeatedMedia(t *testing.T) {
+	client := Client{
+		EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test",
+		ModelCapabilities: model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}},
+	}
+	// For this route a historical PDF is only a reference. An opening
+	// PDF still has to be projected so modality validation can reject it.
+	id := uuid.New()
+	ref := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestDocumentID + `"}]`)
+	bundle := modelcontext.Bundle{
+		OpeningInputIDs: []uuid.UUID{id},
+		Messages: []modelcontext.Message{
+			{Sequence: 1, Role: modelprotocol.RoleUser, Content: ref},
+			{Sequence: 2, Role: modelprotocol.RoleUser, Content: ref, AgentInputID: id.String()},
+		},
+		ResolvedMedia: mediaTestResolved(),
+	}
+	projected, err := client.Project(t.Context(), model.PrepareInput{Context: bundle})
+	require.NoError(t, err)
+	require.Len(t, projected.RenderedMedia, 1)
+	require.Equal(t, 1, strings.Count(string(projected.Body), "data:application/pdf;base64,"))
+	require.Equal(t, 2, strings.Count(string(projected.Body), mediaTestPublicID(mediaTestDocumentID)))
+	require.InDelta(t, modelcontext.DefaultBinaryDocumentTokenEstimate, projected.InputTokenEstimate, 200)
 }
