@@ -218,9 +218,18 @@ jobs:
           curl --fail --silent --show-error --max-time 5 -o /dev/null 'http://localhost:8000/encoded/%C3%BC'
           test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8000/assets/absent.js)" = 404
           for service in web gateway; do
+            statuses=$(docker compose --profile app exec -T "$service" sh -c '
+              for suffix in "?code=private-query" "" "#private-fragment"; do
+                printf "GET /api/integrations/oauth/callback%s HTTP/1.1\r\nHost: localhost\r\nReferer: https://example.org/private-referrer\r\nContent-Length: 120000000\r\nConnection: close\r\n\r\n" "$suffix" |
+                  nc -w 2 127.0.0.1 8080 | head -1 &
+              done
+              wait
+            ')
+            test "$(grep -c '^HTTP/1\.1 413 ' <<< "$statuses")" = 3
             logs=$(docker compose --profile app logs --no-log-prefix --no-color "$service")
             jq -Rse '
-              (test("private-(query|cookie|referrer)") | not) and
+              ([scan("client intended to send too large body")] | length == 3) and
+              (test("private-(query|cookie|referrer|fragment)") | not) and
               ([split("\n")[] | fromjson? | select(.kind == "web_access")] |
                 map(select(.method == "GET" and (.duration_s | type == "number") and (.bytes | type == "number"))) |
                 (map(select(.path == "/verify-email" and .status == 200)) | length == 1) and
