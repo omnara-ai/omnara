@@ -82,13 +82,19 @@ func interactionsProviderError(
 		details        parsedGeminiErrorDetails
 		message        string
 		retryAfter     = model.RetryAfterFromHeader(header)
+		known          interactionsErrorCode
+		isKnown        bool
 	)
 	if body != nil {
 		providerStatus = providererrors.StatusCode(body.Code)
 		if providerStatus == 0 {
 			codeText = providererrors.CodeText(body.Code)
+			known, isKnown = lookupInteractionsErrorCode(codeText)
 		}
 		statusText = strings.TrimSpace(body.Status)
+		if providerStatus == 0 && isKnown {
+			providerStatus = known.status
+		}
 		if providerStatus == 0 {
 			providerStatus = interactionsErrorHTTPStatus(codeText, statusText)
 		}
@@ -108,11 +114,15 @@ func interactionsProviderError(
 		codeText,
 		statusText,
 	)
+	if isKnown && known.kind != "" {
+		kind = known.kind
+	}
 	effectiveStatus := providererrors.EffectiveStatusCode(statusCode, providerStatus)
 	if kind == model.ErrorKindBillingAccount &&
 		(effectiveStatus == http.StatusTooManyRequests ||
 			strings.EqualFold(statusText, "RESOURCE_EXHAUSTED") ||
-			strings.EqualFold(codeText, "too_many_requests")) &&
+			strings.EqualFold(codeText, "too_many_requests") ||
+			strings.EqualFold(codeText, "quota_exceeded")) &&
 		(details.shortWindowQuota || (details.hasRetryInfo && !details.longWindowQuota)) {
 		kind = model.ErrorKindRateLimit
 	}
@@ -121,11 +131,16 @@ func interactionsProviderError(
 		kind = model.ErrorKindReplayRejected
 	}
 	userCode := providererrors.UserFacingCode(code, message)
-	if (effectiveStatus == http.StatusNotFound ||
-		strings.EqualFold(statusText, "NOT_FOUND") ||
-		strings.EqualFold(codeText, "not_found")) &&
-		isGeminiModelNotFoundMessage(message) {
+	if strings.EqualFold(codeText, providererrors.ModelNotFoundCode) ||
+		(effectiveStatus == http.StatusNotFound ||
+			strings.EqualFold(statusText, "NOT_FOUND") ||
+			strings.EqualFold(codeText, "not_found")) &&
+			isGeminiModelNotFoundMessage(message) {
 		userCode = providererrors.ModelNotFoundCode
+	}
+	retryable := model.ShouldRetryFromHeader(header)
+	if isKnown && known.retryable != nil {
+		retryable = known.retryable
 	}
 	return model.ProviderError{
 		Kind:       kind,
@@ -135,8 +150,59 @@ func interactionsProviderError(
 		Message:    providererrors.UserFacingMessage(message),
 		RequestID:  model.RequestIDFromHeader(header),
 		RetryAfter: retryAfter,
-		Retryable:  model.ShouldRetryFromHeader(header),
+		Retryable:  retryable,
 	}
+}
+
+type interactionsErrorCode struct {
+	status    int
+	kind      model.ErrorKind
+	retryable *bool
+}
+
+var (
+	interactionsInvalidRequestCode = interactionsErrorCode{
+		status: http.StatusBadRequest,
+		kind:   model.ErrorKindInvalidRequest,
+	}
+	interactionsTransientGenerationCode = interactionsErrorCode{
+		status: http.StatusInternalServerError,
+		kind:   model.ErrorKindTransient,
+	}
+)
+
+var interactionsErrorCodes = map[string]interactionsErrorCode{
+	"parameter_unknown":         interactionsInvalidRequestCode,
+	"already_exists":            {status: http.StatusConflict, kind: model.ErrorKindInvalidRequest},
+	"unimplemented":             {status: http.StatusNotImplemented, kind: model.ErrorKindInvalidRequest},
+	"quota_exceeded":            {status: http.StatusTooManyRequests},
+	"model_not_found":           {status: http.StatusNotFound, kind: model.ErrorKindInvalidRequest},
+	"cancelled":                 {status: 499, kind: model.ErrorKindUnknown, retryable: new(false)},
+	"api_error":                 {status: http.StatusInternalServerError, kind: model.ErrorKindTransient},
+	"gateway_timeout":           {status: http.StatusGatewayTimeout, kind: model.ErrorKindTransient},
+	"safety":                    interactionsInvalidRequestCode,
+	"recitation":                interactionsInvalidRequestCode,
+	"language":                  interactionsInvalidRequestCode,
+	"prohibited_content":        interactionsInvalidRequestCode,
+	"spii":                      interactionsInvalidRequestCode,
+	"blocklist":                 interactionsInvalidRequestCode,
+	"content_blocked":           interactionsInvalidRequestCode,
+	"malformed_function_call":   interactionsTransientGenerationCode,
+	"malformed_tool_call":       interactionsTransientGenerationCode,
+	"unexpected_tool_call":      interactionsTransientGenerationCode,
+	"too_many_tool_calls":       interactionsTransientGenerationCode,
+	"missing_thought_signature": {status: http.StatusBadRequest, kind: model.ErrorKindReplayRejected},
+}
+
+func lookupInteractionsErrorCode(code string) (interactionsErrorCode, bool) {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if known, ok := interactionsErrorCodes[code]; ok {
+		return known, true
+	}
+	if strings.HasPrefix(code, "image_") {
+		return interactionsInvalidRequestCode, true
+	}
+	return interactionsErrorCode{}, false
 }
 
 func interactionsErrorHTTPStatus(codes ...string) int {

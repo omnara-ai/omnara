@@ -60,6 +60,25 @@ func TestRequestPolicyAllowsProviderReplayAfterCutoff(t *testing.T) {
 	require.True(t, (RequestPolicy{}).AllowsProviderReplay(1), "zero cutoff did not allow replay")
 }
 
+func TestProviderReplaySlugsCompatibleAcrossSameFamilySwitches(t *testing.T) {
+	for _, tc := range []struct {
+		apiFormat      modelprotocol.APIFormat
+		source, target string
+		want           bool
+	}{
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "gemini-4-hydrogen", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "models/gemini-3.1-pro-preview", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-3-flash-preview", "gemini-2.5-flash", true},
+		{modelprotocol.APIFormatGeminiInteractions, "gemini-4-hydrogen", "gemma-4-31b-it", false},
+		{modelprotocol.APIFormatAnthropicMessages, "gemini-4-hydrogen", "gemini-3-flash-preview", false},
+		{modelprotocol.APIFormatOpenAIResponses, "gemini-4-hydrogen", "gemini-3-flash-preview", false},
+		{modelprotocol.APIFormatAnthropicMessages, "claude-sonnet-4-5", "claude-opus-4-1", true},
+	} {
+		require.Equal(t, tc.want, ProviderReplaySlugsCompatible(tc.apiFormat, tc.source, tc.target),
+			"%s %s -> %s", tc.apiFormat, tc.source, tc.target)
+	}
+}
+
 func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 	bundle := modelcontext.Bundle{}
 	client := prepareForSendClient{prepared: PreparedRequest{

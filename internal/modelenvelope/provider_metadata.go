@@ -31,7 +31,7 @@ type OpenAIMetadata struct {
 type GeminiMetadata struct {
 	ServiceTier       string `json:"service_tier,omitempty"`
 	InputAudioTokens  int    `json:"input_audio_tokens,omitempty"`
-	CachedAudioTokens int    `json:"cached_audio_tokens,omitempty"`
+	CachedAudioTokens *int   `json:"cached_audio_tokens,omitempty"`
 }
 
 func (m *ProviderMetadata) UnmarshalJSON(data []byte) error {
@@ -61,7 +61,9 @@ func (m ProviderMetadata) MarshalJSON() ([]byte, error) {
 	m.OpenAI.InputAudioTokens = max(m.OpenAI.InputAudioTokens, 0)
 	m.Gemini.ServiceTier = boundedMetadataText(m.Gemini.ServiceTier, maxRateClassBytes)
 	m.Gemini.InputAudioTokens = max(m.Gemini.InputAudioTokens, 0)
-	m.Gemini.CachedAudioTokens = max(m.Gemini.CachedAudioTokens, 0)
+	if m.Gemini.CachedAudioTokens != nil && *m.Gemini.CachedAudioTokens < 0 {
+		m.Gemini.CachedAudioTokens = nil
+	}
 	type plain ProviderMetadata
 	return json.Marshal(plain(m))
 }

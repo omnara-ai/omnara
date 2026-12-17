@@ -140,7 +140,7 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 	if err := validateModelProviderAPIFormat(apiFormat); err != nil {
 		return err
 	}
-	if err := validateModelProviderEndpointPath(apiFormat, template.EndpointPath); err != nil {
+	if err := validateModelProviderEndpointPath(template.EndpointPath); err != nil {
 		return err
 	}
 	if template.AuthKind == ModelProviderAuthKindSigV4 {

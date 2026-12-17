@@ -306,7 +306,13 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 	}
 	total := int(counts[genai.UsageInputTokens])
 	if audio := min(input.Metadata.Gemini.InputAudioTokens, total); audio > 0 {
-		cachedAudioRead := min(input.Metadata.Gemini.CachedAudioTokens, audio, usage.CacheReadTokens.Count)
+		cachedAudioRead := max(audio-(total-usage.CacheReadTokens.Count), 0)
+		if reported := input.Metadata.Gemini.CachedAudioTokens; reported != nil {
+			cachedAudioRead = max(*reported, cachedAudioRead)
+		} else if usage.CacheReadTokens.Count > 0 {
+			result.Assumption = "cache_audio_split_missing_priced_as_uncached"
+		}
+		cachedAudioRead = min(cachedAudioRead, audio, usage.CacheReadTokens.Count)
 		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
 		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
 	} else if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {

@@ -1006,6 +1006,19 @@ func TestGetModelCatalog(t *testing.T) {
 		http.StatusBadRequest,
 		authHeaders(project.AdminToken),
 	)
+	for _, apiVariant := range []string{"bedrock", "openrouter"} {
+		rejected := requestJSONWithHeaders(
+			t,
+			devHandler,
+			http.MethodPost,
+			"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+			`{"name":"catalog-gemini-`+apiVariant+`","api_format":"gemini-interactions","api_variant":"`+apiVariant+`","base_url":"https://example.test","credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`,
+			"",
+			http.StatusBadRequest,
+			authHeaders(project.AdminToken),
+		)
+		require.Contains(t, fmt.Sprint(rejected), "api_variant")
+	}
 	requestJSONWithHeaders(
 		t,
 		devHandler,

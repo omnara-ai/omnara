@@ -264,6 +264,55 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			model: "gemini-2.5-flash",
 		},
 		{
+			name: "gemini cached audio bounded when the cache breakdown is omitted",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500},
+				},
+			},
+			cost:       "0.000245",
+			model:      "gemini-2.5-flash",
+			assumption: "cache_audio_split_missing_priced_as_uncached",
+		},
+		{
+			name: "gemini explicit zero cached audio bounded by the cache overlap",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500, CachedAudioTokens: new(0)},
+				},
+			},
+			cost:  "0.000245",
+			model: "gemini-2.5-flash",
+		},
+		{
+			name: "gemini reported cached audio priced at the cached audio rate",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
+				ServedModel: "gemini-2.5-flash",
+				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
+					CacheReadTokens: modelenvelope.Reported(800),
+					OutputTokens:    modelenvelope.Reported(0)},
+				Metadata: modelenvelope.ProviderMetadata{
+					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500, CachedAudioTokens: new(400)},
+				},
+			},
+			cost:  "0.000182",
+			model: "gemini-2.5-flash",
+		},
+		{
 			name: "gemini flex service tier priced at the flex rate",
 			input: Input{
 				BaseURL:     geminiNativeURL,

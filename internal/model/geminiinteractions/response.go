@@ -60,16 +60,15 @@ func (p protocol) parseResponse(
 			"gemini interaction failed",
 		)
 	case "cancelled":
-		out.Usage.Incomplete = out.Usage != (model.Usage{})
-		return out, model.AmbiguousProviderOutcome(model.ProviderError{
-			Kind:       model.ErrorKindTransient,
+		return out, model.ProviderError{
+			Kind:       model.ErrorKindUnknown,
 			Source:     p.errorSource(),
 			StatusCode: resp.StatusCode,
 			Code:       "cancelled",
 			Message:    "gemini interaction was canceled",
 			RequestID:  model.RequestIDFromHeader(resp.Header),
-			RetryAfter: model.RetryAfterFromHeader(resp.Header),
-		})
+			Retryable:  new(false),
+		}
 	case "completed":
 		out.StopReason = modelenvelope.StopReasonEndTurn
 	case "requires_action":
@@ -130,14 +129,14 @@ func (p protocol) parseResponse(
 			}
 			currentToolIdx := toolIndex
 			toolIndex++
-			rawArgs := bytes.TrimSpace(step.Arguments)
-			args := rawArgs
-			if len(args) == 0 {
+			args := bytes.TrimSpace(step.Arguments)
+			argsMissing := len(args) == 0
+			if argsMissing {
 				args = json.RawMessage(`{}`)
 			}
 			toolName, toolInput, deferredOK := unwrapDeferredToolCall(step.Name, args)
 			toolCall := model.NewToolCallPart(callID, toolName, toolInput)
-			if incompleteCallIndices[currentToolIdx] && toolCall.ToolCallError == "" {
+			if (argsMissing || incompleteCallIndices[currentToolIdx]) && toolCall.ToolCallError == "" {
 				toolCall.ToolCallError = model.IncompleteToolCallError
 			}
 			if !deferredOK && toolCall.ToolCallError == "" {
@@ -275,21 +274,25 @@ func interactionResponseEvidence(decoded interactionResponse) model.Response {
 }
 
 func providerMetadataFromInteraction(meta *interactionUsage, serviceTier string) modelenvelope.ProviderMetadata {
-	var inputAudio, cachedAudio int
+	var inputAudio int
+	var cachedAudio *int
 	if meta != nil {
 		for _, detail := range meta.InputTokensByModality {
 			if strings.EqualFold(strings.TrimSpace(detail.Modality), "audio") && detail.Tokens > 0 {
 				inputAudio += detail.Tokens
 			}
 		}
-		for _, detail := range meta.CachedTokensByModality {
-			if strings.EqualFold(strings.TrimSpace(detail.Modality), "audio") && detail.Tokens > 0 {
-				cachedAudio += detail.Tokens
+		if inputAudio > 0 && meta.CachedTokensByModality != nil {
+			cachedAudio = new(0)
+			for _, detail := range meta.CachedTokensByModality {
+				if strings.EqualFold(strings.TrimSpace(detail.Modality), "audio") && detail.Tokens > 0 {
+					*cachedAudio += detail.Tokens
+				}
 			}
 		}
 	}
 	tier := normalizeGeminiServiceTier(serviceTier)
-	if inputAudio == 0 && cachedAudio == 0 && tier == "" {
+	if inputAudio == 0 && cachedAudio == nil && tier == "" {
 		return modelenvelope.ProviderMetadata{}
 	}
 	return modelenvelope.ProviderMetadata{

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/omnara-ai/omnara/internal/modelretry"
 )
 
 func TestParseResponseTextReasoningUsageAndMetadata(t *testing.T) {
@@ -70,7 +72,7 @@ func TestParseResponseTextReasoningUsageAndMetadata(t *testing.T) {
 	require.Equal(t, modelenvelope.Reported(25), resp.Usage.ReasoningTokens)
 	require.Equal(t, "flex", resp.ProviderMetadata.Gemini.ServiceTier)
 	require.Equal(t, 20, resp.ProviderMetadata.Gemini.InputAudioTokens)
-	require.Equal(t, 10, resp.ProviderMetadata.Gemini.CachedAudioTokens)
+	require.Equal(t, new(10), resp.ProviderMetadata.Gemini.CachedAudioTokens)
 }
 
 func TestParseResponseFunctionCallsAndIncompleteStatus(t *testing.T) {
@@ -165,4 +167,115 @@ func TestParseResponseFunctionCallsAndIncompleteStatus(t *testing.T) {
 		require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replay))
 		require.Len(t, replay, 1)
 	})
+}
+
+func TestParseResponseCachedAudioBreakdown(t *testing.T) {
+	p := protocol{client: Client{}}
+	parse := func(t *testing.T, cachedByModality string) model.Response {
+		t.Helper()
+		resp, err := p.ParseResponse(context.Background(), route.Response{
+			StatusCode: http.StatusOK,
+			Body: []byte(`{
+				"id": "int_audio",
+				"status": "completed",
+				"steps": [{"type": "model_output", "content": [{"type": "text", "text": "ok"}]}],
+				"usage": {
+					"total_input_tokens": 1000,
+					"total_cached_tokens": 800,
+					"total_output_tokens": 5,
+					"input_tokens_by_modality": [{"modality": "text", "tokens": 500}, {"modality": "audio", "tokens": 500}]
+					` + cachedByModality + `
+				}
+			}`),
+		})
+		require.NoError(t, err)
+		return resp
+	}
+
+	t.Run("omitted breakdown leaves cached audio unreported", func(t *testing.T) {
+		resp := parse(t, "")
+		require.Equal(t, 500, resp.ProviderMetadata.Gemini.InputAudioTokens)
+		require.Nil(t, resp.ProviderMetadata.Gemini.CachedAudioTokens)
+	})
+
+	t.Run("explicit breakdown without audio reports zero", func(t *testing.T) {
+		resp := parse(t, `, "cached_tokens_by_modality": [{"modality": "text", "tokens": 800}]`)
+		require.Equal(t, new(0), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+	})
+
+	t.Run("explicit empty breakdown reports zero", func(t *testing.T) {
+		resp := parse(t, `, "cached_tokens_by_modality": []`)
+		require.Equal(t, new(0), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+	})
+
+	t.Run("explicit audio breakdown is reported", func(t *testing.T) {
+		resp := parse(t, `, "cached_tokens_by_modality": [{"modality": "audio", "tokens": 400}]`)
+		require.Equal(t, new(400), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+	})
+}
+
+func TestParseResponseFunctionCallArguments(t *testing.T) {
+	p := protocol{client: Client{}}
+	parseCall := func(t *testing.T, step string) model.ResponsePart {
+		t.Helper()
+		resp, err := p.ParseResponse(context.Background(), route.Response{
+			StatusCode: http.StatusOK,
+			Body:       []byte(`{"id":"int_args","status":"requires_action","steps":[` + step + `]}`),
+		})
+		require.NoError(t, err)
+		calls := resp.ToolCalls()
+		require.Len(t, calls, 1)
+		return resp.Content[0]
+	}
+
+	t.Run("explicit empty object is valid", func(t *testing.T) {
+		call := parseCall(t, `{"type":"function_call","id":"call_1","name":"list","arguments":{}}`)
+		require.Empty(t, call.ToolCallError)
+		require.JSONEq(t, `{}`, string(call.ToolInput))
+	})
+
+	t.Run("missing arguments are incomplete", func(t *testing.T) {
+		call := parseCall(t, `{"type":"function_call","id":"call_1","name":"list"}`)
+		require.Equal(t, model.IncompleteToolCallError, call.ToolCallError)
+	})
+
+	for name, args := range map[string]string{
+		"null":   `null`,
+		"array":  `[]`,
+		"string": `"{}"`,
+		"number": `1`,
+	} {
+		t.Run("invalid "+name+" arguments are rejected", func(t *testing.T) {
+			call := parseCall(t, `{"type":"function_call","id":"call_1","name":"list","arguments":`+args+`}`)
+			require.NotEmpty(t, call.ToolCallError)
+			require.JSONEq(t, `{}`, string(call.ToolInput))
+		})
+	}
+}
+
+func TestParseResponseCancelledInteraction(t *testing.T) {
+	p := protocol{client: Client{}}
+	resp, err := p.ParseResponse(context.Background(), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(`{
+			"id": "int_cancel",
+			"status": "cancelled",
+			"steps": [{"type": "model_output", "content": [{"type": "text", "text": "partial"}]}],
+			"usage": {"total_input_tokens": 100, "total_output_tokens": 10, "total_tokens": 110}
+		}`),
+	})
+	require.Error(t, err)
+	require.False(t, model.IsAmbiguousProviderOutcome(err))
+	require.False(t, resp.Usage.Incomplete)
+	require.Equal(t, modelenvelope.Reported(100), resp.Usage.InputTokens)
+	require.Equal(t, modelenvelope.Reported(10), resp.Usage.OutputTokens)
+
+	var providerErr model.ProviderError
+	require.ErrorAs(t, err, &providerErr)
+	require.Equal(t, "cancelled", providerErr.Code)
+	require.NotNil(t, providerErr.Retryable)
+	require.False(t, *providerErr.Retryable)
+
+	_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+	require.Equal(t, modelretry.ActionStop, decision.Action)
 }
