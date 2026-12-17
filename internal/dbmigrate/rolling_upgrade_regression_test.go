@@ -328,8 +328,31 @@ CREATE VIEW records AS SELECT * FROM archive`)
 	require.Len(t, warnings, 1)
 	require.Contains(t, warnings[0], "records was replaced")
 
+	tightened := apply(`ALTER TABLE archive ALTER COLUMN n DROP DEFAULT,
+    ADD CONSTRAINT needs_n CHECK (n IS NOT NULL) NOT VALID`)
+	omit := integrationdb.SQLCQuery{Name: "Omit", SQL: "INSERT INTO records (id) VALUES (1)"}
+	writes := []integrationdb.SQLCQuery{
+		omit,
+		{Name: "Reset", SQL: "UPDATE records SET n = DEFAULT"},
+		{Name: "Explicit", SQL: "INSERT INTO records (id, n) VALUES (1, 2)"},
+	}
+	for _, baseline := range []upgradeSchema{released, bridge} {
+		changes := bridge.changedWriteChecks(baseline, tightened, "tighten.sql")
+		warnings, err := checkReleasedWrites(t, writes, changes)
+		require.NoError(t, err)
+		require.Len(t, warnings, 2)
+		require.Contains(t, warnings[0], "Omit")
+		require.Contains(t, warnings[1], "Reset")
+		require.Contains(t, warnings[0], "view records")
+		require.Contains(t, warnings[0], "archive.needs_n")
+	}
+	_, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{
+		{Name: "Direct", SQL: "INSERT INTO archive (id) VALUES (1)"},
+	}, bridge.changedWriteChecks(bridge, tightened, "tighten.sql"))
+	require.ErrorContains(t, err, "Direct (INSERT) would violate archive.needs_n")
+
 	relaxed := apply("ALTER TABLE archive ALTER COLUMN id DROP NOT NULL")
-	_, err = bridge.compareTables(relaxed, released, reads)
+	_, err = tightened.compareTables(relaxed, released, reads)
 	require.ErrorContains(t, err, "ReadID")
 
 	swapped := apply(`DROP VIEW records;
@@ -340,9 +363,7 @@ ALTER TABLE archive ALTER COLUMN retired_at DROP DEFAULT`)
 		_, err = before.compareTables(swapped, released, reads)
 		require.NoError(t, err)
 		changes := before.changedWriteChecks(released, swapped, "swap.sql")
-		_, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{
-			{Name: "Omit", SQL: "INSERT INTO records (id) VALUES (1)"},
-		}, changes)
+		_, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{omit}, changes)
 		require.ErrorContains(t, err, "Omit (INSERT) would violate records.")
 		warnings, err = checkReleasedWrites(t, []integrationdb.SQLCQuery{
 			{Name: "Bind", SQL: "INSERT INTO records (id, n) VALUES (1, $1)"},

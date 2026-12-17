@@ -3,6 +3,7 @@
 package dbmigrate_test
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -526,11 +527,13 @@ func TestMigrationLockRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name, header, statement, code string
 		attempts, effects             int
+		backoffDeadline               time.Duration
 	}{
-		{"recovers per version", "", "SELECT pg_advisory_xact_lock(42) WHERE currval('attempts') % 2 = 1;", "", 6, 3},
-		{"exhausted", "", "SELECT pg_advisory_xact_lock(42);", "55P03", 3, 0},
-		{"nontransactional", "-- +goose NO TRANSACTION\n", "SELECT pg_advisory_xact_lock(42);", "55P03", 1, 1},
-		{"unrelated error", "", "SELECT 1 / 0;", "22012", 1, 0},
+		{"recovers per version", "", "SELECT pg_advisory_xact_lock(42) WHERE currval('attempts') % 2 = 1;", "", 6, 3, 0},
+		{"exhausted", "", "SELECT pg_advisory_xact_lock(42);", "55P03", 3, 0, 0},
+		{"deadline during backoff", "", "SELECT pg_advisory_xact_lock(42);", "55P03", 1, 0, 2 * time.Second},
+		{"nontransactional", "-- +goose NO TRANSACTION\n", "SELECT pg_advisory_xact_lock(42);", "55P03", 1, 1, 0},
+		{"unrelated error", "", "SELECT 1 / 0;", "22012", 1, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -554,7 +557,13 @@ func TestMigrationLockRetries(t *testing.T) {
 			q := u.Query()
 			q.Set("lock_timeout", "50ms")
 			u.RawQuery = q.Encode()
-			err = dbmigrate.RunPostgres(ctx, u.String(), files, 30*time.Second)
+			err = dbmigrate.RunPostgres(ctx, u.String(), files, cmp.Or(tc.backoffDeadline, 30*time.Second))
+			if tc.backoffDeadline != 0 {
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				var failed *goose.PartialError
+				require.ErrorAs(t, err, &failed)
+				require.Equal(t, int64(2), failed.Failed.Source.Version)
+			}
 			if tc.code == "" {
 				require.NoError(t, err)
 			} else {

@@ -412,6 +412,7 @@ type upgradeTable struct {
 	oid                  uint32
 	file                 uint32
 	isView               bool
+	referencingViews     []string
 	numbers              map[string]uint16
 	byNumber             map[uint16]string
 	nullable             map[string]bool
@@ -430,7 +431,7 @@ type upgradeSchema struct {
 type upgradeWriteCheck struct {
 	Migration, Schema, Table, Name, Expression string
 	NoDefault, New, ChangedDefaults            []string
-	ProofFor                                   string
+	ProofFor, ViaView                          string
 	Recheck, DefaultsOnly                      bool
 	Nullable                                   map[string]bool
 }
@@ -439,6 +440,8 @@ func readUpgradeSchema(t *testing.T, conn *pgx.Conn) upgradeSchema {
 	t.Helper()
 	rows, err := conn.Query(t.Context(), `
 SELECT current_schema(), c.relname, c.oid, c.relfilenode, c.relkind = 'v',
+       ARRAY(SELECT v.view_name::text FROM information_schema.view_table_usage v
+             WHERE v.table_schema = current_schema() AND v.view_schema = current_schema() AND v.table_name = c.relname),
        (SELECT jsonb_object_agg(a.attname, a.attnum)
         FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
        (SELECT jsonb_object_agg(a.attname, NOT a.attnotnull)
@@ -477,8 +480,9 @@ WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p'
 	schema := upgradeSchema{byName: make(map[string]upgradeTable), byOID: make(map[uint32]upgradeTable)}
 	for rows.Next() {
 		var table upgradeTable
-		require.NoError(t, rows.Scan(&schema.namespace, &table.name, &table.oid, &table.file, &table.isView, &table.numbers,
-			&table.nullable, &table.requiredWithoutValue, &table.indexes, &table.constraints, &table.beforeTriggers))
+		require.NoError(t, rows.Scan(&schema.namespace, &table.name, &table.oid, &table.file, &table.isView,
+			&table.referencingViews, &table.numbers, &table.nullable, &table.requiredWithoutValue,
+			&table.indexes, &table.constraints, &table.beforeTriggers))
 		table.byNumber = make(map[uint16]string, len(table.numbers))
 		for column, number := range table.numbers {
 			table.byNumber[number] = column
@@ -724,6 +728,12 @@ func (previous upgradeSchema) changedWriteChecks(
 				}
 			}
 			changes = append(changes, check)
+			for _, view := range table.referencingViews {
+				if _, ok := released.byName[view]; ok {
+					check.ViaView = view
+					changes = append(changes, check)
+				}
+			}
 		}
 	}
 	slices.SortFunc(changes, func(a, b upgradeWriteCheck) int {

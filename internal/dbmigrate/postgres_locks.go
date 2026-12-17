@@ -91,7 +91,7 @@ func applyWithLockRetry(ctx context.Context, provider *goose.Provider, locker *d
 		backoff := time.Duration(attempt) * 5 * time.Second
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(ctx.Err(), err)
 		case <-time.After(backoff + rand.N(backoff/2)):
 		}
 	}

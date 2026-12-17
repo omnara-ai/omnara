@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -349,7 +350,7 @@ func relationName(schema, name string) []string {
 type writeCheck struct {
 	Migration, Schema, Table, Name, Expression string
 	NoDefault, New, ChangedDefaults            []string
-	ProofFor                                   string
+	ProofFor, ViaView                          string
 	Recheck, DefaultsOnly                      bool
 	Nullable                                   map[string]bool
 }
@@ -412,7 +413,7 @@ func checkPostgresConstraints(in io.Reader, out io.Writer) error {
 				strings.Join(check.New, ", "))
 		}
 		review := !understood && !check.Recheck
-		for _, w := range writes[check.Table] {
+		for _, w := range writes[cmp.Or(check.ViaView, check.Table)] {
 			if w.schema != "" && w.schema != check.Schema {
 				continue
 			}
@@ -552,6 +553,10 @@ func (w releasedWrite) check(c writeCheck, expr *pg.Node) (string, error) {
 		}
 	}
 	if rejects, _ := nullRejection(expr, nulls); rejects {
+		if c.ViaView != "" {
+			return fmt.Sprintf("%s: verify released query %s (%s) through view %s satisfies %s.%s (%s)",
+				c.Migration, w.query, w.operation, c.ViaView, c.Table, c.Name, c.Expression), nil
+		}
 		return "", fmt.Errorf("%s: released query %s (%s) would violate %s.%s (%s) without a trigger. "+
 			"Defer this change until released writes satisfy the constraint directly",
 			c.Migration, w.query, w.operation, c.Table, c.Name, c.Expression)
