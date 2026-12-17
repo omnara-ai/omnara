@@ -6,6 +6,7 @@ import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 
 import entrypoint, {
   createDurableObjectDeliveryStore,
+  createMemoryDeliveryStore,
   createPersonalAgentApp,
   DeliveryState,
   type DeliveryStore,
@@ -424,7 +425,7 @@ test('awaits Twilio sends before submitting results and reports partial failures
   assert.equal(result?.json.outcome, 'failed')
   assert.match(
     result?.json.content_blocks[0].text,
-    /Sent 1 of 3 messages \(SM1\) before Twilio failed on message 2 \(Twilio HTTP 429: Queue overflow\)/,
+    /Sent 1 of 3 messages \(SM1\) before Twilio rejected message 2 \(Twilio HTTP 429: Queue overflow\)/,
   )
   // Result submission must happen strictly after Twilio sends finish.
   const lastTwilioIndex = harness.requests.findLastIndex((r) => r.path.endsWith('/Messages.json'))
@@ -1231,10 +1232,12 @@ test('an "Other" tap asks for text, multi-question taps steer, and closed taps a
   await multi.inbound(
     inboundMessage({ Body: '2. Tahoe', ButtonPayload: `omnara:int:${interactionID}:q1:o0` }),
   )
+  const multiInput = multi.requests.find((request) => request.path.endsWith('/inputs'))
   assert.match(
-    multi.requests.find((request) => request.path.endsWith('/inputs'))?.json.content_blocks[0].text,
+    multiInput?.json.content_blocks[0].text,
     /question 2 \("Where\?"\), option 1 \("Tahoe"\) of your multi-question prompt "Trip"/,
   )
+  assert.equal(multiInput?.json.cancel_open_interactions, false)
 })
 
 test('recovery handles ready send_user_message calls and missed open interactions without duplicating sends', async () => {
@@ -1258,9 +1261,41 @@ test('recovery handles ready send_user_message calls and missed open interaction
   assert.equal(harness.content().length, 1)
 })
 
-test('the entrypoint reads env bindings, and the cron runs a recovery pass', async (context) => {
+test('the entrypoint requires DELIVERY_STATE, uses per-request DO stubs, and runs cron recovery', async (context) => {
   context.mock.method(console, 'error', () => {})
-  const env = {
+  const backing = new Map<string, unknown>()
+  const state = new DeliveryState({
+    storage: {
+      async get<T>(key: string) {
+        return backing.get(key) as T | undefined
+      },
+      async put(key: string, value: unknown) {
+        backing.set(key, value)
+      },
+      async delete(key: string) {
+        return backing.delete(key)
+      },
+    },
+  })
+  // Simulate workerd rejecting any Durable Object stub reused from a previous invocation.
+  let activeInvocation = 0
+  let stubCreations = 0
+  const requestScopedDO: DurableObjectNamespaceLike = {
+    idFromName: (name) => name,
+    get: () => {
+      const createdIn = activeInvocation
+      stubCreations++
+      return {
+        fetch: (input, init) => {
+          if (createdIn !== activeInvocation) {
+            throw new Error('Cannot perform I/O on behalf of a different request')
+          }
+          return state.fetch(new Request(input, init))
+        },
+      }
+    },
+  }
+  const baseEnv = {
     OMNARA_API_KEY: 'omnara_pat_v1_test',
     OMNARA_ORG_ID: orgID,
     OMNARA_PROJECT_ID: projectID,
@@ -1272,21 +1307,49 @@ test('the entrypoint reads env bindings, and the cron runs a recovery pass', asy
     TWILIO_RCS_SENDER_ID: 'rcs:my_agent',
     USER_PHONE_NUMBER: userPhone,
   }
+  // Missing DELIVERY_STATE binding must fail fast instead of silently using isolate-local memory.
+  assert.throws(
+    () =>
+      entrypoint.fetch(
+        new Request('https://agent.example/webhook', { method: 'POST', body: '{}' }),
+        baseEnv,
+      ),
+    /bind DELIVERY_STATE Durable Object/,
+  )
+
+  const env = { ...baseEnv, DELIVERY_STATE: requestScopedDO }
+  activeInvocation = 1
   const unsigned = await entrypoint.fetch(
     new Request('https://agent.example/webhook', { method: 'POST', body: '{}' }),
     env,
   )
   assert.equal(unsigned.status, 400)
+  activeInvocation = 2
   const inbound = await entrypoint.fetch(
     new Request('https://agent.example/twilio/inbound', { method: 'POST', body: '' }),
     env,
   )
   assert.equal(inbound.status, 403)
+  activeInvocation = 3
   assert.equal(
     (await entrypoint.fetch(new Request('https://agent.example/'), env)).status,
     404,
   )
 
+  // Verify createDurableObjectDeliveryStore creates a fresh stub per RPC call across invocations.
+  const store = createDurableObjectDeliveryStore(requestScopedDO, agentID)
+  activeInvocation = 4
+  const claim = await store.claimToolCall(toolCallID)
+  assert.equal(claim.status, 'claimed')
+  activeInvocation = 5
+  const completed = await store.completeToolCall(toolCallID, claim.token, {
+    outcome: 'succeeded',
+    content_blocks: [{ type: 'text', text: 'ok' }],
+  })
+  assert.equal(completed, true)
+  assert.equal(stubCreations, 2)
+
+  activeInvocation = 6
   const cron: Promise<unknown>[] = []
   entrypoint.scheduled({}, env, { waitUntil: (promise) => cron.push(promise) })
   assert.equal(cron.length, 1)
@@ -1380,6 +1443,31 @@ test('rejects model-authored button payloads in the reserved omnara: namespace',
     actions: [{ type: 'quick_reply', title: 'omnara:int:1:q0:o0' }],
   })
   assert.equal(forgedTitle.ok, false)
+
+  const forgedLocationLabel = validateSendUserMessage({
+    kind: 'text',
+    text: 'Meet here',
+    actions: [
+      {
+        type: 'view_location',
+        title: 'Directions',
+        latitude: 37.77,
+        longitude: -122.43,
+        label: `omnara:int:${interactionID}:q0:o0`,
+      },
+    ],
+  })
+  assert.equal(forgedLocationLabel.ok, false)
+
+  const forgedCardTitle = validateSendUserMessage({
+    kind: 'card',
+    card: {
+      title: `omnara:int:${interactionID}:q0:o0`,
+      body: 'Tap to share location',
+      actions: [{ type: 'request_location', title: 'Share location' }],
+    },
+  })
+  assert.equal(forgedCardTitle.ok, false)
 
   // A valid model-authored button tap never resolves an open interaction.
   const valid = await sendTool({
@@ -1477,37 +1565,41 @@ test('omits the Allow button when a permission prompt exceeds 1,600 characters',
   )
 })
 
-test('acknowledges permanent Twilio 4xx interaction failures with 204 and retries transient 5xx once', async (context) => {
+test('acknowledges permanent Twilio 400/422 payload failures with 204 and retries 401/403/404/408/503', async (context) => {
   context.mock.method(console, 'error', () => {})
-  const permanent = setup({
-    interactions: [interaction()],
-    override: (request) =>
-      request.path.endsWith('/Messages.json')
-        ? Response.json({ message: 'Invalid recipient', code: 21211 }, { status: 400 })
-        : undefined,
-  })
-  assert.equal((await permanent.webhook(interactionUpdate('open'))).status, 204)
-  assert.equal(permanent.messages().length, 1)
-  // Recovery must not keep hammering Twilio for a permanently rejected interaction.
-  await permanent.recover()
-  assert.equal(permanent.messages().length, 1)
+  for (const status of [400, 422]) {
+    const permanent = setup({
+      interactions: [interaction()],
+      override: (request) =>
+        request.path.endsWith('/Messages.json')
+          ? Response.json({ message: 'Invalid payload', code: 21211 }, { status })
+          : undefined,
+    })
+    assert.equal((await permanent.webhook(interactionUpdate('open'))).status, 204)
+    assert.equal(permanent.messages().length, 1)
+    // Recovery must not keep hammering Twilio for a permanently rejected payload.
+    await permanent.recover()
+    assert.equal(permanent.messages().length, 1)
+  }
 
-  let failOnce = true
-  const transient = setup({
-    interactions: [interaction()],
-    override: (request) => {
-      if (request.path.endsWith('/Messages.json') && failOnce) {
-        failOnce = false
-        return Response.json({ message: 'Temporary error' }, { status: 503 })
-      }
-      return undefined
-    },
-  })
-  assert.equal((await transient.webhook(interactionUpdate('open'))).status, 500)
-  assert.equal((await transient.webhook(interactionUpdate('open'))).status, 204)
-  // Subsequent duplicate delivery must not send a second card.
-  assert.equal((await transient.webhook(interactionUpdate('open'))).status, 204)
-  assert.equal(transient.messages().length, 2)
+  for (const status of [401, 403, 404, 408, 503]) {
+    let failOnce = true
+    const retryable = setup({
+      interactions: [interaction()],
+      override: (request) => {
+        if (request.path.endsWith('/Messages.json') && failOnce) {
+          failOnce = false
+          return Response.json({ message: 'Retryable error' }, { status })
+        }
+        return undefined
+      },
+    })
+    assert.equal((await retryable.webhook(interactionUpdate('open'))).status, 500)
+    assert.equal((await retryable.webhook(interactionUpdate('open'))).status, 204)
+    // Subsequent duplicate delivery must not send a second card.
+    assert.equal((await retryable.webhook(interactionUpdate('open'))).status, 204)
+    assert.equal(retryable.messages().length, 2)
+  }
 })
 
 test('DeliveryState Durable Object shares delivery state across isolates to prevent duplicate sends', async (context) => {
@@ -1613,12 +1705,12 @@ test('deduplicates outbound artifacts, validates metadata before download, and s
   const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
   const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
   let uploads = 0
-  let streamed = false
+  let uploadedValue: unknown
   const mediaBucket: R2BucketLike = {
     async put(_key, value) {
       uploads++
+      uploadedValue = value
       if (value instanceof ReadableStream) {
-        streamed = true
         await new Response(value).arrayBuffer()
       }
     },
@@ -1667,7 +1759,7 @@ test('deduplicates outbound artifacts, validates metadata before download, and s
   })
   assert.equal((await dedup.webhook(toolCallUpdate(carouselInput))).status, 204)
   assert.equal(uploads, 1)
-  assert.equal(streamed, true)
+  assert.ok(uploadedValue instanceof Uint8Array || uploadedValue instanceof ReadableStream)
   assert.equal(
     dedup.omnara().filter((r) => r.path === `${agentPath}/artifacts/${artifactID}`).length,
     1,
@@ -1781,4 +1873,230 @@ test('deduplicates outbound artifacts, validates metadata before download, and s
   )
   assert.equal(canceled, true)
   assert.ok(pulledChunks <= 3)
+})
+
+test('pipes outbound artifacts through FixedLengthStream when available for Cloudflare R2', async () => {
+  const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+  const fixedReadables = new WeakSet<ReadableStream<Uint8Array>>()
+  const fixedLengths: number[] = []
+  class FakeFixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+    constructor(expectedLength: number) {
+      let seen = 0
+      super({
+        transform(chunk, controller) {
+          seen += chunk.byteLength
+          if (seen > expectedLength) throw new TypeError('FixedLengthStream overflow')
+          controller.enqueue(chunk)
+        },
+        flush() {
+          if (seen !== expectedLength) throw new TypeError('FixedLengthStream short write')
+        },
+      })
+      fixedLengths.push(expectedLength)
+      fixedReadables.add(this.readable)
+    }
+  }
+  const prev = (globalThis as { FixedLengthStream?: unknown }).FixedLengthStream
+  ;(globalThis as { FixedLengthStream?: unknown }).FixedLengthStream = FakeFixedLengthStream
+  try {
+    let sawFixedStream = false
+    const input = { kind: 'media', media_url: `/artifacts/${artifactID}` }
+    const harness = setup({
+      input,
+      mediaBucket: {
+        async put(_key, value) {
+          if (value instanceof ReadableStream && fixedReadables.has(value)) {
+            sawFixedStream = true
+            const bytes = new Uint8Array(await new Response(value).arrayBuffer())
+            assert.deepEqual(bytes, pngBytes)
+            return
+          }
+          assert.fail('expected FixedLengthStream readable half')
+        },
+      },
+      mediaPublicBaseURL: 'https://pub-demo.r2.dev',
+      override: (request) => {
+        if (request.path === `${agentPath}/artifacts/${artifactID}`) {
+          return Response.json({
+            id: artifactID,
+            org_id: orgID,
+            project_id: projectID,
+            agent_id: agentID,
+            content_type: 'image/png',
+            filename: 'chart.png',
+            size_bytes: pngBytes.byteLength,
+            created_at: now,
+          })
+        }
+        if (request.path === `${agentPath}/artifacts/${artifactID}/content`) {
+          return new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } })
+        }
+        return undefined
+      },
+    })
+    assert.equal((await harness.webhook(toolCallUpdate(input))).status, 204)
+    assert.equal(sawFixedStream, true)
+    assert.deepEqual(fixedLengths, [pngBytes.byteLength])
+    assert.equal(harness.results()[0]?.json.outcome, 'succeeded')
+  } finally {
+    ;(globalThis as { FixedLengthStream?: unknown }).FixedLengthStream = prev
+  }
+})
+
+test('fences DeliveryStore writes by lease token and treats uncertain Twilio outcomes as non-replayable', async (context) => {
+  context.mock.method(console, 'error', () => {})
+  let clock = 1_000
+  const store = createMemoryDeliveryStore(() => clock)
+  const claim1 = await store.claimToolCall(toolCallID)
+  assert.equal(claim1.status, 'claimed')
+  // Advance past the 30s lease without completing or marking attempted -> claim2 gets token 2.
+  clock += 31_000
+  const claim2 = await store.claimToolCall(toolCallID)
+  assert.equal(claim2.status, 'claimed')
+  assert.ok(claim2.token > claim1.token)
+  // Stale writer from claim1 must be rejected and cannot clobber claim2.
+  assert.equal(await store.recordToolCallProgress(toolCallID, claim1.token, ['SM_STALE']), false)
+  assert.equal(
+    await store.completeToolCall(toolCallID, claim1.token, {
+      outcome: 'succeeded',
+      content_blocks: [{ type: 'text', text: 'stale' }],
+    }),
+    false,
+  )
+  // Mark attempted under claim2, then simulate an isolate crash (lease expires without completing).
+  assert.equal(await store.markToolCallAttempted(toolCallID, claim2.token, 0), true)
+  clock += 31_000
+  const afterCrash = await store.claimToolCall(toolCallID)
+  assert.equal(afterCrash.status, 'done')
+  assert.equal(afterCrash.result.outcome, 'failed')
+  const crashBlock = afterCrash.result.content_blocks?.[0]
+  assert.equal(crashBlock?.type, 'text')
+  assert.match(crashBlock.text, /uncertain.*not automatically retried/i)
+
+  // A Twilio 500 during sendPrepared records an uncertain failure instead of "Nothing was delivered".
+  const input = { kind: 'text', text: 'Maybe delivered' }
+  const uncertain = setup({
+    input,
+    override: (request) =>
+      request.path.endsWith('/Messages.json')
+        ? Response.json({ message: 'Internal error' }, { status: 500 })
+        : undefined,
+  })
+  assert.equal((await uncertain.webhook(toolCallUpdate(input))).status, 204)
+  assert.equal(uncertain.results()[0]?.json.outcome, 'failed')
+  assert.match(
+    uncertain.results()[0]?.json.content_blocks[0].text,
+    /outcome is uncertain.*may have received it/i,
+  )
+  // A retry must NOT resend the message to Twilio.
+  assert.equal((await uncertain.webhook(toolCallUpdate(input))).status, 204)
+  assert.equal(uncertain.messages().length, 1)
+})
+
+test('DeliveryStore exceptions never submit contradictory failed tool results', async (context) => {
+  context.mock.method(console, 'error', () => {})
+  context.mock.method(console, 'warn', () => {})
+  const input = {
+    messages: [
+      { kind: 'text', text: 'First' },
+      { kind: 'text', text: 'Second' },
+    ],
+  }
+
+  // 1. claimToolCall throwing defers and returns 500 without calling Twilio or submitting /result.
+  const failingClaim: DeliveryStore = {
+    ...createMemoryDeliveryStore(),
+    async claimToolCall() {
+      throw new Error('DO reset')
+    },
+  }
+  const claimHarness = setup({ input, deliveryStore: failingClaim })
+  assert.equal((await claimHarness.webhook(toolCallUpdate(input))).status, 500)
+  assert.equal(claimHarness.messages().length, 0)
+  assert.equal(claimHarness.results().length, 0)
+
+  // 2. recordToolCallProgress and completeToolCall throwing after Twilio accepts must STILL submit succeeded with SIDs.
+  const inner = createMemoryDeliveryStore()
+  const failingPostWrite: DeliveryStore = {
+    ...inner,
+    async recordToolCallProgress() {
+      throw new Error('DO transient write error')
+    },
+    async completeToolCall() {
+      throw new Error('DO transient write error')
+    },
+  }
+  const writeHarness = setup({ input, deliveryStore: failingPostWrite })
+  assert.equal((await writeHarness.webhook(toolCallUpdate(input))).status, 204)
+  assert.equal(writeHarness.messages().length, 2)
+  assert.equal(writeHarness.results().length, 1)
+  assert.equal(writeHarness.results()[0]?.json.outcome, 'succeeded')
+  assert.match(writeHarness.results()[0]?.json.content_blocks[0].text, /\(SM1, SM2\)/)
+})
+
+test('recover() caps work per tick so interactions are still scanned, and partial resume skips already-sent artifacts', async () => {
+  const readyCalls = Array.from({ length: 8 }, (_, i) =>
+    readyCall({ kind: 'text', text: `Msg ${i}` }, `tcl_${'abcdefgh'[i]}${'a'.repeat(25)}`),
+  )
+  const byId = new Map(readyCalls.map((call) => [call.id, call]))
+  const budgeted = setup({
+    input: { kind: 'text', text: 'Msg' },
+    readyCalls,
+    interactions: [interaction()],
+    override: (request) => {
+      const id = request.path.split('/').at(-1)
+      if (id && byId.has(id) && request.method === 'GET') {
+        return Response.json(byId.get(id))
+      }
+      return undefined
+    },
+  })
+  await budgeted.recover()
+  // Budget caps ready tool calls at 6 per tick while still presenting the open interaction.
+  assert.equal(budgeted.results().length, 6)
+  assert.equal(budgeted.content().length, 1)
+
+  // Resuming a partial batch with sentSids already recorded must not re-upload message 0's artifact.
+  const artifactID = 'art_5n6a2bfgik7mv4qtrwz3jehcyd'
+  const store = createMemoryDeliveryStore()
+  const initialClaim = await store.claimToolCall(toolCallID)
+  assert.equal(initialClaim.status, 'claimed')
+  await store.savePublishedArtifacts(toolCallID, initialClaim.token, {
+    [artifactID]: { url: 'https://pub-demo.r2.dev/outbound/cached.png', contentType: 'image/png' },
+  })
+  await store.releaseToolCall(toolCallID, initialClaim.token, ['SM_ALREADY_SENT'])
+
+  let r2Uploads = 0
+  let artifactFetches = 0
+  const batchInput = {
+    messages: [
+      { kind: 'card', card: { title: 'Chart', body: 'Already sent', media_url: `/artifacts/${artifactID}` } },
+      { kind: 'text', text: 'Second message still pending' },
+    ],
+  }
+  const resumed = setup({
+    input: batchInput,
+    deliveryStore: store,
+    mediaBucket: {
+      async put() {
+        r2Uploads++
+      },
+    },
+    mediaPublicBaseURL: 'https://pub-demo.r2.dev',
+    override: (request) => {
+      if (request.path.includes(`/artifacts/${artifactID}`)) {
+        artifactFetches++
+        return Response.json({ error: 'should not be fetched' }, { status: 500 })
+      }
+      return undefined
+    },
+  })
+  assert.equal((await resumed.webhook(toolCallUpdate(batchInput))).status, 204)
+  assert.equal(artifactFetches, 0)
+  assert.equal(r2Uploads, 0)
+  assert.equal(resumed.messages().length, 1)
+  assert.equal(resumed.messages()[0]?.form?.get('Body'), 'Second message still pending')
+  assert.equal(resumed.results()[0]?.json.outcome, 'succeeded')
+  assert.match(resumed.results()[0]?.json.content_blocks[0].text, /\(SM_ALREADY_SENT, SM1\)/)
 })

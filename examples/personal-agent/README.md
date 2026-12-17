@@ -109,7 +109,7 @@ The Omnara webhook follows the same rules as [custom-tool-webhook](../custom-too
 
 - **Success (`204`)**: The message was sent and the result submitted, or the question was presented.
 - **Transient failure (`500`)**: Omnara redelivers with backoff for up to 10 minutes.
-- **Permanent rejection (`400`, `413`, `422` from Omnara, or permanent `4xx` from Twilio when presenting an interaction)**: Logged and acknowledged with `204` so Omnara does not retry indefinitely.
+- **Permanent rejection (`400`, `413`, `422` from Omnara, or `400`/`422` payload rejections from Twilio when presenting an interaction)**: Logged and acknowledged with `204` so Omnara does not retry indefinitely. Auth, config, and timeout errors (`401`, `403`, `404`, `408`, `429`, `503`) still return `500` and retry through recovery.
 
 `send_user_message` awaits every Twilio send in order before submitting the observed result (including accepted message SIDs, or partial-delivery details if a later message in a batch fails). When Twilio rejects a send, the agent gets a failed tool result that explains what was or wasn't delivered so it can adjust or retry.
 

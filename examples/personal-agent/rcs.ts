@@ -268,7 +268,16 @@ class Checker {
         action.latitude = this.number(`${path}.latitude`, raw.latitude, -90, 90)
         action.longitude = this.number(`${path}.longitude`, raw.longitude, -180, 180)
         const label = this.string(`${path}.label`, raw.label, { max: 100 })
-        if (label !== undefined) action.label = label
+        if (label !== undefined) {
+          if (id === undefined && isReservedButtonPayload(label)) {
+            this.fail(
+              `${path}.label`,
+              'cannot start with reserved prefix "omnara:" when id is omitted',
+            )
+          } else {
+            action.label = label
+          }
+        }
         break
       }
       case 'calendar_event': {
@@ -384,6 +393,16 @@ export function validateSendUserMessage(input: unknown): Validation<SendUserMess
       if (orientation) card.orientation = orientation
       if (alignment) card.thumbnail_alignment = alignment
       if (actions?.length) card.actions = actions
+      if (
+        card.title &&
+        isReservedButtonPayload(card.title) &&
+        card.actions?.some((action) => action.id === undefined)
+      ) {
+        check.fail(
+          'card.title',
+          'cannot start with reserved prefix "omnara:" when an action omits id',
+        )
+      }
       if (!card.title && !card.body) check.fail('card', 'needs a title or a body')
       else if ([card.title, card.body, card.media_url, card.actions].filter(Boolean).length < 2)
         check.fail(
@@ -423,6 +442,16 @@ export function validateSendUserMessage(input: unknown): Validation<SendUserMess
           (action, actionIndex) =>
             check.action(`${path}.actions[${actionIndex}]`, action, CAROUSEL_ACTION_TYPES) ?? [],
         )
+        if (
+          title?.trim() &&
+          isReservedButtonPayload(title) &&
+          actions.some((action) => action.id === undefined)
+        ) {
+          check.fail(
+            `${path}.title`,
+            'cannot start with reserved prefix "omnara:" when an action omits id',
+          )
+        }
         cards.push({
           ...(title?.trim() ? { title } : {}),
           body: body ?? '',
@@ -498,6 +527,14 @@ function optional<T extends string | boolean>(key: string, value: T | undefined)
 export function toTwilioAction(action: RcsAction): TwilioContentAction {
   if (action.id !== undefined && isReservedButtonPayload(action.id)) {
     throw new Error('action id cannot start with reserved prefix "omnara:"')
+  }
+  if (action.id === undefined) {
+    if (isReservedButtonPayload(action.title)) {
+      throw new Error('action title cannot start with reserved prefix "omnara:" when id is omitted')
+    }
+    if (action.label !== undefined && isReservedButtonPayload(action.label)) {
+      throw new Error('action label cannot start with reserved prefix "omnara:" when id is omitted')
+    }
   }
   const { title } = action
   const id = optional('id', action.id)
@@ -611,6 +648,13 @@ export function toTwilioPlan(message: SendUserMessageInput): TwilioSendPlan {
     }
     case 'card': {
       const card = message.card ?? {}
+      if (
+        card.title &&
+        isReservedButtonPayload(card.title) &&
+        card.actions?.some((action) => action.id === undefined)
+      ) {
+        throw new Error('card title cannot start with reserved prefix "omnara:" when an action omits id')
+      }
       return content({
         'twilio/card': {
           ...optional('title', card.title),
