@@ -16,7 +16,7 @@ import (
 
 func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 10000, DefaultMaxOutputTokens: 9000}
-	clients := adapterWireClients(wireClientConfig{capabilities: caps})
+	clients := budgetWireClients(wireClientConfig{capabilities: caps})
 	for _, tc := range clients {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := modelcontext.Bundle{
@@ -33,7 +33,7 @@ func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 			first, err := model.PrepareForSend(context.Background(), tc.client, input)
 			require.NoError(t, err)
 			require.True(t, first.InputBudget.OverBudget(), "fixture must overestimate the static input")
-			input.Context.InputEventSequence = 3
+			input.Context.InputEventSequence = 4
 			input.Context.Messages = append(input.Context.Messages, modelcontext.Message{
 				InputFingerprint: first.InputFingerprint,
 				ID:               "answer", Role: modelprotocol.RoleAssistant, Sequence: 2,
@@ -48,7 +48,11 @@ func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 				},
 				StopReason: modelenvelope.StopReasonEndTurn,
 			}, modelcontext.Message{
-				ID: "next", Role: modelprotocol.RoleUser, Sequence: 3,
+				ID: "error", Role: modelprotocol.RoleAssistant, Sequence: 3,
+				StopReason: modelenvelope.StopReasonError,
+				Content:    json.RawMessage(`[{"type":"error","text":"request failed"}]`),
+			}, modelcontext.Message{
+				ID: "next", Role: modelprotocol.RoleUser, Sequence: 4,
 				Content: json.RawMessage(`[{"type":"text","text":"next"}]`),
 			})
 			next, err := model.PrepareForSend(context.Background(), tc.client, input)
@@ -69,7 +73,7 @@ func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 	}
 }
 
-func TestLatestIneligibleAssistantCannotResurrectOlderUsage(t *testing.T) {
+func TestMeasurementSelectionSkipsMissingEvidenceButVerifiesChosenPrefix(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 100000, DefaultMaxOutputTokens: 1000}
 	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,14 +98,38 @@ func TestLatestIneligibleAssistantCannotResurrectOlderUsage(t *testing.T) {
 					Usage:                     modelenvelope.Usage{InputTokens: modelenvelope.Reported(1000)},
 				},
 				modelcontext.Message{
-					ID: "failure", Role: modelprotocol.RoleAssistant, Sequence: 3,
-					Content: json.RawMessage(`[{"type":"text","text":"failed attempt"}]`),
-					Usage:   modelenvelope.Usage{InputTokens: modelenvelope.Reported(5000)},
+					ID: "unmeasured", Role: modelprotocol.RoleAssistant, Sequence: 3,
+					StopReason: modelenvelope.StopReasonEndTurn,
+					Content:    json.RawMessage(`[{"type":"text","text":"failed attempt"}]`),
+					Usage:      modelenvelope.Usage{InputTokens: modelenvelope.Reported(5000)},
 				},
 			)
 			next, err := model.PrepareForSend(context.Background(), tc.client, input)
 			require.NoError(t, err)
-			require.False(t, next.UsesProviderInputUsage)
+			require.True(t, next.UsesProviderInputUsage)
+			require.InDelta(t, 1_000, next.InputTokenEstimate, 100)
+			beforeFailure := next.InputTokenEstimate
+
+			input.Context.InputEventSequence = 4
+			input.Context.Messages = append(input.Context.Messages, modelcontext.Message{
+				Role: modelprotocol.RoleAssistant, Sequence: 4, StopReason: modelenvelope.StopReasonError,
+				Content: json.RawMessage(`[{"type":"error","text":"retry failed"}]`),
+			})
+			next, err = model.PrepareForSend(t.Context(), tc.client, input)
+			require.NoError(t, err)
+			require.True(t, next.UsesProviderInputUsage)
+			require.Greater(t, next.InputTokenEstimate, beforeFailure, "failed output still contributes new input")
+
+			unverified := &input.Context.Messages[2]
+			unverified.InputEventSequence = 2
+			unverified.InputFingerprint = "changed-request"
+			unverified.AgentConfigID = bundle.AgentConfigID
+			unverified.ConfiguredModelRevisionID = bundle.ConfiguredModelRevisionID
+			unverified.ProviderReplaySource = model.ProviderReplayIdentityForClient("", tc.client)
+			next, err = model.PrepareForSend(t.Context(), tc.client, input)
+			require.NoError(t, err)
+			require.False(t, next.UsesProviderInputUsage,
+				"verify the chosen prefix once; a mismatch falls back without searching every older prefix")
 		})
 	}
 }

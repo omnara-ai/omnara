@@ -1,15 +1,15 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"math"
-	"slices"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -19,212 +19,128 @@ func applyRequestInputMeasurement(
 	ctx context.Context,
 	prepared *PreparedRequest,
 	client Client,
-	input PrepareForSendInput,
+	input PrepareInput,
 ) {
 	bundle := input.Context
 	var source *modelcontext.Message
+	var usage modelenvelope.Usage
+	// Select the newest compatible measurement, then verify one rendered prefix.
+	// Later outputs without usable measurements remain part of the estimated delta.
 	for i := len(bundle.Messages) - 1; i >= 0; i-- {
-		if bundle.Messages[i].Role == modelprotocol.RoleAssistant {
-			source = &bundle.Messages[i]
-			break
+		candidate := &bundle.Messages[i]
+		if candidate.Role != modelprotocol.RoleAssistant || candidate.StopReason == modelenvelope.StopReasonError {
+			continue
 		}
+		candidateUsage := modelenvelope.NormalizeUsage(candidate.Usage)
+		if !candidateUsage.InputTokens.Reported || candidateUsage.InputTokens.Count <= 0 ||
+			candidate.InputEventSequence <= 0 || candidate.InputEventSequence >= candidate.Sequence ||
+			candidate.InputFingerprint == "" ||
+			bundle.AgentConfigID == uuid.Nil || candidate.AgentConfigID != bundle.AgentConfigID ||
+			bundle.ConfiguredModelRevisionID == uuid.Nil ||
+			candidate.ConfiguredModelRevisionID != bundle.ConfiguredModelRevisionID {
+			continue
+		}
+		identity := candidate.ProviderReplaySource
+		if identity.RequestedProviderModelSlug != client.RequestedProviderModelSlug() ||
+			identity.APIFormat != client.APIFormat() || identity.APIVariant != client.ModelAPIVariant() {
+			continue
+		}
+		if checkpoint := bundle.ContextCheckpoint; checkpoint != nil &&
+			(checkpoint.Sequence == 0 || checkpoint.Sequence > candidate.InputEventSequence) {
+			continue
+		}
+		source, usage = candidate, candidateUsage
+		break
 	}
-	if source == nil || source.InputEventSequence <= 0 || source.InputEventSequence >= source.Sequence ||
-		source.InputFingerprint == "" ||
-		bundle.AgentConfigID == uuid.Nil || source.AgentConfigID != bundle.AgentConfigID ||
-		bundle.ConfiguredModelRevisionID == uuid.Nil || source.ConfiguredModelRevisionID != bundle.ConfiguredModelRevisionID {
+	if source == nil {
 		return
 	}
-	identity := source.ProviderReplaySource
-	if identity.RequestedProviderModelSlug != client.RequestedProviderModelSlug() ||
-		identity.APIFormat != client.APIFormat() || identity.APIVariant != client.ModelAPIVariant() {
-		return
-	}
-	if checkpoint := bundle.ContextCheckpoint; checkpoint != nil &&
-		(checkpoint.Sequence == 0 || checkpoint.Sequence > source.InputEventSequence) {
-		return
-	}
-	usage := modelenvelope.NormalizeUsage(source.Usage)
-	if usage.InputTokens.Count <= 0 {
-		return
-	}
-	if projector, ok := client.(modelcontext.MediaProjector); ok &&
-		!slices.EqualFunc(projector.ProjectRenderedMedia(bundle), prepared.RenderedMedia,
-			func(original, final modelcontext.RenderedMedia) bool {
-				return original.Occurrence == final.Occurrence && original.Media.ArtifactID == final.Media.ArtifactID &&
-					original.Representation == final.Representation && original.RouteParsed == final.RouteParsed
-			}) {
+	// Body-limit pruning changes earlier content, so the current and
+	// historical renderings no longer necessarily share a prefix.
+	if prepared.MediaPruned {
 		return
 	}
 
-	prefix, suffix := bundle, bundle
+	prefix := bundle
 	prefix.OutputNoProgressRetries = source.OutputNoProgressRetries
 	prefix.InputEventSequence = source.InputEventSequence
 	prefix.Messages = nil
 	prefix.ToolResults = nil
-	suffix.SystemPrompt = ""
-	suffix.ContextCheckpoint = nil
-	suffix.Messages = nil
-	suffix.ToolResults = nil
 	for _, message := range bundle.Messages {
-		if message.Sequence > source.InputEventSequence {
-			if message.Sequence == source.Sequence {
-				message.OutputNoProgressRetries = 0
-			}
-			suffix.Messages = append(suffix.Messages, message)
-		} else {
+		if message.Sequence <= source.InputEventSequence {
 			prefix.Messages = append(prefix.Messages, message)
 		}
 	}
 	for _, result := range bundle.ToolResults {
 		if result.ResultEventSequence <= source.InputEventSequence {
 			prefix.ToolResults = append(prefix.ToolResults, result)
-			continue
-		}
-		if result.SourceEventSequence <= source.InputEventSequence {
+		} else if result.SourceEventSequence <= source.InputEventSequence {
+			// A result arriving after the measured input changes an earlier turn.
 			return
 		}
-		suffix.ToolResults = append(suffix.ToolResults, result)
 	}
-	previous, err := client.Prepare(ctx, PrepareInput{Context: prefix, Policy: input.Policy})
-	if err != nil {
+	input.Context = prefix
+	previous, err := client.Project(ctx, input)
+	if err != nil || previous.InputFingerprint != source.InputFingerprint {
 		return
 	}
-	if previous.InputFingerprint == "" {
-		previous.InputFingerprint = RequestInputFingerprint(previous.Body, "")
-	}
-	if previous.InputFingerprint != source.InputFingerprint {
+	// Compare complete inputs rendered under the same policy. This includes
+	// loaded tool definitions once and follows adapter merging and replay choices.
+	// The signed difference also handles removal of synthetic request framing.
+	currentTokens, previousTokens := prepared.InputTokenEstimate, previous.InputTokenEstimate
+	if currentTokens < 0 || previousTokens < 0 {
 		return
 	}
-	rendered, err := client.Prepare(ctx, PrepareInput{Context: suffix, Policy: input.Policy})
-	if err != nil {
+	delta := currentTokens - previousTokens
+	if (delta > 0 && usage.InputTokens.Count > math.MaxInt-delta) ||
+		(delta < 0 && usage.InputTokens.Count <= -delta) {
 		return
 	}
-	var body struct {
-		Messages []json.RawMessage `json:"messages"`
-		Input    []json.RawMessage `json:"input"`
-		Tools    []json.RawMessage `json:"tools"`
-	}
-	if json.Unmarshal(rendered.Body, &body) != nil {
-		return
-	}
-	items := body.Messages
-	if client.APIFormat() == modelprotocol.APIFormatOpenAIResponses {
-		items = body.Input
-	}
-	if len(items) == 0 {
-		return
-	}
-	outputTokens := 0
-	if inputHasReasoning(items) {
-		if usage.OutputTokens.Count <= 0 {
-			return
-		}
-		outputTokens = usage.OutputTokens.Count
-	}
-	var newItems []json.RawMessage
-	for _, raw := range items {
-		var item struct {
-			Role string `json:"role"`
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(raw, &item) != nil {
-			return
-		}
-		if item.Role == "system" || item.Role == "developer" {
-			continue
-		}
-		if outputTokens > 0 && (item.Role == "assistant" || item.Type == "reasoning" || item.Type == "function_call") {
-			continue
-		}
-		newItems = append(newItems, raw)
-	}
-	newTokens := 0
-	if len(newItems) > 0 {
-		added := struct {
-			Messages []json.RawMessage `json:"messages"`
-			Tools    []json.RawMessage `json:"tools,omitempty"`
-		}{Messages: newItems}
-		for _, raw := range body.Tools {
-			var tool struct {
-				Deferred bool `json:"defer_loading"`
-			}
-			if json.Unmarshal(raw, &tool) == nil && tool.Deferred {
-				added.Tools = append(added.Tools, raw)
-			}
-		}
-		raw, err := json.Marshal(added)
-		if err != nil {
-			return
-		}
-		newTokens = modelcontext.EstimatePreparedRequest(raw, rendered.RenderedMedia)
-	}
-	if outputTokens > math.MaxInt-newTokens || usage.InputTokens.Count > math.MaxInt-outputTokens-newTokens {
-		return
-	}
-	prepared.InputTokenEstimate = usage.InputTokens.Count + outputTokens + newTokens
+	prepared.InputTokenEstimate = usage.InputTokens.Count + delta
 	prepared.UsesProviderInputUsage = true
 }
 
-func inputHasReasoning(items []json.RawMessage) bool {
-	for _, raw := range items {
-		var item struct {
-			Role             string            `json:"role"`
-			Type             string            `json:"type"`
-			Content          json.RawMessage   `json:"content"`
-			Reasoning        string            `json:"reasoning"`
-			ReasoningContent string            `json:"reasoning_content"`
-			ReasoningDetails []json.RawMessage `json:"reasoning_details"`
-		}
-		if json.Unmarshal(raw, &item) != nil {
-			continue
-		}
-		if item.Type == "reasoning" {
-			return true
-		}
-		if item.Role != "assistant" {
-			continue
-		}
-		if item.Reasoning != "" || item.ReasoningContent != "" || len(item.ReasoningDetails) > 0 {
-			return true
-		}
-		var blocks []struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(item.Content, &blocks) != nil {
-			continue
-		}
-		for _, block := range blocks {
-			if block.Type == "thinking" || block.Type == "redacted_thinking" || block.Type == "reasoning" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
+// RequestInputFingerprint binds a measurement to the actual request. Normalize
+// key order and escaping without converting numbers through float64. Only
+// top-level output limits are excluded. Keep the identity fields the adapter
+// actually sends because they can change which reasoning items survive.
 func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil || request == nil {
+	canonical, err := jsontext.AppendFormat(make([]byte, 0, len(body)), body,
+		jsontext.ReorderRawObjects(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	if err != nil || len(canonical) == 0 || canonical[0] != '{' {
 		return ""
 	}
-	delete(request, "max_tokens")
-	delete(request, "max_output_tokens")
-	delete(request, "max_completion_tokens")
-	delete(request, "user")
-	delete(request, "safety_identifier")
-	delete(request, "metadata")
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return ""
-	}
-	canonical, err := jsoncanonical.Normalize(encoded)
-	if err != nil {
+	d := jsontext.NewDecoder(bytes.NewBuffer(canonical))
+	if _, err := d.ReadToken(); err != nil {
 		return ""
 	}
 	digest := sha256.New()
+	// Earlier fingerprints omitted identity even when the request included it.
+	digest.Write([]byte("model-input-v2\x00"))
 	digest.Write([]byte(endpoint))
-	digest.Write([]byte{0})
-	digest.Write(canonical)
+	digest.Write([]byte{0, '{'})
+	first := true
+	for d.PeekKind() != '}' {
+		start := d.InputOffset()
+		key, err := d.ReadToken()
+		if err != nil {
+			return ""
+		}
+		name := key.String()
+		if err := d.SkipValue(); err != nil {
+			return ""
+		}
+		switch name {
+		case "max_tokens", "max_output_tokens", "max_completion_tokens":
+			continue
+		}
+		if !first {
+			digest.Write([]byte{','})
+		}
+		first = false
+		field := canonical[start:d.InputOffset()]
+		digest.Write(bytes.TrimPrefix(field, []byte{','}))
+	}
+	digest.Write([]byte{'}'})
 	return hex.EncodeToString(digest.Sum(nil))
 }

@@ -457,6 +457,8 @@ func (s strictOpenAPIServer) ListEvents(
 	after, before := cursor, int64(0)
 	if backwards {
 		after, before = 0, cursor
+	} else if cursor >= agent.NextEventSequence-1 {
+		return openapi.ListEvents200JSONResponse{Data: []openapi.AgentEvent{}, NextAfterSequence: cursor}, nil
 	}
 	queue, limit := s.server.eventQueue(agent.NextEventSequence, after, before, limit)
 	return historyJSON(ctx, queue, agent.OrgID, func(

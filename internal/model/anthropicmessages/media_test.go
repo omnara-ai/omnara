@@ -127,6 +127,7 @@ func TestPrepareDropsOldestMediaToFitProviderBodyLimit(t *testing.T) {
 	prepared, err := client.prepareWithinRequestBodyLimit(context.Background(),
 		model.PrepareInput{Context: bundle, Policy: policy}, len(oneMediaPrepared.Body))
 	require.NoError(t, err, "prepare bounded media")
+	require.True(t, prepared.MediaPruned)
 	body := string(prepared.Body)
 	require.NotContains(t, body, base64.StdEncoding.EncodeToString(oldData),
 		"oldest media should be removed from bounded request: %s", body)
@@ -135,6 +136,14 @@ func TestPrepareDropsOldestMediaToFitProviderBodyLimit(t *testing.T) {
 	require.Contains(t, body, mediaTestPublicID(oldID),
 		"removed media must remain as a textual reference: %s", body)
 	require.LessOrEqual(t, len(prepared.Body), len(oneMediaPrepared.Body), "bounded body bytes")
+	projected, err := client.buildWithinRequestBodyLimit(
+		context.Background(),
+		model.PrepareInput{Context: bundle, Policy: policy},
+		len(oneMediaPrepared.Body),
+		client.routeClient().Project,
+	)
+	require.NoError(t, err)
+	require.Equal(t, prepared, projected, "projection must preserve the prepared request after media pruning")
 }
 
 func TestPrepareDropsOneHistoricalOccurrenceWhenOpeningReusesArtifact(t *testing.T) {

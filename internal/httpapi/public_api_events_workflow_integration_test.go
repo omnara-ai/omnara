@@ -43,7 +43,8 @@ type controlledAgentNotificationSubscriber struct {
 }
 
 type eventPageQueryCounter struct {
-	count atomic.Int64
+	count  atomic.Int64
+	exists atomic.Int64
 }
 
 func (c *eventPageQueryCounter) TraceQueryStart(
@@ -54,6 +55,10 @@ func (c *eventPageQueryCounter) TraceQueryStart(
 	if strings.HasPrefix(data.SQL, "-- name: ListAgentEventPageSizes :many") ||
 		strings.HasPrefix(data.SQL, "-- name: ListAgentEventsForRead :many") {
 		c.count.Add(1)
+	}
+	if strings.HasPrefix(data.SQL, "-- name: AgentExistsInProject :one") ||
+		strings.HasPrefix(data.SQL, "-- name: AgentTurnExistsInProject :one") {
+		c.exists.Add(1)
 	}
 	return ctx
 }
@@ -146,6 +151,43 @@ func (s *controlledAgentNotificationSubscriber) SubscribeAgentToolCallUpdates(
 ) (notifications.Subscription, error) {
 	s.toolCallbacks <- callback
 	return noopSubscription{}, nil
+}
+
+func TestHistoryReadQueryCounts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	counter := &eventPageQueryCounter{}
+	pool := poolWithQueryTracer(t, ctx, openIntegrationDB(t, ctx), counter)
+	store := newIntegrationStore(pool)
+	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
+	project := bootstrapPublicHTTPProject(t, handler, "history-reads")
+	launch := launchPublicHTTPAgent(t, handler, project, "history-reads", project.AdminToken, http.StatusCreated)
+	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
+	base := project.ProjectPath + "/agents/" + agentID
+	get := func(path string) map[string]any {
+		t.Helper()
+		return requestJSONWithHeaders(t, handler, http.MethodGet, base+path, "", "", http.StatusOK,
+			authHeaders(project.AdminToken))
+	}
+
+	counter.count.Store(0)
+	counter.exists.Store(0)
+	page := get("/events")
+	require.Len(t, page["data"], 1)
+	cursor := jsonInt64(t, page["next_after_sequence"])
+	for _, after := range []int64{cursor, cursor + 1} {
+		empty := get("/events?after_sequence=" + int64String(after))
+		require.Equal(t, []any{}, empty["data"])
+		require.Equal(t, false, empty["has_more"])
+		require.Equal(t, after, jsonInt64(t, empty["next_after_sequence"]))
+	}
+	require.Equal(t, int64(2), counter.count.Load())
+	require.Len(t, get("/events?after_sequence=99&before_sequence=0")["data"], 1)
+	turns := testutil.RequireType[[]any](t, get("/turns")["data"])
+	require.Len(t, turns, 1)
+	turnID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, turns[0])["id"])
+	require.Len(t, get("/turns/" + turnID + "/events")["data"], 1)
+	require.Zero(t, counter.exists.Load())
 }
 
 func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {

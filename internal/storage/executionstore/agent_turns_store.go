@@ -110,21 +110,14 @@ type AgentTurnPage struct {
 	HasMore bool
 }
 
-func (r HistoryPageRequest) pageLength(n int, size func(int) int64) (int, error) {
-	count := min(n, int(r.Limit))
-	var total int64
-	for i := range count {
-		weight := size(i)
-		if i > 0 && total+weight > HistoryPagePayloadBytes {
-			count = i
-			break
-		}
-		total += weight
+func (r HistoryPageRequest) pageLength(n int, totalBytes func(int) int64) (int, error) {
+	if n > 1 && (n > int(r.Limit) || totalBytes(n-1) > HistoryPagePayloadBytes) {
+		n--
 	}
 	if r.ReserveBytes != nil {
-		return count, r.ReserveBytes(total)
+		return n, r.ReserveBytes(totalBytes(n - 1))
 	}
-	return count, nil
+	return n, nil
 }
 
 func (s *Store) GetAgentEventForRead(
@@ -181,6 +174,7 @@ func readEventPage(
 	}
 	request.Limit = min(request.Limit, MaxAgentEventsReadPageLimit)
 	selection.PageLimit = request.Limit + 1
+	selection.ByteLimit = HistoryPagePayloadBytes
 	if selection.Backwards && selection.CursorSequence <= 0 {
 		selection.CursorSequence = math.MaxInt64
 	}
@@ -191,7 +185,7 @@ func readEventPage(
 	if len(sizes) == 0 {
 		return AgentEventPage{}, nil
 	}
-	n, err := request.pageLength(len(sizes), func(i int) int64 { return sizes[i].PayloadBytes })
+	n, err := request.pageLength(len(sizes), func(i int) int64 { return sizes[i].TotalBytes })
 	if err != nil {
 		return AgentEventPage{}, err
 	}
@@ -299,6 +293,9 @@ func listAgentTurnsForReadTx(
 		request.Limit = DefaultAgentTurnsReadPageLimit
 	}
 	request.Limit = min(request.Limit, MaxAgentTurnsReadPageLimit)
+	if beforeTurnSequence <= 0 {
+		beforeTurnSequence = math.MaxInt64
+	}
 	rows, err := qtx.ListAgentTurnsForRead(
 		ctx,
 		dbsqlc.ListAgentTurnsForReadParams{
@@ -306,6 +303,7 @@ func listAgentTurnsForReadTx(
 			AgentID:            agentID,
 			BeforeTurnSequence: beforeTurnSequence,
 			PageLimit:          request.Limit + 1,
+			ByteLimit:          HistoryPagePayloadBytes,
 		},
 	)
 	if err != nil {
@@ -314,7 +312,7 @@ func listAgentTurnsForReadTx(
 	if len(rows) == 0 {
 		return AgentTurnPage{}, nil
 	}
-	n, err := request.pageLength(len(rows), func(i int) int64 { return rows[i].PayloadBytes })
+	n, err := request.pageLength(len(rows), func(i int) int64 { return rows[i].TotalBytes })
 	if err != nil {
 		return AgentTurnPage{}, err
 	}
