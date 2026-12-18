@@ -1,9 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"maps"
-	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
@@ -34,26 +34,18 @@ func (s strictOpenAPIServer) GetTurnTrace(
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "unsupported variant")
 		}
 	}
-	turn, err := s.server.store.Execution().LoadTurnTrace(ctx, scope.project.ID, scope.agent.ID, turnID)
-	if err != nil {
-		return nil, apierror.ProjectScoped(err)
-	}
-	encoded, _, err := oteltrace.Encode(oteltrace.Build(turn, variant), oteltrace.EncodingJSON)
-	if err != nil {
-		return nil, err
-	}
-	return turnTraceResponse(encoded), nil
-}
-
-// turnTraceResponse is an already encoded OtelTrace, written as is instead of
-// being decoded into the generated type only to be encoded again.
-type turnTraceResponse []byte
-
-func (body turnTraceResponse) VisitGetTurnTraceResponse(w http.ResponseWriter) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, err := w.Write(body)
-	return err
+	return serveHistory(ctx, s.server.bulkHistory, scope.agent.OrgID, func(
+		ctx context.Context, _ *historyMemory,
+	) (oteltrace.Turn, error) {
+		return s.server.store.Execution().LoadTurnTrace(ctx, scope.project.ID, scope.agent.ID, turnID)
+	}, func(ctx context.Context, turn oteltrace.Turn) (*bytes.Buffer, error) {
+		trace := oteltrace.Build(turn, variant)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		data, _, err := oteltrace.Encode(trace, oteltrace.EncodingJSON)
+		return bytes.NewBuffer(data), err
+	}), nil
 }
 
 func parseOtelExporterAuthOptions(input *openapi.OtelExporterAuthOptions) otelconfig.AuthOptions {

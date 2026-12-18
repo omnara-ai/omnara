@@ -18,7 +18,8 @@ import (
 type Config struct {
 	Logger *slog.Logger
 	// Metrics may be nil.
-	Metrics *metrics.HTTPRecorder
+	Metrics    *metrics.HTTPRecorder
+	StartTimer func(context.Context, *http.Request) (context.Context, *metrics.APIRequestTimer)
 	// Mux labels requests that a middleware answered before the mux routed
 	// them, such as an authentication failure. It may be nil.
 	Mux *http.ServeMux
@@ -32,15 +33,23 @@ func Handler(config Config, next http.Handler) http.Handler {
 		observe := config.Metrics.Start()
 		ctx := wideevent.WithLogger(request.Context(), config.Logger)
 		ctx, recorder, event := wideevent.HTTPRequest(ctx, w, request)
+		var timer *metrics.APIRequestTimer
+		if config.StartTimer != nil {
+			ctx, timer = config.StartTimer(ctx, request)
+		}
 		routed := request.WithContext(ctx)
 		defer func() {
+			status := recorder.TelemetryStatusCode()
+			timer.Finish(status)
 			pattern := config.route(routed)
 			if pattern != "" {
 				event.Attach(wideevent.Fields{"http.route": pattern})
 			}
 			event.Done(ctx)
-			status := recorder.TelemetryStatusCode()
 			observe(request.Method, pattern, status)
+			if reason := recorder.WriteFailure(); reason != "" {
+				config.Metrics.RecordWriteFailure(pattern, reason)
+			}
 			if recorder.Canceled() {
 				config.Metrics.RecordCanceled(request.Method, pattern, status)
 			}

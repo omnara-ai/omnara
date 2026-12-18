@@ -455,19 +455,19 @@ func TestSubagentToolResultsMatchOutputSchemas(t *testing.T) {
 		EventCount:      4, StartedAt: events[0].CreatedAt, UpdatedAt: events[0].CreatedAt,
 		OpeningEvents: events[:1], LatestEvent: events[3], LatestSemanticEvent: events[1],
 	}
-	older := turn
-	older.ID, older.TurnSequence = uuid.New(), 2
-	turns, err := readAgentTurnsContent(summary, []executionstore.AgentTurnReadRecord{turn, older}, 1)
+	turns, err := readAgentTurnsContent(summary,
+		executionstore.AgentTurnPage{Turns: []executionstore.AgentTurnReadRecord{turn}, HasMore: true})
 	require.NoError(t, err)
 	value := structuredContentValue(t, turns)
 	require.Contains(t, string(value), `"latest_semantic_event"`)
 	requireMatchesOutputSchema(t, readAgent, value)
-	empty, err := readAgentTurnsContent(idleSummary, nil, 10)
+	empty, err := readAgentTurnsContent(idleSummary, executionstore.AgentTurnPage{})
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, readAgent, structuredContentValue(t, empty))
 	turnID, err := publicid.Encode(publicid.KindAgentTurn, events[0].TurnID)
 	require.NoError(t, err)
-	page, err := readAgentTurnEventsContent(summary, turnID, events, 3)
+	page, err := readAgentTurnEventsContent(summary, turnID,
+		executionstore.AgentEventPage{Events: events[1:], HasMore: true})
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, readAgent, structuredContentValue(t, page))
 }

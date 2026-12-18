@@ -89,7 +89,7 @@ tools:
                       description: Show the button as a suggestion chip (true) or embed it in the rich card (false).
                     url:
                       type: string
-                      description: Required for url. A public http or https URL. It opens in Safari on iOS.
+                      description: Required for url. A public http or https URL (stored literally in Twilio's Content template, so avoid secret query tokens). It opens in Safari on iOS.
                     phone:
                       type: string
                       description: Required for phone_number, in E.164 format, such as +14155550123.
@@ -165,7 +165,7 @@ tools:
                           description: Show the button as a suggestion chip (true) or embed it in the rich card (false).
                         url:
                           type: string
-                          description: Required for url. A public http or https URL. It opens in Safari on iOS.
+                          description: Required for url. A public http or https URL (stored literally in Twilio's Content template, so avoid secret query tokens). It opens in Safari on iOS.
                         phone:
                           type: string
                           description: Required for phone_number, in E.164 format, such as +14155550123.

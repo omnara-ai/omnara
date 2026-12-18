@@ -104,6 +104,9 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 	operations := indexOperations(spec)
 	server := mcp.NewServer(serverImplementation(specVersion(spec)), &mcp.ServerOptions{
 		Instructions: serverInstructions,
+		Capabilities: &mcp.ServerCapabilities{
+			Tools: &mcp.ToolCapabilities{ListChanged: false},
+		},
 	})
 	operationByTool := make(map[string]string, len(tools))
 	for _, tool := range tools {
@@ -143,13 +146,14 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 	return server, nil
 }
 
-func NewHandler(server *mcp.Server) http.Handler {
+func NewHandler(server *mcp.Server, onSummary func(context.Context, mcp.StreamableHTTPRequestSummary)) http.Handler {
 	return mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{
 			Stateless:                  true,
 			JSONResponse:               true,
 			DisableLocalhostProtection: true,
+			OnRequestSummary:           onSummary,
 		},
 	)
 }

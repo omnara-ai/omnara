@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/authz"
@@ -11,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -36,6 +39,49 @@ func (s *Server) dispatchAPIRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	(*handler).ServeHTTP(w, r)
+}
+
+func (s *Server) apiMCPHandler() http.Handler {
+	next := apimcp.NewHandler(s.apiMCP, func(ctx context.Context, summary mcp.StreamableHTTPRequestSummary) {
+		markMCPListen(ctx, summary.Method)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writer := &mcpDelivery{ResponseWriter: w, request: r}
+		defer writer.finish(r.Context())
+		ctx := context.WithValue(r.Context(), mcpDeliveryKey{}, writer)
+		next.ServeHTTP(writer, r.WithContext(ctx))
+	})
+}
+
+func markMCPListen(ctx context.Context, method string) {
+	if method == "subscriptions/listen" {
+		apiRequestTimer(ctx).Attempt(metrics.MCPSubscription)
+	}
+}
+
+func observeMCPListen(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		markMCPListen(ctx, method)
+		return next(ctx, method, req)
+	}
+}
+
+func observeMCPAcknowledgement(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, req)
+		if err != nil || method != "notifications/subscriptions/acknowledged" {
+			return result, err
+		}
+		ack, ok := req.GetParams().(*mcp.SubscriptionsAcknowledgedParams)
+		if !ok {
+			return result, nil
+		}
+		n := ack.Notifications
+		if n.ToolsListChanged || n.PromptsListChanged || n.ResourcesListChanged || len(n.ResourceSubscriptions) > 0 {
+			apiRequestTimer(ctx).Open()
+		}
+		return result, nil
+	}
 }
 
 func (s *Server) apiDispatchMiddlewares(mux *http.ServeMux) []middleware {
@@ -162,4 +208,45 @@ func (g *apiMCPGrants) anyProjectRoleAllows(ctx context.Context, action string) 
 		}
 	}
 	return false, nil
+}
+
+type mcpDelivery struct {
+	http.ResponseWriter
+	request   *http.Request
+	mu        sync.Mutex
+	reads     []mcpHistoryResult
+	writeTime time.Duration
+}
+
+type mcpHistoryResult struct {
+	read *historyRead
+	size int
+}
+
+type mcpDeliveryKey struct{}
+
+func (d *mcpDelivery) Unwrap() http.ResponseWriter { return d.ResponseWriter }
+
+func (d *mcpDelivery) Write(data []byte) (int, error) {
+	start := time.Now()
+	n, err := writeBufferedResponse(d.ResponseWriter, data)
+	d.writeTime += time.Since(start)
+	return n, err
+}
+
+func (d *mcpDelivery) hold(read *historyRead, size int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	read.queue.recorder.StartDelivery(size)
+	d.reads = append(d.reads, mcpHistoryResult{read, size})
+}
+
+func (d *mcpDelivery) finish(ctx context.Context) {
+	if d.writeTime > 0 {
+		logpkg.Attach(ctx, logpkg.Fields{"mcp.response_write_ms": d.writeTime.Milliseconds()})
+	}
+	for _, result := range d.reads {
+		result.read.queue.recorder.FinishDelivery(result.size)
+		result.read.release()
+	}
 }
