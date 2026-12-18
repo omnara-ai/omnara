@@ -265,9 +265,10 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 		calls[3].Outcome != executionstore.ToolResultOutcomeFailed {
 		t.Fatalf("malformed custom tool call = %+v", calls[3])
 	}
-	eventsAfterBlockedSource, err := store.Execution().ListAgentEventsForRead(ctx, project.ProjectUUID, agent.ID,
-		sourceEvent.Sequence, 10)
+	eventsAfterBlockedSourcePage, err := store.Execution().ListAgentEventsForRead(ctx, project.ProjectUUID, agent.ID,
+		sourceEvent.Sequence, executionstore.HistoryPageRequest{Limit: 10})
 	require.NoError(t, err, "list events after blocked custom source")
+	eventsAfterBlockedSource := eventsAfterBlockedSourcePage.Events
 	require.Len(t, eventsAfterBlockedSource, 1, "events after blocked custom source")
 	require.Equal(t, calls[3].ID, eventsAfterBlockedSource[0].ToolCallID, "events after blocked custom source")
 	readyCalls := requestJSONWithHeaders(t, handler, http.MethodGet, toolCallsPath+"?state=ready&type=custom", "", "",

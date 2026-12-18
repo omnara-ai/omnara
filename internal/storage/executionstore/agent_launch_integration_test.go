@@ -1122,8 +1122,11 @@ tools:
 		result.AgentInput, result.InputContentBlocks)
 	require.NotEmpty(t, string(result.InputContentBlocks), "expected initial content input, got input=%+v content=%s",
 		result.AgentInput, result.InputContentBlocks)
-	events, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, result.Agent.ID, 0, 10)
+	eventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, result.Agent.ID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.NoError(t, err, "list events")
+	events := eventsPage.Events
 	require.Len(t, events, 1, "launch should append initial config_change event only")
 	require.Equal(t, "agent_input", events[0].EventKind, "launch should append initial config_change event only")
 

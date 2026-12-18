@@ -236,8 +236,8 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 		limit, _ := publicevents.TimelineLimit(
 			input.Limit, readAgentDefaultTurnLimit, executionstore.MaxAgentTurnsReadPageLimit,
 		)
-		var turns []executionstore.AgentTurnReadRecord
-		target, turns, err = call.Reader.ReadConfiguredAgentTurns(ctx, id, before, limit+1)
+		var turns executionstore.AgentTurnPage
+		target, turns, err = call.Reader.ReadConfiguredAgentTurns(ctx, id, before, limit)
 		if err != nil {
 			return failSubagentTransactionForStorageError("read_agent_failed", err)
 		}
@@ -245,7 +245,7 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 		if err != nil {
 			return nil, err
 		}
-		content, err = readAgentTurnsContent(summary, turns, limit)
+		content, err = readAgentTurnsContent(summary, turns)
 		if err != nil {
 			return nil, err
 		}
@@ -258,8 +258,8 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 		limit, _ := publicevents.TimelineLimit(
 			input.Limit, readAgentDefaultEventLimit, executionstore.MaxAgentEventsReadPageLimit,
 		)
-		var events []executionstore.AgentEventReadRecord
-		target, events, err = call.Reader.ReadConfiguredAgentTurnEvents(ctx, id, turnID, before, limit+1)
+		var events executionstore.AgentEventPage
+		target, events, err = call.Reader.ReadConfiguredAgentTurnEvents(ctx, id, turnID, before, limit)
 		if err != nil {
 			return failSubagentTransactionForStorageError("read_agent_failed", err)
 		}
@@ -267,7 +267,7 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 		if err != nil {
 			return nil, err
 		}
-		content, err = readAgentTurnEventsContent(summary, input.TurnID, events, limit)
+		content, err = readAgentTurnEventsContent(summary, input.TurnID, events)
 		if err != nil {
 			return nil, err
 		}

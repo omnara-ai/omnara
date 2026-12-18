@@ -13,6 +13,7 @@ import (
 
 	"github.com/benbjohnson/clock"
 	"github.com/google/uuid"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/authn"
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
@@ -33,6 +34,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"golang.org/x/sync/semaphore"
 )
 
 type Server struct {
@@ -46,6 +48,7 @@ type Server struct {
 	apiRateLimit                        *apiRateLimit
 	smallHistory                        *historyQueue
 	bulkHistory                         *historyQueue
+	liveEvents                          historyBudget
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -71,6 +74,7 @@ type Server struct {
 	programToolRecoveryInterval         time.Duration
 	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
+	apiRequests                         *metrics.APIRequestRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
 	agentStreamRecorder                 *metrics.AgentStreamRecorder
@@ -97,7 +101,7 @@ type Server struct {
 	mcpRegistry                         *mcpregistry.Registry
 	openAPIRequestValidator             middleware
 	openAPIAuthorizer                   operationAuthorizer
-	apiMCP                              http.Handler
+	apiMCP                              *mcpsdk.Server
 	apiMCPVersion                       string
 	apiDispatch                         atomic.Pointer[http.Handler]
 	webAssets                           fs.FS
@@ -275,6 +279,10 @@ func WithHTTPRecorder(recorder *metrics.HTTPRecorder) Option {
 	}
 }
 
+func WithAPIRequestRecorder(recorder *metrics.APIRequestRecorder) Option {
+	return func(s *Server) { s.apiRequests = recorder }
+}
+
 func WithIntegrationInboxIntakeRecorder(recorder *metrics.IntegrationInboxIntakeRecorder) Option {
 	return func(s *Server) { s.integrationInboxIntake = recorder }
 }
@@ -406,12 +414,14 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	if log == nil {
 		log = slog.Default()
 	}
+	smallHistory, bulkHistory := newHistoryQueues()
 	server := &Server{
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
-		smallHistory:                      newHistoryQueue("small", 12, 32, 250*time.Millisecond),
-		bulkHistory:                       newHistoryQueue("bulk", 8, 20, 600*time.Millisecond),
+		smallHistory:                      smallHistory,
+		bulkHistory:                       bulkHistory,
+		liveEvents:                        historyBudget{name: "live", bytes: semaphore.NewWeighted(historyExtraBytes)},
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
@@ -432,12 +442,16 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		return nil, fmt.Errorf("create openapi operation authorizer: %w", err)
 	}
 	server.openAPIAuthorizer = openAPIAuthorizer
-	server.apiMCP, err = server.newAPIMCPHandler()
+	server.apiMCP, err = server.newAPIMCPServer()
 	if err != nil {
 		return nil, fmt.Errorf("create api mcp server: %w", err)
 	}
 	for _, opt := range opts {
 		opt(server)
+	}
+	if server.apiRequests != nil {
+		server.apiMCP.AddReceivingMiddleware(observeMCPListen)
+		server.apiMCP.AddSendingMiddleware(observeMCPAcknowledgement)
 	}
 	if server.programToolRuns.slots == nil {
 		WithProgramToolCapacity(defaultProgramToolCapacity)(server)
@@ -566,7 +580,7 @@ func (s *Server) Handler() http.Handler {
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
 		maxBody(requestBodyLimit, transferBudget),
-		requestEvents(s.log, s.recorder, mux),
+		requestEventsWithTiming(s.log, s.recorder, mux, s.apiRequests),
 		rejectCanceledRequests,
 		s.publicHostGuard,
 		s.auth,

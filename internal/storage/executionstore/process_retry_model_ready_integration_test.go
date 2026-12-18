@@ -458,13 +458,15 @@ func TestTerminalModelCallErrorStopsUntilNewInput(t *testing.T) {
 	).Scan(&blockKind, &blockText), "load terminal error content block")
 	require.Equal(t, "error", blockKind, "terminal error block")
 	require.Equal(t, "The model provider rejected its credentials.", blockText, "terminal error block")
-	forwardEvents, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID,
-		errorEvent.Sequence-1, 1)
+	forwardEventsPage, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID,
+		errorEvent.Sequence-1, executionstore.HistoryPageRequest{Limit: 1})
 	require.NoError(t, err, "read terminal error forward")
+	forwardEvents := forwardEventsPage.Events
 	require.Len(t, forwardEvents, 1, "read terminal error forward")
-	backwardEvents, err := fixture.Store.Execution().ListAgentEventsBeforeForRead(ctx, testProjectID, fixture.AgentID,
-		errorEvent.Sequence+1, 1)
+	backwardEventsPage, err := fixture.Store.Execution().ListAgentEventsBeforeForRead(ctx, testProjectID, fixture.AgentID,
+		errorEvent.Sequence+1, executionstore.HistoryPageRequest{Limit: 1})
 	require.NoError(t, err, "read terminal error backward")
+	backwardEvents := backwardEventsPage.Events
 	require.Len(t, backwardEvents, 1, "read terminal error backward")
 	const publicErrorBlock = `[{"text":"The model provider rejected its credentials.","type":"error"}]`
 	assertJSONRawEqual(t, forwardEvents[0].ContentBlocks, publicErrorBlock)

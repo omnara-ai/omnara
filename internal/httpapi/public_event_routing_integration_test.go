@@ -180,7 +180,7 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 			streamKind, streamEvent := nextRoutingEventFrame(t, scanner)
 			require.Equal(t, kind, streamKind)
 			require.Equal(t, event, streamEvent, "REST and durable SSE must expose the same routing fields")
-			webhookEvent, err := store.Execution().GetAgentEventForWebhook(ctx, project.ProjectUUID, agent.ID,
+			webhookEvent, err := store.Execution().GetAgentEventForRead(ctx, project.ProjectUUID, agent.ID,
 				jsonInt64(t, event["sequence"]))
 			require.NoError(t, err)
 			require.Equal(t, agent.AgentProfileID, webhookEvent.AgentProfileID)

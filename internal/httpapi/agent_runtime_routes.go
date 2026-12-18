@@ -82,20 +82,13 @@ func (s strictOpenAPIServer) cancelAgent(
 	if cancelResult.Event.ID == uuid.Nil {
 		return openapi.CancelAgent200JSONResponse(response), nil
 	}
-	records, err := s.server.store.Execution().ListAgentEventsForRead(
-		ctx,
-		project.ID,
-		agent.ID,
-		cancelResult.Event.Sequence-1,
-		1,
+	record, err := s.server.store.Execution().GetAgentEventForRead(
+		ctx, project.ID, agent.ID, cancelResult.Event.Sequence,
 	)
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
-	if len(records) != 1 {
-		return nil, errors.New("cancel event not readable")
-	}
-	eventResponse, err := publicevents.EventFromReadRecord(records[0])
+	eventResponse, err := publicevents.EventFromReadRecord(record)
 	if err != nil {
 		return nil, err
 	}
@@ -464,25 +457,27 @@ func (s strictOpenAPIServer) ListEvents(
 	after, before := cursor, int64(0)
 	if backwards {
 		after, before = 0, cursor
+	} else if cursor >= agent.NextEventSequence-1 {
+		return openapi.ListEvents200JSONResponse{Data: []openapi.AgentEvent{}, NextAfterSequence: cursor}, nil
 	}
 	queue, limit := s.server.eventQueue(agent.NextEventSequence, after, before, limit)
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return load(ctx, scope.project.ID, agent.ID, cursor, limit+1)
-	}, func(events []executionstore.AgentEventReadRecord) (*openapi.ListAgentEventsResponse, error) {
-		page := &openapi.ListAgentEventsResponse{NextAfterSequence: cursor, HasMore: len(events) > int(limit)}
+	return historyJSON(ctx, queue, agent.OrgID, func(
+		ctx context.Context, memory *historyMemory,
+	) (executionstore.AgentEventPage, error) {
+		return load(ctx, scope.project.ID, agent.ID, cursor, memory.page(limit))
+	}, func(page executionstore.AgentEventPage) (*openapi.ListAgentEventsResponse, error) {
+		data, err := publicevents.EventsFromReadRecords(page.Events)
+		if err != nil {
+			return nil, err
+		}
+		response := &openapi.ListAgentEventsResponse{Data: data, NextAfterSequence: cursor, HasMore: page.HasMore}
 		if backwards {
-			var nextBefore *int64
-			events, nextBefore = publicevents.TrimEventsBeforePage(events, limit)
-			page.NextBeforeSequence = nullableFromPtr(nextBefore)
-		} else if page.HasMore {
-			events = events[:limit]
+			response.NextBeforeSequence = nullableFromPtr(page.NextBeforeSequence())
 		}
-		if len(events) > 0 {
-			page.NextAfterSequence = events[len(events)-1].Sequence
+		if len(page.Events) > 0 {
+			response.NextAfterSequence = page.Events[len(page.Events)-1].Sequence
 		}
-		data, err := publicevents.EventsFromReadRecords(events)
-		page.Data = data
-		return page, err
+		return response, nil
 	}), nil
 }
 
@@ -507,18 +502,18 @@ func (s strictOpenAPIServer) ListTurns(
 	if limit > defaultTurnPageLimit {
 		queue = s.server.bulkHistory
 	}
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentTurnReadRecord, error) {
-		return s.server.store.Execution().ListAgentTurnsForRead(ctx, project.ID, agent.ID, beforeTurnSequence, limit+1)
-	}, func(turns []executionstore.AgentTurnReadRecord) (*openapi.ListAgentTurnsResponse, error) {
-		hasMore := len(turns) > int(limit)
-		if hasMore {
-			turns = turns[:limit]
-		}
+	return historyJSON(ctx, queue, agent.OrgID, func(
+		ctx context.Context, memory *historyMemory,
+	) (executionstore.AgentTurnPage, error) {
+		return s.server.store.Execution().ListAgentTurnsForRead(
+			ctx, project.ID, agent.ID, beforeTurnSequence, memory.page(limit),
+		)
+	}, func(page executionstore.AgentTurnPage) (*openapi.ListAgentTurnsResponse, error) {
 		var nextBeforeTurnSequence *int64
-		if hasMore && len(turns) > 0 {
-			nextBeforeTurnSequence = int64Ptr(turns[len(turns)-1].TurnSequence)
+		if page.HasMore {
+			nextBeforeTurnSequence = int64Ptr(page.Turns[len(page.Turns)-1].TurnSequence)
 		}
-		response, err := publicevents.TurnsFromReadRecords(turns)
+		response, err := publicevents.TurnsFromReadRecords(page.Turns)
 		if err != nil {
 			return nil, err
 		}
@@ -551,17 +546,20 @@ func (s strictOpenAPIServer) ListTurnEvents(
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
 	queue, limit := s.server.eventQueue(agent.NextEventSequence, 0, beforeSequence, limit)
-	return historyJSON(ctx, queue, agent.OrgID, func(ctx context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return s.server.store.Execution().ListTurnEventsForRead(ctx, project.ID, agent.ID, turnID, beforeSequence, limit+1)
-	}, func(events []executionstore.AgentEventReadRecord) (*openapi.ListTurnEventsResponse, error) {
-		events, nextBeforeSequence := publicevents.TrimEventsBeforePage(events, limit)
-		response, err := publicevents.EventsFromReadRecords(events)
+	return historyJSON(ctx, queue, agent.OrgID, func(
+		ctx context.Context, memory *historyMemory,
+	) (executionstore.AgentEventPage, error) {
+		return s.server.store.Execution().ListTurnEventsForRead(
+			ctx, project.ID, agent.ID, turnID, beforeSequence, memory.page(limit),
+		)
+	}, func(page executionstore.AgentEventPage) (*openapi.ListTurnEventsResponse, error) {
+		response, err := publicevents.EventsFromReadRecords(page.Events)
 		if err != nil {
 			return nil, err
 		}
 		return &openapi.ListTurnEventsResponse{
 			Data:               response,
-			NextBeforeSequence: nullableFromPtr(nextBeforeSequence),
+			NextBeforeSequence: nullableFromPtr(page.NextBeforeSequence()),
 		}, nil
 	}), nil
 }
@@ -663,11 +661,16 @@ func (s *Server) streamAgentEvents(
 			return
 		}
 	}
-	defer func() {
+	live := historyMemory{historyBudget: &s.liveEvents, stats: &stats}
+	release := func() {
 		if replay != nil {
 			replay.release()
+			replay = nil
+		} else {
+			live.releaseBytes()
 		}
-	}()
+	}
+	defer release()
 	notify := make(chan struct{}, 1)
 	toolCallUpdates := make(chan toolCallStreamUpdate, streamFrameChannelSize)
 	var streamDeltas chan json.RawMessage
@@ -763,7 +766,25 @@ func (s *Server) streamAgentEvents(
 	}
 	completedModelCallContexts := map[string]struct{}{}
 	nextBatch := func() (*streamBatch, error) {
-		return s.streamEventBatch(streamCtx, replay, project.ID, agent.ID, after, completedModelCallContexts)
+		memory := &live
+		if replay != nil {
+			memory = &replay.historyMemory
+		}
+		batch, err := buildHistory(streamCtx, replay, func(ctx context.Context) (executionstore.AgentEventPage, error) {
+			return s.store.Execution().ListAgentEventsForRead(
+				ctx, project.ID, agent.ID, after, memory.page(defaultEventPageLimit),
+			)
+		}, func(ctx context.Context, page executionstore.AgentEventPage) (*streamBatch, error) {
+			return encodeStreamBatch(ctx, page, completedModelCallContexts)
+		})
+		if err == nil {
+			err = memory.reserveBytes(int64(cap(batch.frames)))
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+		return batch, nil
 	}
 	var batch *streamBatch
 	var err error
@@ -787,6 +808,9 @@ func (s *Server) streamAgentEvents(
 	if err := replay.write(w, []byte(": ok\n\n")); err != nil {
 		return
 	}
+	timer := apiRequestTimer(r.Context())
+	timer.Open()
+	defer timer.Finish(http.StatusOK)
 	for ; streamCtx.Err() == nil; batch = nil {
 		if batch == nil {
 			batch, err = nextBatch()
@@ -798,28 +822,24 @@ func (s *Server) streamAgentEvents(
 			}
 		}
 		if batch.last > 0 {
-			if err := replay.write(w, batch.frames.Bytes()); err != nil {
+			if err := replay.write(w, batch.frames); err != nil {
 				return
 			}
 			after = batch.last
 			reconciliation.advance(after)
 		}
-		if batch.hasMore {
-			if replay == nil || replay.queue != s.bulkHistory {
-				if replay != nil {
-					replay.release()
-				}
-				replay, err = s.bulkHistory.reserve(&stats, agent.OrgID)
-				if err != nil {
-					writeStreamError(streamCtx, w, err, true)
-					return
-				}
-			}
+		if batch.hasMore && replay != nil && replay.queue == s.bulkHistory {
+			replay.releaseBytes()
 			continue
 		}
-		if replay != nil {
-			replay.release()
-			replay = nil
+		release()
+		if batch.hasMore {
+			replay, err = s.bulkHistory.reserve(&stats, agent.OrgID)
+			if err != nil {
+				writeStreamError(streamCtx, w, err, true)
+				return
+			}
+			continue
 		}
 		if batch.last > 0 {
 			if err := subagents.refresh(streamCtx); err != nil {
@@ -877,46 +897,42 @@ func (s *Server) streamAgentEvents(
 var errInvalidStreamEvent = errors.New("cannot encode agent event for streaming")
 
 type streamBatch struct {
-	frames  bytes.Buffer
+	frames  []byte
 	hasMore bool
 	last    int64
 }
 
-func (s *Server) streamEventBatch(
-	ctx context.Context, replay *historyRead, projectID, agentID uuid.UUID, after int64, completed map[string]struct{},
-) (*streamBatch, error) {
-	return buildHistory(ctx, replay, func(queryCtx context.Context) ([]executionstore.AgentEventReadRecord, error) {
-		return s.store.Execution().ListAgentEventsForRead(queryCtx, projectID, agentID, after, defaultEventPageLimit+1)
-	}, func(ctx context.Context, records []executionstore.AgentEventReadRecord) (*streamBatch, error) {
-		return encodeStreamBatch(ctx, records, completed)
-	})
-}
-
 func encodeStreamBatch(
-	ctx context.Context, records []executionstore.AgentEventReadRecord, completed map[string]struct{},
+	ctx context.Context, page executionstore.AgentEventPage, completed map[string]struct{},
 ) (*streamBatch, error) {
-	batch := &streamBatch{hasMore: len(records) > int(defaultEventPageLimit)}
-	if batch.hasMore {
-		records = records[:defaultEventPageLimit]
-	}
-	for _, record := range records {
+	batch := &streamBatch{hasMore: page.HasMore}
+	frames := make(sseFrames, 0, 3*len(page.Events))
+	for _, record := range page.Events {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := batch.append(record, completed); err != nil {
+		if err := frames.appendEvent(record, completed); err != nil {
 			return nil, fmt.Errorf("%w at sequence %d: %w", errInvalidStreamEvent, record.Sequence, err)
 		}
+		batch.last = record.Sequence
 	}
+	batch.frames = bytes.Join(frames, nil)
 	return batch, nil
 }
 
-func (b *streamBatch) append(record executionstore.AgentEventReadRecord, completed map[string]struct{}) error {
+type sseFrames [][]byte
+
+func (f *sseFrames) appendEvent(record executionstore.AgentEventReadRecord, completed map[string]struct{}) error {
 	event, err := publicevents.EventFromReadRecord(record)
 	if err != nil {
 		return err
 	}
 	id := strconv.FormatInt(record.Sequence, 10)
-	if err := writeSSEJSONFrame(&b.frames, record.EventKind, id, event); err != nil {
+	body, err := event.MarshalJSON()
+	if err != nil {
+		return err
+	}
+	if err := f.appendFrame(record.EventKind, id, body); err != nil {
 		return err
 	}
 	if record.EventKind == "model_output" && record.ModelCallContextID != uuid.Nil {
@@ -926,7 +942,6 @@ func (b *streamBatch) append(record executionstore.AgentEventReadRecord, complet
 		}
 		completed[contextID] = struct{}{}
 	}
-	b.last = record.Sequence
 	return nil
 }
 
@@ -985,7 +1000,7 @@ func writeModelOutputDeltaFrame(
 	if json.Unmarshal(payload, &envelope) == nil {
 		_, completed := completedModelCallContexts[envelope.ModelCallContextID]
 		if envelope.ModelCallContextID == "" || !completed {
-			return writeSSEFrame(w, "model_output_delta", "", string(payload))
+			return writeSSEFrame(w, "model_output_delta", "", payload)
 		}
 	}
 	return nil
@@ -1000,34 +1015,34 @@ func writeSSEJSONFrame(w io.Writer, eventName, id string, value any) error {
 	if err != nil {
 		return err
 	}
-	return writeSSEFrame(w, eventName, id, string(body))
+	return writeSSEFrame(w, eventName, id, body)
 }
 
-func writeSSEFrame(w io.Writer, eventName, id, data string) error {
+func writeSSEFrame(w io.Writer, eventName, id string, data []byte) error {
+	var frames sseFrames
+	if err := frames.appendFrame(eventName, id, data); err != nil {
+		return err
+	}
+	_, err := w.Write(bytes.Join(frames, nil))
+	return err
+}
+
+func (f *sseFrames) appendFrame(eventName, id string, data []byte) error {
 	if strings.ContainsAny(eventName, "\r\n") || strings.ContainsAny(id, "\x00\r\n") {
 		return errors.New("invalid SSE event name or ID")
 	}
+	var header string
 	if id != "" {
-		if _, err := fmt.Fprintf(w, "id: %s\n", id); err != nil {
-			return err
-		}
+		header = "id: " + id + "\n"
 	}
 	if eventName != "" {
-		if _, err := fmt.Fprintf(w, "event: %s\n", eventName); err != nil {
-			return err
-		}
+		header += "event: " + eventName + "\n"
 	}
-	if !strings.ContainsAny(data, "\r\n") {
-		_, err := fmt.Fprintf(w, "data: %s\n\n", data)
-		return err
+	if bytes.ContainsAny(data, "\r\n") {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\ndata: "))
 	}
-	data = strings.ReplaceAll(data, "\r\n", "\n")
-	data = strings.ReplaceAll(data, "\r", "\n")
-	for _, line := range strings.Split(data, "\n") {
-		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
-			return err
-		}
-	}
-	_, err := fmt.Fprint(w, "\n")
-	return err
+	*f = append(*f, []byte(header+"data: "), data, []byte("\n\n"))
+	return nil
 }

@@ -151,10 +151,44 @@ func TestAppHandlerRootIsEmpty404WithCSP(t *testing.T) {
 	require.Contains(t, unknownRec.Body.String(), `"error":"not found"`, "unknown route response status")
 }
 
+func apiMetricsBody(set *metrics.Set) string {
+	w := httptest.NewRecorder()
+	set.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+	return w.Body.String()
+}
+
+func requireAPIRequestMetric(t *testing.T, set *metrics.Set, sample string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return strings.Contains(apiMetricsBody(set), "omnara_api_"+sample+"\n")
+	}, 2*time.Second, 10*time.Millisecond, "missing sample %s", sample)
+}
+
+func TestStreamAttemptsBeforeAuthentication(t *testing.T) {
+	t.Parallel()
+	set := metrics.New()
+	handler := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set))).Handler()
+	for _, path := range []string{
+		"/api/v1/orgs/o/projects/p/agents/a/events/stream",
+		"/api/v1/daemon/runtimes/r/socket",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+		}
+	}
+	body := apiMetricsBody(set)
+	require.Contains(t, body, `stream_unopened_total{kind="agent_sse"} 1`)
+	require.Contains(t, body, `stream_unopened_total{kind="daemon_websocket"} 1`)
+	require.Contains(t, body, `non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 6`)
+}
+
 func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	t.Parallel()
 	set := metrics.New()
-	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
+	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)),
+		WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
 	handler := server.Handler()
 	metricsHandler := metrics.ServerHandler(set, nil)
 
@@ -163,6 +197,9 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	protectedRec := httptest.NewRecorder()
 	handler.ServeHTTP(protectedRec, protectedReq)
 	require.Equal(t, http.StatusUnauthorized, protectedRec.Code, "protected status")
+	mcpRec := httptest.NewRecorder()
+	handler.ServeHTTP(mcpRec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	require.Equal(t, http.StatusUnauthorized, mcpRec.Code)
 
 	metricsReq := httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil)
 	metricsRec := httptest.NewRecorder()
@@ -175,6 +212,9 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 		`code="401"`,
 		`route="/api/v1/orgs/{orgID}/projects"`,
 		`omnara_api_request_duration_seconds_bucket`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 1`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="mcp",status_class="4xx"} 1`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="mcp",status_class="2xx"} 0`,
 	} {
 		require.Contains(t, body, want, "metrics output missing %q:\n%s", want, body)
 	}
@@ -1833,7 +1873,7 @@ func TestWriteToolCallUpdateFrameSkipsUnknownStateAndRejectsWrongAgent(t *testin
 
 func TestWriteSSEFrameEncodesMultilineData(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.NoError(t, writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird"))
+	require.NoError(t, writeSSEFrame(rec, "model_output_delta", "", []byte("first\nevent: injected\r\nthird")))
 	want := "event: model_output_delta\n" +
 		"data: first\n" +
 		"data: event: injected\n" +
@@ -1853,7 +1893,7 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			require.Error(t, writeSSEFrame(rec, tc.eventName, tc.id, `{}`))
+			require.Error(t, writeSSEFrame(rec, tc.eventName, tc.id, []byte(`{}`)))
 			require.Equal(t, 0, rec.Body.Len(), "invalid SSE field wrote partial frame %q", rec.Body.String())
 		})
 	}

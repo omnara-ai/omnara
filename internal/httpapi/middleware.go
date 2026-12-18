@@ -102,6 +102,12 @@ func chain(handler http.Handler, middlewares ...middleware) http.Handler {
 }
 
 func requestEvents(log *slog.Logger, recorder *metrics.HTTPRecorder, mux *http.ServeMux) middleware {
+	return requestEventsWithTiming(log, recorder, mux, nil)
+}
+
+func requestEventsWithTiming(
+	log *slog.Logger, recorder *metrics.HTTPRecorder, mux *http.ServeMux, requests *metrics.APIRequestRecorder,
+) middleware {
 	config := httprequest.Config{
 		Logger:  log,
 		Metrics: recorder,
@@ -110,9 +116,34 @@ func requestEvents(log *slog.Logger, recorder *metrics.HTTPRecorder, mux *http.S
 			apierror.Write(w, openapi.ErrorCodeInternalError)
 		},
 	}
+	if requests != nil {
+		config.StartTimer = func(ctx context.Context, r *http.Request) (context.Context, *metrics.APIRequestTimer) {
+			timer := requests.Start(r.URL.Path == apimcp.Path)
+			if mux != nil && r.Method == http.MethodGet {
+				_, pattern := mux.Handler(r)
+				switch pattern {
+				case "GET " + openAPIBasePath + "/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events/stream":
+					timer.Attempt(metrics.AgentSSE)
+				case "GET " + openAPIBasePath + "/daemon/runtimes/{runtimeID}/socket":
+					timer.Attempt(metrics.DaemonWebSocket)
+				}
+			}
+			return context.WithValue(ctx, apiRequestTimerKey{}, timer), timer
+		}
+	}
 	return func(next http.Handler) http.Handler {
 		return httprequest.Handler(config, next)
 	}
+}
+
+type apiRequestTimerKey struct{}
+
+func apiRequestTimer(ctx context.Context) *metrics.APIRequestTimer {
+	if _, nested := apimcp.ToolCallFromContext(ctx); nested {
+		return nil
+	}
+	timer, _ := ctx.Value(apiRequestTimerKey{}).(*metrics.APIRequestTimer)
+	return timer
 }
 
 func rejectCanceledRequests(next http.Handler) http.Handler {

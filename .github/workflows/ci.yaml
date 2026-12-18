@@ -210,6 +210,43 @@ jobs:
         run: |
           docker compose --profile app up --build --no-deps --detach web gateway
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 --retry-max-time 60 http://localhost:8000/ > /dev/null
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            -H 'Cookie: id=private-cookie' -e 'https://example.org/private-referrer' \
+            'http://localhost:8000/verify-email?token=private-query'
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            --request-target $'/invalid/\xff?token=private-query' http://localhost:8000/
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            --request-target '/encoded/%C3%BC#private-fragment' http://localhost:8000/
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8000/assets/absent.js)" = 404
+          for service in web gateway; do
+            test "$(docker compose --profile app exec -T "$service" sh -c '
+              printf "%s\r\n" \
+                "GET /api/integrations/oauth/callback?code=private-query HTTP/1.1" \
+                "Host: localhost" \
+                "Referer: https://example.org/private-referrer" \
+                "Content-Length: 120000000" \
+                "Connection: close" \
+                "" |
+                nc -w 2 127.0.0.1 8080 | head -1 | cut -d" " -f2
+            ')" = 413
+            for _ in $(seq 20); do
+              logs=$(docker compose --profile app logs --no-log-prefix --no-color "$service")
+              grep -q '"status":413' <<< "$logs" && break
+              sleep 0.5
+            done
+            jq -Rse --arg service "$service" '
+              (test("private-(query|cookie|referrer|fragment)") | not) and
+              ([split("\n")[] | fromjson? | select(.kind == "web_access")] |
+                map(select(.method == "GET" and (.duration_s | type == "number") and (.bytes | type == "number"))) |
+                (map(select(.path == "/verify-email" and .status == 200)) | length == 1) and
+                (map(select(.path == "[unavailable]" and .status == 200)) | length == 1) and
+                (map(select(.path == "/encoded/%C3%BC" and .status == 200)) | length == 1) and
+                (map(select(.path == "/assets/absent.js" and .status == 404)) | length == 1) and
+                (map(select(.path == "/api/integrations/oauth/callback" and .status == 413)) | length == 1) and
+                ($service == "web" or (map(select(.path == "/verify-email" and .upstream_status == "200" and
+                  all(.upstream_addr, .upstream_connect_time, .upstream_header_time; test("^[0-9]")))) | length == 1)))
+            ' <<< "$logs"
+          done
 
       - name: Stop Compose web services
         if: always() && matrix.target == 'web'
@@ -483,6 +520,12 @@ jobs:
       - uses: ./.github/actions/setup-test-db
 
       - run: make ${{ matrix.target }}
+
+      - name: Check rolling upgrades against the last published cluster release
+        if: matrix.target == 'test-database-contracts'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: make test-rolling-upgrade
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'

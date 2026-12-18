@@ -9,17 +9,27 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"golang.org/x/sync/semaphore"
 )
 
 const (
+	historyExtraBytes = 64 * 1024 * 1024
 	historyActiveOrgs = 2
 	historyRetryDelay = time.Second
 )
 
+type historyBudget struct {
+	name       string
+	bytes      *semaphore.Weighted
+	included   int64
+	rejections *metrics.HistoryRejections
+}
+
 type historyQueue struct {
-	name          string
+	historyBudget
 	perOrg, total int
 	wait          time.Duration
 	encoder       chan struct{}
@@ -38,9 +48,39 @@ type historyOrg struct {
 	reads       []*historyRead
 }
 
-type historyRead struct {
-	queue *historyQueue
+type historyMemory struct {
+	*historyBudget
 	stats *historyStats
+	extra int64
+}
+
+func (m *historyMemory) page(limit int32) executionstore.HistoryPageRequest {
+	return executionstore.HistoryPageRequest{Limit: limit, ReserveBytes: m.reserveBytes}
+}
+
+func (m *historyMemory) reserveBytes(size int64) error {
+	extra := min(size-m.included, historyExtraBytes)
+	if extra <= m.extra {
+		return nil
+	}
+	if !m.bytes.TryAcquire(extra - m.extra) {
+		m.reject(m.stats, metrics.HistoryMemoryLimit)
+		return historyBusy()
+	}
+	m.extra = extra
+	return nil
+}
+
+func (m *historyMemory) releaseBytes() {
+	if m.extra > 0 {
+		m.bytes.Release(m.extra)
+		m.extra = 0
+	}
+}
+
+type historyRead struct {
+	historyMemory
+	queue *historyQueue
 	org   *historyOrg
 	orgID uuid.UUID
 	ready chan struct{}
@@ -80,7 +120,11 @@ func (s *historyStats) log(ctx context.Context) {
 
 func WithHistoryMetrics(set *metrics.Set) Option {
 	return func(s *Server) {
+		s.liveEvents.rejections = metrics.NewHistoryRejections(set, s.liveEvents.name, metrics.HistoryMemoryLimit)
 		for _, q := range []*historyQueue{s.smallHistory, s.bulkHistory} {
+			q.rejections = metrics.NewHistoryRejections(set, q.name,
+				metrics.HistoryOrganizationLimit, metrics.HistoryCapacityLimit, metrics.HistoryMemoryLimit,
+				metrics.HistoryQueueTimeout, metrics.HistoryBuildTimeout)
 			q.recorder = metrics.NewHistoryRecorder(set, q.name, func() (int, int) {
 				q.mu.Lock()
 				defer q.mu.Unlock()
@@ -90,14 +134,24 @@ func WithHistoryMetrics(set *metrics.Set) Option {
 	}
 }
 
-func (q *historyQueue) reject(stats *historyStats, reason metrics.HistoryRejection) {
+func (b *historyBudget) reject(stats *historyStats, reason metrics.HistoryRejection) {
+	if stats.last.class != b.name {
+		stats.last = historyAdmission{class: b.name}
+	}
 	stats.last.rejected = reason
-	q.recorder.Reject(reason)
+	b.rejections.Reject(reason)
 }
 
-func newHistoryQueue(name string, perOrg, total int, wait time.Duration) *historyQueue {
+func newHistoryQueues() (*historyQueue, *historyQueue) {
+	overflow := semaphore.NewWeighted(historyExtraBytes)
+	return newHistoryQueue("small", 12, 32, 250*time.Millisecond, overflow),
+		newHistoryQueue("bulk", 8, 20, 600*time.Millisecond, overflow)
+}
+
+func newHistoryQueue(name string, perOrg, total int, wait time.Duration, overflow *semaphore.Weighted) *historyQueue {
 	return &historyQueue{
-		name: name, perOrg: perOrg, total: total, wait: wait,
+		historyBudget: historyBudget{name: name, bytes: overflow, included: executionstore.HistoryPagePayloadBytes},
+		perOrg:        perOrg, total: total, wait: wait,
 		orgs: make(map[uuid.UUID]*historyOrg), encoder: make(chan struct{}, 1),
 	}
 }
@@ -125,7 +179,11 @@ func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead,
 	}
 	org.outstanding++
 	q.outstanding++
-	return &historyRead{queue: q, stats: stats, org: org, orgID: id}, nil
+	return &historyRead{
+		historyMemory: historyMemory{historyBudget: &q.historyBudget, stats: stats},
+		queue:         q,
+		org:           org, orgID: id,
+	}, nil
 }
 
 func historyBusy() error {
@@ -214,6 +272,7 @@ func (r *historyRead) yieldLocked() {
 }
 
 func (r *historyRead) release() {
+	r.releaseBytes()
 	q := r.queue
 	q.mu.Lock()
 	defer q.mu.Unlock()
