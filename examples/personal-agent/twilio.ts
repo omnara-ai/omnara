@@ -217,9 +217,8 @@ export function createTwilioClient(options: TwilioClientOptions) {
    */
   async function fetchMedia(
     url: string,
-    fetchOptions: { maxBytes?: number; signal?: AbortSignal } = {},
+    fetchOptions: { maxBytes?: number | ((contentType: string) => number); signal?: AbortSignal } = {},
   ): Promise<{ bytes: Uint8Array; contentType: string; filename?: string }> {
-    const maxBytes = fetchOptions.maxBytes ?? 10 * 1024 * 1024
     let current = new URL(url)
     if (current.protocol !== 'https:') throw new Error('media URL must use https')
     let response: Response | undefined
@@ -246,6 +245,12 @@ export function createTwilioClient(options: TwilioClientOptions) {
       await response.body?.cancel().catch(() => {})
       throw new TwilioError(response.status, `Twilio media HTTP ${response.status}`)
     }
+    const contentType =
+      response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
+    const maxBytes =
+      typeof fetchOptions.maxBytes === 'function'
+        ? fetchOptions.maxBytes(contentType)
+        : (fetchOptions.maxBytes ?? 10 * 1024 * 1024)
     const declaredLength = Number(response.headers.get('content-length'))
     if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
       await response.body?.cancel().catch(() => {})
@@ -282,8 +287,6 @@ export function createTwilioClient(options: TwilioClientOptions) {
         throw new Error(`media exceeds ${maxBytes} bytes`)
       }
     }
-    const contentType =
-      response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
     return {
       bytes,
       contentType,
