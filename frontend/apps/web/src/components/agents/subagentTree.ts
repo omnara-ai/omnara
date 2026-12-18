@@ -82,10 +82,14 @@ export function withPathChild(
   pathChild: AgentSubagentTreeNode | undefined,
   currentNode: AgentSubagentTreeNode | undefined,
 ): AgentSubagentTreeNode[] {
-  const children = loaded.map((node) =>
-    currentNode !== undefined && node.id === currentNode.id ? currentNode : node,
-  )
-  if (pathChild && !children.some((node) => node.id === pathChild.id)) children.push(pathChild)
+  const seen = new Set<string>()
+  const children: AgentSubagentTreeNode[] = []
+  for (const node of loaded) {
+    if (seen.has(node.id)) continue
+    seen.add(node.id)
+    children.push(currentNode !== undefined && node.id === currentNode.id ? currentNode : node)
+  }
+  if (pathChild && !seen.has(pathChild.id)) children.push(pathChild)
   return children
 }
 

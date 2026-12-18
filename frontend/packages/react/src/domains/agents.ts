@@ -165,26 +165,23 @@ export function useAgentSubagentBranch(
   options: { enabled: boolean; limit: number; parentActive: boolean },
 ) {
   const client = useOmnaraClient()
-  const queryClient = useQueryClient()
+  const [settle, setSettle] = useState(() => ({
+    wasActive: options.parentActive,
+    pending: false,
+    baselineUpdatedAt: -1,
+  }))
+  let { pending, baselineUpdatedAt } = settle
+  if (settle.wasActive !== options.parentActive) {
+    pending = settle.wasActive && !options.parentActive
+    baselineUpdatedAt = -1
+    setSettle({ wasActive: options.parentActive, pending, baselineUpdatedAt })
+  }
   const generated = getAgentSubagentsInfiniteOptions({
     path: { orgID, projectID, agentID: parentAgentID },
     query: { parent_agent_id: parentAgentID, limit: options.limit },
     client,
   })
-  const [activity, setActivity] = useState(() => ({
-    wasActive: options.parentActive,
-    settledDataUpdatedAt: -1,
-  }))
-  let settledDataUpdatedAt = activity.settledDataUpdatedAt
-  if (activity.wasActive !== options.parentActive) {
-    const state = queryClient.getQueryState(generated.queryKey)
-    settledDataUpdatedAt =
-      activity.wasActive && !options.parentActive
-        ? Math.max(state?.dataUpdatedAt ?? 0, state?.errorUpdatedAt ?? 0)
-        : -1
-    setActivity({ wasActive: options.parentActive, settledDataUpdatedAt })
-  }
-  return useInfiniteQuery({
+  const query = useInfiniteQuery({
     ...generated,
     initialPageParam: { path: generated.queryKey[0].path },
     getNextPageParam: (lastPage: GetAgentSubagentsResponse) =>
@@ -192,18 +189,31 @@ export function useAgentSubagentBranch(
       undefined,
     enabled: options.enabled,
     staleTime: 0,
-    refetchInterval: (query) => {
+    refetchInterval: (current) => {
       if (options.parentActive) return activeAgentPollIntervalMs
       if (
-        settledDataUpdatedAt >= 0 &&
-        Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt) <= settledDataUpdatedAt
+        pending &&
+        baselineUpdatedAt >= 0 &&
+        current.state.fetchStatus !== 'fetching' &&
+        Math.max(current.state.dataUpdatedAt, current.state.errorUpdatedAt) <= baselineUpdatedAt
       ) {
         return 1
       }
-      const agents = query.state.data?.pages.flatMap((page) => page.agents) ?? []
+      const agents = current.state.data?.pages.flatMap((page) => page.agents) ?? []
       return agents.some(isAgentActive) ? activeAgentPollIntervalMs : false
     },
   })
+  const latestUpdatedAt = Math.max(query.dataUpdatedAt, query.errorUpdatedAt)
+  if (pending && baselineUpdatedAt < 0 && !query.isFetching) {
+    setSettle({
+      wasActive: options.parentActive,
+      pending: true,
+      baselineUpdatedAt: latestUpdatedAt,
+    })
+  } else if (pending && baselineUpdatedAt >= 0 && latestUpdatedAt > baselineUpdatedAt) {
+    setSettle({ wasActive: options.parentActive, pending: false, baselineUpdatedAt: -1 })
+  }
+  return query
 }
 
 export function useCreateAgentConfig(orgID: string, projectID: string) {

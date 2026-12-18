@@ -66,8 +66,13 @@ function toAgent(source: AgentSubagentTreeNode, activity?: AgentActivityState): 
   }
 }
 
-function fakeServer(nodes: AgentSubagentTreeNode[], fail?: (request: RecordedRequest) => boolean) {
-  const byId = new Map(nodes.map((entry) => [entry.id, entry]))
+function fakeServer(
+  nodes: AgentSubagentTreeNode[],
+  options: {
+    fail?: (request: RecordedRequest) => boolean
+    intercept?: (request: RecordedRequest, respond: () => Response) => Response | Promise<Response>
+  } = {},
+) {
   const childrenOf = (id: string) => nodes.filter((entry) => entry.parent_agent_id === id)
   const withFlags = (entry: AgentSubagentTreeNode) => ({
     ...entry,
@@ -82,31 +87,40 @@ function fakeServer(nodes: AgentSubagentTreeNode[], fail?: (request: RecordedReq
     }
   }
   const respond = (request: RecordedRequest) => {
-    if (fail?.(request)) return jsonResponse({ code: 'internal_error', message: 'boom' }, 500)
-    const agentId = request.url.pathname.split('/').at(-2) ?? ''
-    const limit = Number(request.url.searchParams.get('limit'))
-    const parentId = request.url.searchParams.get('parent_agent_id')
-    const lineage: AgentSubagentTreeNode[] = []
-    for (let cursor = byId.get(agentId); cursor; cursor = byId.get(cursor.parent_agent_id ?? '')) {
-      lineage.unshift(cursor)
+    const build = () => {
+      if (options.fail?.(request))
+        return jsonResponse({ code: 'internal_error', message: 'boom' }, 500)
+      const byId = new Map(nodes.map((entry) => [entry.id, entry]))
+      const agentId = request.url.pathname.split('/').at(-2) ?? ''
+      const limit = Number(request.url.searchParams.get('limit'))
+      const parentId = request.url.searchParams.get('parent_agent_id')
+      const lineage: AgentSubagentTreeNode[] = []
+      for (
+        let cursor = byId.get(agentId);
+        cursor;
+        cursor = byId.get(cursor.parent_agent_id ?? '')
+      ) {
+        lineage.unshift(cursor)
+      }
+      const pages = parentId
+        ? [page(parentId, Number(request.url.searchParams.get('cursor') ?? 0), limit)]
+        : lineage.map((entry) => page(entry.id, 0, limit))
+      const agents = new Map<string, AgentSubagentTreeNode>()
+      const emit = (entry: AgentSubagentTreeNode | undefined) => {
+        if (entry && !agents.has(entry.id)) agents.set(entry.id, withFlags(entry))
+      }
+      if (!parentId) emit(lineage[0])
+      pages.forEach((p, index) => {
+        p.agents.forEach(emit)
+        if (!parentId) emit(lineage[index + 1])
+      })
+      return Response.json({
+        root_agent_id: lineage[0]?.id,
+        agents: [...agents.values()],
+        branches: pages.map((p) => p.branch),
+      })
     }
-    const pages = parentId
-      ? [page(parentId, Number(request.url.searchParams.get('cursor') ?? 0), limit)]
-      : lineage.map((entry) => page(entry.id, 0, limit))
-    const agents = new Map<string, AgentSubagentTreeNode>()
-    const emit = (entry: AgentSubagentTreeNode | undefined) => {
-      if (entry && !agents.has(entry.id)) agents.set(entry.id, withFlags(entry))
-    }
-    if (!parentId) emit(lineage[0])
-    pages.forEach((p, index) => {
-      p.agents.forEach(emit)
-      if (!parentId) emit(lineage[index + 1])
-    })
-    return Response.json({
-      root_agent_id: lineage[0]?.id,
-      agents: [...agents.values()],
-      branches: pages.map((p) => p.branch),
-    })
+    return options.intercept ? options.intercept(request, build) : build()
   }
   return fakeApi(
     nodes.map((entry) => ({
@@ -124,9 +138,10 @@ async function mount(
     strict?: boolean
     staleTime?: number
     fail?: (request: RecordedRequest) => boolean
+    intercept?: (request: RecordedRequest, respond: () => Response) => Response | Promise<Response>
   } = {},
 ) {
-  const api = fakeServer(nodes, options.fail)
+  const api = fakeServer(nodes, { fail: options.fail, intercept: options.intercept })
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({
@@ -314,7 +329,7 @@ it('retries after a failed load', async () => {
   })
 })
 
-it('refreshes a paged branch when its non-selected parent spawns a child and retries only the failed next page', async () => {
+it('refreshes a paged branch when its non-selected parent spawns a child, retries only the failed page, and defers final settle refresh until Show more finishes', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const root = node('Root', undefined, 'running')
   const firstChild = node('Child Aa', root)
@@ -329,8 +344,21 @@ it('refreshes a paged branch when its non-selected parent spawns a child and ret
   ]
   const nodes = [root, ...children]
   let failCursorPage = true
+  let releaseDeferredPage: (() => void) | undefined
+  let deferNextCursor = false
   const { api } = await mount(toAgent(firstChild), nodes, {
     fail: (request) => failCursorPage && request.url.searchParams.has('cursor'),
+    intercept: (request, respond) => {
+      if (deferNextCursor && request.url.searchParams.has('cursor')) {
+        deferNextCursor = false
+        return new Promise<Response>((resolve) => {
+          releaseDeferredPage = () => {
+            resolve(respond())
+          }
+        })
+      }
+      return respond()
+    },
   })
 
   await vi.waitFor(() => {
@@ -346,18 +374,28 @@ it('refreshes a paged branch when its non-selected parent spawns a child and ret
     expect(dom.container.textContent).toContain('Could not load subagents.')
   })
   failCursorPage = false
+  deferNextCursor = true
   const beforeRetry = api.requests.length
   click('Retry')
   await vi.waitFor(() => {
-    expect(labels()).toHaveLength(43)
+    expect(releaseDeferredPage).toBeDefined()
   })
   const retryRequests = api.requests.slice(beforeRetry)
   expect(retryRequests.every((request) => request.url.searchParams.has('cursor'))).toBe(true)
 
+  // Parent spawns a worker and settles to idle while the Show more page is still in flight.
   nodes.splice(1, 0, node('Spawned', root))
+  nodes[0] = { ...root, activity: { ...root.activity, state: 'idle' } }
   await act(() => vi.advanceTimersByTimeAsync(6_000))
+
+  // Finishing the deferred page keeps all pages and then triggers the deferred final refresh.
+  act(() => {
+    releaseDeferredPage?.()
+  })
+  await act(() => vi.advanceTimersByTimeAsync(50))
   await vi.waitFor(() => {
     expect(labels()).toContain('Spawned')
+    expect(labels()).toHaveLength(44)
   })
 })
 
