@@ -333,7 +333,7 @@ func (m *summaryModel) Prepare(
 	if err != nil {
 		return model.PreparedRequest{}, err
 	}
-	estimate := modelcontext.EstimatePreparedRequest(body, nil)
+	estimate := modelcontext.EstimateSerializedTextTokens(body)
 	if m.preparedEstimate != nil {
 		estimate = m.preparedEstimate(input, body)
 	} else if m.sourceInputTokens > 0 {
@@ -459,4 +459,8 @@ func textCompactionEvent(sequence int64, text string) executionstore.CompactionS
 		panic(err)
 	}
 	return mustCompactionEvent(sequence, string(agentevents.KindModelOutput), "content", content)
+}
+
+func (m *summaryModel) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
+	return m.Prepare(ctx, input)
 }

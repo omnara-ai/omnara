@@ -33,6 +33,7 @@ type Client struct {
 }
 
 var _ modelcontext.MediaProjector = Client{}
+var _ model.Client = Client{}
 
 func (c Client) RequestedProviderModelSlug() string {
 	return c.ProviderModelSlug
