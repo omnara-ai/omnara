@@ -7844,7 +7844,10 @@ paths:
       operationId: createModelProviderConfig
       tags: [Models]
       summary: Create model provider config
-      description: Create a model provider config, validate the configured credential where the provider exposes a validation endpoint, then probe the provider's /models endpoint. The result is returned as model_catalog; a failed probe does not fail creation.
+      description: >-
+        Creates the provider and returns discovery results in model_catalog. Discovery failures do
+        not prevent creation. For SigV4 providers and direct Bedrock Runtime endpoints, Omnara skips
+        the credential probe and returns status ok with an empty list.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -8051,9 +8054,9 @@ paths:
       tags: [Models]
       summary: Get model catalog
       description: >-
-        Fetches the provider's live model catalog by validating the configured credential and
-        probing the provider's /models endpoint. The call waits on the upstream provider, so it
-        is slower than the other model provider config routes and can report failure as data.
+        Requests the provider's model catalog and reports discovery failures in the response.
+        SigV4 providers and direct Bedrock Runtime endpoints return status ok with an empty list
+        without contacting the provider. Bedrock Gateways using API keys support discovery.
       responses:
         '200':
           description: Route response.
@@ -12026,7 +12029,10 @@ components:
           $ref: '#/components/schemas/ModelCatalog'
     ModelCatalog:
       type: object
-      description: The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+      description: >-
+        An empty list with status ok can mean discovery was skipped, no models matched, or the
+        provider requires manual model entry. Status ok does not guarantee that credentials were
+        checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
       additionalProperties: false
       required: [status]
       properties:
