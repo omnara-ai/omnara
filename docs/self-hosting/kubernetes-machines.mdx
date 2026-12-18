@@ -19,7 +19,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
 
 <Steps>
   <Step title="Turn on the provider">
-    Set `OMNARA_KUBERNETES_POOLS_ENABLED` to `1` on the API and worker services (when using Compose, set it in `.env`), then restart them. The provider stays off by default.
+    Set `OMNARA_KUBERNETES_POOLS_ENABLED` to `1` on the API service (when using Compose, set it in `.env`), then restart it. The provider stays off by default.
 
     ```bash
     OMNARA_KUBERNETES_POOLS_ENABLED=1
@@ -90,7 +90,7 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
     - optional `namespace` (default `omnara-machines`; create it with least-privilege RBAC) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
     - `image`: the machine image to run.
 
-    `allowed_images` is an API-only field in `provider_config`. When omitted, only the provider's default image is allowed. Changing `namespace` after machines exist does not move existing Pods; delete/recreate the pool if you need to move them.
+    `allowed_images` is an API-only field in `provider_config`. When omitted, only the pool's `default_machine_provider_options.image` is allowed; `*` allows any image. Changing `namespace` after machines exist does not move existing Pods; delete/recreate the pool if you need to move them.
 
     ```json
     {
@@ -106,6 +106,10 @@ On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [
       "default_machine_provider_options": {"image": "buildpack-deps:24.04-curl"},
       "default_machine_cpu": 1,
       "default_machine_memory_mb": 1024,
+      "max_machine_cpu": 1,
+      "max_machine_memory_mb": 1024,
+      "max_total_cpu": 3,
+      "max_total_memory_mb": 3072,
       "max_total_machines": 3
     }
     ```

@@ -150,6 +150,17 @@ describe('Kubernetes machine pools', () => {
       machinePoolFieldErrors({ ...base, providerRuntimeClass: 'Bad/Class' }).providerRuntimeClass,
     ).toBeDefined()
     expect(
+      machinePoolFieldErrors({ ...base, providerRuntimeClass: 'gvisor..kata' })
+        .providerRuntimeClass,
+    ).toBeDefined()
+    expect(
+      machinePoolFieldErrors({ ...base, providerRuntimeClass: 'gvisor.-kata' })
+        .providerRuntimeClass,
+    ).toBeDefined()
+    expect(
+      machinePoolFieldErrors({ ...base, providerRuntimeClass: 'gvisor.kata' }).providerRuntimeClass,
+    ).toBeUndefined()
+    expect(
       machinePoolFieldErrors({ ...base, providerRuntimeClass: 'a'.repeat(253) })
         .providerRuntimeClass,
     ).toBeUndefined()

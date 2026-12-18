@@ -66,6 +66,7 @@ func TestKubernetesProviderConfigValidation(t *testing.T) {
 		`{"api_base_url": "https://192.0.2.1:6443/api"}`:                               "must not include",
 		`{"api_base_url": "https://192.0.2.1:6443", "namespace": "Bad_Name"}`:          "must be a DNS label",
 		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "Bad_Name"}`: "runtime class name",
+		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "gvisor..kata"}`: "runtime class name",
 		`{"api_base_url": "https://192.0.2.1:6443", "kubeconfig": "x"}`:                "decode kubernetes provider config",
 	} {
 		_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{

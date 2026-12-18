@@ -12,7 +12,8 @@ import { machinePoolProviderDefinitions } from './machinePoolProviders'
 
 const maxInt32 = 2_147_483_647
 const namespacePattern = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/
-const runtimeClassNamePattern = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/
+const runtimeClassNamePattern =
+  /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/
 
 export function positiveInt32(value: string) {
   return value.trim() !== '' && optionalPositiveInt32Valid(value)
