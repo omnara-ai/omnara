@@ -94,7 +94,11 @@ When giving an agent access to `https://app.omnara.com/mcp`, use a member-role [
 
 ## Custom
 
-When you need orchestration semantics that built-in subagents or peer messaging don't provide, you can build the coordination layer in your own code via the [Omnara API](/api/overview). [Custom tools](/tools/custom) are the easiest way to implement this pattern.
+When you need orchestration semantics that built-in subagents or peer messaging don't provide, you can build the coordination layer in your own code via the [Omnara API](/api/overview). [Custom tools](/tools/custom) are the easiest way to implement this pattern. Here's a high level overview
+
+1. The coordinator agent calls your custom_tool
+2. Your server receives the call (via [event webhooks](/events/webhooks), [SSE](/events/streaming), or [`createCustomToolWorker`](/tools/custom#typescript-helper)). On your server, you can write your own code to interact with Omnara's API.
+3. Your server submits a result back via the API [`POST /tool-calls/{id}/result`](/tools/custom#submit-the-result). For long-running tasks, return `{ outcome: 'deferred' }` and submit the result once the downstream agent finishes.
 
 ### Custom tools - Self-configuration
 
@@ -156,10 +160,6 @@ tools:
       required: [repo, diff]
 ```
 
-1. The coordinator calls `ask_security_reviewer`. Omnara holds the call durably in `state: "ready"`.
-2. Your worker receives the call (via [event webhooks](/events/webhooks), [SSE](/events/streaming), or [`createCustomToolWorker`](/tools/custom#typescript-helper)), launches or messages the specialist agent over the Omnara API, and tracks its completion.
-3. Your worker submits the specialist's summary back via [`POST /tool-calls/{id}/result`](/tools/custom#submit-the-result), and the coordinator receives the answer as a normal `tool_result` in the same turn. For long-running downstream agents, return `{ outcome: 'deferred' }` and submit the result once the downstream agent finishes.
-
 ```typescript
 import { createCustomToolWorker, sdk } from '@omnara/sdk'
 
@@ -186,7 +186,6 @@ const worker = createCustomToolWorker({
 ```
 
 See [Custom tools](/tools/custom) for webhook verification, recovery checks, and result submission details.
-
 
 ## Shared state and observability
 
