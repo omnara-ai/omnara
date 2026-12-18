@@ -136,20 +136,75 @@ WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id);
 
 -- name: GetAgentMemoryFileLastSeen :one
-SELECT (block.structured_data->>'digest')::text AS digest, result.completed_at
-FROM tool_calls call
-JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
-JOIN content_blocks block ON block.agent_id = result.agent_id AND block.owner_tool_call_result_id = result.id
-WHERE call.agent_id = sqlc.arg(agent_id)
-  AND call.type = 'built_in'
-  AND call.caller = 'model'
-  AND call.name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download')
-  AND md5(call.input->>'path') = md5(sqlc.arg(path)::text)
-  AND call.input->>'path' = sqlc.arg(path)::text
-  AND result.outcome = 'succeeded'
-  AND block.block_kind = 'structured_data'
-  AND block.structured_data->>'digest' IS NOT NULL
-ORDER BY result.completed_at DESC, result.id DESC
+WITH storage_call AS NOT MATERIALIZED (
+  SELECT id, input, pg_column_compression(input) IS NOT NULL OR pg_column_size(input) > 2048 AS large_input
+  FROM tool_calls
+  WHERE agent_id = sqlc.arg(agent_id)
+    AND type = 'built_in'
+    AND name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download')
+    AND caller = 'model'
+)
+SELECT seen.digest::text AS digest, seen.completed_at::timestamptz AS completed_at
+FROM (
+  (SELECT probe.digest, probe.completed_at
+   FROM (
+     SELECT hit.digest, hit.large_input, recent.completed_at
+     FROM (
+       SELECT result.id, result.tool_call_id, result.completed_at
+       FROM tool_call_results result
+       WHERE result.agent_id = sqlc.arg(agent_id)
+         AND result.outcome = 'succeeded'
+         AND (SELECT count(*) FROM (
+           SELECT FROM storage_call prior
+           WHERE md5(prior.input->>'path') = md5(sqlc.arg(path)::text)
+           LIMIT 129
+         ) prior) > 128
+       ORDER BY result.completed_at DESC, result.id DESC
+       LIMIT 64
+     ) recent
+     CROSS JOIN LATERAL (
+       SELECT call.large_input, (
+         SELECT (block.structured_data->>'digest')::text
+         FROM content_blocks block
+         WHERE block.agent_id = sqlc.arg(agent_id)
+           AND block.owner_tool_call_result_id = recent.id
+           AND block.block_kind = 'structured_data'
+           AND block.structured_data->>'digest' IS NOT NULL
+         LIMIT 1
+       ) AS digest
+       FROM storage_call call
+       WHERE call.id = recent.tool_call_id
+         AND (call.large_input OR call.input->>'path' = sqlc.arg(path)::text)
+       LIMIT 1
+     ) hit
+     WHERE hit.large_input OR hit.digest IS NOT NULL
+     ORDER BY recent.completed_at DESC, recent.id DESC
+     LIMIT 1
+   ) probe
+   WHERE NOT probe.large_input)
+  UNION ALL
+  (SELECT hit.digest, ranked.completed_at
+   FROM (
+     SELECT result.id, result.completed_at, call.id AS call_id
+     FROM storage_call call
+     JOIN tool_call_results result ON result.agent_id = sqlc.arg(agent_id) AND result.tool_call_id = call.id
+     WHERE md5(call.input->>'path') = md5(sqlc.arg(path)::text)
+       AND result.outcome = 'succeeded'
+     ORDER BY result.completed_at DESC, result.id DESC
+   ) ranked
+   CROSS JOIN LATERAL (
+     SELECT (block.structured_data->>'digest')::text AS digest
+     FROM storage_call call
+     JOIN content_blocks block ON block.agent_id = sqlc.arg(agent_id) AND block.owner_tool_call_result_id = ranked.id
+     WHERE call.id = ranked.call_id
+       AND call.input->>'path' = sqlc.arg(path)::text
+       AND block.block_kind = 'structured_data'
+       AND block.structured_data->>'digest' IS NOT NULL
+     LIMIT 1
+   ) hit
+   ORDER BY ranked.completed_at DESC, ranked.id DESC
+   LIMIT 1)
+) seen
 LIMIT 1;
 
 -- name: SetMemoryStoreFileCount :exec
