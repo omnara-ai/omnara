@@ -24,6 +24,18 @@ interface MachinePoolProviderDefinition {
     required: boolean
     description?: string
   }
+  namespace?: {
+    key: string
+    label: string
+    placeholder: string
+    description?: string
+  }
+  runtimeClassName?: {
+    key: string
+    label: string
+    placeholder: string
+    description?: string
+  }
   credential?: {
     label: string
     placeholder: string
@@ -347,11 +359,53 @@ const docker: MachinePoolProviderDefinition = {
   resources: { cpu: 'configured', memoryMb: 'configured' },
 }
 
+const kubernetes: MachinePoolProviderDefinition = {
+  label: 'Kubernetes',
+  resource: {
+    key: 'image',
+    label: 'Image',
+    placeholder: 'buildpack-deps:24.04-curl',
+    description: 'A public registry image, or any image already on the cluster.',
+    descriptionHref: 'https://docs.omnara.com/self-hosting/kubernetes-machines',
+  },
+  scope: {
+    key: 'api_base_url',
+    label: 'Kubernetes API URL',
+    placeholder: 'https://k8s-api:6443',
+    required: true,
+    description:
+      "The cluster API server's HTTPS address. Kubernetes pools are for demos and testing only.",
+  },
+  credential: {
+    label: 'Kubernetes credentials',
+    placeholder: 'Search secrets for your Kubernetes credentials…',
+    emptyDescription:
+      'No secrets yet — use New secret to store the cluster CA and ServiceAccount token.',
+    defaultSecretName: 'kubernetes-service-account',
+    secretValuePlaceholder: '{"ca":"-----BEGIN CERTIFICATE-----...","token":"..."}',
+  },
+  namespace: {
+    key: 'namespace',
+    label: 'Namespace',
+    placeholder: 'omnara-machines',
+    description:
+      'Namespace the machines run in. Defaults to omnara-machines; use a dedicated namespace with least-privilege RBAC.',
+  },
+  runtimeClassName: {
+    key: 'runtime_class_name',
+    label: 'Runtime class',
+    placeholder: 'gvisor',
+    description: 'Optional RuntimeClass for sandboxed isolation, such as gVisor or Kata.',
+  },
+  resources: { cpu: 'configured', memoryMb: 'configured' },
+}
+
 export const machinePoolProviderDefinitions = {
   unikraft,
   blaxel,
   daytona,
   docker,
+  kubernetes,
   modal,
   freestyle,
   tenki,

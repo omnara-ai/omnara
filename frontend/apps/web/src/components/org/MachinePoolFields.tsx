@@ -7,14 +7,14 @@ import { FieldDescription, FieldError } from '@/components/ui/field'
 import { MachinePoolAdvancedSection } from './MachinePoolAdvancedSection'
 import { MachinePoolCapacityFields } from './MachinePoolCapacityFields'
 import {
-  machinePoolFormAfterProviderChange,
   type MachinePoolFormMode,
   type MachinePoolFormSetValue,
   type MachinePoolFormValues,
   machinePoolProviderLabel,
 } from './MachinePoolDialogState'
 import { MachinePoolInputField } from './MachinePoolInputField'
-import { isMachinePoolProvider, machinePoolProviderDefinitions } from './machinePoolProviders'
+import { changeMachinePoolProvider } from './machinePoolProviderChange'
+import { machinePoolProviderDefinitions } from './machinePoolProviders'
 import { MachinePoolProviderSelect } from './MachinePoolProviderSelect'
 import {
   type MachinePoolFieldErrors,
@@ -67,6 +67,8 @@ export function MachinePoolFieldGroupFields({
           </div>
           <MachinePoolDescriptionField {...fieldProps} />
           {scopeRequired && <MachinePoolScopeField {...fieldProps} />}
+          <MachinePoolNamespaceField {...fieldProps} />
+          <MachinePoolRuntimeClassField {...fieldProps} />
           <MachinePoolCredentialField
             orgId={orgId}
             enabled={enabled}
@@ -114,29 +116,6 @@ export function MachinePoolFields(props: MachinePoolFieldsProps) {
       ))}
     </>
   )
-}
-
-/** Switches provider and resets every field whose meaning depends on it. */
-function changeMachinePoolProvider(
-  values: MachinePoolFormValues,
-  setValue: MachinePoolFormSetValue,
-  providerValue: string,
-) {
-  if (!isMachinePoolProvider(providerValue)) return
-  const nextValues = machinePoolFormAfterProviderChange(values, providerValue)
-  setValue('provider', nextValues.provider)
-  setValue('providerScope', nextValues.providerScope)
-  setValue('image', nextValues.image)
-  setValue('location', nextValues.location)
-  setValue('cpu', nextValues.cpu)
-  setValue('memoryGb', nextValues.memoryGb)
-  setValue('maxTotalCpu', nextValues.maxTotalCpu)
-  setValue('maxTotalMemoryGb', nextValues.maxTotalMemoryGb)
-  setValue('minMachineCpu', nextValues.minMachineCpu)
-  setValue('minMachineMemoryGb', nextValues.minMachineMemoryGb)
-  setValue('maxMachineCpu', nextValues.maxMachineCpu)
-  setValue('maxMachineMemoryGb', nextValues.maxMachineMemoryGb)
-  setValue('secretId', nextValues.secretId)
 }
 
 function MachinePoolProviderField({
@@ -220,6 +199,44 @@ function MachinePoolScopeField({ values, setValue, errors }: MachinePoolFieldPro
         setValue('providerScope', providerScope)
       }}
       error={errors.providerScope}
+    />
+  )
+}
+
+function MachinePoolNamespaceField({ values, setValue, errors }: MachinePoolFieldProps) {
+  const field = machinePoolProviderDefinitions[values.provider].namespace
+  if (!field) return null
+  return (
+    <MachinePoolInputField
+      id="mpool-provider-namespace"
+      label={field.label}
+      value={values.providerNamespace}
+      placeholder={field.placeholder}
+      description={field.description}
+      autoComplete="off"
+      onValueChange={(value) => {
+        setValue('providerNamespace', value)
+      }}
+      error={errors.providerNamespace}
+    />
+  )
+}
+
+function MachinePoolRuntimeClassField({ values, setValue, errors }: MachinePoolFieldProps) {
+  const field = machinePoolProviderDefinitions[values.provider].runtimeClassName
+  if (!field) return null
+  return (
+    <MachinePoolInputField
+      id="mpool-provider-runtime-class"
+      label={field.label}
+      value={values.providerRuntimeClass}
+      placeholder={field.placeholder}
+      description={field.description}
+      autoComplete="off"
+      onValueChange={(value) => {
+        setValue('providerRuntimeClass', value)
+      }}
+      error={errors.providerRuntimeClass}
     />
   )
 }

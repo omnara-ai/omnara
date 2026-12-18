@@ -343,3 +343,25 @@ it('releases the caller link when an automatic data-mode stream ends normally', 
   source.abort()
   expect(requestSignal()?.aborted).toBe(false)
 })
+
+it('does not rebuild a null-body response when the caller signal is present', async () => {
+  const source = new AbortController()
+  const listeners = trackAbortListeners(source.signal)
+  const client = createOmnaraClient({
+    baseUrl,
+    fetch: () => {
+      const response = new Response(new ReadableStream(), { status: 200 })
+      // Browsers expose a body stream even for 204; rebuilds with a body must be skipped.
+      Object.defineProperty(response, 'status', { value: 204 })
+      return Promise.resolve(response)
+    },
+  })
+  const result = await client.get<ReadableStream<Uint8Array>, unknown, true>({
+    url: '/empty',
+    parseAs: 'stream',
+    signal: source.signal,
+    throwOnError: true,
+  })
+  expect(result.data).toBe(result.response.body)
+  expect(listeners.size).toBe(0)
+})
