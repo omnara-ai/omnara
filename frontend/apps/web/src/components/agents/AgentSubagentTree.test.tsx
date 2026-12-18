@@ -383,18 +383,87 @@ it('refreshes a paged branch when its non-selected parent spawns a child, retrie
   const retryRequests = api.requests.slice(beforeRetry)
   expect(retryRequests.every((request) => request.url.searchParams.has('cursor'))).toBe(true)
 
-  // Parent spawns a worker and settles to idle while the Show more page is still in flight.
   nodes.splice(1, 0, node('Spawned', root))
   nodes[0] = { ...root, activity: { ...root.activity, state: 'idle' } }
   await act(() => vi.advanceTimersByTimeAsync(6_000))
 
-  // Finishing the deferred page keeps all pages and then triggers the deferred final refresh.
   act(() => {
     releaseDeferredPage?.()
   })
-  await act(() => vi.advanceTimersByTimeAsync(50))
   await vi.waitFor(() => {
     expect(labels()).toContain('Spawned')
+    expect(labels()).toHaveLength(44)
+  })
+})
+
+it('disables Show more during a pending final settle refresh so pagination cannot cancel it', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const root = node('Root', undefined, 'running')
+  const firstChild = node('Child Aa', root)
+  const children = [
+    firstChild,
+    ...Array.from({ length: 41 }, (_, index) =>
+      node(
+        `Child ${String.fromCharCode(65 + Math.floor((index + 1) / 26))}${String.fromCharCode(97 + ((index + 1) % 26))}`,
+        root,
+      ),
+    ),
+  ]
+  const nodes = [root, ...children]
+  let holdPageOneRefresh = false
+  let releasePageOneRefresh: (() => void) | undefined
+  const { api } = await mount(toAgent(firstChild), nodes, {
+    intercept: (request, respond) => {
+      const isBranchPageOne =
+        request.url.searchParams.get('parent_agent_id') === root.id &&
+        !request.url.searchParams.has('cursor')
+      if (holdPageOneRefresh && isBranchPageOne) {
+        holdPageOneRefresh = false
+        return new Promise<Response>((resolve) => {
+          releasePageOneRefresh = () => {
+            resolve(respond())
+          }
+        })
+      }
+      return respond()
+    },
+  })
+
+  await vi.waitFor(() => {
+    expect(labels()).toHaveLength(21)
+  })
+  click('Show more')
+  await vi.waitFor(() => {
+    expect(labels()).toHaveLength(41)
+  })
+
+  holdPageOneRefresh = true
+  nodes.splice(1, 0, node('Late Spawn', root))
+  nodes[0] = { ...root, activity: { ...root.activity, state: 'idle' } }
+  await act(() => vi.advanceTimersByTimeAsync(6_000))
+  await vi.waitFor(() => {
+    expect(releasePageOneRefresh).toBeDefined()
+  })
+
+  const showMoreButton = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+    (candidate) => candidate.textContent === 'Show more',
+  )
+  expect(showMoreButton?.disabled).toBe(true)
+  const requestsDuringRefresh = api.requests.length
+  act(() => {
+    showMoreButton?.click()
+  })
+  expect(api.requests.slice(requestsDuringRefresh)).toHaveLength(0)
+
+  act(() => {
+    releasePageOneRefresh?.()
+  })
+  await vi.waitFor(() => {
+    expect(labels()).toContain('Late Spawn')
+    expect(showMoreButton?.disabled).toBe(false)
+  })
+  click('Show more')
+  await vi.waitFor(() => {
     expect(labels()).toHaveLength(44)
   })
 })

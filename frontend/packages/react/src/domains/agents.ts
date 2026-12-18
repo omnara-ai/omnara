@@ -31,14 +31,10 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useOmnaraClient } from '../omnara-client'
-import {
-  activeAgentPollIntervalMs,
-  activeAgentsRefetchInterval,
-  isAgentActive,
-} from './agent-activity'
+import { activeAgentPollIntervalMs, activeAgentsRefetchInterval } from './agent-activity'
 import {
   type ListFilters,
   type ListSort,
@@ -165,22 +161,31 @@ export function useAgentSubagentBranch(
   options: { enabled: boolean; limit: number; parentActive: boolean },
 ) {
   const client = useOmnaraClient()
+  const queryClient = useQueryClient()
+  const generated = useMemo(
+    () =>
+      getAgentSubagentsInfiniteOptions({
+        path: { orgID, projectID, agentID: parentAgentID },
+        query: { parent_agent_id: parentAgentID, limit: options.limit },
+        client,
+      }),
+    [orgID, projectID, parentAgentID, options.limit, client],
+  )
   const [settle, setSettle] = useState(() => ({
     wasActive: options.parentActive,
     pending: false,
-    baselineUpdatedAt: -1,
+    refreshId: 0,
   }))
-  let { pending, baselineUpdatedAt } = settle
-  if (settle.wasActive !== options.parentActive) {
+  let { pending, refreshId } = settle
+  if (!options.enabled) {
+    if (settle.wasActive !== options.parentActive || pending) {
+      pending = false
+      setSettle({ wasActive: options.parentActive, pending: false, refreshId })
+    }
+  } else if (settle.wasActive !== options.parentActive) {
     pending = settle.wasActive && !options.parentActive
-    baselineUpdatedAt = -1
-    setSettle({ wasActive: options.parentActive, pending, baselineUpdatedAt })
+    setSettle({ wasActive: options.parentActive, pending, refreshId })
   }
-  const generated = getAgentSubagentsInfiniteOptions({
-    path: { orgID, projectID, agentID: parentAgentID },
-    query: { parent_agent_id: parentAgentID, limit: options.limit },
-    client,
-  })
   const query = useInfiniteQuery({
     ...generated,
     initialPageParam: { path: generated.queryKey[0].path },
@@ -189,30 +194,25 @@ export function useAgentSubagentBranch(
       undefined,
     enabled: options.enabled,
     staleTime: 0,
-    refetchInterval: (current) => {
-      if (options.parentActive) return activeAgentPollIntervalMs
-      if (
-        pending &&
-        baselineUpdatedAt >= 0 &&
-        current.state.fetchStatus !== 'fetching' &&
-        Math.max(current.state.dataUpdatedAt, current.state.errorUpdatedAt) <= baselineUpdatedAt
-      ) {
-        return 1
-      }
-      const agents = current.state.data?.pages.flatMap((page) => page.agents) ?? []
-      return agents.some(isAgentActive) ? activeAgentPollIntervalMs : false
-    },
+    refetchInterval: activeAgentsRefetchInterval(
+      (data: { pages: GetAgentSubagentsResponse[] } | undefined) =>
+        data?.pages.flatMap((page) => page.agents) ?? [],
+      () => (options.parentActive ? activeAgentPollIntervalMs : false),
+    ),
   })
-  const latestUpdatedAt = Math.max(query.dataUpdatedAt, query.errorUpdatedAt)
-  if (pending && baselineUpdatedAt < 0 && !query.isFetching) {
-    setSettle({
-      wasActive: options.parentActive,
-      pending: true,
-      baselineUpdatedAt: latestUpdatedAt,
-    })
-  } else if (pending && baselineUpdatedAt >= 0 && latestUpdatedAt > baselineUpdatedAt) {
-    setSettle({ wasActive: options.parentActive, pending: false, baselineUpdatedAt: -1 })
+  if (options.enabled && pending && query.fetchStatus === 'idle') {
+    refreshId += 1
+    setSettle({ wasActive: options.parentActive, pending: false, refreshId })
   }
+  const lastRefreshedId = useRef(0)
+  useEffect(() => {
+    if (refreshId === 0 || lastRefreshedId.current === refreshId) return
+    lastRefreshedId.current = refreshId
+    void queryClient.refetchQueries(
+      { queryKey: generated.queryKey, exact: true },
+      { cancelRefetch: false },
+    )
+  }, [refreshId, queryClient, generated.queryKey])
   return query
 }
 

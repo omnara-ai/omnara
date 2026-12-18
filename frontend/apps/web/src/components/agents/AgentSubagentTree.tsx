@@ -202,16 +202,19 @@ function useSubagentChildren(node: AgentSubagentTreeNode, shared: SubagentTreeSh
     children,
     hasMore: branchChildren ? branch.hasNextPage : Boolean(treeNextCursor),
     loading: usesBranchQuery && branch.isPending,
-    loadingMore: usesBranchQuery && (branch.isPending || branch.isFetchingNextPage),
+    loadingMore: usesBranchQuery && (branch.isPending || branch.isFetching),
     error: usesBranchQuery && branch.isError,
     retrying: usesBranchQuery && (branch.isFetching || branch.isFetchingNextPage),
     retry: () => {
-      if (branch.isFetchNextPageError) void branch.fetchNextPage()
+      if (branch.isFetchNextPageError) void branch.fetchNextPage({ cancelRefetch: false })
       else void branch.refetch()
     },
     showMore: () => {
-      if (usesBranchQuery) void branch.fetchNextPage()
-      else setPagedInBranch(true)
+      if (!usesBranchQuery) {
+        setPagedInBranch(true)
+        return
+      }
+      if (!branch.isFetching) void branch.fetchNextPage({ cancelRefetch: false })
     },
   }
 }
