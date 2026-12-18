@@ -2,6 +2,7 @@ package anthropicmessages
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,7 +22,8 @@ import (
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
+func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (json.RawMessage, error) {
+	_ = ctx
 	c := p.client
 	providerModelSlug := c.RequestedProviderModelSlug()
 	if providerModelSlug == "" {
@@ -54,7 +56,7 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 	if input.Policy.SupportsReasoning != nil {
 		supportsReasoning = *input.Policy.SupportsReasoning
 	}
-	options, err := apivariantbody.Parse(c.APIVariantOptions)
+	options, err := decodeAPIVariantOptions(c.APIVariantOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +65,8 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 		return nil, err
 	}
 	messages, err := buildMessages(
-		input,
+		input.Context,
+		input.Policy,
 		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
 		control,
 		&steering,
@@ -72,12 +75,11 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 		return nil, err
 	}
 	payload := messagesRequest{
-		Stream:    true,
 		Model:     providerModelSlug,
 		MaxTokens: maxTokens,
 		System:    systemContent(input.Context, control),
-		Messages:  messages.wire,
-		Tools:     buildTools(input.Context.ToolSpecs, control, messages.referencedTools),
+		Messages:  messages,
+		Tools:     buildTools(input.Context.ToolSpecs, control),
 	}
 	if len(payload.Tools) > 0 {
 		payload.ToolChoice = map[string]string{"type": "auto"}
@@ -135,9 +137,7 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 			payload.Thinking = thinking
 		}
 	}
-	options.Exclude(ownedFields...)
-	payload.Options = options
-	return payload, nil
+	return apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
 }
 
 func (c Client) effortSteering(
@@ -194,6 +194,18 @@ func (c Client) topLevelEffort(policy model.RequestPolicy, rawOutputConfig json.
 	return model.ClaudeDefaultReasoningEffort(c.ProviderModelSlug), nil
 }
 
+func decodeAPIVariantOptions(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	raw = bytes.TrimSpace(raw)
+	options := map[string]json.RawMessage{}
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return options, nil
+	}
+	if err := json.Unmarshal(raw, &options); err != nil {
+		return nil, fmt.Errorf("api_variant_options must be a JSON object: %w", err)
+	}
+	return options, nil
+}
+
 func outputConfigWithEffort(raw json.RawMessage, effort string) (map[string]json.RawMessage, error) {
 	config := map[string]json.RawMessage{}
 	if len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -223,13 +235,12 @@ func thinkingDisabled(raw json.RawMessage) (bool, error) {
 }
 
 type messagesRequest struct {
-	Options      apivariantbody.Options     `json:",embed"`
 	Model        string                     `json:"model"`
 	Stream       bool                       `json:"stream"`
 	MaxTokens    int                        `json:"max_tokens"`
 	System       any                        `json:"system,omitempty"`
 	Messages     []message                  `json:"messages"`
-	Tools        []any                      `json:"tools,omitempty"`
+	Tools        []toolDefinition           `json:"tools,omitempty"`
 	ToolChoice   map[string]string          `json:"tool_choice,omitempty"`
 	Metadata     map[string]string          `json:"metadata,omitempty"`
 	User         string                     `json:"user,omitempty"`
@@ -285,19 +296,17 @@ type textBlock struct {
 }
 
 type toolUseBlock struct {
-	CacheControl *CacheControl   `json:"cache_control,omitempty"`
-	Type         string          `json:"type"`
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Input        json.RawMessage `json:"input"`
+	Type  string          `json:"type"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
 }
 
 type toolResultBlock struct {
-	CacheControl *CacheControl `json:"cache_control,omitempty"`
-	Type         string        `json:"type"`
-	ToolUseID    string        `json:"tool_use_id"`
-	Content      any           `json:"content"`
-	IsError      bool          `json:"is_error,omitempty"`
+	Type      string `json:"type"`
+	ToolUseID string `json:"tool_use_id"`
+	Content   any    `json:"content"`
+	IsError   bool   `json:"is_error,omitempty"`
 }
 
 type toolDefinition struct {
@@ -313,14 +322,11 @@ type toolReferenceBlock struct {
 	ToolName string `json:"tool_name"`
 }
 
-func toolReferenceBlocks(
-	names []string,
-	referenced map[string]bool,
-) []any {
-	blocks := make([]any, 0, len(names))
-	for _, name := range names {
-		referenced[name] = true
-		blocks = append(blocks, toolReferenceBlock{Type: "tool_reference", ToolName: name})
+func toolReferenceBlocks(specs []modelcontext.ToolSpec, search modelcontext.ToolSearchResult) []any {
+	definitions := modelcontext.DeferredToolSearchDefinitions(specs, search)
+	blocks := make([]any, 0, len(definitions))
+	for _, definition := range definitions {
+		blocks = append(blocks, toolReferenceBlock{Type: "tool_reference", ToolName: definition.Name})
 	}
 	return blocks
 }
@@ -342,23 +348,18 @@ func systemContent(bundle modelcontext.Bundle, control *CacheControl) any {
 	return []textBlock{{Type: "text", Text: prompt, CacheControl: control}}
 }
 
-type requestMessages struct {
-	wire            []message
-	referencedTools map[string]bool
-}
-
 func buildMessages(
-	input model.PrepareInput,
+	bundle modelcontext.Bundle,
+	policy model.RequestPolicy,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 	control *CacheControl,
 	steering *model.EffortSteering,
-) (requestMessages, error) {
-	referencedTools := map[string]bool{}
-	bundle, policy := input.Context, input.Policy
-	history, err := input.History()
+) ([]message, error) {
+	history, err := modelcontext.CanonicalHistory(bundle)
 	if err != nil {
-		return requestMessages{}, fmt.Errorf("build anthropic-messages history: %w", err)
+		return nil, fmt.Errorf("build anthropic-messages history: %w", err)
 	}
+	bundle.ResolvedMedia = renderableMedia(bundle.ResolvedMedia)
 	messageCapacity := len(bundle.Messages) + len(bundle.ToolResults)*2
 	if bundle.ContextCheckpoint != nil {
 		messageCapacity++
@@ -385,7 +386,7 @@ func buildMessages(
 				usedIDs,
 			)
 			if buildErr != nil {
-				return requestMessages{}, buildErr
+				return nil, buildErr
 			}
 			if len(assistantBlocks) > 0 {
 				historyAdded = true
@@ -398,11 +399,11 @@ func buildMessages(
 			if len(entry.ToolResults) > 0 {
 				resultContent := make([]any, 0, len(entry.ToolResults))
 				for _, result := range entry.ToolResults {
-					var content []any
-					if search := result.ToolSearch; search != nil && len(search.ToolNames) > 0 {
-						content = toolReferenceBlocks(search.ToolNames, referencedTools)
-					} else {
-						content = renderAnthropicContent(result.Blocks)
+					content := toolResultContent(result, bundle.ResolvedMedia)
+					if search, ok := modelcontext.ToolSearchResultFromToolResult(result); ok {
+						if references := toolReferenceBlocks(bundle.ToolSpecs, search); len(references) > 0 {
+							content = references
+						}
 					}
 					resultContent = append(resultContent, toolResultBlock{
 						Type:      "tool_result",
@@ -423,7 +424,7 @@ func buildMessages(
 			}
 			continue
 		}
-		blocks := renderAnthropicContent(entry.UserContent)
+		blocks := messageBlocksFromParts(entry.Message.Content, bundle.ResolvedMedia)
 		if len(blocks) > 0 {
 			messages = appendMessageBlocks(messages, anthropicRoleUser, blocks)
 			historyAdded = true
@@ -432,13 +433,6 @@ func buildMessages(
 			messages = append(messages, effortMessage(effort))
 		}
 	}
-	return requestMessages{
-		wire:            finishMessages(messages, control, historyAdded),
-		referencedTools: referencedTools,
-	}, nil
-}
-
-func finishMessages(messages []message, control *CacheControl, historyAdded bool) []message {
 	if historyAdded {
 		messages = markLastMessageCacheBreakpoint(messages, control)
 	}
@@ -453,7 +447,7 @@ func finishMessages(messages []message, control *CacheControl, historyAdded bool
 			message{Role: anthropicRoleUser, Content: []any{textBlock{Type: "text", Text: "Continue."}}},
 		)
 	}
-	return messages
+	return messages, nil
 }
 
 func effortMessage(effort string) message {
@@ -470,10 +464,11 @@ func markLastMessageCacheBreakpoint(messages []message, control *CacheControl) [
 			continue
 		}
 		for blockIndex := len(blocks) - 1; blockIndex >= 0; blockIndex-- {
-			block, ok := withCacheControl(blocks[blockIndex], control)
+			block, ok := cacheableBlock(blocks[blockIndex])
 			if !ok {
 				continue
 			}
+			block["cache_control"] = control
 			blocks[blockIndex] = block
 			messages[index].Content = blocks
 			return messages
@@ -482,48 +477,25 @@ func markLastMessageCacheBreakpoint(messages []message, control *CacheControl) [
 	return messages
 }
 
-func withCacheControl(value any, control *CacheControl) (any, bool) {
-	switch block := value.(type) {
-	case textBlock:
-		block.CacheControl = control
-		return block, strings.TrimSpace(block.Text) != ""
-	case toolResultBlock:
-		block.CacheControl = control
-		return block, true
-	case toolUseBlock:
-		block.CacheControl = control
-		return block, true
-	case mediaBlock:
-		block.CacheControl = control
-		return block, true
-	case modelcontext.AccountedValue:
-		marked, ok := withCacheControl(block.Value, control)
-		block.Value = marked
-		return block, ok
-	case json.RawMessage:
-		// Preserve provider-only fields on replayed text and tool calls.
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(block, &fields) != nil {
-			return nil, false
-		}
-		switch jsonFieldText(fields["type"]) {
-		case "text":
-			if strings.TrimSpace(jsonFieldText(fields["text"])) == "" {
-				return nil, false
-			}
-		case "tool_use":
-		default:
-			return nil, false
-		}
-		encoded, err := json.Marshal(control)
-		if err != nil {
-			return nil, false
-		}
-		fields["cache_control"] = encoded
-		return fields, true
-	default:
+func cacheableBlock(value any) (map[string]any, bool) {
+	raw, err := json.Marshal(value)
+	if err != nil {
 		return nil, false
 	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var block map[string]any
+	if decoder.Decode(&block) != nil || block == nil {
+		return nil, false
+	}
+	switch block["type"] {
+	case "text":
+		text, _ := block["text"].(string)
+		return block, strings.TrimSpace(text) != ""
+	case "tool_use", "tool_result", "image", "document":
+		return block, true
+	}
+	return nil, false
 }
 
 func appendMessageBlocks(messages []message, role anthropicRole, blocks []any) []message {
@@ -533,23 +505,55 @@ func appendMessageBlocks(messages []message, role anthropicRole, blocks []any) [
 			return messages
 		}
 	}
-	return append(messages, message{Role: role, Content: append([]any(nil), blocks...)})
+	return append(messages, message{Role: role, Content: blocks})
 }
 
-func renderAnthropicContent(parts []modelcontext.ContentBlock) []any {
+func messageBlocksFromParts(raw json.RawMessage, media map[string]modelcontext.ResolvedMedia) []any {
+	return renderAnthropicContent(raw, media)
+}
+
+func toolResultContent(result modelcontext.ToolResultRef, media map[string]modelcontext.ResolvedMedia) []any {
+	return renderAnthropicContent(result.ContentParts, media)
+}
+
+func renderAnthropicContent(
+	raw json.RawMessage,
+	media map[string]modelcontext.ResolvedMedia,
+) []any {
+	var parts []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return nil
+	}
 	blocks := make([]any, 0, len(parts))
 	for _, part := range parts {
-		if part.Media != nil {
-			if block, ok := anthropicMediaBlock(*part.Media); ok {
-				if ref := modelcontext.ArtifactPublicID(part.ArtifactID); ref != "" {
-					blocks = append(blocks, textBlock{Type: "text", Text: "artifact_id: " + ref})
+		partType := jsonFieldText(part["type"])
+		if partType == "media_ref" {
+			artifactID := jsonFieldText(part["artifact_id"])
+			if resolved, ok := media[artifactID]; ok {
+				if block, ok := anthropicMediaBlock(resolved); ok {
+					if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
+						blocks = append(blocks, textBlock{Type: "text", Text: "artifact_id: " + ref})
+					}
+					blocks = append(blocks, block)
 				}
-				blocks = append(blocks, block)
 				continue
 			}
+			if text := modelcontext.MediaRefText(part); text != "" {
+				blocks = append(blocks, textBlock{Type: "text", Text: text})
+			}
+			continue
 		}
-		if text := part.VisibleText(); text != "" {
+		if partType == "reasoning" {
+			continue
+		}
+		if text := jsonFieldText(part["text"]); strings.TrimSpace(text) != "" {
 			blocks = append(blocks, textBlock{Type: "text", Text: text})
+			continue
+		}
+		if partType == "structured_data" {
+			if value := part["value"]; len(value) != 0 {
+				blocks = append(blocks, textBlock{Type: "text", Text: modelcontext.StructuredDataText(value)})
+			}
 		}
 	}
 	return blocks
@@ -558,29 +562,19 @@ func renderAnthropicContent(parts []modelcontext.ContentBlock) []any {
 func assistantTurnForEntry(
 	source modelcontext.Message,
 	content []modelcontext.AssistantContentEntry,
-	group []modelcontext.HistoryToolResult,
+	group []modelcontext.ToolResultRef,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 	policy model.RequestPolicy,
 	usedIDs map[string]bool,
 ) ([]any, map[string]string, error) {
 	if policy.AllowsProviderReplay(source.Sequence) {
-		if blocks, replay, ok := completeAnthropicReplay(
+		if blocks, toolUseIDs, ok := completeAnthropicReplay(
 			source,
 			content,
 			replayIdentity,
 			usedIDs,
 		); ok {
-			// Claude can accept another model's signed blocks even when its
-			// tokenizer or thinking retention differs from the source.
-			if replay.hasThinking && source.ProviderReplaySource.Matches(replayIdentity) {
-				if tokens := modelcontext.ReplayOutput(source.Usage); tokens > 0 {
-					for i, block := range blocks {
-						blocks[i] = modelcontext.AccountedValue{Value: block, Tokens: tokens}
-						tokens = 0
-					}
-				}
-			}
-			return blocks, replay.toolUseIDs, nil
+			return blocks, toolUseIDs, nil
 		}
 	}
 	blocks := make([]any, 0, len(content))
@@ -592,9 +586,11 @@ func assistantTurnForEntry(
 			blocks = append(blocks, rebuiltToolUse(entry.ToolCall, id))
 			toolUseIDs[entry.ToolCall.ProviderCallID] = id
 		case modelcontext.AssistantBlockEntry:
-			if text := entry.VisibleText(); text != "" {
-				blocks = append(blocks, textBlock{Type: "text", Text: text})
+			raw, err := json.Marshal([]json.RawMessage{entry.Content})
+			if err != nil {
+				return nil, nil, err
 			}
+			blocks = append(blocks, messageBlocksFromParts(raw, nil)...)
 		default:
 			return nil, nil, fmt.Errorf("unsupported assistant content entry %T", entry)
 		}
@@ -607,30 +603,30 @@ func completeAnthropicReplay(
 	content []modelcontext.AssistantContentEntry,
 	target modelenvelope.ProviderReplayIdentity,
 	usedIDs map[string]bool,
-) ([]any, anthropicReplayDetails, bool) {
+) ([]any, map[string]string, bool) {
 	if !anthropicReplayCompatible(source.ProviderReplaySource, target) {
-		return nil, anthropicReplayDetails{}, false
+		return nil, nil, false
 	}
 	var rawBlocks []json.RawMessage
 	if err := json.Unmarshal(source.ProviderReplay, &rawBlocks); err != nil || len(rawBlocks) == 0 {
-		return nil, anthropicReplayDetails{}, false
+		return nil, nil, false
 	}
-	replayed, ok := anthropicReplaySemantics(rawBlocks, usedIDs)
+	replayed, replayToolIDs, ok := anthropicReplaySemantics(rawBlocks, usedIDs)
 	if !ok {
-		return nil, anthropicReplayDetails{}, false
+		return nil, nil, false
 	}
 	canonical, ok := canonicalAnthropicSemantics(content)
-	if !ok || !sameAnthropicSemantics(replayed.semantics, canonical) {
-		return nil, anthropicReplayDetails{}, false
+	if !ok || !sameAnthropicSemantics(replayed, canonical) {
+		return nil, nil, false
 	}
 	blocks := make([]any, 0, len(rawBlocks))
 	for _, raw := range rawBlocks {
 		blocks = append(blocks, raw)
 	}
-	for id := range replayed.toolUseIDs {
+	for id := range replayToolIDs {
 		usedIDs[id] = true
 	}
-	return blocks, replayed, true
+	return blocks, replayToolIDs, true
 }
 
 func anthropicReplayCompatible(source, target modelenvelope.ProviderReplayIdentity) bool {
@@ -654,23 +650,16 @@ type anthropicReplaySemantic struct {
 	input  json.RawMessage
 }
 
-type anthropicReplayDetails struct {
-	semantics   []anthropicReplaySemantic
-	toolUseIDs  map[string]string
-	hasThinking bool
-}
-
 func anthropicReplaySemantics(
 	rawBlocks []json.RawMessage,
 	usedIDs map[string]bool,
-) (anthropicReplayDetails, bool) {
+) ([]anthropicReplaySemantic, map[string]string, bool) {
 	semantics := make([]anthropicReplaySemantic, 0, len(rawBlocks))
 	toolUseIDs := make(map[string]string)
-	hasThinking := false
 	for _, raw := range rawBlocks {
 		var block contentBlock
 		if json.Unmarshal(raw, &block) != nil {
-			return anthropicReplayDetails{}, false
+			return nil, nil, false
 		}
 		switch block.Type {
 		case "text":
@@ -682,9 +671,8 @@ func anthropicReplaySemantics(
 			}
 		case "thinking":
 			if block.Signature == "" {
-				return anthropicReplayDetails{}, false
+				return nil, nil, false
 			}
-			hasThinking = true
 			if block.Thinking != "" {
 				semantics = append(semantics, anthropicReplaySemantic{
 					kind: "reasoning",
@@ -693,16 +681,15 @@ func anthropicReplaySemantics(
 			}
 		case "redacted_thinking":
 			if block.Data == "" {
-				return anthropicReplayDetails{}, false
+				return nil, nil, false
 			}
-			hasThinking = true
 		case "tool_use":
 			if block.ID == "" || block.Name == "" || usedIDs[block.ID] ||
 				modelenvelope.ValidateToolInput(block.Input) != nil {
-				return anthropicReplayDetails{}, false
+				return nil, nil, false
 			}
 			if _, duplicate := toolUseIDs[block.ID]; duplicate {
-				return anthropicReplayDetails{}, false
+				return nil, nil, false
 			}
 			toolUseIDs[block.ID] = block.ID
 			semantics = append(semantics, anthropicReplaySemantic{
@@ -712,10 +699,10 @@ func anthropicReplaySemantics(
 				input:  block.Input,
 			})
 		default:
-			return anthropicReplayDetails{}, false
+			return nil, nil, false
 		}
 	}
-	return anthropicReplayDetails{semantics: semantics, toolUseIDs: toolUseIDs, hasThinking: hasThinking}, true
+	return semantics, toolUseIDs, true
 }
 
 func canonicalAnthropicSemantics(
@@ -736,18 +723,22 @@ func canonicalAnthropicSemantics(
 				input:  input,
 			})
 		case modelcontext.AssistantBlockEntry:
-			switch entry.Type {
-			case modelcontext.BlockText:
+			var part map[string]json.RawMessage
+			if json.Unmarshal(entry.Content, &part) != nil {
+				return nil, false
+			}
+			switch jsonFieldText(part["type"]) {
+			case "text":
 				semantics = append(semantics, anthropicReplaySemantic{
 					kind: "text",
-					text: entry.Text,
+					text: jsonFieldText(part["text"]),
 				})
-			case modelcontext.BlockReasoning:
+			case "reasoning":
 				semantics = append(semantics, anthropicReplaySemantic{
 					kind: "reasoning",
-					text: entry.Text,
+					text: jsonFieldText(part["text"]),
 				})
-			case modelcontext.BlockMediaRef:
+			case "media_ref":
 				semantics = append(semantics, anthropicReplaySemantic{kind: "media"})
 			default:
 				return nil, false
@@ -838,10 +829,10 @@ func sanitizeID(value string) string {
 	return b.String()
 }
 
-func buildTools(specs []modelcontext.ToolSpec, control *CacheControl, referenced map[string]bool) []any {
+func buildTools(specs []modelcontext.ToolSpec, control *CacheControl) []toolDefinition {
 	loaded := modelcontext.LoadedToolSpecs(specs)
 	deferred := modelcontext.DeferredToolSpecs(specs)
-	tools := make([]any, 0, len(specs))
+	tools := make([]toolDefinition, 0, len(specs))
 	for index, spec := range loaded {
 		def := toolDefinition{Name: spec.Name, Description: spec.Description, InputSchema: toolInputSchema(spec)}
 		if index == len(loaded)-1 && control != nil {
@@ -850,17 +841,12 @@ func buildTools(specs []modelcontext.ToolSpec, control *CacheControl, referenced
 		tools = append(tools, def)
 	}
 	for _, spec := range deferred {
-		def := toolDefinition{
+		tools = append(tools, toolDefinition{
 			Name:         spec.Name,
 			Description:  spec.Description,
 			InputSchema:  toolInputSchema(spec),
 			DeferLoading: true,
-		}
-		if referenced[spec.Name] {
-			tools = append(tools, def)
-		} else {
-			tools = append(tools, modelcontext.AccountedValue{Value: def})
-		}
+		})
 	}
 	return tools
 }

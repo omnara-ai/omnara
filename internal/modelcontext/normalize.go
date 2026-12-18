@@ -1,6 +1,7 @@
 package modelcontext
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -38,7 +39,10 @@ func (ProjectionNormalizer) Normalize(bundle Bundle) error {
 			return fmt.Errorf("duplicate message in context: %s", message.ID)
 		}
 		seenMessages[message.ID] = true
-		if _, err := messageBlocks(message.Role, message.Content); err != nil {
+		if !jsonIsArray(message.Content) {
+			return fmt.Errorf("message %s content must be a json array", message.ID)
+		}
+		if err := validateMessageContentBlocks(message.Role, message.Content); err != nil {
 			return fmt.Errorf("message %s content: %w", message.ID, err)
 		}
 		if message.Sequence <= 0 {
@@ -93,7 +97,10 @@ func (ProjectionNormalizer) Normalize(bundle Bundle) error {
 		if !result.Outcome.IsTerminal() {
 			return fmt.Errorf("tool result %s terminal outcome is required", result.DurableID)
 		}
-		if _, err := toolResultBlocks(result.ContentParts); err != nil {
+		if !jsonIsArray(result.ContentParts) {
+			return fmt.Errorf("tool result %s content must be a json array", result.ToolCallID)
+		}
+		if err := validateToolResultContentBlocks(result.ContentParts); err != nil {
 			return fmt.Errorf("tool result %s content: %w", result.ToolCallID, err)
 		}
 		if seenToolResults[result.ToolCallID] {
@@ -109,4 +116,16 @@ func normalizerOrDefault(n Normalizer) Normalizer {
 		return n
 	}
 	return ProjectionNormalizer{}
+}
+
+func jsonIsArray(raw json.RawMessage) bool {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return false
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false
+	}
+	_, ok := value.([]any)
+	return ok
 }

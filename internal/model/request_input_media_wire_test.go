@@ -39,7 +39,7 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 		ContextWindowTokens: 200_000, DefaultMaxOutputTokens: 1_024,
 		InputModalities: []string{modelcontext.InputModalityText, modelcontext.InputModalityImage},
 	}
-	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
+	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(tc.name, func(t *testing.T) {
 			openingID := uuid.New()
 			input := model.PrepareForSendInput{
@@ -61,7 +61,7 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 			first, err := model.PrepareForSend(t.Context(), tc.client, input)
 			require.NoError(t, err)
 			originalRequest := bytes.Clone(input.Context.Messages[0].Content)
-			input.Context.InputEventSequence = 4
+			input.Context.InputEventSequence = 3
 			input.Context.Messages = append(input.Context.Messages, modelcontext.Message{
 				InputFingerprint: first.InputFingerprint,
 				ID:               "read-image-output", ModelCallContextID: contextID,
@@ -75,9 +75,6 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 					OutputTokens: modelenvelope.Reported(30),
 				},
 				StopReason: modelenvelope.StopReasonToolUse,
-			}, modelcontext.Message{
-				Role: modelprotocol.RoleAssistant, Sequence: 4, StopReason: modelenvelope.StopReasonError,
-				Content: json.RawMessage(`[{"type":"error","text":"request failed"}]`),
 			})
 			input.Context.ToolResults = []modelcontext.ToolResultRef{{
 				ToolCallID: callID, ModelCallContextID: contextID, ProviderCallID: callID, Name: "storage_read",

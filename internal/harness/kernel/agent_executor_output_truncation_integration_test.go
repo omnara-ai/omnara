@@ -116,7 +116,7 @@ Finish any remaining work and provide a concise completion message.`
 				"summary request must retain the complete large output")
 			require.Positive(t, largeSummary.Policy.MaxOutputTokens)
 			require.Less(t, largeSummary.Policy.MaxOutputTokens, 16_000)
-			summaryInput := modelcontext.EstimateSerializedTextTokens(largeSummary.ProviderRequest)
+			summaryInput := modelcontext.EstimatePreparedRequest(largeSummary.ProviderRequest, nil)
 			require.Greater(t, summaryInput, 24_000)
 			margin := modelcontext.DefaultSafetyMarginTokens(32_000)
 			require.LessOrEqual(t, summaryInput+largeSummary.Policy.MaxOutputTokens+margin, 32_000)

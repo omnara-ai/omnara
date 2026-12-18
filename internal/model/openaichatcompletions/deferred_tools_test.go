@@ -81,7 +81,7 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 				Outcome:            executionstore.ToolResultOutcomeSucceeded,
 				ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
 					`{"type":"text","text":"Loaded 1 tool(s)"},` +
-					`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":99,` +
+					`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":1,` +
 					`"tools":[{"name":"get_weather","description":"stale","input_schema":{"type":"object"}}]}}]`),
 			},
 			{
@@ -115,7 +115,7 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 	require.Equal(t, "call_search", payload.Messages[2].ToolCallID)
 	require.JSONEq(
 		t,
-		`{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":99,`+
+		`{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":1,`+
 			`"tools":[{"name":"get_weather","description":"Get the weather.","input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]}`,
 		payload.Messages[2].Content,
 	)

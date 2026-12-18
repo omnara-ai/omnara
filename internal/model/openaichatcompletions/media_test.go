@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -106,12 +105,12 @@ func TestChatMediaPartRendersUTF8SpreadsheetsAsText(t *testing.T) {
 		{mediaType: "text/tab-separated-values", filename: "data.tsv", data: "a\tb"},
 		{mediaType: "text/x-iif", filename: "data.iif", data: "!TRNS\tTRNSID"},
 	} {
-		part, ok := chatMediaPart(modelcontext.RenderedMedia{Media: modelcontext.ResolvedMedia{
+		part, ok := chatMediaPart(modelcontext.ResolvedMedia{
 			Kind:      modelcontext.AttachmentKindDocument,
 			MediaType: test.mediaType,
 			Filename:  test.filename,
 			Data:      []byte(test.data),
-		}})
+		})
 		text, textOK := part["text"].(string)
 		if !ok || part["type"] != "text" || !textOK || !strings.Contains(text, test.data) {
 			t.Fatalf("spreadsheet part = %+v, ok = %t", part, ok)
@@ -208,12 +207,15 @@ func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T)
 }
 
 func TestToolResultOutputOmitsResolvedImageFromText(t *testing.T) {
-	got := toolResultOutput([]modelcontext.ContentBlock{
-		{Type: modelcontext.BlockText, Text: "before image"},
-		{Type: modelcontext.BlockMediaRef, ArtifactID: mediaTestImageID,
-			Media: &modelcontext.RenderedMedia{Media: mediaTestResolved()[mediaTestImageID]}},
-		{Type: modelcontext.BlockText, Text: "after image"},
-	})
+	content := json.RawMessage(`[
+		{"type":"text","text":"before image"},
+		{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"},
+		{"type":"text","text":"after image"}
+	]`)
+	got := toolResultOutput(modelcontext.ToolResultRef{
+		Name:         "inspect_image",
+		ContentParts: content,
+	}, mediaTestResolved())
 	require.Contains(t, got, "before image", "resolved image tool result lost content")
 	require.Contains(t, got, "after image", "resolved image tool result lost content")
 	require.NotContains(t, got, mediaTestPublicID(mediaTestImageID), "resolved image leaked into text-only tool result")
@@ -327,29 +329,4 @@ func resolvedPNGMedia(t *testing.T, artifactID string, width, height int) modelc
 		SizeBytes:  int64(body.Len()),
 		Data:       body.Bytes(),
 	}
-}
-
-func TestPrepareSelectsEachOccurrenceOfRepeatedMedia(t *testing.T) {
-	client := Client{
-		EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test",
-		ModelCapabilities: model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}},
-	}
-	// For this route a historical PDF is only a reference. An opening
-	// PDF still has to be projected so modality validation can reject it.
-	id := uuid.New()
-	ref := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestDocumentID + `"}]`)
-	bundle := modelcontext.Bundle{
-		OpeningInputIDs: []uuid.UUID{id},
-		Messages: []modelcontext.Message{
-			{Sequence: 1, Role: modelprotocol.RoleUser, Content: ref},
-			{Sequence: 2, Role: modelprotocol.RoleUser, Content: ref, AgentInputID: id.String()},
-		},
-		ResolvedMedia: mediaTestResolved(),
-	}
-	projected, err := client.Project(t.Context(), model.PrepareInput{Context: bundle})
-	require.NoError(t, err)
-	require.Len(t, projected.RenderedMedia, 1)
-	require.Equal(t, 1, strings.Count(string(projected.Body), "data:application/pdf;base64,"))
-	require.Equal(t, 2, strings.Count(string(projected.Body), mediaTestPublicID(mediaTestDocumentID)))
-	require.InDelta(t, modelcontext.DefaultBinaryDocumentTokenEstimate, projected.InputTokenEstimate, 200)
 }
