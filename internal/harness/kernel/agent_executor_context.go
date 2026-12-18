@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
@@ -110,10 +109,7 @@ func (e AgentExecutor) executeModelStep(
 		// as compaction planning and the compaction run would.
 		e.step.snapshot = &snapshot
 	}
-	contract, err := agentconfig.RuntimeContractFromCompiled(
-		snapshot.AgentConfig.CompiledDefinition,
-		snapshot.AgentConfig.EffectiveDefinitionHash,
-	)
+	verified, err := modelcontext.VerifySnapshot(snapshot)
 	if err != nil {
 		return e.recordNormalPreSendFailure(
 			ctx, input, claim, model.ResolvedClient{}, err,
@@ -124,6 +120,7 @@ func (e AgentExecutor) executeModelStep(
 			},
 		)
 	}
+	contract := verified.Contract()
 	var mcpTrigger mcp.ConnectionTrigger
 	switch input.Kind {
 	case executionstore.ModelWorkStart:
@@ -185,7 +182,7 @@ func (e AgentExecutor) executeModelStep(
 		TurnID:                     input.TurnID,
 		OpeningInputIDs:            input.InputIDs,
 		Now:                        input.Now,
-		AgentConfigSnapshot:        &snapshot,
+		AgentConfigSnapshot:        verified,
 		MediaProjector:             model.MediaProjectorForClient(client),
 		TextAttachmentBudgetTokens: model.TextAttachmentBudgetTokens(client),
 	})

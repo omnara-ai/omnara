@@ -47,25 +47,29 @@ func shapePreparedModel(
 	projectID, agentID uuid.UUID,
 	prepared agentexecution.PreparedModel,
 ) (PreparedNormalModelCall, error) {
-	q := dbsqlc.New(unit.DB())
-	record, err := loadModelCallContextByID(ctx, q, projectID, agentID, prepared.Context.ID)
+	claim, err := executionClaim(ctx, unit, projectID, agentID, prepared)
 	if err != nil {
 		return PreparedNormalModelCall{}, err
 	}
-	config, err := q.GetAgentConfig(
-		ctx,
-		dbsqlc.GetAgentConfigParams{ProjectID: projectID, ID: record.AgentConfigID},
-	)
-	if err != nil {
-		return PreparedNormalModelCall{}, err
+	config := prepared.Config
+	if config == nil {
+		row, err := dbsqlc.New(unit.DB()).GetAgentConfig(ctx, dbsqlc.GetAgentConfigParams{
+			ProjectID: projectID, ID: claim.Context.AgentConfigID,
+		})
+		if err != nil {
+			return PreparedNormalModelCall{}, err
+		}
+		config = &row
 	}
-	return PreparedNormalModelCall{
-		Claim: ModelCallClaim{Context: record, Created: prepared.Created, Claimed: prepared.Claimed},
-		Snapshot: AgentConfigSnapshotRecord{
-			AgentConfig:        agentConfigRecordFromSQLC(config),
-			InputEventSequence: record.InputEventSequence,
-		},
-	}, nil
+	snapshot := AgentConfigSnapshotRecord{
+		AgentConfig:        agentConfigRecordFromSQLC(*config),
+		InputEventSequence: claim.Context.InputEventSequence,
+	}
+	if prepared.NoCheckpointsOrToolResults {
+		snapshot.historyAgentID = agentID
+		snapshot.noCheckpointsOrToolResultsThrough = claim.Context.InputEventSequence
+	}
+	return PreparedNormalModelCall{Claim: claim, Snapshot: snapshot}, nil
 }
 
 func shapeAdmission(

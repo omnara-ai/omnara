@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -73,6 +74,7 @@ type modelStepStore struct {
 	agentID   uuid.UUID
 	watermark int64
 
+	mu              sync.Mutex
 	checkpoint      *cachedCheckpoint
 	events          []executionstore.ContextEventRecord
 	eventsAfter     int64
@@ -139,14 +141,20 @@ func (s *modelStepStore) GetLatestApplicableContextCheckpoint(
 	if !s.scoped(projectID, agentID) || maxEventSequence != s.watermark {
 		return s.Store.GetLatestApplicableContextCheckpoint(ctx, projectID, agentID, maxEventSequence)
 	}
-	if s.checkpoint == nil {
+	s.mu.Lock()
+	cached := s.checkpoint
+	s.mu.Unlock()
+	if cached == nil {
 		record, found, err := s.Store.GetLatestApplicableContextCheckpoint(ctx, projectID, agentID, maxEventSequence)
 		if err != nil {
 			return executionstore.ContextCheckpointRecord{}, false, err
 		}
-		s.checkpoint = &cachedCheckpoint{record: record, found: found}
+		cached = &cachedCheckpoint{record: record, found: found}
+		s.mu.Lock()
+		s.checkpoint = cached
+		s.mu.Unlock()
 	}
-	return s.checkpoint.record, s.checkpoint.found, nil
+	return cached.record, cached.found, nil
 }
 
 // ListContextEvents loads every context event in (after, watermark] on the
@@ -160,26 +168,35 @@ func (s *modelStepStore) ListContextEvents(
 	watermark int64,
 	limit int32,
 ) ([]executionstore.ContextEventRecord, error) {
-	if !s.scoped(projectID, agentID) || watermark != s.watermark || afterSequence > watermark ||
-		(s.eventsLoaded && afterSequence < s.eventsAfter) {
+	if !s.scoped(projectID, agentID) || watermark != s.watermark || afterSequence > watermark {
 		return s.Store.ListContextEvents(ctx, projectID, agentID, afterSequence, watermark, limit)
 	}
-	if !s.eventsLoaded {
-		if err := s.loadContextEvents(ctx, afterSequence); err != nil {
+	s.mu.Lock()
+	loaded, loadedAfter, events := s.eventsLoaded, s.eventsAfter, s.events
+	s.mu.Unlock()
+	if loaded && afterSequence < loadedAfter {
+		return s.Store.ListContextEvents(ctx, projectID, agentID, afterSequence, watermark, limit)
+	}
+	if !loaded {
+		var err error
+		events, err = s.loadContextEvents(ctx, afterSequence)
+		if err != nil {
 			return nil, err
 		}
 	}
 	if limit <= 0 || limit > contextEventPageLimit {
 		limit = 100
 	}
-	start := sort.Search(len(s.events), func(index int) bool { return s.events[index].Sequence > afterSequence })
-	end := min(start+int(limit), len(s.events))
+	start := sort.Search(len(events), func(index int) bool { return events[index].Sequence > afterSequence })
+	end := min(start+int(limit), len(events))
 	page := make([]executionstore.ContextEventRecord, end-start)
-	copy(page, s.events[start:end])
+	copy(page, events[start:end])
 	return page, nil
 }
 
-func (s *modelStepStore) loadContextEvents(ctx context.Context, afterSequence int64) error {
+func (s *modelStepStore) loadContextEvents(
+	ctx context.Context, afterSequence int64,
+) ([]executionstore.ContextEventRecord, error) {
 	var events []executionstore.ContextEventRecord
 	cursor := afterSequence
 	for {
@@ -187,7 +204,7 @@ func (s *modelStepStore) loadContextEvents(ctx context.Context, afterSequence in
 			ctx, s.projectID, s.agentID, cursor, s.watermark, contextEventPageLimit,
 		)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		events = append(events, page...)
 		if len(page) < contextEventPageLimit {
@@ -198,8 +215,10 @@ func (s *modelStepStore) loadContextEvents(ctx context.Context, afterSequence in
 			break
 		}
 	}
+	s.mu.Lock()
 	s.events, s.eventsAfter, s.eventsLoaded = events, afterSequence, true
-	return nil
+	s.mu.Unlock()
+	return events, nil
 }
 
 // ListCompletedToolCallsAtWatermark loads the completed tool calls after the
@@ -213,18 +232,27 @@ func (s *modelStepStore) ListCompletedToolCallsAtWatermark(
 	watermark int64,
 ) ([]executionstore.ToolCallRecord, error) {
 	if !s.scoped(projectID, agentID) || watermark != s.watermark || afterSequence < 0 ||
-		afterSequence >= watermark || (s.toolCallsLoaded && afterSequence < s.toolCallsAfter) {
+		afterSequence >= watermark {
 		return s.Store.ListCompletedToolCallsAtWatermark(ctx, projectID, agentID, afterSequence, watermark)
 	}
-	if !s.toolCallsLoaded {
-		calls, err := s.Store.ListCompletedToolCallsAtWatermark(ctx, projectID, agentID, afterSequence, watermark)
+	s.mu.Lock()
+	loaded, loadedAfter, calls := s.toolCallsLoaded, s.toolCallsAfter, s.toolCalls
+	s.mu.Unlock()
+	if loaded && afterSequence < loadedAfter {
+		return s.Store.ListCompletedToolCallsAtWatermark(ctx, projectID, agentID, afterSequence, watermark)
+	}
+	if !loaded {
+		var err error
+		calls, err = s.Store.ListCompletedToolCallsAtWatermark(ctx, projectID, agentID, afterSequence, watermark)
 		if err != nil {
 			return nil, err
 		}
+		s.mu.Lock()
 		s.toolCalls, s.toolCallsAfter, s.toolCallsLoaded = calls, afterSequence, true
+		s.mu.Unlock()
 	}
-	out := make([]executionstore.ToolCallRecord, 0, len(s.toolCalls))
-	for _, call := range s.toolCalls {
+	out := make([]executionstore.ToolCallRecord, 0, len(calls))
+	for _, call := range calls {
 		if call.SourceEventSequence > afterSequence && call.ToolResultEventSequence > afterSequence {
 			out = append(out, call)
 		}
@@ -244,12 +272,18 @@ func (s *modelStepStore) IsOutputLimitBoundary(
 	if !s.scoped(projectID, agentID) || sequence <= 0 || sequence > s.watermark {
 		return s.Store.IsOutputLimitBoundary(ctx, projectID, agentID, sequence)
 	}
+	s.mu.Lock()
 	if boundary, ok := s.outputLimits[sequence]; ok {
+		s.mu.Unlock()
 		return boundary, nil
 	}
-	if s.eventsLoaded && sequence > s.eventsAfter {
-		if boundary, ok := outputLimitBoundaryFromEvents(s.events, sequence); ok {
+	eventsLoaded, eventsAfter, events := s.eventsLoaded, s.eventsAfter, s.events
+	s.mu.Unlock()
+	if eventsLoaded && sequence > eventsAfter {
+		if boundary, ok := outputLimitBoundaryFromEvents(events, sequence); ok {
+			s.mu.Lock()
 			s.outputLimits[sequence] = boundary
+			s.mu.Unlock()
 			return boundary, nil
 		}
 	}
@@ -257,7 +291,9 @@ func (s *modelStepStore) IsOutputLimitBoundary(
 	if err != nil {
 		return false, err
 	}
+	s.mu.Lock()
 	s.outputLimits[sequence] = boundary
+	s.mu.Unlock()
 	return boundary, nil
 }
 

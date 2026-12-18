@@ -250,8 +250,8 @@ func (h *Handle) admitInputs(
 	for i, row := range rows {
 		result.Inputs = append(result.Inputs, AdmittedContent{
 			ID:                  row.ID,
-			ActorID:             storeutil.ValueOrZero(row.ActorID),
-			IntegrationTargetID: storeutil.ValueOrZero(row.IntegrationTargetID),
+			ActorID:             storeutil.ValueOrZero(resolved[i].ActorID),
+			IntegrationTargetID: storeutil.ValueOrZero(resolved[i].IntegrationTargetID),
 			Event:               *events[i],
 			Input:               dbsqlc.GetAgentInputRow(*resolved[i]),
 		})

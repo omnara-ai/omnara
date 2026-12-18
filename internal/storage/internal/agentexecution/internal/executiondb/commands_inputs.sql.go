@@ -490,12 +490,12 @@ func (q *Queries) ReleaseScheduledExecutionInput(ctx context.Context, db DBTX, a
 
 const selectExecutionAdmission = `-- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (
- SELECT id,actor_id,integration_target_id,input_rank,queued_at FROM agent_inputs
+ SELECT id,input_rank,queued_at FROM agent_inputs
  WHERE agent_id=$2 AND input_kind='content' AND state='received'
  AND delivery_mode=$1
  ORDER BY input_rank,queued_at,id LIMIT $3::bigint
 )
-SELECT s.id,s.actor_id,s.integration_target_id,
+SELECT s.id,
  $1::text='queued' AND (SELECT i.id FROM agent_inputs i
  WHERE i.agent_id=$2 AND i.input_kind='content' AND i.state='received'
  AND i.delivery_mode='steering' ORDER BY i.input_rank,i.queued_at,i.id LIMIT 1) IS NOT NULL AS remaining_steering,
@@ -513,11 +513,9 @@ type SelectExecutionAdmissionParams struct {
 }
 
 type SelectExecutionAdmissionRow struct {
-	ID                  uuid.UUID
-	ActorID             *uuid.UUID
-	IntegrationTargetID *uuid.UUID
-	RemainingSteering   *bool
-	RemainingQueued     bool
+	ID                uuid.UUID
+	RemainingSteering *bool
+	RemainingQueued   bool
 }
 
 func (q *Queries) SelectExecutionAdmission(ctx context.Context, db DBTX, arg SelectExecutionAdmissionParams) ([]SelectExecutionAdmissionRow, error) {
@@ -529,13 +527,7 @@ func (q *Queries) SelectExecutionAdmission(ctx context.Context, db DBTX, arg Sel
 	items := []SelectExecutionAdmissionRow{}
 	for rows.Next() {
 		var i SelectExecutionAdmissionRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ActorID,
-			&i.IntegrationTargetID,
-			&i.RemainingSteering,
-			&i.RemainingQueued,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.RemainingSteering, &i.RemainingQueued); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

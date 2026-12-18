@@ -27,12 +27,12 @@ RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, int
 
 -- name: SelectExecutionAdmission :many
 WITH selected AS MATERIALIZED (
- SELECT id,actor_id,integration_target_id,input_rank,queued_at FROM agent_inputs
+ SELECT id,input_rank,queued_at FROM agent_inputs
  WHERE agent_id=sqlc.arg(agent_id) AND input_kind='content' AND state='received'
  AND delivery_mode=sqlc.arg(mode)
  ORDER BY input_rank,queued_at,id LIMIT sqlc.narg(row_limit)::bigint
 )
-SELECT s.id,s.actor_id,s.integration_target_id,
+SELECT s.id,
  sqlc.arg(mode)::text='queued' AND (SELECT i.id FROM agent_inputs i
  WHERE i.agent_id=sqlc.arg(agent_id) AND i.input_kind='content' AND i.state='received'
  AND i.delivery_mode='steering' ORDER BY i.input_rank,i.queued_at,i.id LIMIT 1) IS NOT NULL AS remaining_steering,

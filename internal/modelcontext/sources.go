@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
+	"golang.org/x/sync/errgroup"
 )
 
 type ExecutionStore interface {
@@ -115,6 +116,36 @@ type TranscriptWindowInput struct {
 	AgentID       uuid.UUID
 	Watermark     int64
 	AfterSequence int64
+}
+
+// Once the checkpoint is fixed, both reads use the same immutable event
+// window. Only the transcript reader paginates, with one page in flight.
+func loadContextWindow(
+	ctx context.Context, store Store, input TranscriptWindowInput, noToolResults bool,
+) ([]Message, []executionstore.ToolCallRecord, error) {
+	if noToolResults {
+		messages, err := loadTranscriptWindow(ctx, store, input)
+		return messages, nil, err
+	}
+	group, readCtx := errgroup.WithContext(ctx)
+	var messages []Message
+	var toolCalls []executionstore.ToolCallRecord
+	group.Go(func() error {
+		var err error
+		messages, err = loadTranscriptWindow(readCtx, store, input)
+		return err
+	})
+	group.Go(func() error {
+		var err error
+		toolCalls, err = store.ListCompletedToolCallsAtWatermark(
+			readCtx, input.ProjectID, input.AgentID, input.AfterSequence, input.Watermark,
+		)
+		return err
+	})
+	if err := group.Wait(); err != nil {
+		return nil, nil, err
+	}
+	return messages, toolCalls, nil
 }
 
 func loadTranscriptWindow(

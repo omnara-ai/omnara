@@ -5,6 +5,10 @@ WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state=
 
 -- name: ExecutionPreparationBoundary :one
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
+ -- Both context reads require their own event. Probe the partial indexes in the watermark snapshot.
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL)
+ AND NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
+ AS no_checkpoints_or_tool_results,
  EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
 FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.state='active';
 
@@ -37,6 +41,8 @@ WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 -- @sqlc-vet-disable model-provider-configs-deleted-at
 SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
  ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
+ c.id AS config_id,c.project_id,d.configured_model_id,c.source,c.source_format,c.source_hash,
+ d.compiled_definition,d.effective_definition_hash,c.created_at AS config_created_at,
  r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
  EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
  (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
@@ -69,7 +75,7 @@ ORDER BY CASE WHEN b.agent_id IS NOT NULL THEN 3 WHEN b.agent_profile_id IS NOT 
 LIMIT 1;
 
 -- name: CreateExecutionAttempt :one
-INSERT INTO model_call_contexts(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
+INSERT INTO model_call_contexts AS context(org_id,project_id,agent_id,id,turn_id,operation_kind,attempt_number,
  agent_config_id,configured_model_revision_id,input_event_sequence,source_event_sequence_end,runtime_lock_id,
  opening_input_ids,opening_event_sequence,state,created_at)
 SELECT a.org_id,a.project_id,a.id,sqlc.arg(id),sqlc.arg(turn_id),sqlc.arg(operation),sqlc.arg(attempt),
@@ -78,7 +84,29 @@ SELECT a.org_id,a.project_id,a.id,sqlc.arg(id),sqlc.arg(turn_id),sqlc.arg(operat
 FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)
  AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=a.id AND r.id=sqlc.arg(runtime_id)
  AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
-RETURNING id;
+RETURNING context.id, context.org_id, context.project_id, context.agent_id,
+  context.operation_kind, context.attempt_number, context.agent_config_id,
+  context.configured_model_revision_id, context.input_event_sequence,
+  context.source_event_sequence_end,
+  CASE WHEN context.operation_kind = 'compaction' THEN (SELECT count(*) FROM model_call_contexts prior
+   WHERE prior.project_id = context.project_id AND prior.agent_id = context.agent_id
+     AND prior.operation_kind = 'compaction'
+     AND prior.input_event_sequence = context.input_event_sequence
+     AND prior.source_event_sequence_end = context.source_event_sequence_end
+     AND prior.attempt_number < context.attempt_number
+     AND prior.state = 'failed' AND prior.recovery_kind = 'reduce_compaction_source'
+  ) ELSE 0 END::bigint AS source_excerpt_reduction_count,
+  context.runtime_lock_id, context.state, context.recovery_kind,
+  context.api_format, context.api_variant, context.provider_request_id,
+  context.provider_response_id, context.error_kind, context.error_code,
+  context.error_message, context.error_details,
+  coalesce(context.input_fingerprint, '')::text AS input_fingerprint,
+  context.retry_at, context.input_tokens_total, context.uncached_input_tokens,
+  context.cache_read_input_tokens, context.cache_write_input_tokens,
+  context.output_tokens_total, context.reasoning_output_tokens,
+  context.created_at, context.completed_at,
+  coalesce(context.provider_reported_cost_usd::text, '')::text AS provider_reported_cost_usd,
+  context.provider_metadata;
 
 -- name: FinishExecutionAttempt :batchone
 WITH finished AS (
