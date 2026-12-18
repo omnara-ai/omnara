@@ -65,10 +65,10 @@ func assertChatStreamClosedBeforeError(t *testing.T, sink *chatRecordingSink) {
 }
 
 func TestChatCompletionsBuildStreamRequestSetsStream(t *testing.T) {
-	p := protocol{client: Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}}
-	body, err := p.BuildStreamRequest(
-		json.RawMessage(`{"model":"gpt-test","stream":false,"stream_options":{"include_usage":false,"extra":"kept"}}`),
-	)
+	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test",
+		APIVariantOptions: json.RawMessage(`{"stream":false,"stream_options":{"include_usage":false,"extra":"kept"}}`)}
+	prepared, err := client.Project(t.Context(), model.PrepareInput{})
+	body := prepared.Body
 	require.NoError(t, err, "build stream request")
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(body, &payload), "decode stream request")
@@ -88,11 +88,10 @@ func TestChatCompletionsBuildStreamRequestSetsStream(t *testing.T) {
 }
 
 func TestChatCompletionsBuildStreamRequestLeavesOpenRouterUsageOptionsAlone(t *testing.T) {
-	p := protocol{client: Client{EndpointPath: testEndpointPath,
-		ProviderModelSlug: "anthropic/claude-sonnet-4",
-		APIVariant:        modelprotocol.APIVariantOpenRouter,
-	}}
-	body, err := p.BuildStreamRequest(json.RawMessage(`{"model":"anthropic/claude-sonnet-4"}`))
+	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "anthropic/claude-sonnet-4",
+		APIVariant: modelprotocol.APIVariantOpenRouter}
+	prepared, err := client.Project(t.Context(), model.PrepareInput{})
+	body := prepared.Body
 	require.NoError(t, err, "build stream request")
 	var payload map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(body, &payload), "decode stream request")

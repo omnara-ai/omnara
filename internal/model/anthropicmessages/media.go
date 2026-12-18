@@ -32,7 +32,15 @@ func (c Client) prepareWithinRequestBodyLimit(
 	input model.PrepareInput,
 	limit int,
 ) (model.PreparedRequest, error) {
-	routeClient := c.routeClient()
+	return c.buildWithinRequestBodyLimit(ctx, input, limit, c.routeClient().Prepare)
+}
+
+func (c Client) buildWithinRequestBodyLimit(
+	ctx context.Context,
+	input model.PrepareInput,
+	limit int,
+	build func(context.Context, model.PrepareInput) (model.PreparedRequest, error),
+) (model.PreparedRequest, error) {
 	contextCloned := false
 	omittedArtifacts := map[string]bool{}
 	oversizedBodyBytes := 0
@@ -68,7 +76,7 @@ func (c Client) prepareWithinRequestBodyLimit(
 		omittedArtifacts[media.ArtifactID] = true
 	}
 	for {
-		prepared, err := routeClient.Prepare(ctx, input)
+		prepared, err := build(ctx, input)
 		if err != nil {
 			return model.PreparedRequest{}, err
 		}
@@ -79,6 +87,7 @@ func (c Client) prepareWithinRequestBodyLimit(
 				oversizedBodyBytes,
 				limit,
 			)
+			prepared.MediaPruned = len(omittedArtifacts) > 0
 			return prepared, nil
 		}
 		if oversizedBodyBytes == 0 {
@@ -151,31 +160,19 @@ func anthropicMediaOccurrences(bundle modelcontext.Bundle) []modelcontext.Resolv
 }
 
 type mediaBlock struct {
-	Type   string      `json:"type"`
-	Source mediaSource `json:"source"`
+	CacheControl *CacheControl `json:"cache_control,omitempty"`
+	Type         string        `json:"type"`
+	Source       mediaSource   `json:"source"`
 }
 
 type mediaSource struct {
 	Type      string `json:"type"`
 	MediaType string `json:"media_type"`
-	Data      string `json:"data"`
+	Data      any    `json:"data"`
 }
 
-func renderableMedia(media map[string]modelcontext.ResolvedMedia) map[string]modelcontext.ResolvedMedia {
-	out := make(map[string]modelcontext.ResolvedMedia, len(media))
-	for id, resolved := range media {
-		if resolved.Kind == modelcontext.AttachmentKindImage || resolved.MediaType == "application/pdf" ||
-			modelcontext.IsTextDocumentMediaType(resolved.MediaType) {
-			out[id] = resolved
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func anthropicMediaBlock(resolved modelcontext.ResolvedMedia) (mediaBlock, bool) {
+func anthropicMediaBlock(media modelcontext.RenderedMedia) (mediaBlock, bool) {
+	resolved := media.Media
 	switch {
 	case resolved.Kind == modelcontext.AttachmentKindImage:
 		return mediaBlock{
@@ -183,7 +180,7 @@ func anthropicMediaBlock(resolved modelcontext.ResolvedMedia) (mediaBlock, bool)
 			Source: mediaSource{
 				Type:      "base64",
 				MediaType: resolved.MediaType,
-				Data:      base64.StdEncoding.EncodeToString(resolved.Data),
+				Data:      media.InlineData(base64.StdEncoding.EncodeToString(resolved.Data)),
 			},
 		}, true
 	case resolved.MediaType == "application/pdf":
@@ -192,7 +189,7 @@ func anthropicMediaBlock(resolved modelcontext.ResolvedMedia) (mediaBlock, bool)
 			Source: mediaSource{
 				Type:      "base64",
 				MediaType: resolved.MediaType,
-				Data:      base64.StdEncoding.EncodeToString(resolved.Data),
+				Data:      media.InlineData(base64.StdEncoding.EncodeToString(resolved.Data)),
 			},
 		}, true
 	case modelcontext.IsTextDocumentMediaType(resolved.MediaType):

@@ -50,7 +50,7 @@ type responsesToolWire struct {
 	Parameters   json.RawMessage `json:"parameters"`
 }
 
-func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
+func TestPrepareLoadsDeferredFunctionsOnlyInClientSearchOutput(t *testing.T) {
 	client := Client{
 		ModelProviderConfigID: testModelProviderConfigID,
 		EndpointPath:          testEndpointPath,
@@ -70,18 +70,16 @@ func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
 		Input []json.RawMessage   `json:"input"`
 	}
 	require.NoError(t, json.Unmarshal(prepared.Body, &payload))
-	require.Len(t, payload.Tools, 3)
+	require.Len(t, payload.Tools, 2)
 	require.Equal(t, "function", payload.Tools[0].Type)
-	require.Equal(t, "get_weather", payload.Tools[0].Name)
-	require.True(t, payload.Tools[0].DeferLoading)
+	require.Equal(t, "get_time", payload.Tools[0].Name)
+	require.False(t, payload.Tools[0].DeferLoading)
 	require.NotNil(t, payload.Tools[0].Strict)
-	require.Equal(t, "get_time", payload.Tools[1].Name)
-	require.False(t, payload.Tools[1].DeferLoading)
-	require.Equal(t, "tool_search", payload.Tools[2].Type)
-	require.Equal(t, "client", payload.Tools[2].Execution)
-	require.Empty(t, payload.Tools[2].Name)
-	require.Nil(t, payload.Tools[2].Strict)
-	require.JSONEq(t, `{"type":"object","properties":{"pattern":{"type":"string"}}}`, string(payload.Tools[2].Parameters))
+	require.Equal(t, "tool_search", payload.Tools[1].Type)
+	require.Equal(t, "client", payload.Tools[1].Execution)
+	require.Empty(t, payload.Tools[1].Name)
+	require.Nil(t, payload.Tools[1].Strict)
+	require.JSONEq(t, `{"type":"object","properties":{"pattern":{"type":"string"}}}`, string(payload.Tools[1].Parameters))
 
 	require.Len(t, payload.Input, 3)
 	require.JSONEq(
@@ -103,7 +101,8 @@ func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
 	require.Equal(t, "completed", output.Status)
 	require.Len(t, output.Tools, 1)
 	require.Equal(t, "get_weather", output.Tools[0].Name)
-	require.False(t, output.Tools[0].DeferLoading)
+	require.True(t, output.Tools[0].DeferLoading)
+	require.NotNil(t, output.Tools[0].Strict)
 	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(output.Tools[0].Parameters))
 }
 
