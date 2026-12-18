@@ -462,9 +462,12 @@ func (s strictOpenAPIServer) listEvents(
 	if err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	events, err := s.server.store.Execution().ListAgentEventsForRead(ctx, project.ID, agent.ID, afterSequence, limit+1)
-	if err != nil {
-		return nil, apierror.ProjectScoped(err)
+	var events []executionstore.AgentEventReadRecord
+	if afterSequence < agent.NextEventSequence-1 {
+		events, err = s.server.store.Execution().ListAgentEventsForRead(ctx, project.ID, agent.ID, afterSequence, limit+1)
+		if err != nil {
+			return nil, apierror.ProjectScoped(err)
+		}
 	}
 	hasMore := len(events) > int(limit)
 	if hasMore {

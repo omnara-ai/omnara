@@ -331,12 +331,15 @@ func TestListAgentsByActivityState(t *testing.T) {
 				{"waiting_on_interaction", []string{waitingID}},
 				{"archived", []string{archivedID}},
 			}
+			unfiltered := requestJSONWithHeaders(t, handler, http.MethodGet,
+				listPath("include_archived=true&sort="+order), "", "", http.StatusOK, authHeaders(project.AdminToken))
 			for _, tc := range cases {
 				listed := requestJSONWithHeaders(t, handler, http.MethodGet,
 					listPath("activity_state="+tc.state+"&sort="+order), "", "", http.StatusOK,
 					authHeaders(project.AdminToken))
 				require.ElementsMatch(t, tc.want, listedAgentIDs(t, listed), "activity_state=%s", tc.state)
 				for _, id := range tc.want {
+					require.Equal(t, tc.state, listedAgentActivity(t, unfiltered, id))
 					require.Equal(t, tc.state, listedAgentActivity(t, listed, id))
 				}
 			}
