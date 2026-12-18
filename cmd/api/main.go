@@ -503,6 +503,7 @@ func apiOptions(
 	}
 	opts := []httpapi.Option{
 		httpapi.WithHTTPRecorder(metrics.NewHTTPRecorder(metricSet, metrics.SubsystemAPI)),
+		httpapi.WithHistoryMetrics(metricSet),
 		httpapi.WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(metricSet)),
 		httpapi.WithAgentStreamRecorder(metrics.NewAgentStreamRecorder(metricSet)),
 		httpapi.WithIntegrationInboxIntakeRecorder(metrics.NewIntegrationInboxIntakeRecorder(metricSet)),

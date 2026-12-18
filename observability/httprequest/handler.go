@@ -47,6 +47,9 @@ func Handler(config Config, next http.Handler) http.Handler {
 			}
 			event.Done(ctx)
 			observe(request.Method, pattern, status)
+			if reason := recorder.WriteFailure(); reason != "" {
+				config.Metrics.RecordWriteFailure(pattern, reason)
+			}
 			if recorder.Canceled() {
 				config.Metrics.RecordCanceled(request.Method, pattern, status)
 			}

@@ -224,8 +224,11 @@ model:
 		launch.ConfigChange.AgentInput.AgentConfigID != launch.AgentConfig.ID {
 		t.Fatalf("initial config change should be resolved with launch config: %+v", launch.ConfigChange.AgentInput)
 	}
-	events, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, launch.Agent.ID, 0, 10)
+	eventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, launch.Agent.ID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.NoError(t, err, "list events")
+	events := eventsPage.Events
 	require.Len(t, events, 1, "launch should append exactly initial config_change event")
 	require.Equal(t, "agent_input", events[0].EventKind, "launch should append exactly initial config_change event")
 	replayed, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
@@ -324,6 +327,7 @@ func TestProjectScopedAgentStorageHidesCrossProjectResources(t *testing.T) {
 	agentID := mustCreateAgent(t, ctx, store)
 	otherProjectID := testID("cross_project_agent_storage")
 
+	page := executionstore.HistoryPageRequest{Limit: 10}
 	for _, tc := range []struct {
 		project, agent uuid.UUID
 		wantErr        error
@@ -332,22 +336,22 @@ func TestProjectScopedAgentStorageHidesCrossProjectResources(t *testing.T) {
 		{otherProjectID, agentID, storeerr.ErrNotFound},
 		{testProjectID, uuid.New(), storeerr.ErrNotFound},
 	} {
-		events, err := store.Execution().ListAgentEventsForRead(ctx, tc.project, tc.agent, 0, 10)
+		events, err := store.Execution().ListAgentEventsForRead(ctx, tc.project, tc.agent, 0, page)
 		require.ErrorIs(t, err, tc.wantErr)
 		if tc.wantErr == nil {
-			require.Len(t, events, 1)
+			require.Len(t, events.Events, 1)
 		} else {
-			require.Empty(t, events)
+			require.Empty(t, events.Events)
 		}
-		events, err = store.Execution().ListAgentEventsForRead(ctx, tc.project, tc.agent, 1, 10)
+		events, err = store.Execution().ListAgentEventsForRead(ctx, tc.project, tc.agent, 1, page)
 		require.ErrorIs(t, err, tc.wantErr)
-		require.Empty(t, events)
-		events, err = store.Execution().ListAgentEventsBeforeForRead(ctx, tc.project, tc.agent, 1, 10)
+		require.Empty(t, events.Events)
+		events, err = store.Execution().ListAgentEventsBeforeForRead(ctx, tc.project, tc.agent, 1, page)
 		require.ErrorIs(t, err, tc.wantErr)
-		require.Empty(t, events)
-		turns, err := store.Execution().ListAgentTurnsForRead(ctx, tc.project, tc.agent, 1, 10)
+		require.Empty(t, events.Events)
+		turns, err := store.Execution().ListAgentTurnsForRead(ctx, tc.project, tc.agent, 1, page)
 		require.ErrorIs(t, err, tc.wantErr)
-		require.Empty(t, turns)
+		require.Empty(t, turns.Turns)
 	}
 	_,
 		_,
@@ -368,7 +372,7 @@ func TestTurnBoundaryEventsUsePageHeads(t *testing.T) {
 	completed := false
 	config := f.Store.pool.Config()
 	config.ConnConfig.Tracer = &integrationdb.QueryTrace{OnQuery: func(sql string) {
-		if !completed && strings.HasPrefix(sql, "-- name: ListTurnBoundaryEventsForRead ") {
+		if !completed && strings.HasPrefix(sql, "-- name: ListAgentEventsForRead ") {
 			completed = true
 			ownedCompleteTool(t, ctx, f, toolID)
 		}
@@ -376,17 +380,20 @@ func TestTurnBoundaryEventsUsePageHeads(t *testing.T) {
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	require.NoError(t, err)
 	defer pool.Close()
-	turns, err := newIntegrationStore(pool).Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, 1)
+	request := executionstore.HistoryPageRequest{Limit: 1}
+	before, err := newIntegrationStore(pool).Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, request)
 	require.NoError(t, err)
 	require.True(t, completed)
-	after, err := f.Store.Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, 1)
+	after, err := f.Store.Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, request)
 	require.NoError(t, err)
-	require.Len(t, turns, 1)
-	require.Equal(t, turns[0].ID, after[0].ID)
-	require.NotEqual(t, turns[0].LatestEventID, after[0].LatestEventID)
-	require.Equal(t, turns[0].LatestEventID, turns[0].LatestEvent.ID)
-	require.Equal(t, turns[0].LatestSemanticEventID, turns[0].LatestSemanticEvent.ID)
-	require.False(t, turns[0].UpdatedAt.IsZero())
+	require.Len(t, before.Turns, 1)
+	require.Len(t, after.Turns, 1)
+	turn := before.Turns[0]
+	require.Equal(t, turn.ID, after.Turns[0].ID)
+	require.NotEqual(t, turn.LatestEventID, after.Turns[0].LatestEventID)
+	require.Equal(t, turn.LatestEventID, turn.LatestEvent.ID)
+	require.Equal(t, turn.LatestSemanticEventID, turn.LatestSemanticEvent.ID)
+	require.False(t, turn.UpdatedAt.IsZero())
 }
 
 func TestSystemConfigChangeHasNoActor(t *testing.T) {
@@ -399,8 +406,11 @@ func TestSystemConfigChangeHasNoActor(t *testing.T) {
 		CurrentConfigID: configID,
 	})
 	require.NoError(t, err, "create agent")
-	readEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agent.ID, 0, 10)
+	readEventsPage, err := store.Execution().ListAgentEventsForRead(
+		ctx, testProjectID, agent.ID, 0, executionstore.HistoryPageRequest{Limit: 10},
+	)
 	require.NoError(t, err, "list read events")
+	readEvents := readEventsPage.Events
 	require.Len(t, readEvents, 1, "system config_change read record")
 	require.Equal(t, "agent_input", readEvents[0].EventKind, "create agent should append one config_change event")
 	require.Equal(t, uuid.Nil, readEvents[0].ActorID, "system config_change read record")

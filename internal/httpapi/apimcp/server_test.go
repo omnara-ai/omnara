@@ -185,6 +185,7 @@ func containsKey(value any, key string) bool {
 func TestManifestCompiles(t *testing.T) {
 	t.Parallel()
 	session := connect(t, Tools, echoOptions(t))
+	require.False(t, session.InitializeResult().Capabilities.Tools.ListChanged)
 	listed := listTools(t, session)
 	require.Equal(t, len(Tools), len(listed.Tools), "listed")
 	for _, tool := range listed.Tools {

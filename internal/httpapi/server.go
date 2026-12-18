@@ -33,6 +33,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"golang.org/x/sync/semaphore"
 )
 
 type Server struct {
@@ -44,6 +45,9 @@ type Server struct {
 	skills                              *skillstore.Store
 	authLimiter                         httpauth.RateLimiter
 	apiRateLimit                        *apiRateLimit
+	smallHistory                        *historyQueue
+	bulkHistory                         *historyQueue
+	liveEvents                          historyBudget
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -409,10 +413,14 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	if log == nil {
 		log = slog.Default()
 	}
+	smallHistory, bulkHistory := newHistoryQueues()
 	server := &Server{
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
+		smallHistory:                      smallHistory,
+		bulkHistory:                       bulkHistory,
+		liveEvents:                        historyBudget{name: "live", bytes: semaphore.NewWeighted(historyExtraBytes)},
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
@@ -570,7 +578,7 @@ func (s *Server) Handler() http.Handler {
 	apiDispatch := chain(mux, s.apiDispatchMiddlewares(mux)...)
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
-		maxBody(requestBodyLimit, uploadBudget),
+		maxBody(requestBodyLimit, transferBudget),
 		requestEventsWithTiming(s.log, s.recorder, mux, s.apiRequests),
 		rejectCanceledRequests,
 		s.publicHostGuard,

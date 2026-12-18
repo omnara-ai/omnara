@@ -40,7 +40,7 @@ const (
 
 type Store interface {
 	GetEventWebhookEndpoint(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (executionstore.EventWebhookEndpoint, error)
-	GetAgentEventForWebhook(context.Context, uuid.UUID, uuid.UUID, int64) (executionstore.AgentEventReadRecord, error)
+	GetAgentEventForRead(context.Context, uuid.UUID, uuid.UUID, int64) (executionstore.AgentEventReadRecord, error)
 	GetCustomToolCallInput(
 		context.Context, uuid.UUID, uuid.UUID, uuid.UUID,
 	) (executionstore.CustomToolCallInput, bool, error)
@@ -180,7 +180,7 @@ func (s *Sender) send(ctx context.Context, delivery executionstore.EventWebhookD
 	var data any
 	var event string
 	if delivery.EventSequence != nil {
-		record, readErr := s.store.GetAgentEventForWebhook(ctx, endpoint.ProjectID, delivery.AgentID, *delivery.EventSequence)
+		record, readErr := s.store.GetAgentEventForRead(ctx, endpoint.ProjectID, delivery.AgentID, *delivery.EventSequence)
 		if readErr != nil {
 			return false, readErr
 		}

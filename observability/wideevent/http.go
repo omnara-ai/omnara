@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"syscall"
 	"time"
 )
 
@@ -51,6 +53,9 @@ func HTTPRequest(
 				"http.written_status_code": rec.StatusCode(),
 			})
 		}
+		if rec.writeFailure != "" {
+			f.Attach(Fields{"http.response_write_failure": rec.writeFailure})
+		}
 		f.Attach(Fields{
 			"http.status_code":    status,
 			"http.response_bytes": rec.BytesWritten(),
@@ -90,10 +95,11 @@ func (b *requestBody) Read(p []byte) (int, error) {
 
 type ResponseRecorder struct {
 	http.ResponseWriter
-	status   int
-	bytes    int64
-	aborted  bool
-	canceled bool
+	status       int
+	bytes        int64
+	aborted      bool
+	canceled     bool
+	writeFailure string
 }
 
 func NewResponseRecorder(w http.ResponseWriter) *ResponseRecorder {
@@ -116,16 +122,38 @@ func (r *ResponseRecorder) Write(body []byte) (int, error) {
 	}
 	n, err := r.ResponseWriter.Write(body)
 	r.bytes += int64(n)
+	if err != nil {
+		r.recordWriteFailure(err)
+	}
 	return n, err
 }
 
-func (r *ResponseRecorder) Flush() {
-	_ = r.FlushError()
-}
+func (r *ResponseRecorder) Flush() { _ = r.FlushError() }
 
 func (r *ResponseRecorder) FlushError() error {
-	return http.NewResponseController(r.ResponseWriter).Flush()
+	err := http.NewResponseController(r.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		r.recordWriteFailure(err)
+	}
+	return err
 }
+
+func (r *ResponseRecorder) recordWriteFailure(err error) {
+	if r.writeFailure != "" {
+		return
+	}
+	var networkError net.Error
+	switch {
+	case errors.As(err, &networkError) && networkError.Timeout():
+		r.writeFailure = "timeout"
+	case errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET), errors.Is(err, context.Canceled):
+		r.writeFailure = "disconnect"
+	default:
+		r.writeFailure = "other"
+	}
+}
+
+func (r *ResponseRecorder) WriteFailure() string { return r.writeFailure }
 
 func (r *ResponseRecorder) Started() bool { return r.status != 0 }
 

@@ -80,13 +80,12 @@ type readAgentCheckpointEvent struct {
 
 func readAgentTurnsContent(
 	summary agentSummary,
-	records []executionstore.AgentTurnReadRecord,
-	limit int32,
+	page executionstore.AgentTurnPage,
 ) (toolResultContent, error) {
 	result := readAgentTurnsResult{
 		Agent: summary, Turns: []json.RawMessage{}, NextBeforeTurnSequence: new(int64(math.MaxInt64)),
 	}
-	rows, next, err := boundedTimelinePage(slices.All(records), limit, result,
+	rows, next, err := boundedTimelinePage(slices.All(page.Turns), page.HasMore, result,
 		func(r executionstore.AgentTurnReadRecord) (int64, any, error) {
 			turn, err := readAgentTurnFromRecord(r)
 			return r.TurnSequence, turn, err
@@ -102,12 +101,12 @@ func readAgentTurnsContent(
 }
 
 func readAgentTurnEventsContent(
-	summary agentSummary, turnID string, records []executionstore.AgentEventReadRecord, limit int32,
+	summary agentSummary, turnID string, page executionstore.AgentEventPage,
 ) (toolResultContent, error) {
 	result := readAgentTurnEventsResult{
 		Agent: summary, TurnID: turnID, Events: []json.RawMessage{}, NextBeforeSequence: new(int64(math.MaxInt64)),
 	}
-	rows, next, err := boundedTimelinePage(slices.Backward(records), limit, result,
+	rows, next, err := boundedTimelinePage(slices.Backward(page.Events), page.HasMore, result,
 		func(r executionstore.AgentEventReadRecord) (int64, any, error) {
 			event, err := readAgentEventFromRecord(r)
 			return r.Sequence, event, err
@@ -164,7 +163,7 @@ func truncatedTimelineEvent(record executionstore.AgentEventReadRecord, raw json
 }
 
 func boundedTimelinePage[R any](
-	newestFirst iter.Seq2[int, R], limit int32, emptyPage any,
+	newestFirst iter.Seq2[int, R], hasMore bool, emptyPage any,
 	encode func(R) (int64, any, error), truncated func(R, json.RawMessage) (any, error),
 ) ([]json.RawMessage, *int64, error) {
 	empty, err := structuredToolResultContent(emptyPage)
@@ -183,9 +182,6 @@ func boundedTimelinePage[R any](
 	remaining := budget
 	var last int64
 	for _, record := range newestFirst {
-		if len(rows) == int(limit) {
-			return rows, &last, nil
-		}
 		sequence, item, err := encode(record)
 		if err != nil {
 			return nil, nil, err
@@ -216,6 +212,9 @@ func boundedTimelinePage[R any](
 		rows = append(rows, raw)
 		remaining -= len(raw)
 		last = sequence
+	}
+	if hasMore {
+		return rows, &last, nil
 	}
 	return rows, nil, nil
 }

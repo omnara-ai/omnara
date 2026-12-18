@@ -54,10 +54,16 @@ func TestAPIDispatchEmitsRequestEvent(t *testing.T) {
 	}
 }
 
+func withChangingToolList(s *Server) {
+	s.apiMCP = mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, &mcp.ServerOptions{
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{ListChanged: true}},
+	})
+}
+
 func TestMCPSubscriptionTiming(t *testing.T) {
 	t.Parallel()
 	set := metrics.New()
-	server := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
+	server := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)), withChangingToolList)
 	handler := requestEventsWithTiming(server.log, server.recorder, nil, server.apiRequests)
 	ts := httptest.NewServer(handler(server.apiMCPHandler()))
 	defer ts.Close()
@@ -120,7 +126,7 @@ func (failedMCPFlush) FlushError() error { return io.ErrClosedPipe }
 func TestMCPSubscriptionFlushFailure(t *testing.T) {
 	t.Parallel()
 	set := metrics.New()
-	server := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
+	server := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)), withChangingToolList)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server.apiMCP.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {

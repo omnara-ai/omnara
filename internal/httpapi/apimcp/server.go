@@ -104,6 +104,9 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 	operations := indexOperations(spec)
 	server := mcp.NewServer(serverImplementation(specVersion(spec)), &mcp.ServerOptions{
 		Instructions: serverInstructions,
+		Capabilities: &mcp.ServerCapabilities{
+			Tools: &mcp.ToolCapabilities{ListChanged: false},
+		},
 	})
 	operationByTool := make(map[string]string, len(tools))
 	for _, tool := range tools {

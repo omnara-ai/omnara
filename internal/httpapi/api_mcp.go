@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sync/atomic"
+	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/authz"
@@ -40,35 +41,14 @@ func (s *Server) dispatchAPIRequest(w http.ResponseWriter, r *http.Request) {
 	(*handler).ServeHTTP(w, r)
 }
 
-type mcpWriterKey struct{}
-
-type mcpResponseWriter struct {
-	http.ResponseWriter
-	flushed, flushFailed atomic.Bool
-}
-
-func (w *mcpResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-func (w *mcpResponseWriter) FlushError() error {
-	err := http.NewResponseController(w.ResponseWriter).Flush()
-	if err != nil {
-		w.flushFailed.Store(true)
-	} else {
-		w.flushed.Store(true)
-	}
-	return err
-}
-
 func (s *Server) apiMCPHandler() http.Handler {
-	if s.apiRequests == nil {
-		return apimcp.NewHandler(s.apiMCP, nil)
-	}
 	next := apimcp.NewHandler(s.apiMCP, func(ctx context.Context, summary mcp.StreamableHTTPRequestSummary) {
 		markMCPListen(ctx, summary.Method)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writer := &mcpResponseWriter{ResponseWriter: w}
-		ctx := context.WithValue(r.Context(), mcpWriterKey{}, writer)
+		writer := &mcpDelivery{ResponseWriter: w, request: r}
+		defer writer.finish(r.Context())
+		ctx := context.WithValue(r.Context(), mcpDeliveryKey{}, writer)
 		next.ServeHTTP(writer, r.WithContext(ctx))
 	})
 }
@@ -92,9 +72,8 @@ func observeMCPAcknowledgement(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil || method != "notifications/subscriptions/acknowledged" {
 			return result, err
 		}
-		writer, _ := ctx.Value(mcpWriterKey{}).(*mcpResponseWriter)
 		ack, ok := req.GetParams().(*mcp.SubscriptionsAcknowledgedParams)
-		if !ok || writer == nil || !writer.flushed.Load() || writer.flushFailed.Load() {
+		if !ok {
 			return result, nil
 		}
 		n := ack.Notifications
@@ -229,4 +208,45 @@ func (g *apiMCPGrants) anyProjectRoleAllows(ctx context.Context, action string) 
 		}
 	}
 	return false, nil
+}
+
+type mcpDelivery struct {
+	http.ResponseWriter
+	request   *http.Request
+	mu        sync.Mutex
+	reads     []mcpHistoryResult
+	writeTime time.Duration
+}
+
+type mcpHistoryResult struct {
+	read *historyRead
+	size int
+}
+
+type mcpDeliveryKey struct{}
+
+func (d *mcpDelivery) Unwrap() http.ResponseWriter { return d.ResponseWriter }
+
+func (d *mcpDelivery) Write(data []byte) (int, error) {
+	start := time.Now()
+	n, err := writeBufferedResponse(d.ResponseWriter, data)
+	d.writeTime += time.Since(start)
+	return n, err
+}
+
+func (d *mcpDelivery) hold(read *historyRead, size int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	read.queue.recorder.StartDelivery(size)
+	d.reads = append(d.reads, mcpHistoryResult{read, size})
+}
+
+func (d *mcpDelivery) finish(ctx context.Context) {
+	if d.writeTime > 0 {
+		logpkg.Attach(ctx, logpkg.Fields{"mcp.response_write_ms": d.writeTime.Milliseconds()})
+	}
+	for _, result := range d.reads {
+		result.read.queue.recorder.FinishDelivery(result.size)
+		result.read.release()
+	}
 }
