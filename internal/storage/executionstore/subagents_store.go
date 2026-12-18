@@ -765,8 +765,6 @@ func (s *Store) ListAgentDescendants(
 	return out, nil
 }
 
-const MaxSubagentTreeNodes = 500
-
 type SubagentTreeNode struct {
 	ID             uuid.UUID
 	ProjectID      uuid.UUID
@@ -776,64 +774,170 @@ type SubagentTreeNode struct {
 	Name           string
 	State          AgentState
 	Activity       AgentActivity
+	HasSubagents   bool
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	ArchivedAt     *time.Time
+	sortAt         time.Time
+}
+
+type SubagentCursor struct {
+	SortAt time.Time
+	ID     uuid.UUID
+}
+
+type SubagentBranch struct {
+	ParentAgentID uuid.UUID
+	Next          *SubagentCursor
 }
 
 type AgentSubagentTree struct {
 	RootAgentID uuid.UUID
 	Agents      []SubagentTreeNode
-	TotalCount  int
-	Truncated   bool
+	Branches    []SubagentBranch
 }
 
 func (s *Store) ListAgentSubagentTree(
 	ctx context.Context,
-	projectID, rootAgentID, agentID uuid.UUID,
+	projectID, agentID uuid.UUID,
 	limit int,
 ) (AgentSubagentTree, error) {
-	if projectID == uuid.Nil || rootAgentID == uuid.Nil || agentID == uuid.Nil {
-		return AgentSubagentTree{}, errors.New("project, root agent, and agent are required")
+	if projectID == uuid.Nil || agentID == uuid.Nil || limit <= 0 {
+		return AgentSubagentTree{}, errors.New("project, agent, and positive limit are required")
 	}
-	if limit <= 0 {
-		limit = MaxSubagentTreeNodes
-	}
-	rows, err := s.q.ListAgentSubagentTree(ctx, dbsqlc.ListAgentSubagentTreeParams{
-		ProjectID:   projectID,
-		AgentID:     agentID,
-		RootAgentID: rootAgentID,
-		RowLimit:    int64(limit),
+	rows, err := s.q.ListAgentSubagentLineage(ctx, dbsqlc.ListAgentSubagentLineageParams{
+		ProjectID: projectID,
+		AgentID:   agentID,
 	})
 	if err != nil {
-		return AgentSubagentTree{}, fmt.Errorf("list agent subagent tree: %w", err)
+		return AgentSubagentTree{}, fmt.Errorf("list agent subagent lineage: %w", err)
 	}
-	nodes := make([]SubagentTreeNode, 0, len(rows))
-	totalCount := len(rows)
+	if len(rows) == 0 {
+		return AgentSubagentTree{}, storeerr.ErrNotFound
+	}
+	lineage := make([]SubagentTreeNode, 0, len(rows))
+	lineageIDs := make([]uuid.UUID, 0, len(rows))
 	for _, row := range rows {
-		totalCount = int(row.TotalCount)
-		nodes = append(nodes, SubagentTreeNode{
-			ID:             row.ID,
-			ProjectID:      row.ProjectID,
-			AgentProfileID: storeutil.IDFromPtr(row.AgentProfileID),
-			ParentAgentID:  storeutil.IDFromPtr(row.ParentAgentID),
-			SubagentKey:    row.SubagentKey,
-			Name:           row.Name,
-			State:          AgentState(row.State),
-			Activity: agentActivityFromColumns(
-				row.State, row.ActivityState, row.LastActivityAt,
-				row.OpenQuestionCount, row.OpenPermissionCount,
-				row.BackgroundProcessIds, row.WorkingSubagentIds,
-			),
-			CreatedAt:  row.CreatedAt,
-			UpdatedAt:  row.UpdatedAt,
-			ArchivedAt: row.ArchivedAt,
-		})
+		lineageIDs = append(lineageIDs, row.ID)
+		lineage = append(lineage, subagentTreeNode(dbsqlc.ListAgentSubagentChildrenRow{
+			ID: row.ID, ProjectID: row.ProjectID, AgentProfileID: row.AgentProfileID,
+			ParentAgentID: row.ParentAgentID, SubagentKey: row.SubagentKey, Name: row.Name,
+			State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			ArchivedAt: row.ArchivedAt, HasSubagents: row.HasSubagents,
+			ActivityState: row.ActivityState, LastActivityAt: row.LastActivityAt,
+			OpenQuestionCount: row.OpenQuestionCount, OpenPermissionCount: row.OpenPermissionCount,
+			BackgroundProcessIds: row.BackgroundProcessIds, WorkingSubagentIds: row.WorkingSubagentIds,
+		}))
 	}
-	return AgentSubagentTree{
+	pages, branches, err := s.listSubagentPages(ctx, projectID, lineageIDs, nil, limit)
+	if err != nil {
+		return AgentSubagentTree{}, err
+	}
+	tree := AgentSubagentTree{RootAgentID: lineage[0].ID, Branches: branches}
+	emitted := make(map[uuid.UUID]bool, len(lineage)+len(branches)*limit)
+	emit := func(node SubagentTreeNode) {
+		if !emitted[node.ID] {
+			emitted[node.ID] = true
+			tree.Agents = append(tree.Agents, node)
+		}
+	}
+	emit(lineage[0])
+	for index, parent := range lineage {
+		for _, child := range pages[parent.ID] {
+			emit(child)
+		}
+		if index+1 < len(lineage) {
+			emit(lineage[index+1])
+		}
+	}
+	return tree, nil
+}
+
+func (s *Store) ListAgentSubagentBranch(
+	ctx context.Context,
+	projectID, rootAgentID, parentAgentID uuid.UUID,
+	after *SubagentCursor,
+	limit int,
+) (AgentSubagentTree, error) {
+	if projectID == uuid.Nil || rootAgentID == uuid.Nil || parentAgentID == uuid.Nil || limit <= 0 {
+		return AgentSubagentTree{}, errors.New("project, root agent, parent agent, and positive limit are required")
+	}
+	inTree, err := s.q.AgentInSubagentTree(ctx, dbsqlc.AgentInSubagentTreeParams{
+		ProjectID:   projectID,
 		RootAgentID: rootAgentID,
-		Agents:      nodes,
-		TotalCount:  max(totalCount, len(nodes)),
-		Truncated:   totalCount > len(nodes),
-	}, nil
+		AgentID:     parentAgentID,
+	})
+	if err != nil {
+		return AgentSubagentTree{}, fmt.Errorf("check subagent tree parent: %w", err)
+	}
+	if !inTree {
+		return AgentSubagentTree{}, storeerr.ErrNotFound
+	}
+	pages, branches, err := s.listSubagentPages(ctx, projectID, []uuid.UUID{parentAgentID}, after, limit)
+	if err != nil {
+		return AgentSubagentTree{}, err
+	}
+	return AgentSubagentTree{RootAgentID: rootAgentID, Agents: pages[parentAgentID], Branches: branches}, nil
+}
+
+func (s *Store) listSubagentPages(
+	ctx context.Context,
+	projectID uuid.UUID,
+	parentIDs []uuid.UUID,
+	after *SubagentCursor,
+	limit int,
+) (map[uuid.UUID][]SubagentTreeNode, []SubagentBranch, error) {
+	params := dbsqlc.ListAgentSubagentChildrenParams{
+		ParentAgentIds: parentIDs,
+		ProjectID:      projectID,
+		RowLimit:       int64(limit) + 1,
+	}
+	if after != nil {
+		params.BeforeSortAt = &after.SortAt
+		params.BeforeID = &after.ID
+	}
+	rows, err := s.q.ListAgentSubagentChildren(ctx, params)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list subagent children: %w", err)
+	}
+	pages := make(map[uuid.UUID][]SubagentTreeNode, len(parentIDs))
+	next := make(map[uuid.UUID]*SubagentCursor, len(parentIDs))
+	for _, row := range rows {
+		parentID := row.BranchParentAgentID
+		page := pages[parentID]
+		if len(page) == limit {
+			last := page[len(page)-1]
+			next[parentID] = &SubagentCursor{SortAt: last.sortAt, ID: last.ID}
+			continue
+		}
+		node := subagentTreeNode(row)
+		node.sortAt = row.SortAt
+		pages[parentID] = append(page, node)
+	}
+	branches := make([]SubagentBranch, 0, len(parentIDs))
+	for _, parentID := range parentIDs {
+		branches = append(branches, SubagentBranch{ParentAgentID: parentID, Next: next[parentID]})
+	}
+	return pages, branches, nil
+}
+
+func subagentTreeNode(row dbsqlc.ListAgentSubagentChildrenRow) SubagentTreeNode {
+	return SubagentTreeNode{
+		ID:             row.ID,
+		ProjectID:      row.ProjectID,
+		AgentProfileID: storeutil.IDFromPtr(row.AgentProfileID),
+		ParentAgentID:  storeutil.IDFromPtr(row.ParentAgentID),
+		SubagentKey:    row.SubagentKey,
+		Name:           row.Name,
+		State:          AgentState(row.State),
+		Activity: agentActivityFromColumns(
+			row.State, row.ActivityState, row.LastActivityAt,
+			row.OpenQuestionCount, row.OpenPermissionCount,
+			row.BackgroundProcessIds, row.WorkingSubagentIds,
+		),
+		HasSubagents: row.HasSubagents,
+		CreatedAt:    row.CreatedAt,
+		UpdatedAt:    row.UpdatedAt,
+		ArchivedAt:   row.ArchivedAt,
+	}
 }

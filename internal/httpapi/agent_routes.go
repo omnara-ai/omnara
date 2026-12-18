@@ -23,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
@@ -409,22 +410,53 @@ func (s strictOpenAPIServer) getAgent(
 
 func (s strictOpenAPIServer) GetAgentSubagents(
 	ctx context.Context,
-	_ openapi.GetAgentSubagentsRequestObject,
+	request openapi.GetAgentSubagentsRequestObject,
 ) (openapi.GetAgentSubagentsResponseObject, error) {
 	scope, err := agentScopeFromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rootAgentID := scope.agent.RootAgentID
-	if rootAgentID == uuid.Nil {
-		rootAgentID = scope.agent.ID
+	limit, err := parseOpenAPIPageLimit(request.Params.Limit)
+	if err != nil {
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	tree, err := s.server.store.Execution().ListAgentSubagentTree(
-		ctx, scope.agent.ProjectID, rootAgentID, scope.agent.ID, executionstore.MaxSubagentTreeNodes,
+	params := request.Params
+	if params.ParentAgentId == nil || *params.ParentAgentId == "" {
+		if params.Cursor != nil && *params.Cursor != "" {
+			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "cursor requires parent_agent_id")
+		}
+		tree, err := s.server.store.Execution().ListAgentSubagentTree(ctx, scope.agent.ProjectID, scope.agent.ID, limit)
+		if err != nil {
+			return nil, apierror.ProjectScoped(err)
+		}
+		return subagentTreeResponse(tree)
+	}
+	parentAgentID, err := publicid.Decode(publicid.KindAgent, *params.ParentAgentId)
+	if err != nil {
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid parent_agent_id")
+	}
+	var after *executionstore.SubagentCursor
+	if params.Cursor != nil && *params.Cursor != "" {
+		cursor, err := listing.DecodeKeysetToken(*params.Cursor, *params.ParentAgentId)
+		if err != nil {
+			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, errMalformedCursor.Error())
+		}
+		cursorID, err := publicid.Decode(publicid.KindAgent, cursor.ID)
+		if err != nil {
+			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, errMalformedCursor.Error())
+		}
+		after = &executionstore.SubagentCursor{SortAt: cursor.CreatedAt, ID: cursorID}
+	}
+	tree, err := s.server.store.Execution().ListAgentSubagentBranch(
+		ctx, scope.agent.ProjectID, scope.agent.RootAgentID, parentAgentID, after, limit,
 	)
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
+	return subagentTreeResponse(tree)
+}
+
+func subagentTreeResponse(tree executionstore.AgentSubagentTree) (openapi.GetAgentSubagentsResponseObject, error) {
 	response, err := publicAgentSubagentTreeResponse(tree)
 	if err != nil {
 		return nil, err

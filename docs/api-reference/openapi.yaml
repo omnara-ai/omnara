@@ -5504,8 +5504,24 @@ paths:
       tags: [Agents]
       summary: Get agent subagent tree
       description: >-
-        Returns the subagent tree containing this agent, anchored at its top-level root agent,
-        including archived subagents and ordered by most recent activity first.
+        Returns a connected slice of the subagent tree containing this agent, including archived
+        subagents. Without `parent_agent_id`, the response holds every agent on the path from the
+        top-level root to this agent, plus up to `limit` children of each agent on that path. With
+        `parent_agent_id`, the response holds up to `limit` children of that agent after `cursor`.
+        Siblings are ordered by most recent activity first: active subagents by their latest
+        event, archived subagents by when they were archived. Each entry in `branches` reports
+        whether more children remain and the cursor to continue that branch.
+      parameters:
+        - name: parent_agent_id
+          in: query
+          required: false
+          description: >-
+            Returns one page of this agent's children instead of the initial tree. The agent must
+            be in the same tree as `agentID`.
+          schema:
+            $ref: '#/components/schemas/AgentID'
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageCursor'
       responses:
         '200':
           description: Subagent tree.
@@ -15182,7 +15198,7 @@ components:
     AgentSubagentTreeNode:
       type: object
       additionalProperties: false
-      required: [id, project_id, name, state, activity, created_at, updated_at]
+      required: [id, project_id, name, state, activity, has_subagents, created_at, updated_at]
       properties:
         id:
           $ref: '#/components/schemas/AgentID'
@@ -15203,34 +15219,48 @@ components:
           enum: [active, archived]
         activity:
           $ref: '#/components/schemas/AgentActivity'
+        has_subagents:
+          description: Whether this agent has spawned any subagents, including archived ones.
+          type: boolean
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
           $ref: '#/components/schemas/Timestamp'
         archived_at:
           $ref: '#/components/schemas/Timestamp'
+    AgentSubagentBranch:
+      type: object
+      additionalProperties: false
+      required: [parent_agent_id, next_cursor]
+      properties:
+        parent_agent_id:
+          $ref: '#/components/schemas/AgentID'
+        next_cursor:
+          type: [string, "null"]
+          description: >-
+            Pass as `cursor` with this `parent_agent_id` to load more children, or null when every
+            child of this agent is in the response.
     GetAgentSubagentsResponse:
       type: object
       additionalProperties: false
-      required: [root_agent_id, agents, total_count, truncated]
+      required: [root_agent_id, agents, branches]
       properties:
         root_agent_id:
           description: Top-level root agent ID for this subagent tree.
           $ref: '#/components/schemas/AgentID'
         agents:
           description: >-
-            Agents in this tree (including the root agent and archived subagents),
-            ordered by most recent `activity.last_activity_at` descending.
+            Agents in this response. Each agent's parent is either another agent in the response
+            or, for a `parent_agent_id` page, that parent. Children of the same parent appear in
+            activity order.
           type: array
           items:
             $ref: '#/components/schemas/AgentSubagentTreeNode'
-        total_count:
-          description: Total number of agents in this tree, including the root agent.
-          type: integer
-          minimum: 1
-        truncated:
-          description: True when the tree has more agents than the response limit.
-          type: boolean
+        branches:
+          description: One entry for each agent whose children were paged in this response.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentBranch'
     ListAgentsResponse:
       type: object
       additionalProperties: false

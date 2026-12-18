@@ -3,6 +3,7 @@
 import { OmnaraClientProvider } from '@omnara/react'
 import {
   type Agent,
+  type AgentActivity,
   type AgentSubagentTreeNode,
   createOmnaraClient,
   type UsageReport,
@@ -112,6 +113,14 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
+const idleActivity: AgentActivity = {
+  state: 'idle',
+  last_activity_at: timestamp,
+  open_interactions: { question_count: 0, permission_request_count: 0 },
+  running_processes: { count: 0, process_ids: [] },
+  working_subagents: { count: 0, agent_ids: [] },
+}
+
 function buildApi(extraAgents: Agent[] = []) {
   const agents = new Map<string, Agent>([
     [parentId, parentAgent],
@@ -173,38 +182,31 @@ function buildApi(extraAgents: Agent[] = []) {
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/subagents`,
-        respond: () =>
-          Response.json({
+        respond: () => {
+          const children = [...agents.values()]
+            .filter((candidate) => candidate.parent_agent_id === parentId)
+            .sort((left, right) => right.id.localeCompare(left.id))
+          return Response.json({
             root_agent_id: parentId,
-            agents: [...agents.values()]
-              .sort((left, right) => right.id.localeCompare(left.id))
-              .map((candidate) => {
-                const node: AgentSubagentTreeNode = {
-                  id: candidate.id,
-                  project_id: candidate.project_id,
-                  name: candidate.name,
-                  state: candidate.state,
-                  activity: candidate.activity ?? {
-                    state: 'idle',
-                    last_activity_at: candidate.updated_at,
-                    open_interactions: { question_count: 0, permission_request_count: 0 },
-                    running_processes: { count: 0, process_ids: [] },
-                    working_subagents: { count: 0, agent_ids: [] },
-                  },
-                  created_at: candidate.created_at,
-                  updated_at: candidate.updated_at,
-                }
-                if (candidate.parent_agent_id !== undefined) {
-                  node.parent_agent_id = candidate.parent_agent_id
-                }
-                if (candidate.subagent_key !== undefined) {
-                  node.subagent_key = candidate.subagent_key
-                }
-                return node
+            agents: [parentAgent, ...children].map((candidate): AgentSubagentTreeNode => ({
+              id: candidate.id,
+              project_id: candidate.project_id,
+              name: candidate.name,
+              state: candidate.state,
+              has_subagents: candidate.id === parentId,
+              activity: candidate.activity ?? idleActivity,
+              created_at: candidate.created_at,
+              updated_at: candidate.updated_at,
+              ...(candidate.parent_agent_id !== undefined && {
+                parent_agent_id: candidate.parent_agent_id,
               }),
-            total_count: agents.size,
-            truncated: false,
-          }),
+              ...(candidate.subagent_key !== undefined && {
+                subagent_key: candidate.subagent_key,
+              }),
+            })),
+            branches: [{ parent_agent_id: parentId, next_cursor: null }],
+          })
+        },
       },
       {
         method: 'GET',
@@ -489,7 +491,6 @@ it('reveals the opened agent in the subagent tree after browser Back, despite a 
     expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Worker')
   })
 
-  // Follow the tree to the sibling, which shares the cached lineage and tree.
   act(() => {
     findLink('Reviewer').click()
   })
@@ -500,7 +501,6 @@ it('reveals the opened agent in the subagent tree after browser Back, despite a 
     expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Reviewer')
   })
 
-  // Collapsing the root sticks while staying on the same agent.
   const collapseRoot = dom.container.querySelector<HTMLButtonElement>(
     'button[aria-label="Collapse subagents of Coordinator"]',
   )
@@ -509,7 +509,6 @@ it('reveals the opened agent in the subagent tree after browser Back, despite a 
   })
   expect(subagentTreeLinks()).toEqual(['Coordinator'])
 
-  // Back reopens the first agent, whose path must be expanded again.
   act(() => {
     session.router.history.back()
   })

@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 )
 
 func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.Agent, error) {
@@ -119,12 +120,41 @@ func publicAgentSubagentTreeResponse(
 		}
 		agents = append(agents, node)
 	}
+	branches := make([]openapi.AgentSubagentBranch, 0, len(tree.Branches))
+	for _, branch := range tree.Branches {
+		parentAgentID, err := publicID(publicid.KindAgent, branch.ParentAgentID)
+		if err != nil {
+			return openapi.GetAgentSubagentsResponse{}, err
+		}
+		var nextCursor *string
+		if branch.Next != nil {
+			nextCursor, err = encodeSubagentCursor(*branch.Next, parentAgentID)
+			if err != nil {
+				return openapi.GetAgentSubagentsResponse{}, err
+			}
+		}
+		branches = append(branches, openapi.AgentSubagentBranch{
+			ParentAgentId: parentAgentID,
+			NextCursor:    nullableFromPtr(nextCursor),
+		})
+	}
 	return openapi.GetAgentSubagentsResponse{
 		RootAgentId: rootAgentID,
 		Agents:      agents,
-		TotalCount:  tree.TotalCount,
-		Truncated:   tree.Truncated,
+		Branches:    branches,
 	}, nil
+}
+
+func encodeSubagentCursor(cursor executionstore.SubagentCursor, parentAgentID string) (*string, error) {
+	lastID, err := publicID(publicid.KindAgent, cursor.ID)
+	if err != nil {
+		return nil, err
+	}
+	token, err := listing.EncodeKeysetToken(cursor.SortAt, lastID, parentAgentID)
+	if err != nil {
+		return nil, err
+	}
+	return &token, nil
 }
 
 func publicAgentSubagentTreeNode(
@@ -155,14 +185,15 @@ func publicAgentSubagentTreeNode(
 		return openapi.AgentSubagentTreeNode{}, err
 	}
 	node := openapi.AgentSubagentTreeNode{
-		Id:         id,
-		ProjectId:  projectID,
-		Name:       record.Name,
-		State:      openapi.AgentSubagentTreeNodeState(record.State),
-		Activity:   activity,
-		CreatedAt:  record.CreatedAt,
-		UpdatedAt:  record.UpdatedAt,
-		ArchivedAt: record.ArchivedAt,
+		Id:           id,
+		ProjectId:    projectID,
+		Name:         record.Name,
+		State:        openapi.AgentSubagentTreeNodeState(record.State),
+		Activity:     activity,
+		HasSubagents: record.HasSubagents,
+		CreatedAt:    record.CreatedAt,
+		UpdatedAt:    record.UpdatedAt,
+		ArchivedAt:   record.ArchivedAt,
 	}
 	if agentProfileID != "" {
 		node.AgentProfileId = &agentProfileID

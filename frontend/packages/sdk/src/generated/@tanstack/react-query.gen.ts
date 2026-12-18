@@ -3118,7 +3118,7 @@ export const getAgentSubagentsQueryKey = (options: Options<GetAgentSubagentsData
 /**
  * Get agent subagent tree
  *
- * Returns the subagent tree containing this agent, anchored at its top-level root agent, including archived subagents and ordered by most recent activity first.
+ * Returns a connected slice of the subagent tree containing this agent, including archived subagents. Without `parent_agent_id`, the response holds every agent on the path from the top-level root to this agent, plus up to `limit` children of each agent on that path. With `parent_agent_id`, the response holds up to `limit` children of that agent after `cursor`. Siblings are ordered by most recent activity first: active subagents by their latest event, archived subagents by when they were archived. Each entry in `branches` reports whether more children remain and the cursor to continue that branch.
  */
 export const getAgentSubagentsOptions = (options: Options<GetAgentSubagentsData>): UnusedSkipTokenOptions<GetAgentSubagentsResponse2, GetAgentSubagentsError, GetAgentSubagentsResponse2, ReturnType<typeof getAgentSubagentsQueryKey>> & { queryKey: DataTag<ReturnType<typeof getAgentSubagentsQueryKey>, GetAgentSubagentsResponse2, GetAgentSubagentsError> } => queryOptions<GetAgentSubagentsResponse2, GetAgentSubagentsError, GetAgentSubagentsResponse2, ReturnType<typeof getAgentSubagentsQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -3132,6 +3132,38 @@ export const getAgentSubagentsOptions = (options: Options<GetAgentSubagentsData>
     },
     queryKey: getAgentSubagentsQueryKey(options)
 });
+
+export const getAgentSubagentsInfiniteQueryKey = (options: Options<GetAgentSubagentsData>): QueryKey<Options<GetAgentSubagentsData>> => createQueryKey('getAgentSubagents', options, true);
+
+/**
+ * Get agent subagent tree
+ *
+ * Returns a connected slice of the subagent tree containing this agent, including archived subagents. Without `parent_agent_id`, the response holds every agent on the path from the top-level root to this agent, plus up to `limit` children of each agent on that path. With `parent_agent_id`, the response holds up to `limit` children of that agent after `cursor`. Siblings are ordered by most recent activity first: active subagents by their latest event, archived subagents by when they were archived. Each entry in `branches` reports whether more children remain and the cursor to continue that branch.
+ */
+export const getAgentSubagentsInfiniteOptions = (options: Options<GetAgentSubagentsData>): Omit<UnusedSkipTokenInfiniteOptions<GetAgentSubagentsResponse2, GetAgentSubagentsError, InfiniteData<GetAgentSubagentsResponse2>, QueryKey<Options<GetAgentSubagentsData>>, string | Pick<QueryKey<Options<GetAgentSubagentsData>>[0], 'body' | 'headers' | 'path' | 'query'>> & { queryKey: DataTag<QueryKey<Options<GetAgentSubagentsData>>, InfiniteData<GetAgentSubagentsResponse2>, GetAgentSubagentsError> }, 'initialData'> => {
+    const opts = infiniteQueryOptions<GetAgentSubagentsResponse2, GetAgentSubagentsError, InfiniteData<GetAgentSubagentsResponse2>, QueryKey<Options<GetAgentSubagentsData>>, string | Pick<QueryKey<Options<GetAgentSubagentsData>>[0], 'body' | 'headers' | 'path' | 'query'>>(
+    // @ts-ignore
+    {
+        queryFn: async ({ pageParam, queryKey, signal }) => {
+            // @ts-ignore
+            const page: Pick<QueryKey<Options<GetAgentSubagentsData>>[0], 'body' | 'headers' | 'path' | 'query'> = typeof pageParam === 'object' ? pageParam : {
+                query: {
+                    cursor: pageParam
+                }
+            };
+            const params = createInfiniteParams(queryKey, page);
+            const { data } = await getAgentSubagents({
+                ...options,
+                ...params,
+                signal,
+                throwOnError: true
+            });
+            return data;
+        },
+        queryKey: getAgentSubagentsInfiniteQueryKey(options)
+    });
+    return opts as Omit<UnusedSkipTokenInfiniteOptions<GetAgentSubagentsResponse2, GetAgentSubagentsError, InfiniteData<GetAgentSubagentsResponse2>, QueryKey<Options<GetAgentSubagentsData>>, string | Pick<QueryKey<Options<GetAgentSubagentsData>>[0], 'body' | 'headers' | 'path' | 'query'>> & { queryKey: DataTag<QueryKey<Options<GetAgentSubagentsData>>, InfiniteData<GetAgentSubagentsResponse2>, GetAgentSubagentsError> }, 'initialData'>;
+};
 
 export const getAgentUsageQueryKey = (options: Options<GetAgentUsageData>) => createQueryKey('getAgentUsage', options);
 

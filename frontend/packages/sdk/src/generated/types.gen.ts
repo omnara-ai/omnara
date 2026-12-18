@@ -3090,9 +3090,21 @@ export type AgentSubagentTreeNode = {
     name: AgentName;
     state: 'active' | 'archived';
     activity: AgentActivity;
+    /**
+     * Whether this agent has spawned any subagents, including archived ones.
+     */
+    has_subagents: boolean;
     created_at: Timestamp;
     updated_at: Timestamp;
     archived_at?: Timestamp;
+};
+
+export type AgentSubagentBranch = {
+    parent_agent_id: AgentId;
+    /**
+     * Pass as `cursor` with this `parent_agent_id` to load more children, or null when every child of this agent is in the response.
+     */
+    next_cursor: string | null;
 };
 
 export type GetAgentSubagentsResponse = {
@@ -3101,17 +3113,13 @@ export type GetAgentSubagentsResponse = {
      */
     root_agent_id: AgentId;
     /**
-     * Agents in this tree (including the root agent and archived subagents), ordered by most recent `activity.last_activity_at` descending.
+     * Agents in this response. Each agent's parent is either another agent in the response or, for a `parent_agent_id` page, that parent. Children of the same parent appear in activity order.
      */
     agents: Array<AgentSubagentTreeNode>;
     /**
-     * Total number of agents in this tree, including the root agent.
+     * One entry for each agent whose children were paged in this response.
      */
-    total_count: number;
-    /**
-     * True when the tree has more agents than the response limit.
-     */
-    truncated: boolean;
+    branches: Array<AgentSubagentBranch>;
 };
 
 export type ListAgentsResponse = {
@@ -15700,7 +15708,20 @@ export type GetAgentSubagentsData = {
          */
         agentID: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Returns one page of this agent's children instead of the initial tree. The agent must be in the same tree as `agentID`.
+         */
+        parent_agent_id?: AgentId;
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
     url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents';
 };
 

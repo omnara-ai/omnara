@@ -1768,16 +1768,21 @@ export const zAgentSubagentTreeNode = z.object({
     name: zAgentName,
     state: z.enum(['active', 'archived']),
     activity: zAgentActivity,
+    has_subagents: z.boolean(),
     created_at: zTimestamp,
     updated_at: zTimestamp,
     archived_at: zTimestamp.optional()
 });
 
+export const zAgentSubagentBranch = z.object({
+    parent_agent_id: zAgentId,
+    next_cursor: z.string().nullable()
+});
+
 export const zGetAgentSubagentsResponse = z.object({
     root_agent_id: zAgentId,
     agents: z.array(zAgentSubagentTreeNode),
-    total_count: z.int().gte(1),
-    truncated: z.boolean()
+    branches: z.array(zAgentSubagentBranch)
 });
 
 export const zAgentInputKind = z.enum([
@@ -5837,6 +5842,12 @@ export const zGetAgentSubagentsPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
     projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
     agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
+});
+
+export const zGetAgentSubagentsQuery = z.object({
+    parent_agent_id: zAgentId.optional(),
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
 });
 
 /**

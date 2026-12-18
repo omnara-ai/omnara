@@ -2721,7 +2721,7 @@ export const getAgent = <ThrowOnError extends boolean = true>(options: Options<G
 /**
  * Get agent subagent tree
  *
- * Returns the subagent tree containing this agent, anchored at its top-level root agent, including archived subagents and ordered by most recent activity first.
+ * Returns a connected slice of the subagent tree containing this agent, including archived subagents. Without `parent_agent_id`, the response holds every agent on the path from the top-level root to this agent, plus up to `limit` children of each agent on that path. With `parent_agent_id`, the response holds up to `limit` children of that agent after `cursor`. Siblings are ordered by most recent activity first: active subagents by their latest event, archived subagents by when they were archived. Each entry in `branches` reports whether more children remain and the cursor to continue that branch.
  */
 export const getAgentSubagents = <ThrowOnError extends boolean = true>(options: Options<GetAgentSubagentsData, ThrowOnError>): RequestResult<GetAgentSubagentsResponses, GetAgentSubagentsErrors, ThrowOnError> => (options.client ?? client).get<GetAgentSubagentsResponses, GetAgentSubagentsErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetAgentSubagentsResponse2),

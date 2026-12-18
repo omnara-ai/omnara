@@ -12,6 +12,7 @@ import {
   getAgentConfigOptions,
   getAgentOptions,
   getAgentQueryKey,
+  getAgentSubagentsInfiniteOptions,
   getAgentSubagentsOptions,
   getOrgOverviewQueryKey,
   listAgentProfilesQueryKey,
@@ -127,16 +128,54 @@ export function useAgentQuery(orgID: string, projectID: string, agentID?: string
   })
 }
 
-export function useAgentSubagents(orgID: string, projectID: string, agentID: string) {
+export const SUBAGENT_PAGE_SIZE = 20
+
+export function useAgentSubagents(
+  orgID: string,
+  projectID: string,
+  agentID: string,
+  options: { agentActive: boolean },
+) {
   const client = useOmnaraClient()
   return useQuery({
-    ...getAgentSubagentsOptions({ path: { orgID, projectID, agentID }, client }),
-    // Keep the tree mounted when navigating between agents in the same tree, but never
-    // carry one root's tree over as placeholder data for a different root.
+    ...getAgentSubagentsOptions({
+      path: { orgID, projectID, agentID },
+      query: { limit: SUBAGENT_PAGE_SIZE },
+      client,
+    }),
+    staleTime: 0,
     placeholderData: (previousData) =>
       previousData?.agents.some((node) => node.id === agentID) ? previousData : undefined,
     refetchInterval: activeAgentsRefetchInterval(
       (data: GetAgentSubagentsResponse | undefined) => data?.agents ?? [],
+      () => (options.agentActive ? activeAgentPollIntervalMs : false),
+    ),
+  })
+}
+
+export function useAgentSubagentBranch(
+  orgID: string,
+  projectID: string,
+  parentAgentID: string,
+  options: { enabled: boolean; limit: number },
+) {
+  const client = useOmnaraClient()
+  const generated = getAgentSubagentsInfiniteOptions({
+    path: { orgID, projectID, agentID: parentAgentID },
+    query: { parent_agent_id: parentAgentID, limit: options.limit },
+    client,
+  })
+  return useInfiniteQuery({
+    ...generated,
+    initialPageParam: { path: generated.queryKey[0].path },
+    getNextPageParam: (lastPage: GetAgentSubagentsResponse) =>
+      lastPage.branches.find((branch) => branch.parent_agent_id === parentAgentID)?.next_cursor ??
+      undefined,
+    enabled: options.enabled,
+    staleTime: 0,
+    refetchInterval: activeAgentsRefetchInterval(
+      (data: { pages: GetAgentSubagentsResponse[] } | undefined) =>
+        data?.pages.flatMap((page) => page.agents) ?? [],
     ),
   })
 }
