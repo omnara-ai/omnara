@@ -66,7 +66,6 @@ func TestKubernetesProviderConfigValidation(t *testing.T) {
 		`{"api_base_url": "https://192.0.2.1:6443/api"}`:                                   "must not include",
 		`{"api_base_url": "https://192.0.2.1:6443", "namespace": "Bad_Name"}`:              "must be a DNS label",
 		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "Bad_Name"}`:     "runtime class name",
-		`{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "gvisor..kata"}`: "runtime class name",
 		`{"api_base_url": "https://192.0.2.1:6443", "kubeconfig": "x"}`:                    "decode kubernetes provider config",
 	} {
 		_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{
@@ -75,6 +74,15 @@ func TestKubernetesProviderConfigValidation(t *testing.T) {
 		})
 		require.ErrorContains(t, err, message, "config %s", raw)
 	}
+}
+
+func TestKubernetesProviderRuntimeClassRejectsEmptyLabels(t *testing.T) {
+	raw := `{"api_base_url": "https://192.0.2.1:6443", "runtime_class_name": "gvisor..kata"}`
+	_, err := newProvider(json.RawMessage(raw), providers.RuntimeConfig{
+		OmnaraAPIURL:      "https://api.omnara.test/v1",
+		ProviderAuthToken: testCredential(t),
+	})
+	require.ErrorContains(t, err, "runtime class name")
 }
 
 func TestKubernetesProviderCredentialValidation(t *testing.T) {
