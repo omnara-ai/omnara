@@ -125,6 +125,7 @@ export function parseBedrockEndpoint(baseUrl: string, endpointPath = '') {
   return {
     region,
     service: runtime ? 'bedrock' : 'bedrock-mantle',
+    path,
     gateway: !!runtime && /^\/gateway\/[a-zA-Z0-9_-]+\//.test(path),
   }
 }
@@ -153,6 +154,32 @@ export function bedrockModelError(provider: ModelProviderConfig | undefined, slu
     return 'This Claude model does not support Chat Completions or Responses on Bedrock. Check the AWS model card for Anthropic Messages support.'
   if (wrongGPTAPI)
     return 'This GPT model does not support Anthropic Messages on Bedrock. Check the AWS model card for Chat Completions or Responses support.'
+  const chatOnly =
+    /^google\.gemma-3-(4|12|27)b-it$/.test(model) ||
+    /^qwen\.qwen3-((235b-a22b-2507|32b)(-v1:0)?|coder-(30b-a3b|480b-a35b)(-instruct|-v1:0)|coder-next|(next-80b-a3b|vl-235b-a22b)(-instruct)?)$/.test(
+      model,
+    )
+  const gemma4 = /^google\.gemma-4-(31b|26b-a4b|e2b)$/.test(model)
+  if (chatOnly && provider.api_format !== 'openai-chat-completions')
+    return 'Use Chat Completions for this Bedrock model.'
+  if (gemma4 && (endpoint.service === 'bedrock' || messages))
+    return 'Use Mantle /openai/v1 with Chat Completions or Responses for Gemma 4.'
+  const oss = /^openai\.gpt-oss-(safeguard-)?(20b|120b)(-1:0)?$/.test(model)
+  const closedGPT =
+    /^openai\.gpt-(5\.[45]|5\.6-(sol|luna|terra|cyber)|6-(sol|astra|luna|cyber)|6\.1-(sol|terra)|6\.2-(sol|astra)|6\.3-astra|daybreak-blue-(5\.6-sol|6-(sol|luna)))$/.test(
+      model,
+    )
+  if (endpoint.service === 'bedrock') {
+    if (oss && provider.api_format === 'openai-responses')
+      return 'Use Runtime Chat Completions or Mantle Responses for GPT OSS.'
+    if (closedGPT && !profile)
+      return 'Choose a supported cross-region inference profile for this GPT model on Bedrock Runtime.'
+  } else {
+    if (endpoint.path.startsWith('/openai/v1/') && (oss || chatOnly))
+      return 'Use the Mantle /v1 prefix.'
+    if (endpoint.path.startsWith('/v1/') && (closedGPT || gemma4))
+      return 'Use the Mantle /openai/v1 prefix.'
+  }
   return ''
 }
 

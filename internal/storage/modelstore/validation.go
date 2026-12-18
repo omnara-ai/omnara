@@ -404,31 +404,30 @@ func (record ModelProviderConfigRecord) SkipCatalogProbe() bool {
 		return true
 	}
 	endpoint := record.BedrockEndpoint()
-	return endpoint.Service == "bedrock" &&
-		(record.APIVariant == modelprotocol.APIVariantBedrock || endpoint.GatewayPrefix == "")
+	return endpoint.Service == "bedrock" && endpoint.GatewayPrefix == ""
 }
 
-func (endpoint BedrockEndpoint) directService() string {
-	if endpoint.GatewayPrefix != "" {
-		return ""
-	}
-	return endpoint.Service
-}
-
-func (endpoint BedrockEndpoint) ValidateModel(format modelprotocol.APIFormat, slug string) error {
-	return validateBedrockModel(endpoint.directService(), format, slug)
-}
-
-func (record ModelProviderConfigRecord) changedBedrockService(baseURL, endpointPath string) string {
-	next := parseBedrockEndpoint(baseURL, endpointPath).directService()
-	if next == "" || next == record.BedrockEndpoint().directService() {
-		return ""
+func (record ModelProviderConfigRecord) changedBedrockRoute(baseURL, endpointPath string) BedrockEndpoint {
+	current, next := record.BedrockEndpoint(), parseBedrockEndpoint(baseURL, endpointPath)
+	if next.Service == "" || next.GatewayPrefix != "" || (current.Service == next.Service && current.path == next.path) {
+		return BedrockEndpoint{}
 	}
 	return next
 }
 
-func validateBedrockModel(service string, format modelprotocol.APIFormat, slug string) error {
-	if service == "" {
+var bedrockGemma3 = regexp.MustCompile(`^google\.gemma-3-(4|12|27)b-it$`)
+var bedrockGemma4 = regexp.MustCompile(`^google\.gemma-4-(31b|26b-a4b|e2b)$`)
+var bedrockQwen3 = regexp.MustCompile(
+	`^qwen\.qwen3-((235b-a22b-2507|32b)(-v1:0)?|coder-(30b-a3b|480b-a35b)(-instruct|-v1:0)|` +
+		`coder-next|(next-80b-a3b|vl-235b-a22b)(-instruct)?)$`)
+var bedrockGPTOSS = regexp.MustCompile(`^openai\.gpt-oss-(safeguard-)?(20b|120b)(-1:0)?$`)
+var bedrockClosedGPT = regexp.MustCompile(
+	`^openai\.gpt-(5\.[45]|5\.6-(sol|luna|terra|cyber)|6-(sol|astra|luna|cyber)|` +
+		`6\.1-(sol|terra)|6\.2-(sol|astra)|6\.3-astra|daybreak-blue-(5\.6-sol|6-(sol|luna)))$`)
+
+func (endpoint BedrockEndpoint) ValidateModel(format modelprotocol.APIFormat, slug string) error {
+	service := endpoint.Service
+	if service == "" || endpoint.GatewayPrefix != "" {
 		return nil
 	}
 	id := strings.TrimSpace(slug)
@@ -439,6 +438,9 @@ func validateBedrockModel(service string, format modelprotocol.APIFormat, slug s
 	needsRuntime := service == "bedrock-mantle" && profile != nil
 	wrongClaudeAPI := strings.HasPrefix(id, "anthropic.claude-") && format != modelprotocol.APIFormatAnthropicMessages
 	wrongGPTAPI := strings.HasPrefix(id, "openai.gpt-") && format == modelprotocol.APIFormatAnthropicMessages
+	chatOnly := bedrockGemma3.MatchString(id) || bedrockQwen3.MatchString(id)
+	gemma4 := bedrockGemma4.MatchString(id)
+	oss, closed := bedrockGPTOSS.MatchString(id), bedrockClosedGPT.MatchString(id)
 	var reason string
 	switch {
 	case needsRuntime && wrongClaudeAPI:
@@ -454,6 +456,18 @@ func validateBedrockModel(service string, format modelprotocol.APIFormat, slug s
 	case wrongGPTAPI:
 		reason = "this GPT model does not support Anthropic Messages on Bedrock. " +
 			"Check the AWS model card for Chat Completions or Responses support"
+	case chatOnly && format != modelprotocol.APIFormatOpenAIChatCompletions:
+		reason = "use Chat Completions for this Bedrock model"
+	case gemma4 && (service == "bedrock" || format == modelprotocol.APIFormatAnthropicMessages):
+		reason = "use Mantle /openai/v1 with Chat Completions or Responses for Gemma 4"
+	case service == "bedrock" && format == modelprotocol.APIFormatOpenAIResponses && oss:
+		reason = "use Runtime Chat Completions or Mantle Responses for GPT OSS"
+	case service == "bedrock" && closed && profile == nil:
+		reason = "choose a supported cross-region inference profile for this GPT model on Bedrock Runtime"
+	case service == "bedrock-mantle" && strings.HasPrefix(endpoint.path, "/openai/v1/") && (oss || chatOnly):
+		reason = "use the Mantle /v1 prefix"
+	case service == "bedrock-mantle" && strings.HasPrefix(endpoint.path, "/v1/") && (closed || gemma4):
+		reason = "use the Mantle /openai/v1 prefix"
 	default:
 		return nil
 	}

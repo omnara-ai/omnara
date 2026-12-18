@@ -43,7 +43,7 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 				prepared.Name,
 			)
 		}
-		service := current.changedBedrockService(prepared.BaseURL, prepared.EndpointPath)
+		route := current.changedBedrockRoute(prepared.BaseURL, prepared.EndpointPath)
 		desiredProvider := CreateModelProviderConfigInput{
 			OrgID:              current.OrgID,
 			Name:               prepared.Name,
@@ -168,7 +168,7 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 			model := configuredModelRecordFromListSQLC(modelRow)
 			name := model.Name
 			if model.ManagementKind != management.Cluster {
-				if err := validateBedrockModel(service, current.APIFormat, model.ProviderModelSlug); err != nil {
+				if err := route.ValidateModel(current.APIFormat, model.ProviderModelSlug); err != nil {
 					return nil, nil, fmt.Errorf("configured model %q: %w", name, err)
 				}
 				continue
@@ -191,7 +191,7 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 				return nil, nil, fmt.Errorf("check removed configured model %q: %w", name, err)
 			}
 			if state.UsedByActiveAgent || state.UsedByAgentProfile {
-				if err := validateBedrockModel(service, current.APIFormat, model.ProviderModelSlug); err != nil {
+				if err := route.ValidateModel(current.APIFormat, model.ProviderModelSlug); err != nil {
 					return nil, nil, fmt.Errorf("configured model %q: %w", name, err)
 				}
 				warnings = append(warnings, fmt.Sprintf(

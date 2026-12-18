@@ -21,7 +21,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  CheckboxField,
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError } from '@/lib/submit-status'
@@ -47,24 +53,41 @@ interface EditModelProviderState {
   status: SubmitStatus
 }
 
-function endpointChanges(provider: ModelProviderConfig, state: EditModelProviderState) {
+function endpointEdits(
+  provider: ModelProviderConfig,
+  state: EditModelProviderState,
+  repairService: boolean,
+) {
   const baseUrl = state.baseUrl.trim()
   const path = state.endpointPath.trim()
   const region = state.region.trim()
+  const signed = provider.auth_kind === 'sigv4'
+  const original = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
   if (
     baseUrl === provider.base_url &&
     path === provider.endpoint_path &&
-    (provider.auth_kind !== 'sigv4' || region === provider.auth_options.region)
+    (!signed || region === provider.auth_options.region)
   ) {
-    return {}
+    const suggestedService =
+      signed && original?.service !== provider.auth_options.service ? original?.service : undefined
+    return {
+      suggestedService,
+      changes:
+        suggestedService && repairService
+          ? { auth_options: { service: suggestedService, region } }
+          : {},
+    }
   }
-  const endpoint = { base_url: baseUrl, endpoint_path: path }
-  if (provider.auth_kind !== 'sigv4') return endpoint
+  const next = parseBedrockEndpoint(baseUrl, path)
   return {
-    ...endpoint,
-    auth_options: {
-      service: parseBedrockEndpoint(baseUrl)?.service ?? provider.auth_options.service,
-      region,
+    switched:
+      original && next && !original.gateway && !next.gateway && original.service !== next.service,
+    changes: {
+      base_url: baseUrl,
+      endpoint_path: path,
+      auth_options: signed
+        ? { service: next?.service ?? provider.auth_options.service, region }
+        : undefined,
     },
   }
 }
@@ -102,6 +125,8 @@ export function EditModelProviderDialog({
     status: idle,
   })
   const errorMessage = statusError(state.status)
+  const [repairService, setRepairService] = useState(false)
+  const { changes, switched, suggestedService } = endpointEdits(provider, state, repairService)
 
   async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -109,7 +134,7 @@ export function EditModelProviderDialog({
     try {
       await mutation.mutateAsync({
         modelProviderConfigID: provider.id,
-        ...endpointChanges(provider, state),
+        ...changes,
         request_timeout_ms: Number(state.timeout),
         idle_timeout_ms: Number(state.idleTimeout),
         fallback_credential_secret_ids: changedFallbackKeys(
@@ -146,6 +171,11 @@ export function EditModelProviderDialog({
                   setState((prev) => ({ ...prev, baseUrl: event.target.value }))
                 }}
               />
+              {switched && (
+                <FieldDescription>
+                  Model IDs can differ between Runtime and Mantle. Check existing IDs before saving.
+                </FieldDescription>
+              )}
             </Field>
             <Field>
               <FieldLabel htmlFor={`${idPrefix}-endpoint-path`}>Endpoint path</FieldLabel>
@@ -209,6 +239,16 @@ export function EditModelProviderDialog({
                   }}
                 />
               </Field>
+            )}
+            {suggestedService && (
+              <CheckboxField
+                name="repairService"
+                label={`Fix signing service on save (${provider.auth_options.service} → ${suggestedService})`}
+                checked={repairService}
+                onChange={(event) => {
+                  setRepairService(event.target.checked)
+                }}
+              />
             )}
             <FallbackKeysEditor
               orgId={orgId}

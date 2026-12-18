@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import * as z from 'zod'
 
 import { modelProviderConfig } from '@/test/fixtures'
 
+import routeCases from '../../../../../../testdata/bedrock-routes.json?raw'
 import {
   bedrockModelError,
   bedrockTarget,
@@ -128,6 +130,30 @@ describe('modelProviderKind', () => {
 })
 
 describe('Bedrock provider requests', () => {
+  it('agrees with the server on supported Bedrock routes', () => {
+    const cases = z
+      .array(
+        z.object({
+          base: z.string(),
+          path: z.string(),
+          format: z.enum(['openai-responses', 'openai-chat-completions', 'anthropic-messages']),
+          allowed: z.array(z.string()),
+          rejected: z.array(z.string()),
+        }),
+      )
+      .parse(JSON.parse(routeCases))
+    for (const { base, path, format, allowed, rejected } of cases) {
+      const config = modelProviderConfig({
+        base_url: base,
+        endpoint_path: path,
+        api_format: format,
+        api_variant: 'bedrock',
+      })
+      for (const slug of allowed) expect(bedrockModelError(config, slug), slug).toBe('')
+      for (const slug of rejected) expect(bedrockModelError(config, slug), slug).not.toBe('')
+    }
+  })
+
   it('rejects GPT models on direct Messages routes and allows gateway aliases', () => {
     const messages = modelProviderConfig({
       api_format: 'anthropic-messages',

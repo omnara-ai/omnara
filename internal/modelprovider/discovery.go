@@ -65,8 +65,11 @@ func discoverModels(
 	endpoint := providerConfig.BedrockEndpoint()
 	defaultVariant := providerConfig.APIVariant == modelprotocol.APIVariantDefault
 	mantle := defaultVariant && endpoint.Service == "bedrock-mantle"
+	bedrock := providerConfig.APIVariant == modelprotocol.APIVariantBedrock
+	gateway := endpoint.GatewayPrefix != "" && (defaultVariant || bedrock)
+	manualBedrock := bedrock && !gateway
 	headerAuth, ok := auth.(route.HeaderAuth)
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock ||
+	if manualBedrock ||
 		(mantle && ok && strings.EqualFold(headerAuth.Header, "x-api-key")) {
 		auth = route.BearerToken{Token: apiKey}
 	} else if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
@@ -95,14 +98,14 @@ func discoverModels(
 	modelsBaseURL := providerConfig.BaseURL
 	modelsPath := "/models"
 	switch {
-	case providerConfig.APIVariant == modelprotocol.APIVariantBedrock || mantle:
+	case manualBedrock || mantle:
 		parsed, err := url.Parse(modelsBaseURL)
 		if err != nil {
 			return nil, err
 		}
 		parsed.Path = "/v1"
 		modelsBaseURL = parsed.String()
-	case defaultVariant && endpoint.GatewayPrefix != "":
+	case gateway:
 		operation := modelstore.DefaultModelProviderEndpointPath(providerConfig.APIFormat)
 		if base, ok := strings.CutSuffix(modelsBaseURL+providerConfig.EndpointPath, operation); ok {
 			modelsBaseURL = base
@@ -117,7 +120,7 @@ func discoverModels(
 	if err != nil {
 		return nil, err
 	}
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock {
+	if manualBedrock {
 		return nil, nil
 	}
 	type rankedModel struct {
@@ -127,7 +130,7 @@ func discoverModels(
 	ranked := make([]rankedModel, 0, len(entries))
 	for _, entry := range entries {
 		entry.ID = strings.TrimSpace(entry.ID)
-		if entry.ID == "" || !entry.supportsTextAndTools() {
+		if entry.ID == "" || !entry.supportsTextAndTools(mantle || gateway) {
 			continue
 		}
 		if mantle {
@@ -420,7 +423,13 @@ func (e discoveredModelEntry) createdAtUnix() int64 {
 	return 0
 }
 
-func (e discoveredModelEntry) supportsTextAndTools() bool {
+func (e discoveredModelEntry) supportsTextAndTools(bedrock bool) bool {
+	if bedrock {
+		return (e.Architecture == nil || e.Architecture.OutputModalities == nil ||
+			slices.Contains(e.Architecture.OutputModalities, "text")) &&
+			(e.SupportedParameters == nil || slices.Contains(e.SupportedParameters, "tools"))
+	}
+
 	if e.Architecture != nil {
 		if !slices.Contains(e.Architecture.OutputModalities, "text") {
 			return false
