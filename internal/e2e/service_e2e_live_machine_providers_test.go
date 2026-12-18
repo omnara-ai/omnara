@@ -531,7 +531,9 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 			request.Header.Set(name, value)
 		}
 		response, err := liveMachineTunnelClient.Do(request)
-		require.NoError(t, err, "%s %s", check.method, check.path)
+		if err != nil {
+			t.Fatalf("%s %s failed through the tunnel", check.method, check.path)
+		}
 		_ = response.Body.Close()
 		require.Equal(t, check.want, response.StatusCode, "%s %s through the tunnel", check.method, check.path)
 	}
@@ -543,8 +545,6 @@ func startLiveMachineAPI(
 	t.Helper()
 	cloudflared, err := exec.LookPath("cloudflared")
 	require.NoError(t, err, "cloudflared is required so sandboxes can reach the local API")
-	var publicURL atomic.Value
-	publicURL.Store(tunnelURL)
 	releases := http.NewServeMux()
 	checksums := make(map[string]string)
 	for _, arch := range []string{"amd64", "arm64"} {
@@ -557,12 +557,7 @@ func startLiveMachineAPI(
 		require.NoError(t, err, "build linux/%s %s", arch, output)
 		daemon, err := os.ReadFile(binary)
 		require.NoError(t, err)
-		digest := fmt.Sprintf("%x", sha256.Sum256(daemon))
-		checksums[arch] = digest
-		releases.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%s\n",
-				liveMachineDaemonVersion, publicURL.Load(), arch, digest)
-		})
+		checksums[arch] = fmt.Sprintf("%x", sha256.Sum256(daemon))
 		releases.HandleFunc("GET /omnarad-releases/omnarad-linux-"+arch, func(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, binary)
 		})
@@ -600,48 +595,28 @@ func startLiveMachineAPI(
 	front.Start()
 	t.Cleanup(front.Close)
 
-	tunnel := startLiveMachineTunnel(t, ctx, cloudflared, front.URL, tunnelToken)
-	if tunnelURL == "" {
-		pattern := regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
-		waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(time.Minute), func() (bool, string) {
-			requireTunnelRunning(t, tunnel)
-			tunnelURL = pattern.FindString(tunnel.fullLogString())
-			return tunnelURL != "", "waiting for cloudflared to report a tunnel URL"
+	tunnel := startLiveMachineTunnel(t, ctx, cloudflared, front.URL, tunnelURL, tunnelToken)
+	for arch, digest := range checksums {
+		manifest := fmt.Sprintf("version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%s\n",
+			liveMachineDaemonVersion, tunnel.url, arch, digest)
+		releases.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, manifest)
 		})
 	}
-	publicURL.Store(tunnelURL)
-	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(3*time.Minute), func() (bool, string) {
-		requireTunnelRunning(t, tunnel)
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, tunnelURL+"/omnarad-releases/linux-amd64.txt", nil)
-		if err != nil {
-			return false, err.Error()
-		}
-		request.Header.Set(liveDownloadHeader, downloadToken)
-		response, err := liveMachineTunnelClient.Do(request)
-		if err != nil {
-			return false, err.Error()
-		}
-		_ = response.Body.Close()
-		if tunnelToken != "" && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusFound) {
-			t.Fatalf("tunnel blocked the authenticated manifest request (HTTP %d), check the CI route and Access policy",
-				response.StatusCode)
-		}
-		return response.StatusCode == http.StatusOK && response.Header.Get("X-Omnara-Test-Run") == runID,
-			fmt.Sprintf("waiting for this run's manifest, tunnel status %d", response.StatusCode)
-	})
-	env.publicURL = tunnelURL
-	env.publicURLHost = strings.TrimPrefix(tunnelURL, "https://")
+	tunnel.waitForManifest(t, ctx, runID, downloadToken)
+	env.publicURL = tunnel.url
+	env.publicURLHost = strings.TrimPrefix(tunnel.url, "https://")
 	env.apiListenAddr = strings.TrimPrefix(env.apiURL, "http://")
 	env.apiMetricsListenAddr = strings.TrimPrefix(env.apiMetricsURL, "http://")
 	env.maintenanceListenAddr = strings.TrimPrefix(env.maintenanceURL, "http://")
 	secretEncryptionKey := make([]byte, 32)
 	_, _ = rand.Read(secretEncryptionKey)
 	env.secretEncryptionKey = base64.StdEncoding.EncodeToString(secretEncryptionKey)
-	t.Setenv("OMNARA_PUBLIC_URL", tunnelURL)
-	t.Setenv("OMNARA_PUBLIC_API_URL", tunnelURL+"/api/v1")
-	t.Setenv("OMNARA_DAEMON_RELEASE_URL", tunnelURL+"/omnarad-releases")
+	t.Setenv("OMNARA_PUBLIC_URL", tunnel.url)
+	t.Setenv("OMNARA_PUBLIC_API_URL", tunnel.url+"/api/v1")
+	t.Setenv("OMNARA_DAEMON_RELEASE_URL", tunnel.url+"/omnarad-releases")
 	env.startAPI(t, ctx)
-	mux.Handle("GET /install/omnarad.sh", liveMachineBootstrap(tunnelURL, checksums))
+	mux.Handle("GET /install/omnarad.sh", liveMachineBootstrap(tunnel.url, checksums))
 }
 
 func liveMachineBootstrap(tunnelURL string, checksums map[string]string) http.Handler {
@@ -677,49 +652,78 @@ verify "${OMNARA_HOME:-$HOME/.omnarad}/bin/omnarad"
 	})
 }
 
-func startLiveMachineTunnel(t *testing.T, ctx context.Context, cloudflared, localURL, token string) serviceProcess {
+type liveMachineTunnel struct {
+	process serviceProcess
+	url     string
+	mode    string
+	hint    string
+}
+
+func startLiveMachineTunnel(
+	t *testing.T, ctx context.Context, cloudflared, localURL, namedURL, token string,
+) liveMachineTunnel {
 	t.Helper()
 	var cmd *exec.Cmd
-	if token == "" {
+	var stderr safeLogBuffer
+	tunnel := liveMachineTunnel{url: namedURL}
+	if namedURL == "" {
+		tunnel.mode = "temporary"
+		tunnel.hint = "Check connectivity to TryCloudflare."
 		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "--url", localURL)
+		cmd.Env = []string{}
+		cmd.Stderr = &stderr
 	} else {
+		tunnel.mode = "named"
+		tunnel.hint = "Check CF_TUNNEL_TOKEN and the tunnel configuration."
 		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "run")
 		cmd.Env = []string{"TUNNEL_TOKEN=" + token}
 	}
-	stderr := &safeLogBuffer{}
-	cmd.Stderr = stderr
 	prepareServiceProcess(t, cmd)
-	require.NoError(t, cmd.Start(), "start cloudflared")
-	tunnel := newServiceProcess(cmd, stderr)
-	// The shared subprocess cleanup prints raw stderr, which can contain credentials.
-	t.Cleanup(func() {
-		tunnel.stop()
-		if t.Failed() {
-			t.Logf("cloudflared: %s", liveMachineTunnelDiagnostic(stderr.String()))
-		}
-	})
+	require.NoError(t, cmd.Start(), "start %s tunnel. %s", tunnel.mode, tunnel.hint)
+	tunnel.process = newServiceProcess(cmd, nil)
+	t.Cleanup(tunnel.process.stop)
+	if namedURL == "" {
+		pattern := regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
+		waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(time.Minute), func() (bool, string) {
+			tunnel.requireRunning(t, "waiting for a public URL")
+			tunnel.url = pattern.FindString(stderr.String())
+			return tunnel.url != "", "waiting for a temporary tunnel URL. " + tunnel.hint
+		})
+	}
 	return tunnel
 }
 
-func liveMachineTunnelDiagnostic(stderr string) string {
-	stderr = strings.ToLower(stderr)
-	for _, reason := range []string{
-		"provided tunnel token is not valid", "invalid tunnel secret", "unauthorized",
-		"no such host", "certificate signed by unknown authority", "connection refused",
-		"i/o timeout", "failed to request quick tunnel", "unable to reach the origin service",
-	} {
-		if strings.Contains(stderr, reason) {
-			return reason
-		}
-	}
-	return "no recognized error (raw stderr withheld)"
-}
-
-func requireTunnelRunning(t *testing.T, tunnel serviceProcess) {
+func (tunnel liveMachineTunnel) requireRunning(t *testing.T, stage string) {
 	t.Helper()
 	select {
-	case <-tunnel.exited():
-		t.Fatalf("cloudflared exited during startup (%s)", tunnel.cmd.ProcessState)
+	case <-tunnel.process.exited():
+		t.Fatalf("%s tunnel exited while %s (%s). %s", tunnel.mode, stage, tunnel.process.cmd.ProcessState, tunnel.hint)
 	default:
 	}
+}
+
+func (tunnel liveMachineTunnel) waitForManifest(t *testing.T, ctx context.Context, runID, downloadToken string) {
+	t.Helper()
+	manifestURL := tunnel.url + "/omnarad-releases/linux-amd64.txt"
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	require.NoError(t, err)
+	request.Header.Set(liveDownloadHeader, downloadToken)
+	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(3*time.Minute), func() (bool, string) {
+		tunnel.requireRunning(t, "checking the release manifest")
+		response, err := liveMachineTunnelClient.Do(request)
+		if err != nil {
+			return false, fmt.Sprintf("could not fetch the manifest through the %s tunnel. %s", tunnel.mode, tunnel.hint)
+		}
+		_ = response.Body.Close()
+		responseRun := response.Header.Get("X-Omnara-Test-Run")
+		if responseRun == "" && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusFound) {
+			t.Fatalf("%s tunnel blocked the manifest request (HTTP %d). Check the route and access policy.",
+				tunnel.mode, response.StatusCode)
+		}
+		if response.StatusCode != http.StatusOK {
+			return false, fmt.Sprintf("checking the %s tunnel manifest (HTTP %d). %s",
+				tunnel.mode, response.StatusCode, tunnel.hint)
+		}
+		return responseRun == runID, "the manifest did not match this run. Check tunnel routing and caching."
+	})
 }
