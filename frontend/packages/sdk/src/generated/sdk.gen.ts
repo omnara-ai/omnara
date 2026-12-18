@@ -3659,7 +3659,7 @@ export const listModelProviderConfigs = <ThrowOnError extends boolean = true>(op
 /**
  * Create model provider config
  *
- * Create a model provider config, validate the configured credential where the provider exposes a validation endpoint, then probe the provider's /models endpoint. The result is returned as model_catalog; a failed probe does not fail creation.
+ * Creates the provider and returns discovery results in model_catalog. Discovery failures do not prevent creation. For SigV4 providers and direct Bedrock Runtime endpoints, Omnara skips the credential probe and returns status ok with an empty list.
  */
 export const createModelProviderConfig = <ThrowOnError extends boolean = true>(options: Options<CreateModelProviderConfigData, ThrowOnError>): RequestResult<CreateModelProviderConfigResponses, CreateModelProviderConfigErrors, ThrowOnError> => (options.client ?? client).post<CreateModelProviderConfigResponses, CreateModelProviderConfigErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zCreateModelProviderConfigResponse2),
@@ -3759,7 +3759,7 @@ export const updateModelProviderConfig = <ThrowOnError extends boolean = true>(o
 /**
  * Get model catalog
  *
- * Fetches the provider's live model catalog by validating the configured credential and probing the provider's /models endpoint. The call waits on the upstream provider, so it is slower than the other model provider config routes and can report failure as data.
+ * Requests the provider's model catalog and reports discovery failures in the response. SigV4 providers and direct Bedrock Runtime endpoints return status ok with an empty list without contacting the provider. Bedrock Gateways using API keys support discovery.
  */
 export const getModelCatalog = <ThrowOnError extends boolean = true>(options: Options<GetModelCatalogData, ThrowOnError>): RequestResult<GetModelCatalogResponses, GetModelCatalogErrors, ThrowOnError> => (options.client ?? client).get<GetModelCatalogResponses, GetModelCatalogErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetModelCatalogResponse),

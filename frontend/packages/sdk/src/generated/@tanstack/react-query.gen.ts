@@ -4287,7 +4287,7 @@ export const listModelProviderConfigsInfiniteOptions = (options: Options<ListMod
 /**
  * Create model provider config
  *
- * Create a model provider config, validate the configured credential where the provider exposes a validation endpoint, then probe the provider's /models endpoint. The result is returned as model_catalog; a failed probe does not fail creation.
+ * Creates the provider and returns discovery results in model_catalog. Discovery failures do not prevent creation. For SigV4 providers and direct Bedrock Runtime endpoints, Omnara skips the credential probe and returns status ok with an empty list.
  */
 export const createModelProviderConfigMutation = (options?: Partial<Options<CreateModelProviderConfigData>>): UseMutationOptions<CreateModelProviderConfigResponse2, CreateModelProviderConfigError, Options<CreateModelProviderConfigData>> => {
     const mutationOptions: UseMutationOptions<CreateModelProviderConfigResponse2, CreateModelProviderConfigError, Options<CreateModelProviderConfigData>> = {
@@ -4366,7 +4366,7 @@ export const getModelCatalogQueryKey = (options: Options<GetModelCatalogData>) =
 /**
  * Get model catalog
  *
- * Fetches the provider's live model catalog by validating the configured credential and probing the provider's /models endpoint. The call waits on the upstream provider, so it is slower than the other model provider config routes and can report failure as data.
+ * Requests the provider's model catalog and reports discovery failures in the response. SigV4 providers and direct Bedrock Runtime endpoints return status ok with an empty list without contacting the provider. Bedrock Gateways using API keys support discovery.
  */
 export const getModelCatalogOptions = (options: Options<GetModelCatalogData>): UnusedSkipTokenOptions<GetModelCatalogResponse, GetModelCatalogError, GetModelCatalogResponse, ReturnType<typeof getModelCatalogQueryKey>> & { queryKey: DataTag<ReturnType<typeof getModelCatalogQueryKey>, GetModelCatalogResponse, GetModelCatalogError> } => queryOptions<GetModelCatalogResponse, GetModelCatalogError, GetModelCatalogResponse, ReturnType<typeof getModelCatalogQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
