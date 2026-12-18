@@ -184,6 +184,36 @@ func TestBedrockCatalogRoutes(t *testing.T) {
 	}
 }
 
+func TestDiscovererPreservesBedrockGatewayAliasesWithoutCatalogEnrichment(t *testing.T) {
+	t.Parallel()
+	catalog, requests := testLimitsCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(catalogTestResponse))
+	})
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"gpt-test"},
+				{"id":"o-test","context_length":8192}
+			]}`)),
+		}, nil
+	})}
+	discover := newDiscoverer(catalog, client)
+	config := discoveryProviderConfig("https://bedrock-runtime.us-west-2.amazonaws.com",
+		modelprotocol.APIFormatOpenAIChatCompletions, modelstore.ModelProviderAuthKindBearerToken, `{}`)
+	config.EndpointPath = "/gateway/gw_example/openai/v1/chat/completions"
+	for _, variant := range []modelprotocol.APIVariant{modelprotocol.APIVariantDefault, modelprotocol.APIVariantBedrock} {
+		config.APIVariant = variant
+		models, err := discover(t.Context(), config, "test-key", nil)
+		require.NoError(t, err)
+		require.Equal(t, []DiscoveredModel{
+			{Slug: "gpt-test"},
+			{Slug: "o-test", ContextWindowTokens: new(8192)},
+		}, models)
+	}
+	require.Zero(t, requests.Load())
+}
+
 func TestMantleDiscoveryPreservesCustomAuthHeader(t *testing.T) {
 	t.Parallel()
 	config := discoveryProviderConfig("https://bedrock-mantle.us-west-2.api.aws/anthropic/v1",

@@ -308,7 +308,7 @@ export function useUpdateModelProvider(orgID: string) {
             client,
           }),
         }),
-        queryClient.invalidateQueries({
+        queryClient.resetQueries({
           queryKey: getModelCatalogQueryKey({
             path: { orgID, modelProviderConfigID },
             client,
