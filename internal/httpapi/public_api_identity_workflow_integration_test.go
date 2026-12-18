@@ -29,6 +29,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/bearertoken"
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -56,8 +57,8 @@ type captureAuthEmailSender struct {
 
 type allowAllAuthLimiter struct{}
 
-func (allowAllAuthLimiter) Allow(context.Context, string, int, time.Duration) error {
-	return nil
+func (allowAllAuthLimiter) Take(context.Context, string, ratelimit.Limit) (time.Duration, error) {
+	return 0, nil
 }
 
 func newOAuthFormRequest(method, target string, values url.Values) *http.Request {

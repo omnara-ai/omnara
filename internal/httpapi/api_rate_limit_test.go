@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,33 +11,35 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
-	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/stretchr/testify/require"
 )
 
 type countingRateLimiter struct {
 	counts map[string]int
-	window time.Duration
+	delay  time.Duration
 	err    error
 }
 
-func (l *countingRateLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) error {
-	l.window = window
+func (l *countingRateLimiter) Take(ctx context.Context, key string, limit ratelimit.Limit) (time.Duration, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if l.err != nil {
-		return l.err
+		return 0, l.err
+	}
+	if l.delay > 0 {
+		return l.delay, nil
 	}
 	if l.counts == nil {
 		l.counts = map[string]int{}
 	}
 	l.counts[key]++
-	if l.counts[key] > limit {
-		return httpauth.ErrRateLimited
+	if l.counts[key] > limit.Burst {
+		return limit.Period / time.Duration(limit.Rate), nil
 	}
-	return nil
+	return 0, nil
 }
 
 func serveAs(
@@ -74,7 +75,7 @@ func TestLimitAPIRequestsSharesBudgetsPerAccountAndBucket(t *testing.T) {
 		limited := serveAs(handler, principal, http.MethodGet, path)
 		require.Equal(t, http.StatusTooManyRequests, limited.Code, "over-budget read")
 		require.Equal(t, "180", limited.Header().Get("Retry-After"), "over-budget read")
-		require.Contains(t, limited.Body.String(), "retry after 180s", "over-budget read")
+		require.Contains(t, limited.Body.String(), `"retry_after_seconds":180`, "over-budget read")
 	}
 	require.Equal(t, http.StatusNotFound, serveAs(handler, oauth, http.MethodPost, path).Code,
 		"write after reads ran out status")
@@ -102,9 +103,7 @@ func TestLimitAPIRequestsSharesBudgetsPerAccountAndBucket(t *testing.T) {
 		"api:20:2:org:" + orgID.String() + ":read":         3,
 		"api:20:2:machine:" + machineID.String() + ":read": 1,
 	}
-	if !maps.Equal(limiter.counts, want) || limiter.window != 6*time.Minute {
-		t.Fatalf("charged buckets = %v with last window %s, want %v with 6m", limiter.counts, limiter.window, want)
-	}
+	require.Equal(t, want, limiter.counts)
 }
 
 func TestLimitAPIRequestsLogsOnlyLimitsAndErrors(t *testing.T) {
@@ -118,7 +117,7 @@ func TestLimitAPIRequestsLogsOnlyLimitsAndErrors(t *testing.T) {
 		{name: "off", wantStatus: http.StatusNoContent},
 		{
 			name:       "unlimited bucket",
-			limit:      &apiRateLimit{limiter: &countingRateLimiter{err: httpauth.ErrRateLimited}, writesPerHour: 1, burst: 1},
+			limit:      &apiRateLimit{limiter: &countingRateLimiter{delay: 100 * time.Millisecond}, writesPerHour: 1, burst: 1},
 			wantStatus: http.StatusNoContent,
 		},
 		{
@@ -128,7 +127,7 @@ func TestLimitAPIRequestsLogsOnlyLimitsAndErrors(t *testing.T) {
 		},
 		{
 			name:       "limited",
-			limit:      &apiRateLimit{limiter: &countingRateLimiter{err: httpauth.ErrRateLimited}, readsPerHour: 1, burst: 1},
+			limit:      &apiRateLimit{limiter: &countingRateLimiter{delay: 100 * time.Millisecond}, readsPerHour: 1, burst: 1},
 			wantStatus: http.StatusTooManyRequests,
 			wantResult: "limited",
 		},
@@ -153,7 +152,12 @@ func TestLimitAPIRequestsLogsOnlyLimitsAndErrors(t *testing.T) {
 			)))
 			principal := identitystore.NewPersonalAccessTokenPrincipal(uuid.New(), uuid.New())
 
-			require.Equal(t, tc.wantStatus, serveAs(handler, principal, http.MethodGet, openAPIBasePath+"/me").Code, "status")
+			response := serveAs(handler, principal, http.MethodGet, openAPIBasePath+"/me")
+			require.Equal(t, tc.wantStatus, response.Code, "status")
+			if tc.wantStatus == http.StatusTooManyRequests {
+				require.Equal(t, "1", response.Header().Get("Retry-After"))
+				require.Contains(t, response.Body.String(), `"retry_after_seconds":1`)
+			}
 			event := decodeRequestEvent(t, buf)
 			var wantAccount any
 			if tc.wantResult != nil {

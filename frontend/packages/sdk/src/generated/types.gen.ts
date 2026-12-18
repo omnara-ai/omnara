@@ -543,11 +543,35 @@ export type AgentConfigErrorIssue = {
     column?: number;
 };
 
+export type ClientErrorBody = {
+    /**
+     * Human-readable error message. Do not match on it programmatically.
+     */
+    error: string;
+    code: ClientErrorCode;
+    retry_after_seconds?: RetryAfterSeconds;
+};
+
+export type ServerErrorBody = {
+    /**
+     * Human-readable error message. Do not match on it programmatically.
+     */
+    error: string;
+    code: ServerErrorCode;
+    retry_after_seconds?: RetryAfterSeconds;
+};
+
+/**
+ * Minimum delay in seconds before retrying. Matches Retry-After when sent over HTTP.
+ */
+export type RetryAfterSeconds = number;
+
 export type Error = {
     /**
      * Human-readable error message. Do not match on it programmatically.
      */
     error: string;
+    retry_after_seconds?: RetryAfterSeconds;
     /**
      * Current file digest for file_content_conflict or expected_digest_required; absent if the file no longer exists. A replacement must be confirmed before retrying with this digest.
      */
@@ -565,7 +589,7 @@ export type Error = {
 /**
  * Known error codes.
  */
-export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable' | 'machine_token_not_injected' | 'edit_conflict';
+export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'concurrency_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable' | 'machine_token_not_injected' | 'edit_conflict';
 
 /**
  * Stable error code carried by 4XX statuses. Subset of the Error code enum whose statuses are client errors.
@@ -6529,23 +6553,11 @@ export type ListEventWebhooksErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListEventWebhooksError = ListEventWebhooksErrors[keyof ListEventWebhooksErrors];
@@ -6597,23 +6609,11 @@ export type CreateEventWebhookErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateEventWebhookError = CreateEventWebhookErrors[keyof CreateEventWebhookErrors];
@@ -6666,23 +6666,11 @@ export type DeleteEventWebhookErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteEventWebhookError = DeleteEventWebhookErrors[keyof DeleteEventWebhookErrors];
@@ -6735,23 +6723,11 @@ export type GetEventWebhookErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetEventWebhookError = GetEventWebhookErrors[keyof GetEventWebhookErrors];
@@ -6804,23 +6780,11 @@ export type UpdateEventWebhookErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateEventWebhookError = UpdateEventWebhookErrors[keyof UpdateEventWebhookErrors];
@@ -6880,23 +6844,11 @@ export type ListOrgOtelExportersErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgOtelExportersError = ListOrgOtelExportersErrors[keyof ListOrgOtelExportersErrors];
@@ -6957,23 +6909,11 @@ export type ListOtelExportersErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOtelExportersError = ListOtelExportersErrors[keyof ListOtelExportersErrors];
@@ -7025,23 +6965,11 @@ export type CreateOtelExporterErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOtelExporterError = CreateOtelExporterErrors[keyof CreateOtelExporterErrors];
@@ -7094,23 +7022,11 @@ export type DeleteOtelExporterErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteOtelExporterError = DeleteOtelExporterErrors[keyof DeleteOtelExporterErrors];
@@ -7163,23 +7079,11 @@ export type GetOtelExporterErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOtelExporterError = GetOtelExporterErrors[keyof GetOtelExporterErrors];
@@ -7232,23 +7136,11 @@ export type UpdateOtelExporterErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateOtelExporterError = UpdateOtelExporterErrors[keyof UpdateOtelExporterErrors];
@@ -7298,23 +7190,11 @@ export type ListPersonalAccessTokensErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListPersonalAccessTokensError = ListPersonalAccessTokensErrors[keyof ListPersonalAccessTokensErrors];
@@ -7363,23 +7243,11 @@ export type CreatePersonalAccessTokenErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreatePersonalAccessTokenError = CreatePersonalAccessTokenErrors[keyof CreatePersonalAccessTokenErrors];
@@ -7429,23 +7297,11 @@ export type RevokePersonalAccessTokenErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RevokePersonalAccessTokenError = RevokePersonalAccessTokenErrors[keyof RevokePersonalAccessTokenErrors];
@@ -7490,23 +7346,11 @@ export type BootstrapDaemonErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type BootstrapDaemonError = BootstrapDaemonErrors[keyof BootstrapDaemonErrors];
@@ -7549,23 +7393,11 @@ export type RecordMachineFailureErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RecordMachineFailureError = RecordMachineFailureErrors[keyof RecordMachineFailureErrors];
@@ -7606,23 +7438,11 @@ export type ListOrganizationsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrganizationsError = ListOrganizationsErrors[keyof ListOrganizationsErrors];
@@ -7677,23 +7497,11 @@ export type CreateOrganizationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOrganizationError = CreateOrganizationErrors[keyof CreateOrganizationErrors];
@@ -7751,23 +7559,11 @@ export type DeleteOrganizationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteOrganizationError = DeleteOrganizationErrors[keyof DeleteOrganizationErrors];
@@ -7821,23 +7617,11 @@ export type CreateAssistantAgentErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateAssistantAgentErrors];
@@ -7886,23 +7670,11 @@ export type DeleteCurrentUserErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteCurrentUserError = DeleteCurrentUserErrors[keyof DeleteCurrentUserErrors];
@@ -7943,23 +7715,11 @@ export type GetCurrentUserErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetCurrentUserError = GetCurrentUserErrors[keyof GetCurrentUserErrors];
@@ -8017,23 +7777,11 @@ export type ListPendingInvitationsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListPendingInvitationsError = ListPendingInvitationsErrors[keyof ListPendingInvitationsErrors];
@@ -8087,23 +7835,11 @@ export type AcceptInvitationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type AcceptInvitationError = AcceptInvitationErrors[keyof AcceptInvitationErrors];
@@ -8157,23 +7893,11 @@ export type DeclineInvitationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeclineInvitationError = DeclineInvitationErrors[keyof DeclineInvitationErrors];
@@ -8223,23 +7947,11 @@ export type GetOrgOverviewErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgOverviewError = GetOrgOverviewErrors[keyof GetOrgOverviewErrors];
@@ -8303,23 +8015,11 @@ export type ListBudgetsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListBudgetsError = ListBudgetsErrors[keyof ListBudgetsErrors];
@@ -8370,23 +8070,11 @@ export type CreateBudgetErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateBudgetError = CreateBudgetErrors[keyof CreateBudgetErrors];
@@ -8438,23 +8126,11 @@ export type DeleteBudgetErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteBudgetError = DeleteBudgetErrors[keyof DeleteBudgetErrors];
@@ -8506,23 +8182,11 @@ export type GetBudgetErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetBudgetError = GetBudgetErrors[keyof GetBudgetErrors];
@@ -8574,23 +8238,11 @@ export type UpdateBudgetErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateBudgetError = UpdateBudgetErrors[keyof UpdateBudgetErrors];
@@ -8653,23 +8305,11 @@ export type GetOrgUsageErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgUsageError = GetOrgUsageErrors[keyof GetOrgUsageErrors];
@@ -8760,23 +8400,11 @@ export type GetOrgUsageTimeseriesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgUsageTimeseriesError = GetOrgUsageTimeseriesErrors[keyof GetOrgUsageTimeseriesErrors];
@@ -8864,23 +8492,11 @@ export type ListOrgAgentsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgAgentsError = ListOrgAgentsErrors[keyof ListOrgAgentsErrors];
@@ -8952,23 +8568,11 @@ export type ListOrgAgentProfilesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgAgentProfilesError = ListOrgAgentProfilesErrors[keyof ListOrgAgentProfilesErrors];
@@ -9031,23 +8635,11 @@ export type ListVisibleProjectsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListVisibleProjectsError = ListVisibleProjectsErrors[keyof ListVisibleProjectsErrors];
@@ -9107,23 +8699,11 @@ export type CreateProjectErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectError = CreateProjectErrors[keyof CreateProjectErrors];
@@ -9185,23 +8765,11 @@ export type DeleteProjectErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectError = DeleteProjectErrors[keyof DeleteProjectErrors];
@@ -9255,23 +8823,11 @@ export type GetProjectErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectError = GetProjectErrors[keyof GetProjectErrors];
@@ -9329,23 +8885,11 @@ export type UpdateProjectErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateProjectError = UpdateProjectErrors[keyof UpdateProjectErrors];
@@ -9404,23 +8948,11 @@ export type GetProjectUsageErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectUsageError = GetProjectUsageErrors[keyof GetProjectUsageErrors];
@@ -9484,23 +9016,11 @@ export type ListOrgMembersErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgMembersError = ListOrgMembersErrors[keyof ListOrgMembersErrors];
@@ -9550,23 +9070,11 @@ export type GetCurrentOrgMembershipErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetCurrentOrgMembershipError = GetCurrentOrgMembershipErrors[keyof GetCurrentOrgMembershipErrors];
@@ -9620,23 +9128,11 @@ export type UpdateCurrentOrgMembershipErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateCurrentOrgMembershipError = UpdateCurrentOrgMembershipErrors[keyof UpdateCurrentOrgMembershipErrors];
@@ -9694,23 +9190,11 @@ export type RemoveOrgMemberErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RemoveOrgMemberError = RemoveOrgMemberErrors[keyof RemoveOrgMemberErrors];
@@ -9768,23 +9252,11 @@ export type UpdateOrgMemberErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateOrgMemberError = UpdateOrgMemberErrors[keyof UpdateOrgMemberErrors];
@@ -9838,23 +9310,11 @@ export type ListMemberProjectAccessErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMemberProjectAccessError = ListMemberProjectAccessErrors[keyof ListMemberProjectAccessErrors];
@@ -9912,23 +9372,11 @@ export type RemoveMemberProjectAccessErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RemoveMemberProjectAccessError = RemoveMemberProjectAccessErrors[keyof RemoveMemberProjectAccessErrors];
@@ -9990,23 +9438,11 @@ export type SetMemberProjectAccessErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SetMemberProjectAccessError = SetMemberProjectAccessErrors[keyof SetMemberProjectAccessErrors];
@@ -10065,23 +9501,11 @@ export type ListOrgApiKeysErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgApiKeysError = ListOrgApiKeysErrors[keyof ListOrgApiKeysErrors];
@@ -10135,23 +9559,11 @@ export type CreateOrgApiKeyErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOrgApiKeyError = CreateOrgApiKeyErrors[keyof CreateOrgApiKeyErrors];
@@ -10205,23 +9617,11 @@ export type GetOrgApiKeyErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetOrgApiKeyError = GetOrgApiKeyErrors[keyof GetOrgApiKeyErrors];
@@ -10279,23 +9679,11 @@ export type UpdateOrgApiKeyErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateOrgApiKeyError = UpdateOrgApiKeyErrors[keyof UpdateOrgApiKeyErrors];
@@ -10349,23 +9737,11 @@ export type RevokeOrgApiKeyErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RevokeOrgApiKeyError = RevokeOrgApiKeyErrors[keyof RevokeOrgApiKeyErrors];
@@ -10419,23 +9795,11 @@ export type ListOrgApiKeyProjectAccessErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgApiKeyProjectAccessError = ListOrgApiKeyProjectAccessErrors[keyof ListOrgApiKeyProjectAccessErrors];
@@ -10497,23 +9861,11 @@ export type RemoveOrgApiKeyProjectRoleErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RemoveOrgApiKeyProjectRoleError = RemoveOrgApiKeyProjectRoleErrors[keyof RemoveOrgApiKeyProjectRoleErrors];
@@ -10575,23 +9927,11 @@ export type SetOrgApiKeyProjectRoleErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SetOrgApiKeyProjectRoleError = SetOrgApiKeyProjectRoleErrors[keyof SetOrgApiKeyProjectRoleErrors];
@@ -10654,23 +9994,11 @@ export type ListOrgInvitationsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgInvitationsError = ListOrgInvitationsErrors[keyof ListOrgInvitationsErrors];
@@ -10724,23 +10052,11 @@ export type CreateOrgInvitationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateOrgInvitationError = CreateOrgInvitationErrors[keyof CreateOrgInvitationErrors];
@@ -10798,23 +10114,11 @@ export type DeleteOrgInvitationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteOrgInvitationError = DeleteOrgInvitationErrors[keyof DeleteOrgInvitationErrors];
@@ -10890,23 +10194,11 @@ export type ListSkillsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSkillsError = ListSkillsErrors[keyof ListSkillsErrors];
@@ -10968,23 +10260,11 @@ export type CreateSkillErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSkillError = CreateSkillErrors[keyof CreateSkillErrors];
@@ -11046,23 +10326,11 @@ export type DeleteSkillErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSkillError = DeleteSkillErrors[keyof DeleteSkillErrors];
@@ -11120,23 +10388,11 @@ export type GetSkillErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSkillError = GetSkillErrors[keyof GetSkillErrors];
@@ -11202,23 +10458,11 @@ export type UpdateSkillErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateSkillError = UpdateSkillErrors[keyof UpdateSkillErrors];
@@ -11290,23 +10534,11 @@ export type ListSkillGrantsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSkillGrantsError = ListSkillGrantsErrors[keyof ListSkillGrantsErrors];
@@ -11368,23 +10600,11 @@ export type CreateSkillGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSkillGrantError = CreateSkillGrantErrors[keyof CreateSkillGrantErrors];
@@ -11446,23 +10666,11 @@ export type DeleteSkillGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSkillGrantError = DeleteSkillGrantErrors[keyof DeleteSkillGrantErrors];
@@ -11524,23 +10732,11 @@ export type GetSkillGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSkillGrantError = GetSkillGrantErrors[keyof GetSkillGrantErrors];
@@ -11620,23 +10816,11 @@ export type ListProjectAvailableSkillsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectAvailableSkillsError = ListProjectAvailableSkillsErrors[keyof ListProjectAvailableSkillsErrors];
@@ -11699,23 +10883,11 @@ export type ListOrgMemoryStoresErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgMemoryStoresError = ListOrgMemoryStoresErrors[keyof ListOrgMemoryStoresErrors];
@@ -11790,23 +10962,11 @@ export type ListMemoryStoresErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMemoryStoresError = ListMemoryStoresErrors[keyof ListMemoryStoresErrors];
@@ -11868,23 +11028,11 @@ export type CreateMemoryStoreErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateMemoryStoreError = CreateMemoryStoreErrors[keyof CreateMemoryStoreErrors];
@@ -11950,23 +11098,11 @@ export type DeleteMemoryStoreErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMemoryStoreError = DeleteMemoryStoreErrors[keyof DeleteMemoryStoreErrors];
@@ -12032,23 +11168,11 @@ export type GetMemoryStoreErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetMemoryStoreError = GetMemoryStoreErrors[keyof GetMemoryStoreErrors];
@@ -12114,23 +11238,11 @@ export type UpdateMemoryStoreErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateMemoryStoreError = UpdateMemoryStoreErrors[keyof UpdateMemoryStoreErrors];
@@ -12209,23 +11321,11 @@ export type ListMemoryFilesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMemoryFilesError = ListMemoryFilesErrors[keyof ListMemoryFilesErrors];
@@ -12300,23 +11400,11 @@ export type DeleteMemoryFileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMemoryFileError = DeleteMemoryFileErrors[keyof DeleteMemoryFileErrors];
@@ -12387,23 +11475,11 @@ export type DownloadMemoryFileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DownloadMemoryFileError = DownloadMemoryFileErrors[keyof DownloadMemoryFileErrors];
@@ -12482,23 +11558,11 @@ export type WriteMemoryFileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type WriteMemoryFileError = WriteMemoryFileErrors[keyof WriteMemoryFileErrors];
@@ -12588,23 +11652,11 @@ export type ListSecretsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSecretsError = ListSecretsErrors[keyof ListSecretsErrors];
@@ -12662,23 +11714,11 @@ export type CreateSecretErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSecretError = CreateSecretErrors[keyof CreateSecretErrors];
@@ -12744,23 +11784,11 @@ export type StartSecretMcpoAuthErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type StartSecretMcpoAuthError = StartSecretMcpoAuthErrors[keyof StartSecretMcpoAuthErrors];
@@ -12822,23 +11850,11 @@ export type DeleteSecretErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSecretError = DeleteSecretErrors[keyof DeleteSecretErrors];
@@ -12896,23 +11912,11 @@ export type GetSecretErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSecretError = GetSecretErrors[keyof GetSecretErrors];
@@ -12974,23 +11978,11 @@ export type UpdateSecretErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateSecretError = UpdateSecretErrors[keyof UpdateSecretErrors];
@@ -13052,23 +12044,11 @@ export type CreateSecretVersionErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSecretVersionError = CreateSecretVersionErrors[keyof CreateSecretVersionErrors];
@@ -13140,23 +12120,11 @@ export type ListSecretGrantsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListSecretGrantsError = ListSecretGrantsErrors[keyof ListSecretGrantsErrors];
@@ -13218,23 +12186,11 @@ export type CreateSecretGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateSecretGrantError = CreateSecretGrantErrors[keyof CreateSecretGrantErrors];
@@ -13296,23 +12252,11 @@ export type DeleteSecretGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteSecretGrantError = DeleteSecretGrantErrors[keyof DeleteSecretGrantErrors];
@@ -13374,23 +12318,11 @@ export type GetSecretGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetSecretGrantError = GetSecretGrantErrors[keyof GetSecretGrantErrors];
@@ -13444,13 +12376,7 @@ export type ResolveAgentConfigToolsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
 };
 
 export type ResolveAgentConfigToolsError = ResolveAgentConfigToolsErrors[keyof ResolveAgentConfigToolsErrors];
@@ -13510,23 +12436,11 @@ export type EditAgentConfigsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type EditAgentConfigsError = EditAgentConfigsErrors[keyof EditAgentConfigsErrors];
@@ -13584,23 +12498,11 @@ export type CreateAgentConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentConfigError = CreateAgentConfigErrors[keyof CreateAgentConfigErrors];
@@ -13641,23 +12543,11 @@ export type GetToolCatalogErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetToolCatalogError = GetToolCatalogErrors[keyof GetToolCatalogErrors];
@@ -13715,23 +12605,11 @@ export type ListMcpServersErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMcpServersError = ListMcpServersErrors[keyof ListMcpServersErrors];
@@ -13801,23 +12679,11 @@ export type ListMcpServerToolsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMcpServerToolsError = ListMcpServerToolsErrors[keyof ListMcpServerToolsErrors];
@@ -13879,23 +12745,11 @@ export type GetAgentConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentConfigError = GetAgentConfigErrors[keyof GetAgentConfigErrors];
@@ -13962,23 +12816,11 @@ export type GetAgentConfigGeneratedSourceErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentConfigGeneratedSourceError = GetAgentConfigGeneratedSourceErrors[keyof GetAgentConfigGeneratedSourceErrors];
@@ -14054,23 +12896,11 @@ export type ListAgentProfilesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentProfilesError = ListAgentProfilesErrors[keyof ListAgentProfilesErrors];
@@ -14134,23 +12964,11 @@ export type CreateAgentProfileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentProfileError = CreateAgentProfileErrors[keyof CreateAgentProfileErrors];
@@ -14216,23 +13034,11 @@ export type DeleteAgentProfileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteAgentProfileError = DeleteAgentProfileErrors[keyof DeleteAgentProfileErrors];
@@ -14294,23 +13100,11 @@ export type GetAgentProfileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentProfileError = GetAgentProfileErrors[keyof GetAgentProfileErrors];
@@ -14372,23 +13166,11 @@ export type RenameAgentProfileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RenameAgentProfileError = RenameAgentProfileErrors[keyof RenameAgentProfileErrors];
@@ -14455,23 +13237,11 @@ export type GetAgentProfileUsageErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentProfileUsageError = GetAgentProfileUsageErrors[keyof GetAgentProfileUsageErrors];
@@ -14539,23 +13309,11 @@ export type UpdateAgentProfileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateAgentProfileError = UpdateAgentProfileErrors[keyof UpdateAgentProfileErrors];
@@ -14617,23 +13375,11 @@ export type CreateIntegrationOAuthSetupErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationOAuthSetupError = CreateIntegrationOAuthSetupErrors[keyof CreateIntegrationOAuthSetupErrors];
@@ -14695,23 +13441,11 @@ export type CreateIntegrationSlackSetupErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationSlackSetupError = CreateIntegrationSlackSetupErrors[keyof CreateIntegrationSlackSetupErrors];
@@ -14773,23 +13507,11 @@ export type CreateIntegrationGitHubSetupErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationGitHubSetupError = CreateIntegrationGitHubSetupErrors[keyof CreateIntegrationGitHubSetupErrors];
@@ -14851,23 +13573,11 @@ export type InspectIntegrationGitHubInstallationsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type InspectIntegrationGitHubInstallationsError = InspectIntegrationGitHubInstallationsErrors[keyof InspectIntegrationGitHubInstallationsErrors];
@@ -14947,23 +13657,11 @@ export type ListCronTriggersErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListCronTriggersError = ListCronTriggersErrors[keyof ListCronTriggersErrors];
@@ -15027,23 +13725,11 @@ export type CreateCronTriggerErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateCronTriggerError = CreateCronTriggerErrors[keyof CreateCronTriggerErrors];
@@ -15105,23 +13791,11 @@ export type DeleteCronTriggerErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteCronTriggerError = DeleteCronTriggerErrors[keyof DeleteCronTriggerErrors];
@@ -15179,23 +13853,11 @@ export type GetCronTriggerErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetCronTriggerError = GetCronTriggerErrors[keyof GetCronTriggerErrors];
@@ -15257,23 +13919,11 @@ export type UpdateCronTriggerErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateCronTriggerError = UpdateCronTriggerErrors[keyof UpdateCronTriggerErrors];
@@ -15341,23 +13991,11 @@ export type RunCronTriggerErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RunCronTriggerError = RunCronTriggerErrors[keyof RunCronTriggerErrors];
@@ -15449,23 +14087,11 @@ export type ListAgentsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentsError = ListAgentsErrors[keyof ListAgentsErrors];
@@ -15533,23 +14159,11 @@ export type CreateAgentErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentError = CreateAgentErrors[keyof CreateAgentErrors];
@@ -15615,23 +14229,11 @@ export type GetAgentErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentError = GetAgentErrors[keyof GetAgentErrors];
@@ -15698,23 +14300,11 @@ export type GetAgentUsageErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetAgentUsageError = GetAgentUsageErrors[keyof GetAgentUsageErrors];
@@ -15772,23 +14362,11 @@ export type ArchiveAgentErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ArchiveAgentError = ArchiveAgentErrors[keyof ArchiveAgentErrors];
@@ -15856,23 +14434,11 @@ export type UpdateAgentConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateAgentConfigError = UpdateAgentConfigErrors[keyof UpdateAgentConfigErrors];
@@ -15944,23 +14510,11 @@ export type CreateAgentInputErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateAgentInputError = CreateAgentInputErrors[keyof CreateAgentInputErrors];
@@ -16040,23 +14594,11 @@ export type ListProjectToolCallsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectToolCallsError = ListProjectToolCallsErrors[keyof ListProjectToolCallsErrors];
@@ -16133,23 +14675,11 @@ export type ListToolCallsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListToolCallsError = ListToolCallsErrors[keyof ListToolCallsErrors];
@@ -16211,23 +14741,11 @@ export type GetToolCallErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetToolCallError = GetToolCallErrors[keyof GetToolCallErrors];
@@ -16293,23 +14811,11 @@ export type SubmitToolCallResultErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SubmitToolCallResultError = SubmitToolCallResultErrors[keyof SubmitToolCallResultErrors];
@@ -16376,23 +14882,11 @@ export type ListTurnsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListTurnsError = ListTurnsErrors[keyof ListTurnsErrors];
@@ -16463,23 +14957,11 @@ export type ListTurnEventsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListTurnEventsError = ListTurnEventsErrors[keyof ListTurnEventsErrors];
@@ -16546,23 +15028,11 @@ export type GetTurnTraceErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetTurnTraceError = GetTurnTraceErrors[keyof GetTurnTraceErrors];
@@ -16633,23 +15103,11 @@ export type ListEventsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListEventsError = ListEventsErrors[keyof ListEventsErrors];
@@ -16716,23 +15174,11 @@ export type StreamEventsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type StreamEventsError = StreamEventsErrors[keyof StreamEventsErrors];
@@ -16794,23 +15240,11 @@ export type CancelAgentErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CancelAgentError = CancelAgentErrors[keyof CancelAgentErrors];
@@ -16878,23 +15312,11 @@ export type ListProjectInteractionsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectInteractionsError = ListProjectInteractionsErrors[keyof ListProjectInteractionsErrors];
@@ -16973,23 +15395,11 @@ export type ListAgentInteractionsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListAgentInteractionsError = ListAgentInteractionsErrors[keyof ListAgentInteractionsErrors];
@@ -17055,23 +15465,11 @@ export type ResolveAgentInteractionErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ResolveAgentInteractionError = ResolveAgentInteractionErrors[keyof ResolveAgentInteractionErrors];
@@ -17142,23 +15540,11 @@ export type ListQueuedBacklogInputsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListQueuedBacklogInputsError = ListQueuedBacklogInputsErrors[keyof ListQueuedBacklogInputsErrors];
@@ -17224,23 +15610,11 @@ export type CancelQueuedBacklogInputErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CancelQueuedBacklogInputError = CancelQueuedBacklogInputErrors[keyof CancelQueuedBacklogInputErrors];
@@ -17306,23 +15680,11 @@ export type MoveQueuedBacklogInputErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type MoveQueuedBacklogInputError = MoveQueuedBacklogInputErrors[keyof MoveQueuedBacklogInputErrors];
@@ -17388,23 +15750,11 @@ export type PromoteQueuedInputToSteeringErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type PromoteQueuedInputToSteeringError = PromoteQueuedInputToSteeringErrors[keyof PromoteQueuedInputToSteeringErrors];
@@ -17470,23 +15820,11 @@ export type DemoteSteeringInputToQueuedErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DemoteSteeringInputToQueuedError = DemoteSteeringInputToQueuedErrors[keyof DemoteSteeringInputToQueuedErrors];
@@ -17552,23 +15890,11 @@ export type GetArtifactErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetArtifactError = GetArtifactErrors[keyof GetArtifactErrors];
@@ -17634,23 +15960,11 @@ export type GetArtifactContentErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetArtifactContentError = GetArtifactContentErrors[keyof GetArtifactContentErrors];
@@ -17730,23 +16044,11 @@ export type ListVisibleProjectMachinesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListVisibleProjectMachinesError = ListVisibleProjectMachinesErrors[keyof ListVisibleProjectMachinesErrors];
@@ -17818,23 +16120,11 @@ export type ListProjectMachineGrantsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectMachineGrantsError = ListProjectMachineGrantsErrors[keyof ListProjectMachineGrantsErrors];
@@ -17898,23 +16188,11 @@ export type CreateProjectMachineGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectMachineGrantError = CreateProjectMachineGrantErrors[keyof CreateProjectMachineGrantErrors];
@@ -17980,23 +16258,11 @@ export type DeleteProjectMachineGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectMachineGrantError = DeleteProjectMachineGrantErrors[keyof DeleteProjectMachineGrantErrors];
@@ -18058,23 +16324,11 @@ export type GetProjectMachineGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectMachineGrantError = GetProjectMachineGrantErrors[keyof GetProjectMachineGrantErrors];
@@ -18164,23 +16418,11 @@ export type ListProjectAvailableSecretsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectAvailableSecretsError = ListProjectAvailableSecretsErrors[keyof ListProjectAvailableSecretsErrors];
@@ -18242,23 +16484,11 @@ export type GetProjectAvailableSecretErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectAvailableSecretError = GetProjectAvailableSecretErrors[keyof GetProjectAvailableSecretErrors];
@@ -18328,23 +16558,11 @@ export type ListActorsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListActorsError = ListActorsErrors[keyof ListActorsErrors];
@@ -18402,23 +16620,11 @@ export type PutActorErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type PutActorError = PutActorErrors[keyof PutActorErrors];
@@ -18480,23 +16686,11 @@ export type GetActorErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetActorError = GetActorErrors[keyof GetActorErrors];
@@ -18572,23 +16766,11 @@ export type ListVisibleMachinesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListVisibleMachinesError = ListVisibleMachinesErrors[keyof ListVisibleMachinesErrors];
@@ -18648,23 +16830,11 @@ export type CreateMachineErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateMachineError = CreateMachineErrors[keyof CreateMachineErrors];
@@ -18726,23 +16896,11 @@ export type ConnectByoMachineErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ConnectByoMachineError = ConnectByoMachineErrors[keyof ConnectByoMachineErrors];
@@ -18796,23 +16954,11 @@ export type DeleteMachineErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMachineError = DeleteMachineErrors[keyof DeleteMachineErrors];
@@ -18870,23 +17016,11 @@ export type GetMachineErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetMachineError = GetMachineErrors[keyof GetMachineErrors];
@@ -18944,23 +17078,11 @@ export type UpdateMachineErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateMachineError = UpdateMachineErrors[keyof UpdateMachineErrors];
@@ -19028,23 +17150,11 @@ export type ListModelProviderConfigsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListModelProviderConfigsError = ListModelProviderConfigsErrors[keyof ListModelProviderConfigsErrors];
@@ -19098,23 +17208,11 @@ export type CreateModelProviderConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateModelProviderConfigError = CreateModelProviderConfigErrors[keyof CreateModelProviderConfigErrors];
@@ -19172,23 +17270,11 @@ export type DeleteModelProviderConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteModelProviderConfigError = DeleteModelProviderConfigErrors[keyof DeleteModelProviderConfigErrors];
@@ -19246,23 +17332,11 @@ export type GetModelProviderConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetModelProviderConfigError = GetModelProviderConfigErrors[keyof GetModelProviderConfigErrors];
@@ -19320,23 +17394,11 @@ export type UpdateModelProviderConfigErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateModelProviderConfigError = UpdateModelProviderConfigErrors[keyof UpdateModelProviderConfigErrors];
@@ -19394,23 +17456,11 @@ export type GetModelCatalogErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetModelCatalogError = GetModelCatalogErrors[keyof GetModelCatalogErrors];
@@ -19477,23 +17527,11 @@ export type ListConfiguredModelsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListConfiguredModelsError = ListConfiguredModelsErrors[keyof ListConfiguredModelsErrors];
@@ -19551,23 +17589,11 @@ export type CreateConfiguredModelErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateConfiguredModelError = CreateConfiguredModelErrors[keyof CreateConfiguredModelErrors];
@@ -19629,23 +17655,11 @@ export type DeleteConfiguredModelErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteConfiguredModelError = DeleteConfiguredModelErrors[keyof DeleteConfiguredModelErrors];
@@ -19707,23 +17721,11 @@ export type GetConfiguredModelErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetConfiguredModelError = GetConfiguredModelErrors[keyof GetConfiguredModelErrors];
@@ -19785,23 +17787,11 @@ export type UpdateConfiguredModelErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateConfiguredModelError = UpdateConfiguredModelErrors[keyof UpdateConfiguredModelErrors];
@@ -19873,23 +17863,11 @@ export type ListProjectModelGrantsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectModelGrantsError = ListProjectModelGrantsErrors[keyof ListProjectModelGrantsErrors];
@@ -19947,23 +17925,11 @@ export type CreateProjectModelGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectModelGrantError = CreateProjectModelGrantErrors[keyof CreateProjectModelGrantErrors];
@@ -20025,23 +17991,11 @@ export type DeleteProjectModelGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectModelGrantError = DeleteProjectModelGrantErrors[keyof DeleteProjectModelGrantErrors];
@@ -20103,23 +18057,11 @@ export type GetProjectModelGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectModelGrantError = GetProjectModelGrantErrors[keyof GetProjectModelGrantErrors];
@@ -20181,23 +18123,11 @@ export type UpdateProjectModelGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateProjectModelGrantError = UpdateProjectModelGrantErrors[keyof UpdateProjectModelGrantErrors];
@@ -20265,23 +18195,11 @@ export type ListMachinePoolsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListMachinePoolsError = ListMachinePoolsErrors[keyof ListMachinePoolsErrors];
@@ -20335,23 +18253,11 @@ export type CreateMachinePoolErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateMachinePoolError = CreateMachinePoolErrors[keyof CreateMachinePoolErrors];
@@ -20413,23 +18319,11 @@ export type CheckMachinePoolConnectionErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CheckMachinePoolConnectionError = CheckMachinePoolConnectionErrors[keyof CheckMachinePoolConnectionErrors];
@@ -20487,23 +18381,11 @@ export type DeleteMachinePoolErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteMachinePoolError = DeleteMachinePoolErrors[keyof DeleteMachinePoolErrors];
@@ -20561,23 +18443,11 @@ export type GetMachinePoolErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetMachinePoolError = GetMachinePoolErrors[keyof GetMachinePoolErrors];
@@ -20635,23 +18505,11 @@ export type UpdateMachinePoolErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateMachinePoolError = UpdateMachinePoolErrors[keyof UpdateMachinePoolErrors];
@@ -20727,23 +18585,11 @@ export type ListProjectMachinePoolGrantsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListProjectMachinePoolGrantsError = ListProjectMachinePoolGrantsErrors[keyof ListProjectMachinePoolGrantsErrors];
@@ -20807,23 +18653,11 @@ export type CreateProjectMachinePoolGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateProjectMachinePoolGrantError = CreateProjectMachinePoolGrantErrors[keyof CreateProjectMachinePoolGrantErrors];
@@ -20889,23 +18723,11 @@ export type DeleteProjectMachinePoolGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteProjectMachinePoolGrantError = DeleteProjectMachinePoolGrantErrors[keyof DeleteProjectMachinePoolGrantErrors];
@@ -20967,23 +18789,11 @@ export type GetProjectMachinePoolGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetProjectMachinePoolGrantError = GetProjectMachinePoolGrantErrors[keyof GetProjectMachinePoolGrantErrors];
@@ -21045,23 +18855,11 @@ export type UpdateProjectMachinePoolGrantErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateProjectMachinePoolGrantError = UpdateProjectMachinePoolGrantErrors[keyof UpdateProjectMachinePoolGrantErrors];
@@ -21128,23 +18926,11 @@ export type ListByoMachineDaemonTokensErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListByoMachineDaemonTokensError = ListByoMachineDaemonTokensErrors[keyof ListByoMachineDaemonTokensErrors];
@@ -21202,23 +18988,11 @@ export type CreateByoMachineDaemonTokenErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateByoMachineDaemonTokenError = CreateByoMachineDaemonTokenErrors[keyof CreateByoMachineDaemonTokenErrors];
@@ -21280,23 +19054,11 @@ export type RevokeMachineDaemonTokenErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RevokeMachineDaemonTokenError = RevokeMachineDaemonTokenErrors[keyof RevokeMachineDaemonTokenErrors];
@@ -21349,23 +19111,11 @@ export type RegisterMachineDaemonRuntimeErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type RegisterMachineDaemonRuntimeError = RegisterMachineDaemonRuntimeErrors[keyof RegisterMachineDaemonRuntimeErrors];
@@ -21423,23 +19173,11 @@ export type SocketMachineDaemonRuntimeErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SocketMachineDaemonRuntimeError = SocketMachineDaemonRuntimeErrors[keyof SocketMachineDaemonRuntimeErrors];
@@ -21488,23 +19226,11 @@ export type EndMachineDaemonRuntimeErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type EndMachineDaemonRuntimeError = EndMachineDaemonRuntimeErrors[keyof EndMachineDaemonRuntimeErrors];
@@ -21562,23 +19288,11 @@ export type SleepMachineDaemonRuntimeErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type SleepMachineDaemonRuntimeError = SleepMachineDaemonRuntimeErrors[keyof SleepMachineDaemonRuntimeErrors];
@@ -21624,23 +19338,11 @@ export type GetDaemonGitCredentialsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetDaemonGitCredentialsError = GetDaemonGitCredentialsErrors[keyof GetDaemonGitCredentialsErrors];
@@ -21697,23 +19399,11 @@ export type GetDaemonSkillArchiveErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetDaemonSkillArchiveError = GetDaemonSkillArchiveErrors[keyof GetDaemonSkillArchiveErrors];
@@ -21771,23 +19461,11 @@ export type DownloadDaemonFileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DownloadDaemonFileError = DownloadDaemonFileErrors[keyof DownloadDaemonFileErrors];
@@ -21854,23 +19532,11 @@ export type UploadDaemonFileErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UploadDaemonFileError = UploadDaemonFileErrors[keyof UploadDaemonFileErrors];
@@ -21929,23 +19595,11 @@ export type ListOrgIntegrationsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListOrgIntegrationsError = ListOrgIntegrationsErrors[keyof ListOrgIntegrationsErrors];
@@ -22012,23 +19666,11 @@ export type ListIntegrationsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationsError = ListIntegrationsErrors[keyof ListIntegrationsErrors];
@@ -22082,23 +19724,11 @@ export type CreateIntegrationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationError = CreateIntegrationErrors[keyof CreateIntegrationErrors];
@@ -22156,23 +19786,11 @@ export type DeleteIntegrationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteIntegrationError = DeleteIntegrationErrors[keyof DeleteIntegrationErrors];
@@ -22230,23 +19848,11 @@ export type GetIntegrationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetIntegrationError = GetIntegrationErrors[keyof GetIntegrationErrors];
@@ -22304,23 +19910,11 @@ export type UpdateIntegrationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type UpdateIntegrationError = UpdateIntegrationErrors[keyof UpdateIntegrationErrors];
@@ -22387,23 +19981,11 @@ export type ListIntegrationSubscriptionsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationSubscriptionsError = ListIntegrationSubscriptionsErrors[keyof ListIntegrationSubscriptionsErrors];
@@ -22461,23 +20043,11 @@ export type CreateIntegrationSubscriptionErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type CreateIntegrationSubscriptionError = CreateIntegrationSubscriptionErrors[keyof CreateIntegrationSubscriptionErrors];
@@ -22539,23 +20109,11 @@ export type DeleteIntegrationSubscriptionErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DeleteIntegrationSubscriptionError = DeleteIntegrationSubscriptionErrors[keyof DeleteIntegrationSubscriptionErrors];
@@ -22617,23 +20175,11 @@ export type GetIntegrationSubscriptionErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type GetIntegrationSubscriptionError = GetIntegrationSubscriptionErrors[keyof GetIntegrationSubscriptionErrors];
@@ -22695,23 +20241,11 @@ export type ConfigureIntegrationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ConfigureIntegrationError = ConfigureIntegrationErrors[keyof ConfigureIntegrationErrors];
@@ -22773,23 +20307,11 @@ export type DisconnectIntegrationErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type DisconnectIntegrationError = DisconnectIntegrationErrors[keyof DisconnectIntegrationErrors];
@@ -22856,23 +20378,11 @@ export type ListIntegrationGitHubRepositoriesErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationGitHubRepositoriesError = ListIntegrationGitHubRepositoriesErrors[keyof ListIntegrationGitHubRepositoriesErrors];
@@ -22930,23 +20440,11 @@ export type ListIntegrationDefinitionsErrors = {
     /**
      * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
      */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
+    '4XX': ClientErrorBody;
     /**
      * Any other server error. The body carries the shared Error envelope restricted to server error codes.
      */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
+    '5XX': ServerErrorBody;
 };
 
 export type ListIntegrationDefinitionsError = ListIntegrationDefinitionsErrors[keyof ListIntegrationDefinitionsErrors];

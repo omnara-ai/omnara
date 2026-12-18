@@ -77,24 +77,31 @@ Organization creation also accepts this header but does not require it. A key de
 
 ## Errors
 
-Every error, from every endpoint, is the same two-field envelope:
+API errors include a stable `code`, a human-readable `error` message and sometimes additional fields.
 
 ```json
-{ "error": "agent config source does not match JSON schema: /model: required", "code": "validation_failed" }
+{ "error": "too many requests", "code": "rate_limited", "retry_after_seconds": 1 }
 ```
 
-Branch on `code` — it's a stable contract, enumerated in the OpenAPI spec, and each endpoint page in the reference lists the errors it can return. Never match on `error`; it's for humans and may change without notice.
+Branch on `code`. The OpenAPI spec lists known codes. The message in `error` may change without notice.
 
 Two rules worth internalizing:
 
 - **Resources you cannot read return `404`, not `403`.** The API doesn't confirm the existence of things outside your access. A `403` always means "the resource is visible to you, but your role doesn't permit this action." In a memory store you can read, a missing file or directory returns `404` with code `path_not_found`.
-- **Retry `424`, `429` and `5xx` with backoff, reusing the same `Idempotency-Key`** so a retry can never act twice. `424` with code `upstream_unavailable` means a server you configured, such as an MCP server, did not respond or failed; retries succeed once that server recovers. A `409` from MCP tool discovery means another refresh of the same server or auth secret is in progress; retry it shortly. A `409` with code `agent_backlog_full` means the agent has 50 pending messages; wait for processing or cancel a pending message before retrying. Other `4xx` errors won't change on retry — fix the request instead.
+- **Retry `424`, `429` and `5xx` with backoff only when the operation is safe to repeat.** For keyed writes, reuse the original `Idempotency-Key`. `424` with code `upstream_unavailable` means a server you configured, such as an MCP server, did not respond or failed; retries succeed once that server recovers. A `409` from MCP tool discovery means another refresh of the same server or auth secret is in progress; retry it shortly. A `409` with code `agent_backlog_full` means the agent has 50 pending messages; wait for processing or cancel a pending message before retrying. Other `4xx` errors won't change on retry — fix the request instead.
 
 ## Rate limits
 
-Requests count against two allowances per user, or per org for org API keys: 100,000 reads (`GET`) and 50,000 other requests per hour, refilling continuously, with bursts of up to 1,000. Over a limit, requests fail with `429`, code `rate_limited`, and a `Retry-After` header; MCP tool calls return a tool error with the same code. Use the [event stream](/events/streaming) or an [event webhook](/events/webhooks) instead of polling. Self-hosted deployments can [change these limits](/self-hosting/configuration#api-rate-limits).
+By default, each user has separate allowances of 100,000 reads (`GET` and `HEAD`) and 50,000 other requests per hour. Each refills continuously and allows bursts of up to 1,000. Organization API keys share their organization's allowances. Each MCP tool call counts as its underlying API operation. Self-hosted deployments can [change these limits](/self-hosting/configuration#api-rate-limits).
 
-Each organization also has concurrency limits for reading its agents' events, turns, and traces. If you get `429` while fetching history, reduce the number of parallel requests.
+For a `429`, use the error code to decide how to adjust your requests.
+
+- `rate_limited` means requests are arriving too fast. Slow down across clients sharing the allowance. For updates, use the [event stream](/events/streaming) or an [event webhook](/events/webhooks).
+- `concurrency_limited` means your organization has too many history reads in progress. Fetch fewer event, turn or trace pages in parallel.
+
+A history read can return `503` (`service_unavailable`) when capacity runs out or the read times out, including while waiting behind your own requests.
+
+For both `429` and `503`, honor `Retry-After` when present and stagger retries after that delay. The error body carries the same delay as `retry_after_seconds`, including in MCP tool errors.
 
 ## Request size limits
 

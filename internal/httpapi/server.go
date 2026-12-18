@@ -24,6 +24,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/mcpregistry"
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/notifications"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/redistore"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/sigv4"
@@ -43,7 +44,7 @@ type Server struct {
 	log                                 *slog.Logger
 	store                               *storage.Store
 	skills                              *skillstore.Store
-	authLimiter                         httpauth.RateLimiter
+	authLimiter                         ratelimit.Limiter
 	apiRateLimit                        *apiRateLimit
 	smallHistory                        *historyQueue
 	bulkHistory                         *historyQueue
@@ -147,7 +148,7 @@ func WithAuthClientRateLimits(limits authn.ClientRateLimits) Option {
 	}
 }
 
-func WithAuthRateLimiter(limiter httpauth.RateLimiter) Option {
+func WithAuthRateLimiter(limiter ratelimit.Limiter) Option {
 	return func(s *Server) {
 		s.authLimiter = limiter
 	}
@@ -164,7 +165,7 @@ func WithRedisBackedAuth(client *redistore.Client) Option {
 		if client == nil {
 			return
 		}
-		WithAuthRateLimiter(httpauth.NewRedisRateLimiter(client))(s)
+		WithAuthRateLimiter(ratelimit.Redis{Client: client})(s)
 		WithOAuthStateStore(httpauth.NewRedisOAuthStateStore(client))(s)
 	}
 }

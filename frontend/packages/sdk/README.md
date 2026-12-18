@@ -33,9 +33,10 @@ Requires Node.js 22 or later.
 Clients created with `createOmnaraClient` retry temporary network failures and HTTP
 408, 429, 500, 502, 503, and 504 responses up to twice. The SDK only retries reads
 and writes whose API contract guarantees replay safety. Other writes get one
-attempt. It uses exponential backoff with jitter and honors `Retry-After`; a
-server wait longer than 60 seconds returns the error so your application can
-schedule a later attempt.
+attempt. Retries add exponential backoff with jitter after any `Retry-After` delay.
+For ordinary requests, a server wait longer than 60 seconds returns the error
+so your application can schedule a later attempt. `openAgentEventStream` honors
+longer waits when reconnecting and can be canceled with an abort signal.
 
 ```ts
 import { bearerToken, createOmnaraClient, sdk } from '@omnara/sdk'

@@ -10421,29 +10421,13 @@ components:
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: false
-            required: [error, code]
-            properties:
-              error:
-                type: string
-                description: Human-readable error message. Do not match on it programmatically.
-              code:
-                $ref: '#/components/schemas/ClientErrorCode'
+            $ref: '#/components/schemas/ClientErrorBody'
     ServerError:
       description: Any other server error. The body carries the shared Error envelope restricted to server error codes.
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: false
-            required: [error, code]
-            properties:
-              error:
-                type: string
-                description: Human-readable error message. Do not match on it programmatically.
-              code:
-                $ref: '#/components/schemas/ServerErrorCode'
+            $ref: '#/components/schemas/ServerErrorBody'
   schemas:
     # Agent config definition schemas. These are the source of truth for agent
     # configs: internal/agentconfig compiles YAML and JSON configs against them,
@@ -11168,6 +11152,34 @@ components:
           type: integer
           minimum: 1
           description: 1-based column of the offending field in the submitted source, when it can be located.
+    ClientErrorBody:
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message. Do not match on it programmatically.
+        code:
+          $ref: '#/components/schemas/ClientErrorCode'
+        retry_after_seconds:
+          $ref: '#/components/schemas/RetryAfterSeconds'
+    ServerErrorBody:
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message. Do not match on it programmatically.
+        code:
+          $ref: '#/components/schemas/ServerErrorCode'
+        retry_after_seconds:
+          $ref: '#/components/schemas/RetryAfterSeconds'
+    RetryAfterSeconds:
+      type: integer
+      minimum: 1
+      description: Minimum delay in seconds before retrying. Matches Retry-After when sent over HTTP.
     Error:
       type: object
       additionalProperties: false
@@ -11176,6 +11188,8 @@ components:
         error:
           type: string
           description: Human-readable error message. Do not match on it programmatically.
+        retry_after_seconds:
+          $ref: '#/components/schemas/RetryAfterSeconds'
         current_digest:
           type: string
           pattern: '^sha256:[0-9a-f]{64}$'
@@ -11208,6 +11222,7 @@ components:
             - unprocessable
             - upstream_unavailable
             - rate_limited
+            - concurrency_limited
             - internal_error
             - service_unavailable
             - idempotency_key_conflict
@@ -11243,6 +11258,7 @@ components:
         - unprocessable
         - upstream_unavailable
         - rate_limited
+        - concurrency_limited
         - internal_error
         - service_unavailable
         - idempotency_key_conflict
@@ -11289,6 +11305,7 @@ components:
         - unprocessable
         - upstream_unavailable
         - rate_limited
+        - concurrency_limited
     ServerErrorCode:
       type: string
       description: Stable error code carried by 5XX statuses. Subset of the Error code enum whose statuses are server errors.

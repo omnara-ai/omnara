@@ -41,9 +41,9 @@ it('reports one bounded observation for auth, retries, and server-directed backo
   expect(observations).toEqual([
     {
       operation: 'POST /orgs/{orgID}/projects/{projectID}/agents',
-      durationMs: 2040,
+      durationMs: 2540,
       attempts: 2,
-      backoffMs: 2000,
+      backoffMs: 2500,
       outcome: 'returned',
       status: 201,
     },

@@ -4,9 +4,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,23 +52,30 @@ func TestAPIRateLimitChargesMCPToolCallsByOperation(t *testing.T) {
 		}
 	}
 	limited := callTool("whoami", nil)
-	if text := testutil.RequireType[*mcp.TextContent](t, limited.Content[0]).Text; !limited.IsError ||
-		!strings.Contains(text, `"rate_limited"`) || !strings.Contains(text, "retry after 180s") {
-		t.Fatalf("over-budget whoami = %s, want a rate_limited tool error with the retry delay", text)
-	}
+	require.True(t, limited.IsError)
+	var mcpError map[string]any
+	text := testutil.RequireType[*mcp.TextContent](t, limited.Content[0]).Text
+	require.NoError(t, json.Unmarshal([]byte(text), &mcpError))
+	require.Equal(t, "rate_limited", mcpError["code"])
+	firstWait := testutil.RequireType[float64](t, mcpError["retry_after_seconds"])
+	require.Positive(t, firstWait)
+	require.LessOrEqual(t, firstWait, 180.0)
 	created := callTool("projects_create", map[string]any{"orgID": project.OrgID, "name": "rate-limited-writes"})
 	if created.IsError {
 		t.Fatalf("write after reads ran out failed: %s", testutil.RequireType[*mcp.TextContent](t, created.Content[0]).Text)
 	}
 
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+openAPIBasePath+"/me", nil)
-	require.NoError(t, err, "build request")
+	other := newIntegrationServer(pool, WithAPIRateLimit(integrationredis.OpenClient(t), 20, 20, 2))
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, openAPIBasePath+"/me", nil)
 	request.Header.Set("Authorization", "Bearer "+project.AdminToken)
-	response, err := http.DefaultClient.Do(request)
-	require.NoError(t, err, "get me")
-	_ = response.Body.Close()
-	require.Equal(t, http.StatusTooManyRequests, response.StatusCode, "REST read after MCP reads ran out")
-	require.Equal(t, "180", response.Header.Get("Retry-After"), "REST read after MCP reads ran out")
+	response := performRequest(other, request)
+	require.Equal(t, http.StatusTooManyRequests, response.Code)
+	body := decodeJSONBody(t, response)
+	require.Equal(t, "rate_limited", body["code"])
+	remaining := testutil.RequireType[float64](t, body["retry_after_seconds"])
+	require.Positive(t, remaining)
+	require.LessOrEqual(t, remaining, firstWait)
+	require.Equal(t, fmt.Sprint(remaining), response.Header().Get("Retry-After"))
 }
 
 func TestAPIRateLimitLeavesTokenRevocationAvailable(t *testing.T) {

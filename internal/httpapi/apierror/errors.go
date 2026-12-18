@@ -1,9 +1,10 @@
 package apierror
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/httpapi/httpjson"
@@ -33,6 +34,7 @@ var definitions = map[openapi.ErrorCode]definition{
 	openapi.ErrorCodeUnsupportedMediaType:    {http.StatusUnsupportedMediaType, "unsupported media type"},
 	openapi.ErrorCodeUnprocessable:           {http.StatusUnprocessableEntity, "unprocessable request"},
 	openapi.ErrorCodeUpstreamUnavailable:     {http.StatusFailedDependency, "upstream unavailable"},
+	openapi.ErrorCodeConcurrencyLimited:      {http.StatusTooManyRequests, "too many concurrent requests"},
 	openapi.ErrorCodeRateLimited:             {http.StatusTooManyRequests, "too many requests"},
 	openapi.ErrorCodeInternalError:           {http.StatusInternalServerError, "internal server error"},
 	openapi.ErrorCodeServiceUnavailable:      {http.StatusServiceUnavailable, "service unavailable"},
@@ -103,12 +105,13 @@ var sentinelCodes = []sentinelMapping{
 }
 
 type ResponseError struct {
-	Status        int
-	Code          openapi.ErrorCode
-	Message       string
-	Issues        []openapi.AgentConfigErrorIssue
-	CurrentDigest *string
-	cause         error
+	Status            int
+	Code              openapi.ErrorCode
+	Message           string
+	Issues            []openapi.AgentConfigErrorIssue
+	CurrentDigest     *string
+	RetryAfterSeconds *int
+	cause             error
 }
 
 func (err ResponseError) Error() string {
@@ -117,6 +120,14 @@ func (err ResponseError) Error() string {
 
 func (err ResponseError) Unwrap() error {
 	return err.cause
+}
+
+func (err ResponseError) WithRetryAfter(delay time.Duration) ResponseError {
+	if delay > 0 {
+		seconds := int((delay-1)/time.Second) + 1
+		err.RetryAfterSeconds = &seconds
+	}
+	return err
 }
 
 func (err ResponseError) WithCause(cause error) ResponseError {
@@ -145,8 +156,10 @@ func WithIssues(code openapi.ErrorCode, additionalText string, issues []openapi.
 	return responseError
 }
 
-func (err ResponseError) body() openapi.Error {
-	body := openapi.Error{Error: err.Message, Code: err.Code, CurrentDigest: err.CurrentDigest}
+func (err ResponseError) Body() openapi.Error {
+	body := openapi.Error{
+		Error: err.Message, Code: err.Code, CurrentDigest: err.CurrentDigest, RetryAfterSeconds: err.RetryAfterSeconds,
+	}
 	if len(err.Issues) > 0 {
 		issues := append([]openapi.AgentConfigErrorIssue(nil), err.Issues...)
 		body.Issues = &issues
@@ -198,7 +211,7 @@ func Body(code openapi.ErrorCode, additionalText ...string) openapi.Error {
 	if len(additionalText) > 0 {
 		detail = additionalText[0]
 	}
-	return FromCode(code, detail).body()
+	return FromCode(code, detail).Body()
 }
 
 func Write(w http.ResponseWriter, code openapi.ErrorCode, additionalText ...string) {
@@ -206,34 +219,26 @@ func Write(w http.ResponseWriter, code openapi.ErrorCode, additionalText ...stri
 	if len(additionalText) > 0 {
 		detail = additionalText[0]
 	}
-	err := FromCode(code, detail)
-	httpjson.Write(w, err.Status, err.body())
+	FromCode(code, detail).write(w)
 }
 
 func WriteError(w http.ResponseWriter, err error) {
 	var responseError ResponseError
-	if errors.As(err, &responseError) && responseError.write(w) == nil {
-		return
+	if !errors.As(err, &responseError) {
+		responseError = FromCode(openapi.ErrorCodeInternalError, "")
 	}
-	Write(w, openapi.ErrorCodeInternalError)
+	responseError.write(w)
 }
 
-func (err ResponseError) write(w http.ResponseWriter) error {
+func (err ResponseError) write(w http.ResponseWriter) {
 	def, ok := definitions[err.Code]
 	if !ok || def.status != err.Status {
 		err = FromCode(openapi.ErrorCodeInternalError, "")
-		def = definitions[openapi.ErrorCodeInternalError]
-	}
-	if err.Message == "" {
+	} else if err.Message == "" {
 		err.Message = def.message
 	}
-
-	data, encodeErr := json.Marshal(err.body())
-	if encodeErr != nil {
-		return encodeErr
+	if err.RetryAfterSeconds != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(*err.RetryAfterSeconds))
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(def.status)
-	_, writeErr := w.Write(append(data, '\n'))
-	return writeErr
+	httpjson.Write(w, err.Status, err.Body())
 }

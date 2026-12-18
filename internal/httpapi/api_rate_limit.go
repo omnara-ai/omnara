@@ -2,8 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,15 +9,15 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
-	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/redistore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 type apiRateLimit struct {
-	limiter       httpauth.RateLimiter
+	limiter       ratelimit.Limiter
 	readsPerHour  int
 	writesPerHour int
 	burst         int
@@ -28,7 +26,7 @@ type apiRateLimit struct {
 func WithAPIRateLimit(client *redistore.Client, readsPerHour, writesPerHour, burst int) Option {
 	return func(s *Server) {
 		s.apiRateLimit = &apiRateLimit{
-			limiter:       httpauth.NewRedisRateLimiter(client),
+			limiter:       ratelimit.Redis{Client: client},
 			readsPerHour:  readsPerHour,
 			writesPerHour: writesPerHour,
 			burst:         burst,
@@ -39,9 +37,8 @@ func WithAPIRateLimit(client *redistore.Client, readsPerHour, writesPerHour, bur
 func (s *Server) limitAPIRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != apimcp.Path && !strings.HasPrefix(r.URL.Path, "/api/auth/") {
-			if allowed, retryAfter := s.apiRateLimit.allow(r); !allowed {
-				w.Header().Set("Retry-After", retryAfter)
-				apierror.Write(w, openapi.ErrorCodeRateLimited, "retry after "+retryAfter+"s")
+			if delay := s.apiRateLimit.retryAfter(r); delay > 0 {
+				apierror.WriteError(w, apierror.FromCode(openapi.ErrorCodeRateLimited, "").WithRetryAfter(delay))
 				return
 			}
 		}
@@ -49,40 +46,40 @@ func (s *Server) limitAPIRequests(next http.Handler) http.Handler {
 	})
 }
 
-func (l *apiRateLimit) allow(r *http.Request) (bool, string) {
+func (l *apiRateLimit) retryAfter(r *http.Request) time.Duration {
 	if l == nil {
-		return true, ""
+		return 0
 	}
 	principal, ok := principalFromContext(r.Context())
 	if !ok {
-		return true, ""
+		return 0
 	}
 	account, ok := rateLimitAccount(principal)
 	if !ok {
-		return true, ""
+		return 0
 	}
 	bucket, perHour := "write", l.writesPerHour
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		bucket, perHour = "read", l.readsPerHour
 	}
 	if perHour == 0 {
-		return true, ""
+		return 0
 	}
 	key := "api:" + strconv.Itoa(perHour) + ":" + strconv.Itoa(l.burst) + ":" + account + ":" + bucket
-	window := time.Duration(l.burst) * time.Hour / time.Duration(perHour)
-	err := l.limiter.Allow(context.WithoutCancel(r.Context()), key, l.burst, window)
-	switch {
-	case errors.Is(err, httpauth.ErrRateLimited):
-		logpkg.Attach(r.Context(), logpkg.Fields{"rate_limit.result": "limited", "rate_limit.account": account})
-		return false, strconv.Itoa(int(math.Ceil(time.Hour.Seconds() / float64(perHour))))
-	case err != nil:
+	limit := ratelimit.Limit{Rate: perHour, Period: time.Hour, Burst: l.burst}
+	delay, err := l.limiter.Take(context.WithoutCancel(r.Context()), key, limit)
+	if err != nil {
 		logpkg.Attach(r.Context(), logpkg.Fields{
 			"rate_limit.result":  "error",
 			"rate_limit.account": account,
 			"rate_limit.error":   err.Error(),
 		})
+		return 0
 	}
-	return true, ""
+	if delay > 0 {
+		logpkg.Attach(r.Context(), logpkg.Fields{"rate_limit.result": "limited", "rate_limit.account": account})
+	}
+	return delay
 }
 
 func rateLimitAccount(principal identitystore.PrincipalRecord) (string, bool) {

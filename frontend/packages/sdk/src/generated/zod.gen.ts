@@ -265,8 +265,14 @@ export const zAgentConfigErrorIssue = z.object({
     column: z.int().gte(1).optional()
 });
 
+/**
+ * Minimum delay in seconds before retrying. Matches Retry-After when sent over HTTP.
+ */
+export const zRetryAfterSeconds = z.int().gte(1);
+
 export const zError = z.object({
     error: z.string(),
+    retry_after_seconds: zRetryAfterSeconds.optional(),
     current_digest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
     issues: z.array(zAgentConfigErrorIssue).optional(),
     code: z.string()
@@ -292,6 +298,7 @@ export const zErrorCode = z.enum([
     'unprocessable',
     'upstream_unavailable',
     'rate_limited',
+    'concurrency_limited',
     'internal_error',
     'service_unavailable',
     'idempotency_key_conflict',
@@ -314,10 +321,22 @@ export const zErrorCode = z.enum([
  */
 export const zClientErrorCode = z.string();
 
+export const zClientErrorBody = z.object({
+    error: z.string(),
+    code: zClientErrorCode,
+    retry_after_seconds: zRetryAfterSeconds.optional()
+});
+
 /**
  * Stable error code carried by 5XX statuses. Subset of the Error code enum whose statuses are server errors.
  */
 export const zServerErrorCode = z.string();
+
+export const zServerErrorBody = z.object({
+    error: z.string(),
+    code: zServerErrorCode,
+    retry_after_seconds: zRetryAfterSeconds.optional()
+});
 
 /**
  * Lifecycle owner. Tenant-managed resources can be changed through tenant APIs. Cluster-managed resources are installed and lifecycle-managed by the control plane; individual APIs may explicitly expose tenant-editable settings.
