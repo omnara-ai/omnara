@@ -520,6 +520,11 @@ export type MemoryStoreName = string;
 export type ResourceListSort = 'name' | '-name' | '-updated_at' | 'updated_at' | '-created_at' | 'created_at';
 
 /**
+ * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first). last_activity_at orders by each agent's `activity.last_activity_at`, so an agent's newest event moves it up even when the agent record itself is unchanged. Ties are broken by agent ID in the same direction.
+ */
+export type AgentListSort = 'name' | '-name' | '-updated_at' | 'updated_at' | '-created_at' | 'created_at' | '-last_activity_at' | 'last_activity_at';
+
+/**
  * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
  */
 export type CreatedResourceListSort = 'name' | '-name' | '-created_at' | 'created_at';
@@ -2988,6 +2993,10 @@ export type Agent = {
      * All-time model usage by the agent and its subagents. Present when the list was requested with `include_usage`.
      */
     usage?: UsageTotals;
+    /**
+     * Number of subagents this agent spawned directly, including archived ones, counted up to 100; 100 means at least 100. Present on list responses.
+     */
+    subagent_count?: number;
     created_at: Timestamp;
     updated_at: Timestamp;
     archived_at?: Timestamp;
@@ -8827,7 +8836,7 @@ export type ListOrgAgentsData = {
          * Include each agent's `usage`, so a list can show costs without a request per agent.
          */
         include_usage?: boolean;
-        sort?: ResourceListSort;
+        sort?: AgentListSort;
         /**
          * Maximum number of items to return in one page.
          */
@@ -15412,7 +15421,7 @@ export type ListAgentsData = {
          * Include each agent's `usage`, so a list can show costs without a request per agent.
          */
         include_usage?: boolean;
-        sort?: ResourceListSort;
+        sort?: AgentListSort;
         /**
          * Maximum number of items to return in one page.
          */

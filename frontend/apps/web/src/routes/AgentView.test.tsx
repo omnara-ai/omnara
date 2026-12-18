@@ -33,6 +33,7 @@ const orgId = fakeId('org')
 const projectId = fakeId('proj')
 const parentId = fakeId('agt')
 const childId = `agt_${'b'.repeat(26)}`
+const siblingId = `agt_${'c'.repeat(26)}`
 const timestamp = '2026-01-01T00:00:00Z'
 
 const activeOrg = currentUserOrg({ id: orgId, role: 'admin' })
@@ -67,6 +68,13 @@ const childAgent: Agent = {
   updated_at: timestamp,
 }
 
+const siblingAgent: Agent = {
+  ...childAgent,
+  id: siblingId,
+  subagent_key: 'reviewer',
+  name: 'Reviewer',
+}
+
 const emptyUsage: UsageReport = {
   totals: {
     model_calls: 0,
@@ -98,10 +106,11 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-function buildApi() {
+function buildApi(extraAgents: Agent[] = []) {
   const agents = new Map<string, Agent>([
     [parentId, parentAgent],
     [childId, childAgent],
+    ...extraAgents.map((agent): [string, Agent] => [agent.id, agent]),
   ])
   const emptyEvents = jsonResponse({
     data: [],
@@ -143,7 +152,7 @@ function buildApi() {
       path: `/api/v1/orgs/${orgId}/projects/${projectId}/cron-triggers`,
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
-    ...[parentId, childId].flatMap((agentId) => [
+    ...[...agents.keys()].flatMap((agentId) => [
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`,
@@ -184,8 +193,8 @@ function buildApi() {
   ])
 }
 
-function mountAgentView(initialEntry: string) {
-  const api = buildApi()
+function mountAgentView(initialEntry: string, extraAgents: Agent[] = []) {
+  const api = buildApi(extraAgents)
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   queryClient.setQueryDefaults(['web-config'], { enabled: false })
@@ -423,4 +432,50 @@ it('preserves the active URL tab across hierarchy links even when localStorage s
   })
   expect(configSession.router.state.location.search).toMatchObject({ config: true })
   expect(readAgentViewMode()).toBe('chat')
+})
+
+function subagentTreeLinks() {
+  return [...dom.container.querySelectorAll('[aria-label="Subagent tree"] a')].map((link) =>
+    link.textContent.trim(),
+  )
+}
+
+it('reveals the opened agent in the subagent tree after browser Back, despite a collapse made elsewhere', async () => {
+  const session = mountAgentView(`/projects/${projectId}/agents/${childId}/events`, [siblingAgent])
+  await waitForUI(() => {
+    expect(subagentTreeLinks()).toEqual(['Coordinator', 'Reviewer', 'Worker'])
+    expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Worker')
+  })
+
+  // Follow the tree to the sibling, which shares the cached lineage and tree.
+  act(() => {
+    findLink('Reviewer').click()
+  })
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${siblingId}/events`,
+    )
+    expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Reviewer')
+  })
+
+  // Collapsing the root sticks while staying on the same agent.
+  const collapseRoot = dom.container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Collapse subagents of Coordinator"]',
+  )
+  act(() => {
+    collapseRoot?.click()
+  })
+  expect(subagentTreeLinks()).toEqual(['Coordinator'])
+
+  // Back reopens the first agent, whose path must be expanded again.
+  act(() => {
+    session.router.history.back()
+  })
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/events`,
+    )
+    expect(subagentTreeLinks()).toEqual(['Coordinator', 'Reviewer', 'Worker'])
+    expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Worker')
+  })
 })

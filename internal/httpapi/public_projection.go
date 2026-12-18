@@ -95,6 +95,10 @@ func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.A
 		}
 		response.Activity = &activity
 	}
+	if record.SubagentCount != nil {
+		count := int(min(*record.SubagentCount, executionstore.MaxListedSubagentCount))
+		response.SubagentCount = &count
+	}
 	if record.Model.ProviderConfig != "" && record.Model.Name != "" {
 		response.Model = &openapi.AgentModel{
 			ProviderConfig: record.Model.ProviderConfig,

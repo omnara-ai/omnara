@@ -249,6 +249,20 @@ export const zResourceListSort = z.enum([
 ]).default('-created_at');
 
 /**
+ * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first). last_activity_at orders by each agent's `activity.last_activity_at`, so an agent's newest event moves it up even when the agent record itself is unchanged. Ties are broken by agent ID in the same direction.
+ */
+export const zAgentListSort = z.enum([
+    'name',
+    '-name',
+    '-updated_at',
+    'updated_at',
+    '-created_at',
+    'created_at',
+    '-last_activity_at',
+    'last_activity_at'
+]).default('-created_at');
+
+/**
  * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
  */
 export const zCreatedResourceListSort = z.enum([
@@ -3997,6 +4011,7 @@ export const zAgent = z.object({
     subagent_key: z.string().optional(),
     activity: zAgentActivity.optional(),
     usage: zUsageTotals.optional(),
+    subagent_count: z.int().gte(0).lte(100).optional(),
     created_at: zTimestamp,
     updated_at: zTimestamp,
     archived_at: zTimestamp.optional()
@@ -4677,7 +4692,7 @@ export const zListOrgAgentsQuery = z.object({
     include_archived: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
-    sort: zResourceListSort.optional(),
+    sort: zAgentListSort.optional(),
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
 });
@@ -5774,7 +5789,7 @@ export const zListAgentsQuery = z.object({
     include_archived: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
-    sort: zResourceListSort.optional(),
+    sort: zAgentListSort.optional(),
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
 });

@@ -228,6 +228,10 @@ func sortSet(fields ...string) map[string]struct{} {
 // timestamps; lists with extra sortable columns declare their own set.
 var defaultResourceSorts = sortSet("name", "created_at", "updated_at")
 
+// agentResourceSorts adds last activity, which reflects an agent's newest event
+// even when the agent row itself is unchanged.
+var agentResourceSorts = sortSet("name", "created_at", "updated_at", "last_activity_at")
+
 // optionalString adapts generated enum pointers (e.g. sort params) to the
 // *string fields of resourceListQueryInput.
 func optionalString[T ~string](value *T) *string {

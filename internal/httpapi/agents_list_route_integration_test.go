@@ -250,11 +250,45 @@ func TestListAgentsChildrenWithActivity(t *testing.T) {
 		t.Fatalf("archived child row = %+v, want an archived worker", archivedRow)
 	}
 
+	for _, row := range rows {
+		require.InDelta(t, 0, testutil.RequireType[map[string]any](t, row)["subagent_count"], 0,
+			"leaf children report no subagents")
+	}
+	topLevel := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents", "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	parentRow := testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, topLevel["data"])[0])
+	require.Equal(t, parentPublicID, parentRow["id"], "top-level row")
+	require.InDelta(t, 2, parentRow["subagent_count"], 0, "parent counts archived subagents too")
+
+	// The activity sort pages with its own cursor and accepts both directions.
+	for _, order := range []string{"-last_activity_at", "last_activity_at"} {
+		var paged []string
+		cursor := ""
+		for range 3 {
+			path := project.ProjectPath + "/agents?include_archived=true&limit=1&parent_agent_id=" + parentPublicID +
+				"&sort=" + order
+			if cursor != "" {
+				path += "&cursor=" + cursor
+			}
+			page := requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK,
+				authHeaders(project.AdminToken))
+			paged = append(paged, listedAgentIDs(t, page)...)
+			next, ok := page["next_cursor"].(string)
+			if !ok {
+				break
+			}
+			cursor = next
+		}
+		require.ElementsMatch(t, []string{activePublicID, archivedPublicID}, paged, "sort=%s", order)
+	}
+
 	detail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+parentPublicID, "", "",
 		http.StatusOK, authHeaders(project.AdminToken))
 	_, ok = detail["subagents"]
 	require.False(t, ok, "get agent still embeds subagents: %+v", detail)
 	detailAgent := testutil.RequireType[map[string]any](t, detail["agent"])
+	_, ok = detailAgent["subagent_count"]
+	require.False(t, ok, "get agent reports a list-only subagent_count: %+v", detailAgent)
 	detailActivity := testutil.RequireType[map[string]any](t, detailAgent["activity"])
 	if detailActivity["state"] != "idle" {
 		t.Fatalf("get agent activity = %+v, want idle", detailActivity)

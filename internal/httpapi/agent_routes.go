@@ -496,7 +496,7 @@ func (s strictOpenAPIServer) listAgents(
 		Name: params.Name, Sort: optionalString(params.Sort),
 		Cursor: params.Cursor, ListKind: "agents",
 		Scope: scope.key, IDKind: publicid.KindAgent,
-		AllowedSorts: defaultResourceSorts, Extra: extra,
+		AllowedSorts: agentResourceSorts, Extra: extra,
 	})
 	if err != nil {
 		return openapi.ListAgentsResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())

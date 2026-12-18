@@ -1502,7 +1502,7 @@ paths:
         - name: sort
           in: query
           schema:
-            $ref: '#/components/schemas/ResourceListSort'
+            $ref: '#/components/schemas/AgentListSort'
         - $ref: '#/components/parameters/PageLimit'
         - $ref: '#/components/parameters/PageCursor'
       responses:
@@ -5397,7 +5397,7 @@ paths:
         - name: sort
           in: query
           schema:
-            $ref: '#/components/schemas/ResourceListSort'
+            $ref: '#/components/schemas/AgentListSort'
         - $ref: '#/components/parameters/PageLimit'
         - $ref: '#/components/parameters/PageCursor'
       responses:
@@ -11141,6 +11141,15 @@ components:
       description: Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
       default: -created_at
       enum: [name, -name, -updated_at, updated_at, -created_at, created_at]
+    AgentListSort:
+      type: string
+      description: >-
+        Field to sort by; prefix with - for descending order. Defaults to -created_at (newest
+        first). last_activity_at orders by each agent's `activity.last_activity_at`, so an
+        agent's newest event moves it up even when the agent record itself is unchanged.
+        Ties are broken by agent ID in the same direction.
+      default: -created_at
+      enum: [name, -name, -updated_at, updated_at, -created_at, created_at, -last_activity_at, last_activity_at]
     CreatedResourceListSort:
       type: string
       description: Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
@@ -14977,6 +14986,14 @@ components:
             All-time model usage by the agent and its subagents. Present when
             the list was requested with `include_usage`.
           $ref: '#/components/schemas/UsageTotals'
+        subagent_count:
+          description: >-
+            Number of subagents this agent spawned directly, including archived
+            ones, counted up to 100; 100 means at least 100. Present on list
+            responses.
+          type: integer
+          minimum: 0
+          maximum: 100
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
