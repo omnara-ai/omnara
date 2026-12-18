@@ -20,7 +20,7 @@ This page covers **Omnara's MCP server** — controlling Omnara from an MCP clie
 
 ## Connect via OAuth
 
-MCP clients that support the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization) discover Omnara's OAuth endpoints automatically and sign you in through the browser, so no API key needs to be pasted into your config. You may optionally authenticate with an [API key](#authentication-and-permissions) instead.
+MCP clients that support the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization) discover Omnara's OAuth endpoints automatically and sign you in through the browser, so no API key needs to be pasted into your config. You may optionally [connect via API key](#connect-via-api-key) instead.
 
 - **Claude:** Add Omnara from the [connectors directory](https://claude.ai/directory/app-omnara-com).
 - **Claude Code / Codex:** Add the remote server from your terminal, then sign in with `/mcp` in Claude Code or `codex mcp login omnara` in Codex:
@@ -50,17 +50,9 @@ codex mcp add omnara --url https://app.omnara.com/mcp
 
 On first use, the client opens the dashboard's **Authorize access to Omnara** page. Once you approve, the client stores short-lived tokens and refreshes them in the background.
 
-## Authentication and permissions
+## Connect via API key
 
-You can authenticate with either OAuth or a bearer API key:
-
-| Method | Acts as | Best for |
-| --- | --- | --- |
-| **OAuth (browser sign-in)** | You — your roles in every organization you belong to | Interactive clients such as Claude, Claude Code, and Codex |
-| **Org API key (`omnara_org_v1_…`)** | A service principal with explicit org and per-project roles | Headless clients, [multi-agent orchestration](/agents/multi-agent#via-mcp), or scoping access to specific projects |
-| **Personal API key (`omnara_pat_v1_…`)** | You — your roles and project access | Clients that don't support MCP OAuth |
-
-For clients without OAuth support, or when you want to restrict a client to specific projects using a member-role [org API key](/api/authentication#org-api-keys-for-services), pass the key in the `Authorization` header:
+For clients without OAuth support, headless services, or when you want to scope a client to specific projects with a member-role [org API key](/api/authentication#org-api-keys-for-services), pass a bearer token in the `Authorization` header:
 
 ```json
 {
@@ -73,6 +65,12 @@ For clients without OAuth support, or when you want to restrict a client to spec
   }
 }
 ```
+
+| Method | Acts as | Best for |
+| --- | --- | --- |
+| **OAuth (browser sign-in)** | You — your roles in every organization you belong to | Interactive clients such as Claude, Claude Code, and Codex |
+| **Org API key (`omnara_org_v1_…`)** | A service principal with explicit org and per-project roles | Headless clients, [multi-agent orchestration](/agents/multi-agent#via-mcp), or scoping access to specific projects |
+| **Personal API key (`omnara_pat_v1_…`)** | You — your roles and project access | Clients that don't support MCP OAuth |
 
 Every MCP call enforces the same role checks as the [REST API](/api/overview). When a client lists tools (`tools/list`), Omnara automatically filters out tools the authenticated principal is not permitted to use.
 
