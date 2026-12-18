@@ -520,11 +520,6 @@ export type MemoryStoreName = string;
 export type ResourceListSort = 'name' | '-name' | '-updated_at' | 'updated_at' | '-created_at' | 'created_at';
 
 /**
- * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first). last_activity_at orders by each agent's `activity.last_activity_at`, so an agent's newest event moves it up even when the agent record itself is unchanged. Ties are broken by agent ID in the same direction.
- */
-export type AgentListSort = 'name' | '-name' | '-updated_at' | 'updated_at' | '-created_at' | 'created_at' | '-last_activity_at' | 'last_activity_at';
-
-/**
  * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
  */
 export type CreatedResourceListSort = 'name' | '-name' | '-created_at' | 'created_at';
@@ -2993,10 +2988,6 @@ export type Agent = {
      * All-time model usage by the agent and its subagents. Present when the list was requested with `include_usage`.
      */
     usage?: UsageTotals;
-    /**
-     * Number of subagents this agent spawned directly, including archived ones, counted up to 100; 100 means at least 100. Present on list responses.
-     */
-    subagent_count?: number;
     created_at: Timestamp;
     updated_at: Timestamp;
     archived_at?: Timestamp;
@@ -3082,6 +3073,45 @@ export type GetAgentResponse = {
      * The agent's MCP server connections, ordered by server key.
      */
     mcp_connections: Array<AgentMcpConnection>;
+};
+
+export type AgentSubagentTreeNode = {
+    id: AgentId;
+    project_id: ProjectId;
+    agent_profile_id?: AgentProfileId;
+    /**
+     * Set when this node is a subagent spawned by another agent in the tree.
+     */
+    parent_agent_id?: AgentId;
+    /**
+     * The `subagents` key this subagent was spawned from.
+     */
+    subagent_key?: string;
+    name: AgentName;
+    state: 'active' | 'archived';
+    activity: AgentActivity;
+    created_at: Timestamp;
+    updated_at: Timestamp;
+    archived_at?: Timestamp;
+};
+
+export type GetAgentSubagentsResponse = {
+    /**
+     * Top-level root agent ID for this subagent tree.
+     */
+    root_agent_id: AgentId;
+    /**
+     * Agents in this tree (including the root agent and archived subagents), ordered by most recent `activity.last_activity_at` descending.
+     */
+    agents: Array<AgentSubagentTreeNode>;
+    /**
+     * Total number of agents in this tree, including the root agent.
+     */
+    total_count: number;
+    /**
+     * True when the tree has more agents than the response limit.
+     */
+    truncated: boolean;
 };
 
 export type ListAgentsResponse = {
@@ -8836,7 +8866,7 @@ export type ListOrgAgentsData = {
          * Include each agent's `usage`, so a list can show costs without a request per agent.
          */
         include_usage?: boolean;
-        sort?: AgentListSort;
+        sort?: ResourceListSort;
         /**
          * Maximum number of items to return in one page.
          */
@@ -15421,7 +15451,7 @@ export type ListAgentsData = {
          * Include each agent's `usage`, so a list can show costs without a request per agent.
          */
         include_usage?: boolean;
-        sort?: AgentListSort;
+        sort?: ResourceListSort;
         /**
          * Maximum number of items to return in one page.
          */
@@ -15653,6 +15683,84 @@ export type GetAgentResponses = {
 };
 
 export type GetAgentResponse2 = GetAgentResponses[keyof GetAgentResponses];
+
+export type GetAgentSubagentsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+         */
+        agentID: string;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents';
+};
+
+export type GetAgentSubagentsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetAgentSubagentsError = GetAgentSubagentsErrors[keyof GetAgentSubagentsErrors];
+
+export type GetAgentSubagentsResponses = {
+    /**
+     * Subagent tree.
+     */
+    200: GetAgentSubagentsResponse;
+};
+
+export type GetAgentSubagentsResponse2 = GetAgentSubagentsResponses[keyof GetAgentSubagentsResponses];
 
 export type GetAgentUsageData = {
     body?: never;

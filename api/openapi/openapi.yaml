@@ -1502,7 +1502,7 @@ paths:
         - name: sort
           in: query
           schema:
-            $ref: '#/components/schemas/AgentListSort'
+            $ref: '#/components/schemas/ResourceListSort'
         - $ref: '#/components/parameters/PageLimit'
         - $ref: '#/components/parameters/PageCursor'
       responses:
@@ -5397,7 +5397,7 @@ paths:
         - name: sort
           in: query
           schema:
-            $ref: '#/components/schemas/AgentListSort'
+            $ref: '#/components/schemas/ResourceListSort'
         - $ref: '#/components/parameters/PageLimit'
         - $ref: '#/components/parameters/PageCursor'
       responses:
@@ -5459,6 +5459,59 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^org_[a-z2-7]{26}$'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^proj_[a-z2-7]{26}$'
+      - name: agentID
+        in: path
+        description: Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+        required: true
+        schema:
+          type: string
+          pattern: '^agt_[a-z2-7]{26}$'
+    get:
+      operationId: getAgentSubagents
+      tags: [Agents]
+      summary: Get agent subagent tree
+      description: >-
+        Returns the subagent tree containing this agent, anchored at its top-level root agent,
+        including archived subagents and ordered by most recent activity first.
+      responses:
+        '200':
+          description: Subagent tree.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetAgentSubagentsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -11141,15 +11194,6 @@ components:
       description: Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
       default: -created_at
       enum: [name, -name, -updated_at, updated_at, -created_at, created_at]
-    AgentListSort:
-      type: string
-      description: >-
-        Field to sort by; prefix with - for descending order. Defaults to -created_at (newest
-        first). last_activity_at orders by each agent's `activity.last_activity_at`, so an
-        agent's newest event moves it up even when the agent record itself is unchanged.
-        Ties are broken by agent ID in the same direction.
-      default: -created_at
-      enum: [name, -name, -updated_at, updated_at, -created_at, created_at, -last_activity_at, last_activity_at]
     CreatedResourceListSort:
       type: string
       description: Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
@@ -14986,14 +15030,6 @@ components:
             All-time model usage by the agent and its subagents. Present when
             the list was requested with `include_usage`.
           $ref: '#/components/schemas/UsageTotals'
-        subagent_count:
-          description: >-
-            Number of subagents this agent spawned directly, including archived
-            ones, counted up to 100; 100 means at least 100. Present on list
-            responses.
-          type: integer
-          minimum: 0
-          maximum: 100
         created_at:
           $ref: '#/components/schemas/Timestamp'
         updated_at:
@@ -15142,6 +15178,58 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentMCPConnection'
+    AgentSubagentTreeNode:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, name, state, activity, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/AgentID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        agent_profile_id:
+          $ref: '#/components/schemas/AgentProfileID'
+        parent_agent_id:
+          description: Set when this node is a subagent spawned by another agent in the tree.
+          $ref: '#/components/schemas/AgentID'
+        subagent_key:
+          description: The `subagents` key this subagent was spawned from.
+          type: string
+        name:
+          $ref: '#/components/schemas/AgentName'
+        state:
+          type: string
+          enum: [active, archived]
+        activity:
+          $ref: '#/components/schemas/AgentActivity'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        archived_at:
+          $ref: '#/components/schemas/Timestamp'
+    GetAgentSubagentsResponse:
+      type: object
+      additionalProperties: false
+      required: [root_agent_id, agents, total_count, truncated]
+      properties:
+        root_agent_id:
+          description: Top-level root agent ID for this subagent tree.
+          $ref: '#/components/schemas/AgentID'
+        agents:
+          description: >-
+            Agents in this tree (including the root agent and archived subagents),
+            ordered by most recent `activity.last_activity_at` descending.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+        total_count:
+          description: Total number of agents in this tree, including the root agent.
+          type: integer
+          minimum: 1
+        truncated:
+          description: True when the tree has more agents than the response limit.
+          type: boolean
     ListAgentsResponse:
       type: object
       additionalProperties: false

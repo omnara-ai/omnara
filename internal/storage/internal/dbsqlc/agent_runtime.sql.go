@@ -279,14 +279,6 @@ SELECT agent.id,
          WHEN 'name' THEN lower(agent.name)
          WHEN 'created_at' THEN to_char(agent.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
          WHEN 'updated_at' THEN to_char(agent.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
-         -- Matches agent_activity_details.last_activity_at: the latest event, else creation.
-         WHEN 'last_activity_at' THEN to_char(coalesce((
-             SELECT event.created_at
-             FROM agent_events event
-             WHERE event.agent_id = agent.id
-             ORDER BY event.sequence DESC
-             LIMIT 1
-           ), agent.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
          WHEN 'state' THEN agent.state
        END::text AS sort_key,
        activity.state::text AS activity_state
@@ -369,22 +361,9 @@ SELECT page.id,
        details.open_question_count::integer AS open_question_count,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
-       details.working_subagent_ids::uuid[] AS working_subagent_ids,
-       subagents.subagent_count::integer AS subagent_count
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
 FROM page
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
-CROSS JOIN LATERAL (
-    -- Direct subagents including archived ones, counted up to the API's cap of 100.
-    SELECT count(*)::integer AS subagent_count
-    FROM (
-        SELECT child.id
-        FROM agents child
-        WHERE child.project_id = page.project_id
-          AND child.parent_agent_id = page.id
-        ORDER BY child.created_at, child.id
-        LIMIT 100
-    ) bounded_child
-) subagents
 ORDER BY CASE WHEN $1::boolean = false THEN page.sort_key END ASC,
          CASE WHEN $1::boolean = true THEN page.sort_key END DESC,
          CASE WHEN $1::boolean = false THEN page.id END ASC,
@@ -438,7 +417,6 @@ type ListAgentsForProjectsRow struct {
 	OpenPermissionCount               int32
 	BackgroundProcessIds              []uuid.UUID
 	WorkingSubagentIds                []uuid.UUID
-	SubagentCount                     int32
 }
 
 // Read the page's activity in the same statement that filtered it, so the
@@ -497,7 +475,6 @@ func (q *Queries) ListAgentsForProjects(ctx context.Context, arg ListAgentsForPr
 			&i.OpenPermissionCount,
 			&i.BackgroundProcessIds,
 			&i.WorkingSubagentIds,
-			&i.SubagentCount,
 		); err != nil {
 			return nil, err
 		}
@@ -600,22 +577,9 @@ SELECT page.id,
        details.open_question_count::integer AS open_question_count,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
-       details.working_subagent_ids::uuid[] AS working_subagent_ids,
-       subagents.subagent_count::integer AS subagent_count
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
 FROM page
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
-CROSS JOIN LATERAL (
-    -- Direct subagents including archived ones, counted up to the API's cap of 100.
-    SELECT count(*)::integer AS subagent_count
-    FROM (
-        SELECT child.id
-        FROM agents child
-        WHERE child.project_id = page.project_id
-          AND child.parent_agent_id = page.id
-        ORDER BY child.created_at, child.id
-        LIMIT 100
-    ) bounded_child
-) subagents
 ORDER BY page.created_at DESC, page.id DESC
 `
 
@@ -663,7 +627,6 @@ type ListAgentsForProjectsByCreatedAtDescRow struct {
 	OpenPermissionCount               int32
 	BackgroundProcessIds              []uuid.UUID
 	WorkingSubagentIds                []uuid.UUID
-	SubagentCount                     int32
 }
 
 // Read the page's activity in the same statement that filtered it, so the
@@ -719,7 +682,6 @@ func (q *Queries) ListAgentsForProjectsByCreatedAtDesc(ctx context.Context, arg 
 			&i.OpenPermissionCount,
 			&i.BackgroundProcessIds,
 			&i.WorkingSubagentIds,
-			&i.SubagentCount,
 		); err != nil {
 			return nil, err
 		}

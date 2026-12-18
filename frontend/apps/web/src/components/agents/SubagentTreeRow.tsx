@@ -1,5 +1,5 @@
 import { isAgentActive } from '@omnara/react'
-import type { Agent } from '@omnara/sdk'
+import type { AgentSubagentTreeNode } from '@omnara/sdk'
 import { Link } from '@tanstack/react-router'
 
 import { AgentIcon } from '@/components/agents/AgentIcon'
@@ -63,7 +63,7 @@ export function SubagentTreeNodeContent({
   isCurrent,
   collapsedChildCount,
 }: {
-  node: Agent
+  node: AgentSubagentTreeNode
   view: AgentViewMode
   label: string
   isCurrent: boolean

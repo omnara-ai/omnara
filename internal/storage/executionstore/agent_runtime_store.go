@@ -58,15 +58,8 @@ type AgentRecord struct {
 	RootAgentID                      uuid.UUID  `json:"root_agent_id"`
 	SubagentKey                      string     `json:"subagent_key,omitempty"`
 	Activity                         *AgentActivity
-	// SubagentCount is the number of direct subagents, including archived ones,
-	// counted up to MaxListedSubagentCount. Only agent list reads set it.
-	SubagentCount *int32 `json:"-"`
-	Created       bool   `json:"-"`
+	Created                          bool `json:"-"`
 }
-
-// MaxListedSubagentCount caps AgentRecord.SubagentCount so listing a page stays
-// bounded however many subagents an agent spawned; it matches the list queries' LIMIT.
-const MaxListedSubagentCount = 100
 
 type AgentActivity struct {
 	State          string
@@ -163,7 +156,7 @@ func (s *Store) ListAgentsForProjects(
 	input.List = listing.Normalize(input.List)
 	if !listing.SortAllowed(
 		input.List.SortField,
-		"name", "created_at", "updated_at", "last_activity_at", "state",
+		"name", "created_at", "updated_at", "state",
 	) {
 		return ListAgentsForProjectsResult{}, errors.New("unsupported agent list sort")
 	}
@@ -198,8 +191,6 @@ func (s *Store) ListAgentsForProjects(
 	result.Agents = make([]AgentRecord, 0, len(rows))
 	for _, row := range rows {
 		agent := agentRecordFromListForProjectsSQLC(row)
-		subagentCount := row.SubagentCount
-		agent.SubagentCount = &subagentCount
 		activity := agentActivityFromColumns(
 			row.State, row.ActivityState, row.LastActivityAt,
 			row.OpenQuestionCount, row.OpenPermissionCount,
@@ -336,8 +327,6 @@ func (s *Store) listAgentsForProjectsByCreatedAtDesc(
 	result.Agents = make([]AgentRecord, 0, len(rows))
 	for _, row := range rows {
 		agent := agentRecordFromListForProjectsByCreatedAtDescSQLC(row)
-		subagentCount := row.SubagentCount
-		agent.SubagentCount = &subagentCount
 		activity := agentActivityFromColumns(
 			row.State, row.ActivityState, row.LastActivityAt,
 			row.OpenQuestionCount, row.OpenPermissionCount,

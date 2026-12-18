@@ -250,51 +250,84 @@ func TestListAgentsChildrenWithActivity(t *testing.T) {
 		t.Fatalf("archived child row = %+v, want an archived worker", archivedRow)
 	}
 
-	for _, row := range rows {
-		require.InDelta(t, 0, testutil.RequireType[map[string]any](t, row)["subagent_count"], 0,
-			"leaf children report no subagents")
-	}
-	topLevel := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents", "", "",
-		http.StatusOK, authHeaders(project.AdminToken))
-	parentRow := testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, topLevel["data"])[0])
-	require.Equal(t, parentPublicID, parentRow["id"], "top-level row")
-	require.InDelta(t, 2, parentRow["subagent_count"], 0, "parent counts archived subagents too")
-
-	// The activity sort pages with its own cursor and accepts both directions.
-	for _, order := range []string{"-last_activity_at", "last_activity_at"} {
-		var paged []string
-		cursor := ""
-		for range 3 {
-			path := project.ProjectPath + "/agents?include_archived=true&limit=1&parent_agent_id=" + parentPublicID +
-				"&sort=" + order
-			if cursor != "" {
-				path += "&cursor=" + cursor
-			}
-			page := requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK,
-				authHeaders(project.AdminToken))
-			paged = append(paged, listedAgentIDs(t, page)...)
-			next, ok := page["next_cursor"].(string)
-			if !ok {
-				break
-			}
-			cursor = next
-		}
-		require.ElementsMatch(t, []string{activePublicID, archivedPublicID}, paged, "sort=%s", order)
-	}
-
 	detail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+parentPublicID, "", "",
 		http.StatusOK, authHeaders(project.AdminToken))
 	_, ok = detail["subagents"]
 	require.False(t, ok, "get agent still embeds subagents: %+v", detail)
 	detailAgent := testutil.RequireType[map[string]any](t, detail["agent"])
-	_, ok = detailAgent["subagent_count"]
-	require.False(t, ok, "get agent reports a list-only subagent_count: %+v", detailAgent)
 	detailActivity := testutil.RequireType[map[string]any](t, detailAgent["activity"])
 	if detailActivity["state"] != "idle" {
 		t.Fatalf("get agent activity = %+v, want idle", detailActivity)
 	}
 	_, ok = detailActivity["last_activity_at"].(string)
 	require.True(t, ok, "get agent activity = %+v, want last_activity_at", detailActivity)
+}
+
+func TestGetAgentSubagentsTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openIntegrationDB(t, ctx)
+	handler := newIntegrationServer(pool)
+	store := integrationStoreForHandler(t, handler)
+	project := bootstrapPublicHTTPProject(t, handler, "agent-subagent-tree")
+	rootLaunch := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"tree-root")
+	root := rootLaunch.Agent
+	olderChild := spawnHTTPSubagentForTest(t, ctx, store, root, rootLaunch.AgentConfig.ID, "older-child", "worker")
+	newerChild := spawnHTTPSubagentForTest(t, ctx, store, root, rootLaunch.AgentConfig.ID, "newer-child", "worker")
+	grandchild := spawnHTTPSubagentForTest(
+		t, ctx, store, olderChild, rootLaunch.AgentConfig.ID, "grandchild", "specialist",
+	)
+	_, _, err := store.Execution().ArchiveAgent(ctx, project.ProjectUUID, newerChild.ID,
+		httpUserPrincipal(project.AdminUserUUID))
+	require.NoError(t, err, "archive newer child")
+
+	rootPublicID := testPublicID(t, publicid.KindAgent, root.ID)
+	olderPublicID := testPublicID(t, publicid.KindAgent, olderChild.ID)
+	newerPublicID := testPublicID(t, publicid.KindAgent, newerChild.ID)
+	grandchildPublicID := testPublicID(t, publicid.KindAgent, grandchild.ID)
+
+	// Send an input to olderChild and admit it so olderChild has the newest event activity
+	// despite being created before newerChild and grandchild.
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+olderPublicID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"latest activity"}]}`, "idem-subagent-tree-activity",
+		http.StatusCreated, authHeaders(project.AdminToken))
+	_, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
+	require.NoError(t, err, "claim older child work")
+	require.True(t, found, "expected older child work to be claimed")
+
+	for _, queriedID := range []string{rootPublicID, grandchildPublicID} {
+		resp := requestJSONWithHeaders(
+			t, handler, http.MethodGet, project.ProjectPath+"/agents/"+queriedID+"/subagents", "", "",
+			http.StatusOK, authHeaders(project.AdminToken),
+		)
+		require.Equal(t, rootPublicID, resp["root_agent_id"])
+		require.Equal(t, float64(4), resp["total_count"])
+		require.Equal(t, false, resp["truncated"])
+
+		nodes := testutil.RequireType[[]any](t, resp["agents"])
+		require.Len(t, nodes, 4)
+		first := testutil.RequireType[map[string]any](t, nodes[0])
+		require.Equal(t, olderPublicID, first["id"], "most recently active agent should appear first")
+
+		byID := make(map[string]map[string]any, len(nodes))
+		for _, raw := range nodes {
+			node := testutil.RequireType[map[string]any](t, raw)
+			id := testutil.RequireType[string](t, node["id"])
+			byID[id] = node
+		}
+		require.Equal(t, olderPublicID, byID[grandchildPublicID]["parent_agent_id"])
+		require.Equal(t, "specialist", byID[grandchildPublicID]["subagent_key"])
+		require.Equal(t, "archived", byID[newerPublicID]["state"])
+		_, hasRootParent := byID[rootPublicID]["parent_agent_id"]
+		require.False(t, hasRootParent)
+	}
+
+	otherOrg := bootstrapPublicHTTPProject(t, handler, "agent-subagent-tree-other")
+	requestJSONWithHeaders(
+		t, handler, http.MethodGet, project.ProjectPath+"/agents/"+rootPublicID+"/subagents", "", "",
+		http.StatusNotFound, authHeaders(otherOrg.AdminToken),
+	)
 }
 
 func TestListAgentsByActivityState(t *testing.T) {

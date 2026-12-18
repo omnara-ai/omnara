@@ -97,14 +97,6 @@ SELECT agent.id,
          WHEN 'name' THEN lower(agent.name)
          WHEN 'created_at' THEN to_char(agent.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
          WHEN 'updated_at' THEN to_char(agent.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
-         -- Matches agent_activity_details.last_activity_at: the latest event, else creation.
-         WHEN 'last_activity_at' THEN to_char(coalesce((
-             SELECT event.created_at
-             FROM agent_events event
-             WHERE event.agent_id = agent.id
-             ORDER BY event.sequence DESC
-             LIMIT 1
-           ), agent.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
          WHEN 'state' THEN agent.state
        END::text AS sort_key,
        activity.state::text AS activity_state
@@ -187,22 +179,9 @@ SELECT page.id,
        details.open_question_count::integer AS open_question_count,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
-       details.working_subagent_ids::uuid[] AS working_subagent_ids,
-       subagents.subagent_count::integer AS subagent_count
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
 FROM page
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
-CROSS JOIN LATERAL (
-    -- Direct subagents including archived ones, counted up to the API's cap of 100.
-    SELECT count(*)::integer AS subagent_count
-    FROM (
-        SELECT child.id
-        FROM agents child
-        WHERE child.project_id = page.project_id
-          AND child.parent_agent_id = page.id
-        ORDER BY child.created_at, child.id
-        LIMIT 100
-    ) bounded_child
-) subagents
 ORDER BY CASE WHEN sqlc.arg(sort_desc)::boolean = false THEN page.sort_key END ASC,
          CASE WHEN sqlc.arg(sort_desc)::boolean = true THEN page.sort_key END DESC,
          CASE WHEN sqlc.arg(sort_desc)::boolean = false THEN page.id END ASC,
@@ -301,22 +280,9 @@ SELECT page.id,
        details.open_question_count::integer AS open_question_count,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
-       details.working_subagent_ids::uuid[] AS working_subagent_ids,
-       subagents.subagent_count::integer AS subagent_count
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
 FROM page
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
-CROSS JOIN LATERAL (
-    -- Direct subagents including archived ones, counted up to the API's cap of 100.
-    SELECT count(*)::integer AS subagent_count
-    FROM (
-        SELECT child.id
-        FROM agents child
-        WHERE child.project_id = page.project_id
-          AND child.parent_agent_id = page.id
-        ORDER BY child.created_at, child.id
-        LIMIT 100
-    ) bounded_child
-) subagents
 ORDER BY page.created_at DESC, page.id DESC;
 
 -- name: ListRecentAgentsForProjects :many

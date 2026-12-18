@@ -452,6 +452,151 @@ func (q *Queries) ListAgentInteractionsForAgents(ctx context.Context, arg ListAg
 	return items, nil
 }
 
+const listAgentSubagentTree = `-- name: ListAgentSubagentTree :many
+WITH RECURSIVE lineage AS (
+  SELECT agent.id, agent.parent_agent_id, 1 AS depth
+  FROM agents agent
+  WHERE agent.project_id = $1
+    AND agent.id = $2
+  UNION ALL
+  SELECT parent.id, parent.parent_agent_id, lineage.depth + 1
+  FROM agents parent
+  JOIN lineage ON parent.id = lineage.parent_agent_id
+  WHERE parent.project_id = $1
+    AND lineage.depth < 64
+),
+tree AS (
+  SELECT agent.id,
+         agent.project_id,
+         agent.agent_profile_id,
+         agent.parent_agent_id,
+         agent.subagent_key,
+         agent.name,
+         agent.state,
+         agent.created_at,
+         agent.updated_at,
+         agent.archived_at,
+         coalesce((
+           SELECT event.created_at
+           FROM agent_events event
+           WHERE event.agent_id = agent.id
+           ORDER BY event.sequence DESC
+           LIMIT 1
+         ), agent.created_at) AS last_activity_at,
+         EXISTS (SELECT 1 FROM lineage WHERE lineage.id = agent.id) AS on_lineage
+  FROM agents agent
+  WHERE agent.project_id = $1
+    AND agent.root_agent_id = $3
+),
+selected AS (
+  SELECT tree.id,
+         tree.project_id,
+         tree.agent_profile_id,
+         tree.parent_agent_id,
+         tree.subagent_key,
+         tree.name,
+         tree.state,
+         tree.created_at,
+         tree.updated_at,
+         tree.archived_at,
+         count(*) OVER ()::integer AS total_count
+  FROM tree
+  ORDER BY tree.on_lineage DESC, tree.last_activity_at DESC, tree.id DESC
+  LIMIT $4::bigint
+)
+SELECT selected.id,
+       selected.project_id,
+       selected.agent_profile_id,
+       selected.parent_agent_id,
+       selected.subagent_key,
+       selected.name,
+       selected.state,
+       selected.created_at,
+       selected.updated_at,
+       selected.archived_at,
+       selected.total_count,
+       activity.state::text AS activity_state,
+       details.last_activity_at::timestamptz AS last_activity_at,
+       details.open_question_count::integer AS open_question_count,
+       details.open_permission_count::integer AS open_permission_count,
+       details.background_process_ids::uuid[] AS background_process_ids,
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
+FROM selected
+CROSS JOIN LATERAL agent_activity_state(selected.id, selected.state) activity
+CROSS JOIN LATERAL agent_activity_details(selected.project_id, selected.id, selected.created_at) details
+ORDER BY details.last_activity_at DESC, selected.id DESC
+`
+
+type ListAgentSubagentTreeParams struct {
+	ProjectID   uuid.UUID
+	AgentID     uuid.UUID
+	RootAgentID uuid.UUID
+	RowLimit    int64
+}
+
+type ListAgentSubagentTreeRow struct {
+	ID                   uuid.UUID
+	ProjectID            uuid.UUID
+	AgentProfileID       *uuid.UUID
+	ParentAgentID        *uuid.UUID
+	SubagentKey          string
+	Name                 string
+	State                string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	ArchivedAt           *time.Time
+	TotalCount           int32
+	ActivityState        string
+	LastActivityAt       time.Time
+	OpenQuestionCount    int32
+	OpenPermissionCount  int32
+	BackgroundProcessIds []uuid.UUID
+	WorkingSubagentIds   []uuid.UUID
+}
+
+func (q *Queries) ListAgentSubagentTree(ctx context.Context, arg ListAgentSubagentTreeParams) ([]ListAgentSubagentTreeRow, error) {
+	rows, err := q.db.Query(ctx, listAgentSubagentTree,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.RootAgentID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentSubagentTreeRow{}
+	for rows.Next() {
+		var i ListAgentSubagentTreeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.AgentProfileID,
+			&i.ParentAgentID,
+			&i.SubagentKey,
+			&i.Name,
+			&i.State,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.TotalCount,
+			&i.ActivityState,
+			&i.LastActivityAt,
+			&i.OpenQuestionCount,
+			&i.OpenPermissionCount,
+			&i.BackgroundProcessIds,
+			&i.WorkingSubagentIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentTreeStates = `-- name: ListAgentTreeStates :many
 WITH RECURSIVE subtree AS (
   SELECT agent.project_id, agent.id AS tracked_agent_id, agent.id, agent.state, 0 AS depth

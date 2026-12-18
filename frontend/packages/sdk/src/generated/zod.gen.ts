@@ -249,20 +249,6 @@ export const zResourceListSort = z.enum([
 ]).default('-created_at');
 
 /**
- * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first). last_activity_at orders by each agent's `activity.last_activity_at`, so an agent's newest event moves it up even when the agent record itself is unchanged. Ties are broken by agent ID in the same direction.
- */
-export const zAgentListSort = z.enum([
-    'name',
-    '-name',
-    '-updated_at',
-    'updated_at',
-    '-created_at',
-    'created_at',
-    '-last_activity_at',
-    'last_activity_at'
-]).default('-created_at');
-
-/**
  * Field to sort by; prefix with - for descending order. Defaults to -created_at (newest first).
  */
 export const zCreatedResourceListSort = z.enum([
@@ -1771,6 +1757,27 @@ export const zAgentMcpConnection = z.object({
     initialize_error: z.string(),
     created_at: zTimestamp,
     updated_at: zTimestamp
+});
+
+export const zAgentSubagentTreeNode = z.object({
+    id: zAgentId,
+    project_id: zProjectId,
+    agent_profile_id: zAgentProfileId.optional(),
+    parent_agent_id: zAgentId.optional(),
+    subagent_key: z.string().optional(),
+    name: zAgentName,
+    state: z.enum(['active', 'archived']),
+    activity: zAgentActivity,
+    created_at: zTimestamp,
+    updated_at: zTimestamp,
+    archived_at: zTimestamp.optional()
+});
+
+export const zGetAgentSubagentsResponse = z.object({
+    root_agent_id: zAgentId,
+    agents: z.array(zAgentSubagentTreeNode),
+    total_count: z.int().gte(1),
+    truncated: z.boolean()
 });
 
 export const zAgentInputKind = z.enum([
@@ -4011,7 +4018,6 @@ export const zAgent = z.object({
     subagent_key: z.string().optional(),
     activity: zAgentActivity.optional(),
     usage: zUsageTotals.optional(),
-    subagent_count: z.int().gte(0).lte(100).optional(),
     created_at: zTimestamp,
     updated_at: zTimestamp,
     archived_at: zTimestamp.optional()
@@ -4692,7 +4698,7 @@ export const zListOrgAgentsQuery = z.object({
     include_archived: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
-    sort: zAgentListSort.optional(),
+    sort: zResourceListSort.optional(),
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
 });
@@ -5789,7 +5795,7 @@ export const zListAgentsQuery = z.object({
     include_archived: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
-    sort: zAgentListSort.optional(),
+    sort: zResourceListSort.optional(),
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
 });
@@ -5826,6 +5832,17 @@ export const zGetAgentPath = z.object({
  * Agent.
  */
 export const zGetAgentResponse2 = zGetAgentResponse;
+
+export const zGetAgentSubagentsPath = z.object({
+    orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
+    projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
+    agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
+});
+
+/**
+ * Subagent tree.
+ */
+export const zGetAgentSubagentsResponse2 = zGetAgentSubagentsResponse;
 
 export const zGetAgentUsagePath = z.object({
     orgID: zOrganizationId,

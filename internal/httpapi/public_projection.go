@@ -95,10 +95,6 @@ func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.A
 		}
 		response.Activity = &activity
 	}
-	if record.SubagentCount != nil {
-		count := int(min(*record.SubagentCount, executionstore.MaxListedSubagentCount))
-		response.SubagentCount = &count
-	}
 	if record.Model.ProviderConfig != "" && record.Model.Name != "" {
 		response.Model = &openapi.AgentModel{
 			ProviderConfig: record.Model.ProviderConfig,
@@ -106,6 +102,78 @@ func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.A
 		}
 	}
 	return response, nil
+}
+
+func publicAgentSubagentTreeResponse(
+	tree executionstore.AgentSubagentTree,
+) (openapi.GetAgentSubagentsResponse, error) {
+	rootAgentID, err := publicID(publicid.KindAgent, tree.RootAgentID)
+	if err != nil {
+		return openapi.GetAgentSubagentsResponse{}, err
+	}
+	agents := make([]openapi.AgentSubagentTreeNode, 0, len(tree.Agents))
+	for _, record := range tree.Agents {
+		node, err := publicAgentSubagentTreeNode(record)
+		if err != nil {
+			return openapi.GetAgentSubagentsResponse{}, err
+		}
+		agents = append(agents, node)
+	}
+	return openapi.GetAgentSubagentsResponse{
+		RootAgentId: rootAgentID,
+		Agents:      agents,
+		TotalCount:  tree.TotalCount,
+		Truncated:   tree.Truncated,
+	}, nil
+}
+
+func publicAgentSubagentTreeNode(
+	record executionstore.SubagentTreeNode,
+) (openapi.AgentSubagentTreeNode, error) {
+	id, err := publicID(publicid.KindAgent, record.ID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	projectID, err := publicID(publicid.KindProject, record.ProjectID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	agentProfileID, err := idOrEmpty(publicid.KindAgentProfile, record.AgentProfileID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	parentAgentID, err := idOrEmpty(publicid.KindAgent, record.ParentAgentID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	activityState := openapi.AgentActivityState(record.Activity.State)
+	if !activityState.Valid() {
+		return openapi.AgentSubagentTreeNode{}, fmt.Errorf("invalid agent activity state %q", record.Activity.State)
+	}
+	activity, err := publicAgentActivity(activityState, record.Activity)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	node := openapi.AgentSubagentTreeNode{
+		Id:         id,
+		ProjectId:  projectID,
+		Name:       record.Name,
+		State:      openapi.AgentSubagentTreeNodeState(record.State),
+		Activity:   activity,
+		CreatedAt:  record.CreatedAt,
+		UpdatedAt:  record.UpdatedAt,
+		ArchivedAt: record.ArchivedAt,
+	}
+	if agentProfileID != "" {
+		node.AgentProfileId = &agentProfileID
+	}
+	if parentAgentID != "" {
+		node.ParentAgentId = &parentAgentID
+	}
+	if record.SubagentKey != "" {
+		node.SubagentKey = &record.SubagentKey
+	}
+	return node, nil
 }
 
 func integrationTargetProviderURI(target executionstore.IntegrationTargetDisplay) string {

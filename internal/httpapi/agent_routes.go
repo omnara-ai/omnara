@@ -407,6 +407,31 @@ func (s strictOpenAPIServer) getAgent(
 	return openapi.GetAgent200JSONResponse(response), nil
 }
 
+func (s strictOpenAPIServer) GetAgentSubagents(
+	ctx context.Context,
+	_ openapi.GetAgentSubagentsRequestObject,
+) (openapi.GetAgentSubagentsResponseObject, error) {
+	scope, err := agentScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rootAgentID := scope.agent.RootAgentID
+	if rootAgentID == uuid.Nil {
+		rootAgentID = scope.agent.ID
+	}
+	tree, err := s.server.store.Execution().ListAgentSubagentTree(
+		ctx, scope.agent.ProjectID, rootAgentID, scope.agent.ID, executionstore.MaxSubagentTreeNodes,
+	)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	response, err := publicAgentSubagentTreeResponse(tree)
+	if err != nil {
+		return nil, err
+	}
+	return openapi.GetAgentSubagents200JSONResponse(response), nil
+}
+
 func (s strictOpenAPIServer) ListAgents(
 	ctx context.Context,
 	request openapi.ListAgentsRequestObject,
@@ -496,7 +521,7 @@ func (s strictOpenAPIServer) listAgents(
 		Name: params.Name, Sort: optionalString(params.Sort),
 		Cursor: params.Cursor, ListKind: "agents",
 		Scope: scope.key, IDKind: publicid.KindAgent,
-		AllowedSorts: agentResourceSorts, Extra: extra,
+		AllowedSorts: defaultResourceSorts, Extra: extra,
 	})
 	if err != nil {
 		return openapi.ListAgentsResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())

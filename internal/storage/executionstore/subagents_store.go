@@ -764,3 +764,76 @@ func (s *Store) ListAgentDescendants(
 	}
 	return out, nil
 }
+
+const MaxSubagentTreeNodes = 500
+
+type SubagentTreeNode struct {
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	AgentProfileID uuid.UUID
+	ParentAgentID  uuid.UUID
+	SubagentKey    string
+	Name           string
+	State          AgentState
+	Activity       AgentActivity
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	ArchivedAt     *time.Time
+}
+
+type AgentSubagentTree struct {
+	RootAgentID uuid.UUID
+	Agents      []SubagentTreeNode
+	TotalCount  int
+	Truncated   bool
+}
+
+func (s *Store) ListAgentSubagentTree(
+	ctx context.Context,
+	projectID, rootAgentID, agentID uuid.UUID,
+	limit int,
+) (AgentSubagentTree, error) {
+	if projectID == uuid.Nil || rootAgentID == uuid.Nil || agentID == uuid.Nil {
+		return AgentSubagentTree{}, errors.New("project, root agent, and agent are required")
+	}
+	if limit <= 0 {
+		limit = MaxSubagentTreeNodes
+	}
+	rows, err := s.q.ListAgentSubagentTree(ctx, dbsqlc.ListAgentSubagentTreeParams{
+		ProjectID:   projectID,
+		AgentID:     agentID,
+		RootAgentID: rootAgentID,
+		RowLimit:    int64(limit),
+	})
+	if err != nil {
+		return AgentSubagentTree{}, fmt.Errorf("list agent subagent tree: %w", err)
+	}
+	nodes := make([]SubagentTreeNode, 0, len(rows))
+	totalCount := len(rows)
+	for _, row := range rows {
+		totalCount = int(row.TotalCount)
+		nodes = append(nodes, SubagentTreeNode{
+			ID:             row.ID,
+			ProjectID:      row.ProjectID,
+			AgentProfileID: storeutil.IDFromPtr(row.AgentProfileID),
+			ParentAgentID:  storeutil.IDFromPtr(row.ParentAgentID),
+			SubagentKey:    row.SubagentKey,
+			Name:           row.Name,
+			State:          AgentState(row.State),
+			Activity: agentActivityFromColumns(
+				row.State, row.ActivityState, row.LastActivityAt,
+				row.OpenQuestionCount, row.OpenPermissionCount,
+				row.BackgroundProcessIds, row.WorkingSubagentIds,
+			),
+			CreatedAt:  row.CreatedAt,
+			UpdatedAt:  row.UpdatedAt,
+			ArchivedAt: row.ArchivedAt,
+		})
+	}
+	return AgentSubagentTree{
+		RootAgentID: rootAgentID,
+		Agents:      nodes,
+		TotalCount:  max(totalCount, len(nodes)),
+		Truncated:   totalCount > len(nodes),
+	}, nil
+}

@@ -1,4 +1,4 @@
-import type { Agent } from '@omnara/sdk'
+import type { Agent, AgentSubagentTreeNode, GetAgentSubagentsResponse } from '@omnara/sdk'
 
 import { agentStatusLabel, hasBackgroundWork } from '@/lib/agent-status'
 
@@ -12,115 +12,74 @@ export interface SubagentStatusAppearance {
   archived: boolean
 }
 
+export interface BuiltSubagentTree {
+  rootNode: AgentSubagentTreeNode
+  childrenByParent: ReadonlyMap<string, readonly AgentSubagentTreeNode[]>
+  ancestorIds: ReadonlySet<string>
+  hasSubagents: boolean
+}
+
 /** Last activity as the API reports it: the latest event, or creation before any event. */
-export function agentLastActiveAt(agent: Agent): string {
-  return agent.activity?.last_activity_at ?? agent.created_at
+export function agentLastActiveAt(node: Pick<AgentSubagentTreeNode, 'activity' | 'created_at'>) {
+  return node.activity.last_activity_at || node.created_at
 }
 
 /**
- * Microseconds since the epoch. Postgres keeps microseconds, so sorting on
- * `Date.parse` milliseconds alone could tie rows the API pages apart.
+ * Organizes the flat server-ordered response into a parent -> children map while
+ * preserving the server's most-recently-active order and overlaying live fields
+ * from the currently viewed agent.
  */
-export function timestampMicros(value: string): number {
-  const match = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$/.exec(value)
-  const millis = Date.parse(match ? `${match[1]}${match[3]}` : value)
-  if (Number.isNaN(millis)) return 0
-  const fraction = (match?.[2] ?? '').padEnd(6, '0').slice(0, 6)
-  return millis * 1000 + Number(fraction)
-}
-
-const publicIdAlphabet = 'abcdefghijklmnopqrstuvwxyz234567'
-
-/**
- * Compares public IDs in the order of the UUIDs they encode, which is how the
- * API breaks sort ties. The base32 alphabet puts digits after letters, so plain
- * string comparison would disagree with it.
- */
-export function comparePublicIds(left: string, right: string): number {
-  const leftBody = left.slice(left.indexOf('_') + 1)
-  const rightBody = right.slice(right.indexOf('_') + 1)
-  const length = Math.min(leftBody.length, rightBody.length)
-  for (let index = 0; index < length; index += 1) {
-    const diff =
-      publicIdAlphabet.indexOf(leftBody.charAt(index)) -
-      publicIdAlphabet.indexOf(rightBody.charAt(index))
-    if (diff !== 0) return diff
-  }
-  return leftBody.length - rightBody.length
-}
-
-/**
- * Order sibling subagents by most recently active first, matching the API's
- * `-last_activity_at` sort (activity, then ID) so merged pages keep the order
- * they were paged in.
- */
-export function compareSubagentsByMostRecent(left: Agent, right: Agent): number {
-  const activeDiff =
-    timestampMicros(agentLastActiveAt(right)) - timestampMicros(agentLastActiveAt(left))
-  if (activeDiff !== 0) return activeDiff
-  return comparePublicIds(right.id, left.id)
-}
-
-/** The API counts direct subagents up to this cap; a count at the cap means at least that many. */
-export const maxReportedSubagentCount = 100
-
-export function formatSubagentCount(count: number): string {
-  return count >= maxReportedSubagentCount ? `${maxReportedSubagentCount}+` : String(count)
-}
-
-/**
- * Whether a non-root row might have subagents worth listing. A row on the path to the
- * viewed agent always does; otherwise its parent's page reports a count, and a row
- * known only from the lineage waits for that page before guessing.
- */
-export function subagentRowMayHaveChildren(
-  reportedCount: number | undefined,
-  hasLineageChild: boolean,
-  parentListPending: boolean,
-): boolean {
-  if (hasLineageChild) return true
-  return reportedCount === undefined ? !parentListPending : reportedCount > 0
-}
-
-/** Badge for a collapsed row: the reported count, else what its loaded list shows. */
-export function collapsedSubagentCount(
-  reportedCount: number | undefined,
-  loadedCount: number | undefined,
-  hasNextPage: boolean,
-): string | undefined {
-  if (reportedCount !== undefined) return formatSubagentCount(reportedCount)
-  if (loadedCount === undefined) return undefined
-  return `${loadedCount}${hasNextPage ? '+' : ''}`
-}
-
-/**
- * Deduplicate and order a parent's fetched subagents by most recently active.
- * Ensures the live `currentAgent` prop wins for its own row (keeping the list's
- * subagent count, which single-agent reads omit) and that a known lineage child
- * on the path to `currentAgent` remains visible even before later pages load.
- */
-export function mergeSubagentChildren(
-  fetched: readonly Agent[],
-  lineageChild: Agent | undefined,
+export function buildSubagentTree(
+  response: GetAgentSubagentsResponse,
   currentAgent: Agent,
-): Agent[] {
-  const byId = new Map<string, Agent>()
-  for (const child of fetched) {
-    byId.set(
-      child.id,
-      child.id === currentAgent.id
-        ? { ...currentAgent, subagent_count: currentAgent.subagent_count ?? child.subagent_count }
-        : child,
-    )
+): BuiltSubagentTree | undefined {
+  const byId = new Map<string, AgentSubagentTreeNode>()
+  for (const node of response.agents) {
+    if (node.id === currentAgent.id) {
+      byId.set(node.id, {
+        ...node,
+        name: currentAgent.name,
+        state: currentAgent.state,
+        activity: currentAgent.activity ?? node.activity,
+        updated_at: currentAgent.updated_at,
+        archived_at: currentAgent.archived_at ?? node.archived_at,
+      })
+    } else {
+      byId.set(node.id, node)
+    }
   }
-  if (lineageChild !== undefined && !byId.has(lineageChild.id)) {
-    byId.set(lineageChild.id, lineageChild.id === currentAgent.id ? currentAgent : lineageChild)
+
+  const rootNode = byId.get(response.root_agent_id)
+  if (!rootNode) return undefined
+
+  const childrenByParent = new Map<string, AgentSubagentTreeNode[]>()
+  for (const rawNode of response.agents) {
+    const node = byId.get(rawNode.id) ?? rawNode
+    const parentId = node.parent_agent_id
+    if (parentId === undefined || !byId.has(parentId)) continue
+    const siblings = childrenByParent.get(parentId)
+    if (siblings) {
+      siblings.push(node)
+    } else {
+      childrenByParent.set(parentId, [node])
+    }
   }
-  return [...byId.values()].sort(compareSubagentsByMostRecent)
+
+  const ancestorIds = new Set<string>()
+  let cursor = byId.get(currentAgent.id)?.parent_agent_id ?? currentAgent.parent_agent_id
+  while (cursor !== undefined && !ancestorIds.has(cursor)) {
+    ancestorIds.add(cursor)
+    cursor = byId.get(cursor)?.parent_agent_id
+  }
+
+  const hasSubagents =
+    (childrenByParent.get(rootNode.id)?.length ?? 0) > 0 || response.total_count > 1
+
+  return { rootNode, childrenByParent, ancestorIds, hasSubagents }
 }
 
-export function subagentTreeLabel(agent: Agent): string {
-  return agent.name || (agent.subagent_key ?? 'Agent')
+export function subagentTreeLabel(node: Pick<AgentSubagentTreeNode, 'name' | 'subagent_key'>) {
+  return node.name || (node.subagent_key ?? 'Agent')
 }
 
 export function isSubagentNodeExpandedByDefault(
@@ -132,10 +91,12 @@ export function isSubagentNodeExpandedByDefault(
   return nodeId === rootId || ancestorIds.has(nodeId) || nodeId === currentAgentId
 }
 
-export function subagentStatusAppearance(agent: Agent): SubagentStatusAppearance {
-  const activity = agent.activity
-  const label = agentStatusLabel(agent) ?? (agent.state === 'archived' ? 'Archived' : 'Idle')
-  if (activity?.state === 'running') {
+export function subagentStatusAppearance(
+  node: Pick<AgentSubagentTreeNode, 'state' | 'activity'>,
+): SubagentStatusAppearance {
+  const activity = node.activity
+  const label = agentStatusLabel(node) ?? (node.state === 'archived' ? 'Archived' : 'Idle')
+  if (activity.state === 'running') {
     return {
       label,
       compactLabel: 'Working',
@@ -144,7 +105,7 @@ export function subagentStatusAppearance(agent: Agent): SubagentStatusAppearance
       archived: false,
     }
   }
-  if (activity?.state === 'waiting_on_interaction') {
+  if (activity.state === 'waiting_on_interaction') {
     return {
       label,
       compactLabel: 'Waiting',
@@ -153,7 +114,7 @@ export function subagentStatusAppearance(agent: Agent): SubagentStatusAppearance
       archived: false,
     }
   }
-  if (activity?.state === 'idle' && hasBackgroundWork(activity)) {
+  if (activity.state === 'idle' && hasBackgroundWork(activity)) {
     return {
       label,
       compactLabel: 'Working',
@@ -162,7 +123,7 @@ export function subagentStatusAppearance(agent: Agent): SubagentStatusAppearance
       archived: false,
     }
   }
-  if (activity?.state === 'archived' || agent.state === 'archived') {
+  if (activity.state === 'archived' || node.state === 'archived') {
     return {
       label: 'Archived',
       compactLabel: 'Archived',

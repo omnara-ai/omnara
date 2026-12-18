@@ -2,6 +2,7 @@ import {
   type Agent,
   ApiError,
   type GetAgentResponse,
+  type GetAgentSubagentsResponse,
   type ListAgentsData,
   type ListOrgAgentsData,
   type OmnaraClient,
@@ -11,6 +12,7 @@ import {
   getAgentConfigOptions,
   getAgentOptions,
   getAgentQueryKey,
+  getAgentSubagentsOptions,
   getOrgOverviewQueryKey,
   listAgentProfilesQueryKey,
   listAgentsInfiniteOptions,
@@ -38,6 +40,7 @@ import {
   paginatedListOptions,
 } from './list-options'
 import { cursorPaginated } from './pagination'
+import { generatedQueryKey } from './query-keys'
 import { useScopedMutation } from './scoped-mutation'
 
 export type AgentListFilters = ListFilters<ListAgentsData>
@@ -124,6 +127,20 @@ export function useAgentQuery(orgID: string, projectID: string, agentID?: string
   })
 }
 
+export function useAgentSubagents(orgID: string, projectID: string, agentID: string) {
+  const client = useOmnaraClient()
+  return useQuery({
+    ...getAgentSubagentsOptions({ path: { orgID, projectID, agentID }, client }),
+    // Keep the tree mounted when navigating between agents in the same tree, but never
+    // carry one root's tree over as placeholder data for a different root.
+    placeholderData: (previousData) =>
+      previousData?.agents.some((node) => node.id === agentID) ? previousData : undefined,
+    refetchInterval: activeAgentsRefetchInterval(
+      (data: GetAgentSubagentsResponse | undefined) => data?.agents ?? [],
+    ),
+  })
+}
+
 export function useCreateAgentConfig(orgID: string, projectID: string) {
   return useScopedMutation(sdk.createAgentConfig, { orgID, projectID })
 }
@@ -173,6 +190,16 @@ export function invalidateAgentLists(
     }),
     queryClient.invalidateQueries({
       queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
+    }),
+    queryClient.invalidateQueries({
+      predicate: (query) => {
+        const entry = generatedQueryKey(query)
+        return (
+          entry?._id === 'getAgentSubagents' &&
+          entry.path?.orgID === orgID &&
+          entry.path.projectID === projectID
+        )
+      },
     }),
   ])
 }

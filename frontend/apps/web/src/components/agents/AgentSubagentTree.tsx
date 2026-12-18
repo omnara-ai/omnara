@@ -1,12 +1,10 @@
-import { useAgentQuery, useAgents } from '@omnara/react'
-import type { Agent } from '@omnara/sdk'
-import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useAgentSubagents } from '@omnara/react'
+import type { Agent, AgentSubagentTreeNode } from '@omnara/sdk'
+import { type ReactNode, useId, useMemo, useState } from 'react'
 
 import {
-  collapsedSubagentCount,
+  buildSubagentTree,
   isSubagentNodeExpandedByDefault,
-  mergeSubagentChildren,
-  subagentRowMayHaveChildren,
   subagentStatusAppearance,
   subagentTreeLabel,
 } from '@/components/agents/subagentTree'
@@ -15,15 +13,11 @@ import {
   SubagentTreeNodeToggle,
   treeBranchItemClass,
 } from '@/components/agents/SubagentTreeRow'
-import { useAgentLineage } from '@/components/agents/useAgentLineage'
 import { Button } from '@/components/ui/button'
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel } from '@/components/ui/sidebar'
 import type { AgentViewMode } from '@/lib/agent-view-mode'
 import { registerViewOnlyControl } from '@/lib/dashboard-page'
 import { cn } from '@/lib/utils'
-
-const subagentTreePageSize = 50
-const subagentTreeSort = '-last_activity_at'
 
 function SubagentTreeGroup({ children }: { children: ReactNode }) {
   return (
@@ -49,19 +43,14 @@ export function AgentSubagentTree({
   agent: Agent
   view: AgentViewMode
 }) {
-  const { rootAgent, ancestors, lineage, status, isRetrying, retry } = useAgentLineage(
-    orgId,
-    projectId,
-    agent,
+  const query = useAgentSubagents(orgId, projectId, agent.id)
+  const tree = useMemo(
+    () => (query.data ? buildSubagentTree(query.data, agent) : undefined),
+    [query.data, agent],
   )
-  const { data: liveRootDetail } = useAgentQuery(
-    orgId,
-    projectId,
-    status === 'resolved' && rootAgent.id !== agent.id ? rootAgent.id : undefined,
-  )
-  const liveRoot = rootAgent.id === agent.id ? agent : (liveRootDetail?.agent ?? rootAgent)
 
-  if (status === 'pending') {
+  if (query.isPending) {
+    if (agent.parent_agent_id === undefined) return null
     return (
       <SubagentTreeGroup>
         <p className="text-muted-foreground truncate py-1.5 text-sm">Loading…</p>
@@ -69,7 +58,7 @@ export function AgentSubagentTree({
     )
   }
 
-  if (status === 'error') {
+  if (query.isError && query.data === undefined) {
     return (
       <SubagentTreeGroup>
         <div className="flex items-center justify-between gap-2 py-1.5 text-sm">
@@ -81,8 +70,10 @@ export function AgentSubagentTree({
             variant="link"
             size="sm"
             className="h-auto shrink-0 p-0"
-            disabled={isRetrying}
-            onClick={retry}
+            disabled={query.isFetching}
+            onClick={() => {
+              void query.refetch()
+            }}
           >
             Retry
           </Button>
@@ -91,148 +82,23 @@ export function AgentSubagentTree({
     )
   }
 
-  // Keyed by root so the root's child list query starts fresh for each tree instead
-  // of showing the previous root's children as placeholder data.
-  return (
-    <SubagentTreeRoot
-      key={liveRoot.id}
-      orgId={orgId}
-      projectId={projectId}
-      view={view}
-      rootAgent={liveRoot}
-      currentAgent={agent}
-      ancestors={ancestors}
-      lineage={lineage}
-    />
-  )
-}
-
-/**
- * One parent's subagents, most recently active first, including archived ones.
- * When the parent's own row reports a `reportedCount`, a change to it reloads the
- * list; it is compared with the count the list was last loaded under, so a change
- * while collapsed (disabled) still reloads the list once it is expanded again.
- */
-function useSubagentList(
-  orgId: string,
-  projectId: string,
-  parentId: string,
-  { enabled, reportedCount }: { enabled: boolean; reportedCount?: number },
-) {
-  const query = useAgents(orgId, projectId, {
-    filters: { parent_agent_id: parentId, include_archived: true },
-    sort: subagentTreeSort,
-    pageSize: subagentTreePageSize,
-    enabled,
-  })
-  const { data, refetch, fetchNextPage } = query
-
-  const listedCount = useRef(reportedCount)
-  useEffect(() => {
-    if (!enabled || listedCount.current === reportedCount) return
-    listedCount.current = reportedCount
-    void refetch()
-  }, [enabled, reportedCount, refetch])
-
-  const fetched = useMemo(() => data?.pages.flatMap((page) => page.data) ?? [], [data])
-  const state: SubagentChildrenState = {
-    isLoading: enabled && query.isPending,
-    isError: query.isError,
-    hasNextPage: query.hasNextPage,
-    isFetchingNextPage: query.isFetchingNextPage,
-    isFetching: query.isFetching,
-    onFetchMore: () => {
-      void fetchNextPage()
-    },
-    onRetry: () => {
-      void refetch()
-    },
-  }
-  return { fetched, loaded: data !== undefined, state }
-}
-
-function SubagentTreeRoot({
-  orgId,
-  projectId,
-  view,
-  rootAgent,
-  currentAgent,
-  ancestors,
-  lineage,
-}: {
-  orgId: string
-  projectId: string
-  view: AgentViewMode
-  rootAgent: Agent
-  currentAgent: Agent
-  ancestors: readonly Agent[]
-  lineage: readonly Agent[]
-}) {
-  const rootList = useSubagentList(orgId, projectId, rootAgent.id, { enabled: true })
-
-  const lineageChildByParent = useMemo(() => {
-    const map = new Map<string, Agent>()
-    for (let index = 0; index < lineage.length - 1; index += 1) {
-      const parent = lineage[index]
-      const child = lineage[index + 1]
-      if (parent && child) map.set(parent.id, child)
-    }
-    return map
-  }, [lineage])
-
-  const ancestorIds = useMemo(() => new Set(ancestors.map((item) => item.id)), [ancestors])
-
-  const rootChildren = useMemo(
-    () =>
-      mergeSubagentChildren(rootList.fetched, lineageChildByParent.get(rootAgent.id), currentAgent),
-    [rootList.fetched, lineageChildByParent, rootAgent.id, currentAgent],
-  )
-
-  // A top-level agent shows the tree only once it has subagents, or to offer a retry.
-  const { state: rootChildrenState } = rootList
-  if (
-    currentAgent.parent_agent_id === undefined &&
-    rootChildren.length === 0 &&
-    !rootChildrenState.isError
-  ) {
-    return null
-  }
+  if (!tree?.hasSubagents) return null
 
   return (
     <SubagentTreeGroup>
       <SubagentTreeBody
-        orgId={orgId}
-        projectId={projectId}
+        key={tree.rootNode.id}
         view={view}
-        rootAgent={rootAgent}
-        rootChildren={rootChildren}
-        rootChildrenState={rootChildrenState}
-        currentAgent={currentAgent}
-        ancestorIds={ancestorIds}
-        lineageChildByParent={lineageChildByParent}
+        rootNode={tree.rootNode}
+        childrenByParent={tree.childrenByParent}
+        ancestorIds={tree.ancestorIds}
+        currentAgentId={agent.id}
+        truncated={query.data.truncated}
+        shownCount={query.data.agents.length}
+        totalCount={query.data.total_count}
       />
     </SubagentTreeGroup>
   )
-}
-
-interface SubagentChildrenState {
-  isLoading: boolean
-  isError: boolean
-  hasNextPage: boolean
-  isFetchingNextPage: boolean
-  isFetching: boolean
-  onFetchMore: () => void
-  onRetry: () => void
-}
-
-interface SubagentTreeSharedProps {
-  orgId: string
-  projectId: string
-  view: AgentViewMode
-  currentAgent: Agent
-  lineageChildByParent: ReadonlyMap<string, Agent>
-  isExpanded: (nodeId: string) => boolean
-  onToggle: (nodeId: string) => void
 }
 
 interface ExpansionOverrides {
@@ -241,45 +107,50 @@ interface ExpansionOverrides {
   overrides: ReadonlyMap<string, boolean>
 }
 
-function SubagentTreeBody({
-  orgId,
-  projectId,
-  view,
-  rootAgent,
-  rootChildren,
-  rootChildrenState,
-  currentAgent,
-  ancestorIds,
-  lineageChildByParent,
-}: {
-  orgId: string
-  projectId: string
+interface SubagentTreeSharedProps {
   view: AgentViewMode
-  rootAgent: Agent
-  rootChildren: Agent[]
-  rootChildrenState: SubagentChildrenState
-  currentAgent: Agent
+  currentAgentId: string
+  childrenByParent: ReadonlyMap<string, readonly AgentSubagentTreeNode[]>
+  isExpanded: (nodeId: string) => boolean
+  onToggle: (nodeId: string) => void
+}
+
+function SubagentTreeBody({
+  view,
+  rootNode,
+  childrenByParent,
+  ancestorIds,
+  currentAgentId,
+  truncated,
+  shownCount,
+  totalCount,
+}: {
+  view: AgentViewMode
+  rootNode: AgentSubagentTreeNode
+  childrenByParent: ReadonlyMap<string, readonly AgentSubagentTreeNode[]>
   ancestorIds: ReadonlySet<string>
-  lineageChildByParent: ReadonlyMap<string, Agent>
+  currentAgentId: string
+  truncated: boolean
+  shownCount: number
+  totalCount: number
 }) {
   const [expansion, setExpansion] = useState<ExpansionOverrides>(() => ({
-    agentId: currentAgent.id,
+    agentId: currentAgentId,
     overrides: new Map(),
   }))
 
   // Opening another agent in this tree (a link, or browser Back/Forward) must reveal
-  // it, so drop manual collapses on its path while keeping those elsewhere. Adjusting
-  // state while rendering (rather than in an effect) avoids painting it hidden first.
+  // it, so drop manual collapses on its path while keeping those elsewhere.
   let overrides = expansion.overrides
-  if (expansion.agentId !== currentAgent.id) {
+  if (expansion.agentId !== currentAgentId) {
     const next = new Map(overrides)
-    for (const nodeId of [rootAgent.id, ...ancestorIds, currentAgent.id]) next.delete(nodeId)
+    for (const nodeId of [rootNode.id, ...ancestorIds, currentAgentId]) next.delete(nodeId)
     overrides = next
-    setExpansion({ agentId: currentAgent.id, overrides: next })
+    setExpansion({ agentId: currentAgentId, overrides: next })
   }
 
   function expandedByDefault(nodeId: string) {
-    return isSubagentNodeExpandedByDefault(nodeId, rootAgent.id, ancestorIds, currentAgent.id)
+    return isSubagentNodeExpandedByDefault(nodeId, rootNode.id, ancestorIds, currentAgentId)
   }
 
   function isExpanded(nodeId: string) {
@@ -295,110 +166,41 @@ function SubagentTreeBody({
   }
 
   const shared: SubagentTreeSharedProps = {
-    orgId,
-    projectId,
     view,
-    currentAgent,
-    lineageChildByParent,
+    currentAgentId,
+    childrenByParent,
     isExpanded,
     onToggle: toggleNode,
   }
 
   return (
-    <ul aria-label="Subagent tree" className="min-w-0 py-0.5">
-      <SubagentTreeNodeView
-        node={rootAgent}
-        childrenAgents={rootChildren}
-        hasChildren={rootChildren.length > 0 || rootChildrenState.isError}
-        collapsedChildCount={
-          rootChildren.length > 0
-            ? collapsedSubagentCount(undefined, rootChildren.length, rootChildrenState.hasNextPage)
-            : undefined
-        }
-        childrenState={rootChildrenState}
-        isRoot
-        shared={shared}
-      />
-    </ul>
-  )
-}
-
-/**
- * A non-root row. Its subagent count comes with the parent's list page, so a
- * collapsed row never lists its children; the list loads only while expanded and
- * reloads when the parent's page reports a different count.
- */
-function SubagentChildNode({
-  node,
-  parentListPending,
-  shared,
-}: {
-  node: Agent
-  /** While the parent's page loads, a row known only from the lineage has no count yet. */
-  parentListPending: boolean
-  shared: SubagentTreeSharedProps
-}) {
-  const lineageChild = shared.lineageChildByParent.get(node.id)
-  const reportedCount = node.subagent_count
-  const mayHaveChildren = subagentRowMayHaveChildren(
-    reportedCount,
-    lineageChild !== undefined,
-    parentListPending,
-  )
-  const list = useSubagentList(shared.orgId, shared.projectId, node.id, {
-    enabled: mayHaveChildren && shared.isExpanded(node.id),
-    reportedCount,
-  })
-
-  const childrenAgents = useMemo(
-    () =>
-      mayHaveChildren ? mergeSubagentChildren(list.fetched, lineageChild, shared.currentAgent) : [],
-    [mayHaveChildren, list.fetched, lineageChild, shared.currentAgent],
-  )
-  const hasChildren = childrenAgents.length > 0 || (reportedCount ?? 0) > 0
-
-  return (
-    <SubagentTreeNodeView
-      node={node}
-      childrenAgents={childrenAgents}
-      hasChildren={hasChildren}
-      collapsedChildCount={
-        hasChildren
-          ? collapsedSubagentCount(
-              reportedCount,
-              list.loaded ? childrenAgents.length : undefined,
-              list.state.hasNextPage,
-            )
-          : undefined
-      }
-      childrenState={list.state}
-      isRoot={false}
-      shared={shared}
-    />
+    <div className="min-w-0 py-0.5">
+      <ul aria-label="Subagent tree" className="min-w-0">
+        <SubagentTreeNodeView node={rootNode} isRoot shared={shared} />
+      </ul>
+      {truncated && (
+        <p className="text-muted-foreground pt-1.5 text-xs">
+          Showing {shownCount} most recent of {totalCount} agents.
+        </p>
+      )}
+    </div>
   )
 }
 
 function SubagentTreeNodeView({
   node,
-  childrenAgents,
-  hasChildren,
-  collapsedChildCount,
-  childrenState,
   isRoot,
   shared,
 }: {
-  node: Agent
-  childrenAgents: Agent[]
-  hasChildren: boolean
-  /** Badge shown while collapsed, e.g. "3" or "50+". */
-  collapsedChildCount: string | undefined
-  childrenState: SubagentChildrenState
+  node: AgentSubagentTreeNode
   isRoot: boolean
   shared: SubagentTreeSharedProps
 }) {
   const childrenListId = useId()
+  const childrenNodes = shared.childrenByParent.get(node.id) ?? []
+  const hasChildren = childrenNodes.length > 0
   const expanded = hasChildren && shared.isExpanded(node.id)
-  const isCurrent = node.id === shared.currentAgent.id
+  const isCurrent = node.id === shared.currentAgentId
   const label = subagentTreeLabel(node)
   const status = subagentStatusAppearance(node)
 
@@ -427,55 +229,15 @@ function SubagentTreeNodeView({
           view={shared.view}
           label={label}
           isCurrent={isCurrent}
-          collapsedChildCount={expanded ? undefined : collapsedChildCount}
+          collapsedChildCount={hasChildren && !expanded ? String(childrenNodes.length) : undefined}
         />
       </div>
 
       {expanded && (
         <ul id={childrenListId} className="ml-[0.875rem] pl-3">
-          {childrenAgents.map((child) => (
-            <SubagentChildNode
-              key={child.id}
-              node={child}
-              parentListPending={childrenState.isLoading}
-              shared={shared}
-            />
+          {childrenNodes.map((child) => (
+            <SubagentTreeNodeView key={child.id} node={child} isRoot={false} shared={shared} />
           ))}
-          {childrenState.isLoading && childrenAgents.length === 0 && (
-            <li className={cn(treeBranchItemClass, 'text-muted-foreground py-1 pl-1 text-xs')}>
-              Loading…
-            </li>
-          )}
-          {childrenState.isError && (
-            <li className={cn(treeBranchItemClass, 'flex items-center gap-2 py-1 pl-1 text-xs')}>
-              <span role="alert" className="text-destructive truncate">
-                Could not load subagents.
-              </span>
-              <Button
-                ref={registerViewOnlyControl}
-                variant="link"
-                size="sm"
-                className="h-5 shrink-0 p-0 text-xs"
-                disabled={childrenState.isFetching}
-                onClick={childrenState.onRetry}
-              >
-                Retry
-              </Button>
-            </li>
-          )}
-          {childrenState.hasNextPage && (
-            <li className={cn(treeBranchItemClass, 'py-1 pl-1 text-xs')}>
-              <Button
-                variant="link"
-                size="sm"
-                className="h-5 p-0 text-xs"
-                disabled={childrenState.isFetchingNextPage}
-                onClick={childrenState.onFetchMore}
-              >
-                Show more
-              </Button>
-            </li>
-          )}
         </ul>
       )}
     </li>

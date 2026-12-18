@@ -1,7 +1,13 @@
 /** @vitest-environment happy-dom */
 
 import { OmnaraClientProvider } from '@omnara/react'
-import { type Agent, createOmnaraClient, type UsageReport, type VisibleProject } from '@omnara/sdk'
+import {
+  type Agent,
+  type AgentSubagentTreeNode,
+  createOmnaraClient,
+  type UsageReport,
+  type VisibleProject,
+} from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -162,6 +168,42 @@ function buildApi(extraAgents: Agent[] = []) {
             machine_ids: [],
             mcp_connections: [],
             managed: false,
+          }),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/subagents`,
+        respond: () =>
+          Response.json({
+            root_agent_id: parentId,
+            agents: [...agents.values()]
+              .sort((left, right) => right.id.localeCompare(left.id))
+              .map((candidate) => {
+                const node: AgentSubagentTreeNode = {
+                  id: candidate.id,
+                  project_id: candidate.project_id,
+                  name: candidate.name,
+                  state: candidate.state,
+                  activity: candidate.activity ?? {
+                    state: 'idle',
+                    last_activity_at: candidate.updated_at,
+                    open_interactions: { question_count: 0, permission_request_count: 0 },
+                    running_processes: { count: 0, process_ids: [] },
+                    working_subagents: { count: 0, agent_ids: [] },
+                  },
+                  created_at: candidate.created_at,
+                  updated_at: candidate.updated_at,
+                }
+                if (candidate.parent_agent_id !== undefined) {
+                  node.parent_agent_id = candidate.parent_agent_id
+                }
+                if (candidate.subagent_key !== undefined) {
+                  node.subagent_key = candidate.subagent_key
+                }
+                return node
+              }),
+            total_count: agents.size,
+            truncated: false,
           }),
       },
       {
