@@ -11,25 +11,10 @@ COPY internal/agentconfig/generated/agent_config.schema.json /src/internal/agent
 RUN pnpm run generate:api && pnpm run typecheck && pnpm run build \
     && rm apps/web/dist/.gitkeep
 
-FROM nginx/nginx-unprivileged:1.31.10-alpine-slim@sha256:9e566993fed30927f10e31dfceb22912b5390f1d8b475f7a804ae38d9fdeb69c AS web-base
-
-FROM web-base AS web-log-build
-USER root
-RUN apk add --no-cache build-base pcre2-dev zlib-dev
-ADD --checksum=sha256:a9b690957fca84abdae8a9b52d66b1bb459282d7f01fe4b94b498ed8e977bdb3 https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz /tmp/nginx.tar.gz
-WORKDIR /src
-RUN tar xzf /tmp/nginx.tar.gz --strip-components=1
-COPY deploy/nginx-redact /module
-RUN ./configure --with-compat --add-dynamic-module=/module \
-    && make -j2 modules && strip objs/ngx_http_redact_module.so
-
-FROM web-base AS web
+FROM nginx/nginx-unprivileged:1.31.10-alpine-slim@sha256:9e566993fed30927f10e31dfceb22912b5390f1d8b475f7a804ae38d9fdeb69c AS web
 USER root
 RUN apk add --no-cache 'busybox>=1.37.0-r32' 'zlib>=1.4-r0' \
     && rm /usr/share/nginx/html/index.html /usr/share/nginx/html/50x.html
-COPY --from=web-log-build /src/objs/ngx_http_redact_module.so /usr/lib/nginx/modules/
-RUN sed -i '1iload_module modules/ngx_http_redact_module.so;\n' /etc/nginx/nginx.conf \
-    && printf 'redacted_error_log;\n' > /etc/nginx/conf.d/00-redaction.conf
 USER 101
 COPY --chown=101:101 frontend/apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chown=101:101 --from=web-build /src/frontend/apps/web/dist /usr/share/nginx/omnara
