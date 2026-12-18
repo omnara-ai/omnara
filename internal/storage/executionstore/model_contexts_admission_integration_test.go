@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -62,8 +63,8 @@ func TestNormalCompletionExposesContextUsage(t *testing.T) {
 			}
 			complete := func() (uuid.UUID, []uuid.UUID, error) {
 				if tc.toolResponse {
-					event, calls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
-						ctx,
+					event, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+						ctx, fixture.Store.Execution(),
 						executionstore.RecordToolCallSourceAndCompleteContextInput{
 							ProjectID:          testProjectID,
 							AgentID:            fixture.AgentID,

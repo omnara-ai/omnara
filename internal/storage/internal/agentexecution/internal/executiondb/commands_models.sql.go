@@ -295,10 +295,11 @@ func (q *Queries) ExecutionModelRevision(ctx context.Context, db DBTX, arg Execu
 
 const executionPreparationBoundary = `-- name: ExecutionPreparationBoundary :one
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
- -- Both context reads require their own event. Probe the partial indexes in the watermark snapshot.
- (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL)
- AND NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
- AS no_checkpoints_or_tool_results,
+ -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
+ AS no_checkpoints,
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
+ AS no_tool_results,
  EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
 FROM agents a WHERE a.id=$1 AND a.state='active'
 `
@@ -308,11 +309,12 @@ type ExecutionPreparationBoundaryParams struct {
 }
 
 type ExecutionPreparationBoundaryRow struct {
-	CurrentConfigID            uuid.UUID
-	Watermark                  int64
-	DatabaseNow                time.Time
-	NoCheckpointsOrToolResults bool
-	Started                    bool
+	CurrentConfigID uuid.UUID
+	Watermark       int64
+	DatabaseNow     time.Time
+	NoCheckpoints   bool
+	NoToolResults   bool
+	Started         bool
 }
 
 func (q *Queries) ExecutionPreparationBoundary(ctx context.Context, db DBTX, arg ExecutionPreparationBoundaryParams) (ExecutionPreparationBoundaryRow, error) {
@@ -322,7 +324,8 @@ func (q *Queries) ExecutionPreparationBoundary(ctx context.Context, db DBTX, arg
 		&i.CurrentConfigID,
 		&i.Watermark,
 		&i.DatabaseNow,
-		&i.NoCheckpointsOrToolResults,
+		&i.NoCheckpoints,
+		&i.NoToolResults,
 		&i.Started,
 	)
 	return i, err

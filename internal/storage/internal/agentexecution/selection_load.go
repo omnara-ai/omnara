@@ -31,7 +31,6 @@ type ExecutionSnapshot struct {
 	Selection   Selection
 	databaseNow time.Time
 	orgID       uuid.UUID
-	selection   *InteractionSelection
 }
 
 func (h *Handle) LoadExecution(ctx context.Context) (ExecutionSnapshot, error) {
@@ -60,7 +59,7 @@ func (h *Handle) LoadExecution(ctx context.Context) (ExecutionSnapshot, error) {
 	snapshot, err := loadExecution(ctx, h.unit.DB(), route, head)
 	if err == nil {
 		if m == nil {
-			m = &executionMutation{orgID: snapshot.orgID, selection: snapshot.selection}
+			m = &executionMutation{orgID: snapshot.orgID}
 			h.mutation = m
 		}
 		m.head = snapshot.Head

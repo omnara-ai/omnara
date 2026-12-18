@@ -35,9 +35,6 @@ type AgentExecutor struct {
 	MCPInitializationBackoff func(attempt int) time.Duration
 	ModelRetryDelay          func(time.Duration) time.Duration
 	OnModelFailure           func(ctx context.Context, projectID, agentID, runtimeLockID uuid.UUID) error
-
-	// step is set only on the executor copy running one model step.
-	step *modelStepScope
 }
 
 func (e AgentExecutor) ExecuteModelWork(ctx context.Context, input ModelWorkExecution) error {

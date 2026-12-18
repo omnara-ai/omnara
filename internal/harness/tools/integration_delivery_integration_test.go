@@ -828,8 +828,8 @@ func (f *integrationToolFixture) recordPendingToolCalls(
 		},
 	)
 	require.NoError(t, err, "build integration tool provider response")
-	modelOutputEvent, records, err := f.Store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	modelOutputEvent, records, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, f.Store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            f.Agent.ID,

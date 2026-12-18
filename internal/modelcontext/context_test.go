@@ -351,19 +351,24 @@ type fakeContextStore struct {
 	skills                        map[string]skillstore.SkillRecord
 }
 
-func (s *fakeContextStore) GetSkillForDispatch(
+func (s *fakeContextStore) ListSkillCatalogEntries(
 	_ context.Context,
 	_ uuid.UUID,
-	publicSkillID uuid.UUID,
-) (skillstore.SkillRecord, error) {
-	encoded, err := publicid.Encode(publicid.KindSkill, publicSkillID)
-	if err != nil {
-		return skillstore.SkillRecord{}, err
+	ids []uuid.UUID,
+) ([]skillstore.SkillCatalogEntry, error) {
+	out := make([]skillstore.SkillCatalogEntry, 0, len(ids))
+	for _, id := range ids {
+		encoded, err := publicid.Encode(publicid.KindSkill, id)
+		if err != nil {
+			return nil, err
+		}
+		if record, ok := s.skills[encoded]; ok {
+			out = append(out, skillstore.SkillCatalogEntry{
+				ID: id, Name: record.Name, Description: record.Description,
+			})
+		}
 	}
-	if record, ok := s.skills[encoded]; ok {
-		return record, nil
-	}
-	return skillstore.SkillRecord{}, storeerr.ErrNotFound
+	return out, nil
 }
 
 func (s *fakeContextStore) ListAgentArtifactsByIDs(

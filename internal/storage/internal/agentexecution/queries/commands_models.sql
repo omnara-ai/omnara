@@ -5,10 +5,11 @@ WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state=
 
 -- name: ExecutionPreparationBoundary :one
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
- -- Both context reads require their own event. Probe the partial indexes in the watermark snapshot.
- (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL)
- AND NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
- AS no_checkpoints_or_tool_results,
+ -- Each context read requires its own event. Probe the partial indexes independently in the watermark snapshot.
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.context_checkpoint_id IS NOT NULL))::boolean
+ AS no_checkpoints,
+ (NOT EXISTS(SELECT 1 FROM agent_events e WHERE e.agent_id=a.id AND e.tool_call_result_id IS NOT NULL))::boolean
+ AS no_tool_results,
  EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
 FROM agents a WHERE a.id=sqlc.arg(agent_id) AND a.state='active';
 

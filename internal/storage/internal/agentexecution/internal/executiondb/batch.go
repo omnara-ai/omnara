@@ -230,6 +230,111 @@ func (b *AppendExecutionEventBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const captureExecutionOpening = `-- name: CaptureExecutionOpening :batchmany
+WITH watermark AS MATERIALIZED (
+    SELECT coalesce(
+        $1::bigint,
+        (SELECT a.next_event_sequence - 1 FROM agents a WHERE a.id=$2)
+    )::bigint AS sequence
+), boundary AS MATERIALIZED (
+    SELECT greatest(
+        coalesce((SELECT output.sequence FROM agent_events output WHERE output.agent_id=$2
+                  AND output.event_kind='model_output' AND output.sequence<=(SELECT sequence FROM watermark)
+                  ORDER BY output.sequence DESC LIMIT 1),0),
+        $3::bigint
+    )::bigint AS sequence
+), content_openings AS NOT MATERIALIZED (
+    SELECT i.id,e.turn_id,e.sequence,e.created_at FROM agent_events e
+    CROSS JOIN LATERAL (
+        SELECT id FROM agent_inputs i
+        WHERE i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
+          AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+        LIMIT 1
+    ) i
+    WHERE e.agent_id=$2 AND e.is_opening_event AND e.sequence<=(SELECT sequence FROM watermark)
+), unanswered AS MATERIALIZED (
+    SELECT id,sequence,created_at FROM content_openings
+    WHERE sequence>(SELECT sequence FROM boundary)
+)
+SELECT id,sequence,created_at FROM unanswered
+UNION ALL
+SELECT opening.id,opening.sequence,opening.created_at FROM content_openings opening
+WHERE opening.turn_id=$5::uuid AND NOT EXISTS(SELECT 1 FROM unanswered)
+ORDER BY sequence
+`
+
+type CaptureExecutionOpeningBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type CaptureExecutionOpeningParams struct {
+	Watermark    *int64
+	AgentID      uuid.UUID
+	StopSequence int64
+	ProjectID    uuid.UUID
+	TurnID       uuid.UUID
+}
+
+type CaptureExecutionOpeningRow struct {
+	ID        uuid.UUID
+	Sequence  int64
+	CreatedAt time.Time
+}
+
+func (q *Queries) CaptureExecutionOpening(ctx context.Context, db DBTX, arg []CaptureExecutionOpeningParams) *CaptureExecutionOpeningBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Watermark,
+			a.AgentID,
+			a.StopSequence,
+			a.ProjectID,
+			a.TurnID,
+		}
+		batch.Queue(captureExecutionOpening, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &CaptureExecutionOpeningBatchResults{br, len(arg), false}
+}
+
+func (b *CaptureExecutionOpeningBatchResults) Query(f func(int, []CaptureExecutionOpeningRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		items := []CaptureExecutionOpeningRow{}
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i CaptureExecutionOpeningRow
+				if err := rows.Scan(&i.ID, &i.Sequence, &i.CreatedAt); err != nil {
+					return err
+				}
+				items = append(items, i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *CaptureExecutionOpeningBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const createExecutionCheckpoint = `-- name: CreateExecutionCheckpoint :batchone
 INSERT INTO context_checkpoints(id,agent_id,summarized_through_event_sequence,producer_model_call_context_id,summary,
  opening_input_ids,opening_event_sequence,created_at)
@@ -300,12 +405,11 @@ func (b *CreateExecutionCheckpointBatchResults) Close() error {
 	return b.br.Close()
 }
 
-const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :batchone
+const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :batchexec
 INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
 SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
  $7,$8::integer,'awaiting_authorization',o.created_at FROM model_outputs o
  WHERE o.agent_id=$3 AND o.id=$9
-RETURNING id,input,created_at
 `
 
 type CreateExecutionToolProposalBatchResults struct {
@@ -324,12 +428,6 @@ type CreateExecutionToolProposalParams struct {
 	Type           string
 	TimeoutSeconds *int32
 	OutputID       uuid.UUID
-}
-
-type CreateExecutionToolProposalRow struct {
-	ID        uuid.UUID
-	Input     json.RawMessage
-	CreatedAt time.Time
 }
 
 func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg []CreateExecutionToolProposalParams) *CreateExecutionToolProposalBatchResults {
@@ -352,25 +450,75 @@ func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg 
 	return &CreateExecutionToolProposalBatchResults{br, len(arg), false}
 }
 
-func (b *CreateExecutionToolProposalBatchResults) QueryRow(f func(int, CreateExecutionToolProposalRow, error)) {
+func (b *CreateExecutionToolProposalBatchResults) Exec(f func(int, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
-		var i CreateExecutionToolProposalRow
 		if b.closed {
 			if f != nil {
-				f(t, i, ErrBatchAlreadyClosed)
+				f(t, ErrBatchAlreadyClosed)
 			}
 			continue
 		}
-		row := b.br.QueryRow()
-		err := row.Scan(&i.ID, &i.Input, &i.CreatedAt)
+		_, err := b.br.Exec()
 		if f != nil {
-			f(t, i, err)
+			f(t, err)
 		}
 	}
 }
 
 func (b *CreateExecutionToolProposalBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const deferExecutionClaim = `-- name: DeferExecutionClaim :batchexec
+UPDATE agent_wakeups
+SET ready_at=statement_timestamp()+($1::bigint*interval '1 second'),
+    updated_at=statement_timestamp()
+WHERE agent_id=$2 AND ready_at<=statement_timestamp()
+`
+
+type DeferExecutionClaimBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type DeferExecutionClaimParams struct {
+	DelaySeconds int64
+	AgentID      uuid.UUID
+}
+
+func (q *Queries) DeferExecutionClaim(ctx context.Context, db DBTX, arg []DeferExecutionClaimParams) *DeferExecutionClaimBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.DelaySeconds,
+			a.AgentID,
+		}
+		batch.Queue(deferExecutionClaim, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeferExecutionClaimBatchResults{br, len(arg), false}
+}
+
+func (b *DeferExecutionClaimBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeferExecutionClaimBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }
@@ -1366,6 +1514,71 @@ func (b *PublishExecutionBatchResults) QueryRow(f func(int, uuid.UUID, error)) {
 }
 
 func (b *PublishExecutionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const readExecutionInteractionSelection = `-- name: ReadExecutionInteractionSelection :batchone
+SELECT current_config_id,interaction_target_id,
+ coalesce(interaction_handler_key,'')::text AS handler_key,interaction_auto_select
+FROM agents WHERE project_id=$1 AND id=$2
+`
+
+type ReadExecutionInteractionSelectionBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReadExecutionInteractionSelectionParams struct {
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+}
+
+type ReadExecutionInteractionSelectionRow struct {
+	CurrentConfigID       uuid.UUID
+	InteractionTargetID   *uuid.UUID
+	HandlerKey            string
+	InteractionAutoSelect bool
+}
+
+func (q *Queries) ReadExecutionInteractionSelection(ctx context.Context, db DBTX, arg []ReadExecutionInteractionSelectionParams) *ReadExecutionInteractionSelectionBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ProjectID,
+			a.AgentID,
+		}
+		batch.Queue(readExecutionInteractionSelection, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ReadExecutionInteractionSelectionBatchResults{br, len(arg), false}
+}
+
+func (b *ReadExecutionInteractionSelectionBatchResults) QueryRow(f func(int, ReadExecutionInteractionSelectionRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i ReadExecutionInteractionSelectionRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.CurrentConfigID,
+			&i.InteractionTargetID,
+			&i.HandlerKey,
+			&i.InteractionAutoSelect,
+		)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *ReadExecutionInteractionSelectionBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

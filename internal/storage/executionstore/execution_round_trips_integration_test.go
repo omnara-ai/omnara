@@ -5,6 +5,7 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -140,21 +141,19 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 		ctx := t.Context()
 		f := newProcessDaemonFixture(t, ctx, "claim_round_trips_input")
 		store, trace := tracedExecutionStore(t, f.Store.pool)
-		// No model output answered the fixture's turn, so the admission
-		// captures the opening from the database.
+		// No model output answered the fixture's turn; the admission captures
+		// the opening and interaction selection in the same write round trip.
 		ownedInput(t, ctx, f, executionstore.DeliveryModeQueued, "unanswered")
 		work, cost := claim(t, store, trace, &f)
 		require.Equal(t, executionstore.AgentWorkModel, work.Kind)
 		require.Len(t, work.Model.AdmittedInputTurn.Inputs, 1)
 		t.Logf("queued input claim after unanswered turn: locked statements=%d round trips=%d",
 			cost.lockedStatements, cost.lockedRoundTrips)
-		require.Equal(t, 11, cost.lockedStatements)
-		require.Equal(t, 7, cost.lockedRoundTrips)
+		require.Equal(t, 12, cost.lockedStatements)
+		require.Equal(t, 6, cost.lockedRoundTrips)
 
 		// Once a model output answers the turn, the next input opens its turn
-		// alone: wakeup, base, facts (with contexts), and admission reads, one
-		// pipelined write of the event, input, turn, and runtime lock, and one
-		// publication.
+		// with the same single pipelined write round trip.
 		answerTurnForTest(t, ctx, f, work)
 		ownedInput(t, ctx, f, executionstore.DeliveryModeQueued, "queued")
 		work, cost = claim(t, store, trace, &f)
@@ -163,7 +162,7 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 		require.Equal(t, []uuid.UUID{work.Model.AdmittedInputTurn.Inputs[0].ID}, work.Model.InputIDs)
 		t.Logf("queued input claim after answered turn: locked statements=%d round trips=%d",
 			cost.lockedStatements, cost.lockedRoundTrips)
-		require.Equal(t, 11, cost.lockedStatements)
+		require.Equal(t, 13, cost.lockedStatements)
 		require.Equal(t, 6, cost.lockedRoundTrips)
 		require.Zero(t, cost.afterStatements)
 
@@ -270,6 +269,113 @@ func TestClaimNextAgentWorkReleasesRuntimeWhenToolPreparationFails(t *testing.T)
 	require.Equal(t, 1, countAgentWakeups(t, ctx, f.Store, f.AgentID))
 }
 
+func TestClaimNextAgentWorkToolPrepDeferralGuardsAgainstChangedWork(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"unchanged_defers", "steering_arrived_no_defer", "lock_replaced_no_defer"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := newProcessDaemonFixture(t, ctx, "claim_tool_defer_"+scenario)
+			createToolCallForProcessTest(t, ctx, f, "claim_tool_defer_"+scenario, "read_process")
+			require.NoError(t, f.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, f.AgentID, f.Lock.ID))
+			// Inject a deferrable PostgreSQL error (42P01) on post-commit tool
+			// preparation while caller ctx remains active, then restore the
+			// table before cleanup runs.
+			actor := mustOmnaraActorParams(t, f.UserID)
+			var once sync.Once
+			hidden := false
+			restore := func() {
+				if hidden {
+					hidden = false
+					_, _ = f.Store.pool.Exec(context.Background(),
+						`ALTER TABLE model_outputs_hidden RENAME TO model_outputs`)
+				}
+			}
+			t.Cleanup(restore)
+			config := f.Store.pool.Config()
+			config.ConnConfig.Tracer = &hookStatementTracer{
+				name: "GetModelOutputByModelContext",
+				onHit: func(stmtCtx context.Context) context.Context {
+					once.Do(func() {
+						switch scenario {
+						case "steering_arrived_no_defer":
+							// Cancel the pending tool batch and send a new steering input so
+							// the agent's next work changes before cleanup runs.
+							_, err := f.Store.Execution().CancelAgent(ctx,
+								executionstore.CancelAgentInput{
+									ProjectID: testProjectID, AgentID: f.AgentID, Actor: actor,
+								})
+							require.NoError(t, err)
+							_, _, _, err = f.Store.Execution().CreateAgentContentInput(ctx,
+								executionstore.CreateAgentContentInputInput{
+									ProjectID: testProjectID, AgentID: f.AgentID, Actor: actor,
+									ContentBlocks: json.RawMessage(`[{"type":"text","text":"new steering"}]`),
+									DeliveryMode:  executionstore.DeliveryModeSteering,
+								})
+							require.NoError(t, err)
+						case "lock_replaced_no_defer":
+							// Release the lock externally so the failing caller no longer
+							// owns the runtime lock.
+							var runtimeID uuid.UUID
+							require.NoError(t, f.Store.pool.QueryRow(ctx,
+								`SELECT id FROM agent_runtime_locks WHERE agent_id=$1`, f.AgentID).Scan(&runtimeID))
+							require.NoError(t, f.Store.Execution().ReleaseAgentRuntimeLock(
+								ctx, testProjectID, f.AgentID, runtimeID))
+						}
+						_, err := f.Store.pool.Exec(ctx,
+							`ALTER TABLE model_outputs RENAME TO model_outputs_hidden`)
+						require.NoError(t, err)
+						hidden = true
+					})
+					return stmtCtx
+				},
+				onEnd: restore,
+			}
+			failing, err := pgxpool.NewWithConfig(ctx, config)
+			require.NoError(t, err)
+			t.Cleanup(failing.Close)
+			store := newIntegrationStore(failing).Execution()
+			_, found, err := store.ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+			require.False(t, found)
+			var deferred *executionstore.ClaimDeferredError
+			var due bool
+			require.NoError(t, f.Store.pool.QueryRow(ctx,
+				`SELECT ready_at <= statement_timestamp() FROM agent_wakeups WHERE agent_id=$1`,
+				f.AgentID).Scan(&due))
+			if scenario == "unchanged_defers" {
+				require.ErrorAs(t, err, &deferred)
+				require.False(t, due, "unchanged failing tool work should be deferred")
+			} else {
+				require.False(t, errors.As(err, &deferred), "changed work or lost lock must not defer: %v", err)
+				require.True(t, due, "replacement work must remain immediately claimable")
+			}
+		})
+	}
+}
+
+type hookStatementTracer struct {
+	name  string
+	onHit func(context.Context) context.Context
+	onEnd func()
+}
+
+type hookStatementKey struct{}
+
+func (h *hookStatementTracer) TraceQueryStart(
+	ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData,
+) context.Context {
+	if statementName(data.SQL) == h.name {
+		return context.WithValue(h.onHit(ctx), hookStatementKey{}, true)
+	}
+	return ctx
+}
+
+func (h *hookStatementTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if h.onEnd != nil && ctx.Value(hookStatementKey{}) != nil {
+		h.onEnd()
+	}
+}
+
 // failingStatementTracer cancels the named statement so it fails.
 type failingStatementTracer struct{ name string }
 
@@ -359,7 +465,7 @@ func TestCreateAgentContentInputDuringClaims(t *testing.T) {
 			default:
 			}
 			work, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
-			if err != nil && !errorsIsNoWakeup(err) {
+			if err != nil && !errors.Is(err, storeerr.ErrNoClaimableAgentWakeup) {
 				errs <- fmt.Errorf("claim: %w", err)
 				return
 			}
@@ -414,7 +520,7 @@ func TestCreateAgentContentInputDuringClaims(t *testing.T) {
 	// once into turns numbered without gaps.
 	for {
 		work, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
-		if errorsIsNoWakeup(err) {
+		if errors.Is(err, storeerr.ErrNoClaimableAgentWakeup) {
 			break
 		}
 		require.NoError(t, err)
@@ -452,8 +558,4 @@ WHERE i.agent_id=$1 AND i.input_kind='content' AND i.idempotency_scope IS NOT NU
 		`SELECT count(*),max(turn_sequence) FROM agent_turns WHERE agent_id=$1`, f.AgentID).Scan(&turns, &maxSequence))
 	require.Equal(t, turns, maxSequence)
 	requireAgentWakeupCoverage(t, ctx, f.Store, testProjectID, f.AgentID)
-}
-
-func errorsIsNoWakeup(err error) bool {
-	return err != nil && strings.Contains(err.Error(), storeerr.ErrNoClaimableAgentWakeup.Error())
 }

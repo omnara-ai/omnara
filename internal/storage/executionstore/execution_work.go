@@ -65,9 +65,14 @@ func shapePreparedModel(
 		AgentConfig:        agentConfigRecordFromSQLC(*config),
 		InputEventSequence: claim.Context.InputEventSequence,
 	}
-	if prepared.NoCheckpointsOrToolResults {
+	if prepared.NoCheckpoints || prepared.NoToolResults {
 		snapshot.historyAgentID = agentID
-		snapshot.noCheckpointsOrToolResultsThrough = claim.Context.InputEventSequence
+		if prepared.NoCheckpoints {
+			snapshot.noCheckpointsThrough = claim.Context.InputEventSequence
+		}
+		if prepared.NoToolResults {
+			snapshot.noToolResultsThrough = claim.Context.InputEventSequence
+		}
 	}
 	return PreparedNormalModelCall{Claim: claim, Snapshot: snapshot}, nil
 }

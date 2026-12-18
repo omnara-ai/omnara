@@ -40,7 +40,7 @@ WHERE agent_wakeups.ready_at IS DISTINCT FROM CASE
 RETURNING agent_id
 ) SELECT scope.agent_id FROM scope;
 
--- name: DeferExecutionClaim :exec
+-- name: DeferExecutionClaim :batchexec
 UPDATE agent_wakeups
 SET ready_at=statement_timestamp()+(sqlc.arg(delay_seconds)::bigint*interval '1 second'),
     updated_at=statement_timestamp()

@@ -112,12 +112,14 @@ func (e AgentExecutor) enterContextMaintenance(
 	trigger contextMaintenanceTrigger,
 	providerRequestStarted bool,
 	response model.Response,
+	scope *modelStepScope,
 ) (modelStep, error) {
 	plan, prefetched, ok, err := e.planCompactionForContext(
 		ctx,
 		claim.Context,
 		resolved.Client,
 		input,
+		scope,
 	)
 	if err != nil {
 		return modelStep{}, errors.Join(trigger.Cause, err)

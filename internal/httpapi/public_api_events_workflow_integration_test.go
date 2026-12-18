@@ -843,8 +843,8 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	responseToolCalls := model.ToolCallsFromEnvelope(providerResponse)
 	require.Equal(t, 1, len(responseToolCalls), "provider tool calls")
 	responseToolCall := responseToolCalls[0]
-	_, toolCalls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, toolCalls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agentID,

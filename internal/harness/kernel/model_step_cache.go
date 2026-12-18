@@ -2,7 +2,6 @@ package kernel
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"sort"
@@ -11,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
-	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -20,7 +18,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 // contextEventPageLimit matches the page size modelcontext uses to read a
@@ -67,7 +64,8 @@ func newModelStepScope(
 // by the step's event watermark are immutable once that watermark exists, so
 // they are cached only for the step's project, agent, and watermark; every
 // other call passes through. Integration, MCP, and artifact reads are cached
-// for the duration of the step.
+// for the duration of the step. All cache fields are guarded by mu, which is
+// never held across inner store I/O so independent reads can overlap.
 type modelStepStore struct {
 	modelcontext.Store
 	projectID uuid.UUID
@@ -159,7 +157,7 @@ func (s *modelStepStore) GetLatestApplicableContextCheckpoint(
 
 // ListContextEvents loads every context event in (after, watermark] on the
 // first in-scope call and answers later calls whose cursor is at or after that
-// first cursor from memory, with the same ordering and page limit as the
+// cached base cursor from memory, with the same ordering and page limit as the
 // store.
 func (s *modelStepStore) ListContextEvents(
 	ctx context.Context,
@@ -216,7 +214,9 @@ func (s *modelStepStore) loadContextEvents(
 		}
 	}
 	s.mu.Lock()
-	s.events, s.eventsAfter, s.eventsLoaded = events, afterSequence, true
+	if !s.eventsLoaded || afterSequence < s.eventsAfter {
+		s.events, s.eventsAfter, s.eventsLoaded = events, afterSequence, true
+	}
 	s.mu.Unlock()
 	return events, nil
 }
@@ -248,7 +248,9 @@ func (s *modelStepStore) ListCompletedToolCallsAtWatermark(
 			return nil, err
 		}
 		s.mu.Lock()
-		s.toolCalls, s.toolCallsAfter, s.toolCallsLoaded = calls, afterSequence, true
+		if !s.toolCallsLoaded || afterSequence < s.toolCallsAfter {
+			s.toolCalls, s.toolCallsAfter, s.toolCallsLoaded = calls, afterSequence, true
+		}
 		s.mu.Unlock()
 	}
 	out := make([]executionstore.ToolCallRecord, 0, len(calls))
@@ -260,10 +262,11 @@ func (s *modelStepStore) ListCompletedToolCallsAtWatermark(
 	return out, nil
 }
 
-// IsOutputLimitBoundary answers from the cached context events when they cover
-// sequence: the event must be a model output that stopped at max_tokens and
-// proposed no tool calls. Every model output event is a context event, and a
-// model output's tool calls are exactly its tool_call content blocks.
+// IsOutputLimitBoundary rules out sequences that cannot be output-limit
+// boundaries from the cached context events (every model output event is a
+// context event, so a missing, non-assistant, or non-max_tokens sequence is
+// never an output-limit boundary) and delegates actual max_tokens assistant
+// events to the authoritative store check, memoized for the step.
 func (s *modelStepStore) IsOutputLimitBoundary(
 	ctx context.Context,
 	projectID, agentID uuid.UUID,
@@ -279,13 +282,11 @@ func (s *modelStepStore) IsOutputLimitBoundary(
 	}
 	eventsLoaded, eventsAfter, events := s.eventsLoaded, s.eventsAfter, s.events
 	s.mu.Unlock()
-	if eventsLoaded && sequence > eventsAfter {
-		if boundary, ok := outputLimitBoundaryFromEvents(events, sequence); ok {
-			s.mu.Lock()
-			s.outputLimits[sequence] = boundary
-			s.mu.Unlock()
-			return boundary, nil
-		}
+	if eventsLoaded && sequence > eventsAfter && !eventMayBeOutputLimitBoundary(events, sequence) {
+		s.mu.Lock()
+		s.outputLimits[sequence] = false
+		s.mu.Unlock()
+		return false, nil
 	}
 	boundary, err := s.Store.IsOutputLimitBoundary(ctx, projectID, agentID, sequence)
 	if err != nil {
@@ -297,12 +298,10 @@ func (s *modelStepStore) IsOutputLimitBoundary(
 	return boundary, nil
 }
 
-// outputLimitBoundaryFromEvents reports whether the event at sequence ends
-// with an output limit. ok is false when the cached content cannot be decoded.
-func outputLimitBoundaryFromEvents(
+func eventMayBeOutputLimitBoundary(
 	events []executionstore.ContextEventRecord,
 	sequence int64,
-) (boundary bool, ok bool) {
+) bool {
 	index, found := sort.Find(len(events), func(index int) int {
 		switch {
 		case sequence < events[index].Sequence:
@@ -313,26 +312,10 @@ func outputLimitBoundaryFromEvents(
 		return 0
 	})
 	if !found {
-		return false, true
+		return false
 	}
 	event := events[index]
-	if event.Role != modelprotocol.RoleAssistant || event.StopReason != modelenvelope.StopReasonMaxTokens {
-		return false, true
-	}
-	var parts []struct {
-		Type string `json:"type"`
-	}
-	if len(event.ContentParts) > 0 {
-		if err := json.Unmarshal(event.ContentParts, &parts); err != nil {
-			return false, false
-		}
-	}
-	for _, part := range parts {
-		if part.Type == "tool_call" {
-			return false, true
-		}
-	}
-	return true, true
+	return event.Role == modelprotocol.RoleAssistant && event.StopReason == modelenvelope.StopReasonMaxTokens
 }
 
 func (s *modelStepStore) ListAgentMCPConnections(
@@ -342,21 +325,30 @@ func (s *modelStepStore) ListAgentMCPConnections(
 	if !s.scoped(projectID, agentID) {
 		return s.Store.ListAgentMCPConnections(ctx, projectID, agentID)
 	}
-	if !s.mcpLoaded {
-		connections, err := s.Store.ListAgentMCPConnections(ctx, projectID, agentID)
+	s.mu.Lock()
+	loaded, connections := s.mcpLoaded, s.mcpConnections
+	s.mu.Unlock()
+	if !loaded {
+		var err error
+		connections, err = s.Store.ListAgentMCPConnections(ctx, projectID, agentID)
 		if err != nil {
 			return nil, err
 		}
+		s.mu.Lock()
 		s.mcpConnections, s.mcpLoaded = connections, true
+		s.mu.Unlock()
 	}
-	return slices.Clone(s.mcpConnections), nil
+	return slices.Clone(connections), nil
 }
 
 // seedMCPConnections records the step's current MCP connections. The caller
 // must pass the store's current record for every MCP server in the step's
 // runtime contract; model context only reads connections for those servers.
 func (s *modelStepStore) seedMCPConnections(connections []executionstore.MCPConnectionRecord) {
-	s.mcpConnections, s.mcpLoaded = slices.Clone(connections), true
+	cloned := slices.Clone(connections)
+	s.mu.Lock()
+	s.mcpConnections, s.mcpLoaded = cloned, true
+	s.mu.Unlock()
 }
 
 func (s *modelStepStore) ResolveIntegrationDefinitions(
@@ -368,14 +360,18 @@ func (s *modelStepStore) ResolveIntegrationDefinitions(
 		return s.Store.ResolveIntegrationDefinitions(ctx, projectID, ids)
 	}
 	key := idsKey(ids)
+	s.mu.Lock()
 	resolved, ok := s.integrations[key]
+	s.mu.Unlock()
 	if !ok {
 		var err error
 		resolved, err = s.Store.ResolveIntegrationDefinitions(ctx, projectID, ids)
 		if err != nil {
 			return nil, err
 		}
+		s.mu.Lock()
 		s.integrations[key] = resolved
+		s.mu.Unlock()
 	}
 	return maps.Clone(resolved), nil
 }
@@ -387,14 +383,18 @@ func (s *modelStepStore) GetAgentIntegrationConversation(
 	if !s.scoped(projectID, agentID) {
 		return s.Store.GetAgentIntegrationConversation(ctx, projectID, agentID, integrationID)
 	}
+	s.mu.Lock()
 	conversation, ok := s.conversations[integrationID]
+	s.mu.Unlock()
 	if !ok {
 		address, found, err := s.Store.GetAgentIntegrationConversation(ctx, projectID, agentID, integrationID)
 		if err != nil {
 			return integrationstore.ConversationAddress{}, false, err
 		}
 		conversation = cachedConversation{address: address, found: found}
+		s.mu.Lock()
 		s.conversations[integrationID] = conversation
+		s.mu.Unlock()
 	}
 	return conversation.address, conversation.found, nil
 }
@@ -409,6 +409,7 @@ func (s *modelStepStore) ListAgentArtifactsByIDs(
 	}
 	var missing []uuid.UUID
 	seenMissing := make(map[uuid.UUID]struct{})
+	s.mu.Lock()
 	for _, id := range ids {
 		if _, cached := s.artifacts[id]; cached {
 			continue
@@ -419,11 +420,13 @@ func (s *modelStepStore) ListAgentArtifactsByIDs(
 		seenMissing[id] = struct{}{}
 		missing = append(missing, id)
 	}
+	s.mu.Unlock()
 	if len(missing) > 0 {
 		fetched, err := s.Store.ListAgentArtifactsByIDs(ctx, projectID, agentID, missing)
 		if err != nil {
 			return nil, err
 		}
+		s.mu.Lock()
 		for _, id := range missing {
 			s.artifacts[id] = nil
 		}
@@ -431,9 +434,11 @@ func (s *modelStepStore) ListAgentArtifactsByIDs(
 			rec := record
 			s.artifacts[record.ID] = &rec
 		}
+		s.mu.Unlock()
 	}
 	out := make([]artifactstore.ArtifactRecord, 0, len(ids))
 	seen := make(map[uuid.UUID]struct{}, len(ids))
+	s.mu.Lock()
 	for _, id := range ids {
 		if _, dup := seen[id]; dup {
 			continue
@@ -443,6 +448,7 @@ func (s *modelStepStore) ListAgentArtifactsByIDs(
 			out = append(out, *record)
 		}
 	}
+	s.mu.Unlock()
 	return out, nil
 }
 
@@ -456,14 +462,18 @@ func (s *modelStepStore) GetArtifactBlob(
 		return s.Store.GetArtifactBlob(ctx, projectID, agentID, id)
 	}
 	key := artifactBlobKey{agentID: agentID, artifactID: id}
+	s.mu.Lock()
 	blob, ok := s.blobs[key]
+	s.mu.Unlock()
 	if !ok {
 		content, record, err := s.Store.GetArtifactBlob(ctx, projectID, agentID, id)
 		if err != nil {
 			return nil, artifactstore.ArtifactRecord{}, err
 		}
 		blob = cachedArtifactBlob{content: content, record: record}
+		s.mu.Lock()
 		s.blobs[key] = blob
+		s.mu.Unlock()
 	}
 	return blob.content, blob.record, nil
 }
@@ -477,99 +487,44 @@ func idsKey(ids []uuid.UUID) string {
 	return key.String()
 }
 
-type skillBatchStore interface {
-	ListSkillsForDispatch(
-		ctx context.Context,
-		projectID uuid.UUID,
-		ids []uuid.UUID,
-	) ([]skillstore.SkillRecord, error)
-}
-
-// modelStepSkillStore caches skill dispatch lookups, including not-found
-// results, for one model step.
+// modelStepSkillStore caches skill catalog lookups for one model step.
 type modelStepSkillStore struct {
 	inner     modelcontext.SkillStore
 	projectID uuid.UUID
-	skills    map[uuid.UUID]cachedSkill
-}
 
-type cachedSkill struct {
-	record skillstore.SkillRecord
-	err    error
-}
-
-// modelStepBatchSkillStore also caches batch dispatch lookups when the
-// wrapped store supports them.
-type modelStepBatchSkillStore struct {
-	*modelStepSkillStore
-	batch   skillBatchStore
-	batches map[string][]skillstore.SkillRecord
+	mu      sync.Mutex
+	batches map[string][]skillstore.SkillCatalogEntry
 }
 
 func newModelStepSkillStore(inner modelcontext.SkillStore, projectID uuid.UUID) modelcontext.SkillStore {
-	store := &modelStepSkillStore{inner: inner, projectID: projectID, skills: map[uuid.UUID]cachedSkill{}}
-	if batch, ok := inner.(skillBatchStore); ok {
-		return &modelStepBatchSkillStore{
-			modelStepSkillStore: store,
-			batch:               batch,
-			batches:             map[string][]skillstore.SkillRecord{},
-		}
+	return &modelStepSkillStore{
+		inner:     inner,
+		projectID: projectID,
+		batches:   map[string][]skillstore.SkillCatalogEntry{},
 	}
-	return store
 }
 
-func (s *modelStepSkillStore) GetSkillForDispatch(
-	ctx context.Context,
-	projectID uuid.UUID,
-	skillID uuid.UUID,
-) (skillstore.SkillRecord, error) {
-	if projectID != s.projectID {
-		return s.inner.GetSkillForDispatch(ctx, projectID, skillID)
-	}
-	if skill, ok := s.skills[skillID]; ok {
-		return skill.record, skill.err
-	}
-	record, err := s.inner.GetSkillForDispatch(ctx, projectID, skillID)
-	if err == nil || storeerr.IsNotFound(err) {
-		s.skills[skillID] = cachedSkill{record: record, err: err}
-	}
-	return record, err
-}
-
-func (s *modelStepBatchSkillStore) ListSkillsForDispatch(
+func (s *modelStepSkillStore) ListSkillCatalogEntries(
 	ctx context.Context,
 	projectID uuid.UUID,
 	ids []uuid.UUID,
-) ([]skillstore.SkillRecord, error) {
+) ([]skillstore.SkillCatalogEntry, error) {
 	if projectID != s.projectID {
-		return s.batch.ListSkillsForDispatch(ctx, projectID, ids)
+		return s.inner.ListSkillCatalogEntries(ctx, projectID, ids)
 	}
 	key := idsKey(ids)
-	records, ok := s.batches[key]
+	s.mu.Lock()
+	entries, ok := s.batches[key]
+	s.mu.Unlock()
 	if !ok {
 		var err error
-		records, err = s.batch.ListSkillsForDispatch(ctx, projectID, ids)
+		entries, err = s.inner.ListSkillCatalogEntries(ctx, projectID, ids)
 		if err != nil {
 			return nil, err
 		}
-		s.batches[key] = records
+		s.mu.Lock()
+		s.batches[key] = entries
+		s.mu.Unlock()
 	}
-	return slices.Clone(records), nil
-}
-
-// mcpConnectionEnsureIsReadOnly reports whether mcp.Manager.EnsureConnection
-// returns conn as-is, without reading or writing storage, for trigger.
-func mcpConnectionEnsureIsReadOnly(
-	conn executionstore.MCPConnectionRecord,
-	trigger mcp.ConnectionTrigger,
-) bool {
-	switch conn.State {
-	case executionstore.MCPConnectionStateFailed:
-		return trigger == mcp.TriggerTurnResume || trigger == mcp.TriggerTurnContinue
-	case executionstore.MCPConnectionStateReady:
-		return trigger == mcp.TriggerTurnContinue || (trigger == mcp.TriggerTurnResume && conn.UsesCatalog())
-	case executionstore.MCPConnectionStateInitializing, executionstore.MCPConnectionStateExpired:
-		return false
-	}
-	return false
+	return slices.Clone(entries), nil
 }

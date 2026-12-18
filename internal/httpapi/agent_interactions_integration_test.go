@@ -2219,8 +2219,8 @@ func recordHTTPToolCallForAgent(
 		t.Fatalf("interaction provider tool calls = %d, want 1", len(responseToolCalls))
 	}
 	responseToolCall := responseToolCalls[0]
-	source, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	source, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          projectID,
 			AgentID:            agentID,

@@ -65,7 +65,8 @@ func (r Runner) loadEventsThrough(
 	after := afterSequence
 	out := make([]executionstore.CompactionSourceEventRecord, 0, max(endSequence-afterSequence, 0))
 	for after < endSequence {
-		page, err := r.Store.ListCompactionSourceEvents(ctx, plan.ProjectID, plan.AgentID, after, 500)
+		pageLimit := int32(min(500, endSequence-after))
+		page, err := r.Store.ListCompactionSourceEvents(ctx, plan.ProjectID, plan.AgentID, after, pageLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -80,7 +81,7 @@ func (r Runner) loadEventsThrough(
 			out = append(out, event)
 			after = event.Sequence
 		}
-		if len(page) < 500 {
+		if int32(len(page)) < pageLimit {
 			break
 		}
 	}
@@ -288,11 +289,17 @@ func compactionRequestBundle(
 	return bundle, nil
 }
 
-func (r Runner) nextSmallerSourceEnd(ctx context.Context, plan Plan) (int64, error) {
-	window, err := r.loadCompactionBoundaryWindow(ctx, plan, nil)
+func (r Runner) nextSmallerSourceEnd(
+	ctx context.Context, plan Plan, prefetched *PrefetchedContext,
+) (int64, error) {
+	window, err := r.loadCompactionBoundaryWindow(ctx, plan, prefetched)
 	if err != nil {
 		return 0, err
 	}
+	return nextSmallerSourceEndFromWindow(plan, window)
+}
+
+func nextSmallerSourceEndFromWindow(plan Plan, window compactionBoundaryWindow) (int64, error) {
 	events := window.sourceEvents
 	candidates := safeCompactionSourceEndsWithWitness(
 		events,

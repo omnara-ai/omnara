@@ -87,20 +87,14 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 func (s *Store) RecordToolCallSourceAndCompleteContext(
 	ctx context.Context,
 	input RecordToolCallSourceAndCompleteContextInput,
-) (events.Event, []ToolCallRecord, error) {
-	type executionResult struct {
-		event events.Event
-		tools []ToolCallRecord
-	}
-	result,
-		err := agentexecution.Retry(ctx,
+) (events.Event, error) {
+	return agentexecution.Retry(ctx,
 		"record_tool_call_source_and_complete_context",
-		func(ctx context.Context) (executionResult,
-			error) {
+		func(ctx context.Context) (events.Event, error) {
 			unit, h, err := beginExecution(ctx, s, input.ProjectID, input.AgentID,
 				agentexecution.ParentEffectKind(input.ProviderResponse) != "", input.RuntimeLockID)
 			if err != nil {
-				return executionResult{events.Event{}, nil}, err
+				return events.Event{}, err
 			}
 			defer func() { _ = unit.Rollback(ctx) }()
 			result, err := h.AcceptOutput(ctx, executionOutput(RecordModelOutputAndCompleteContextInput{
@@ -108,41 +102,11 @@ func (s *Store) RecordToolCallSourceAndCompleteContext(
 				ModelCallContextID: input.ModelCallContextID, ProviderRequestID: input.ProviderRequestID,
 				ProviderResponse: input.ProviderResponse}, input.ToolCallBindings))
 			if err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			records := make([]ToolCallRecord, 0, len(result.Tools))
-			for i, call := range result.Tools {
-				if result.Created && !result.Proposed[i].Rejected {
-					records = append(records, proposedToolCallRecord(input, result, i))
-					continue
-				}
-				record, loadErr := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, call.ID)
-				if loadErr != nil {
-					return executionResult{events.Event{}, nil}, loadErr
-				}
-				records = append(records, record)
+				return events.Event{}, err
 			}
 			if err = unit.Commit(ctx, "accept model tool output"); err != nil {
-				return executionResult{events.Event{}, nil}, err
+				return events.Event{}, err
 			}
-			return executionResult{executionEvent(input.AgentID, result.Event, events.KindModelOutput), records}, nil
+			return executionEvent(input.AgentID, result.Event, events.KindModelOutput), nil
 		})
-	return result.event, result.tools, err
-}
-
-// proposedToolCallRecord is the record of a tool call the accepted output
-// just created and that still awaits authorization.
-func proposedToolCallRecord(
-	input RecordToolCallSourceAndCompleteContextInput, output agentexecution.AcceptedOutput, i int,
-) ToolCallRecord {
-	call, proposed := output.Tools[i], output.Proposed[i]
-	record := toolCallRecordFromSQLC(
-		call.ID, input.ProjectID, input.AgentID, output.Event.TurnID,
-		output.Event.ID, input.ModelCallContextID, call.ProviderCallID,
-		proposed.Name, proposed.Input, call.Type,
-		string(ToolCallStateAwaitingAuthorization), "", nil,
-		[]byte("[]"), proposed.CreatedAt, nil,
-	)
-	record.TimeoutSeconds = call.TimeoutSeconds
-	return record
 }

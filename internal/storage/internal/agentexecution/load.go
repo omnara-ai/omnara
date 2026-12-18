@@ -30,7 +30,7 @@ func loadExecution(
 		return ExecutionSnapshot{}, fmt.Errorf("load execution head: %w", pgx.ErrNoRows)
 	}
 	snapshot, err := loadExecutionFacts(ctx, db, route, executionHead(base))
-	snapshot.orgID, snapshot.selection = base.OrgID, baseSelection(base)
+	snapshot.orgID = base.OrgID
 	return snapshot, err
 }
 

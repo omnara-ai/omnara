@@ -24,6 +24,7 @@ func (e AgentExecutor) ensureMCPConnections(
 	input ModelWorkExecution,
 	contract agentconfig.RuntimeContract,
 	trigger mcp.ConnectionTrigger,
+	step *modelStepScope,
 ) error {
 	if len(contract.MCPServers) == 0 {
 		connections, err := e.Store.Execution().ListAgentMCPConnections(ctx, input.ProjectID, input.AgentID)
@@ -62,10 +63,7 @@ func (e AgentExecutor) ensureMCPConnections(
 		SigV4CredentialCache: e.SigV4CredentialCache,
 		OAuthHTTPClient:      e.MCPAuthHTTPClient,
 	}
-	readOnly := true
-	for _, conn := range connections {
-		readOnly = readOnly && mcpConnectionEnsureIsReadOnly(conn, trigger)
-	}
+	updated := make([]executionstore.MCPConnectionRecord, len(connections))
 	errs := make(chan error, len(connections))
 	var wg sync.WaitGroup
 	for index, conn := range connections {
@@ -102,6 +100,7 @@ func (e AgentExecutor) ensureMCPConnections(
 				server,
 				trigger,
 			)
+			updated[index] = result.Conn
 			if !result.Changed {
 				if err != nil && !mcp.InitializationRecorded(err) {
 					resultErr = err
@@ -130,11 +129,20 @@ func (e AgentExecutor) ensureMCPConnections(
 	for err := range errs {
 		joined = errors.Join(joined, err)
 	}
-	if joined == nil && readOnly && e.step != nil && e.step.store != nil {
-		// Reconciliation returned the stored connection for every contract
-		// server and initialization left them untouched, so model context can
-		// use them instead of listing the connections again.
-		e.step.store.seedMCPConnections(connections)
+	if joined == nil && step != nil && step.store != nil {
+		// Seed model context from EnsureConnection's returned records only when
+		// every server produced a determinate stored connection (a lost
+		// initialization claim leaves Conn.ID empty).
+		determinate := true
+		for _, conn := range updated {
+			if conn.ID == uuid.Nil {
+				determinate = false
+				break
+			}
+		}
+		if determinate {
+			step.store.seedMCPConnections(updated)
+		}
 	}
 	return joined
 }

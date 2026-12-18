@@ -151,6 +151,7 @@ func (r Runner) RunClaimed(
 			providerAttempt,
 		)
 	}
+	providerAttempt.window = &boundaryWindow
 	preparedRequest, err := largestFittingCompactionRequest(
 		ctx,
 		input,
@@ -277,7 +278,7 @@ func (r Runner) RunClaimed(
 	)
 	if err != nil {
 		if errors.Is(err, storeerr.ErrCheckpointBoundaryUnsafe) {
-			nextEnd, adjustmentErr := r.nextSmallerSourceEnd(ctx, input.Plan)
+			nextEnd, adjustmentErr := nextSmallerSourceEndFromWindow(input.Plan, boundaryWindow)
 			if adjustmentErr != nil {
 				return RunResult{}, errors.Join(err, adjustmentErr)
 			}

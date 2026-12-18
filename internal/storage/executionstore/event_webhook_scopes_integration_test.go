@@ -530,11 +530,7 @@ FROM other CROSS JOIN generate_series(1, 5) n`, testOrgID)
 		t, "../internal/agentexecution/internal/executiondb/batch.go", "EnqueueMatchingEventWebhooks",
 	)
 	payload := fmt.Sprintf(`[{"agent_id":"%s","event_type":"agent_input","event_sequence":1}]`, f.AgentID)
-	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
-		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
-		require.NoError(t, err)
-		var raw []byte
-		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, payload).Scan(&raw))
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, query, payload) {
 		var indexed bool
 		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
 			if node.Relation == "event_webhooks" {
@@ -554,12 +550,12 @@ INSERT INTO event_webhooks(org_id, project_id, url, event_types)
 SELECT $1, $2, 'https://example.com/' || n, ARRAY['tool_result','model_output','tool_call_update']
 FROM generate_series(1, 100) n`, testOrgID, testProjectID)
 	require.NoError(t, err)
-	var raw []byte
-	require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, payload).Scan(&raw))
-	integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
-		// The only row that may need sorting is the incoming agent/type pair.
-		if node.Type == "Sort" || node.Type == "Incremental Sort" {
-			require.LessOrEqual(t, node.Rows*node.Loops, 1.0, "%s", raw)
-		}
-	})
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, query, payload) {
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			// The only row that may need sorting is the incoming agent/type pair.
+			if node.Type == "Sort" || node.Type == "Incremental Sort" {
+				require.LessOrEqual(t, node.Rows*node.Loops, 1.0, "%s: %s", mode, raw)
+			}
+		})
+	}
 }

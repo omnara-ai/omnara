@@ -3,6 +3,7 @@ package agentexecution
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -11,14 +12,12 @@ import (
 )
 
 type executionMutation struct {
-	orgID uuid.UUID
-	// selection is the agent's interaction selection as last read or
-	// written by the unit, or nil when unknown.
-	selection        *InteractionSelection
+	orgID            uuid.UUID
 	head             ExecutionHead
 	insertHead       bool
 	dirty            bool
 	selectionChanged bool
+	deferWakeup      time.Duration
 	loaded           *ExecutionSnapshot
 }
 
@@ -38,7 +37,7 @@ func (h *Handle) executionMutation(ctx context.Context) (*executionMutation, err
 	if !base.HeadExists {
 		return nil, fmt.Errorf("load execution head: %w", pgx.ErrNoRows)
 	}
-	m := &executionMutation{head: executionHead(base), orgID: base.OrgID, selection: baseSelection(base)}
+	m := &executionMutation{head: executionHead(base), orgID: base.OrgID}
 	h.mutation = m
 	return m, nil
 }
@@ -94,8 +93,15 @@ func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 		h.mutation.head = snapshot.Head
 	}
 	params := make([]executiondb.PublishExecutionParams, len(handles))
+	var deferrals []executiondb.DeferExecutionClaimParams
 	for i, h := range handles {
 		params[i] = h.mutation.publicationParams(h.route)
+		if h.mutation.deferWakeup > 0 {
+			deferrals = append(deferrals, executiondb.DeferExecutionClaimParams{
+				AgentID:      h.route.AgentID,
+				DelaySeconds: int64(h.mutation.deferWakeup / time.Second),
+			})
+		}
 	}
 	queueRows(writes, executiondb.New().PublishExecution(ctx, writes, params), func(i int, agentID uuid.UUID) error {
 		if agentID != handles[i].route.AgentID {
@@ -103,6 +109,9 @@ func (u *Unit) queuePublication(ctx context.Context, writes *pipeline) error {
 		}
 		return nil
 	})
+	if len(deferrals) > 0 {
+		queueExec(writes, executiondb.New().DeferExecutionClaim(ctx, writes, deferrals), "defer execution claim")
+	}
 	return nil
 }
 
@@ -152,19 +161,4 @@ func (m *executionMutation) updated(snapshot ExecutionSnapshot) error {
 	m.dirty = true
 	m.loaded = &snapshot
 	return m.selectLoaded()
-}
-
-func baseSelection(base executiondb.LoadExecutionBaseRow) *InteractionSelection {
-	return &InteractionSelection{
-		ConfigID: base.CurrentConfigID, IntegrationTargetID: base.InteractionTargetID,
-		HandlerKey: base.InteractionHandlerKey, AutoSelect: base.InteractionAutoSelect,
-	}
-}
-
-// forgetSelection marks the agent's interaction selection unknown after the
-// unit writes it.
-func (h *Handle) forgetSelection() {
-	if h.mutation != nil {
-		h.mutation.selection = nil
-	}
 }

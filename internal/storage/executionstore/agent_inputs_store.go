@@ -152,14 +152,25 @@ func (s *Store) ClaimNextAgentWork(
 		claim := result.work
 		claim.Tool.Prepared, err = prepareToolWorkTx(ctx, s.q, claim.ProjectID, claim.AgentID, claim.Tool)
 		if err != nil {
+			var deferDelay time.Duration
+			if ctx.Err() == nil && shouldDeferClaim(err) {
+				deferDelay = executionpolicy.ClaimFailureDelay
+			}
 			releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			releaseErr := s.ReleaseAgentRuntimeLock(releaseCtx,
-				claim.ProjectID, claim.AgentID, claim.RuntimeLock.ID)
+			deferred, releaseErr := s.releaseFailedToolClaim(
+				releaseCtx, claim.ProjectID, claim.AgentID, claim.RuntimeLock.ID, claim.Tool.ModelOutputID, deferDelay,
+			)
 			cancelRelease()
-			if releaseErr != nil && !errors.Is(releaseErr, storeerr.ErrRuntimeLockInactive) {
+			if releaseErr != nil {
 				return ClaimedAgentWork{}, false, errors.Join(err,
 					fmt.Errorf("release runtime lock after failed tool preparation: %w", releaseErr))
 			}
+			if deferred {
+				return ClaimedAgentWork{}, false, &ClaimDeferredError{
+					ProjectID: claim.ProjectID, AgentID: claim.AgentID, Cause: err,
+				}
+			}
+			return ClaimedAgentWork{}, false, err
 		}
 		result.work = claim
 	}
@@ -175,6 +186,31 @@ func (s *Store) ClaimNextAgentWork(
 		return ClaimedAgentWork{}, false, err
 	}
 	return result.work, result.found, nil
+}
+
+func (s *Store) releaseFailedToolClaim(
+	ctx context.Context,
+	projectID, agentID, runtimeID, toolOutputID uuid.UUID,
+	deferDelay time.Duration,
+) (bool, error) {
+	return agentexecution.Retry(ctx, "release_failed_tool_claim", func(ctx context.Context) (bool, error) {
+		unit, h, err := beginExecution(ctx, s, projectID, agentID, false, runtimeID)
+		if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = unit.Rollback(ctx) }()
+		deferred, err := h.ReleaseAndDeferTool(ctx, runtimeID, toolOutputID, deferDelay)
+		if err != nil {
+			return false, err
+		}
+		if err := unit.Commit(ctx, "release failed tool claim"); err != nil {
+			return false, err
+		}
+		return deferred, nil
+	})
 }
 
 func (s *Store) ListQueuedBacklogInputs(

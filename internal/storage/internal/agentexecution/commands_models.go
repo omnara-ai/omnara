@@ -20,15 +20,16 @@ import (
 type PreparedModel struct {
 	// Only a newly claimed attempt is still in its inserted state. Replays and
 	// admission denials must load the persisted outcome instead.
-	Inserted                   *dbsqlc.GetModelCallContextRow
-	Config                     *dbsqlc.GetAgentConfigRow
-	NoCheckpointsOrToolResults bool
-	Context                    ModelContext
-	ConfigID                   uuid.UUID
-	RevisionID                 uuid.UUID
-	RuntimeLockID              uuid.UUID
-	Created                    bool
-	Claimed                    bool
+	Inserted      *dbsqlc.GetModelCallContextRow
+	Config        *dbsqlc.GetAgentConfigRow
+	NoCheckpoints bool
+	NoToolResults bool
+	Context       ModelContext
+	ConfigID      uuid.UUID
+	RevisionID    uuid.UUID
+	RuntimeLockID uuid.UUID
+	Created       bool
+	Claimed       bool
 }
 
 type PrepareModelInput struct {
@@ -46,16 +47,10 @@ func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
 		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: id}); err != nil {
 		return err
 	}
-	if h.fencedRuntimeID == id {
-		return nil
-	}
 	_, err := executiondb.New().FenceExecutionRuntime(ctx, h.unit.DB(), executiondb.FenceExecutionRuntimeParams{
 		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, RuntimeID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrRuntimeLockInactive
-	}
-	if err == nil {
-		h.fencedRuntimeID = id
 	}
 	return err
 }
@@ -176,7 +171,8 @@ func (h *Handle) prepareModelFenced(
 		(input.Selected.Kind == ModelResume && candidate.ReadyAt.After(boundary.DatabaseNow)) {
 		return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
 	}
-	desired.NoCheckpointsOrToolResults = boundary.NoCheckpointsOrToolResults
+	desired.NoCheckpoints = boundary.NoCheckpoints
+	desired.NoToolResults = boundary.NoToolResults
 	return h.createAttempt(ctx, m, desired, snapshot)
 }
 

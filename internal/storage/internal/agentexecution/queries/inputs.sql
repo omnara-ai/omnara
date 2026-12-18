@@ -1,8 +1,13 @@
--- name: CaptureExecutionOpening :many
-WITH boundary AS MATERIALIZED (
+-- name: CaptureExecutionOpening :batchmany
+WITH watermark AS MATERIALIZED (
+    SELECT coalesce(
+        sqlc.narg(watermark)::bigint,
+        (SELECT a.next_event_sequence - 1 FROM agents a WHERE a.id=sqlc.arg(agent_id))
+    )::bigint AS sequence
+), boundary AS MATERIALIZED (
     SELECT greatest(
         coalesce((SELECT output.sequence FROM agent_events output WHERE output.agent_id=sqlc.arg(agent_id)
-                  AND output.event_kind='model_output' AND output.sequence<=sqlc.arg(watermark)
+                  AND output.event_kind='model_output' AND output.sequence<=(SELECT sequence FROM watermark)
                   ORDER BY output.sequence DESC LIMIT 1),0),
         sqlc.arg(stop_sequence)::bigint
     )::bigint AS sequence
@@ -14,7 +19,7 @@ WITH boundary AS MATERIALIZED (
           AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
         LIMIT 1
     ) i
-    WHERE e.agent_id=sqlc.arg(agent_id) AND e.is_opening_event AND e.sequence<=sqlc.arg(watermark)
+    WHERE e.agent_id=sqlc.arg(agent_id) AND e.is_opening_event AND e.sequence<=(SELECT sequence FROM watermark)
 ), unanswered AS MATERIALIZED (
     SELECT id,sequence,created_at FROM content_openings
     WHERE sequence>(SELECT sequence FROM boundary)

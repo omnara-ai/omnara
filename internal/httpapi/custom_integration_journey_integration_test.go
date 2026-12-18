@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
@@ -312,7 +313,7 @@ func customIntegrationHTTPPermission(
 			}),
 		})
 	require.NoError(t, err)
-	_, calls, err := f.project.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
+	_, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(ctx, f.project.Store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID: f.project.ProjectUUID, AgentID: f.agent.ID, RuntimeLockID: claim.RuntimeLock.ID,
 			ModelCallContextID: modelCall.Context.ID, ProviderResponse: response,

@@ -26,6 +26,8 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, uuid.Nil, claimed.Runtime.ID)
 	require.NoError(t, u.Commit(t.Context(), "before rejected command"))
+	// A second Claim on an already-claimed handle in the same unit is rejected
+	// even when ClaimAgent bypassed ReadExecutionRuntime.
 	u, h = f.handle(t, a)
 	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
 	require.ErrorIs(t, err, storeerr.ErrAgentNotAdvanceable)
@@ -50,6 +52,25 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 	require.NoError(t, h.Release(t.Context(), input.RuntimeLockID))
 	assertCommandState(t, u, h)
 	require.NoError(t, u.Commit(t.Context(), "claim renew accept release"))
+
+	// A second Claim on a handle that already acquired a runtime lock in the
+	// same unit is rejected even when ClaimAgent bypassed ReadExecutionRuntime.
+	_, err = f.pool.Exec(t.Context(), `DELETE FROM agent_runtime_locks WHERE agent_id=$1`, a)
+	require.NoError(t, err)
+	u, h = f.handle(t, a)
+	receiveCommand(t, h, "queued", "double-claim")
+	require.NoError(t, u.Commit(t.Context(), "seed double claim"))
+	u, err = agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil, nil))
+	require.NoError(t, err)
+	route, err = u.ClaimAgent(t.Context())
+	require.NoError(t, err)
+	h, err = u.Agent(route)
+	require.NoError(t, err)
+	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
+	require.NoError(t, err)
+	_, err = h.Claim(t.Context(), uuid.New(), 90*time.Second)
+	require.ErrorIs(t, err, storeerr.ErrAgentNotAdvanceable)
+	require.NoError(t, u.Rollback(t.Context()))
 }
 
 func TestExecutionRecoveryExhaustion(t *testing.T) {

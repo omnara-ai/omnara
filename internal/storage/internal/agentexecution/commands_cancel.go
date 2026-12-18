@@ -61,7 +61,6 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		}
 		if err == nil {
 			if affected || input.ForceRuntime {
-				h.fencedRuntimeID = uuid.Nil
 				canceled, err := q.RequestExecutionCancel(
 					ctx,
 					h.unit.DB(),

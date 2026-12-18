@@ -99,9 +99,10 @@ func (e AgentExecutor) planCompactionForContext(
 	contextRow executionstore.ModelCallContextRecord,
 	client model.Client,
 	input ModelWorkExecution,
+	scope *modelStepScope,
 ) (compaction.Plan, *compaction.PrefetchedContext, bool, error) {
 	frontier := contextRow.InputEventSequence
-	checkpoint, hasCheckpoint, err := e.checkpointReader().GetLatestApplicableContextCheckpoint(
+	checkpoint, hasCheckpoint, err := e.checkpointReader(scope).GetLatestApplicableContextCheckpoint(
 		ctx,
 		contextRow.ProjectID,
 		contextRow.AgentID,
@@ -151,9 +152,9 @@ func (e AgentExecutor) planCompactionForContext(
 	}
 	capabilities := model.CapabilitiesForClient(client)
 	var requestPolicy model.RequestPolicy
-	if e.step != nil && e.step.policy != nil && e.step.contextID == contextRow.ID {
+	if scope != nil && scope.policy != nil && scope.contextID == contextRow.ID {
 		// The step already derived this policy for the same context and client.
-		requestPolicy = *e.step.policy
+		requestPolicy = *scope.policy
 	} else {
 		requestPolicy, err = modelretry.RequestPolicyForModelCall(
 			ctx,
@@ -210,6 +211,7 @@ func (e AgentExecutor) planCompactionForContext(
 		boundaryInput,
 		projectionSummary,
 		requestPolicy,
+		scope,
 	)
 	if err != nil {
 		return compaction.Plan{}, nil, false, err
@@ -251,12 +253,13 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 	boundaryInput compaction.RetainBoundaryInput,
 	projectionSummary string,
 	requestPolicy model.RequestPolicy,
+	scope *modelStepScope,
 ) (int64, bool, executionstore.AgentConfigSnapshotRecord, error) {
 	candidates, err := compaction.RetainFromEventSequenceCandidates(boundaryInput)
 	if err != nil {
 		return 0, false, executionstore.AgentConfigSnapshotRecord{}, err
 	}
-	snapshot, err := e.agentConfigAtWatermark(ctx, contextRow)
+	snapshot, err := e.agentConfigAtWatermark(ctx, contextRow, scope)
 	if err != nil {
 		return 0, false, executionstore.AgentConfigSnapshotRecord{}, err
 	}
@@ -265,8 +268,8 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 		return 0, false, executionstore.AgentConfigSnapshotRecord{}, err
 	}
 	builder := e.contextBuilder()
-	if e.step != nil {
-		builder = e.step.builder
+	if scope != nil {
+		builder = scope.builder
 	}
 	retainFrom, fits, err := firstFittingRetainFrom(
 		candidates,
@@ -309,13 +312,13 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 
 // checkpointReader reads checkpoints through the step cache when one is
 // active.
-func (e AgentExecutor) checkpointReader() interface {
+func (e AgentExecutor) checkpointReader(scope *modelStepScope) interface {
 	GetLatestApplicableContextCheckpoint(
 		context.Context, uuid.UUID, uuid.UUID, int64,
 	) (executionstore.ContextCheckpointRecord, bool, error)
 } {
-	if e.step != nil && e.step.store != nil {
-		return e.step.store
+	if scope != nil && scope.store != nil {
+		return scope.store
 	}
 	return e.Store.Execution()
 }
@@ -325,10 +328,11 @@ func (e AgentExecutor) checkpointReader() interface {
 func (e AgentExecutor) agentConfigAtWatermark(
 	ctx context.Context,
 	contextRow executionstore.ModelCallContextRecord,
+	scope *modelStepScope,
 ) (executionstore.AgentConfigSnapshotRecord, error) {
-	if e.step != nil && e.step.snapshot != nil && e.step.contextID == contextRow.ID &&
-		e.step.snapshot.InputEventSequence == contextRow.InputEventSequence {
-		return *e.step.snapshot, nil
+	if scope != nil && scope.snapshot != nil && scope.contextID == contextRow.ID &&
+		scope.snapshot.InputEventSequence == contextRow.InputEventSequence {
+		return *scope.snapshot, nil
 	}
 	return e.Store.Execution().CaptureAgentConfigForEventWatermark(
 		ctx,

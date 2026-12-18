@@ -184,7 +184,7 @@ func TestAgentExecutorCompactionStepDoesNotRepeatContextReadsPerProbe(t *testing
 		"ListCompletedToolCallsAtWatermark":    1,
 		"ListCompactionSourceEvents":           1,
 		"ListCompactionAtomicGroups":           2,
-		"ListSkillsForDispatch":                1,
+		"ListSkillCatalogEntries":              1,
 		"GetSkillForDispatch":                  0,
 		"GetLatestApplicableContextCheckpoint": 1,
 		"CaptureAgentConfigForEventWatermark":  1,

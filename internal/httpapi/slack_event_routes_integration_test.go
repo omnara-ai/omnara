@@ -36,6 +36,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationtest"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
@@ -2737,8 +2738,8 @@ func createInteractionForAgent(
 			Type:           toolcatalog.ToolTypeBuiltIn,
 		})
 	}
-	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agentID,

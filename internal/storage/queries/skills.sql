@@ -120,15 +120,12 @@ WHERE p.id = sqlc.arg(project_id)
     )
   );
 
--- name: ListSkillsForDispatch :many
-SELECT s.id, s.org_id, s.owner_kind, s.owner_project_id, s.owner_user_id, s.name,
-       s.created_at,
-       r.id AS revision_id, r.revision, r.description, r.skill_md,
-       r.archive_digest, r.created_at AS updated_at
+-- name: ListSkillCatalogEntries :many
+SELECT s.id, s.name, r.description
 FROM skills s
 JOIN projects p ON p.org_id = s.org_id
 JOIN LATERAL (
-    SELECT id, revision, description, skill_md, archive_digest, created_at
+    SELECT description
     FROM skill_revisions
     WHERE skill_id = s.id AND deleted_at IS NULL
     ORDER BY revision DESC

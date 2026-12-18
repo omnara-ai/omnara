@@ -8,14 +8,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
-	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -234,9 +232,9 @@ func TestModelStepStoreFiltersToolCallsInMemory(t *testing.T) {
 		"earlier cursors, empty ranges, and other watermarks pass through")
 }
 
-func TestModelStepStoreDerivesOutputLimitBoundariesFromCachedEvents(t *testing.T) {
+func TestModelStepStoreRulesOutNonMaxTokensOutputLimitBoundaries(t *testing.T) {
 	const watermark = 10
-	inner := &fakeStepStore{calls: map[string]int{}, boundaries: map[int64]bool{2: true, 4: true}}
+	inner := &fakeStepStore{calls: map[string]int{}, boundaries: map[int64]bool{2: true, 4: true, 9: true}}
 	inner.events = []executionstore.ContextEventRecord{
 		contextEvent(2, modelprotocol.RoleAssistant, modelenvelope.StopReasonMaxTokens, `[{"type":"text","text":"cut"}]`),
 		contextEvent(3, modelprotocol.RoleUser, "", `[{"type":"text","text":"hi"}]`),
@@ -244,9 +242,8 @@ func TestModelStepStoreDerivesOutputLimitBoundariesFromCachedEvents(t *testing.T
 		contextEvent(5, modelprotocol.RoleAssistant, modelenvelope.StopReasonMaxTokens,
 			`[{"type":"text","text":"x"},{"type":"tool_call","tool_call_id":"00000000-0000-0000-0000-000000000001"}]`),
 		contextEvent(6, modelprotocol.RoleAssistant, modelenvelope.StopReasonEndTurn, `[{"type":"text","text":"done"}]`),
-		contextEvent(9, modelprotocol.RoleAssistant, modelenvelope.StopReasonMaxTokens, `not json`),
+		contextEvent(9, modelprotocol.RoleAssistant, modelenvelope.StopReasonMaxTokens, `[]`),
 	}
-	inner.boundaries[9] = true
 	store := newModelStepStore(inner, stepProjectID, stepAgentID, watermark)
 	ctx := context.Background()
 	_, err := store.ListContextEvents(ctx, stepProjectID, stepAgentID, 2, watermark, 500)
@@ -257,17 +254,27 @@ func TestModelStepStoreDerivesOutputLimitBoundariesFromCachedEvents(t *testing.T
 		require.NoError(t, err)
 		require.Equal(t, inner.boundaries[sequence], got, "sequence %d", sequence)
 	}
-	require.Equal(t, 1, inner.calls["IsOutputLimitBoundary"], "only undecodable cached content reaches the store")
+	// Only max_tokens assistant events (4, 5, 9) hit the store; non-assistant,
+	// end_turn, and missing sequences are ruled out from cached events.
+	require.Equal(t, 3, inner.calls["IsOutputLimitBoundary"])
+
+	// Repeat checks for max_tokens sequences are memoized.
+	for _, seq := range []int64{4, 5, 9} {
+		got, err := store.IsOutputLimitBoundary(ctx, stepProjectID, stepAgentID, seq)
+		require.NoError(t, err)
+		require.Equal(t, inner.boundaries[seq], got)
+	}
+	require.Equal(t, 3, inner.calls["IsOutputLimitBoundary"])
 
 	got, err := store.IsOutputLimitBoundary(ctx, stepProjectID, stepAgentID, 2)
 	require.NoError(t, err)
 	require.True(t, got, "the cached base boundary comes from the store")
 	_, err = store.IsOutputLimitBoundary(ctx, stepProjectID, stepAgentID, 2)
 	require.NoError(t, err)
-	require.Equal(t, 2, inner.calls["IsOutputLimitBoundary"], "store answers are reused within the step")
+	require.Equal(t, 4, inner.calls["IsOutputLimitBoundary"], "store answers are reused within the step")
 	_, err = store.IsOutputLimitBoundary(ctx, stepProjectID, stepAgentID, watermark+1)
 	require.NoError(t, err)
-	require.Equal(t, 3, inner.calls["IsOutputLimitBoundary"], "sequences after the watermark pass through")
+	require.Equal(t, 5, inner.calls["IsOutputLimitBoundary"], "sequences after the watermark pass through")
 }
 
 func TestModelStepStoreCachesStepReads(t *testing.T) {
@@ -330,42 +337,25 @@ func TestModelStepStoreCachesStepReads(t *testing.T) {
 	require.Equal(t, 2, inner.calls["ListAgentMCPConnections"], "seeded connections are not listed again")
 }
 
-type countingSkillStore struct {
-	records    map[uuid.UUID]skillstore.SkillRecord
-	failing    uuid.UUID
-	calls      int
-	batchCalls int
+type countingSkillCatalogStore struct {
+	entries map[uuid.UUID]skillstore.SkillCatalogEntry
+	err     error
+	calls   int
 }
 
-func (s *countingSkillStore) GetSkillForDispatch(
-	_ context.Context,
-	_ uuid.UUID,
-	id uuid.UUID,
-) (skillstore.SkillRecord, error) {
-	s.calls++
-	if id == s.failing {
-		return skillstore.SkillRecord{}, errors.New("database unavailable")
-	}
-	if record, ok := s.records[id]; ok {
-		return record, nil
-	}
-	return skillstore.SkillRecord{}, storeerr.ErrNotFound
-}
-
-type countingBatchSkillStore struct {
-	countingSkillStore
-}
-
-func (s *countingBatchSkillStore) ListSkillsForDispatch(
+func (s *countingSkillCatalogStore) ListSkillCatalogEntries(
 	_ context.Context,
 	_ uuid.UUID,
 	ids []uuid.UUID,
-) ([]skillstore.SkillRecord, error) {
-	s.batchCalls++
-	var out []skillstore.SkillRecord
+) ([]skillstore.SkillCatalogEntry, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	var out []skillstore.SkillCatalogEntry
 	for _, id := range ids {
-		if record, ok := s.records[id]; ok {
-			out = append(out, record)
+		if entry, ok := s.entries[id]; ok {
+			out = append(out, entry)
 		}
 	}
 	return out, nil
@@ -373,66 +363,49 @@ func (s *countingBatchSkillStore) ListSkillsForDispatch(
 
 func TestModelStepSkillStoreCachesLookups(t *testing.T) {
 	ctx := context.Background()
-	found, missing, failing := uuid.New(), uuid.New(), uuid.New()
-	inner := &countingSkillStore{records: map[uuid.UUID]skillstore.SkillRecord{found: {ID: found}}, failing: failing}
+	found, missing := uuid.New(), uuid.New()
+	inner := &countingSkillCatalogStore{
+		entries: map[uuid.UUID]skillstore.SkillCatalogEntry{found: {ID: found, Name: "s", Description: "d"}},
+	}
 	store := newModelStepSkillStore(inner, stepProjectID)
-	_, isBatch := store.(skillBatchStore)
-	require.False(t, isBatch, "single-skill stores stay single-skill")
-	for range 2 {
-		record, err := store.GetSkillForDispatch(ctx, stepProjectID, found)
+	for range 3 {
+		entries, err := store.ListSkillCatalogEntries(ctx, stepProjectID, []uuid.UUID{missing, found})
 		require.NoError(t, err)
-		require.Equal(t, found, record.ID)
-		_, err = store.GetSkillForDispatch(ctx, stepProjectID, missing)
-		require.True(t, storeerr.IsNotFound(err), "missing skill error = %v", err)
-		_, err = store.GetSkillForDispatch(ctx, stepProjectID, failing)
+		require.Equal(t, []skillstore.SkillCatalogEntry{{ID: found, Name: "s", Description: "d"}}, entries)
+	}
+	require.Equal(t, 1, inner.calls, "batch lookups are cached")
+	_, err := store.ListSkillCatalogEntries(ctx, uuid.New(), []uuid.UUID{found})
+	require.NoError(t, err)
+	require.Equal(t, 2, inner.calls, "other projects pass through")
+
+	failingInner := &countingSkillCatalogStore{err: errors.New("database unavailable")}
+	failingStore := newModelStepSkillStore(failingInner, stepProjectID)
+	for range 2 {
+		_, err := failingStore.ListSkillCatalogEntries(ctx, stepProjectID, []uuid.UUID{found})
 		require.EqualError(t, err, "database unavailable")
 	}
-	require.Equal(t, 4, inner.calls, "found and not-found results are cached; failures are retried")
-
-	batchInner := &countingBatchSkillStore{countingSkillStore{records: inner.records}}
-	batchStore := newModelStepSkillStore(batchInner, stepProjectID)
-	batch, isBatch := batchStore.(skillBatchStore)
-	require.True(t, isBatch, "batch stores keep batch lookups")
-	for range 3 {
-		records, err := batch.ListSkillsForDispatch(ctx, stepProjectID, []uuid.UUID{missing, found})
-		require.NoError(t, err)
-		require.Equal(t, []skillstore.SkillRecord{{ID: found}}, records)
-	}
-	require.Equal(t, 1, batchInner.batchCalls, "batch lookups are cached")
-	_, err := batch.ListSkillsForDispatch(ctx, uuid.New(), []uuid.UUID{found})
-	require.NoError(t, err)
-	require.Equal(t, 2, batchInner.batchCalls, "other projects pass through")
+	require.Equal(t, 2, failingInner.calls, "failures are not cached")
 }
 
-func TestMCPConnectionEnsureIsReadOnlyMatchesManager(t *testing.T) {
-	ctx := context.Background()
-	catalogID := uuid.New()
-	for _, conn := range []executionstore.MCPConnectionRecord{
-		{ID: uuid.New(), ServerKey: "ready", State: executionstore.MCPConnectionStateReady},
-		{ID: uuid.New(), ServerKey: "catalog", State: executionstore.MCPConnectionStateReady, CatalogID: &catalogID},
-		{ID: uuid.New(), ServerKey: "deferred", State: executionstore.MCPConnectionStateReady, CatalogID: &catalogID,
-			SessionDeferred: true},
-		{ID: uuid.New(), ServerKey: "failed", State: executionstore.MCPConnectionStateFailed},
-		{ID: uuid.New(), ServerKey: "initializing", State: executionstore.MCPConnectionStateInitializing},
-		{ID: uuid.New(), ServerKey: "expired", State: executionstore.MCPConnectionStateExpired},
-	} {
-		for _, trigger := range []mcp.ConnectionTrigger{
-			mcp.TriggerTurnStart, mcp.TriggerTurnResume, mcp.TriggerTurnContinue,
-		} {
-			if !mcpConnectionEnsureIsReadOnly(conn, trigger) {
-				continue
-			}
-			// A manager without storage or a client panics on any store or
-			// network access.
-			result, err := (mcp.Manager{}).EnsureConnection(ctx, uuid.New(), stepProjectID, stepAgentID, conn,
-				agentconfig.RuntimeMCPServer{ServerKey: conn.ServerKey}, trigger)
-			require.NoError(t, err, "%s trigger %d", conn.ServerKey, trigger)
-			require.False(t, result.Changed, "%s trigger %d", conn.ServerKey, trigger)
-			require.Equal(t, conn, result.Conn, "%s trigger %d", conn.ServerKey, trigger)
-		}
+func TestModelStepStoreDoesNotNarrowCachedWindowOnLaterLoad(t *testing.T) {
+	const watermark = 20
+	inner := &fakeStepStore{calls: map[string]int{}}
+	for seq := int64(1); seq <= watermark; seq++ {
+		inner.events = append(inner.events, contextEvent(seq, modelprotocol.RoleUser, "", `[]`))
 	}
-	require.False(t, mcpConnectionEnsureIsReadOnly(
-		executionstore.MCPConnectionRecord{State: executionstore.MCPConnectionStateReady}, mcp.TriggerTurnStart))
-	require.False(t, mcpConnectionEnsureIsReadOnly(
-		executionstore.MCPConnectionRecord{State: executionstore.MCPConnectionStateReady}, mcp.TriggerTurnResume))
+	store := newModelStepStore(inner, stepProjectID, stepAgentID, watermark)
+	ctx := context.Background()
+
+	// Load the wider window first (after=0), then simulate a narrower load
+	// finishing after it: the wider base cursor (0) must be kept.
+	_, err := store.loadContextEvents(ctx, 0)
+	require.NoError(t, err)
+	_, err = store.loadContextEvents(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), store.eventsAfter)
+	callsBefore := inner.calls["ListContextEvents"]
+	got, err := store.ListContextEvents(ctx, stepProjectID, stepAgentID, 5, watermark, 500)
+	require.NoError(t, err)
+	require.Equal(t, int64(6), got[0].Sequence)
+	require.Equal(t, callsBefore, inner.calls["ListContextEvents"], "wider cached window still serves cursor 5")
 }

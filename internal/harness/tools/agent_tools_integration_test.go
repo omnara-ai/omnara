@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
@@ -442,7 +443,7 @@ func TestProjectAgentMessageWithNULFailsBeforeApprovalOrDelivery(t *testing.T) {
 			{ProviderCallID: part.ProviderCallID, Type: toolcatalog.ToolTypeBuiltIn},
 		},
 	}
-	_, records, err := store.RecordToolCallSourceAndCompleteContext(ctx, input)
+	_, records, err := storagetest.RecordToolCallSourceAndCompleteContext(ctx, store, input)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	record := records[0]

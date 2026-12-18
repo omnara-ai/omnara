@@ -50,6 +50,9 @@ func (h *Handle) Claim(
 			return ClaimedWork{}, err
 		}
 		q := executiondb.New()
+		if h.lockedRuntimeID != uuid.Nil {
+			return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
+		}
 		// ClaimAgent locked the agent only while it had no runtime lock.
 		if h.unit.claimedAgent != h.route.AgentID {
 			_, err := q.ReadExecutionRuntime(
@@ -176,6 +179,40 @@ func (h *Handle) Release(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// ReleaseAndDeferTool releases runtime id and, when delay is positive and the
+// same tool output is still the agent's next work after release, defers the
+// republished wakeup in the same transaction. It reports whether the wakeup
+// was deferred, returning (false, nil) if the runtime lock was already gone.
+func (h *Handle) ReleaseAndDeferTool(
+	ctx context.Context, id, toolOutputID uuid.UUID, delay time.Duration,
+) (bool, error) {
+	return executeCommand(ctx, h, func(m *executionMutation) (bool, error) {
+		runtime, err := h.lockRuntime(ctx, id, false)
+		if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if err := h.releaseRuntime(ctx, m, runtime, false); err != nil {
+			return false, err
+		}
+		if delay <= 0 || toolOutputID == uuid.Nil {
+			return false, nil
+		}
+		snapshot, err := h.LoadExecution(ctx)
+		if err != nil {
+			return false, err
+		}
+		if snapshot.Selection.Work == WorkTool && snapshot.Selection.Tool != nil &&
+			snapshot.Selection.Tool.OutputID == toolOutputID {
+			m.deferWakeup = delay
+			return true, nil
+		}
+		return false, nil
+	})
+}
+
 func (h *Handle) Reap(ctx context.Context, id uuid.UUID) (bool, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (bool, error) {
 		runtime, err := h.lockRuntime(ctx, id, true)
@@ -264,7 +301,6 @@ func (h *Handle) releaseRuntime(
 		message = "runtime lease expired before the model result was durably accepted"
 		reason = "runtime_lock_stale"
 	}
-	h.fencedRuntimeID = uuid.Nil
 	q := executiondb.New()
 	live, err := q.ListExecutionLiveContexts(
 		ctx,

@@ -10,7 +10,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
@@ -65,7 +64,8 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 	}
 	snapshot := verified.snapshot
 	contract := verified.Contract()
-	skipHistory := snapshot.NoCheckpointsOrToolResults(input.AgentID)
+	noCheckpoints := snapshot.NoCheckpoints(input.AgentID)
+	noToolResults := snapshot.NoToolResults(input.AgentID)
 	watermark := snapshot.InputEventSequence
 	afterSequence := int64(0)
 	var checkpointRef *CheckpointRef
@@ -81,7 +81,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		}
 		checkpointRef = &checkpointCopy
 		afterSequence = checkpointCopy.SummarizedThroughEventSequence
-	} else if !skipHistory {
+	} else if !noCheckpoints {
 		checkpoint, hasCheckpoint, err := b.Store.GetLatestApplicableContextCheckpoint(
 			ctx,
 			input.ProjectID,
@@ -112,7 +112,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 	}
 	messages, toolCalls, err := loadContextWindow(ctx, b.Store, TranscriptWindowInput{
 		ProjectID: input.ProjectID, AgentID: input.AgentID, Watermark: watermark, AfterSequence: afterSequence,
-	}, skipHistory)
+	}, noToolResults)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -127,7 +127,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	var catalogSkills []skillstore.SkillRecord
+	var catalogSkills []skillstore.SkillCatalogEntry
 	if hasBuiltInTool(toolSpecs, toolcatalog.ToolNameSkill) {
 		if b.Skills == nil {
 			return Bundle{}, fmt.Errorf("modelcontext skill store is required")
@@ -200,7 +200,7 @@ func hasBuiltInTool(specs []ToolSpec, name string) bool {
 func defaultSystemPromptForContract(
 	contract agentconfig.RuntimeContract,
 	toolSpecs []ToolSpec,
-	skills []skillstore.SkillRecord,
+	skills []skillstore.SkillCatalogEntry,
 ) string {
 	parts := []string{DefaultSystemPrompt()}
 	if guidance := capabilityGuidance(toolSpecs, contract); guidance != "" {
@@ -230,45 +230,32 @@ func loadSkillCatalog(
 	store SkillStore,
 	projectID uuid.UUID,
 	contract agentconfig.RuntimeContract,
-) ([]skillstore.SkillRecord, error) {
+) ([]skillstore.SkillCatalogEntry, error) {
 	if len(contract.Skills) == 0 {
 		return nil, nil
 	}
-	records := make([]skillstore.SkillRecord, 0, len(contract.Skills))
-	if batch, ok := store.(skillBatchStore); ok {
-		ids := make([]uuid.UUID, 0, len(contract.Skills))
-		for _, skill := range contract.Skills {
-			ids = append(ids, skill.ID)
-		}
-		found, err := batch.ListSkillsForDispatch(ctx, projectID, ids)
-		if err != nil {
-			return nil, fmt.Errorf("resolve skills for catalog: %w", err)
-		}
-		byID := make(map[uuid.UUID]skillstore.SkillRecord, len(found))
-		for _, record := range found {
-			byID[record.ID] = record
-		}
-		for _, skill := range contract.Skills {
-			if record, ok := byID[skill.ID]; ok {
-				records = append(records, record)
-			}
-		}
-		return records, nil
-	}
+	ids := make([]uuid.UUID, 0, len(contract.Skills))
 	for _, skill := range contract.Skills {
-		record, err := store.GetSkillForDispatch(ctx, projectID, skill.ID)
-		if storeerr.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("resolve skill %s for catalog: %w", skill.ID, err)
-		}
-		records = append(records, record)
+		ids = append(ids, skill.ID)
 	}
-	return records, nil
+	found, err := store.ListSkillCatalogEntries(ctx, projectID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("resolve skills for catalog: %w", err)
+	}
+	byID := make(map[uuid.UUID]skillstore.SkillCatalogEntry, len(found))
+	for _, entry := range found {
+		byID[entry.ID] = entry
+	}
+	entries := make([]skillstore.SkillCatalogEntry, 0, len(contract.Skills))
+	for _, skill := range contract.Skills {
+		if entry, ok := byID[skill.ID]; ok {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }
 
-func skillCatalogBlock(skills []skillstore.SkillRecord) string {
+func skillCatalogBlock(skills []skillstore.SkillCatalogEntry) string {
 	if len(skills) == 0 {
 		return ""
 	}

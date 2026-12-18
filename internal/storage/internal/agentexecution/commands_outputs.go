@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -34,19 +33,6 @@ type AcceptedOutput struct {
 	Event   ExecutionEvent
 	Tools   []ToolProposal
 	Created bool
-	// Proposed describes Tools as created, in the same order. It is set only
-	// when the output was created.
-	Proposed []ProposedTool
-}
-
-// ProposedTool is a tool call as an accepted output created it.
-type ProposedTool struct {
-	Name      string
-	Input     json.RawMessage
-	CreatedAt time.Time
-	// Rejected reports that the call was completed as malformed, so it no
-	// longer awaits authorization.
-	Rejected bool
 }
 
 type outputProposal struct {
@@ -192,15 +178,18 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		writes := newPipeline(h.unit.DB())
 		queued := h.queueEvent(ctx, writes, source.TurnID, "model_output", uuid.Nil, output.ID, uuid.Nil, false)
 		result := AcceptedOutput{ID: output.ID, Created: true}
-		created := make([]*executiondb.CreateExecutionToolProposalRow, len(proposals))
-		for i, call := range proposals {
-			created[i] = queueRow(writes, q.CreateExecutionToolProposal(ctx, writes,
-				[]executiondb.CreateExecutionToolProposalParams{{
+		if len(proposals) > 0 {
+			proposalRows := make([]executiondb.CreateExecutionToolProposalParams, 0, len(proposals))
+			for _, call := range proposals {
+				proposalRows = append(proposalRows, executiondb.CreateExecutionToolProposalParams{
 					ID: call.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, OutputID: output.ID,
 					ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type,
-					TimeoutSeconds: call.TimeoutSeconds}}))
-			h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
-			result.Tools = append(result.Tools, call.ToolProposal)
+					TimeoutSeconds: call.TimeoutSeconds,
+				})
+				h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, call.ID, "awaiting_authorization", nil)
+				result.Tools = append(result.Tools, call.ToolProposal)
+			}
+			queueExec(writes, q.CreateExecutionToolProposal(ctx, writes, proposalRows), "")
 		}
 		if err = h.queueContent(ctx, writes, "model_output", output.ID, parts); err != nil {
 			return AcceptedOutput{}, err
@@ -215,10 +204,6 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		}
 		event := *queued
 		result.Event = event
-		for i, call := range proposals {
-			result.Proposed = append(result.Proposed, ProposedTool{Name: call.Name, Input: created[i].Input,
-				CreatedAt: created[i].CreatedAt, Rejected: call.Error != ""})
-		}
 		if rejected {
 			for _, call := range proposals {
 				if call.Error != "" {

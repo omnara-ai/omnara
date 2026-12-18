@@ -306,40 +306,40 @@ INSERT INTO skill_grants(org_id, skill_id, target_project_id, created_at) VALUES
 
 	requireBatchDispatchMatchesSingle(t, ctx, store,
 		ungrantedSkill, grantedSkill, testID("missing-dispatch-skill"), projectSkill, grantedSkill)
-	records, err := store.Skills().ListSkillsForDispatch(ctx, testProjectID, []uuid.UUID{projectSkill})
-	require.NoError(t, err, "batch dispatch project skill")
-	require.Len(t, records, 1, "batch dispatch project skill")
-	require.Equal(t, "project v2", records[0].Description, "batch dispatch resolves the latest revision")
+	entries, err := store.Skills().ListSkillCatalogEntries(ctx, testProjectID, []uuid.UUID{projectSkill})
+	require.NoError(t, err, "batch catalog project skill")
+	require.Len(t, entries, 1, "batch catalog project skill")
+	require.Equal(t, "project v2", entries[0].Description, "batch catalog resolves the latest revision")
 
-	empty, err := store.Skills().ListSkillsForDispatch(ctx, testProjectID, nil)
-	require.NoError(t, err, "batch dispatch no skills")
-	require.Empty(t, empty, "batch dispatch no skills")
-	_, err = store.Skills().ListSkillsForDispatch(ctx, testProjectID, []uuid.UUID{projectSkill, uuid.Nil})
-	require.EqualError(t, err, "skill id is required", "batch dispatch nil skill id")
-	_, err = store.Skills().ListSkillsForDispatch(ctx, uuid.Nil, []uuid.UUID{projectSkill})
-	require.EqualError(t, err, "project id is required", "batch dispatch nil project id")
+	empty, err := store.Skills().ListSkillCatalogEntries(ctx, testProjectID, nil)
+	require.NoError(t, err, "batch catalog no skills")
+	require.Empty(t, empty, "batch catalog no skills")
+	_, err = store.Skills().ListSkillCatalogEntries(ctx, testProjectID, []uuid.UUID{projectSkill, uuid.Nil})
+	require.EqualError(t, err, "skill id is required", "batch catalog nil skill id")
+	_, err = store.Skills().ListSkillCatalogEntries(ctx, uuid.Nil, []uuid.UUID{projectSkill})
+	require.EqualError(t, err, "project id is required", "batch catalog nil project id")
 }
 
-// requireBatchDispatchMatchesSingle checks that ListSkillsForDispatch returns
+// requireBatchDispatchMatchesSingle checks that ListSkillCatalogEntries returns
 // exactly the skills GetSkillForDispatch resolves, omitting not-found ones.
 func requireBatchDispatchMatchesSingle(t *testing.T, ctx context.Context, store *Store, ids ...uuid.UUID) {
 	t.Helper()
-	want := map[uuid.UUID]skillstore.SkillRecord{}
+	want := map[uuid.UUID]skillstore.SkillCatalogEntry{}
 	for _, id := range ids {
 		record, err := store.Skills().GetSkillForDispatch(ctx, testProjectID, id)
 		if storeerr.IsNotFound(err) {
 			continue
 		}
 		require.NoError(t, err, "dispatch skill %s", id)
-		want[id] = record
+		want[id] = skillstore.SkillCatalogEntry{ID: record.ID, Name: record.Name, Description: record.Description}
 	}
-	got, err := store.Skills().ListSkillsForDispatch(ctx, testProjectID, ids)
-	require.NoError(t, err, "batch dispatch skills")
-	require.Len(t, got, len(want), "batch dispatch skills = %+v, want %+v", got, want)
-	for index, record := range got {
-		require.Equal(t, want[record.ID], record, "batch dispatch skill %s", record.ID)
+	got, err := store.Skills().ListSkillCatalogEntries(ctx, testProjectID, ids)
+	require.NoError(t, err, "batch catalog skills")
+	require.Len(t, got, len(want), "batch catalog skills = %+v, want %+v", got, want)
+	for index, entry := range got {
+		require.Equal(t, want[entry.ID], entry, "batch catalog skill %s", entry.ID)
 		if index > 0 {
-			require.Less(t, got[index-1].ID.String(), record.ID.String(), "batch dispatch order")
+			require.Less(t, got[index-1].ID.String(), entry.ID.String(), "batch catalog order")
 		}
 	}
 }

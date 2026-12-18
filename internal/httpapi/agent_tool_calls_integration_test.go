@@ -118,8 +118,8 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 		ProviderCallID: "call_mcp_greet",
 		Type:           toolcatalog.ToolTypeMCP,
 	}}
-	sourceEvent, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	sourceEvent, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agent.ID,
@@ -132,8 +132,8 @@ func TestPublicCustomToolCallLifecycle(t *testing.T) {
 	require.NoError(t, err, "record tool call source")
 	require.Equal(t, 7, len(calls), "tool calls")
 	require.Equal(t, preMintedToolCallID, calls[0].ID, "recorded tool call id")
-	replayedSourceEvent, replayedCalls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	replayedSourceEvent, replayedCalls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          project.ProjectUUID,
 			AgentID:            agent.ID,

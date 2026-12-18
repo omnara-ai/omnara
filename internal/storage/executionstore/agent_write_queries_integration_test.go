@@ -89,11 +89,14 @@ func TestClaimAndPrepareModelQueries(t *testing.T) {
 	require.Equal(t, 1, calls["CreateExecutionAttempt"])
 	require.Zero(t, calls["GetModelCallContext"])
 	require.Zero(t, calls["GetAgentConfig"])
-	require.True(t, prepared.Snapshot.NoCheckpointsOrToolResults(f.AgentID))
-	require.False(t, prepared.Snapshot.NoCheckpointsOrToolResults(uuid.New()))
+	require.True(t, prepared.Snapshot.NoCheckpoints(f.AgentID))
+	require.True(t, prepared.Snapshot.NoToolResults(f.AgentID))
+	require.False(t, prepared.Snapshot.NoCheckpoints(uuid.New()))
+	require.False(t, prepared.Snapshot.NoToolResults(uuid.New()))
 	later := prepared.Snapshot
 	later.InputEventSequence++
-	require.False(t, later.NoCheckpointsOrToolResults(f.AgentID))
+	require.False(t, later.NoCheckpoints(f.AgentID))
+	require.False(t, later.NoToolResults(f.AgentID))
 
 	clear(calls)
 	replay, err := store.PrepareNormalModelCall(ctx, prepare)

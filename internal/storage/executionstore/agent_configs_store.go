@@ -94,16 +94,23 @@ type AgentConfigSnapshotRecord struct {
 	AgentConfig        AgentConfigRecord
 	InputEventSequence int64
 
-	historyAgentID                    uuid.UUID
-	noCheckpointsOrToolResultsThrough int64
+	historyAgentID       uuid.UUID
+	noCheckpointsThrough int64
+	noToolResultsThrough int64
 }
 
-// NoCheckpointsOrToolResults reports whether preparation proved both event
-// kinds absent for this agent through the pinned watermark. Other snapshots
-// (including those captured for replay) must use the regular history reads.
-func (s AgentConfigSnapshotRecord) NoCheckpointsOrToolResults(agentID uuid.UUID) bool {
+// NoCheckpoints reports whether preparation proved no context checkpoints
+// exist for this agent through the pinned watermark.
+func (s AgentConfigSnapshotRecord) NoCheckpoints(agentID uuid.UUID) bool {
 	return agentID != uuid.Nil && agentID == s.historyAgentID &&
-		s.InputEventSequence <= s.noCheckpointsOrToolResultsThrough
+		s.InputEventSequence <= s.noCheckpointsThrough
+}
+
+// NoToolResults reports whether preparation proved no tool call results exist
+// for this agent through the pinned watermark.
+func (s AgentConfigSnapshotRecord) NoToolResults(agentID uuid.UUID) bool {
+	return agentID != uuid.Nil && agentID == s.historyAgentID &&
+		s.InputEventSequence <= s.noToolResultsThrough
 }
 
 func (s *Store) CaptureAgentConfigForModelContext(

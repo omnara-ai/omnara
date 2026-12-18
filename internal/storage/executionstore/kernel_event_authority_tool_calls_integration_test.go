@@ -18,6 +18,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -66,7 +67,7 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 					{ProviderCallID: "rejected-call", Type: tc.rejectedType},
 				},
 			}
-			event, calls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, input)
+			event, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(ctx, fixture.Store.Execution(), input)
 			require.NoError(t, err, "record mixed tool batch")
 			boundary, err := fixture.Store.Execution().IsOutputLimitBoundary(
 				ctx, input.ProjectID, input.AgentID, event.Sequence)
@@ -112,7 +113,9 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 					})
 					require.NoError(t, err, "complete accepted tool")
 				}
-				replayed, replayCalls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, input)
+				replayed, replayCalls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+					ctx, fixture.Store.Execution(), input,
+				)
 				require.NoError(t, err, "replay source with accepted tool settled=%v", settled)
 				require.Equal(t, event.ID, replayed.ID, "replayed event")
 				require.Len(t, replayCalls, 2, "replayed event")
@@ -120,10 +123,10 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 			changed := input
 			changed.ProviderResponse.Normalized.Content = slices.Clone(input.ProviderResponse.Normalized.Content)
 			changed.ProviderResponse.Normalized.Content[1].ToolCallError = "tool arguments must be an object"
-			_, _, err = fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, changed)
+			_, err = fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, changed)
 			require.NoError(t, err)
 			changed.ProviderResponse.Normalized.Content[1].ToolCallError = ""
-			_, _, err = fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, changed)
+			_, err = fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, changed)
 			require.NoError(t, err, "replay without transient rejection evidence")
 			_, err = fixture.Store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
 				ProjectID: testProjectID, AgentID: fixture.AgentID, ID: rejected.ID, RuntimeLockID: fixture.Lock.ID,
@@ -249,7 +252,7 @@ func TestToolCallBindingBatchRejectsEnvelopeMismatchWithoutPartialState(t *testi
 	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "tool_proposal_envelope_mismatch")
 	providerModelSlug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
 		claim.Context.ID)
-	_, _, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
+	_, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          testProjectID,

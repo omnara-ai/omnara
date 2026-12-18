@@ -244,7 +244,10 @@ func (h *Handle) PublishCheckpoint(
 			return PublishedCheckpoint{}, ErrInvalidState
 		}
 		writes := newPipeline(h.unit.DB())
-		checkpointID := uuid.New()
+		checkpointID, err := uuid.NewV7()
+		if err != nil {
+			return PublishedCheckpoint{}, err
+		}
 		checkpoint := queueRow(writes, q.CreateExecutionCheckpoint(ctx, writes,
 			[]executiondb.CreateExecutionCheckpointParams{{ID: checkpointID, AgentID: h.route.AgentID,
 				SourceEnd:       end,

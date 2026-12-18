@@ -14,6 +14,8 @@ import (
 type countingCompactionStore struct {
 	*fakeStore
 	sourceAfters    []int64
+	sourceLimits    []int32
+	sourceRows      int
 	checkpointCalls int
 	captureCalls    int
 	groupCalls      int
@@ -26,7 +28,10 @@ func (s *countingCompactionStore) ListCompactionSourceEvents(
 	limit int32,
 ) ([]executionstore.CompactionSourceEventRecord, error) {
 	s.sourceAfters = append(s.sourceAfters, afterSequence)
-	return s.fakeStore.ListCompactionSourceEvents(ctx, projectID, agentID, afterSequence, limit)
+	s.sourceLimits = append(s.sourceLimits, limit)
+	rows, err := s.fakeStore.ListCompactionSourceEvents(ctx, projectID, agentID, afterSequence, limit)
+	s.sourceRows += len(rows)
+	return rows, err
 }
 
 func (s *countingCompactionStore) GetLatestApplicableContextCheckpoint(
@@ -104,6 +109,9 @@ func TestRunnerLoadsOnlyTheWitnessTailAfterTheSourceRange(t *testing.T) {
 	require.Equal(t, int64(2), result.Checkpoint.SummarizedThroughEventSequence, "summarized through")
 	require.Equal(t, []int64{0, 2}, store.sourceAfters,
 		"source events are loaded once from the source start and once after the source end")
+	require.Equal(t, []int32{2, 2}, store.sourceLimits,
+		"each range read bounds its page limit so tail events are not fetched and discarded")
+	require.Equal(t, 4, store.sourceRows, "each event in 1..4 is fetched once across both reads")
 	require.Contains(t, string(client.requests[0].ProviderRequest), "answered opening input", "source prompt")
 	require.NotContains(t, string(client.requests[0].ProviderRequest), "tool group", "source prompt")
 }

@@ -38,10 +38,15 @@ func TestCaptureExecutionOpeningBoundaries(t *testing.T) {
 
 	check := func(project uuid.UUID, stop, watermark int64, want ...uuid.UUID) {
 		t.Helper()
-		rows, err := executiondb.New().CaptureExecutionOpening(t.Context(), f.pool, executiondb.CaptureExecutionOpeningParams{
-			ProjectID: project, AgentID: agent, TurnID: turn.TurnID, StopSequence: stop, Watermark: watermark,
+		var rows []executiondb.CaptureExecutionOpeningRow
+		batch := executiondb.New().CaptureExecutionOpening(t.Context(), f.pool, []executiondb.CaptureExecutionOpeningParams{{
+			ProjectID: project, AgentID: agent, TurnID: turn.TurnID, StopSequence: stop, Watermark: &watermark,
+		}})
+		batch.Query(func(_ int, got []executiondb.CaptureExecutionOpeningRow, err error) {
+			require.NoError(t, err)
+			rows = got
 		})
-		require.NoError(t, err)
+		require.NoError(t, batch.Close())
 		require.Len(t, rows, len(want))
 		for i, id := range want {
 			require.Equal(t, id, rows[i].ID)
@@ -130,10 +135,10 @@ FROM agent_events e WHERE e.agent_id=$1 AND e.agent_input_id=i.id AND i.state='r
 			})
 		}
 	}
-	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening", 1, 100,
-		agent, watermark, watermark-1, f.project, turn)
-	check("internal/executiondb/inputs.sql.go", "CaptureExecutionOpening", 2, 100,
-		agent, watermark, watermark, f.project, turn)
+	check("internal/executiondb/batch.go", "CaptureExecutionOpening", 1, 100,
+		watermark, agent, watermark-1, f.project, turn)
+	check("internal/executiondb/batch.go", "CaptureExecutionOpening", 2, 100,
+		watermark, agent, watermark, f.project, turn)
 	check("internal/executiondb/batch.go", "LoadExecutionFacts", 1, 100,
 		agent, nil, turn, f.project, watermark-2, watermark-2)
 	for _, cutoff := range []int{watermark / 2, watermark/2 + 1, watermark - 1} {
