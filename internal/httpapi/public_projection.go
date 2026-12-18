@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
@@ -145,16 +147,63 @@ func publicAgentSubagentTreeResponse(
 	}, nil
 }
 
+type subagentCursorToken struct {
+	CreatedAt time.Time `json:"created_at"`
+	ID        string    `json:"id"`
+	Scope     string    `json:"scope,omitempty"`
+	ExcludeID string    `json:"exclude_id,omitempty"`
+}
+
 func encodeSubagentCursor(cursor executionstore.SubagentCursor, parentAgentID string) (*string, error) {
 	lastID, err := publicID(publicid.KindAgent, cursor.ID)
 	if err != nil {
 		return nil, err
 	}
-	token, err := listing.EncodeKeysetToken(cursor.SortAt, lastID, parentAgentID)
+	excludeID, err := idOrEmpty(publicid.KindAgent, cursor.ExcludeID)
 	if err != nil {
 		return nil, err
 	}
+	payload, err := json.Marshal(subagentCursorToken{
+		CreatedAt: cursor.SortAt.UTC(),
+		ID:        lastID,
+		Scope:     parentAgentID,
+		ExcludeID: excludeID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(payload)
 	return &token, nil
+}
+
+func decodeSubagentCursor(raw, parentAgentID string) (executionstore.SubagentCursor, error) {
+	if len(raw) > listing.MaxCursorTokenLength {
+		return executionstore.SubagentCursor{}, errMalformedCursor
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil || len(payload) > listing.MaxCursorPayloadLength {
+		return executionstore.SubagentCursor{}, errMalformedCursor
+	}
+	var token subagentCursorToken
+	if err := json.Unmarshal(payload, &token); err != nil {
+		return executionstore.SubagentCursor{}, errMalformedCursor
+	}
+	if token.CreatedAt.IsZero() || token.ID == "" || token.Scope != parentAgentID {
+		return executionstore.SubagentCursor{}, errMalformedCursor
+	}
+	cursorID, err := publicid.Decode(publicid.KindAgent, token.ID)
+	if err != nil {
+		return executionstore.SubagentCursor{}, errMalformedCursor
+	}
+	cursor := executionstore.SubagentCursor{SortAt: token.CreatedAt, ID: cursorID}
+	if token.ExcludeID != "" {
+		excludeID, err := publicid.Decode(publicid.KindAgent, token.ExcludeID)
+		if err != nil {
+			return executionstore.SubagentCursor{}, errMalformedCursor
+		}
+		cursor.ExcludeID = excludeID
+	}
+	return cursor, nil
 }
 
 func publicAgentSubagentTreeNode(

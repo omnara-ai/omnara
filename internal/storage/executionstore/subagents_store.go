@@ -782,8 +782,9 @@ type SubagentTreeNode struct {
 }
 
 type SubagentCursor struct {
-	SortAt time.Time
-	ID     uuid.UUID
+	SortAt    time.Time
+	ID        uuid.UUID
+	ExcludeID uuid.UUID
 }
 
 type SubagentBranch struct {
@@ -823,15 +824,22 @@ func (s *Store) ListAgentSubagentTree(
 			ID: row.ID, ProjectID: row.ProjectID, AgentProfileID: row.AgentProfileID,
 			ParentAgentID: row.ParentAgentID, SubagentKey: row.SubagentKey, Name: row.Name,
 			State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
-			ArchivedAt: row.ArchivedAt, HasSubagents: row.HasSubagents,
+			ArchivedAt: row.ArchivedAt,
 			ActivityState: row.ActivityState, LastActivityAt: row.LastActivityAt,
 			OpenQuestionCount: row.OpenQuestionCount, OpenPermissionCount: row.OpenPermissionCount,
 			BackgroundProcessIds: row.BackgroundProcessIds, WorkingSubagentIds: row.WorkingSubagentIds,
 		}))
 	}
-	pages, branches, err := s.listSubagentPages(ctx, projectID, lineageIDs, nil, limit)
+	pathChildByParent := make(map[uuid.UUID]uuid.UUID, max(len(lineage)-1, 0))
+	for index := range len(lineage) - 1 {
+		pathChildByParent[lineage[index].ID] = lineage[index+1].ID
+	}
+	pages, branches, err := s.listSubagentPages(ctx, projectID, lineageIDs, nil, pathChildByParent, limit)
 	if err != nil {
 		return AgentSubagentTree{}, err
+	}
+	for index := range lineage {
+		lineage[index].HasSubagents = len(pages[lineage[index].ID]) > 0 || index+1 < len(lineage)
 	}
 	tree := AgentSubagentTree{RootAgentID: lineage[0].ID, Branches: branches}
 	emitted := make(map[uuid.UUID]bool, len(lineage)+len(branches)*limit)
@@ -873,7 +881,7 @@ func (s *Store) ListAgentSubagentBranch(
 	if !inTree {
 		return AgentSubagentTree{}, storeerr.ErrNotFound
 	}
-	pages, branches, err := s.listSubagentPages(ctx, projectID, []uuid.UUID{parentAgentID}, after, limit)
+	pages, branches, err := s.listSubagentPages(ctx, projectID, []uuid.UUID{parentAgentID}, after, nil, limit)
 	if err != nil {
 		return AgentSubagentTree{}, err
 	}
@@ -885,29 +893,37 @@ func (s *Store) listSubagentPages(
 	projectID uuid.UUID,
 	parentIDs []uuid.UUID,
 	after *SubagentCursor,
+	pathChildByParent map[uuid.UUID]uuid.UUID,
 	limit int,
 ) (map[uuid.UUID][]SubagentTreeNode, []SubagentBranch, error) {
+	rowLimit := int64(limit) + 1
+	if len(pathChildByParent) > 0 {
+		rowLimit = int64(limit) + 2
+	}
 	params := dbsqlc.ListAgentSubagentChildrenParams{
 		ParentAgentIds: parentIDs,
 		ProjectID:      projectID,
-		RowLimit:       int64(limit) + 1,
+		RowLimit:       rowLimit,
 	}
 	if after != nil {
 		params.BeforeSortAt = &after.SortAt
 		params.BeforeID = &after.ID
+		if after.ExcludeID != uuid.Nil {
+			excludeID := after.ExcludeID
+			params.ExcludeID = &excludeID
+		}
 	}
 	rows, err := s.q.ListAgentSubagentChildren(ctx, params)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list subagent children: %w", err)
 	}
 	pages := make(map[uuid.UUID][]SubagentTreeNode, len(parentIDs))
-	next := make(map[uuid.UUID]*SubagentCursor, len(parentIDs))
+	overflow := make(map[uuid.UUID][]uuid.UUID, len(parentIDs))
 	for _, row := range rows {
 		parentID := row.BranchParentAgentID
 		page := pages[parentID]
 		if len(page) == limit {
-			last := page[len(page)-1]
-			next[parentID] = &SubagentCursor{SortAt: last.sortAt, ID: last.ID}
+			overflow[parentID] = append(overflow[parentID], row.ID)
 			continue
 		}
 		node := subagentTreeNode(row)
@@ -916,7 +932,26 @@ func (s *Store) listSubagentPages(
 	}
 	branches := make([]SubagentBranch, 0, len(parentIDs))
 	for _, parentID := range parentIDs {
-		branches = append(branches, SubagentBranch{ParentAgentID: parentID, Next: next[parentID]})
+		page := pages[parentID]
+		extra := overflow[parentID]
+		var nextCursor *SubagentCursor
+		if len(extra) > 0 && len(page) > 0 {
+			last := page[len(page)-1]
+			pathChildID := pathChildByParent[parentID]
+			pathChildInPage := pathChildID == uuid.Nil || slices.ContainsFunc(page, func(node SubagentTreeNode) bool {
+				return node.ID == pathChildID
+			})
+			if pathChildInPage {
+				cursor := SubagentCursor{SortAt: last.sortAt, ID: last.ID}
+				if after != nil {
+					cursor.ExcludeID = after.ExcludeID
+				}
+				nextCursor = &cursor
+			} else if slices.ContainsFunc(extra, func(id uuid.UUID) bool { return id != pathChildID }) {
+				nextCursor = &SubagentCursor{SortAt: last.sortAt, ID: last.ID, ExcludeID: pathChildID}
+			}
+		}
+		branches = append(branches, SubagentBranch{ParentAgentID: parentID, Next: nextCursor})
 	}
 	return pages, branches, nil
 }

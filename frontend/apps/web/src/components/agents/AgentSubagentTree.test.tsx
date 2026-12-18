@@ -66,7 +66,7 @@ function toAgent(source: AgentSubagentTreeNode, activity?: AgentActivityState): 
   }
 }
 
-function fakeServer(nodes: AgentSubagentTreeNode[], fail?: () => boolean) {
+function fakeServer(nodes: AgentSubagentTreeNode[], fail?: (request: RecordedRequest) => boolean) {
   const byId = new Map(nodes.map((entry) => [entry.id, entry]))
   const childrenOf = (id: string) => nodes.filter((entry) => entry.parent_agent_id === id)
   const withFlags = (entry: AgentSubagentTreeNode) => ({
@@ -82,7 +82,7 @@ function fakeServer(nodes: AgentSubagentTreeNode[], fail?: () => boolean) {
     }
   }
   const respond = (request: RecordedRequest) => {
-    if (fail?.()) return jsonResponse({ code: 'internal_error', message: 'boom' }, 500)
+    if (fail?.(request)) return jsonResponse({ code: 'internal_error', message: 'boom' }, 500)
     const agentId = request.url.pathname.split('/').at(-2) ?? ''
     const limit = Number(request.url.searchParams.get('limit'))
     const parentId = request.url.searchParams.get('parent_agent_id')
@@ -120,7 +120,11 @@ function fakeServer(nodes: AgentSubagentTreeNode[], fail?: () => boolean) {
 async function mount(
   agent: Agent,
   nodes: AgentSubagentTreeNode[],
-  options: { strict?: boolean; staleTime?: number; fail?: () => boolean } = {},
+  options: {
+    strict?: boolean
+    staleTime?: number
+    fail?: (request: RecordedRequest) => boolean
+  } = {},
 ) {
   const api = fakeServer(nodes, options.fail)
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
@@ -307,6 +311,53 @@ it('retries after a failed load', async () => {
   click('Retry')
   await vi.waitFor(() => {
     expect(labels()).toEqual(['Root', 'Child'])
+  })
+})
+
+it('refreshes a paged branch when its non-selected parent spawns a child and retries only the failed next page', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const root = node('Root', undefined, 'running')
+  const firstChild = node('Child Aa', root)
+  const children = [
+    firstChild,
+    ...Array.from({ length: 41 }, (_, index) =>
+      node(
+        `Child ${String.fromCharCode(65 + Math.floor((index + 1) / 26))}${String.fromCharCode(97 + ((index + 1) % 26))}`,
+        root,
+      ),
+    ),
+  ]
+  const nodes = [root, ...children]
+  let failCursorPage = true
+  const { api } = await mount(toAgent(firstChild), nodes, {
+    fail: (request) => failCursorPage && request.url.searchParams.has('cursor'),
+  })
+
+  await vi.waitFor(() => {
+    expect(labels()).toHaveLength(21)
+  })
+  click('Show more')
+  await vi.waitFor(() => {
+    expect(labels()).toHaveLength(41)
+  })
+
+  click('Show more')
+  await vi.waitFor(() => {
+    expect(dom.container.textContent).toContain('Could not load subagents.')
+  })
+  failCursorPage = false
+  const beforeRetry = api.requests.length
+  click('Retry')
+  await vi.waitFor(() => {
+    expect(labels()).toHaveLength(43)
+  })
+  const retryRequests = api.requests.slice(beforeRetry)
+  expect(retryRequests.every((request) => request.url.searchParams.has('cursor'))).toBe(true)
+
+  nodes.splice(1, 0, node('Spawned', root))
+  await act(() => vi.advanceTimersByTimeAsync(6_000))
+  await vi.waitFor(() => {
+    expect(labels()).toContain('Spawned')
   })
 })
 

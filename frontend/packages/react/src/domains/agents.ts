@@ -31,6 +31,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
 
 import { useOmnaraClient } from '../omnara-client'
 import { activeAgentPollIntervalMs, activeAgentsRefetchInterval } from './agent-activity'
@@ -157,7 +158,7 @@ export function useAgentSubagentBranch(
   orgID: string,
   projectID: string,
   parentAgentID: string,
-  options: { enabled: boolean; limit: number },
+  options: { enabled: boolean; limit: number; parentActive: boolean },
 ) {
   const client = useOmnaraClient()
   const generated = getAgentSubagentsInfiniteOptions({
@@ -165,7 +166,7 @@ export function useAgentSubagentBranch(
     query: { parent_agent_id: parentAgentID, limit: options.limit },
     client,
   })
-  return useInfiniteQuery({
+  const query = useInfiniteQuery({
     ...generated,
     initialPageParam: { path: generated.queryKey[0].path },
     getNextPageParam: (lastPage: GetAgentSubagentsResponse) =>
@@ -176,8 +177,19 @@ export function useAgentSubagentBranch(
     refetchInterval: activeAgentsRefetchInterval(
       (data: { pages: GetAgentSubagentsResponse[] } | undefined) =>
         data?.pages.flatMap((page) => page.agents) ?? [],
+      () => (options.parentActive ? activeAgentPollIntervalMs : false),
     ),
   })
+  const { refetch } = query
+  const wasParentActive = useRef(options.parentActive)
+  useEffect(() => {
+    const settled = wasParentActive.current && !options.parentActive
+    wasParentActive.current = options.parentActive
+    if (settled && options.enabled) {
+      void refetch()
+    }
+  }, [options.parentActive, options.enabled, refetch])
+  return query
 }
 
 export function useCreateAgentConfig(orgID: string, projectID: string) {

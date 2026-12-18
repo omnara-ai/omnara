@@ -280,7 +280,7 @@ func TestGetAgentSubagentsTree(t *testing.T) {
 		spawnHTTPSubagentForTest(t, ctx, store, root, configID, "sibling-1", "worker"),
 		spawnHTTPSubagentForTest(t, ctx, store, root, configID, "sibling-2", "worker"),
 	}
-	spawnHTTPSubagentForTest(t, ctx, store, oldParent, configID, "worker-1", "worker")
+	olderWorker := spawnHTTPSubagentForTest(t, ctx, store, oldParent, configID, "worker-1", "worker")
 	newestWorker := spawnHTTPSubagentForTest(t, ctx, store, oldParent, configID, "worker-2", "worker")
 	_, _, err := store.Execution().ArchiveAgent(ctx, project.ProjectUUID, siblings[0].ID,
 		httpUserPrincipal(project.AdminUserUUID))
@@ -358,6 +358,23 @@ func TestGetAgentSubagentsTree(t *testing.T) {
 		"cursor pages continue in the same order as one large page")
 	require.Equal(t, append([]string{rootID}, walked...), nodeIDs(get(publicAgentID(siblings[1]), "", http.StatusOK)),
 		"the viewed agent keeps its activity position among its siblings")
+
+	olderWorkerID := publicAgentID(olderWorker)
+	olderWorkerTree := get(olderWorkerID, "?limit=1", http.StatusOK)
+	require.Equal(t, []string{rootID, oldParentID, newestID, olderWorkerID}, nodeIDs(olderWorkerTree))
+	require.Nil(t, branchCursors(olderWorkerTree)[oldParentID],
+		"no cursor when the extra path child is the only remaining child")
+
+	middleSiblingID := walked[1]
+	oldestSiblingID := walked[2]
+	middleTree := get(middleSiblingID, "?limit=1", http.StatusOK)
+	require.Equal(t, []string{rootID, oldParentID, middleSiblingID}, nodeIDs(middleTree))
+	middleCursor := testutil.RequireType[string](t, branchCursors(middleTree)[rootID])
+	afterMiddle := get(middleSiblingID,
+		"?parent_agent_id="+rootID+"&limit=1&cursor="+url.QueryEscape(middleCursor), http.StatusOK)
+	require.Equal(t, []string{oldestSiblingID}, nodeIDs(afterMiddle),
+		"following the initial cursor skips the path child already emitted")
+	require.Nil(t, branchCursors(afterMiddle)[rootID])
 
 	get(rootID, "?parent_agent_id="+publicAgentID(otherRoot), http.StatusNotFound)
 	get(rootID, "?cursor="+url.QueryEscape(testutil.RequireType[string](t, cursors[rootID])), http.StatusBadRequest)

@@ -516,6 +516,7 @@ CROSS JOIN LATERAL (
     WHERE child.project_id = $2
       AND child.parent_agent_id = parent.parent_agent_id
       AND child.state = 'active'
+      AND ($3::uuid IS NULL OR child.id <> $3::uuid)
     UNION ALL
     (
       SELECT child.id, child.archived_at AS sort_at
@@ -523,20 +524,21 @@ CROSS JOIN LATERAL (
       WHERE child.project_id = $2
         AND child.parent_agent_id = parent.parent_agent_id
         AND child.state = 'archived'
+        AND ($3::uuid IS NULL OR child.id <> $3::uuid)
         AND (child.archived_at, child.id) < (
-          coalesce($3::timestamptz, 'infinity'::timestamptz),
-          coalesce($4::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
+          coalesce($4::timestamptz, 'infinity'::timestamptz),
+          coalesce($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
         )
       ORDER BY child.archived_at DESC, child.id DESC
-      LIMIT $5::bigint
+      LIMIT $6::bigint
     )
   ) candidate
   WHERE (candidate.sort_at, candidate.id) < (
-    coalesce($3::timestamptz, 'infinity'::timestamptz),
-    coalesce($4::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
+    coalesce($4::timestamptz, 'infinity'::timestamptz),
+    coalesce($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
   )
   ORDER BY candidate.sort_at DESC, candidate.id DESC
-  LIMIT $5::bigint
+  LIMIT $6::bigint
 ) page
 JOIN agents agent ON agent.project_id = $2 AND agent.id = page.id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
@@ -547,6 +549,7 @@ ORDER BY parent.ordinal, page.sort_at DESC, page.id DESC
 type ListAgentSubagentChildrenParams struct {
 	ParentAgentIds []uuid.UUID
 	ProjectID      uuid.UUID
+	ExcludeID      *uuid.UUID
 	BeforeSortAt   *time.Time
 	BeforeID       *uuid.UUID
 	RowLimit       int64
@@ -578,6 +581,7 @@ func (q *Queries) ListAgentSubagentChildren(ctx context.Context, arg ListAgentSu
 	rows, err := q.db.Query(ctx, listAgentSubagentChildren,
 		arg.ParentAgentIds,
 		arg.ProjectID,
+		arg.ExcludeID,
 		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.RowLimit,
@@ -643,12 +647,6 @@ SELECT agent.id,
        agent.created_at,
        agent.updated_at,
        agent.archived_at,
-       EXISTS (
-         SELECT 1
-         FROM agents child
-         WHERE child.project_id = agent.project_id
-           AND child.parent_agent_id = agent.id
-       ) AS has_subagents,
        activity.state::text AS activity_state,
        details.last_activity_at::timestamptz AS last_activity_at,
        details.open_question_count::integer AS open_question_count,
@@ -678,7 +676,6 @@ type ListAgentSubagentLineageRow struct {
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	ArchivedAt           *time.Time
-	HasSubagents         bool
 	ActivityState        string
 	LastActivityAt       time.Time
 	OpenQuestionCount    int32
@@ -707,7 +704,6 @@ func (q *Queries) ListAgentSubagentLineage(ctx context.Context, arg ListAgentSub
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ArchivedAt,
-			&i.HasSubagents,
 			&i.ActivityState,
 			&i.LastActivityAt,
 			&i.OpenQuestionCount,

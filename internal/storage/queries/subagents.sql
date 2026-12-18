@@ -268,12 +268,6 @@ SELECT agent.id,
        agent.created_at,
        agent.updated_at,
        agent.archived_at,
-       EXISTS (
-         SELECT 1
-         FROM agents child
-         WHERE child.project_id = agent.project_id
-           AND child.parent_agent_id = agent.id
-       ) AS has_subagents,
        activity.state::text AS activity_state,
        details.last_activity_at::timestamptz AS last_activity_at,
        details.open_question_count::integer AS open_question_count,
@@ -327,6 +321,7 @@ CROSS JOIN LATERAL (
     WHERE child.project_id = sqlc.arg(project_id)
       AND child.parent_agent_id = parent.parent_agent_id
       AND child.state = 'active'
+      AND (sqlc.narg(exclude_id)::uuid IS NULL OR child.id <> sqlc.narg(exclude_id)::uuid)
     UNION ALL
     (
       SELECT child.id, child.archived_at AS sort_at
@@ -334,6 +329,7 @@ CROSS JOIN LATERAL (
       WHERE child.project_id = sqlc.arg(project_id)
         AND child.parent_agent_id = parent.parent_agent_id
         AND child.state = 'archived'
+        AND (sqlc.narg(exclude_id)::uuid IS NULL OR child.id <> sqlc.narg(exclude_id)::uuid)
         AND (child.archived_at, child.id) < (
           coalesce(sqlc.narg(before_sort_at)::timestamptz, 'infinity'::timestamptz),
           coalesce(sqlc.narg(before_id)::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)

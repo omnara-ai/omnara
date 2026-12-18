@@ -187,6 +187,7 @@ function useSubagentChildren(node: AgentSubagentTreeNode, shared: SubagentTreeSh
   const branch = useAgentSubagentBranch(shared.orgId, shared.projectId, node.id, {
     enabled: node.has_subagents && expanded && usesBranchQuery,
     limit: inTreeResponse ? SUBAGENT_PAGE_SIZE * 2 : SUBAGENT_PAGE_SIZE,
+    parentActive: isAgentActive(node),
   })
   const branchChildren = usesBranchQuery
     ? branch.data?.pages.flatMap((page) => page.agents)
@@ -202,9 +203,12 @@ function useSubagentChildren(node: AgentSubagentTreeNode, shared: SubagentTreeSh
     hasMore: branchChildren ? branch.hasNextPage : Boolean(treeNextCursor),
     loading: usesBranchQuery && branch.isPending,
     loadingMore: usesBranchQuery && (branch.isPending || branch.isFetchingNextPage),
-    error: branch.isError,
-    retrying: branch.isFetching,
-    retry: () => void branch.refetch(),
+    error: usesBranchQuery && branch.isError,
+    retrying: usesBranchQuery && (branch.isFetching || branch.isFetchingNextPage),
+    retry: () => {
+      if (branch.isFetchNextPageError) void branch.fetchNextPage()
+      else void branch.refetch()
+    },
     showMore: () => {
       if (usesBranchQuery) void branch.fetchNextPage()
       else setPagedInBranch(true)

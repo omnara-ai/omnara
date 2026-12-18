@@ -23,7 +23,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
-	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
@@ -437,15 +436,11 @@ func (s strictOpenAPIServer) GetAgentSubagents(
 	}
 	var after *executionstore.SubagentCursor
 	if params.Cursor != nil && *params.Cursor != "" {
-		cursor, err := listing.DecodeKeysetToken(*params.Cursor, *params.ParentAgentId)
+		cursor, err := decodeSubagentCursor(*params.Cursor, *params.ParentAgentId)
 		if err != nil {
-			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, errMalformedCursor.Error())
+			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 		}
-		cursorID, err := publicid.Decode(publicid.KindAgent, cursor.ID)
-		if err != nil {
-			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, errMalformedCursor.Error())
-		}
-		after = &executionstore.SubagentCursor{SortAt: cursor.CreatedAt, ID: cursorID}
+		after = &cursor
 	}
 	tree, err := s.server.store.Execution().ListAgentSubagentBranch(
 		ctx, scope.agent.ProjectID, scope.agent.RootAgentID, parentAgentID, after, limit,
