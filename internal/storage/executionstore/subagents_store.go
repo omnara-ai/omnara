@@ -824,7 +824,7 @@ func (s *Store) ListAgentSubagentTree(
 			ID: row.ID, ProjectID: row.ProjectID, AgentProfileID: row.AgentProfileID,
 			ParentAgentID: row.ParentAgentID, SubagentKey: row.SubagentKey, Name: row.Name,
 			State: row.State, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
-			ArchivedAt: row.ArchivedAt,
+			ArchivedAt:    row.ArchivedAt,
 			ActivityState: row.ActivityState, LastActivityAt: row.LastActivityAt,
 			OpenQuestionCount: row.OpenQuestionCount, OpenPermissionCount: row.OpenPermissionCount,
 			BackgroundProcessIds: row.BackgroundProcessIds, WorkingSubagentIds: row.WorkingSubagentIds,
