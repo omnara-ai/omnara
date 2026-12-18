@@ -98,19 +98,6 @@ Tools wrap the [Omnara REST API](/api/overview) and return structured JSON match
 
 Tools that cancel, archive, or overwrite state (such as `agents_cancel`, `agents_archive`, `agents_update`, and `profiles_update`) are annotated as destructive so MCP clients can ask for confirmation before running them.
 
-## Typical workflow
-
-A connected client typically works through Omnara in four steps:
-
-1. **Discover scope:** Call `whoami`, `orgs_list`, and `projects_list` to find the target organization and project IDs.
-2. **Check resources:** Use `grant_models_list` and `grant_pools_list` (or `grant_*_add`) to verify the project has the models and machine pools the agent needs.
-3. **Launch an agent:** Call `agents_launch` with an existing profile (`profiles_list`), a saved config (`configs_create`), or an inline `config_source`.
-4. **Follow and steer:** Poll `agents_events_list` (passing `next_after_sequence` as `after_sequence` for newer events), send follow-up instructions with `agents_input`, and handle open questions or approvals with `agents_interactions_list` and `agents_interactions_resolve`.
-
-### Distributed tracing
-
-To connect an Omnara turn to an upstream [OpenTelemetry trace](/events/traces#join-your-own-trace), include a W3C `traceparent` string in the MCP tool call's `_meta` object when calling `agents_launch` or `agents_input`.
-
 ## Next
 
 <CardGroup cols={2}>
