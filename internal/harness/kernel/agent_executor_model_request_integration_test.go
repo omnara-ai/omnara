@@ -403,7 +403,7 @@ func TestAgentExecutorCarriesDurableProviderReplayIntoNextTurn(t *testing.T) {
 	require.Equal(t, modelprotocol.RoleAssistant, assistant.Message.Role, "canonical assistant history = %+v", assistant)
 	require.Len(t, assistant.AssistantContent, 1, "canonical assistant history = %+v", assistant)
 	textBlock, ok := assistant.AssistantContent[0].(modelcontext.AssistantBlockEntry)
-	if !ok || !strings.Contains(textBlock.Text, "first response") {
+	if !ok || !strings.Contains(string(textBlock.Content), "first response") {
 		t.Fatalf("canonical assistant content = %#v, want first response text", assistant.AssistantContent)
 	}
 	require.Contains(t, string(assistant.Message.ProviderReplay), replayMarker, "durable provider replay = %s",

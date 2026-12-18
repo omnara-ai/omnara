@@ -44,7 +44,7 @@ func TestPrepareForSendIgnoresProviderNeutralBundleSize(t *testing.T) {
 	})
 	require.NoError(t, err, "prepare small provider request from large neutral bundle")
 	require.Equal(t, string(body), string(prepared.Body), "prepared request / estimate = %s", prepared.Body)
-	require.Equal(t, modelcontext.EstimateSerializedTextTokens(body), prepared.InputTokenEstimate,
+	require.Equal(t, modelcontext.EstimatePreparedRequest(body, nil), prepared.InputTokenEstimate,
 		"prepared request / estimate = %s", prepared.Body)
 }
 
@@ -553,12 +553,4 @@ func (replayIdentityClient) Prepare(context.Context, PrepareInput) (PreparedRequ
 }
 func (replayIdentityClient) Respond(context.Context, Request) (Response, error) {
 	return Response{}, nil
-}
-
-func (c prepareForSendClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
-	return c.Prepare(ctx, input)
-}
-
-func (c replayIdentityClient) Project(ctx context.Context, input PrepareInput) (PreparedRequest, error) {
-	return c.Prepare(ctx, input)
 }

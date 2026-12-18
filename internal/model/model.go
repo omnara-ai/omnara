@@ -46,9 +46,6 @@ type Client interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
 	Capabilities() Capabilities
-	// Project renders the same body, local estimate and fingerprint as Prepare
-	// without checking credentials or contacting the provider.
-	Project(ctx context.Context, input PrepareInput) (PreparedRequest, error)
 	Prepare(ctx context.Context, input PrepareInput) (PreparedRequest, error)
 	Respond(ctx context.Context, input Request) (Response, error)
 }
@@ -170,28 +167,19 @@ type ResolvedClient struct {
 }
 
 type PrepareInput struct {
-	history *modelcontext.HistoryBuilder
 	Context modelcontext.Bundle
 	Policy  RequestPolicy
 }
 
-// History assembles the current projection. Only the parsed content is
-// shared between projections within PrepareForSend.
-func (in PrepareInput) History() ([]modelcontext.HistoryEntry, error) {
-	return in.history.Build(in.Context)
-}
-
 type PreparedRequest struct {
-	// Body is the exact JSON byte sequence passed to the provider transport.
-	// Prepare validates it for sending; Respond must not rebuild or mutate it.
-	Body               json.RawMessage
-	InputFingerprint   string
-	InputTokenEstimate int
-	InputBudget        InputBudgetAssessment
-	MaxOutputTokens    int
-	RenderedMedia      []modelcontext.RenderedMedia
-	// MediaPruned indicates that the adapter had to rewrite this history to fit the provider body limit.
-	MediaPruned            bool
+	// Body is the exact JSON byte sequence authorized by Prepare and passed to
+	// the provider transport. Respond must not rebuild or mutate it.
+	Body                   json.RawMessage
+	InputFingerprint       string
+	InputTokenEstimate     int
+	InputBudget            InputBudgetAssessment
+	MaxOutputTokens        int
+	RenderedMedia          []modelcontext.RenderedMedia
 	UsesProviderInputUsage bool
 }
 
@@ -251,20 +239,19 @@ func PrepareForSend(
 				"Increase the context window or reduce the configured thinking budget.",
 		}
 	}
-	render := PrepareInput{Context: input.Context, Policy: input.Policy, history: &modelcontext.HistoryBuilder{}}
-	prepared, err := prepareRequest(ctx, client, render, input.ErrorSource)
+	prepared, err := prepareRequest(ctx, client, input)
 	if err != nil {
 		return PreparedRequest{}, err
 	}
-	applyRequestInputMeasurement(ctx, &prepared, client, render)
+	applyRequestInputMeasurement(ctx, &prepared, client, input)
 	usable := window.UsableInputTokens()
 	if !input.ReserveFullOutputAllowance && input.Policy.MaxOutputTokens > 0 && prepared.InputTokenEstimate <= usable {
 		remaining := capabilities.ContextWindowTokens - window.SafetyMarginTokens - prepared.InputTokenEstimate
 		if remaining < input.Policy.MaxOutputTokens {
 			usable = prepared.InputTokenEstimate
-			render.Policy.MaxOutputTokens = remaining
+			input.Policy.MaxOutputTokens = remaining
 			measured := prepared
-			prepared, err = prepareRequest(ctx, client, render, input.ErrorSource)
+			prepared, err = prepareRequest(ctx, client, input)
 			if err != nil {
 				return PreparedRequest{}, err
 			}
@@ -273,25 +260,25 @@ func PrepareForSend(
 				prepared.InputTokenEstimate = measured.InputTokenEstimate
 				prepared.UsesProviderInputUsage = true
 			} else {
-				applyRequestInputMeasurement(ctx, &prepared, client, render)
+				applyRequestInputMeasurement(ctx, &prepared, client, input)
 			}
 		}
 	}
-	prepared.MaxOutputTokens = render.Policy.MaxOutputTokens
+	prepared.MaxOutputTokens = input.Policy.MaxOutputTokens
 	prepared.InputBudget = InputBudgetAssessment{
 		EstimatedInputTokens: prepared.InputTokenEstimate, UsableInputTokens: usable,
 	}
 	return prepared, nil
 }
 
-func prepareRequest(ctx context.Context, client Client, input PrepareInput, source string) (PreparedRequest, error) {
-	prepared, err := client.Prepare(ctx, input)
+func prepareRequest(ctx context.Context, client Client, input PrepareForSendInput) (PreparedRequest, error) {
+	prepared, err := client.Prepare(ctx, PrepareInput{Context: input.Context, Policy: input.Policy})
 	if err != nil {
 		return PreparedRequest{}, err
 	}
 	if len(prepared.Body) == 0 {
 		return PreparedRequest{}, ProviderError{
-			Kind: ErrorKindInvalidRequest, Source: source, Code: "empty_prepared_request",
+			Kind: ErrorKindInvalidRequest, Source: input.ErrorSource, Code: "empty_prepared_request",
 			Message: "The configured model produced an empty provider request.",
 		}
 	}
@@ -299,7 +286,7 @@ func prepareRequest(ctx context.Context, client Client, input PrepareInput, sour
 		prepared.InputFingerprint = RequestInputFingerprint(prepared.Body, "")
 	}
 	if prepared.InputTokenEstimate <= 0 {
-		prepared.InputTokenEstimate = modelcontext.EstimateSerializedTextTokens(prepared.Body)
+		prepared.InputTokenEstimate = modelcontext.EstimatePreparedRequest(prepared.Body, input.Context.RenderedMedia)
 	}
 	return prepared, nil
 }

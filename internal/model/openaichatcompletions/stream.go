@@ -1,6 +1,7 @@
 package openaichatcompletions
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -27,6 +28,35 @@ func (p protocol) StreamAccept() string {
 
 func (p protocol) IsStreamingResponse(contentType string) bool {
 	return route.MatchesMediaType(contentType, route.ServerSentEventsMediaType)
+}
+
+func (p protocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return nil, fmt.Errorf("decode openai chat completions request for streaming: %w", err)
+	}
+	decoded["stream"] = json.RawMessage(`true`)
+	if p.client.compat().usageViaStreamOptions {
+		decoded["stream_options"] = streamOptionsWithUsage(decoded["stream_options"])
+	}
+	return json.Marshal(decoded)
+}
+
+func streamOptionsWithUsage(raw json.RawMessage) json.RawMessage {
+	var options map[string]json.RawMessage
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		_ = json.Unmarshal(trimmed, &options)
+	}
+	if options == nil {
+		options = map[string]json.RawMessage{}
+	}
+	options["include_usage"] = json.RawMessage(`true`)
+	body, err := json.Marshal(options)
+	if err != nil {
+		return json.RawMessage(`{"include_usage":true}`)
+	}
+	return body
 }
 
 func (p protocol) ConsumeStream(

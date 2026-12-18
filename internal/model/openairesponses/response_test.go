@@ -145,7 +145,7 @@ func TestRespondStoresWholeOutputWhenReasoningCannotBeReplayed(t *testing.T) {
 	require.True(t, json.Valid(resp.ProviderReplay), "whole provider output was not retained: %s", resp.ProviderReplay)
 	require.Contains(t, string(resp.ProviderReplay), `"type":"reasoning"`, "whole provider output was not retained: %s",
 		resp.ProviderReplay)
-	_, ok := parseResponseReplay(providerReplayItemsForTest(t, resp.ProviderReplay))
+	_, ok := responseReplaySemantics(providerReplayItemsForTest(t, resp.ProviderReplay))
 	require.False(t, ok, "reasoning without encrypted content must not be reusable: %s", resp.ProviderReplay)
 }
 

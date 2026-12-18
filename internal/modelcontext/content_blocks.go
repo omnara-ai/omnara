@@ -2,145 +2,184 @@ package modelcontext
 
 import (
 	"encoding/json"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-type BlockType string
+type canonicalContentBlockType string
 
 const (
-	BlockText           BlockType = "text"
-	BlockMediaRef       BlockType = "media_ref"
-	BlockReasoning      BlockType = "reasoning"
-	BlockError          BlockType = "error"
-	BlockToolCall       BlockType = "tool_call"
-	BlockStructuredData BlockType = "structured_data"
+	canonicalContentBlockText           canonicalContentBlockType = "text"
+	canonicalContentBlockMediaRef       canonicalContentBlockType = "media_ref"
+	canonicalContentBlockReasoning      canonicalContentBlockType = "reasoning"
+	canonicalContentBlockError          canonicalContentBlockType = "error"
+	canonicalContentBlockToolCall       canonicalContentBlockType = "tool_call"
+	canonicalContentBlockStructuredData canonicalContentBlockType = "structured_data"
 )
 
-// ContentBlock is validated before adapter rendering. The only untyped value
-// is a tool's structured result, which can be arbitrary JSON.
-type ContentBlock struct {
-	Type       BlockType
-	Text       string
-	ArtifactID string
-	Media      *RenderedMedia // Only set for occurrences selected for this projection.
-	ToolCallID string
-	Value      json.RawMessage
-}
-
-// VisibleText is the text used outside provider replay. In particular, a
-// reasoning block with no acceptable replay never becomes visible input.
-func (b ContentBlock) VisibleText() string {
-	switch b.Type {
-	case BlockReasoning, BlockToolCall:
-		return ""
-	case BlockMediaRef:
-		return mediaRefText(b.ArtifactID, "")
-	case BlockStructuredData:
-		return StructuredDataText(b.Value)
-	case BlockText, BlockError:
-		if strings.TrimSpace(b.Text) != "" {
-			return b.Text
+func validateMessageContentBlocks(role modelprotocol.MessageRole, content json.RawMessage) error {
+	if role != modelprotocol.RoleUser && role != modelprotocol.RoleAssistant {
+		return fmt.Errorf("unsupported message role %q", role)
+	}
+	return validateContentBlockArray(content, func(index int, fields map[string]json.RawMessage) error {
+		kind, err := requiredContentBlockString(fields, "type")
+		if err != nil {
+			return err
 		}
-	}
-	return ""
-}
-
-type blockOwner uint8
-
-const (
-	userBlocks blockOwner = iota
-	assistantBlocks
-	resultBlocks
-)
-
-// The owner determines which blocks are legal. Each block has exactly one
-// value alongside its discriminator. Validate before exposing it to adapters.
-func messageBlocks(role modelprotocol.MessageRole, raw json.RawMessage) ([]ContentBlock, error) {
-	owner, err := messageOwner(role)
-	if err != nil {
-		return nil, err
-	}
-	return decodeBlocks(raw, owner)
-}
-
-func messageOwner(role modelprotocol.MessageRole) (blockOwner, error) {
-	switch role {
-	case modelprotocol.RoleUser:
-		return userBlocks, nil
-	case modelprotocol.RoleAssistant:
-		return assistantBlocks, nil
-	default:
-		return 0, fmt.Errorf("unsupported message role %q", role)
-	}
-}
-
-func toolResultBlocks(raw json.RawMessage) ([]ContentBlock, error) {
-	return decodeBlocks(raw, resultBlocks)
-}
-
-func decodeBlocks(raw json.RawMessage, owner blockOwner) ([]ContentBlock, error) {
-	var records []struct {
-		Type       BlockType       `json:"type"`
-		Text       *string         `json:"text"`
-		ArtifactID *string         `json:"artifact_id"`
-		ToolCallID *string         `json:"tool_call_id"`
-		Value      json.RawMessage `json:"value"`
-	}
-	if err := jsonv2.Unmarshal(raw, &records, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return nil, err
-	}
-	if records == nil {
-		return nil, errors.New("content must be a JSON array")
-	}
-	blocks := make([]ContentBlock, len(records))
-	for i, r := range records {
-		b := ContentBlock{Type: r.Type}
-		switch r.Type {
-		case BlockText, BlockReasoning, BlockError:
-			if r.Type != BlockText && owner != assistantBlocks {
-				return nil, fmt.Errorf("%s is only valid on model outputs", r.Type)
+		switch canonicalContentBlockType(kind) {
+		case canonicalContentBlockText:
+			return validateTextContentBlock(fields)
+		case canonicalContentBlockMediaRef:
+			return validateMediaRefContentBlock(fields)
+		case canonicalContentBlockReasoning:
+			if role != modelprotocol.RoleAssistant {
+				return errors.New("reasoning is only valid on model outputs")
 			}
-			if r.Text == nil {
-				return nil, fmt.Errorf("content block %d: text is required", i)
+			return validateReasoningContentBlock(fields)
+		case canonicalContentBlockError:
+			if role != modelprotocol.RoleAssistant {
+				return errors.New("error is only valid on model outputs")
 			}
-			b.Text = *r.Text
-			r.Text = nil
-		case BlockMediaRef:
-			if r.ArtifactID == nil || *r.ArtifactID == "" {
-				return nil, fmt.Errorf("content block %d: artifact_id is required", i)
+			return validateTextContentBlock(fields)
+		case canonicalContentBlockToolCall:
+			if role != modelprotocol.RoleAssistant {
+				return errors.New("tool_call is only valid on model outputs")
 			}
-			b.ArtifactID = *r.ArtifactID
-			r.ArtifactID = nil
-		case BlockToolCall:
-			if owner != assistantBlocks {
-				return nil, errors.New("tool_call is only valid on model outputs")
-			}
-			if r.ToolCallID == nil || *r.ToolCallID == "" {
-				return nil, fmt.Errorf("content block %d: tool_call_id is required", i)
-			}
-			b.ToolCallID = *r.ToolCallID
-			r.ToolCallID = nil
-		case BlockStructuredData:
-			if owner != resultBlocks {
-				return nil, fmt.Errorf("content block %d: unsupported type %q", i, r.Type)
-			}
-			if r.Value == nil {
-				return nil, fmt.Errorf("tool result block %d: value is required", i)
-			}
-			b.Value = r.Value
-			r.Value = nil
+			return validateToolCallContentBlock(fields)
 		default:
-			return nil, fmt.Errorf("content block %d: unsupported type %q", i, r.Type)
+			return fmt.Errorf("unsupported type %q", kind)
 		}
-		if r.Value != nil || r.Text != nil || r.ArtifactID != nil || r.ToolCallID != nil {
-			return nil, fmt.Errorf("content block %d has unsupported fields", i)
+	})
+}
+
+func validateToolResultContentBlocks(content json.RawMessage) error {
+	return validateContentBlockArray(content, func(index int, fields map[string]json.RawMessage) error {
+		kind, err := requiredContentBlockString(fields, "type")
+		if err != nil {
+			return err
 		}
-		blocks[i] = b
+		switch canonicalContentBlockType(kind) {
+		case canonicalContentBlockText:
+			return validateTextContentBlock(fields)
+		case canonicalContentBlockMediaRef:
+			return validateMediaRefContentBlock(fields)
+		case canonicalContentBlockStructuredData:
+			return validateStructuredDataContentBlock(fields)
+		default:
+			return fmt.Errorf("unsupported type %q", kind)
+		}
+	})
+}
+
+func validateContentBlockArray(
+	content json.RawMessage,
+	validate func(index int, fields map[string]json.RawMessage) error,
+) error {
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(content, &blocks); err != nil || blocks == nil {
+		if err == nil {
+			err = errors.New("must be a JSON array")
+		}
+		return err
 	}
-	return blocks, nil
+	for index, raw := range blocks {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return fmt.Errorf("content block %d must be a JSON object", index)
+		}
+		if err := validate(index, fields); err != nil {
+			return fmt.Errorf("content block %d: %w", index, err)
+		}
+	}
+	return nil
+}
+
+func validateTextContentBlock(fields map[string]json.RawMessage) error {
+	if err := requireOnlyContentBlockFields(fields, "type", "text"); err != nil {
+		return err
+	}
+	_, err := requiredContentBlockString(fields, "text")
+	return err
+}
+
+func validateReasoningContentBlock(fields map[string]json.RawMessage) error {
+	if err := requireOnlyContentBlockFields(fields, "type", "text"); err != nil {
+		return err
+	}
+	_, err := requiredContentBlockString(fields, "text")
+	return err
+}
+
+func validateMediaRefContentBlock(fields map[string]json.RawMessage) error {
+	if err := requireOnlyContentBlockFields(fields, "type", "artifact_id"); err != nil {
+		return err
+	}
+	artifactID, err := requiredContentBlockString(fields, "artifact_id")
+	if err != nil {
+		return err
+	}
+	if artifactID == "" {
+		return errors.New("artifact_id is required")
+	}
+	return nil
+}
+
+func validateStructuredDataContentBlock(fields map[string]json.RawMessage) error {
+	if err := requireOnlyContentBlockFields(fields, "type", "value"); err != nil {
+		return err
+	}
+	if _, ok := fields["value"]; !ok {
+		return errors.New("value is required")
+	}
+	return nil
+}
+
+func validateToolCallContentBlock(fields map[string]json.RawMessage) error {
+	if err := requireOnlyContentBlockFields(fields, "type", "tool_call_id"); err != nil {
+		return err
+	}
+	toolCallID, err := requiredContentBlockString(fields, "tool_call_id")
+	if err != nil {
+		return err
+	}
+	if toolCallID == "" {
+		return errors.New("tool_call_id is required")
+	}
+	return nil
+}
+
+func requiredContentBlockString(
+	fields map[string]json.RawMessage,
+	name string,
+) (string, error) {
+	raw, ok := fields[name]
+	if !ok {
+		return "", fmt.Errorf("%s is required", name)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("%s must be a string", name)
+	}
+	return value, nil
+}
+
+func requireOnlyContentBlockFields(
+	fields map[string]json.RawMessage,
+	allowed ...string,
+) error {
+	for name := range fields {
+		valid := false
+		for _, allowedName := range allowed {
+			if name == allowedName {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return fmt.Errorf("unsupported field %q", name)
+		}
+	}
+	return nil
 }

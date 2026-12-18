@@ -27,7 +27,7 @@ import (
 type Protocol interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
-	BuildPayload(model.PrepareInput) (any, error)
+	BuildRequest(context.Context, model.PrepareInput) (json.RawMessage, error)
 	ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.RenderedMedia
 	ParseResponse(context.Context, Response) (model.Response, error)
 }
@@ -35,6 +35,7 @@ type Protocol interface {
 type StreamProtocol interface {
 	StreamAccept() string
 	IsStreamingResponse(contentType string) bool
+	BuildStreamRequest(body json.RawMessage) (json.RawMessage, error)
 	ConsumeStream(
 		ctx context.Context,
 		body io.Reader,
@@ -398,29 +399,6 @@ func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.
 }
 
 func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
-	prepared, err := c.Project(ctx, input)
-	if err != nil {
-		return model.PreparedRequest{}, err
-	}
-	endpoint, err := c.Endpoint.URL()
-	if err != nil {
-		return model.PreparedRequest{}, SetupError{Err: err}
-	}
-	streamMediaType := ""
-	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
-		streamMediaType = streamProtocol.StreamAccept()
-	}
-	if err := c.validateWithCredentials(ctx, endpoint, prepared.Body, streamMediaType); err != nil {
-		return model.PreparedRequest{}, err
-	}
-	return prepared, nil
-}
-
-// Project renders the same request as Prepare without consulting credentials.
-func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
-	if err := ctx.Err(); err != nil {
-		return model.PreparedRequest{}, err
-	}
 	if c.Protocol == nil {
 		return model.PreparedRequest{}, SetupError{Err: errors.New("model route protocol is required")}
 	}
@@ -431,23 +409,35 @@ func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.Pr
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	input.Context.RenderedMedia = c.Protocol.ProjectRenderedMedia(input.Context)
-	payload, err := c.Protocol.BuildPayload(input)
+	body, err := c.Protocol.BuildRequest(ctx, input)
 	if err != nil {
 		return model.PreparedRequest{}, SetupError{Err: err}
 	}
-	body, estimate, err := modelcontext.MarshalRequest(payload)
-	if err != nil {
-		return model.PreparedRequest{}, SetupError{Err: fmt.Errorf("model protocol built an invalid JSON request: %w", err)}
+	if !json.Valid(body) {
+		return model.PreparedRequest{}, SetupError{Err: errors.New("model protocol built an invalid JSON request")}
 	}
+	streamMediaType := ""
 	if streamProtocol, ok := c.Protocol.(StreamProtocol); ok {
-		streamMediaType := streamProtocol.StreamAccept()
+		streamBody, streamErr := streamProtocol.BuildStreamRequest(body)
+		if streamErr != nil {
+			return model.PreparedRequest{}, SetupError{Err: streamErr}
+		}
+		if !json.Valid(streamBody) {
+			return model.PreparedRequest{}, SetupError{Err: errors.New("model protocol built an invalid JSON stream request")}
+		}
+		body = streamBody
+		streamMediaType = streamProtocol.StreamAccept()
 		if strings.TrimSpace(streamMediaType) == "" {
 			return model.PreparedRequest{}, SetupError{Err: errors.New("model stream media type is required")}
 		}
 	}
+	if err := c.validateWithCredentials(ctx, endpoint, body, streamMediaType); err != nil {
+		return model.PreparedRequest{}, err
+	}
+	renderedMedia := c.Protocol.ProjectRenderedMedia(input.Context)
+	inputTokenEstimate := modelcontext.EstimatePreparedRequest(body, renderedMedia)
 	return model.PreparedRequest{
-		Body: body, InputTokenEstimate: estimate, RenderedMedia: input.Context.RenderedMedia,
+		Body: body, InputTokenEstimate: inputTokenEstimate, RenderedMedia: renderedMedia,
 		InputFingerprint: model.RequestInputFingerprint(body, endpoint),
 	}, nil
 }

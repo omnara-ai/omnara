@@ -2,7 +2,9 @@ package openairesponses
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/omnara-ai/omnara/internal/model"
@@ -23,8 +25,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 	var rendered []modelcontext.RenderedMedia
 	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
 		item := occurrence.Media
-		kind, ok := modelcontext.AttachmentKindForMediaType(item.MediaType)
-		if !ok || kind == modelcontext.AttachmentKindAudio {
+		if item.Kind == modelcontext.AttachmentKindAudio {
 			continue
 		}
 		switch {
@@ -47,8 +48,21 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 	return rendered
 }
 
-func openaiMediaPart(media modelcontext.RenderedMedia) (map[string]any, bool) {
-	resolved := media.Media
+func renderableMedia(media map[string]modelcontext.ResolvedMedia) map[string]modelcontext.ResolvedMedia {
+	out := make(map[string]modelcontext.ResolvedMedia, len(media))
+	for id, resolved := range media {
+		if kind, ok := modelcontext.AttachmentKindForMediaType(resolved.MediaType); ok &&
+			kind != modelcontext.AttachmentKindAudio {
+			out[id] = resolved
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func openaiMediaPart(resolved modelcontext.ResolvedMedia) (map[string]any, bool) {
 	if rendersAsInputText(resolved) {
 		text := string(resolved.Data)
 		if resolved.Filename != "" {
@@ -60,7 +74,7 @@ func openaiMediaPart(media modelcontext.RenderedMedia) (map[string]any, bool) {
 	if dataMediaType == "text/tab-separated-values" {
 		dataMediaType = "text/tsv"
 	}
-	dataURL := media.InlineData("data:" + dataMediaType + ";base64," + base64.StdEncoding.EncodeToString(resolved.Data))
+	dataURL := "data:" + dataMediaType + ";base64," + base64.StdEncoding.EncodeToString(resolved.Data)
 	switch resolved.Kind {
 	case modelcontext.AttachmentKindImage:
 		return map[string]any{"type": responsesContentTypeInputImage, "image_url": dataURL}, true
@@ -80,24 +94,81 @@ func rendersAsInputText(resolved modelcontext.ResolvedMedia) bool {
 		(len(resolved.Data) == 0 || utf8.Valid(resolved.Data))
 }
 
+func renderOpenAIInputContent(
+	raw json.RawMessage,
+	media map[string]modelcontext.ResolvedMedia,
+) []any {
+	return renderOpenAIContent(raw, media, responsesContentTypeInputText)
+}
+
+func renderOpenAIAssistantContent(raw json.RawMessage) []any {
+	return renderOpenAIContent(raw, nil, responsesContentTypeOutputText)
+}
+
 func renderOpenAIContent(
-	parts []modelcontext.ContentBlock,
+	raw json.RawMessage,
+	media map[string]modelcontext.ResolvedMedia,
 	textType responsesContentType,
 ) []any {
+	var parts []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return nil
+	}
 	out := make([]any, 0, len(parts))
 	for _, part := range parts {
-		if part.Media != nil {
-			if block, ok := openaiMediaPart(*part.Media); ok {
-				if ref := modelcontext.ArtifactPublicID(part.ArtifactID); ref != "" {
-					out = append(out, map[string]any{"type": textType, "text": "artifact_id: " + ref})
+		partType := jsonFieldText(part["type"])
+		if partType == "media_ref" {
+			artifactID := jsonFieldText(part["artifact_id"])
+			if resolved, ok := media[artifactID]; ok {
+				if block, ok := openaiMediaPart(resolved); ok {
+					if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
+						out = append(out, map[string]any{"type": textType, "text": "artifact_id: " + ref})
+					}
+					out = append(out, block)
 				}
-				out = append(out, block)
 				continue
 			}
+			if text := modelcontext.MediaRefText(part); text != "" {
+				out = append(out, map[string]any{"type": textType, "text": text})
+			}
+			continue
 		}
-		if text := part.VisibleText(); text != "" {
+		if partType == "reasoning" {
+			continue
+		}
+		if text := jsonFieldText(part["text"]); strings.TrimSpace(text) != "" {
 			out = append(out, map[string]any{"type": textType, "text": text})
+			continue
+		}
+		if partType == "structured_data" {
+			if value := part["value"]; len(value) != 0 {
+				out = append(out, map[string]any{"type": textType, "text": modelcontext.StructuredDataText(value)})
+			}
+			continue
+		}
+		switch partType {
+		case "status", "error", "summary", "agent_ref", "tool_call_ref", "tool_result_ref", "interaction_ref":
+			body, err := json.Marshal(map[string]any{"type": partType, "payload": part})
+			if err != nil {
+				continue
+			}
+			out = append(out, map[string]any{"type": textType, "text": modelcontext.StructuredDataText(body)})
 		}
 	}
 	return out
+}
+
+func toolResultOutput(
+	result modelcontext.ToolResultRef,
+	media map[string]modelcontext.ResolvedMedia,
+) any {
+	return renderOpenAIInputContent(result.ContentParts, media)
+}
+
+func jsonFieldText(raw json.RawMessage) string {
+	var value string
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return value
 }

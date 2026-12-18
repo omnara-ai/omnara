@@ -202,41 +202,15 @@ func ToolSearchResultFromToolResult(result ToolResultRef) (ToolSearchResult, boo
 	if !result.IsNativeToolSearch() || result.Outcome != executionstore.ToolResultOutcomeSucceeded {
 		return ToolSearchResult{}, false
 	}
-	blocks, err := toolResultBlocks(result.ContentParts)
-	if err != nil {
+	var parts []struct {
+		Type  string          `json:"type"`
+		Value json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(result.ContentParts, &parts) != nil {
 		return ToolSearchResult{}, false
 	}
-	entry := HistoryToolResult{ToolResultRef: result, Blocks: blocks}
-	return entry.toolSearchResult()
-}
-
-// The catalog size belongs to the original search. Only refresh the tools
-// that matched so unrelated catalog changes leave the measured input intact.
-func (result *HistoryToolResult) resolveToolSearch(specs []ToolSpec) {
-	search, ok := result.toolSearchResult()
-	if !ok {
-		return
-	}
-	loaded := DeferredToolSearchDefinitions(specs, search)
-	if len(loaded) > 0 {
-		result.Blocks = nil
-	} else if len(search.Tools) > 0 || len(search.ToolNames) > 0 {
-		result.Blocks = []ContentBlock{{Type: BlockText, Text: "No previous matches are available through tool search."}}
-	}
-	search.Tools = loaded
-	search.ToolNames = make([]string, len(loaded))
-	for i, tool := range loaded {
-		search.ToolNames[i] = tool.Name
-	}
-	result.ToolSearch = &search
-}
-
-func (result *HistoryToolResult) toolSearchResult() (ToolSearchResult, bool) {
-	if !result.IsNativeToolSearch() || result.Outcome != executionstore.ToolResultOutcomeSucceeded {
-		return ToolSearchResult{}, false
-	}
-	for _, part := range result.Blocks {
-		if part.Type != BlockStructuredData {
+	for _, part := range parts {
+		if part.Type != "structured_data" {
 			continue
 		}
 		var fields map[string]json.RawMessage

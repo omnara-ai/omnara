@@ -869,7 +869,7 @@ func (m *sequenceKernelModel) Prepare(_ context.Context, input model.PrepareInpu
 		m.afterPrepare()
 	}
 	if estimate <= 0 {
-		estimate = modelcontext.EstimateSerializedTextTokens(body)
+		estimate = modelcontext.EstimatePreparedRequest(body, nil)
 	}
 	return model.PreparedRequest{Body: body, InputTokenEstimate: estimate}, nil
 }
@@ -1211,8 +1211,4 @@ func (kernelTestMachinePoolProviders) ConfigurableMachineResources(
 	string,
 ) (executionstore.ConfigurableMachineResources, error) {
 	return executionstore.ConfigurableMachineResources{CPU: true, MemoryMB: true}, nil
-}
-
-func (m *sequenceKernelModel) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
-	return m.Prepare(ctx, input)
 }
