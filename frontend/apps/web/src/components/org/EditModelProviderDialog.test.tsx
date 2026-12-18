@@ -2,13 +2,14 @@
 
 import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient, type ModelProviderConfig } from '@omnara/sdk'
+import { getModelCatalogQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 
-import { fakeApi, jsonResponse } from '@/test/fake-api'
-import { modelProviderConfig } from '@/test/fixtures'
-import { interact } from '@/test/model-picker'
+import { type FakeApi, fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
+import { configuredModel, modelProviderConfig } from '@/test/fixtures'
+import { clickButton, interact } from '@/test/model-picker'
 import { setupTestRoot } from '@/test/react-act'
 import { button, enter, waitForUI } from '@/test/secret-editor'
 
@@ -26,11 +27,12 @@ const providerPath = `/api/v1/orgs/${provider.org_id}/model-provider-configs/${p
 
 const dom = setupTestRoot()
 
-it('replaces provider headers with the edited rows', async () => {
-  const api = fakeApi([
-    { method: 'PUT', path: providerPath, respond: () => jsonResponse(provider) },
-  ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+async function renderEditor(api: FakeApi, config: ModelProviderConfig) {
+  const client = createOmnaraClient({
+    baseUrl: 'https://omnara.test/api/v1',
+    fetch: api.fetch,
+    maxRetries: 0,
+  })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const onOpenChange = vi.fn()
   await act(async () => {
@@ -40,14 +42,22 @@ it('replaces provider headers with the edited rows', async () => {
           <EditModelProviderDialog
             open
             onOpenChange={onOpenChange}
-            orgId={provider.org_id}
-            provider={provider}
+            orgId={config.org_id}
+            provider={config}
           />
         </QueryClientProvider>
       </OmnaraClientProvider>,
     )
     await Promise.resolve()
   })
+  return { client, queryClient, onOpenChange }
+}
+
+it('replaces provider headers with the edited rows', async () => {
+  const api = fakeApi([
+    { method: 'PUT', path: providerPath, respond: () => jsonResponse(provider) },
+  ])
+  const { onOpenChange } = await renderEditor(api, provider)
 
   await act(async () => {
     button('Remove header').click()
@@ -80,6 +90,7 @@ it('replaces provider headers with the edited rows', async () => {
 async function saveWithFallbacks(
   edit: () => Promise<void>,
   config: ModelProviderConfig = provider,
+  getModels: FakeRoute['respond'] = () => jsonResponse({ data: [], next_cursor: null }),
 ) {
   const withFallbacks = {
     ...config,
@@ -87,30 +98,11 @@ async function saveWithFallbacks(
   } satisfies ModelProviderConfig
   const api = fakeApi([
     { method: 'PUT', path: providerPath, respond: () => jsonResponse(withFallbacks) },
+    { method: 'GET', path: `${providerPath}/models`, respond: getModels },
   ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const onOpenChange = vi.fn()
-  await act(async () => {
-    dom.root.render(
-      <OmnaraClientProvider client={client}>
-        <QueryClientProvider client={queryClient}>
-          <EditModelProviderDialog
-            open
-            onOpenChange={onOpenChange}
-            orgId={provider.org_id}
-            provider={withFallbacks}
-          />
-        </QueryClientProvider>
-      </OmnaraClientProvider>,
-    )
-    await Promise.resolve()
-  })
+  const { onOpenChange } = await renderEditor(api, withFallbacks)
   await edit()
-  await act(async () => {
-    button('Save changes').click()
-    await Promise.resolve()
-  })
+  await clickButton('Save changes')
   await waitForUI(() => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
@@ -127,6 +119,32 @@ it('sends edited API-key endpoints without signing options', async () => {
 const runtimeURL = 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1'
 const mantleURL = 'https://bedrock-mantle.us-west-2.api.aws/v1'
 const gatewayURL = 'https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1'
+
+it('clears cached model limits when switching to a Bedrock Gateway', async () => {
+  const config = modelProviderConfig({ api_variant: 'default' })
+  const api = fakeApi([
+    {
+      method: 'PUT',
+      path: providerPath,
+      respond: () => jsonResponse({ ...config, base_url: gatewayURL }),
+    },
+  ])
+  const { client, queryClient, onOpenChange } = await renderEditor(api, config)
+  const key = getModelCatalogQueryKey({
+    path: { orgID: config.org_id, modelProviderConfigID: config.id },
+    client,
+  })
+  queryClient.setQueryData(key, {
+    status: 'ok',
+    models: [{ slug: 'glm-5.4', context_window_tokens: 1048576, max_output_tokens: 943718 }],
+  })
+  await enter('Base URL', gatewayURL)
+  await clickButton('Save changes')
+  await waitForUI(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+  expect(queryClient.getQueryData(key)).toBeUndefined()
+})
 
 it.each([
   [mantleURL, runtimeURL, true],
@@ -145,6 +163,66 @@ it.each([
     { ...provider, base_url: from, api_variant: 'bedrock' },
   )
   expect(bodies).toMatchObject([{ base_url: to, endpoint_path: provider.endpoint_path }])
+})
+
+const bedrockChat = modelProviderConfig({
+  api_variant: 'bedrock',
+  api_format: 'openai-chat-completions',
+  endpoint_path: '/chat/completions',
+  base_url: runtimeURL,
+})
+
+it.each([
+  [runtimeURL, mantleURL, 'openai.gpt-oss-20b-1:0', 'openai.gpt-oss-20b'],
+  [mantleURL, runtimeURL, 'openai.gpt-oss-120b', 'openai.gpt-oss-120b-1:0'],
+] as const)(
+  'suggests the exact GPT OSS ID when moving from %s to %s',
+  async (from, to, slug, target) => {
+    const model = configuredModel()
+    const getModels = vi.fn<FakeRoute['respond']>(({ url }) =>
+      url.searchParams.has('cursor')
+        ? jsonResponse({ data: [{ ...model, provider_model_slug: slug }], next_cursor: null })
+        : jsonResponse({
+            data: [
+              {
+                ...model,
+                id: `mdl_${'b'.repeat(26)}`,
+                provider_model_slug: 'openai.gpt-oss-safeguard-20b',
+              },
+            ],
+            next_cursor: 'next',
+          }),
+    )
+    const bodies = await saveWithFallbacks(
+      async () => {
+        expect(getModels).not.toHaveBeenCalled()
+        await enter('Base URL', to)
+        await waitForUI(() => {
+          expect(document.body.textContent).toContain(
+            `Edit ${model.name} separately to change ${slug} to ${target}.`,
+          )
+        })
+        expect(document.body.textContent).not.toContain('safeguard')
+      },
+      { ...bedrockChat, base_url: from },
+      getModels,
+    )
+    expect(bodies).toMatchObject([{ base_url: to }])
+  },
+)
+
+it.each([
+  ['pending', neverResponds],
+  ['failed', () => jsonResponse({ code: 'internal', error: 'Unavailable' }, 503)],
+] as const)('keeps the reminder and allows saving with a %s model lookup', async (_, getModels) => {
+  await saveWithFallbacks(
+    async () => {
+      await enter('Base URL', mantleURL)
+      expect(document.body.textContent).toContain('Model IDs can differ')
+    },
+    bedrockChat,
+    getModels,
+  )
 })
 
 it('updates the signing service when moving a Bedrock URL to Runtime', async () => {

@@ -246,6 +246,10 @@ func NewDiscoverer(catalog *LimitsCatalog, allowLoopback bool, endpointAllowlist
 	client := outboundhttp.CloneWithoutRedirects(&http.Client{
 		Transport: NewHTTPTransport(allowLoopback, endpointAllowlist), Timeout: discoveryRequestTimeout,
 	})
+	return newDiscoverer(catalog, client)
+}
+
+func newDiscoverer(catalog *LimitsCatalog, client *http.Client) DiscoverFunc {
 	return func(
 		ctx context.Context,
 		providerConfig modelstore.ModelProviderConfigRecord,
@@ -256,7 +260,7 @@ func NewDiscoverer(catalog *LimitsCatalog, allowLoopback bool, endpointAllowlist
 		if err != nil {
 			return nil, err
 		}
-		if catalog == nil {
+		if catalog == nil || providerConfig.BedrockEndpoint().GatewayPrefix != "" {
 			return models, nil
 		}
 		return catalog.FillMissingLimits(ctx, models), nil
