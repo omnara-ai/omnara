@@ -201,9 +201,12 @@ func (h *Handle) queueResolveInput(
 	return resolved
 }
 
-// queueOpenTurn queues inserting a turn opened by event. The returned turn
-// sequence is set once the pipeline is sent.
-func (h *Handle) queueOpenTurn(ctx context.Context, p *pipeline, turn, event uuid.UUID) *int64 {
+// queueOpenTurn queues inserting a turn opened by event. The returned row is
+// populated with the turn sequence and current interaction selection once the
+// pipeline is sent.
+func (h *Handle) queueOpenTurn(
+	ctx context.Context, p *pipeline, turn, event uuid.UUID,
+) *executiondb.OpenExecutionTurnRow {
 	return queueRow(p, executiondb.New().OpenExecutionTurn(ctx, p, []executiondb.OpenExecutionTurnParams{{
 		AgentID: h.route.AgentID, ID: turn, EventID: event}}))
 }

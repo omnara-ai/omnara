@@ -32,7 +32,7 @@ func TestExecutionTransitionStatementBounds(t *testing.T) {
 		var prepared agentexecution.PreparedModel
 		var output agentexecution.AcceptedOutput
 		measured("receive", 6+cycle, 6, func(h *agentexecution.Handle) { receiveCommand(t, h, "queued", "input") })
-		measured("prepare_initial", 15+cycle, 10, func(h *agentexecution.Handle) {
+		measured("prepare_initial", 14+cycle, 10, func(h *agentexecution.Handle) {
 			_, err := h.AdmitInputs(t.Context())
 			require.NoError(t, err)
 			prepared = prepareCommand(t, h, lease)

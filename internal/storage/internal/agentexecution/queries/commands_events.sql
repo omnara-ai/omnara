@@ -14,10 +14,15 @@ SELECT sqlc.arg(id),sqlc.arg(agent_id),sqlc.narg(turn_id),sequence,sqlc.arg(kind
 RETURNING id,sequence,created_at;
 
 -- name: OpenExecutionTurn :batchone
-INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
-SELECT sqlc.arg(id),sqlc.arg(agent_id),coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
- WHERE agent_id=sqlc.arg(agent_id)),1),sqlc.arg(event_id),sqlc.arg(event_id)
-RETURNING turn_sequence;
+WITH opened AS (
+ INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
+ SELECT sqlc.arg(id),sqlc.arg(agent_id),coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
+  WHERE agent_id=sqlc.arg(agent_id)),1),sqlc.arg(event_id),sqlc.arg(event_id)
+ RETURNING turn_sequence
+)
+SELECT o.turn_sequence,a.current_config_id,a.interaction_target_id,
+ coalesce(a.interaction_handler_key,'')::text AS handler_key,a.interaction_auto_select
+FROM opened o JOIN agents a ON a.id=sqlc.arg(agent_id);
 
 -- name: AdvanceExecutionTurn :batchone
 UPDATE agent_turns SET latest_event_id=sqlc.arg(event_id),

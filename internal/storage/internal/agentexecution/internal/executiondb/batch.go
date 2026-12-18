@@ -1349,10 +1349,15 @@ func (b *LoadExecutionPendingConfigBatchResults) Close() error {
 }
 
 const openExecutionTurn = `-- name: OpenExecutionTurn :batchone
-INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
-SELECT $1,$2,coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
- WHERE agent_id=$2),1),$3,$3
-RETURNING turn_sequence
+WITH opened AS (
+ INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
+ SELECT $2,$1,coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
+  WHERE agent_id=$1),1),$3,$3
+ RETURNING turn_sequence
+)
+SELECT o.turn_sequence,a.current_config_id,a.interaction_target_id,
+ coalesce(a.interaction_handler_key,'')::text AS handler_key,a.interaction_auto_select
+FROM opened o JOIN agents a ON a.id=$1
 `
 
 type OpenExecutionTurnBatchResults struct {
@@ -1362,17 +1367,25 @@ type OpenExecutionTurnBatchResults struct {
 }
 
 type OpenExecutionTurnParams struct {
-	ID      uuid.UUID
 	AgentID uuid.UUID
+	ID      uuid.UUID
 	EventID uuid.UUID
+}
+
+type OpenExecutionTurnRow struct {
+	TurnSequence          int64
+	CurrentConfigID       uuid.UUID
+	InteractionTargetID   *uuid.UUID
+	HandlerKey            string
+	InteractionAutoSelect bool
 }
 
 func (q *Queries) OpenExecutionTurn(ctx context.Context, db DBTX, arg []OpenExecutionTurnParams) *OpenExecutionTurnBatchResults {
 	batch := &pgx.Batch{}
 	for _, a := range arg {
 		vals := []interface{}{
-			a.ID,
 			a.AgentID,
+			a.ID,
 			a.EventID,
 		}
 		batch.Queue(openExecutionTurn, vals...)
@@ -1381,20 +1394,26 @@ func (q *Queries) OpenExecutionTurn(ctx context.Context, db DBTX, arg []OpenExec
 	return &OpenExecutionTurnBatchResults{br, len(arg), false}
 }
 
-func (b *OpenExecutionTurnBatchResults) QueryRow(f func(int, int64, error)) {
+func (b *OpenExecutionTurnBatchResults) QueryRow(f func(int, OpenExecutionTurnRow, error)) {
 	defer b.br.Close()
 	for t := 0; t < b.tot; t++ {
-		var turn_sequence int64
+		var i OpenExecutionTurnRow
 		if b.closed {
 			if f != nil {
-				f(t, turn_sequence, ErrBatchAlreadyClosed)
+				f(t, i, ErrBatchAlreadyClosed)
 			}
 			continue
 		}
 		row := b.br.QueryRow()
-		err := row.Scan(&turn_sequence)
+		err := row.Scan(
+			&i.TurnSequence,
+			&i.CurrentConfigID,
+			&i.InteractionTargetID,
+			&i.HandlerKey,
+			&i.InteractionAutoSelect,
+		)
 		if f != nil {
-			f(t, turn_sequence, err)
+			f(t, i, err)
 		}
 	}
 }
@@ -1514,71 +1533,6 @@ func (b *PublishExecutionBatchResults) QueryRow(f func(int, uuid.UUID, error)) {
 }
 
 func (b *PublishExecutionBatchResults) Close() error {
-	b.closed = true
-	return b.br.Close()
-}
-
-const readExecutionInteractionSelection = `-- name: ReadExecutionInteractionSelection :batchone
-SELECT current_config_id,interaction_target_id,
- coalesce(interaction_handler_key,'')::text AS handler_key,interaction_auto_select
-FROM agents WHERE project_id=$1 AND id=$2
-`
-
-type ReadExecutionInteractionSelectionBatchResults struct {
-	br     pgx.BatchResults
-	tot    int
-	closed bool
-}
-
-type ReadExecutionInteractionSelectionParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-}
-
-type ReadExecutionInteractionSelectionRow struct {
-	CurrentConfigID       uuid.UUID
-	InteractionTargetID   *uuid.UUID
-	HandlerKey            string
-	InteractionAutoSelect bool
-}
-
-func (q *Queries) ReadExecutionInteractionSelection(ctx context.Context, db DBTX, arg []ReadExecutionInteractionSelectionParams) *ReadExecutionInteractionSelectionBatchResults {
-	batch := &pgx.Batch{}
-	for _, a := range arg {
-		vals := []interface{}{
-			a.ProjectID,
-			a.AgentID,
-		}
-		batch.Queue(readExecutionInteractionSelection, vals...)
-	}
-	br := db.SendBatch(ctx, batch)
-	return &ReadExecutionInteractionSelectionBatchResults{br, len(arg), false}
-}
-
-func (b *ReadExecutionInteractionSelectionBatchResults) QueryRow(f func(int, ReadExecutionInteractionSelectionRow, error)) {
-	defer b.br.Close()
-	for t := 0; t < b.tot; t++ {
-		var i ReadExecutionInteractionSelectionRow
-		if b.closed {
-			if f != nil {
-				f(t, i, ErrBatchAlreadyClosed)
-			}
-			continue
-		}
-		row := b.br.QueryRow()
-		err := row.Scan(
-			&i.CurrentConfigID,
-			&i.InteractionTargetID,
-			&i.HandlerKey,
-			&i.InteractionAutoSelect,
-		)
-		if f != nil {
-			f(t, i, err)
-		}
-	}
-}
-
-func (b *ReadExecutionInteractionSelectionBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

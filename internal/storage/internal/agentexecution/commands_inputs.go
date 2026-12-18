@@ -235,11 +235,7 @@ func (h *Handle) admitInputs(
 		events[i] = h.queueEvent(ctx, writes, result.TurnID, "agent_input", row.ID, uuid.Nil, uuid.Nil, true)
 		resolved[i] = h.queueResolveInput(ctx, writes, row.ID, events[i].ID, Opening{})
 	}
-	sequence := h.queueOpenTurn(ctx, writes, result.TurnID, events[len(events)-1].ID)
-	selectionRow := queueRow(writes, q.ReadExecutionInteractionSelection(ctx, writes,
-		[]executiondb.ReadExecutionInteractionSelectionParams{{
-			ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
-		}}))
+	opened := h.queueOpenTurn(ctx, writes, result.TurnID, events[len(events)-1].ID)
 	var opening []executiondb.CaptureExecutionOpeningRow
 	if m.loaded != nil {
 		// Queue opening capture in the same round trip; passing nil watermark
@@ -258,12 +254,12 @@ func (h *Handle) admitInputs(
 	if err := writes.send(ctx); err != nil {
 		return InputAdmission{}, err
 	}
-	result.TurnSequence = *sequence
+	result.TurnSequence = opened.TurnSequence
 	result.Selection = &InteractionSelection{
-		ConfigID:            selectionRow.CurrentConfigID,
-		IntegrationTargetID: selectionRow.InteractionTargetID,
-		HandlerKey:          selectionRow.HandlerKey,
-		AutoSelect:          selectionRow.InteractionAutoSelect,
+		ConfigID:            opened.CurrentConfigID,
+		IntegrationTargetID: opened.InteractionTargetID,
+		HandlerKey:          opened.HandlerKey,
+		AutoSelect:          opened.InteractionAutoSelect,
 	}
 	for i, row := range rows {
 		result.Inputs = append(result.Inputs, AdmittedContent{

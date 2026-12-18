@@ -149,7 +149,7 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 		require.Len(t, work.Model.AdmittedInputTurn.Inputs, 1)
 		t.Logf("queued input claim after unanswered turn: locked statements=%d round trips=%d",
 			cost.lockedStatements, cost.lockedRoundTrips)
-		require.Equal(t, 12, cost.lockedStatements)
+		require.Equal(t, 11, cost.lockedStatements)
 		require.Equal(t, 6, cost.lockedRoundTrips)
 
 		// Once a model output answers the turn, the next input opens its turn
@@ -162,7 +162,7 @@ func TestClaimNextAgentWorkRoundTrips(t *testing.T) {
 		require.Equal(t, []uuid.UUID{work.Model.AdmittedInputTurn.Inputs[0].ID}, work.Model.InputIDs)
 		t.Logf("queued input claim after answered turn: locked statements=%d round trips=%d",
 			cost.lockedStatements, cost.lockedRoundTrips)
-		require.Equal(t, 13, cost.lockedStatements)
+		require.Equal(t, 12, cost.lockedStatements)
 		require.Equal(t, 6, cost.lockedRoundTrips)
 		require.Zero(t, cost.afterStatements)
 

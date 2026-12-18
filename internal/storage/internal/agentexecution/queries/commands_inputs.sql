@@ -132,8 +132,3 @@ RETURNING i.delivery_mode,statement_timestamp()::timestamptz AS released_at;
 -- name: CancelScheduledExecutionInput :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
 WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND state='scheduled' AND input_kind='content';
-
--- name: ReadExecutionInteractionSelection :batchone
-SELECT current_config_id,interaction_target_id,
- coalesce(interaction_handler_key,'')::text AS handler_key,interaction_auto_select
-FROM agents WHERE project_id=sqlc.arg(project_id) AND id=sqlc.arg(agent_id);
