@@ -26,7 +26,7 @@ func HTTPRequest(
 		r.Body = body
 	}
 	event.beforeDoneFunc(func(f Finalizer) {
-		status := rec.StatusCode()
+		status := rec.TelemetryStatusCode()
 		canceledOnly := false
 		if errors.Is(ctx.Err(), context.Canceled) {
 			rec.canceled = true
@@ -52,9 +52,7 @@ func HTTPRequest(
 				"http.response_aborted":    true,
 				"http.written_status_code": rec.StatusCode(),
 			})
-			status = http.StatusInternalServerError
 		}
-		rec.telemetryStatus = status
 		if rec.writeFailure != "" {
 			f.Attach(Fields{"http.response_write_failure": rec.writeFailure})
 		}
@@ -97,12 +95,11 @@ func (b *requestBody) Read(p []byte) (int, error) {
 
 type ResponseRecorder struct {
 	http.ResponseWriter
-	status          int
-	telemetryStatus int
-	bytes           int64
-	aborted         bool
-	canceled        bool
-	writeFailure    string
+	status       int
+	bytes        int64
+	aborted      bool
+	canceled     bool
+	writeFailure string
 }
 
 func NewResponseRecorder(w http.ResponseWriter) *ResponseRecorder {
@@ -172,10 +169,10 @@ func (r *ResponseRecorder) StatusCode() int {
 }
 
 func (r *ResponseRecorder) TelemetryStatusCode() int {
-	if r.telemetryStatus == 0 {
-		return r.StatusCode()
+	if r.aborted {
+		return http.StatusInternalServerError
 	}
-	return r.telemetryStatus
+	return r.StatusCode()
 }
 
 func (r *ResponseRecorder) Canceled() bool { return r.canceled }

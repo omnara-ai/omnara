@@ -1,0 +1,60 @@
+{
+  "name": "omnara-personal-agent-example",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "tsx --env-file=.env server.ts",
+    "test": "tsx --test app.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.9",
+    "@omnara/sdk": "^0.1.58",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  },
+  "cloudflare": {
+    "bindings": {
+      "OMNARA_API_KEY": {
+        "description": "An Omnara personal access token (omnara_pat_v1_...) or API key that can read the agent's tool calls and interactions, submit tool results, and send it input."
+      },
+      "OMNARA_ORG_ID": {
+        "description": "The organization ID (org_...) that owns the project."
+      },
+      "OMNARA_PROJECT_ID": {
+        "description": "The project ID (proj_...) that contains the personal agent."
+      },
+      "OMNARA_AGENT_ID": {
+        "description": "The agent ID (agt_...) of the personal agent launched from agent.yaml. Only this agent is handled."
+      },
+      "OMNARA_WEBHOOK_SIGNING_SECRET": {
+        "description": "The base64 value stored in your Omnara webhook signing secret. Generate one with `openssl rand -base64 32`."
+      },
+      "TWILIO_ACCOUNT_SID": {
+        "description": "Your Twilio Account SID (AC...)."
+      },
+      "TWILIO_AUTH_TOKEN": {
+        "description": "Your Twilio auth token. It authenticates API calls and verifies X-Twilio-Signature on inbound webhooks."
+      },
+      "TWILIO_RCS_SENDER_ID": {
+        "description": "Your RCS sender ID (rcs:my_agent). Used for RCS-only sends and typing indicators."
+      },
+      "USER_PHONE_NUMBER": {
+        "description": "Your phone number in E.164 format (+14155550123). The agent messages only this number and ignores inbound messages from any other."
+      }
+    }
+  }
+}

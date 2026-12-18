@@ -806,6 +806,9 @@ func (s *Server) streamAgentEvents(
 	if err := replay.write(w, []byte(": ok\n\n")); err != nil {
 		return
 	}
+	timer := apiRequestTimer(r.Context())
+	timer.Open()
+	defer timer.Finish(http.StatusOK)
 	for ; streamCtx.Err() == nil; batch = nil {
 		if batch == nil {
 			batch, err = nextBatch()

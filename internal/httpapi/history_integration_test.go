@@ -90,6 +90,7 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	store := newIntegrationStore(pool)
 	set := metrics.New()
 	server := mustNewServer(t, store, WithHistoryMetrics(set),
+		WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)),
 		WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
 	server.smallHistory.perOrg, server.smallHistory.total, server.smallHistory.wait = 2, 3, time.Minute
 	api := server.Handler()
@@ -132,6 +133,8 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Contains(t, mixed.Body.String(), "next_after_sequence")
 	require.Empty(t, mixed.Result().Header.Get("Content-Length"))
 	require.Zero(t, server.smallHistory.outstanding)
+	requireAPIRequestMetric(t, set, `stream_unopened_total{kind="mcp_subscription"} 1`)
+	requireAPIRequestMetric(t, set, `stream_setup_duration_seconds_count{kind="mcp_subscription"} 0`)
 
 	batch := "[" + historyCall(1) + "," + historyCall(2) + "," + historyCall(3) + "]"
 	writer, resume := blockHistoryFlush(t, api, mcpRequest(batch))

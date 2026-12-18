@@ -2,9 +2,13 @@ package daemonprotocol
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/coder/websocket"
 )
+
+var ErrInvalidMessage = errors.New("invalid daemon message")
 
 type BackendSocket struct {
 	conn          *websocket.Conn
@@ -22,8 +26,7 @@ func (s *BackendSocket) Read(ctx context.Context) (Message, error) {
 	}
 	message, err := decodeFromDaemon(s.daemonVersion, data)
 	if err != nil {
-		_ = s.conn.Close(websocket.StatusInvalidFramePayloadData, "failed to unmarshal JSON")
-		return Message{}, err
+		return Message{}, fmt.Errorf("%w: %w", ErrInvalidMessage, err)
 	}
 	return message, nil
 }
