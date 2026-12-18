@@ -206,7 +206,8 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 		tunnelURL = os.Getenv("CI_TUNNEL_URL")
 		tunnelToken = os.Getenv("CF_TUNNEL_TOKEN")
 		t.Setenv("CF_TUNNEL_TOKEN", "")
-		require.Regexp(t, `^https://[a-z0-9-]+(\.[a-z0-9-]+)+$`, tunnelURL, "set CI_TUNNEL_URL to an HTTPS origin")
+		validOrigin := regexp.MustCompile(`^https://[a-z0-9-]+(\.[a-z0-9-]+)+$`).MatchString(tunnelURL)
+		require.True(t, validOrigin, "set CI_TUNNEL_URL to an HTTPS origin")
 		require.True(t, strings.TrimSpace(tunnelToken) != "", "CF_TUNNEL_TOKEN is required on main")
 	}
 	prepareErrs := make(map[string]error)
@@ -679,19 +680,39 @@ verify "${OMNARA_HOME:-$HOME/.omnarad}/bin/omnarad"
 func startLiveMachineTunnel(t *testing.T, ctx context.Context, cloudflared, localURL, token string) serviceProcess {
 	t.Helper()
 	var cmd *exec.Cmd
-	logs := &safeLogBuffer{}
 	if token == "" {
 		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "--url", localURL)
-		cmd.Stderr = logs
 	} else {
 		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "run")
 		cmd.Env = []string{"TUNNEL_TOKEN=" + token}
 	}
+	stderr := &safeLogBuffer{}
+	cmd.Stderr = stderr
 	prepareServiceProcess(t, cmd)
 	require.NoError(t, cmd.Start(), "start cloudflared")
-	tunnel := newServiceProcess(cmd, logs)
-	registerSubprocessCleanup(t, "cloudflared", tunnel)
+	tunnel := newServiceProcess(cmd, stderr)
+	// The shared subprocess cleanup prints raw stderr, which can contain credentials.
+	t.Cleanup(func() {
+		tunnel.stop()
+		if t.Failed() {
+			t.Logf("cloudflared: %s", liveMachineTunnelDiagnostic(stderr.String()))
+		}
+	})
 	return tunnel
+}
+
+func liveMachineTunnelDiagnostic(stderr string) string {
+	stderr = strings.ToLower(stderr)
+	for _, reason := range []string{
+		"provided tunnel token is not valid", "invalid tunnel secret", "unauthorized",
+		"no such host", "certificate signed by unknown authority", "connection refused",
+		"i/o timeout", "failed to request quick tunnel", "unable to reach the origin service",
+	} {
+		if strings.Contains(stderr, reason) {
+			return reason
+		}
+	}
+	return "no recognized error (raw stderr withheld)"
 }
 
 func requireTunnelRunning(t *testing.T, tunnel serviceProcess) {
