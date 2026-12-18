@@ -13,20 +13,16 @@ import {
   apiFormatOptions,
   awsRegionPattern,
   baseUrlPattern,
-  bedrockAPIOption,
-  bedrockAPIOptions,
   bedrockAuthOption,
   bedrockAuthOptions,
+  bedrockTarget,
   type CreateModelProviderFormValues,
+  mantlePrefix,
 } from './CreateModelProviderDialogState'
 
 type EndpointChange = (patch: Partial<CreateModelProviderFormValues>) => void
 
-/**
- * Bedrock's AWS region, shown outside Advanced: it decides which region serves requests,
- * so its prefilled default shouldn't go unnoticed.
- */
-export function BedrockRegionField({
+function BedrockRegionField({
   values,
   onChange,
 }: {
@@ -64,10 +60,6 @@ export function BedrockRegionField({
   )
 }
 
-/**
- * Endpoint settings shown under Advanced: Bedrock's API and auth, or the base URL
- * and API format for every other provider, prefilled with the provider's own endpoint.
- */
 export function ModelProviderEndpointSettings({
   values,
   onChange,
@@ -88,30 +80,55 @@ function BedrockProviderFields({
   values: CreateModelProviderFormValues
   onChange: EndpointChange
 }) {
+  const runtime = values.bedrockEndpoint === 'runtime'
+  const target = bedrockTarget(values)
   return (
     <div className="grid gap-4 @lg:grid-cols-2">
       <Field>
-        <FieldLabel htmlFor="mp-bedrock-api">API and endpoint</FieldLabel>
+        <FieldLabel htmlFor="mp-bedrock-endpoint">Bedrock endpoint</FieldLabel>
+        <Select
+          value={values.bedrockEndpoint}
+          onValueChange={(value) => {
+            if (value === 'runtime' || value === 'mantle') onChange({ bedrockEndpoint: value })
+          }}
+        >
+          <SelectTrigger id="mp-bedrock-endpoint" className="w-full">
+            <SelectValue>{runtime ? 'Runtime (recommended)' : 'Mantle'}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="runtime">Runtime (recommended)</SelectItem>
+            <SelectItem value="mantle">Mantle</SelectItem>
+          </SelectContent>
+        </Select>
+        <FieldDescription>Use Runtime for cross-region inference profiles.</FieldDescription>
+      </Field>
+      <BedrockRegionField values={values} onChange={onChange} />
+      <Field>
+        <FieldLabel htmlFor="mp-bedrock-api">API format</FieldLabel>
         <Select
           value={values.bedrockAPI}
           onValueChange={(value) => {
-            const option = bedrockAPIOptions.find((candidate) => candidate.value === value)
+            const option = apiFormatOptions.find((candidate) => candidate.value === value)
             if (!option) return
             onChange({ bedrockAPI: option.value })
           }}
         >
           <SelectTrigger id="mp-bedrock-api" className="w-full">
-            <SelectValue>{bedrockAPIOption(values.bedrockAPI).label}</SelectValue>
+            <SelectValue placeholder="Choose an API">
+              {values.bedrockAPI && apiFormatLabel(values.bedrockAPI)}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
-            {bedrockAPIOptions.map((option) => (
+            {apiFormatOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        <FieldDescription>Use the endpoint listed for the model by AWS.</FieldDescription>
+        <FieldDescription>
+          For Claude, check the model card for Anthropic Messages support.
+        </FieldDescription>
       </Field>
       <Field>
         <FieldLabel htmlFor="mp-bedrock-auth">Authentication</FieldLabel>
@@ -135,6 +152,38 @@ function BedrockProviderFields({
           </SelectContent>
         </Select>
       </Field>
+      {!runtime && values.bedrockAPI && values.bedrockAPI !== 'anthropic-messages' && (
+        <Field className="col-span-full">
+          <FieldLabel htmlFor="mp-mantle-prefix">Mantle path prefix</FieldLabel>
+          <Select
+            value={mantlePrefix(values)}
+            onValueChange={(value) => {
+              if (value === '/v1' || value === '/openai/v1') onChange({ mantlePrefix: value })
+            }}
+          >
+            <SelectTrigger id="mp-mantle-prefix" className="w-full">
+              <SelectValue>{mantlePrefix(values)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="/v1">/v1</SelectItem>
+              <SelectItem value="/openai/v1">/openai/v1</SelectItem>
+            </SelectContent>
+          </Select>
+          <FieldDescription>Use the prefix listed on the AWS model card.</FieldDescription>
+        </Field>
+      )}
+      {target && (
+        <code className="bg-muted col-span-full min-w-0 rounded-md px-3 py-2 text-xs break-all">
+          {target.baseUrl}
+          {target.path}
+        </code>
+      )}
+      {runtime && values.bedrockAPI === 'anthropic-messages' && values.bedrockAuth === 'sigv4' && (
+        <FieldDescription className="text-warning col-span-full">
+          Direct SigV4 signing for this Messages URL is unverified. Use a Bedrock API key for the
+          documented setup.
+        </FieldDescription>
+      )}
     </div>
   )
 }

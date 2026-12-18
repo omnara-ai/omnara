@@ -417,8 +417,7 @@ func (s strictOpenAPIServer) providerModelCatalog(
 	orgID uuid.UUID,
 	record modelstore.ModelProviderConfigRecord,
 ) openapigen.ModelCatalog {
-	if record.APIVariant == modelprotocol.APIVariantBedrock &&
-		record.AuthKind == modelstore.ModelProviderAuthKindSigV4 {
+	if record.SkipCatalogProbe() {
 		models := []openapigen.DiscoveredProviderModel{}
 		return openapigen.ModelCatalog{
 			Status: openapigen.ModelCatalogStatusOk,

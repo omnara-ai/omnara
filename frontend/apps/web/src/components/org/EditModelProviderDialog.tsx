@@ -31,6 +31,7 @@ import {
   type FallbackKeyRow,
   fallbackKeyRowsValid,
   newFallbackKeyRow,
+  parseBedrockEndpoint,
 } from './CreateModelProviderDialogState'
 import { FallbackKeysEditor } from './FallbackKeysEditor'
 
@@ -44,6 +45,28 @@ interface EditModelProviderState {
   headerRows: TextRow[]
   secretHeaderRows: SecretRow[]
   status: SubmitStatus
+}
+
+function endpointChanges(provider: ModelProviderConfig, state: EditModelProviderState) {
+  const baseUrl = state.baseUrl.trim()
+  const path = state.endpointPath.trim()
+  const region = state.region.trim()
+  if (
+    baseUrl === provider.base_url &&
+    path === provider.endpoint_path &&
+    (provider.auth_kind !== 'sigv4' || region === provider.auth_options.region)
+  ) {
+    return {}
+  }
+  const endpoint = { base_url: baseUrl, endpoint_path: path }
+  if (provider.auth_kind !== 'sigv4') return endpoint
+  return {
+    ...endpoint,
+    auth_options: {
+      service: parseBedrockEndpoint(baseUrl)?.service ?? provider.auth_options.service,
+      region,
+    },
+  }
 }
 
 function changedFallbackKeys(rows: FallbackKeyRow[], saved: string[]) {
@@ -86,17 +109,9 @@ export function EditModelProviderDialog({
     try {
       await mutation.mutateAsync({
         modelProviderConfigID: provider.id,
-        base_url: state.baseUrl.trim(),
-        endpoint_path: state.endpointPath.trim(),
+        ...endpointChanges(provider, state),
         request_timeout_ms: Number(state.timeout),
         idle_timeout_ms: Number(state.idleTimeout),
-        auth_options:
-          provider.auth_kind === 'sigv4'
-            ? {
-                service: provider.auth_options.service,
-                region: state.region.trim(),
-              }
-            : undefined,
         fallback_credential_secret_ids: changedFallbackKeys(
           state.fallbackKeyRows,
           provider.fallback_credential_secret_ids,

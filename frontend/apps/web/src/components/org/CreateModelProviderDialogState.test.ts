@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
+import { modelProviderConfig } from '@/test/fixtures'
+
 import {
+  bedrockModelError,
+  bedrockTarget,
   createModelProviderFormDefaults,
   createModelProviderFormValid,
   modelProviderEndpointDefaults,
   modelProviderKind,
+  parseBedrockEndpoint,
 } from './CreateModelProviderDialogState'
 
 describe('createModelProviderFormValid', () => {
@@ -32,7 +37,11 @@ describe('createModelProviderFormValid', () => {
     }
     expect(createModelProviderFormValid(openai)).toBe(true)
     expect(createModelProviderFormValid({ ...openai, baseUrl: 'not a url' })).toBe(false)
-    expect(createModelProviderFormValid({ ...custom, provider: 'bedrock' })).toBe(true)
+    const bedrock = { ...custom, provider: 'bedrock' as const }
+    expect(createModelProviderFormValid(bedrock)).toBe(false)
+    expect(createModelProviderFormValid({ ...bedrock, bedrockAPI: 'anthropic-messages' })).toBe(
+      true,
+    )
   })
 
   it('requires named headers and a secret for each secret header', () => {
@@ -115,5 +124,73 @@ describe('modelProviderKind', () => {
     expect(modelProviderKind({ ...config, base_url: 'https://llm.example.com/v1' })).toBe('custom')
     expect(modelProviderKind({ ...config, base_url: 'https://notopenai.com/v1' })).toBe('custom')
     expect(modelProviderKind({ ...config, base_url: 'not a url' })).toBe('custom')
+  })
+})
+
+describe('Bedrock provider requests', () => {
+  it('rejects GPT models on direct Messages routes and allows gateway aliases', () => {
+    const messages = modelProviderConfig({
+      api_format: 'anthropic-messages',
+      api_variant: 'default',
+      base_url: 'https://bedrock-mantle.us-west-2.api.aws/anthropic/v1',
+      endpoint_path: '/messages',
+    })
+    expect(bedrockModelError(messages, 'openai.gpt-oss-20b')).toContain('GPT')
+    expect(bedrockModelError(messages, 'vendor.gpt-alias')).toBe('')
+    const runtime = { ...messages, base_url: 'https://bedrock-runtime.us-west-2.amazonaws.com' }
+    const direct = { ...runtime, endpoint_path: '/anthropic/v1/messages' }
+    expect(bedrockModelError(direct, 'us.openai.gpt-6.3-astra')).toContain('GPT')
+    const gateway = { ...runtime, endpoint_path: '/gateway/gw_test/anthropic/v1/messages' }
+    expect(bedrockModelError(gateway, 'openai.gpt-alias')).toBe('')
+  })
+
+  it('allows Runtime profiles, unknown model IDs and independently routed aliases', () => {
+    const runtime = modelProviderConfig({
+      api_variant: 'bedrock',
+      base_url: 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1',
+    })
+    expect(bedrockModelError(runtime, 'us.openai.gpt-6.3-astra')).toBe('')
+    expect(bedrockModelError(runtime, 'vendor.claude-alias')).toBe('')
+    const claude = 'eu.anthropic.claude-sonnet-5-5'
+    expect(bedrockModelError(runtime, claude)).toContain('Claude')
+    expect(bedrockModelError({ ...runtime, base_url: 'https://proxy.example.org' }, claude)).toBe(
+      '',
+    )
+    const gateway = {
+      ...runtime,
+      base_url: 'https://bedrock-runtime.us-west-2.amazonaws.com',
+      endpoint_path: '/gateway/gw_test/openai/v1/responses',
+    }
+    expect(bedrockModelError(gateway, claude)).toBe('')
+  })
+
+  it.each([
+    ['runtime', 'openai-chat-completions', '/v1', '/openai/v1/chat/completions'],
+    ['runtime', 'openai-responses', '/v1', '/openai/v1/responses'],
+    ['runtime', 'anthropic-messages', '/v1', '/anthropic/v1/messages'],
+    ['mantle', 'openai-chat-completions', '/v1', '/v1/chat/completions'],
+    ['mantle', 'openai-chat-completions', '/openai/v1', '/openai/v1/chat/completions'],
+    ['mantle', 'openai-responses', '/v1', '/v1/responses'],
+    ['mantle', 'openai-responses', '/openai/v1', '/openai/v1/responses'],
+    ['mantle', 'anthropic-messages', '/v1', '/anthropic/v1/messages'],
+  ] as const)('builds %s %s with prefix %s', (bedrockEndpoint, bedrockAPI, mantlePrefix, path) => {
+    const target = bedrockTarget({
+      ...createModelProviderFormDefaults,
+      bedrockEndpoint,
+      bedrockAPI,
+      mantlePrefix,
+    })
+    if (!target) throw new Error('Missing Bedrock target')
+    const runtime = bedrockEndpoint === 'runtime'
+    const host = runtime
+      ? 'https://bedrock-runtime.us-west-2.amazonaws.com'
+      : 'https://bedrock-mantle.us-west-2.api.aws'
+    expect(target.baseUrl + target.path).toBe(host + path)
+    expect(target.service).toBe(runtime ? 'bedrock' : 'bedrock-mantle')
+    expect(parseBedrockEndpoint(target.baseUrl)).toMatchObject({
+      service: target.service,
+      region: 'us-west-2',
+    })
+    expect(parseBedrockEndpoint(host + '.example.org')).toBeUndefined()
   })
 })

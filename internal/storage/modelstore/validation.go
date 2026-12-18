@@ -25,7 +25,11 @@ import (
 )
 
 var sigV4ScopeComponentPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+var bedrockRuntimeEndpointPattern = regexp.MustCompile(`^bedrock-runtime\.([^.]+)\.amazonaws\.com\.?$`)
 var bedrockMantleEndpointPattern = regexp.MustCompile(`^bedrock-mantle\.([^.]+)\.api\.aws\.?$`)
+var bedrockGatewayPrefix = regexp.MustCompile(`^/gateway/[a-zA-Z0-9_-]+/`)
+var bedrockProfilePattern = regexp.MustCompile(
+	`^(?:global|us|us-gov|eu|apac|au|ca|jp|in)\.([a-z0-9-]+\.[a-zA-Z0-9.:-]+)$`)
 
 func sameModelProviderConfigIntent(record ModelProviderConfigRecord, input CreateModelProviderConfigInput) bool {
 	return record.ManagementKind == input.managementKind &&
@@ -365,32 +369,135 @@ func ModelProviderSigV4ServiceRegion(authOptions json.RawMessage) (string, strin
 	return service, region, nil
 }
 
-func validateModelProviderSigV4EndpointRegion(
-	baseURL, authKind string,
+type BedrockEndpoint struct {
+	Service       string
+	GatewayPrefix string
+	region        string
+	path          string
+}
+
+func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return BedrockEndpoint{}
+	}
+	host := strings.ToLower(parsed.Hostname())
+	path := strings.TrimRight(parsed.EscapedPath(), "/") + strings.TrimSpace(endpointPath)
+	if match := bedrockRuntimeEndpointPattern.FindStringSubmatch(host); match != nil {
+		return BedrockEndpoint{
+			Service: "bedrock", region: match[1], path: path,
+			GatewayPrefix: strings.TrimSuffix(bedrockGatewayPrefix.FindString(path), "/"),
+		}
+	}
+	if match := bedrockMantleEndpointPattern.FindStringSubmatch(host); match != nil {
+		return BedrockEndpoint{Service: "bedrock-mantle", region: match[1], path: path}
+	}
+	return BedrockEndpoint{}
+}
+
+func (record ModelProviderConfigRecord) BedrockEndpoint() BedrockEndpoint {
+	return parseBedrockEndpoint(record.BaseURL, record.EndpointPath)
+}
+
+func (record ModelProviderConfigRecord) SkipCatalogProbe() bool {
+	if record.AuthKind == ModelProviderAuthKindSigV4 {
+		return true
+	}
+	endpoint := record.BedrockEndpoint()
+	return endpoint.Service == "bedrock" &&
+		(record.APIVariant == modelprotocol.APIVariantBedrock || endpoint.GatewayPrefix == "")
+}
+
+func (endpoint BedrockEndpoint) directService() string {
+	if endpoint.GatewayPrefix != "" {
+		return ""
+	}
+	return endpoint.Service
+}
+
+func (endpoint BedrockEndpoint) ValidateModel(format modelprotocol.APIFormat, slug string) error {
+	return validateBedrockModel(endpoint.directService(), format, slug)
+}
+
+func (record ModelProviderConfigRecord) changedBedrockService(baseURL, endpointPath string) string {
+	next := parseBedrockEndpoint(baseURL, endpointPath).directService()
+	if next == "" || next == record.BedrockEndpoint().directService() {
+		return ""
+	}
+	return next
+}
+
+func validateBedrockModel(service string, format modelprotocol.APIFormat, slug string) error {
+	if service == "" {
+		return nil
+	}
+	id := strings.TrimSpace(slug)
+	profile := bedrockProfilePattern.FindStringSubmatch(id)
+	if profile != nil {
+		id = profile[1]
+	}
+	needsRuntime := service == "bedrock-mantle" && profile != nil
+	wrongClaudeAPI := strings.HasPrefix(id, "anthropic.claude-") && format != modelprotocol.APIFormatAnthropicMessages
+	wrongGPTAPI := strings.HasPrefix(id, "openai.gpt-") && format == modelprotocol.APIFormatAnthropicMessages
+	var reason string
+	switch {
+	case needsRuntime && wrongClaudeAPI:
+		reason = "use Bedrock Runtime for this Claude profile and check the AWS model card for Anthropic Messages support"
+	case needsRuntime && wrongGPTAPI:
+		reason = "use Bedrock Runtime for this GPT profile and check the AWS model card for " +
+			"Chat Completions or Responses support"
+	case needsRuntime:
+		reason = "cross-region inference profiles require Bedrock Runtime instead of Mantle"
+	case wrongClaudeAPI:
+		reason = "this Claude model does not support Chat Completions or Responses on Bedrock. " +
+			"Check the AWS model card for Anthropic Messages support"
+	case wrongGPTAPI:
+		reason = "this GPT model does not support Anthropic Messages on Bedrock. " +
+			"Check the AWS model card for Chat Completions or Responses support"
+	default:
+		return nil
+	}
+	return storeerr.Tag(storeerr.ErrInvalidModelProviderConfig, errors.New(reason))
+}
+
+func validateBedrockEndpoint(
+	baseURL, endpointPath string,
+	format modelprotocol.APIFormat,
+	authKind string,
 	authOptions json.RawMessage,
 ) error {
-	if authKind != ModelProviderAuthKindSigV4 {
+	endpoint := parseBedrockEndpoint(baseURL, endpointPath)
+	service, region := endpoint.Service, endpoint.region
+	if service == "" {
 		return nil
 	}
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return fmt.Errorf("base_url is invalid: %w", storeerr.ErrInvalidModelProviderConfig)
+	if strings.ContainsAny(baseURL, "?#") {
+		return fmt.Errorf("base_url cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
-	match := bedrockMantleEndpointPattern.FindStringSubmatch(strings.ToLower(parsed.Hostname()))
-	if match == nil {
+	if authKind == ModelProviderAuthKindSigV4 {
+		signingService, signingRegion, err := ModelProviderSigV4ServiceRegion(authOptions)
+		if err != nil {
+			return err
+		}
+		if signingService != service || signingRegion != region {
+			return fmt.Errorf("sign Bedrock requests with service %q and region %q: %w",
+				service, region, storeerr.ErrInvalidModelProviderConfig)
+		}
+	}
+	operation := DefaultModelProviderEndpointPath(format)
+	expected := endpoint.GatewayPrefix + "/openai/v1" + operation
+	if format == modelprotocol.APIFormatAnthropicMessages {
+		expected = endpoint.GatewayPrefix + "/anthropic/v1" + operation
+	} else if service == "bedrock-mantle" {
+		alternate := "/v1" + operation
+		if endpoint.path != expected && endpoint.path != alternate {
+			return fmt.Errorf("use %s or %s for Bedrock Mantle %s: %w",
+				alternate, expected, format, storeerr.ErrInvalidModelProviderConfig)
+		}
 		return nil
 	}
-	_, signingRegion, err := ModelProviderSigV4ServiceRegion(authOptions)
-	if err != nil {
-		return err
-	}
-	if signingRegion != match[1] {
-		return fmt.Errorf(
-			"auth_options.region %q must match Bedrock endpoint region %q: %w",
-			signingRegion,
-			match[1],
-			storeerr.ErrInvalidModelProviderConfig,
-		)
+	if endpoint.path != expected {
+		return fmt.Errorf("use %s for Bedrock %s: %w", expected, format, storeerr.ErrInvalidModelProviderConfig)
 	}
 	return nil
 }

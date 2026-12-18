@@ -2,6 +2,7 @@ package modelprovider
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,12 @@ import (
 )
 
 var discoverWithLoopback = NewDiscoverer(nil, true, nil)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func discoveryProviderConfig(
 	baseURL string,
@@ -98,6 +105,119 @@ func TestDiscoverModelsSendsProviderHeadersWithoutOverridingAuth(t *testing.T) {
 	headers := map[string]string{"X-Gateway-Key": "gw-secret", "Authorization": "Bearer custom"}
 	_, err := discoverWithLoopback(context.Background(), config, "sk-good", headers)
 	require.NoError(t, err, "DiscoverModels")
+}
+
+func TestDefaultVariantBedrockDiscovery(t *testing.T) {
+	t.Parallel()
+	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com"
+	const mantle = "https://bedrock-mantle.us-west-2.api.aws"
+	const gateway = runtime + "/gateway/gw_example"
+	const responses = modelprotocol.APIFormatOpenAIResponses
+	const chat = modelprotocol.APIFormatOpenAIChatCompletions
+	const messages = modelprotocol.APIFormatAnthropicMessages
+	for _, tc := range []struct {
+		base, path string
+		format     modelprotocol.APIFormat
+		want       string
+	}{
+		{runtime + "/openai/v1", "/responses", responses, ""},
+		{mantle + "/v1", "/chat/completions", chat, mantle + "/v1/models"},
+		{mantle + "/openai/v1", "/responses", responses, mantle + "/v1/models"},
+		{mantle + "/anthropic/v1", "/messages", messages, mantle + "/v1/models"},
+		{mantle, "/openai/v1/chat/completions", chat, mantle + "/v1/models"},
+		{gateway + "/openai/v1", "/responses", responses, gateway + "/openai/v1/models"},
+		{runtime, "/gateway/gw_example/openai/v1/responses", responses, gateway + "/openai/v1/models"},
+		{gateway, "/openai/v1/chat/completions", chat, gateway + "/openai/v1/models"},
+		{gateway + "/anthropic", "/v1/messages", messages, gateway + "/anthropic/v1/models"},
+		{"https://proxy.example.com/openai/v1", "/responses", responses, "https://proxy.example.com/openai/v1/models"},
+	} {
+		config := modelstore.ModelProviderConfigRecord{
+			APIFormat: tc.format, APIVariant: modelprotocol.APIVariantDefault,
+			BaseURL: tc.base, EndpointPath: tc.path, AuthKind: modelstore.DefaultModelProviderAuthKind(tc.format),
+		}
+		config.AuthOptions = modelstore.DefaultModelProviderAuthOptions(tc.format, config.AuthKind)
+		require.Equal(t, tc.want == "", config.SkipCatalogProbe(), tc.base+tc.path)
+		if tc.want == "" {
+			continue
+		}
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, req.Method)
+			require.Equal(t, tc.want, req.URL.String(), tc.base+tc.path)
+			if tc.want == gateway+"/anthropic/v1/models" {
+				require.Equal(t, "test-key", req.Header.Get("X-Api-Key"))
+				require.Empty(t, req.Header.Get("Authorization"))
+				require.NotEmpty(t, req.Header.Get("Anthropic-Version"))
+			} else {
+				require.Equal(t, "Bearer test-key", req.Header.Get("Authorization"))
+				require.Empty(t, req.Header.Get("X-Api-Key"))
+				require.Empty(t, req.Header.Get("Anthropic-Version"))
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"vendor.model"}]}`)),
+			}, nil
+		})}
+		models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+		require.NoError(t, err)
+		require.Len(t, models, 1)
+		require.Equal(t, "vendor.model", models[0].Slug)
+	}
+}
+
+func TestMantleDiscoveryPreservesCustomAuthHeader(t *testing.T) {
+	t.Parallel()
+	config := discoveryProviderConfig("https://bedrock-mantle.us-west-2.api.aws/anthropic/v1",
+		modelprotocol.APIFormatAnthropicMessages, modelstore.ModelProviderAuthKindAPIKeyHeader,
+		`{"header_name":"X-Custom-Key"}`)
+	config.APIVariant = modelprotocol.APIVariantDefault
+	config.EndpointPath = "/messages"
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "test-key", req.Header.Get("X-Custom-Key"))
+		require.Empty(t, req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
+	})}
+	_, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	require.NoError(t, err)
+}
+
+func TestMantleCatalogFiltersUnavailableAndIncompatibleModels(t *testing.T) {
+	t.Parallel()
+	const catalog = `{"data":[
+		{"id":"anthropic.claude-fable-5","status":"unavailable"},
+		{"id":"anthropic.claude-sonnet-5-5","status":"available"},
+		{"id":"openai.gpt-oss-20b","status":"available"},
+		{"id":"us.anthropic.claude-sonnet-5-5"},
+		{"id":"vendor.model"}
+	]}`
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(catalog))}, nil
+	})}
+	const mantle = "https://bedrock-mantle.us-west-2.api.aws"
+	for _, tc := range []struct {
+		base   string
+		format modelprotocol.APIFormat
+		want   []string
+	}{
+		{mantle + "/anthropic/v1", modelprotocol.APIFormatAnthropicMessages, []string{
+			"anthropic.claude-sonnet-5-5", "vendor.model",
+		}},
+		{mantle + "/v1", modelprotocol.APIFormatOpenAIResponses, []string{"openai.gpt-oss-20b", "vendor.model"}},
+		{"https://proxy.example.com/v1", modelprotocol.APIFormatOpenAIResponses, []string{
+			"anthropic.claude-fable-5", "anthropic.claude-sonnet-5-5", "openai.gpt-oss-20b",
+			"us.anthropic.claude-sonnet-5-5", "vendor.model",
+		}},
+	} {
+		config := discoveryProviderConfig(tc.base, tc.format, modelstore.ModelProviderAuthKindBearerToken, "{}")
+		config.APIVariant = modelprotocol.APIVariantDefault
+		config.EndpointPath = modelstore.DefaultModelProviderEndpointPath(tc.format)
+		models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+		require.NoError(t, err)
+		var got []string
+		for _, model := range models {
+			got = append(got, model.Slug)
+		}
+		require.ElementsMatch(t, tc.want, got, tc.base)
+	}
 }
 
 func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing.T) {
