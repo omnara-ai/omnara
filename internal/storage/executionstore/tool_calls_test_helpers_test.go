@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -62,8 +63,8 @@ func createReadyToolCallsForTest(
 		modelprotocol.APIVariantDefault, specs)
 	response.RequestedProviderModelSlug = modelProviderSlugForContext(t, ctx, store, testProjectID, agentID,
 		claim.Context.ID)
-	event, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	event, records, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            agentID,

@@ -524,8 +524,8 @@ func TestProcessToolMachineSelectionFailureKeepsStructuredPayload(t *testing.T) 
 		},
 	)
 	require.NoError(t, err, "provider response")
-	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, records, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agent.ID,
@@ -991,8 +991,8 @@ func TestApprovedMachineDeletionCanBeReconciled(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "build delete provider response")
-	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, records, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            launch.Agent.ID,
@@ -1152,8 +1152,8 @@ func TestReadProcessAfterTerminalWakesAsleepMachine(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "run provider response")
-	_, runRecords, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, runRecords, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agent.ID,
@@ -1266,8 +1266,8 @@ func TestReadProcessAfterTerminalWakesAsleepMachine(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "read provider response")
-	_, readRecords, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, readRecords, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agent.ID,
@@ -1742,8 +1742,8 @@ func recordMachineToolCallsForDirectStoreTest(
 			Type:           toolcatalog.ToolTypeBuiltIn,
 		})
 	}
-	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, records, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            agentID,

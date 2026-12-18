@@ -3,6 +3,7 @@ package agentexecution
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -107,7 +108,7 @@ func (h *Handle) BeginCompaction(ctx context.Context, input BeginCompactionInput
 			return CompactionStart{}, err
 		}
 		if snapshot.View.Inputs.Steering {
-			admitted, err := h.admitInputs(ctx, m, AdmitAllSteering)
+			admitted, err := h.admitInputs(ctx, m, AdmitAllSteering, nil)
 			return CompactionStart{Preempted: true, Admission: admitted}, err
 		}
 		if snapshot.Head.CurrentTurnID != source.TurnID ||
@@ -169,8 +170,15 @@ type PublishedCheckpoint struct {
 	ID      uuid.UUID
 	Event   ExecutionEvent
 	Created bool
+	// SourceEnd is the last event sequence the checkpoint summarizes.
+	SourceEnd int64
+	// CreatedAt is set only when the checkpoint was created.
+	CreatedAt time.Time
 }
 
+// PublishCheckpoint publishes a compaction attempt's summary as a checkpoint.
+// Its validation reads happen in one statement and its writes in one round
+// trip.
 func (h *Handle) PublishCheckpoint(
 	ctx context.Context,
 	input PublishCheckpointInput,
@@ -183,17 +191,22 @@ func (h *Handle) PublishCheckpoint(
 			return PublishedCheckpoint{}, err
 		}
 		q := executiondb.New()
-		source, err := q.ReadExecutionAttempt(
+		prepared, err := q.PrepareCheckpointPublication(
 			ctx,
 			h.unit.DB(),
-			executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.ContextID},
+			executiondb.PrepareCheckpointPublicationParams{
+				AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ID: input.ContextID,
+				StopSequence: m.head.StopSequence,
+			},
 		)
 		if err != nil {
 			return PublishedCheckpoint{}, err
 		}
+		source := checkpointSource(prepared)
 		if source.OperationKind != "compaction" || source.SourceEventSequenceEnd == nil {
 			return PublishedCheckpoint{}, storeerr.ErrStateTransitionConflict
 		}
+		end := *source.SourceEventSequenceEnd
 		failure := ModelFailure{ContextID: input.ContextID, RuntimeLockID: input.RuntimeLockID}
 		if source.State != "started" {
 			if _, err = h.finishAttempt(ctx, m, source, ContextSucceeded, failure, input.Evidence); err != nil {
@@ -207,92 +220,76 @@ func (h *Handle) PublishCheckpoint(
 			if err != nil {
 				return PublishedCheckpoint{}, err
 			}
-			return PublishedCheckpoint{ID: row.ID, Event: ExecutionEvent{ID: row.EventID, TurnID: row.TurnID,
-				EventBoundary: EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}}}, nil
+			return PublishedCheckpoint{ID: row.ID, SourceEnd: row.SummarizedThroughEventSequence,
+				Event: ExecutionEvent{ID: row.EventID, TurnID: row.TurnID,
+					EventBoundary: EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}}}, nil
 		}
 		if source.RuntimeLockID != input.RuntimeLockID {
 			return PublishedCheckpoint{}, storeerr.ErrRuntimeLockInactive
 		}
-		covered, err := q.ExecutionCompactionBoundary(
-			ctx,
-			h.unit.DB(),
-			executiondb.ExecutionCompactionBoundaryParams{
-				AgentID:   h.route.AgentID,
-				Watermark: source.InputEventSequence,
-			},
-		)
-		if err != nil {
-			return PublishedCheckpoint{}, err
-		}
-		end := *source.SourceEventSequenceEnd
-		if end <= covered {
+		if end <= prepared.Covered {
 			return PublishedCheckpoint{}, storeerr.ErrStateTransitionConflict
 		}
-		valid, err := q.ValidateExecutionCheckpoint(
-			ctx,
-			h.unit.DB(),
-			executiondb.ValidateExecutionCheckpointParams{
-				AgentID:       h.route.AgentID,
-				StartSequence: covered + 1,
-				EndSequence:   end,
-			},
-		)
-		if err != nil {
-			return PublishedCheckpoint{}, err
-		}
-		if valid.Events != end-covered || valid.OpenAuthorities {
+		if prepared.Events != end-prepared.Covered || prepared.OpenAuthorities {
 			return PublishedCheckpoint{}, storeerr.ErrCheckpointBoundaryUnsafe
 		}
-		boundary, err := q.ExecutionPreparationBoundary(
-			ctx,
-			h.unit.DB(),
-			executiondb.ExecutionPreparationBoundaryParams{AgentID: h.route.AgentID},
-		)
+		if !prepared.Active {
+			return PublishedCheckpoint{}, pgx.ErrNoRows
+		}
+		finish, pending, err := h.finishParams(ctx, source, ContextSucceeded, failure, input.Evidence)
 		if err != nil {
 			return PublishedCheckpoint{}, err
 		}
-		opening, err := h.captureOpening(ctx, source.TurnID, boundary.Watermark, m.head.StopSequence)
+		if !pending {
+			return PublishedCheckpoint{}, ErrInvalidState
+		}
+		writes := newPipeline(h.unit.DB())
+		checkpointID, err := uuid.NewV7()
 		if err != nil {
 			return PublishedCheckpoint{}, err
 		}
-		row, err := q.CreateExecutionCheckpoint(
-			ctx,
-			h.unit.DB(),
-			executiondb.CreateExecutionCheckpointParams{AgentID: h.route.AgentID,
+		checkpoint := queueRow(writes, q.CreateExecutionCheckpoint(ctx, writes,
+			[]executiondb.CreateExecutionCheckpointParams{{ID: checkpointID, AgentID: h.route.AgentID,
 				SourceEnd:       end,
 				ContextID:       source.ID,
 				Summary:         input.Summary,
-				OpeningIds:      opening.InputIDs,
-				OpeningSequence: optionalSequence(opening.EventSequence)},
-		)
-		if err != nil {
-			return PublishedCheckpoint{}, err
-		}
-		event, err := h.appendEvent(
-			ctx,
-			source.TurnID,
-			"context_checkpoint",
-			uuid.Nil,
-			uuid.Nil,
-			row.ID,
-			false,
-		)
-		if err != nil {
-			return PublishedCheckpoint{}, err
-		}
-		if err = h.advanceTurn(ctx, event, false); err != nil {
-			return PublishedCheckpoint{}, err
-		}
-		if _, err = h.finishAttempt(ctx, m, source, ContextSucceeded, failure, input.Evidence); err != nil {
+				OpeningIds:      prepared.OpeningIds,
+				OpeningSequence: optionalSequence(prepared.OpeningSequence)}}))
+		event := h.queueEvent(ctx, writes, source.TurnID, "context_checkpoint", uuid.Nil, uuid.Nil, checkpointID, false)
+		h.queueAdvanceTurn(ctx, writes, *event, false)
+		h.queueFinish(ctx, writes, m, finish)
+		if err = writes.send(ctx); err != nil {
 			return PublishedCheckpoint{}, err
 		}
 		if source.TurnID == m.head.CurrentTurnID && event.Sequence > m.head.MaxNormalInputSequence &&
 			event.Sequence >= m.head.StopSequence {
-			m.head.PendingCheckpointID = row.ID
+			m.head.PendingCheckpointID = checkpoint.ID
 		}
 		m.changed()
-		return PublishedCheckpoint{ID: row.ID, Event: event, Created: true}, nil
+		return PublishedCheckpoint{ID: checkpoint.ID, Event: *event, Created: true,
+			SourceEnd: end, CreatedAt: checkpoint.CreatedAt}, nil
 	})
+}
+
+// checkpointSource is the attempt a checkpoint publication read. Its
+// source excerpt reduction count is not read and stays zero.
+func checkpointSource(row executiondb.PrepareCheckpointPublicationRow) executiondb.ReadExecutionAttemptRow {
+	return executiondb.ReadExecutionAttemptRow{
+		ID: row.ID, AgentID: row.AgentID, TurnID: row.TurnID, OperationKind: row.OperationKind,
+		AttemptNumber: row.AttemptNumber, InputEventSequence: row.InputEventSequence,
+		SourceEventSequenceEnd: row.SourceEventSequenceEnd, State: row.State, RecoveryKind: row.RecoveryKind,
+		RetryAt: row.RetryAt, OpeningInputIds: row.OpeningInputIds, OpeningEventSequence: row.OpeningEventSequence,
+		RuntimeLockID: row.RuntimeLockID, AgentConfigID: row.AgentConfigID,
+		ConfiguredModelRevisionID: row.ConfiguredModelRevisionID, ApiFormat: row.ApiFormat,
+		ApiVariant: row.ApiVariant, ProviderRequestID: row.ProviderRequestID,
+		ProviderResponseID: row.ProviderResponseID, ErrorKind: row.ErrorKind, ErrorCode: row.ErrorCode,
+		ErrorMessage: row.ErrorMessage, ErrorDetails: row.ErrorDetails, InputTokensTotal: row.InputTokensTotal,
+		UncachedInputTokens: row.UncachedInputTokens, CacheReadInputTokens: row.CacheReadInputTokens,
+		CacheWriteInputTokens: row.CacheWriteInputTokens, OutputTokensTotal: row.OutputTokensTotal,
+		ReasoningOutputTokens: row.ReasoningOutputTokens, ProviderReportedCostUsd: row.ProviderReportedCostUsd,
+		ProviderMetadata: row.ProviderMetadata, ProviderModelSlug: row.ProviderModelSlug, Pricing: row.Pricing,
+		InputFingerprint: row.InputFingerprint, CreatedAt: row.CreatedAt,
+	}
 }
 
 func compactionSourceProjectionAdvances(source executiondb.ReadExecutionAttemptRow, input BeginCompactionInput) bool {

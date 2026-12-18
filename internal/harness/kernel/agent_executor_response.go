@@ -23,7 +23,7 @@ func (e AgentExecutor) recordToolCallSourceEvent(
 	streamedToolCallIDs map[string]uuid.UUID,
 ) (events.Event, error) {
 	bindings := toolCallBindings(envelope, specs, streamedToolCallIDs)
-	event, _, err := e.Store.Execution().RecordToolCallSourceAndCompleteContext(
+	return e.Store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          input.ProjectID,
@@ -35,7 +35,6 @@ func (e AgentExecutor) recordToolCallSourceEvent(
 			ToolCallBindings:   bindings,
 		},
 	)
-	return event, err
 }
 
 func toolCallBindings(

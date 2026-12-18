@@ -9,25 +9,152 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	integrationruntime "github.com/omnara-ai/omnara/internal/integration"
 	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPreparedSnapshotSkipsAbsentHistory(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newKernelFixture(t, ctx)
+	agentID, userID := f.createAgent(t, ctx, "openai/context-history", f.Now)
+	turn := f.admitContentInputTurn(t, ctx, agentID, userID, "hello", f.Now)
+	prepared, err := f.Store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+		ProjectID: turn.ProjectID, AgentID: agentID, RuntimeLockID: turn.RuntimeLockID, OpeningInputIDs: turn.InputIDs,
+	})
+	require.NoError(t, err)
+	require.True(t, prepared.Claim.Claimed)
+
+	var checkpoints, results, transcripts atomic.Int32
+	config := f.Pool.Config()
+	config.ConnConfig.Tracer = &integrationdb.QueryTrace{OnQuery: func(query string) {
+		switch {
+		case strings.HasPrefix(query, "-- name: GetLatestApplicableContextCheckpoint "):
+			checkpoints.Add(1)
+		case strings.HasPrefix(query, "-- name: ListCompletedToolCallsAtWatermark "):
+			results.Add(1)
+		case strings.HasPrefix(query, "-- name: ListContextEvents "):
+			transcripts.Add(1)
+		}
+	}}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer pool.Close()
+	builder := (AgentExecutor{Store: storage.NewStore(pool)}).contextBuilder()
+	build := func(snapshot executionstore.AgentConfigSnapshotRecord) modelcontext.Bundle {
+		t.Helper()
+		verified, err := modelcontext.VerifySnapshot(snapshot)
+		require.NoError(t, err)
+		bundle, err := builder.Build(ctx, modelcontext.BuildInput{
+			ProjectID: turn.ProjectID, AgentID: agentID, TurnID: turn.TurnID, OpeningInputIDs: turn.InputIDs,
+			Now: turn.Now, AgentConfigSnapshot: verified,
+		})
+		require.NoError(t, err)
+		return bundle
+	}
+	fast := build(prepared.Snapshot)
+	require.NotEmpty(t, fast.Messages)
+	require.EqualValues(t, 1, transcripts.Load())
+	require.Zero(t, checkpoints.Load())
+	require.Zero(t, results.Load())
+
+	// The same watermark without the database proof must take the normal path.
+	full := build(executionstore.AgentConfigSnapshotRecord{
+		AgentConfig: prepared.Snapshot.AgentConfig, InputEventSequence: prepared.Snapshot.InputEventSequence,
+	})
+	require.EqualValues(t, 1, checkpoints.Load())
+	require.EqualValues(t, 1, results.Load())
+	require.Equal(t, full, fast)
+
+	// After completing a tool call (but before any compaction checkpoint),
+	// preparation still proves no checkpoints exist, so checkpoint lookup is
+	// skipped while completed tool calls are loaded.
+	var slug string
+	require.NoError(t, f.Pool.QueryRow(ctx,
+		`SELECT provider_model_slug FROM configured_model_revisions WHERE id = $1`,
+		prepared.Claim.Context.ConfiguredModelRevisionID).Scan(&slug))
+	callID := uuid.New()
+	_, err = f.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
+		executionstore.RecordToolCallSourceAndCompleteContextInput{
+			ProjectID: turn.ProjectID, AgentID: agentID, RuntimeLockID: turn.RuntimeLockID,
+			ModelCallContextID: prepared.Claim.Context.ID,
+			ProviderResponse: modelenvelope.ResponseEnvelope{
+				RequestedProviderModelSlug: slug,
+				ServedProviderModelSlug:    slug,
+				APIFormat:                  modelprotocol.APIFormatOpenAIResponses,
+				APIVariant:                 modelprotocol.APIVariantDefault,
+				Normalized: modelenvelope.ResponseNormalized{
+					ID: "resp_tool_skip_check",
+					Content: []modelenvelope.ResponsePart{{
+						Type: modelenvelope.ResponsePartTypeToolCall, ProviderCallID: "call_1",
+						ToolName: "custom_probe", ToolInput: json.RawMessage(`{}`),
+					}},
+					StopReason: modelenvelope.StopReasonToolUse,
+				},
+			},
+			ToolCallBindings: []executionstore.ToolCallBindingInput{{
+				ID: callID, ProviderCallID: "call_1", Type: toolcatalog.ToolTypeBuiltIn,
+			}},
+		})
+	require.NoError(t, err)
+	_, err = f.Store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
+		ProjectID: turn.ProjectID, AgentID: agentID, RuntimeLockID: turn.RuntimeLockID, ID: callID,
+	})
+	require.NoError(t, err)
+	_, err = f.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
+		ProjectID: turn.ProjectID, AgentID: agentID, RuntimeLockID: turn.RuntimeLockID,
+		ID: callID, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ResultContentParts: json.RawMessage(`[{"type":"text","text":"ok"}]`),
+	})
+	require.NoError(t, err)
+	output, found, err := f.Store.Execution().GetModelOutputForContext(
+		ctx, turn.ProjectID, agentID, prepared.Claim.Context.ID,
+	)
+	require.NoError(t, err)
+	require.True(t, found)
+	continued, err := f.Store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+		ProjectID: turn.ProjectID, AgentID: agentID, RuntimeLockID: turn.RuntimeLockID,
+		OpeningInputIDs:          turn.InputIDs,
+		SourceModelCallContextID: prepared.Claim.Context.ID,
+		SourceModelOutputID:      output.ID,
+	})
+	require.NoError(t, err)
+	require.True(t, continued.Claim.Claimed)
+	require.True(t, continued.Snapshot.NoCheckpoints(agentID))
+	require.False(t, continued.Snapshot.NoToolResults(agentID))
+
+	checkpoints.Store(0)
+	results.Store(0)
+	transcripts.Store(0)
+	afterTool := build(continued.Snapshot)
+	require.Len(t, afterTool.ToolResults, 1)
+	require.EqualValues(t, 1, transcripts.Load())
+	require.Zero(t, checkpoints.Load(), "checkpoint lookup must still be skipped before first compaction")
+	require.EqualValues(t, 1, results.Load(), "tool results must be loaded once a tool call completed")
+}
 
 func TestAgentExecutorTargetDoesNotImplicitlyGrantMessagingTools(t *testing.T) {
 	t.Parallel()

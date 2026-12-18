@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
@@ -294,7 +295,7 @@ func TestHistoryBytePaginationPreservesLargeEvents(t *testing.T) {
 			Content: []model.ResponsePart{{Type: "text", Text: text}, tool},
 		})
 	require.NoError(t, err)
-	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
+	_, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID: project.ProjectUUID, AgentID: agentID, RuntimeLockID: runtime.ID,
 			ModelCallContextID: call.Context.ID, ProviderResponse: response,

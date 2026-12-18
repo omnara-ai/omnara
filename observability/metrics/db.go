@@ -19,11 +19,24 @@ const (
 )
 
 type dbQueryContextKey struct{}
+type dbBatchContextKey struct{}
 
 type dbQueryTrace struct {
 	queryName string
 	start     time.Time
 }
+
+type dbBatchTrace struct {
+	firstName string
+	lastAt    time.Time
+	recorded  int
+	failed    bool
+}
+
+var (
+	_ pgx.QueryTracer = (*DBRecorder)(nil)
+	_ pgx.BatchTracer = (*DBRecorder)(nil)
+)
 
 type DBRecorder struct {
 	queriesTotal  *prometheus.CounterVec
@@ -65,16 +78,60 @@ func (m *DBRecorder) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 	if !ok || trace.start.IsZero() {
 		return
 	}
-	result, errorKind, errorSeverity := dbQueryResult(data.Err)
-	duration := m.now().Sub(trace.start)
-	rows := data.CommandTag.RowsAffected()
-	var sqlState, cancelSource string
+	m.recordQuery(ctx, trace.queryName, trace.start, m.now().Sub(trace.start), data.CommandTag.RowsAffected(), data.Err)
+}
+
+func (m *DBRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	firstName := "batch"
+	if data.Batch != nil && len(data.Batch.QueuedQueries) > 0 {
+		firstName = log.DBQueryName(data.Batch.QueuedQueries[0].SQL)
+	}
+	return context.WithValue(ctx, dbBatchContextKey{}, &dbBatchTrace{
+		firstName: firstName,
+		lastAt:    m.now(),
+	})
+}
+
+func (m *DBRecorder) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	trace, ok := ctx.Value(dbBatchContextKey{}).(*dbBatchTrace)
+	if !ok || trace.lastAt.IsZero() {
+		return
+	}
+	now := m.now()
+	m.recordQuery(
+		ctx, log.DBQueryName(data.SQL), trace.lastAt, now.Sub(trace.lastAt), data.CommandTag.RowsAffected(), data.Err,
+	)
+	trace.lastAt = now
+	trace.recorded++
 	if data.Err != nil {
+		trace.failed = true
+	}
+}
+
+func (m *DBRecorder) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	trace, ok := ctx.Value(dbBatchContextKey{}).(*dbBatchTrace)
+	if !ok || trace.lastAt.IsZero() || data.Err == nil || trace.failed {
+		return
+	}
+	name := "batch"
+	if trace.recorded == 0 {
+		name = trace.firstName
+	}
+	now := m.now()
+	m.recordQuery(ctx, name, trace.lastAt, now.Sub(trace.lastAt), 0, data.Err)
+}
+
+func (m *DBRecorder) recordQuery(
+	ctx context.Context, queryName string, start time.Time, duration time.Duration, rows int64, err error,
+) {
+	result, errorKind, errorSeverity := dbQueryResult(err)
+	var sqlState, cancelSource string
+	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(data.Err, &pgErr) {
+		if errors.As(err, &pgErr) {
 			sqlState = pgErr.Code
 		}
-		if errors.Is(data.Err, context.Canceled) || errors.Is(data.Err, context.DeadlineExceeded) ||
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 			sqlState == "57014" || errorKind == "driver_timeout" {
 			cancelSource = log.DBCancellationSource(ctx)
 			if sqlState == "57014" && (ctx.Err() == nil || errorKind == "postgres_statement_timeout") {
@@ -83,17 +140,17 @@ func (m *DBRecorder) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 		}
 	}
 	log.AttachDBQuery(ctx, log.DBQueryTraceRecord{
-		Name:          trace.queryName,
-		Start:         trace.start,
+		Name:          queryName,
+		Start:         start,
 		Duration:      duration,
 		Rows:          rows,
 		ErrorKind:     errorKind,
 		ErrorSeverity: errorSeverity,
 		SQLState:      sqlState,
 		CancelSource:  cancelSource,
-		Failed:        data.Err != nil,
+		Failed:        err != nil,
 	})
-	labels := []string{trace.queryName, result, errorKind, errorSeverity}
+	labels := []string{queryName, result, errorKind, errorSeverity}
 	m.queriesTotal.WithLabelValues(labels...).Inc()
 	m.queryDuration.WithLabelValues(labels...).Observe(duration.Seconds())
 }

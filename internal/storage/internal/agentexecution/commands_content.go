@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 type Content struct {
@@ -66,6 +67,22 @@ func (h *Handle) appendEvent(
 	input, output, checkpoint uuid.UUID,
 	opening bool,
 ) (ExecutionEvent, error) {
+	p := newPipeline(h.unit.DB())
+	event := h.queueEvent(ctx, p, turn, kind, input, output, checkpoint, opening)
+	err := p.send(ctx)
+	return *event, err
+}
+
+// queueEvent queues an event append. The returned event's ID and TurnID are
+// set immediately; its boundary is set once the pipeline is sent.
+func (h *Handle) queueEvent(
+	ctx context.Context,
+	p *pipeline,
+	turn uuid.UUID,
+	kind string,
+	input, output, checkpoint uuid.UUID,
+	opening bool,
+) *ExecutionEvent {
 	args := executiondb.AppendExecutionEventParams{ID: uuid.New(),
 		AgentID:   h.route.AgentID,
 		ProjectID: h.route.ProjectID,
@@ -77,19 +94,33 @@ func (h *Handle) appendEvent(
 	if input != uuid.Nil {
 		args.IdempotencyKey = storeutil.TextFromEmpty("agent_input:" + input.String())
 	}
-	row, err := executiondb.New().AppendExecutionEvent(ctx, h.unit.DB(), args)
-	if err != nil {
-		return ExecutionEvent{}, err
-	}
-	h.unit.Notifications().AddAgentEvent(h.route.AgentID, row.Sequence, kind)
-	return ExecutionEvent{
-		ID:            row.ID,
-		TurnID:        turn,
-		EventBoundary: EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt},
-	}, nil
+	event := &ExecutionEvent{ID: args.ID, TurnID: turn}
+	queueRows(p, executiondb.New().AppendExecutionEvent(ctx, p, []executiondb.AppendExecutionEventParams{args}),
+		func(_ int, row executiondb.AppendExecutionEventRow) error {
+			if row.ID != event.ID {
+				return ErrInvalidState
+			}
+			h.unit.Notifications().AddAgentEvent(h.route.AgentID, row.Sequence, kind)
+			event.EventBoundary = EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}
+			return nil
+		})
+	return event
 }
 
 func (h *Handle) writeContent(ctx context.Context, kind string, id uuid.UUID, parts []Content) error {
+	p := newPipeline(h.unit.DB())
+	if err := h.queueContent(ctx, p, kind, id, parts); err != nil {
+		return err
+	}
+	return p.send(ctx)
+}
+
+// queueContent validates parts and queues their content block inserts.
+func (h *Handle) queueContent(ctx context.Context, p *pipeline, kind string, id uuid.UUID, parts []Content) error {
+	if len(parts) == 0 {
+		return nil
+	}
+	rows := make([]executiondb.InsertExecutionContentParams, 0, len(parts))
 	for n, part := range parts {
 		ordinal := int32(n)
 		if kind == "model_output" {
@@ -134,20 +165,50 @@ func (h *Handle) writeContent(ctx context.Context, kind string, id uuid.UUID, pa
 			}
 			args.Data = &part.Data
 		}
-		if err := executiondb.New().InsertExecutionContent(ctx, h.unit.DB(), args); err != nil {
-			return err
-		}
+		rows = append(rows, args)
 	}
+	queueExec(p, executiondb.New().InsertExecutionContent(ctx, p, rows), "")
 	return nil
 }
 
 func (h *Handle) advanceTurn(ctx context.Context, event ExecutionEvent, semantic bool) error {
-	n, err := executiondb.New().AdvanceExecutionTurn(ctx, h.unit.DB(), executiondb.AdvanceExecutionTurnParams{
-		AgentID: h.route.AgentID, TurnID: event.TurnID, EventID: event.ID, Semantic: semantic})
-	if err == nil && n != 1 {
-		return ErrInvalidState
-	}
-	return err
+	p := newPipeline(h.unit.DB())
+	h.queueAdvanceTurn(ctx, p, event, semantic)
+	return p.send(ctx)
+}
+
+// queueAdvanceTurn queues moving the event's turn to the event. Only the
+// event's ID and TurnID are read, so a queued event may be passed.
+func (h *Handle) queueAdvanceTurn(ctx context.Context, p *pipeline, event ExecutionEvent, semantic bool) {
+	queueRowsOr(p, executiondb.New().AdvanceExecutionTurn(ctx, p, []executiondb.AdvanceExecutionTurnParams{{
+		AgentID: h.route.AgentID, TurnID: event.TurnID, EventID: event.ID, Semantic: semantic}}),
+		ErrInvalidState, func(int, uuid.UUID) error { return nil })
+}
+
+// queueResolveInput queues resolving a received input as admitted by event.
+// The returned row is set once the pipeline is sent.
+func (h *Handle) queueResolveInput(
+	ctx context.Context, p *pipeline, id, event uuid.UUID, opening Opening,
+) *executiondb.ResolveExecutionInputRow {
+	resolved := new(executiondb.ResolveExecutionInputRow)
+	queueRowsOr(p, executiondb.New().ResolveExecutionInput(ctx, p, []executiondb.ResolveExecutionInputParams{{
+		AgentID: h.route.AgentID, ID: id, EventID: &event,
+		OpeningIds: opening.InputIDs, OpeningSequence: optionalSequence(opening.EventSequence)}}),
+		storeerr.ErrStateTransitionConflict, func(_ int, row executiondb.ResolveExecutionInputRow) error {
+			*resolved = row
+			return nil
+		})
+	return resolved
+}
+
+// queueOpenTurn queues inserting a turn opened by event. The returned row is
+// populated with the turn sequence and current interaction selection once the
+// pipeline is sent.
+func (h *Handle) queueOpenTurn(
+	ctx context.Context, p *pipeline, turn, event uuid.UUID,
+) *executiondb.OpenExecutionTurnRow {
+	return queueRow(p, executiondb.New().OpenExecutionTurn(ctx, p, []executiondb.OpenExecutionTurnParams{{
+		AgentID: h.route.AgentID, ID: turn, EventID: event}}))
 }
 
 func (m *executionMutation) openTurn(id uuid.UUID) {

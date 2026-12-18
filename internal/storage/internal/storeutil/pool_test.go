@@ -171,6 +171,100 @@ func (tx *queryTestTx) Rollback(context.Context) error {
 	return tx.err
 }
 
+func TestQueryTxSendBatchWrapsAndRedactsErrors(t *testing.T) {
+	ctx := t.Context()
+	cause := &pgconn.PgError{Code: "23514", Message: "customer_content", ConstraintName: "content_blocks_check"}
+	fake := &queryTestTx{err: cause}
+	tx := queryTx{Tx: fake}
+	batch := &pgx.Batch{}
+	batch.Queue("-- name: InsertExecutionContent :batchexec\nINSERT INTO content_blocks VALUES ($1)", "customer_content")
+	batch.Queue("-- name: AppendExecutionEvent :batchone\nINSERT INTO agent_events VALUES ($1)", "customer_content")
+	batch.Queue("-- name: LoadExecutionContexts :batchmany\nSELECT $1", "customer_content")
+
+	br := tx.SendBatch(ctx, batch)
+	_, err := br.Exec()
+	assertQueryError(t, err, cause)
+	var queryErr *storeerr.QueryError
+	require.ErrorAs(t, err, &queryErr)
+	require.Equal(t, "InsertExecutionContent", queryErr.Query)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+
+	err = br.QueryRow().Scan()
+	assertQueryError(t, err, cause)
+	require.ErrorAs(t, err, &queryErr)
+	require.Equal(t, "AppendExecutionEvent", queryErr.Query)
+
+	rows, err := br.Query()
+	assertQueryError(t, err, cause)
+	require.ErrorAs(t, err, &queryErr)
+	require.Equal(t, "LoadExecutionContexts", queryErr.Query)
+	assertQueryError(t, rows.Err(), cause)
+	rows.Close()
+
+	assertQueryError(t, br.Close(), cause)
+
+	// Rows scan/err errors on succeeding Query() are also wrapped.
+	fake.err = nil
+	fake.rowsErr = cause
+	rowsBatch := &pgx.Batch{}
+	rowsBatch.Queue("-- name: LoadExecutionContexts :batchmany\nSELECT $1", "customer_content")
+	br = tx.SendBatch(ctx, rowsBatch)
+	rows, err = br.Query()
+	require.NoError(t, err)
+	assertQueryError(t, rows.Scan(), cause)
+	assertQueryError(t, rows.Err(), cause)
+	rows.Close()
+	require.NoError(t, br.Close())
+
+	// Caller-canceled write timeouts in a batch convert to context.Canceled.
+	timeout := &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledBatch := &pgx.Batch{}
+	canceledBatch.Queue(
+		"-- name: InsertExecutionContent :batchexec\nINSERT INTO content_blocks VALUES ($1)", "customer_content",
+	)
+	br = queryTx{Tx: &queryTestTx{err: timeout}}.SendBatch(canceled, canceledBatch)
+	_, err = br.Exec()
+	require.True(t, errutil.OnlyMatches(err, context.Canceled), err)
+	require.ErrorContains(t, err, "db query InsertExecutionContent: timeout")
+	require.NotContains(t, err.Error(), "customer_content")
+	err = br.Close()
+	require.True(t, errutil.OnlyMatches(err, context.Canceled), err)
+}
+
+func (tx *queryTestTx) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return queryTestBatchResults{err: tx.err, rowsErr: tx.rowsErr}
+}
+
+type queryTestBatchResults struct {
+	err     error
+	rowsErr error
+}
+
+func (r queryTestBatchResults) Exec() (pgconn.CommandTag, error) {
+	return pgconn.NewCommandTag("INSERT 0 1"), r.err
+}
+
+func (r queryTestBatchResults) Query() (pgx.Rows, error) {
+	if r.err != nil {
+		return queryTestRows{err: r.err}, r.err
+	}
+	return queryTestRows{err: r.rowsErr}, nil
+}
+
+func (r queryTestBatchResults) QueryRow() pgx.Row {
+	return queryTestRows{err: r.err}
+}
+
+func (r queryTestBatchResults) Close() error {
+	return r.err
+}
+
+func (queryTestBatchResults) Tx() pgx.Tx { return nil }
+
 type queryTestRows struct {
 	pgx.Rows
 	err error

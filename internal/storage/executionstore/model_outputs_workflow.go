@@ -87,20 +87,14 @@ func (s *Store) RecordModelOutputAndCompleteContext(
 func (s *Store) RecordToolCallSourceAndCompleteContext(
 	ctx context.Context,
 	input RecordToolCallSourceAndCompleteContextInput,
-) (events.Event, []ToolCallRecord, error) {
-	type executionResult struct {
-		event events.Event
-		tools []ToolCallRecord
-	}
-	result,
-		err := agentexecution.Retry(ctx,
+) (events.Event, error) {
+	return agentexecution.Retry(ctx,
 		"record_tool_call_source_and_complete_context",
-		func(ctx context.Context) (executionResult,
-			error) {
+		func(ctx context.Context) (events.Event, error) {
 			unit, h, err := beginExecution(ctx, s, input.ProjectID, input.AgentID,
 				agentexecution.ParentEffectKind(input.ProviderResponse) != "", input.RuntimeLockID)
 			if err != nil {
-				return executionResult{events.Event{}, nil}, err
+				return events.Event{}, err
 			}
 			defer func() { _ = unit.Rollback(ctx) }()
 			result, err := h.AcceptOutput(ctx, executionOutput(RecordModelOutputAndCompleteContextInput{
@@ -108,20 +102,11 @@ func (s *Store) RecordToolCallSourceAndCompleteContext(
 				ModelCallContextID: input.ModelCallContextID, ProviderRequestID: input.ProviderRequestID,
 				ProviderResponse: input.ProviderResponse}, input.ToolCallBindings))
 			if err != nil {
-				return executionResult{events.Event{}, nil}, err
-			}
-			records := make([]ToolCallRecord, 0, len(result.Tools))
-			for _, call := range result.Tools {
-				record, loadErr := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, call.ID)
-				if loadErr != nil {
-					return executionResult{events.Event{}, nil}, loadErr
-				}
-				records = append(records, record)
+				return events.Event{}, err
 			}
 			if err = unit.Commit(ctx, "accept model tool output"); err != nil {
-				return executionResult{events.Event{}, nil}, err
+				return events.Event{}, err
 			}
-			return executionResult{executionEvent(input.AgentID, result.Event, events.KindModelOutput), records}, nil
+			return executionEvent(input.AgentID, result.Event, events.KindModelOutput), nil
 		})
-	return result.event, result.tools, err
 }

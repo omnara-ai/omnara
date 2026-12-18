@@ -42,9 +42,11 @@ func TestExecutionCommitRoundTrips(t *testing.T) {
 			}
 			statements, roundTrips, err := agentexecution.CountCommit(t.Context(), u)
 			require.NoError(t, err)
-			expectedStatements, expectedRoundTrips := 2, 2
+			// Publication, webhook, and export writes share one round trip; a
+			// stale selection first reloads its facts in another.
+			expectedStatements, expectedRoundTrips := 2, 1
 			if step == "tool" {
-				expectedStatements, expectedRoundTrips = 4, 3
+				expectedStatements, expectedRoundTrips = 4, 2
 			}
 			require.Equal(t, expectedStatements, statements)
 			require.Equal(t, expectedRoundTrips, roundTrips)

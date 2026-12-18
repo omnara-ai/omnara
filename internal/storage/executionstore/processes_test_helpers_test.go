@@ -772,8 +772,8 @@ func createToolCallBatchForProcessTest(
 			ToolInput:      toolInput,
 		})
 	}
-	_, toolCalls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, toolCalls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, fixture.Store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            fixture.AgentID,

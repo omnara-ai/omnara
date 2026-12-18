@@ -10,9 +10,30 @@ import (
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
+
+// VerifiedSnapshot keeps the runtime contract and the event watermark tied to
+// the same configuration. Only VerifySnapshot can populate it.
+type VerifiedSnapshot struct {
+	snapshot executionstore.AgentConfigSnapshotRecord
+	contract *agentconfig.RuntimeContract
+}
+
+func VerifySnapshot(snapshot executionstore.AgentConfigSnapshotRecord) (*VerifiedSnapshot, error) {
+	contract, err := agentconfig.RuntimeContractFromCompiled(
+		snapshot.AgentConfig.CompiledDefinition,
+		snapshot.AgentConfig.EffectiveDefinitionHash,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedSnapshot{snapshot: snapshot, contract: &contract}, nil
+}
+
+func (v *VerifiedSnapshot) Contract() agentconfig.RuntimeContract {
+	return *v.contract
+}
 
 type Builder struct {
 	Store      Store
@@ -27,16 +48,24 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 	if input.Now.IsZero() {
 		return Bundle{}, fmt.Errorf("modelcontext build time is required")
 	}
-	var snapshot executionstore.AgentConfigSnapshotRecord
-	if input.AgentConfigSnapshot != nil {
-		snapshot = *input.AgentConfigSnapshot
-	} else {
+	verified := input.AgentConfigSnapshot
+	if verified == nil {
 		captured, err := b.Store.CaptureAgentConfigForModelContext(ctx, input.ProjectID, input.AgentID)
 		if err != nil {
 			return Bundle{}, err
 		}
-		snapshot = captured
+		verified, err = VerifySnapshot(captured)
+		if err != nil {
+			return Bundle{}, err
+		}
 	}
+	if verified.contract == nil {
+		return Bundle{}, fmt.Errorf("modelcontext requires a verified snapshot")
+	}
+	snapshot := verified.snapshot
+	contract := verified.Contract()
+	noCheckpoints := snapshot.NoCheckpoints(input.AgentID)
+	noToolResults := snapshot.NoToolResults(input.AgentID)
 	watermark := snapshot.InputEventSequence
 	afterSequence := int64(0)
 	var checkpointRef *CheckpointRef
@@ -52,7 +81,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		}
 		checkpointRef = &checkpointCopy
 		afterSequence = checkpointCopy.SummarizedThroughEventSequence
-	} else {
+	} else if !noCheckpoints {
 		checkpoint, hasCheckpoint, err := b.Store.GetLatestApplicableContextCheckpoint(
 			ctx,
 			input.ProjectID,
@@ -81,23 +110,9 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		}
 		checkpointRef.EndsWithOutputLimit = endsWithOutputLimit
 	}
-	messages, err := loadTranscriptWindow(
-		ctx,
-		b.Store,
-		TranscriptWindowInput{
-			ProjectID:     input.ProjectID,
-			AgentID:       input.AgentID,
-			Watermark:     watermark,
-			AfterSequence: afterSequence,
-		},
-	)
-	if err != nil {
-		return Bundle{}, err
-	}
-	contract, err := agentconfig.RuntimeContractFromCompiled(
-		snapshot.AgentConfig.CompiledDefinition,
-		snapshot.AgentConfig.EffectiveDefinitionHash,
-	)
+	messages, toolCalls, err := loadContextWindow(ctx, b.Store, TranscriptWindowInput{
+		ProjectID: input.ProjectID, AgentID: input.AgentID, Watermark: watermark, AfterSequence: afterSequence,
+	}, noToolResults)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -112,7 +127,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	var catalogSkills []skillstore.SkillRecord
+	var catalogSkills []skillstore.SkillCatalogEntry
 	if hasBuiltInTool(toolSpecs, toolcatalog.ToolNameSkill) {
 		if b.Skills == nil {
 			return Bundle{}, fmt.Errorf("modelcontext skill store is required")
@@ -136,16 +151,6 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		bundle.ToolSpecs = toolSpecs
 	}
 	bundle.Messages = messages
-	toolCalls, err := b.Store.ListCompletedToolCallsAtWatermark(
-		ctx,
-		input.ProjectID,
-		input.AgentID,
-		afterSequence,
-		watermark,
-	)
-	if err != nil {
-		return Bundle{}, err
-	}
 	for _, toolCall := range toolCalls {
 		parts := toolCall.ResultContentParts
 		if len(parts) == 0 {
@@ -195,7 +200,7 @@ func hasBuiltInTool(specs []ToolSpec, name string) bool {
 func defaultSystemPromptForContract(
 	contract agentconfig.RuntimeContract,
 	toolSpecs []ToolSpec,
-	skills []skillstore.SkillRecord,
+	skills []skillstore.SkillCatalogEntry,
 ) string {
 	parts := []string{DefaultSystemPrompt()}
 	if guidance := capabilityGuidance(toolSpecs, contract); guidance != "" {
@@ -225,25 +230,32 @@ func loadSkillCatalog(
 	store SkillStore,
 	projectID uuid.UUID,
 	contract agentconfig.RuntimeContract,
-) ([]skillstore.SkillRecord, error) {
+) ([]skillstore.SkillCatalogEntry, error) {
 	if len(contract.Skills) == 0 {
 		return nil, nil
 	}
-	records := make([]skillstore.SkillRecord, 0, len(contract.Skills))
+	ids := make([]uuid.UUID, 0, len(contract.Skills))
 	for _, skill := range contract.Skills {
-		record, err := store.GetSkillForDispatch(ctx, projectID, skill.ID)
-		if storeerr.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("resolve skill %s for catalog: %w", skill.ID, err)
-		}
-		records = append(records, record)
+		ids = append(ids, skill.ID)
 	}
-	return records, nil
+	found, err := store.ListSkillCatalogEntries(ctx, projectID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("resolve skills for catalog: %w", err)
+	}
+	byID := make(map[uuid.UUID]skillstore.SkillCatalogEntry, len(found))
+	for _, entry := range found {
+		byID[entry.ID] = entry
+	}
+	entries := make([]skillstore.SkillCatalogEntry, 0, len(contract.Skills))
+	for _, skill := range contract.Skills {
+		if entry, ok := byID[skill.ID]; ok {
+			entries = append(entries, entry)
+		}
+	}
+	return entries, nil
 }
 
-func skillCatalogBlock(skills []skillstore.SkillRecord) string {
+func skillCatalogBlock(skills []skillstore.SkillCatalogEntry) string {
 	if len(skills) == 0 {
 		return ""
 	}

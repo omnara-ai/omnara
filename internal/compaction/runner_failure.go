@@ -74,6 +74,7 @@ type providerAttemptEvidence struct {
 	BaseURL                string
 	ProviderRequestStarted bool
 	Response               model.Response
+	window                 *compactionBoundaryWindow
 }
 
 func (r Runner) recordFailure(
@@ -86,7 +87,13 @@ func (r Runner) recordFailure(
 	providerAttempt.Response = model.ResponseEvidenceForStorage(providerAttempt.Response)
 	truncated := isTruncatedSummaryFailure(cause)
 	if shrinkableCompactionFailure(cause) || truncated {
-		nextEnd, err := r.nextSmallerSourceEnd(ctx, input.Plan)
+		var nextEnd int64
+		var err error
+		if providerAttempt.window != nil {
+			nextEnd, err = nextSmallerSourceEndFromWindow(input.Plan, *providerAttempt.window)
+		} else {
+			nextEnd, err = r.nextSmallerSourceEnd(ctx, input.Plan, input.Prefetched.forPlan(input.Plan))
+		}
 		if err != nil {
 			return RunResult{}, errors.Join(cause, err)
 		}

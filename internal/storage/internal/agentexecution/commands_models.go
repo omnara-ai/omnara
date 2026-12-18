@@ -11,12 +11,19 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 type PreparedModel struct {
+	// Only a newly claimed attempt is still in its inserted state. Replays and
+	// admission denials must load the persisted outcome instead.
+	Inserted      *dbsqlc.GetModelCallContextRow
+	Config        *dbsqlc.GetAgentConfigRow
+	NoCheckpoints bool
+	NoToolResults bool
 	Context       ModelContext
 	ConfigID      uuid.UUID
 	RevisionID    uuid.UUID
@@ -45,7 +52,6 @@ func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrRuntimeLockInactive
 	}
-
 	return err
 }
 
@@ -76,85 +82,98 @@ func (h *Handle) PrepareModel(ctx context.Context, input PrepareModelInput) (Pre
 		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
 			return PreparedModel{}, err
 		}
-		q := executiondb.New()
-		boundary, err := q.ExecutionPreparationBoundary(
+		boundary, err := h.preparationBoundary(ctx)
+		if err != nil {
+			return PreparedModel{}, err
+		}
+		return h.prepareModelFenced(ctx, m, input, boundary)
+	})
+}
+
+func (h *Handle) preparationBoundary(ctx context.Context) (executiondb.ExecutionPreparationBoundaryRow, error) {
+	return executiondb.New().ExecutionPreparationBoundary(ctx, h.unit.DB(),
+		executiondb.ExecutionPreparationBoundaryParams{AgentID: h.route.AgentID})
+}
+
+// The caller must fence this runtime in the current execution unit.
+func (h *Handle) prepareModelFenced(
+	ctx context.Context,
+	m *executionMutation,
+	input PrepareModelInput,
+	boundary executiondb.ExecutionPreparationBoundaryRow,
+) (PreparedModel, error) {
+	q := executiondb.New()
+	desired := PreparedModel{ConfigID: boundary.CurrentConfigID, RuntimeLockID: input.RuntimeLockID,
+		Context: ModelContext{
+			ID:                 uuid.New(),
+			AgentID:            h.route.AgentID,
+			TurnID:             input.Selected.TurnID,
+			Operation:          OperationNormal,
+			Attempt:            1,
+			InputEventSequence: boundary.Watermark,
+			State:              ContextStarted,
+			Opening:            input.Selected.Opening,
+		}}
+	if input.Selected.Kind == ModelResume {
+		source, err := q.ReadExecutionAttempt(
 			ctx,
 			h.unit.DB(),
-			executiondb.ExecutionPreparationBoundaryParams{AgentID: h.route.AgentID},
+			executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.Selected.SourceContextID},
 		)
 		if err != nil {
 			return PreparedModel{}, err
 		}
-		desired := PreparedModel{ConfigID: boundary.CurrentConfigID, RuntimeLockID: input.RuntimeLockID,
-			Context: ModelContext{
-				ID:                 uuid.New(),
-				AgentID:            h.route.AgentID,
-				TurnID:             input.Selected.TurnID,
-				Operation:          OperationNormal,
-				Attempt:            1,
-				InputEventSequence: boundary.Watermark,
-				State:              ContextStarted,
-				Opening:            input.Selected.Opening,
-			}}
-		if input.Selected.Kind == ModelResume {
-			source, err := q.ReadExecutionAttempt(
+		desired = attemptRecord(source)
+		desired.Context.ID = uuid.New()
+		desired.Context.Attempt++
+		desired.Context.State = ContextStarted
+		desired.Context.Recovery = RecoveryNone
+		desired.Context.RetryAt = nil
+		desired.RuntimeLockID = input.RuntimeLockID
+	}
+	if desired.Context.InputEventSequence <= m.head.MaxContextInputSequence {
+		id, err := q.LatestExecutionAttempt(
+			ctx,
+			h.unit.DB(),
+			executiondb.LatestExecutionAttemptParams{AgentID: h.route.AgentID,
+				Operation: string(desired.Context.Operation),
+				Watermark: desired.Context.InputEventSequence,
+				SourceEnd: optionalSequence(desired.Context.SourceEventSequenceEnd)},
+		)
+		if err == nil {
+			existing, err := q.ReadExecutionAttempt(
 				ctx,
 				h.unit.DB(),
-				executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: input.Selected.SourceContextID},
+				executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: id},
 			)
 			if err != nil {
 				return PreparedModel{}, err
 			}
-			desired = attemptRecord(source)
-			desired.Context.ID = uuid.New()
-			desired.Context.Attempt++
-			desired.Context.State = ContextStarted
-			desired.Context.Recovery = RecoveryNone
-			desired.Context.RetryAt = nil
-			desired.RuntimeLockID = input.RuntimeLockID
-		}
-		if desired.Context.InputEventSequence <= m.head.MaxContextInputSequence {
-			id, err := q.LatestExecutionAttempt(
-				ctx,
-				h.unit.DB(),
-				executiondb.LatestExecutionAttemptParams{AgentID: h.route.AgentID,
-					Operation: string(desired.Context.Operation),
-					Watermark: desired.Context.InputEventSequence,
-					SourceEnd: optionalSequence(desired.Context.SourceEventSequenceEnd)},
-			)
-			if err == nil {
-				existing, err := q.ReadExecutionAttempt(
-					ctx,
-					h.unit.DB(),
-					executiondb.ReadExecutionAttemptParams{AgentID: h.route.AgentID, ID: id},
-				)
-				if err != nil {
-					return PreparedModel{}, err
+			record := attemptRecord(existing)
+			if record.Context.Attempt >= desired.Context.Attempt {
+				if record.Context.TurnID != input.Selected.TurnID || record.ConfigID != desired.ConfigID ||
+					!slices.Equal(record.Context.Opening.InputIDs, input.Selected.Opening.InputIDs) ||
+					record.Context.Opening.EventSequence != input.Selected.Opening.EventSequence {
+					return PreparedModel{}, storeerr.ErrIdempotencyConflict
 				}
-				record := attemptRecord(existing)
-				if record.Context.Attempt >= desired.Context.Attempt {
-					if record.Context.TurnID != input.Selected.TurnID || record.ConfigID != desired.ConfigID ||
-						!slices.Equal(record.Context.Opening.InputIDs, input.Selected.Opening.InputIDs) ||
-						record.Context.Opening.EventSequence != input.Selected.Opening.EventSequence {
-						return PreparedModel{}, storeerr.ErrIdempotencyConflict
-					}
-					return record, nil
-				}
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return PreparedModel{}, err
+				return record, nil
 			}
-		}
-		snapshot, err := h.LoadExecution(ctx)
-		if err != nil {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return PreparedModel{}, err
 		}
-		candidate := snapshot.Selection.Model
-		if candidate == nil || !sameDecision(*candidate, input.Selected) || boundary.Started ||
-			(input.Selected.Kind == ModelResume && candidate.ReadyAt.After(boundary.DatabaseNow)) {
-			return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
-		}
-		return h.createAttempt(ctx, m, desired, snapshot)
-	})
+	}
+	snapshot, err := h.LoadExecution(ctx)
+	if err != nil {
+		return PreparedModel{}, err
+	}
+	candidate := snapshot.Selection.Model
+	if candidate == nil || !sameDecision(*candidate, input.Selected) || boundary.Started ||
+		(input.Selected.Kind == ModelResume && candidate.ReadyAt.After(boundary.DatabaseNow)) {
+		return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
+	}
+	desired.NoCheckpoints = boundary.NoCheckpoints
+	desired.NoToolResults = boundary.NoToolResults
+	return h.createAttempt(ctx, m, desired, snapshot)
 }
 
 func (h *Handle) createAttempt(
@@ -175,7 +194,7 @@ func (h *Handle) createAttempt(
 		return PreparedModel{}, err
 	}
 	c := cloneModel(desired.Context)
-	_, err = q.CreateExecutionAttempt(
+	inserted, err := q.CreateExecutionAttempt(
 		ctx,
 		h.unit.DB(),
 		executiondb.CreateExecutionAttemptParams{ID: c.ID, AgentID: h.route.AgentID,
@@ -238,12 +257,22 @@ func (h *Handle) createAttempt(
 	}
 	desired.RevisionID = revision.CurrentRevisionID
 	desired.Created = true
+	desired.Config = &dbsqlc.GetAgentConfigRow{
+		ID: revision.ConfigID, OrgID: revision.OrgID, ProjectID: revision.ProjectID,
+		ConfiguredModelID: revision.ConfiguredModelID,
+		Source:            revision.Source, SourceFormat: revision.SourceFormat, SourceHash: revision.SourceHash,
+		CompiledDefinition: revision.CompiledDefinition, EffectiveDefinitionHash: revision.EffectiveDefinitionHash,
+		CreatedAt: revision.ConfigCreatedAt,
+	}
 	code, message, err := h.admissionDenial(ctx, q, revision)
 	if err != nil {
 		return PreparedModel{}, err
 	}
 	desired.Claimed = code == ""
-	if !desired.Claimed {
+	if desired.Claimed {
+		record := dbsqlc.GetModelCallContextRow(inserted)
+		desired.Inserted = &record
+	} else {
 		_, err := h.terminalFailure(ctx, m, ModelFailure{ContextID: c.ID, RuntimeLockID: desired.RuntimeLockID,
 			ErrorKind:    "runtime",
 			ErrorCode:    code,
@@ -295,7 +324,7 @@ type PrepareNormalInput struct {
 }
 
 func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (PreparedModel, error) {
-	return executeCommand(ctx, h, func(_ *executionMutation) (PreparedModel, error) {
+	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
 		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
 			return PreparedModel{}, err
 		}
@@ -326,19 +355,18 @@ func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (P
 					input.SourceOutputID != uuid.Nil)) {
 			return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
 		}
-		prepared, err := h.PrepareModel(
-			ctx,
-			PrepareModelInput{RuntimeLockID: input.RuntimeLockID, Selected: *selected},
-		)
+		boundary, err := h.preparationBoundary(ctx)
 		if err != nil {
 			return PreparedModel{}, err
 		}
-		return prepared, nil
+		return h.prepareModelFenced(ctx, m, PrepareModelInput{
+			RuntimeLockID: input.RuntimeLockID, Selected: *selected,
+		}, boundary)
 	})
 }
 
 func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.UUID) (PreparedModel, error) {
-	return executeCommand(ctx, h, func(_ *executionMutation) (PreparedModel, error) {
+	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
 		if err := h.FenceRuntime(ctx, runtimeID); err != nil {
 			return PreparedModel{}, err
 		}
@@ -370,9 +398,7 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 		if selected == nil || selected.Kind != ModelResume || selected.SourceContextID != predecessor.ID {
 			return attemptRecord(latest), nil
 		}
-		boundary, err := q.ExecutionPreparationBoundary(ctx, h.unit.DB(), executiondb.ExecutionPreparationBoundaryParams{
-			AgentID: h.route.AgentID,
-		})
+		boundary, err := h.preparationBoundary(ctx)
 		if err != nil {
 			return PreparedModel{}, err
 		}
@@ -380,6 +406,6 @@ func (h *Handle) ResumeModel(ctx context.Context, runtimeID, predecessorID uuid.
 			selected.ReadyAt.After(boundary.DatabaseNow) {
 			return attemptRecord(latest), nil
 		}
-		return h.PrepareModel(ctx, PrepareModelInput{RuntimeLockID: runtimeID, Selected: *selected})
+		return h.prepareModelFenced(ctx, m, PrepareModelInput{RuntimeLockID: runtimeID, Selected: *selected}, boundary)
 	})
 }

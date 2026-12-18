@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -1401,8 +1402,8 @@ func createPoolMachineToolCalls(
 			StopReason: modelenvelope.StopReasonToolUse,
 		},
 	}
-	_, records, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, records, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            agentID,

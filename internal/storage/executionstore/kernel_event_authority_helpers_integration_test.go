@@ -18,6 +18,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
+	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -232,8 +233,8 @@ func recordToolCallBatchForContextTest(
 			Type:           calls[index].Type,
 		})
 	}
-	event, toolCalls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	event, toolCalls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, fixture.Store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          testProjectID,
 			AgentID:            fixture.AgentID,

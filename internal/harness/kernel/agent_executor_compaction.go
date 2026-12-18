@@ -19,6 +19,7 @@ func (e AgentExecutor) executeCompaction(
 	input ModelWorkExecution,
 	resolver model.Resolver,
 	plan compaction.Plan,
+	prefetched *compaction.PrefetchedContext,
 	claim executionstore.ModelCallClaim,
 ) error {
 	runner := compaction.Runner{
@@ -34,6 +35,7 @@ func (e AgentExecutor) executeCompaction(
 		OpeningEventSequence: input.OpeningEventSequence,
 		RuntimeLockID:        input.RuntimeLockID,
 		SafetyIdentifier:     e.safetyIdentifier(input.OrgID),
+		Prefetched:           prefetched,
 	}, claim)
 	if err != nil {
 		return err
@@ -85,32 +87,36 @@ func (e AgentExecutor) resumeCompactionContext(
 			EventSequenceStart: sourceStart,
 			EventSequenceEnd:   *contextRow.SourceEventSequenceEnd,
 		},
+		nil,
 		claim,
 	)
 }
 
+// planCompactionForContext also returns the planning reads the compaction run
+// can reuse for the returned plan.
 func (e AgentExecutor) planCompactionForContext(
 	ctx context.Context,
 	contextRow executionstore.ModelCallContextRecord,
 	client model.Client,
 	input ModelWorkExecution,
-) (compaction.Plan, bool, error) {
+	scope *modelStepScope,
+) (compaction.Plan, *compaction.PrefetchedContext, bool, error) {
 	frontier := contextRow.InputEventSequence
-	checkpoint, hasCheckpoint, err := e.Store.Execution().GetLatestApplicableContextCheckpoint(
+	checkpoint, hasCheckpoint, err := e.checkpointReader(scope).GetLatestApplicableContextCheckpoint(
 		ctx,
 		contextRow.ProjectID,
 		contextRow.AgentID,
 		frontier,
 	)
 	if err != nil {
-		return compaction.Plan{}, false, err
+		return compaction.Plan{}, nil, false, err
 	}
 	summarizedThrough := int64(0)
 	if hasCheckpoint {
 		summarizedThrough = checkpoint.SummarizedThroughEventSequence
 	}
 	if frontier <= summarizedThrough+1 {
-		return compaction.Plan{}, false, nil
+		return compaction.Plan{}, nil, false, nil
 	}
 	groups, err := e.Store.Execution().ListCompactionAtomicGroups(
 		ctx,
@@ -120,7 +126,7 @@ func (e AgentExecutor) planCompactionForContext(
 		frontier,
 	)
 	if err != nil {
-		return compaction.Plan{}, false, err
+		return compaction.Plan{}, nil, false, err
 	}
 	atomicGroups := make([]compaction.AtomicGroup, 0, len(groups))
 	for _, group := range groups {
@@ -139,22 +145,28 @@ func (e AgentExecutor) planCompactionForContext(
 		frontier,
 	)
 	if err != nil {
-		return compaction.Plan{}, false, err
+		return compaction.Plan{}, nil, false, err
 	}
 	if len(events) < 2 {
-		return compaction.Plan{}, false, nil
+		return compaction.Plan{}, nil, false, nil
 	}
 	capabilities := model.CapabilitiesForClient(client)
-	requestPolicy, err := modelretry.RequestPolicyForModelCall(
-		ctx,
-		e.Store.Execution(),
-		contextRow.ProjectID,
-		contextRow.AgentID,
-		contextRow.ID,
-		model.RequestPolicyFromCapabilities(capabilities),
-	)
-	if err != nil {
-		return compaction.Plan{}, false, err
+	var requestPolicy model.RequestPolicy
+	if scope != nil && scope.policy != nil && scope.contextID == contextRow.ID {
+		// The step already derived this policy for the same context and client.
+		requestPolicy = *scope.policy
+	} else {
+		requestPolicy, err = modelretry.RequestPolicyForModelCall(
+			ctx,
+			e.Store.Execution(),
+			contextRow.ProjectID,
+			contextRow.AgentID,
+			contextRow.ID,
+			model.RequestPolicyFromCapabilities(capabilities),
+		)
+		if err != nil {
+			return compaction.Plan{}, nil, false, err
+		}
 	}
 	recentTailTargetTokens := compaction.RecentTailTargetTokens(
 		model.UsableInputTokensForRequest(capabilities, requestPolicy),
@@ -181,17 +193,17 @@ func (e AgentExecutor) planCompactionForContext(
 	}
 	retainFrom, ok, err := compaction.SelectRetainFromEventSequence(boundaryInput)
 	if err != nil {
-		return compaction.Plan{}, false, err
+		return compaction.Plan{}, nil, false, err
 	}
 	if !ok {
-		return compaction.Plan{}, false, nil
+		return compaction.Plan{}, nil, false, nil
 	}
 	boundaryInput.DesiredRetainFromSequence = retainFrom
 	projectionSummary := "[Earlier conversation compacted.]"
 	if hasCheckpoint {
 		projectionSummary = checkpoint.Summary + "\n\n[Additional closed history compacted.]"
 	}
-	budgetRetainFrom, fitsEstimate, err := e.clampRetainFromToModelBudget(
+	budgetRetainFrom, fitsEstimate, snapshot, err := e.clampRetainFromToModelBudget(
 		ctx,
 		contextRow,
 		client,
@@ -199,9 +211,10 @@ func (e AgentExecutor) planCompactionForContext(
 		boundaryInput,
 		projectionSummary,
 		requestPolicy,
+		scope,
 	)
 	if err != nil {
-		return compaction.Plan{}, false, err
+		return compaction.Plan{}, nil, false, err
 	}
 	if fitsEstimate {
 		retainFrom = budgetRetainFrom
@@ -214,7 +227,22 @@ func (e AgentExecutor) planCompactionForContext(
 		RetainFromEventSequence:        retainFrom,
 		AtomicGroups:                   atomicGroups,
 	})
-	return plan, ok, err
+	if err != nil || !ok {
+		return plan, nil, ok, err
+	}
+	prefetched := &compaction.PrefetchedContext{
+		ProjectID:          contextRow.ProjectID,
+		AgentID:            contextRow.AgentID,
+		InputEventSequence: frontier,
+		EventSequenceStart: summarizedThrough + 1,
+		SourceEvents:       events,
+		AtomicGroups:       groups,
+		ConfigSnapshot:     &snapshot,
+	}
+	if hasCheckpoint {
+		prefetched.PriorCheckpoint = &checkpoint
+	}
+	return plan, prefetched, true, nil
 }
 
 func (e AgentExecutor) clampRetainFromToModelBudget(
@@ -225,31 +253,35 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 	boundaryInput compaction.RetainBoundaryInput,
 	projectionSummary string,
 	requestPolicy model.RequestPolicy,
-) (int64, bool, error) {
+	scope *modelStepScope,
+) (int64, bool, executionstore.AgentConfigSnapshotRecord, error) {
 	candidates, err := compaction.RetainFromEventSequenceCandidates(boundaryInput)
 	if err != nil {
-		return 0, false, err
+		return 0, false, executionstore.AgentConfigSnapshotRecord{}, err
 	}
-	snapshot, err := e.Store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		contextRow.ProjectID,
-		contextRow.AgentID,
-		contextRow.InputEventSequence,
-	)
+	snapshot, err := e.agentConfigAtWatermark(ctx, contextRow, scope)
 	if err != nil {
-		return 0, false, err
+		return 0, false, executionstore.AgentConfigSnapshotRecord{}, err
 	}
-	return firstFittingRetainFrom(
+	verified, err := modelcontext.VerifySnapshot(snapshot)
+	if err != nil {
+		return 0, false, executionstore.AgentConfigSnapshotRecord{}, err
+	}
+	builder := e.contextBuilder()
+	if scope != nil {
+		builder = scope.builder
+	}
+	retainFrom, fits, err := firstFittingRetainFrom(
 		candidates,
 		boundaryInput.DesiredRetainFromSequence,
 		func(retainFrom int64) (bool, error) {
-			bundle, buildErr := e.contextBuilder().Build(ctx, modelcontext.BuildInput{
+			bundle, buildErr := builder.Build(ctx, modelcontext.BuildInput{
 				ProjectID:                  contextRow.ProjectID,
 				AgentID:                    contextRow.AgentID,
 				TurnID:                     input.TurnID,
 				OpeningInputIDs:            input.InputIDs,
 				Now:                        input.Now,
-				AgentConfigSnapshot:        &snapshot,
+				AgentConfigSnapshot:        verified,
 				MediaProjector:             model.MediaProjectorForClient(client),
 				TextAttachmentBudgetTokens: model.TextAttachmentBudgetTokens(client),
 				CheckpointOverride: &modelcontext.CheckpointRef{
@@ -274,6 +306,39 @@ func (e AgentExecutor) clampRetainFromToModelBudget(
 			}
 			return prepared.InputBudget.Fits(), nil
 		},
+	)
+	return retainFrom, fits, snapshot, err
+}
+
+// checkpointReader reads checkpoints through the step cache when one is
+// active.
+func (e AgentExecutor) checkpointReader(scope *modelStepScope) interface {
+	GetLatestApplicableContextCheckpoint(
+		context.Context, uuid.UUID, uuid.UUID, int64,
+	) (executionstore.ContextCheckpointRecord, bool, error)
+} {
+	if scope != nil && scope.store != nil {
+		return scope.store
+	}
+	return e.Store.Execution()
+}
+
+// agentConfigAtWatermark captures the agent config at contextRow's watermark,
+// reusing the step's capture of the same watermark.
+func (e AgentExecutor) agentConfigAtWatermark(
+	ctx context.Context,
+	contextRow executionstore.ModelCallContextRecord,
+	scope *modelStepScope,
+) (executionstore.AgentConfigSnapshotRecord, error) {
+	if scope != nil && scope.snapshot != nil && scope.contextID == contextRow.ID &&
+		scope.snapshot.InputEventSequence == contextRow.InputEventSequence {
+		return *scope.snapshot, nil
+	}
+	return e.Store.Execution().CaptureAgentConfigForEventWatermark(
+		ctx,
+		contextRow.ProjectID,
+		contextRow.AgentID,
+		contextRow.InputEventSequence,
 	)
 }
 

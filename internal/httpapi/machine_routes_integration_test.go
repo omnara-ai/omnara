@@ -1741,8 +1741,8 @@ func createHTTPProcessToolCallBatch(
 			Type:           toolcatalog.ToolTypeBuiltIn,
 		})
 	}
-	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
-		ctx,
+	_, calls, err := storagetest.RecordToolCallSourceAndCompleteContext(
+		ctx, store.Execution(),
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID:          projectID,
 			AgentID:            agent.ID,

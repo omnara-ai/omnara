@@ -50,12 +50,9 @@ type MCPConnectionRecord struct {
 
 func (r MCPConnectionRecord) UsesCatalog() bool { return r.CatalogID != nil }
 
-func (r MCPConnectionRecord) withCatalog(catalogs map[uuid.UUID]MCPServerCatalogRecord) MCPConnectionRecord {
-	if r.CatalogID == nil {
-		return r
-	}
-	catalog, found := catalogs[*r.CatalogID]
-	if !found {
+// WithCatalog projects catalog onto a connection bound to it.
+func (r MCPConnectionRecord) WithCatalog(catalog MCPServerCatalogRecord) MCPConnectionRecord {
+	if r.CatalogID == nil || *r.CatalogID != catalog.ID {
 		return r
 	}
 	if r.State == MCPConnectionStateInitializing && r.ProtocolVersion == "" {
@@ -76,6 +73,17 @@ func (r MCPConnectionRecord) withCatalog(catalogs map[uuid.UUID]MCPServerCatalog
 	r.Instructions = catalog.Instructions
 	r.CatalogRevision = catalog.Revision
 	return r
+}
+
+func (r MCPConnectionRecord) withCatalog(catalogs map[uuid.UUID]MCPServerCatalogRecord) MCPConnectionRecord {
+	if r.CatalogID == nil {
+		return r
+	}
+	catalog, found := catalogs[*r.CatalogID]
+	if !found {
+		return r
+	}
+	return r.WithCatalog(catalog)
 }
 
 func (s *Store) attachMCPConnectionCatalogs(
@@ -155,7 +163,8 @@ func (s *Store) ReconcileAgentMCPConnections(
 		}
 	}
 	if reconciled && len(connections) == len(servers) && len(current) > 0 {
-		return s.attachMCPConnectionCatalogs(ctx, projectID, agentID, connections)
+		// ListAgentMCPConnections already attached the shared catalogs.
+		return connections, nil
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {

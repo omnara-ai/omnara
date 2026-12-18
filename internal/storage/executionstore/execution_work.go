@@ -9,40 +9,20 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 )
 
-func shapeClaimedWork(
-	ctx context.Context,
-	unit *agentexecution.Unit,
-	projectID, agentID uuid.UUID,
-	work agentexecution.ClaimedWork,
-) (ClaimedAgentWork, error) {
+// shapeClaimedWork describes claimed work from what the claim returned. Tool
+// work is prepared after the claim commits.
+func shapeClaimedWork(projectID, agentID uuid.UUID, work agentexecution.ClaimedWork) ClaimedAgentWork {
 	result := ClaimedAgentWork{ProjectID: projectID, AgentID: agentID}
 	if work.Selection.Work == agentexecution.WorkNone {
-		return result, nil
+		return result
 	}
-	q := dbsqlc.New(unit.DB())
-	agent, err := q.GetAgentInProject(ctx, dbsqlc.GetAgentInProjectParams{ProjectID: projectID, ID: agentID})
-	if err != nil {
-		return result, err
-	}
-	result.OrgID = agent.OrgID
-	runtime, err := q.GetAgentRuntimeLockForRelease(
-		ctx,
-		dbsqlc.GetAgentRuntimeLockForReleaseParams{
-			ProjectID: projectID,
-			AgentID:   agentID,
-			ID:        work.RuntimeID,
-		},
-	)
-	if err != nil {
-		return result, err
-	}
-	result.RuntimeLock = agentRuntimeLockRecordFromSQLC(runtime)
+	result.OrgID = work.OrgID
+	result.RuntimeLock = AgentRuntimeLockRecord(work.Runtime)
 	if selected := work.Selection.Tool; selected != nil {
 		result.Kind = AgentWorkTool
 		result.Tool = ClaimedToolWork{TurnID: selected.TurnID, ModelCallContextID: selected.SourceContextID,
 			ModelOutputID: selected.OutputID, SourceEventID: selected.SourceEventID}
-		result.Tool.Prepared, err = prepareToolWorkTx(ctx, q, projectID, agentID, result.Tool)
-		return result, err
+		return result
 	}
 	selected := work.Selection.Model
 	result.Kind = AgentWorkModel
@@ -56,13 +36,9 @@ func shapeClaimedWork(
 		result.Model.SourceModelOutputID = selected.SourceOutputID
 	}
 	if work.Admission.TurnID != uuid.Nil {
-		result.Model.AdmittedInputTurn, err = shapeAdmission(ctx, q, projectID, agentID, work.Admission)
-		if err != nil {
-			return result, err
-		}
+		result.Model.AdmittedInputTurn = shapeAdmission(projectID, agentID, work.Admission)
 	}
-
-	return result, nil
+	return result
 }
 
 func shapePreparedModel(
@@ -71,61 +47,55 @@ func shapePreparedModel(
 	projectID, agentID uuid.UUID,
 	prepared agentexecution.PreparedModel,
 ) (PreparedNormalModelCall, error) {
-	q := dbsqlc.New(unit.DB())
-	record, err := loadModelCallContextByID(ctx, q, projectID, agentID, prepared.Context.ID)
+	claim, err := executionClaim(ctx, unit, projectID, agentID, prepared)
 	if err != nil {
 		return PreparedNormalModelCall{}, err
 	}
-	config, err := q.GetAgentConfig(
-		ctx,
-		dbsqlc.GetAgentConfigParams{ProjectID: projectID, ID: record.AgentConfigID},
-	)
-	if err != nil {
-		return PreparedNormalModelCall{}, err
+	config := prepared.Config
+	if config == nil {
+		row, err := dbsqlc.New(unit.DB()).GetAgentConfig(ctx, dbsqlc.GetAgentConfigParams{
+			ProjectID: projectID, ID: claim.Context.AgentConfigID,
+		})
+		if err != nil {
+			return PreparedNormalModelCall{}, err
+		}
+		config = &row
 	}
-	return PreparedNormalModelCall{
-		Claim: ModelCallClaim{Context: record, Created: prepared.Created, Claimed: prepared.Claimed},
-		Snapshot: AgentConfigSnapshotRecord{
-			AgentConfig:        agentConfigRecordFromSQLC(config),
-			InputEventSequence: record.InputEventSequence,
-		},
-	}, nil
+	snapshot := AgentConfigSnapshotRecord{
+		AgentConfig:        agentConfigRecordFromSQLC(*config),
+		InputEventSequence: claim.Context.InputEventSequence,
+	}
+	if prepared.NoCheckpoints || prepared.NoToolResults {
+		snapshot.historyAgentID = agentID
+		if prepared.NoCheckpoints {
+			snapshot.noCheckpointsThrough = claim.Context.InputEventSequence
+		}
+		if prepared.NoToolResults {
+			snapshot.noToolResultsThrough = claim.Context.InputEventSequence
+		}
+	}
+	return PreparedNormalModelCall{Claim: claim, Snapshot: snapshot}, nil
 }
 
 func shapeAdmission(
-	ctx context.Context,
-	q *dbsqlc.Queries,
 	projectID, agentID uuid.UUID,
 	admission agentexecution.InputAdmission,
-) (AdmittedAgentInputTurn, error) {
+) AdmittedAgentInputTurn {
 	var result AdmittedAgentInputTurn
 	if len(admission.Inputs) == 0 {
-		return result, nil
+		return result
 	}
-	turn, err := q.GetAgentTurn(
-		ctx,
-		dbsqlc.GetAgentTurnParams{ProjectID: projectID, AgentID: agentID, ID: admission.TurnID},
-	)
-	if err != nil {
-		return result, err
-	}
+	last := admission.Inputs[len(admission.Inputs)-1].Event.ID
 	result.Turn = AgentTurnRecord{
-		ID:                    turn.ID,
+		ID:                    admission.TurnID,
 		ProjectID:             projectID,
 		AgentID:               agentID,
-		TurnSequence:          turn.TurnSequence,
-		LatestEventID:         turn.LatestEventID,
-		LatestSemanticEventID: turn.LatestSemanticEventID,
+		TurnSequence:          admission.TurnSequence,
+		LatestEventID:         last,
+		LatestSemanticEventID: last,
 	}
 	for _, admitted := range admission.Inputs {
-		row, err := q.GetAgentInput(
-			ctx,
-			dbsqlc.GetAgentInputParams{ProjectID: projectID, AgentID: agentID, ID: admitted.ID},
-		)
-		if err != nil {
-			return result, err
-		}
-		result.Inputs = append(result.Inputs, agentInputRecordFromGetSQLC(row))
+		result.Inputs = append(result.Inputs, agentInputRecordFromGetSQLC(admitted.Input))
 		result.Events = append(
 			result.Events,
 			events.Event{
@@ -138,5 +108,5 @@ func shapeAdmission(
 			},
 		)
 	}
-	return result, nil
+	return result
 }
