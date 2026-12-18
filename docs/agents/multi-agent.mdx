@@ -98,7 +98,7 @@ When you need orchestration semantics that built-in subagents or peer messaging 
 
 1. The coordinator agent calls your custom_tool
 2. Your server receives the call (via [event webhooks](/events/webhooks), [SSE](/events/streaming), or [`createCustomToolWorker`](/tools/custom#typescript-helper)). On your server, you can write your own code to interact with Omnara's API.
-3. Your server submits a result back via the API [`POST /tool-calls/{id}/result`](/tools/custom#submit-the-result). For long-running tasks, return `{ outcome: 'deferred' }` and submit the result once the downstream agent finishes.
+3. Your server submits a result back via the API [`POST /agents/{agent_id}/tool-calls/{id}/result`](/tools/custom#submit-the-result). For long-running tasks, return `{ outcome: 'deferred' }` and submit the result once the downstream agent finishes.
 
 ### Custom tools - Self-configuration
 
