@@ -29,7 +29,8 @@ type HistoryEntry struct {
 
 type HistoryToolResult struct {
 	ToolResultRef
-	Blocks []ContentBlock
+	Blocks     []ContentBlock
+	ToolSearch *ToolSearchResult
 }
 
 type AssistantContentEntry interface {
@@ -128,6 +129,7 @@ func (h *HistoryBuilder) Build(bundle Bundle) ([]HistoryEntry, error) {
 				return nil, fmt.Errorf("tool result %s content: %w", result.ToolCallID, err)
 			}
 			entry.Blocks = media.bind(blocks, mediaOccurrenceOwnerToolResult, i)
+			entry.resolveToolSearch(bundle.ToolSpecs)
 		}
 		resultsByContext[result.ModelCallContextID] = append(resultsByContext[result.ModelCallContextID], entry)
 	}

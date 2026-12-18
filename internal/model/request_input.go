@@ -102,8 +102,8 @@ func applyRequestInputMeasurement(
 
 // RequestInputFingerprint binds a measurement to the actual request. Normalize
 // key order and escaping without converting numbers through float64. Only
-// top-level transport identity and output limits are excluded: identically
-// named fields inside tools, messages and replay are part of the input.
+// top-level output limits are excluded. Keep the identity fields the adapter
+// actually sends because they can change which reasoning items survive.
 func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 	canonical, err := jsontext.AppendFormat(make([]byte, 0, len(body)), body,
 		jsontext.ReorderRawObjects(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
@@ -129,7 +129,7 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 			return ""
 		}
 		switch name {
-		case "max_tokens", "max_output_tokens", "max_completion_tokens", "user", "safety_identifier", "metadata":
+		case "max_tokens", "max_output_tokens", "max_completion_tokens":
 			continue
 		}
 		if !first {

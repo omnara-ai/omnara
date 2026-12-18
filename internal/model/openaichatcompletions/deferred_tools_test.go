@@ -81,7 +81,7 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 				Outcome:            executionstore.ToolResultOutcomeSucceeded,
 				ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
 					`{"type":"text","text":"Loaded 1 tool(s)"},` +
-					`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":1,` +
+					`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":99,` +
 					`"tools":[{"name":"get_weather","description":"stale","input_schema":{"type":"object"}}]}}]`),
 			},
 			{

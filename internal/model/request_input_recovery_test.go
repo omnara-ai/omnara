@@ -16,7 +16,7 @@ import (
 func TestProviderBaselineSurvivesFailedOutputsWithOpaqueReplay(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000, SupportsReasoning: true}
 	providerID := uuid.New().String()
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			bundle.ContextCheckpoint = &modelcontext.CheckpointRef{Sequence: 10, Summary: "Earlier work."}

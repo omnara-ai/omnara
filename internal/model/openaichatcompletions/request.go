@@ -384,7 +384,7 @@ func assistantMessagesForEntry(
 ) ([]chatMessage, error) {
 	if policy.AllowsProviderReplay(source.Sequence) {
 		if replay, ok := completeChatReplay(source, content, replayIdentity); ok {
-			return appendToolResultMessages([]chatMessage{replay}, group, bundle)
+			return appendToolResultMessages([]chatMessage{replay}, group)
 		}
 	}
 	deferred := deferredToolNames(bundle.ToolSpecs)
@@ -429,26 +429,24 @@ func assistantMessagesForEntry(
 	if assistant.Content == "" && len(assistant.ToolCalls) == 0 {
 		return nil, nil
 	}
-	return appendToolResultMessages([]chatMessage{assistant}, group, bundle)
+	return appendToolResultMessages([]chatMessage{assistant}, group)
 }
 
 func appendToolResultMessages(
 	messages []chatMessage,
 	results []modelcontext.HistoryToolResult,
-	bundle modelcontext.Bundle,
 ) ([]chatMessage, error) {
 	var mediaContent []any
-	deferredEnabled := modelcontext.DeferredToolsEnabled(bundle.ToolSpecs)
 	for _, result := range results {
-		content := toolResultOutput(result.Blocks)
-		if deferredEnabled {
-			if search, ok := result.ToolSearchResult(); ok {
-				output, err := toolSearchOutputContent(bundle.ToolSpecs, search)
-				if err != nil {
-					return nil, err
-				}
-				content = output
+		var content string
+		if result.ToolSearch != nil {
+			output, err := json.Marshal(result.ToolSearch)
+			if err != nil {
+				return nil, err
 			}
+			content = string(output)
+		} else {
+			content = toolResultOutput(result.Blocks)
 		}
 		messages = append(messages, chatMessage{
 			Role:       chatRoleTool,

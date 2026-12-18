@@ -206,10 +206,39 @@ func ToolSearchResultFromToolResult(result ToolResultRef) (ToolSearchResult, boo
 	if err != nil {
 		return ToolSearchResult{}, false
 	}
-	return (HistoryToolResult{ToolResultRef: result, Blocks: blocks}).ToolSearchResult()
+	entry := HistoryToolResult{ToolResultRef: result, Blocks: blocks}
+	return entry.toolSearchResult()
 }
 
-func (result HistoryToolResult) ToolSearchResult() (ToolSearchResult, bool) {
+// A search records which tools matched at the time. Only the current catalog
+// can supply their definitions. Never replay stale schemas or the old "Loaded"
+// summary as ordinary text when the last match disappears.
+func (result *HistoryToolResult) resolveToolSearch(specs []ToolSpec) {
+	search, ok := result.toolSearchResult()
+	if !ok {
+		return
+	}
+	loaded := DeferredToolSearchDefinitions(specs, search)
+	if len(loaded) > 0 {
+		result.Blocks = nil
+	} else if len(search.Tools) > 0 || len(search.ToolNames) > 0 {
+		result.Blocks = []ContentBlock{{Type: BlockText, Text: "No previous matches are available through tool search."}}
+	}
+	search.Tools = loaded
+	search.TotalDeferredTools = 0
+	for i := range specs {
+		if specs[i].Deferred {
+			search.TotalDeferredTools++
+		}
+	}
+	search.ToolNames = make([]string, len(loaded))
+	for i, tool := range loaded {
+		search.ToolNames[i] = tool.Name
+	}
+	result.ToolSearch = &search
+}
+
+func (result *HistoryToolResult) toolSearchResult() (ToolSearchResult, bool) {
 	if !result.IsNativeToolSearch() || result.Outcome != executionstore.ToolResultOutcomeSucceeded {
 		return ToolSearchResult{}, false
 	}

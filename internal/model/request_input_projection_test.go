@@ -154,7 +154,7 @@ func TestResponsesProviderOnlyResultsStayOutsideOutputUsage(t *testing.T) {
 func TestUnknownReasoningDoesNotDiscardKnownPrefixBudget(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000, SupportsReasoning: true}
 	providerID := uuid.New().String()
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			bundle.Messages[1].Usage = modelenvelope.Usage{InputTokens: modelenvelope.Reported(19_000)}
@@ -224,16 +224,17 @@ func TestProviderBaselineSurvivesSuccessfulOutputWithoutCompatibleMeasurement(t 
 	}
 }
 
-func TestResponsesPricesReasoningAcrossUserTurns(t *testing.T) {
+func TestResponsesPreservesMeasuredInputAcrossUserTurns(t *testing.T) {
 	caps := model.Capabilities{
 		ContextWindowTokens: 128_000, DefaultMaxOutputTokens: 32_000,
 		SupportsReasoning: true, DefaultReasoningEffort: "medium",
 	}
 	for _, tc := range []struct {
-		name, mode, baseURL    string
-		missingSplit, discount bool
+		name, mode, baseURL       string
+		missingSplit, changeTools bool
 	}{
-		{name: "current turn", mode: "current_turn", discount: true},
+		{name: "current turn", mode: "current_turn"},
+		{name: "changed tools", mode: "current_turn", changeTools: true},
 		{name: "all turns", mode: "all_turns"},
 		{name: "model default", mode: "auto"},
 		{name: "unknown split", mode: "current_turn", missingSplit: true},
@@ -247,6 +248,8 @@ func TestResponsesPricesReasoningAcrossUserTurns(t *testing.T) {
 				APIVariantOptions: json.RawMessage(`{"reasoning":{"effort":"low","context":"` + tc.mode + `","summary":"auto"}}`),
 			}
 			bundle := measuredInputBundle(t, client)
+			bundle.ToolSpecs = []modelcontext.ToolSpec{{Name: "read", Description: "Read a file."}}
+			setMeasuredInputFingerprint(t, client, &bundle)
 			source := &bundle.Messages[1]
 			source.ModelCallContextID = "ctx"
 			source.StopReason = modelenvelope.StopReasonToolUse
@@ -257,10 +260,10 @@ func TestResponsesPricesReasoningAcrossUserTurns(t *testing.T) {
 				{"type":"function_call","call_id":"read","name":"read","arguments":"{}"}
 			]`)
 			source.Usage = modelenvelope.Usage{
-				InputTokens: modelenvelope.Reported(80_000), OutputTokens: modelenvelope.Reported(32_000),
+				InputTokens: modelenvelope.Reported(60_000), OutputTokens: modelenvelope.Reported(20_010),
 			}
 			if !tc.missingSplit {
-				source.Usage.ReasoningTokens = modelenvelope.Reported(31_990)
+				source.Usage.ReasoningTokens = modelenvelope.Reported(20_000)
 			}
 			bundle.ToolResults = []modelcontext.ToolResultRef{{
 				ToolCallID: "call", ProviderCallID: "read", ModelCallContextID: "ctx", Name: "read",
@@ -274,7 +277,6 @@ func TestResponsesPricesReasoningAcrossUserTurns(t *testing.T) {
 					Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
 				})
 				require.NoError(t, err)
-				require.True(t, p.UsesProviderInputUsage)
 				require.Contains(t, string(p.Body), "opaque")
 				require.Contains(t, string(p.Body), "tool result")
 				var payload struct {
@@ -284,28 +286,72 @@ func TestResponsesPricesReasoningAcrossUserTurns(t *testing.T) {
 				require.JSONEq(t, `{"effort":"medium","context":"`+tc.mode+`","summary":"auto"}`, string(payload.Reasoning))
 				return p
 			}
+			if tc.changeTools {
+				// A prefix change can make the provider drop the replayed reasoning
+				// even though the encrypted item is still in the request.
+				bundle.ToolSpecs[0].Description = "Read a file by path."
+			}
 			continuation := prepare()
-			require.InDelta(t, 112_000, continuation.InputTokenEstimate, 100)
-			// The latest measurement already includes the previous reasoning.
-			// Apply the signed difference once, even when the anchor moves.
+			require.Equal(t, !tc.changeTools, continuation.UsesProviderInputUsage)
+			if !tc.changeTools {
+				require.InDelta(t, 80_000, continuation.InputTokenEstimate, 100)
+			}
+			// The continuation's measurement is authoritative. The earlier output
+			// split cannot tell us which reasoning the provider actually counted.
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleAssistant, Sequence: 5, InputEventSequence: 4,
 				AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
 				ProviderReplaySource: model.ProviderReplayIdentityForClient(providerID, client),
 				InputFingerprint:     continuation.InputFingerprint, StopReason: modelenvelope.StopReasonEndTurn,
-				Usage:   modelenvelope.Usage{InputTokens: modelenvelope.Reported(110_000)},
+				Usage:   modelenvelope.Usage{InputTokens: modelenvelope.Reported(60_000)},
 				Content: json.RawMessage(`[{"type":"text","text":"done"}]`),
 			}, modelcontext.Message{
-				Role: modelprotocol.RoleUser, Sequence: 6, Content: json.RawMessage(`[{"type":"text","text":"next task"}]`),
+				Role: modelprotocol.RoleUser, Sequence: 6,
+				Content: json.RawMessage(`[{"type":"text","text":"` + strings.Repeat("abcd ", 24_000) + `"}]`),
 			})
 			bundle.InputEventSequence = 6
 			next := prepare()
-			want := 110_000
-			if tc.discount {
-				want -= 31_990
-			}
-			require.InDelta(t, want, next.InputTokenEstimate, 100)
-			require.Equal(t, tc.discount, next.InputBudget.Fits())
+			require.True(t, next.UsesProviderInputUsage)
+			require.InDelta(t, 90_000, next.InputTokenEstimate, 100)
+			require.True(t, next.InputBudget.OverBudget(), "a second reasoning discount would admit this request")
 		})
 	}
+}
+
+func TestResponsesEstimatesIdenticalContinuationNoticesEqually(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 128_000, DefaultMaxOutputTokens: 32_000, SupportsReasoning: true}
+	client := openairesponses.Client{
+		ModelProviderConfigID: uuid.NewString(), ProviderModelSlug: "test-model", EndpointPath: "/responses",
+		ModelCapabilities: caps, APIVariantOptions: json.RawMessage(`{"reasoning":{"context":"current_turn"}}`),
+	}
+	bundle := measuredInputBundle(t, client)
+	bundle.AgentConfigID = uuid.Nil // Exercise the local estimate without a measurement.
+	setReasoningReplay(&bundle.Messages[1], client, client.ModelProviderConfigID, "opaque")
+	bundle.Messages[1].Usage.OutputTokens = modelenvelope.Reported(20_010)
+	bundle.Messages[1].Usage.ReasoningTokens = modelenvelope.Reported(20_000)
+	bundle.Messages[1].StopReason = modelenvelope.StopReasonMaxTokens
+	bundle.InputEventSequence = 3
+	prepare := func() model.PreparedRequest {
+		t.Helper()
+		p, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
+			Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
+		})
+		require.NoError(t, err)
+		require.False(t, p.UsesProviderInputUsage)
+		require.Contains(t, string(p.Body), "opaque")
+		return p
+	}
+	synthetic := prepare()
+	history, err := modelcontext.CanonicalHistory(bundle)
+	require.NoError(t, err)
+	notice := history[len(history)-1].Message
+	require.Equal(t, modelprotocol.RoleUser, notice.Role)
+	notice.Sequence = 4
+	bundle.Messages[1].StopReason = modelenvelope.StopReasonEndTurn
+	bundle.Messages = append(bundle.Messages, notice)
+	bundle.InputEventSequence = 4
+	explicit := prepare()
+	require.Equal(t, synthetic.Body, explicit.Body)
+	require.Equal(t, synthetic.InputTokenEstimate, explicit.InputTokenEstimate)
+	require.GreaterOrEqual(t, explicit.InputTokenEstimate, 20_010)
 }

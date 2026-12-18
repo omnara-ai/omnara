@@ -20,7 +20,7 @@ import (
 func TestTextOnlyReplayPricesVisibleInputInsteadOfBilledOutput(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000, SupportsReasoning: true}
 	providerID := uuid.New().String()
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			bundle.InputEventSequence = 3
@@ -195,7 +195,7 @@ func TestProjectedOptionsHaveOneOwnerPerField(t *testing.T) {
 
 func TestUnloadedDeferredSchemaDoesNotConsumeLocalBudget(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(tc.name, func(t *testing.T) {
 			in := model.PrepareForSendInput{
 				Policy: model.RequestPolicyFromCapabilities(caps),
@@ -211,15 +211,26 @@ func TestUnloadedDeferredSchemaDoesNotConsumeLocalBudget(t *testing.T) {
 			}
 			before, err := model.PrepareForSend(t.Context(), tc.client, in)
 			require.NoError(t, err)
-			in.Context.ToolSpecs[1].Description = strings.Repeat("out of context ", 10000)
+			in.Context.ToolSpecs[1].Description = strings.Repeat("unloaded description ", 2000)
+			in.Context.ToolSpecs[1].InputSchema = json.RawMessage(`{"type":"object","description":"` +
+				strings.Repeat("unloaded schema ", 4000) + `"}`)
 			after, err := model.PrepareForSend(t.Context(), tc.client, in)
 			require.NoError(t, err)
 			require.False(t, after.UsesProviderInputUsage)
+			projected, err := tc.client.Project(t.Context(), model.PrepareInput{Context: in.Context, Policy: in.Policy})
+			require.NoError(t, err)
+			require.Equal(t, after.Body, projected.Body)
+			require.Equal(t, after.InputTokenEstimate, projected.InputTokenEstimate)
 			require.Equal(t, before.InputTokenEstimate, after.InputTokenEstimate)
 			require.True(t, after.InputBudget.Fits())
-			if tc.client.APIFormat() != modelprotocol.APIFormatOpenAIChatCompletions {
-				require.Contains(t, string(after.Body), "out of context")
+			if tc.client.APIFormat() == modelprotocol.APIFormatAnthropicMessages {
+				// Messages resolves tool references against the catalog sent with the request.
+				require.Contains(t, string(after.Body), "unloaded schema")
 				require.NotEqual(t, before.InputFingerprint, after.InputFingerprint)
+			} else {
+				require.NotContains(t, string(after.Body), "get_weather")
+				require.Equal(t, before.Body, after.Body)
+				require.Equal(t, before.InputFingerprint, after.InputFingerprint)
 			}
 		})
 	}

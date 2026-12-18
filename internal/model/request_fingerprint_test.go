@@ -16,12 +16,15 @@ func TestRequestInputFingerprintUsesOnlyStableInput(t *testing.T) {
 	hash := sha256.Sum256([]byte(endpoint + "\x00" + normalized))
 	want := hex.EncodeToString(hash[:])
 	for _, body := range []string{normalized,
-		`{"user":"id","input":[{"user":"<hello>","metadata":"a"}],"max_output_tokens":1024,"n":9007199254740993,"tool":{"max_tokens":2}}`,
-		`{"max_tokens":4,"metadata":{},"safety_identifier":"id","tool":{"max_tokens":2},"n":9007199254740993,"max_completion_tokens":4,"input":[{"metadata":"a","user":"<hello>"}]}`,
+		`{"input":[{"user":"<hello>","metadata":"a"}],"max_output_tokens":1024,"n":9007199254740993,"tool":{"max_tokens":2}}`,
+		`{"max_tokens":4,"tool":{"max_tokens":2},"n":9007199254740993,"max_completion_tokens":4,"input":[{"metadata":"a","user":"<hello>"}]}`,
 	} {
 		require.Equal(t, want, RequestInputFingerprint(json.RawMessage(body), endpoint))
 	}
 	for _, body := range []string{
+		`{"user":"id","input":[{"metadata":"a","user":"<hello>"}],"n":9007199254740993,"tool":{"max_tokens":2}}`,
+		`{"metadata":{"user_id":"id"},"input":[{"metadata":"a","user":"<hello>"}],"n":9007199254740993,"tool":{"max_tokens":2}}`,
+		`{"safety_identifier":"id","input":[{"metadata":"a","user":"<hello>"}],"n":9007199254740993,"tool":{"max_tokens":2}}`,
 		`{"input":[{"metadata":"a","user":"<hello>"}],"n":9007199254740992,"tool":{"max_tokens":2}}`,
 		`{"input":[{"metadata":"a","user":"<hello>"}],"n":9007199254740993,"tool":{"max_tokens":3}}`,
 		`{"input":[{"user":"<hello>"}],"n":9007199254740993,"tool":{"max_tokens":2}}`,

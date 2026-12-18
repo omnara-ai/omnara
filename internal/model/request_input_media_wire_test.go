@@ -39,7 +39,7 @@ func TestPreparedAdaptersChargeReadFileImageAlongsideMeasuredInput(t *testing.T)
 		ContextWindowTokens: 200_000, DefaultMaxOutputTokens: 1_024,
 		InputModalities: []string{modelcontext.InputModalityText, modelcontext.InputModalityImage},
 	}
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(tc.name, func(t *testing.T) {
 			openingID := uuid.New()
 			input := model.PrepareForSendInput{

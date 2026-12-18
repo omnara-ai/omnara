@@ -60,11 +60,7 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 		}
 	}
 	baseURL := c.endpoint().ResolvedBaseURL()
-	payload.Input, err = buildInput(
-		input,
-		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
-		payload.Reasoning.retainedFrom(baseURL, input.Context.Messages),
-	)
+	payload.Input, err = buildInput(input, model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c))
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +124,7 @@ type responsesRequest struct {
 	Stream            bool                   `json:"stream"`
 	Instructions      string                 `json:"instructions,omitempty"`
 	Input             []any                  `json:"input"`
-	Tools             []any                  `json:"tools,omitempty"`
+	Tools             []responsesTool        `json:"tools,omitempty"`
 	ToolChoice        string                 `json:"tool_choice,omitempty"`
 	ParallelToolCalls bool                   `json:"parallel_tool_calls,omitempty"`
 	MaxOutputTokens   int                    `json:"max_output_tokens,omitempty"`
@@ -141,23 +137,7 @@ type responsesRequest struct {
 
 type responsesReasoning struct {
 	Effort  string                 `json:"effort,omitempty"`
-	Context string                 `json:"context,omitempty"`
 	Options apivariantbody.Options `json:",embed"`
-}
-
-// Only an explicit OpenAI current_turn policy lets us exclude prior
-// reasoning. Defaults vary by model. Use actual user messages so tool results
-// and synthetic continuation notices do not start a new turn.
-func (r *responsesReasoning) retainedFrom(baseURL string, messages []modelcontext.Message) int64 {
-	if r == nil || r.Context != "current_turn" || !model.IsOpenAIHost(baseURL) {
-		return 0
-	}
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == modelprotocol.RoleUser {
-			return messages[i].Sequence
-		}
-	}
-	return 0
 }
 
 type responsesTool struct {
@@ -170,10 +150,15 @@ type responsesTool struct {
 	DeferLoading bool            `json:"defer_loading,omitempty"`
 }
 
-func buildTools(specs []modelcontext.ToolSpec) []any {
+func buildTools(specs []modelcontext.ToolSpec) []responsesTool {
 	clientToolSearch := modelcontext.DeferredToolsEnabled(specs)
-	tools := make([]any, 0, len(specs))
+	var tools []responsesTool
 	for _, spec := range specs {
+		// Search runs locally. Even a deferred top-level function exposes its
+		// name and description, so only send matches in tool_search_output.
+		if spec.Deferred {
+			continue
+		}
 		if clientToolSearch && spec.Name == toolcatalog.ToolNameToolSearch {
 			tools = append(tools, responsesTool{
 				Type:        "tool_search",
@@ -183,38 +168,15 @@ func buildTools(specs []modelcontext.ToolSpec) []any {
 			})
 			continue
 		}
-		definition := functionToolDefinition(spec)
-		if definition.DeferLoading {
-			// Loaded definitions are charged where tool_search_output emits them.
-			tools = append(tools, modelcontext.AccountedValue{Value: definition})
-		} else {
-			tools = append(tools, definition)
-		}
+		tools = append(tools, responsesTool{
+			Type:        "function",
+			Name:        spec.Name,
+			Description: spec.Description,
+			Parameters:  toolParameters(spec),
+			Strict:      new(false),
+		})
 	}
 	return tools
-}
-
-func functionToolDefinition(spec modelcontext.ToolSpec) responsesTool {
-	strict := false
-	return responsesTool{
-		Type:         "function",
-		Name:         spec.Name,
-		Description:  spec.Description,
-		Parameters:   toolParameters(spec),
-		Strict:       &strict,
-		DeferLoading: spec.Deferred,
-	}
-}
-
-func discoveredToolDefinition(definition modelcontext.ToolSearchDefinition) responsesTool {
-	strict := false
-	return responsesTool{
-		Type:        "function",
-		Name:        definition.Name,
-		Description: definition.Description,
-		Parameters:  definition.InputSchema,
-		Strict:      &strict,
-	}
 }
 
 func toolParameters(spec modelcontext.ToolSpec) json.RawMessage {

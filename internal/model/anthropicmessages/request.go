@@ -314,15 +314,13 @@ type toolReferenceBlock struct {
 }
 
 func toolReferenceBlocks(
-	specs []modelcontext.ToolSpec,
-	search modelcontext.ToolSearchResult,
+	names []string,
 	referenced map[string]bool,
 ) []any {
-	definitions := modelcontext.DeferredToolSearchDefinitions(specs, search)
-	blocks := make([]any, 0, len(definitions))
-	for _, definition := range definitions {
-		referenced[definition.Name] = true
-		blocks = append(blocks, toolReferenceBlock{Type: "tool_reference", ToolName: definition.Name})
+	blocks := make([]any, 0, len(names))
+	for _, name := range names {
+		referenced[name] = true
+		blocks = append(blocks, toolReferenceBlock{Type: "tool_reference", ToolName: name})
 	}
 	return blocks
 }
@@ -400,11 +398,11 @@ func buildMessages(
 			if len(entry.ToolResults) > 0 {
 				resultContent := make([]any, 0, len(entry.ToolResults))
 				for _, result := range entry.ToolResults {
-					content := renderAnthropicContent(result.Blocks)
-					if search, ok := result.ToolSearchResult(); ok {
-						if references := toolReferenceBlocks(bundle.ToolSpecs, search, referencedTools); len(references) > 0 {
-							content = references
-						}
+					var content []any
+					if search := result.ToolSearch; search != nil && len(search.ToolNames) > 0 {
+						content = toolReferenceBlocks(search.ToolNames, referencedTools)
+					} else {
+						content = renderAnthropicContent(result.Blocks)
 					}
 					resultContent = append(resultContent, toolResultBlock{
 						Type:      "tool_result",

@@ -16,7 +16,7 @@ import (
 
 func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 10000, DefaultMaxOutputTokens: 9000}
-	clients := adapterWireClients(wireClientConfig{capabilities: caps})
+	clients := budgetWireClients(wireClientConfig{capabilities: caps})
 	for _, tc := range clients {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := modelcontext.Bundle{

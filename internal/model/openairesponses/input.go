@@ -23,7 +23,6 @@ const (
 func buildInput(
 	input model.PrepareInput,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
-	reasoningFrom int64,
 ) ([]any, error) {
 	bundle, policy := input.Context, input.Policy
 	history, err := input.History()
@@ -54,7 +53,14 @@ func buildInput(
 				replay, replayOK = completeResponseReplay(entry.Message, entry.AssistantContent, replayIdentity, clientToolSearch)
 			}
 			if replayOK {
-				tokens, measured := replay.outputCost(entry.Message, reasoningFrom)
+				// An output breakdown cannot tell us which reasoning the provider
+				// retained in a later input. Price replay consistently on both
+				// sides of the measured prefix so it cancels out there.
+				tokens := 0
+				if replay.hasReasoning {
+					tokens = modelcontext.ReplayOutput(entry.Message.Usage)
+				}
+				measured := tokens > 0
 				for _, item := range replay.items {
 					if measured && !item.providerOnly {
 						items = append(items, modelcontext.AccountedValue{Value: item.raw, Tokens: tokens})
@@ -81,8 +87,8 @@ func buildInput(
 		for _, result := range entry.ToolResults {
 			if clientToolSearch && result.IsNativeToolSearch() {
 				var loaded []modelcontext.ToolSearchDefinition
-				if search, ok := result.ToolSearchResult(); ok {
-					loaded = modelcontext.DeferredToolSearchDefinitions(bundle.ToolSpecs, search)
+				if result.ToolSearch != nil {
+					loaded = result.ToolSearch.Tools
 				}
 				items = append(items, toolSearchOutputItem(result.ProviderCallID, loaded))
 				if len(loaded) == 0 {
@@ -109,7 +115,14 @@ func buildInput(
 func toolSearchOutputItem(callID string, loaded []modelcontext.ToolSearchDefinition) map[string]any {
 	tools := make([]responsesTool, 0, len(loaded))
 	for _, definition := range loaded {
-		tools = append(tools, discoveredToolDefinition(definition))
+		tools = append(tools, responsesTool{
+			Type:         "function",
+			Name:         definition.Name,
+			Description:  definition.Description,
+			Parameters:   definition.InputSchema,
+			Strict:       new(false),
+			DeferLoading: true,
+		})
 	}
 	return map[string]any{
 		"type":      "tool_search_output",
@@ -189,23 +202,6 @@ type responseReplay struct {
 	items        []replayItem
 	hasReasoning bool
 	semantics    []responseReplaySemantic
-}
-
-// Keep every replay item on the wire. Subtract only a known reasoning
-// component when OpenAI excludes it from this sample. A missing breakdown
-// cannot justify a discount, even when the mode is explicit.
-func (r responseReplay) outputCost(message modelcontext.Message, reasoningFrom int64) (int, bool) {
-	if !r.hasReasoning {
-		return 0, false
-	}
-	tokens := modelcontext.ReplayOutput(message.Usage)
-	if tokens == 0 {
-		return 0, false
-	}
-	if reasoning := message.Usage.ReasoningTokens; message.Sequence < reasoningFrom && reasoning.Reported {
-		tokens -= reasoning.Count
-	}
-	return tokens, true
 }
 
 func completeResponseReplay(
