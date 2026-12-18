@@ -636,12 +636,29 @@ tools:
       required: [email]
   notify_sales:
     type: custom
+    timeout_seconds: 30
     permission:
       mode: always_allow
       parameters: {}
     description: Notify sales about a customer lookup.
     input_schema:
       type: object
+  announce:
+    type: custom
+    description: Show a notice.
+    input_schema: {type: object}
+    timeout_seconds: 0
+  confirm:
+    type: custom
+    permission: {mode: always_ask}
+    description: Show a notice after approval.
+    input_schema: {type: object}
+    timeout_seconds: 0
+  await_reply:
+    type: custom
+    description: Wait briefly for a reply.
+    input_schema: {type: object}
+    timeout_seconds: 30
 `
 	compiled := fixture.compileAgentYAMLResolved(t, ctx, sourceYAML)
 	config, err := fixture.Store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
@@ -683,6 +700,9 @@ tools:
 					},
 					{ID: "call_notify_sales", Name: "notify_sales", Input: json.RawMessage(`{}`)},
 					{ID: "call_run_command", Name: "run_command", Input: json.RawMessage(`{}`)},
+					{ID: "call_announce", Name: "announce", Input: json.RawMessage(`{}`)},
+					{ID: "call_confirm", Name: "confirm", Input: json.RawMessage(`{}`)},
+					{ID: "call_reply", Name: "await_reply", Input: json.RawMessage(`{}`)},
 				}),
 			},
 			{
@@ -704,31 +724,24 @@ tools:
 	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 	<-scope.Done()
 	require.NoError(t, scope.Err(), "execute custom tool work")
-	var callID uuid.UUID
-	var callName, callType, callState string
-	require.NoError(t, fixture.Pool.QueryRow(ctx, `
-SELECT call.id, call.name, call.type, call.state
-FROM tool_call_read_projection call
-WHERE call.project_id = $1
-  AND call.agent_id = $2
-  AND call.provider_call_id = 'call_lookup_customer'
-	`, kernelTestProjectID, runtimeAgent.ID).Scan(&callID, &callName, &callType, &callState), "load custom tool call")
-	require.Equal(t, "lookup_customer", callName, "custom call name")
-	require.Equal(t, toolcatalog.ToolTypeCustom, callType, "custom call type")
-	require.Equal(t, string(executionstore.ToolCallStateAwaitingPermission), callState, "custom call state")
-	var fallbackCallID uuid.UUID
-	var fallbackName, fallbackType, fallbackState string
-	require.NoError(t, fixture.Pool.QueryRow(ctx, `
-SELECT call.id, call.name, call.type, call.state
-FROM tool_call_read_projection call
-WHERE call.project_id = $1
-  AND call.agent_id = $2
-  AND call.provider_call_id = 'call_notify_sales'
-	`, kernelTestProjectID, runtimeAgent.ID).Scan(&fallbackCallID, &fallbackName, &fallbackType,
-		&fallbackState), "load fallback custom tool call")
-	require.Equal(t, "notify_sales", fallbackName, "fallback custom call name")
-	require.Equal(t, toolcatalog.ToolTypeCustom, fallbackType, "fallback custom call type")
-	require.Equal(t, string(executionstore.ToolCallStateReady), fallbackState, "fallback custom call state")
+	store := fixture.Store.Execution()
+	customCall := func(name string, state executionstore.ToolCallState) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		var callName, callType, callState string
+		require.NoError(t, fixture.Pool.QueryRow(ctx, `
+			SELECT id, name, type, state FROM tool_call_read_projection
+			WHERE project_id = $1 AND agent_id = $2 AND provider_call_id = $3
+		`, kernelTestProjectID, runtimeAgent.ID, "call_"+name).Scan(&id, &callName, &callType, &callState))
+		require.Equal(t, name, callName)
+		require.Equal(t, toolcatalog.ToolTypeCustom, callType)
+		require.Equal(t, string(state), callState, name)
+		return id
+	}
+	callID := customCall("lookup_customer", executionstore.ToolCallStateAwaitingPermission)
+	fallbackCallID := customCall("notify_sales", executionstore.ToolCallStateReady)
+	confirmID := customCall("confirm", executionstore.ToolCallStateAwaitingPermission)
+	customCall("announce", executionstore.ToolCallStateCompleted)
 	var builtInOrdinal int
 	var builtInState string
 	if err := fixture.Pool.QueryRow(ctx, `
@@ -745,34 +758,28 @@ WHERE call.project_id = $1
 	}
 	require.Equal(t, 2, builtInOrdinal, "built-in call ordinal")
 	require.Equal(t, "completed", builtInState, "built-in call state")
-	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(ctx, kernelTestProjectID,
-		runtimeAgent.ID, callID, "permission")
-	require.NoError(t, err, "load custom tool permission interaction")
-	require.True(t, found, "custom tool permission interaction was not created")
-	resolvedBy, err := executionstore.OmnaraActorParams(kernelTestOrgID, kernelTestUserPrincipal(kernelTestUserID))
-	require.NoError(t, err, "omnara actor params")
-	_, err = fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
-		ProjectID: kernelTestProjectID,
-		AgentID:   runtimeAgent.ID,
-		ID:        interaction.ID,
-		Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{
-			OptionIndices: []int{toolpermission.AllowOptionIndex},
-		}}},
-		Actor: resolvedBy,
-	})
-	require.NoError(t, err, "allow custom tool")
-	allowedCall, err := fixture.Store.Execution().GetToolCall(ctx, kernelTestProjectID, runtimeAgent.ID, callID)
-	require.NoError(t, err, "load allowed custom tool call")
-	require.Equal(t, executionstore.ToolCallStateReady, allowedCall.State, "allowed custom call state")
-	fallbackCall, err := fixture.Store.Execution().GetToolCall(ctx, kernelTestProjectID, runtimeAgent.ID,
-		fallbackCallID)
-	require.NoError(t, err, "load activated fallback custom tool call")
-	require.Equal(t, executionstore.ToolCallStateReady, fallbackCall.State, "fallback custom tool call = %+v, want ready",
-		fallbackCall)
+	for _, id := range []uuid.UUID{callID, confirmID} {
+		interaction, found, err := store.GetAgentInteractionByToolCallKind(ctx, kernelTestProjectID,
+			runtimeAgent.ID, id, "permission")
+		require.NoError(t, err)
+		require.True(t, found)
+		_, err = store.ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+			ProjectID: kernelTestProjectID, AgentID: runtimeAgent.ID, ID: interaction.ID,
+			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{
+				OptionIndices: []int{toolpermission.AllowOptionIndex},
+			}}},
+			Actor: kernelTestOmnaraActorParams(t, kernelTestUserID),
+		})
+		require.NoError(t, err)
+	}
+	customCall("confirm", executionstore.ToolCallStateCompleted)
+	customCall("lookup_customer", executionstore.ToolCallStateReady)
+	customCall("notify_sales", executionstore.ToolCallStateReady)
 	_, err = fixture.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
 		ProjectID:     kernelTestProjectID,
 		AgentID:       runtimeAgent.ID,
 		ID:            callID,
+		Caller:        "model",
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Customer found."}]`),
 	})
@@ -781,12 +788,24 @@ WHERE call.project_id = $1
 		ProjectID:     kernelTestProjectID,
 		AgentID:       runtimeAgent.ID,
 		ID:            fallbackCallID,
+		Caller:        "model",
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Sales notified."}]`),
 	})
 	require.NoError(t, err, "complete fallback custom tool call")
+	_, err = fixture.Pool.Exec(ctx, `
+UPDATE tool_calls SET expires_at = statement_timestamp() - interval '1 second'
+WHERE agent_id = $1 AND expires_at IS NOT NULL`, runtimeAgent.ID)
+	require.NoError(t, err)
+	expired, _, err := fixture.Store.Execution().ExpireCustomToolCalls(ctx, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, expired)
 	executeNextModelWork(t, ctx, fixture, executor, turn)
 	require.Equal(t, 2, modelClient.preparedCount(), "prepared")
+	request := string(modelClient.prepared[1].ProviderRequest)
+	require.Contains(t, request, "No result was submitted within 30 seconds.")
+	require.Equal(t, 2, strings.Count(request, "Sent. This tool does not wait for a result."))
+	require.Contains(t, request, "Sales notified.")
 	var finalOutputs int
 	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)

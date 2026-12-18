@@ -39,6 +39,19 @@ describe('projectAgentChat input lifecycle', () => {
     hasOlderEvents: false,
   }
 
+  it('keeps working when a terminal output arrives for an older turn', () => {
+    const result = projectAgentChat({
+      ...base,
+      localInputs: [],
+      backlogInputs: [],
+      events: [
+        userInputEvent(),
+        event({ turn_id: 'previous-turn', turn_sequence: 1, sequence: 12 }),
+      ],
+    })
+    expect(result.isWorking).toBe(true)
+  })
+
   it.each(['max_tokens', 'end_turn'] as const)(
     'restores work status from the stop reason: %s',
     (reason) => {

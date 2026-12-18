@@ -95,6 +95,7 @@ export const zAgentConfigDefinitionTool = z.object({
     enabled: z.boolean().nullish(),
     input_schema: zAgentConfigDefinitionToolInputSchema.optional(),
     permission: zAgentConfigDefinitionToolPermission.optional(),
+    timeout_seconds: z.int().gte(0).lte(86400).optional(),
     type: z.enum(['built_in', 'custom']).optional()
 });
 
@@ -912,7 +913,8 @@ export const zConfiguredModelSummary = z.object({
 export const zProjectModelGrantListItem = z.object({
     grant: zProjectModelGrant,
     model: zConfiguredModelSummary,
-    effective_reasoning: zProjectModelGrantEffectiveReasoning
+    effective_reasoning: zProjectModelGrantEffectiveReasoning,
+    supports_tools: z.boolean()
 });
 
 export const zListProjectModelGrantsResponse = z.object({
@@ -2076,7 +2078,9 @@ export const zToolCall = z.object({
     state: zToolCallState,
     outcome: zToolCallOutcome.optional(),
     completed_at: zTimestamp.optional(),
-    created_at: zTimestamp
+    created_at: zTimestamp,
+    timeout_seconds: z.int().gte(0).lte(86400).optional(),
+    expires_in_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional()
 });
 
 export const zListToolCallsResponse = z.object({
@@ -3650,6 +3654,30 @@ export const zListOrganizationsResponse = z.object({
     data: z.array(zCurrentUserOrg)
 });
 
+export const zMemberAssistant = z.object({
+    agent_id: zAgentId,
+    project_id: zProjectId
+});
+
+export const zCurrentOrgMembership = z.object({
+    org_id: zOrganizationId,
+    user_id: zUserId,
+    role: z.string(),
+    created_at: zTimestamp,
+    assistant: zMemberAssistant.nullable(),
+    assistant_setup_pending: z.boolean(),
+    welcome_pending: z.boolean()
+});
+
+export const zUpdateCurrentOrgMembershipRequest = z.object({
+    welcome_pending: z.literal(false)
+});
+
+export const zCreateAssistantAgentRequest = z.object({
+    project_id: zProjectId,
+    model_id: zConfiguredModelId
+});
+
 export const zCurrentUser = z.object({
     user: zCurrentUserIdentity,
     orgs: z.array(zCurrentUserOrg)
@@ -3735,7 +3763,8 @@ export const zCompiledTool = z.object({
     deferred: z.boolean().optional(),
     code_mode: z.boolean().optional(),
     description: z.string().optional(),
-    input_schema: z.record(z.string(), z.unknown()).optional()
+    input_schema: z.record(z.string(), z.unknown()).optional(),
+    timeout_seconds: z.int().gte(0).lte(86400).optional()
 });
 
 export const zCompiledIntegrationCapability = z.object({
@@ -3980,6 +4009,7 @@ export const zCurrentAgentResponse = z.object({
 
 export const zGetAgentResponse = z.object({
     agent: zAgent,
+    managed: z.boolean(),
     machine_ids: z.array(zMachineId),
     mcp_connections: z.array(zAgentMcpConnection)
 });
@@ -4479,6 +4509,17 @@ export const zDeleteOrganizationPath = z.object({
  */
 export const zDeleteOrganizationResponse = z.void();
 
+export const zCreateAssistantAgentBody = zCreateAssistantAgentRequest;
+
+export const zCreateAssistantAgentPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * Your existing or newly created assistant.
+ */
+export const zCreateAssistantAgentResponse = zMemberAssistant;
+
 /**
  * Account deleted.
  */
@@ -4712,7 +4753,7 @@ export const zGetProjectPath = z.object({
 /**
  * The project.
  */
-export const zGetProjectResponse = zProject;
+export const zGetProjectResponse = zVisibleProject;
 
 export const zUpdateProjectBody = zUpdateProjectRequest;
 
@@ -4756,6 +4797,26 @@ export const zListOrgMembersQuery = z.object({
  * Members of the organization.
  */
 export const zListOrgMembersResponse2 = zListOrgMembersResponse;
+
+export const zGetCurrentOrgMembershipPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * The signed-in user's membership.
+ */
+export const zGetCurrentOrgMembershipResponse = zCurrentOrgMembership;
+
+export const zUpdateCurrentOrgMembershipBody = zUpdateCurrentOrgMembershipRequest;
+
+export const zUpdateCurrentOrgMembershipPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * The updated membership.
+ */
+export const zUpdateCurrentOrgMembershipResponse = zCurrentOrgMembership;
 
 export const zRemoveOrgMemberPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),

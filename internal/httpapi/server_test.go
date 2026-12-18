@@ -151,10 +151,44 @@ func TestAppHandlerRootIsEmpty404WithCSP(t *testing.T) {
 	require.Contains(t, unknownRec.Body.String(), `"error":"not found"`, "unknown route response status")
 }
 
+func apiMetricsBody(set *metrics.Set) string {
+	w := httptest.NewRecorder()
+	set.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+	return w.Body.String()
+}
+
+func requireAPIRequestMetric(t *testing.T, set *metrics.Set, sample string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return strings.Contains(apiMetricsBody(set), "omnara_api_"+sample+"\n")
+	}, 2*time.Second, 10*time.Millisecond, "missing sample %s", sample)
+}
+
+func TestStreamAttemptsBeforeAuthentication(t *testing.T) {
+	t.Parallel()
+	set := metrics.New()
+	handler := mustNewUnitServer(t, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set))).Handler()
+	for _, path := range []string{
+		"/api/v1/orgs/o/projects/p/agents/a/events/stream",
+		"/api/v1/daemon/runtimes/r/socket",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+		}
+	}
+	body := apiMetricsBody(set)
+	require.Contains(t, body, `stream_unopened_total{kind="agent_sse"} 1`)
+	require.Contains(t, body, `stream_unopened_total{kind="daemon_websocket"} 1`)
+	require.Contains(t, body, `non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 6`)
+}
+
 func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	t.Parallel()
 	set := metrics.New()
-	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
+	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)),
+		WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
 	handler := server.Handler()
 	metricsHandler := metrics.ServerHandler(set, nil)
 
@@ -163,6 +197,9 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	protectedRec := httptest.NewRecorder()
 	handler.ServeHTTP(protectedRec, protectedReq)
 	require.Equal(t, http.StatusUnauthorized, protectedRec.Code, "protected status")
+	mcpRec := httptest.NewRecorder()
+	handler.ServeHTTP(mcpRec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+	require.Equal(t, http.StatusUnauthorized, mcpRec.Code)
 
 	metricsReq := httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil)
 	metricsRec := httptest.NewRecorder()
@@ -175,6 +212,9 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 		`code="401"`,
 		`route="/api/v1/orgs/{orgID}/projects"`,
 		`omnara_api_request_duration_seconds_bucket`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 1`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="mcp",status_class="4xx"} 1`,
+		`omnara_api_non_stream_request_duration_seconds_count{kind="mcp",status_class="2xx"} 0`,
 	} {
 		require.Contains(t, body, want, "metrics output missing %q:\n%s", want, body)
 	}
@@ -305,6 +345,16 @@ func decodeRequestEvent(t *testing.T, buf *bytes.Buffer) map[string]any {
 	var event map[string]any
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &event), "decode request event %s", buf.String())
 	return event
+}
+
+func requestQueryDetail(t *testing.T, event map[string]any, index int) map[string]any {
+	t.Helper()
+	raw, ok := event["db.queries.details"].(string)
+	require.True(t, ok, "expected db.queries.details to be a JSON string")
+	var queries []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(raw), &queries))
+	require.Greater(t, len(queries), index)
+	return queries[index]
 }
 
 func TestRequestLogEmitsWideHTTPEvent(t *testing.T) {
@@ -1112,7 +1162,7 @@ func TestFlattenedRouteTableMatchesOnlyExactNestedRoutes(t *testing.T) {
 	server := mustNewUnitServer(t)
 	mux := http.NewServeMux()
 	server.registerRoutes(mux)
-	handler := maxBody(requestBodyLimit, uploadBudget)(mux)
+	handler := maxBody(requestBodyLimit, transferBudget)(mux)
 	orgPath := testPublicID(t, publicid.KindOrganization, httpTestOrgID)
 	projectPath := testPublicID(t, publicid.KindProject, httpTestProjectID)
 	agentPath := testPublicID(t, publicid.KindAgent, httpTestAgentID)
@@ -1720,22 +1770,20 @@ func TestWriteModelOutputDeltaFrameSkipsCompletedContext(t *testing.T) {
 	)
 
 	rec := httptest.NewRecorder()
-	require.True(t, writeModelOutputDeltaFrame(rec, payload, map[string]struct{}{}),
-		"writeModelOutputDeltaFrame returned false for active context")
+	require.NoError(t, writeModelOutputDeltaFrame(rec, payload, map[string]struct{}{}))
 	body := rec.Body.String()
 	require.Contains(t, body, "event: model_output_delta", "active context delta was not written as SSE frame")
 	require.Contains(t, body, `"model_call_context_id":`, "active context delta was not written as SSE frame")
 
 	rec = httptest.NewRecorder()
-	require.True(t, writeModelOutputDeltaFrame(rec, payload,
-		map[string]struct{}{modelCallContextID: {}}), "writeModelOutputDeltaFrame returned false for completed context")
+	require.NoError(t, writeModelOutputDeltaFrame(rec, payload,
+		map[string]struct{}{modelCallContextID: {}}))
 	require.Equal(t, "", rec.Body.String(), "completed context delta should be suppressed")
 }
 
 func TestWriteModelOutputDeltaFrameDropsInvalidJSON(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.True(t, writeModelOutputDeltaFrame(rec, json.RawMessage(`{"seq":`), map[string]struct{}{}),
-		"writeModelOutputDeltaFrame returned false for dropped payload")
+	require.NoError(t, writeModelOutputDeltaFrame(rec, json.RawMessage(`{"seq":`), map[string]struct{}{}))
 	require.Equal(t, 0, rec.Body.Len(), "invalid stream delta was written as SSE: %q", rec.Body.String())
 }
 
@@ -1745,12 +1793,12 @@ func TestWriteToolCallUpdateFrameIncludesInteraction(t *testing.T) {
 		{ID: httpTestInteractionID, InteractionKind: "permission", State: "open"},
 	} {
 		rec := httptest.NewRecorder()
-		require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+		require.NoError(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 			AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: "awaiting_permission",
 			InteractionUpdate: interaction,
 		}, publicevents.AgentContext{
 			OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-		}), "writeToolCallUpdateFrame returned false")
+		}))
 		body := rec.Body.String()
 		require.True(t, strings.HasPrefix(body, "event: tool_call_update\ndata: "), "unexpected frame")
 		require.NotContains(t, body, "\nid:", "unexpected frame")
@@ -1789,12 +1837,12 @@ func TestWriteToolCallUpdateFrameIncludesReadyCustomCall(t *testing.T) {
 		{"completed", input, false},
 	} {
 		rec := httptest.NewRecorder()
-		require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+		require.NoError(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 			AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: tc.state,
 			Name: "lookup_customer", Input: tc.input,
 		}, publicevents.AgentContext{
 			OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-		}), "writeToolCallUpdateFrame returned false")
+		}))
 		var payload openapi.ToolCallUpdate
 		body := strings.TrimPrefix(rec.Body.String(), "event: tool_call_update\ndata: ")
 		require.NoError(t, json.Unmarshal([]byte(body), &payload))
@@ -1809,21 +1857,23 @@ func TestWriteToolCallUpdateFrameIncludesReadyCustomCall(t *testing.T) {
 	}
 }
 
-func TestWriteToolCallUpdateFrameSkipsUnknownState(t *testing.T) {
+func TestWriteToolCallUpdateFrameSkipsUnknownStateAndRejectsWrongAgent(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
-		ToolCallID: httpTestToolCallID,
-		State:      "unknown",
-	}, publicevents.AgentContext{
+	agent := publicevents.AgentContext{
 		OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-	}), "writeToolCallUpdateFrame returned false for unknown state")
-	require.Equal(t, 0, rec.Body.Len(), "unknown tool call state was written as SSE: %q", rec.Body.String())
+	}
+	update := notifications.ToolCallUpdatedCommitted{
+		AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: "unknown",
+	}
+	require.NoError(t, writeToolCallUpdateFrame(rec, update, agent))
+	update.AgentID, update.State = testHTTPID(12), "ready"
+	require.ErrorIs(t, writeToolCallUpdateFrame(rec, update, agent), errInvalidStreamEvent)
+	require.Empty(t, rec.Body.String())
 }
 
 func TestWriteSSEFrameEncodesMultilineData(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.True(t, writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird"),
-		"writeSSEFrame returned false")
+	require.NoError(t, writeSSEFrame(rec, "model_output_delta", "", []byte("first\nevent: injected\r\nthird")))
 	want := "event: model_output_delta\n" +
 		"data: first\n" +
 		"data: event: injected\n" +
@@ -1843,7 +1893,7 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			require.False(t, writeSSEFrame(rec, tc.eventName, tc.id, `{}`), "writeSSEFrame returned true for an invalid field")
+			require.Error(t, writeSSEFrame(rec, tc.eventName, tc.id, []byte(`{}`)))
 			require.Equal(t, 0, rec.Body.Len(), "invalid SSE field wrote partial frame %q", rec.Body.String())
 		})
 	}
@@ -1851,8 +1901,8 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 
 func TestWriteSSEJSONFrameDoesNotWriteInvalidJSONValue(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.False(t, writeSSEJSONFrame(rec, "error", "", make(chan int)),
-		"writeSSEJSONFrame returned true for an invalid JSON value")
+	var unsupported *json.UnsupportedTypeError
+	require.ErrorAs(t, writeSSEJSONFrame(rec, "error", "", make(chan int)), &unsupported)
 	require.Equal(t, 0, rec.Body.Len(), "invalid JSON value wrote a partial SSE frame %q", rec.Body.String())
 }
 

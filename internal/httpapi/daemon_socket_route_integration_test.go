@@ -384,7 +384,9 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 	keyWrapper := &daemonSocketRouteKeyWrapper{KeyWrapper: integrationKeyWrapper()}
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper),
 		storage.WithPostCommitPublisher(publisher))
-	server := mustNewServer(t, store, WithDaemonNotifications(testBus, presence, daemonSocketRouteReplicaID))
+	set := metrics.New()
+	server := mustNewServer(t, store, WithDaemonNotifications(testBus, presence, daemonSocketRouteReplicaID),
+		WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
@@ -485,10 +487,11 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 		defer resp.Body.Close()
 	}
 	require.NoError(t, err, "dial daemon socket")
-	defer conn.Close(websocket.StatusNormalClosure, "test done")
+	defer conn.CloseNow()
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
 	retryError := readSocketMessage(t, ctx, conn)
+	requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 1`)
 	require.Equal(t, daemonprotocol.MessageType("error"), retryError.Type, "retryable process error = %+v", retryError)
 	require.Contains(t, retryError.Error, "secret key unwrap unavailable", "retryable process error = %+v", retryError)
 	processOffer := readSocketMessage(t, ctx, conn)
@@ -566,6 +569,9 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 	require.NoError(t, err, "load action by tool call")
 	require.True(t, found, "updated action found")
 	require.Equal(t, executionstore.ProcessActionStateApplied, updated.State, "updated action found")
+	require.NoError(t, conn.Close(websocket.StatusNormalClosure, "test done"))
+	requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="daemon_websocket"} 1`)
+	requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 0`)
 }
 
 func TestDaemonSocketRouteReplacesStaleDifferentRuntimePresence(t *testing.T) {
@@ -1345,6 +1351,8 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 				pendingSkillReports:   map[skillReportKey]skillReportPending{},
 			}
 			backend := &Server{store: storage.NewStore(pool), daemonHub: hub}
+			set := metrics.New()
+			requests := metrics.NewAPIRequestRecorder(set)
 			buf, logger := newRequestEventCapture()
 			ready := make(chan *daemonSocket, 1)
 			finished := make(chan struct{})
@@ -1357,6 +1365,9 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 				defer func() { _ = conn.CloseNow() }()
 				socket := newDaemonSocket(backend, daemonprotocol.NewBackendSocket(conn, ""),
 					uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), false)
+				socket.requestTimer = requests.Start(false)
+				socket.requestTimer.Attempt(metrics.DaemonWebSocket)
+				socket.requestTimer.Open()
 				if tt.peerClose != 0 || tt.localClose != 0 || tt.writeErr != nil {
 					socket.send = make(chan daemonSocketOutbound)
 				}
@@ -1455,6 +1466,10 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 					t.Fatal("socket writer did not receive message")
 				}
 				if (tt.peerClose != 0 && !tt.queuedMessage) || tt.keepOpen {
+					if tt.keepOpen {
+						requireAPIRequestMetric(t, set, `streams_active{kind="daemon_websocket"} 0`)
+						requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="daemon_websocket"} 1`)
+					}
 					select {
 					case <-tracer.canceled:
 						t.Fatal("writer canceled drain before reader reported the close reason")
@@ -1503,9 +1518,10 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 			wait(trafficDone)
 			require.Empty(t, publisher.started, "message handler started after writer stopped")
 			event := decodeRequestEvent(t, buf)
-			require.Equal(t, "ListDaemonProcessOffers", event["db.queries.2.name"])
-			require.Equal(t, "context_canceled", event["db.queries.2.error_kind"])
-			require.Equal(t, tt.source, event["db.queries.2.cancel_source"])
+			query := requestQueryDetail(t, event, 2)
+			require.Equal(t, "ListDaemonProcessOffers", query["name"])
+			require.Equal(t, "context_canceled", query["error_kind"])
+			require.Equal(t, tt.source, query["cancel_source"])
 			require.Equal(t, float64(1), event["db.queries.error_count"])
 		})
 	}

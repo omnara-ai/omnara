@@ -90,7 +90,7 @@ func (q *Queries) GetAgent(ctx context.Context, arg GetAgentParams) (GetAgentRow
 }
 
 const getAgentByIdempotencyKey = `-- name: GetAgentByIdempotencyKey :one
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -120,24 +120,25 @@ type GetAgentByIdempotencyKeyParams struct {
 }
 
 type GetAgentByIdempotencyKeyRow struct {
-	ID                      uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	State                   string
-	Name                    string
-	AgentProfileID          *uuid.UUID
-	CurrentConfigID         uuid.UUID
-	InteractionTargetID     *uuid.UUID
-	IdempotencyKey          string
-	NextEventSequence       int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	ArchivedAt              *time.Time
-	ParentAgentID           *uuid.UUID
-	RootAgentID             uuid.UUID
-	SubagentKey             string
-	ModelName               string
-	ModelProviderConfigName string
+	OmnaraAssistantDefinitionVersion *int32
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	ProjectID                        uuid.UUID
+	State                            string
+	Name                             string
+	AgentProfileID                   *uuid.UUID
+	CurrentConfigID                  uuid.UUID
+	InteractionTargetID              *uuid.UUID
+	IdempotencyKey                   string
+	NextEventSequence                int64
+	CreatedAt                        time.Time
+	UpdatedAt                        time.Time
+	ArchivedAt                       *time.Time
+	ParentAgentID                    *uuid.UUID
+	RootAgentID                      uuid.UUID
+	SubagentKey                      string
+	ModelName                        string
+	ModelProviderConfigName          string
 }
 
 // @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
@@ -146,6 +147,7 @@ func (q *Queries) GetAgentByIdempotencyKey(ctx context.Context, arg GetAgentById
 	row := q.db.QueryRow(ctx, getAgentByIdempotencyKey, arg.ProjectID, arg.IdempotencyKey)
 	var i GetAgentByIdempotencyKeyRow
 	err := row.Scan(
+		&i.OmnaraAssistantDefinitionVersion,
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
@@ -169,7 +171,7 @@ func (q *Queries) GetAgentByIdempotencyKey(ctx context.Context, arg GetAgentById
 }
 
 const getAgentInProject = `-- name: GetAgentInProject :one
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -198,24 +200,25 @@ type GetAgentInProjectParams struct {
 }
 
 type GetAgentInProjectRow struct {
-	ID                      uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	State                   string
-	Name                    string
-	AgentProfileID          *uuid.UUID
-	CurrentConfigID         uuid.UUID
-	InteractionTargetID     *uuid.UUID
-	IdempotencyKey          string
-	NextEventSequence       int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	ArchivedAt              *time.Time
-	ParentAgentID           *uuid.UUID
-	RootAgentID             uuid.UUID
-	SubagentKey             string
-	ModelName               string
-	ModelProviderConfigName string
+	OmnaraAssistantDefinitionVersion *int32
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	ProjectID                        uuid.UUID
+	State                            string
+	Name                             string
+	AgentProfileID                   *uuid.UUID
+	CurrentConfigID                  uuid.UUID
+	InteractionTargetID              *uuid.UUID
+	IdempotencyKey                   string
+	NextEventSequence                int64
+	CreatedAt                        time.Time
+	UpdatedAt                        time.Time
+	ArchivedAt                       *time.Time
+	ParentAgentID                    *uuid.UUID
+	RootAgentID                      uuid.UUID
+	SubagentKey                      string
+	ModelName                        string
+	ModelProviderConfigName          string
 }
 
 // @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
@@ -224,6 +227,7 @@ func (q *Queries) GetAgentInProject(ctx context.Context, arg GetAgentInProjectPa
 	row := q.db.QueryRow(ctx, getAgentInProject, arg.ProjectID, arg.ID)
 	var i GetAgentInProjectRow
 	err := row.Scan(
+		&i.OmnaraAssistantDefinitionVersion,
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
@@ -483,67 +487,52 @@ func (q *Queries) ListAgentsForProjects(ctx context.Context, arg ListAgentsForPr
 }
 
 const listAgentsForProjectsByCreatedAtDesc = `-- name: ListAgentsForProjectsByCreatedAtDesc :many
-WITH page AS (
-SELECT agent.id,
-       agent.org_id,
-       agent.project_id,
-       agent.state,
-       agent.name,
-       agent.agent_profile_id,
-       agent.current_config_id,
-       agent.interaction_target_id,
-       coalesce(agent.idempotency_key, '') AS idempotency_key,
-       agent.next_event_sequence,
-       agent.created_at,
-       agent.updated_at,
-       agent.archived_at,
-       agent.parent_agent_id,
-       agent.root_agent_id,
-       agent.subagent_key,
-       coalesce(install.integration_kind, '') AS integration_target_integration_kind,
-       coalesce(install.provider_tenant_id, '') AS integration_target_provider_tenant_id,
-       coalesce(target.scope_ref, '') AS integration_target_scope_ref,
-       coalesce(target.scope_kind, '') AS integration_target_scope_kind,
-       coalesce(target.display_name, '') AS integration_target_display_name,
-       configured_model.name AS model_name,
-       model_provider_config.name AS model_provider_config_name,
-       activity.state::text AS activity_state
-FROM agents agent
-LEFT JOIN integration_targets target
-  ON target.project_id = agent.project_id
- AND target.agent_id = agent.id
- AND target.id = agent.interaction_target_id
- AND target.deleted_at IS NULL
-LEFT JOIN integrations install
-  ON install.project_id = target.project_id
- AND install.id = target.integration_id
- AND install.deleted_at IS NULL
-JOIN agent_configs agent_config
-  ON agent_config.project_id = agent.project_id
- AND agent_config.id = agent.current_config_id
-JOIN agent_config_definitions agent_config_definition
-  ON agent_config_definition.project_id = agent_config.project_id
- AND agent_config_definition.id = agent_config.definition_id
-JOIN configured_models configured_model
-  ON configured_model.org_id = agent.org_id
- AND configured_model.id = agent_config_definition.configured_model_id
-JOIN model_provider_configs model_provider_config
-  ON model_provider_config.org_id = configured_model.org_id
- AND model_provider_config.id = configured_model.model_provider_config_id
-CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
-WHERE agent.project_id = ANY($1::uuid[])
-  AND ($2::boolean OR agent.state = 'active')
-  AND ($3::text = '' OR agent.name ILIKE $3::text ESCAPE '\')
-  AND ($4::uuid IS NULL OR agent.agent_profile_id = $4::uuid)
-  AND ($5::uuid IS NULL OR agent.parent_agent_id = $5::uuid)
-  AND ($6::boolean OR $5::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
-  AND ($7::text = '' OR activity.state = $7::text)
-  AND (
-    $8::boolean = false
-    OR (agent.created_at, agent.id) < ($9::timestamptz, $10::uuid)
+WITH requested_projects AS (
+    SELECT DISTINCT unnest($2::uuid[]) AS project_id
+), candidates AS NOT MATERIALIZED (
+SELECT id, project_id, state, name, agent_profile_id, parent_agent_id, created_at
+FROM agents
+WHERE (created_at, id) < (
+    CASE WHEN $3::boolean THEN $4::timestamptz ELSE 'infinity' END,
+    CASE WHEN $3::boolean THEN $5::uuid ELSE 'ffffffff-ffff-ffff-ffff-ffffffffffff' END
   )
+), mode AS NOT MATERIALIZED (
+SELECT NOT $6::boolean AND NOT $7::boolean
+       AND $8::uuid IS NULL AND $9::text = ''
+       AND $1::text = '' AS active_roots
+), page_ids AS MATERIALIZED (
+SELECT candidate.id, candidate.created_at
+FROM requested_projects
+CROSS JOIN mode
+CROSS JOIN LATERAL (
+    (SELECT id, created_at FROM candidates
+     WHERE mode.active_roots AND $11::uuid IS NULL
+       AND project_id = requested_projects.project_id AND state = 'active' AND parent_agent_id IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT $10::bigint)
+    UNION ALL
+    (SELECT id, created_at FROM candidates
+     WHERE mode.active_roots AND $11::uuid IS NOT NULL
+       AND agent_profile_id = $11::uuid
+       AND project_id = requested_projects.project_id AND state = 'active' AND parent_agent_id IS NULL
+     ORDER BY created_at DESC, id DESC LIMIT (SELECT $10::bigint))
+) candidate
+UNION ALL
+(SELECT agent.id, agent.created_at
+FROM candidates agent
+CROSS JOIN mode
+CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) filter_activity
+WHERE NOT mode.active_roots AND agent.project_id = ANY($2::uuid[])
+  AND (cardinality($2::uuid[]) <> 1 OR agent.project_id = ($2::uuid[])[1])
+  AND ($6::boolean OR agent.state = 'active')
+  AND ($9::text = '' OR agent.name ILIKE $9::text ESCAPE '\')
+  AND ($11::uuid IS NULL OR agent.agent_profile_id = $11::uuid)
+  AND ($8::uuid IS NULL OR agent.parent_agent_id = $8::uuid)
+  AND ($7::boolean OR $8::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
+  AND ($1::text = '' OR filter_activity.state = $1::text)
 ORDER BY agent.created_at DESC, agent.id DESC
-LIMIT $11::bigint
+LIMIT $10::bigint)
+ORDER BY created_at DESC, id DESC
+LIMIT $10::bigint
 )
 SELECT page.id,
        page.org_id,
@@ -553,7 +542,7 @@ SELECT page.id,
        page.agent_profile_id,
        page.current_config_id,
        page.interaction_target_id,
-       page.idempotency_key,
+       coalesce(page.idempotency_key, '') AS idempotency_key,
        page.next_event_sequence,
        page.created_at,
        page.updated_at,
@@ -561,36 +550,59 @@ SELECT page.id,
        page.parent_agent_id,
        page.root_agent_id,
        page.subagent_key,
-       page.integration_target_integration_kind,
-       page.integration_target_provider_tenant_id,
-       page.integration_target_scope_ref,
-       page.integration_target_scope_kind,
-       page.integration_target_display_name,
-       page.model_name,
-       page.model_provider_config_name,
-       page.activity_state,
+       coalesce(install.integration_kind, '') AS integration_target_integration_kind,
+       coalesce(install.provider_tenant_id, '') AS integration_target_provider_tenant_id,
+       coalesce(target.scope_ref, '') AS integration_target_scope_ref,
+       coalesce(target.scope_kind, '') AS integration_target_scope_kind,
+       coalesce(target.display_name, '') AS integration_target_display_name,
+       configured_model.name AS model_name,
+       model_provider_config.name AS model_provider_config_name,
+       coalesce(nullif($1::text, ''), activity.state)::text AS activity_state,
        details.last_activity_at::timestamptz AS last_activity_at,
        details.open_question_count::integer AS open_question_count,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
        details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM page
+FROM agents page
+LEFT JOIN integration_targets target
+  ON target.project_id = page.project_id
+ AND target.agent_id = page.id
+ AND target.id = page.interaction_target_id
+ AND target.deleted_at IS NULL
+LEFT JOIN integrations install
+  ON install.project_id = target.project_id
+ AND install.id = target.integration_id
+ AND install.deleted_at IS NULL
+JOIN agent_configs agent_config
+  ON agent_config.project_id = page.project_id
+ AND agent_config.id = page.current_config_id
+JOIN agent_config_definitions agent_config_definition
+  ON agent_config_definition.project_id = agent_config.project_id
+ AND agent_config_definition.id = agent_config.definition_id
+JOIN configured_models configured_model
+  ON configured_model.org_id = page.org_id
+ AND configured_model.id = agent_config_definition.configured_model_id
+JOIN model_provider_configs model_provider_config
+  ON model_provider_config.org_id = configured_model.org_id
+ AND model_provider_config.id = configured_model.model_provider_config_id
+CROSS JOIN LATERAL agent_activity_state(page.id, page.state) activity
 CROSS JOIN LATERAL agent_activity_details(page.project_id, page.id, page.created_at) details
+WHERE page.id = ANY(ARRAY(SELECT id FROM page_ids))
 ORDER BY page.created_at DESC, page.id DESC
 `
 
 type ListAgentsForProjectsByCreatedAtDescParams struct {
-	ProjectIds       []uuid.UUID
-	IncludeArchived  bool
-	NamePattern      string
-	AgentProfileID   *uuid.UUID
-	ParentAgentID    *uuid.UUID
-	IncludeSubagents bool
 	ActivityState    string
+	ProjectIds       []uuid.UUID
 	CursorSet        bool
 	CursorCreatedAt  time.Time
 	CursorID         uuid.UUID
+	IncludeArchived  bool
+	IncludeSubagents bool
+	ParentAgentID    *uuid.UUID
+	NamePattern      string
 	RowLimit         int64
+	AgentProfileID   *uuid.UUID
 }
 
 type ListAgentsForProjectsByCreatedAtDescRow struct {
@@ -629,17 +641,17 @@ type ListAgentsForProjectsByCreatedAtDescRow struct {
 // returned activity matches the activity_state filter.
 func (q *Queries) ListAgentsForProjectsByCreatedAtDesc(ctx context.Context, arg ListAgentsForProjectsByCreatedAtDescParams) ([]ListAgentsForProjectsByCreatedAtDescRow, error) {
 	rows, err := q.db.Query(ctx, listAgentsForProjectsByCreatedAtDesc,
-		arg.ProjectIds,
-		arg.IncludeArchived,
-		arg.NamePattern,
-		arg.AgentProfileID,
-		arg.ParentAgentID,
-		arg.IncludeSubagents,
 		arg.ActivityState,
+		arg.ProjectIds,
 		arg.CursorSet,
 		arg.CursorCreatedAt,
 		arg.CursorID,
+		arg.IncludeArchived,
+		arg.IncludeSubagents,
+		arg.ParentAgentID,
+		arg.NamePattern,
 		arg.RowLimit,
+		arg.AgentProfileID,
 	)
 	if err != nil {
 		return nil, err
@@ -690,6 +702,23 @@ func (q *Queries) ListAgentsForProjectsByCreatedAtDesc(ctx context.Context, arg 
 }
 
 const listRecentAgentsForProjects = `-- name: ListRecentAgentsForProjects :many
+WITH requested_projects AS (
+    SELECT DISTINCT unnest($1::uuid[]) AS project_id
+), recent AS (
+    SELECT candidate.id
+    FROM requested_projects
+    CROSS JOIN LATERAL (
+        SELECT agent.id, agent.updated_at
+        FROM agents agent
+        WHERE agent.project_id = requested_projects.project_id
+          AND agent.state = 'active'
+          AND agent.parent_agent_id IS NULL
+        ORDER BY agent.updated_at DESC, agent.id DESC
+        LIMIT $2::bigint
+    ) candidate
+    ORDER BY candidate.updated_at DESC, candidate.id DESC
+    LIMIT $2::bigint
+)
 SELECT agent.id,
        agent.org_id,
        agent.project_id,
@@ -735,11 +764,8 @@ JOIN configured_models configured_model
 JOIN model_provider_configs model_provider_config
   ON model_provider_config.org_id = configured_model.org_id
  AND model_provider_config.id = configured_model.model_provider_config_id
-WHERE agent.project_id = ANY($1::uuid[])
-  AND agent.state = 'active'
-  AND agent.parent_agent_id IS NULL
+WHERE agent.id = ANY(ARRAY(SELECT id FROM recent))
 ORDER BY agent.updated_at DESC, agent.id DESC
-LIMIT $2::bigint
 `
 
 type ListRecentAgentsForProjectsParams struct {
@@ -818,7 +844,7 @@ func (q *Queries) ListRecentAgentsForProjects(ctx context.Context, arg ListRecen
 }
 
 const lockAgentInProject = `-- name: LockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE
@@ -830,15 +856,21 @@ type LockAgentInProjectParams struct {
 }
 
 type LockAgentInProjectRow struct {
-	ID    uuid.UUID
-	OrgID uuid.UUID
-	State string
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	State       string
+	RootAgentID uuid.UUID
 }
 
 func (q *Queries) LockAgentInProject(ctx context.Context, arg LockAgentInProjectParams) (LockAgentInProjectRow, error) {
 	row := q.db.QueryRow(ctx, lockAgentInProject, arg.ProjectID, arg.ID)
 	var i LockAgentInProjectRow
-	err := row.Scan(&i.ID, &i.OrgID, &i.State)
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.State,
+		&i.RootAgentID,
+	)
 	return i, err
 }
 
@@ -862,7 +894,7 @@ func (q *Queries) LockAgentLaunchIdempotencyKey(ctx context.Context, arg LockAge
 }
 
 const tryLockAgentInProject = `-- name: TryLockAgentInProject :one
-SELECT id, org_id, state
+SELECT id, org_id, state, root_agent_id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE SKIP LOCKED
@@ -874,14 +906,20 @@ type TryLockAgentInProjectParams struct {
 }
 
 type TryLockAgentInProjectRow struct {
-	ID    uuid.UUID
-	OrgID uuid.UUID
-	State string
+	ID          uuid.UUID
+	OrgID       uuid.UUID
+	State       string
+	RootAgentID uuid.UUID
 }
 
 func (q *Queries) TryLockAgentInProject(ctx context.Context, arg TryLockAgentInProjectParams) (TryLockAgentInProjectRow, error) {
 	row := q.db.QueryRow(ctx, tryLockAgentInProject, arg.ProjectID, arg.ID)
 	var i TryLockAgentInProjectRow
-	err := row.Scan(&i.ID, &i.OrgID, &i.State)
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.State,
+		&i.RootAgentID,
+	)
 	return i, err
 }

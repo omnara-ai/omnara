@@ -114,7 +114,8 @@ func options(
 			return agentconfig.SkillResolution{}, err
 		}
 		if len(missing) > 0 {
-			return agentconfig.SkillResolution{}, fmt.Errorf("skill not found or not visible: %s", skillID)
+			return agentconfig.SkillResolution{}, storeerr.Tag(storeerr.ErrNotFound,
+				fmt.Errorf("skill not found or not visible: %s", skillID))
 		}
 		if len(records) != 1 {
 			return agentconfig.SkillResolution{}, fmt.Errorf("skill resolver returned %d records for %s", len(records), skillID)

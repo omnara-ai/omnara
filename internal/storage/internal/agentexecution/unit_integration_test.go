@@ -171,6 +171,49 @@ func TestUnitLockPlans(t *testing.T) {
 
 }
 
+func TestAgentLockPlansReadRoutesFromLockedRows(t *testing.T) {
+	ctx := t.Context()
+	_, pool := unitTestCell(t, nil)
+	project, root, child := uuid.New(), uuid.New(), uuid.New()
+	_, err := pool.Exec(ctx, `INSERT INTO agents(id,project_id,org_id,parent_agent_id,root_agent_id)
+ VALUES ($1,$3,$4,NULL,$1),($2,$3,$4,$1,$1)`, root, child, project, uuid.New())
+	require.NoError(t, err)
+
+	trace := &integrationdb.QueryTrace{}
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer traced.Close()
+	cell := NewCell(traced, nil, nil, nil)
+	refs := []lifecyclelock.AgentRef{
+		{ProjectID: project, AgentID: child},
+		{ProjectID: project, AgentID: root},
+		{ProjectID: project, AgentID: child},
+	}
+	for _, skipLocked := range []bool{false, true} {
+		t.Run("skipLocked="+strconv.FormatBool(skipLocked), func(t *testing.T) {
+			u, err := BeginTestUnit(ctx, cell)
+			require.NoError(t, err)
+			defer func() { _ = u.Rollback(ctx) }()
+			start := trace.Statements.Load()
+			if skipLocked {
+				plan, err := u.PlanAgents(ctx, refs, nil)
+				require.NoError(t, err)
+				locked, err := u.TryLockAgents(ctx, plan)
+				require.NoError(t, err)
+				require.True(t, locked)
+			} else {
+				require.NoError(t, u.LockAgentRefs(ctx, refs, nil))
+			}
+			require.NoError(t, u.LockAgentRefs(ctx, refs, nil))
+			require.EqualValues(t, 2, trace.Statements.Load()-start)
+			require.Equal(t, root, u.handles[child].route.RootAgentID)
+			require.Equal(t, root, u.handles[root].route.RootAgentID)
+		})
+	}
+}
+
 func TestUnitExpandsLockPlanAndRollsBackAttempt(t *testing.T) {
 	ctx := t.Context()
 	cell, pool := unitTestCell(t, nil)

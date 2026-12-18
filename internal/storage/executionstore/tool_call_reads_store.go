@@ -81,6 +81,8 @@ func (s *Store) GetToolCallSummary(
 		Name: row.Name, Input: row.Input, Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State),
 		Outcome: ToolResultOutcome(row.Outcome), CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 		Caller: row.Caller, ParentToolCallID: storeutil.IDFromPtr(row.ParentToolCallID),
+		TimeoutSeconds: row.TimeoutSeconds,
+		ExpiresIn:      toolCallExpiresIn(ToolCallState(row.State), row.ExpiresAt, row.ReadAt),
 	}, nil
 }
 
@@ -100,7 +102,7 @@ func (s *Store) GetToolCallStatus(
 	if err != nil {
 		return ToolCallStatus{}, fmt.Errorf("get tool call status: %w", err)
 	}
-	return ToolCallStatus{Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State)}, nil
+	return ToolCallStatus{Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State), Caller: row.Caller}, nil
 }
 
 func (s *Store) GetCustomToolCallInput(
@@ -163,6 +165,8 @@ func (s *Store) ListToolCalls(
 			Name: row.Name, Input: row.Input, Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State),
 			Outcome: ToolResultOutcome(row.Outcome), CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 			Caller: row.Caller, ParentToolCallID: storeutil.IDFromPtr(row.ParentToolCallID),
+			TimeoutSeconds: row.TimeoutSeconds,
+			ExpiresIn:      toolCallExpiresIn(ToolCallState(row.State), row.ExpiresAt, row.ReadAt),
 		})
 	}
 	return toolCallsPage(calls, input.Limit), nil
@@ -209,6 +213,8 @@ func (s *Store) ListUnfinishedProjectToolCalls(
 			Name: row.Name, Input: row.Input, Type: toolcatalog.Type(row.Type), State: ToolCallState(row.State),
 			Outcome: ToolResultOutcome(row.Outcome), CreatedAt: row.CreatedAt, CompletedAt: row.CompletedAt,
 			Caller: row.Caller, ParentToolCallID: storeutil.IDFromPtr(row.ParentToolCallID),
+			TimeoutSeconds: row.TimeoutSeconds,
+			ExpiresIn:      toolCallExpiresIn(ToolCallState(row.State), row.ExpiresAt, row.ReadAt),
 		})
 	}
 	return toolCallsPage(calls, input.Limit), nil

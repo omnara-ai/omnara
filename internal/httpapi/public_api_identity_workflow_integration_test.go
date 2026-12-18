@@ -114,11 +114,15 @@ func authEmailFromURL(to, raw string) capturedAuthEmail {
 	if err != nil {
 		return capturedAuthEmail{to: to}
 	}
+	fields, err := url.ParseQuery(parsed.EscapedFragment())
+	if err != nil || parsed.RawQuery != "" {
+		return capturedAuthEmail{to: to}
+	}
 	return capturedAuthEmail{
 		to:       to,
-		token:    parsed.Query().Get("token"),
+		token:    fields.Get("token"),
 		path:     parsed.Path,
-		returnTo: parsed.Query().Get("return_to"),
+		returnTo: fields.Get("return_to"),
 	}
 }
 
@@ -494,6 +498,11 @@ func TestProjectOperatorCanRunAgentsButCannotManageProjectResources(
 		identitystore.CreatePersonalAccessTokenInput{UserID: operator.ID, Name: "operator"})
 	require.NoError(t, err, "create operator pat")
 	operatorToken := operatorPAT.Token
+	detail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath, "", "", http.StatusOK,
+		authHeaders(operatorToken))
+	require.Equal(t, map[string]any{
+		"can_read": true, "can_manage": false, "can_manage_access": false, "can_operate": true,
+	}, detail["access"])
 
 	profile := createPublicHTTPAgent(t, handler, project, "operator-owned-by-admin", project.AdminToken)
 	profileID := testutil.RequireType[string](t, profile["id"])
@@ -554,8 +563,13 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 	adminProjects := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
 		"/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
 	require.Len(t, adminProjects, 2, "admin should see both projects")
-	for _, projectRow := range adminProjects {
-		access := testutil.RequireType[map[string]any](t, testutil.RequireType[map[string]any](t, projectRow)["access"])
+	for _, raw := range adminProjects {
+		projectRow := testutil.RequireType[map[string]any](t, raw)
+		path := "/api/v1/orgs/" + project.OrgID + "/projects/" + testutil.RequireType[string](t, projectRow["id"])
+		detail := requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK,
+			project.adminBrowserAuthHeaders())
+		require.Equal(t, projectRow, detail)
+		access := testutil.RequireType[map[string]any](t, projectRow["access"])
 		if access["can_read"] != true || access["can_manage"] != true ||
 			access["can_manage_access"] != true ||
 			access["can_operate"] != true {
@@ -565,6 +579,8 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 	memberProjects := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
 		"/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK, authHeaders(memberToken))["data"])
 	require.Len(t, memberProjects, 0, "member without project grants should see no projects")
+	requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath, "", "", http.StatusNotFound,
+		authHeaders(memberToken))
 	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/projects", "", "",
 		http.StatusNotFound, authHeaders(outsiderToken))
 
@@ -580,7 +596,10 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 	if len(memberProjects) != 1 || testutil.RequireType[map[string]any](t, memberProjects[0])["id"] != project.ProjectID {
 		t.Fatalf("viewer should see only granted project, got %+v", memberProjects)
 	}
-	access := testutil.RequireType[map[string]any](t, testutil.RequireType[map[string]any](t, memberProjects[0])["access"])
+	detail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath, "", "", http.StatusOK,
+		authHeaders(memberToken))
+	require.Equal(t, memberProjects[0], detail)
+	access := testutil.RequireType[map[string]any](t, detail["access"])
 	if access["can_read"] != true || access["can_manage"] != false ||
 		access["can_manage_access"] != false ||
 		access["can_operate"] != false {
@@ -958,6 +977,36 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 	req = authReq(http.MethodPost, "/api/auth/login", `{"email":"`+loginEmail+`","password":"`+resetPassword+`"}`)
 	rec = performRequest(handler, req)
 	require.Equal(t, http.StatusOK, rec.Code, "new password login status body=%s", rec.Body.String())
+}
+
+func TestPasswordAuthResendVerificationPreservesOAuthReturn(t *testing.T) {
+	t.Parallel()
+	pool := openIntegrationDB(t, context.Background())
+	sender := newCaptureAuthEmailSender()
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"),
+		WithAuthRateLimiter(allowAllAuthLimiter{}), WithEmailSender(sender))
+	email := "resend-" + uuid.NewString() + "@example.com"
+	const oauthReturn = "/oauth/authorize?client_id=demo&state=a%2Bb&scope=openid+email"
+
+	rec := performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/signup",
+		`{"email":"`+email+`"}`))
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	original := waitAuthEmail(t, sender.verification)
+
+	rec = performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/email/verify/request",
+		`{"email":"`+email+`","return_to":"`+oauthReturn+`"}`))
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	resent := waitAuthEmail(t, sender.verification)
+	require.Equal(t, email, resent.to)
+	require.Equal(t, "/verify-email", resent.path)
+	require.NotEmpty(t, resent.token)
+	require.NotEqual(t, original.token, resent.token)
+	require.Equal(t, oauthReturn, resent.returnTo)
+
+	rec = performRequest(handler, newAuthJSONRequest(http.MethodPost, "/api/auth/email/verify",
+		`{"token":"`+resent.token+`","password":"Correct Horse Battery 1!"}`))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotEmpty(t, cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName))
 }
 
 func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {

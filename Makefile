@@ -19,7 +19,7 @@ OASDIFF_BREAKING = $(OASDIFF) breaking --allow-external-refs=false --fail-on WAR
 	--severity-levels tools/ci/openapi-compat/severity-levels.txt
 COMPAT_REMOTE ?= origin
 AIR ?= $(CI_TOOL) github.com/air-verse/air
-MIGRATION_CHECK ?= $(GO) -C tools/ci run ./migrationcheck
+MIGRATION_CHECK ?= CGO_ENABLED=0 $(GO) -C tools/ci run ./migrationcheck
 OMNARAD_VERSION ?= 0.0.0-dev
 MIGRATION_DIRS := migrations internal/machinedaemon/statedb/migrations
 SQLC_OWNED_PATHS := internal/storage/internal/dbsqlc internal/storage/queries \
@@ -73,7 +73,7 @@ LOAD_DOTENV = set -a; [ ! -f .env ] || . ./.env; set +a
 	config-schema-generate openapi-generate openapi-check openapi-compat-fixture-check openapi-compat-check compatibility-check \
 	migration-create state-migration-create migration-fix migration-check migration-compat-check goose-version-check sqlite-libc-check \
 	sqlc-generate sqlc-check sql-rules sqlc-vet migrate-test-db sqlc-vet-db sqlc-vet-local-db \
-	unit coverage test-database-contracts test-integration test-integration-storage test-integration-storage-core test-integration-storage-stores test-integration-httpapi test-integration-runtime clean-integration-dbs db-up db-down stack-up stack-down fmt run-migrate run-api run-worker run-maintenance mcp-registry-sync \
+	unit coverage test-database-contracts test-rolling-upgrade test-integration test-integration-storage test-integration-storage-core test-integration-storage-stores test-integration-httpapi test-integration-runtime clean-integration-dbs db-up db-down stack-up stack-down fmt run-migrate run-api run-worker run-maintenance mcp-registry-sync \
 	test-service-e2e test-worker-image install-chroot-sandbox \
 	web-install web-generate web-generate-check build-sdk build-web build-api build-api-from-dist build-omnarad build-sandbox web-lint web-doctor web-check web-static-check web-build-check web-check-all web-e2e run-web \
 	test-live-web test-live-openai-responses test-live-openai-chat-completions test-live-openrouter test-live-anthropic \
@@ -126,7 +126,7 @@ golangci-lint: $(GOLANGCI_LINT)
 	$(MAKE) golangci-lint-tagged
 
 golangci-lint-tagged: $(GOLANGCI_LINT) ## Lint optional Go test tags
-	$(GOLANGCI_LINT) run --config "$(REPO_ROOT)/.golangci.yml" --timeout=10m --build-tags=integration,servicee2e,webe2e,live,blackbox --max-issues-per-linter=0 --max-same-issues=0 ./...
+	$(GOLANGCI_LINT) run --config "$(REPO_ROOT)/.golangci.yml" --timeout=10m --build-tags=integration,servicee2e,upgrade,webe2e,live,blackbox --max-issues-per-linter=0 --max-same-issues=0 ./...
 
 govulncheck:
 	@set -e; for module in $(GO_MODULE_DIRS); do \
@@ -276,6 +276,9 @@ sqlc-vet-db:
 
 sqlc-vet-local-db: db-up migrate-test-db sqlc-vet-db
 
+test-rolling-upgrade:
+	$(SERVICE_E2E_ENV) bash tools/ci/rolling-upgrade.sh "$(GO)"
+
 test-database-contracts:
 	$(MAKE) migrate-test-db
 	$(MAKE) sqlc-vet-db
@@ -343,7 +346,7 @@ integration-packages-check:
 
 tagged-packages-check:
 	$(GO) test -run '^$$' -tags=integration $(INTEGRATION_PACKAGES)
-	$(GO) test -run '^$$' -tags='integration servicee2e' ./internal/e2e
+	$(GO) test -run '^$$' -tags='integration servicee2e upgrade' ./internal/e2e ./internal/dbmigrate
 	$(GO) test -run '^$$' -tags='integration servicee2e webe2e' ./internal/e2e
 	$(GO) test -run '^$$' -tags='integration servicee2e live' ./internal/e2e
 	$(GO) test -run '^$$' -tags=live ./internal/model/openaichatcompletions ./internal/webaccess
@@ -440,6 +443,7 @@ web-static-check:
 	$(MAKE) web-generate-check
 	cd frontend && pnpm run test && pnpm run typecheck && pnpm run lint && pnpm run format:check
 	cd examples/custom-tool-webhook && pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck
+	cd examples/personal-agent && pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck
 	cd examples/in-app-guide && pnpm install --frozen-lockfile && pnpm test && pnpm run typecheck && pnpm run build
 
 web-build-check:

@@ -32,6 +32,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,22 +42,28 @@ type controlledAgentNotificationSubscriber struct {
 	toolCallbacks  chan func(context.Context, notifications.ToolCallUpdatedCommitted)
 }
 
-type eventProjectionQueryCounter struct {
-	count atomic.Int64
+type eventPageQueryCounter struct {
+	count  atomic.Int64
+	exists atomic.Int64
 }
 
-func (c *eventProjectionQueryCounter) TraceQueryStart(
+func (c *eventPageQueryCounter) TraceQueryStart(
 	ctx context.Context,
 	_ *pgx.Conn,
 	data pgx.TraceQueryStartData,
 ) context.Context {
-	if strings.HasPrefix(data.SQL, "-- name: ListAgentEventsForRead :many") {
+	if strings.HasPrefix(data.SQL, "-- name: ListAgentEventPageSizes :many") ||
+		strings.HasPrefix(data.SQL, "-- name: ListAgentEventsForRead :many") {
 		c.count.Add(1)
+	}
+	if strings.HasPrefix(data.SQL, "-- name: AgentExistsInProject :one") ||
+		strings.HasPrefix(data.SQL, "-- name: AgentTurnExistsInProject :one") {
+		c.exists.Add(1)
 	}
 	return ctx
 }
 
-func (*eventProjectionQueryCounter) TraceQueryEnd(
+func (*eventPageQueryCounter) TraceQueryEnd(
 	context.Context,
 	*pgx.Conn,
 	pgx.TraceQueryEndData,
@@ -146,11 +153,48 @@ func (s *controlledAgentNotificationSubscriber) SubscribeAgentToolCallUpdates(
 	return noopSubscription{}, nil
 }
 
+func TestHistoryReadQueryCounts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	counter := &eventPageQueryCounter{}
+	pool := poolWithQueryTracer(t, ctx, openIntegrationDB(t, ctx), counter)
+	store := newIntegrationStore(pool)
+	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
+	project := bootstrapPublicHTTPProject(t, handler, "history-reads")
+	launch := launchPublicHTTPAgent(t, handler, project, "history-reads", project.AdminToken, http.StatusCreated)
+	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
+	base := project.ProjectPath + "/agents/" + agentID
+	get := func(path string) map[string]any {
+		t.Helper()
+		return requestJSONWithHeaders(t, handler, http.MethodGet, base+path, "", "", http.StatusOK,
+			authHeaders(project.AdminToken))
+	}
+
+	counter.count.Store(0)
+	counter.exists.Store(0)
+	page := get("/events")
+	require.Len(t, page["data"], 1)
+	cursor := jsonInt64(t, page["next_after_sequence"])
+	for _, after := range []int64{cursor, cursor + 1} {
+		empty := get("/events?after_sequence=" + int64String(after))
+		require.Equal(t, []any{}, empty["data"])
+		require.Equal(t, false, empty["has_more"])
+		require.Equal(t, after, jsonInt64(t, empty["next_after_sequence"]))
+	}
+	require.Equal(t, int64(2), counter.count.Load())
+	require.Len(t, get("/events?after_sequence=99&before_sequence=0")["data"], 1)
+	turns := testutil.RequireType[[]any](t, get("/turns")["data"])
+	require.Len(t, turns, 1)
+	turnID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, turns[0])["id"])
+	require.Len(t, get("/turns/" + turnID + "/events")["data"], 1)
+	require.Zero(t, counter.exists.Load())
+}
+
 func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	t.Parallel()
 	setupCtx := context.Background()
 	basePool := openIntegrationDB(t, setupCtx)
-	queryCounter := &eventProjectionQueryCounter{}
+	queryCounter := &eventPageQueryCounter{}
 	pool := poolWithQueryTracer(t, setupCtx, basePool, queryCounter)
 	store := newIntegrationStore(pool)
 	timer := clock.NewMock()
@@ -159,7 +203,9 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 		deltaCallbacks: make(chan func(context.Context, json.RawMessage), 1),
 		toolCallbacks:  make(chan func(context.Context, notifications.ToolCallUpdatedCommitted), 1),
 	}
-	server := mustNewServer(t, store, WithTimer(timer), WithAgentEventWakeupSubscriber(subscriber),
+	set := metrics.New()
+	server := mustNewServer(t, store, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)),
+		WithTimer(timer), WithAgentEventWakeupSubscriber(subscriber),
 		WithAgentStreamDeltaSubscriber(subscriber), WithAgentToolCallUpdateSubscriber(subscriber),
 		withAgentEventReconciliationInterval(time.Hour))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
@@ -191,6 +237,7 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	scanner := bufio.NewScanner(resp.Body)
 	require.True(t, scanner.Scan(), "sse stream missing preamble")
 	require.Equal(t, ": ok", scanner.Text(), "sse stream missing preamble")
+	requireAPIRequestMetric(t, set, `streams_active{kind="agent_sse"} 1`)
 	wakeup := <-subscriber.eventCallbacks
 	delta := <-subscriber.deltaCallbacks
 	toolUpdate := <-subscriber.toolCallbacks
@@ -220,8 +267,8 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatalf("wait for heartbeat: %v", ctx.Err())
 	}
-	projectionQueriesAfterInitialDrain := queryCounter.count.Load()
-	require.Equal(t, int64(1), projectionQueriesAfterInitialDrain, "initial event projection queries")
+	queriesAfterInitialDrain := queryCounter.count.Load()
+	require.Equal(t, int64(1), queriesAfterInitialDrain, "initial event page queries")
 
 	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
 		`{"content_blocks":[{"type":"text","text":"found after durable wakeup"}]}`, "idem-sse-heartbeat",
@@ -278,8 +325,8 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 			t.Fatalf("wait for heartbeat %d: %v", heartbeatNumber, ctx.Err())
 		}
 	}
-	require.Equal(t, projectionQueriesAfterInitialDrain, queryCounter.count.Load(),
-		"event projection queries after tool update, delta, and heartbeats")
+	require.Equal(t, queriesAfterInitialDrain, queryCounter.count.Load(),
+		"event page queries after tool update, delta, and heartbeats")
 	wakeup(ctx)
 	sawID := false
 	for {
@@ -293,8 +340,11 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 			}
 			if sawID && strings.HasPrefix(result.line, "data: ") &&
 				strings.Contains(result.line, "found after durable wakeup") {
-				require.Equal(t, projectionQueriesAfterInitialDrain+1, queryCounter.count.Load(),
-					"event projection queries after durable wakeup")
+				require.Equal(t, queriesAfterInitialDrain+2, queryCounter.count.Load(),
+					"event page queries after durable wakeup")
+				cancel()
+				requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="agent_sse"} 1`)
+				requireAPIRequestMetric(t, set, `streams_active{kind="agent_sse"} 0`)
 				return
 			}
 		case <-ctx.Done():
@@ -839,6 +889,7 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	firstEventPage := requestJSONWithHeaders(t, handler, http.MethodGet,
 		project.ProjectPath+"/agents/"+agentPublicID+"/events?limit=2", "", "", http.StatusOK,
 		authHeaders(project.AdminToken))
+	require.NotContains(t, firstEventPage, "next_before_sequence")
 	firstEventData := testutil.RequireType[[]any](t, firstEventPage["data"])
 	if len(firstEventData) != 2 || firstEventPage["has_more"] != true ||
 		jsonInt64(t, firstEventPage["next_after_sequence"]) != eventSequence(firstEventData[1]) {
@@ -1601,6 +1652,7 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 		ProjectID:     project.ProjectUUID,
 		AgentID:       caller.ID,
 		ID:            toolCallID,
+		Caller:        "model",
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"done"}]`),
 	})

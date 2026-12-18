@@ -185,6 +185,7 @@ func containsKey(value any, key string) bool {
 func TestManifestCompiles(t *testing.T) {
 	t.Parallel()
 	session := connect(t, Tools, echoOptions(t))
+	require.False(t, session.InitializeResult().Capabilities.Tools.ListChanged)
 	listed := listTools(t, session)
 	require.Equal(t, len(Tools), len(listed.Tools), "listed")
 	for _, tool := range listed.Tools {
@@ -439,7 +440,7 @@ func TestDispatchPanicDoesNotKillTheServer(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})}
-	httpServer := httptest.NewServer(NewHandler(newServer(t, Tools, options)))
+	httpServer := httptest.NewServer(NewHandler(newServer(t, Tools, options), nil))
 	t.Cleanup(httpServer.Close)
 	session := connectClient(t, &mcp.StreamableClientTransport{Endpoint: httpServer.URL + Path})
 

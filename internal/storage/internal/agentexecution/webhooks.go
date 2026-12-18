@@ -4,17 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 )
 
-func webhookJSON(value json.RawMessage) *json.RawMessage {
-	if len(value) == 0 {
-		return nil
-	}
-	return &value
+type webhookDelivery struct {
+	AgentID           uuid.UUID                             `json:"agent_id"`
+	EventType         string                                `json:"event_type"`
+	EventSequence     int64                                 `json:"event_sequence,omitempty"`
+	ToolCallID        uuid.UUID                             `json:"tool_call_id,omitzero"`
+	ToolState         string                                `json:"tool_state,omitempty"`
+	InteractionUpdate *notifications.AgentInteractionUpdate `json:"interaction_update,omitempty"`
 }
 
 func (u *Unit) enqueueWebhooks(ctx context.Context) error {
@@ -22,56 +24,30 @@ func (u *Unit) enqueueWebhooks(ctx context.Context) error {
 	if pending == nil || (len(pending.AgentEvents()) == 0 && len(pending.ToolCallUpdates()) == 0) {
 		return nil
 	}
-	q := dbsqlc.New(u.DB())
-	webhooksByAgent := make(map[uuid.UUID][]dbsqlc.ListMatchingEventWebhooksRow)
-	for agentID := range pending.AgentEvents() {
-		webhooksByAgent[agentID] = nil
-	}
-	for _, update := range pending.ToolCallUpdates() {
-		webhooksByAgent[update.AgentID] = nil
-	}
-	for agentID := range webhooksByAgent {
-		webhooks, err := q.ListMatchingEventWebhooks(ctx, dbsqlc.ListMatchingEventWebhooksParams{AgentID: agentID})
-		if err != nil {
-			return fmt.Errorf("load matching event webhooks: %w", err)
-		}
-		webhooksByAgent[agentID] = webhooks
-	}
+	var deliveries []webhookDelivery
 	for agentID, events := range pending.AgentEvents() {
-		for _, webhook := range webhooksByAgent[agentID] {
-			for _, event := range events {
-				if !slices.Contains(webhook.EventTypes, event.Kind) {
-					continue
-				}
-				if err := q.EnqueueEventWebhookDelivery(ctx, dbsqlc.EnqueueEventWebhookDeliveryParams{
-					OrgID: webhook.OrgID, WebhookID: webhook.ID, AgentID: agentID, EventSequence: &event.Sequence,
-				}); err != nil {
-					return fmt.Errorf("enqueue event webhook delivery: %w", err)
-				}
-			}
+		for _, event := range events {
+			deliveries = append(deliveries, webhookDelivery{
+				AgentID:   agentID,
+				EventType: event.Kind, EventSequence: event.Sequence,
+			})
 		}
 	}
 	for _, update := range pending.ToolCallUpdates() {
-		var interactionUpdate json.RawMessage
-		if update.InteractionUpdate != nil {
-			var err error
-			interactionUpdate, err = json.Marshal(update.InteractionUpdate)
-			if err != nil {
-				return fmt.Errorf("encode webhook interaction update: %w", err)
-			}
-		}
-		for _, webhook := range webhooksByAgent[update.AgentID] {
-			if !slices.Contains(webhook.EventTypes, "tool_call_update") {
-				continue
-			}
-			if err := q.EnqueueEventWebhookDelivery(ctx, dbsqlc.EnqueueEventWebhookDeliveryParams{
-				OrgID: webhook.OrgID, WebhookID: webhook.ID, AgentID: update.AgentID,
-				ToolCallID: &update.ToolCallID, ToolState: &update.State,
-				InteractionUpdate: webhookJSON(interactionUpdate),
-			}); err != nil {
-				return fmt.Errorf("enqueue tool-call webhook delivery: %w", err)
-			}
-		}
+		deliveries = append(deliveries, webhookDelivery{
+			AgentID:   update.AgentID,
+			EventType: "tool_call_update", ToolCallID: update.ToolCallID,
+			ToolState: update.State, InteractionUpdate: update.InteractionUpdate,
+		})
+	}
+	data, err := json.Marshal(deliveries)
+	if err != nil {
+		return fmt.Errorf("encode webhook deliveries: %w", err)
+	}
+	if err := dbsqlc.New(u.DB()).EnqueueMatchingEventWebhooks(ctx, dbsqlc.EnqueueMatchingEventWebhooksParams{
+		Deliveries: data,
+	}); err != nil {
+		return fmt.Errorf("enqueue event webhook delivery: %w", err)
 	}
 	return nil
 }

@@ -44,7 +44,7 @@ function AppSidebar({ children }: { children: ReactNode }) {
 
 const insetStyle: CssVariables = { '--agent-pane-width': agentPaneWidth }
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, overlay }: { children: ReactNode; overlay?: ReactNode }) {
   const [breadcrumbSlot, setBreadcrumbSlot] = useState<HTMLDivElement | null>(null)
   const [scrolled, setScrolled] = useState(false)
 
@@ -54,7 +54,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <SidebarHeader className="h-12 shrink-0 justify-center border-b py-0">
           <OrgSwitcher />
         </SidebarHeader>
-        <SidebarContent className="pt-2">
+        <SidebarContent role="navigation" aria-label="Main navigation" className="pt-2">
           <PendingInvitationsNav />
           <SidebarNav />
         </SidebarContent>
@@ -94,7 +94,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </header>
         <BreadcrumbSlotContext value={breadcrumbSlot}>
           <div
-            className="relative min-h-0 flex-1 overflow-auto p-4 pt-6 sm:p-6 sm:pt-9"
+            className="floating-launcher:not-has-[.pinned-actions]:pb-20 relative min-h-0 flex-1 overflow-auto p-4 pt-6 sm:p-6 sm:pt-9"
             onScroll={(event) => {
               setScrolled(event.currentTarget.scrollTop > 0)
             }}
@@ -102,6 +102,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {children}
           </div>
         </BreadcrumbSlotContext>
+        {overlay}
       </SidebarInset>
     </SidebarProvider>
   )

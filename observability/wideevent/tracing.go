@@ -2,8 +2,8 @@ package wideevent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -60,30 +60,36 @@ func AttachHTTPRequest(ctx context.Context, record HTTPRequestTraceRecord) {
 	event.attachHTTPRequest(record)
 }
 
-const maxTraceRecords = 25
+const (
+	maxDBTraceRecords   = 128
+	maxHTTPTraceRecords = 25
+)
 
 type traceStats struct {
-	count      int
-	errorCount int
-	msSum      int64
-	msMax      int64
+	count       int
+	errorCount  int
+	msSum       int64
+	maxDuration time.Duration
 }
 
-func (s *traceStats) add(duration time.Duration, failed bool) {
+func (s *traceStats) add(duration time.Duration, failed bool) bool {
 	s.count++
 	if failed {
 		s.errorCount++
 	}
-	ms := duration.Milliseconds()
-	s.msSum += ms
-	s.msMax = max(s.msMax, ms)
+	s.msSum += duration.Milliseconds()
+	if s.count == 1 || duration > s.maxDuration {
+		s.maxDuration = duration
+		return true
+	}
+	return false
 }
 
-// keepDBQuery bounds the kept queries at maxTraceRecords. Once full, a failure
+// keepDBQuery bounds the kept queries at maxDBTraceRecords. Once full, a failure
 // replaces the most recent kept success, so failures win while the earliest
 // successes and chronological order survive.
 func keepDBQuery(queries []DBQueryTraceRecord, record DBQueryTraceRecord) []DBQueryTraceRecord {
-	if len(queries) < maxTraceRecords {
+	if len(queries) < maxDBTraceRecords {
 		return append(queries, record)
 	}
 	if !record.Failed {
@@ -109,7 +115,9 @@ func (e *Event) attachDBQuery(record DBQueryTraceRecord) {
 	if e.requestCanceled != nil {
 		record.RequestCanceled = e.requestCanceled()
 	}
-	e.dbStats.add(record.Duration, record.Failed)
+	if e.dbStats.add(record.Duration, record.Failed) {
+		e.dbSlowest = record.Name
+	}
 	e.dbRows += record.Rows
 	e.dbQueries = keepDBQuery(e.dbQueries, record)
 }
@@ -124,7 +132,7 @@ func (e *Event) attachHTTPRequest(record HTTPRequestTraceRecord) {
 		return
 	}
 	e.httpStats.add(record.Duration, record.Error != "")
-	if len(e.httpReqs) < maxTraceRecords {
+	if len(e.httpReqs) < maxHTTPTraceRecords {
 		e.httpReqs = append(e.httpReqs, record)
 	}
 }
@@ -132,6 +140,37 @@ func (e *Event) attachHTTPRequest(record HTTPRequestTraceRecord) {
 func (e *Event) flushTraceFields() {
 	e.flushDBQueries()
 	e.flushHTTPRequests()
+}
+
+type dbQueryDetail struct {
+	Name            string `json:"name"`
+	StartTimeMS     int64  `json:"start_time_ms"`
+	DurationMS      int64  `json:"duration_ms"`
+	Rows            int64  `json:"rows"`
+	ErrorKind       string `json:"error_kind,omitempty"`
+	ErrorSeverity   string `json:"error_severity,omitempty"`
+	SQLState        string `json:"sqlstate,omitempty"`
+	CancelSource    string `json:"cancel_source,omitempty"`
+	RequestCanceled *bool  `json:"request_canceled,omitempty"`
+}
+
+type httpRequestDetail struct {
+	Method      string `json:"method"`
+	Host        string `json:"host"`
+	Path        string `json:"path"`
+	StartTimeMS int64  `json:"start_time_ms"`
+	TotalMS     int64  `json:"total_ms"`
+	StatusCode  int    `json:"status_code,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// The named type prevents scrubAttr from rewriting already-scrubbed JSON.
+type traceDetailsJSON string
+
+func addTraceDetails(out Fields, key string, details any) {
+	if encoded, err := json.Marshal(details); err == nil {
+		out[key] = traceDetailsJSON(encoded)
+	}
 }
 
 func (e *Event) flushDBQueries() {
@@ -142,34 +181,34 @@ func (e *Event) flushDBQueries() {
 	out := Fields{
 		"db.queries.count":           e.dbStats.count,
 		"db.queries.truncated_count": e.dbStats.count - len(e.dbQueries),
+		"db.queries.error_count":     e.dbStats.errorCount,
+		"db.queries.duration_ms_sum": e.dbStats.msSum,
+		"db.queries.duration_ms_max": e.dbStats.maxDuration.Milliseconds(),
+		"db.queries.rows_sum":        e.dbRows,
+		"db.queries.slowest.name":    e.dbSlowest,
 	}
-	for i, record := range e.dbQueries {
-		prefix := fmt.Sprintf("db.queries.%d.", i)
-		out[prefix+"name"] = record.Name
-		out[prefix+"start_time_ms"] = relativeMilliseconds(record.Start, e.started)
-		out[prefix+"duration_ms"] = record.Duration.Milliseconds()
-		out[prefix+"rows"] = record.Rows
-		if record.Failed {
-			out[prefix+"error_kind"] = record.ErrorKind
-			if record.SQLState != "" {
-				out[prefix+"sqlstate"] = record.SQLState
-			}
-			if e.requestCanceled != nil {
-				out[prefix+"request_canceled"] = record.RequestCanceled
-			}
-			if record.CancelSource != "" {
-				out[prefix+"cancel_source"] = record.CancelSource
-			}
-			if record.ErrorSeverity != "none" {
-				out[prefix+"error_severity"] = record.ErrorSeverity
-			}
+	details := make([]dbQueryDetail, len(e.dbQueries))
+	for i := range e.dbQueries {
+		record := &e.dbQueries[i]
+		detail := &details[i]
+		detail.Name = ScrubLogString(record.Name)
+		detail.StartTimeMS = relativeMilliseconds(record.Start, e.started)
+		detail.DurationMS = record.Duration.Milliseconds()
+		detail.Rows = record.Rows
+		if !record.Failed {
+			continue
+		}
+		detail.ErrorKind = ScrubLogString(record.ErrorKind)
+		detail.SQLState = ScrubLogString(record.SQLState)
+		detail.CancelSource = ScrubLogString(record.CancelSource)
+		if e.requestCanceled != nil {
+			detail.RequestCanceled = &record.RequestCanceled
+		}
+		if record.ErrorSeverity != "none" {
+			detail.ErrorSeverity = ScrubLogString(record.ErrorSeverity)
 		}
 	}
-	out["db.queries.error_count"] = e.dbStats.errorCount
-	out["db.queries.duration_ms_sum"] = e.dbStats.msSum
-	out["db.queries.duration_ms_max"] = e.dbStats.msMax
-	out["db.queries.rows_sum"] = e.dbRows
-
+	addTraceDetails(out, "db.queries.details", details)
 	e.applyFields(out)
 }
 
@@ -181,25 +220,23 @@ func (e *Event) flushHTTPRequests() {
 	out := Fields{
 		"http.subrequests.count":           e.httpStats.count,
 		"http.subrequests.truncated_count": e.httpStats.count - len(e.httpReqs),
+		"http.subrequests.error_count":     e.httpStats.errorCount,
+		"http.subrequests.total_ms_sum":    e.httpStats.msSum,
+		"http.subrequests.total_ms_max":    e.httpStats.maxDuration.Milliseconds(),
 	}
+	details := make([]httpRequestDetail, len(e.httpReqs))
 	for i, record := range e.httpReqs {
-		prefix := fmt.Sprintf("http.subrequests.%d.", i)
-		out[prefix+"method"] = record.Method
-		out[prefix+"host"] = record.Host
-		out[prefix+"path"] = record.Path
-		out[prefix+"start_time_ms"] = relativeMilliseconds(record.Start, e.started)
-		out[prefix+"total_ms"] = record.Duration.Milliseconds()
-		if record.StatusCode != 0 {
-			out[prefix+"status_code"] = record.StatusCode
-		}
-		if record.Error != "" {
-			out[prefix+"error"] = record.Error
+		details[i] = httpRequestDetail{
+			Method:      ScrubLogString(record.Method),
+			Host:        ScrubLogString(record.Host),
+			Path:        ScrubLogString(record.Path),
+			StartTimeMS: relativeMilliseconds(record.Start, e.started),
+			TotalMS:     record.Duration.Milliseconds(),
+			StatusCode:  record.StatusCode,
+			Error:       ScrubLogString(record.Error),
 		}
 	}
-	out["http.subrequests.error_count"] = e.httpStats.errorCount
-	out["http.subrequests.total_ms_sum"] = e.httpStats.msSum
-	out["http.subrequests.total_ms_max"] = e.httpStats.msMax
-
+	addTraceDetails(out, "http.subrequests.details", details)
 	e.applyFields(out)
 }
 

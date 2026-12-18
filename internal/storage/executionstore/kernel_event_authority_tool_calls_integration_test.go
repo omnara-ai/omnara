@@ -225,19 +225,20 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 		fixture.AgentID, sourceEvent.Sequence).Scan(&sequences))
 	require.Equal(t, []int64{sourceEvent.Sequence, sourceEvent.Sequence + 1}, sequences)
 
-	webhookEvent, err := fixture.Store.Execution().GetAgentEventForWebhook(ctx, testProjectID, fixture.AgentID,
+	webhookEvent, err := fixture.Store.Execution().GetAgentEventForRead(ctx, testProjectID, fixture.AgentID,
 		sourceEvent.Sequence)
 	require.NoError(t, err)
-	timeline, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID,
-		sourceEvent.Sequence-1, 1)
+	timelinePage, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID,
+		sourceEvent.Sequence-1, executionstore.HistoryPageRequest{Limit: 1})
 	require.NoError(t, err)
+	timeline := timelinePage.Events
 	require.Len(t, timeline, 1)
 	require.Equal(t, timeline[0], webhookEvent)
-	_, err = fixture.Store.Execution().GetAgentEventForWebhook(ctx, uuid.New(), fixture.AgentID, sourceEvent.Sequence)
+	_, err = fixture.Store.Execution().GetAgentEventForRead(ctx, uuid.New(), fixture.AgentID, sourceEvent.Sequence)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
-	_, err = fixture.Store.Execution().GetAgentEventForWebhook(ctx, testProjectID, uuid.New(), sourceEvent.Sequence)
+	_, err = fixture.Store.Execution().GetAgentEventForRead(ctx, testProjectID, uuid.New(), sourceEvent.Sequence)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
-	_, err = fixture.Store.Execution().GetAgentEventForWebhook(ctx, testProjectID, fixture.AgentID, sourceEvent.Sequence+2)
+	_, err = fixture.Store.Execution().GetAgentEventForRead(ctx, testProjectID, fixture.AgentID, sourceEvent.Sequence+2)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 
 }

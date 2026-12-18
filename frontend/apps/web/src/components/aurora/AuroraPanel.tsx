@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 import { useAuroraSpecular } from '@/components/aurora/auroraStore'
 import { cn } from '@/lib/utils'
@@ -8,15 +8,18 @@ export function AuroraPanel({
   className,
   source,
   children,
+  ref,
 }: {
   className?: string
   /** Aurora channel whose backdrop lights the border (see auroraStore.ts). */
   source?: string
   children: ReactNode
+  ref?: Ref<HTMLDivElement>
 }) {
   const ringRef = useAuroraSpecular(source)
   return (
     <div
+      ref={ref}
       className={cn(
         'group bg-card/50 relative rounded-2xl shadow-[0_10px_32px_-20px_rgba(0,0,0,0.14)] backdrop-blur-[3px]',
         className,

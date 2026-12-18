@@ -1,13 +1,17 @@
-import { useModelProviders } from '@omnara/react'
-import { useState } from 'react'
+import type { ModelProviderConfig } from '@omnara/sdk'
 
+import { AddConfiguredModelsView } from '@/components/org/AddConfiguredModelsView'
 import { CreateConfiguredModelDialog } from '@/components/org/CreateConfiguredModelDialog'
-import { CreateModelProviderDialog } from '@/components/org/CreateModelProviderDialog'
+import {
+  CreateModelProviderDialog,
+  ModelProviderWizard,
+} from '@/components/org/CreateModelProviderDialog'
 import { Button } from '@/components/ui/button'
-import { useCompleteInfiniteQueryItems } from '@/hooks/use-complete-infinite-query-items'
 import { canManageOrg } from '@/lib/permissions'
 import { useActiveOrg } from '@/lib/use-active-org'
 import { useProjectPage } from '@/lib/use-project-page'
+
+import { useProjectModelCreation } from './useProjectModelCreation'
 
 /**
  * Self-contained "New model" trigger for the current project. Models belong to the org,
@@ -19,55 +23,53 @@ export function CreateModelButton() {
   const { activeOrg } = useActiveOrg()
   const { projectId, project } = useProjectPage()
   const canCreate = canManageOrg(activeOrg.role) && (project?.access.can_manage_access ?? false)
-  // The provider picker only sees loaded items, so load every page before offering it.
-  const providersQuery = useModelProviders(activeOrg.id, { pageSize: 100, enabled: canCreate })
-  const { items: providers, hasCompleteItems } = useCompleteInfiniteQueryItems(
-    providersQuery,
-    canCreate,
-  )
-  const [open, setOpen] = useState(false)
-  // Chosen on click and kept until the next one: creating the first provider refreshes the
-  // provider list, which must not swap the open wizard for the model dialog.
-  const [startWithProvider, setStartWithProvider] = useState(false)
   if (!canCreate) return null
+  return <ProjectModelCreateButton orgId={activeOrg.id} projectId={projectId} />
+}
 
-  const defaultProjectIds = [projectId]
+function ProjectModelCreateButton({ orgId, projectId }: { orgId: string; projectId: string }) {
+  const creation = useProjectModelCreation(orgId)
+  const dialog = {
+    orgId,
+    defaultProjectIds: [projectId],
+    open: creation.open,
+    onOpenChange: creation.close,
+  }
   return (
     <>
       <Button
         type="button"
         size="sm"
-        // A failed provider list would look empty and send an org that has providers through
-        // the add-a-provider wizard.
-        disabled={!hasCompleteItems}
-        title={providersQuery.isError ? 'Could not load model providers.' : undefined}
-        onClick={() => {
-          setStartWithProvider(providers.length === 0)
-          setOpen(true)
-        }}
+        disabled={!creation.canStart}
+        title={creation.error ? 'Could not load model providers.' : undefined}
+        onClick={creation.start}
       >
         New model
       </Button>
-      {startWithProvider ? (
-        <CreateModelProviderDialog
-          // Keyed by project: the page stays mounted when switching projects, and the dialog's
-          // share defaults are only read when it mounts.
-          key={projectId}
-          open={open}
-          onOpenChange={setOpen}
-          orgId={activeOrg.id}
-          defaultProjectIds={defaultProjectIds}
-        />
+      {creation.providers.length === 0 ? (
+        <CreateModelProviderDialog key={projectId} {...dialog} />
       ) : (
-        <CreateConfiguredModelDialog
-          key={projectId}
-          open={open}
-          onOpenChange={setOpen}
-          orgId={activeOrg.id}
-          providers={providers}
-          defaultProjectIds={defaultProjectIds}
-        />
+        <CreateConfiguredModelDialog key={projectId} {...dialog} providers={creation.providers} />
       )}
     </>
+  )
+}
+
+export function ProjectModelCreateForm({
+  orgId,
+  projectId,
+  providers,
+  onDone,
+}: {
+  orgId: string
+  projectId: string
+  providers: ModelProviderConfig[]
+  onDone: () => void
+}) {
+  const form = { orgId, defaultProjectIds: [projectId], onDone, inline: true }
+  return providers.length === 0 ? (
+    <ModelProviderWizard {...form} />
+  ) : (
+    <AddConfiguredModelsView {...form} providers={providers} dismissLabel="Cancel" />
   )
 }

@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -135,7 +136,7 @@ func TestCreateOrganizationProvisionsDefaultProviderImmediately(t *testing.T) {
 		})),
 	)
 	store := integrationStoreForHandler(t, handler)
-	_, token := createOrgRouteUser(t, pool, store, "immediate-default-provider")
+	creator, token := createOrgRouteUser(t, pool, store, "immediate-default-provider")
 
 	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Immediate Provider Org"}`,
 		"immediate-provider-org", http.StatusCreated, authHeaders(token))
@@ -147,6 +148,19 @@ func TestCreateOrganizationProvisionsDefaultProviderImmediately(t *testing.T) {
 	require.Equal(t, 1, calls, "credential provision calls")
 	if _, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx); err != nil || found {
 		t.Fatalf("claim after immediate provisioning: found=%t err=%v", found, err)
+	}
+	owner, err := store.Organizations().GetCurrentOrgMembership(ctx, identitystore.NewUserPrincipal(creator.ID), orgID)
+	require.NoError(t, err)
+	require.NotNil(t, owner.Assistant)
+	for _, role := range []string{"admin", "member"} {
+		user, inviteeToken := createOrgRouteUser(t, pool, store, role)
+		invite := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+publicOrgID+"/invitations",
+			fmt.Sprintf(`{"email":%q,"role":%q}`, role+"@example.com", role), "", http.StatusCreated, authHeaders(token))
+		accept := fmt.Sprintf("/api/v1/invitations/%s/accept", invite["id"])
+		requestJSONWithHeaders(t, handler, http.MethodPost, accept, "", "", http.StatusOK, authHeaders(inviteeToken))
+		member, err := store.Organizations().GetCurrentOrgMembership(ctx, identitystore.NewUserPrincipal(user.ID), orgID)
+		require.NoError(t, err)
+		require.Equal(t, role == "admin", member.Assistant != nil)
 	}
 }
 

@@ -103,8 +103,9 @@ func (f fakeMCPToolServer) handler() http.Handler {
 }
 
 func mcpServerToolsTestContext() context.Context {
-	return withProjectScope(context.Background(), identitystore.OrgRecord{ID: uuid.New()},
-		identitystore.ProjectRecord{ID: uuid.New()})
+	return withProjectScope(context.Background(), projectScopeRecord{
+		org: identitystore.OrgRecord{ID: uuid.New()}, project: identitystore.ProjectRecord{ID: uuid.New()},
+	})
 }
 
 func mcpServerToolsTestServer(t *testing.T) *Server {

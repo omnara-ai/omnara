@@ -1030,6 +1030,25 @@ tools:
 	}
 }
 
+func TestCompileYAMLRejectsInvalidToolTimeout(t *testing.T) {
+	custom := "{type: custom, description: Notify., input_schema: {type: object}, timeout_seconds: %s}"
+	for name, test := range map[string]struct{ tool, source string }{
+		"negative":      {"notify", fmt.Sprintf(custom, "-1")},
+		"too long":      {"notify", fmt.Sprintf(custom, "86401")},
+		"fractional":    {"notify", fmt.Sprintf(custom, "1.5")},
+		"built-in tool": {"run_command", "{timeout_seconds: 30}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Compile(SourceFormatYAML, []byte(validAgentSource(
+				"tools: {"+test.tool+": "+test.source+"}",
+			)), CompileOptions{})
+			var validation *ValidationError
+			require.ErrorAs(t, err, &validation)
+			require.Equal(t, "/tools/"+test.tool+"/timeout_seconds", validation.Issues[0].Path)
+		})
+	}
+}
+
 func TestCompileYAMLCustomToolMayUseDoubleUnderscore(t *testing.T) {
 	compiled, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
 tools:
