@@ -820,7 +820,12 @@ func (s *Server) streamAgentEvents(
 	if _, err := fmt.Fprint(w, ": ok\n\n"); err != nil {
 		return
 	}
-	flusher.Flush()
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		return
+	}
+	timer := apiRequestTimer(r.Context())
+	timer.Open()
+	defer timer.Finish(http.StatusOK)
 	completedModelCallContexts := map[string]struct{}{}
 	for {
 		select {

@@ -32,6 +32,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -159,7 +160,9 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 		deltaCallbacks: make(chan func(context.Context, json.RawMessage), 1),
 		toolCallbacks:  make(chan func(context.Context, notifications.ToolCallUpdatedCommitted), 1),
 	}
-	server := mustNewServer(t, store, WithTimer(timer), WithAgentEventWakeupSubscriber(subscriber),
+	set := metrics.New()
+	server := mustNewServer(t, store, WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(set)),
+		WithTimer(timer), WithAgentEventWakeupSubscriber(subscriber),
 		WithAgentStreamDeltaSubscriber(subscriber), WithAgentToolCallUpdateSubscriber(subscriber),
 		withAgentEventReconciliationInterval(time.Hour))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
@@ -191,6 +194,7 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	scanner := bufio.NewScanner(resp.Body)
 	require.True(t, scanner.Scan(), "sse stream missing preamble")
 	require.Equal(t, ": ok", scanner.Text(), "sse stream missing preamble")
+	requireAPIRequestMetric(t, set, `streams_active{kind="agent_sse"} 1`)
 	wakeup := <-subscriber.eventCallbacks
 	delta := <-subscriber.deltaCallbacks
 	toolUpdate := <-subscriber.toolCallbacks
@@ -295,6 +299,9 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 				strings.Contains(result.line, "found after durable wakeup") {
 				require.Equal(t, projectionQueriesAfterInitialDrain+1, queryCounter.count.Load(),
 					"event projection queries after durable wakeup")
+				cancel()
+				requireAPIRequestMetric(t, set, `stream_lifetime_seconds_count{kind="agent_sse"} 1`)
+				requireAPIRequestMetric(t, set, `streams_active{kind="agent_sse"} 0`)
 				return
 			}
 		case <-ctx.Done():

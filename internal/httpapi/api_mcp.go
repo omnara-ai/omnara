@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/authz"
@@ -11,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -36,6 +38,71 @@ func (s *Server) dispatchAPIRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	(*handler).ServeHTTP(w, r)
+}
+
+type mcpWriterKey struct{}
+
+type mcpResponseWriter struct {
+	http.ResponseWriter
+	flushed, flushFailed atomic.Bool
+}
+
+func (w *mcpResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *mcpResponseWriter) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	if err != nil {
+		w.flushFailed.Store(true)
+	} else {
+		w.flushed.Store(true)
+	}
+	return err
+}
+
+func (s *Server) apiMCPHandler() http.Handler {
+	if s.apiRequests == nil {
+		return apimcp.NewHandler(s.apiMCP, nil)
+	}
+	next := apimcp.NewHandler(s.apiMCP, func(ctx context.Context, summary mcp.StreamableHTTPRequestSummary) {
+		markMCPListen(ctx, summary.Method)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writer := &mcpResponseWriter{ResponseWriter: w}
+		ctx := context.WithValue(r.Context(), mcpWriterKey{}, writer)
+		next.ServeHTTP(writer, r.WithContext(ctx))
+	})
+}
+
+func markMCPListen(ctx context.Context, method string) {
+	if method == "subscriptions/listen" {
+		apiRequestTimer(ctx).Attempt(metrics.MCPSubscription)
+	}
+}
+
+func observeMCPListen(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		markMCPListen(ctx, method)
+		return next(ctx, method, req)
+	}
+}
+
+func observeMCPAcknowledgement(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		result, err := next(ctx, method, req)
+		if err != nil || method != "notifications/subscriptions/acknowledged" {
+			return result, err
+		}
+		writer, _ := ctx.Value(mcpWriterKey{}).(*mcpResponseWriter)
+		ack, ok := req.GetParams().(*mcp.SubscriptionsAcknowledgedParams)
+		if !ok || writer == nil || !writer.flushed.Load() || writer.flushFailed.Load() {
+			return result, nil
+		}
+		n := ack.Notifications
+		if n.ToolsListChanged || n.PromptsListChanged || n.ResourcesListChanged || len(n.ResourceSubscriptions) > 0 {
+			apiRequestTimer(ctx).Open()
+		}
+		return result, nil
+	}
 }
 
 func (s *Server) apiDispatchMiddlewares(mux *http.ServeMux) []middleware {

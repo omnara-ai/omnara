@@ -69,6 +69,7 @@ type Server struct {
 	programToolRecoveryInterval         time.Duration
 	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
+	apiRequests                         *metrics.APIRequestRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
 	agentStreamRecorder                 *metrics.AgentStreamRecorder
@@ -273,6 +274,10 @@ func WithHTTPRecorder(recorder *metrics.HTTPRecorder) Option {
 	}
 }
 
+func WithAPIRequestRecorder(recorder *metrics.APIRequestRecorder) Option {
+	return func(s *Server) { s.apiRequests = recorder }
+}
+
 func WithIntegrationInboxIntakeRecorder(recorder *metrics.IntegrationInboxIntakeRecorder) Option {
 	return func(s *Server) { s.integrationInboxIntake = recorder }
 }
@@ -435,6 +440,10 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	for _, opt := range opts {
 		opt(server)
 	}
+	if server.apiRequests != nil {
+		server.apiMCP.AddReceivingMiddleware(observeMCPListen)
+		server.apiMCP.AddSendingMiddleware(observeMCPAcknowledgement)
+	}
 	if server.programToolRuns.slots == nil {
 		WithProgramToolCapacity(defaultProgramToolCapacity)(server)
 	}
@@ -562,7 +571,7 @@ func (s *Server) Handler() http.Handler {
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
 		maxBody(requestBodyLimit, uploadBudget),
-		requestEvents(s.log, s.recorder, mux),
+		requestEventsWithTiming(s.log, s.recorder, mux, s.apiRequests),
 		rejectCanceledRequests,
 		s.publicHostGuard,
 		s.auth,
