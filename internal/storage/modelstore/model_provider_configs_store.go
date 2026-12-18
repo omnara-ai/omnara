@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -112,7 +113,8 @@ func (s *Store) createModelProviderConfigTx(
 	if err := validateModelProviderAuthAPIVariant(input.AuthKind, input.APIVariant); err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
-	if err := validateModelProviderSigV4EndpointRegion(input.BaseURL, input.AuthKind, input.AuthOptions); err != nil {
+	if err := validateBedrockEndpoint(input.BaseURL, input.EndpointPath, input.APIFormat,
+		input.AuthKind, input.AuthOptions); err != nil {
 		return ModelProviderConfigRecord{}, err
 	}
 	input.RequestTimeoutMS = normalizeModelProviderTimeoutMS(input.RequestTimeoutMS, DefaultModelProviderRequestTimeoutMS)
@@ -452,6 +454,26 @@ func (s *Store) PatchModelProviderConfig(
 	}
 	update := updateModelProviderConfigInputFromCurrent(current)
 	applyModelProviderConfigPatch(&update, current, input)
+	if update.BaseURL != current.BaseURL || update.EndpointPath != current.EndpointPath ||
+		update.AuthKind != current.AuthKind || !jsoncanonical.Equal(update.AuthOptions, current.AuthOptions) {
+		if err := validateBedrockEndpoint(update.BaseURL, update.EndpointPath, update.APIFormat,
+			strings.TrimSpace(update.AuthKind), update.AuthOptions); err != nil {
+			return ModelProviderConfigRecord{}, err
+		}
+		if service := current.changedBedrockService(update.BaseURL, update.EndpointPath); service != "" {
+			models, err := qtx.ListCurrentProviderModelSlugs(ctx, dbsqlc.ListCurrentProviderModelSlugsParams{
+				OrgID: current.OrgID, ModelProviderConfigID: current.ID,
+			})
+			if err != nil {
+				return ModelProviderConfigRecord{}, fmt.Errorf("check current provider models: %w", err)
+			}
+			for _, m := range models {
+				if err := validateBedrockModel(service, current.APIFormat, m.ProviderModelSlug); err != nil {
+					return ModelProviderConfigRecord{}, fmt.Errorf("configured model %q: %w", m.Name, err)
+				}
+			}
+		}
+	}
 	if input.SecretHeaders != nil {
 		headers, err := ModelProviderHeadersFromColumns(update.Headers, update.SecretHeaders)
 		if err != nil {
@@ -585,9 +607,6 @@ func normalizeModelProviderConfigUpdate(
 		return modelProviderConfigUpdate{}, err
 	}
 	if err := validateModelProviderAuthAPIVariant(input.AuthKind, input.APIVariant); err != nil {
-		return modelProviderConfigUpdate{}, err
-	}
-	if err := validateModelProviderSigV4EndpointRegion(input.BaseURL, input.AuthKind, input.AuthOptions); err != nil {
 		return modelProviderConfigUpdate{}, err
 	}
 	if err := validateModelProviderFallbackCredentials(

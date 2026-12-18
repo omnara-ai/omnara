@@ -62,7 +62,12 @@ func discoverModels(
 	if err != nil {
 		return nil, err
 	}
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock {
+	endpoint := providerConfig.BedrockEndpoint()
+	defaultVariant := providerConfig.APIVariant == modelprotocol.APIVariantDefault
+	mantle := defaultVariant && endpoint.Service == "bedrock-mantle"
+	headerAuth, ok := auth.(route.HeaderAuth)
+	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock ||
+		(mantle && ok && strings.EqualFold(headerAuth.Header, "x-api-key")) {
 		auth = route.BearerToken{Token: apiKey}
 	} else if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
 		auth = route.Chain{auth, route.Headers{"Anthropic-Version": anthropicmessages.APIVersion}}
@@ -89,14 +94,20 @@ func discoverModels(
 	}
 	modelsBaseURL := providerConfig.BaseURL
 	modelsPath := "/models"
-	if providerConfig.APIVariant == modelprotocol.APIVariantBedrock {
+	switch {
+	case providerConfig.APIVariant == modelprotocol.APIVariantBedrock || mantle:
 		parsed, err := url.Parse(modelsBaseURL)
 		if err != nil {
 			return nil, err
 		}
 		parsed.Path = "/v1"
 		modelsBaseURL = parsed.String()
-	} else if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
+	case defaultVariant && endpoint.GatewayPrefix != "":
+		operation := modelstore.DefaultModelProviderEndpointPath(providerConfig.APIFormat)
+		if base, ok := strings.CutSuffix(modelsBaseURL+providerConfig.EndpointPath, operation); ok {
+			modelsBaseURL = base
+		}
+	case providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages:
 		modelsPath += "?limit=" + discoveryPageLimit
 	}
 	entries, err := fetchModelEntries(
@@ -118,6 +129,15 @@ func discoverModels(
 		entry.ID = strings.TrimSpace(entry.ID)
 		if entry.ID == "" || !entry.supportsTextAndTools() {
 			continue
+		}
+		if mantle {
+			var status string
+			if len(entry.Status) > 0 && json.Unmarshal(entry.Status, &status) == nil && status == "unavailable" {
+				continue
+			}
+			if endpoint.ValidateModel(providerConfig.APIFormat, entry.ID) != nil {
+				continue
+			}
 		}
 		contextWindowTokens := entry.contextWindowTokens()
 		maxOutputTokens := clampedMaxOutput(contextWindowTokens, entry.maxOutputTokens())
@@ -259,6 +279,7 @@ type discoveredModelEntry struct {
 	} `json:"top_provider"`
 	Capabilities json.RawMessage `json:"capabilities"`
 	Reasoning    json.RawMessage `json:"reasoning"`
+	Status       json.RawMessage `json:"status"`
 }
 
 func (e discoveredModelEntry) anthropicReasoningEfforts() []string {

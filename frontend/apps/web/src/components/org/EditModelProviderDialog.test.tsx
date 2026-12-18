@@ -7,7 +7,7 @@ import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
-import { fakeId } from '@/test/fixtures'
+import { modelProviderConfig } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { button, enter, waitForUI } from '@/test/secret-editor'
 
@@ -15,26 +15,12 @@ import { EditModelProviderDialog } from './EditModelProviderDialog'
 
 const timestamp = '2026-01-01T00:00:00Z'
 const gatewaySecretId = `sec_${'b'.repeat(26)}`
-const provider = {
-  id: fakeId('mpc'),
-  org_id: fakeId('org'),
-  management_kind: 'tenant',
+const provider = modelProviderConfig({
   name: 'gateway',
-  api_format: 'openai-responses',
-  api_variant: 'openai',
   base_url: 'https://gateway.example.com/v1',
-  endpoint_path: '/responses',
-  request_timeout_ms: 120000,
-  idle_timeout_ms: 300000,
-  auth_kind: 'bearer_token',
-  auth_options: {},
-  credential_secret_id: fakeId('sec'),
-  fallback_credential_secret_ids: [],
   headers: { 'X-Team': 'platform' },
   secret_headers: { 'X-Gateway-Key': gatewaySecretId },
-  created_at: timestamp,
-  updated_at: timestamp,
-} satisfies ModelProviderConfig
+})
 const providerPath = `/api/v1/orgs/${provider.org_id}/model-provider-configs/${provider.id}`
 
 const dom = setupTestRoot()
@@ -82,8 +68,6 @@ it('replaces provider headers with the edited rows', async () => {
   })
   expect(api.requestsTo('PUT', providerPath).map((request) => request.body)).toEqual([
     {
-      base_url: provider.base_url,
-      endpoint_path: provider.endpoint_path,
       request_timeout_ms: provider.request_timeout_ms,
       idle_timeout_ms: provider.idle_timeout_ms,
       headers: { 'X-Org': 'acme' },
@@ -92,9 +76,12 @@ it('replaces provider headers with the edited rows', async () => {
   ])
 })
 
-async function saveWithFallbacks(edit: () => Promise<void>) {
+async function saveWithFallbacks(
+  edit: () => Promise<void>,
+  config: ModelProviderConfig = provider,
+) {
   const withFallbacks = {
-    ...provider,
+    ...config,
     fallback_credential_secret_ids: [`sec_${'c'.repeat(26)}`, `sec_${'d'.repeat(26)}`],
   } satisfies ModelProviderConfig
   const api = fakeApi([
@@ -128,6 +115,71 @@ async function saveWithFallbacks(edit: () => Promise<void>) {
   })
   return api.requestsTo('PUT', providerPath).map((request) => request.body)
 }
+
+it('sends edited API-key endpoints without signing options', async () => {
+  const base = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'
+  const bodies = await saveWithFallbacks(() => enter('Base URL', base))
+  expect(bodies).toMatchObject([{ base_url: base, endpoint_path: provider.endpoint_path }])
+  expect(bodies[0]).not.toHaveProperty('auth_options')
+})
+
+it('updates the signing service when moving a Bedrock URL to Runtime', async () => {
+  const base = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'
+  const bodies = await saveWithFallbacks(() => enter('Base URL', base), {
+    ...provider,
+    base_url: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1',
+    api_variant: 'bedrock',
+    auth_kind: 'sigv4',
+    auth_options: { region: 'us-east-1', service: 'bedrock-mantle' },
+  })
+  expect(bodies).toMatchObject([
+    { base_url: base, auth_options: { service: 'bedrock', region: 'us-east-1' } },
+  ])
+})
+
+it('omits the entire SigV4 route when only the timeout changes on a legacy provider', async () => {
+  const bodies = await saveWithFallbacks(() => enter('Total request timeout (ms)', '90000'), {
+    ...provider,
+    base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+    endpoint_path: '/openai/v1',
+    api_variant: 'bedrock',
+    auth_kind: 'sigv4',
+    auth_options: { region: 'us-east-1', service: 'bedrock-mantle' },
+  })
+  expect(bodies).toMatchObject([{ request_timeout_ms: 90000 }])
+  expect(bodies[0]).not.toHaveProperty('base_url')
+  expect(bodies[0]).not.toHaveProperty('endpoint_path')
+  expect(bodies[0]).not.toHaveProperty('auth_options')
+})
+
+it('repairs stale Mantle signing when only the Runtime path changes', async () => {
+  const base = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'
+  const bodies = await saveWithFallbacks(() => enter('Endpoint path', '/responses'), {
+    ...provider,
+    base_url: base,
+    endpoint_path: '/openai/v1',
+    api_variant: 'bedrock',
+    auth_kind: 'sigv4',
+    auth_options: { region: 'us-east-1', service: 'bedrock-mantle' },
+  })
+  expect(bodies).toMatchObject([
+    {
+      base_url: base,
+      endpoint_path: '/responses',
+      auth_options: { service: 'bedrock', region: 'us-east-1' },
+    },
+  ])
+})
+
+it('keeps a custom proxy signing service when changing the signing region', async () => {
+  const bodies = await saveWithFallbacks(() => enter('AWS signing region', 'us-west-2'), {
+    ...provider,
+    api_variant: 'bedrock',
+    auth_kind: 'sigv4',
+    auth_options: { region: 'us-east-1', service: 'custom' },
+  })
+  expect(bodies).toMatchObject([{ auth_options: { service: 'custom', region: 'us-west-2' } }])
+})
 
 it('leaves unchanged fallback keys out so a concurrent change is kept', async () => {
   const bodies = await saveWithFallbacks(() => enter('Total request timeout (ms)', '90000'))

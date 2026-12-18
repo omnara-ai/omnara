@@ -340,13 +340,114 @@ func TestModelProviderSigV4Validation(t *testing.T) {
 	got, err := ModelProviderCredentialSecretKind(ModelProviderAuthKindSigV4)
 	require.NoError(t, err, "SigV4 credential kind")
 	require.Equal(t, secrets.KindAWSCredentials, got, "SigV4 credential kind")
-	authOptions := json.RawMessage(`{"service":"bedrock-mantle","region":"us-west-2"}`)
-	require.NoError(t, validateModelProviderSigV4EndpointRegion("https://bedrock-mantle.us-west-2.api.aws/v1",
-		ModelProviderAuthKindSigV4, authOptions), "matching Bedrock endpoint and signing regions rejected")
-	require.Error(t, validateModelProviderSigV4EndpointRegion("https://bedrock-mantle.us-east-1.api.aws/v1",
-		ModelProviderAuthKindSigV4, authOptions), "mismatched Bedrock endpoint and signing regions accepted")
-	require.NoError(t, validateModelProviderSigV4EndpointRegion("https://bedrock.example.com/v1",
-		ModelProviderAuthKindSigV4, authOptions), "custom Bedrock endpoint rejected")
+}
+
+func TestBedrockEndpoints(t *testing.T) {
+	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com"
+	const mantle = "https://bedrock-mantle.us-west-2.api.aws"
+	const chat = modelprotocol.APIFormatOpenAIChatCompletions
+	const responses = modelprotocol.APIFormatOpenAIResponses
+	const messages = modelprotocol.APIFormatAnthropicMessages
+	for _, tc := range []struct {
+		base, path string
+		format     modelprotocol.APIFormat
+		wantError  bool
+	}{
+		{runtime + "/openai/v1", "/chat/completions", chat, false},
+		{runtime, "/openai/v1/responses", responses, false},
+		{runtime + "/anthropic/v1", "/messages", messages, false},
+		{runtime + "/v1", "/responses", responses, true},
+		{runtime + "/openai/v1?", "/responses", responses, true},
+		{runtime + "/openai/v1#", "/responses", responses, true},
+		{runtime + "/openai/v1", "/messages", messages, true},
+		{runtime + "/openai/v1", "/chat/completions", responses, true},
+		{runtime + "/gateway/gw_example/openai/v1", "/responses", responses, false},
+		{runtime + "/gateway/gw_example", "/openai/v1/chat/completions", chat, false},
+		{runtime, "/gateway/gw_example/anthropic/v1/messages", messages, false},
+		{runtime + "/gateway/gw_example/openai/v1", "/messages", messages, true},
+		{runtime + "/gateway/gw_example/openai/v1", "/chat/completions", responses, true},
+		{runtime + "/gateway/gw_example/v1", "/responses", responses, true},
+		{runtime, "/gateway//openai/v1/responses", responses, true},
+		{runtime, "/gateway/gw_example/extra/openai/v1/responses", responses, true},
+		{mantle + "/v1", "/chat/completions", chat, false},
+		{mantle + "/openai/v1", "/chat/completions", chat, false},
+		{mantle + "/v1", "/responses", responses, false},
+		{mantle + "/openai/v1", "/responses", responses, false},
+		{mantle + "/anthropic/v1", "/messages", messages, false},
+		{mantle, "/openai/v1", chat, true},
+		{mantle + "/v1", "/messages", messages, true},
+		{runtime + ".example.org", "/custom", messages, false},
+	} {
+		err := validateBedrockEndpoint(tc.base, tc.path, tc.format, ModelProviderAuthKindBearerToken, nil)
+		if tc.wantError {
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, tc.base+tc.path)
+		} else {
+			require.NoError(t, err, tc.base+tc.path)
+		}
+	}
+}
+
+func TestBedrockModelRoutes(t *testing.T) {
+	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
+	const mantle = "https://bedrock-mantle.eu-west-1.api.aws/v1"
+	const chat = modelprotocol.APIFormatOpenAIChatCompletions
+	const responses = modelprotocol.APIFormatOpenAIResponses
+	const messages = modelprotocol.APIFormatAnthropicMessages
+	const sonnet = "anthropic.claude-sonnet-5-5"
+	for _, tc := range []struct {
+		base          string
+		format        modelprotocol.APIFormat
+		slug, problem string
+	}{
+		{mantle, chat, sonnet, "Claude"},
+		{mantle, chat, "eu." + sonnet, "Runtime for this Claude profile"},
+		{runtime, responses, "us." + sonnet, "Claude"},
+		{mantle, messages, "eu." + sonnet, "Bedrock Runtime"},
+		{mantle, messages, "in.anthropic.claude-sonnet-5", "Bedrock Runtime"},
+		{mantle, chat, "global.amazon.ergo-1.0", "Bedrock Runtime"},
+		{mantle, responses, "openai.gpt-6-astra", ""},
+		{mantle, messages, sonnet, ""},
+		{mantle, messages, "openai.gpt-oss-20b", "GPT"},
+		{runtime, messages, "us.openai.gpt-6.3-astra", "GPT"},
+		{mantle, messages, "vendor.gpt-alias", ""},
+		{"https://proxy.example.com/v1", messages, "openai.gpt-oss-20b", ""},
+		{"https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/anthropic/v1", messages, "openai.gpt-alias", ""},
+		{mantle, chat, "vendor.claude-alias", ""},
+		{mantle, responses, "in.unknown", ""},
+		{runtime, responses, "us.openai.gpt-6.3-astra", ""},
+		{runtime, messages, "us." + sonnet, ""},
+		{runtime, chat, "global.amazon.ergo-1.0", ""},
+		{"https://proxy.example.com/v1", chat, "eu." + sonnet, ""},
+		{"https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1", chat, sonnet, ""},
+	} {
+		provider := ModelProviderConfigRecord{BaseURL: tc.base, APIFormat: tc.format}
+		err := provider.BedrockEndpoint().ValidateModel(tc.format, tc.slug)
+		if tc.problem == "" {
+			require.NoError(t, err, tc.slug)
+		} else {
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, tc.slug)
+			require.ErrorContains(t, err, tc.problem)
+		}
+	}
+}
+
+func TestBedrockSigningScope(t *testing.T) {
+	for _, tc := range []struct{ host, service string }{
+		{"bedrock-mantle.us-west-2.api.aws", "bedrock-mantle"},
+		{"bedrock-runtime.us-west-2.amazonaws.com", "bedrock"},
+	} {
+		check := func(service, region string) error {
+			opts := json.RawMessage(fmt.Sprintf(`{"service":%q,"region":%q}`, service, region))
+			return validateBedrockEndpoint("https://"+tc.host+"/openai/v1", "/responses",
+				modelprotocol.APIFormatOpenAIResponses, ModelProviderAuthKindSigV4, opts)
+		}
+		require.NoError(t, check(tc.service, "us-west-2"))
+		require.ErrorIs(t, check(tc.service, "us-east-1"), storeerr.ErrInvalidModelProviderConfig)
+		require.ErrorIs(t, check("wrong", "us-west-2"), storeerr.ErrInvalidModelProviderConfig)
+	}
+	require.NoError(t, validateBedrockEndpoint("https://bedrock.example.com/v1", "/custom",
+		modelprotocol.APIFormatOpenAIResponses, ModelProviderAuthKindSigV4,
+		json.RawMessage(`{"service":"custom","region":"us-east-1"}`)))
 }
 
 func TestDefaultModelProviderTemplateRejectsSigV4(t *testing.T) {
@@ -365,6 +466,26 @@ func TestDefaultModelProviderTemplateRejectsSigV4(t *testing.T) {
 	}, nil)
 	require.Error(t, err, "PrepareDefaultModelProviderTemplate error")
 	require.Contains(t, err.Error(), "do not support sigv4 authentication", "PrepareDefaultModelProviderTemplate error")
+}
+
+func TestBedrockDefaultModels(t *testing.T) {
+	template := DefaultModelProviderTemplate{
+		Provisioner:          "test",
+		Name:                 "default-provider",
+		CredentialSecretName: "default-provider-credentials",
+		APIFormat:            modelprotocol.APIFormatOpenAIResponses,
+		APIVariant:           modelprotocol.APIVariantBedrock,
+		BaseURL:              "https://bedrock-mantle.us-west-2.api.aws/openai/v1",
+		Models: []DefaultConfiguredModelTemplate{{
+			Name: "astra", ProviderModelSlug: "us.openai.gpt-6.3-astra", ContextWindowTokens: 128000,
+		}},
+	}
+	_, err := PrepareDefaultModelProviderTemplate(template, nil)
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
+	require.ErrorContains(t, err, "astra")
+	template.BaseURL = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
+	_, err = PrepareDefaultModelProviderTemplate(template, nil)
+	require.NoError(t, err)
 }
 
 func TestAPIVariantOptionsPassThroughConfig(t *testing.T) {

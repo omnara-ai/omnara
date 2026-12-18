@@ -91,6 +91,7 @@ export function ModelDialogs({
           onOpenChange={onOpenChange}
           orgId={orgId}
           model={dialog.model}
+          provider={providers.find((item) => item.id === dialog.model.model_provider_config_id)}
         />
       )}
       {dialog?.kind === 'grant-model' && (

@@ -9,6 +9,7 @@ import {
   isRestrictedOpenRouterSlug,
   reasoningSource,
 } from './CreateConfiguredModelDialogState'
+import { bedrockModelError } from './CreateModelProviderDialogState'
 
 /**
  * What the model picker can offer for one provider: catalog models not yet picked or
@@ -62,6 +63,10 @@ export function useModelPickerOptions({
     availableModels,
     addedModels,
     existingNames: new Set(configured.items.map((model) => model.name)),
+    providerNeedsCorrection:
+      configured.items.length === 0 &&
+      (catalog?.status === 'failed' ||
+        drafts.some((draft) => bedrockModelError(provider, draft.slug))),
     // Hold the list until both the catalog and existing models arrive, so rows don't shuffle in.
     loading: catalogQuery.isPending || configuredQuery.isPending,
     empty: drafts.length + availableModels.length + addedModels.length === 0 && !canAddCustom,

@@ -20,7 +20,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/management"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -900,6 +902,63 @@ func TestCreateModelProviderConfigRunsModelDiscovery(t *testing.T) {
 		authHeaders(project.AdminToken))
 }
 
+func TestBedrockModelCompatibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	handler := newIntegrationServer(pool)
+	project := bootstrapPublicHTTPProject(t, handler, "bedrock-compatibility")
+	request := func(method, path, body string, status int) map[string]any {
+		t.Helper()
+		return requestJSONWithHeaders(t, handler, method, "/api/v1/orgs/"+project.OrgID+path,
+			body, "", status, authHeaders(project.AdminToken))
+	}
+	secret := request(http.MethodPost, "/secrets",
+		`{"owner":{"kind":"org"},"name":"bedrock-key","material":{"kind":"generic","value":"test-key"}}`,
+		http.StatusCreated)
+	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
+	const mantle = "https://bedrock-mantle.us-west-2.api.aws/openai/v1"
+	created := request(http.MethodPost, "/model-provider-configs",
+		fmt.Sprintf(`{"name":"bedrock","api_format":"openai-responses","api_variant":"bedrock",`+
+			`"base_url":%q,"credential_secret_id":%q}`,
+			runtime, secret["id"]), http.StatusCreated)
+	path := "/model-provider-configs/" + testutil.RequireType[string](t, createdModelProviderConfig(t, created)["id"])
+	request(http.MethodPost, path+"/models",
+		`{"name":"claude","provider_model_slug":"anthropic.claude-sonnet-5-5","context_window_tokens":128000}`,
+		http.StatusBadRequest)
+	createdModel := request(http.MethodPost, path+"/models",
+		`{"name":"astra","provider_model_slug":"us.openai.gpt-6.3-astra","context_window_tokens":128000}`,
+		http.StatusCreated)
+	modelPath := path + "/models/" + testutil.RequireType[string](t, createdModel["id"])
+	request(http.MethodPut, modelPath, `{"provider_model_slug":"eu.anthropic.claude-sonnet-5-5"}`, http.StatusBadRequest)
+	move := fmt.Sprintf(`{"base_url":%q}`, mantle)
+	rejected := request(http.MethodPut, path, move, http.StatusBadRequest)
+	require.Contains(t, rejected["error"], "astra")
+	require.Equal(t, runtime, request(http.MethodGet, path, "", http.StatusOK)["base_url"])
+	request(http.MethodPut, modelPath, `{"provider_model_slug":"openai.gpt-6.3-astra"}`, http.StatusOK)
+
+	provider, err := project.Store.Models().GetModelProviderConfigByName(ctx, project.OrgUUID, "bedrock")
+	require.NoError(t, err)
+	m, err := project.Store.Models().GetConfiguredModelByName(ctx, project.OrgUUID, provider.ID, "astra")
+	require.NoError(t, err)
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, "UPDATE model_provider_configs SET base_url = $1 WHERE id = $2", mantle, provider.ID)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := project.Store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
+			OrgID: project.OrgUUID, ModelProviderConfigID: provider.ID, ID: m.ID,
+			ProviderModelSlug: new("us.openai.gpt-6.3-astra"),
+		})
+		done <- err
+	}()
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockModelProviderConfigForModelWrite", 1)
+	require.NoError(t, tx.Commit(ctx))
+	require.ErrorIs(t, <-done, storeerr.ErrInvalidModelProviderConfig)
+}
+
 func TestGetModelCatalog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1039,6 +1098,31 @@ func TestGetModelCatalog(t *testing.T) {
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+sigV4ConfigID,
 		`{"credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`, "",
 		http.StatusBadRequest, authHeaders(project.AdminToken))
+	const runtimeURL = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
+	configPath := "/api/v1/orgs/" + project.OrgID + "/model-provider-configs/"
+	requestJSONWithHeaders(t, devHandler, http.MethodPut, configPath+sigV4ConfigID,
+		`{"base_url":"`+runtimeURL+`"}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, devHandler, http.MethodPut, configPath+sigV4ConfigID,
+		`{"base_url":"`+runtimeURL+`","auth_options":{"service":"bedrock","region":"us-west-2"}}`,
+		"", http.StatusOK, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, devHandler, http.MethodPut, configPath+sigV4ConfigID,
+		`{"endpoint_path":"/openai/v1"}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
+
+	noProbe := mustNewServer(t, project.Store, WithSecretKeyWrapper(integrationKeyWrapper()),
+		WithModelDiscoverer(func(context.Context, modelstore.ModelProviderConfigRecord, string, map[string]string) (
+			[]modelprovider.DiscoveredModel, error) {
+			t.Error("unexpected Bedrock Runtime catalog request")
+			return nil, errors.New("unexpected catalog request")
+		})).Handler()
+	createdRuntime := requestJSONWithHeaders(t, noProbe, http.MethodPost, strings.TrimSuffix(configPath, "/"),
+		`{"name":"catalog-runtime","api_format":"openai-responses","api_variant":"bedrock","base_url":"`+
+			runtimeURL+`","credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`,
+		"", http.StatusCreated, authHeaders(project.AdminToken))
+	id := testutil.RequireType[string](t, createdModelProviderConfig(t, createdRuntime)["id"])
+	refreshed := requestJSONWithHeaders(t, noProbe, http.MethodGet, configPath+id+"/model-catalog",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
+	require.Equal(t, createdRuntime["model_catalog"], refreshed)
+	require.Equal(t, sigV4Catalog, refreshed)
 	updatedSigV4 := requestJSONWithHeaders(
 		t,
 		devHandler,
