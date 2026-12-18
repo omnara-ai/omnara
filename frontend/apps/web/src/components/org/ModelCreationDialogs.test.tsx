@@ -347,7 +347,7 @@ it('shows one loading state until the models arrive', async () => {
 
 const runtime = 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1'
 const gateway = 'https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1'
-const mantleURL = 'https://bedrock-mantle.eu-west-1.api.aws/openai/v1'
+const mantleURL = 'https://bedrock-mantle.us-east-1.api.aws/openai/v1'
 
 it.each([provider.base_url, mantleURL, gateway])('empty catalog for %s', async (base_url) => {
   const api = creationApi({ catalog: { status: 'ok', models: [] }, configured: [] })
@@ -358,8 +358,12 @@ it.each([provider.base_url, mantleURL, gateway])('empty catalog for %s', async (
   })
 })
 
-it.each([mantleURL, gateway])('flags API compatibility for %s', async (base_url) => {
-  const config = modelProviderConfig({ api_variant: 'default', base_url })
+it.each([
+  ['default', mantleURL],
+  ['default', gateway],
+  ['bedrock', gateway],
+])('flags API compatibility for %s on %s', async (api_variant, base_url) => {
+  const config = modelProviderConfig({ api_variant, base_url })
   await render(creationApi(), <AddModelsDialog config={config} />)
   await waitForUI(() => {
     expect(modelRows()).toContain('model-one100K')
@@ -372,7 +376,8 @@ it.each([
   ['bedrock', gateway, 'a model alias or inference profile allowed by your gateway'],
 ])('explains manual entry for %s on %s', async (api_variant, base_url, hint) => {
   const api = creationApi({ catalog: { status: 'ok', models: [] }, configured: [] })
-  const config = modelProviderConfig({ api_variant, base_url })
+  const auth_kind = api_variant === 'bedrock' ? 'sigv4' : 'bearer_token'
+  const config = modelProviderConfig({ api_variant, base_url, auth_kind })
   await render(api, <AddModelsDialog config={config} />)
   await waitForUI(() => {
     expect(modelRows()).toEqual([])

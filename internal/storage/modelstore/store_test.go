@@ -405,7 +405,7 @@ func TestBedrockModelRoutes(t *testing.T) {
 		{mantle, messages, "eu." + sonnet, "Bedrock Runtime"},
 		{mantle, messages, "in.anthropic.claude-sonnet-5", "Bedrock Runtime"},
 		{mantle, chat, "global.amazon.ergo-1.0", "Bedrock Runtime"},
-		{mantle, responses, "openai.gpt-6-astra", ""},
+		{mantle, responses, "openai.gpt-6-astra", "/openai/v1"},
 		{mantle, messages, sonnet, ""},
 		{mantle, messages, "openai.gpt-oss-20b", "GPT"},
 		{runtime, messages, "us.openai.gpt-6.3-astra", "GPT"},
@@ -420,13 +420,33 @@ func TestBedrockModelRoutes(t *testing.T) {
 		{"https://proxy.example.com/v1", chat, "eu." + sonnet, ""},
 		{"https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1", chat, sonnet, ""},
 	} {
-		provider := ModelProviderConfigRecord{BaseURL: tc.base, APIFormat: tc.format}
-		err := provider.BedrockEndpoint().ValidateModel(tc.format, tc.slug)
+		endpoint := parseBedrockEndpoint(tc.base, DefaultModelProviderEndpointPath(tc.format))
+		err := endpoint.ValidateModel(tc.format, tc.slug)
 		if tc.problem == "" {
 			require.NoError(t, err, tc.slug)
 		} else {
 			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, tc.slug)
 			require.ErrorContains(t, err, tc.problem)
+		}
+	}
+}
+
+func TestSharedBedrockRoutes(t *testing.T) {
+	body, err := os.ReadFile("../../../testdata/bedrock-routes.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Base, Path        string
+		Format            modelprotocol.APIFormat
+		Allowed, Rejected []string
+	}
+	require.NoError(t, json.Unmarshal(body, &cases))
+	for _, tc := range cases {
+		endpoint := parseBedrockEndpoint(tc.Base, tc.Path)
+		for _, slug := range tc.Allowed {
+			require.NoError(t, endpoint.ValidateModel(tc.Format, slug), slug)
+		}
+		for _, slug := range tc.Rejected {
+			require.ErrorIs(t, endpoint.ValidateModel(tc.Format, slug), storeerr.ErrInvalidModelProviderConfig, slug)
 		}
 	}
 }

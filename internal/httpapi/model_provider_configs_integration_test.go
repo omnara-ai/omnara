@@ -917,7 +917,8 @@ func TestBedrockModelCompatibility(t *testing.T) {
 		`{"owner":{"kind":"org"},"name":"bedrock-key","material":{"kind":"generic","value":"test-key"}}`,
 		http.StatusCreated)
 	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
-	const mantle = "https://bedrock-mantle.us-west-2.api.aws/openai/v1"
+	const mantleHost = "https://bedrock-mantle.us-east-1.api.aws"
+	const mantle = mantleHost + "/openai/v1"
 	created := request(http.MethodPost, "/model-provider-configs",
 		fmt.Sprintf(`{"name":"bedrock","api_format":"openai-responses","api_variant":"bedrock",`+
 			`"base_url":%q,"credential_secret_id":%q}`,
@@ -935,7 +936,8 @@ func TestBedrockModelCompatibility(t *testing.T) {
 	rejected := request(http.MethodPut, path, move, http.StatusBadRequest)
 	require.Contains(t, rejected["error"], "astra")
 	require.Equal(t, runtime, request(http.MethodGet, path, "", http.StatusOK)["base_url"])
-	request(http.MethodPut, modelPath, `{"provider_model_slug":"openai.gpt-6.3-astra"}`, http.StatusOK)
+	request(http.MethodPut, modelPath, `{"provider_model_slug":"openai.gpt-6.3-astra"}`, http.StatusBadRequest)
+	request(http.MethodPut, modelPath, `{"provider_model_slug":"vendor.unknown"}`, http.StatusOK)
 
 	provider, err := project.Store.Models().GetModelProviderConfigByName(ctx, project.OrgUUID, "bedrock")
 	require.NoError(t, err)
@@ -957,6 +959,14 @@ func TestBedrockModelCompatibility(t *testing.T) {
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockModelProviderConfigForModelWrite", 1)
 	require.NoError(t, tx.Commit(ctx))
 	require.ErrorIs(t, <-done, storeerr.ErrInvalidModelProviderConfig)
+
+	request(http.MethodPut, modelPath, `{"provider_model_slug":"openai.gpt-6.3-astra"}`, http.StatusOK)
+	request(http.MethodPut, path, fmt.Sprintf(`{"base_url":%q}`, runtime), http.StatusBadRequest)
+	request(http.MethodPut, path,
+		fmt.Sprintf(`{"base_url":%q,"endpoint_path":"/openai/v1/responses"}`, mantleHost), http.StatusOK)
+	rejected = request(http.MethodPut, path, `{"endpoint_path":"/v1/responses"}`, http.StatusBadRequest)
+	require.Contains(t, rejected["error"], "astra")
+	require.Equal(t, "/openai/v1/responses", request(http.MethodGet, path, "", http.StatusOK)["endpoint_path"])
 }
 
 func TestGetModelCatalog(t *testing.T) {

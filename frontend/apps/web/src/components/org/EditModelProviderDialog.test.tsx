@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { modelProviderConfig } from '@/test/fixtures'
+import { interact } from '@/test/model-picker'
 import { setupTestRoot } from '@/test/react-act'
 import { button, enter, waitForUI } from '@/test/secret-editor'
 
@@ -123,6 +124,29 @@ it('sends edited API-key endpoints without signing options', async () => {
   expect(bodies[0]).not.toHaveProperty('auth_options')
 })
 
+const runtimeURL = 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1'
+const mantleURL = 'https://bedrock-mantle.us-west-2.api.aws/v1'
+const gatewayURL = 'https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1'
+
+it.each([
+  [mantleURL, runtimeURL, true],
+  [runtimeURL, mantleURL, true],
+  [mantleURL, 'https://bedrock-mantle.us-east-1.api.aws/openai/v1', false],
+  [mantleURL, gatewayURL, false],
+  [gatewayURL, mantleURL, false],
+  [mantleURL, provider.base_url, false],
+] as const)('checks the model ID reminder when switching from %s to %s', async (from, to, warn) => {
+  const bodies = await saveWithFallbacks(
+    async () => {
+      expect(document.body.textContent).not.toContain('Model IDs can differ')
+      await enter('Base URL', to)
+      expect(document.body.textContent.includes('Model IDs can differ')).toBe(warn)
+    },
+    { ...provider, base_url: from, api_variant: 'bedrock' },
+  )
+  expect(bodies).toMatchObject([{ base_url: to, endpoint_path: provider.endpoint_path }])
+})
+
 it('updates the signing service when moving a Bedrock URL to Runtime', async () => {
   const base = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'
   const bodies = await saveWithFallbacks(() => enter('Base URL', base), {
@@ -150,6 +174,28 @@ it('omits the entire SigV4 route when only the timeout changes on a legacy provi
   expect(bodies[0]).not.toHaveProperty('base_url')
   expect(bodies[0]).not.toHaveProperty('endpoint_path')
   expect(bodies[0]).not.toHaveProperty('auth_options')
+})
+
+it('repairs a stale signing service only when requested on an unchanged route', async () => {
+  const bodies = await saveWithFallbacks(
+    async () => {
+      const repair = document.querySelector<HTMLInputElement>('[name="repairService"]')
+      expect(repair?.checked).toBe(false)
+      await interact(() => {
+        repair?.click()
+      })
+    },
+    {
+      ...provider,
+      base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+      api_variant: 'bedrock',
+      auth_kind: 'sigv4',
+      auth_options: { region: 'us-east-1', service: 'bedrock-mantle' },
+    },
+  )
+  expect(bodies).toMatchObject([{ auth_options: { service: 'bedrock', region: 'us-east-1' } }])
+  expect(bodies[0]).not.toHaveProperty('base_url')
+  expect(bodies[0]).not.toHaveProperty('endpoint_path')
 })
 
 it('repairs stale Mantle signing when only the Runtime path changes', async () => {

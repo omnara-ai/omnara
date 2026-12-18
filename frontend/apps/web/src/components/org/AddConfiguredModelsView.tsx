@@ -257,7 +257,11 @@ export function AddConfiguredModelsView({
 function bedrockModelHint(provider: ModelProviderConfig | undefined, catalog?: ModelCatalog) {
   if (!provider) return null
   const endpoint = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
-  if (endpoint && provider.api_variant === 'default' && catalog?.models?.length) {
+  if (
+    endpoint &&
+    (provider.api_variant === 'default' || endpoint.gateway) &&
+    catalog?.models?.length
+  ) {
     return (
       <p role="status" className="text-muted-foreground text-sm">
         Some listed models may require a different Bedrock API or URL path.
@@ -267,6 +271,7 @@ function bedrockModelHint(provider: ModelProviderConfig | undefined, catalog?: M
   if (provider.api_variant !== 'bedrock' && (endpoint?.service !== 'bedrock' || endpoint.gateway)) {
     return null
   }
+  if (endpoint?.gateway && provider.auth_kind !== 'sigv4') return null
   const untested = 'Credentials and model access haven’t been tested.'
   if (endpoint?.gateway) {
     return (
