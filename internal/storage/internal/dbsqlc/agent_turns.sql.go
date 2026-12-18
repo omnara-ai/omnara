@@ -732,7 +732,7 @@ FROM agent_event_read_projection projection
 WHERE projection.project_id = $1
   AND projection.agent_id = $2
   AND projection.turn_id = $3
-  AND (projection.turn_id, projection.sequence) <= ($3::uuid, $4::bigint)
+  AND projection.sequence <= $4
 ORDER BY projection.sequence DESC
 LIMIT (SELECT $5::integer)
 `

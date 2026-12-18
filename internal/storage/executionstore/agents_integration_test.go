@@ -118,8 +118,10 @@ func TestOverviewAgentPlans(t *testing.T) {
 		testOrgID, testProjectID, profile.CurrentConfigID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `INSERT INTO agents
-		(id,root_agent_id,parent_agent_id,subagent_key,org_id,project_id,current_config_id,state,created_at,updated_at)
-		SELECT uuidv7(),id,id,'child',org_id,project_id,current_config_id,'active',now(),now()+interval '1 hour'
+		(id,root_agent_id,parent_agent_id,subagent_key,org_id,project_id,current_config_id,agent_profile_id,
+		state,created_at,updated_at)
+		SELECT uuidv7(),id,id,'child',org_id,project_id,current_config_id,agent_profile_id,'active',now(),
+		now()+interval '1 hour'
 		FROM agents WHERE project_id=$1 AND state='active' ORDER BY created_at LIMIT 100`, testProjectID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")

@@ -143,7 +143,7 @@ FROM agent_event_read_projection projection
 WHERE projection.project_id = sqlc.arg(project_id)
   AND projection.agent_id = sqlc.arg(agent_id)
   AND projection.turn_id = sqlc.arg(turn_id)
-  AND (projection.turn_id, projection.sequence) <= (sqlc.arg(turn_id)::uuid, sqlc.arg(max_sequence)::bigint)
+  AND projection.sequence <= sqlc.arg(max_sequence)
 ORDER BY projection.sequence DESC
 LIMIT (SELECT sqlc.arg(page_limit)::integer);
 

@@ -275,6 +275,13 @@ func TestHistoryPagePlans(t *testing.T) {
 			}
 		}
 	}
+	_, err = tx.Exec(ctx, `WITH page AS (SELECT gen_random_uuid() AS input_id, n FROM generate_series(1, 4000) n),
+		inputs AS (INSERT INTO agent_inputs(id,project_id,agent_id,state,input_kind,delivery_mode,queued_at)
+			SELECT input_id, $1, $2, 'received', 'content', 'queued', now() FROM page)
+		INSERT INTO agent_events(agent_id,turn_id,sequence,event_kind,agent_input_id,created_at)
+		SELECT $2, $3, $4 + n, 'agent_input', input_id, now() FROM page`,
+		testProjectID, lt.agentID, lt.id("turn", 7), lt.watermark)
+	require.NoError(t, err)
 	turnEvents := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/agent_turns.sql.go", "ListTurnEventsForRead")
 	for mode, raw := range integrationdb.PreparedPlans(t, tx, turnEvents, testProjectID, lt.agentID, lt.id("turn", 7),
 		longTranscriptBase(7), executionstore.DefaultAgentEventsReadPageLimit+1) {
@@ -283,6 +290,7 @@ func TestHistoryPagePlans(t *testing.T) {
 		plan.Walk(func(node integrationdb.PlanNode) {
 			if node.Relation == "agent_events" {
 				require.Zero(t, node.Removed, "%s: %s", mode, raw)
+				require.LessOrEqual(t, node.Hit+node.Read, 8, "%s: %s", mode, raw)
 			}
 		})
 	}
