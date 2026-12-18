@@ -669,7 +669,7 @@ func startLiveMachineTunnel(
 	if namedURL == "" {
 		tunnel.mode = "temporary"
 		tunnel.hint = "Check connectivity to TryCloudflare."
-		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "--url", localURL)
+		cmd = exec.CommandContext(ctx, cloudflared, "tunnel", "--no-autoupdate", "--protocol", "auto", "--url", localURL)
 		cmd.Env = []string{}
 		cmd.Stderr = &stderr
 	} else {
