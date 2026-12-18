@@ -76,6 +76,7 @@
               "introduction",
               "quickstart",
               "concepts",
+              "mcp-server",
               {
                 "group": "Migrate",
                 "icon": "arrow-right-arrow-left",
