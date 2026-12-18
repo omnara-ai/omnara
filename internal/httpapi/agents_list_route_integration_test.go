@@ -264,13 +264,13 @@ func TestListAgentsChildrenWithActivity(t *testing.T) {
 	require.True(t, ok, "get agent activity = %+v, want last_activity_at", detailActivity)
 }
 
-func TestGetAgentSubagentsTree(t *testing.T) {
+func TestGetAgentAncestorsAndListSubagents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	handler := newIntegrationServer(pool)
 	store := integrationStoreForHandler(t, handler)
-	project := bootstrapPublicHTTPProject(t, handler, "agent-subagent-tree")
+	project := bootstrapPublicHTTPProject(t, handler, "agent-subagents")
 	rootLaunch := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		"tree-root")
 	root := rootLaunch.Agent
@@ -285,31 +285,17 @@ func TestGetAgentSubagentsTree(t *testing.T) {
 	_, _, err := store.Execution().ArchiveAgent(ctx, project.ProjectUUID, siblings[0].ID,
 		httpUserPrincipal(project.AdminUserUUID))
 	require.NoError(t, err, "archive sibling")
-	otherRoot := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
-		"other-root").Agent
 
 	publicAgentID := func(agent executionstore.AgentRecord) string {
 		return testPublicID(t, publicid.KindAgent, agent.ID)
 	}
 	rootID, oldParentID, newestID := publicAgentID(root), publicAgentID(oldParent), publicAgentID(newestWorker)
-	get := func(agentID, query string, status int) map[string]any {
-		return requestJSONWithHeaders(t, handler, http.MethodGet,
-			project.ProjectPath+"/agents/"+agentID+"/subagents"+query, "", "", status, authHeaders(project.AdminToken))
-	}
-	nodeIDs := func(resp map[string]any) []string {
+	nodeIDs := func(raw any) []string {
 		ids := []string{}
-		for _, raw := range testutil.RequireType[[]any](t, resp["agents"]) {
-			ids = append(ids, testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, raw)["id"]))
+		for _, item := range testutil.RequireType[[]any](t, raw) {
+			ids = append(ids, testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, item)["id"]))
 		}
 		return ids
-	}
-	branchCursors := func(resp map[string]any) map[string]any {
-		cursors := map[string]any{}
-		for _, raw := range testutil.RequireType[[]any](t, resp["branches"]) {
-			branch := testutil.RequireType[map[string]any](t, raw)
-			cursors[testutil.RequireType[string](t, branch["parent_agent_id"])] = branch["next_cursor"]
-		}
-		return cursors
 	}
 
 	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+oldParentID+"/inputs",
@@ -319,67 +305,46 @@ func TestGetAgentSubagentsTree(t *testing.T) {
 	require.NoError(t, err, "claim old parent work")
 	require.True(t, found, "expected old parent work to be claimed")
 
-	tree := get(newestID, "?limit=1", http.StatusOK)
-	require.Equal(t, rootID, tree["root_agent_id"])
-	ids := nodeIDs(tree)
-	require.Equal(t, []string{rootID, oldParentID, newestID}, ids,
-		"the lineage fills each one-child page: the old parent leads the root, the newest worker leads the old parent")
-	present := map[string]bool{}
-	for _, raw := range testutil.RequireType[[]any](t, tree["agents"]) {
-		node := testutil.RequireType[map[string]any](t, raw)
-		present[testutil.RequireType[string](t, node["id"])] = true
+	rootDetail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+rootID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	require.Empty(t, nodeIDs(rootDetail["ancestors"]))
+
+	leafDetail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+newestID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	require.Equal(t, []string{rootID, oldParentID}, nodeIDs(leafDetail["ancestors"]))
+
+	getSubagents := func(agentID, query string, status int) map[string]any {
+		return requestJSONWithHeaders(t, handler, http.MethodGet,
+			project.ProjectPath+"/agents/"+agentID+"/subagents"+query, "", "", status, authHeaders(project.AdminToken))
 	}
-	for _, raw := range testutil.RequireType[[]any](t, tree["agents"]) {
-		node := testutil.RequireType[map[string]any](t, raw)
-		if parentID, ok := node["parent_agent_id"]; ok {
-			require.True(t, present[testutil.RequireType[string](t, parentID)], "node %v has no parent in response", node["id"])
-		}
-	}
-	cursors := branchCursors(tree)
-	require.Len(t, cursors, 3)
-	require.NotNil(t, cursors[rootID], "root has more children than the limit")
-	require.NotNil(t, cursors[oldParentID], "old parent has more children than the limit")
-	require.Nil(t, cursors[newestID], "newest worker has no children")
 
 	var walked []string
-	query := "?parent_agent_id=" + rootID + "&limit=1"
-	for page := get(rootID, query, http.StatusOK); ; {
-		require.Equal(t, rootID, page["root_agent_id"])
-		walked = append(walked, nodeIDs(page)...)
-		next := branchCursors(page)[rootID]
+	var firstCursor string
+	for page := getSubagents(rootID, "?limit=1", http.StatusOK); ; {
+		walked = append(walked, nodeIDs(page["data"])...)
+		next := page["next_cursor"]
 		if next == nil {
 			break
 		}
-		page = get(rootID, query+"&cursor="+url.QueryEscape(testutil.RequireType[string](t, next)), http.StatusOK)
+		token := testutil.RequireType[string](t, next)
+		if firstCursor == "" {
+			firstCursor = token
+		}
+		page = getSubagents(rootID, "?limit=1&cursor="+url.QueryEscape(token), http.StatusOK)
 	}
-	require.Equal(t, oldParentID, walked[0], "the most recently active child comes first")
+	require.Equal(t, oldParentID, walked[0])
 	require.ElementsMatch(t, []string{oldParentID, publicAgentID(siblings[0]), publicAgentID(siblings[1])}, walked)
-	require.Equal(t, nodeIDs(get(rootID, "?parent_agent_id="+rootID, http.StatusOK)), walked,
-		"cursor pages continue in the same order as one large page")
-	require.Equal(t, append([]string{rootID}, walked...), nodeIDs(get(publicAgentID(siblings[1]), "", http.StatusOK)),
-		"the viewed agent keeps its activity position among its siblings")
+	require.Equal(t, nodeIDs(getSubagents(rootID, "", http.StatusOK)["data"]), walked)
 
-	olderWorkerID := publicAgentID(olderWorker)
-	olderWorkerTree := get(olderWorkerID, "?limit=1", http.StatusOK)
-	require.Equal(t, []string{rootID, oldParentID, newestID, olderWorkerID}, nodeIDs(olderWorkerTree))
-	require.Nil(t, branchCursors(olderWorkerTree)[oldParentID],
-		"no cursor when the extra path child is the only remaining child")
+	oldParentChildren := getSubagents(oldParentID, "", http.StatusOK)
+	require.ElementsMatch(t, []string{newestID, publicAgentID(olderWorker)}, nodeIDs(oldParentChildren["data"]))
+	require.Nil(t, oldParentChildren["next_cursor"])
 
-	middleSiblingID := walked[1]
-	oldestSiblingID := walked[2]
-	middleTree := get(middleSiblingID, "?limit=1", http.StatusOK)
-	require.Equal(t, []string{rootID, oldParentID, middleSiblingID}, nodeIDs(middleTree))
-	middleCursor := testutil.RequireType[string](t, branchCursors(middleTree)[rootID])
-	afterMiddle := get(middleSiblingID,
-		"?parent_agent_id="+rootID+"&limit=1&cursor="+url.QueryEscape(middleCursor), http.StatusOK)
-	require.Equal(t, []string{oldestSiblingID}, nodeIDs(afterMiddle),
-		"following the initial cursor skips the path child already emitted")
-	require.Nil(t, branchCursors(afterMiddle)[rootID])
+	leafChildren := getSubagents(newestID, "", http.StatusOK)
+	require.Empty(t, nodeIDs(leafChildren["data"]))
+	require.Nil(t, leafChildren["next_cursor"])
 
-	get(rootID, "?parent_agent_id="+publicAgentID(otherRoot), http.StatusNotFound)
-	get(rootID, "?cursor="+url.QueryEscape(testutil.RequireType[string](t, cursors[rootID])), http.StatusBadRequest)
-	get(rootID, "?parent_agent_id="+oldParentID+"&cursor="+
-		url.QueryEscape(testutil.RequireType[string](t, cursors[rootID])), http.StatusBadRequest)
+	getSubagents(oldParentID, "?cursor="+url.QueryEscape(firstCursor), http.StatusBadRequest)
 
 	otherOrg := bootstrapPublicHTTPProject(t, handler, "agent-subagent-tree-other")
 	requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+rootID+"/subagents", "", "",

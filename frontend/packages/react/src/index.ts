@@ -65,7 +65,6 @@ export {
   useAgentConfig,
   useAgentQuery,
   useAgents,
-  useAgentSubagentBranch,
   useAgentSubagents,
   useArchiveAgent,
   useCreateAgent,

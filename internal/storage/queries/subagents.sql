@@ -245,18 +245,18 @@ SELECT subtree.tracked_agent_id AS id,
 FROM subtree
 GROUP BY subtree.tracked_agent_id;
 
--- name: ListAgentSubagentLineage :many
-WITH RECURSIVE lineage AS (
+-- name: ListAgentAncestors :many
+WITH RECURSIVE ancestors AS (
   SELECT agent.id, agent.parent_agent_id, 0 AS depth
   FROM agents agent
   WHERE agent.project_id = sqlc.arg(project_id)
-    AND agent.id = sqlc.arg(agent_id)
+    AND agent.id = sqlc.arg(parent_agent_id)
   UNION ALL
-  SELECT parent.id, parent.parent_agent_id, lineage.depth + 1
+  SELECT parent.id, parent.parent_agent_id, ancestors.depth + 1
   FROM agents parent
-  JOIN lineage ON parent.id = lineage.parent_agent_id
+  JOIN ancestors ON parent.id = ancestors.parent_agent_id
   WHERE parent.project_id = sqlc.arg(project_id)
-    AND lineage.depth < 64
+    AND ancestors.depth < 64
 )
 SELECT agent.id,
        agent.project_id,
@@ -274,15 +274,14 @@ SELECT agent.id,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
        details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM lineage
-JOIN agents agent ON agent.project_id = sqlc.arg(project_id) AND agent.id = lineage.id
+FROM ancestors
+JOIN agents agent ON agent.project_id = sqlc.arg(project_id) AND agent.id = ancestors.id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
-ORDER BY lineage.depth DESC;
+ORDER BY ancestors.depth DESC;
 
 -- name: ListAgentSubagentChildren :many
-SELECT parent.parent_agent_id::uuid AS branch_parent_agent_id,
-       page.sort_at::timestamptz AS sort_at,
+SELECT page.sort_at::timestamptz AS sort_at,
        agent.id,
        agent.project_id,
        agent.agent_profile_id,
@@ -305,8 +304,7 @@ SELECT parent.parent_agent_id::uuid AS branch_parent_agent_id,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
        details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM unnest(sqlc.arg(parent_agent_ids)::uuid[]) WITH ORDINALITY AS parent(parent_agent_id, ordinal)
-CROSS JOIN LATERAL (
+FROM (
   SELECT candidate.id, candidate.sort_at
   FROM (
     SELECT child.id,
@@ -319,17 +317,15 @@ CROSS JOIN LATERAL (
            ), child.created_at) AS sort_at
     FROM agents child
     WHERE child.project_id = sqlc.arg(project_id)
-      AND child.parent_agent_id = parent.parent_agent_id
+      AND child.parent_agent_id = sqlc.arg(parent_agent_id)
       AND child.state = 'active'
-      AND (sqlc.narg(exclude_id)::uuid IS NULL OR child.id <> sqlc.narg(exclude_id)::uuid)
     UNION ALL
     (
       SELECT child.id, child.archived_at AS sort_at
       FROM agents child
       WHERE child.project_id = sqlc.arg(project_id)
-        AND child.parent_agent_id = parent.parent_agent_id
+        AND child.parent_agent_id = sqlc.arg(parent_agent_id)
         AND child.state = 'archived'
-        AND (sqlc.narg(exclude_id)::uuid IS NULL OR child.id <> sqlc.narg(exclude_id)::uuid)
         AND (child.archived_at, child.id) < (
           coalesce(sqlc.narg(before_sort_at)::timestamptz, 'infinity'::timestamptz),
           coalesce(sqlc.narg(before_id)::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
@@ -348,13 +344,4 @@ CROSS JOIN LATERAL (
 JOIN agents agent ON agent.project_id = sqlc.arg(project_id) AND agent.id = page.id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
-ORDER BY parent.ordinal, page.sort_at DESC, page.id DESC;
-
--- name: AgentInSubagentTree :one
-SELECT EXISTS (
-  SELECT 1
-  FROM agents agent
-  WHERE agent.project_id = sqlc.arg(project_id)
-    AND agent.root_agent_id = sqlc.arg(root_agent_id)
-    AND agent.id = sqlc.arg(agent_id)
-)::boolean AS in_tree;
+ORDER BY page.sort_at DESC, page.id DESC;

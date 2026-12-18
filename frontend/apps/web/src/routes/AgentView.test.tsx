@@ -171,29 +171,54 @@ function buildApi(extraAgents: Agent[] = []) {
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`,
-        respond: () =>
-          Response.json({
-            agent: agents.get(agentId),
+        respond: () => {
+          const current = agents.get(agentId)
+          const ancestors: AgentSubagentTreeNode[] = []
+          for (
+            let cursor = current?.parent_agent_id ? agents.get(current.parent_agent_id) : undefined;
+            cursor;
+            cursor = cursor.parent_agent_id ? agents.get(cursor.parent_agent_id) : undefined
+          ) {
+            ancestors.unshift({
+              id: cursor.id,
+              project_id: cursor.project_id,
+              name: cursor.name,
+              state: cursor.state,
+              has_subagents: true,
+              activity: cursor.activity ?? idleActivity,
+              created_at: cursor.created_at,
+              updated_at: cursor.updated_at,
+              ...(cursor.parent_agent_id !== undefined && {
+                parent_agent_id: cursor.parent_agent_id,
+              }),
+              ...(cursor.subagent_key !== undefined && { subagent_key: cursor.subagent_key }),
+            })
+          }
+          return Response.json({
+            agent: current,
+            ancestors,
             machine_ids: [],
             mcp_connections: [],
             managed: false,
-          }),
+          })
+        },
       },
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/subagents`,
         respond: () => {
           const children = [...agents.values()]
-            .filter((candidate) => candidate.parent_agent_id === parentId)
+            .filter((candidate) => candidate.parent_agent_id === agentId)
             .sort((left, right) => right.id.localeCompare(left.id))
           return Response.json({
-            root_agent_id: parentId,
-            agents: [parentAgent, ...children].map((candidate): AgentSubagentTreeNode => ({
+            data: children.map((candidate): AgentSubagentTreeNode => ({
               id: candidate.id,
               project_id: candidate.project_id,
               name: candidate.name,
               state: candidate.state,
-              has_subagents: candidate.id === parentId,
+              has_subagents: [...agents.values()].some(
+                (other) => other.parent_agent_id === candidate.id,
+              ),
               activity: candidate.activity ?? idleActivity,
               created_at: candidate.created_at,
               updated_at: candidate.updated_at,
@@ -204,7 +229,7 @@ function buildApi(extraAgents: Agent[] = []) {
                 subagent_key: candidate.subagent_key,
               }),
             })),
-            branches: [{ parent_agent_id: parentId, next_cursor: null }],
+            next_cursor: null,
           })
         },
       },

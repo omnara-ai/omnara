@@ -47,29 +47,6 @@ func (q *Queries) AgentIdleForArchive(ctx context.Context, arg AgentIdleForArchi
 	return idle, err
 }
 
-const agentInSubagentTree = `-- name: AgentInSubagentTree :one
-SELECT EXISTS (
-  SELECT 1
-  FROM agents agent
-  WHERE agent.project_id = $1
-    AND agent.root_agent_id = $2
-    AND agent.id = $3
-)::boolean AS in_tree
-`
-
-type AgentInSubagentTreeParams struct {
-	ProjectID   uuid.UUID
-	RootAgentID uuid.UUID
-	AgentID     uuid.UUID
-}
-
-func (q *Queries) AgentInSubagentTree(ctx context.Context, arg AgentInSubagentTreeParams) (bool, error) {
-	row := q.db.QueryRow(ctx, agentInSubagentTree, arg.ProjectID, arg.RootAgentID, arg.AgentID)
-	var in_tree bool
-	err := row.Scan(&in_tree)
-	return in_tree, err
-}
-
 const countActiveChildAgentsForLaunch = `-- name: CountActiveChildAgentsForLaunch :one
 SELECT count(*)::integer AS total,
        count(*) FILTER (WHERE agent.subagent_key = $1::text)::integer AS same_key
@@ -209,6 +186,103 @@ func (q *Queries) ListAgentActivityForAgents(ctx context.Context, arg ListAgentA
 			&i.OpenQuestionCount,
 			&i.OpenPermissionCount,
 			&i.ActivityState,
+			&i.BackgroundProcessIds,
+			&i.WorkingSubagentIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentAncestors = `-- name: ListAgentAncestors :many
+WITH RECURSIVE ancestors AS (
+  SELECT agent.id, agent.parent_agent_id, 0 AS depth
+  FROM agents agent
+  WHERE agent.project_id = $1
+    AND agent.id = $2
+  UNION ALL
+  SELECT parent.id, parent.parent_agent_id, ancestors.depth + 1
+  FROM agents parent
+  JOIN ancestors ON parent.id = ancestors.parent_agent_id
+  WHERE parent.project_id = $1
+    AND ancestors.depth < 64
+)
+SELECT agent.id,
+       agent.project_id,
+       agent.agent_profile_id,
+       agent.parent_agent_id,
+       agent.subagent_key,
+       agent.name,
+       agent.state,
+       agent.created_at,
+       agent.updated_at,
+       agent.archived_at,
+       activity.state::text AS activity_state,
+       details.last_activity_at::timestamptz AS last_activity_at,
+       details.open_question_count::integer AS open_question_count,
+       details.open_permission_count::integer AS open_permission_count,
+       details.background_process_ids::uuid[] AS background_process_ids,
+       details.working_subagent_ids::uuid[] AS working_subagent_ids
+FROM ancestors
+JOIN agents agent ON agent.project_id = $1 AND agent.id = ancestors.id
+CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
+CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
+ORDER BY ancestors.depth DESC
+`
+
+type ListAgentAncestorsParams struct {
+	ProjectID     uuid.UUID
+	ParentAgentID uuid.UUID
+}
+
+type ListAgentAncestorsRow struct {
+	ID                   uuid.UUID
+	ProjectID            uuid.UUID
+	AgentProfileID       *uuid.UUID
+	ParentAgentID        *uuid.UUID
+	SubagentKey          string
+	Name                 string
+	State                string
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	ArchivedAt           *time.Time
+	ActivityState        string
+	LastActivityAt       time.Time
+	OpenQuestionCount    int32
+	OpenPermissionCount  int32
+	BackgroundProcessIds []uuid.UUID
+	WorkingSubagentIds   []uuid.UUID
+}
+
+func (q *Queries) ListAgentAncestors(ctx context.Context, arg ListAgentAncestorsParams) ([]ListAgentAncestorsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentAncestors, arg.ProjectID, arg.ParentAgentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentAncestorsRow{}
+	for rows.Next() {
+		var i ListAgentAncestorsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.AgentProfileID,
+			&i.ParentAgentID,
+			&i.SubagentKey,
+			&i.Name,
+			&i.State,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.ActivityState,
+			&i.LastActivityAt,
+			&i.OpenQuestionCount,
+			&i.OpenPermissionCount,
 			&i.BackgroundProcessIds,
 			&i.WorkingSubagentIds,
 		); err != nil {
@@ -476,8 +550,7 @@ func (q *Queries) ListAgentInteractionsForAgents(ctx context.Context, arg ListAg
 }
 
 const listAgentSubagentChildren = `-- name: ListAgentSubagentChildren :many
-SELECT parent.parent_agent_id::uuid AS branch_parent_agent_id,
-       page.sort_at::timestamptz AS sort_at,
+SELECT page.sort_at::timestamptz AS sort_at,
        agent.id,
        agent.project_id,
        agent.agent_profile_id,
@@ -500,8 +573,7 @@ SELECT parent.parent_agent_id::uuid AS branch_parent_agent_id,
        details.open_permission_count::integer AS open_permission_count,
        details.background_process_ids::uuid[] AS background_process_ids,
        details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM unnest($1::uuid[]) WITH ORDINALITY AS parent(parent_agent_id, ordinal)
-CROSS JOIN LATERAL (
+FROM (
   SELECT candidate.id, candidate.sort_at
   FROM (
     SELECT child.id,
@@ -513,50 +585,46 @@ CROSS JOIN LATERAL (
              LIMIT 1
            ), child.created_at) AS sort_at
     FROM agents child
-    WHERE child.project_id = $2
-      AND child.parent_agent_id = parent.parent_agent_id
+    WHERE child.project_id = $1
+      AND child.parent_agent_id = $2
       AND child.state = 'active'
-      AND ($3::uuid IS NULL OR child.id <> $3::uuid)
     UNION ALL
     (
       SELECT child.id, child.archived_at AS sort_at
       FROM agents child
-      WHERE child.project_id = $2
-        AND child.parent_agent_id = parent.parent_agent_id
+      WHERE child.project_id = $1
+        AND child.parent_agent_id = $2
         AND child.state = 'archived'
-        AND ($3::uuid IS NULL OR child.id <> $3::uuid)
         AND (child.archived_at, child.id) < (
-          coalesce($4::timestamptz, 'infinity'::timestamptz),
-          coalesce($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
+          coalesce($3::timestamptz, 'infinity'::timestamptz),
+          coalesce($4::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
         )
       ORDER BY child.archived_at DESC, child.id DESC
-      LIMIT $6::bigint
+      LIMIT $5::bigint
     )
   ) candidate
   WHERE (candidate.sort_at, candidate.id) < (
-    coalesce($4::timestamptz, 'infinity'::timestamptz),
-    coalesce($5::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
+    coalesce($3::timestamptz, 'infinity'::timestamptz),
+    coalesce($4::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid)
   )
   ORDER BY candidate.sort_at DESC, candidate.id DESC
-  LIMIT $6::bigint
+  LIMIT $5::bigint
 ) page
-JOIN agents agent ON agent.project_id = $2 AND agent.id = page.id
+JOIN agents agent ON agent.project_id = $1 AND agent.id = page.id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
-ORDER BY parent.ordinal, page.sort_at DESC, page.id DESC
+ORDER BY page.sort_at DESC, page.id DESC
 `
 
 type ListAgentSubagentChildrenParams struct {
-	ParentAgentIds []uuid.UUID
-	ProjectID      uuid.UUID
-	ExcludeID      *uuid.UUID
-	BeforeSortAt   *time.Time
-	BeforeID       *uuid.UUID
-	RowLimit       int64
+	ProjectID     uuid.UUID
+	ParentAgentID *uuid.UUID
+	BeforeSortAt  *time.Time
+	BeforeID      *uuid.UUID
+	RowLimit      int64
 }
 
 type ListAgentSubagentChildrenRow struct {
-	BranchParentAgentID  uuid.UUID
 	SortAt               time.Time
 	ID                   uuid.UUID
 	ProjectID            uuid.UUID
@@ -579,9 +647,8 @@ type ListAgentSubagentChildrenRow struct {
 
 func (q *Queries) ListAgentSubagentChildren(ctx context.Context, arg ListAgentSubagentChildrenParams) ([]ListAgentSubagentChildrenRow, error) {
 	rows, err := q.db.Query(ctx, listAgentSubagentChildren,
-		arg.ParentAgentIds,
 		arg.ProjectID,
-		arg.ExcludeID,
+		arg.ParentAgentID,
 		arg.BeforeSortAt,
 		arg.BeforeID,
 		arg.RowLimit,
@@ -594,7 +661,6 @@ func (q *Queries) ListAgentSubagentChildren(ctx context.Context, arg ListAgentSu
 	for rows.Next() {
 		var i ListAgentSubagentChildrenRow
 		if err := rows.Scan(
-			&i.BranchParentAgentID,
 			&i.SortAt,
 			&i.ID,
 			&i.ProjectID,
@@ -607,103 +673,6 @@ func (q *Queries) ListAgentSubagentChildren(ctx context.Context, arg ListAgentSu
 			&i.UpdatedAt,
 			&i.ArchivedAt,
 			&i.HasSubagents,
-			&i.ActivityState,
-			&i.LastActivityAt,
-			&i.OpenQuestionCount,
-			&i.OpenPermissionCount,
-			&i.BackgroundProcessIds,
-			&i.WorkingSubagentIds,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAgentSubagentLineage = `-- name: ListAgentSubagentLineage :many
-WITH RECURSIVE lineage AS (
-  SELECT agent.id, agent.parent_agent_id, 0 AS depth
-  FROM agents agent
-  WHERE agent.project_id = $1
-    AND agent.id = $2
-  UNION ALL
-  SELECT parent.id, parent.parent_agent_id, lineage.depth + 1
-  FROM agents parent
-  JOIN lineage ON parent.id = lineage.parent_agent_id
-  WHERE parent.project_id = $1
-    AND lineage.depth < 64
-)
-SELECT agent.id,
-       agent.project_id,
-       agent.agent_profile_id,
-       agent.parent_agent_id,
-       agent.subagent_key,
-       agent.name,
-       agent.state,
-       agent.created_at,
-       agent.updated_at,
-       agent.archived_at,
-       activity.state::text AS activity_state,
-       details.last_activity_at::timestamptz AS last_activity_at,
-       details.open_question_count::integer AS open_question_count,
-       details.open_permission_count::integer AS open_permission_count,
-       details.background_process_ids::uuid[] AS background_process_ids,
-       details.working_subagent_ids::uuid[] AS working_subagent_ids
-FROM lineage
-JOIN agents agent ON agent.project_id = $1 AND agent.id = lineage.id
-CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
-CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
-ORDER BY lineage.depth DESC
-`
-
-type ListAgentSubagentLineageParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-}
-
-type ListAgentSubagentLineageRow struct {
-	ID                   uuid.UUID
-	ProjectID            uuid.UUID
-	AgentProfileID       *uuid.UUID
-	ParentAgentID        *uuid.UUID
-	SubagentKey          string
-	Name                 string
-	State                string
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
-	ArchivedAt           *time.Time
-	ActivityState        string
-	LastActivityAt       time.Time
-	OpenQuestionCount    int32
-	OpenPermissionCount  int32
-	BackgroundProcessIds []uuid.UUID
-	WorkingSubagentIds   []uuid.UUID
-}
-
-func (q *Queries) ListAgentSubagentLineage(ctx context.Context, arg ListAgentSubagentLineageParams) ([]ListAgentSubagentLineageRow, error) {
-	rows, err := q.db.Query(ctx, listAgentSubagentLineage, arg.ProjectID, arg.AgentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListAgentSubagentLineageRow{}
-	for rows.Next() {
-		var i ListAgentSubagentLineageRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.AgentProfileID,
-			&i.ParentAgentID,
-			&i.SubagentKey,
-			&i.Name,
-			&i.State,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ArchivedAt,
 			&i.ActivityState,
 			&i.LastActivityAt,
 			&i.OpenQuestionCount,

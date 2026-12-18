@@ -2,8 +2,8 @@ import {
   type Agent,
   ApiError,
   type GetAgentResponse,
-  type GetAgentSubagentsResponse,
   type ListAgentsData,
+  type ListAgentSubagentsResponse,
   type ListOrgAgentsData,
   type OmnaraClient,
   sdk,
@@ -12,12 +12,11 @@ import {
   getAgentConfigOptions,
   getAgentOptions,
   getAgentQueryKey,
-  getAgentSubagentsInfiniteOptions,
-  getAgentSubagentsOptions,
   getOrgOverviewQueryKey,
   listAgentProfilesQueryKey,
   listAgentsInfiniteOptions,
   listAgentsQueryKey,
+  listAgentSubagentsInfiniteOptions,
   listOrgAgentProfilesQueryKey,
   listOrgAgentsInfiniteOptions,
   listOrgAgentsQueryKey,
@@ -65,7 +64,7 @@ function agentRefetchInterval(
   refetchInterval?: (data: GetAgentResponse | undefined) => number | false,
 ) {
   return activeAgentsRefetchInterval(
-    (data: GetAgentResponse | undefined) => (data ? [data.agent] : []),
+    (data: GetAgentResponse | undefined) => (data ? [data.agent, ...(data.ancestors ?? [])] : []),
     refetchInterval,
   )
 }
@@ -134,42 +133,19 @@ export const SUBAGENT_PAGE_SIZE = 20
 export function useAgentSubagents(
   orgID: string,
   projectID: string,
-  agentID: string,
-  options: { agentActive: boolean },
-) {
-  const client = useOmnaraClient()
-  return useQuery({
-    ...getAgentSubagentsOptions({
-      path: { orgID, projectID, agentID },
-      query: { limit: SUBAGENT_PAGE_SIZE },
-      client,
-    }),
-    staleTime: 0,
-    placeholderData: (previousData) =>
-      previousData?.agents.some((node) => node.id === agentID) ? previousData : undefined,
-    refetchInterval: activeAgentsRefetchInterval(
-      (data: GetAgentSubagentsResponse | undefined) => data?.agents ?? [],
-      () => (options.agentActive ? activeAgentPollIntervalMs : false),
-    ),
-  })
-}
-
-export function useAgentSubagentBranch(
-  orgID: string,
-  projectID: string,
   parentAgentID: string,
-  options: { enabled: boolean; limit: number; parentActive: boolean },
+  options: { enabled: boolean; parentActive: boolean; hasKnownSubagents?: boolean },
 ) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
   const generated = useMemo(
     () =>
-      getAgentSubagentsInfiniteOptions({
+      listAgentSubagentsInfiniteOptions({
         path: { orgID, projectID, agentID: parentAgentID },
-        query: { parent_agent_id: parentAgentID, limit: options.limit },
+        query: { limit: SUBAGENT_PAGE_SIZE },
         client,
       }),
-    [orgID, projectID, parentAgentID, options.limit, client],
+    [orgID, projectID, parentAgentID, client],
   )
   const [settle, setSettle] = useState(() => ({
     wasActive: options.parentActive,
@@ -187,21 +163,23 @@ export function useAgentSubagentBranch(
     setSettle({ wasActive: options.parentActive, pending, refreshId })
   }
   const query = useInfiniteQuery({
-    ...generated,
-    initialPageParam: { path: generated.queryKey[0].path },
-    getNextPageParam: (lastPage: GetAgentSubagentsResponse) =>
-      lastPage.branches.find((branch) => branch.parent_agent_id === parentAgentID)?.next_cursor ??
-      undefined,
+    ...cursorPaginated(generated),
     enabled: options.enabled,
     staleTime: 0,
     refetchInterval: activeAgentsRefetchInterval(
-      (data: { pages: GetAgentSubagentsResponse[] } | undefined) =>
-        data?.pages.flatMap((page) => page.agents) ?? [],
-      () => (options.parentActive ? activeAgentPollIntervalMs : false),
+      (data: { pages: ListAgentSubagentsResponse[] } | undefined) =>
+        data?.pages.flatMap((page) => page.data) ?? [],
+      (data) => {
+        const hasChildren =
+          (options.hasKnownSubagents ?? false) || (data?.pages[0]?.data.length ?? 0) > 0
+        return options.parentActive && hasChildren ? activeAgentPollIntervalMs : false
+      },
     ),
   })
+  const hasLoadedChildren =
+    (options.hasKnownSubagents ?? false) || (query.data?.pages[0]?.data.length ?? 0) > 0
   if (options.enabled && pending && query.fetchStatus === 'idle') {
-    refreshId += 1
+    if (hasLoadedChildren) refreshId += 1
     setSettle({ wasActive: options.parentActive, pending: false, refreshId })
   }
   const lastRefreshedId = useRef(0)
@@ -270,7 +248,7 @@ export function invalidateAgentLists(
       predicate: (query) => {
         const entry = generatedQueryKey(query)
         return (
-          entry?._id === 'getAgentSubagents' &&
+          entry?._id === 'listAgentSubagents' &&
           entry.path?.orgID === orgID &&
           entry.path.projectID === projectID
         )

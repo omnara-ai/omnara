@@ -66,6 +66,22 @@ function toAgent(source: AgentSubagentTreeNode, activity?: AgentActivityState): 
   }
 }
 
+function ancestorsOf(
+  agent: Pick<Agent, 'parent_agent_id'>,
+  nodes: readonly AgentSubagentTreeNode[],
+): AgentSubagentTreeNode[] {
+  const byId = new Map(nodes.map((entry) => [entry.id, entry]))
+  const list: AgentSubagentTreeNode[] = []
+  for (
+    let cursor = agent.parent_agent_id ? byId.get(agent.parent_agent_id) : undefined;
+    cursor;
+    cursor = cursor.parent_agent_id ? byId.get(cursor.parent_agent_id) : undefined
+  ) {
+    list.unshift({ ...cursor, has_subagents: true })
+  }
+  return list
+}
+
 function fakeServer(
   nodes: AgentSubagentTreeNode[],
   options: {
@@ -78,46 +94,18 @@ function fakeServer(
     ...entry,
     has_subagents: childrenOf(entry.id).length > 0,
   })
-  const page = (parentId: string, start: number, limit: number) => {
-    const children = childrenOf(parentId)
-    const end = start + limit
-    return {
-      agents: children.slice(start, end).map(withFlags),
-      branch: { parent_agent_id: parentId, next_cursor: end < children.length ? `${end}` : null },
-    }
-  }
   const respond = (request: RecordedRequest) => {
     const build = () => {
       if (options.fail?.(request))
         return jsonResponse({ code: 'internal_error', message: 'boom' }, 500)
-      const byId = new Map(nodes.map((entry) => [entry.id, entry]))
-      const agentId = request.url.pathname.split('/').at(-2) ?? ''
-      const limit = Number(request.url.searchParams.get('limit'))
-      const parentId = request.url.searchParams.get('parent_agent_id')
-      const lineage: AgentSubagentTreeNode[] = []
-      for (
-        let cursor = byId.get(agentId);
-        cursor;
-        cursor = byId.get(cursor.parent_agent_id ?? '')
-      ) {
-        lineage.unshift(cursor)
-      }
-      const pages = parentId
-        ? [page(parentId, Number(request.url.searchParams.get('cursor') ?? 0), limit)]
-        : lineage.map((entry) => page(entry.id, 0, limit))
-      const agents = new Map<string, AgentSubagentTreeNode>()
-      const emit = (entry: AgentSubagentTreeNode | undefined) => {
-        if (entry && !agents.has(entry.id)) agents.set(entry.id, withFlags(entry))
-      }
-      if (!parentId) emit(lineage[0])
-      pages.forEach((p, index) => {
-        p.agents.forEach(emit)
-        if (!parentId) emit(lineage[index + 1])
-      })
+      const parentId = request.url.pathname.split('/').at(-2) ?? ''
+      const limit = Number(request.url.searchParams.get('limit') ?? 20)
+      const start = Number(request.url.searchParams.get('cursor') ?? 0)
+      const children = childrenOf(parentId)
+      const end = start + limit
       return Response.json({
-        root_agent_id: lineage[0]?.id,
-        agents: [...agents.values()],
-        branches: pages.map((p) => p.branch),
+        data: children.slice(start, end).map(withFlags),
+        next_cursor: end < children.length ? `${end}` : null,
       })
     }
     return options.intercept ? options.intercept(request, build) : build()
@@ -147,13 +135,19 @@ async function mount(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: options.staleTime ?? 0 } },
   })
-  let setAgent: ((next: Agent) => void) | undefined
+  let setState: ((next: { agent: Agent; ancestors: AgentSubagentTreeNode[] }) => void) | undefined
   function Harness() {
-    const [current, setCurrent] = useState(agent)
-    setAgent = setCurrent
+    const [state, update] = useState(() => ({ agent, ancestors: ancestorsOf(agent, nodes) }))
+    setState = update
     return (
       <SidebarProvider>
-        <AgentSubagentTree orgId={orgId} projectId={projectId} agent={current} view="chat" />
+        <AgentSubagentTree
+          orgId={orgId}
+          projectId={projectId}
+          agent={state.agent}
+          ancestors={state.ancestors}
+          view="chat"
+        />
       </SidebarProvider>
     )
   }
@@ -181,40 +175,53 @@ async function mount(
     dom.root.render(options.strict ? <StrictMode>{app}</StrictMode> : app)
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  const switchTo = (next: Agent) => {
-    act(() => setAgent?.(next))
+  return {
+    api,
+    switchTo: async (next: Agent) => {
+      await act(async () => {
+        setState?.({ agent: next, ancestors: ancestorsOf(next, nodes) })
+        await router.navigate({
+          to: '/projects/$projectId/agents/$agentId/chat',
+          params: { projectId, agentId: next.id },
+        })
+      })
+    },
   }
-  return { api, switchTo }
 }
 
 const labels = () =>
   [...dom.container.querySelectorAll('[aria-label="Subagent tree"] a')].map((link) =>
     link.textContent.trim(),
   )
-const button = (label: string) =>
-  [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
-    (candidate) =>
-      candidate.textContent === label || candidate.getAttribute('aria-label') === label,
-  )
-const click = (label: string) => {
-  act(() => button(label)?.click())
-}
-const subagentRequests = (api: { requests: RecordedRequest[] }) =>
-  api.requests.map((request) => request.url.searchParams.get('parent_agent_id') ?? 'tree')
 
-it('hides the section when a top-level agent has no subagents', async () => {
-  const solo = node('Solo')
-  const { api } = await mount(toAgent(solo), [solo])
+const parentIdsRequested = (api: ReturnType<typeof fakeServer>) =>
+  api.requests.map((request) => request.url.pathname.split('/').at(-2) ?? '')
+
+function click(label: string) {
+  const button = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+    (candidate) =>
+      candidate.getAttribute('aria-label') === label || candidate.textContent === label,
+  )
+  expect(button, `missing button ${label}`).toBeDefined()
+  act(() => button?.click())
+}
+
+it('hides the section and does not poll when an active top-level agent has no subagents', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const solo = node('Solo', undefined, 'running')
+  const { api } = await mount(toAgent(solo, 'running'), [solo])
   await vi.waitFor(() => {
     expect(api.requests).toHaveLength(1)
   })
   expect(dom.container.textContent).not.toContain('Subagents')
+  await act(() => vi.advanceTimersByTimeAsync(6_000))
+  expect(api.requests).toHaveLength(1)
 })
 
-it('shows the viewed agent’s path from the root, lazy-loads collapsed branches, and pages with lower-bound counts', async () => {
+it('renders a deep path in StrictMode, preserves view tab, and paginates with Show more', async () => {
   const root = node('Root')
   const lead = node('Lead', root)
-  const viewed = node('Worker y', lead)
+  const viewed = node('Viewed', lead, 'running')
   const workers = [
     ...Array.from({ length: 24 }, (_, index) =>
       node(`Worker ${String.fromCharCode(97 + index)}`, lead),
@@ -249,7 +256,10 @@ it('shows the viewed agent’s path from the root, lazy-loads collapsed branches
     [...dom.container.querySelectorAll<HTMLButtonElement>('button')].filter(
       (candidate) => candidate.textContent === 'Show more',
     )
-  expect(showMore()).toHaveLength(2)
+  await vi.waitFor(() => {
+    expect(showMore()).toHaveLength(2)
+    expect(showMore()[0]?.disabled).toBe(false)
+  })
   act(() => showMore()[0]?.click())
   await vi.waitFor(() => {
     expect(labels().slice(22)).toEqual(workers.map((entry) => entry.name))
@@ -257,48 +267,41 @@ it('shows the viewed agent’s path from the root, lazy-loads collapsed branches
   expect(showMore()).toHaveLength(1)
   click('Collapse subagents of Lead')
   expect(dom.container.querySelector('[aria-label="25 subagents"]')).not.toBeNull()
-  expect(subagentRequests(api)).toEqual(['tree', lead.id])
+  expect(parentIdsRequested(api).filter((id) => id === lead.id).length).toBeGreaterThanOrEqual(2)
 })
 
-it('loads a collapsed branch only when expanded', async () => {
+it('loads a collapsed branch only when expanded and keeps expansions/pages when navigating inside the tree', async () => {
   const root = node('Root')
   const lead = node('Lead', root)
   const worker = node('Worker', lead)
-  const { api } = await mount(toAgent(root), [root, lead, worker])
+  const others = Array.from({ length: 21 }, (_, index) =>
+    node(`Other ${String.fromCharCode(97 + index)}`, root),
+  )
+  const lastOther = others[20]
+  expect(lastOther).toBeDefined()
+  const { api, switchTo } = await mount(toAgent(root), [root, lead, worker, ...others])
 
   await vi.waitFor(() => {
-    expect(labels()).toEqual(['Root', 'Lead'])
+    expect(labels()).toHaveLength(21)
   })
-  expect(subagentRequests(api)).toEqual(['tree'])
+  expect(parentIdsRequested(api)).toEqual([root.id])
+
   click('Expand subagents of Lead')
   await vi.waitFor(() => {
-    expect(labels()).toEqual(['Root', 'Lead', 'Worker'])
+    expect(labels()).toContain('Worker')
   })
-  expect(subagentRequests(api)).toEqual(['tree', lead.id])
+  click('Show more')
+  await vi.waitFor(() => {
+    expect(labels()).toHaveLength(24)
+  })
+
+  if (lastOther) await switchTo(toAgent(lastOther))
+  expect(labels()).toHaveLength(24)
+  expect(labels()).toContain('Worker')
+  expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe(lastOther?.name)
 })
 
-it('revalidates a cached tree on browser Back despite a long default staleTime', async () => {
-  const root = node('Root')
-  const first = node('First', root)
-  const second = node('Second', root)
-  const nodes = [root, first, second]
-  const { switchTo } = await mount(toAgent(first), nodes, { staleTime: 30_000 })
-  await vi.waitFor(() => {
-    expect(labels()).toEqual(['Root', 'First', 'Second'])
-  })
-
-  nodes.splice(1, 0, node('Third', root))
-  switchTo(toAgent(second))
-  await vi.waitFor(() => {
-    expect(labels()).toEqual(['Root', 'Third', 'First', 'Second'])
-  })
-  switchTo(toAgent(first))
-  await vi.waitFor(() => {
-    expect(labels()).toEqual(['Root', 'Third', 'First', 'Second'])
-  })
-})
-
-it('starts polling an idle tree when the viewed agent becomes active', async () => {
+it('starts polling an idle parent with subagents when it becomes active', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const root = node('Root')
   const helper = node('Helper', root)
@@ -309,7 +312,7 @@ it('starts polling an idle tree when the viewed agent becomes active', async () 
 
   await act(() => vi.advanceTimersByTimeAsync(6_000))
   expect(api.requests).toHaveLength(1)
-  switchTo(toAgent(root, 'running'))
+  await switchTo(toAgent(root, 'running'))
   await act(() => vi.advanceTimersByTimeAsync(6_000))
   expect(api.requests.length).toBeGreaterThan(1)
 })
@@ -318,7 +321,7 @@ it('retries after a failed load', async () => {
   const root = node('Root')
   const child = node('Child', root)
   let failing = true
-  await mount(toAgent(child), [root, child], { fail: () => failing })
+  await mount(toAgent(root), [root, child], { fail: () => failing })
   await vi.waitFor(() => {
     expect(dom.container.textContent).toContain('Could not load the subagent tree.')
   })
@@ -329,24 +332,21 @@ it('retries after a failed load', async () => {
   })
 })
 
-it('refreshes a paged branch when its non-selected parent spawns a child, retries only the failed page, and defers final settle refresh until Show more finishes', async () => {
+it('retries only the failed next page and defers final settle refresh until Show more finishes', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const root = node('Root', undefined, 'running')
   const firstChild = node('Child Aa', root)
   const children = [
     firstChild,
-    ...Array.from({ length: 41 }, (_, index) =>
-      node(
-        `Child ${String.fromCharCode(65 + Math.floor((index + 1) / 26))}${String.fromCharCode(97 + ((index + 1) % 26))}`,
-        root,
-      ),
+    ...Array.from({ length: 21 }, (_, index) =>
+      node(`Child ${String.fromCharCode(98 + index)}`, root),
     ),
   ]
   const nodes = [root, ...children]
   let failCursorPage = true
-  let releaseDeferredPage: (() => void) | undefined
   let deferNextCursor = false
-  const { api } = await mount(toAgent(firstChild), nodes, {
+  let releaseDeferredPage: (() => void) | undefined
+  const { api, switchTo } = await mount(toAgent(firstChild), nodes, {
     fail: (request) => failCursorPage && request.url.searchParams.has('cursor'),
     intercept: (request, respond) => {
       if (deferNextCursor && request.url.searchParams.has('cursor')) {
@@ -366,13 +366,9 @@ it('refreshes a paged branch when its non-selected parent spawns a child, retrie
   })
   click('Show more')
   await vi.waitFor(() => {
-    expect(labels()).toHaveLength(41)
-  })
-
-  click('Show more')
-  await vi.waitFor(() => {
     expect(dom.container.textContent).toContain('Could not load subagents.')
   })
+
   failCursorPage = false
   deferNextCursor = true
   const beforeRetry = api.requests.length
@@ -385,14 +381,14 @@ it('refreshes a paged branch when its non-selected parent spawns a child, retrie
 
   nodes.splice(1, 0, node('Spawned', root))
   nodes[0] = { ...root, activity: { ...root.activity, state: 'idle' } }
-  await act(() => vi.advanceTimersByTimeAsync(6_000))
+  await switchTo(toAgent(firstChild))
 
   act(() => {
     releaseDeferredPage?.()
   })
   await vi.waitFor(() => {
     expect(labels()).toContain('Spawned')
-    expect(labels()).toHaveLength(44)
+    expect(labels()).toHaveLength(24)
   })
 })
 
@@ -402,22 +398,16 @@ it('disables Show more during a pending final settle refresh so pagination canno
   const firstChild = node('Child Aa', root)
   const children = [
     firstChild,
-    ...Array.from({ length: 41 }, (_, index) =>
-      node(
-        `Child ${String.fromCharCode(65 + Math.floor((index + 1) / 26))}${String.fromCharCode(97 + ((index + 1) % 26))}`,
-        root,
-      ),
+    ...Array.from({ length: 21 }, (_, index) =>
+      node(`Child ${String.fromCharCode(98 + index)}`, root),
     ),
   ]
   const nodes = [root, ...children]
   let holdPageOneRefresh = false
   let releasePageOneRefresh: (() => void) | undefined
-  const { api } = await mount(toAgent(firstChild), nodes, {
+  const { api, switchTo } = await mount(toAgent(firstChild), nodes, {
     intercept: (request, respond) => {
-      const isBranchPageOne =
-        request.url.searchParams.get('parent_agent_id') === root.id &&
-        !request.url.searchParams.has('cursor')
-      if (holdPageOneRefresh && isBranchPageOne) {
+      if (holdPageOneRefresh && !request.url.searchParams.has('cursor')) {
         holdPageOneRefresh = false
         return new Promise<Response>((resolve) => {
           releasePageOneRefresh = () => {
@@ -432,15 +422,11 @@ it('disables Show more during a pending final settle refresh so pagination canno
   await vi.waitFor(() => {
     expect(labels()).toHaveLength(21)
   })
-  click('Show more')
-  await vi.waitFor(() => {
-    expect(labels()).toHaveLength(41)
-  })
 
   holdPageOneRefresh = true
   nodes.splice(1, 0, node('Late Spawn', root))
   nodes[0] = { ...root, activity: { ...root.activity, state: 'idle' } }
-  await act(() => vi.advanceTimersByTimeAsync(6_000))
+  await switchTo(toAgent(firstChild))
   await vi.waitFor(() => {
     expect(releasePageOneRefresh).toBeDefined()
   })
@@ -464,7 +450,7 @@ it('disables Show more during a pending final settle refresh so pagination canno
   })
   click('Show more')
   await vi.waitFor(() => {
-    expect(labels()).toHaveLength(44)
+    expect(labels()).toHaveLength(24)
   })
 })
 
@@ -472,10 +458,10 @@ it('does not show the previous root’s children while a new root loads', async 
   const rootA = node('Root A')
   const childA = node('Child A', rootA)
   const rootB = node('Root B')
-  const { switchTo } = await mount(toAgent(rootA), [rootA, childA])
+  const { switchTo } = await mount(toAgent(rootA), [rootA, childA, rootB])
   await vi.waitFor(() => {
     expect(labels()).toEqual(['Root A', 'Child A'])
   })
-  switchTo(toAgent(rootB))
+  await switchTo(toAgent(rootB))
   expect(labels()).toEqual([])
 })

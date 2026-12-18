@@ -5499,35 +5499,23 @@ paths:
           type: string
           pattern: '^agt_[a-z2-7]{26}$'
     get:
-      operationId: getAgentSubagents
+      operationId: listAgentSubagents
       tags: [Agents]
-      summary: Get agent subagent tree
+      summary: List agent subagents
       description: >-
-        Returns a connected slice of the subagent tree containing this agent, including archived
-        subagents. Without `parent_agent_id`, the response holds every agent on the path from the
-        top-level root to this agent, plus up to `limit` children of each agent on that path. With
-        `parent_agent_id`, the response holds up to `limit` children of that agent after `cursor`.
-        Siblings are ordered by most recent activity first: active subagents by their latest
-        event, archived subagents by when they were archived. Each entry in `branches` reports
-        whether more children remain and the cursor to continue that branch.
+        Lists direct subagents spawned by this agent (including archived ones), ordered by most
+        recent activity first: active subagents by their latest event, archived subagents by when
+        they were archived.
       parameters:
-        - name: parent_agent_id
-          in: query
-          required: false
-          description: >-
-            Returns one page of this agent's children instead of the initial tree. The agent must
-            be in the same tree as `agentID`.
-          schema:
-            $ref: '#/components/schemas/AgentID'
         - $ref: '#/components/parameters/PageLimit'
         - $ref: '#/components/parameters/PageCursor'
       responses:
         '200':
-          description: Subagent tree.
+          description: Direct subagents.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/GetAgentSubagentsResponse'
+                $ref: '#/components/schemas/ListAgentSubagentsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -15194,6 +15182,13 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentMCPConnection'
+        ancestors:
+          description: >-
+            Ancestors of this agent ordered from the top-level root down to its immediate parent.
+            Empty for top-level agents.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
     AgentSubagentTreeNode:
       type: object
       additionalProperties: false
@@ -15227,39 +15222,19 @@ components:
           $ref: '#/components/schemas/Timestamp'
         archived_at:
           $ref: '#/components/schemas/Timestamp'
-    AgentSubagentBranch:
+    ListAgentSubagentsResponse:
       type: object
       additionalProperties: false
-      required: [parent_agent_id, next_cursor]
+      required: [data, next_cursor]
       properties:
-        parent_agent_id:
-          $ref: '#/components/schemas/AgentID'
-        next_cursor:
-          type: [string, "null"]
-          description: >-
-            Pass as `cursor` with this `parent_agent_id` to load more children, or null when every
-            child of this agent is in the response.
-    GetAgentSubagentsResponse:
-      type: object
-      additionalProperties: false
-      required: [root_agent_id, agents, branches]
-      properties:
-        root_agent_id:
-          description: Top-level root agent ID for this subagent tree.
-          $ref: '#/components/schemas/AgentID'
-        agents:
-          description: >-
-            Agents in this response. Each agent's parent is either another agent in the response
-            or, for a `parent_agent_id` page, that parent. Children of the same parent appear in
-            activity order.
+        data:
+          description: Direct subagents of this agent, ordered by most recent activity descending.
           type: array
           items:
             $ref: '#/components/schemas/AgentSubagentTreeNode'
-        branches:
-          description: One entry for each agent whose children were paged in this response.
-          type: array
-          items:
-            $ref: '#/components/schemas/AgentSubagentBranch'
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page of subagents, or null when this is the last page.
     ListAgentsResponse:
       type: object
       additionalProperties: false

@@ -1,5 +1,5 @@
 import { useMachine, useServerInfo } from '@omnara/react'
-import type { Agent, AgentMcpConnection, AgentProfile } from '@omnara/sdk'
+import type { Agent, AgentMcpConnection, AgentProfile, AgentSubagentTreeNode } from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
 
 import {
@@ -57,6 +57,7 @@ export function AgentSidebar({
   orgId,
   projectId,
   agent,
+  ancestors,
   view,
   machineIds,
   mcpConnections,
@@ -68,6 +69,7 @@ export function AgentSidebar({
   orgId: string
   projectId: string
   agent: Agent
+  ancestors?: AgentSubagentTreeNode[]
   view: AgentViewMode
   machineIds: string[]
   mcpConnections: AgentMcpConnection[]
@@ -124,7 +126,13 @@ export function AgentSidebar({
             </SidebarGroupContent>
           </SidebarGroup>
           <AgentMachinesGroup orgId={orgId} machineIds={machineIds} />
-          <AgentSubagentTree orgId={orgId} projectId={projectId} agent={agent} view={view} />
+          <AgentSubagentTree
+            orgId={orgId}
+            projectId={projectId}
+            agent={agent}
+            ancestors={ancestors}
+            view={view}
+          />
           <AgentMcpGroup connections={mcpConnections} />
           <AgentUsageGroup orgId={orgId} projectId={projectId} agentId={agent.id} />
           {canManageBudget && !agent.parent_agent_id && (

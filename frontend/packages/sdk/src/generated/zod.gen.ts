@@ -1774,15 +1774,9 @@ export const zAgentSubagentTreeNode = z.object({
     archived_at: zTimestamp.optional()
 });
 
-export const zAgentSubagentBranch = z.object({
-    parent_agent_id: zAgentId,
+export const zListAgentSubagentsResponse = z.object({
+    data: z.array(zAgentSubagentTreeNode),
     next_cursor: z.string().nullable()
-});
-
-export const zGetAgentSubagentsResponse = z.object({
-    root_agent_id: zAgentId,
-    agents: z.array(zAgentSubagentTreeNode),
-    branches: z.array(zAgentSubagentBranch)
 });
 
 export const zAgentInputKind = z.enum([
@@ -4036,7 +4030,8 @@ export const zGetAgentResponse = z.object({
     agent: zAgent,
     managed: z.boolean(),
     machine_ids: z.array(zMachineId),
-    mcp_connections: z.array(zAgentMcpConnection)
+    mcp_connections: z.array(zAgentMcpConnection),
+    ancestors: z.array(zAgentSubagentTreeNode).optional()
 });
 
 export const zListAgentsResponse = z.object({
@@ -5838,22 +5833,21 @@ export const zGetAgentPath = z.object({
  */
 export const zGetAgentResponse2 = zGetAgentResponse;
 
-export const zGetAgentSubagentsPath = z.object({
+export const zListAgentSubagentsPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
     projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
     agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
 });
 
-export const zGetAgentSubagentsQuery = z.object({
-    parent_agent_id: zAgentId.optional(),
+export const zListAgentSubagentsQuery = z.object({
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
 });
 
 /**
- * Subagent tree.
+ * Direct subagents.
  */
-export const zGetAgentSubagentsResponse2 = zGetAgentSubagentsResponse;
+export const zListAgentSubagentsResponse2 = zListAgentSubagentsResponse;
 
 export const zGetAgentUsagePath = z.object({
     orgID: zOrganizationId,

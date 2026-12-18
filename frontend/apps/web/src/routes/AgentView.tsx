@@ -256,6 +256,7 @@ export function AgentView() {
         orgId={activeOrg.id}
         projectId={projectId}
         agent={agent}
+        ancestors={data.ancestors}
         view={view}
         machineIds={data.machine_ids}
         mcpConnections={data.mcp_connections}

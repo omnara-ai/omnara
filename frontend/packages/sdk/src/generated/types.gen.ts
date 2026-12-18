@@ -3073,6 +3073,10 @@ export type GetAgentResponse = {
      * The agent's MCP server connections, ordered by server key.
      */
     mcp_connections: Array<AgentMcpConnection>;
+    /**
+     * Ancestors of this agent ordered from the top-level root down to its immediate parent. Empty for top-level agents.
+     */
+    ancestors?: Array<AgentSubagentTreeNode>;
 };
 
 export type AgentSubagentTreeNode = {
@@ -3099,27 +3103,15 @@ export type AgentSubagentTreeNode = {
     archived_at?: Timestamp;
 };
 
-export type AgentSubagentBranch = {
-    parent_agent_id: AgentId;
+export type ListAgentSubagentsResponse = {
     /**
-     * Pass as `cursor` with this `parent_agent_id` to load more children, or null when every child of this agent is in the response.
+     * Direct subagents of this agent, ordered by most recent activity descending.
+     */
+    data: Array<AgentSubagentTreeNode>;
+    /**
+     * Opaque cursor for the next page of subagents, or null when this is the last page.
      */
     next_cursor: string | null;
-};
-
-export type GetAgentSubagentsResponse = {
-    /**
-     * Top-level root agent ID for this subagent tree.
-     */
-    root_agent_id: AgentId;
-    /**
-     * Agents in this response. Each agent's parent is either another agent in the response or, for a `parent_agent_id` page, that parent. Children of the same parent appear in activity order.
-     */
-    agents: Array<AgentSubagentTreeNode>;
-    /**
-     * One entry for each agent whose children were paged in this response.
-     */
-    branches: Array<AgentSubagentBranch>;
 };
 
 export type ListAgentsResponse = {
@@ -15692,7 +15684,7 @@ export type GetAgentResponses = {
 
 export type GetAgentResponse2 = GetAgentResponses[keyof GetAgentResponses];
 
-export type GetAgentSubagentsData = {
+export type ListAgentSubagentsData = {
     body?: never;
     path: {
         /**
@@ -15710,10 +15702,6 @@ export type GetAgentSubagentsData = {
     };
     query?: {
         /**
-         * Returns one page of this agent's children instead of the initial tree. The agent must be in the same tree as `agentID`.
-         */
-        parent_agent_id?: AgentId;
-        /**
          * Maximum number of items to return in one page.
          */
         limit?: number;
@@ -15725,7 +15713,7 @@ export type GetAgentSubagentsData = {
     url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents';
 };
 
-export type GetAgentSubagentsErrors = {
+export type ListAgentSubagentsErrors = {
     /**
      * The request was invalid.
      */
@@ -15772,16 +15760,16 @@ export type GetAgentSubagentsErrors = {
     };
 };
 
-export type GetAgentSubagentsError = GetAgentSubagentsErrors[keyof GetAgentSubagentsErrors];
+export type ListAgentSubagentsError = ListAgentSubagentsErrors[keyof ListAgentSubagentsErrors];
 
-export type GetAgentSubagentsResponses = {
+export type ListAgentSubagentsResponses = {
     /**
-     * Subagent tree.
+     * Direct subagents.
      */
-    200: GetAgentSubagentsResponse;
+    200: ListAgentSubagentsResponse;
 };
 
-export type GetAgentSubagentsResponse2 = GetAgentSubagentsResponses[keyof GetAgentSubagentsResponses];
+export type ListAgentSubagentsResponse2 = ListAgentSubagentsResponses[keyof ListAgentSubagentsResponses];
 
 export type GetAgentUsageData = {
     body?: never;

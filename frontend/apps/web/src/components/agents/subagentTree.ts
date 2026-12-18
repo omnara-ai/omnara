@@ -1,4 +1,4 @@
-import type { Agent, AgentSubagentTreeNode, GetAgentSubagentsResponse } from '@omnara/sdk'
+import type { Agent, AgentSubagentTreeNode } from '@omnara/sdk'
 
 import { agentStatusLabel, hasBackgroundWork } from '@/lib/agent-status'
 
@@ -10,87 +10,54 @@ export interface SubagentStatusAppearance {
   archived: boolean
 }
 
-export interface BuiltSubagentTree {
-  rootNode: AgentSubagentTreeNode
-  childrenByParent: ReadonlyMap<string, readonly AgentSubagentTreeNode[]>
-  nextCursorByParent: ReadonlyMap<string, string | null>
-  pathChildByParent: ReadonlyMap<string, AgentSubagentTreeNode>
-  ancestorIds: ReadonlySet<string>
-  currentNode: AgentSubagentTreeNode | undefined
-}
-
 export function agentLastActiveAt(node: Pick<AgentSubagentTreeNode, 'activity' | 'created_at'>) {
   return node.activity.last_activity_at || node.created_at
 }
 
-export function buildSubagentTree(
-  response: GetAgentSubagentsResponse,
-  currentAgent: Agent,
-): BuiltSubagentTree | undefined {
-  const byId = new Map<string, AgentSubagentTreeNode>()
-  for (const node of response.agents) {
-    byId.set(
-      node.id,
-      node.id === currentAgent.id
-        ? {
-            ...node,
-            name: currentAgent.name,
-            state: currentAgent.state,
-            activity: currentAgent.activity ?? node.activity,
-            updated_at: currentAgent.updated_at,
-            archived_at: currentAgent.archived_at ?? node.archived_at,
-          }
-        : node,
-    )
+export function agentAsTreeNode(agent: Agent, hasSubagents = false): AgentSubagentTreeNode {
+  const node: AgentSubagentTreeNode = {
+    id: agent.id,
+    project_id: agent.project_id,
+    name: agent.name,
+    state: agent.state,
+    has_subagents: hasSubagents,
+    activity: agent.activity ?? {
+      state: agent.state === 'archived' ? 'archived' : 'idle',
+      last_activity_at: agent.updated_at,
+      open_interactions: { question_count: 0, permission_request_count: 0 },
+      running_processes: { count: 0, process_ids: [] },
+      working_subagents: { count: 0, agent_ids: [] },
+    },
+    created_at: agent.created_at,
+    updated_at: agent.updated_at,
   }
-  const rootNode = byId.get(response.root_agent_id)
-  if (!rootNode) return undefined
-
-  const childrenByParent = new Map<string, AgentSubagentTreeNode[]>()
-  for (const node of byId.values()) {
-    if (node.parent_agent_id === undefined || !byId.has(node.parent_agent_id)) continue
-    const siblings = childrenByParent.get(node.parent_agent_id)
-    if (siblings) siblings.push(node)
-    else childrenByParent.set(node.parent_agent_id, [node])
-  }
-
-  const currentNode = byId.get(currentAgent.id)
-  const ancestorIds = new Set<string>()
-  const pathChildByParent = new Map<string, AgentSubagentTreeNode>()
-  let child = currentNode
-  while (child?.parent_agent_id !== undefined && !ancestorIds.has(child.parent_agent_id)) {
-    ancestorIds.add(child.parent_agent_id)
-    pathChildByParent.set(child.parent_agent_id, child)
-    child = byId.get(child.parent_agent_id)
-  }
-
-  const nextCursorByParent = new Map(
-    response.branches.map((branch) => [branch.parent_agent_id, branch.next_cursor]),
-  )
-  return {
-    rootNode,
-    childrenByParent,
-    nextCursorByParent,
-    pathChildByParent,
-    ancestorIds,
-    currentNode,
-  }
+  if (agent.agent_profile_id !== undefined) node.agent_profile_id = agent.agent_profile_id
+  if (agent.parent_agent_id !== undefined) node.parent_agent_id = agent.parent_agent_id
+  if (agent.subagent_key !== undefined) node.subagent_key = agent.subagent_key
+  if (agent.archived_at !== undefined) node.archived_at = agent.archived_at
+  return node
 }
 
 export function withPathChild(
   loaded: readonly AgentSubagentTreeNode[],
   pathChild: AgentSubagentTreeNode | undefined,
-  currentNode: AgentSubagentTreeNode | undefined,
-): AgentSubagentTreeNode[] {
+  currentNode: AgentSubagentTreeNode,
+) {
   const seen = new Set<string>()
   const children: AgentSubagentTreeNode[] = []
   for (const node of loaded) {
     if (seen.has(node.id)) continue
     seen.add(node.id)
-    children.push(currentNode !== undefined && node.id === currentNode.id ? currentNode : node)
+    children.push(
+      node.id === currentNode.id ? { ...currentNode, has_subagents: node.has_subagents } : node,
+    )
   }
-  if (pathChild && !seen.has(pathChild.id)) children.push(pathChild)
-  return children
+  let currentUnlisted = false
+  if (pathChild && !seen.has(pathChild.id)) {
+    children.push(pathChild)
+    currentUnlisted = pathChild.id === currentNode.id
+  }
+  return { children, currentUnlisted }
 }
 
 export function subagentTreeLabel(node: Pick<AgentSubagentTreeNode, 'name' | 'subagent_key'>) {

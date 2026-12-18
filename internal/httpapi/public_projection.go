@@ -1,10 +1,8 @@
 package httpapi
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
@@ -107,103 +105,44 @@ func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.A
 	return response, nil
 }
 
-func publicAgentSubagentTreeResponse(
-	tree executionstore.AgentSubagentTree,
-) (openapi.GetAgentSubagentsResponse, error) {
-	rootAgentID, err := publicID(publicid.KindAgent, tree.RootAgentID)
-	if err != nil {
-		return openapi.GetAgentSubagentsResponse{}, err
-	}
-	agents := make([]openapi.AgentSubagentTreeNode, 0, len(tree.Agents))
-	for _, record := range tree.Agents {
+func publicAgentSubagentNodes(
+	records []executionstore.SubagentTreeNode,
+) ([]openapi.AgentSubagentTreeNode, error) {
+	nodes := make([]openapi.AgentSubagentTreeNode, 0, len(records))
+	for _, record := range records {
 		node, err := publicAgentSubagentTreeNode(record)
 		if err != nil {
-			return openapi.GetAgentSubagentsResponse{}, err
+			return nil, err
 		}
-		agents = append(agents, node)
+		nodes = append(nodes, node)
 	}
-	branches := make([]openapi.AgentSubagentBranch, 0, len(tree.Branches))
-	for _, branch := range tree.Branches {
-		parentAgentID, err := publicID(publicid.KindAgent, branch.ParentAgentID)
+	return nodes, nil
+}
+
+func publicListAgentSubagentsResponse(
+	parentAgentID string,
+	result executionstore.ListAgentSubagentsResult,
+) (openapi.ListAgentSubagentsResponse, error) {
+	nodes, err := publicAgentSubagentNodes(result.Agents)
+	if err != nil {
+		return openapi.ListAgentSubagentsResponse{}, err
+	}
+	var nextCursor *string
+	if result.Next != nil {
+		lastID, err := publicID(publicid.KindAgent, result.Next.ID)
 		if err != nil {
-			return openapi.GetAgentSubagentsResponse{}, err
+			return openapi.ListAgentSubagentsResponse{}, err
 		}
-		var nextCursor *string
-		if branch.Next != nil {
-			nextCursor, err = encodeSubagentCursor(*branch.Next, parentAgentID)
-			if err != nil {
-				return openapi.GetAgentSubagentsResponse{}, err
-			}
+		token, err := listing.EncodeKeysetToken(result.Next.SortAt, lastID, parentAgentID)
+		if err != nil {
+			return openapi.ListAgentSubagentsResponse{}, err
 		}
-		branches = append(branches, openapi.AgentSubagentBranch{
-			ParentAgentId: parentAgentID,
-			NextCursor:    nullableFromPtr(nextCursor),
-		})
+		nextCursor = &token
 	}
-	return openapi.GetAgentSubagentsResponse{
-		RootAgentId: rootAgentID,
-		Agents:      agents,
-		Branches:    branches,
+	return openapi.ListAgentSubagentsResponse{
+		Data:       nodes,
+		NextCursor: nullableFromPtr(nextCursor),
 	}, nil
-}
-
-type subagentCursorToken struct {
-	CreatedAt time.Time `json:"created_at"`
-	ID        string    `json:"id"`
-	Scope     string    `json:"scope,omitempty"`
-	ExcludeID string    `json:"exclude_id,omitempty"`
-}
-
-func encodeSubagentCursor(cursor executionstore.SubagentCursor, parentAgentID string) (*string, error) {
-	lastID, err := publicID(publicid.KindAgent, cursor.ID)
-	if err != nil {
-		return nil, err
-	}
-	excludeID, err := idOrEmpty(publicid.KindAgent, cursor.ExcludeID)
-	if err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(subagentCursorToken{
-		CreatedAt: cursor.SortAt.UTC(),
-		ID:        lastID,
-		Scope:     parentAgentID,
-		ExcludeID: excludeID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	token := base64.RawURLEncoding.EncodeToString(payload)
-	return &token, nil
-}
-
-func decodeSubagentCursor(raw, parentAgentID string) (executionstore.SubagentCursor, error) {
-	if len(raw) > listing.MaxCursorTokenLength {
-		return executionstore.SubagentCursor{}, errMalformedCursor
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil || len(payload) > listing.MaxCursorPayloadLength {
-		return executionstore.SubagentCursor{}, errMalformedCursor
-	}
-	var token subagentCursorToken
-	if err := json.Unmarshal(payload, &token); err != nil {
-		return executionstore.SubagentCursor{}, errMalformedCursor
-	}
-	if token.CreatedAt.IsZero() || token.ID == "" || token.Scope != parentAgentID {
-		return executionstore.SubagentCursor{}, errMalformedCursor
-	}
-	cursorID, err := publicid.Decode(publicid.KindAgent, token.ID)
-	if err != nil {
-		return executionstore.SubagentCursor{}, errMalformedCursor
-	}
-	cursor := executionstore.SubagentCursor{SortAt: token.CreatedAt, ID: cursorID}
-	if token.ExcludeID != "" {
-		excludeID, err := publicid.Decode(publicid.KindAgent, token.ExcludeID)
-		if err != nil {
-			return executionstore.SubagentCursor{}, errMalformedCursor
-		}
-		cursor.ExcludeID = excludeID
-	}
-	return cursor, nil
 }
 
 func publicAgentSubagentTreeNode(

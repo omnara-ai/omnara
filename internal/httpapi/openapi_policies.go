@@ -169,7 +169,7 @@ const (
 	operationDemoteSteeringInputToQueued   operationID = "DemoteSteeringInputToQueued"
 	operationEndMachineDaemonRuntime       operationID = "EndMachineDaemonRuntime"
 	operationGetAgent                      operationID = "GetAgent"
-	operationGetAgentSubagents             operationID = "GetAgentSubagents"
+	operationListAgentSubagents            operationID = "ListAgentSubagents"
 	operationGetAgentConfig                operationID = "GetAgentConfig"
 	operationGetAgentConfigGeneratedSource operationID = "GetAgentConfigGeneratedSource"
 	operationGetAgentProfile               operationID = "GetAgentProfile"
@@ -497,7 +497,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationDeleteProjectMachinePoolGrant: accountPolicy(projectScope(identitystore.ProjectActionAccessManage)),
 	operationCreateProjectMachinePoolGrant: accountPolicy(projectScope(identitystore.ProjectActionAccessManage)),
 	operationGetAgent:                      accountPolicy(agentScope(identitystore.AgentActionRead)),
-	operationGetAgentSubagents:             accountPolicy(agentScope(identitystore.AgentActionRead)),
+	operationListAgentSubagents:            accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListQueuedBacklogInputs:       accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListEvents:                    accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListTurns:                     accountPolicy(agentScope(identitystore.AgentActionRead)),
