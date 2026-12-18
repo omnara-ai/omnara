@@ -210,9 +210,8 @@ func ToolSearchResultFromToolResult(result ToolResultRef) (ToolSearchResult, boo
 	return entry.toolSearchResult()
 }
 
-// A search records which tools matched at the time. Only the current catalog
-// can supply their definitions. Never replay stale schemas or the old "Loaded"
-// summary as ordinary text when the last match disappears.
+// The catalog size belongs to the original search. Only refresh the tools
+// that matched so unrelated catalog changes leave the measured input intact.
 func (result *HistoryToolResult) resolveToolSearch(specs []ToolSpec) {
 	search, ok := result.toolSearchResult()
 	if !ok {
@@ -225,12 +224,6 @@ func (result *HistoryToolResult) resolveToolSearch(specs []ToolSpec) {
 		result.Blocks = []ContentBlock{{Type: BlockText, Text: "No previous matches are available through tool search."}}
 	}
 	search.Tools = loaded
-	search.TotalDeferredTools = 0
-	for i := range specs {
-		if specs[i].Deferred {
-			search.TotalDeferredTools++
-		}
-	}
 	search.ToolNames = make([]string, len(loaded))
 	for i, tool := range loaded {
 		search.ToolNames[i] = tool.Name

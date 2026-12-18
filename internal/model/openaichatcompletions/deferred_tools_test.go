@@ -115,7 +115,7 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 	require.Equal(t, "call_search", payload.Messages[2].ToolCallID)
 	require.JSONEq(
 		t,
-		`{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":1,`+
+		`{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":99,`+
 			`"tools":[{"name":"get_weather","description":"Get the weather.","input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]}`,
 		payload.Messages[2].Content,
 	)

@@ -115,6 +115,8 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 		return ""
 	}
 	digest := sha256.New()
+	// Earlier fingerprints omitted identity even when the request included it.
+	digest.Write([]byte("model-input-v2\x00"))
 	digest.Write([]byte(endpoint))
 	digest.Write([]byte{0, '{'})
 	first := true

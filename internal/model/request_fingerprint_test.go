@@ -13,7 +13,7 @@ func TestRequestInputFingerprintUsesOnlyStableInput(t *testing.T) {
 	const endpoint = "https://example.org/v1/responses"
 	const normalized = `{"input":[{"metadata":"a","user":"\u003chello\u003e"}],` +
 		`"n":9007199254740993,"tool":{"max_tokens":2}}`
-	hash := sha256.Sum256([]byte(endpoint + "\x00" + normalized))
+	hash := sha256.Sum256([]byte("model-input-v2\x00" + endpoint + "\x00" + normalized))
 	want := hex.EncodeToString(hash[:])
 	for _, body := range []string{normalized,
 		`{"input":[{"user":"<hello>","metadata":"a"}],"max_output_tokens":1024,"n":9007199254740993,"tool":{"max_tokens":2}}`,
@@ -35,4 +35,15 @@ func TestRequestInputFingerprintUsesOnlyStableInput(t *testing.T) {
 	for _, body := range []string{"", "null", "[]", "{}{}", `{"x":1,"x":2}`} {
 		require.Empty(t, RequestInputFingerprint(json.RawMessage(body), endpoint))
 	}
+}
+
+func TestRequestInputFingerprintRejectsLegacyMeasurementWithoutIdentity(t *testing.T) {
+	const endpoint = "https://example.org/v1/responses"
+	// The old format dropped safety_identifier, so an identified request
+	// produced the same digest as this anonymous one.
+	const anonymous = `{"input":"hello"}`
+	legacy := sha256.Sum256([]byte(endpoint + "\x00" + anonymous))
+	current := RequestInputFingerprint(json.RawMessage(anonymous), endpoint)
+	require.NotEmpty(t, current)
+	require.NotEqual(t, hex.EncodeToString(legacy[:]), current)
 }
