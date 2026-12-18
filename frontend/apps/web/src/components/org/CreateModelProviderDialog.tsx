@@ -23,8 +23,7 @@ import { idle, statusError, submitError } from '@/lib/submit-status'
 
 import { AddConfiguredModelsView } from './AddConfiguredModelsView'
 import {
-  bedrockAPIOption,
-  bedrockBaseUrl,
+  bedrockTarget,
   createModelProviderFormDefaults,
   createModelProviderFormValid,
   type CreateModelProviderFormValues,
@@ -33,7 +32,7 @@ import {
   providerSecretName,
 } from './CreateModelProviderDialogState'
 import { FallbackKeysEditor } from './FallbackKeysEditor'
-import { BedrockRegionField, ModelProviderEndpointSettings } from './ModelProviderEndpoint'
+import { ModelProviderEndpointSettings } from './ModelProviderEndpoint'
 import { ModelProviderTypeSelect } from './ModelProviderTypeSelect'
 
 type ProviderStep =
@@ -78,19 +77,19 @@ function modelProviderRequest(
     return request
   }
 
-  const api = bedrockAPIOption(values.bedrockAPI)
-  const region = values.region.trim()
+  const target = bedrockTarget(values)
+  if (!target) throw new Error('Choose an API format and enter an AWS region.')
   const request: CreateModelProviderConfigRequest = {
     ...common,
-    api_format: api.apiFormat,
+    api_format: target.apiFormat,
     api_variant: 'bedrock',
-    base_url: bedrockBaseUrl(values.bedrockAPI, region),
+    base_url: target.baseUrl,
   }
   if (values.bedrockAuth !== 'sigv4') return request
   return {
     ...request,
     auth_kind: 'sigv4',
-    auth_options: { service: 'bedrock-mantle', region },
+    auth_options: { service: target.service, region: target.region },
   }
 }
 
@@ -189,14 +188,16 @@ export function ModelProviderWizard({
     }
   }
 
-  // Deletes the provider whose catalog failed so its settings, kept in the form, can be fixed.
-  async function backToProviderSettings(providerId: string) {
-    await deleteModelProvider.mutateAsync(providerId)
-    setPhase({ step: 'provider' })
-  }
-
   const provider = modelProviderOption(values.provider)
   const credential = credentialFieldCopy(values, provider)
+  const endpointSettings = (
+    <ModelProviderEndpointSettings
+      values={values}
+      onChange={(patch) => {
+        setValues((prev) => ({ ...prev, ...patch }))
+      }}
+    />
+  )
 
   if (phase.step === 'models') {
     return (
@@ -208,7 +209,17 @@ export function ModelProviderWizard({
         dismissLabel={inline ? 'Back' : 'Skip for now'}
         inline={inline}
         onDone={onDone}
-        onEditProvider={() => backToProviderSettings(phase.provider.id)}
+        discardProvider={{
+          pending: deleteModelProvider.isPending,
+          error: deleteModelProvider.error,
+          onClick: () => {
+            deleteModelProvider.mutate(phase.provider.id, {
+              onSuccess: () => {
+                setPhase({ step: 'provider' })
+              },
+            })
+          },
+        }}
       />
     )
   }
@@ -244,6 +255,7 @@ export function ModelProviderWizard({
               if (nextProvider === 'custom') setAdvancedOpen(true)
             }}
           />
+          {values.provider === 'bedrock' && endpointSettings}
           <div
             className={
               inline
@@ -279,23 +291,10 @@ export function ModelProviderWizard({
               secretValuePlaceholder={provider.keyPlaceholder}
               kind={credential.kind}
             />
-            {values.provider === 'bedrock' && (
-              <BedrockRegionField
-                values={values}
-                onChange={(patch) => {
-                  setValues((prev) => ({ ...prev, ...patch }))
-                }}
-              />
-            )}
           </div>
           <OverridesCollapsible title="Advanced" open={advancedOpen} onOpenChange={setAdvancedOpen}>
             <FieldGroup>
-              <ModelProviderEndpointSettings
-                values={values}
-                onChange={(patch) => {
-                  setValues((prev) => ({ ...prev, ...patch }))
-                }}
-              />
+              {values.provider !== 'bedrock' && endpointSettings}
               <FallbackKeysEditor
                 orgId={orgId}
                 enabled

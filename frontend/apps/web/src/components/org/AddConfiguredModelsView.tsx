@@ -1,9 +1,11 @@
-import type { DiscoveredProviderModel, ModelProviderConfig } from '@omnara/sdk'
+import type { DiscoveredProviderModel, ModelCatalog, ModelProviderConfig } from '@omnara/sdk'
 import { useState } from 'react'
 
 import {
   ConfiguredModelPickerFooter,
   ConfiguredModelPickerHeader,
+  type DiscardProviderAction,
+  DiscardProviderButton,
 } from './ConfiguredModelPickerChrome'
 import { ConfiguredModelPickerList } from './ConfiguredModelPickerList'
 import {
@@ -11,6 +13,7 @@ import {
   configuredModelDraft,
   configuredModelDraftError,
 } from './CreateConfiguredModelDialogState'
+import { bedrockModelError, parseBedrockEndpoint } from './CreateModelProviderDialogState'
 import { useConfiguredModelSubmission } from './useConfiguredModelSubmission'
 import { useModelPickerKeyboard } from './useModelPickerKeyboard'
 import { useModelPickerOptions } from './useModelPickerOptions'
@@ -36,7 +39,7 @@ export function AddConfiguredModelsView({
   defaultProjectIds,
   dismissLabel,
   onDone,
-  onEditProvider,
+  discardProvider,
   inline,
 }: {
   orgId: string
@@ -47,8 +50,7 @@ export function AddConfiguredModelsView({
   /** Shows a secondary button that closes without adding models. */
   dismissLabel?: string
   onDone: () => void
-  /** Discards the provider and returns to its settings, offered while its catalog fails. */
-  onEditProvider?: () => Promise<void>
+  discardProvider?: DiscardProviderAction
   inline?: boolean
 }) {
   const submission = useConfiguredModelSubmission(orgId, onDone, defaultProjectIds)
@@ -68,6 +70,7 @@ export function AddConfiguredModelsView({
     availableModels,
     addedModels,
     existingNames,
+    providerNeedsCorrection,
     loading,
     empty,
   } = useModelPickerOptions({
@@ -77,7 +80,9 @@ export function AddConfiguredModelsView({
     search,
   })
   const { retrying, submitting } = submission
-  const locked = submitting || retrying
+  const busy = submitting || !!discardProvider?.pending
+  const locked = busy || retrying
+  const bedrockHint = bedrockModelHint(provider, catalog)
 
   /** Names a draft must not reuse: the provider's models and the other drafts. */
   function takenNames(exceptId?: string) {
@@ -87,7 +92,10 @@ export function AddConfiguredModelsView({
   }
 
   function draftError(draft: ConfiguredModelDraft) {
-    return configuredModelDraftError(draft, takenNames(draft.id))
+    return (
+      bedrockModelError(provider, draft.slug) ||
+      configuredModelDraftError(draft, takenNames(draft.id))
+    )
   }
 
   function newDraft(model: DiscoveredProviderModel) {
@@ -95,6 +103,13 @@ export function AddConfiguredModelsView({
   }
 
   const ready = drafts.length > 0 && drafts.every((draft) => !draftError(draft))
+
+  const canSubmit = !busy && (retrying || ready)
+
+  function submit() {
+    if (!canSubmit) return
+    void (retrying ? submission.retrySharing(drafts.length) : addModels())
+  }
 
   function switchProvider(nextProviderId: string) {
     const next = providers.find((candidate) => candidate.id === nextProviderId)
@@ -132,10 +147,7 @@ export function AddConfiguredModelsView({
         addCustom()
       }
     },
-    onSubmitShortcut: () => {
-      if (retrying) void retrySharing()
-      else if (ready && !submitting) void addModels()
-    },
+    onSubmitShortcut: submit,
   })
 
   function select(draft: ConfiguredModelDraft) {
@@ -160,10 +172,6 @@ export function AddConfiguredModelsView({
     setExpandedId(null)
   }
 
-  function retrySharing() {
-    return submission.retrySharing(drafts.length)
-  }
-
   return (
     // display: contents keeps the dialog's layout while catching ⌘/Ctrl+Enter anywhere in the view.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- a keyboard shortcut scope; every control inside stays individually focusable
@@ -179,13 +187,14 @@ export function AddConfiguredModelsView({
         disabled={locked}
         inline={inline}
       />
+      {bedrockHint}
       <ConfiguredModelPickerList
         listRef={listRef}
         providerName={provider?.name ?? 'the provider'}
         catalog={catalog}
         catalogError={catalogError}
         loading={loading}
-        empty={empty}
+        empty={empty && !bedrockHint}
         search={search}
         drafts={drafts}
         draftError={draftError}
@@ -214,9 +223,14 @@ export function AddConfiguredModelsView({
         }}
         onAddCustom={addCustom}
         onRowKeyDown={onRowKeyDown}
-        // Once models are added the provider is in use, so it's no longer discarded.
-        onEditProvider={submission.addedCount === 0 ? onEditProvider : undefined}
       />
+      {discardProvider && submission.addedCount === 0 && providerNeedsCorrection && (
+        <DiscardProviderButton
+          action={discardProvider}
+          disabled={locked || loading}
+          hasDrafts={drafts.length > 0}
+        />
+      )}
       {submission.error && (
         <p role="alert" className="text-destructive text-sm">
           {submission.error}
@@ -227,16 +241,65 @@ export function AddConfiguredModelsView({
         projectIds={submission.projectIds}
         onProjectIdsChange={submission.setProjectIds}
         failedProjectIds={submission.failedProjectIds}
+        busy={busy}
         submitting={submitting}
         dismissLabel={dismissButtonLabel(dismissLabel, retrying, submission.addedCount)}
         onDismiss={onDone}
         primaryLabel={retrying ? 'Retry sharing' : addModelsLabel(drafts.length)}
-        primaryDisabled={submitting || (!retrying && !ready)}
-        onPrimary={() => {
-          void (retrying ? retrySharing() : addModels())
-        }}
+        primaryDisabled={!canSubmit}
+        onPrimary={submit}
         inline={inline}
       />
+    </div>
+  )
+}
+
+function bedrockModelHint(provider: ModelProviderConfig | undefined, catalog?: ModelCatalog) {
+  if (!provider) return null
+  const endpoint = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
+  if (
+    endpoint &&
+    (provider.api_variant === 'default' || endpoint.gateway) &&
+    catalog?.models?.length
+  ) {
+    return (
+      <p role="status" className="text-muted-foreground text-sm">
+        Some listed models may require a different Bedrock API or URL path.
+      </p>
+    )
+  }
+  if (provider.api_variant !== 'bedrock' && (endpoint?.service !== 'bedrock' || endpoint.gateway)) {
+    return null
+  }
+  if (endpoint?.gateway && provider.auth_kind !== 'sigv4') return null
+  const untested = 'Credentials and model access haven’t been tested.'
+  if (endpoint?.gateway) {
+    return (
+      <p role="status" className="text-muted-foreground text-sm">
+        Enter a model alias or inference profile allowed by your gateway. {untested}
+      </p>
+    )
+  }
+  return (
+    <div role="status" className="text-muted-foreground text-sm">
+      Enter a model ID above. Check the API and context window
+      {endpoint && ' for ' + endpoint.region} on the{' '}
+      <a
+        className="underline"
+        href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html"
+        target="_blank"
+        rel="noreferrer"
+      >
+        AWS model card
+      </a>
+      .
+      {endpoint?.service === 'bedrock' &&
+        ' If in-region inference is unavailable, use a supported geographic or global profile ID.'}
+      {endpoint?.service === 'bedrock-mantle' &&
+        ' Mantle availability varies by region. Use Runtime for cross-region profiles.'}{' '}
+      {endpoint?.service === 'bedrock' || provider.auth_kind === 'sigv4'
+        ? untested
+        : 'Listing models does not verify inference access.'}
     </div>
   )
 }

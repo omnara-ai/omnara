@@ -1,10 +1,12 @@
 import type {
   AgentConfigModel,
+  ConfiguredModel,
   CurrentUser,
   CurrentUserOrg,
   Integration,
   IntegrationDefinition,
   MachinePool,
+  ModelProviderConfig,
   OrgInvitation,
   ProjectMachinePoolGrant,
   ProjectModelGrantListItem,
@@ -14,6 +16,56 @@ const timestamp = '2026-01-01T00:00:00Z'
 
 export function fakeId(prefix: string): string {
   return `${prefix}_${'a'.repeat(26)}`
+}
+
+export function modelProviderConfig(
+  overrides: Partial<ModelProviderConfig> = {},
+): ModelProviderConfig {
+  return {
+    id: fakeId('mpc'),
+    org_id: fakeId('org'),
+    management_kind: 'tenant',
+    name: 'Provider',
+    api_format: 'openai-responses',
+    api_variant: 'openai',
+    base_url: 'https://provider.example.com',
+    endpoint_path: '/responses',
+    request_timeout_ms: 120000,
+    idle_timeout_ms: 300000,
+    auth_kind: 'bearer_token',
+    auth_options: {},
+    credential_secret_id: fakeId('sec'),
+    fallback_credential_secret_ids: [],
+    headers: {},
+    secret_headers: {},
+    created_at: timestamp,
+    updated_at: timestamp,
+    ...overrides,
+  }
+}
+
+export function configuredModel() {
+  return {
+    id: fakeId('mdl'),
+    org_id: fakeId('org'),
+    model_provider_config_id: fakeId('mpc'),
+    management_kind: 'tenant',
+    name: 'model-one',
+    current_revision_id: fakeId('mrev'),
+    provider_model_slug: 'model-one',
+    context_window_tokens: 100000,
+    max_output_tokens: null,
+    supports_tools: true,
+    supports_reasoning: false,
+    default_reasoning_effort: '',
+    supported_reasoning_efforts: [],
+    input_modalities: [],
+    output_modalities: [],
+    api_variant_options: {},
+    created_at: timestamp,
+    updated_at: timestamp,
+    revision_created_at: timestamp,
+  } satisfies ConfiguredModel
 }
 
 export function machinePool(overrides: Partial<MachinePool> = {}): MachinePool {

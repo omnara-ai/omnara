@@ -1,4 +1,4 @@
-import { useUpdateModelProvider } from '@omnara/react'
+import { useConfiguredModels, useUpdateModelProvider } from '@omnara/react'
 import { type ModelProviderConfig } from '@omnara/sdk'
 import { type SyntheticEvent, useId, useState } from 'react'
 
@@ -21,8 +21,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  CheckboxField,
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { useCompleteInfiniteQueryItems } from '@/hooks/use-complete-infinite-query-items'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError } from '@/lib/submit-status'
 
@@ -31,6 +38,7 @@ import {
   type FallbackKeyRow,
   fallbackKeyRowsValid,
   newFallbackKeyRow,
+  parseBedrockEndpoint,
 } from './CreateModelProviderDialogState'
 import { FallbackKeysEditor } from './FallbackKeysEditor'
 
@@ -44,6 +52,70 @@ interface EditModelProviderState {
   headerRows: TextRow[]
   secretHeaderRows: SecretRow[]
   status: SubmitStatus
+}
+
+function endpointEdits(
+  provider: ModelProviderConfig,
+  state: EditModelProviderState,
+  repairService: boolean,
+) {
+  const baseUrl = state.baseUrl.trim()
+  const path = state.endpointPath.trim()
+  const region = state.region.trim()
+  const signed = provider.auth_kind === 'sigv4'
+  const original = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
+  if (
+    baseUrl === provider.base_url &&
+    path === provider.endpoint_path &&
+    (!signed || region === provider.auth_options.region)
+  ) {
+    const suggestedService =
+      signed && original?.service !== provider.auth_options.service ? original?.service : undefined
+    return {
+      suggestedService,
+      changes:
+        suggestedService && repairService
+          ? { auth_options: { service: suggestedService, region } }
+          : {},
+    }
+  }
+  const next = parseBedrockEndpoint(baseUrl, path)
+  return {
+    switchedTo:
+      original && next && !original.gateway && !next.gateway && original.service !== next.service
+        ? next.service
+        : undefined,
+    changes: {
+      base_url: baseUrl,
+      endpoint_path: path,
+      auth_options: signed
+        ? { service: next?.service ?? provider.auth_options.service, region }
+        : undefined,
+    },
+  }
+}
+
+function BedrockModelIdHints({
+  provider,
+  toRuntime,
+}: {
+  provider: ModelProviderConfig
+  toRuntime: boolean
+}) {
+  const query = useConfiguredModels(provider.org_id, provider.id)
+  const { items } = useCompleteInfiniteQueryItems(query, true)
+  return items.map((model) => {
+    const slug = model.provider_model_slug
+    const base = slug.replace(/-1:0$/, '')
+    if (base !== 'openai.gpt-oss-20b' && base !== 'openai.gpt-oss-120b') return null
+    const target = toRuntime ? `${base}-1:0` : base
+    if (target === slug) return null
+    return (
+      <span key={model.id} className="block break-words">
+        Edit {model.name} separately to change <code>{slug}</code> to <code>{target}</code>.
+      </span>
+    )
+  })
 }
 
 function changedFallbackKeys(rows: FallbackKeyRow[], saved: string[]) {
@@ -79,6 +151,8 @@ export function EditModelProviderDialog({
     status: idle,
   })
   const errorMessage = statusError(state.status)
+  const [repairService, setRepairService] = useState(false)
+  const { changes, switchedTo, suggestedService } = endpointEdits(provider, state, repairService)
 
   async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -86,17 +160,9 @@ export function EditModelProviderDialog({
     try {
       await mutation.mutateAsync({
         modelProviderConfigID: provider.id,
-        base_url: state.baseUrl.trim(),
-        endpoint_path: state.endpointPath.trim(),
+        ...changes,
         request_timeout_ms: Number(state.timeout),
         idle_timeout_ms: Number(state.idleTimeout),
-        auth_options:
-          provider.auth_kind === 'sigv4'
-            ? {
-                service: provider.auth_options.service,
-                region: state.region.trim(),
-              }
-            : undefined,
         fallback_credential_secret_ids: changedFallbackKeys(
           state.fallbackKeyRows,
           provider.fallback_credential_secret_ids,
@@ -131,6 +197,14 @@ export function EditModelProviderDialog({
                   setState((prev) => ({ ...prev, baseUrl: event.target.value }))
                 }}
               />
+              {switchedTo && (
+                <FieldDescription>
+                  Model IDs can differ between Runtime and Mantle. Check existing IDs before saving.
+                  {provider.api_format === 'openai-chat-completions' && (
+                    <BedrockModelIdHints provider={provider} toRuntime={switchedTo === 'bedrock'} />
+                  )}
+                </FieldDescription>
+              )}
             </Field>
             <Field>
               <FieldLabel htmlFor={`${idPrefix}-endpoint-path`}>Endpoint path</FieldLabel>
@@ -194,6 +268,16 @@ export function EditModelProviderDialog({
                   }}
                 />
               </Field>
+            )}
+            {suggestedService && (
+              <CheckboxField
+                name="repairService"
+                label={`Fix signing service on save (${provider.auth_options.service} → ${suggestedService})`}
+                checked={repairService}
+                onChange={(event) => {
+                  setRepairService(event.target.checked)
+                }}
+              />
             )}
             <FallbackKeysEditor
               orgId={orgId}
