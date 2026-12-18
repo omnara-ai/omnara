@@ -22,9 +22,15 @@ const (
 	historyRetryHint    = ", retry after " + historyRetrySeconds + "s"
 )
 
+type historyBudget struct {
+	name       string
+	bytes      *semaphore.Weighted
+	included   int64
+	rejections *metrics.HistoryRejections
+}
+
 type historyQueue struct {
-	overflow      *semaphore.Weighted
-	name          string
+	historyBudget
 	perOrg, total int
 	wait          time.Duration
 	encoder       chan struct{}
@@ -44,11 +50,9 @@ type historyOrg struct {
 }
 
 type historyMemory struct {
-	queue    *historyQueue
-	stats    *historyStats
-	budget   *semaphore.Weighted
-	included int64
-	extra    int64
+	*historyBudget
+	stats *historyStats
+	extra int64
 }
 
 func (m *historyMemory) page(limit int32) executionstore.HistoryPageRequest {
@@ -60,8 +64,8 @@ func (m *historyMemory) reserveBytes(size int64) error {
 	if extra <= m.extra {
 		return nil
 	}
-	if !m.budget.TryAcquire(extra - m.extra) {
-		m.queue.reject(m.stats, metrics.HistoryMemoryLimit)
+	if !m.bytes.TryAcquire(extra - m.extra) {
+		m.reject(m.stats, metrics.HistoryMemoryLimit)
 		return historyBusy()
 	}
 	m.extra = extra
@@ -70,13 +74,14 @@ func (m *historyMemory) reserveBytes(size int64) error {
 
 func (m *historyMemory) releaseBytes() {
 	if m.extra > 0 {
-		m.budget.Release(m.extra)
+		m.bytes.Release(m.extra)
 		m.extra = 0
 	}
 }
 
 type historyRead struct {
 	historyMemory
+	queue *historyQueue
 	org   *historyOrg
 	orgID uuid.UUID
 	ready chan struct{}
@@ -116,7 +121,11 @@ func (s *historyStats) log(ctx context.Context) {
 
 func WithHistoryMetrics(set *metrics.Set) Option {
 	return func(s *Server) {
+		s.liveEvents.rejections = metrics.NewHistoryRejections(set, s.liveEvents.name, metrics.HistoryMemoryLimit)
 		for _, q := range []*historyQueue{s.smallHistory, s.bulkHistory} {
+			q.rejections = metrics.NewHistoryRejections(set, q.name,
+				metrics.HistoryOrganizationLimit, metrics.HistoryCapacityLimit, metrics.HistoryMemoryLimit,
+				metrics.HistoryQueueTimeout, metrics.HistoryBuildTimeout)
 			q.recorder = metrics.NewHistoryRecorder(set, q.name, func() (int, int) {
 				q.mu.Lock()
 				defer q.mu.Unlock()
@@ -126,9 +135,12 @@ func WithHistoryMetrics(set *metrics.Set) Option {
 	}
 }
 
-func (q *historyQueue) reject(stats *historyStats, reason metrics.HistoryRejection) {
+func (b *historyBudget) reject(stats *historyStats, reason metrics.HistoryRejection) {
+	if stats.last.class != b.name {
+		stats.last = historyAdmission{class: b.name}
+	}
 	stats.last.rejected = reason
-	q.recorder.Reject(reason)
+	b.rejections.Reject(reason)
 }
 
 func newHistoryQueues() (*historyQueue, *historyQueue) {
@@ -139,7 +151,8 @@ func newHistoryQueues() (*historyQueue, *historyQueue) {
 
 func newHistoryQueue(name string, perOrg, total int, wait time.Duration, overflow *semaphore.Weighted) *historyQueue {
 	return &historyQueue{
-		name: name, perOrg: perOrg, total: total, wait: wait, overflow: overflow,
+		historyBudget: historyBudget{name: name, bytes: overflow, included: executionstore.HistoryPagePayloadBytes},
+		perOrg:        perOrg, total: total, wait: wait,
 		orgs: make(map[uuid.UUID]*historyOrg), encoder: make(chan struct{}, 1),
 	}
 }
@@ -167,10 +180,9 @@ func (q *historyQueue) reserve(stats *historyStats, id uuid.UUID) (*historyRead,
 	org.outstanding++
 	q.outstanding++
 	return &historyRead{
-		historyMemory: historyMemory{
-			queue: q, stats: stats, budget: q.overflow, included: executionstore.HistoryPagePayloadBytes,
-		},
-		org: org, orgID: id,
+		historyMemory: historyMemory{historyBudget: &q.historyBudget, stats: stats},
+		queue:         q,
+		org:           org, orgID: id,
 	}, nil
 }
 

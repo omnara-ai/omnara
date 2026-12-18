@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
@@ -207,7 +208,13 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_delivery_bytes{class="small"} 0`)
 	require.True(t, page.deadline.IsZero())
 	require.Equal(t, strconv.Itoa(page.Body.Len()), page.Result().Header.Get("Content-Length"))
+	server.smallHistory.included = int64(page.Body.Len() * 3 / 2)
+	require.True(t, server.smallHistory.bytes.TryAcquire(historyExtraBytes))
 	require.Equal(t, http.StatusOK, get("/events").Code)
+	rejected := performRequest(api, mcpRequest(historyCall(5)))
+	require.Contains(t, rejected.Body.String(), "history capacity exhausted")
+	server.smallHistory.bytes.Release(historyExtraBytes)
+	require.Contains(t, performRequest(api, mcpRequest(historyCall(6))).Body.String(), "next_after_sequence")
 }
 
 func TestBulkHistoryLeavesRoomForAnotherOrganizationDuringSlowDownloads(t *testing.T) {
@@ -272,19 +279,28 @@ func TestHistoryBytePaginationPreservesLargeEvents(t *testing.T) {
 	runtime, call := claimHTTPModelCallForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 		executionstore.AgentRecord{ID: agentID})
 	identity := loadModelCallProviderIdentityForHTTPTest(t, ctx, store, project.ProjectUUID, call.Context)
-	text := strings.Repeat("<&", executionstore.HistoryPagePayloadBytes/2+1)
+	const mib = 1024 * 1024
+	text := strings.Repeat("<&", 3*mib/2)
+	tool := model.ResponsePart{
+		Type: model.ResponsePartTypeToolCall, ProviderCallID: "call_write", ToolName: "write",
+		ToolInput: json.RawMessage(`{"content":"` + strings.Repeat("x", 3*mib/2) + `"}`),
+	}
 	response, err := model.NewResponseEnvelopeForStorage(identity.Slug, identity.APIFormat, identity.APIVariant,
 		model.Response{
-			ID: "oversized", StopReason: model.StopReasonEndTurn,
-			Content: []model.ResponsePart{{Type: "text", Text: text}},
+			ID: "oversized", StopReason: model.StopReasonToolUse,
+			Content: []model.ResponsePart{{Type: "text", Text: text}, tool},
 		})
 	require.NoError(t, err)
-	_, err = store.Execution().RecordModelOutputAndCompleteContext(ctx,
-		executionstore.RecordModelOutputAndCompleteContextInput{
+	_, calls, err := store.Execution().RecordToolCallSourceAndCompleteContext(ctx,
+		executionstore.RecordToolCallSourceAndCompleteContextInput{
 			ProjectID: project.ProjectUUID, AgentID: agentID, RuntimeLockID: runtime.ID,
 			ModelCallContextID: call.Context.ID, ProviderResponse: response,
+			ToolCallBindings: []executionstore.ToolCallBindingInput{{
+				ProviderCallID: tool.ProviderCallID, Type: toolcatalog.ToolTypeCustom,
+			}},
 		})
 	require.NoError(t, err)
+	require.Len(t, calls, 1)
 
 	get := func(suffix string) map[string]any {
 		return requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusOK,
@@ -300,11 +316,14 @@ func TestHistoryBytePaginationPreservesLargeEvents(t *testing.T) {
 	require.Len(t, data, 1)
 	output := testutil.RequireType[map[string]any](t, data[0])
 	require.True(t, publicEventContainsText(output, text))
+	callID, err := publicid.Encode(publicid.KindToolCall, calls[0].ID)
+	require.NoError(t, err)
+	require.True(t, publicEventContainsToolCall(output, callID))
 	latest := get("/events?before_sequence=0")
 	require.EqualValues(t, 3, latest["next_before_sequence"])
 	require.Nil(t, get("/events?before_sequence=3")["next_before_sequence"])
-	overflow := server.smallHistory.overflow
-	held := int64(historyExtraBytes - 6*1024*1024)
+	overflow := server.smallHistory.bytes
+	held := int64(historyExtraBytes - mib)
 	require.True(t, overflow.TryAcquire(held))
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"/turns?limit=1", nil)
 	req.Header.Set("Authorization", "Bearer "+project.AdminToken)
@@ -388,6 +407,7 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	held, err := server.bulkHistory.reserve(&historyStats{}, project.OrgUUID)
 	require.NoError(t, err)
 	checkGrowingHistory(t, server, project, agentID)
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_rejections_total{class="live",reason="memory"} 1`)
 	turns := requestJSONWithHeaders(t, handler, http.MethodGet, path+"/turns?limit=1", "", "", http.StatusOK, headers)
 	turnData := testutil.RequireType[[]any](t, turns["data"])
 	require.Len(t, turnData, 1)
@@ -416,12 +436,22 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 		requestJSONWithHeaders(t, handler, http.MethodGet, path+suffix, "", "", http.StatusOK, headers)
 	}
 	held.release()
+	server.bulkHistory.included = 0
+	oversized, err := server.smallHistory.reserve(&historyStats{}, uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, oversized.reserveBytes(2*historyExtraBytes))
+	require.Equal(t, http.StatusServiceUnavailable, performRequest(handler, get(tracePath)).Code)
+	oversized.release()
+	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_rejections_total{class="bulk",reason="memory"} 1`)
 	trace, finishTrace := blockHistoryFlush(t, server.Handler(), get(tracePath))
 	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/events?limit=500", "", "",
 		http.StatusTooManyRequests, headers)
 	finishTrace()
 	require.Equal(t, http.StatusOK, trace.Code)
 	require.Contains(t, trace.Body.String(), "resourceSpans")
+	require.True(t, server.bulkHistory.bytes.TryAcquire(historyExtraBytes))
+	server.bulkHistory.bytes.Release(historyExtraBytes)
+	server.bulkHistory.included = executionstore.HistoryPagePayloadBytes
 
 	holdBoth := func() func() {
 		first := holdHistoryRead(t, server.bulkHistory, uuid.New())
@@ -453,6 +483,16 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 		return server.bulkHistory.outstanding == 0
 	}, time.Second, time.Millisecond)
 	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/events?limit=500", "", "", http.StatusOK, headers)
+}
+
+type streamFlushRecorder struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
+
+func (w streamFlushRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	w.onFlush()
 }
 
 func checkGrowingHistory(t *testing.T, server *Server, project publicHTTPProject, id string) {
@@ -498,10 +538,35 @@ func checkGrowingHistory(t *testing.T, server *Server, project publicHTTPProject
 
 	agent.NextEventSequence = 1
 	stream = httptest.NewRecorder()
-	require.True(t, server.liveEventBytes.TryAcquire(historyExtraBytes))
-	server.streamAgentEvents(stream, httptest.NewRequestWithContext(parent, http.MethodGet, "/events/stream", nil),
+	buf, logger = newRequestEventCapture()
+	ctx, event = logpkg.Start(logpkg.WithLogger(parent, logger), "http.request")
+	var estimate int64
+	page := executionstore.HistoryPageRequest{
+		Limit: defaultEventPageLimit,
+		ReserveBytes: func(size int64) error {
+			estimate = size
+			return nil
+		},
+	}
+	_, err = server.store.Execution().ListAgentEventsForRead(parent, owner.ID, agent.ID, 0, page)
+	require.NoError(t, err)
+	require.Positive(t, estimate)
+	budget := server.liveEvents.bytes
+	require.True(t, budget.TryAcquire(historyExtraBytes-estimate))
+	var released bool
+	writer := streamFlushRecorder{stream, func() {
+		if strings.Contains(stream.Body.String(), "event: error") {
+			released = budget.TryAcquire(estimate)
+		}
+	}}
+	server.streamAgentEvents(writer, httptest.NewRequestWithContext(ctx, http.MethodGet, "/events/stream", nil),
 		owner, agent, 0, false)
-	server.liveEventBytes.Release(historyExtraBytes)
+	require.True(t, released, "release the estimate before flushing the error frame")
+	budget.Release(historyExtraBytes)
+	event.Done(ctx)
+	record = decodeRequestEvent(t, buf)
+	require.Equal(t, "live", record["history.class"])
+	require.Equal(t, "memory", record["history.rejected"])
 	require.Contains(t, stream.Body.String(), "service_unavailable")
 	require.NotContains(t, stream.Body.String(), "id: 1\n", "the first live batch must reserve space before delivery")
 }

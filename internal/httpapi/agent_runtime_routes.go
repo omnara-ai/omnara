@@ -659,11 +659,16 @@ func (s *Server) streamAgentEvents(
 			return
 		}
 	}
-	defer func() {
+	live := historyMemory{historyBudget: &s.liveEvents, stats: &stats}
+	release := func() {
 		if replay != nil {
 			replay.release()
+			replay = nil
+		} else {
+			live.releaseBytes()
 		}
-	}()
+	}
+	defer release()
 	notify := make(chan struct{}, 1)
 	toolCallUpdates := make(chan toolCallStreamUpdate, streamFrameChannelSize)
 	var streamDeltas chan json.RawMessage
@@ -758,28 +763,26 @@ func (s *Server) streamAgentEvents(
 		return
 	}
 	completedModelCallContexts := map[string]struct{}{}
-	live := historyMemory{queue: s.smallHistory, stats: &stats, budget: s.liveEventBytes}
-	defer live.releaseBytes()
-	var memory *historyMemory
 	nextBatch := func() (*streamBatch, error) {
-		memory = &live
+		memory := &live
 		if replay != nil {
 			memory = &replay.historyMemory
 		}
-		return buildHistory(streamCtx, replay, func(ctx context.Context) (executionstore.AgentEventPage, error) {
+		batch, err := buildHistory(streamCtx, replay, func(ctx context.Context) (executionstore.AgentEventPage, error) {
 			return s.store.Execution().ListAgentEventsForRead(
 				ctx, project.ID, agent.ID, after, memory.page(defaultEventPageLimit),
 			)
 		}, func(ctx context.Context, page executionstore.AgentEventPage) (*streamBatch, error) {
-			batch, err := encodeStreamBatch(ctx, page, completedModelCallContexts)
-			if err != nil {
-				return nil, err
-			}
-			if err := memory.reserveBytes(int64(batch.frames.Cap())); err != nil {
-				return nil, err
-			}
-			return batch, nil
+			return encodeStreamBatch(ctx, page, completedModelCallContexts)
 		})
+		if err == nil {
+			err = memory.reserveBytes(int64(cap(batch.frames)))
+		}
+		if err != nil {
+			release()
+			return nil, err
+		}
+		return batch, nil
 	}
 	var batch *streamBatch
 	var err error
@@ -814,29 +817,24 @@ func (s *Server) streamAgentEvents(
 			}
 		}
 		if batch.last > 0 {
-			if err := replay.write(w, batch.frames.Bytes()); err != nil {
+			if err := replay.write(w, batch.frames); err != nil {
 				return
 			}
 			after = batch.last
 			reconciliation.advance(after)
 		}
-		memory.releaseBytes()
-		if batch.hasMore {
-			if replay == nil || replay.queue != s.bulkHistory {
-				if replay != nil {
-					replay.release()
-				}
-				replay, err = s.bulkHistory.reserve(&stats, agent.OrgID)
-				if err != nil {
-					writeStreamError(streamCtx, w, err, true)
-					return
-				}
-			}
+		if batch.hasMore && replay != nil && replay.queue == s.bulkHistory {
+			replay.releaseBytes()
 			continue
 		}
-		if replay != nil {
-			replay.release()
-			replay = nil
+		release()
+		if batch.hasMore {
+			replay, err = s.bulkHistory.reserve(&stats, agent.OrgID)
+			if err != nil {
+				writeStreamError(streamCtx, w, err, true)
+				return
+			}
+			continue
 		}
 		if batch.last > 0 {
 			if err := subagents.refresh(streamCtx); err != nil {
@@ -894,7 +892,7 @@ func (s *Server) streamAgentEvents(
 var errInvalidStreamEvent = errors.New("cannot encode agent event for streaming")
 
 type streamBatch struct {
-	frames  bytes.Buffer
+	frames  []byte
 	hasMore bool
 	last    int64
 }
@@ -903,18 +901,23 @@ func encodeStreamBatch(
 	ctx context.Context, page executionstore.AgentEventPage, completed map[string]struct{},
 ) (*streamBatch, error) {
 	batch := &streamBatch{hasMore: page.HasMore}
+	frames := make(sseFrames, 0, 3*len(page.Events))
 	for _, record := range page.Events {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := batch.append(record, completed); err != nil {
+		if err := frames.appendEvent(record, completed); err != nil {
 			return nil, fmt.Errorf("%w at sequence %d: %w", errInvalidStreamEvent, record.Sequence, err)
 		}
+		batch.last = record.Sequence
 	}
+	batch.frames = bytes.Join(frames, nil)
 	return batch, nil
 }
 
-func (b *streamBatch) append(record executionstore.AgentEventReadRecord, completed map[string]struct{}) error {
+type sseFrames [][]byte
+
+func (f *sseFrames) appendEvent(record executionstore.AgentEventReadRecord, completed map[string]struct{}) error {
 	event, err := publicevents.EventFromReadRecord(record)
 	if err != nil {
 		return err
@@ -924,7 +927,7 @@ func (b *streamBatch) append(record executionstore.AgentEventReadRecord, complet
 	if err != nil {
 		return err
 	}
-	if err := writeSSEFrame(&b.frames, record.EventKind, id, string(body)); err != nil {
+	if err := f.appendFrame(record.EventKind, id, body); err != nil {
 		return err
 	}
 	if record.EventKind == "model_output" && record.ModelCallContextID != uuid.Nil {
@@ -934,7 +937,6 @@ func (b *streamBatch) append(record executionstore.AgentEventReadRecord, complet
 		}
 		completed[contextID] = struct{}{}
 	}
-	b.last = record.Sequence
 	return nil
 }
 
@@ -992,7 +994,7 @@ func writeModelOutputDeltaFrame(
 	if json.Unmarshal(payload, &envelope) == nil {
 		_, completed := completedModelCallContexts[envelope.ModelCallContextID]
 		if envelope.ModelCallContextID == "" || !completed {
-			return writeSSEFrame(w, "model_output_delta", "", string(payload))
+			return writeSSEFrame(w, "model_output_delta", "", payload)
 		}
 	}
 	return nil
@@ -1007,34 +1009,34 @@ func writeSSEJSONFrame(w io.Writer, eventName, id string, value any) error {
 	if err != nil {
 		return err
 	}
-	return writeSSEFrame(w, eventName, id, string(body))
+	return writeSSEFrame(w, eventName, id, body)
 }
 
-func writeSSEFrame(w io.Writer, eventName, id, data string) error {
+func writeSSEFrame(w io.Writer, eventName, id string, data []byte) error {
+	var frames sseFrames
+	if err := frames.appendFrame(eventName, id, data); err != nil {
+		return err
+	}
+	_, err := w.Write(bytes.Join(frames, nil))
+	return err
+}
+
+func (f *sseFrames) appendFrame(eventName, id string, data []byte) error {
 	if strings.ContainsAny(eventName, "\r\n") || strings.ContainsAny(id, "\x00\r\n") {
 		return errors.New("invalid SSE event name or ID")
 	}
+	var header string
 	if id != "" {
-		if _, err := fmt.Fprintf(w, "id: %s\n", id); err != nil {
-			return err
-		}
+		header = "id: " + id + "\n"
 	}
 	if eventName != "" {
-		if _, err := fmt.Fprintf(w, "event: %s\n", eventName); err != nil {
-			return err
-		}
+		header += "event: " + eventName + "\n"
 	}
-	if !strings.ContainsAny(data, "\r\n") {
-		_, err := fmt.Fprintf(w, "data: %s\n\n", data)
-		return err
+	if bytes.ContainsAny(data, "\r\n") {
+		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+		data = bytes.ReplaceAll(data, []byte("\n"), []byte("\ndata: "))
 	}
-	data = strings.ReplaceAll(data, "\r\n", "\n")
-	data = strings.ReplaceAll(data, "\r", "\n")
-	for _, line := range strings.Split(data, "\n") {
-		if _, err := fmt.Fprintf(w, "data: %s\n", line); err != nil {
-			return err
-		}
-	}
-	_, err := fmt.Fprint(w, "\n")
-	return err
+	*f = append(*f, []byte(header+"data: "), data, []byte("\n\n"))
+	return nil
 }

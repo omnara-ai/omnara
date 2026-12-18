@@ -17,11 +17,31 @@ const (
 )
 
 type HistoryRecorder struct {
-	rejections    *prometheus.CounterVec
 	queueWait     prometheus.Observer
 	encoderWait   prometheus.Observer
 	delivering    prometheus.Gauge
 	deliveryBytes prometheus.Gauge
+}
+
+type HistoryRejections struct{ counter *prometheus.CounterVec }
+
+func NewHistoryRejections(set *Set, class string, reasons ...HistoryRejection) *HistoryRejections {
+	counter := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: set.namespace, Subsystem: "api_history", Name: "rejections_total",
+		ConstLabels: prometheus.Labels{"class": class},
+		Help:        "History reads rejected during admission or preparation, including stream batches.",
+	}, []string{"reason"})
+	for _, reason := range reasons {
+		counter.WithLabelValues(string(reason))
+	}
+	set.MustRegister(counter)
+	return &HistoryRejections{counter: counter}
+}
+
+func (m *HistoryRejections) Reject(reason HistoryRejection) {
+	if m != nil {
+		m.counter.WithLabelValues(string(reason)).Inc()
+	}
 }
 
 func NewHistoryRecorder(set *Set, class string, counts func() (reserved, active int)) *HistoryRecorder {
@@ -35,10 +55,6 @@ func NewHistoryRecorder(set *Set, class string, counts func() (reserved, active 
 	m := &HistoryRecorder{
 		queueWait:   wait.WithLabelValues("queue"),
 		encoderWait: wait.WithLabelValues("encoder"),
-		rejections: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: set.namespace, Subsystem: subsystem, Name: "rejections_total", ConstLabels: labels,
-			Help: "History reads rejected during admission or preparation, including stream replay.",
-		}, []string{"reason"}),
 		deliveryBytes: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: set.namespace, Subsystem: subsystem, Name: "delivery_bytes", ConstLabels: labels,
 			Help: "Encoded history bytes in delivery, excluding transport and MCP framing.",
@@ -48,12 +64,7 @@ func NewHistoryRecorder(set *Set, class string, counts func() (reserved, active 
 			Help: "History reservations held for delivery, including results held by an MCP response.",
 		}),
 	}
-	for _, reason := range []HistoryRejection{
-		HistoryOrganizationLimit, HistoryCapacityLimit, HistoryMemoryLimit, HistoryQueueTimeout, HistoryBuildTimeout,
-	} {
-		m.rejections.WithLabelValues(string(reason))
-	}
-	set.MustRegister(m.rejections, wait, m.delivering, m.deliveryBytes,
+	set.MustRegister(wait, m.delivering, m.deliveryBytes,
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Namespace: set.namespace, Subsystem: subsystem, Name: "reservations", ConstLabels: labels,
 			Help: "History reads holding a reservation on this API replica, including waiting and delivery.",
@@ -70,12 +81,6 @@ func NewHistoryRecorder(set *Set, class string, counts func() (reserved, active 
 		}),
 	)
 	return m
-}
-
-func (m *HistoryRecorder) Reject(reason HistoryRejection) {
-	if m != nil {
-		m.rejections.WithLabelValues(string(reason)).Inc()
-	}
 }
 
 func (m *HistoryRecorder) RecordQueueWait(wait time.Duration) {

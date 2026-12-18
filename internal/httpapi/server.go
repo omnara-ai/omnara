@@ -46,7 +46,7 @@ type Server struct {
 	apiRateLimit                        *apiRateLimit
 	smallHistory                        *historyQueue
 	bulkHistory                         *historyQueue
-	liveEventBytes                      *semaphore.Weighted
+	liveEvents                          historyBudget
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -414,7 +414,7 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		authSignupEnabled:                 true,
 		smallHistory:                      smallHistory,
 		bulkHistory:                       bulkHistory,
-		liveEventBytes:                    semaphore.NewWeighted(historyExtraBytes),
+		liveEvents:                        historyBudget{name: "live", bytes: semaphore.NewWeighted(historyExtraBytes)},
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,

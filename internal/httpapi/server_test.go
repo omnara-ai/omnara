@@ -1833,7 +1833,7 @@ func TestWriteToolCallUpdateFrameSkipsUnknownStateAndRejectsWrongAgent(t *testin
 
 func TestWriteSSEFrameEncodesMultilineData(t *testing.T) {
 	rec := httptest.NewRecorder()
-	require.NoError(t, writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird"))
+	require.NoError(t, writeSSEFrame(rec, "model_output_delta", "", []byte("first\nevent: injected\r\nthird")))
 	want := "event: model_output_delta\n" +
 		"data: first\n" +
 		"data: event: injected\n" +
@@ -1853,7 +1853,7 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			require.Error(t, writeSSEFrame(rec, tc.eventName, tc.id, `{}`))
+			require.Error(t, writeSSEFrame(rec, tc.eventName, tc.id, []byte(`{}`)))
 			require.Equal(t, 0, rec.Body.Len(), "invalid SSE field wrote partial frame %q", rec.Body.String())
 		})
 	}
