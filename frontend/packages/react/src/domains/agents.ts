@@ -131,6 +131,65 @@ export function useAgentQuery(orgID: string, projectID: string, agentID?: string
 
 export const SUBAGENT_PAGE_SIZE = 20
 
+interface SubagentRefreshState {
+  wasActive: boolean
+  hadKnownSubagents: boolean
+  pendingSettle: boolean
+  pendingDiscovery: boolean
+  refreshId: number
+}
+
+function nextSubagentRefreshOnInput(
+  state: SubagentRefreshState,
+  enabled: boolean,
+  parentActive: boolean,
+  hasKnownSubagents: boolean,
+): SubagentRefreshState | undefined {
+  const inputsChanged =
+    state.wasActive !== parentActive || state.hadKnownSubagents !== hasKnownSubagents
+  if (!enabled) {
+    if (!inputsChanged && !state.pendingSettle && !state.pendingDiscovery) return undefined
+    return {
+      wasActive: parentActive,
+      hadKnownSubagents: hasKnownSubagents,
+      pendingSettle: false,
+      pendingDiscovery: false,
+      refreshId: state.refreshId,
+    }
+  }
+  if (!inputsChanged) return undefined
+  const pendingSettle =
+    state.wasActive !== parentActive ? state.wasActive && !parentActive : state.pendingSettle
+  const pendingDiscovery = !hasKnownSubagents
+    ? false
+    : !state.hadKnownSubagents
+      ? true
+      : state.pendingDiscovery
+  return {
+    wasActive: parentActive,
+    hadKnownSubagents: hasKnownSubagents,
+    pendingSettle,
+    pendingDiscovery,
+    refreshId: state.refreshId,
+  }
+}
+
+function consumeSubagentRefresh(
+  state: SubagentRefreshState,
+  enabled: boolean,
+  isIdle: boolean,
+  loadedCount: number,
+): SubagentRefreshState | undefined {
+  if (!enabled || !isIdle || (!state.pendingSettle && !state.pendingDiscovery)) return undefined
+  const shouldRefetch = state.pendingSettle || loadedCount === 0
+  return {
+    ...state,
+    pendingSettle: false,
+    pendingDiscovery: false,
+    refreshId: shouldRefetch ? state.refreshId + 1 : state.refreshId,
+  }
+}
+
 export function useAgentSubagents(
   orgID: string,
   projectID: string,
@@ -149,50 +208,23 @@ export function useAgentSubagents(
     [orgID, projectID, parentAgentID, client],
   )
   const hasKnownSubagents = options.hasKnownSubagents ?? false
-  const [refresh, setRefresh] = useState(() => ({
+  const [refresh, setRefresh] = useState<SubagentRefreshState>(() => ({
     wasActive: options.parentActive,
     hadKnownSubagents: hasKnownSubagents,
     pendingSettle: false,
     pendingDiscovery: false,
     refreshId: 0,
   }))
-  let { pendingSettle, pendingDiscovery, refreshId } = refresh
-  if (!options.enabled) {
-    if (
-      refresh.wasActive !== options.parentActive ||
-      refresh.hadKnownSubagents !== hasKnownSubagents ||
-      pendingSettle ||
-      pendingDiscovery
-    ) {
-      pendingSettle = false
-      pendingDiscovery = false
-      setRefresh({
-        wasActive: options.parentActive,
-        hadKnownSubagents: hasKnownSubagents,
-        pendingSettle: false,
-        pendingDiscovery: false,
-        refreshId,
-      })
-    }
-  } else if (
-    refresh.wasActive !== options.parentActive ||
-    refresh.hadKnownSubagents !== hasKnownSubagents
-  ) {
-    if (refresh.wasActive !== options.parentActive) {
-      pendingSettle = refresh.wasActive && !options.parentActive
-    }
-    if (!refresh.hadKnownSubagents && hasKnownSubagents) {
-      pendingDiscovery = true
-    } else if (!hasKnownSubagents) {
-      pendingDiscovery = false
-    }
-    setRefresh({
-      wasActive: options.parentActive,
-      hadKnownSubagents: hasKnownSubagents,
-      pendingSettle,
-      pendingDiscovery,
-      refreshId,
-    })
+  const inputNext = nextSubagentRefreshOnInput(
+    refresh,
+    options.enabled,
+    options.parentActive,
+    hasKnownSubagents,
+  )
+  let current = refresh
+  if (inputNext) {
+    current = inputNext
+    setRefresh(inputNext)
   }
   const query = useInfiniteQuery({
     ...cursorPaginated(generated),
@@ -207,17 +239,17 @@ export function useAgentSubagents(
       },
     ),
   })
-  const loadedCount = query.data?.pages[0]?.data.length ?? 0
-  if (options.enabled && (pendingSettle || pendingDiscovery) && query.fetchStatus === 'idle') {
-    if (pendingSettle || loadedCount === 0) refreshId += 1
-    setRefresh({
-      wasActive: options.parentActive,
-      hadKnownSubagents: hasKnownSubagents,
-      pendingSettle: false,
-      pendingDiscovery: false,
-      refreshId,
-    })
+  const consumed = consumeSubagentRefresh(
+    current,
+    options.enabled,
+    query.fetchStatus === 'idle',
+    query.data?.pages[0]?.data.length ?? 0,
+  )
+  if (consumed) {
+    current = consumed
+    setRefresh(consumed)
   }
+  const { refreshId } = current
   const lastRefreshedId = useRef(0)
   useEffect(() => {
     if (refreshId === 0 || lastRefreshedId.current === refreshId) return
@@ -290,7 +322,7 @@ async function invalidateSubagentQueries(
     )
   for (const query of inFlight) queuedSubagentRefetches.add(query)
   try {
-    await queryClient.invalidateQueries({ predicate })
+    await queryClient.invalidateQueries({ predicate }, { cancelRefetch: false })
   } finally {
     for (const query of inFlight) queuedSubagentRefetches.delete(query)
   }

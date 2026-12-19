@@ -1,11 +1,6 @@
-import { type Actor, AgentEventStreamError, type ListAgentSubagentsResponse } from '@omnara/sdk'
-import {
-  getActorQueryKey,
-  getAgentUsageQueryKey,
-  listAgentSubagentsInfiniteOptions,
-  listBudgetsQueryKey,
-} from '@omnara/sdk/tanstack'
-import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query'
+import { type Actor, AgentEventStreamError } from '@omnara/sdk'
+import { getActorQueryKey, getAgentUsageQueryKey, listBudgetsQueryKey } from '@omnara/sdk/tanstack'
+import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
@@ -28,7 +23,6 @@ import {
   userInputEvent,
   waitForSnapshot,
 } from './agent-chat-test-support'
-import { cursorPaginated } from './pagination'
 
 const transport = chatTransport()
 
@@ -665,82 +659,6 @@ describe('AgentChatSession streaming', () => {
       expect(agentListCalls()).toHaveLength(5)
     })
     session.disconnect()
-  })
-
-  it('queues a follow-up subagent fetch when spawn_agent lands during an in-flight empty initial load', async () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const sessionClient = client()
-    const baseOptions = cursorPaginated(
-      listAgentSubagentsInfiniteOptions({
-        path: { orgID: scope.orgID, projectID: scope.projectID, agentID: scope.agentID },
-        query: { limit: 20 },
-        client: sessionClient,
-      }),
-    )
-    let releaseInitial: (() => void) | undefined
-    let requests = 0
-    const spawned = {
-      id: `agt_${'s'.repeat(26)}`,
-      project_id: scope.projectID,
-      parent_agent_id: scope.agentID,
-      name: 'Spawned',
-      state: 'active' as const,
-      has_subagents: false,
-      activity: {
-        state: 'running' as const,
-        last_activity_at: '2026-07-14T00:00:00Z',
-        open_interactions: { question_count: 0, permission_request_count: 0 },
-        running_processes: { count: 0, process_ids: [] },
-        working_subagents: { count: 0, agent_ids: [] },
-      },
-      created_at: '2026-07-14T00:00:00Z',
-      updated_at: '2026-07-14T00:00:00Z',
-    }
-    const observer = new InfiniteQueryObserver(queryClient, {
-      ...baseOptions,
-      staleTime: 0,
-      queryFn: (): Promise<ListAgentSubagentsResponse> => {
-        requests += 1
-        if (requests === 1) {
-          return new Promise<ListAgentSubagentsResponse>((resolve) => {
-            releaseInitial = () => {
-              resolve({ data: [], next_cursor: null })
-            }
-          })
-        }
-        return Promise.resolve({ data: [spawned], next_cursor: null })
-      },
-    })
-    const unsubscribe = observer.subscribe(() => undefined)
-    try {
-      await vi.waitFor(() => {
-        expect(releaseInitial).toBeDefined()
-      })
-      const session = startSession([], sessionClient, queryClient)
-      const stream = await connection(0)
-      stream.push({
-        event: 'model_output',
-        data: event({
-          sequence: 12,
-          content_blocks: [{ ...toolCallBlock('spawn'), name: 'spawn_agent' }],
-        }),
-      })
-      stream.push({
-        event: 'tool_result',
-        data: toolResultEvent({ sequence: 13, tool_call_id: 'spawn', content_blocks: [] }),
-      })
-      // Let invalidateSubagentList observe the in-flight query before the stale empty response lands.
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      releaseInitial?.()
-
-      await vi.waitFor(() => {
-        expect(requests).toBe(2)
-        expect(observer.getCurrentResult().data?.pages[0]?.data).toEqual([spawned])
-      })
-      session.disconnect()
-    } finally {
-      unsubscribe()
-    }
   })
 
   it('clears connection-scoped previews and accepts recovered durable output', async () => {

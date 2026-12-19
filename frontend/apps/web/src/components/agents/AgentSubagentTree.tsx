@@ -281,6 +281,40 @@ function SubagentBranchStatus({
   )
 }
 
+function collapsedCountLabel(
+  hasChildren: boolean,
+  expanded: boolean,
+  count: number,
+  hasNextPage: boolean,
+) {
+  if (!hasChildren || expanded || count === 0) return undefined
+  return `${count}${hasNextPage ? '+' : ''}`
+}
+
+function SubagentBranchList({
+  id,
+  showChildren,
+  nodes,
+  query,
+  queryEnabled,
+  shared,
+}: {
+  id: string
+  showChildren: boolean
+  nodes: readonly AgentSubagentTreeNode[]
+  query: SubagentsQueryResult
+  queryEnabled: boolean
+  shared: SubagentTreeShared
+}) {
+  return (
+    <ul id={id} className="ml-[0.875rem] pl-3">
+      {showChildren &&
+        nodes.map((child) => <SubagentChildNode key={child.id} node={child} shared={shared} />)}
+      {queryEnabled && <SubagentBranchStatus query={query} hasChildren={nodes.length > 0} />}
+    </ul>
+  )
+}
+
 function SubagentTreeNodeView({
   node,
   isRoot,
@@ -301,15 +335,16 @@ function SubagentTreeNodeView({
   const hasChildren =
     node.has_subagents || node.activity.working_subagents.count > 0 || children.length > 0
   const showChildren = hasChildren && expanded
-  const showError = queryEnabled && expanded && query.isError
-  const showBranch = showChildren || showError
+  const showBranch = showChildren || (queryEnabled && expanded && query.isError)
   const isCurrent = node.id === shared.currentNode.id
   const label = subagentTreeLabel(node)
   const status = subagentStatusAppearance(node)
-  const collapsedChildCount =
-    hasChildren && !expanded && children.length > 0
-      ? `${children.length}${query.hasNextPage ? '+' : ''}`
-      : undefined
+  const collapsedChildCount = collapsedCountLabel(
+    hasChildren,
+    expanded,
+    children.length,
+    query.hasNextPage,
+  )
 
   return (
     <li className={isRoot ? 'relative' : treeBranchItemClass}>
@@ -341,13 +376,14 @@ function SubagentTreeNodeView({
       </div>
 
       {showBranch && (
-        <ul id={childrenListId} className="ml-[0.875rem] pl-3">
-          {showChildren &&
-            children.map((child) => (
-              <SubagentChildNode key={child.id} node={child} shared={shared} />
-            ))}
-          {queryEnabled && <SubagentBranchStatus query={query} hasChildren={children.length > 0} />}
-        </ul>
+        <SubagentBranchList
+          id={childrenListId}
+          showChildren={showChildren}
+          nodes={children}
+          query={query}
+          queryEnabled={queryEnabled}
+          shared={shared}
+        />
       )}
     </li>
   )
