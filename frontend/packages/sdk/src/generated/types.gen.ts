@@ -2699,7 +2699,7 @@ export type AgentProfileStats = {
      */
     agent_count: number;
     /**
-     * Model usage by the profile's agents and their subagents since `stats_since`.
+     * Usage by the profile's agents and their subagents since `stats_since`.
      */
     usage: UsageTotals;
 };
@@ -2985,7 +2985,7 @@ export type Agent = {
      */
     activity?: AgentActivity;
     /**
-     * All-time model usage by the agent and its subagents. Present when the list was requested with `include_usage`.
+     * All-time usage by the agent and its subagents. Present when the list was requested with `include_usage`.
      */
     usage?: UsageTotals;
     created_at: Timestamp;
@@ -5852,11 +5852,11 @@ export type ListBudgetsResponse = {
 export type UsageTimeseriesInterval = 'hour' | 'day' | 'week' | 'month';
 
 /**
- * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage.
+ * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage. `sum_machine_awake_ms` and `sum_machine_asleep_ms` are pool machine time in milliseconds; they can't be grouped by `model`, and model metrics can't be grouped by `machine_pool`.
  */
-export type UsageTimeseriesMetric = 'sum_tokens' | 'sum_input_tokens' | 'sum_output_tokens' | 'sum_cost' | 'count_model_calls';
+export type UsageTimeseriesMetric = 'sum_tokens' | 'sum_input_tokens' | 'sum_output_tokens' | 'sum_cost' | 'count_model_calls' | 'sum_machine_awake_ms' | 'sum_machine_asleep_ms';
 
-export type UsageTimeseriesGroupBy = 'model' | 'profile';
+export type UsageTimeseriesGroupBy = 'model' | 'machine_pool' | 'profile';
 
 export type UsageTimeseries = {
     metric: UsageTimeseriesMetric;
@@ -5892,13 +5892,13 @@ export type UsageTimeseriesSeries = {
     /**
      * `profile` and `no_profile` follow the top-level agent's profile, so subagents count with the agent that launched them; `other` folds together every group beyond `group_limit`.
      */
-    kind: 'all' | 'model' | 'profile' | 'no_profile' | 'other';
+    kind: 'all' | 'model' | 'machine_pool' | 'profile' | 'no_profile' | 'other';
     /**
-     * Configured model ID for `model` series, agent profile ID for `profile` series.
+     * Configured model ID for `model` series, machine pool ID for `machine_pool` series, agent profile ID for `profile` series.
      */
     id?: string;
     /**
-     * Configured model or agent profile name, resolved even if it has since been deleted. Present with `id`.
+     * Configured model, machine pool, or agent profile name, resolved even if it has since been deleted. Present with `id`.
      */
     name?: ResourceName;
     /**
@@ -5944,6 +5944,14 @@ export type UsageCostTotals = {
     model_calls_with_effective_cost: number;
 };
 
+/**
+ * Time pool machines spent `active`, split into awake and asleep. Asleep is while the machine's `connection_state` was `asleep`; awake is the rest, whether or not its daemon was connected. Counted up to now for machines still `active`.
+ */
+export type MachineUsageTotals = {
+    awake_ms: number;
+    asleep_ms: number;
+};
+
 export type UsageTotals = {
     /**
      * Model calls that recorded token usage or a provider-reported cost.
@@ -5951,6 +5959,7 @@ export type UsageTotals = {
     model_calls: number;
     tokens: UsageTokenTotals;
     cost: UsageCostTotals;
+    machines: MachineUsageTotals;
 };
 
 export type UsageModel = {
@@ -5971,12 +5980,29 @@ export type ModelUsageTotals = {
     cost: UsageCostTotals;
 };
 
+export type UsageMachinePool = {
+    machine_pool_id: MachinePoolId;
+    /**
+     * Machine pool name, resolved even if the pool has since been deleted.
+     */
+    name: ResourceName;
+};
+
+export type MachinePoolUsageTotals = {
+    machine_pool: UsageMachinePool;
+    machines: MachineUsageTotals;
+};
+
 export type UsageReport = {
     totals: UsageTotals;
     /**
      * Per-model rows ordered by provider config name, configured model name, then provider model slug. Models with distinct provider slugs across revisions appear once per slug.
      */
     by_model: Array<ModelUsageTotals>;
+    /**
+     * Per-pool machine time ordered by machine pool name.
+     */
+    by_machine_pool: Array<MachinePoolUsageTotals>;
 };
 
 export type CurrentUserIdentity = {
@@ -6378,27 +6404,27 @@ export type AgentIncludeUsage = boolean;
 export type AgentProfileIncludeStats = boolean;
 
 /**
- * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
+ * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded usage.
  */
 export type AgentProfileStatsSince = string;
 
 /**
- * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+ * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
  */
 export type UsageSince = string;
 
 /**
- * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+ * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
  */
 export type UsageUntil = string;
 
 /**
- * Only tally model calls from these projects. Cannot be combined with `exclude_project_ids`.
+ * Only tally usage from these projects. Cannot be combined with `exclude_project_ids`.
  */
 export type UsageIncludeProjectIds = Array<ProjectId>;
 
 /**
- * Tally model calls from every readable project except these. Cannot be combined with `include_project_ids`.
+ * Tally usage from every readable project except these. Cannot be combined with `include_project_ids`.
  */
 export type UsageExcludeProjectIds = Array<ProjectId>;
 
@@ -8614,19 +8640,19 @@ export type GetOrgUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
-         * Only tally model calls from these projects. Cannot be combined with `exclude_project_ids`.
+         * Only tally usage from these projects. Cannot be combined with `exclude_project_ids`.
          */
         include_project_ids?: Array<ProjectId>;
         /**
-         * Tally model calls from every readable project except these. Cannot be combined with `include_project_ids`.
+         * Tally usage from every readable project except these. Cannot be combined with `include_project_ids`.
          */
         exclude_project_ids?: Array<ProjectId>;
     };
@@ -8693,11 +8719,11 @@ export type GetOrgUsageTimeseriesData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
@@ -8912,7 +8938,7 @@ export type ListOrgAgentProfilesData = {
          */
         include_stats?: boolean;
         /**
-         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
+         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded usage.
          */
         stats_since?: string;
         sort?: ResourceListSort;
@@ -9373,11 +9399,11 @@ export type GetProjectUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
     };
@@ -14014,7 +14040,7 @@ export type ListAgentProfilesData = {
          */
         include_stats?: boolean;
         /**
-         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
+         * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded usage.
          */
         stats_since?: string;
         sort?: ResourceListSort;
@@ -14420,11 +14446,11 @@ export type GetAgentProfileUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**
@@ -15663,11 +15689,11 @@ export type GetAgentUsageData = {
     };
     query?: {
         /**
-         * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+         * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
          */
         since?: string;
         /**
-         * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+         * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
          */
         until?: string;
         /**

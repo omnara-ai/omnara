@@ -859,7 +859,7 @@ export const getOrgUsageQueryKey = (options: Options<GetOrgUsageData>) => create
 /**
  * Get org usage
  *
- * Tallies model token usage and cost across every project the caller can read in the organization, broken down by configured model. Optionally limits the tally to a time window or to a subset of those projects; including a project the caller can't read is not found.
+ * Tallies model token usage and cost, and pool machine time, across every project the caller can read in the organization, broken down by configured model and machine pool. Optionally limits the tally to a time window or to a subset of those projects; including a project the caller can't read is not found.
  */
 export const getOrgUsageOptions = (options: Options<GetOrgUsageData>): UnusedSkipTokenOptions<GetOrgUsageResponse, GetOrgUsageError, GetOrgUsageResponse, ReturnType<typeof getOrgUsageQueryKey>> & { queryKey: DataTag<ReturnType<typeof getOrgUsageQueryKey>, GetOrgUsageResponse, GetOrgUsageError> } => queryOptions<GetOrgUsageResponse, GetOrgUsageError, GetOrgUsageResponse, ReturnType<typeof getOrgUsageQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -879,7 +879,7 @@ export const getOrgUsageTimeseriesQueryKey = (options: Options<GetOrgUsageTimese
 /**
  * Get usage timeseries
  *
- * Buckets model usage over time for one metric, optionally broken down by configured model or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are hours, calendar days, weeks (starting Monday), or months in `timezone`.
+ * Buckets usage over time for one metric, optionally broken down by configured model, machine pool, or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are hours, calendar days, weeks (starting Monday), or months in `timezone`.
  */
 export const getOrgUsageTimeseriesOptions = (options: Options<GetOrgUsageTimeseriesData>): UnusedSkipTokenOptions<GetOrgUsageTimeseriesResponse, GetOrgUsageTimeseriesError, GetOrgUsageTimeseriesResponse, ReturnType<typeof getOrgUsageTimeseriesQueryKey>> & { queryKey: DataTag<ReturnType<typeof getOrgUsageTimeseriesQueryKey>, GetOrgUsageTimeseriesResponse, GetOrgUsageTimeseriesError> } => queryOptions<GetOrgUsageTimeseriesResponse, GetOrgUsageTimeseriesError, GetOrgUsageTimeseriesResponse, ReturnType<typeof getOrgUsageTimeseriesQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -1132,7 +1132,7 @@ export const getProjectUsageQueryKey = (options: Options<GetProjectUsageData>) =
 /**
  * Get project usage
  *
- * Tallies model token usage and cost across every agent in the project, including subagents, broken down by configured model. Optionally limits the tally to a time window.
+ * Tallies model token usage and cost, and pool machine time, across every agent in the project, including subagents, broken down by configured model and machine pool. Optionally limits the tally to a time window.
  */
 export const getProjectUsageOptions = (options: Options<GetProjectUsageData>): UnusedSkipTokenOptions<GetProjectUsageResponse, GetProjectUsageError, GetProjectUsageResponse, ReturnType<typeof getProjectUsageQueryKey>> & { queryKey: DataTag<ReturnType<typeof getProjectUsageQueryKey>, GetProjectUsageResponse, GetProjectUsageError> } => queryOptions<GetProjectUsageResponse, GetProjectUsageError, GetProjectUsageResponse, ReturnType<typeof getProjectUsageQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -2764,7 +2764,7 @@ export const getAgentProfileUsageQueryKey = (options: Options<GetAgentProfileUsa
 /**
  * Get agent profile usage
  *
- * Tallies model token usage and cost across the top-level agents launched from this profile, broken down by configured model. Usage from subagents those agents spawned is included only when `include_subagents` is true. Optionally limits the tally to a time window.
+ * Tallies model token usage and cost, and pool machine time, across the top-level agents launched from this profile, broken down by configured model and machine pool. Usage from subagents those agents spawned is included only when `include_subagents` is true. Optionally limits the tally to a time window.
  */
 export const getAgentProfileUsageOptions = (options: Options<GetAgentProfileUsageData>): UnusedSkipTokenOptions<GetAgentProfileUsageResponse, GetAgentProfileUsageError, GetAgentProfileUsageResponse, ReturnType<typeof getAgentProfileUsageQueryKey>> & { queryKey: DataTag<ReturnType<typeof getAgentProfileUsageQueryKey>, GetAgentProfileUsageResponse, GetAgentProfileUsageError> } => queryOptions<GetAgentProfileUsageResponse, GetAgentProfileUsageError, GetAgentProfileUsageResponse, ReturnType<typeof getAgentProfileUsageQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -3118,7 +3118,7 @@ export const getAgentUsageQueryKey = (options: Options<GetAgentUsageData>) => cr
 /**
  * Get agent usage
  *
- * Tallies this agent's model token usage and cost, broken down by configured model. Optionally limits the tally to a time window.
+ * Tallies this agent's model token usage and cost, and pool machine time, broken down by configured model and machine pool. Optionally limits the tally to a time window.
  */
 export const getAgentUsageOptions = (options: Options<GetAgentUsageData>): UnusedSkipTokenOptions<GetAgentUsageResponse, GetAgentUsageError, GetAgentUsageResponse, ReturnType<typeof getAgentUsageQueryKey>> & { queryKey: DataTag<ReturnType<typeof getAgentUsageQueryKey>, GetAgentUsageResponse, GetAgentUsageError> } => queryOptions<GetAgentUsageResponse, GetAgentUsageError, GetAgentUsageResponse, ReturnType<typeof getAgentUsageQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {

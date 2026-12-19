@@ -1313,9 +1313,9 @@ paths:
       tags: [Organizations and Projects]
       summary: Get org usage
       description: >-
-        Tallies model token usage and cost across every
+        Tallies model token usage and cost, and pool machine time, across every
         project the caller can read in the organization, broken down by
-        configured model. Optionally limits the tally to a time window or to a
+        configured model and machine pool. Optionally limits the tally to a time window or to a
         subset of those projects; including a project the caller can't read is
         not found.
       parameters:
@@ -1355,8 +1355,8 @@ paths:
       tags: [Organizations and Projects]
       summary: Get usage timeseries
       description: >-
-        Buckets model usage over time for one metric, optionally broken down by
-        configured model or agent profile. Covers every project the caller can
+        Buckets usage over time for one metric, optionally broken down by
+        configured model, machine pool, or agent profile. Covers every project the caller can
         read in the organization; `project_ids` and `agent_profile_ids` narrow
         that scope. Buckets are hours, calendar days, weeks (starting Monday), or
         months in `timezone`.
@@ -1798,9 +1798,9 @@ paths:
       tags: [Organizations and Projects]
       summary: Get project usage
       description: >-
-        Tallies model token usage and cost across every
-        agent in the project, including subagents, broken down by configured model.
-        Optionally limits the tally to a time window.
+        Tallies model token usage and cost, and pool machine time, across every
+        agent in the project, including subagents, broken down by configured model
+        and machine pool. Optionally limits the tally to a time window.
       parameters:
         - $ref: '#/components/parameters/UsageSince'
         - $ref: '#/components/parameters/UsageUntil'
@@ -4660,9 +4660,9 @@ paths:
       tags: [Configs and Profiles]
       summary: Get agent profile usage
       description: >-
-        Tallies model token usage and cost across the
+        Tallies model token usage and cost, and pool machine time, across the
         top-level agents launched from this profile, broken down by configured
-        model. Usage from subagents those agents spawned is included only when
+        model and machine pool. Usage from subagents those agents spawned is included only when
         `include_subagents` is true. Optionally limits the tally to a time window.
       parameters:
         - $ref: '#/components/parameters/UsageSince'
@@ -5501,8 +5501,8 @@ paths:
       tags: [Agents]
       summary: Get agent usage
       description: >-
-        Tallies this agent's model token usage and cost,
-        broken down by configured model. Optionally limits the tally to a time
+        Tallies this agent's model token usage and cost, and pool machine time,
+        broken down by configured model and machine pool. Optionally limits the tally to a time
         window.
       parameters:
         - $ref: '#/components/parameters/UsageSince'
@@ -10182,7 +10182,7 @@ components:
         format: date-time
       description: >-
         Start of the window `stats.usage` tallies, with `include_stats`. Must be
-        a whole UTC hour. Omit to tally from the earliest recorded call.
+        a whole UTC hour. Omit to tally from the earliest recorded usage.
     UsageSince:
       name: since
       in: query
@@ -10191,8 +10191,9 @@ components:
         type: string
         format: date-time
       description: >-
-        Only tally model calls started at or after this instant, which must be a
-        whole UTC hour. Omit to start from the earliest recorded call.
+        Only tally model calls started and machine time spent at or after this
+        instant, which must be a whole UTC hour. Omit to start from the earliest
+        recorded usage.
     UsageUntil:
       name: until
       in: query
@@ -10201,9 +10202,9 @@ components:
         type: string
         format: date-time
       description: >-
-        Only tally model calls started before this instant, which must be a whole
-        UTC hour. Must be later than `since` when both are given. Omit to include
-        calls up to now.
+        Only tally model calls started and machine time spent before this
+        instant, which must be a whole UTC hour. Must be later than `since` when both are
+        given. Omit to include usage up to now.
     UsageIncludeProjectIDs:
       name: include_project_ids
       in: query
@@ -10215,7 +10216,7 @@ components:
         items:
           $ref: '#/components/schemas/ProjectID'
       description: >-
-        Only tally model calls from these projects. Cannot be combined with
+        Only tally usage from these projects. Cannot be combined with
         `exclude_project_ids`.
     UsageExcludeProjectIDs:
       name: exclude_project_ids
@@ -10228,7 +10229,7 @@ components:
         items:
           $ref: '#/components/schemas/ProjectID'
       description: >-
-        Tally model calls from every readable project except these. Cannot be combined
+        Tally usage from every readable project except these. Cannot be combined
         with `include_project_ids`.
     IdempotencyKey:
       name: Idempotency-Key
@@ -14562,7 +14563,7 @@ components:
         usage:
           $ref: '#/components/schemas/UsageTotals'
           description: >-
-            Model usage by the profile's agents and their subagents since
+            Usage by the profile's agents and their subagents since
             `stats_since`.
     AgentProfile:
       type: object
@@ -14975,8 +14976,8 @@ components:
           $ref: '#/components/schemas/AgentActivity'
         usage:
           description: >-
-            All-time model usage by the agent and its subagents. Present when
-            the list was requested with `include_usage`.
+            All-time usage by the agent and its subagents. Present when the
+            list was requested with `include_usage`.
           $ref: '#/components/schemas/UsageTotals'
         created_at:
           $ref: '#/components/schemas/Timestamp'
@@ -19293,17 +19294,29 @@ components:
         model's own pricing when set, otherwise the provider-reported cost, otherwise
         a list-price estimate; calls that could not be priced contribute nothing.
         `count_model_calls` counts model calls that recorded usage.
-      enum: [sum_tokens, sum_input_tokens, sum_output_tokens, sum_cost, count_model_calls]
+        `sum_machine_awake_ms` and `sum_machine_asleep_ms` are pool machine time
+        in milliseconds; they can't be grouped by `model`, and model metrics
+        can't be grouped by `machine_pool`.
+      enum:
+        - sum_tokens
+        - sum_input_tokens
+        - sum_output_tokens
+        - sum_cost
+        - count_model_calls
+        - sum_machine_awake_ms
+        - sum_machine_asleep_ms
       x-enum-varnames:
         - UsageTimeseriesMetricSumTokens
         - UsageTimeseriesMetricSumInputTokens
         - UsageTimeseriesMetricSumOutputTokens
         - UsageTimeseriesMetricSumCost
         - UsageTimeseriesMetricCountModelCalls
+        - UsageTimeseriesMetricSumMachineAwakeMs
+        - UsageTimeseriesMetricSumMachineAsleepMs
     UsageTimeseriesGroupBy:
       type: string
-      enum: [model, profile]
-      x-enum-varnames: [UsageTimeseriesGroupByModel, UsageTimeseriesGroupByProfile]
+      enum: [model, machine_pool, profile]
+      x-enum-varnames: [UsageTimeseriesGroupByModel, UsageTimeseriesGroupByMachinePool, UsageTimeseriesGroupByProfile]
     UsageTimeseries:
       type: object
       additionalProperties: false
@@ -19354,10 +19367,11 @@ components:
       properties:
         kind:
           type: string
-          enum: [all, model, profile, no_profile, other]
+          enum: [all, model, machine_pool, profile, no_profile, other]
           x-enum-varnames:
             - UsageTimeseriesSeriesKindAll
             - UsageTimeseriesSeriesKindModel
+            - UsageTimeseriesSeriesKindMachinePool
             - UsageTimeseriesSeriesKindProfile
             - UsageTimeseriesSeriesKindNoProfile
             - UsageTimeseriesSeriesKindOther
@@ -19367,12 +19381,14 @@ components:
             together every group beyond `group_limit`.
         id:
           type: string
-          description: Configured model ID for `model` series, agent profile ID for `profile` series.
+          description: >-
+            Configured model ID for `model` series, machine pool ID for
+            `machine_pool` series, agent profile ID for `profile` series.
         name:
           $ref: '#/components/schemas/ResourceName'
           description: >-
-            Configured model or agent profile name, resolved even if it has since
-            been deleted. Present with `id`.
+            Configured model, machine pool, or agent profile name, resolved even if
+            it has since been deleted. Present with `id`.
         model_provider_config_name:
           $ref: '#/components/schemas/ResourceName'
           description: >-
@@ -19459,10 +19475,28 @@ components:
           type: integer
           format: int64
           minimum: 0
+    MachineUsageTotals:
+      type: object
+      additionalProperties: false
+      description: >-
+        Time pool machines spent `active`, split into awake and asleep. Asleep is
+        while the machine's `connection_state` was `asleep`; awake is the rest,
+        whether or not its daemon was connected. Counted up to now for machines
+        still `active`.
+      required: [awake_ms, asleep_ms]
+      properties:
+        awake_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        asleep_ms:
+          type: integer
+          format: int64
+          minimum: 0
     UsageTotals:
       type: object
       additionalProperties: false
-      required: [model_calls, tokens, cost]
+      required: [model_calls, tokens, cost, machines]
       properties:
         model_calls:
           type: integer
@@ -19473,6 +19507,8 @@ components:
           $ref: '#/components/schemas/UsageTokenTotals'
         cost:
           $ref: '#/components/schemas/UsageCostTotals'
+        machines:
+          $ref: '#/components/schemas/MachineUsageTotals'
     UsageModel:
       type: object
       additionalProperties: false
@@ -19504,10 +19540,29 @@ components:
           $ref: '#/components/schemas/UsageTokenTotals'
         cost:
           $ref: '#/components/schemas/UsageCostTotals'
+    UsageMachinePool:
+      type: object
+      additionalProperties: false
+      required: [machine_pool_id, name]
+      properties:
+        machine_pool_id:
+          $ref: '#/components/schemas/MachinePoolID'
+        name:
+          $ref: '#/components/schemas/ResourceName'
+          description: Machine pool name, resolved even if the pool has since been deleted.
+    MachinePoolUsageTotals:
+      type: object
+      additionalProperties: false
+      required: [machine_pool, machines]
+      properties:
+        machine_pool:
+          $ref: '#/components/schemas/UsageMachinePool'
+        machines:
+          $ref: '#/components/schemas/MachineUsageTotals'
     UsageReport:
       type: object
       additionalProperties: false
-      required: [totals, by_model]
+      required: [totals, by_model, by_machine_pool]
       properties:
         totals:
           $ref: '#/components/schemas/UsageTotals'
@@ -19519,6 +19574,11 @@ components:
             revisions appear once per slug.
           items:
             $ref: '#/components/schemas/ModelUsageTotals'
+        by_machine_pool:
+          type: array
+          description: Per-pool machine time ordered by machine pool name.
+          items:
+            $ref: '#/components/schemas/MachinePoolUsageTotals'
     CurrentUserIdentity:
       type: object
       additionalProperties: false

@@ -149,12 +149,12 @@ func TestPublicProjectMachineGrantLifecycle(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `
 		INSERT INTO machines(
 			org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
-			lifecycle_changed_at,
+			lifecycle_changed_at, active_started_at,
 			provider_resource_id, provider_provision_attempted_at,
 			memory_mb, cwd, env, secret_env, provider_options, metadata, created_at, updated_at
 		)
 		VALUES ($1, $2, 'pool', 'pool-derived machine', 'test', 'active',
-			statement_timestamp(),
+			statement_timestamp(), statement_timestamp(),
 			'pool-derived-resource', statement_timestamp(),
 			1024, '', '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb,
 			statement_timestamp(), statement_timestamp())

@@ -29,13 +29,14 @@ const axisTitles = {
   tokens: 'Tokens',
   cost: 'Cost (USD)',
   calls: 'Model calls',
+  awake: 'Awake hours',
 } satisfies Record<UsageMeasure, string>
 
 export function UsageChart({ data, label }: { data: UsageChartData; label: string }) {
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null)
   const now = useCurrentHour()
   const count = data.columns.length
-  const ticks = usageTicks(Math.max(0, ...data.columns.map((column) => column.total)))
+  const ticks = usageTicks(Math.max(0, ...data.columns.map((column) => column.total)), data.measure)
   const top = ticks.at(-1) ?? 0
   const labelled = labelledColumns(count, maxAxisLabels)
   const compactLabelled = labelledColumns(count, maxCompactAxisLabels)
@@ -71,13 +72,13 @@ export function UsageChart({ data, label }: { data: UsageChartData; label: strin
           {axisTitles[data.measure]}
         </span>
       </div>
-      <div aria-hidden="true" className={cn('relative w-11', plotHeightClass)}>
+      <div aria-hidden="true" className={cn('grid min-w-11 grid-rows-1', plotHeightClass)}>
         {ticks
           .filter((tick) => tick > 0)
           .map((tick) => (
             <span
               key={tick}
-              className="text-muted-foreground absolute right-0 translate-y-1/2 text-xs leading-none tabular-nums"
+              className="text-muted-foreground relative col-start-1 row-start-1 translate-y-1/2 place-self-end text-xs leading-none whitespace-nowrap tabular-nums"
               style={{ bottom: share(tick) }}
             >
               {formatUsageAxisValue(data.measure, tick)}
@@ -266,9 +267,13 @@ function UsageTooltip({
                   <span className="h-3.5 w-1 rounded-full" style={{ backgroundColor: row.color }} />
                 </span>
               )}
-              <span className="min-w-0 flex-1 truncate">
-                {row.name}
-                {row.detail && <span className="text-muted-foreground"> · {row.detail}</span>}
+              <span className="flex min-w-0 flex-1 gap-1">
+                <span className="truncate">{row.name}</span>
+                {row.detail && (
+                  <span className="text-muted-foreground max-w-1/2 shrink-0 truncate">
+                    · {row.detail}
+                  </span>
+                )}
               </span>
               <span className="tabular-nums">{formatUsageValue(data.measure, row.value)}</span>
             </li>

@@ -3525,22 +3525,29 @@ export const zUsageTimeseriesInterval = z.enum([
 ]);
 
 /**
- * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage.
+ * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage. `sum_machine_awake_ms` and `sum_machine_asleep_ms` are pool machine time in milliseconds; they can't be grouped by `model`, and model metrics can't be grouped by `machine_pool`.
  */
 export const zUsageTimeseriesMetric = z.enum([
     'sum_tokens',
     'sum_input_tokens',
     'sum_output_tokens',
     'sum_cost',
-    'count_model_calls'
+    'count_model_calls',
+    'sum_machine_awake_ms',
+    'sum_machine_asleep_ms'
 ]);
 
-export const zUsageTimeseriesGroupBy = z.enum(['model', 'profile']);
+export const zUsageTimeseriesGroupBy = z.enum([
+    'model',
+    'machine_pool',
+    'profile'
+]);
 
 export const zUsageTimeseriesSeries = z.object({
     kind: z.enum([
         'all',
         'model',
+        'machine_pool',
         'profile',
         'no_profile',
         'other'
@@ -3572,10 +3579,19 @@ export const zUsageCostTotals = z.object({
     model_calls_with_effective_cost: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
+/**
+ * Time pool machines spent `active`, split into awake and asleep. Asleep is while the machine's `connection_state` was `asleep`; awake is the rest, whether or not its daemon was connected. Counted up to now for machines still `active`.
+ */
+export const zMachineUsageTotals = z.object({
+    awake_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    asleep_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+});
+
 export const zUsageTotals = z.object({
     model_calls: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     tokens: zUsageTokenTotals,
-    cost: zUsageCostTotals
+    cost: zUsageCostTotals,
+    machines: zMachineUsageTotals
 });
 
 /**
@@ -3631,9 +3647,20 @@ export const zModelUsageTotals = z.object({
     cost: zUsageCostTotals
 });
 
+export const zUsageMachinePool = z.object({
+    machine_pool_id: zMachinePoolId,
+    name: zResourceName
+});
+
+export const zMachinePoolUsageTotals = z.object({
+    machine_pool: zUsageMachinePool,
+    machines: zMachineUsageTotals
+});
+
 export const zUsageReport = z.object({
     totals: zUsageTotals,
-    by_model: z.array(zModelUsageTotals)
+    by_model: z.array(zModelUsageTotals),
+    by_machine_pool: z.array(zMachinePoolUsageTotals)
 });
 
 export const zCurrentUserIdentity = z.object({
@@ -4182,27 +4209,27 @@ export const zAgentIncludeUsage = z.boolean();
 export const zAgentProfileIncludeStats = z.boolean();
 
 /**
- * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
+ * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded usage.
  */
 export const zAgentProfileStatsSince = z.iso.datetime({ offset: true });
 
 /**
- * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
+ * Only tally model calls started and machine time spent at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded usage.
  */
 export const zUsageSince = z.iso.datetime({ offset: true });
 
 /**
- * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
+ * Only tally model calls started and machine time spent before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include usage up to now.
  */
 export const zUsageUntil = z.iso.datetime({ offset: true });
 
 /**
- * Only tally model calls from these projects. Cannot be combined with `exclude_project_ids`.
+ * Only tally usage from these projects. Cannot be combined with `exclude_project_ids`.
  */
 export const zUsageIncludeProjectIds = z.array(zProjectId).min(1).max(100);
 
 /**
- * Tally model calls from every readable project except these. Cannot be combined with `include_project_ids`.
+ * Tally usage from every readable project except these. Cannot be combined with `include_project_ids`.
  */
 export const zUsageExcludeProjectIds = z.array(zProjectId).min(1).max(100);
 

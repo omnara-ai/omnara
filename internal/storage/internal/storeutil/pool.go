@@ -23,6 +23,29 @@ func WrapPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{queryDB: queryDB{db: pool}, pool: pool}
 }
 
+func (p *Pool) UnpreparedReads() dbsqlc.DBTX {
+	if p.pool == nil {
+		return p
+	}
+	config := p.pool.Config().ConnConfig
+	if config.DefaultQueryExecMode != pgx.QueryExecModeCacheStatement || config.DescriptionCacheCapacity == 0 {
+		return p
+	}
+	return unpreparedReads{p}
+}
+
+type unpreparedReads struct{ *Pool }
+
+func (db unpreparedReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	args = append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+	return db.Pool.Query(ctx, sql, args...)
+}
+
+func (db unpreparedReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	args = append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+	return db.Pool.QueryRow(ctx, sql, args...)
+}
+
 func (p *Pool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := p.pool.BeginTx(ctx, opts)
 	if err != nil {
