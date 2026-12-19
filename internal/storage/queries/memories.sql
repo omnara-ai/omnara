@@ -136,13 +136,13 @@ WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id);
 
 -- name: GetAgentMemoryFileLastSeen :one
-WITH storage_call AS NOT MATERIALIZED (
-  SELECT id, input, pg_column_compression(input) IS NOT NULL OR pg_column_size(input) > 2048 AS large_input
+WITH tool_call AS NOT MATERIALIZED (
+  SELECT id, agent_id, input,
+    type = 'built_in' AND caller = 'model'
+      AND name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download') AS is_storage
   FROM tool_calls
-  WHERE agent_id = sqlc.arg(agent_id)
-    AND type = 'built_in'
-    AND name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download')
-    AND caller = 'model'
+), storage_call AS NOT MATERIALIZED (
+  SELECT id, input FROM tool_call WHERE agent_id = sqlc.arg(agent_id) AND is_storage
 )
 SELECT seen.digest::text AS digest, seen.completed_at::timestamptz AS completed_at
 FROM (
@@ -172,9 +172,14 @@ FROM (
            AND block.structured_data->>'digest' IS NOT NULL
          LIMIT 1
        ) AS digest
-       FROM storage_call call
-       WHERE call.id = recent.tool_call_id
-         AND (call.large_input OR call.input->>'path' = sqlc.arg(path)::text)
+       FROM (
+         SELECT is_storage, input,
+           pg_column_compression(input) IS NOT NULL OR pg_column_size(input) > 2048 AS large_input
+         FROM tool_call
+         WHERE id = recent.tool_call_id
+         LIMIT 1
+       ) call
+       WHERE call.is_storage AND (call.large_input OR call.input->>'path' = sqlc.arg(path)::text)
        LIMIT 1
      ) hit
      WHERE hit.large_input OR hit.digest IS NOT NULL
@@ -187,14 +192,19 @@ FROM (
    FROM (
      SELECT result.id, result.completed_at, call.id AS call_id
      FROM storage_call call
-     JOIN tool_call_results result ON result.agent_id = sqlc.arg(agent_id) AND result.tool_call_id = call.id
+     CROSS JOIN LATERAL (
+       SELECT id, completed_at, outcome
+       FROM tool_call_results
+       WHERE agent_id = sqlc.arg(agent_id) AND tool_call_id = call.id
+       LIMIT 1
+     ) result
      WHERE md5(call.input->>'path') = md5(sqlc.arg(path)::text)
        AND result.outcome = 'succeeded'
      ORDER BY result.completed_at DESC, result.id DESC
    ) ranked
    CROSS JOIN LATERAL (
      SELECT (block.structured_data->>'digest')::text AS digest
-     FROM storage_call call
+     FROM tool_calls call
      JOIN content_blocks block ON block.agent_id = sqlc.arg(agent_id) AND block.owner_tool_call_result_id = ranked.id
      WHERE call.id = ranked.call_id
        AND call.input->>'path' = sqlc.arg(path)::text

@@ -16,21 +16,26 @@ func TestMemoryFileLastSeen(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "memory_last_seen")
-	outputID := modelOutputIDForToolCall(t, ctx, fixture.Store, fixture.AgentID,
-		createToolCallForProcessTest(t, ctx, fixture, "memory_last_seen", "read_process"))
+	parentID, _, _ := startProgramToolCommand(t, fixture)
+	outputID := modelOutputIDForToolCall(t, ctx, fixture.Store, fixture.AgentID, parentID)
 	tx := integrationdb.BeginTx(t, ctx, fixture.Store.pool)
-	_, err := tx.Exec(ctx, `WITH access AS (
+	_, err := tx.Exec(ctx, `ALTER TABLE tool_calls ALTER COLUMN agent_id SET (n_distinct = -1);
+		ALTER TABLE tool_call_results ALTER COLUMN agent_id SET (n_distinct = -1)`)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `WITH access AS (
 		SELECT n, md5($1::uuid || ':call:' || n)::uuid AS call_id, md5($1::uuid || ':result:' || n)::uuid AS result_id,
-			CASE WHEN n % 2 = 0 THEN 'hot.md' WHEN n < 100 THEN 'cold.md' WHEN n = 151 THEN 'rare.md'
+			CASE WHEN n <= 0 OR n = 151 THEN 'rare.md' WHEN n % 2 = 0 THEN 'hot.md' WHEN n < 100 THEN 'cold.md'
 				WHEN n = 395 THEN 'big.md' WHEN n BETWEEN 101 AND 393 THEN 'warm.md' END AS path,
 			CASE n WHEN 393 THEN repeat('x', 4096)
 				WHEN 395 THEN (SELECT string_agg(md5(g::text), '') FROM generate_series(1, 16384) g) END AS content
-		FROM generate_series(1, 400) n
+		FROM generate_series(-299, 400) n
 	), calls AS (
 		INSERT INTO tool_calls(
-			id, project_id, agent_id, model_output_id, provider_call_id, name, input, type, state, created_at
+			id, project_id, agent_id, model_output_id, parent_tool_call_id, caller, provider_call_id, name, input, type,
+			state, created_at
 		)
-		SELECT call_id, $2::uuid, $1::uuid, $3::uuid, 'last-seen-' || n,
+		SELECT call_id, $2::uuid, $1::uuid, CASE WHEN n > 0 THEN $3::uuid END, CASE WHEN n <= 0 THEN $4::uuid END,
+			CASE WHEN n > 0 THEN 'model' ELSE 'program' END, 'last-seen-' || n,
 			CASE WHEN path IS NULL THEN 'run_command' WHEN content IS NULL THEN 'storage_read' ELSE 'storage_write' END,
 			jsonb_strip_nulls(jsonb_build_object('path', path, 'content', content)), 'built_in', 'awaiting_authorization', now()
 		FROM access
@@ -44,7 +49,7 @@ func TestMemoryFileLastSeen(t *testing.T) {
 		agent_id, owner_kind, owner_tool_call_result_id, ordinal, block_kind, structured_data, created_at
 	)
 	SELECT $1::uuid, 'tool_call_result', result_id, 0, 'structured_data', jsonb_build_object('digest', 'd' || n), now()
-	FROM access WHERE path IS NOT NULL AND n <> 398`, fixture.AgentID, testProjectID, outputID)
+	FROM access WHERE path IS NOT NULL AND n > 0 AND n <> 398`, fixture.AgentID, testProjectID, outputID, parentID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `ANALYZE tool_calls, tool_call_results, content_blocks`)
 	require.NoError(t, err)
@@ -69,6 +74,9 @@ func TestMemoryFileLastSeen(t *testing.T) {
 			var branches []integrationdb.PlanNode
 			probed := false
 			integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+				if node.Relation == "tool_calls" {
+					require.Zero(t, node.Removed, "%s %s: %s", path, mode, raw)
+				}
 				switch {
 				case node.Type == "Append":
 					branches = node.Plans
