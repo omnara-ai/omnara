@@ -379,6 +379,16 @@ func TestPrepareMergesAPIVariantOptions(t *testing.T) {
 
 func TestCacheBreakpointSkipsUncacheableMessageBlocks(t *testing.T) {
 	control := &CacheControl{Type: "ephemeral"}
+	checkBreakpoint := func(body []byte, index int) {
+		t.Helper()
+		var sent []struct {
+			Content []json.RawMessage `json:"content"`
+		}
+		require.NoError(t, json.Unmarshal(body, &sent))
+		require.Equal(t, 1, strings.Count(string(body), "cache_control"))
+		require.JSONEq(t, `{"cache_control":{"type":"ephemeral"},"text":"cacheable","type":"text"}`,
+			string(sent[index].Content[0]))
+	}
 	for _, block := range []any{
 		map[string]any{"type": "thinking", "thinking": "signed reasoning"},
 		textBlock{Type: "text"},
@@ -394,20 +404,14 @@ func TestCacheBreakpointSkipsUncacheableMessageBlocks(t *testing.T) {
 		}, control)
 		body, err = json.Marshal(messages)
 		require.NoError(t, err, "marshal messages")
-		if strings.Count(string(body), "cache_control") != 1 ||
-			!strings.Contains(string(body), `{"cache_control":{"type":"ephemeral"},"text":"cacheable","type":"text"}`) {
-			t.Fatalf("breakpoint should fall back to the last cacheable block: %s", body)
-		}
+		checkBreakpoint(body, 0)
 		messages = markLastMessageCacheBreakpoint([]message{
 			{Role: anthropicRoleUser, Content: []any{textBlock{Type: "text", Text: "earlier"}}},
 			{Role: anthropicRoleAssistant, Content: []any{textBlock{Type: "text", Text: "cacheable"}, block}},
 		}, control)
 		body, err = json.Marshal(messages)
 		require.NoError(t, err, "marshal messages")
-		if strings.Count(string(body), "cache_control") != 1 ||
-			!strings.Contains(string(body), `{"cache_control":{"type":"ephemeral"},"text":"cacheable","type":"text"}`) {
-			t.Fatalf("breakpoint should land on the last cacheable block within the tail message: %s", body)
-		}
+		checkBreakpoint(body, 1)
 	}
 }
 
