@@ -318,7 +318,7 @@ function mountAgentView(initialEntry: string, extraAgents: Agent[] = []) {
       </OmnaraClientProvider>,
     )
   })
-  return { router }
+  return { router, api }
 }
 
 function unmountView() {
@@ -544,4 +544,17 @@ it('reveals the opened agent in the subagent tree after browser Back, despite a 
     expect(subagentTreeLinks()).toEqual(['Coordinator', 'Reviewer', 'Worker'])
     expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Worker')
   })
+})
+
+it('reuses the immediate ancestor for the Parent link without fetching the parent agent detail', async () => {
+  const { api } = mountAgentView(`/projects/${projectId}/agents/${childId}/events`)
+  await waitForUI(() => {
+    expect(findLink('Coordinator').getAttribute('href')).toBe(
+      `/projects/${projectId}/agents/${parentId}/events`,
+    )
+  })
+  const parentDetailPath = `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${parentId}`
+  expect(api.requests.filter((request) => request.url.pathname === parentDetailPath)).toHaveLength(
+    0,
+  )
 })

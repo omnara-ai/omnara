@@ -3,6 +3,7 @@ import type { Agent, AgentMcpConnection, AgentProfile, AgentSubagentTreeNode } f
 import { type ReactNode, useState } from 'react'
 
 import {
+  AgentReferenceLink,
   FetchedAgentReferenceLink,
   ProfileReferenceLink,
 } from '@/components/agents/AgentReferenceLinks'
@@ -79,6 +80,10 @@ export function AgentSidebar({
   canManageBudget: boolean
 }) {
   const [addCronOpen, setAddCronOpen] = useState(false)
+  const immediateParent =
+    agent.parent_agent_id && ancestors?.at(-1)?.id === agent.parent_agent_id
+      ? ancestors.at(-1)
+      : undefined
   return (
     <>
       <Sidebar side="right" collapsible="offcanvas">
@@ -109,7 +114,13 @@ export function AgentSidebar({
                   },
                   {
                     label: 'Parent',
-                    value: agent.parent_agent_id ? (
+                    value: immediateParent ? (
+                      <AgentReferenceLink
+                        agent={immediateParent}
+                        name={immediateParent.name || 'Agent'}
+                        view={view}
+                      />
+                    ) : agent.parent_agent_id ? (
                       <FetchedAgentReferenceLink
                         orgId={orgId}
                         projectId={projectId}

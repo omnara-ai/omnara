@@ -23,6 +23,7 @@ import {
 } from '@omnara/sdk/tanstack'
 import {
   keepPreviousData,
+  type Query,
   type QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -147,20 +148,51 @@ export function useAgentSubagents(
       }),
     [orgID, projectID, parentAgentID, client],
   )
-  const [settle, setSettle] = useState(() => ({
+  const hasKnownSubagents = options.hasKnownSubagents ?? false
+  const [refresh, setRefresh] = useState(() => ({
     wasActive: options.parentActive,
-    pending: false,
+    hadKnownSubagents: hasKnownSubagents,
+    pendingSettle: false,
+    pendingDiscovery: false,
     refreshId: 0,
   }))
-  let { pending, refreshId } = settle
+  let { pendingSettle, pendingDiscovery, refreshId } = refresh
   if (!options.enabled) {
-    if (settle.wasActive !== options.parentActive || pending) {
-      pending = false
-      setSettle({ wasActive: options.parentActive, pending: false, refreshId })
+    if (
+      refresh.wasActive !== options.parentActive ||
+      refresh.hadKnownSubagents !== hasKnownSubagents ||
+      pendingSettle ||
+      pendingDiscovery
+    ) {
+      pendingSettle = false
+      pendingDiscovery = false
+      setRefresh({
+        wasActive: options.parentActive,
+        hadKnownSubagents: hasKnownSubagents,
+        pendingSettle: false,
+        pendingDiscovery: false,
+        refreshId,
+      })
     }
-  } else if (settle.wasActive !== options.parentActive) {
-    pending = settle.wasActive && !options.parentActive
-    setSettle({ wasActive: options.parentActive, pending, refreshId })
+  } else if (
+    refresh.wasActive !== options.parentActive ||
+    refresh.hadKnownSubagents !== hasKnownSubagents
+  ) {
+    if (refresh.wasActive !== options.parentActive) {
+      pendingSettle = refresh.wasActive && !options.parentActive
+    }
+    if (!refresh.hadKnownSubagents && hasKnownSubagents) {
+      pendingDiscovery = true
+    } else if (!hasKnownSubagents) {
+      pendingDiscovery = false
+    }
+    setRefresh({
+      wasActive: options.parentActive,
+      hadKnownSubagents: hasKnownSubagents,
+      pendingSettle,
+      pendingDiscovery,
+      refreshId,
+    })
   }
   const query = useInfiniteQuery({
     ...cursorPaginated(generated),
@@ -170,17 +202,21 @@ export function useAgentSubagents(
       (data: { pages: ListAgentSubagentsResponse[] } | undefined) =>
         data?.pages.flatMap((page) => page.data) ?? [],
       (data) => {
-        const hasChildren =
-          (options.hasKnownSubagents ?? false) || (data?.pages[0]?.data.length ?? 0) > 0
+        const hasChildren = hasKnownSubagents || (data?.pages[0]?.data.length ?? 0) > 0
         return options.parentActive && hasChildren ? activeAgentPollIntervalMs : false
       },
     ),
   })
-  const hasLoadedChildren =
-    (options.hasKnownSubagents ?? false) || (query.data?.pages[0]?.data.length ?? 0) > 0
-  if (options.enabled && pending && query.fetchStatus === 'idle') {
-    if (hasLoadedChildren) refreshId += 1
-    setSettle({ wasActive: options.parentActive, pending: false, refreshId })
+  const loadedCount = query.data?.pages[0]?.data.length ?? 0
+  if (options.enabled && (pendingSettle || pendingDiscovery) && query.fetchStatus === 'idle') {
+    if (pendingSettle || loadedCount === 0) refreshId += 1
+    setRefresh({
+      wasActive: options.parentActive,
+      hadKnownSubagents: hasKnownSubagents,
+      pendingSettle: false,
+      pendingDiscovery: false,
+      refreshId,
+    })
   }
   const lastRefreshedId = useRef(0)
   useEffect(() => {
@@ -231,6 +267,46 @@ export function useUpdateAgentConfig(orgID: string, projectID: string, agentID: 
   )
 }
 
+const queuedSubagentRefetches = new WeakSet<Query>()
+
+async function invalidateSubagentQueries(
+  queryClient: QueryClient,
+  orgID: string,
+  projectID: string,
+) {
+  const predicate = (query: Query) => {
+    const entry = generatedQueryKey(query)
+    return (
+      entry?._id === 'listAgentSubagents' &&
+      entry.path?.orgID === orgID &&
+      entry.path.projectID === projectID
+    )
+  }
+  const inFlight = queryClient
+    .getQueryCache()
+    .findAll({ predicate, type: 'active' })
+    .filter(
+      (query) => query.state.fetchStatus === 'fetching' && !queuedSubagentRefetches.has(query),
+    )
+  for (const query of inFlight) queuedSubagentRefetches.add(query)
+  try {
+    await queryClient.invalidateQueries({ predicate })
+  } finally {
+    for (const query of inFlight) queuedSubagentRefetches.delete(query)
+  }
+  const followUps = inFlight.filter((query) => query.isActive())
+  if (followUps.length > 0) {
+    await Promise.all(
+      followUps.map((query) =>
+        queryClient.refetchQueries(
+          { queryKey: query.queryKey, exact: true },
+          { cancelRefetch: false },
+        ),
+      ),
+    )
+  }
+}
+
 export function invalidateAgentLists(
   queryClient: QueryClient,
   client: OmnaraClient,
@@ -244,16 +320,7 @@ export function invalidateAgentLists(
     queryClient.invalidateQueries({
       queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
     }),
-    queryClient.invalidateQueries({
-      predicate: (query) => {
-        const entry = generatedQueryKey(query)
-        return (
-          entry?._id === 'listAgentSubagents' &&
-          entry.path?.orgID === orgID &&
-          entry.path.projectID === projectID
-        )
-      },
-    }),
+    invalidateSubagentQueries(queryClient, orgID, projectID),
   ])
 }
 

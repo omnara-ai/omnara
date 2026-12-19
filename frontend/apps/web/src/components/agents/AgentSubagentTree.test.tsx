@@ -465,3 +465,124 @@ it('does not show the previous root’s children while a new root loads', async 
   await switchTo(toAgent(rootB))
   expect(labels()).toEqual([])
 })
+
+it('performs one final settle refresh for a previously empty active root so late spawns appear', async () => {
+  const root = node('Root', undefined, 'running')
+  const nodes: AgentSubagentTreeNode[] = [root]
+  const { api, switchTo } = await mount(toAgent(root, 'running'), nodes)
+  await vi.waitFor(() => {
+    expect(api.requests).toHaveLength(1)
+  })
+  expect(dom.container.textContent).not.toContain('Subagents')
+
+  const spawned = node('Spawned', root, 'idle')
+  nodes.push(spawned)
+  await switchTo(toAgent(root, 'idle'))
+
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Spawned'])
+  })
+  expect(api.requests).toHaveLength(2)
+})
+
+it('resumes discovery when working_subagents becomes positive and shows Retry if that refresh fails', async () => {
+  const root = node('Root', undefined, 'running')
+  const nodes: AgentSubagentTreeNode[] = [root]
+  let failRefresh = false
+  const { switchTo } = await mount(toAgent(root, 'running'), nodes, {
+    fail: () => failRefresh,
+  })
+  await vi.waitFor(() => {
+    expect(dom.container.textContent).not.toContain('Subagents')
+  })
+
+  const spawned = node('Worker', root, 'running')
+  nodes.push(spawned)
+  failRefresh = true
+  const rootWithWorkingChild: Agent = {
+    ...toAgent(root, 'running'),
+    activity: {
+      ...root.activity,
+      state: 'running',
+      working_subagents: { count: 1, agent_ids: [spawned.id] },
+    },
+  }
+  await switchTo(rootWithWorkingChild)
+
+  await vi.waitFor(() => {
+    expect(dom.container.textContent).toContain('Could not load the subagent tree.')
+  })
+  failRefresh = false
+  click('Retry')
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Worker'])
+  })
+})
+
+it('loads children when selecting a sibling whose cached parent row still marked it as a leaf', async () => {
+  const root = node('Root')
+  const siblingA = node('Sibling A', root)
+  const siblingB = node('Sibling B', root)
+  const nodes: AgentSubagentTreeNode[] = [root, siblingA, siblingB]
+  const { switchTo } = await mount(toAgent(siblingA), nodes)
+
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Sibling A', 'Sibling B'])
+  })
+
+  // Visit Sibling B while it is still a leaf so its empty page is cached, then return to A.
+  await switchTo(toAgent(siblingB))
+  await switchTo(toAgent(siblingA))
+
+  // Sibling B spawns Child C outside Sibling A's stream while Root's cached page stays stale.
+  const childC = node('Child C', siblingB)
+  nodes.push(childC)
+
+  await switchTo(toAgent(siblingB))
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Sibling A', 'Sibling B', 'Child C'])
+  })
+})
+
+it('renders Retry for a failed off-page selection probe and shows its children once Retry succeeds', async () => {
+  const root = node('Root')
+  const others = Array.from({ length: 21 }, (_, index) =>
+    node(`Other ${String.fromCharCode(97 + index)}`, root),
+  )
+  const offPage = node('OffPage', root)
+  const nested = node('Nested', offPage)
+  let failOffPage = true
+  await mount(toAgent(offPage), [root, ...others, offPage, nested], {
+    fail: (request) => failOffPage && request.url.pathname.includes(`/agents/${offPage.id}/`),
+  })
+
+  await vi.waitFor(() => {
+    expect(dom.container.textContent).toContain('Could not load subagents.')
+  })
+  failOffPage = false
+  click('Retry')
+  await vi.waitFor(() => {
+    expect(labels()).toContain('Nested')
+  })
+})
+
+it('preserves a manually expanded branch after visiting one of its children and then selecting a sibling', async () => {
+  const root = node('Root')
+  const lead = node('Lead', root)
+  const worker = node('Worker', lead)
+  const sibling = node('Sibling', root)
+  const { switchTo } = await mount(toAgent(root), [root, lead, worker, sibling])
+
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Lead', 'Sibling'])
+  })
+
+  click('Expand subagents of Lead')
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Lead', 'Worker', 'Sibling'])
+  })
+
+  await switchTo(toAgent(worker))
+  await switchTo(toAgent(sibling))
+  expect(labels()).toEqual(['Root', 'Lead', 'Worker', 'Sibling'])
+})

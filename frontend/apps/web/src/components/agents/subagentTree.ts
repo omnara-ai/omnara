@@ -20,7 +20,7 @@ export function agentAsTreeNode(agent: Agent, hasSubagents = false): AgentSubage
     project_id: agent.project_id,
     name: agent.name,
     state: agent.state,
-    has_subagents: hasSubagents,
+    has_subagents: hasSubagents || (agent.activity?.working_subagents.count ?? 0) > 0,
     activity: agent.activity ?? {
       state: agent.state === 'archived' ? 'archived' : 'idle',
       last_activity_at: agent.updated_at,
@@ -42,22 +42,22 @@ export function withPathChild(
   loaded: readonly AgentSubagentTreeNode[],
   pathChild: AgentSubagentTreeNode | undefined,
   currentNode: AgentSubagentTreeNode,
-) {
+): AgentSubagentTreeNode[] {
   const seen = new Set<string>()
   const children: AgentSubagentTreeNode[] = []
   for (const node of loaded) {
     if (seen.has(node.id)) continue
     seen.add(node.id)
     children.push(
-      node.id === currentNode.id ? { ...currentNode, has_subagents: node.has_subagents } : node,
+      node.id === currentNode.id
+        ? { ...currentNode, has_subagents: node.has_subagents || currentNode.has_subagents }
+        : node,
     )
   }
-  let currentUnlisted = false
   if (pathChild && !seen.has(pathChild.id)) {
     children.push(pathChild)
-    currentUnlisted = pathChild.id === currentNode.id
   }
-  return { children, currentUnlisted }
+  return children
 }
 
 export function subagentTreeLabel(node: Pick<AgentSubagentTreeNode, 'name' | 'subagent_key'>) {
