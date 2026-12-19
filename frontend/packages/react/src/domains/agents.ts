@@ -3,6 +3,7 @@ import {
   ApiError,
   type GetAgentResponse,
   type ListAgentsData,
+  type ListAgentSubagentsResponse,
   type ListOrgAgentsData,
   type OmnaraClient,
   sdk,
@@ -15,12 +16,14 @@ import {
   listAgentProfilesQueryKey,
   listAgentsInfiniteOptions,
   listAgentsQueryKey,
+  listAgentSubagentsInfiniteOptions,
   listOrgAgentProfilesQueryKey,
   listOrgAgentsInfiniteOptions,
   listOrgAgentsQueryKey,
 } from '@omnara/sdk/tanstack'
 import {
   keepPreviousData,
+  type Query,
   type QueryClient,
   useInfiniteQuery,
   useMutation,
@@ -28,6 +31,7 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useOmnaraClient } from '../omnara-client'
 import { activeAgentPollIntervalMs, activeAgentsRefetchInterval } from './agent-activity'
@@ -38,6 +42,7 @@ import {
   paginatedListOptions,
 } from './list-options'
 import { cursorPaginated } from './pagination'
+import { generatedQueryKey } from './query-keys'
 import { useScopedMutation } from './scoped-mutation'
 
 export type AgentListFilters = ListFilters<ListAgentsData>
@@ -60,7 +65,7 @@ function agentRefetchInterval(
   refetchInterval?: (data: GetAgentResponse | undefined) => number | false,
 ) {
   return activeAgentsRefetchInterval(
-    (data: GetAgentResponse | undefined) => (data ? [data.agent] : []),
+    (data: GetAgentResponse | undefined) => (data ? [data.agent, ...(data.ancestors ?? [])] : []),
     refetchInterval,
   )
 }
@@ -124,6 +129,139 @@ export function useAgentQuery(orgID: string, projectID: string, agentID?: string
   })
 }
 
+export const SUBAGENT_PAGE_SIZE = 20
+
+interface SubagentRefreshState {
+  wasActive: boolean
+  hadKnownSubagents: boolean
+  pendingSettle: boolean
+  pendingDiscovery: boolean
+  refreshId: number
+}
+
+function nextSubagentRefreshOnInput(
+  state: SubagentRefreshState,
+  enabled: boolean,
+  parentActive: boolean,
+  hasKnownSubagents: boolean,
+): SubagentRefreshState | undefined {
+  const inputsChanged =
+    state.wasActive !== parentActive || state.hadKnownSubagents !== hasKnownSubagents
+  if (!enabled) {
+    if (!inputsChanged && !state.pendingSettle && !state.pendingDiscovery) return undefined
+    return {
+      wasActive: parentActive,
+      hadKnownSubagents: hasKnownSubagents,
+      pendingSettle: false,
+      pendingDiscovery: false,
+      refreshId: state.refreshId,
+    }
+  }
+  if (!inputsChanged) return undefined
+  const pendingSettle =
+    state.wasActive !== parentActive ? state.wasActive && !parentActive : state.pendingSettle
+  const pendingDiscovery = !hasKnownSubagents
+    ? false
+    : !state.hadKnownSubagents
+      ? true
+      : state.pendingDiscovery
+  return {
+    wasActive: parentActive,
+    hadKnownSubagents: hasKnownSubagents,
+    pendingSettle,
+    pendingDiscovery,
+    refreshId: state.refreshId,
+  }
+}
+
+function consumeSubagentRefresh(
+  state: SubagentRefreshState,
+  enabled: boolean,
+  isIdle: boolean,
+  loadedCount: number,
+): SubagentRefreshState | undefined {
+  if (!enabled || !isIdle || (!state.pendingSettle && !state.pendingDiscovery)) return undefined
+  const shouldRefetch = state.pendingSettle || loadedCount === 0
+  return {
+    ...state,
+    pendingSettle: false,
+    pendingDiscovery: false,
+    refreshId: shouldRefetch ? state.refreshId + 1 : state.refreshId,
+  }
+}
+
+export function useAgentSubagents(
+  orgID: string,
+  projectID: string,
+  parentAgentID: string,
+  options: { enabled: boolean; parentActive: boolean; hasKnownSubagents?: boolean },
+) {
+  const client = useOmnaraClient()
+  const queryClient = useQueryClient()
+  const generated = useMemo(
+    () =>
+      listAgentSubagentsInfiniteOptions({
+        path: { orgID, projectID, agentID: parentAgentID },
+        query: { limit: SUBAGENT_PAGE_SIZE },
+        client,
+      }),
+    [orgID, projectID, parentAgentID, client],
+  )
+  const hasKnownSubagents = options.hasKnownSubagents ?? false
+  const [refresh, setRefresh] = useState<SubagentRefreshState>(() => ({
+    wasActive: options.parentActive,
+    hadKnownSubagents: hasKnownSubagents,
+    pendingSettle: false,
+    pendingDiscovery: false,
+    refreshId: 0,
+  }))
+  const inputNext = nextSubagentRefreshOnInput(
+    refresh,
+    options.enabled,
+    options.parentActive,
+    hasKnownSubagents,
+  )
+  let current = refresh
+  if (inputNext) {
+    current = inputNext
+    setRefresh(inputNext)
+  }
+  const query = useInfiniteQuery({
+    ...cursorPaginated(generated),
+    enabled: options.enabled,
+    staleTime: 0,
+    refetchInterval: activeAgentsRefetchInterval(
+      (data: { pages: ListAgentSubagentsResponse[] } | undefined) =>
+        data?.pages.flatMap((page) => page.data) ?? [],
+      (data) => {
+        const hasChildren = hasKnownSubagents || (data?.pages[0]?.data.length ?? 0) > 0
+        return options.parentActive && hasChildren ? activeAgentPollIntervalMs : false
+      },
+    ),
+  })
+  const consumed = consumeSubagentRefresh(
+    current,
+    options.enabled,
+    query.fetchStatus === 'idle',
+    query.data?.pages[0]?.data.length ?? 0,
+  )
+  if (consumed) {
+    current = consumed
+    setRefresh(consumed)
+  }
+  const { refreshId } = current
+  const lastRefreshedId = useRef(0)
+  useEffect(() => {
+    if (refreshId === 0 || lastRefreshedId.current === refreshId) return
+    lastRefreshedId.current = refreshId
+    void queryClient.refetchQueries(
+      { queryKey: generated.queryKey, exact: true },
+      { cancelRefetch: false },
+    )
+  }, [refreshId, queryClient, generated.queryKey])
+  return query
+}
+
 export function useCreateAgentConfig(orgID: string, projectID: string) {
   return useScopedMutation(sdk.createAgentConfig, { orgID, projectID })
 }
@@ -161,6 +299,46 @@ export function useUpdateAgentConfig(orgID: string, projectID: string, agentID: 
   )
 }
 
+const queuedSubagentRefetches = new WeakSet<Query>()
+
+async function invalidateSubagentQueries(
+  queryClient: QueryClient,
+  orgID: string,
+  projectID: string,
+) {
+  const predicate = (query: Query) => {
+    const entry = generatedQueryKey(query)
+    return (
+      entry?._id === 'listAgentSubagents' &&
+      entry.path?.orgID === orgID &&
+      entry.path.projectID === projectID
+    )
+  }
+  const inFlight = queryClient
+    .getQueryCache()
+    .findAll({ predicate, type: 'active' })
+    .filter(
+      (query) => query.state.fetchStatus === 'fetching' && !queuedSubagentRefetches.has(query),
+    )
+  for (const query of inFlight) queuedSubagentRefetches.add(query)
+  try {
+    await queryClient.invalidateQueries({ predicate }, { cancelRefetch: false })
+  } finally {
+    for (const query of inFlight) queuedSubagentRefetches.delete(query)
+  }
+  const followUps = inFlight.filter((query) => query.isActive())
+  if (followUps.length > 0) {
+    await Promise.all(
+      followUps.map((query) =>
+        queryClient.refetchQueries(
+          { queryKey: query.queryKey, exact: true },
+          { cancelRefetch: false },
+        ),
+      ),
+    )
+  }
+}
+
 export function invalidateAgentLists(
   queryClient: QueryClient,
   client: OmnaraClient,
@@ -174,6 +352,7 @@ export function invalidateAgentLists(
     queryClient.invalidateQueries({
       queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
     }),
+    invalidateSubagentQueries(queryClient, orgID, projectID),
   ])
 }
 

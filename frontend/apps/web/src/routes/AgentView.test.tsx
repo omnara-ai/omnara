@@ -1,7 +1,14 @@
 /** @vitest-environment happy-dom */
 
 import { OmnaraClientProvider } from '@omnara/react'
-import { type Agent, createOmnaraClient, type UsageReport, type VisibleProject } from '@omnara/sdk'
+import {
+  type Agent,
+  type AgentActivity,
+  type AgentSubagentTreeNode,
+  createOmnaraClient,
+  type UsageReport,
+  type VisibleProject,
+} from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -33,6 +40,7 @@ const orgId = fakeId('org')
 const projectId = fakeId('proj')
 const parentId = fakeId('agt')
 const childId = `agt_${'b'.repeat(26)}`
+const siblingId = `agt_${'c'.repeat(26)}`
 const timestamp = '2026-01-01T00:00:00Z'
 
 const activeOrg = currentUserOrg({ id: orgId, role: 'admin' })
@@ -67,6 +75,13 @@ const childAgent: Agent = {
   updated_at: timestamp,
 }
 
+const siblingAgent: Agent = {
+  ...childAgent,
+  id: siblingId,
+  subagent_key: 'reviewer',
+  name: 'Reviewer',
+}
+
 const emptyUsage: UsageReport = {
   totals: {
     model_calls: 0,
@@ -98,10 +113,19 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-function buildApi() {
+const idleActivity: AgentActivity = {
+  state: 'idle',
+  last_activity_at: timestamp,
+  open_interactions: { question_count: 0, permission_request_count: 0 },
+  running_processes: { count: 0, process_ids: [] },
+  working_subagents: { count: 0, agent_ids: [] },
+}
+
+function buildApi(extraAgents: Agent[] = []) {
   const agents = new Map<string, Agent>([
     [parentId, parentAgent],
     [childId, childAgent],
+    ...extraAgents.map((agent): [string, Agent] => [agent.id, agent]),
   ])
   const emptyEvents = jsonResponse({
     data: [],
@@ -143,17 +167,71 @@ function buildApi() {
       path: `/api/v1/orgs/${orgId}/projects/${projectId}/cron-triggers`,
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
-    ...[parentId, childId].flatMap((agentId) => [
+    ...[...agents.keys()].flatMap((agentId) => [
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`,
-        respond: () =>
-          Response.json({
-            agent: agents.get(agentId),
+        respond: () => {
+          const current = agents.get(agentId)
+          const ancestors: AgentSubagentTreeNode[] = []
+          for (
+            let cursor = current?.parent_agent_id ? agents.get(current.parent_agent_id) : undefined;
+            cursor;
+            cursor = cursor.parent_agent_id ? agents.get(cursor.parent_agent_id) : undefined
+          ) {
+            ancestors.unshift({
+              id: cursor.id,
+              project_id: cursor.project_id,
+              name: cursor.name,
+              state: cursor.state,
+              has_subagents: true,
+              activity: cursor.activity ?? idleActivity,
+              created_at: cursor.created_at,
+              updated_at: cursor.updated_at,
+              ...(cursor.parent_agent_id !== undefined && {
+                parent_agent_id: cursor.parent_agent_id,
+              }),
+              ...(cursor.subagent_key !== undefined && { subagent_key: cursor.subagent_key }),
+            })
+          }
+          return Response.json({
+            agent: current,
+            ancestors,
             machine_ids: [],
             mcp_connections: [],
             managed: false,
-          }),
+          })
+        },
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}/subagents`,
+        respond: () => {
+          const children = [...agents.values()]
+            .filter((candidate) => candidate.parent_agent_id === agentId)
+            .sort((left, right) => right.id.localeCompare(left.id))
+          return Response.json({
+            data: children.map((candidate): AgentSubagentTreeNode => ({
+              id: candidate.id,
+              project_id: candidate.project_id,
+              name: candidate.name,
+              state: candidate.state,
+              has_subagents: [...agents.values()].some(
+                (other) => other.parent_agent_id === candidate.id,
+              ),
+              activity: candidate.activity ?? idleActivity,
+              created_at: candidate.created_at,
+              updated_at: candidate.updated_at,
+              ...(candidate.parent_agent_id !== undefined && {
+                parent_agent_id: candidate.parent_agent_id,
+              }),
+              ...(candidate.subagent_key !== undefined && {
+                subagent_key: candidate.subagent_key,
+              }),
+            })),
+            next_cursor: null,
+          })
+        },
       },
       {
         method: 'GET',
@@ -184,8 +262,8 @@ function buildApi() {
   ])
 }
 
-function mountAgentView(initialEntry: string) {
-  const api = buildApi()
+function mountAgentView(initialEntry: string, extraAgents: Agent[] = []) {
+  const api = buildApi(extraAgents)
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   queryClient.setQueryDefaults(['web-config'], { enabled: false })
@@ -240,7 +318,7 @@ function mountAgentView(initialEntry: string) {
       </OmnaraClientProvider>,
     )
   })
-  return { router }
+  return { router, api }
 }
 
 function unmountView() {
@@ -423,4 +501,60 @@ it('preserves the active URL tab across hierarchy links even when localStorage s
   })
   expect(configSession.router.state.location.search).toMatchObject({ config: true })
   expect(readAgentViewMode()).toBe('chat')
+})
+
+function subagentTreeLinks() {
+  return [...dom.container.querySelectorAll('[aria-label="Subagent tree"] a')].map((link) =>
+    link.textContent.trim(),
+  )
+}
+
+it('reveals the opened agent in the subagent tree after browser Back, despite a collapse made elsewhere', async () => {
+  const session = mountAgentView(`/projects/${projectId}/agents/${childId}/events`, [siblingAgent])
+  await waitForUI(() => {
+    expect(subagentTreeLinks()).toEqual(['Coordinator', 'Reviewer', 'Worker'])
+    expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Worker')
+  })
+
+  act(() => {
+    findLink('Reviewer').click()
+  })
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${siblingId}/events`,
+    )
+    expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Reviewer')
+  })
+
+  const collapseRoot = dom.container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Collapse subagents of Coordinator"]',
+  )
+  act(() => {
+    collapseRoot?.click()
+  })
+  expect(subagentTreeLinks()).toEqual(['Coordinator'])
+
+  act(() => {
+    session.router.history.back()
+  })
+  await waitForUI(() => {
+    expect(session.router.state.location.pathname).toBe(
+      `/projects/${projectId}/agents/${childId}/events`,
+    )
+    expect(subagentTreeLinks()).toEqual(['Coordinator', 'Reviewer', 'Worker'])
+    expect(dom.container.querySelector('[aria-current="page"]')?.textContent).toBe('Worker')
+  })
+})
+
+it('reuses the immediate ancestor for the Parent link without fetching the parent agent detail', async () => {
+  const { api } = mountAgentView(`/projects/${projectId}/agents/${childId}/events`)
+  await waitForUI(() => {
+    expect(findLink('Coordinator').getAttribute('href')).toBe(
+      `/projects/${projectId}/agents/${parentId}/events`,
+    )
+  })
+  const parentDetailPath = `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${parentId}`
+  expect(api.requests.filter((request) => request.url.pathname === parentDetailPath)).toHaveLength(
+    0,
+  )
 })

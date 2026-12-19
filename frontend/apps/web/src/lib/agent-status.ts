@@ -17,7 +17,7 @@ export const activityFilterOptions = [
 
 export type ActivityFilterValue = (typeof activityFilterOptions)[number]['value']
 
-export function agentStatusLabel(agent: Agent) {
+export function agentStatusLabel(agent: Pick<Agent, 'state' | 'activity'>) {
   const activity = agent.activity
   if (activity?.state === 'idle' && hasBackgroundWork(activity)) return 'Background work'
   const state = activity?.state ?? (agent.state === 'archived' ? 'archived' : undefined)

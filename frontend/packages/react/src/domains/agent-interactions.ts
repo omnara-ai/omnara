@@ -106,7 +106,9 @@ export function useCancelAgent(orgID: string, projectID: string, agentID: string
   })
 }
 
-function spawnsSubagent(
+const subagentTools = new Set(['spawn_agent', 'send_agent_message', 'stop_agent'])
+
+function changesSubagents(
   event: AgentEvent,
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
 ): boolean {
@@ -119,7 +121,7 @@ function spawnsSubagent(
           block.type === 'tool_call' &&
           block.tool_call_id === event.tool_call_id &&
           block.tool_type === 'built_in' &&
-          block.name === 'spawn_agent',
+          subagentTools.has(block.name),
       ),
   )
 }
@@ -155,7 +157,7 @@ export async function invalidateSubagentList(
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
 ): Promise<void> {
   if (
-    !spawnsSubagent(event, hasEvent) &&
+    !changesSubagents(event, hasEvent) &&
     !(await sentBySubagent(queryClient, client, scope, event))
   ) {
     return

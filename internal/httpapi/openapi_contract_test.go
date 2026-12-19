@@ -387,6 +387,7 @@ func TestOpenAPINamePropertiesUseExplicitContracts(t *testing.T) {
 		"Integration.name":                                        "#/components/schemas/IntegrationName",
 		"CreateIntegrationRequest.name":                           "#/components/schemas/IntegrationName",
 		"Agent.name":                                              "#/components/schemas/AgentName",
+		"AgentSubagentTreeNode.name":                              "#/components/schemas/AgentName",
 		"AgentInteraction.agent_name":                             "#/components/schemas/AgentName",
 		"IntegrationSubscription.agent_name":                      "#/components/schemas/AgentName",
 		"CreateAgentRequest.name":                                 "#/components/schemas/AgentName",
