@@ -213,6 +213,7 @@
               "self-hosting/architecture",
               "self-hosting/configuration",
               "self-hosting/docker-machines",
+              "self-hosting/kubernetes-machines",
               "self-hosting/windows",
               "self-hosting/windows-dependencies"
             ]

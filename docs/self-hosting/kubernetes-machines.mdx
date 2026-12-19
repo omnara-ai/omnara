@@ -1,0 +1,194 @@
+---
+title: Kubernetes machines
+description: Run each machine as a Pod in a Kubernetes cluster you operate
+icon: "kubernetes"
+---
+
+On a self-hosted deployment, a Kubernetes pool runs each machine as a Pod in a [Kubernetes](https://kubernetes.io) cluster you operate. Omnara talks to the cluster's API server over HTTPS with a ServiceAccount bearer token stored in an organization secret, so Omnara itself can run anywhere — it never relies on running inside the same cluster.
+
+<Warning>
+  Kubernetes pools are for demos and testing only. Machines are Pods that share the cluster's nodes, so they're much less isolated than on the VM and sandbox providers. Don't use them for production or untrusted work.
+</Warning>
+
+## Requirements
+
+- Kubernetes 1.29 or newer is recommended. The provider uses namespaced Pods and Secrets, `shareProcessNamespace`, and `RuntimeDefault` seccomp; machine Pods do not mount a ServiceAccount token. Older clusters may work but are not tested.
+- If you rely on the NetworkPolicy examples below for isolation, use a CNI that enforces NetworkPolicy (for example Calico or Cilium). Flannel does not enforce it.
+
+## Set up a Kubernetes pool
+
+<Steps>
+  <Step title="Turn on the provider">
+    Set `OMNARA_KUBERNETES_POOLS_ENABLED` to `1` on the API service (when using Compose, set it in `.env`), then restart it. The provider stays off by default.
+
+    ```bash
+    OMNARA_KUBERNETES_POOLS_ENABLED=1
+    ```
+  </Step>
+
+  <Step title="Create a namespace and ServiceAccount">
+    Use a dedicated namespace. Omnara's credentials are namespace-scoped, so they can only manage Pods and Secrets in that namespace; machine Pods do not mount a ServiceAccount token.
+
+    ```bash
+    kubectl create namespace omnara-machines
+    kubectl -n omnara-machines create serviceaccount omnara-machines
+    ```
+
+    ```yaml
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: omnara-machines
+      namespace: omnara-machines
+    rules:
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: [get, list, create, delete]
+      - apiGroups: [""]
+        resources: ["secrets"]
+        verbs: [get, create, update, delete]
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: omnara-machines
+      namespace: omnara-machines
+    subjects:
+      - kind: ServiceAccount
+        name: omnara-machines
+        namespace: omnara-machines
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: Role
+      name: omnara-machines
+    ```
+  </Step>
+
+  <Step title="Mint a long-lived token">
+    Tokens from `kubectl create token` expire after an hour by default, which would break every machine. Mint one that lasts (and note the expiry where your team will see it), or create a token Secret (`type: kubernetes.io/service-account-token` with the `kubernetes.io/service-account.name` annotation) that survives ServiceAccount churn. Collect the token and the cluster CA, then store them in an organization secret:
+
+    ```bash
+    TOKEN="$(kubectl -n omnara-machines create token omnara-machines --duration 2160h)"
+    CA="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d)"
+    jq -n --arg ca "$CA" --arg token "$TOKEN" '{ca: $ca, token: $token}'
+    ```
+
+    ```json
+    {"ca": "-----BEGIN CERTIFICATE-----...", "token": "..."}
+    ```
+
+    If the token expires or is revoked, the pool's connection check says so instead of failing silently: it reports rejected credentials as expired or invalid rather than timing out. A valid token with insufficient RBAC reports a permission error instead, so check the Role and RoleBinding if the API server rejects the connection with HTTP 403.
+
+    If `api_base_url` is a private address, add its IP (or CIDR) and port to `OMNARA_PRIVATE_ENDPOINT_CIDRS` on the API, worker, and maintenance services, for example `10.0.5.21:6443`. Hostnames are not accepted in the allowlist; add the resolved IP. Without that, the machine-pool API's SSRF allowlist rejects the connection.
+  </Step>
+
+  <Step title="Create the pool">
+    In the dashboard, create a machine pool with provider `kubernetes`:
+
+    - `api_base_url`: the API server's HTTPS address, such as `https://192.0.2.1:6443` — a bare host, never a kubeconfig file. Cloud kubeconfigs (EKS, GKE) sign in through `exec` plugins that would run commands on Omnara's servers, so they are not accepted.
+    - credential secret: the JSON from the previous step, in an organization-owned secret. Never use in-cluster credentials: every organization on the deployment would share Omnara's own cluster access.
+    - optional `namespace` (default `omnara-machines`; create it with least-privilege RBAC) and `runtime_class_name`, like Docker's `runtime`, for gVisor or Kata isolation.
+    - `image`: the machine image to run.
+
+    `allowed_images` is an API-only field in `provider_config`. When omitted, only the pool's `default_machine_provider_options.image` is allowed; `*` allows any image. Changing `namespace` after machines exist does not move existing Pods; delete/recreate the pool if you need to move them.
+
+    ```json
+    {
+      "name": "k8s-pool",
+      "provider": "kubernetes",
+      "provider_auth_secret_id": "sec_...",
+      "provider_config": {
+        "api_base_url": "https://192.0.2.1:6443",
+        "namespace": "omnara-machines",
+        "runtime_class_name": "gvisor",
+        "allowed_images": ["buildpack-deps:24.04-curl"]
+      },
+      "default_machine_provider_options": {"image": "buildpack-deps:24.04-curl"},
+      "default_machine_cpu": 1,
+      "default_machine_memory_mb": 1024,
+      "max_machine_cpu": 1,
+      "max_machine_memory_mb": 1024,
+      "max_total_cpu": 3,
+      "max_total_memory_mb": 3072,
+      "max_total_machines": 3
+    }
+    ```
+  </Step>
+
+  <Step title="Block metadata and cluster access">
+    Machines can reach your network, including the cloud metadata service and other workloads in the cluster. On a cluster that only runs Omnara machines, block both with NetworkPolicy. Blocking metadata is straightforward:
+
+    ```yaml
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: block-metadata
+      namespace: omnara-machines
+    spec:
+      podSelector: {}
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except: [169.254.169.254/32]
+    ```
+
+    NetworkPolicies are additive, so do **not** apply the next policy alongside `block-metadata` — replace it. It also blocks the metadata service while allowing only DNS and non-private destinations. Adjust the private CIDRs for your cluster and keep the Omnara API address reachable:
+
+    ```yaml
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: machines-egress
+      namespace: omnara-machines
+    spec:
+      podSelector: {}
+      policyTypes: [Egress]
+      egress:
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+          ports:
+            - {protocol: UDP, port: 53}
+            - {protocol: TCP, port: 53}
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except:
+                  - 10.0.0.0/8
+                  - 172.16.0.0/12
+                  - 192.168.0.0/16
+                  - 169.254.169.254/32
+    ```
+
+    The second policy also blocks a private Omnara API; if Omnara is not reachable over the public internet, add its address to the allowed egress. These policies only work on a CNI that enforces NetworkPolicy; Flannel does not.
+  </Step>
+
+  <Step title="Cap disk and processes">
+    Disk is shared with the node. Cap it with a namespace `LimitRange`, and set a Pod PID limit on the nodes (`podPidsLimit`). `kubectl drain` needs `--force` for machine Pods, and namespaces that enforce the `restricted` Pod Security profile reject them.
+
+    ```yaml
+    apiVersion: v1
+    kind: LimitRange
+    metadata:
+      name: machine-ephemeral-storage
+      namespace: omnara-machines
+    spec:
+      limits:
+        - type: Container
+          defaultRequest: {ephemeral-storage: 1Gi}
+          default: {ephemeral-storage: 10Gi}
+    ```
+  </Step>
+</Steps>
+
+## How Kubernetes machines differ
+
+- **One Pod per machine.** The Pod is named after the machine allocation (`omnara-mch-…`) and carries the `omnara-installation` and `omnara-machine` labels, mirroring Docker.
+- **Environment lives in a Secret.** The machine's environment — including the daemon token and the org's secret values, which Pod readers must not see — goes into a per-machine Secret loaded with `envFrom`. The Pod owns the Secret, so deleting the Pod deletes it.
+- **Hardened Pod spec.** Every machine Pod runs with `shareProcessNamespace: true` (so the pause container, not `omnarad`, stays PID 1 and reaps orphans), `automountServiceAccountToken: false`, `NET_RAW` dropped, a `RuntimeDefault` seccomp profile, `restartPolicy: Never`, and CPU and memory requests equal to limits.
+- **Unschedulable or unpullable images surface clearly.** A Pod stuck without nodes or failing to pull its image reports the scheduler or image reason instead of hanging silently. If the API server itself can't be reached, the machine is never reported as gone.
+- **Machines share your nodes.** A machine can fill a node's disk and every machine on it feels it. The setup steps above cover the namespace `LimitRange`, the node `podPidsLimit`, `kubectl drain --force`, and the `restricted` Pod Security profile.
+- **Machines can reach your network,** including the cloud metadata service and other workloads in the cluster. Use the NetworkPolicy examples in the setup steps, and only rely on them with a CNI that enforces NetworkPolicy.
