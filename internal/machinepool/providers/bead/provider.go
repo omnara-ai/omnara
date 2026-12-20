@@ -20,7 +20,6 @@ const (
 	daemonProcessTag      = "omnara-daemon"
 	launcherLockPath      = "/tmp/omnara-launcher.lock"
 	launcherConfirmation  = "omnara-launcher-active\n"
-	maxReplacementCreates = 3
 	installationLabel     = "omnara-installation"
 	machineLabel          = "omnara-machine"
 	allocationLabel       = "omnara-allocation"
@@ -107,18 +106,30 @@ func (p *provider) ProvisionMachine(
 	}
 	var target sandbox
 	var found bool
-	for replacementCreates := 0; ; replacementCreates++ {
+	seenIDs := make(map[string]struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		target, found, err = p.api.GetSandbox(ctx, result.ProviderResourceID)
 		if err != nil {
 			return result, err
 		}
-		if found || existing || replacementCreates >= maxReplacementCreates {
+		if found || existing {
 			break
 		}
 		// Bead can replay an idempotent create after the resource was deleted. The
 		// original key must remain stable for lost responses; each replacement key
-		// is likewise stable and derived from the exact stale sandbox id.
+		// is likewise stable and derived from the exact stale sandbox id. A repeated
+		// id means a malformed replay cycle, so stop before another create.
 		staleID := result.ProviderResourceID
+		if _, seen := seenIDs[staleID]; seen {
+			return result, fmt.Errorf("bead sandbox replacement replayed stale id %q", staleID)
+		}
+		seenIDs[staleID] = struct{}{}
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		createdID, err := p.api.CreateSandbox(ctx, replacementCreateKey(staleID), createRequest)
 		result.ProviderResourceID = createdID
 		if err != nil {
@@ -126,6 +137,9 @@ func (p *provider) ProvisionMachine(
 		}
 		if result.ProviderResourceID == "" {
 			return result, errors.New("bead sandbox is missing its id")
+		}
+		if _, seen := seenIDs[result.ProviderResourceID]; seen {
+			return result, fmt.Errorf("bead sandbox replacement replayed stale id %q", result.ProviderResourceID)
 		}
 	}
 	if !found {
