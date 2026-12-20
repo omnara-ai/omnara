@@ -169,25 +169,31 @@ export function machinePoolFieldErrors(
   ) {
     errors.minMachineMemoryGb = `Enter at most ${beadSize.memoryGb} GB for this size.`
   }
+  const minimumMachineCpu =
+    beadSize?.cpu ??
+    (provider.resources.cpu === 'configured' && positiveInt32(values.cpu) ? values.cpu : undefined)
   if (!optionalPositiveInt32Valid(values.maxMachineCpu)) {
     errors.maxMachineCpu = 'Enter a whole number of 1 or more, or leave it empty.'
   } else if (
-    provider.resources.cpu === 'configured' &&
     values.maxMachineCpu.trim() !== '' &&
-    positiveInt32(values.cpu) &&
-    Number(values.cpu) > Number(values.maxMachineCpu)
+    minimumMachineCpu !== undefined &&
+    Number(minimumMachineCpu) > Number(values.maxMachineCpu)
   ) {
-    errors.maxMachineCpu = `Enter a whole number of ${String(Number(values.cpu))} or more, or leave it empty.`
+    errors.maxMachineCpu = `Enter a whole number of ${String(Number(minimumMachineCpu))} or more, or leave it empty.`
   }
+  const minimumMachineMemoryGb =
+    beadSize?.memoryGb ??
+    (provider.resources.memoryMb === 'configured' && memoryGbDraftValid(values.memoryGb)
+      ? values.memoryGb
+      : undefined)
   if (!memoryGbDraftValid(values.maxMachineMemoryGb, { optional: true })) {
     errors.maxMachineMemoryGb = 'Enter a size greater than 0 GB, or leave it empty.'
   } else if (
-    provider.resources.memoryMb === 'configured' &&
     values.maxMachineMemoryGb.trim() !== '' &&
-    memoryGbDraftValid(values.memoryGb) &&
-    memoryGbToMb(values.memoryGb) > memoryGbToMb(values.maxMachineMemoryGb)
+    minimumMachineMemoryGb !== undefined &&
+    memoryGbToMb(minimumMachineMemoryGb) > memoryGbToMb(values.maxMachineMemoryGb)
   ) {
-    errors.maxMachineMemoryGb = `Enter a size of ${String(Number(values.memoryGb))} GB or more, or leave it empty.`
+    errors.maxMachineMemoryGb = `Enter a size of ${String(Number(minimumMachineMemoryGb))} GB or more, or leave it empty.`
   }
   if (!optionalPoolIdleDeletionMinutesValid(values.deleteAfterIdleMinutes)) {
     errors.deleteAfterIdleMinutes = 'Enter a whole number of at least 5, or leave it empty.'

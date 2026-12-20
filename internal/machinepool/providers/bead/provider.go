@@ -80,29 +80,25 @@ func (p *provider) ProvisionMachine(
 		*machineProvisioning.CPU != size.cpu || *machineProvisioning.MemoryMB != size.memoryMB {
 		return result, fmt.Errorf("bead machine resources must match the selected size: %w", providers.ErrPermanent)
 	}
+	createRequest := createSandboxRequest{
+		TemplateID: defaultTemplate,
+		CPUCount:   size.cpu,
+		MemoryMB:   size.memoryMB,
+		Timeout:    sessionTimeoutSeconds,
+		AutoPause:  true,
+		AutoResume: sandboxAutoResumeConfig{Enabled: true},
+		Metadata:   metadata,
+	}
 	id, existing, err := p.InspectMachine(ctx, installationID, machineID, machineProvisioning, "")
 	if err != nil {
 		return result, err
 	}
 	result.ProviderResourceID = id
 	if !existing {
-		createdID, err := p.api.CreateSandbox(ctx, metadata[allocationLabel], createSandboxRequest{
-			TemplateID: defaultTemplate,
-			CPUCount:   size.cpu,
-			MemoryMB:   size.memoryMB,
-			Timeout:    sessionTimeoutSeconds,
-			AutoPause:  true,
-			AutoResume: sandboxAutoResumeConfig{Enabled: true},
-			Metadata:   metadata,
-		})
+		createdID, err := p.api.CreateSandbox(ctx, metadata[allocationLabel], createRequest)
 		result.ProviderResourceID = createdID
 		if err != nil {
-			status := apiStatusCode(err)
-			if status >= 400 && status < 500 && status != http.StatusRequestTimeout &&
-				status != http.StatusConflict && status != http.StatusTooManyRequests {
-				return result, fmt.Errorf("create bead sandbox: %w: %w", err, providers.ErrPermanent)
-			}
-			return result, fmt.Errorf("create bead sandbox: %w", err)
+			return result, classifyCreateError(err)
 		}
 	}
 	if result.ProviderResourceID == "" {
@@ -111,6 +107,23 @@ func (p *provider) ProvisionMachine(
 	target, found, err := p.api.GetSandbox(ctx, result.ProviderResourceID)
 	if err != nil {
 		return result, err
+	}
+	if !found && !existing {
+		// Bead can replay an idempotent create after the resource was deleted. The
+		// allocation key must remain stable for lost responses, so use a fresh key
+		// only after confirming that its replayed resource is gone.
+		createdID, err := p.api.CreateSandbox(ctx, uuid.NewString(), createRequest)
+		result.ProviderResourceID = createdID
+		if err != nil {
+			return result, classifyCreateError(err)
+		}
+		if result.ProviderResourceID == "" {
+			return result, errors.New("bead sandbox is missing its id")
+		}
+		target, found, err = p.api.GetSandbox(ctx, result.ProviderResourceID)
+		if err != nil {
+			return result, err
+		}
 	}
 	if !found {
 		return result, fmt.Errorf("bead sandbox %q was not found", result.ProviderResourceID)
@@ -147,6 +160,15 @@ func (p *provider) ProvisionMachine(
 		Tag:     daemonProcessTag + "-" + uuid.NewString(),
 		Stdin:   false,
 	})
+}
+
+func classifyCreateError(err error) error {
+	status := apiStatusCode(err)
+	if status >= 400 && status < 500 && status != http.StatusRequestTimeout &&
+		status != http.StatusConflict && status != http.StatusTooManyRequests {
+		return fmt.Errorf("create bead sandbox: %w: %w", err, providers.ErrPermanent)
+	}
+	return fmt.Errorf("create bead sandbox: %w", err)
 }
 
 func (p *provider) deleteRejectedSandbox(ctx context.Context, id string, cause error) error {

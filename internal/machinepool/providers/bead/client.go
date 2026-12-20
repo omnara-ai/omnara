@@ -172,7 +172,7 @@ func (c *restClient) StartProcess(ctx context.Context, target sandbox, input sta
 		request.Header.Set(key, value)
 	}
 
-	response, err := c.httpClient.Do(request)
+	response, err := c.lifecycleClient.Do(request)
 	if err != nil {
 		return fmt.Errorf("bead process start failed: %w", err)
 	}
