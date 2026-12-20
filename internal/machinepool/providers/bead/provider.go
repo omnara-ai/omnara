@@ -20,6 +20,7 @@ const (
 	daemonProcessTag      = "omnara-daemon"
 	launcherLockPath      = "/tmp/omnara-launcher.lock"
 	launcherConfirmation  = "omnara-launcher-active\n"
+	maxReplacementCreates = 3
 	installationLabel     = "omnara-installation"
 	machineLabel          = "omnara-machine"
 	allocationLabel       = "omnara-allocation"
@@ -104,25 +105,27 @@ func (p *provider) ProvisionMachine(
 	if result.ProviderResourceID == "" {
 		return result, errors.New("bead sandbox is missing its id")
 	}
-	target, found, err := p.api.GetSandbox(ctx, result.ProviderResourceID)
-	if err != nil {
-		return result, err
-	}
-	if !found && !existing {
+	var target sandbox
+	var found bool
+	for replacementCreates := 0; ; replacementCreates++ {
+		target, found, err = p.api.GetSandbox(ctx, result.ProviderResourceID)
+		if err != nil {
+			return result, err
+		}
+		if found || existing || replacementCreates >= maxReplacementCreates {
+			break
+		}
 		// Bead can replay an idempotent create after the resource was deleted. The
-		// allocation key must remain stable for lost responses, so use a fresh key
-		// only after confirming that its replayed resource is gone.
-		createdID, err := p.api.CreateSandbox(ctx, uuid.NewString(), createRequest)
+		// original key must remain stable for lost responses; each replacement key
+		// is likewise stable and derived from the exact stale sandbox id.
+		staleID := result.ProviderResourceID
+		createdID, err := p.api.CreateSandbox(ctx, replacementCreateKey(staleID), createRequest)
 		result.ProviderResourceID = createdID
 		if err != nil {
 			return result, classifyCreateError(err)
 		}
 		if result.ProviderResourceID == "" {
 			return result, errors.New("bead sandbox is missing its id")
-		}
-		target, found, err = p.api.GetSandbox(ctx, result.ProviderResourceID)
-		if err != nil {
-			return result, err
 		}
 	}
 	if !found {
@@ -169,6 +172,10 @@ func classifyCreateError(err error) error {
 		return fmt.Errorf("create bead sandbox: %w: %w", err, providers.ErrPermanent)
 	}
 	return fmt.Errorf("create bead sandbox: %w", err)
+}
+
+func replacementCreateKey(staleID string) string {
+	return "replacement-" + staleID
 }
 
 func (p *provider) deleteRejectedSandbox(ctx context.Context, id string, cause error) error {
