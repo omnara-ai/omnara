@@ -28,6 +28,7 @@ const (
 	Freestyle  = "freestyle"
 	Modal      = "modal"
 	Novita     = "novita"
+	Revyl      = "revyl"
 	Superserve = "superserve"
 	Tenki      = "tenki"
 	Unikraft   = "unikraft"
