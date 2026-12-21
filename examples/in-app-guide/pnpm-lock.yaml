@@ -19,8 +19,8 @@ importers:
         version: 19.3.1(react@19.3.1)
     devDependencies:
       '@hono/node-server':
-        specifier: ^2.1.8
-        version: 2.1.11(hono@4.13.23)
+        specifier: ^2.1.12
+        version: 2.1.12(hono@4.13.23)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.11
@@ -42,8 +42,8 @@ importers:
 
 packages:
 
-  '@hono/node-server@2.1.11':
-    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+  '@hono/node-server@2.1.12':
+    resolution: {integrity: sha512-OgjlUO5pFUPNRYfymDdtefyUZyzD8cEf5PspbyL/zypoJpQnJVpkllrVA52JUhIM4te4f7atommq9hqij4MqHQ==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
@@ -501,7 +501,7 @@ packages:
 
 snapshots:
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.12(hono@4.13.23)':
     dependencies:
       hono: 4.13.23
 
