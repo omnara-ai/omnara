@@ -51,7 +51,7 @@ tools:
 
 In the dashboard, choose **Tools → + → Custom tool**. Edit its definition in the config's YAML or JSON format; click an existing custom tool to edit it.
 
-Custom tools default to `always_allow`; set `permission.mode: always_ask` to put a human between the model and your system ([Tools & permissions](/tools/permissions)).
+Custom tools default to `always_allow`; set `permission.mode: always_ask` to put a human between the model and your system ([Tools & permissions](/tools/permissions)). A call waits for your result indefinitely unless the tool sets [`timeout_seconds`](#timeouts-and-send-only-tools).
 
 ## Find calls waiting for you
 
@@ -66,9 +66,11 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls?state=ready&
 {
   "data": [
     {
-      "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtr",
+      "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtq",
+      "agent_id": "agt_v4qtrwz3jehcyd5n6a2bfgik7m",
       "turn_id": "trn_trwz3jehcyd5n6a2bfgik7mv4q",
       "provider_call_id": "call_9f3k",
+      "caller": "model",
       "name": "create_ticket",
       "input": { "title": "Flaky retry logic in payments worker", "priority": "normal" },
       "type": "custom",
@@ -114,7 +116,7 @@ const worker = createCustomToolWorker({
 })
 ```
 
-Pass only authenticated SSE frames or signature-verified webhook updates to `handle`. Verify webhook bodies with `verifyEventWebhook` before using their contents. A signing secret authorizes requests to your tool handlers; keep it out of agent machines and tool inputs.
+A handler also receives `turnID`, the turn the call was made in, for an executor that acts only for whoever started that turn, and `answerBy` when the tool has a [timeout](#timeouts-and-send-only-tools): the `Date`, on your machine's clock, by which Omnara must have the result. Pass only authenticated SSE frames or signature-verified webhook updates to `handle`. Verify webhook bodies with `verifyEventWebhook` before using their contents. A signing secret authorizes requests to your tool handlers; keep it out of agent machines and tool inputs.
 
 ### Recover a result without repeating the action
 
@@ -141,7 +143,7 @@ await sdk.submitToolCallResult({
 })
 ```
 
-Here `deliveries` is application-owned storage. A repeatable calculation can instead be recomputed on the next check, as the [runnable webhook example](https://github.com/omnara-ai/omnara/tree/main/examples/custom-tool-webhook) does. Consequential actions need duplicate protection and any persistence required across restarts.
+Here `deliveries` is application-owned storage. A repeatable calculation can instead be recomputed, as the [runnable webhook example](https://github.com/omnara-ai/omnara/tree/main/examples/custom-tool-webhook) does: it submits the result before acknowledging the webhook, so when submission fails, Omnara redelivers the webhook and the example computes the result again, and its recovery checks pick up calls still ready after redelivery ends. Consequential actions need duplicate protection and any persistence required across restarts.
 
 The helper treats `409 tool_call_already_completed` as `completed`; direct delivery jobs must handle it too. See [result submission](#submit-the-result) for its meaning. Other submission errors preserve the computed result in the delivery error.
 
@@ -184,12 +186,29 @@ Handlers must cooperate with cancellation: the owning operation waits for them t
 
 The optional `onObserve` hook reports admission, readiness, handler, submission and recovery timings/outcomes without identifiers, names, inputs or results. Readiness observations cover notification GETs; discovery is measured per page. Use cheap local callbacks; observer failures never change execution. The SDK sends no telemetry. Request-level observations separately report retries and HTTP failures.
 
+## Calls from commands
+
+With [code mode](/agents/configuration#code-mode) on, commands the agent runs can call a custom tool with [`omnarad call`](/tools/built-in#calling-tools-from-commands), unless the tool sets `code_mode: false`:
+
+```yaml
+tools:
+  create_ticket:
+    type: custom
+    description: Create a ticket in the tracker.
+    input_schema: { type: object, properties: { title: { type: string } }, required: [title] }
+    code_mode: true             # overrides code_mode.default_allowed for this tool
+```
+
+Your worker finds and completes these calls the same way. They are listed with `caller: "program"` and a `parent_tool_call_id` naming the `run_command` call, and their result goes to the command instead of the model: the response's `tool_result` has no `event_id`, and the agent's turn does not continue.
+
+A call from a command stays `ready` until you submit its result, even after the command that made it times out, disconnects, or exits; a rerun with the same `--idempotency-key` gets your result. Archiving the agent ends calls still waiting (canceling it leaves them pending), with `error_code: "outcome_unknown"` since your system may already have acted on them, and a later submission returns `409` with `tool_call_already_completed`.
+
 ## Submit the result
 
-Post the outcome with content blocks — text, inline media, or structured data:
+Set `$TOOL_CALL_ID` to the `id` of the ready call. Submit one result per call using text, inline media, or structured data.
 
 ```bash
-curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcyd5n6a2bfgik7mv4qtr/result" \
+curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/$TOOL_CALL_ID/result" \
   -H "Authorization: Bearer $OMNARA_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
@@ -200,12 +219,12 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcy
   }'
 ```
 
-`201` returns both the completed call and the durable `tool_result` event now in the agent's timeline:
+For calls from the model, the `201` response includes the completed call and the `tool_result` event recorded in the agent's timeline.
 
 ```json
 {
   "tool_call": {
-    "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtr",
+    "id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtq",
     "name": "create_ticket",
     "type": "custom",
     "state": "completed",
@@ -214,9 +233,9 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcy
     "...": "..."
   },
   "tool_result": {
-    "event_id": "evt_5n6a2bfgik7mv4qtrwz3jehcyd",
+    "event_id": "evt_5n6a2bfgik7mv4qtrwz3jehcye",
     "agent_id": "agt_v4qtrwz3jehcyd5n6a2bfgik7m",
-    "tool_call_id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtr",
+    "tool_call_id": "tcl_wz3jehcyd5n6a2bfgik7mv4qtq",
     "outcome": "succeeded",
     "content_blocks": [ { "type": "structured_data", "value": { "ticket_id": "ENG-4212", "...": "..." } } ],
     "created_at": "2026-08-03T20:15:31Z"
@@ -224,19 +243,65 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/tcl_wz3jehcy
 }
 ```
 
-The agent wakes and continues its turn with your result in context. If your system failed, submit `outcome: "failed"` with a text block explaining why — a failed tool call is information the model can act on, not an error you should swallow.
+If your system failed, submit `outcome: "failed"` with a text block explaining why.
 
 Result text, structured-data string keys and values, and metadata must not contain U+0000.
 
-**The first result wins.** Only `ready` custom calls accept results. Submitting to a call that has already finished returns `409` with code `tool_call_already_completed`, including when the call was canceled:
+**Large results.** Send text and structured data inline when they fit within the 1 MiB JSON limit shared with media metadata. If a result contains text or structured data and exceeds 50 KiB when serialized, Omnara saves the oversized content as an artifact and returns a [preview and the artifact path](/tools/built-in#large-tool-results).
 
-```json
-{ "error": "custom tool call is already completed", "code": "tool_call_already_completed" }
+If a report exceeds the JSON limit, [attach it](/events/sending-input#attach-files-and-images) as a UTF-8 `text/plain` file and include a summary that stands on its own. File contents don't count toward the 50 KiB threshold. Depending on the provider, the model may receive the full report or just a file reference.
+
+```bash
+jq -n --rawfile report report.txt '{
+  outcome: "succeeded",
+  content_blocks: [
+    { type: "text", text: "Created ENG-4212 for flaky retries in the payments worker." },
+    { type: "media", media_type: "text/plain", filename: "report.txt", data: ($report | @base64) }
+  ]
+}' |
+curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls/$TOOL_CALL_ID/result" \
+  -H "Authorization: Bearer $OMNARA_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data-binary @-
 ```
 
-A result for a call that isn't ready, or for a built-in or MCP call, returns `409` with code `conflict`.
+**The first result wins.** If you receive `409` with code `tool_call_already_completed`, stop retrying. The call has ended, but the code doesn't tell you whose result was accepted or whether the call was canceled.
 
-That makes result submission safe when several workers race for the same call: the losers get a clean `409`, not a corrupted timeline. The specific `tool_call_already_completed` code means no further submission is needed. It does not establish whose result was accepted or whether the call was canceled.
+Submitting a result for a custom call that isn't ready yet, a built-in call, or an MCP call returns `409` with code `conflict`.
+
+## Timeouts and send-only tools
+
+A ready call waits for as long as it takes. Set `timeout_seconds` on the tool to bound that wait, from 0 to 86400 (24 hours):
+
+```yaml
+tools:
+  ask_reviewer:
+    type: custom
+    description: Ask the on-call reviewer a question and wait briefly for the answer.
+    input_schema:
+      type: object
+      properties:
+        question: { type: string }
+      required: [question]
+    timeout_seconds: 300
+  show_notice:
+    type: custom
+    description: Show a notice in the user's app. Does not return anything.
+    input_schema:
+      type: object
+      properties:
+        text: { type: string }
+      required: [text]
+    timeout_seconds: 0
+```
+
+**A positive timeout** starts when the call becomes `ready`, which for an `always_ask` tool is after someone approves it. If no result arrives in time, Omnara completes the call as `failed` with the text `No result was submitted within 300 seconds.` and the agent continues. A ready call reports its `timeout_seconds` and `expires_in_ms`, the time it has left as of that read. The agent is told about once a second, and the deadline itself is exact: a result that arrives after it is never accepted. It gets the usual `409 tool_call_already_completed`, and your system may already have done the work, so use a timeout where a late result is harmless.
+
+**`timeout_seconds: 0` makes the tool send-only.** Omnara completes the call the moment it would have become ready, as `succeeded` with the text `Sent. This tool does not wait for a result.`, and the agent carries on in the same turn. Use it for things the agent announces rather than asks: showing something in your app, emitting an event, sending a notification.
+
+A send-only call is never `ready`, so listing ready calls and `createCustomToolWorker` do not see it, and it accepts no result. It reaches you through `tool_call_update` notifications: the `ready` update still carries the tool's `name` and `input`, and `completed` follows immediately. The call also stays in the agent's [events](/events/streaming). Notifications are not replayed once webhook retries end, so don't make a send-only tool the only way something important happens.
+
+Timeouts apply to calls the model makes. A [call from a command](#calls-from-commands) ignores `timeout_seconds`: it stays `ready` until you submit its result.
 
 <Info>
 Full schema and playground: [List tool calls](/api-reference/endpoints/agents/list-tool-calls) · [Get a tool call](/api-reference/endpoints/agents/get-a-tool-call) · [List unfinished tool calls across agents](/api-reference/endpoints/agents/list-unfinished-tool-calls-across-agents) · [Submit a result](/api-reference/endpoints/agents/submit-a-result-for-a-ready-custom-tool-call).

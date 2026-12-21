@@ -143,7 +143,7 @@ func (t *toolCallTransaction) ownActorParams(ctx context.Context) (*ActorParams,
 	if err != nil {
 		return nil, err
 	}
-	return SubagentActorParams(agent.OrgID, agent)
+	return AgentActorParams(agent.OrgID, agent)
 }
 
 func (t *toolCallTransaction) ownActorID(ctx context.Context) (uuid.UUID, bool, error) {
@@ -215,7 +215,7 @@ func (t *toolCallTransaction) createScheduledMessage(
 		IdempotencyScope:   scheduledMessageIdempotencyScope,
 		IdempotencyKey:     "tool_call:" + t.input.ToolCallID.String(),
 		SourceScheduledFor: &scheduledFor,
-	}, contentBlocks)
+	}, contentBlocks, nil)
 	if err != nil {
 		return ScheduledMessage{}, fmt.Errorf("schedule message: %w", err)
 	}

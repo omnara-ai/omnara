@@ -11,6 +11,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHTTPClientBlocksInternalAddresses(t *testing.T) {
@@ -24,16 +25,12 @@ func TestHTTPClientBlocksInternalAddresses(t *testing.T) {
 			set := metrics.New()
 			client := NewHTTPClient(metrics.NewHTTPClientRecorder(set, metrics.SubsystemHTTPClient), E2B)
 			_, err := client.Get(target)
-			if !errors.Is(err, ssrf.ErrBlockedAddress) {
-				t.Fatalf("request error = %v, want ErrBlockedAddress", err)
-			}
+			require.ErrorIs(t, err, ssrf.ErrBlockedAddress, "request error = %v, want ErrBlockedAddress", err)
 			scrape := httptest.NewRecorder()
 			set.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
 			want := `omnara_http_client_requests_total{code="none",error_kind="transport",host="e2b",` +
 				`method="GET",path="/*",result="error"} 1`
-			if !strings.Contains(scrape.Body.String(), want) {
-				t.Fatalf("metrics missing %q:\n%s", want, scrape.Body.String())
-			}
+			require.Contains(t, scrape.Body.String(), want, "metrics missing")
 		})
 	}
 }
@@ -45,18 +42,9 @@ func TestDoHTTPResponsePreservesHeaders(t *testing.T) {
 	}))
 	defer server.Close()
 
-	response, err := DoHTTPResponse(
-		context.Background(),
-		server.Client(),
-		"test provider",
-		http.MethodGet,
-		server.URL,
-		nil,
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
+	response, err := DoHTTPResponse(context.Background(), server.Client(), "test provider", http.MethodGet, server.URL,
+		nil, nil)
+	require.NoError(t, err, "request")
 	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("Retry-After") != "17" {
 		t.Fatalf("response = %+v, want status and Retry-After", response)
 	}
@@ -68,9 +56,7 @@ func TestResponseErrorPreservesCauseStatusAndRetryAfter(t *testing.T) {
 		StatusCode: http.StatusTooManyRequests,
 		Header:     http.Header{"Retry-After": []string{"3"}},
 	})
-	if !errors.Is(err, cause) {
-		t.Fatalf("wrapped error = %v, want original cause", err)
-	}
+	require.ErrorIs(t, err, cause, "wrapped error = %v, want original cause", err)
 	if status, ok := HTTPStatus(err); !ok || status != http.StatusTooManyRequests {
 		t.Fatalf("status = (%d, %t), want (429, true)", status, ok)
 	}
@@ -78,9 +64,8 @@ func TestResponseErrorPreservesCauseStatusAndRetryAfter(t *testing.T) {
 	if !ok || delay != 3*time.Second {
 		t.Fatalf("retry delay = (%s, %t), want (3s, true)", delay, ok)
 	}
-	if _, ok := RetryAfter(WithResponse(cause, HTTPResponse{StatusCode: http.StatusBadGateway})); ok {
-		t.Fatal("retry delay was reported without a Retry-After header")
-	}
+	_, ok = RetryAfter(WithResponse(cause, HTTPResponse{StatusCode: http.StatusBadGateway}))
+	require.False(t, ok, "retry delay was reported without a Retry-After header")
 }
 
 func TestRetryAfterDelayParsesHTTPDateAndRejectsMalformedValues(t *testing.T) {
@@ -89,25 +74,19 @@ func TestRetryAfterDelayParsesHTTPDateAndRejectsMalformedValues(t *testing.T) {
 	if !ok || delay != 45*time.Second {
 		t.Fatalf("HTTP-date delay = (%s, %t), want (45s, true)", delay, ok)
 	}
-	if _, ok := retryAfterDelay("eventually", now); ok {
-		t.Fatal("malformed Retry-After was accepted")
-	}
+	_, ok = retryAfterDelay("eventually", now)
+	require.False(t, ok, "malformed Retry-After was accepted")
 	for _, value := range []string{"-1", "2.5", "Inf", "1e300", "18446744073709551615"} {
-		if _, ok := retryAfterDelay(value, now); ok {
-			t.Fatalf("invalid Retry-After %q was accepted", value)
-		}
+		_, ok := retryAfterDelay(value, now)
+		require.False(t, ok, "invalid Retry-After %q was accepted", value)
 	}
 }
 
 func TestHTTPClientBlocksRedirects(t *testing.T) {
 	client := NewHTTPClient(metrics.NewHTTPClientRecorder(metrics.New(), metrics.SubsystemHTTPClient), E2B)
 	request, err := http.NewRequest(http.MethodGet, "https://api.example.com/next", nil)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	if err := client.CheckRedirect(request, nil); !errors.Is(err, http.ErrUseLastResponse) {
-		t.Fatalf("redirect error = %v, want ErrUseLastResponse", err)
-	}
+	require.NoError(t, err, "build request")
+	require.ErrorIs(t, client.CheckRedirect(request, nil), http.ErrUseLastResponse, "redirect error")
 }
 
 func TestHTTPClientsShareTransport(t *testing.T) {
@@ -127,16 +106,7 @@ func TestDoHTTPRequestRejectsOversizedResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := DoHTTPResponse(
-		context.Background(),
-		server.Client(),
-		"test provider",
-		http.MethodGet,
-		server.URL,
-		nil,
-		nil,
-	)
-	if !errors.Is(err, ErrResponseTooLarge) {
-		t.Fatalf("request error = %v, want response limit error", err)
-	}
+	_, err := DoHTTPResponse(context.Background(), server.Client(), "test provider", http.MethodGet, server.URL, nil,
+		nil)
+	require.ErrorIs(t, err, ErrResponseTooLarge, "request error = %v, want response limit error", err)
 }

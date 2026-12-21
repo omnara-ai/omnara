@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -43,10 +42,11 @@ type stopAgentRequest struct {
 	Archive bool   `json:"archive,omitempty"`
 }
 
-type subagentSummary struct {
+type agentSummary struct {
 	AgentID              string `json:"agent_id"`
+	Relation             string `json:"relation"`
 	Name                 string `json:"name,omitempty"`
-	Key                  string `json:"key"`
+	Key                  string `json:"key,omitempty"`
 	State                string `json:"state"`
 	LastActivityAt       string `json:"last_activity_at"`
 	RunningProcessCount  int    `json:"running_process_count,omitempty"`
@@ -89,7 +89,8 @@ func resolveSendAgentMessageRequest(raw json.RawMessage) (sendAgentMessageReques
 	if strings.TrimSpace(input.Message) == "" {
 		return sendAgentMessageRequest{}, errors.New("send_agent_message message is required")
 	}
-	return input, nil
+	_, err = publicid.Decode(publicid.KindAgent, input.AgentID)
+	return input, err
 }
 
 func resolveStopAgentRequest(raw json.RawMessage) (stopAgentRequest, error) {
@@ -110,35 +111,42 @@ func validateSpawnAgentInput(raw json.RawMessage) error {
 }
 
 func resolveReadAgentRequest(raw json.RawMessage) (readAgentRequest, error) {
+	const name = "read_agent"
 	var input readAgentRequest
-	if err := decodeStrictToolRequest("read_agent", raw, &input); err != nil {
+	if err := decodeStrictToolRequest(name, raw, &input); err != nil {
 		return readAgentRequest{}, err
 	}
 	input.AgentID = strings.TrimSpace(input.AgentID)
 	input.TurnID = strings.TrimSpace(input.TurnID)
 	if input.AgentID == "" {
-		return readAgentRequest{}, errors.New("read_agent agent_id is required")
+		return readAgentRequest{}, fmt.Errorf("%s agent_id is required", name)
 	}
 	if input.TurnID == "" && input.BeforeSequence != nil {
-		return readAgentRequest{}, errors.New("read_agent before_sequence requires turn_id")
+		return readAgentRequest{}, fmt.Errorf("%s before_sequence requires turn_id", name)
 	}
 	if input.TurnID != "" && input.BeforeTurnSequence != nil {
-		return readAgentRequest{}, errors.New("read_agent before_turn_sequence applies only without turn_id")
+		return readAgentRequest{}, fmt.Errorf("%s before_turn_sequence applies only without turn_id", name)
 	}
 	if _, err := publicevents.SequenceBoundary(input.BeforeTurnSequence, "before_turn_sequence"); err != nil {
-		return readAgentRequest{}, fmt.Errorf("read_agent %w", err)
+		return readAgentRequest{}, fmt.Errorf("%s %w", name, err)
 	}
 	if _, err := publicevents.SequenceBoundary(input.BeforeSequence, "before_sequence"); err != nil {
-		return readAgentRequest{}, fmt.Errorf("read_agent %w", err)
+		return readAgentRequest{}, fmt.Errorf("%s %w", name, err)
 	}
 	maxLimit := executionstore.MaxAgentTurnsReadPageLimit
 	if input.TurnID != "" {
 		maxLimit = executionstore.MaxAgentEventsReadPageLimit
 	}
 	if _, err := publicevents.TimelineLimit(input.Limit, 1, maxLimit); err != nil {
-		return readAgentRequest{}, fmt.Errorf("read_agent %w", err)
+		return readAgentRequest{}, fmt.Errorf("%s %w", name, err)
 	}
-	return input, nil
+	if input.TurnID != "" {
+		if _, err := publicid.Decode(publicid.KindAgentTurn, input.TurnID); err != nil {
+			return readAgentRequest{}, fmt.Errorf("turn_id: %w", err)
+		}
+	}
+	_, err := publicid.Decode(publicid.KindAgent, input.AgentID)
+	return input, err
 }
 
 func validateReadAgentInput(raw json.RawMessage) error {
@@ -154,11 +162,6 @@ func validateSendAgentMessageInput(raw json.RawMessage) error {
 func validateStopAgentInput(raw json.RawMessage) error {
 	_, err := resolveStopAgentRequest(raw)
 	return err
-}
-
-func validateListAgentsInput(raw json.RawMessage) error {
-	var input struct{}
-	return decodeStrictToolRequest("list_agents", raw, &input)
 }
 
 func subagentStorageErrorIsToolFailure(cause error) bool {
@@ -194,22 +197,6 @@ func failSubagentTransaction(code string, cause error) (transactionalPhaseResult
 	return failInTransaction(content, cause), nil
 }
 
-func subagentSummaryFromStatus(status executionstore.SubagentStatus) (subagentSummary, error) {
-	agentPublicID, err := publicid.Encode(publicid.KindAgent, status.AgentID)
-	if err != nil {
-		return subagentSummary{}, fmt.Errorf("encode subagent id: %w", err)
-	}
-	return subagentSummary{
-		AgentID:              agentPublicID,
-		Name:                 status.Name,
-		Key:                  status.Key,
-		State:                status.State,
-		LastActivityAt:       status.LastActivityAt.UTC().Format(time.RFC3339),
-		RunningProcessCount:  status.RunningProcesses.Count,
-		WorkingSubagentCount: status.WorkingSubagents.Count,
-	}, nil
-}
-
 func spawnAgent(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
 	input, err := resolveSpawnAgentRequest(call.Call.Input)
 	if err != nil {
@@ -240,7 +227,7 @@ func spawnAgent(ctx context.Context, call transactionalToolContext) (transaction
 	if err != nil {
 		return failSubagentTransaction("spawn_agent_failed", err)
 	}
-	actor, err := executionstore.SubagentActorParams(parent.OrgID, parent)
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -302,8 +289,7 @@ func spawnAgentResultContent(child executionstore.AgentRecord, key string) (tool
 		"name":     child.Name,
 		"key":      key,
 		"state":    executionstore.SubagentStateRunning,
-		"message": "Subagent started. Its final answer will arrive as a message from it; " +
-			"use read_agent to check its progress.",
+		"message":  "Subagent started. Its final answer will arrive as a message from it.",
 	})
 }
 
@@ -370,105 +356,10 @@ func subagentLaunchConfigForSpawn(
 	return subagentLaunchConfig{derived: body.CreateInput(parent.ProjectID), profileID: profileID}, nil
 }
 
-func readAgent(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	input, err := resolveReadAgentRequest(call.Call.Input)
-	if err != nil {
-		return nil, err
-	}
-	if input.TurnID == "" {
-		return readAgentTurns(ctx, call, input)
-	}
-	return readAgentTurnEvents(ctx, call, input)
-}
-
-func readAgentTurns(
-	ctx context.Context,
-	call transactionalToolContext,
-	input readAgentRequest,
-) (transactionalPhaseResult, error) {
-	beforeTurnSequence, _ := publicevents.SequenceBoundary(input.BeforeTurnSequence, "before_turn_sequence")
-	limit, _ := publicevents.TimelineLimit(
-		input.Limit, readAgentDefaultTurnLimit, executionstore.MaxAgentTurnsReadPageLimit,
-	)
-	status, turns, err := call.Reader.ReadSubagentTurns(ctx, input.AgentID, beforeTurnSequence, limit+1)
-	if err != nil {
-		return failSubagentTransactionForStorageError("read_agent_failed", err)
-	}
-	content, err := readAgentTurnsContent(status, turns, limit)
-	if err != nil {
-		return nil, err
-	}
-	return completeInTransaction(content), nil
-}
-
-func readAgentTurnEvents(
-	ctx context.Context,
-	call transactionalToolContext,
-	input readAgentRequest,
-) (transactionalPhaseResult, error) {
-	turnID, err := publicid.Decode(publicid.KindAgentTurn, input.TurnID)
-	if err != nil {
-		return failSubagentTransaction("read_agent_failed", fmt.Errorf("turn_id: %w", err))
-	}
-	beforeSequence, _ := publicevents.SequenceBoundary(input.BeforeSequence, "before_sequence")
-	limit, _ := publicevents.TimelineLimit(
-		input.Limit, readAgentDefaultEventLimit, executionstore.MaxAgentEventsReadPageLimit,
-	)
-	status, events, err := call.Reader.ReadSubagentTurnEvents(ctx, input.AgentID, turnID, beforeSequence, limit+1)
-	if err != nil {
-		return failSubagentTransactionForStorageError("read_agent_failed", err)
-	}
-	content, err := readAgentTurnEventsContent(status, input.TurnID, events, limit)
-	if err != nil {
-		return nil, err
-	}
-	return completeInTransaction(content), nil
-}
-
 const (
 	readAgentDefaultTurnLimit  int32 = 10
 	readAgentDefaultEventLimit int32 = 20
 )
-
-func sendAgentMessage(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	input, err := resolveSendAgentMessageRequest(call.Call.Input)
-	if err != nil {
-		return nil, err
-	}
-	target, err := call.Reader.ResolveSubagent(ctx, input.AgentID)
-	if err != nil {
-		return failSubagentTransactionForStorageError("send_agent_message_failed", err)
-	}
-	targetPublicID, err := publicid.Encode(publicid.KindAgent, target.AgentID)
-	if err != nil {
-		return nil, fmt.Errorf("encode subagent id: %w", err)
-	}
-	content, err := structuredToolResultContent(map[string]any{
-		"agent_id":  targetPublicID,
-		"name":      target.Name,
-		"delivered": true,
-		"message": "Message delivered. The subagent reads it after its current model call and tool batch " +
-			"finish; any open question or permission request is canceled. The reply arrives later as a " +
-			"message from it.",
-	})
-	if err != nil {
-		return nil, err
-	}
-	completion, err := successfulToolCallCompletion(content)
-	if err != nil {
-		return nil, err
-	}
-	command := executionstore.SendSubagentMessageForToolCall(
-		executionstore.SendSubagentMessageInput{
-			TargetAgentID: target.AgentID,
-			Message:       input.Message,
-		},
-		completion,
-	)
-	return executeInTransaction(command, func(err error) (transactionalPhaseResult, error) {
-		return failSubagentTransactionForStorageError("send_agent_message_failed", err)
-	}), nil
-}
 
 func stopAgent(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
 	input, err := resolveStopAgentRequest(call.Call.Input)
@@ -483,17 +374,7 @@ func stopAgent(ctx context.Context, call transactionalToolContext) (transactiona
 	if err != nil {
 		return nil, fmt.Errorf("encode subagent id: %w", err)
 	}
-	result := map[string]any{
-		"agent_id": targetPublicID,
-		"name":     target.Name,
-		"archived": input.Archive,
-	}
-	if input.Archive {
-		result["state"] = executionstore.SubagentStateArchived
-	} else {
-		result["message"] = "Current work canceled. The subagent keeps its context; send_agent_message resumes it."
-	}
-	content, err := structuredToolResultContent(result)
+	content, err := structuredToolResultContent(agentStoppedResult(targetPublicID, target.Name, input.Archive))
 	if err != nil {
 		return nil, err
 	}
@@ -528,22 +409,12 @@ func stopAgentInBackground(ctx context.Context, call backgroundToolContext) erro
 	return nil
 }
 
-func listAgents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	statuses, err := call.Reader.ListSubagents(ctx, false)
-	if err != nil {
-		return nil, err
+func agentStoppedResult(agentID, name string, archive bool) map[string]any {
+	result := map[string]any{"agent_id": agentID, "name": name, "archived": archive}
+	if archive {
+		result["state"] = executionstore.SubagentStateArchived
+	} else {
+		result["message"] = "Current work canceled. The subagent is idle and keeps its context."
 	}
-	summaries := make([]subagentSummary, 0, len(statuses))
-	for _, status := range statuses {
-		summary, err := subagentSummaryFromStatus(status)
-		if err != nil {
-			return nil, err
-		}
-		summaries = append(summaries, summary)
-	}
-	content, err := structuredToolResultContent(map[string]any{"agents": summaries})
-	if err != nil {
-		return nil, err
-	}
-	return completeInTransaction(content), nil
+	return result
 }

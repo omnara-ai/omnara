@@ -9,11 +9,13 @@ import type {
   ModelOutputEvent,
   ToolCallOutcome,
   ToolCallType,
+  ToolCallUpdate,
   ToolResultContentBlock,
 } from '@omnara/sdk'
 import type { UIMessage } from 'ai'
 import { z } from 'zod'
 
+import { latestAgentTurnID } from './agent-activity'
 import type {
   AgentChatData,
   AgentChatStatus,
@@ -54,12 +56,12 @@ export type OmnaraUIMessage = Omit<BaseOmnaraUIMessage, 'parts'> & {
 
 export type AgentStreamFrame =
   | { kind: 'event'; event: AgentEvent }
-  | { kind: 'tool_call_update' }
+  | { kind: 'tool_call_update'; update: ToolCallUpdate }
   | { kind: 'delta'; delta: ModelOutputDelta }
 
 export function parseStreamData(data: AgentEventStreamFrame): AgentStreamFrame {
   if ('event_kind' in data) return { kind: 'event', event: data }
-  if ('tool_call_id' in data && 'state' in data) return { kind: 'tool_call_update' }
+  if ('tool_call_id' in data && 'state' in data) return { kind: 'tool_call_update', update: data }
   return { kind: 'delta', delta: data }
 }
 
@@ -309,13 +311,11 @@ export function isTerminalEvent(event: AgentEvent): boolean {
  * actually says something about turn state, skipping past that cleanup.
  */
 function lastStatusEvent(events: AgentEvent[]): AgentEvent | undefined {
+  const turnID = latestAgentTurnID(events)
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const candidate = events[index]
-    if (
-      candidate != null &&
-      candidate.event_kind !== 'tool_result' &&
-      candidate.event_kind !== 'context_checkpoint'
-    ) {
+    if (candidate == null || candidate.turn_id !== turnID) continue
+    if (candidate.event_kind !== 'tool_result' && candidate.event_kind !== 'context_checkpoint') {
       return candidate
     }
   }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"net"
+	"net/http"
 	"sync"
 	"syscall"
 	"time"
@@ -18,18 +19,29 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
+type daemonSocketWire interface {
+	Read(context.Context) (daemonprotocol.Message, error)
+	Write(context.Context, daemonprotocol.Message) error
+	Ping(context.Context) error
+	Close(websocket.StatusCode, string) error
+}
+
 type daemonSocket struct {
 	server            *Server
-	wire              *daemonprotocol.BackendSocket
+	wire              daemonSocketWire
+	requestTimer      *metrics.APIRequestTimer
 	connectionID      uuid.UUID
 	orgID             uuid.UUID
 	machineID         uuid.UUID
 	runtimeID         uuid.UUID
 	tokenID           uuid.UUID
 	send              chan daemonSocketOutbound
+	toolSend          chan daemonSocketOutbound
+	toolCallReplies   chan struct{}
 	workMu            sync.Mutex
 	drainQueued       bool
 	drainRunning      bool
@@ -37,6 +49,9 @@ type daemonSocket struct {
 	drain             func()
 	acceptedProcesses map[uuid.UUID]struct{}
 	acceptedActions   map[uuid.UUID]struct{}
+	toolCalls         map[string]*servedToolCall
+	toolCallsActive   int
+	toolCallsDone     sync.WaitGroup
 	leaseRenewAfter   time.Time
 	observedPlatform  string
 	drainAfterRenewal bool
@@ -63,7 +78,7 @@ const (
 
 func newDaemonSocket(
 	server *Server,
-	wire *daemonprotocol.BackendSocket,
+	wire daemonSocketWire,
 	connectionID uuid.UUID,
 	orgID, machineID, runtimeID, tokenID uuid.UUID,
 	drainAfterRenewal bool,
@@ -77,9 +92,12 @@ func newDaemonSocket(
 		runtimeID:         runtimeID,
 		tokenID:           tokenID,
 		send:              make(chan daemonSocketOutbound, daemonSocketQueueSize),
+		toolSend:          make(chan daemonSocketOutbound, daemonSocketQueueSize),
+		toolCallReplies:   make(chan struct{}, daemonToolCallLimit),
 		done:              make(chan struct{}),
 		acceptedProcesses: map[uuid.UUID]struct{}{},
 		acceptedActions:   map[uuid.UUID]struct{}{},
+		toolCalls:         map[string]*servedToolCall{},
 		drainAfterRenewal: drainAfterRenewal,
 	}
 }
@@ -156,6 +174,7 @@ func (s *daemonSocket) enqueueThenClose(
 func (s *daemonSocket) close(code websocket.StatusCode, reason string) {
 	s.closeOnce.Do(func() {
 		s.closeCode = code
+		s.requestTimer.Finish(http.StatusSwitchingProtocols)
 		close(s.done)
 		if s.wire != nil {
 			_ = s.wire.Close(code, reason)
@@ -167,9 +186,12 @@ func (s *daemonSocket) run(ctx context.Context) {
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	s.drain = func() { s.drainLoop(runCtx) }
-	s.server.daemonHub.register(s)
+	if !s.server.daemonHub.register(s) {
+		s.close(websocket.StatusGoingAway, "api shutting down")
+		return
+	}
 	defer func() {
-		s.server.daemonHub.unregister(s)
+		defer s.server.daemonHub.unregister(s)
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cleanupCancel()
 		owner := s.presenceOwner()
@@ -217,6 +239,8 @@ func (s *daemonSocket) run(ctx context.Context) {
 	if drainDone != nil {
 		<-drainDone
 	}
+	cancel(nil)
+	s.toolCallsDone.Wait()
 }
 
 func stableJitterDuration(value string, maxDuration time.Duration) time.Duration {
@@ -233,30 +257,38 @@ func stableHashUint64(value string) uint64 {
 }
 
 func (s *daemonSocket) writeLoop(ctx context.Context) error {
+	defer s.requestTimer.Finish(http.StatusSwitchingProtocols)
 	pingTicker := time.NewTicker(20 * time.Second)
 	defer pingTicker.Stop()
 	for {
+		var outbound daemonSocketOutbound
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-pingTicker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := s.wire.Ping(pingCtx)
-			cancel()
-			if err != nil {
-				return err
+		case outbound = <-s.send:
+		default:
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-pingTicker.C:
+				pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				err := s.wire.Ping(pingCtx)
+				cancel()
+				if err != nil {
+					return err
+				}
+				continue
+			case outbound = <-s.send:
+			case outbound = <-s.toolSend:
 			}
-		case outbound := <-s.send:
-			writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			err := s.wire.Write(writeCtx, outbound.msg)
-			cancel()
-			if err != nil {
-				return err
-			}
-			if outbound.closeCode != 0 {
-				s.close(outbound.closeCode, outbound.closeReason)
-				return nil
-			}
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := s.wire.Write(writeCtx, outbound.msg)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if outbound.closeCode != 0 {
+			s.close(outbound.closeCode, outbound.closeReason)
+			return nil
 		}
 	}
 }
@@ -270,6 +302,10 @@ func (s *daemonSocket) readLoop(ctx context.Context, cancel context.CancelCauseF
 			msg, err := s.wire.Read(readCtx)
 			readCancel()
 			if err != nil {
+				s.requestTimer.Finish(http.StatusSwitchingProtocols)
+				if errors.Is(err, daemonprotocol.ErrInvalidMessage) {
+					s.close(websocket.StatusInvalidFramePayloadData, "failed to unmarshal JSON")
+				}
 				cancel(s.cancellationCause(err))
 				return
 			}
@@ -311,6 +347,10 @@ func (s *daemonSocket) handleMessage(ctx context.Context, msg daemonprotocol.Mes
 		return s.handleReport(ctx, msg)
 	case daemonprotocol.MessageSkillReport:
 		return s.handleSkillReport(ctx, msg)
+	case daemonprotocol.MessageToolCallOffer:
+		return s.handleToolCallOffer(ctx, msg)
+	case daemonprotocol.MessageToolCallCancel:
+		return s.handleToolCallCancel(ctx, msg)
 	default:
 		return errUnsupportedDaemonMessage
 	}
@@ -321,7 +361,8 @@ func (s *daemonSocket) handleSkillReport(ctx context.Context, msg daemonprotocol
 		return errors.New("skill_report payload is required")
 	}
 	report := *msg.SkillReport
-	s.recordSocketEvent("skill_report", string(report.State), report.ErrorCode)
+	state, reason := skillReportMetricLabels(report)
+	s.recordSocketEvent("skill_report", state, reason)
 	if s.server == nil || s.server.daemonHub == nil {
 		return nil
 	}
@@ -341,6 +382,22 @@ func (s *daemonSocket) handleSkillReport(ctx context.Context, msg daemonprotocol
 		s.recordSocketEvent("skill_report", "publish_error", "")
 	}
 	return nil
+}
+
+func skillReportMetricLabels(report daemonprotocol.SkillReport) (string, string) {
+	switch report.State {
+	case daemonprotocol.SkillStateReady, daemonprotocol.SkillStateFailed,
+		daemonprotocol.SkillStateTimeout, daemonprotocol.SkillStateUnreachable:
+	default:
+		report.State = "unknown"
+	}
+	switch report.ErrorCode {
+	case "", "skillsync_unavailable", "invalid_skill_path", "download_failed", "digest_mismatch",
+		"unknown_archive_format", "extract_failed", "mkdir_failed", "install_rename_failed":
+	default:
+		report.ErrorCode = "unknown"
+	}
+	return string(report.State), report.ErrorCode
 }
 
 func encodeSkillReportReply(machineID uuid.UUID, report daemonprotocol.SkillReport) ([]byte, error) {

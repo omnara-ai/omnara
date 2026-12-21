@@ -6,6 +6,8 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCompileFilePatternDirectoryDepth(t *testing.T) {
@@ -30,12 +32,8 @@ func TestCompileFilePatternDirectoryDepth(t *testing.T) {
 	} {
 		t.Run(test.pattern+test.path, func(t *testing.T) {
 			glob, err := CompileFilePattern(test.pattern)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if glob.MatchString(test.path) != test.match {
-				t.Fatalf("%q matching %q: want %v", test.pattern, test.path, test.match)
-			}
+			require.NoError(t, err)
+			require.Equal(t, test.match, glob.MatchString(test.path), "%q matching %q", test.pattern, test.path)
 		})
 	}
 }
@@ -55,9 +53,8 @@ func TestFilePatternMaximumMemoryPath(t *testing.T) {
 	pattern := memorystore.Root + "/" + strings.Repeat("a", skills.MaxSkillNameChars) + "/" +
 		strings.Repeat("b", memorystore.MaxPathBytes)
 	matcher, err := CompileFilePattern(pattern)
-	if err != nil || !matcher.MatchString(pattern) {
-		t.Fatalf("maximum memory path: %v", err)
-	}
+	require.NoError(t, err, "maximum memory path")
+	require.True(t, matcher.MatchString(pattern), "maximum memory path")
 	if _, err = CompileFilePattern(pattern + "b"); err == nil {
 		t.Fatal("accepted an oversized pattern")
 	}
@@ -68,8 +65,7 @@ func TestFilePatternRejectsTraversal(t *testing.T) {
 		"../memory/team/*", "/memory/team/../other/*", "/memory/team/**/../../other/*.md",
 		"/memory/team/./note.md", "/memory/team//note.md", "/memory/team/..\\x/*",
 	} {
-		if _, err := CompileFilePattern(pattern); err == nil {
-			t.Errorf("accepted %q", pattern)
-		}
+		_, err := CompileFilePattern(pattern)
+		assert.Error(t, err, "accepted %q", pattern)
 	}
 }

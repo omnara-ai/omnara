@@ -22,10 +22,12 @@ import { FiltersMenu } from '@/components/data-table/FiltersMenu'
 import { TriangleAlert } from '@/components/icons'
 import { PageBreadcrumb } from '@/components/layout/PageBreadcrumb'
 import { Button } from '@/components/ui/button'
+import { BudgetCard } from '@/components/usage/BudgetCard'
 import {
   defaultUsageDays,
   defaultUsageRange,
   isDefaultUsageRange,
+  useCurrentUsageRange,
 } from '@/components/usage/usage-date-range'
 import { UsageDateRangeMenu } from '@/components/usage/UsageDateRangeMenu'
 import { UsageReportView } from '@/components/usage/UsageReport'
@@ -34,6 +36,7 @@ import { useProjectDirectory } from '@/hooks/use-project-directory'
 import { profileIcon } from '@/lib/agent-icon'
 import { formatCount } from '@/lib/format'
 import { isInsufficientCreditsError } from '@/lib/insufficient-credits'
+import { canManageOrg } from '@/lib/permissions'
 import { useActiveOrg } from '@/lib/use-active-org'
 import { useWebConfig } from '@/lib/web-config'
 
@@ -165,6 +168,12 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
           onAdd={() => {
             setAddCronOpen(true)
           }}
+          beforeRun={() =>
+            !configDirty ||
+            window.confirm(
+              'You have unsaved configuration changes. Running a schedule uses the last saved revision. Continue?',
+            )
+          }
         />
       )}
       {tab === 'agents' && (
@@ -182,6 +191,7 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
           orgId={activeOrg.id}
           projectId={projectId}
           profileId={profile.id}
+          canManageBudget={canManageOrg(activeOrg.role)}
           emptyAction={launchButton('Launch agent')}
         />
       )}
@@ -240,14 +250,17 @@ function ProfileUsageTab({
   orgId,
   projectId,
   profileId,
+  canManageBudget,
   emptyAction,
 }: {
   orgId: string
   projectId: string
   profileId: string
+  canManageBudget: boolean
   emptyAction: ReactNode
 }) {
-  const [range, setRange] = useState(defaultUsageRange)
+  const [selectedRange, setSelectedRange] = useState(defaultUsageRange)
+  const range = useCurrentUsageRange(selectedRange)
   // Subagents launched by the profile's agents count toward its usage, as on its card.
   const [includeSubagents, setIncludeSubagents] = useState(true)
   const query = useAgentProfileUsage(orgId, projectId, profileId, {
@@ -257,11 +270,19 @@ function ProfileUsageTab({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex justify-end gap-2">
-        <UsageDateRangeMenu value={range} onChange={setRange} />
+        <UsageDateRangeMenu value={range} onChange={setSelectedRange} />
         <FiltersMenu subagents={{ checked: includeSubagents, onChange: setIncludeSubagents }} />
       </div>
       <UsageReportView
         query={query}
+        budget={
+          canManageBudget && (
+            <BudgetCard
+              orgId={orgId}
+              scope={{ type: 'profile', project_id: projectId, agent_profile_id: profileId }}
+            />
+          )
+        }
         chart={
           <UsageTimeseriesPanel
             orgId={orgId}
@@ -291,9 +312,17 @@ interface ProfileTabProps {
   profileId: string
   canManage: boolean
   onAdd: () => void
+  beforeRun: () => boolean
 }
 
-function SchedulesTab({ orgId, projectId, profileId, canManage, onAdd }: ProfileTabProps) {
+function SchedulesTab({
+  orgId,
+  projectId,
+  profileId,
+  canManage,
+  onAdd,
+  beforeRun,
+}: ProfileTabProps) {
   // Shares the list's cached query; while it's empty, the empty state offers the button.
   const triggers = useCronTriggers(orgId, projectId, { filters: { agent_profile_id: profileId } })
   const hasTriggers = (triggers.data?.pages[0]?.data.length ?? 0) > 0
@@ -312,6 +341,7 @@ function SchedulesTab({ orgId, projectId, profileId, canManage, onAdd }: Profile
         projectId={projectId}
         canManage={canManage}
         filters={{ agent_profile_id: profileId }}
+        beforeRun={beforeRun}
         emptyMessage={
           canManage
             ? 'No schedules yet. Add a cron schedule to launch a new agent from this profile on a recurring cadence.'
@@ -355,7 +385,7 @@ function useProfileActions(
         profile: profile.id,
       })
       await navigate({
-        to: '/projects/$projectId/agents/$agentId/events',
+        to: '/projects/$projectId/agents/$agentId',
         params: { projectId, agentId: launched.agent.id },
         ignoreBlocker: true,
       })

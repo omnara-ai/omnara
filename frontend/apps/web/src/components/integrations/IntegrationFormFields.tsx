@@ -29,18 +29,13 @@ export function IntegrationLauncherFields({
   const github = integrationKind === 'github_pr'
   return (
     <Field>
-      {github ? (
+      {github && (
         <GitHubLauncherFields
           integration={integration}
           values={values}
           onChange={onChange}
           disabled={disabled}
         />
-      ) : (
-        <FieldDescription>
-          A mention starts the selected profile. If you select several, people choose one in{' '}
-          {integrationKind === 'slack_thread' ? 'Slack' : 'Discord'}.
-        </FieldDescription>
       )}
       <IntegrationProfilePicker
         orgId={orgId}
@@ -51,12 +46,14 @@ export function IntegrationLauncherFields({
         }}
         single={github}
         label={github ? 'Agent profile' : 'Profiles for mentions'}
+        description={
+          github
+            ? undefined
+            : 'A mention starts the selected profile. If you select multiple profiles, the bot asks which one to use in the thread.'
+        }
         disabled={disabled || (github && !values.launcher)}
       />
-      {!github && values.profileIds.length === 0 && (
-        <FieldDescription>Choose a profile to enable mentions.</FieldDescription>
-      )}
-      {!github && (
+      {integrationKind === 'discord_thread' && (
         <FieldDescription>
           People who can reach the bot can launch these profiles and answer questions and approvals
           without an Omnara account.

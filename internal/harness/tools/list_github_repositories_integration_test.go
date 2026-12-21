@@ -21,7 +21,9 @@ import (
 )
 
 func TestListGitHubRepositoriesUsesAgentGitCredentials(t *testing.T) {
-	app, lib := map[string]any{"full_name": "octo/app"}, map[string]any{"full_name": "octo/lib"}
+	t.Parallel()
+	app := map[string]any{"id": float64(123), "full_name": "octo/app"}
+	lib := map[string]any{"id": float64(456), "full_name": "octo/lib"}
 	for _, tt := range []struct {
 		name, gitCredentials, revoke, input, permission string
 		repositoryIDs                                   []int64
@@ -73,6 +75,8 @@ func TestListGitHubRepositoriesUsesAgentGitCredentials(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-repositories", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true, gitCredentials: tt.gitCredentials,
@@ -83,9 +87,8 @@ func TestListGitHubRepositoriesUsesAgentGitCredentials(t *testing.T) {
 			})
 			require.NoError(t, err)
 			if tt.revoke == "config" {
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				source.GitCredentials = nil
 				changeIntegrationToolConfig(t, ctx, f, source)

@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func claimNormalModelCallForHTTPTest(
@@ -32,9 +33,7 @@ func claimNormalModelCallForHTTPTest(
 		})
 	claim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim normal model call: %v", err)
-	}
+	require.NoError(t, err, "claim normal model call")
 	return claim
 }
 
@@ -53,17 +52,11 @@ func loadModelCallProviderIdentityForHTTPTest(
 ) modelCallProviderIdentityForHTTPTest {
 	t.Helper()
 	config, found, err := store.Execution().GetAgentConfig(ctx, projectID, modelCallContext.AgentConfigID)
-	if err != nil || !found {
-		t.Fatalf("load agent config %s: found=%v err=%v", modelCallContext.AgentConfigID, found, err)
-	}
-	revision, err := store.Models().GetConfiguredModelRevisionDisplay(
-		ctx,
-		config.OrgID,
-		modelCallContext.ConfiguredModelRevisionID,
-	)
-	if err != nil {
-		t.Fatalf("load configured model revision %s: %v", modelCallContext.ConfiguredModelRevisionID, err)
-	}
+	require.NoError(t, err, "load agent config %s", modelCallContext.AgentConfigID)
+	require.True(t, found, "load agent config %s", modelCallContext.AgentConfigID)
+	revision, err := store.Models().GetConfiguredModelRevisionDisplay(ctx, config.OrgID,
+		modelCallContext.ConfiguredModelRevisionID)
+	require.NoError(t, err, "load configured model revision %s", modelCallContext.ConfiguredModelRevisionID)
 	return modelCallProviderIdentityForHTTPTest{
 		Slug:       revision.ProviderModelSlug,
 		APIFormat:  revision.APIFormat,

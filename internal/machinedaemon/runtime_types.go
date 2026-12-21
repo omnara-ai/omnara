@@ -34,6 +34,7 @@ type Config struct {
 	SleepAfter             time.Duration
 	WakeListenAddr         string
 	SleepPlatform          string
+	ProviderEnv            map[string]string
 }
 
 type BootstrapIdentity struct {
@@ -47,16 +48,19 @@ type DaemonRuntime struct {
 }
 
 type Client struct {
-	gitCredentialsUnavailable bool
-	cfg                       Config
-	instanceID                uuid.UUID
-	http                      *http.Client
-	log                       *slog.Logger
-	bootstrap                 daemonBootstrap
-	runnerLauncher            processRunnerLauncher
+	gitCredentialsUnavailable   bool
+	programToolCallsUnavailable bool
+	cfg                         Config
+	instanceID                  uuid.UUID
+	http                        *http.Client
+	programToolCalls            *programToolCallHandler
+	log                         *slog.Logger
+	bootstrap                   daemonBootstrap
+	runnerLauncher              processRunnerLauncher
 
-	stateMu sync.Mutex
-	state   *statedb.Store
+	stateMu          sync.Mutex
+	state            *statedb.Store
+	programToolBinMu sync.Mutex
 
 	transportMu   sync.RWMutex
 	transport     daemonReportTransport
@@ -123,8 +127,10 @@ type daemonReportedEvent = daemonprotocol.ReportedEvent
 
 type ProcessAssignment struct {
 	GitCredentials         bool                    `json:"git_credentials,omitempty"`
-	GitCredentialHelper    *gitCredentialHelper    `json:"git_credential_helper,omitempty"`
+	GitCredentialHelper    *processServiceHelper   `json:"git_credential_helper,omitempty"`
 	FileTransferConnection *FileTransferConnection `json:"file_transfer_connection,omitempty"`
+	ProgrammaticToolCalls  bool                    `json:"programmatic_tool_calls,omitempty"`
+	ProgramToolHelper      *processServiceHelper   `json:"program_tool_helper,omitempty"`
 	Process                Process                 `json:"process"`
 	ID                     string                  `json:"process_id"`
 	Env                    map[string]string       `json:"env,omitempty"`
@@ -436,17 +442,6 @@ func (r *localProcessRunner) terminateForAction(
 		StateReasonMessage: "terminate-mode stop requested",
 	})
 	return requestTerminateProcessCommand(ctx, r)
-}
-
-func (r *localProcessRunner) Slice(
-	cursor *int64,
-	maxBytes int,
-) (string, int64, int64, bool, error) {
-	var useCursor int64
-	if cursor != nil {
-		useCursor = *cursor
-	}
-	return r.output.Slice(useCursor, maxBytes)
 }
 
 func (r *localProcessRunner) Window(cursor int64, maxBytes, headBytes int) (outputWindow, error) {

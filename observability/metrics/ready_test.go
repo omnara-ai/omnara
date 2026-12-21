@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadyAllCallsChecksInOrder(t *testing.T) {
@@ -19,9 +21,7 @@ func TestReadyAllCallsChecksInOrder(t *testing.T) {
 		},
 	)
 
-	if err := ready(context.Background()); err != nil {
-		t.Fatalf("ready error = %v, want nil", err)
-	}
+	require.NoError(t, ready(context.Background()), "ready error")
 	if len(calls) != 2 || calls[0] != "db" || calls[1] != "redis" {
 		t.Fatalf("calls = %v, want db then redis", calls)
 	}
@@ -40,12 +40,8 @@ func TestReadyAllReturnsFirstFailure(t *testing.T) {
 		},
 	)
 
-	if err := ready(context.Background()); !errors.Is(err, dbErr) {
-		t.Fatalf("ready error = %v, want db error", err)
-	}
-	if calledRedis {
-		t.Fatal("redis check ran after db failure")
-	}
+	require.ErrorIs(t, ready(context.Background()), dbErr, "ready error")
+	require.False(t, calledRedis, "redis check ran after db failure")
 }
 
 func TestReadyAllReturnsRedisFailure(t *testing.T) {
@@ -59,7 +55,5 @@ func TestReadyAllReturnsRedisFailure(t *testing.T) {
 		},
 	)
 
-	if err := ready(context.Background()); !errors.Is(err, redisErr) {
-		t.Fatalf("ready error = %v, want redis error", err)
-	}
+	require.ErrorIs(t, ready(context.Background()), redisErr, "ready error")
 }

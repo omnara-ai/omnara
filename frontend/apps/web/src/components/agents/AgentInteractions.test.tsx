@@ -1,15 +1,15 @@
 /** @vitest-environment happy-dom */
 
-import { OmnaraClientProvider } from '@omnara/react'
+import { OmnaraClientProvider, useAgentInteractions } from '@omnara/react'
 import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
+import { ActionRefused, capturePage } from '@/components/dashboard-actions/page-view'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, enter, field, waitForUI } from '@/test/secret-editor'
 
 import { AgentInteractions } from './AgentInteractions'
@@ -17,6 +17,13 @@ import { AgentInteractions } from './AgentInteractions'
 const orgId = fakeId('org')
 const projectId = fakeId('proj')
 const agentId = fakeId('agt')
+const scope = { orgID: orgId, projectID: projectId, agentID: agentId }
+
+function Requests() {
+  const query = useAgentInteractions(orgId, projectId, agentId)
+  return <AgentInteractions scope={scope} query={query} canOperate />
+}
+
 const interaction = {
   id: fakeId('int'),
   org_id: orgId,
@@ -45,29 +52,14 @@ const interaction = {
 const agentPath = `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`
 const resolvePath = `${agentPath}/interactions/${interaction.id}/resolve`
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
-async function render(record = interaction) {
+async function render(record: AgentInteraction = interaction) {
   const api = fakeApi([
     {
       method: 'GET',
       path: `${agentPath}/interactions`,
-      respond: () => jsonResponse({ data: [record], next_cursor: null }),
+      respond: () => Response.json({ data: [record], next_cursor: null }),
     },
     {
       method: 'POST',
@@ -78,17 +70,17 @@ async function render(record = interaction) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
-          <AgentInteractions orgID={orgId} projectID={projectId} agentID={agentId} canOperate />
+          <Requests />
         </QueryClientProvider>
       </OmnaraClientProvider>,
     )
     await Promise.resolve()
   })
   await waitForUI(() => {
-    expect(button('Allow')).toBeDefined()
+    expect(dom.container.querySelector('button')).not.toBeNull()
   })
   return api
 }
@@ -98,8 +90,8 @@ it.each([
   { ownerID: `agt_${'b'.repeat(26)}`, label: 'From subagent Worker' },
 ])('labels interactions by owning agent $ownerID, not its name', async ({ ownerID, label }) => {
   await render({ ...interaction, agent_id: ownerID })
-  if (label == null) expect(container.textContent).not.toContain('From subagent')
-  else expect(container.textContent).toContain(label)
+  if (label == null) expect(dom.container.textContent).not.toContain('From subagent')
+  else expect(dom.container.textContent).toContain(label)
 })
 
 async function pressEnter(label: string, keyCode: number) {
@@ -113,10 +105,48 @@ async function pressEnter(label: string, keyCode: number) {
 
 it('allows a permission request in one click', async () => {
   const api = await render()
-  expect(container.textContent).not.toContain('Submit')
+  expect(dom.container.textContent).not.toContain('Submit')
   await act(async () => {
     button('Allow').click()
     await Promise.resolve()
+  })
+  await waitForUI(() => {
+    expect(api.requestsTo('POST', resolvePath).map((request) => request.body)).toEqual([
+      { answers: [{ option_indices: [0] }] },
+    ])
+  })
+})
+
+it('withdraws a point at Submit when the selected answer changes', async ({ onTestFinished }) => {
+  const api = await render({
+    ...interaction,
+    interaction_kind: 'question',
+    request: {
+      title: 'Choose a region',
+      questions: [{ prompt: 'Which region?', options: [{ label: 'East' }, { label: 'West' }] }],
+    },
+  })
+  const layout = vi
+    .spyOn(Element.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 10, 10))
+  onTestFinished(() => {
+    layout.mockRestore()
+  })
+  act(() => {
+    button('West').click()
+  })
+  const page = capturePage(() => '/')
+  const submit = /^button "Submit".+$/m.exec(page.outline)?.[0] ?? ''
+  expect(page.resolve(submit, 'point')).toBe(button('Submit'))
+  act(() => {
+    button('East').click()
+  })
+  expect(button('Submit').disabled).toBe(false)
+  expect(() => page.resolve(submit, 'point')).toThrow(ActionRefused)
+  expect(button('East').getAttribute('aria-pressed')).toBe('true')
+  expect(api.requestsTo('POST', resolvePath)).toHaveLength(0)
+  act(() => {
+    button('Submit').click()
   })
   await waitForUI(() => {
     expect(api.requestsTo('POST', resolvePath).map((request) => request.body)).toEqual([

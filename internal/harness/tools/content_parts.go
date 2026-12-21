@@ -9,8 +9,9 @@ import (
 )
 
 type toolResultContent struct {
-	parts []toolResultPart
-	isSet bool
+	parts          []toolResultPart
+	isSet          bool
+	outcomeUnknown bool
 }
 
 type toolResultPart interface {

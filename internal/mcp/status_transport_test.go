@@ -2,12 +2,12 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"github.com/stretchr/testify/require"
 )
 
 func registerAgainst(t *testing.T, status int, body string) error {
@@ -18,15 +18,9 @@ func registerAgainst(t *testing.T, status int, body string) error {
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(server.Close)
-	_, err := RegisterClient(
-		context.Background(),
-		server.URL+"/register",
-		&oauthex.ClientRegistrationMetadata{RedirectURIs: []string{"https://example.com/callback"}},
-		server.Client(),
-	)
-	if err == nil {
-		t.Fatalf("RegisterClient returned no error for status %d", status)
-	}
+	_, err := RegisterClient(context.Background(), server.URL+"/register",
+		&oauthex.ClientRegistrationMetadata{RedirectURIs: []string{"https://example.com/callback"}}, server.Client())
+	require.Error(t, err, "RegisterClient returned no error for status %d", status)
 	return err
 }
 
@@ -43,12 +37,8 @@ func TestRegisterClientReportsFailureStatus(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := registerAgainst(t, tt.status, tt.body)
 			got, ok := HTTPStatus(err)
-			if !ok || got != tt.status {
-				t.Fatalf(
-					"HTTPStatus = %d, %v for error %q; want %d",
-					got, ok, err, tt.status,
-				)
-			}
+			require.True(t, ok, "HTTPStatus for error %q", err)
+			require.Equal(t, tt.status, got, "HTTPStatus for error %q", err)
 		})
 	}
 }
@@ -56,10 +46,8 @@ func TestRegisterClientReportsFailureStatus(t *testing.T) {
 func TestRegisterClientKeepsTypedRejection(t *testing.T) {
 	err := registerAgainst(t, http.StatusBadRequest, `{"error":"invalid_redirect_uri","error_description":"nope"}`)
 	var rejected *oauthex.ClientRegistrationError
-	if !errors.As(err, &rejected) || rejected.ErrorCode != "invalid_redirect_uri" {
-		t.Fatalf("err = %v, want the SDK's typed registration error", err)
-	}
-	if _, ok := HTTPStatus(err); ok {
-		t.Fatalf("400 rejection should not carry an HTTP status: %v", err)
-	}
+	require.ErrorAs(t, err, &rejected, "err")
+	require.Equal(t, "invalid_redirect_uri", rejected.ErrorCode, "err")
+	_, ok := HTTPStatus(err)
+	require.False(t, ok, "400 rejection should not carry an HTTP status: %v", err)
 }

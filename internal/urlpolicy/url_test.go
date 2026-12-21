@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRequireHTTPSOrLoopback(t *testing.T) {
@@ -33,9 +35,7 @@ func TestRequireHTTPSOrLoopback(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			err := RequireHTTPSOrLoopback(test.rawURL)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("RequireHTTPSOrLoopback(%q) error = %v, wantErr %v", test.rawURL, err, test.wantErr)
-			}
+			require.Equal(t, test.wantErr, err != nil, "RequireHTTPSOrLoopback(%q) error = %v", test.rawURL, err)
 		})
 	}
 }
@@ -43,9 +43,7 @@ func TestRequireHTTPSOrLoopback(t *testing.T) {
 func TestRequireHTTPSOrPrivateEndpoint(t *testing.T) {
 	t.Parallel()
 	endpointAllowlist, err := ssrf.ParseAllowlist([]string{"10.0.0.0/8", "fd00::/8"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	tests := []struct {
 		name    string
@@ -63,22 +61,17 @@ func TestRequireHTTPSOrPrivateEndpoint(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			err := RequireHTTPSOrPrivateEndpoint(test.rawURL, endpointAllowlist)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("RequireHTTPSOrPrivateEndpoint(%q) error = %v, wantErr %v", test.rawURL, err, test.wantErr)
-			}
+			require.Equal(t, test.wantErr, err != nil, "RequireHTTPSOrPrivateEndpoint(%q) error = %v", test.rawURL, err)
 		})
 	}
-	if err := RequireHTTPSOrLoopback("http://10.0.5.21:8000/v1"); err == nil {
-		t.Fatal("RequireHTTPSOrLoopback accepted plain HTTP to an allowed private address")
-	}
+	require.Error(t, RequireHTTPSOrLoopback("http://10.0.5.21:8000/v1"),
+		"RequireHTTPSOrLoopback accepted plain HTTP to an allowed private address")
 }
 
 func TestPermitsPlainHTTP(t *testing.T) {
 	t.Parallel()
 	endpoints, err := ssrf.ParseAllowlist([]string{"10.0.5.0/24", "192.168.1.10:8000", "127.0.0.1:8080"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for rawURL, want := range map[string]bool{
 		"http://10.0.5.21/":         true,
 		"http://10.0.6.1/":          false,
@@ -91,12 +84,8 @@ func TestPermitsPlainHTTP(t *testing.T) {
 		"http://ollama/":            true,
 	} {
 		parsed, err := url.Parse(rawURL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := PermitsPlainHTTP(parsed, endpoints); got != want {
-			t.Errorf("PermitsPlainHTTP(%s) = %v, want %v", rawURL, got, want)
-		}
+		require.NoError(t, err)
+		assert.Equal(t, want, PermitsPlainHTTP(parsed, endpoints), "PermitsPlainHTTP(%s)", rawURL)
 		if PermitsPlainHTTP(parsed, nil) || PermitsPlainHTTP(parsed, &ssrf.Allowlist{}) {
 			t.Errorf("PermitsPlainHTTP(%s) without a list = true", rawURL)
 		}

@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/executionpolicy"
+	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
@@ -31,21 +34,28 @@ func (s *Store) CreateAgentContentInput(
 			errors.New("integration origin requires verified inbox admission"),
 		)
 	}
-	exists, err := s.q.AgentExistsInProject(
+	// A single snapshot can reject a full queue or replay a prior input without
+	// waiting on the agent lock. Only the locked transaction can admit new work.
+	immediate := !input.CronTriggered && input.SourceScheduledFor == nil
+	preflight, err := s.q.PreflightAgentContentInput(
 		ctx,
-		dbsqlc.AgentExistsInProjectParams{
-			ProjectID: input.ProjectID,
-			ID:        input.AgentID,
+		dbsqlc.PreflightAgentContentInputParams{
+			CheckPending:     immediate,
+			PendingCapacity:  executionpolicy.MaxPendingAgentContentInputs,
+			ProjectID:        input.ProjectID,
+			ID:               input.AgentID,
+			IdempotencyScope: normalizeContentInputIdempotencyScope(input.IdempotencyScope, input.IdempotencyKey),
+			IdempotencyKey:   input.IdempotencyKey,
 		},
 	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentInputRecord{}, nil, false, storeerr.ErrNotFound
+	}
 	if err != nil {
 		return AgentInputRecord{}, nil, false, fmt.Errorf(
 			"check agent for content input: %w",
 			err,
 		)
-	}
-	if !exists {
-		return AgentInputRecord{}, nil, false, storeerr.ErrNotFound
 	}
 	input, err = prepareCreateAgentContentInput(input)
 	if err != nil {
@@ -58,6 +68,30 @@ func (s *Store) CreateAgentContentInput(
 	input.ContentBlocks, err = marshalAgentInputContentBlocks(contentBlocks)
 	if err != nil {
 		return AgentInputRecord{}, nil, false, err
+	}
+	if preflight.ExistingInputID != nil {
+		rec, blocks, err := loadReplayedAgentContentInput(
+			ctx, s.q, input.ProjectID, input.AgentID, *preflight.ExistingInputID,
+		)
+		return rec, blocks, false, err
+	}
+	if immediate && preflight.State == string(AgentStateArchived) {
+		return AgentInputRecord{}, nil, false, fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
+	}
+	if preflight.PendingCount >= executionpolicy.MaxPendingAgentContentInputs {
+		// Preserve the validation errors that would precede a locked backlog rejection.
+		if err := validateActorParams(input.ProjectID, input.Actor); err != nil {
+			return AgentInputRecord{}, nil, false, err
+		}
+		if err := artifactstore.ValidatePreparedArtifacts(
+			input.ProjectID, input.AgentID, input.PreparedArtifacts,
+		); err != nil {
+			return AgentInputRecord{}, nil, false, err
+		}
+		if err := agentexecution.ValidateObjectJSON(input.Metadata); err != nil {
+			return AgentInputRecord{}, nil, false, err
+		}
+		return AgentInputRecord{}, nil, false, storeerr.ErrAgentBacklogFull
 	}
 	type transactionResult struct {
 		input         AgentInputRecord
@@ -114,10 +148,15 @@ func prepareCreateAgentContentInput(
 			"cancel_open_interactions is not allowed for scheduled inputs",
 		))
 	}
-	if input.IdempotencyKey != "" && input.IdempotencyScope == "" {
-		input.IdempotencyScope = "content_input"
-	}
+	input.IdempotencyScope = normalizeContentInputIdempotencyScope(input.IdempotencyScope, input.IdempotencyKey)
 	return input, nil
+}
+
+func normalizeContentInputIdempotencyScope(scope, key string) string {
+	if key != "" && scope == "" {
+		return "content_input"
+	}
+	return scope
 }
 
 type createAgentContentInputTxResult struct {
@@ -126,6 +165,36 @@ type createAgentContentInputTxResult struct {
 	created                bool
 	canceledInteractionIDs []uuid.UUID
 	artifacts              []artifactstore.ArtifactRecord
+}
+
+func loadReplayedAgentContentInput(
+	ctx context.Context,
+	q *dbsqlc.Queries,
+	projectID, agentID, inputID uuid.UUID,
+) (AgentInputRecord, json.RawMessage, error) {
+	row, err := q.GetAgentInput(ctx, dbsqlc.GetAgentInputParams{
+		ProjectID: projectID,
+		AgentID:   agentID,
+		ID:        inputID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentInputRecord{}, nil, storeerr.ErrNotFound
+	}
+	if err != nil {
+		return AgentInputRecord{}, nil, fmt.Errorf("load replayed agent input: %w", err)
+	}
+	existingInput := agentInputRecordFromGetSQLC(row)
+	contentBlocksByInput, err := agentInputContentBlocks(
+		ctx,
+		q,
+		existingInput.ProjectID,
+		existingInput.AgentID,
+		[]uuid.UUID{existingInput.ID},
+	)
+	if err != nil {
+		return AgentInputRecord{}, nil, err
+	}
+	return existingInput, contentBlocksByInput[existingInput.ID], nil
 }
 
 func admitAgentContentInputTx(
@@ -140,63 +209,42 @@ func admitAgentContentInputTx(
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
 	}
-	tx := unit.DB()
 	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
 	if err != nil {
 		return createAgentContentInputTxResult{}, fmt.Errorf("lock agent for content input: %w", err)
 	}
-	if input.IdempotencyKey != "" {
-		existingInput, found, err := loadAgentInputByIdempotencyMaybeTx(
-			ctx,
-			tx,
-			input.ProjectID,
-			input.AgentID,
-			input.IdempotencyScope,
-			input.IdempotencyKey,
-		)
-		if err != nil {
-			return createAgentContentInputTxResult{}, err
-		}
-		if found {
-			existingContentBlocksByInput, err := agentInputContentBlocks(
-				ctx,
-				qtx,
-				existingInput.ProjectID,
-				existingInput.AgentID,
-				[]uuid.UUID{existingInput.ID},
-			)
-			if err != nil {
-				return createAgentContentInputTxResult{}, err
+	return createAgentContentInputTx(ctx, unit, qtx, input, contentBlocks, func() error {
+		if input.CronTriggered {
+			if err := requireCronTriggerWorkAllowedTx(ctx, qtx, dbsqlc.CronTriggerManagedWorkDeniedParams{
+				ProjectID: input.ProjectID, AgentID: &input.AgentID,
+			}); err != nil {
+				return err
 			}
-			return createAgentContentInputTxResult{
-				agentInput:    existingInput,
-				contentBlocks: existingContentBlocksByInput[existingInput.ID],
-			}, nil
 		}
-	}
-	if input.SourceScheduledFor != nil && input.MaxScheduledDelay > 0 {
-		// The transaction clock predates the wait for the agent lock.
-		now, err := qtx.DBStatementNow(ctx)
+		if input.SourceScheduledFor != nil && input.MaxScheduledDelay > 0 {
+			// The transaction clock predates the wait for the agent lock.
+			now, err := qtx.DBStatementNow(ctx)
+			if err != nil {
+				return fmt.Errorf("read database time: %w", err)
+			}
+			if !input.SourceScheduledFor.After(now) {
+				return storeerr.InvalidRequest(
+					errors.New("scheduled_for must be in the future"))
+			}
+			if input.SourceScheduledFor.After(now.Add(input.MaxScheduledDelay)) {
+				return storeerr.InvalidRequest(fmt.Errorf(
+					"scheduled_for must be at most %s in the future", scheduledDelayLabel(input.MaxScheduledDelay)))
+			}
+		}
+		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
-			return createAgentContentInputTxResult{}, fmt.Errorf("read database time: %w", err)
+			return err
 		}
-		if !input.SourceScheduledFor.After(now) {
-			return createAgentContentInputTxResult{}, storeerr.InvalidRequest(
-				errors.New("scheduled_for must be in the future"))
+		if snapshot.View.State == agentexecution.AgentArchived {
+			return fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
 		}
-		if input.SourceScheduledFor.After(now.Add(input.MaxScheduledDelay)) {
-			return createAgentContentInputTxResult{}, storeerr.InvalidRequest(fmt.Errorf(
-				"scheduled_for must be at most %s in the future", scheduledDelayLabel(input.MaxScheduledDelay)))
-		}
-	}
-	snapshot, err := h.LoadExecution(ctx)
-	if err != nil {
-		return createAgentContentInputTxResult{}, err
-	}
-	if snapshot.View.State == agentexecution.AgentArchived {
-		return createAgentContentInputTxResult{}, storeerr.ErrStateTransitionConflict
-	}
-	return createAgentContentInputTx(ctx, unit, qtx, input, contentBlocks)
+		return nil
+	})
 }
 
 func createAgentContentInputTx(
@@ -205,61 +253,77 @@ func createAgentContentInputTx(
 	qtx *dbsqlc.Queries,
 	input CreateAgentContentInputInput,
 	contentBlocks []CreateContentBlockInput,
+	checkAdmission func() error,
 ) (createAgentContentInputTxResult, error) {
-	if input.IntegrationTargetID != uuid.Nil {
-		target, err := qtx.GetInteractionDestinationTarget(ctx, dbsqlc.GetInteractionDestinationTargetParams{
-			ProjectID: input.ProjectID, AgentID: input.AgentID, TargetID: input.IntegrationTargetID,
-		})
-		if err != nil {
-			return createAgentContentInputTxResult{}, err
-		}
-		if target.IntegrationState != string(integrationstore.IntegrationStateActive) {
-			return createAgentContentInputTxResult{}, storeerr.ErrUnauthorized
-		}
-	}
-	actorID, err := resolveActorTx(
-		ctx,
-		qtx,
-		input.ProjectID,
-		input.Actor,
-	)
-	if err != nil {
-		return createAgentContentInputTxResult{}, err
-	}
 	h, err := unit.Handle(input.ProjectID, input.AgentID)
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
 	}
-	artifacts, err := artifactstore.InsertPreparedArtifactsTx(ctx,
-		unit.DB(),
-		input.ProjectID,
-		input.AgentID,
-		input.PreparedArtifacts)
+	var result createAgentContentInputTxResult
+	received, err := h.ReceiveContentOnce(ctx, input.IdempotencyScope, input.IdempotencyKey,
+		func() (agentexecution.ReceiveContentInput, error) {
+			if checkAdmission != nil {
+				if err := checkAdmission(); err != nil {
+					return agentexecution.ReceiveContentInput{}, err
+				}
+			}
+			if input.IntegrationTargetID != uuid.Nil {
+				target, err := qtx.GetInteractionDestinationTarget(ctx, dbsqlc.GetInteractionDestinationTargetParams{
+					ProjectID: input.ProjectID, AgentID: input.AgentID, TargetID: input.IntegrationTargetID,
+				})
+				if err != nil {
+					return agentexecution.ReceiveContentInput{}, err
+				}
+				if target.IntegrationState != string(integrationstore.IntegrationStateActive) {
+					return agentexecution.ReceiveContentInput{}, storeerr.ErrUnauthorized
+				}
+			}
+			actorID, err := resolveActorTx(
+				ctx,
+				qtx,
+				input.ProjectID,
+				input.Actor,
+			)
+			if err != nil {
+				return agentexecution.ReceiveContentInput{}, err
+			}
+			result.artifacts, err = artifactstore.InsertPreparedArtifactsTx(ctx,
+				unit.DB(),
+				input.ProjectID,
+				input.AgentID,
+				input.PreparedArtifacts)
+			if err != nil {
+				return agentexecution.ReceiveContentInput{}, err
+			}
+			parts, err := executionContent(contentBlocks)
+			if err != nil {
+				return agentexecution.ReceiveContentInput{}, err
+			}
+			return agentexecution.ReceiveContentInput{
+				ActorID: actorID, IntegrationTargetID: input.IntegrationTargetID,
+				DeliveryMode: string(input.DeliveryMode),
+				Metadata:     input.Metadata, Content: parts,
+				SourceScheduledFor: input.SourceScheduledFor,
+				SourceLinkKind:     input.sourceLinkKind,
+				SourceToolCallID:   input.sourceToolCallID,
+				// A malformed traceparent is ignored, as its specification requires.
+				TraceParent: oteltrace.NormalizeTraceParent(input.TraceParent),
+			}, nil
+		})
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
 	}
-	parts, err := executionContent(contentBlocks)
-	if err != nil {
-		return createAgentContentInputTxResult{}, err
+	result.agentInput = agentInputRecordFromGetSQLC(received.GetAgentInputRow)
+	if received.Replayed {
+		blocks, err := agentInputContentBlocks(ctx, qtx, input.ProjectID, input.AgentID, []uuid.UUID{received.ID})
+		if err != nil {
+			return createAgentContentInputTxResult{}, err
+		}
+		result.contentBlocks = blocks[received.ID]
+		return result, nil
 	}
-	received, err := h.ReceiveContent(ctx, agentexecution.ReceiveContentInput{
-		ActorID: actorID, IntegrationTargetID: input.IntegrationTargetID,
-		DeliveryMode: string(input.DeliveryMode), IdempotencyScope: input.IdempotencyScope,
-		IdempotencyKey: input.IdempotencyKey, Metadata: input.Metadata, Content: parts,
-		SourceScheduledFor: input.SourceScheduledFor,
-	})
-	if err != nil {
-		return createAgentContentInputTxResult{}, err
-	}
-	row, err := qtx.GetAgentInput(
-		ctx,
-		dbsqlc.GetAgentInputParams{ProjectID: input.ProjectID, AgentID: input.AgentID, ID: received.ID},
-	)
-	if err != nil {
-		return createAgentContentInputTxResult{}, err
-	}
-	result := createAgentContentInputTxResult{agentInput: agentInputRecordFromGetSQLC(row),
-		contentBlocks: input.ContentBlocks, created: true, artifacts: artifacts}
+	result.created = true
+	result.contentBlocks = input.ContentBlocks
 	if input.CancelOpenInteractions {
 		result.canceledInteractionIDs, err = h.SupersedeInteractions(ctx, received.ID)
 	}
@@ -327,6 +391,12 @@ type CreateAgentContentInputInput struct {
 	CancelOpenInteractions bool                             `json:"cancel_open_interactions,omitempty"`
 	SourceScheduledFor     *time.Time                       `json:"scheduled_for,omitempty"`
 	MaxScheduledDelay      time.Duration                    `json:"-"`
+	CronTriggered          bool                             `json:"-"`
+	// TraceParent is the W3C traceparent of the request that sent the input.
+	// The turn the input opens joins that trace.
+	TraceParent      string `json:"-"`
+	sourceLinkKind   string
+	sourceToolCallID uuid.UUID
 }
 
 func scheduledDelayLabel(delay time.Duration) string {

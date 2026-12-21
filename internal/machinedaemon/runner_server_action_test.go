@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestTerminateAfterNaturalExitReturnsAlreadyStopped(t *testing.T) {
@@ -17,17 +19,10 @@ func TestTerminateAfterNaturalExitReturnsAlreadyStopped(t *testing.T) {
 			terminalResultReady: terminalReady,
 		},
 	}
-	result := state.applyLiveAction(
-		context.Background(),
-		ProcessAction{ActionKind: "terminate"},
-	)
+	result := state.applyLiveAction(context.Background(), ProcessAction{ActionKind: "terminate"})
 	if result.EventType != "process_action_applied" {
 		t.Fatalf("terminate result = %+v", result)
 	}
-	if result.StateReasonCode != "already_stopped" {
-		t.Fatalf("terminate reason = %q", result.StateReasonCode)
-	}
-	if len(result.Result) != 0 {
-		t.Fatalf("daemon supplied canonical server result: %s", result.Result)
-	}
+	require.Equal(t, "already_stopped", result.StateReasonCode, "terminate reason")
+	require.Len(t, result.Result, 0, "daemon supplied canonical server result")
 }

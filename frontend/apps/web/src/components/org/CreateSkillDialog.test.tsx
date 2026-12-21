@@ -5,15 +5,14 @@ import { createOmnaraClient, type Skill, type VisibleProject } from '@omnara/sdk
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { CreateSkillDialog } from '@/components/org/CreateSkillDialog'
 import { bundleSource, type SkillSource } from '@/lib/skill-bundles'
 import { jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { addProject } from '@/test/project-share-chips'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, field, waitForUI } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
@@ -67,8 +66,6 @@ function arrivals<T>() {
   }
 }
 
-let root: Root
-let container: HTMLDivElement
 const bundling: Promise<unknown>[] = []
 
 function readSource(source: SkillSource) {
@@ -76,20 +73,7 @@ function readSource(source: SkillSource) {
   bundling.push(bundles.catch(() => undefined))
   return bundles
 }
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 async function render(
   existing: Skill[] = [],
@@ -143,7 +127,7 @@ async function render(
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const onOpenChange = vi.fn()
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <CreateSkillDialog

@@ -50,6 +50,7 @@ type createSandboxRequest struct {
 	AutoStopInterval   int                 `json:"autoStopInterval"`
 	AutoDeleteInterval int                 `json:"autoDeleteInterval"`
 	Secrets            []map[string]string `json:"secrets,omitempty"`
+	OutboundProxyURL   string              `json:"outboundProxyUrl,omitempty"`
 }
 
 type createSecretRequest struct {

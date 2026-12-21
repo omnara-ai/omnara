@@ -60,7 +60,7 @@ export async function exerciseDiscordIntegrationSchedule(
   expect(trigger.message_template).toBeUndefined()
   if (trigger.target.type !== 'integration') throw new Error('Expected an integration schedule')
   await expect(createDialog).toBeHidden()
-  await expect(schedules.getByText('Not run yet', { exact: true })).toBeVisible()
+  await expect(schedules.getByText('No recent run details', { exact: true })).toBeVisible()
   await schedules.getByRole('button', { name: `Edit schedule ${name}`, exact: true }).click()
   const editDialog = page.getByRole('dialog', { name: 'Edit cron schedule', exact: true })
   await expect(
@@ -92,7 +92,7 @@ export async function exerciseDiscordIntegrationSchedule(
     },
   })
   await expect(editDialog).toBeHidden()
-  await expect(schedules.getByText('Not run yet', { exact: true })).toBeVisible()
+  await expect(schedules.getByText('No recent run details', { exact: true })).toBeVisible()
   const disabledResponse = page.waitForResponse(
     (response) =>
       response.request().method() === 'PATCH' &&

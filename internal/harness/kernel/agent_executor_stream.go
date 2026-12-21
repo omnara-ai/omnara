@@ -318,3 +318,26 @@ func publishStreamDelta(
 	}()
 	return publisher.PublishAgentStreamDelta(ctx, agentID, payload)
 }
+
+type heldStreamErrors struct {
+	next   model.StreamSink
+	event  *model.StreamEvent
+	output bool
+}
+
+func (s *heldStreamErrors) Emit(ctx context.Context, event model.StreamEvent) {
+	if event.Kind == model.StreamEventError {
+		s.event = &event
+		return
+	}
+	s.output = true
+	s.next.Emit(ctx, event)
+}
+
+func (s *heldStreamErrors) release(ctx context.Context) {
+	if s == nil || s.event == nil {
+		return
+	}
+	s.next.Emit(ctx, *s.event)
+	s.event = nil
+}

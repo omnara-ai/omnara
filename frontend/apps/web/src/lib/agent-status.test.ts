@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import { fakeId } from '@/test/fixtures'
 
-import { activityFilterOptions, agentStatusLabel, statusLabels } from './agent-status'
+import { agentStatusLabel } from './agent-status'
 
 const timestamp = '2026-01-01T00:00:00Z'
 
@@ -19,25 +19,6 @@ function agent(overrides: Partial<Agent> = {}): Agent {
     ...overrides,
   }
 }
-
-describe('activityFilterOptions', () => {
-  it('covers every activity state plus an any choice', () => {
-    expect(activityFilterOptions.map((option) => option.value)).toEqual([
-      'all',
-      'running',
-      'waiting_on_interaction',
-      'idle',
-      'archived',
-    ])
-    expect(activityFilterOptions.map((option) => option.label)).toEqual([
-      'Any status',
-      statusLabels.running,
-      statusLabels.waiting_on_interaction,
-      statusLabels.idle,
-      statusLabels.archived,
-    ])
-  })
-})
 
 describe('agentStatusLabel', () => {
   it('uses the activity state when present', () => {

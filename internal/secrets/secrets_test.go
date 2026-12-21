@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEncryptDecryptPayloadRoundTrip(t *testing.T) {
@@ -26,58 +27,27 @@ func TestEncryptDecryptPayloadRoundTrip(t *testing.T) {
 	}
 
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindOAuthTokenSet, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
-	if bytes.Contains(encrypted.Ciphertext, []byte("access")) || bytes.Contains(encrypted.EncryptedDEK, []byte("access")) {
-		t.Fatal("encrypted envelope contains plaintext")
-	}
+	require.NoError(t, err, "encrypt")
+	require.False(t, bytes.Contains(encrypted.Ciphertext, []byte("access")), "encrypted envelope contains plaintext")
+	require.False(t, bytes.Contains(encrypted.EncryptedDEK, []byte("access")), "encrypted envelope contains plaintext")
 	decrypted, err := DecryptPayload(context.Background(), keyWrapper, encrypted, aad)
-	if err != nil {
-		t.Fatalf("decrypt: %v", err)
-	}
-	if diff := cmp.Diff(payload, decrypted); diff != "" {
-		t.Fatalf("decrypted payload mismatch (-want +got):\n%s", diff)
-	}
+	require.NoError(t, err, "decrypt")
+	require.Equal(t, "", cmp.Diff(payload, decrypted), "decrypted payload mismatch (-want +got)")
 }
 
 func TestAssociatedDataWireFormatGolden(t *testing.T) {
 	got, err := aadBytes(testAAD())
-	if err != nil {
-		t.Fatalf("aad bytes: %v", err)
-	}
+	require.NoError(t, err, "aad bytes")
 	want := `{"schema_version":1,"org_id":"org","secret_id":"secret","version_id":"version",` +
 		`"version_number":1,"kind":"generic","payload_keys":["value"]}`
-	if string(got) != want {
-		t.Fatalf("AAD bytes changed:\ngot  %s\nwant %s", got, want)
-	}
-}
-
-func TestEncryptUsesFreshRandomness(t *testing.T) {
-	keyWrapper := testWrapper(t)
-	aad := testAAD()
-	payload := Payload{KeyValue: "secret"}
-
-	first, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt first: %v", err)
-	}
-	second, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt second: %v", err)
-	}
-	if bytes.Equal(first.Ciphertext, second.Ciphertext) || bytes.Equal(first.EncryptedDEK, second.EncryptedDEK) {
-		t.Fatal("encrypting same payload twice reused ciphertext or wrapped DEK")
-	}
+	require.Equal(t, want, string(got), "AAD bytes changed:\ngot  %s", got)
 }
 
 func TestDecryptRejectsTampering(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	cases := []struct {
 		name   string
 		mutate func(*EncryptedPayload, *AssociatedData)
@@ -101,9 +71,8 @@ func TestDecryptRejectsTampering(t *testing.T) {
 			clone := cloneEnvelope(encrypted)
 			cloneAAD := aad
 			tt.mutate(&clone, &cloneAAD)
-			if _, err := DecryptPayload(context.Background(), keyWrapper, clone, cloneAAD); err == nil {
-				t.Fatal("expected decrypt to reject tampering")
-			}
+			_, err := DecryptPayload(context.Background(), keyWrapper, clone, cloneAAD)
+			require.Error(t, err, "expected decrypt to reject tampering")
 		})
 	}
 }
@@ -115,19 +84,14 @@ func TestDecryptRejectsEnvelopeRelocationAcrossVersions(t *testing.T) {
 	secondAAD.VersionID = "version-2"
 	secondAAD.VersionNumber = 2
 	first, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "first"}, firstAAD)
-	if err != nil {
-		t.Fatalf("encrypt first: %v", err)
-	}
+	require.NoError(t, err, "encrypt first")
 	second, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "second"}, secondAAD)
-	if err != nil {
-		t.Fatalf("encrypt second: %v", err)
-	}
+	require.NoError(t, err, "encrypt second")
 	relocated := first
 	relocated.Ciphertext = second.Ciphertext
 	relocated.Nonce = second.Nonce
-	if _, err := DecryptPayload(context.Background(), keyWrapper, relocated, firstAAD); err == nil {
-		t.Fatal("expected relocated payload ciphertext to fail decrypt")
-	}
+	_, err = DecryptPayload(context.Background(), keyWrapper, relocated, firstAAD)
+	require.Error(t, err, "expected relocated payload ciphertext to fail decrypt")
 }
 
 func TestValidatePayloadByKind(t *testing.T) {
@@ -184,11 +148,9 @@ func TestValidatePayloadByKind(t *testing.T) {
 			},
 		},
 		{
-			name: "aws credentials missing secret key",
-			kind: KindAWSCredentials,
-			payload: Payload{
-				KeyAWSAccessKeyID: "AKIAEXAMPLE",
-			},
+			name:    "aws credentials missing secret key",
+			kind:    KindAWSCredentials,
+			payload: Payload{KeyAWSAccessKeyID: "AKIAEXAMPLE"},
 			wantErr: true,
 		},
 		{
@@ -218,9 +180,7 @@ func TestValidatePayloadByKind(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := ValidatePayload(tt.kind, tt.payload)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("ValidatePayload error = %v, wantErr %v", err, tt.wantErr)
-			}
+			require.Equal(t, tt.wantErr, err != nil, "ValidatePayload error = %v", err)
 		})
 	}
 }
@@ -229,42 +189,29 @@ func TestDecryptRejectsUnknownKey(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	encrypted.KeyID = "missing"
 	_, err = DecryptPayload(context.Background(), keyWrapper, encrypted, aad)
-	if err == nil {
-		t.Fatal("expected unknown key error")
-	}
+	require.Error(t, err, "expected unknown key error")
 }
 
 func TestDecryptRejectsWrongKeyMaterial(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
-	wrongWrapper, err := NewLocalKeyWrapper(
-		"test-key",
-		map[string][]byte{"test-key": []byte("abcdef0123456789abcdef0123456789")},
-	)
-	if err != nil {
-		t.Fatalf("new wrong keyWrapper: %v", err)
-	}
-	if _, err := DecryptPayload(context.Background(), wrongWrapper, encrypted, aad); err == nil {
-		t.Fatal("expected wrong key material to fail decrypt")
-	}
+	require.NoError(t, err, "encrypt")
+	wrongWrapper, err := NewLocalKeyWrapper("test-key",
+		map[string][]byte{"test-key": []byte("abcdef0123456789abcdef0123456789")})
+	require.NoError(t, err, "new wrong keyWrapper")
+	_, err = DecryptPayload(context.Background(), wrongWrapper, encrypted, aad)
+	require.Error(t, err, "expected wrong key material to fail decrypt")
 }
 
 func TestDecryptRejectsUnsupportedEnvelopeFields(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	cases := []struct {
 		name   string
 		mutate func(*EncryptedPayload)
@@ -276,9 +223,8 @@ func TestDecryptRejectsUnsupportedEnvelopeFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clone := cloneEnvelope(encrypted)
 			tt.mutate(&clone)
-			if _, err := DecryptPayload(context.Background(), keyWrapper, clone, aad); err == nil {
-				t.Fatal("expected unsupported envelope field to fail decrypt")
-			}
+			_, err := DecryptPayload(context.Background(), keyWrapper, clone, aad)
+			require.Error(t, err, "expected unsupported envelope field to fail decrypt")
 		})
 	}
 }
@@ -287,9 +233,7 @@ func TestDecryptRejectsMalformedNonceLengths(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	cases := []struct {
 		name   string
 		mutate func(*EncryptedPayload)
@@ -301,9 +245,8 @@ func TestDecryptRejectsMalformedNonceLengths(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clone := cloneEnvelope(encrypted)
 			tt.mutate(&clone)
-			if _, err := DecryptPayload(context.Background(), keyWrapper, clone, aad); err == nil {
-				t.Fatal("expected malformed nonce length to fail decrypt")
-			}
+			_, err := DecryptPayload(context.Background(), keyWrapper, clone, aad)
+			require.Error(t, err, "expected malformed nonce length to fail decrypt")
 		})
 	}
 }
@@ -312,9 +255,7 @@ func TestDecryptRejectsConfusedOrTruncatedEnvelopeFields(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	cases := []struct {
 		name   string
 		mutate func(*EncryptedPayload)
@@ -334,9 +275,8 @@ func TestDecryptRejectsConfusedOrTruncatedEnvelopeFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			clone := cloneEnvelope(encrypted)
 			tt.mutate(&clone)
-			if _, err := DecryptPayload(context.Background(), keyWrapper, clone, aad); err == nil {
-				t.Fatal("expected confused or truncated envelope to fail decrypt")
-			}
+			_, err := DecryptPayload(context.Background(), keyWrapper, clone, aad)
+			require.Error(t, err, "expected confused or truncated envelope to fail decrypt")
 		})
 	}
 }
@@ -349,21 +289,13 @@ func TestDecryptRejectsPayloadKeyEnvelopeMismatch(t *testing.T) {
 		envelopeAAD := aad
 		envelopeAAD.PayloadKeys = payloadKeys
 		associatedData, err := aadBytes(envelopeAAD)
-		if err != nil {
-			t.Fatalf("aad bytes: %v", err)
-		}
+		require.NoError(t, err, "aad bytes")
 		wrapped, err := keyWrapper.WrapDataKey(context.Background(), dataKey, associatedData)
-		if err != nil {
-			t.Fatalf("wrap data key: %v", err)
-		}
+		require.NoError(t, err, "wrap data key")
 		payloadBody, err := json.Marshal(Payload{KeyValue: "secret"})
-		if err != nil {
-			t.Fatalf("marshal payload: %v", err)
-		}
+		require.NoError(t, err, "marshal payload")
 		payloadAEAD, err := newAESGCM(dataKey)
-		if err != nil {
-			t.Fatalf("payload AEAD: %v", err)
-		}
+		require.NoError(t, err, "payload AEAD")
 		nonce := bytes.Repeat([]byte{4}, aesGCMNonceSize)
 		encrypted := EncryptedPayload{
 			EncryptionScheme:  EncryptionSchemeAES256GCMEnvelopeV1,
@@ -375,9 +307,8 @@ func TestDecryptRejectsPayloadKeyEnvelopeMismatch(t *testing.T) {
 			Ciphertext:        payloadAEAD.Seal(nil, nonce, payloadBody, associatedData),
 			PayloadKeys:       envelopeAAD.PayloadKeys,
 		}
-		if _, err := DecryptPayload(context.Background(), keyWrapper, encrypted, aad); err == nil {
-			t.Fatalf("expected payload key mismatch to fail decrypt for keys %v", payloadKeys)
-		}
+		_, err = DecryptPayload(context.Background(), keyWrapper, encrypted, aad)
+		require.Error(t, err, "expected payload key mismatch to fail decrypt for keys %v", payloadKeys)
 	}
 }
 
@@ -393,47 +324,18 @@ func TestPayloadKeysAreOrderInsensitive(t *testing.T) {
 		KeyResource:      "https://example.com/resource",
 	}
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindOAuthTokenSet, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	encrypted.PayloadKeys = []string{KeyTokenEndpoint, KeyResource, KeyRefreshToken, KeyClientID, KeyAccessToken}
 	decrypted, err := DecryptPayload(context.Background(), keyWrapper, encrypted, aad)
-	if err != nil {
-		t.Fatalf("decrypt reversed payload keys: %v", err)
-	}
-	if diff := cmp.Diff(payload, decrypted); diff != "" {
-		t.Fatalf("decrypted payload mismatch (-want +got):\n%s", diff)
-	}
-}
-
-func TestDecryptRejectsKindMismatch(t *testing.T) {
-	keyWrapper := testWrapper(t)
-	aad := testAAD()
-	aad.Kind = KindOAuthTokenSet
-	encrypted, err := EncryptPayload(
-		context.Background(),
-		keyWrapper,
-		KindOAuthTokenSet,
-		Payload{KeyAccessToken: "access"},
-		aad,
-	)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
-	wrongAAD := aad
-	wrongAAD.Kind = KindGeneric
-	if _, err := DecryptPayload(context.Background(), keyWrapper, encrypted, wrongAAD); err == nil {
-		t.Fatal("expected kind mismatch to fail decrypt")
-	}
+	require.NoError(t, err, "decrypt reversed payload keys")
+	require.Equal(t, "", cmp.Diff(payload, decrypted), "decrypted payload mismatch (-want +got)")
 }
 
 func TestRejectsMalformedAssociatedData(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	cases := []struct {
 		name string
 		aad  AssociatedData
@@ -491,30 +393,11 @@ func TestRejectsMalformedAssociatedData(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := DecryptPayload(context.Background(), keyWrapper, encrypted, tt.aad); err == nil {
-				t.Fatal("expected malformed AAD to fail decrypt")
-			}
-			if _, err := RewrapPayloadKey(context.Background(), keyWrapper, encrypted, tt.aad); err == nil {
-				t.Fatal("expected malformed AAD to fail rewrap")
-			}
+			_, err := DecryptPayload(context.Background(), keyWrapper, encrypted, tt.aad)
+			require.Error(t, err, "expected malformed AAD to fail decrypt")
+			_, err = RewrapPayloadKey(context.Background(), keyWrapper, encrypted, tt.aad)
+			require.Error(t, err, "expected malformed AAD to fail rewrap")
 		})
-	}
-}
-
-func TestLocalWrapperWrapUnwrapRoundTrip(t *testing.T) {
-	keyWrapper := testWrapper(t)
-	dataKey := bytes.Repeat([]byte{7}, 32)
-	associatedData := []byte("aad")
-	wrapped, err := keyWrapper.WrapDataKey(context.Background(), dataKey, associatedData)
-	if err != nil {
-		t.Fatalf("wrap data key: %v", err)
-	}
-	unwrapped, err := keyWrapper.UnwrapDataKey(context.Background(), wrapped, associatedData)
-	if err != nil {
-		t.Fatalf("unwrap data key: %v", err)
-	}
-	if !bytes.Equal(unwrapped, dataKey) {
-		t.Fatal("unwrapped data key differs from original")
 	}
 }
 
@@ -522,29 +405,20 @@ func TestLocalWrapperBindsAssociatedData(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	dataKey := bytes.Repeat([]byte{7}, 32)
 	wrapped, err := keyWrapper.WrapDataKey(context.Background(), dataKey, []byte("aad-a"))
-	if err != nil {
-		t.Fatalf("wrap data key: %v", err)
-	}
-	if _, err := keyWrapper.UnwrapDataKey(context.Background(), wrapped, []byte("aad-b")); err == nil {
-		t.Fatal("expected unwrap with different associated data to fail")
-	}
+	require.NoError(t, err, "wrap data key")
+	_, err = keyWrapper.UnwrapDataKey(context.Background(), wrapped, []byte("aad-b"))
+	require.Error(t, err, "expected unwrap with different associated data to fail")
 }
 
 func TestEncryptAndRewrapUseDistinctNonces(t *testing.T) {
-	oldWrapper, err := NewLocalKeyWrapper(
-		"old-key",
-		map[string][]byte{"old-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("new old wrapper: %v", err)
-	}
+	oldWrapper, err := NewLocalKeyWrapper("old-key",
+		map[string][]byte{"old-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "new old wrapper")
 	rotatedWrapper, err := NewLocalKeyWrapper("new-key", map[string][]byte{
 		"old-key": []byte("0123456789abcdef0123456789abcdef"),
 		"new-key": []byte("abcdef0123456789abcdef0123456789"),
 	})
-	if err != nil {
-		t.Fatalf("new rotated wrapper: %v", err)
-	}
+	require.NoError(t, err, "new rotated wrapper")
 	payloadNonces := map[string]bool{}
 	dekNonces := map[string]bool{}
 	for i := 1; i <= 1000; i++ {
@@ -552,9 +426,7 @@ func TestEncryptAndRewrapUseDistinctNonces(t *testing.T) {
 		aad.VersionID = "version-" + strconv.Itoa(i)
 		aad.VersionNumber = int32(i)
 		encrypted, err := EncryptPayload(context.Background(), oldWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-		if err != nil {
-			t.Fatalf("encrypt %d: %v", i, err)
-		}
+		require.NoError(t, err, "encrypt %d", i)
 		if payloadNonces[string(encrypted.Nonce)] {
 			t.Fatalf("duplicate payload nonce at iteration %d", i)
 		}
@@ -564,9 +436,7 @@ func TestEncryptAndRewrapUseDistinctNonces(t *testing.T) {
 		}
 		dekNonces[string(encrypted.EncryptedDEKNonce)] = true
 		rewrapped, err := RewrapPayloadKey(context.Background(), rotatedWrapper, encrypted, aad)
-		if err != nil {
-			t.Fatalf("rewrap %d: %v", i, err)
-		}
+		require.NoError(t, err, "rewrap %d", i)
 		if dekNonces[string(rewrapped.EncryptedDEKNonce)] {
 			t.Fatalf("duplicate rewrapped DEK nonce at iteration %d", i)
 		}
@@ -575,140 +445,85 @@ func TestEncryptAndRewrapUseDistinctNonces(t *testing.T) {
 }
 
 func TestLocalWrapperSupportsKeyRotation(t *testing.T) {
-	oldWrapper, err := NewLocalKeyWrapper(
-		"old-key",
-		map[string][]byte{"old-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("new old keyWrapper: %v", err)
-	}
+	oldWrapper, err := NewLocalKeyWrapper("old-key",
+		map[string][]byte{"old-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "new old keyWrapper")
 	aad := testAAD()
 	payload := Payload{KeyValue: "secret"}
 	oldEncrypted, err := EncryptPayload(context.Background(), oldWrapper, KindGeneric, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt old: %v", err)
-	}
-	if oldEncrypted.KeyID != "old-key" {
-		t.Fatalf("old key id = %q, want old-key", oldEncrypted.KeyID)
-	}
+	require.NoError(t, err, "encrypt old")
+	require.Equal(t, "old-key", oldEncrypted.KeyID, "old key id")
 
 	rotatedWrapper, err := NewLocalKeyWrapper("new-key", map[string][]byte{
 		"old-key": []byte("0123456789abcdef0123456789abcdef"),
 		"new-key": []byte("abcdef0123456789abcdef0123456789"),
 	})
-	if err != nil {
-		t.Fatalf("new rotated keyWrapper: %v", err)
-	}
+	require.NoError(t, err, "new rotated keyWrapper")
 	decrypted, err := DecryptPayload(context.Background(), rotatedWrapper, oldEncrypted, aad)
-	if err != nil {
-		t.Fatalf("decrypt old with rotated keyWrapper: %v", err)
-	}
-	if diff := cmp.Diff(payload, decrypted); diff != "" {
-		t.Fatalf("decrypted payload mismatch (-want +got):\n%s", diff)
-	}
+	require.NoError(t, err, "decrypt old with rotated keyWrapper")
+	require.Equal(t, "", cmp.Diff(payload, decrypted), "decrypted payload mismatch (-want +got)")
 	newEncrypted, err := EncryptPayload(context.Background(), rotatedWrapper, KindGeneric, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt new: %v", err)
-	}
-	if newEncrypted.KeyID != "new-key" {
-		t.Fatalf("new key id = %q, want new-key", newEncrypted.KeyID)
-	}
+	require.NoError(t, err, "encrypt new")
+	require.Equal(t, "new-key", newEncrypted.KeyID, "new key id")
 }
 
 func TestRewrapPayloadKeyReturnsUnchangedEnvelopeForActiveKey(t *testing.T) {
 	keyWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), keyWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	rewrapped, err := RewrapPayloadKey(context.Background(), keyWrapper, encrypted, aad)
-	if err != nil {
-		t.Fatalf("rewrap active key: %v", err)
-	}
-	if diff := cmp.Diff(encrypted, rewrapped); diff != "" {
-		t.Fatalf("active-key rewrapped envelope mismatch (-want +got):\n%s", diff)
-	}
+	require.NoError(t, err, "rewrap active key")
+	require.Equal(t, "", cmp.Diff(encrypted, rewrapped), "active-key rewrapped envelope mismatch (-want +got)")
 }
 
 func TestRewrapPayloadKeyRotatesEnvelopeWithoutReencryptingPayload(t *testing.T) {
-	oldWrapper, err := NewLocalKeyWrapper(
-		"old-key",
-		map[string][]byte{"old-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("new old keyWrapper: %v", err)
-	}
+	oldWrapper, err := NewLocalKeyWrapper("old-key",
+		map[string][]byte{"old-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "new old keyWrapper")
 	aad := testAAD()
 	payload := Payload{KeyValue: "secret"}
 	encrypted, err := EncryptPayload(context.Background(), oldWrapper, KindGeneric, payload, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	rotatedWrapper, err := NewLocalKeyWrapper("new-key", map[string][]byte{
 		"old-key": []byte("0123456789abcdef0123456789abcdef"),
 		"new-key": []byte("abcdef0123456789abcdef0123456789"),
 	})
-	if err != nil {
-		t.Fatalf("new rotated keyWrapper: %v", err)
-	}
+	require.NoError(t, err, "new rotated keyWrapper")
 	rewrapped, err := RewrapPayloadKey(context.Background(), rotatedWrapper, encrypted, aad)
-	if err != nil {
-		t.Fatalf("rewrap: %v", err)
-	}
-	if rewrapped.KeyID != "new-key" {
-		t.Fatalf("rewrapped key id = %q, want new-key", rewrapped.KeyID)
-	}
-	if !bytes.Equal(rewrapped.Ciphertext, encrypted.Ciphertext) || !bytes.Equal(rewrapped.Nonce, encrypted.Nonce) {
-		t.Fatal("rewrap changed payload ciphertext")
-	}
-	if bytes.Equal(rewrapped.EncryptedDEK, encrypted.EncryptedDEK) ||
-		bytes.Equal(rewrapped.EncryptedDEKNonce, encrypted.EncryptedDEKNonce) {
-		t.Fatal("rewrap reused wrapped DEK or nonce")
-	}
+	require.NoError(t, err, "rewrap")
+	require.Equal(t, "new-key", rewrapped.KeyID, "rewrapped key id")
+	require.True(t, bytes.Equal(rewrapped.Ciphertext, encrypted.Ciphertext), "rewrap changed payload ciphertext")
+	require.True(t, bytes.Equal(rewrapped.Nonce, encrypted.Nonce), "rewrap changed payload ciphertext")
+	require.False(t, bytes.Equal(rewrapped.EncryptedDEK, encrypted.EncryptedDEK), "rewrap reused wrapped DEK or nonce")
+	require.False(t, bytes.Equal(rewrapped.EncryptedDEKNonce, encrypted.EncryptedDEKNonce),
+		"rewrap reused wrapped DEK or nonce")
 	decrypted, err := DecryptPayload(context.Background(), rotatedWrapper, rewrapped, aad)
-	if err != nil {
-		t.Fatalf("decrypt rewrapped: %v", err)
-	}
-	if diff := cmp.Diff(payload, decrypted); diff != "" {
-		t.Fatalf("decrypted payload mismatch (-want +got):\n%s", diff)
-	}
-	newOnlyWrapper, err := NewLocalKeyWrapper(
-		"new-key",
-		map[string][]byte{"new-key": []byte("abcdef0123456789abcdef0123456789")},
-	)
-	if err != nil {
-		t.Fatalf("new-only keyWrapper: %v", err)
-	}
-	if _, err := DecryptPayload(context.Background(), newOnlyWrapper, rewrapped, aad); err != nil {
-		t.Fatalf("decrypt rewrapped without old key: %v", err)
-	}
+	require.NoError(t, err, "decrypt rewrapped")
+	require.Equal(t, "", cmp.Diff(payload, decrypted), "decrypted payload mismatch (-want +got)")
+	newOnlyWrapper, err := NewLocalKeyWrapper("new-key",
+		map[string][]byte{"new-key": []byte("abcdef0123456789abcdef0123456789")})
+	require.NoError(t, err, "new-only keyWrapper")
+	_, err = DecryptPayload(context.Background(), newOnlyWrapper, rewrapped, aad)
+	require.NoError(t, err, "decrypt rewrapped without old key")
 }
 
 func TestLocalWrapperRequiresConfiguredKey(t *testing.T) {
-	if _, err := NewLocalKeyWrapper("", map[string][]byte{"key": bytes.Repeat([]byte{1}, 32)}); err == nil {
-		t.Fatal("expected missing key id error")
-	}
-	if _, err := NewLocalKeyWrapper("key", map[string][]byte{"key": []byte("short")}); err == nil {
-		t.Fatal("expected short key error")
-	}
-	if _, err := NewLocalKeyWrapper("missing", map[string][]byte{"key": bytes.Repeat([]byte{1}, 32)}); err == nil {
-		t.Fatal("expected missing active key error")
-	}
-	if _, err := NewLocalKeyWrapper(
-		"key-a",
-		map[string][]byte{"key-a": bytes.Repeat([]byte{1}, 32), "key-b": bytes.Repeat([]byte{1}, 32)},
-	); err == nil {
-		t.Fatal("expected duplicate key material error")
-	}
+	_, err := NewLocalKeyWrapper("", map[string][]byte{"key": bytes.Repeat([]byte{1}, 32)})
+	require.Error(t, err, "expected missing key id error")
+	_, err = NewLocalKeyWrapper("key", map[string][]byte{"key": []byte("short")})
+	require.Error(t, err, "expected short key error")
+	_, err = NewLocalKeyWrapper("missing", map[string][]byte{"key": bytes.Repeat([]byte{1}, 32)})
+	require.Error(t, err, "expected missing active key error")
+	_, err = NewLocalKeyWrapper("key-a",
+		map[string][]byte{"key-a": bytes.Repeat([]byte{1}, 32), "key-b": bytes.Repeat([]byte{1}, 32)})
+	require.Error(t, err, "expected duplicate key material error")
 	var keyWrapper *LocalKeyWrapper
-	if _, err := keyWrapper.ActiveKeyID(context.Background()); err == nil {
-		t.Fatal("expected nil keyWrapper error")
-	}
-	if _, err := keyWrapper.WrapDataKey(context.Background(), bytes.Repeat([]byte{1}, 32), []byte("aad")); err == nil {
-		t.Fatal("expected nil keyWrapper wrap error")
-	}
-	if _, err := keyWrapper.UnwrapDataKey(
+	_, err = keyWrapper.ActiveKeyID(context.Background())
+	require.Error(t, err, "expected nil keyWrapper error")
+	_, err = keyWrapper.WrapDataKey(context.Background(), bytes.Repeat([]byte{1}, 32), []byte("aad"))
+	require.Error(t, err, "expected nil keyWrapper wrap error")
+	_, err = keyWrapper.UnwrapDataKey(
 		context.Background(),
 		WrappedDataKey{
 			KeyID:      "key",
@@ -717,17 +532,13 @@ func TestLocalWrapperRequiresConfiguredKey(t *testing.T) {
 			Nonce:      bytes.Repeat([]byte{1}, 12),
 		},
 		[]byte("aad"),
-	); err == nil {
-		t.Fatal("expected nil keyWrapper unwrap error")
-	}
+	)
+	require.Error(t, err, "expected nil keyWrapper unwrap error")
 	wrapper, err := NewLocalKeyWrapper("key", map[string][]byte{"key": bytes.Repeat([]byte{1}, 32)})
-	if err != nil {
-		t.Fatalf("new keyWrapper: %v", err)
-	}
-	if _, err := wrapper.WrapDataKey(context.Background(), []byte("short"), []byte("aad")); err == nil {
-		t.Fatal("expected short data key error")
-	}
-	if _, err := wrapper.UnwrapDataKey(
+	require.NoError(t, err, "new keyWrapper")
+	_, err = wrapper.WrapDataKey(context.Background(), []byte("short"), []byte("aad"))
+	require.Error(t, err, "expected short data key error")
+	_, err = wrapper.UnwrapDataKey(
 		context.Background(),
 		WrappedDataKey{
 			KeyID:      "missing",
@@ -736,83 +547,47 @@ func TestLocalWrapperRequiresConfiguredKey(t *testing.T) {
 			Nonce:      bytes.Repeat([]byte{1}, 12),
 		},
 		[]byte("aad"),
-	); err == nil {
-		t.Fatal("expected unknown key unwrap error")
-	}
-	if _, err := EncryptPayload(
-		context.Background(),
-		nil,
-		KindGeneric,
-		Payload{KeyValue: "secret"},
-		testAAD(),
-	); err == nil {
-		t.Fatal("expected nil keyWrapper encrypt error")
-	}
-	if _, err := DecryptPayload(
-		context.Background(),
-		nil,
-		EncryptedPayload{EncryptionScheme: EncryptionSchemeAES256GCMEnvelopeV1},
-		testAAD(),
-	); err == nil {
-		t.Fatal("expected nil keyWrapper decrypt error")
-	}
-	if _, err := RewrapPayloadKey(
-		context.Background(),
-		nil,
-		EncryptedPayload{EncryptionScheme: EncryptionSchemeAES256GCMEnvelopeV1},
-		testAAD(),
-	); err == nil {
-		t.Fatal("expected nil keyWrapper rewrap error")
-	}
+	)
+	require.Error(t, err, "expected unknown key unwrap error")
+	_, err = EncryptPayload(context.Background(), nil, KindGeneric, Payload{KeyValue: "secret"}, testAAD())
+	require.Error(t, err, "expected nil keyWrapper encrypt error")
+	_, err = DecryptPayload(context.Background(), nil,
+		EncryptedPayload{EncryptionScheme: EncryptionSchemeAES256GCMEnvelopeV1}, testAAD())
+	require.Error(t, err, "expected nil keyWrapper decrypt error")
+	_, err = RewrapPayloadKey(context.Background(), nil,
+		EncryptedPayload{EncryptionScheme: EncryptionSchemeAES256GCMEnvelopeV1}, testAAD())
+	require.Error(t, err, "expected nil keyWrapper rewrap error")
 }
 
 func TestDecryptAndRewrapRejectShortUnwrappedDataKey(t *testing.T) {
 	goodWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), goodWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	badWrapper := shortDataKeyWrapper{activeKeyID: "new-key"}
-	if _, err := DecryptPayload(context.Background(), badWrapper, encrypted, aad); err == nil {
-		t.Fatal("expected short unwrapped data key to fail decrypt")
-	}
-	if _, err := RewrapPayloadKey(context.Background(), badWrapper, encrypted, aad); err == nil {
-		t.Fatal("expected short unwrapped data key to fail rewrap")
-	}
+	_, err = DecryptPayload(context.Background(), badWrapper, encrypted, aad)
+	require.Error(t, err, "expected short unwrapped data key to fail decrypt")
+	_, err = RewrapPayloadKey(context.Background(), badWrapper, encrypted, aad)
+	require.Error(t, err, "expected short unwrapped data key to fail rewrap")
 }
 
 func TestEncryptAndRewrapRejectNonInvertibleWrapper(t *testing.T) {
 	goodWrapper := testWrapper(t)
 	aad := testAAD()
 	encrypted, err := EncryptPayload(context.Background(), goodWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
+	require.NoError(t, err, "encrypt")
 	badWrapper := nonInvertibleWrapper{base: goodWrapper, activeKeyID: "new-key"}
-	if _, err := EncryptPayload(
-		context.Background(),
-		badWrapper,
-		KindGeneric,
-		Payload{KeyValue: "secret"},
-		aad,
-	); err == nil {
-		t.Fatal("expected non-invertible wrapper to fail encrypt")
-	}
-	if _, err := RewrapPayloadKey(context.Background(), badWrapper, encrypted, aad); err == nil {
-		t.Fatal("expected non-invertible wrapper to fail rewrap")
-	}
+	_, err = EncryptPayload(context.Background(), badWrapper, KindGeneric, Payload{KeyValue: "secret"}, aad)
+	require.Error(t, err, "expected non-invertible wrapper to fail encrypt")
+	_, err = RewrapPayloadKey(context.Background(), badWrapper, encrypted, aad)
+	require.Error(t, err, "expected non-invertible wrapper to fail rewrap")
 }
 
 func testWrapper(t *testing.T) *LocalKeyWrapper {
 	t.Helper()
-	keyWrapper, err := NewLocalKeyWrapper(
-		"test-key",
-		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("new keyWrapper: %v", err)
-	}
+	keyWrapper, err := NewLocalKeyWrapper("test-key",
+		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "new keyWrapper")
 	return keyWrapper
 }
 

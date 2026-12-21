@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRuntimeDoesNotAddSourceDefaultTools(t *testing.T) {
@@ -29,16 +30,22 @@ func TestRuntimeDoesNotAddSourceDefaultTools(t *testing.T) {
 			}},
 		}, 0},
 		{"no runtime machine defaults", Compiled{MachineSources: []MachineSourceCompiled{{MachinePoolID: uuid.New()}}}, 0},
+		{"no runtime retrieval defaults", Compiled{Tools: map[string]ToolCompiled{"web_fetch": {
+			Enabled:    true,
+			Permission: toolpermission.Selection{Mode: toolpermission.ModeAlwaysAllow, Parameters: json.RawMessage(`{}`)},
+		}}}, 1},
+		{"no runtime tool_search default", Compiled{Tools: map[string]ToolCompiled{"web_fetch": {
+			Enabled:    true,
+			Deferred:   true,
+			Permission: toolpermission.Selection{Mode: toolpermission.ModeAlwaysAllow, Parameters: json.RawMessage(`{}`)},
+		}}}, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			encoded, err := EncodeCompiled(test.compiled)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			contract, err := RuntimeContractFromCompiled(encoded.CanonicalJSON, encoded.Hash)
-			if err != nil || len(contract.Tools) != test.want {
-				t.Fatalf("runtime tools: %+v, %v", contract.Tools, err)
-			}
+			require.NoError(t, err, "runtime tools")
+			require.Len(t, contract.Tools, test.want, "runtime tools")
 		})
 	}
 }
@@ -53,9 +60,7 @@ machine_sources:
 		ResolveMachineName:     func(string) (uuid.UUID, error) { return id, nil },
 		ResolveMachinePoolName: func(string) (uuid.UUID, error) { return id, nil },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 }
 
 func TestCompilePreservesSourceWithDefaultTools(t *testing.T) {
@@ -65,18 +70,12 @@ func TestCompilePreservesSourceWithDefaultTools(t *testing.T) {
 		if format == SourceFormatJSON {
 			var err error
 			source, _, err = sourceJSON(SourceFormatYAML, source)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 		}
 		result, err := Compile(format, source, testMachineSourceCompileOptions(t))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		parsed, _, err := parseSource(format, []byte(result.Source))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if result.Source != string(source) || len(parsed.Tools) != 1 || len(result.Compiled.Tools) != 15 {
 			t.Fatalf("source changed or compiled defaults missing: %s", result.Source)
 		}

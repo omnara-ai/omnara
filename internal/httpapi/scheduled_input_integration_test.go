@@ -12,6 +12,7 @@ import (
 )
 
 func TestScheduledAgentInputHTTP(t *testing.T) {
+	t.Parallel()
 	handler, _ := newMediaIntegrationHandler(t, t.Context())
 	project := bootstrapPublicHTTPProject(t, handler, "scheduled-input")
 	launch := launchPublicHTTPAgent(t, handler, project, "scheduled-input", project.AdminToken, http.StatusCreated)

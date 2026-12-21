@@ -9,9 +9,12 @@ import {
   type OmnaraUIMessage,
   useAgentChat,
   useAgentInteractions,
+  useOmnaraClient,
   useResolveAgentInteraction,
 } from '@omnara/react'
+import { getAgentOptions } from '@omnara/sdk/tanstack'
 import * as schemas from '@omnara/sdk/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { Box, Static, Text, useApp } from 'ink'
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import * as z from 'zod'
@@ -43,7 +46,7 @@ function outcomeColor(outcome: string): string {
 
 function toolSummary(part: ToolPart): string | undefined {
   const input = zToolInput.safeParse(part.input)
-  return input.success ? toolCallSummary(part.toolName, input.data) : undefined
+  return input.success ? toolCallSummary(part.toolName, input.data, part.toolType) : undefined
 }
 
 export function toolOutput(
@@ -365,7 +368,23 @@ function Transcript({ items, live }: { items: TranscriptItem[]; live: OmnaraUIMe
 }
 
 export function Chat({ scope }: { scope: AgentChatScope }) {
-  const chat = useAgentChat(scope, { source: 'cli' })
+  const client = useOmnaraClient()
+  const queryClient = useQueryClient()
+  const chat = useAgentChat(scope, {
+    getContext: async () => {
+      const { agent } = await queryClient.query({
+        ...getAgentOptions({ client, path: scope }),
+        staleTime: 'static',
+      })
+      if (agent.integration_target == null) return []
+      return [
+        {
+          type: 'text',
+          text: 'This message came from the Omnara CLI. Reply with normal assistant text unless explicitly asked to send a message through an integration.',
+        },
+      ]
+    },
+  })
   const interactions = useAgentInteractions(scope.orgID, scope.projectID, scope.agentID)
   const resolveInteraction = useResolveAgentInteraction(scope.orgID, scope.projectID, scope.agentID)
   const { exit } = useApp()

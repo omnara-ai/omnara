@@ -204,11 +204,8 @@ func TestIntegrationPlanPinsFullProfileMembershipAndCompiledPolicy(t *testing.T)
 		subscription := recipient.Launch.Subscriptions[0]
 		require.Equal(t, integration.ID, subscription.IntegrationID)
 		require.JSONEq(t, `{"channel_id":"C123","thread_ts":"1.2"}`, string(subscription.Conversation))
-		require.Equal(
-			t,
-			integration.ID,
-			compiled.Tools[toolcatalog.IntegrationToolName(integration.Name, "read")].IntegrationID,
-		)
+		require.Equal(t, integration.ID,
+			compiled.Tools[toolcatalog.IntegrationToolName(integration.Name, "read")].IntegrationID)
 		require.Equal(t, integration.ID, compiled.InteractionHandlers[integration.Name].IntegrationID)
 		raw, err := json.Marshal(recipient)
 		require.NoError(t, err)
@@ -248,14 +245,8 @@ func TestIntegrationPlanDiscordThreadRequiresExactSubscription(t *testing.T) {
 	require.NoError(t, err)
 	parent, exact := uuid.New(), uuid.New()
 	request.candidates.Subscriptions = []integrationstore.IntegrationSubscriptionRecord{
-		{
-			AgentID: parent,
-			Address: integrationstore.ConversationAddress{Kind: "channel", Ref: "300"},
-		},
-		{
-			AgentID: exact,
-			Address: integrationstore.ConversationAddress{Kind: "thread", Ref: "500"},
-		},
+		{AgentID: parent, Address: integrationstore.ConversationAddress{Kind: "channel", Ref: "300"}},
+		{AgentID: exact, Address: integrationstore.ConversationAddress{Kind: "thread", Ref: "500"}},
 	}
 	applyTestIntegrationLaunchPolicy(t, integrations.receipt, integrations.integrationSetup, &request)
 	plan, err := router.buildIntegrationPlan(t.Context(), integrations.receipt, integrations.integrationSetup, request)
@@ -445,11 +436,12 @@ func TestIntegrationLaunchSuppliesProviderCapabilitiesAndReplyContext(t *testing
 				require.Nil(t, compiled.GitCredentials)
 			}
 			for _, tool := range toolcatalog.IntegrationTools(integration.IntegrationKind) {
-				require.Equal(
-					t,
-					integration.ID,
-					compiled.Tools[toolcatalog.IntegrationToolName(integration.Name, tool.Operation)].IntegrationID,
-				)
+				name := toolcatalog.IntegrationToolName(integration.Name, tool.Operation)
+				if tool.Scope != toolcatalog.IntegrationToolScopeConversation {
+					require.NotContains(t, compiled.Tools, name, "launches only add tools bound to the conversation")
+					continue
+				}
+				require.Equal(t, integration.ID, compiled.Tools[name].IntegrationID)
 			}
 			require.Equal(t, integration.ID, subscription.IntegrationID)
 			require.JSONEq(t, test.address, string(subscription.Conversation))
@@ -506,6 +498,33 @@ func TestGitHubLaunchPreservesExplicitGitCredentials(t *testing.T) {
 	_, err = deriveIntegrationLaunchConfig(base, integration)
 	require.ErrorIs(t, err, ErrIntegrationLaunchUnavailable,
 		"a reused integration name cannot replace the profile's pinned identity")
+}
+
+func TestGitHubLaunchKeepsExplicitAttachPullRequest(t *testing.T) {
+	_, execution, _, integration, _ := integrationPlannerFixture(t)
+	base := execution.profile.CurrentConfig
+	integration.Provider = integrationdefinition.ProviderGitHub
+	integration.IntegrationKind, integration.Name = integrationdefinition.GitHubPR, "reviews"
+	name := toolcatalog.IntegrationToolName(integration.Name, toolcatalog.IntegrationOperationAttachPullRequest)
+	derived, err := deriveIntegrationLaunchConfig(base, integration)
+	require.NoError(t, err)
+	var actual agentconfig.Compiled
+	require.NoError(t, json.Unmarshal(derived.CompiledDefinition, &actual))
+	require.NotContains(t, actual.Tools, name)
+
+	var compiled agentconfig.Compiled
+	require.NoError(t, json.Unmarshal(base.CompiledDefinition, &compiled))
+	explicit := actual.Tools[toolcatalog.IntegrationToolName(integration.Name, "read")]
+	explicit.Permission = toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
+	compiled.Tools[name] = explicit
+	encoded, err := agentconfig.EncodeCompiled(compiled)
+	require.NoError(t, err)
+	base.CompiledDefinition, base.EffectiveDefinitionHash = encoded.CanonicalJSON, encoded.Hash
+	derived, err = deriveIntegrationLaunchConfig(base, integration)
+	require.NoError(t, err)
+	actual = agentconfig.Compiled{}
+	require.NoError(t, json.Unmarshal(derived.CompiledDefinition, &actual))
+	require.Equal(t, explicit, actual.Tools[name], "a profile can opt launched agents into attaching pull requests")
 }
 
 func TestIntegrationLaunchSubscriptionsFollowDefinition(t *testing.T) {
@@ -630,8 +649,7 @@ func TestIntegrationPlanRecipientAllowanceCoversSupportedFacts(t *testing.T) {
 	}
 	for range 8 {
 		recipient.Subscription.Alternatives = append(recipient.Subscription.Alternatives,
-			integrationstore.ConversationAddress{Kind: strings.Repeat("x", 128), Ref: strings.Repeat("C", 2048)},
-		)
+			integrationstore.ConversationAddress{Kind: strings.Repeat("x", 128), Ref: strings.Repeat("C", 2048)})
 	}
 	for range 20 {
 		recipient.ArtifactIDs = append(recipient.ArtifactIDs, uuid.Must(uuid.NewV7()))

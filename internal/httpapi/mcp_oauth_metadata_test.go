@@ -17,22 +17,16 @@ import (
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStartMCPOAuthRejectsInvalidProspectiveSecretName(t *testing.T) {
 	server := strictOpenAPIServer{server: &Server{}}
-	_, apiErr, err := server.startMCPOAuth(
-		context.Background(),
-		mcpOAuthOwner{},
-		identitystore.PrincipalRecord{},
-		&openapi.MCPOAuthStartRequest{Name: " secret"},
-	)
-	if err != nil {
-		t.Fatalf("start MCP OAuth: %v", err)
-	}
-	if apiErr == nil || apiErr.Code != openapi.ErrorCodeInvalidRequest {
-		t.Fatalf("start MCP OAuth error = %+v, want invalid_request", apiErr)
-	}
+	_, apiErr, err := server.startMCPOAuth(context.Background(), mcpOAuthOwner{}, identitystore.PrincipalRecord{},
+		&openapi.MCPOAuthStartRequest{Name: " secret"})
+	require.NoError(t, err, "start MCP OAuth")
+	require.NotNil(t, apiErr, "start MCP OAuth error")
+	require.Equal(t, openapi.ErrorCodeInvalidRequest, apiErr.Code, "start MCP OAuth error")
 }
 
 func TestMCPUpstreamFailureMapsErrorOrigins(t *testing.T) {
@@ -63,9 +57,8 @@ func TestMCPUpstreamFailureMapsErrorOrigins(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			apiErr := mcpUpstreamFailure(tt.err, "transient: ", "rejected: ")
-			if apiErr.Code != tt.wantCode || apiErr.Status != tt.wantStatus {
-				t.Fatalf("code=%q status=%d, want %q %d", apiErr.Code, apiErr.Status, tt.wantCode, tt.wantStatus)
-			}
+			require.Equal(t, tt.wantCode, apiErr.Code, "code")
+			require.Equal(t, tt.wantStatus, apiErr.Status, "status")
 		})
 	}
 }
@@ -77,10 +70,7 @@ func TestMCPOAuthSecretMetadataMergesExistingAndProvided(t *testing.T) {
 		provided resourcemeta.Metadata
 		want     resourcemeta.Metadata
 	}{
-		{
-			name: "no existing no provided",
-			want: resourcemeta.Metadata{},
-		},
+		{name: "no existing no provided", want: resourcemeta.Metadata{}},
 		{
 			name:     "existing kept when provided is unset",
 			existing: json.RawMessage(`{"team":"support","mcp_url":"https://old.example.com"}`),
@@ -101,15 +91,9 @@ func TestMCPOAuthSecretMetadataMergesExistingAndProvided(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := mcpOAuthSecretMetadata(tc.existing, tc.provided)
-			if err != nil {
-				t.Fatalf("merge metadata: %v", err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("merge metadata = %v, want %v", got, tc.want)
-			}
-			if err := got.Validate(); err != nil {
-				t.Fatalf("merged metadata invalid: %v", err)
-			}
+			require.NoError(t, err, "merge metadata")
+			require.True(t, reflect.DeepEqual(got, tc.want), "merge metadata = %v, want %v", got, tc.want)
+			require.NoError(t, got.Validate(), "merged metadata invalid")
 		})
 	}
 }
@@ -122,16 +106,10 @@ func TestMCPOAuthSecretMetadataKeepsLabelsAtCapacity(t *testing.T) {
 	existing := resourcemeta.Metadata{secrets.KeyMCPURL: "https://old.example.com/mcp"}
 	maps.Copy(existing, labels)
 	raw, err := existing.JSON()
-	if err != nil {
-		t.Fatalf("encode existing metadata: %v", err)
-	}
+	require.NoError(t, err, "encode existing metadata")
 	got, err := mcpOAuthSecretMetadata(raw, resourcemeta.Metadata{"provided": "wins"})
-	if err != nil {
-		t.Fatalf("merge metadata: %v", err)
-	}
+	require.NoError(t, err, "merge metadata")
 	want := resourcemeta.Metadata{"provided": "wins"}
 	maps.Copy(want, labels)
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("merge metadata = %v, want %v", got, want)
-	}
+	require.True(t, reflect.DeepEqual(got, want), "merge metadata = %v, want %v", got, want)
 }

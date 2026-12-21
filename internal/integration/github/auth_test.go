@@ -12,7 +12,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 var fixtureKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
@@ -28,9 +29,7 @@ var fixtureKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.Ge
 func testCredentials(t *testing.T) Credentials {
 	t.Helper()
 	key, err := fixtureKey()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return Credentials{
 		AppID: 123, WebhookSecret: "test-webhook-secret",
 		PrivateKeyPEM: string(pem.EncodeToMemory(&pem.Block{
@@ -88,9 +87,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) (*Client, *httptest.Serv
 	client, err := NewClient(Config{
 		Credentials: testCredentials(t), InstallationID: 456, APIURL: server.URL, HTTPClient: server.Client(),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return client, server
 }
 
@@ -180,13 +177,10 @@ func TestAppSigningAndInstallationHeaders(t *testing.T) {
 	client.now = func() time.Time { return now }
 	for range 2 {
 		pr, err := client.GetPullRequest(t.Context(), testScope())
-		if err != nil || pr.Head.SHA != "commit" {
-			t.Fatalf("PR = %+v, error = %v", pr, err)
-		}
+		require.NoError(t, err, "PR = %+v", pr)
+		require.Equal(t, "commit", pr.Head.SHA, "PR = %+v", pr)
 	}
-	if tokens.Load() != 1 {
-		t.Fatal("installation token was not cached")
-	}
+	require.Equal(t, int32(1), tokens.Load(), "installation token was not cached")
 }
 
 func TestTokenCachePermissionsExpiryAndRepository(t *testing.T) {
@@ -209,18 +203,15 @@ func TestTokenCachePermissionsExpiryAndRepository(t *testing.T) {
 	client.now = func() time.Time { return now }
 	scope := testScope()
 	for _, write := range []bool{false, false, true, false, true} {
-		if _, err := client.installationToken(t.Context(), scope.RepositoryID, write); err != nil {
-			t.Fatal(err)
-		}
+		_, err := client.installationToken(t.Context(), scope.RepositoryID, write)
+		require.NoError(t, err)
 	}
 	now = now.Add(59*time.Minute + time.Second)
-	if _, err := client.installationToken(t.Context(), scope.RepositoryID, false); err != nil {
-		t.Fatal(err)
-	}
+	_, err := client.installationToken(t.Context(), scope.RepositoryID, false)
+	require.NoError(t, err)
 	scope.RepositoryID = 790
-	if _, err := client.installationToken(t.Context(), scope.RepositoryID, false); err != nil {
-		t.Fatal(err)
-	}
+	_, err = client.installationToken(t.Context(), scope.RepositoryID, false)
+	require.NoError(t, err)
 	if strings.Join(permissions, ",") != "read,write,read,read" || repositories[3] != 790 {
 		t.Fatalf("token grants = %v, repos = %v", permissions, repositories)
 	}
@@ -241,41 +232,30 @@ func TestTokenCacheConcurrentAndCancellable(t *testing.T) {
 		})
 	}
 	group.Wait()
-	if count.Load() != 1 {
-		t.Fatalf("minted %d tokens", count.Load())
-	}
+	require.Equal(t, int32(1), count.Load(), "minted")
 	client.tokenGate <- struct{}{}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
 	defer cancel()
 	_, err := client.installationToken(ctx, testScope().RepositoryID, false)
 	<-client.tokenGate
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("cache wait did not respect context: %v", err)
-	}
+	require.ErrorIs(t, err, context.DeadlineExceeded, "cache wait did not respect context: %v", err)
 }
 
 func TestPrivateKeyFormatsAndInvalidCredentials(t *testing.T) {
 	credentials := testCredentials(t)
 	key, _ := fixtureKey()
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, value := range []string{credentials.PrivateKeyPEM, string(pem.EncodeToMemory(&pem.Block{
 		Type: "PRIVATE KEY", Bytes: pkcs8,
 	}))} {
-		if _, err := parsePrivateKey(value); err != nil {
-			t.Fatal(err)
-		}
+		_, err := parsePrivateKey(value)
+		require.NoError(t, err)
 	}
 	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ecBytes, err := x509.MarshalPKCS8PrivateKey(ec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, value := range []string{
 		"", "secret-not-a-key", credentials.PrivateKeyPEM + "trailing-secret", "-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----",
 		string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecBytes})),
@@ -292,9 +272,8 @@ func TestPrivateKeyFormatsAndInvalidCredentials(t *testing.T) {
 	} {
 		config := Config{Credentials: credentials, InstallationID: 1}
 		mutate(&config)
-		if _, err := NewClient(config); err == nil {
-			t.Fatal("accepted invalid credentials")
-		}
+		_, err := NewClient(config)
+		require.Error(t, err, "accepted invalid credentials")
 	}
 }
 
@@ -305,9 +284,8 @@ func TestTokenResponsesAndRevocation(t *testing.T) {
 	} {
 		t.Run(response, func(t *testing.T) {
 			client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, response) })
-			if _, err := client.GetPullRequest(t.Context(), testScope()); err == nil {
-				t.Fatal("accepted malformed token response")
-			}
+			_, err := client.GetPullRequest(t.Context(), testScope())
+			require.Error(t, err, "accepted malformed token response")
 		})
 	}
 	var tokens atomic.Int32
@@ -321,11 +299,7 @@ func TestTokenResponsesAndRevocation(t *testing.T) {
 	})
 	for range 2 {
 		_, err := client.GetPullRequest(t.Context(), testScope())
-		if err == nil {
-			t.Fatal("expected revoked-token error")
-		}
+		require.Error(t, err, "expected revoked-token error")
 	}
-	if tokens.Load() != 2 {
-		t.Fatal("401 did not invalidate the cached token for the next operation")
-	}
+	require.Equal(t, int32(2), tokens.Load(), "401 did not invalidate the cached token for the next operation")
 }

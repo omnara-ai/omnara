@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/providererrors"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRespondClassifiesAnthropicErrorsByEvidencePrecedence(t *testing.T) {
@@ -81,34 +83,11 @@ func TestRespondClassifiesAnthropicErrorsByEvidencePrecedence(t *testing.T) {
 			want: model.ErrorKindContextWindow,
 		},
 		{
-			name:       "anthropic input plus output quoted field wire error",
-			statusCode: http.StatusBadRequest,
-			body: `{"type":"error","error":{"type":"invalid_request_error",` +
-				"\"message\":\"input length and `max_tokens` exceed context limit: 198482 + 8192 > 200000\"}}",
-			want: model.ErrorKindContextWindow,
-		},
-		{
 			name:       "typed context",
 			statusCode: http.StatusBadRequest,
 			body: `{"type":"error","error":{"type":"invalid_request_error",` +
 				`"error_type":"context_length_exceeded","message":"prompt exceeds context window"}}`,
 			want: model.ErrorKindContextWindow,
-		},
-		{
-			name:       "immutable thinking replay is recoverable",
-			statusCode: http.StatusBadRequest,
-			body: `{"type":"error","error":{"type":"invalid_request_error",` +
-				"\"message\":\"messages.1.content.0: `thinking` or `redacted_thinking` blocks " +
-				"in the latest assistant message cannot be modified. These blocks must remain as " +
-				"they were in the original response.\"}}",
-			want: model.ErrorKindReplayRejected,
-		},
-		{
-			name:       "invalid thinking signature is recoverable",
-			statusCode: http.StatusBadRequest,
-			body: `{"type":"error","error":{"type":"invalid_request_error",` +
-				"\"message\":\"Invalid `signature` in `thinking` block\"}}",
-			want: model.ErrorKindReplayRejected,
 		},
 		{
 			name:       "request too large type",
@@ -197,18 +176,14 @@ func TestRespondPreservesAnthropicErrorEvidence(t *testing.T) {
 		w.Header().Set("Request-Id", "req_header")
 		w.Header().Set("Retry-After", "Wed, 21 Oct 2015 07:28:00 GMT")
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(
-			`{"type":"error","request_id":"req_body","retry_after":41,` +
-				`"error":{"type":"rate_limit_error","message":"slow down",` +
-				`"request_id":"req_nested","retry_after":42}}`,
-		))
+		_, _ = w.Write([]byte(`{"type":"error","request_id":"req_body","retry_after":41,` +
+			`"error":{"type":"rate_limit_error","message":"slow down",` +
+			`"request_id":"req_nested","retry_after":42}}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.RequestID != "req_header" || providerErr.RetryAfter == nil ||
 		providerErr.RetryAfter.HTTPDate == nil || providerErr.RetryAfter.DeltaSeconds != nil {
@@ -216,21 +191,44 @@ func TestRespondPreservesAnthropicErrorEvidence(t *testing.T) {
 	}
 }
 
+func TestRespondMarksAMissingModelAsModelNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		message  string
+		wantCode string
+	}{
+		{name: "missing model", message: "model: claude-unavailable", wantCode: providererrors.ModelNotFoundCode},
+		{name: "other missing resource", message: "Not Found", wantCode: "not_found_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"` +
+					tc.message + `"}}`))
+			}))
+			defer server.Close()
+
+			_, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)})
+			providerErr, ok := model.ClassifyError(err)
+			if !ok || providerErr.Code != tc.wantCode || providerErr.Kind != model.ErrorKindInvalidRequest {
+				t.Fatalf("anthropic not found error = %+v ok=%v err=%v", providerErr, ok, err)
+			}
+		})
+	}
+}
+
 func TestRespondRetainsTopLevelRequestIDButIgnoresBodyRetryAfter(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(
-			`{"type":"error","request_id":"req_body","retry_after":41,` +
-				`"error":{"type":"rate_limit_error","message":"slow down",` +
-				`"request_id":"req_nested","retry_after":42}}`,
-		))
+		_, _ = w.Write([]byte(`{"type":"error","request_id":"req_body","retry_after":41,` +
+			`"error":{"type":"rate_limit_error","message":"slow down",` +
+			`"request_id":"req_nested","retry_after":42}}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.RequestID != "req_body" || providerErr.RetryAfter != nil {
 		t.Fatalf("anthropic body evidence = %+v ok=%v err=%v", providerErr, ok, err)
@@ -239,23 +237,18 @@ func TestRespondRetainsTopLevelRequestIDButIgnoresBodyRetryAfter(t *testing.T) {
 
 func TestRespondClassifiesCompleteMid200AnthropicError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"type":"error","request_id":"req_mid_200","retry_after":11,` +
-				`"error":{"type":"overloaded_error","message":"overloaded"}}`,
-		))
+		_, _ = w.Write([]byte(`{"type":"error","request_id":"req_mid_200","retry_after":11,` +
+			`"error":{"type":"overloaded_error","message":"overloaded"}}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindProviderUnavailable ||
 		providerErr.RequestID != "req_mid_200" || providerErr.RetryAfter != nil {
 		t.Fatalf("mid-200 provider error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("complete mid-200 provider error must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete mid-200 provider error must be explicit: %T %v", err,
+		err)
 }

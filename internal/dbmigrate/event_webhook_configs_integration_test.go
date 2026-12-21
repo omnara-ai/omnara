@@ -28,6 +28,7 @@ import (
 )
 
 func TestEventWebhookConfigMigration(t *testing.T) {
+	t.Parallel()
 	preflight, err := os.ReadFile("../../migrations/preflight/000059_migrate_event_webhook_configs.sql")
 	require.NoError(t, err)
 	for _, scenario := range []string{
@@ -43,6 +44,7 @@ func TestEventWebhookConfigMigration(t *testing.T) {
 		"pending_profile_covered", "pending_profile_conflict",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			secondAgentProfileConflict := scenario == "profile_missing_webhook" ||
 				scenario == "archived_profile_without_deliveries" || scenario == "archived_profile_with_deliveries"
 			pendingSpawn := strings.HasPrefix(scenario, "pending_")
@@ -399,12 +401,10 @@ func TestEventWebhookConfigMigration(t *testing.T) {
 				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM event_webhooks`).Scan(&count))
 				require.Zero(t, count)
 				require.NoError(t, db.QueryRowContext(ctx,
-					`SELECT count(*) FROM agent_configs WHERE compiled_definition ? 'event_webhook'`,
-				).Scan(&count))
+					`SELECT count(*) FROM agent_configs WHERE compiled_definition ? 'event_webhook'`).Scan(&count))
 				require.Equal(t, 2, count)
 				require.NoError(t, db.QueryRowContext(ctx,
-					`SELECT count(*) FROM event_webhook_deliveries WHERE webhook_id IS NULL`,
-				).Scan(&count))
+					`SELECT count(*) FROM event_webhook_deliveries WHERE webhook_id IS NULL`).Scan(&count))
 				require.Equal(t, 2, count)
 				var delivery string
 				require.NoError(t, db.QueryRowContext(ctx,
@@ -459,9 +459,8 @@ func TestEventWebhookConfigMigration(t *testing.T) {
 			require.Equal(t, wantProfileConfig, profileConfig)
 			var endpoint, delivery string
 			if scenario == "oversized_archived_without_deliveries" {
-				require.NoError(t, db.QueryRowContext(ctx,
-					`SELECT count(*) FROM event_webhooks WHERE agent_id=$1`, firstAgent,
-				).Scan(&count))
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM event_webhooks WHERE agent_id=$1`,
+					firstAgent).Scan(&count))
 				require.Zero(t, count)
 			} else {
 				var profileScope sql.NullString
@@ -477,9 +476,8 @@ func TestEventWebhookConfigMigration(t *testing.T) {
 				require.JSONEq(t, originalDelivery, delivery)
 			}
 			if scenario == "unroutable_delivery" || scenario == "archived_profile_without_deliveries" {
-				require.NoError(t, db.QueryRowContext(ctx,
-					`SELECT count(*) FROM event_webhook_deliveries WHERE id=$1`, secondDelivery,
-				).Scan(&count))
+				require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM event_webhook_deliveries WHERE id=$1`,
+					secondDelivery).Scan(&count))
 				require.Zero(t, count)
 			} else {
 				var secretID uuid.UUID

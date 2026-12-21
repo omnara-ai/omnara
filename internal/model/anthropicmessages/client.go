@@ -21,6 +21,7 @@ const midConversationOutputConfigBeta = "mid-conversation-output-config-2026-07-
 type Client struct {
 	ModelProviderConfigID string
 	Auth                  route.Auth
+	Credentials           []route.Auth
 	BaseURL               string
 	EndpointPath          string
 	ProviderModelSlug     string

@@ -5,9 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/integration/github"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGitHubCheckGiveUp(t *testing.T) {
@@ -29,9 +31,7 @@ func TestGitHubCheckGiveUp(t *testing.T) {
 		{"open run past window", errors.New("down"), githubCheckRetry{attempts: 300, since: now.Add(-day)}, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := githubCheckGiveUp(test.err, test.retry, test.open, now); got != test.want {
-				t.Fatalf("githubCheckGiveUp() = %v, want %v", got, test.want)
-			}
+			require.Equal(t, test.want, githubCheckGiveUp(test.err, test.retry, test.open, now), "githubCheckGiveUp()")
 		})
 	}
 }
@@ -53,9 +53,7 @@ func TestGitHubCheckCurrent(t *testing.T) {
 		{"idle", integrationstore.GitHubCheckRun{Run: 1}, executionstore.SubagentStateIdle, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := githubCheckCurrent(test.run, test.state); got != test.want {
-				t.Fatalf("githubCheckCurrent() = %v, want %v", got, test.want)
-			}
+			require.Equal(t, test.want, githubCheckCurrent(test.run, test.state), "githubCheckCurrent()")
 		})
 	}
 }
@@ -72,9 +70,16 @@ func TestGitHubCheckDue(t *testing.T) {
 		{"current but unfinished", integrationstore.GitHubCheckRun{Run: 1, Unfinished: true}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := githubCheckDue(test.run, running); got != test.want {
-				t.Fatalf("githubCheckDue() = %v, want %v", got, test.want)
-			}
+			require.Equal(t, test.want, githubCheckDue(test.run, running), "githubCheckDue()")
 		})
 	}
+}
+
+func TestGitHubCheckStateFinishesDetachedAgents(t *testing.T) {
+	agentID := uuid.New()
+	states := map[uuid.UUID]string{agentID: executionstore.SubagentStateRunning}
+	run := integrationstore.GitHubCheckRun{AgentID: agentID, Eligible: true}
+	require.Equal(t, executionstore.SubagentStateRunning, githubCheckState(run, states), "eligible agent state")
+	run.Eligible = false
+	require.Equal(t, "", githubCheckState(run, states), "ineligible agent state")
 }

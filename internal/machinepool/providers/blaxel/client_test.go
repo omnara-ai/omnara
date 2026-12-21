@@ -3,7 +3,6 @@ package blaxel
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBlaxelRESTClientSandboxLifecycle(t *testing.T) {
@@ -82,9 +82,7 @@ func TestBlaxelRESTClientSandboxLifecycle(t *testing.T) {
 			},
 		},
 	})
-	if !isConflict(err) {
-		t.Fatalf("create error = %v, want conflict", err)
-	}
+	require.True(t, isConflict(err), "create error = %v, want conflict", err)
 	sandbox, found, err := client.GetSandbox(context.Background(), "omnara-mch-test")
 	if err != nil || !found || sandbox.Metadata.URL != dataPlane.URL {
 		t.Fatalf("sandbox=%+v found=%t err=%v", sandbox, found, err)
@@ -92,12 +90,8 @@ func TestBlaxelRESTClientSandboxLifecycle(t *testing.T) {
 	if _, found, err := client.GetSandbox(context.Background(), "missing"); err != nil || found {
 		t.Fatalf("missing sandbox found=%t err=%v", found, err)
 	}
-	if err := client.DeleteSandbox(context.Background(), "omnara-mch-test"); err != nil {
-		t.Fatalf("delete sandbox: %v", err)
-	}
-	if err := client.DeleteSandbox(context.Background(), "omnara-mch-test"); err != nil {
-		t.Fatalf("repeat delete sandbox: %v", err)
-	}
+	require.NoError(t, client.DeleteSandbox(context.Background(), "omnara-mch-test"), "delete sandbox")
+	require.NoError(t, client.DeleteSandbox(context.Background(), "omnara-mch-test"), "repeat delete sandbox")
 }
 
 func TestBlaxelRESTClientProcessUsesDataPlane(t *testing.T) {
@@ -130,9 +124,7 @@ func TestBlaxelRESTClientProcessUsesDataPlane(t *testing.T) {
 
 	client := newTestRESTClient("https://api.invalid.test")
 	client.httpClient = dataPlane.Client()
-	target := sandbox{
-		Metadata: resourceMetadata{Name: "omnara-mch-test", URL: dataPlane.URL},
-	}
+	target := sandbox{Metadata: resourceMetadata{Name: "omnara-mch-test", URL: dataPlane.URL}}
 	process, err := client.StartSandboxProcess(context.Background(), target, processRequest{
 		Name: daemonProcessName, Command: "sleep 1", KeepAlive: true,
 	})
@@ -143,15 +135,13 @@ func TestBlaxelRESTClientProcessUsesDataPlane(t *testing.T) {
 	_, err = client.StartSandboxProcess(context.Background(), sandbox{
 		Metadata: resourceMetadata{Name: "missing-url"},
 	}, processRequest{})
-	if err == nil || !strings.Contains(err.Error(), "missing its data-plane url") {
-		t.Fatalf("missing URL error = %v", err)
-	}
+	require.Error(t, err, "missing URL error")
+	require.Contains(t, err.Error(), "missing its data-plane url", "missing URL error")
 	_, err = client.StartSandboxProcess(context.Background(), sandbox{
 		Metadata: resourceMetadata{Name: "plain-http", URL: "http://sbx.example.com"},
 	}, processRequest{})
-	if err == nil || !strings.Contains(err.Error(), "invalid data-plane url") {
-		t.Fatalf("plain HTTP error = %v", err)
-	}
+	require.Error(t, err, "plain HTTP error")
+	require.Contains(t, err.Error(), "invalid data-plane url", "plain HTTP error")
 }
 
 func TestBlaxelRESTClientWakeUsesDataPlane(t *testing.T) {
@@ -213,9 +203,8 @@ func TestBlaxelRESTClientDoesNotRetryProcessStart(t *testing.T) {
 	_, err := client.StartSandboxProcess(context.Background(), sandbox{
 		Metadata: resourceMetadata{Name: "omnara-mch-test", URL: dataPlane.URL},
 	}, processRequest{Name: daemonProcessName, Command: "sleep 1"})
-	if err == nil || calls.Load() != 1 {
-		t.Fatalf("process start calls=%d err=%v, want one failed call", calls.Load(), err)
-	}
+	require.Error(t, err, "process start calls")
+	require.Equal(t, int32(1), calls.Load(), "process start calls")
 }
 
 func TestBlaxelRESTClientDataPlaneCancellation(t *testing.T) {
@@ -230,32 +219,21 @@ func TestBlaxelRESTClientDataPlaneCancellation(t *testing.T) {
 		}, nil
 	})
 
-	_, err := client.doDataPlaneRequest(
-		ctx,
-		http.MethodGet,
-		"https://sandbox.invalid.test/process",
-		nil,
-		nil,
-	)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("data-plane error = %v, want context canceled", err)
-	}
+	_, err := client.doDataPlaneRequest(ctx, http.MethodGet, "https://sandbox.invalid.test/process", nil, nil)
+	require.ErrorIs(t, err, context.Canceled, "data-plane error = %v, want context canceled", err)
 }
 
 func TestBlaxelRESTClientDoesNotExposeErrorResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(
-			`{"errorCode":"UPSTREAM_FAILURE","error":"OMNARA_MACHINE_TOKEN=secret-token"}`,
-		))
+		_, _ = w.Write([]byte(`{"errorCode":"UPSTREAM_FAILURE","error":"OMNARA_MACHINE_TOKEN=secret-token"}`))
 	}))
 	defer server.Close()
 
 	client := newTestRESTClient(server.URL)
 	_, _, err := client.GetSandbox(context.Background(), "omnara-mch-test")
-	if err == nil || err.Error() != "blaxel API returned HTTP 500" {
-		t.Fatalf("provider error = %v, want status without response body", err)
-	}
+	require.Error(t, err, "provider error")
+	require.Equal(t, "blaxel API returned HTTP 500", err.Error(), "provider error")
 }
 
 func TestBlaxelRESTClientListsSandboxesWithVersionedCursor(t *testing.T) {
@@ -286,12 +264,8 @@ func TestBlaxelRESTClientListsSandboxesWithVersionedCursor(t *testing.T) {
 	}))
 	defer server.Close()
 
-	page, err := newTestRESTClient(server.URL).ListSandboxes(
-		context.Background(), "cursor+/=", maxSandboxListLimit,
-	)
-	if err != nil {
-		t.Fatalf("list sandboxes: %v", err)
-	}
+	page, err := newTestRESTClient(server.URL).ListSandboxes(context.Background(), "cursor+/=", maxSandboxListLimit)
+	require.NoError(t, err, "list sandboxes")
 	if !page.HasMore || page.NextCursor != "next+/=" ||
 		len(page.Sandboxes) != 1 || page.Sandboxes[0].State != "RUNNING" ||
 		page.Sandboxes[0].Status != "DEPLOYED" {
@@ -307,19 +281,10 @@ func TestBlaxelRESTClientListFitsMaximumManagedEnvironment(t *testing.T) {
 		machineEnv[name] = ""
 		usedBytes += len(name)
 	}
-	machineEnv["ENTRY_0000"] = strings.Repeat(
-		"\x01",
-		executionstore.MaxResolvedEnvironmentBytes-usedBytes,
-	)
-	managedEnv, err := providers.BuildManagedMachineEnv(
-		"https://api.omnara.test/v1",
-		"machine-token",
-		strings.Repeat("x", 64*1024),
-		machineEnv,
-	)
-	if err != nil {
-		t.Fatalf("build maximum managed environment: %v", err)
-	}
+	machineEnv["ENTRY_0000"] = strings.Repeat("\x01", executionstore.MaxResolvedEnvironmentBytes-usedBytes)
+	managedEnv, err := providers.BuildManagedMachineEnv("https://api.omnara.test/v1", "machine-token",
+		strings.Repeat("x", 64*1024), machineEnv)
+	require.NoError(t, err, "build maximum managed environment")
 	listedEnvs := make([]map[string]any, 0, len(managedEnv))
 	for _, item := range sandboxEnvsFromMap(managedEnv) {
 		listedEnvs = append(listedEnvs, map[string]any{
@@ -331,11 +296,9 @@ func TestBlaxelRESTClientListFitsMaximumManagedEnvironment(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []any{map[string]any{
 				"metadata": resourceMetadata{Name: "omnara-mch-test"},
-				"spec": map[string]any{
-					"runtime": map[string]any{"envs": listedEnvs},
-				},
-				"state":  "RUNNING",
-				"status": "DEPLOYED",
+				"spec":     map[string]any{"runtime": map[string]any{"envs": listedEnvs}},
+				"state":    "RUNNING",
+				"status":   "DEPLOYED",
 			}},
 			"meta": map[string]any{"hasMore": false, "total": 1},
 		})
@@ -343,12 +306,9 @@ func TestBlaxelRESTClientListFitsMaximumManagedEnvironment(t *testing.T) {
 	defer server.Close()
 
 	page, err := newTestRESTClient(server.URL).ListSandboxes(context.Background(), "", 1)
-	if err != nil {
-		t.Fatalf("list maximum managed sandbox response: %v", err)
-	}
-	if len(page.Sandboxes) != 1 || page.Sandboxes[0].State != sandboxRuntimeRunning {
-		t.Fatalf("maximum managed sandbox page = %+v", page)
-	}
+	require.NoError(t, err, "list maximum managed sandbox response")
+	require.Len(t, page.Sandboxes, 1, "maximum managed sandbox page = %+v", page)
+	require.Equal(t, sandboxRuntimeRunning, page.Sandboxes[0].State, "maximum managed sandbox page = %+v", page)
 }
 
 func TestBlaxelRESTClientRejectsMalformedSandboxList(t *testing.T) {
@@ -363,16 +323,14 @@ func TestBlaxelRESTClientRejectsMalformedSandboxList(t *testing.T) {
 			}))
 			defer server.Close()
 
-			if _, err := newTestRESTClient(server.URL).ListSandboxes(
-				context.Background(), "", 1,
-			); err == nil || !strings.Contains(err.Error(), "decode blaxel response") {
+			if _, err := newTestRESTClient(server.URL).ListSandboxes(context.Background(), "",
+				1); err == nil || !strings.Contains(err.Error(), "decode blaxel response") {
 				t.Fatalf("malformed list error = %v", err)
 			}
 		})
 	}
-	if _, err := newTestRESTClient("https://api.invalid.test").ListSandboxes(
-		context.Background(), "", maxSandboxListLimit+1,
-	); err == nil || !strings.Contains(err.Error(), "limit must be between") {
+	if _, err := newTestRESTClient("https://api.invalid.test").ListSandboxes(context.Background(), "",
+		maxSandboxListLimit+1); err == nil || !strings.Contains(err.Error(), "limit must be between") {
 		t.Fatalf("invalid limit error = %v", err)
 	}
 }

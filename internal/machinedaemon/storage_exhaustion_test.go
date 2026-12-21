@@ -67,18 +67,14 @@ func TestStorageExhaustionClassifierIsNarrow(t *testing.T) {
 		fmt.Errorf("wrapped: %w", statedb.ErrFull),
 		fmt.Errorf("wrapped: %w", errRunnerStorageExhaustion),
 	} {
-		if !isStorageExhaustion(err) {
-			t.Fatalf("error %v was not classified as storage exhaustion", err)
-		}
+		require.True(t, isStorageExhaustion(err), "error %v was not classified as storage exhaustion", err)
 	}
 	for _, err := range []error{
 		errors.New("database or disk is full"),
 		errors.New("input/output error"),
 		context.DeadlineExceeded,
 	} {
-		if isStorageExhaustion(err) {
-			t.Fatalf("error %v was classified as storage exhaustion", err)
-		}
+		require.False(t, isStorageExhaustion(err), "error %v was classified as storage exhaustion", err)
 	}
 }
 
@@ -90,9 +86,8 @@ func TestSupervisorStateWriteDoesNotRetryFull(t *testing.T) {
 		calls++
 		return statedb.ErrFull
 	})
-	if !errors.Is(err, statedb.ErrFull) || calls != 1 {
-		t.Fatalf("retry result: calls=%d err=%v", calls, err)
-	}
+	require.ErrorIs(t, err, statedb.ErrFull, "retry result")
+	require.Equal(t, 1, calls, "retry result")
 }
 
 func TestAutonomousStateWriteStopsAfterStorageExhaustion(t *testing.T) {
@@ -104,25 +99,17 @@ func TestAutonomousStateWriteStopsAfterStorageExhaustion(t *testing.T) {
 		called = true
 		return nil
 	})
-	if !errors.Is(err, errStorageExhaustionTerminalReady) || called {
-		t.Fatalf("autonomous write after storage exhaustion: called=%t err=%v", called, err)
-	}
+	require.ErrorIs(t, err, errStorageExhaustionTerminalReady, "autonomous write after storage exhaustion")
+	require.False(t, called, "autonomous write after storage exhaustion")
 }
 
 func TestStorageExhaustionBeforeSpawnBecomesTerminalReady(t *testing.T) {
 	t.Parallel()
 
-	state := &runnerServerState{
-		prepared: &localProcessRunner{startErr: syscall.ENOSPC},
-	}
-	response := state.handle(
-		context.Background(),
-		runnerRequest{Method: runnerMethodStartOnce},
-	)
-	if response.ErrorCode != runnerErrorStorageExhaustionReady ||
-		state.prepared.cmd != nil {
-		t.Fatalf("storage start response = %+v", response)
-	}
+	state := &runnerServerState{prepared: &localProcessRunner{startErr: syscall.ENOSPC}}
+	response := state.handle(context.Background(), runnerRequest{Method: runnerMethodStartOnce})
+	require.Equal(t, runnerErrorStorageExhaustionReady, response.ErrorCode, "storage start response = %+v", response)
+	require.Nil(t, state.prepared.cmd, "storage start response = %+v", response)
 }
 
 func TestAcceptedStorageFailureReportsAfterContainment(t *testing.T) {
@@ -136,23 +123,12 @@ func TestAcceptedStorageFailureReportsAfterContainment(t *testing.T) {
 		runner:               runner,
 	}
 	transport := &storageExhaustionTransport{}
-	handled, err := client.handleAcceptedStorageFailure(
-		context.Background(),
-		transport,
-		runtime,
-		statedb.ErrFull,
-	)
+	handled, err := client.handleAcceptedStorageFailure(context.Background(), transport, runtime, statedb.ErrFull)
 	resolved, found := client.localProcess(runtime.processID)
 	if err != nil || !handled || !found || resolved == runtime ||
 		!resolved.cleanupOnly || resolved.runner != nil ||
 		runtime.cleanupOnly || runtime.runner != runner {
-		t.Fatalf(
-			"storage failure: handled=%t runtime=%+v resolved=%+v err=%v",
-			handled,
-			runtime,
-			resolved,
-			err,
-		)
+		t.Fatalf("storage failure: handled=%t runtime=%+v resolved=%+v err=%v", handled, runtime, resolved, err)
 	}
 	var event daemonReportedEvent
 	require.NoError(t, json.Unmarshal(transport.report.Body, &event))
@@ -162,22 +138,11 @@ func TestAcceptedStorageFailureReportsAfterContainment(t *testing.T) {
 		t.Fatalf("storage report = %+v", event)
 	}
 	want := []string{daemonprotocol.ProcessReasonMachineStorageExhausted, "server_resolved"}
-	if !slices.Equal(runner.terminate, want) {
-		t.Fatalf("termination calls = %v, want %v", runner.terminate, want)
-	}
-	handled, err = client.handleAcceptedStorageFailure(
-		context.Background(),
-		transport,
-		runtime,
-		errStorageExhaustionTerminalReady,
-	)
+	require.True(t, slices.Equal(runner.terminate, want), "termination calls = %v, want %v", runner.terminate, want)
+	handled, err = client.handleAcceptedStorageFailure(context.Background(), transport, runtime,
+		errStorageExhaustionTerminalReady)
 	if err != nil || !handled || transport.reports != 1 {
-		t.Fatalf(
-			"repeated storage failure: handled=%t reports=%d err=%v",
-			handled,
-			transport.reports,
-			err,
-		)
+		t.Fatalf("repeated storage failure: handled=%t reports=%d err=%v", handled, transport.reports, err)
 	}
 }
 
@@ -187,9 +152,7 @@ func TestStartupSkipsActionsForStorageExhaustedProcess(t *testing.T) {
 	runner := &ipcProcessRunner{}
 	runner.storageFailureReady.Store(true)
 	startup := localStartupState{
-		Runners: map[string]*processRuntime{
-			"prc_storage_startup": {runner: runner},
-		},
+		Runners: map[string]*processRuntime{"prc_storage_startup": {runner: runner}},
 		Actions: []reconciledAction{{
 			processID: "prc_storage_startup",
 			action:    ProcessAction{ID: "act_storage_startup"},
@@ -198,9 +161,8 @@ func TestStartupSkipsActionsForStorageExhaustedProcess(t *testing.T) {
 	client := New(Config{}, nil, nil)
 	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, startup)
 	transport.resumeStartupActions(context.Background())
-	if len(transport.pendingActions) != 0 || len(transport.actionQueues) != 0 {
-		t.Fatal("storage-exhausted process resumed stale actions")
-	}
+	require.Len(t, transport.pendingActions, 0, "storage-exhausted process resumed stale actions")
+	require.Len(t, transport.actionQueues, 0, "storage-exhausted process resumed stale actions")
 }
 
 func TestRegistrationStartRetainsStorageExhaustedSupervisor(t *testing.T) {
@@ -225,10 +187,7 @@ func TestRegistrationStartRetainsStorageExhaustedSupervisor(t *testing.T) {
 		SupervisorToken:      "supervisor-token-storage-registration",
 	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
-	runner := &storageExhaustionRunner{
-		done:     make(chan struct{}),
-		startErr: syscall.ENOSPC,
-	}
+	runner := &storageExhaustionRunner{done: make(chan struct{}), startErr: syscall.ENOSPC}
 	runtime := &processRuntime{
 		processID:            processID,
 		supervisorInstanceID: supervisorInstanceID,
@@ -241,10 +200,7 @@ func TestRegistrationStartRetainsStorageExhaustedSupervisor(t *testing.T) {
 	require.NoError(t, client.applyProcessDisposition(
 		ctx,
 		&startup,
-		ProcessReconciliationClaim{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-		},
+		ProcessReconciliationClaim{ProcessID: processID, SupervisorInstanceID: supervisorInstanceID},
 		ProcessReconciliationDirective{
 			ProcessID:            processID,
 			SupervisorInstanceID: supervisorInstanceID,
@@ -254,12 +210,8 @@ func TestRegistrationStartRetainsStorageExhaustedSupervisor(t *testing.T) {
 	if startup.Runners[processID] != runtime {
 		t.Fatal("storage-exhausted supervisor was not retained")
 	}
-	if !slices.Equal(
-		runner.terminate,
-		[]string{daemonprotocol.ProcessReasonMachineStorageExhausted},
-	) {
-		t.Fatalf("termination calls = %v", runner.terminate)
-	}
+	require.True(t, slices.Equal(runner.terminate, []string{daemonprotocol.ProcessReasonMachineStorageExhausted}),
+		"termination calls = %v", runner.terminate)
 }
 
 func TestRegistrationStartRetainsTerminalReadySupervisor(t *testing.T) {
@@ -279,15 +231,9 @@ func TestRegistrationStartRetainsTerminalReadySupervisor(t *testing.T) {
 		Runners:       map[string]*processRuntime{processID: runtime},
 		ForcedReports: make(map[string]struct{}),
 	}
-	require.NoError(t, client.applyProcessDisposition(
-		context.Background(),
-		&startup,
+	require.NoError(t, client.applyProcessDisposition(context.Background(), &startup,
 		ProcessReconciliationClaim{ProcessID: processID},
-		ProcessReconciliationDirective{
-			ProcessID:   processID,
-			Disposition: daemonprotocol.ProcessDispositionStart,
-		},
-	))
+		ProcessReconciliationDirective{ProcessID: processID, Disposition: daemonprotocol.ProcessDispositionStart}))
 	if startup.Runners[processID] != runtime {
 		t.Fatal("terminal-ready supervisor was not retained")
 	}
@@ -322,27 +268,19 @@ func TestAcceptedCleanupHandlesLifetimeLock(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, lock.Release())
 	require.NoError(t, statedbtest.SetProcessDeleteFailure(ctx, machine.StateDBPath(), true))
-	runtime := &processRuntime{
-		processID:            processID,
-		supervisorInstanceID: supervisorInstanceID,
-	}
+	runtime := &processRuntime{processID: processID, supervisorInstanceID: supervisorInstanceID}
 	pending, err := client.closeStorageExhaustedProcess(ctx, runtime)
-	if err == nil || !pending {
-		t.Fatalf("cleanup with state deletion failure: pending=%t err=%v", pending, err)
-	}
+	require.Error(t, err, "cleanup with state deletion failure")
+	require.True(t, pending, "cleanup with state deletion failure")
 	retained, err := localstore.TryAcquireExistingLock(lockPath)
-	if err != nil {
-		t.Fatalf("retained lifetime lock = %v", err)
-	}
+	require.NoError(t, err, "retained lifetime lock")
 	require.NoError(t, retained.Release())
 	require.NoError(t, statedbtest.SetProcessDeleteFailure(ctx, machine.StateDBPath(), false))
 	pending, err = client.closeStorageExhaustedProcess(ctx, runtime)
-	if err != nil || pending {
-		t.Fatalf("cleanup retry: pending=%t err=%v", pending, err)
-	}
-	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("lifetime lock after cleanup = %v", err)
-	}
+	require.NoError(t, err, "cleanup retry")
+	require.False(t, pending, "cleanup retry")
+	_, err = os.Stat(lockPath)
+	require.ErrorIs(t, err, os.ErrNotExist, "lifetime lock after cleanup")
 	if _, found, err := store.Process(ctx, processID); err != nil || found {
 		t.Fatalf("process after cleanup: found=%t err=%v", found, err)
 	}
@@ -354,9 +292,8 @@ func TestAcceptedCleanupHandlesLifetimeLock(t *testing.T) {
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 	pending, err = client.closeStorageExhaustedProcess(ctx, runtime)
-	if err != nil || pending {
-		t.Fatalf("cleanup with missing lifetime lock: pending=%t err=%v", pending, err)
-	}
+	require.NoError(t, err, "cleanup with missing lifetime lock")
+	require.False(t, pending, "cleanup with missing lifetime lock")
 	if _, found, err := store.Process(ctx, processID); err != nil || found {
 		t.Fatalf("process after missing-lock cleanup: found=%t err=%v", found, err)
 	}

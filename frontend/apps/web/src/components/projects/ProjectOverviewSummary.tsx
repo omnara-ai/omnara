@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 
 import { AgentIcon } from '@/components/agents/AgentIcon'
 import { CreateAgentProfileButton } from '@/components/agents/CreateAgentProfileButton'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import {
   OverviewColumn,
@@ -59,9 +60,9 @@ function LatestAgentsColumn({ orgId, projectId }: ProjectScope) {
         <OverviewList>
           {agents.map((agent) => (
             <li key={agent.id} className="min-w-0">
-              <Link
-                to="/projects/$projectId/agents/$agentId/events"
-                params={{ projectId, agentId: agent.id }}
+              <PreferredAgentLink
+                projectId={projectId}
+                agentId={agent.id}
                 className={overviewRowLinkClass}
               >
                 <AgentIcon
@@ -71,7 +72,7 @@ function LatestAgentsColumn({ orgId, projectId }: ProjectScope) {
                 />
                 <OverviewRowLabel name={agent.name === '' ? 'Agent' : agent.name} />
                 <OverviewRowTime value={agent.updated_at} />
-              </Link>
+              </PreferredAgentLink>
             </li>
           ))}
         </OverviewList>
@@ -101,7 +102,7 @@ function EditedProfilesColumn({ orgId, projectId }: ProjectScope) {
           {profiles.map((profile) => (
             <li key={profile.id} className="min-w-0">
               <Link
-                to="/projects/$projectId/agent-profiles/$profileId"
+                to="/projects/$projectId/agent-profiles/$profileId/configuration"
                 params={{ projectId, profileId: profile.id }}
                 className={overviewRowLinkClass}
               >

@@ -14,21 +14,17 @@ import (
 	"unicode/utf8"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 )
 
 func exaProviderForServer(t *testing.T, server *httptest.Server, apiKey string) ExaProvider {
 	t.Helper()
 	target, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatalf("parse Exa test server URL: %v", err)
-	}
+	require.NoError(t, err, "parse Exa test server URL")
 	base := server.Client()
 	return ExaProvider{
-		APIKey: apiKey,
-		HTTPClient: &http.Client{Transport: rewriteExaTransport{
-			target: target,
-			base:   base.Transport,
-		}},
+		APIKey:     apiKey,
+		HTTPClient: &http.Client{Transport: rewriteExaTransport{target: target, base: base.Transport}},
 	}
 }
 
@@ -44,17 +40,13 @@ func newExaMCPServer(
 ) *httptest.Server {
 	t.Helper()
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "exa-test", Version: "v0"}, nil)
-	sdkmcp.AddTool(
-		server,
-		&sdkmcp.Tool{Name: exaMCPSearchTool},
-		func(
-			_ context.Context,
-			_ *sdkmcp.CallToolRequest,
-			args exaMCPSearchArguments,
-		) (*sdkmcp.CallToolResult, any, error) {
-			return handle(args), nil, nil
-		},
-	)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: exaMCPSearchTool}, func(
+		_ context.Context,
+		_ *sdkmcp.CallToolRequest,
+		args exaMCPSearchArguments,
+	) (*sdkmcp.CallToolResult, any, error) {
+		return handle(args), nil, nil
+	})
 	httpServer := httptest.NewServer(sdkmcp.NewStreamableHTTPHandler(
 		func(*http.Request) *sdkmcp.Server { return server },
 		&sdkmcp.StreamableHTTPOptions{JSONResponse: jsonResponse},
@@ -80,12 +72,8 @@ func TestExaProviderDirectSearchMapsRequestAndResponse(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		_, _ = w.Write(
-			[]byte(
-				`{"results":[{"url":"https://go.dev/blog/x","title":"Go Blog","text":"snippet text",` +
-					`"publishedDate":"2026-01-02"}]}`,
-			),
-		)
+		_, _ = w.Write([]byte(`{"results":[{"url":"https://go.dev/blog/x","title":"Go Blog","text":"snippet text",` +
+			`"publishedDate":"2026-01-02"}]}`))
 	}))
 	defer server.Close()
 
@@ -94,16 +82,11 @@ func TestExaProviderDirectSearchMapsRequestAndResponse(t *testing.T) {
 		context.Background(),
 		SearchRequest{Query: "go generics", NumResults: 3, Recency: "week", Domains: []string{"go.dev", "-example.com"}},
 	)
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if resp.Provider != "exa" {
-		t.Fatalf("provider = %q, want exa", resp.Provider)
-	}
-	if len(resp.Results) != 1 || resp.Results[0].URL != "https://go.dev/blog/x" ||
-		resp.Results[0].Snippet != "snippet text" {
-		t.Fatalf("unexpected results: %+v", resp.Results)
-	}
+	require.NoError(t, err, "search")
+	require.Equal(t, "exa", resp.Provider, "provider")
+	require.Len(t, resp.Results, 1, "unexpected results")
+	require.Equal(t, "https://go.dev/blog/x", resp.Results[0].URL, "unexpected results")
+	require.Equal(t, "snippet text", resp.Results[0].Snippet, "unexpected results")
 	if captured["query"] != "go generics" {
 		t.Fatalf("query = %v", captured["query"])
 	}
@@ -136,12 +119,8 @@ func TestExaProviderDoesNotFollowRedirects(t *testing.T) {
 	}
 
 	_, err := provider.Search(context.Background(), SearchRequest{Query: "anything", NumResults: 1})
-	if err == nil {
-		t.Fatal("expected redirect response to fail")
-	}
-	if requests != 1 {
-		t.Fatalf("requests = %d, want 1", requests)
-	}
+	require.Error(t, err, "expected redirect response to fail")
+	require.Equal(t, 1, requests, "requests")
 }
 
 func TestExaProviderKeylessUsesAdvancedMCPFilters(t *testing.T) {
@@ -149,25 +128,16 @@ func TestExaProviderKeylessUsesAdvancedMCPFilters(t *testing.T) {
 	server := newExaMCPServer(t, true, func(args exaMCPSearchArguments) *sdkmcp.CallToolResult {
 		captured = args
 		payload := `{"results":[{"url":"https://example.org/a","title":"A","text":"alpha"}]}`
-		return &sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: payload}},
-		}
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: payload}}}
 	})
 
 	provider := exaProviderForServer(t, server, "")
-	resp, err := provider.Search(
-		context.Background(),
-		SearchRequest{Query: "rust async", NumResults: 4, Recency: "week", Domains: []string{"docs.rs", "-spam.com"}},
-	)
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if resp.Provider != "exa" {
-		t.Fatalf("provider = %q, want exa", resp.Provider)
-	}
-	if len(resp.Results) != 1 || resp.Results[0].URL != "https://example.org/a" {
-		t.Fatalf("unexpected results: %+v", resp.Results)
-	}
+	resp, err := provider.Search(context.Background(),
+		SearchRequest{Query: "rust async", NumResults: 4, Recency: "week", Domains: []string{"docs.rs", "-spam.com"}})
+	require.NoError(t, err, "search")
+	require.Equal(t, "exa", resp.Provider, "provider")
+	require.Len(t, resp.Results, 1, "unexpected results")
+	require.Equal(t, "https://example.org/a", resp.Results[0].URL, "unexpected results")
 	if captured.Query != "rust async" || captured.Type != "auto" || captured.NumResults != 4 ||
 		captured.TextMaxCharacters != exaSnippetChars {
 		t.Fatalf("unexpected MCP search arguments: %+v", captured)
@@ -182,19 +152,14 @@ func TestExaProviderKeylessUsesAdvancedMCPFilters(t *testing.T) {
 func TestExaProviderKeylessSupportsSSE(t *testing.T) {
 	server := newExaMCPServer(t, false, func(exaMCPSearchArguments) *sdkmcp.CallToolResult {
 		inner := `{"results":[{"url":"https://example.org/sse","title":"SSE","text":"via sse"}]}`
-		return &sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: inner}},
-		}
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: inner}}}
 	})
 
 	provider := exaProviderForServer(t, server, "")
 	resp, err := provider.Search(context.Background(), SearchRequest{Query: "anything", NumResults: 1})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(resp.Results) != 1 || resp.Results[0].URL != "https://example.org/sse" {
-		t.Fatalf("unexpected results: %+v", resp.Results)
-	}
+	require.NoError(t, err, "search")
+	require.Len(t, resp.Results, 1, "unexpected results")
+	require.Equal(t, "https://example.org/sse", resp.Results[0].URL, "unexpected results")
 }
 
 func TestExaProviderKeylessSurfacesMCPToolErrors(t *testing.T) {
@@ -215,10 +180,8 @@ func TestExaProviderKeylessSurfacesMCPToolErrors(t *testing.T) {
 
 func TestExaProviderKeylessMapsHTTPRateLimit(t *testing.T) {
 	mcpServer := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "exa-test", Version: "v0"}, nil)
-	handler := sdkmcp.NewStreamableHTTPHandler(
-		func(*http.Request) *sdkmcp.Server { return mcpServer },
-		&sdkmcp.StreamableHTTPOptions{JSONResponse: true},
-	)
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpServer },
+		&sdkmcp.StreamableHTTPOptions{JSONResponse: true})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -257,9 +220,8 @@ func TestExaProviderKeylessCapsMCPResponses(t *testing.T) {
 	provider := exaProviderForServer(t, server, "")
 	_, err := provider.Search(context.Background(), SearchRequest{Query: "anything", NumResults: 1})
 	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeProviderFailed {
-		t.Fatalf("expected capped provider failure, got %v", err)
-	}
+	require.True(t, ok, "expected capped provider failure, got %v", err)
+	require.Equal(t, ErrorCodeProviderFailed, providerErr.Code, "expected capped provider failure, got %v", err)
 }
 
 func TestExaProviderErrorMapping(t *testing.T) {
@@ -280,19 +242,9 @@ func TestExaProviderErrorMapping(t *testing.T) {
 		_, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
 		server.Close()
 		providerErr, ok := AsProviderError(err)
-		if !ok {
-			t.Fatalf("status %d: expected ProviderError, got %v", tc.status, err)
-		}
-		if providerErr.Code != tc.wantCode || providerErr.Retryable != tc.retryable {
-			t.Fatalf(
-				"status %d: got code=%s retryable=%v, want code=%s retryable=%v",
-				tc.status,
-				providerErr.Code,
-				providerErr.Retryable,
-				tc.wantCode,
-				tc.retryable,
-			)
-		}
+		require.True(t, ok, "status %d: expected ProviderError, got %v", tc.status, err)
+		require.Equal(t, tc.wantCode, providerErr.Code, "status %d", tc.status)
+		require.Equal(t, tc.retryable, providerErr.Retryable, "status %d", tc.status)
 	}
 }
 
@@ -310,9 +262,7 @@ func TestExaProviderDoesNotImmediatelyRetryRateLimit(t *testing.T) {
 	if !ok || providerErr.Code != ErrorCodeRateLimited || !providerErr.Retryable {
 		t.Fatalf("expected model-retryable rate limit error, got %v", err)
 	}
-	if attempts != 1 {
-		t.Fatalf("rate limit attempts = %d, want no immediate retry", attempts)
-	}
+	require.Equal(t, 1, attempts, "rate limit attempts")
 }
 
 func TestExaProviderRetriesServerErrorsOnce(t *testing.T) {
@@ -320,7 +270,7 @@ func TestExaProviderRetriesServerErrorsOnce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
 		if attempts == 1 {
-			w.WriteHeader(http.StatusBadGateway)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		_, _ = w.Write([]byte(`{"results":[{"url":"https://ok.example","title":"OK","text":"fine"}]}`))
@@ -329,12 +279,9 @@ func TestExaProviderRetriesServerErrorsOnce(t *testing.T) {
 
 	provider := exaProviderForServer(t, server, "k")
 	resp, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
-	if err != nil {
-		t.Fatalf("search after retry: %v", err)
-	}
-	if attempts != 2 || len(resp.Results) != 1 {
-		t.Fatalf("attempts=%d results=%d", attempts, len(resp.Results))
-	}
+	require.NoError(t, err, "search after retry")
+	require.Equal(t, 2, attempts, "attempts")
+	require.Len(t, resp.Results, 1, "results")
 }
 
 func TestExaProviderTruncatesSnippetsOnRuneBoundary(t *testing.T) {
@@ -347,16 +294,11 @@ func TestExaProviderTruncatesSnippetsOnRuneBoundary(t *testing.T) {
 
 	provider := exaProviderForServer(t, server, "k")
 	resp, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
-	if len(resp.Results) != 1 {
-		t.Fatalf("results = %+v", resp.Results)
-	}
+	require.NoError(t, err, "search")
+	require.Len(t, resp.Results, 1, "results")
 	snippet := resp.Results[0].Snippet
-	if !utf8.ValidString(snippet) || utf8.RuneCountInString(snippet) != exaSnippetChars {
-		t.Fatalf("snippet valid=%v runes=%d", utf8.ValidString(snippet), utf8.RuneCountInString(snippet))
-	}
+	require.True(t, utf8.ValidString(snippet), "snippet valid")
+	require.Equal(t, exaSnippetChars, utf8.RuneCountInString(snippet), "snippet valid")
 }
 
 func TestExaProviderResponseSizeCap(t *testing.T) {
@@ -369,9 +311,8 @@ func TestExaProviderResponseSizeCap(t *testing.T) {
 	provider := exaProviderForServer(t, server, "k")
 	_, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
 	providerErr, ok := AsProviderError(err)
-	if !ok || !strings.Contains(providerErr.Message, "size cap") {
-		t.Fatalf("expected size cap error, got %v", err)
-	}
+	require.True(t, ok, "expected size cap error, got %v", err)
+	require.Contains(t, providerErr.Message, "size cap", "expected size cap error, got %v", err)
 }
 
 func TestRecencyStart(t *testing.T) {
@@ -379,7 +320,6 @@ func TestRecencyStart(t *testing.T) {
 	if start, ok := recencyStart("week", now); !ok || now.Sub(start) != 7*24*time.Hour {
 		t.Fatalf("week recency wrong: %v %v", start, ok)
 	}
-	if _, ok := recencyStart("", now); ok {
-		t.Fatal("empty recency should not produce a start date")
-	}
+	_, ok := recencyStart("", now)
+	require.False(t, ok, "empty recency should not produce a start date")
 }

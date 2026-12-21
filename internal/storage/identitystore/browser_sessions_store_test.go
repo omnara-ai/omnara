@@ -18,6 +18,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAuthenticateBrowserSessionRetry(t *testing.T) {
@@ -91,9 +92,7 @@ func TestAuthenticateBrowserSessionRetry(t *testing.T) {
 					if gotCtx != ctx {
 						t.Fatal("query did not preserve request context")
 					}
-					if !reflect.DeepEqual(args, wantArgs) {
-						t.Fatalf("query args = %v, want %v", args, wantArgs)
-					}
+					require.True(t, reflect.DeepEqual(args, wantArgs), "query args = %v, want %v", args, wantArgs)
 					if calls >= len(tt.errs) {
 						t.Fatalf("unexpected query attempt %d", calls+1)
 					}
@@ -119,15 +118,11 @@ func TestAuthenticateBrowserSessionRetry(t *testing.T) {
 				if tt.wantElapsed > 0 && time.Since(started) != tt.wantElapsed {
 					t.Fatalf("elapsed = %s, want %s", time.Since(started), tt.wantElapsed)
 				}
-				if !errors.Is(err, tt.wantErr) {
-					t.Fatalf("error = %v, want %v", err, tt.wantErr)
-				}
+				require.ErrorIs(t, err, tt.wantErr, "error = %v, want %v", err, tt.wantErr)
 				if errors.Is(tt.wantErr, context.Canceled) && !strings.Contains(err.Error(), tt.errs[len(tt.errs)-1].Error()) {
 					t.Fatalf("cancellation lost socket error detail: %v", err)
 				}
-				if calls != len(tt.errs) {
-					t.Fatalf("query attempts = %d, want %d", calls, len(tt.errs))
-				}
+				require.Equal(t, len(tt.errs), calls, "query attempts")
 				if err == nil {
 					if !reflect.DeepEqual(principal, wantPrincipal) || csrfHash != "csrf-hash" {
 						t.Fatalf("authentication = %+v, %q; want %+v, csrf-hash", principal, csrfHash, wantPrincipal)

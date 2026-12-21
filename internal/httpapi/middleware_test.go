@@ -13,10 +13,14 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
+	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/integration/discord"
 	"github.com/omnara-ai/omnara/internal/integration/slack"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/skills"
+	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,20 +38,15 @@ func TestRequiresAuthCoversAllAPIRoutes(t *testing.T) {
 		{path: "/api/auth/logout", want: true},
 	}
 	for _, tc := range cases {
-		if got := requiresAuth(tc.path); got != tc.want {
-			t.Errorf("requiresAuth(%q) = %v, want %v", tc.path, got, tc.want)
-		}
+		assert.Equal(t, tc.want, requiresAuth(tc.path), "requiresAuth(%q)", tc.path)
 	}
 }
 
 func TestRequestBodyLimitSkillUploadRoutes(t *testing.T) {
 	want := maxSkillUploadRequestBodyBytes
-	if want <= maxRequestBodyBytes {
-		t.Fatalf("sanity: skill upload cap (%d) should exceed the global default (%d)", want, maxRequestBodyBytes)
-	}
-	if want < int64(skills.MaxArchiveBytes) {
-		t.Fatalf("sanity: skill upload cap (%d) must cover the archive size (%d)", want, skills.MaxArchiveBytes)
-	}
+	require.Greater(t, want, maxRequestBodyBytes, "sanity: skill upload cap")
+	require.GreaterOrEqual(t, want, int64(skills.MaxArchiveBytes),
+		"sanity: skill upload cap must cover the archive size (%d)", skills.MaxArchiveBytes)
 	cases := []struct {
 		name   string
 		method string
@@ -55,12 +54,7 @@ func TestRequestBodyLimitSkillUploadRoutes(t *testing.T) {
 		want   int64
 	}{
 		{name: "skill upload", method: http.MethodPost, path: "/v1/orgs/o/skills", want: want},
-		{
-			name:   "skill update",
-			method: http.MethodPost,
-			path:   "/api/v1/orgs/o/skills/skl_abc",
-			want:   want,
-		},
+		{name: "skill update", method: http.MethodPost, path: "/api/v1/orgs/o/skills/skl_abc", want: want},
 		{
 			name:   "skill grants use the default POST limit",
 			method: http.MethodPost,
@@ -95,36 +89,25 @@ func TestRequestBodyLimitSkillUploadRoutes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
-			if got := requestBodyLimit(req); got != tc.want {
-				t.Errorf("requestBodyLimit(%s %s) = %d, want %d", tc.method, tc.path, got, tc.want)
-			}
+			assert.Equal(t, tc.want, requestBodyLimit(req), "requestBodyLimit(%s %s)", tc.method, tc.path)
 		})
 	}
 }
 
 func TestRequestBodyLimitDaemonFileUpload(t *testing.T) {
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/v1/daemon/processes/prc_abc/file?filename=shot.png",
-		nil,
-	)
-	if got := requestBodyLimit(req); got != daemonprotocol.MaxFileTransferBytes {
-		t.Fatalf("file upload body limit = %d, want %d", got, daemonprotocol.MaxFileTransferBytes)
-	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/daemon/processes/prc_abc/file?filename=shot.png", nil)
+	require.Equal(t, int64(daemonprotocol.MaxFileTransferBytes), requestBodyLimit(req), "file upload body limit")
 }
 
 func TestServerRejectsCanceledRequestsBeforeAuth(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/me", nil))
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
-	}
-	if got := recorder.Header().Get("Connection"); got != "close" {
-		t.Fatalf("Connection = %q, want close", got)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, "status")
+	require.Equal(t, "close", recorder.Header().Get("Connection"), "Connection")
 }
 
 func TestRejectCanceledRequestsLogsCancellationAtInfo(t *testing.T) {
@@ -149,6 +132,37 @@ func TestRejectCanceledRequestsLogsCancellationAtInfo(t *testing.T) {
 	}
 }
 
+func TestMachineTokenNotInjectedIsUnauthorizedWithDedicatedCode(t *testing.T) {
+	require.Equal(t, daemonprotocol.ErrorCodeMachineTokenNotInjected, string(openapi.ErrorCodeMachineTokenNotInjected))
+	for path, wantChallenge := range map[string]string{
+		"/api/v1/me": "Bearer",
+		"/mcp":       `Bearer resource_metadata="http://example.com/.well-known/oauth-protected-resource/mcp"`,
+	} {
+		t.Run(path, func(t *testing.T) {
+			buf, log := newRequestEventCapture()
+			server := &Server{store: storage.NewStore(nil)}
+			handler := requestEvents(log, nil, nil)(server.auth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("placeholder without an injected machine token reached the next handler")
+			})))
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+daemonprotocol.ProviderInjectedMachineToken)
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusUnauthorized, rec.Code)
+			require.Equal(t, wantChallenge, rec.Header().Get("WWW-Authenticate"))
+			require.JSONEq(t, `{
+				"code": "machine_token_not_injected",
+				"error": "provider-injected is a placeholder, not a credential"
+			}`, rec.Body.String())
+			event := decodeRequestEvent(t, buf)
+			require.Equal(t, string(logent.TokenKindMachineDaemon), event["auth.token_kind"])
+			require.Equal(t, string(logent.AuthResultMachineTokenNotInjected), event["auth.result"])
+		})
+	}
+}
+
 func TestRequestBodyLimitProviderRoutes(t *testing.T) {
 	for path, want := range map[string]int64{
 		httpauth.OAuthDeviceAuthorizationPath:        httpauth.MaxOAuthFormBytes,
@@ -158,9 +172,7 @@ func TestRequestBodyLimitProviderRoutes(t *testing.T) {
 		GitHubEventsPath:                             integrationstore.IntegrationInboxMaxPayloadBytes,
 		"/api/integrations/discord/100/interactions": discord.InteractionMaxBytes,
 	} {
-		if got := requestBodyLimit(httptest.NewRequest(http.MethodPost, path, nil)); got != want {
-			t.Fatalf("%s body limit = %d, want %d", path, got, want)
-		}
+		require.Equal(t, want, requestBodyLimit(httptest.NewRequest(http.MethodPost, path, nil)), "%s", path)
 	}
 }
 

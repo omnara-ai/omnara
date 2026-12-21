@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func provisionTestMachine(
@@ -23,9 +24,8 @@ func provisionTestMachine(
 	machineEnv map[string]string,
 ) (providers.ProvisionMachineResult, error) {
 	t.Helper()
-	return newTestProvider(api).ProvisionMachine(
-		context.Background(), installationID, machineID, machineProvisioning, "machine-token", machineEnv, true,
-	)
+	return newTestProvider(api).ProvisionMachine(context.Background(), installationID, machineID, machineProvisioning,
+		"machine-token", machineEnv, true)
 }
 
 func smallMachine(t *testing.T) executionstore.MachineProvisioningConfig {
@@ -39,59 +39,39 @@ func provisionLaterAttempt(
 	installationID, machineID uuid.UUID,
 ) (providers.ProvisionMachineResult, error) {
 	t.Helper()
-	return newTestProvider(api).ProvisionMachine(
-		context.Background(), installationID, machineID, smallMachine(t),
-		"machine-token", nil, false,
-	)
+	return newTestProvider(api).ProvisionMachine(context.Background(), installationID, machineID, smallMachine(t),
+		"machine-token", nil, false)
 }
 
 func TestAgent37PrepareProvisioningKeepsConfiguredResources(t *testing.T) {
 	api := newFakeAPI()
-	facts, err := newTestProvider(api).PrepareProvisioning(
-		context.Background(),
-		testMachineProvisioning(t, testTemplate, 4, 16384),
-	)
-	if err != nil {
-		t.Fatalf("prepare provisioning: %v", err)
-	}
+	facts, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+		testMachineProvisioning(t, testTemplate, 4, 16384))
+	require.NoError(t, err, "prepare provisioning")
 	if facts.CPU == nil || *facts.CPU != 4 || facts.MemoryMB == nil || *facts.MemoryMB != 16384 {
 		t.Fatalf("resource facts = %+v, want the configured values", facts)
 	}
-	if _, err := newTestProvider(api).PrepareProvisioning(
-		context.Background(),
-		testMachineProvisioning(t, testTemplate, 3, 4096),
-	); err == nil {
-		t.Fatal("prepare provisioning accepted a size Agent37 does not sell")
-	}
+	_, err = newTestProvider(api).PrepareProvisioning(context.Background(),
+		testMachineProvisioning(t, testTemplate, 3, 4096))
+	require.Error(t, err, "prepare provisioning accepted a size Agent37 does not sell")
 }
 
 func TestAgent37CheckConnectionChecksAPIAccess(t *testing.T) {
 	api := newFakeAPI()
 	p := newTestProvider(api)
-	if err := p.CheckConnection(context.Background(), executionstore.MachineProvisioningConfig{}); err != nil ||
-		api.templatesCalls != 1 {
-		t.Fatalf("check connection error = %v template calls = %d, want one template list", err, api.templatesCalls)
-	}
+	require.NoError(t, p.CheckConnection(context.Background(), executionstore.MachineProvisioningConfig{}),
+		"check connection error")
+	require.Equal(t, 1, api.templatesCalls, "check connection error")
 	api.templatesErr = apiError{StatusCode: http.StatusUnauthorized}
-	if err := p.CheckConnection(context.Background(), executionstore.MachineProvisioningConfig{}); !errors.Is(
-		err,
-		api.templatesErr,
-	) {
-		t.Fatalf("check connection with a rejected key = %v", err)
-	}
+	require.ErrorIs(t, p.CheckConnection(context.Background(), executionstore.MachineProvisioningConfig{}),
+		api.templatesErr, "check connection with a rejected key")
 }
 
 func TestAgent37ProvisionMachineDefaultsToTheOmnaraTemplate(t *testing.T) {
 	api := newFakeAPI()
-	_, err := provisionTestMachine(
-		t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", 2, 4096), nil,
-	)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
-	if api.createRequest.Template != defaultTemplate {
-		t.Fatalf("create template = %q, want %q", api.createRequest.Template, defaultTemplate)
-	}
+	_, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", 2, 4096), nil)
+	require.NoError(t, err, "provision machine")
+	require.Equal(t, "agent37-omnara", api.createRequest.Template, "create template")
 }
 
 func TestAgent37ProvisionMachineCreatesTheInstanceAndStartsTheDaemon(t *testing.T) {
@@ -100,24 +80,16 @@ func TestAgent37ProvisionMachineCreatesTheInstanceAndStartsTheDaemon(t *testing.
 	installationID := uuid.New()
 	machineID := uuid.New()
 	provisioning := testMachineProvisioning(t, testTemplate, 4, 16384)
-	result, err := provisionTestMachine(
-		t, api, installationID, machineID, provisioning,
-		map[string]string{"TEAM": "platform", "my-var": "dropped"},
-	)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	result, err := provisionTestMachine(t, api, installationID, machineID, provisioning,
+		map[string]string{"TEAM": "platform", "my-var": "dropped"})
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "a37inst001" || result.SandboxURL != "" {
 		t.Fatalf("provision result = %+v, want a37inst001 without a sandbox url", result)
 	}
 	name, err := providers.MachineAllocationName(installationID, machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	metadata, err := ownershipMetadata(installationID, machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	request := api.createRequest
 	if api.createCalls != 1 || request.Name != name || request.Template != testTemplate ||
 		request.Resources != (instanceResources{CPU: 4, MemoryGB: 16}) ||
@@ -125,10 +97,9 @@ func TestAgent37ProvisionMachineCreatesTheInstanceAndStartsTheDaemon(t *testing.
 		request.Metadata[machineLabel] != metadata[machineLabel] {
 		t.Fatalf("create calls = %d request = %+v", api.createCalls, request)
 	}
-	if !slices.Equal(api.execIDs, []string{"a37inst001"}) || api.startCalls != 0 || len(api.getLookups) != 0 {
-		t.Fatalf("exec ids = %v start calls = %d lookups = %v, want one exec on the running instance",
-			api.execIDs, api.startCalls, api.getLookups)
-	}
+	require.True(t, slices.Equal(api.execIDs, []string{"a37inst001"}), "exec ids = %v", api.execIDs)
+	require.Equal(t, 0, api.startCalls, "exec ids = %v", api.execIDs)
+	require.Len(t, api.getLookups, 0, "exec ids = %v", api.execIDs)
 	command := api.execCommands[0]
 	for _, want := range []string{
 		"export OMNARA_API_URL='https://api.omnara.test/v1'\n",
@@ -137,13 +108,10 @@ func TestAgent37ProvisionMachineCreatesTheInstanceAndStartsTheDaemon(t *testing.
 		"export " + providers.ManagedBootstrapScriptEnvVar + "='" + providers.ManagedBootScriptPayload() + "'\n",
 		"export TEAM='platform'\n",
 	} {
-		if !strings.Contains(command, want) {
-			t.Fatalf("launch command %q does not contain %q", command, want)
-		}
+		require.Contains(t, command, want, "launch command %q does not contain %q", command, want)
 	}
-	if strings.Contains(command, "my-var") {
-		t.Fatalf("launch command %q exports a name the shell cannot hold", command)
-	}
+	require.NotContains(t, command, "my-var", "launch command %q exports a name the shell cannot hold",
+		command)
 }
 
 func TestAgent37DaemonLaunchCommandRunsTheDetachedLauncher(t *testing.T) {
@@ -153,9 +121,8 @@ func TestAgent37DaemonLaunchCommandRunsTheDetachedLauncher(t *testing.T) {
 	if !strings.HasPrefix(command, wantPrefix) || !strings.HasSuffix(command, wantSuffix) {
 		t.Fatalf("launch command = %q, want sorted quoted exports and the managed launcher as $1", command)
 	}
-	if !strings.Contains(command, shellQuote(daemonLauncherScript())) {
-		t.Fatal("launch command does not run the launcher script")
-	}
+	require.Contains(t, command, shellQuote(daemonLauncherScript()),
+		"launch command does not run the launcher script")
 	script := daemonLauncherScript()
 	for _, want := range []string{
 		`kill -0 "$p"`,
@@ -167,30 +134,25 @@ func TestAgent37DaemonLaunchCommandRunsTheDetachedLauncher(t *testing.T) {
 		"omnara daemon exited early",
 		`cat "$d/log" >&2`,
 	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("launcher script does not contain %q", want)
-		}
+		require.Contains(t, script, want, "launcher script does not contain %q", want)
 	}
 }
 
 func TestAgent37ValidateMachineConfigBoundsTheLaunchCommand(t *testing.T) {
 	p := newTestProvider(newFakeAPI())
 	provisioning := smallMachine(t)
-	if err := p.ValidateMachineConfig(provisioning, map[string]string{"TEAM": "platform"}); err != nil {
-		t.Fatalf("validate machine config: %v", err)
-	}
+	require.NoError(t, p.ValidateMachineConfig(provisioning, map[string]string{"TEAM": "platform"}),
+		"validate machine config")
 	for name, value := range map[string]string{
 		"plain":   strings.Repeat("x", maxExecRequestBytes),
 		"escaped": strings.Repeat("\"\n", maxExecRequestBytes/3),
 	} {
 		err := p.ValidateMachineConfig(provisioning, map[string]string{"BIG": value})
-		if err == nil || !strings.Contains(err.Error(), "more than") {
-			t.Fatalf("%s: validate oversized machine config = %v, want it refused", name, err)
-		}
+		require.Error(t, err, "%s", name)
+		require.Contains(t, err.Error(), "more than", "%s", name)
 	}
-	if err := p.ValidateMachineConfig(provisioning, map[string]string{"OMNARA_API_URL": "x"}); err == nil {
-		t.Fatal("validate machine config accepted a reserved OMNARA_ name")
-	}
+	require.Error(t, p.ValidateMachineConfig(provisioning, map[string]string{"OMNARA_API_URL": "x"}),
+		"validate machine config accepted a reserved OMNARA_ name")
 }
 
 func TestAgent37ProvisionMachineAdoptsAnOwnedInstance(t *testing.T) {
@@ -203,9 +165,7 @@ func TestAgent37ProvisionMachineAdoptsAnOwnedInstance(t *testing.T) {
 		ownedInstance(t, "a37exists1", instanceStatusRunning, installationID, machineID),
 	}
 	result, err := provisionLaterAttempt(t, api, installationID, machineID)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "a37exists1" || api.createCalls != 0 ||
 		!slices.Equal(api.execIDs, []string{"a37exists1"}) {
 		t.Fatalf("result = %+v create calls = %d exec ids = %v, want adoption without create",
@@ -221,10 +181,8 @@ func TestAgent37LostCreateResponseNeverCreatesADuplicate(t *testing.T) {
 	api.createErrCreates = true
 	p := newTestProvider(api)
 	provision := func(firstAttempt bool) (providers.ProvisionMachineResult, error) {
-		return p.ProvisionMachine(
-			context.Background(), installationID, machineID, smallMachine(t),
-			"machine-token", nil, firstAttempt,
-		)
+		return p.ProvisionMachine(context.Background(), installationID, machineID, smallMachine(t), "machine-token",
+			nil, firstAttempt)
 	}
 	if _, err := provision(true); err == nil || !strings.Contains(err.Error(), "connection reset") || api.listCalls != 0 {
 		t.Fatalf("first attempt error = %v list calls = %d, want the create error without a lookup", err, api.listCalls)
@@ -266,33 +224,26 @@ func TestAgent37ProvisionMachineClassifiesCreateFailures(t *testing.T) {
 		api.createErr = test.err
 		installationID, machineID := uuid.New(), uuid.New()
 		p := newTestProvider(api)
-		result, err := p.ProvisionMachine(
-			context.Background(), installationID, machineID, smallMachine(t),
-			"machine-token", nil, true,
-		)
+		result, err := p.ProvisionMachine(context.Background(), installationID, machineID, smallMachine(t),
+			"machine-token", nil, true)
 		if !errors.Is(err, test.err) || result.ProviderResourceID != "" || len(api.execIDs) != 0 {
 			t.Fatalf("%s: result = %+v error = %v exec ids = %v", name, result, err, api.execIDs)
 		}
-		if errors.Is(err, providers.ErrPermanent) != test.permanent {
-			t.Fatalf("%s: error = %v, want permanent %t", name, err, test.permanent)
-		}
+		require.Equal(t, test.permanent, errors.Is(err, providers.ErrPermanent), "%s: error = %v", name, err)
 		if name == "rate limited" {
 			if delay, ok := providers.RetryAfter(err); !ok || delay != 30*time.Second {
 				t.Fatalf("%s: retry after = %v %v, want the hint preserved", name, delay, ok)
 			}
 		}
 		api.createErr = nil
-		_, err = p.ProvisionMachine(
-			context.Background(), installationID, machineID, smallMachine(t),
-			"machine-token", nil, true,
-		)
+		_, err = p.ProvisionMachine(context.Background(), installationID, machineID, smallMachine(t), "machine-token",
+			nil, true)
 		wantCreates := 1
 		if test.recreates {
 			wantCreates = 2
 		}
-		if api.createCalls != wantCreates || test.recreates != (err == nil) {
-			t.Fatalf("%s: retry error = %v create calls = %d, want %d", name, err, api.createCalls, wantCreates)
-		}
+		require.Equal(t, wantCreates, api.createCalls, "%s: retry error = %v", name, err)
+		require.Equal(t, err == nil, test.recreates, "%s: retry error = %v", name, err)
 	}
 }
 
@@ -307,9 +258,7 @@ func TestAgent37ProvisionMachineWaitsForAStartingInstance(t *testing.T) {
 	api.getErrs = []error{apiError{StatusCode: http.StatusBadGateway}}
 	api.getResults = []instance{provisioning, running}
 	result, err := provisionLaterAttempt(t, api, installationID, machineID)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "a37booting" || api.startCalls != 0 || len(api.execIDs) != 1 ||
 		!slices.Equal(api.getLookups, []string{"a37booting", "a37booting", "a37booting"}) {
 		t.Fatalf("result = %+v start calls = %d exec ids = %v lookups = %v, want the instance awaited until running",
@@ -339,11 +288,9 @@ func TestAgent37ProvisionMachineStartsAStoppedOrSleepingInstance(t *testing.T) {
 	api.created.Status = instanceStatusStopped
 	api.startErrs = []error{apiError{StatusCode: http.StatusPaymentRequired, Code: "insufficient_balance"}}
 	result, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), smallMachine(t), nil)
-	if apiStatusCode(err) != http.StatusPaymentRequired || result.ProviderResourceID != "a37inst001" ||
-		len(api.execIDs) != 0 {
-		t.Fatalf("result = %+v error = %v exec ids = %v, want the owned id kept with the failure",
-			result, err, api.execIDs)
-	}
+	require.Equal(t, http.StatusPaymentRequired, apiStatusCode(err), "result = %+v error = %v", result, err)
+	require.Equal(t, "a37inst001", result.ProviderResourceID, "result = %+v error = %v", result, err)
+	require.Len(t, api.execIDs, 0, "result = %+v error = %v", result, err)
 }
 
 func TestAgent37ProvisionMachineBoundsTheWaitByContext(t *testing.T) {
@@ -351,14 +298,11 @@ func TestAgent37ProvisionMachineBoundsTheWaitByContext(t *testing.T) {
 	api.created.Status = instanceStatusRestarting
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	result, err := newTestProvider(api).ProvisionMachine(
-		ctx, uuid.New(), uuid.New(), smallMachine(t), "t", nil, true,
-	)
-	if !errors.Is(err, context.DeadlineExceeded) || result.ProviderResourceID != "a37inst001" ||
-		len(api.execIDs) != 0 || len(api.getLookups) < 2 {
-		t.Fatalf("result = %+v error = %v exec ids = %v lookups = %d, want polling bounded by the context",
-			result, err, api.execIDs, len(api.getLookups))
-	}
+	result, err := newTestProvider(api).ProvisionMachine(ctx, uuid.New(), uuid.New(), smallMachine(t), "t", nil, true)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "result = %+v", result)
+	require.Equal(t, "a37inst001", result.ProviderResourceID, "result = %+v", result)
+	require.Len(t, api.execIDs, 0, "result = %+v", result)
+	require.GreaterOrEqual(t, len(api.getLookups), 2, "result = %+v", result)
 }
 
 func TestAgent37ProvisionMachineFailsPermanentlyOnAFailedInstance(t *testing.T) {
@@ -398,11 +342,10 @@ func TestAgent37ProvisionMachineRefusesForeignMismatchedAndDuplicateInstances(t 
 		api = newFakeAPI()
 		api.created.Resources = resources
 		result, err = provisionTestMachine(t, api, uuid.New(), uuid.New(), smallMachine(t), nil)
-		if !errors.Is(err, providers.ErrPermanent) || !strings.Contains(err.Error(), field) ||
-			result.ProviderResourceID != "a37inst001" || len(api.execIDs) != 0 {
-			t.Fatalf("%s: result = %+v error = %v exec ids = %v, want the mismatch reported",
-				field, result, err, api.execIDs)
-		}
+		require.ErrorIs(t, err, providers.ErrPermanent, "result = %+v", result)
+		require.Contains(t, err.Error(), field, "result = %+v", result)
+		require.Equal(t, "a37inst001", result.ProviderResourceID, "result = %+v", result)
+		require.Len(t, api.execIDs, 0, "result = %+v", result)
 	}
 
 	api = newFakeAPI()
@@ -415,8 +358,7 @@ func TestAgent37ProvisionMachineRefusesForeignMismatchedAndDuplicateInstances(t 
 	result, err = provisionLaterAttempt(t, api, installationID, machineID)
 	if err == nil || !strings.Contains(err.Error(), "multiple") || result.ProviderResourceID != "" ||
 		api.createCalls != 0 || len(api.execIDs) != 0 {
-		t.Fatalf("result = %+v error = %v create calls = %d exec ids = %v",
-			result, err, api.createCalls, api.execIDs)
+		t.Fatalf("result = %+v error = %v create calls = %d exec ids = %v", result, err, api.createCalls, api.execIDs)
 	}
 }
 
@@ -424,9 +366,8 @@ func TestAgent37ProvisionMachineReportsDaemonLauncherFailures(t *testing.T) {
 	api := newFakeAPI()
 	api.execErrs = []error{apiError{StatusCode: http.StatusBadGateway}}
 	result, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), smallMachine(t), nil)
-	if apiStatusCode(err) != http.StatusBadGateway || result.ProviderResourceID != "a37inst001" {
-		t.Fatalf("result = %+v error = %v", result, err)
-	}
+	require.Equal(t, http.StatusBadGateway, apiStatusCode(err), "result = %+v error = %v", result, err)
+	require.Equal(t, "a37inst001", result.ProviderResourceID, "result = %+v error = %v", result, err)
 
 	api = newFakeAPI()
 	api.execResults = []execResult{{ExitCode: 1, Stderr: strings.Repeat("x", 3000) + "omnara daemon exited early"}}
@@ -441,9 +382,8 @@ func TestAgent37InspectMachineChecksOwnership(t *testing.T) {
 	installationID := uuid.New()
 	machineID := uuid.New()
 	inspect := func(api *fakeAPI, resourceID string) (string, bool, error) {
-		return newTestProvider(api).InspectMachine(
-			context.Background(), installationID, machineID, executionstore.MachineProvisioningConfig{}, resourceID,
-		)
+		return newTestProvider(api).InspectMachine(context.Background(), installationID, machineID,
+			executionstore.MachineProvisioningConfig{}, resourceID)
 	}
 
 	api := newFakeAPI()
@@ -482,37 +422,30 @@ func TestAgent37DeleteMachine(t *testing.T) {
 	installationID := uuid.New()
 	machineID := uuid.New()
 	deleteMachine := func(api *fakeAPI, resourceID string) error {
-		return newTestProvider(api).DeleteMachine(
-			context.Background(), installationID, machineID, executionstore.MachineProvisioningConfig{}, resourceID,
-		)
+		return newTestProvider(api).DeleteMachine(context.Background(), installationID, machineID,
+			executionstore.MachineProvisioningConfig{}, resourceID)
 	}
 
-	if err := deleteMachine(newFakeAPI(), ""); err == nil {
-		t.Fatal("delete machine accepted an empty resource id")
-	}
+	require.Error(t, deleteMachine(newFakeAPI(), ""), "delete machine accepted an empty resource id")
 
 	api := newFakeAPI()
 	api.created = ownedInstance(t, "a37inst001", instanceStatusFailed, installationID, machineID)
-	if err := deleteMachine(api, "a37inst001"); err != nil || api.deletedID != "a37inst001" {
-		t.Fatalf("delete owned instance error = %v deleted %q", err, api.deletedID)
-	}
+	require.NoError(t, deleteMachine(api, "a37inst001"), "delete owned instance error")
+	require.Equal(t, "a37inst001", api.deletedID, "delete owned instance error")
 
 	api = newFakeAPI()
 	api.created = ownedInstance(t, "a37inst001", instanceStatusRunning, uuid.New(), machineID)
-	if err := deleteMachine(api, "a37inst001"); err == nil || api.deleteCalls != 0 {
-		t.Fatalf("delete foreign instance error = %v delete calls %d, want a refusal", err, api.deleteCalls)
-	}
+	require.Error(t, deleteMachine(api, "a37inst001"), "delete foreign instance error")
+	require.Equal(t, 0, api.deleteCalls, "delete foreign instance error")
 
 	api = newFakeAPI()
 	api.getFound = false
 	api.instances = []instance{ownedInstance(t, "a37replace", instanceStatusRunning, installationID, machineID)}
-	if err := deleteMachine(api, "a37stale01"); err != nil || api.deletedID != "a37replace" {
-		t.Fatalf("delete by ownership fallback error = %v deleted %q", err, api.deletedID)
-	}
+	require.NoError(t, deleteMachine(api, "a37stale01"), "delete by ownership fallback error")
+	require.Equal(t, "a37replace", api.deletedID, "delete by ownership fallback error")
 
 	api = newFakeAPI()
 	api.getFound = false
-	if err := deleteMachine(api, "a37gone001"); err != nil || api.deleteCalls != 0 {
-		t.Fatalf("delete missing instance error = %v delete calls %d, want a quiet no-op", err, api.deleteCalls)
-	}
+	require.NoError(t, deleteMachine(api, "a37gone001"), "delete missing instance error")
+	require.Equal(t, 0, api.deleteCalls, "delete missing instance error")
 }

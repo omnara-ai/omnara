@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUnikraftObserveRuntimeStatesGroupsByMetroAndChunks(t *testing.T) {
@@ -17,33 +18,19 @@ func TestUnikraftObserveRuntimeStatesGroupsByMetroAndChunks(t *testing.T) {
 	for index := range runtimeObservationInitialBatchSize + 1 {
 		target := runtimeTargetForTest(t, fmt.Sprintf("sfo-%03d", index), "sfo")
 		targets = append(targets, target)
-		api.instancesByUUID[target.ProviderResourceID] = ownedInstanceForTarget(
-			t,
-			target,
-			"running",
-		)
+		api.instancesByUUID[target.ProviderResourceID] = ownedInstanceForTarget(t, target, "running")
 	}
 	for index := range 2 {
 		target := runtimeTargetForTest(t, fmt.Sprintf("fra-%03d", index), "fra")
 		targets = append(targets, target)
-		api.instancesByUUID[target.ProviderResourceID] = ownedInstanceForTarget(
-			t,
-			target,
-			"running",
-		)
+		api.instancesByUUID[target.ProviderResourceID] = ownedInstanceForTarget(t, target, "running")
 	}
 
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe runtime states: %v", err)
-	}
-	if len(api.batchGetRequests) != 3 {
-		t.Fatalf("batch requests = %d, want 3", len(api.batchGetRequests))
-	}
+	require.NoError(t, err, "observe runtime states")
+	require.Equal(t, 3, len(api.batchGetRequests), "batch requests")
 	for index, wantSize := range []int{runtimeObservationInitialBatchSize, 1, 2} {
-		if got := len(api.batchGetRequests[index]); got != wantSize {
-			t.Fatalf("batch request %d size = %d, want %d", index, got, wantSize)
-		}
+		require.Equal(t, wantSize, len(api.batchGetRequests[index]), "batch request %d", index)
 	}
 	for index, observation := range observations {
 		if observation.MachineID != targets[index].MachineID ||
@@ -55,31 +42,22 @@ func TestUnikraftObserveRuntimeStatesGroupsByMetroAndChunks(t *testing.T) {
 }
 
 func TestUnikraftObserveRuntimeStatesSplitsOversizedDetailedBatches(t *testing.T) {
-	api := &fakeAPI{
-		instancesByUUID: map[string]instance{},
-		batchGetMaxSize: 2,
-	}
+	api := &fakeAPI{instancesByUUID: map[string]instance{}, batchGetMaxSize: 2}
 	targets := make([]providers.RuntimeTarget, 7)
 	for index := range targets {
 		targets[index] = runtimeTargetForTest(t, fmt.Sprintf("large-%02d", index), "sfo")
-		api.instancesByUUID[targets[index].ProviderResourceID] = ownedInstanceForTarget(
-			t,
-			targets[index],
-			instanceStateRunning,
-		)
+		api.instancesByUUID[targets[index].ProviderResourceID] = ownedInstanceForTarget(t, targets[index],
+			instanceStateRunning)
 	}
 
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe split runtime batches: %v", err)
-	}
+	require.NoError(t, err, "observe split runtime batches")
 	if len(api.batchGetRequests) <= 1 || len(api.batchGetRequests[0]) != len(targets) {
 		t.Fatalf("batch requests = %+v, want an oversized request followed by splits", api.batchGetRequests)
 	}
 	for index, observation := range observations {
-		if observation.State != providers.RuntimeStateRunning {
-			t.Fatalf("observation %d = %+v, want running", index, observation)
-		}
+		require.Equal(t, providers.RuntimeStateRunning, observation.State, "observation %d = %+v, want running", index,
+			observation)
 	}
 }
 
@@ -111,9 +89,7 @@ func TestUnikraftObserveRuntimeStatesFailsOpenOnAmbiguousResults(t *testing.T) {
 	}
 
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe runtime states: %v", err)
-	}
+	require.NoError(t, err, "observe runtime states")
 	want := []providers.RuntimeState{
 		providers.RuntimeStateRunning,
 		providers.RuntimeStateUnknown,
@@ -123,9 +99,7 @@ func TestUnikraftObserveRuntimeStatesFailsOpenOnAmbiguousResults(t *testing.T) {
 		providers.RuntimeStateUnknown,
 	}
 	for index, wantState := range want {
-		if got := observations[index].State; got != wantState {
-			t.Fatalf("observation %d state = %q, want %q", index, got, wantState)
-		}
+		require.Equal(t, wantState, observations[index].State, "observation %d", index)
 	}
 }
 
@@ -137,79 +111,48 @@ func TestUnikraftObserveRuntimeStatesUsesPerItemAuthority(t *testing.T) {
 	results := []instance{
 		ownedInstanceForTarget(t, running, instanceStateRunning),
 		ownedInstanceForTarget(t, inactive, instanceStateStandby),
-		{
-			Status: responseStatusError,
-			UUID:   missing.ProviderResourceID,
-			Error:  instanceNotFoundErrorCode,
-		},
+		{Status: responseStatusError, UUID: missing.ProviderResourceID, Error: instanceNotFoundErrorCode},
 	}
 
 	t.Run("partial success preserves authoritative item results", func(t *testing.T) {
-		api := &fakeAPI{
-			batchGetResults:     results,
-			batchEnvelopeStatus: responseStatusPartialSuccess,
-		}
-		observations, err := newTestProvider(api).ObserveRuntimeStates(
-			context.Background(),
-			targets,
-		)
-		if err != nil {
-			t.Fatalf("observe partial-success batch: %v", err)
-		}
+		api := &fakeAPI{batchGetResults: results, batchEnvelopeStatus: responseStatusPartialSuccess}
+		observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
+		require.NoError(t, err, "observe partial-success batch")
 		want := []providers.RuntimeState{
 			providers.RuntimeStateRunning,
 			providers.RuntimeStateInactive,
 			providers.RuntimeStateTerminated,
 		}
 		for index, wantState := range want {
-			if got := observations[index].State; got != wantState {
-				t.Fatalf("observation %d state = %q, want %q", index, got, wantState)
-			}
+			require.Equal(t, wantState, observations[index].State, "observation %d", index)
 		}
 	})
 
 	t.Run("error envelope trusts only typed not found", func(t *testing.T) {
-		api := &fakeAPI{
-			batchGetResults:     results,
-			batchEnvelopeStatus: responseStatusError,
-		}
-		observations, err := newTestProvider(api).ObserveRuntimeStates(
-			context.Background(),
-			targets,
-		)
-		if err != nil {
-			t.Fatalf("observe error batch: %v", err)
-		}
+		api := &fakeAPI{batchGetResults: results, batchEnvelopeStatus: responseStatusError}
+		observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
+		require.NoError(t, err, "observe error batch")
 		want := []providers.RuntimeState{
 			providers.RuntimeStateUnknown,
 			providers.RuntimeStateUnknown,
 			providers.RuntimeStateTerminated,
 		}
 		for index, wantState := range want {
-			if got := observations[index].State; got != wantState {
-				t.Fatalf("observation %d state = %q, want %q", index, got, wantState)
-			}
+			require.Equal(t, wantState, observations[index].State, "observation %d", index)
 		}
 	})
 
 	t.Run("success envelope makes typed not found ambiguous", func(t *testing.T) {
 		api := &fakeAPI{batchGetResults: results}
-		observations, err := newTestProvider(api).ObserveRuntimeStates(
-			context.Background(),
-			targets,
-		)
-		if err != nil {
-			t.Fatalf("observe contradictory success batch: %v", err)
-		}
+		observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
+		require.NoError(t, err, "observe contradictory success batch")
 		want := []providers.RuntimeState{
 			providers.RuntimeStateRunning,
 			providers.RuntimeStateInactive,
 			providers.RuntimeStateUnknown,
 		}
 		for index, wantState := range want {
-			if got := observations[index].State; got != wantState {
-				t.Fatalf("observation %d state = %q, want %q", index, got, wantState)
-			}
+			require.Equal(t, wantState, observations[index].State, "observation %d", index)
 		}
 	})
 
@@ -219,17 +162,10 @@ func TestUnikraftObserveRuntimeStatesUsesPerItemAuthority(t *testing.T) {
 			batchEnvelopeStatus:    responseStatusPartialSuccess,
 			batchHasEnvelopeErrors: true,
 		}
-		observations, err := newTestProvider(api).ObserveRuntimeStates(
-			context.Background(),
-			targets,
-		)
-		if err != nil {
-			t.Fatalf("observe batch with envelope errors: %v", err)
-		}
+		observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
+		require.NoError(t, err, "observe batch with envelope errors")
 		for index, observation := range observations {
-			if observation.State != providers.RuntimeStateUnknown {
-				t.Fatalf("observation %d state = %q, want unknown", index, observation.State)
-			}
+			require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation %d", index)
 		}
 	})
 }
@@ -246,17 +182,12 @@ func TestUnikraftObserveRuntimeStatesRejectsDuplicateTargets(t *testing.T) {
 	}}
 
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe duplicate targets: %v", err)
-	}
+	require.NoError(t, err, "observe duplicate targets")
 	for index, observation := range observations {
-		if observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation %d = %+v, want unknown", index, observation)
-		}
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation %d = %+v, want unknown", index,
+			observation)
 	}
-	if len(api.batchGetRequests) != 0 {
-		t.Fatalf("duplicate targets reached provider: %v", api.batchGetRequests)
-	}
+	require.Len(t, api.batchGetRequests, 0, "duplicate targets reached provider")
 }
 
 func TestUnikraftRuntimeObservationDecodesOnlyMetroFromStoredProvisioning(t *testing.T) {
@@ -271,30 +202,16 @@ func TestUnikraftRuntimeObservationDecodesOnlyMetroFromStoredProvisioning(t *tes
 	}}
 	provider := newTestProvider(api)
 
-	observations, err := provider.ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target},
-	)
-	if err != nil {
-		t.Fatalf("bulk observation with stored provisioning: %v", err)
-	}
-	if len(observations) != 1 || observations[0].State != providers.RuntimeStateRunning {
-		t.Fatalf("bulk observations = %+v, want running", observations)
-	}
+	observations, err := provider.ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{target})
+	require.NoError(t, err, "bulk observation with stored provisioning")
+	require.Len(t, observations, 1, "bulk observations")
+	require.Equal(t, providers.RuntimeStateRunning, observations[0].State, "bulk observations")
 	observation, err := provider.ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("fresh observation with stored provisioning: %v", err)
-	}
-	if observation.State != providers.RuntimeStateRunning {
-		t.Fatalf("fresh observation = %+v, want running", observation)
-	}
-	if len(api.batchGetRequests) != 2 || len(api.getByUUIDRequests) != 0 {
-		t.Fatalf(
-			"provider calls batch=%v exact=%v, want two runtime batches",
-			api.batchGetRequests,
-			api.getByUUIDRequests,
-		)
-	}
+	require.NoError(t, err, "fresh observation with stored provisioning")
+	require.Equal(t, providers.RuntimeStateRunning, observation.State, "fresh observation = %+v, want running",
+		observation)
+	require.Len(t, api.batchGetRequests, 2, "provider calls batch")
+	require.Len(t, api.getByUUIDRequests, 0, "provider calls batch")
 }
 
 func TestUnikraftRuntimeObservationRejectsInvalidMetroIdentity(t *testing.T) {
@@ -305,30 +222,16 @@ func TestUnikraftRuntimeObservationRejectsInvalidMetroIdentity(t *testing.T) {
 	}}
 	provider := newTestProvider(api)
 
-	observations, err := provider.ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target},
-	)
-	if err != nil {
-		t.Fatalf("bulk observation with invalid metro: %v", err)
-	}
-	if len(observations) != 1 || observations[0].State != providers.RuntimeStateUnknown {
-		t.Fatalf("bulk observations = %+v, want unknown", observations)
-	}
+	observations, err := provider.ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{target})
+	require.NoError(t, err, "bulk observation with invalid metro")
+	require.Len(t, observations, 1, "bulk observations")
+	require.Equal(t, providers.RuntimeStateUnknown, observations[0].State, "bulk observations")
 	observation, err := provider.ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("fresh observation with invalid metro: %v", err)
-	}
-	if observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("fresh observation = %+v, want unknown", observation)
-	}
-	if len(api.batchGetRequests) != 0 || len(api.getByUUIDRequests) != 0 {
-		t.Fatalf(
-			"invalid metro reached provider: batch=%v fresh=%v",
-			api.batchGetRequests,
-			api.getByUUIDRequests,
-		)
-	}
+	require.NoError(t, err, "fresh observation with invalid metro")
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "fresh observation = %+v, want unknown",
+		observation)
+	require.Len(t, api.batchGetRequests, 0, "invalid metro reached provider")
+	require.Len(t, api.getByUUIDRequests, 0, "invalid metro reached provider")
 }
 
 func TestUnikraftRuntimeStateMapping(t *testing.T) {
@@ -386,9 +289,7 @@ func TestUnikraftRuntimeStateMapping(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := normalizeRuntimeState(tt.result); got != tt.want {
-				t.Fatalf("normalized state = %q, want %q", got, tt.want)
-			}
+			require.Equal(t, tt.want, normalizeRuntimeState(tt.result), "normalized state")
 		})
 	}
 }
@@ -416,36 +317,23 @@ func TestUnikraftObserveRuntimeStateUsesFreshUUIDReadAndValidatesOwnership(t *te
 			wantCall: true,
 		},
 		{
-			name: "owned standby",
-			result: instance{
-				Status: "success",
-				UUID:   running.UUID,
-				Name:   running.Name,
-				State:  "standby",
-			},
+			name:     "owned standby",
+			result:   instance{Status: "success", UUID: running.UUID, Name: running.Name, State: "standby"},
 			found:    true,
 			want:     providers.RuntimeStateInactive,
 			wantCall: true,
 		},
 		{
-			name: "typed missing",
-			result: instance{
-				Status: "error",
-				UUID:   running.UUID,
-				Error:  instanceNotFoundErrorCode,
-			},
+			name:           "typed missing",
+			result:         instance{Status: "error", UUID: running.UUID, Error: instanceNotFoundErrorCode},
 			found:          true,
 			envelopeStatus: responseStatusError,
 			want:           providers.RuntimeStateTerminated,
 			wantCall:       true,
 		},
 		{
-			name: "success envelope makes typed missing ambiguous",
-			result: instance{
-				Status: "error",
-				UUID:   running.UUID,
-				Error:  instanceNotFoundErrorCode,
-			},
+			name:     "success envelope makes typed missing ambiguous",
+			result:   instance{Status: "error", UUID: running.UUID, Error: instanceNotFoundErrorCode},
 			found:    true,
 			want:     providers.RuntimeStateUnknown,
 			wantCall: true,
@@ -457,25 +345,15 @@ func TestUnikraftObserveRuntimeStateUsesFreshUUIDReadAndValidatesOwnership(t *te
 			wantCall: true,
 		},
 		{
-			name: "foreign allocation name",
-			result: instance{
-				Status: "success",
-				UUID:   running.UUID,
-				Name:   "foreign",
-				State:  "running",
-			},
+			name:     "foreign allocation name",
+			result:   instance{Status: "success", UUID: running.UUID, Name: "foreign", State: "running"},
 			found:    true,
 			want:     providers.RuntimeStateUnknown,
 			wantCall: true,
 		},
 		{
-			name: "mismatched uuid",
-			result: instance{
-				Status: "success",
-				UUID:   "different",
-				Name:   running.Name,
-				State:  "running",
-			},
+			name:     "mismatched uuid",
+			result:   instance{Status: "success", UUID: "different", Name: running.Name, State: "running"},
 			found:    true,
 			want:     providers.RuntimeStateUnknown,
 			wantCall: true,
@@ -497,24 +375,8 @@ func TestUnikraftObserveRuntimeStateUsesFreshUUIDReadAndValidatesOwnership(t *te
 			wantCall:       true,
 		},
 		{
-			name: "error envelope with typed missing item",
-			result: instance{
-				Status: "error",
-				UUID:   running.UUID,
-				Error:  instanceNotFoundErrorCode,
-			},
-			found:          true,
-			envelopeStatus: responseStatusError,
-			want:           providers.RuntimeStateTerminated,
-			wantCall:       true,
-		},
-		{
-			name: "envelope errors make typed missing ambiguous",
-			result: instance{
-				Status: "error",
-				UUID:   running.UUID,
-				Error:  instanceNotFoundErrorCode,
-			},
+			name:           "envelope errors make typed missing ambiguous",
+			result:         instance{Status: "error", UUID: running.UUID, Error: instanceNotFoundErrorCode},
 			found:          true,
 			envelopeStatus: responseStatusError,
 			envelopeErrors: true,
@@ -547,17 +409,12 @@ func TestUnikraftObserveRuntimeStateUsesFreshUUIDReadAndValidatesOwnership(t *te
 				input = tt.provision
 			}
 			observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), input)
-			if tt.wantErr != (err != nil) {
-				t.Fatalf("error = %v, wantErr=%t", err, tt.wantErr)
-			}
-			if observation.State != tt.want {
-				t.Fatalf("state = %q, want %q", observation.State, tt.want)
-			}
+			require.Equal(t, err != nil, tt.wantErr, "error = %v", err)
+			require.Equal(t, tt.want, observation.State, "state")
 			if tt.wantCall {
-				if len(api.batchGetRequests) != 1 || len(api.batchGetRequests[0]) != 1 ||
-					api.batchGetRequests[0][0] != target.ProviderResourceID {
-					t.Fatalf("exact runtime requests = %v, want [[%s]]", api.batchGetRequests, target.ProviderResourceID)
-				}
+				require.Len(t, api.batchGetRequests, 1, "exact runtime requests")
+				require.Len(t, api.batchGetRequests[0], 1, "exact runtime requests")
+				require.Equal(t, target.ProviderResourceID, api.batchGetRequests[0][0], "exact runtime requests")
 			} else if len(api.batchGetRequests) != 0 {
 				t.Fatalf("exact runtime requests = %v, want none", api.batchGetRequests)
 			}
@@ -584,13 +441,6 @@ func ownedInstanceForTarget(
 ) instance {
 	t.Helper()
 	name, err := providers.MachineAllocationName(target.InstallationID, target.MachineID)
-	if err != nil {
-		t.Fatalf("derive instance allocation name: %v", err)
-	}
-	return instance{
-		Status: "success",
-		UUID:   target.ProviderResourceID,
-		Name:   name,
-		State:  state,
-	}
+	require.NoError(t, err, "derive instance allocation name")
+	return instance{Status: "success", UUID: target.ProviderResourceID, Name: name, State: state}
 }

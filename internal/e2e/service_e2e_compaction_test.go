@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EOpenRouterWrappedContextOverflowCompactsAndContinuesTurn(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "openrouter-wrapped-context-overflow")
@@ -46,14 +48,8 @@ func TestServiceE2EOpenRouterWrappedContextOverflowCompactsAndContinuesTurn(t *t
 		}
 		switch requestCount.Add(1) {
 		case 1:
-			writeServiceE2EOpenRouterChatMessage(
-				w,
-				"chatcmpl_before_compaction",
-				configuredModelName,
-				"history before compaction",
-				7,
-				4,
-			)
+			writeServiceE2EOpenRouterChatMessage(w, "chatcmpl_before_compaction", configuredModelName,
+				"history before compaction", 7, 4)
 		case 2:
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte(
@@ -91,14 +87,8 @@ func TestServiceE2EOpenRouterWrappedContextOverflowCompactsAndContinuesTurn(t *t
 			if count := strings.Count(bodyText, "history before compaction"); count != 1 {
 				t.Errorf("compacted history appears %d times, want checkpoint only: %+v", count, body)
 			}
-			writeServiceE2EOpenRouterChatMessage(
-				w,
-				"chatcmpl_after_compaction",
-				configuredModelName,
-				"final answer after compact retry",
-				9,
-				5,
-			)
+			writeServiceE2EOpenRouterChatMessage(w, "chatcmpl_after_compaction", configuredModelName,
+				"final answer after compact retry", 9, 5)
 		default:
 			t.Errorf("unexpected extra OpenRouter request: %+v", body)
 			http.Error(w, "unexpected request", http.StatusTeapot)
@@ -123,12 +113,8 @@ func TestServiceE2EOpenRouterWrappedContextOverflowCompactsAndContinuesTurn(t *t
 	)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "create a small accepted history item")
-	firstWorker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: openrouter.URL},
-	)
+	firstWorker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: openrouter.URL})
 
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
@@ -169,10 +155,8 @@ func TestServiceE2EOpenRouterWrappedContextOverflowCompactsAndContinuesTurn(t *t
 			Scan(&checkpoints); err != nil {
 			return false, err.Error()
 		}
-		if err := env.db.QueryRow(
-			ctx, `SELECT count(*) FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2`, projectUUID,
-			agentUUID,
-		).
+		if err := env.db.QueryRow(ctx,
+			`SELECT count(*) FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2`, projectUUID, agentUUID).
 			Scan(&contexts); err != nil {
 			return false, err.Error()
 		}
@@ -203,14 +187,8 @@ func TestServiceE2EOpenRouterWrappedContextOverflowCompactsAndContinuesTurn(t *t
 			return false, err.Error()
 		}
 		var err error
-		retryContexts, err = successfulContextsUsingSummaryCheckpoint(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			"Earlier request asked",
-			"large context",
-		)
+		retryContexts, err = successfulContextsUsingSummaryCheckpoint(ctx, env, projectUUID, agentUUID,
+			"Earlier request asked", "large context")
 		if err != nil {
 			return false, err.Error()
 		}
@@ -274,9 +252,7 @@ WHERE retry_context.project_id = $1
 		}
 		return retryLineageRows == 1, fmt.Sprintf("retry context lineage rows=%d", retryLineageRows)
 	})
-	if got := requestCount.Load(); got != 4 {
-		t.Fatalf("fake OpenRouter server saw %d requests, want 4", got)
-	}
+	require.Equal(t, int64(4), requestCount.Load(), "fake OpenRouter server saw")
 }
 
 func writeServiceE2EOpenRouterChatMessage(
@@ -304,10 +280,7 @@ func writeServiceE2EOpenRouterChatMessage(
 		"id":      id,
 		"model":   modelName,
 		"choices": []any{},
-		"usage": map[string]any{
-			"prompt_tokens":     inputTokens,
-			"completion_tokens": outputTokens,
-		},
+		"usage":   map[string]any{"prompt_tokens": inputTokens, "completion_tokens": outputTokens},
 	})
 	if err != nil {
 		http.Error(w, "encode test usage: "+err.Error(), http.StatusInternalServerError)
@@ -344,6 +317,7 @@ func assertServiceE2ECheckpointUserHistory(
 }
 
 func TestServiceE2EDeterministicCompactionKeepsToolGroupRaw(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-compaction-tool-group")
@@ -405,12 +379,8 @@ func TestServiceE2EDeterministicCompactionKeepsToolGroupRaw(t *testing.T) {
 			if strings.Contains(inputText, commandNeedle) {
 				t.Errorf("compaction prompt split tool group into checkpoint source: %+v", body)
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_split_tool_summary",
-				"The compacted service user instruction should continue after the tool attempt.",
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_split_tool_summary",
+				"The compacted service user instruction should continue after the tool attempt.")
 		case 3:
 			instructions, _ := body["instructions"].(string)
 			if strings.Contains(instructions, "compact a closed Omnara event prefix") {
@@ -490,9 +460,7 @@ tools:
 				worker.logExcerpt(),
 			)
 	})
-	if got := requestCount.Load(); got != 3 {
-		t.Fatalf("fake OpenAI server saw %d requests, want 3", got)
-	}
+	require.Equal(t, int64(3), requestCount.Load(), "fake OpenAI server saw")
 }
 
 func successfulContextsUsingSummaryCheckpoint(

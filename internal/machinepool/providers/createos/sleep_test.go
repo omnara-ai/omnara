@@ -2,7 +2,6 @@ package createos
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func sandboxIn(status sandboxStatus) sandbox {
@@ -24,11 +25,11 @@ func wakeTestMachine(ctx context.Context, api *fakeAPI) error {
 
 func TestCreateOSProviderOptionsValidateSleepAfter(t *testing.T) {
 	options := testOptions(t, "s-1vcpu-1gb", "devbox:1", "")
-	options["sleep_after_ms"] = mustRawJSON(t, 30000)
+	options["sleep_after_ms"] = testutil.MustRawJSON(t, 30000)
 	if parsed, err := parseProviderOptions(options); err != nil || parsed.SleepAfterMS != 30000 {
 		t.Fatalf("parse provider options = %+v, %v", parsed, err)
 	}
-	options["sleep_after_ms"] = mustRawJSON(t, 29999)
+	options["sleep_after_ms"] = testutil.MustRawJSON(t, 29999)
 	if _, err := parseProviderOptions(options); err == nil || !strings.Contains(err.Error(), "sleep_after_ms") {
 		t.Fatalf("parse provider options error = %v, want sleep_after_ms below the minimum rejected", err)
 	}
@@ -37,22 +38,16 @@ func TestCreateOSProviderOptionsValidateSleepAfter(t *testing.T) {
 func TestCreateOSProvisionWithSleepLetsTheDaemonPauseTheSandbox(t *testing.T) {
 	api := newFakeAPI()
 	machineProvisioning := testMachineProvisioning(t, "s-1vcpu-1gb", "devbox:1", "")
-	machineProvisioning.ProviderOptions["sleep_after_ms"] = mustRawJSON(t, 45000)
+	machineProvisioning.ProviderOptions["sleep_after_ms"] = testutil.MustRawJSON(t, 45000)
 	result, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), machineProvisioning, nil)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
-	if result.SandboxURL != "https://api.sb.createos.sh/v1/sandboxes/sb-123" {
-		t.Fatalf("sandbox url = %q, want the sandbox's control-plane url", result.SandboxURL)
-	}
+	require.NoError(t, err, "provision machine")
+	require.Equal(t, "https://api.sb.createos.sh/v1/sandboxes/sb-123", result.SandboxURL, "sandbox url")
 	for key, want := range map[string]string{
 		daemonprotocol.SleepAfterEnvVar:     "45000",
 		daemonprotocol.WakeListenAddrEnvVar: "127.0.0.1:8377",
 		daemonprotocol.SleepPlatformEnvVar:  daemonprotocol.SleepPlatformCreateOS,
 	} {
-		if got := api.createRequest.Envs[key]; got != want {
-			t.Fatalf("create env %s = %q, want %q", key, got, want)
-		}
+		require.Equal(t, want, api.createRequest.Envs[key], "create env %s", key)
 	}
 }
 
@@ -76,21 +71,17 @@ func TestCreateOSWakeMachinePokesTheDaemonOnceRunning(t *testing.T) {
 		for _, status := range test.statuses {
 			api.getResults = append(api.getResults, sandboxIn(status))
 		}
-		if err := wakeTestMachine(context.Background(), api); err != nil {
-			t.Fatalf("%s: wake machine: %v", name, err)
-		}
+		require.NoError(t, wakeTestMachine(context.Background(), api), "%s: wake machine", name)
 		lookups := len(api.getLookups)
 		if api.resumeCalls != test.wantResumes ||
 			(len(test.statuses) > 0 && lookups != len(test.statuses)+1) ||
 			(len(test.statuses) == 0 && lookups < 2) {
 			t.Fatalf("%s: resumes = %d lookups = %d, want %d resumes", name, api.resumeCalls, lookups, test.wantResumes)
 		}
-		if api.execCalls != 1 || api.execTarget != "sb-123" ||
-			api.execRequest.Command != wakePokeCommand.Command ||
-			!slices.Equal(api.execRequest.Args, wakePokeCommand.Args) {
-			t.Fatalf("%s: poke calls = %d target = %q request = %+v",
-				name, api.execCalls, api.execTarget, api.execRequest)
-		}
+		require.Equal(t, 1, api.execCalls, "%s request = %+v", name, api.execRequest)
+		require.Equal(t, "sb-123", api.execTarget, "%s request = %+v", name, api.execRequest)
+		require.Equal(t, wakePokeCommand.Command, api.execRequest.Command, "%s request = %+v", name, api.execRequest)
+		require.True(t, slices.Equal(api.execRequest.Args, wakePokeCommand.Args), "%s request = %+v", name, api.execRequest)
 	}
 }
 
@@ -98,38 +89,28 @@ func TestCreateOSWakeMachineRetriesAFailedPoke(t *testing.T) {
 	api := newFakeAPI()
 	api.getResults = []sandbox{sandboxIn(sandboxStatusPaused)}
 	api.execErrs = []error{apiError{StatusCode: http.StatusBadGateway}}
-	if err := wakeTestMachine(context.Background(), api); err != nil ||
-		api.resumeCalls != 1 || api.execCalls != 2 {
-		t.Fatalf("wake error = %v resumes = %d pokes = %d, want one resume and a second poke",
-			err, api.resumeCalls, api.execCalls)
-	}
+	require.NoError(t, wakeTestMachine(context.Background(), api), "wake error")
+	require.Equal(t, 1, api.resumeCalls, "wake error")
+	require.Equal(t, 2, api.execCalls, "wake error")
 }
 
 func TestCreateOSWakeMachineRidesOutARateLimitedLookup(t *testing.T) {
 	api := newFakeAPI()
 	api.getErrs = []error{apiError{StatusCode: http.StatusTooManyRequests}}
 	api.getResults = []sandbox{sandboxIn(sandboxStatusPaused)}
-	if err := wakeTestMachine(context.Background(), api); err != nil || api.resumeCalls != 1 || api.execCalls != 1 {
-		t.Fatalf("wake error = %v resumes = %d pokes = %d, want the wake to continue after the 429",
-			err, api.resumeCalls, api.execCalls)
-	}
+	require.NoError(t, wakeTestMachine(context.Background(), api), "wake error")
+	require.Equal(t, 1, api.resumeCalls, "wake error")
+	require.Equal(t, 1, api.execCalls, "wake error")
 }
 
 func TestCreateOSWakeMachineWaitsOutRetryAfter(t *testing.T) {
 	api := newFakeAPI()
-	api.getErrs = []error{providers.WithResponse(
-		apiError{StatusCode: http.StatusTooManyRequests},
-		providers.HTTPResponse{
-			StatusCode: http.StatusTooManyRequests,
-			Header:     http.Header{"Retry-After": {"60"}},
-		},
-	)}
+	api.getErrs = []error{providers.WithResponse(apiError{StatusCode: http.StatusTooManyRequests},
+		providers.HTTPResponse{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}}})}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := wakeTestMachine(ctx, api); !errors.Is(err, context.DeadlineExceeded) || len(api.getLookups) != 1 {
-		t.Fatalf("wake error = %v lookups = %d, want one lookup and then the Retry-After wait",
-			err, len(api.getLookups))
-	}
+	require.ErrorIs(t, wakeTestMachine(ctx, api), context.DeadlineExceeded, "wake error")
+	require.Len(t, api.getLookups, 1, "wake error")
 }
 
 func TestCreateOSWakeMachineReportsSandboxesItCannotWake(t *testing.T) {
@@ -148,10 +129,7 @@ func TestCreateOSWakeMachineReportsSandboxesItCannotWake(t *testing.T) {
 			configure: func(api *fakeAPI) { api.created.Status = sandboxStatusDestroyed },
 			want:      `cannot wake from status "destroyed"`,
 		},
-		"missing": {
-			configure: func(api *fakeAPI) { api.getFound = false },
-			want:      "was not found",
-		},
+		"missing": {configure: func(api *fakeAPI) { api.getFound = false }, want: "was not found"},
 	} {
 		api := newFakeAPI()
 		test.configure(api)
@@ -161,19 +139,13 @@ func TestCreateOSWakeMachineReportsSandboxesItCannotWake(t *testing.T) {
 		}
 	}
 
-	if err := newTestProvider(newFakeAPI()).WakeMachine(
-		context.Background(),
-		providers.WakeMachineInput{},
-	); err == nil {
-		t.Fatal("wake machine accepted an empty resource id")
-	}
+	require.Error(t, newTestProvider(newFakeAPI()).WakeMachine(context.Background(),
+		providers.WakeMachineInput{}), "wake machine accepted an empty resource id")
 
 	api := newFakeAPI()
 	api.created.Status = sandboxStatusPausing
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if err := wakeTestMachine(ctx, api); !errors.Is(err, context.DeadlineExceeded) || api.execCalls != 0 {
-		t.Fatalf("wake error = %v poke calls = %d, want the wait bounded by the context",
-			err, api.execCalls)
-	}
+	require.ErrorIs(t, wakeTestMachine(ctx, api), context.DeadlineExceeded, "wake error")
+	require.Equal(t, 0, api.execCalls, "wake error")
 }

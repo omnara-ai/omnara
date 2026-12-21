@@ -149,8 +149,21 @@ func anthropicResponseEvidence(response messagesResponse) model.Response {
 	return model.Response{
 		ID:                      response.ID,
 		ServedProviderModelSlug: response.Model,
+		ProviderMetadata:        modelenvelope.ProviderMetadata{Anthropic: rateClassFromUsage(response.Usage)},
 		Usage:                   usageFromResponse(response.Usage),
 	}
+}
+
+func rateClassFromUsage(value usage) modelenvelope.AnthropicMetadata {
+	out := modelenvelope.AnthropicMetadata{
+		Speed: value.Speed, InferenceGeo: value.InferenceGeo, ServiceTier: value.ServiceTier,
+	}
+	writes := value.CacheCreationInputTokens.Count
+	oneHour := value.CacheCreation.Ephemeral1hInputTokens
+	if writes > 0 && oneHour.Count >= 0 && oneHour.Count <= writes {
+		out.CacheWrite1hInputTokens = oneHour.Optional()
+	}
+	return out
 }
 
 type messagesResponse struct {
@@ -176,10 +189,23 @@ type contentBlock struct {
 }
 
 type usage struct {
-	InputTokens              int                         `json:"input_tokens"`
-	OutputTokens             int                         `json:"output_tokens"`
-	CacheCreationInputTokens int                         `json:"cache_creation_input_tokens"`
+	InputTokens              modelenvelope.ReportedCount `json:"input_tokens,omitzero"`
+	OutputTokens             modelenvelope.ReportedCount `json:"output_tokens,omitzero"`
+	CacheCreationInputTokens modelenvelope.ReportedCount `json:"cache_creation_input_tokens,omitzero"`
 	CacheReadInputTokens     modelenvelope.ReportedCount `json:"cache_read_input_tokens,omitzero"`
+	CacheCreation            cacheCreation               `json:"cache_creation,omitzero"`
+	OutputTokensDetails      outputTokensDetails         `json:"output_tokens_details,omitzero"`
+	Speed                    string                      `json:"speed,omitempty"`
+	InferenceGeo             string                      `json:"inference_geo,omitempty"`
+	ServiceTier              string                      `json:"service_tier,omitempty"`
+}
+
+type cacheCreation struct {
+	Ephemeral1hInputTokens modelenvelope.ReportedCount `json:"ephemeral_1h_input_tokens,omitzero"`
+}
+
+type outputTokensDetails struct {
+	ThinkingTokens modelenvelope.ReportedCount `json:"thinking_tokens,omitzero"`
 }
 
 func mapStopReason(reason string) modelenvelope.StopReason {
@@ -204,27 +230,20 @@ func mapStopReason(reason string) modelenvelope.StopReason {
 }
 
 func usageFromResponse(value usage) modelenvelope.Usage {
-	if value.InputTokens < 0 ||
-		value.OutputTokens < 0 ||
-		value.CacheCreationInputTokens < 0 ||
-		value.CacheReadInputTokens.Count < 0 {
-		return modelenvelope.Usage{}
-	}
-	remaining := math.MaxInt - value.InputTokens
-	if value.CacheCreationInputTokens > remaining {
-		return modelenvelope.Usage{}
-	}
-	remaining -= value.CacheCreationInputTokens
-	if value.CacheReadInputTokens.Count > remaining {
-		return modelenvelope.Usage{}
-	}
-	inputTokens := value.InputTokens + value.CacheCreationInputTokens + value.CacheReadInputTokens.Count
-	return modelenvelope.Usage{
-		InputTokens:         inputTokens,
+	out := modelenvelope.Usage{
 		UncachedInputTokens: value.InputTokens,
 		OutputTokens:        value.OutputTokens,
+		ReasoningTokens:     value.OutputTokensDetails.ThinkingTokens,
+		CacheReadTokens:     value.CacheReadInputTokens,
 		CacheWriteTokens:    value.CacheCreationInputTokens,
-		CacheReadTokens:     value.CacheReadInputTokens.Count,
-		CacheReported:       value.CacheReadInputTokens.Reported && inputTokens > 0,
 	}
+	if !out.UncachedInputTokens.Reported || !out.CacheReadTokens.Reported || !out.CacheWriteTokens.Reported {
+		return model.NormalizeProviderUsage(out)
+	}
+	uncached, reads, writes := out.UncachedInputTokens.Count, out.CacheReadTokens.Count, out.CacheWriteTokens.Count
+	if min(uncached, reads, writes) < 0 || reads > math.MaxInt-uncached || writes > math.MaxInt-uncached-reads {
+		return modelenvelope.Usage{}
+	}
+	out.InputTokens = modelenvelope.Reported(uncached + reads + writes)
+	return model.NormalizeProviderUsage(out)
 }

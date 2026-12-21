@@ -80,46 +80,34 @@ func newGitHubManifestFixtureWithAppID(t *testing.T, appID int64, options ...Opt
 				fmt.Fprint(w, `{"message":"private conversion response"}`)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusCreated,
-				map[string]any{
-					"id":             appID,
-					"name":           "Verified Helper",
-					"slug":           "verified-helper",
-					"owner":          map[string]any{"id": 888, "login": "octo-org", "type": "Organization"},
-					"pem":            f.privateKey,
-					"webhook_secret": githubJourneyWebhookSecret,
-					"client_secret":  "unused-client-secret",
-				},
-			)
+			writeJSON(w, http.StatusCreated, map[string]any{
+				"id":             appID,
+				"name":           "Verified Helper",
+				"slug":           "verified-helper",
+				"owner":          map[string]any{"id": 888, "login": "octo-org", "type": "Organization"},
+				"pem":            f.privateKey,
+				"webhook_secret": githubJourneyWebhookSecret,
+				"client_secret":  "unused-client-secret",
+			})
 		case r.URL.Path == "/app":
 			f.inspections.Add(1)
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{
-					"id":    appID,
-					"name":  "Verified Helper",
-					"slug":  "verified-helper",
-					"owner": map[string]any{"id": 888, "login": "octo-org", "type": "Organization"},
-				},
-			)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id":    appID,
+				"name":  "Verified Helper",
+				"slug":  "verified-helper",
+				"owner": map[string]any{"id": 888, "login": "octo-org", "type": "Organization"},
+			})
 		case r.URL.Path == "/app/installations":
 			if r.URL.Query().Get("page") == "1" {
 				w.Header().Set("Link", `<https://api.github.com/app/installations?per_page=100&page=2>; rel="next"`)
-				writeJSON(
-					w,
-					http.StatusOK,
-					[]any{
-						map[string]any{
-							"id":          456,
-							"app_id":      appID,
-							"account":     map[string]any{"id": 888, "login": "octo-org", "type": "Organization"},
-							"target_type": "Organization",
-						},
+				writeJSON(w, http.StatusOK, []any{
+					map[string]any{
+						"id":          456,
+						"app_id":      appID,
+						"account":     map[string]any{"id": 888, "login": "octo-org", "type": "Organization"},
+						"target_type": "Organization",
 					},
-				)
+				})
 			} else {
 				writeJSON(w, http.StatusOK, []any{})
 			}
@@ -128,11 +116,8 @@ func newGitHubManifestFixtureWithAppID(t *testing.T, appID int64, options ...Opt
 		case r.URL.Path == "/app/installations/999":
 			writeJSON(w, http.StatusOK, map[string]any{"id": 999, "app_id": 999})
 		case r.URL.Path == "/app/installations/456/access_tokens":
-			writeJSON(
-				w,
-				http.StatusCreated,
-				map[string]any{"token": "metadata-token", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
-			)
+			writeJSON(w, http.StatusCreated,
+				map[string]any{"token": "metadata-token", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
 		case r.URL.Path == "/users/verified-helper[bot]":
 			writeJSON(w, http.StatusOK, map[string]any{"id": 999, "login": "verified-helper[bot]", "type": "Bot"})
 		case r.URL.Path == "/installation/token":
@@ -171,16 +156,9 @@ func (f *githubManifestFixture) path(t *testing.T) string {
 }
 func (f *githubManifestFixture) start(t *testing.T) (map[string]any, string, githubManifestState) {
 	t.Helper()
-	response := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t),
-		integrationHTTPJSON(t, map[string]any{"expected_setup_revision": f.integration.SetupRevision}),
-		"",
-		http.StatusCreated,
-		f.headers(),
-	)
+	response := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t),
+		integrationHTTPJSON(t, map[string]any{"expected_setup_revision": f.integration.SetupRevision}), "",
+		http.StatusCreated, f.headers())
 	registration, err := url.Parse(testutil.RequireType[string](t, response["registration_url"]))
 	require.NoError(t, err)
 	token := registration.Query().Get("state")
@@ -189,11 +167,8 @@ func (f *githubManifestFixture) start(t *testing.T) (map[string]any, string, git
 	return response, token, state
 }
 func githubManifestCallback(handler http.Handler, token, code, session string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(
-		http.MethodGet,
-		"https://omnara.test"+githubManifestCallbackPath+"?"+url.Values{"state": {token}, "code": {code}}.Encode(),
-		nil,
-	)
+	r := httptest.NewRequest(http.MethodGet,
+		"https://omnara.test"+githubManifestCallbackPath+"?"+url.Values{"state": {token}, "code": {code}}.Encode(), nil)
 	if session != "" {
 		r.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionHostCookieName, Value: session})
 	}
@@ -217,30 +192,22 @@ func TestGitHubManifestRegistrationSavesRecoverableSecretWithoutConnecting(t *te
 	require.WithinDuration(t, time.Now().Add(time.Hour), state.ExpiresAt, time.Second)
 	manifest := testutil.RequireType[map[string]any](t, response["manifest"])
 	require.NotContains(t, manifest, "name", "the user chooses the App name on GitHub")
-	canonical := "https://omnara.test/projects/" + f.project.ProjectID + "/integrations/" + testPublicID(
-		t,
-		publicid.KindIntegration,
-		f.integration.ID,
-	)
+	canonical := "https://omnara.test/projects/" + f.project.ProjectID + "/integrations/" + testPublicID(t,
+		publicid.KindIntegration, f.integration.ID)
 	require.Equal(t, canonical, manifest["setup_url"])
 	require.Equal(t, "https://omnara.test"+githubManifestCallbackPath, manifest["redirect_url"])
-	require.Equal(
-		t,
-		map[string]any{"url": "https://omnara.test" + GitHubEventsPath, "active": true},
-		manifest["hook_attributes"],
-	)
+	require.Equal(t, map[string]any{"url": "https://omnara.test" + GitHubEventsPath, "active": true},
+		manifest["hook_attributes"])
 	require.Equal(t,
 		map[string]any{
-			"pull_requests": "write", "issues": "read", "contents": "write", "checks": "write",
+			"pull_requests": "write", "issues": "write", "contents": "write", "checks": "write",
 			"statuses": "read", "actions": "read",
 		},
 		manifest["default_permissions"],
 	)
-	require.ElementsMatch(
-		t,
+	require.ElementsMatch(t,
 		[]any{"pull_request", "issue_comment", "pull_request_review", "pull_request_review_comment"},
-		manifest["default_events"],
-	)
+		manifest["default_events"])
 	for _, flag := range []string{"public", "request_oauth_on_install", "setup_on_update"} {
 		require.Equal(t, false, manifest[flag])
 	}
@@ -271,11 +238,7 @@ func TestGitHubManifestRegistrationSavesRecoverableSecretWithoutConnecting(t *te
 		},
 		secret.Payload,
 	)
-	current, err := f.project.Store.Integrations().GetIntegration(
-		t.Context(),
-		f.project.ProjectUUID,
-		f.integration.ID,
-	)
+	current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.integration, current, "registration must not activate the integration or change its setup revision")
 	require.NotContains(t, callback.Header().Get("Location"), "secret=")
@@ -371,13 +334,8 @@ func TestGitHubManifestCallbackRejectsInvalidAuthorityBeforeConversion(t *testin
 		token, err := (&Server{secretKeyWrapper: integrationKeyWrapper()}).encodeGitHubManifestState(t.Context(), invalid)
 		require.NoError(t, err)
 		r := githubManifestCallback(f.handler, token, strings.Repeat("a", 40), f.project.AdminSession)
-		require.True(
-			t,
-			r.Code >= 400 || strings.Contains(r.Header().Get("Location"), "github_setup_error="),
-			"%d %s",
-			r.Code,
-			r.Body.String(),
-		)
+		require.True(t, r.Code >= 400 || strings.Contains(r.Header().Get("Location"), "github_setup_error="), "%d %s",
+			r.Code, r.Body.String())
 	}
 	require.Zero(t, f.conversions.Load())
 }
@@ -386,73 +344,29 @@ func TestGitHubManifestStartRequiresBrowserRevisionAndNeverConnectedIntegration(
 	t.Parallel()
 	f := newGitHubManifestFixture(t)
 	body := integrationHTTPJSON(t, map[string]any{"expected_setup_revision": f.integration.SetupRevision})
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t),
-		body,
-		"",
-		http.StatusForbidden,
-		authHeaders(f.project.AdminToken),
-	)
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t), body, "", http.StatusForbidden,
+		authHeaders(f.project.AdminToken))
 	headers := f.headers()
 	delete(headers, httpauth.CSRFHeaderName)
 	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t), body, "", http.StatusForbidden, headers)
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t),
-		`{"expected_setup_revision":999}`,
-		"",
-		http.StatusConflict,
-		f.headers(),
-	)
-	response := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t),
-		`{"expected_setup_revision":1,"organization":"octo-org","app_name":"GitHub name"}`,
-		"",
-		http.StatusCreated,
-		f.headers(),
-	)
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t), `{"expected_setup_revision":999}`, "",
+		http.StatusConflict, f.headers())
+	response := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t),
+		`{"expected_setup_revision":1,"organization":"octo-org","app_name":"GitHub name"}`, "", http.StatusCreated,
+		f.headers())
 	require.Equal(t, "GitHub name", testutil.RequireType[map[string]any](t, response["manifest"])["name"])
-	require.True(
-		t,
-		strings.HasPrefix(
-			testutil.RequireType[string](t, response["registration_url"]),
-			"https://github.com/organizations/octo-org/settings/apps/new?",
-		),
-	)
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t),
-		`{"expected_setup_revision":1,"organization":"evil/path"}`,
-		"",
-		http.StatusBadRequest,
-		f.headers(),
-	)
+	require.True(t, strings.HasPrefix(testutil.RequireType[string](t, response["registration_url"]),
+		"https://github.com/organizations/octo-org/settings/apps/new?"))
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t),
+		`{"expected_setup_revision":1,"organization":"evil/path"}`, "", http.StatusBadRequest, f.headers())
 }
 
 func TestGitHubInstallationInspectionUsesSavedSecretAndExplicitPagination(t *testing.T) {
 	t.Parallel()
 	f := newGitHubManifestFixture(t)
 	ref := f.saveCredentials(t)
-	response := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t)+"/installations",
-		integrationHTTPJSON(t, map[string]any{"credential_secret_id": ref}),
-		"",
-		http.StatusOK,
-		f.headers(),
-	)
+	response := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t)+"/installations",
+		integrationHTTPJSON(t, map[string]any{"credential_secret_id": ref}), "", http.StatusOK, f.headers())
 	require.Equal(t, "123", response["provider_app_id"])
 	require.Equal(t, "Verified Helper", response["name"])
 	require.Equal(t, "verified-helper", response["slug"])
@@ -471,23 +385,11 @@ func TestGitHubInstallationInspectionUsesSavedSecretAndExplicitPagination(t *tes
 		},
 		installations,
 	)
-	response = requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t)+"/installations",
-		integrationHTTPJSON(t, map[string]any{"credential_secret_id": ref, "page": 2}),
-		"",
-		http.StatusOK,
-		f.headers(),
-	)
+	response = requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t)+"/installations",
+		integrationHTTPJSON(t, map[string]any{"credential_secret_id": ref, "page": 2}), "", http.StatusOK, f.headers())
 	require.Empty(t, response["installations"])
 	require.NotContains(t, response, "next_page")
-	current, err := f.project.Store.Integrations().GetIntegration(
-		t.Context(),
-		f.project.ProjectUUID,
-		f.integration.ID,
-	)
+	current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.integration, current)
 	other := bootstrapPublicHTTPProject(t, f.handler, "github-foreign-secret")
@@ -524,25 +426,15 @@ func TestGitHubManifestCallbackRechecksRevocationAndPreservesConvertedSecretOnSe
 			switch scenario {
 			case "revoked":
 				pool := integrationPoolForHandler(t, f.handler)
-				_, err := pool.Exec(
-					t.Context(),
-					`UPDATE org_memberships SET role='member' WHERE org_id=$1 AND user_id=$2`,
-					f.project.OrgUUID,
-					f.project.AdminUserUUID,
-				)
+				_, err := pool.Exec(t.Context(),
+					`UPDATE org_memberships SET role='member' WHERE org_id=$1 AND user_id=$2`, f.project.OrgUUID,
+					f.project.AdminUserUUID)
 				require.NoError(t, err)
 				_, err = pool.Exec(t.Context(), `DELETE FROM project_memberships WHERE project_id=$1`, f.project.ProjectUUID)
 				require.NoError(t, err)
 			case "deleted":
-				require.NoError(
-					t,
-					f.project.Store.Integrations().DeleteIntegration(
-						t.Context(),
-						f.project.OrgUUID,
-						f.project.ProjectUUID,
-						f.integration.ID,
-					),
-				)
+				require.NoError(t, f.project.Store.Integrations().DeleteIntegration(t.Context(), f.project.OrgUUID,
+					f.project.ProjectUUID, f.integration.ID))
 			case "disconnect":
 				_, err := f.project.Store.Integrations().
 					DisconnectIntegration(t.Context(), integrationstore.DisconnectIntegrationInput{
@@ -588,11 +480,8 @@ func TestGitHubManifestCallbackRechecksRevocationAndPreservesConvertedSecretOnSe
 					SecretID: secretID, Kind: secrets.KindGitHubAppCredentials,
 				})
 			require.NoError(t, err, "one-time conversion credentials must remain recoverable")
-			current, err := f.project.Store.Integrations().GetIntegration(
-				t.Context(),
-				f.project.ProjectUUID,
-				f.integration.ID,
-			)
+			current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID,
+				f.integration.ID)
 			require.NoError(t, err)
 			if scenario == "connected before callback" {
 				require.Equal(t, integrationstore.IntegrationStateActive, current.State)
@@ -626,72 +515,29 @@ func TestGitHubGuidedConnectionUsesExistingVerifiedManualSetup(t *testing.T) {
 		"provider_account_ref":    "999",
 		"credential_secret_id":    ref,
 	}
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		integrationSetupPath(t, f.project, f.integration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusBadRequest,
-		f.headers(),
-	)
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, integrationSetupPath(t, f.project, f.integration),
+		integrationHTTPJSON(t, body), "", http.StatusBadRequest, f.headers())
 	body["provider_account_ref"] = "456"
-	connected := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		integrationSetupPath(t, f.project, f.integration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		f.headers(),
-	)
+	connected := requestJSONWithHeaders(t, f.handler, http.MethodPost,
+		integrationSetupPath(t, f.project, f.integration), integrationHTTPJSON(t, body), "", http.StatusOK, f.headers())
 	require.Equal(t, "active", connected["state"])
 	require.Equal(t, "Verified Helper", connected["provider_agent_display_name"])
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		integrationSetupPath(t, f.project, f.integration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusConflict,
-		f.headers(),
-	)
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path(t),
-		`{"expected_setup_revision":2}`,
-		"",
-		http.StatusBadRequest,
-		f.headers(),
-	)
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, integrationSetupPath(t, f.project, f.integration),
+		integrationHTTPJSON(t, body), "", http.StatusConflict, f.headers())
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path(t), `{"expected_setup_revision":2}`, "",
+		http.StatusBadRequest, f.headers())
 	body["expected_setup_revision"] = float64(2)
 	body["provider_agent_display_name"] = "Customer label"
-	reconnected := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		integrationSetupPath(t, f.project, f.integration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(f.project.AdminToken),
-	)
+	reconnected := requestJSONWithHeaders(t, f.handler, http.MethodPost,
+		integrationSetupPath(t, f.project, f.integration), integrationHTTPJSON(t, body), "", http.StatusOK,
+		authHeaders(f.project.AdminToken))
 	require.Equal(t, "Customer label", reconnected["provider_agent_display_name"])
 	delete(body, "provider_agent_display_name")
 	body["expected_setup_revision"] = reconnected["setup_revision"]
 	preserved := requestJSONWithHeaders(t, f.handler, http.MethodPost, integrationSetupPath(t, f.project, f.integration),
 		integrationHTTPJSON(t, body), "", http.StatusOK, authHeaders(f.project.AdminToken))
 	require.Equal(t, "Customer label", preserved["provider_agent_display_name"])
-	current, err := f.project.Store.Integrations().GetIntegration(
-		t.Context(),
-		f.project.ProjectUUID,
-		f.integration.ID,
-	)
+	current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 	require.NoError(t, err)
 	require.Equal(t, "Customer label", current.ProviderAgentDisplayName)
 }

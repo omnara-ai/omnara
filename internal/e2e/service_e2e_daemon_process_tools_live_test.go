@@ -13,46 +13,23 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2ELiveOpenAIResponsesDockerDaemonProcessTools(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openai-prod",
-		"daemon-tools",
-		8*time.Minute,
-		runLiveDockerDaemonProcessTools,
-	)
+	runLiveServiceProviderJourney(t, "openai-prod", "daemon-tools", 8*time.Minute, runLiveDockerDaemonProcessTools)
 }
 
 func TestServiceE2ELiveOpenAIChatCompletionsDockerDaemonProcessTools(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openai-chat-prod",
-		"daemon-tools",
-		8*time.Minute,
-		runLiveDockerDaemonProcessTools,
-	)
+	runLiveServiceProviderJourney(t, "openai-chat-prod", "daemon-tools", 8*time.Minute, runLiveDockerDaemonProcessTools)
 }
 
 func TestServiceE2ELiveOpenRouterDockerDaemonProcessTools(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openrouter-prod",
-		"daemon-tools",
-		8*time.Minute,
-		runLiveDockerDaemonProcessTools,
-	)
+	runLiveServiceProviderJourney(t, "openrouter-prod", "daemon-tools", 8*time.Minute, runLiveDockerDaemonProcessTools)
 }
 
 func TestServiceE2ELiveAnthropicDockerDaemonProcessTools(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"anthropic-prod",
-		"daemon-tools",
-		8*time.Minute,
-		runLiveDockerDaemonProcessTools,
-	)
+	runLiveServiceProviderJourney(t, "anthropic-prod", "daemon-tools", 8*time.Minute, runLiveDockerDaemonProcessTools)
 }
 
 func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liveServiceJourneyOptions) {
@@ -74,24 +51,10 @@ func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liv
 		processToolNames...)
 	nonce := strings.ToUpper(strings.ReplaceAll(opts.Seed+"-"+env.seed, "-", "_"))
 	machine := project.bootstrapDockerMachine(t, ctx, opts.Seed+"-byo-machine")
-	project.updateAgentProfileConfigWithMachine(
-		t,
-		ctx,
-		opts.Seed+"-machine",
-		opts.ProviderConfig,
-		opts.ConfiguredModelName,
-		machine.machineName,
-		"/work",
-		nil,
-		processToolsRequiringApproval,
-		processToolNames...)
+	project.updateAgentProfileConfigWithMachine(t, ctx, opts.Seed+"-machine", opts.ProviderConfig,
+		opts.ConfiguredModelName, machine.machineName, "/work", nil, processToolsRequiringApproval, processToolNames...)
 	agentID := project.createAgent(t, ctx)
-	daemon := env.startDaemonContainer(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-	)
+	daemon := env.startDaemonContainer(t, ctx, machine.daemonToken, machine.workdir)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
 	waitForDockerMachineOnline(t, ctx, env, project.orgID, machine.machineID)
 	project.startPermissionAutoApprover(t, ctx, agentID)
@@ -102,17 +65,8 @@ func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liv
 
 	project.createInput(t, ctx, agentID, liveDockerDaemonProcessPrompt(nonce))
 	waitForLiveAssistantText(t, ctx, env, project.projectID, agentID, "DAEMON_LIVE_DONE_"+nonce, worker, daemon)
-	assertLiveDockerDaemonProcessEvidence(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		machine.machineID,
-		machine.workdir,
-		nonce,
-		daemon,
-	)
+	assertLiveDockerDaemonProcessEvidence(t, ctx, env, project.projectID, agentID, machine.machineID, machine.workdir,
+		nonce, daemon)
 }
 
 func liveDockerDaemonProcessPrompt(nonce string) string {
@@ -153,9 +107,8 @@ func assertLiveDockerDaemonProcessEvidence(
 		}
 		return strings.TrimSpace(string(data)) == nonce, "live quick-command file does not exactly match nonce"
 	})
-	if _, err := os.Stat(filepath.Join(workdir, "live-stdin.txt")); !os.IsNotExist(err) {
-		t.Fatalf("live stdin file should have been deleted, stat err=%v", err)
-	}
+	_, err := os.Stat(filepath.Join(workdir, "live-stdin.txt"))
+	require.True(t, os.IsNotExist(err), "live stdin file should have been deleted, stat err=%v", err)
 	for _, name := range processToolNames {
 		var count int
 		err := env.db.QueryRow(ctx, `
@@ -167,9 +120,7 @@ WHERE call.project_id = $1
   AND call.state = 'completed'
 `, projectUUID, agentUUID, name).
 			Scan(&count)
-		if err != nil {
-			t.Fatalf("query live tool call %s evidence: %v", name, err)
-		}
+		require.NoError(t, err, "query live tool call %s evidence", name)
 		if count == 0 {
 			t.Fatalf("live model did not complete required tool %s; daemon logs=%s", name, daemon.logExcerpt())
 		}
@@ -182,9 +133,7 @@ WHERE call.project_id = $1
 			projectUUID, agentUUID, kind,
 		).
 			Scan(&count)
-		if err != nil {
-			t.Fatalf("query live process action %s evidence: %v", kind, err)
-		}
+		require.NoError(t, err, "query live process action %s evidence", kind)
 		if count == 0 {
 			t.Fatalf("live model did not produce applied process action %s; daemon logs=%s", kind, daemon.logExcerpt())
 		}
@@ -228,23 +177,13 @@ func waitForLiveAssistantText(
 		if messages == 1 {
 			return true, ""
 		}
-		latestFailure, err := latestTerminalLiveModelFailure(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			0,
-		)
+		latestFailure, err := latestTerminalLiveModelFailure(ctx, env, projectUUID, agentUUID, 0)
 		if err != nil {
 			return false, err.Error()
 		}
 		if latestFailure != "" {
-			t.Fatalf(
-				"terminal live model failure: %s worker_logs=%s daemon_logs=%s",
-				latestFailure,
-				worker.logExcerpt(),
-				daemon.logExcerpt(),
-			)
+			t.Fatalf("terminal live model failure: %s worker_logs=%s daemon_logs=%s", latestFailure,
+				worker.logExcerpt(), daemon.logExcerpt())
 		}
 		var locks, wakeups, toolCalls, openInteractions, processActions int
 		_ = env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).
@@ -255,10 +194,9 @@ func waitForLiveAssistantText(
 			projectUUID, agentUUID,
 		).
 			Scan(&wakeups)
-		_ = env.db.QueryRow(
-			ctx, `SELECT count(*) FROM tool_call_read_projection WHERE project_id = $1 AND agent_id = $2`, projectUUID,
-			agentUUID,
-		).
+		_ = env.db.QueryRow(ctx,
+			`SELECT count(*) FROM tool_call_read_projection WHERE project_id = $1 AND agent_id = $2`, projectUUID,
+			agentUUID).
 			Scan(&toolCalls)
 		_ = env.db.QueryRow(
 			ctx,
@@ -266,9 +204,8 @@ func waitForLiveAssistantText(
 			projectUUID, agentUUID,
 		).
 			Scan(&openInteractions)
-		_ = env.db.QueryRow(
-			ctx, `SELECT count(*) FROM process_actions WHERE project_id = $1 AND agent_id = $2`, projectUUID, agentUUID,
-		).
+		_ = env.db.QueryRow(ctx, `SELECT count(*) FROM process_actions WHERE project_id = $1 AND agent_id = $2`,
+			projectUUID, agentUUID).
 			Scan(&processActions)
 		return false, "live assistant token missing" +
 			" locks=" + itoa(locks) +
@@ -346,14 +283,8 @@ FROM (
   ORDER BY sequence DESC
   LIMIT 12
 ) recent`, projectUUID, agentUUID)
-	return fmt.Sprintf(
-		"tools=%s actions=%s processes=%s contexts=%s recent_events=%s",
-		toolStates,
-		actionStates,
-		processStates,
-		contextStates,
-		recentEvents,
-	)
+	return fmt.Sprintf("tools=%s actions=%s processes=%s contexts=%s recent_events=%s", toolStates, actionStates,
+		processStates, contextStates, recentEvents)
 }
 
 func itoa(value int) string {

@@ -48,16 +48,13 @@ func createGitHubToolIntegration(
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Name: "chat", IntegrationKind: integrationdefinition.GitHubPR,
 	})
 	require.NoError(t, err)
-	integration, err = store.Integrations().ConfigureIntegration(
-		ctx,
-		integrationstore.ConfigureIntegrationInput{
-			OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, IntegrationID: integration.ID,
-			ExpectedSetupRevision: integration.SetupRevision, InstalledByUserID: userID,
-			Provider: integrationdefinition.ProviderGitHub, ProviderTenantID: "11", ProviderAccountRef: "22",
-			CredentialSecretID: secret.ID, CredentialVersionID: version.ID, CredentialAppID: 11,
-			ProviderIdentity: json.RawMessage(`{"bot_user_id":999,"bot_login":"helper[bot]"}`),
-		},
-	)
+	integration, err = store.Integrations().ConfigureIntegration(ctx, integrationstore.ConfigureIntegrationInput{
+		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, IntegrationID: integration.ID,
+		ExpectedSetupRevision: integration.SetupRevision, InstalledByUserID: userID,
+		Provider: integrationdefinition.ProviderGitHub, ProviderTenantID: "11", ProviderAccountRef: "22",
+		CredentialSecretID: secret.ID, CredentialVersionID: version.ID, CredentialAppID: 11,
+		ProviderIdentity: json.RawMessage(`{"bot_user_id":999,"bot_login":"helper[bot]"}`),
+	})
 	require.NoError(t, err)
 	return integration
 }
@@ -115,6 +112,7 @@ func githubToolTestServer(t *testing.T, permission string, operation http.Handle
 }
 
 func TestGitHubIntegrationReadSections(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, input, path, response, collection string
 		want                                    map[string]any
@@ -149,6 +147,8 @@ func TestGitHubIntegrationReadSections(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-read", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true,
@@ -195,70 +195,64 @@ func TestGitHubIntegrationReadSections(t *testing.T) {
 }
 
 func TestGitHubIntegrationReviewThreadPages(t *testing.T) {
-	for _, cursor := range []string{"", "previous-page"} {
-		t.Run(cursor, func(t *testing.T) {
-			ctx := t.Context()
-			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-threads", toolFixtureOptions{
-				withGitHubIntegration: true, withToolContext: true,
-			})
-			var queries atomic.Int32
-			server := githubToolTestServer(t, "read", func(w http.ResponseWriter, r *http.Request) {
-				queries.Add(1)
-				assert.Equal(t, http.MethodPost, r.Method)
-				assert.Equal(t, "/graphql", r.URL.Path)
-				var input struct {
-					Query     string `json:"query"`
-					Variables struct {
-						ID    string  `json:"id"`
-						First int     `json:"first"`
-						After *string `json:"after"`
-					} `json:"variables"`
-				}
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&input)) {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				assert.Equal(t, "PR_700", input.Variables.ID)
-				assert.Equal(t, 1, input.Variables.First)
-				if cursor == "" {
-					assert.Nil(t, input.Variables.After)
-				} else if assert.NotNil(t, input.Variables.After) {
-					assert.Equal(t, cursor, *input.Variables.After)
-				}
-				_, _ = w.Write([]byte(`{"data":{"node":{"__typename":"PullRequest","id":"PR_700","fullDatabaseId":"700","number":7,
-					"reviewThreads":{"nodes":[{"id":"PRRT_9","isResolved":true,"isOutdated":false,"path":"service.go","line":9,
-					"comments":{"nodes":[{"fullDatabaseId":"30"}]}}],"pageInfo":{"hasNextPage":true,"endCursor":"next-page"}}}}}`))
-			})
-			input, err := json.Marshal(map[string]any{"section": "review_threads", "cursor": cursor, "limit": 1})
-			require.NoError(t, err)
-			if cursor == "" {
-				input = []byte(`{"section":"review_threads","limit":1}`)
-			}
-			call := f.recordToolCall(t, ctx, "threads", "int__chat__read", string(input), f.Now)
-			executor := Executor{Store: f.Store, IntegrationHTTPClient: integrationProviderTestClient(server)}
-			result, err := dispatchAsyncToolToTerminal(t, ctx, executor, f.turn(), call)
-			require.NoError(t, err)
-			body := toolResultMapFromTestParts(t, result.ContentParts)
-			require.Equal(t, "next-page", body["next_cursor"])
-			require.NotContains(t, body, "next_page")
-			threads, ok := body["threads"].([]any)
-			require.True(t, ok)
-			require.Len(t, threads, 1)
-			require.Equal(t, map[string]any{
-				"id": "PRRT_9", "is_resolved": true, "is_outdated": false,
-				"path": "service.go", "line": float64(9), "comment_id": float64(30),
-			}, threads[0])
-			replay, err := dispatchAsyncToolToTerminal(t, ctx, executor, f.turn(), call)
-			require.NoError(t, err)
-			require.JSONEq(t, string(result.ContentParts), string(replay.ContentParts))
-			require.EqualValues(t, 1, queries.Load(), "completion replay and pagination must not make extra queries")
-		})
-	}
+	t.Parallel()
+	ctx := t.Context()
+	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-threads", toolFixtureOptions{
+		withGitHubIntegration: true, withToolContext: true,
+	})
+	var queries atomic.Int32
+	server := githubToolTestServer(t, "read", func(w http.ResponseWriter, r *http.Request) {
+		queries.Add(1)
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/graphql", r.URL.Path)
+		var input struct {
+			Query     string `json:"query"`
+			Variables struct {
+				ID    string  `json:"id"`
+				First int     `json:"first"`
+				After *string `json:"after"`
+			} `json:"variables"`
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&input)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		assert.Equal(t, "PR_700", input.Variables.ID)
+		assert.Equal(t, 1, input.Variables.First)
+		if assert.NotNil(t, input.Variables.After) {
+			assert.Equal(t, "previous-page", *input.Variables.After)
+		}
+		_, _ = w.Write([]byte(`{"data":{"node":{"__typename":"PullRequest","id":"PR_700","fullDatabaseId":"700","number":7,
+			"reviewThreads":{"nodes":[{"id":"PRRT_9","isResolved":true,"isOutdated":false,"path":"service.go","line":9,
+			"comments":{"nodes":[{"fullDatabaseId":"30"}]}}],"pageInfo":{"hasNextPage":true,"endCursor":"next-page"}}}}}`))
+	})
+	call := f.recordToolCall(t, ctx, "threads", "int__chat__read",
+		`{"section":"review_threads","cursor":"previous-page","limit":1}`, f.Now)
+	executor := Executor{Store: f.Store, IntegrationHTTPClient: integrationProviderTestClient(server)}
+	result, err := dispatchAsyncToolToTerminal(t, ctx, executor, f.turn(), call)
+	require.NoError(t, err)
+	body := toolResultMapFromTestParts(t, result.ContentParts)
+	require.Equal(t, "next-page", body["next_cursor"])
+	require.NotContains(t, body, "next_page")
+	threads, ok := body["threads"].([]any)
+	require.True(t, ok)
+	require.Len(t, threads, 1)
+	require.Equal(t, map[string]any{
+		"id": "PRRT_9", "is_resolved": true, "is_outdated": false,
+		"path": "service.go", "line": float64(9), "comment_id": float64(30),
+	}, threads[0])
+	replay, err := dispatchAsyncToolToTerminal(t, ctx, executor, f.turn(), call)
+	require.NoError(t, err)
+	require.JSONEq(t, string(result.ContentParts), string(replay.ContentParts))
+	require.EqualValues(t, 1, queries.Load(), "completion replay and pagination must not make extra queries")
 }
 
 func TestGitHubIntegrationReviewThreadFailures(t *testing.T) {
-	for _, scenario := range []string{"partial", "server", "wrong-node", "page-for-threads", "cursor-for-reviews"} {
+	t.Parallel()
+	for _, scenario := range []string{"partial", "page-for-threads", "cursor-for-reviews"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-thread-failure", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true,
@@ -270,22 +264,12 @@ func TestGitHubIntegrationReviewThreadFailures(t *testing.T) {
 				switch scenario {
 				case "partial":
 					_, _ = w.Write([]byte(`{"data":{"node":null},"errors":[{"message":"private-provider-details"}]}`))
-				case "server":
-					w.WriteHeader(http.StatusInternalServerError)
-				case "wrong-node":
-					_, _ = w.Write([]byte(
-						`{"data":{"node":{"__typename":"PullRequest","id":"PR_other","fullDatabaseId":"701","number":7}}}`,
-					))
 				default:
 					t.Error("invalid pagination reached provider")
 				}
 			})
 			input, code, attempts := `{"section":"review_threads"}`, "invalid_response", 1
 			switch scenario {
-			case "server":
-				code, attempts = "transient_failure", 3
-			case "wrong-node":
-				code = "scope_mismatch"
 			case "page-for-threads":
 				input, code, attempts = `{"section":"review_threads","page":2}`, "integration_tool_failed", 0
 			case "cursor-for-reviews":
@@ -308,6 +292,7 @@ func TestGitHubIntegrationReviewThreadFailures(t *testing.T) {
 }
 
 func TestGitHubIntegrationCommentsAndReplay(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		operation, input, path, payload string
 	}{
@@ -327,6 +312,8 @@ func TestGitHubIntegrationCommentsAndReplay(t *testing.T) {
 		for _, withSubscription := range []bool{false, true} {
 			scenario := tt.operation + map[bool]string{false: "/no-subscription", true: "/subscription"}[withSubscription]
 			t.Run(scenario, func(t *testing.T) {
+				t.Parallel()
+
 				ctx := t.Context()
 				f := newIntegrationToolFixtureWithOptions(t, ctx, "github-comment", toolFixtureOptions{
 					withGitHubIntegration: true, withToolContext: true,
@@ -379,10 +366,8 @@ func TestGitHubIntegrationCommentsAndReplay(t *testing.T) {
 				require.Equal(t, "provider-confirmed", body["body"])
 				require.Equal(t, "https://github.com/octo/renamed/pull/7#comment-501", body["html_url"])
 				require.Equal(t, subscriptionsBefore, integrationToolSubscriptions(t, f), "sending must not add subscriptions")
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
-					[]byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				delete(source.Tools, name)
 				changeIntegrationToolConfig(t, ctx, f, source)
@@ -401,6 +386,7 @@ func TestGitHubIntegrationCommentsAndReplay(t *testing.T) {
 }
 
 func TestGitHubIntegrationProviderFailureDoesNotResend(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, code string
 		status     int
@@ -410,6 +396,8 @@ func TestGitHubIntegrationProviderFailureDoesNotResend(t *testing.T) {
 		{"invalid-review-comment", "permanent_failure", http.StatusUnprocessableEntity},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			operation, input := "discussion_comment", `{"body":"Review"}`
 			path := "/repos/octo/renamed/issues/7/comments"

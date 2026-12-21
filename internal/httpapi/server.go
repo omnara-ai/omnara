@@ -33,6 +33,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"golang.org/x/sync/semaphore"
 )
 
 type Server struct {
@@ -44,6 +45,9 @@ type Server struct {
 	skills                              *skillstore.Store
 	authLimiter                         httpauth.RateLimiter
 	apiRateLimit                        *apiRateLimit
+	smallHistory                        *historyQueue
+	bulkHistory                         *historyQueue
+	liveEvents                          historyBudget
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -61,7 +65,15 @@ type Server struct {
 	agentStreamDeltaSubscriber          notifications.AgentStreamDeltaSubscriber
 	agentEventStreamReconciler          *agentEventStreamReconciler
 	daemonHub                           *daemonSocketHub
+	programToolExecutor                 ProgramToolExecutor
+	programToolRuns                     programToolRuns
+	programToolMetricSet                *metrics.Set
+	programToolMetrics                  *metrics.ProgramToolCallRecorder
+	programToolDriver                   *programToolDriver
+	programToolRecoveryInterval         time.Duration
+	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
+	apiRequests                         *metrics.APIRequestRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
 	agentStreamRecorder                 *metrics.AgentStreamRecorder
@@ -266,6 +278,10 @@ func WithHTTPRecorder(recorder *metrics.HTTPRecorder) Option {
 	}
 }
 
+func WithAPIRequestRecorder(recorder *metrics.APIRequestRecorder) Option {
+	return func(s *Server) { s.apiRequests = recorder }
+}
+
 func WithIntegrationInboxIntakeRecorder(recorder *metrics.IntegrationInboxIntakeRecorder) Option {
 	return func(s *Server) { s.integrationInboxIntake = recorder }
 }
@@ -397,16 +413,21 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	if log == nil {
 		log = slog.Default()
 	}
+	smallHistory, bulkHistory := newHistoryQueues()
 	server := &Server{
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
+		smallHistory:                      smallHistory,
+		bulkHistory:                       bulkHistory,
+		liveEvents:                        historyBudget{name: "live", bytes: semaphore.NewWeighted(historyExtraBytes)},
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
 		daemonSocketFallbackDrainJitter:   defaultDaemonSocketFallbackDrainJitter,
 		agentEventReconciliationInterval:  defaultAgentEventReconciliationInterval,
 		timer:                             clock.New(),
+		programToolShutdownGrace:          programToolShutdownGrace,
 	}
 	var authStore httpauth.Store
 	var compromiseRevoker httpauth.CompromiseRevoker
@@ -415,11 +436,6 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		authStore = store.Identity()
 		compromiseRevoker = store.AccountSecurity()
 	}
-	openAPIRequestValidator, err := newOpenAPIRequestValidator()
-	if err != nil {
-		return nil, fmt.Errorf("create openapi request validator: %w", err)
-	}
-	server.openAPIRequestValidator = openAPIRequestValidator
 	openAPIAuthorizer, err := newOpenAPIAuthorizer()
 	if err != nil {
 		return nil, fmt.Errorf("create openapi operation authorizer: %w", err)
@@ -431,6 +447,24 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	}
 	for _, opt := range opts {
 		opt(server)
+	}
+	if server.apiRequests != nil {
+		server.apiMCP.AddReceivingMiddleware(observeMCPListen)
+		server.apiMCP.AddSendingMiddleware(observeMCPAcknowledgement)
+	}
+	if server.programToolRuns.slots == nil {
+		WithProgramToolCapacity(defaultProgramToolCapacity)(server)
+	}
+	if server.programToolRuns.pending == nil {
+		WithProgramToolPendingLimit(defaultProgramToolPendingLimit)(server)
+	}
+	if server.programToolMetricSet != nil {
+		runs := &server.programToolRuns
+		server.programToolMetrics = metrics.NewProgramToolCallRecorder(server.programToolMetricSet,
+			metrics.ProgramToolCallGauges{
+				Capacity: cap(runs.slots), Running: func() int { return len(runs.slots) },
+				PendingLimit: cap(runs.pending), Pending: func() int { return len(runs.pending) },
+			})
 	}
 	server.agentConfigOptions.EndpointAllowlist = server.endpointAllowlist
 	if server.modelDiscoverer == nil {
@@ -455,6 +489,10 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	publicAPIOrigin, err := parseConfiguredOrigin(server.publicAPIURL)
 	if err != nil {
 		return nil, err
+	}
+	server.openAPIRequestValidator, err = newOpenAPIRequestValidator(publicAPIOrigin.url)
+	if err != nil {
+		return nil, fmt.Errorf("create openapi request validator: %w", err)
 	}
 	if publicOrigin.host != "" {
 		server.publicOrigins = append(server.publicOrigins, publicOrigin)
@@ -522,6 +560,9 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 			return nil, fmt.Errorf("create daemon socket hub: %w", err)
 		}
 	}
+	if server.daemonHub != nil && server.programToolExecutor != nil {
+		server.startProgramToolDriver()
+	}
 	server.mcpAuth = mcp.NewAuthOptions(server.agentConfigOptions.AllowInsecureLocalMCPHTTP, server.endpointAllowlist)
 	server.mcpClient = mcp.New(mcp.Options{HTTPClient: server.mcpAuth.EndpointHTTPClient})
 	server.sigV4CredentialCache, err = sigv4.NewCredentialCache()
@@ -537,12 +578,13 @@ func (s *Server) Handler() http.Handler {
 	apiDispatch := chain(mux, s.apiDispatchMiddlewares(mux)...)
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
-		maxBody(requestBodyLimit, uploadBudget),
-		requestEvents(s.log, s.recorder, mux),
+		maxBody(requestBodyLimit, transferBudget),
+		requestEventsWithTiming(s.log, s.recorder, mux, s.apiRequests),
 		rejectCanceledRequests,
 		s.publicHostGuard,
 		s.auth,
 		s.limitAPIRequests,
+		dropRepeatedTraceParent,
 		s.openAPIRequestValidator,
 	)
 }
@@ -555,8 +597,16 @@ func (s *Server) Close() {
 		if s.agentEventStreamReconciler != nil {
 			s.agentEventStreamReconciler.close()
 		}
+		s.programToolDriver.close()
 		if s.daemonHub != nil {
+			// Stop taking tool calls, give running ones a short window to finish while their
+			// daemons stay connected to receive results, then cancel what is left.
+			s.programToolRuns.close()
+			if !s.programToolRuns.drain(s.timer, s.programToolShutdownGrace) {
+				s.log.Warn("canceling program tool calls still running at shutdown")
+			}
 			s.daemonHub.Close()
+			s.programToolRuns.stop()
 		}
 	})
 }

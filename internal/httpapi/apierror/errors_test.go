@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
@@ -16,9 +17,8 @@ import (
 
 func TestEverySentinelCodeHasDefinition(t *testing.T) {
 	for _, mapping := range sentinelCodes {
-		if _, ok := definitions[mapping.code]; !ok {
-			t.Errorf("sentinel %q maps to undefined code %q", mapping.sentinel, mapping.code)
-		}
+		_, ok := definitions[mapping.code]
+		assert.True(t, ok, "sentinel %q maps to undefined code %q", mapping.sentinel, mapping.code)
 	}
 }
 
@@ -70,12 +70,7 @@ func TestFromError(t *testing.T) {
 			http.StatusConflict,
 			openapi.ErrorCodeIdempotencyKeyConflict,
 		},
-		{
-			"unauthorized maps to forbidden",
-			storeerr.ErrUnauthorized,
-			http.StatusForbidden,
-			openapi.ErrorCodeForbidden,
-		},
+		{"unauthorized maps to forbidden", storeerr.ErrUnauthorized, http.StatusForbidden, openapi.ErrorCodeForbidden},
 		{
 			"daemon runtime unregistered",
 			storeerr.ErrDaemonRuntimeUnregistered,
@@ -98,15 +93,9 @@ func TestFromError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := FromError(tt.err)
-			if got.Status != tt.wantStatus || got.Code != tt.wantCode {
-				t.Fatalf(
-					"FromError(%v) = (%d, %q), want (%d, %q)",
-					tt.err, got.Status, got.Code, tt.wantStatus, tt.wantCode,
-				)
-			}
-			if !errors.Is(got, tt.err) {
-				t.Fatalf("FromError(%v) does not preserve its cause", tt.err)
-			}
+			require.Equal(t, tt.wantStatus, got.Status, "FromError(%v)", tt.err)
+			require.Equal(t, tt.wantCode, got.Code, "FromError(%v)", tt.err)
+			require.ErrorIs(t, got, tt.err, "FromError(%v) does not preserve its cause", tt.err)
 		})
 	}
 }
@@ -131,30 +120,19 @@ func TestFileConflictCodesAndDigest(t *testing.T) {
 
 func TestFromErrorHidesUnrecognizedMessages(t *testing.T) {
 	got := FromError(errors.New("pq: duplicate key value violates unique constraint"))
-	if got.Status != http.StatusInternalServerError || got.Message != "internal server error" {
-		t.Fatalf("FromError unrecognized = (%d, %q), want opaque 500", got.Status, got.Message)
-	}
+	require.Equal(t, http.StatusInternalServerError, got.Status, "FromError unrecognized")
+	require.Equal(t, "internal server error", got.Message, "FromError unrecognized")
 }
 
 func TestFromErrorHidesOpaqueSentinelDetail(t *testing.T) {
-	err := fmt.Errorf(
-		"provision machine: provider says quota exceeded: %w",
-		storeerr.ErrMachineProviderUnavailable,
-	)
+	err := fmt.Errorf("provision machine: provider says quota exceeded: %w", storeerr.ErrMachineProviderUnavailable)
 	got := FromError(err)
 	if got.Status != http.StatusServiceUnavailable || got.Code != openapi.ErrorCodeServiceUnavailable {
 		t.Fatalf("FromError(%v) = %+v, want service unavailable", err, got)
 	}
-	if got.Message != "service unavailable" {
-		t.Fatalf("FromError(%v).Message = %q, want opaque base message", err, got.Message)
-	}
-	admission := FromError(fmt.Errorf(
-		"operator policy detail: %w",
-		storeerr.ErrManagedWorkAdmissionDenied,
-	))
-	if admission.Message != "Insufficient Omnara credits." {
-		t.Fatalf("managed admission message = %q, want opaque base message", admission.Message)
-	}
+	require.Equal(t, "service unavailable", got.Message, "FromError(%v)", err)
+	admission := FromError(fmt.Errorf("operator policy detail: %w", storeerr.ErrManagedWorkAdmissionDenied))
+	require.Equal(t, "Insufficient Omnara credits.", admission.Message, "managed admission message")
 }
 
 func TestScopedMappersUseSentinels(t *testing.T) {
@@ -203,21 +181,16 @@ func TestFromCodeDeterminesHTTPStatus(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(string(tt.code), func(t *testing.T) {
 			got := FromCode(tt.code, "field is required")
-			if got.Status != tt.wantStatus {
-				t.Fatalf("FromCode(%q).Status = %d, want %d", tt.code, got.Status, tt.wantStatus)
-			}
-			if got.Message != tt.wantMessage {
-				t.Fatalf("FromCode(%q).Message = %q, want %q", tt.code, got.Message, tt.wantMessage)
-			}
+			require.Equal(t, tt.wantStatus, got.Status, "FromCode(%q)", tt.code)
+			require.Equal(t, tt.wantMessage, got.Message, "FromCode(%q)", tt.code)
 		})
 	}
 }
 
 func TestFromCodeUsesDefinitionMessageWithoutAdditionalText(t *testing.T) {
 	got := FromCode(openapi.ErrorCodeForbidden, "")
-	if got.Status != http.StatusForbidden || got.Message != "forbidden" {
-		t.Fatalf("FromCode(forbidden) = %+v, want mapped default response", got)
-	}
+	require.Equal(t, http.StatusForbidden, got.Status, "FromCode(forbidden) = %+v, want mapped default response", got)
+	require.Equal(t, "forbidden", got.Message, "FromCode(forbidden) = %+v, want mapped default response", got)
 }
 
 func TestWriteUsesCodeDefinitionAndOptionalDetail(t *testing.T) {
@@ -250,16 +223,11 @@ func TestWriteUsesCodeDefinitionAndOptionalDetail(t *testing.T) {
 			} else {
 				Write(recorder, tt.code, tt.detail)
 			}
-			if recorder.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d", recorder.Code, tt.wantStatus)
-			}
+			require.Equal(t, tt.wantStatus, recorder.Code, "status")
 			var response openapi.Error
-			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if response.Code != tt.code || response.Error != tt.wantMessage {
-				t.Fatalf("response = %+v, want code=%q message=%q", response, tt.code, tt.wantMessage)
-			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response), "decode response")
+			require.Equal(t, tt.code, response.Code, "response = %+v", response)
+			require.Equal(t, tt.wantMessage, response.Error, "response = %+v", response)
 		})
 	}
 }
@@ -271,9 +239,8 @@ func TestBodyMatchesWriteShape(t *testing.T) {
 		t.Fatalf("Body = %+v, want service unavailable with detail", body)
 	}
 	opaque := Body(openapi.ErrorCodeInternalError)
-	if opaque.Code != openapi.ErrorCodeInternalError || opaque.Error != "internal server error" {
-		t.Fatalf("Body(internal) = %+v, want opaque base message", opaque)
-	}
+	require.Equal(t, openapi.ErrorCodeInternalError, opaque.Code, "Body(internal) = %+v, want opaque base message", opaque)
+	require.Equal(t, "internal server error", opaque.Error, "Body(internal) = %+v, want opaque base message", opaque)
 }
 
 func TestUnknownCodeIsOpaque(t *testing.T) {
@@ -286,33 +253,22 @@ func TestUnknownCodeIsOpaque(t *testing.T) {
 
 func TestWithIssuesWritesFieldLevelIssues(t *testing.T) {
 	line := 4
-	err := WithIssues(
-		openapi.ErrorCodeInvalidRequest,
-		"agent config is invalid: model.name: required field is missing",
-		[]openapi.AgentConfigErrorIssue{{Path: "/model/name", Message: "required field is missing", Line: &line}},
-	)
+	err := WithIssues(openapi.ErrorCodeInvalidRequest, "agent config is invalid: model.name: required field is missing",
+		[]openapi.AgentConfigErrorIssue{{Path: "/model/name", Message: "required field is missing", Line: &line}})
 	recorder := httptest.NewRecorder()
 	WriteError(recorder, err)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", recorder.Code)
-	}
+	require.Equal(t, http.StatusBadRequest, recorder.Code, "status")
 	var response openapi.Error
-	if decodeErr := json.Unmarshal(recorder.Body.Bytes(), &response); decodeErr != nil {
-		t.Fatalf("decode response: %v", decodeErr)
-	}
-	if response.Error != "invalid request: agent config is invalid: model.name: required field is missing" {
-		t.Fatalf("message = %q", response.Error)
-	}
-	if response.Issues == nil || len(*response.Issues) != 1 {
-		t.Fatalf("issues = %+v, want one issue", response.Issues)
-	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response), "decode response")
+	require.Equal(t, "invalid request: agent config is invalid: model.name: required field is missing", response.Error,
+		"message")
+	require.NotNil(t, response.Issues, "issues")
+	require.Len(t, *response.Issues, 1, "issues")
 	issue := (*response.Issues)[0]
 	if issue.Path != "/model/name" || issue.Line == nil || *issue.Line != 4 || issue.Column != nil {
 		t.Fatalf("issue = %+v", issue)
 	}
-	if plain := Body(openapi.ErrorCodeInvalidRequest, "x"); plain.Issues != nil {
-		t.Fatalf("issue-less body should omit issues, got %+v", plain.Issues)
-	}
+	require.Nil(t, Body(openapi.ErrorCodeInvalidRequest, "x").Issues, "issue-less body should omit issues")
 }
 
 func TestAgentBacklogFullError(t *testing.T) {

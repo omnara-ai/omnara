@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import * as z from 'zod'
 
+import slugCases from '../../../../../../testdata/shared-openrouter-slugs.json?raw'
 import {
   configuredModelDraft,
   configuredModelDraftError,
@@ -7,6 +9,7 @@ import {
   configuredModelSuggestedName,
   configuredModelTokenLimitsError,
   discoveredModelMatches,
+  isRestrictedOpenRouterSlug,
   reasoningSource,
 } from './CreateConfiguredModelDialogState'
 
@@ -16,6 +19,14 @@ const discovered = {
   context_window_tokens: 262_144,
   max_output_tokens: 16_384,
 }
+
+it('agrees with the server on shared OpenRouter slugs', () => {
+  const cases = z
+    .object({ allowed: z.array(z.string()), restricted: z.array(z.string()) })
+    .parse(JSON.parse(slugCases))
+  for (const slug of cases.allowed) expect(isRestrictedOpenRouterSlug(slug), slug).toBe(false)
+  for (const slug of cases.restricted) expect(isRestrictedOpenRouterSlug(slug), slug).toBe(true)
+})
 
 describe('configured model drafts', () => {
   it('names a discovered model after its slug and keeps its reported limits', () => {

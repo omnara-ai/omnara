@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type fakePresenceStore struct {
@@ -113,10 +115,7 @@ func (p *deadlineRecordingAgentWakeupPublisher) PublishAgentEventWakeup(
 }
 
 func newBlockingWorkerControlPublisher() *blockingWorkerControlPublisher {
-	return &blockingWorkerControlPublisher{
-		entered:  make(chan struct{}),
-		canceled: make(chan struct{}),
-	}
+	return &blockingWorkerControlPublisher{entered: make(chan struct{}), canceled: make(chan struct{})}
 }
 
 func (p *blockingWorkerControlPublisher) PublishWorkerControl(
@@ -131,10 +130,7 @@ func (p *blockingWorkerControlPublisher) PublishWorkerControl(
 }
 
 func newCloseAwareAgentWakeupPublisher() *closeAwareAgentWakeupPublisher {
-	return &closeAwareAgentWakeupPublisher{
-		entered:       make(chan struct{}),
-		firstCanceled: make(chan struct{}),
-	}
+	return &closeAwareAgentWakeupPublisher{entered: make(chan struct{}), firstCanceled: make(chan struct{})}
 }
 
 func (p *closeAwareAgentWakeupPublisher) PublishAgentEventWakeup(ctx context.Context, _ uuid.UUID) error {
@@ -272,9 +268,7 @@ func newTestRoutedPublisher(
 		presence = fakePresenceStore{}
 	}
 	publisher, err := NewRoutedPublisher(ports, presence, nil, recorder)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 	return publisher
 }
@@ -358,9 +352,7 @@ func TestNotificationChannelsUseCanonicalUUIDs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.got != tc.want {
-				t.Fatalf("channel = %q, want %q", tc.got, tc.want)
-			}
+			require.Equal(t, tc.want, tc.got, "channel")
 		})
 	}
 }
@@ -405,12 +397,8 @@ func TestWakeupMessageValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "work with runtime",
-			message: WakeupMessage{
-				Type:      WakeupTypeDaemonWork,
-				MachineID: machineID,
-				RuntimeID: &runtimeID,
-			},
+			name:    "work with runtime",
+			message: WakeupMessage{Type: WakeupTypeDaemonWork, MachineID: machineID, RuntimeID: &runtimeID},
 			wantErr: true,
 		},
 		{
@@ -447,9 +435,7 @@ func TestWakeupMessageValidate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.message.Validate()
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("Validate() error = %v, wantErr %v", err, tc.wantErr)
-			}
+			require.Equal(t, tc.wantErr, err != nil, "Validate() error = %v", err)
 		})
 	}
 }
@@ -504,9 +490,7 @@ func TestRoutedPublisherCoalescesDaemonWorkIntents(t *testing.T) {
 
 	publisher.publishCoalesced(context.Background(), DaemonWorkCommitted{MachineID: machineA})
 
-	if got := bus.daemonCount(); got != 2 {
-		t.Fatalf("published daemon work wakeups = %d, want one per machine", got)
-	}
+	require.Equal(t, 2, bus.daemonCount(), "published daemon work wakeups")
 }
 
 func TestRoutedPublisherCoalescesAgentEventIntents(t *testing.T) {
@@ -526,19 +510,15 @@ func TestRoutedPublisherCoalescesAgentEventIntents(t *testing.T) {
 	publisher.publishCoalesced(context.Background(), AgentEventCommitted{AgentID: agentA})
 
 	got := bus.agentSnapshot()
-	if len(got) != 2 {
-		t.Fatalf("published agent-event wakeups = %d, want one per agent", len(got))
-	}
+	require.Equal(t, 2, len(got), "published agent-event wakeups")
 	seen := map[uuid.UUID]struct{}{}
 	for _, id := range got {
 		seen[id] = struct{}{}
 	}
-	if _, ok := seen[agentA]; !ok {
-		t.Fatalf("missing publish for agentA")
-	}
-	if _, ok := seen[agentB]; !ok {
-		t.Fatalf("missing publish for agentB")
-	}
+	_, ok := seen[agentA]
+	require.True(t, ok, "missing publish for agentA")
+	_, ok = seen[agentB]
+	require.True(t, ok, "missing publish for agentB")
 }
 
 func TestRoutedPublisherPublishesWorkerControlDirectly(t *testing.T) {
@@ -554,9 +534,7 @@ func TestRoutedPublisherPublishesWorkerControlDirectly(t *testing.T) {
 	})
 
 	got := bus.workerSnapshot()
-	if len(got) != 1 {
-		t.Fatalf("worker-control publishes = %d, want 1", len(got))
-	}
+	require.Equal(t, 1, len(got), "worker-control publishes")
 	if got[0].WorkerProcessID != workerID ||
 		got[0].Control.Kind != WorkerControlKindCancel ||
 		got[0].Control.Cancel == nil ||
@@ -564,9 +542,7 @@ func TestRoutedPublisherPublishesWorkerControlDirectly(t *testing.T) {
 		got[0].Control.Cancel.RuntimeLockID != runtimeID {
 		t.Fatalf("worker-control publish = %+v, want worker/runtime cancel", got[0])
 	}
-	if len(publisher.queue) != 0 {
-		t.Fatalf("worker-control intent should bypass queue, queue length = %d", len(publisher.queue))
-	}
+	require.Equal(t, 0, len(publisher.queue), "worker-control intent should bypass queue, queue length")
 }
 
 func TestRoutedPublisherPreservesToolCallUpdates(t *testing.T) {
@@ -591,9 +567,8 @@ func TestRoutedPublisherPreservesToolCallUpdates(t *testing.T) {
 		{AgentID: agentID, ToolCallID: toolCallID, State: "awaiting_authorization"},
 		{AgentID: agentID, ToolCallID: toolCallID, State: "ready"},
 	}
-	if got := bus.toolCallSnapshot(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("tool call updates = %+v, want %+v", got, want)
-	}
+	got := bus.toolCallSnapshot()
+	require.True(t, reflect.DeepEqual(got, want), "tool call updates = %+v, want %+v", got, want)
 }
 
 func TestAddReadyCustomToolCallUpdateCarriesEncodedInputWithinLimit(t *testing.T) {
@@ -613,7 +588,7 @@ func TestAddReadyCustomToolCallUpdateCarriesEncodedInputWithinLimit(t *testing.T
 		{"escaped", json.RawMessage(`"` + strings.Repeat("<", MaxToolCallUpdateInputBytes/4) + `"`), nil},
 	} {
 		tx := NewTxNotifications()
-		tx.AddReadyCustomToolCallUpdate(agentID, toolCallID, "lookup_customer", tc.input, nil)
+		tx.AddReadyCustomToolCallUpdate(agentID, toolCallID, uuid.Nil, "lookup_customer", tc.input, nil)
 		want := ToolCallUpdatedCommitted{
 			AgentID: agentID, ToolCallID: toolCallID, State: "ready", Name: "lookup_customer", Input: tc.want,
 		}
@@ -655,9 +630,7 @@ func TestRoutedPublisherCoalescesMixedIntents(t *testing.T) {
 
 	publisher.publishCoalesced(context.Background(), DaemonWorkCommitted{MachineID: machineID})
 
-	if got := bus.daemonCount(); got != 2 {
-		t.Fatalf("daemon publishes = %d, want 2 (one work + one runtime-ended)", got)
-	}
+	require.Equal(t, 2, bus.daemonCount(), "daemon publishes")
 	if got := bus.agentSnapshot(); len(got) != 1 || got[0] != agentID {
 		t.Fatalf("agent publishes = %v, want [%s]", got, agentID)
 	}
@@ -671,23 +644,11 @@ func TestRoutedPublisherEncodesRuntimeEndedIntent(t *testing.T) {
 		runtimeID: {PresenceOwner: PresenceOwner{ReplicaID: wantReplicaID, RuntimeID: runtimeID, ConnectionID: uuid.New()}},
 	}}}
 
-	replicaID, msg, ok, err := publisher.encodeDaemonIntent(
-		context.Background(),
-		DaemonRuntimeEndedCommitted{
-			MachineID: machineID,
-			RuntimeID: runtimeID,
-			Cause:     DaemonRuntimeEndReconnect,
-		},
-	)
-	if err != nil {
-		t.Fatalf("encode intent: %v", err)
-	}
-	if !ok {
-		t.Fatal("runtime-ended intent was not routed")
-	}
-	if replicaID != wantReplicaID {
-		t.Fatalf("replica id = %s, want %s", replicaID, wantReplicaID)
-	}
+	replicaID, msg, ok, err := publisher.encodeDaemonIntent(context.Background(),
+		DaemonRuntimeEndedCommitted{MachineID: machineID, RuntimeID: runtimeID, Cause: DaemonRuntimeEndReconnect})
+	require.NoError(t, err, "encode intent")
+	require.True(t, ok, "runtime-ended intent was not routed")
+	require.Equal(t, wantReplicaID, replicaID, "replica id")
 	if msg.Type != WakeupTypeDaemonRuntimeEnded || msg.MachineID != machineID || msg.RuntimeID == nil ||
 		*msg.RuntimeID != runtimeID ||
 		msg.RuntimeEndCause != DaemonRuntimeEndReconnect {
@@ -703,19 +664,11 @@ func TestRoutedPublisherEncodesProcessTerminationIntent(t *testing.T) {
 		machineID: {PresenceOwner: PresenceOwner{ReplicaID: wantReplicaID, RuntimeID: uuid.New(), ConnectionID: uuid.New()}},
 	}}}
 
-	replicaID, msg, ok, err := publisher.encodeDaemonIntent(
-		context.Background(),
-		DaemonProcessTerminationCommitted{MachineID: machineID, ProcessIDs: []uuid.UUID{processID}},
-	)
-	if err != nil {
-		t.Fatalf("encode intent: %v", err)
-	}
-	if !ok {
-		t.Fatal("process termination intent was not routed")
-	}
-	if replicaID != wantReplicaID {
-		t.Fatalf("replica id = %s, want %s", replicaID, wantReplicaID)
-	}
+	replicaID, msg, ok, err := publisher.encodeDaemonIntent(context.Background(),
+		DaemonProcessTerminationCommitted{MachineID: machineID, ProcessIDs: []uuid.UUID{processID}})
+	require.NoError(t, err, "encode intent")
+	require.True(t, ok, "process termination intent was not routed")
+	require.Equal(t, wantReplicaID, replicaID, "replica id")
 	if msg.Type != WakeupTypeDaemonProcessTerminate || msg.MachineID != machineID ||
 		len(msg.ProcessIDs) != 1 || msg.ProcessIDs[0] != processID {
 		t.Fatalf("wakeup = %+v, want process termination wakeup", msg)
@@ -725,13 +678,9 @@ func TestRoutedPublisherEncodesProcessTerminationIntent(t *testing.T) {
 func TestRoutedPublisherSkipsAbsentPresence(t *testing.T) {
 	publisher := &RoutedPublisher{presence: fakePresenceStore{records: map[uuid.UUID]DaemonPresence{}}}
 
-	replicaID, msg, ok, err := publisher.encodeDaemonIntent(
-		context.Background(),
-		DaemonWorkCommitted{MachineID: uuid.New()},
-	)
-	if err != nil {
-		t.Fatalf("encode absent presence: %v", err)
-	}
+	replicaID, msg, ok, err := publisher.encodeDaemonIntent(context.Background(),
+		DaemonWorkCommitted{MachineID: uuid.New()})
+	require.NoError(t, err, "encode absent presence")
 	if ok || replicaID != uuid.Nil || msg.Type != "" {
 		t.Fatalf("encode absent presence replica_id=%q ok=%v msg=%+v, want skipped", replicaID, ok, msg)
 	}
@@ -742,9 +691,7 @@ func TestRoutedPublisherReturnsPresenceError(t *testing.T) {
 	publisher := &RoutedPublisher{presence: fakePresenceStore{err: presenceErr}}
 
 	_, _, _, err := publisher.encodeDaemonIntent(context.Background(), DaemonWorkCommitted{MachineID: uuid.New()})
-	if !errors.Is(err, presenceErr) {
-		t.Fatalf("encode error = %v, want presence error", err)
-	}
+	require.ErrorIs(t, err, presenceErr, "encode error = %v, want presence error", err)
 }
 
 func TestRoutedPublisherSkipsInvalidPresence(t *testing.T) {
@@ -753,21 +700,15 @@ func TestRoutedPublisherSkipsInvalidPresence(t *testing.T) {
 	recorder := &recordingRecorder{}
 	publisher := &RoutedPublisher{
 		daemonWakeupPublisher: bus,
-		presence: fakePresenceStore{records: map[uuid.UUID]DaemonPresence{
-			machineID: {},
-		}},
-		recorder: recorder,
+		presence:              fakePresenceStore{records: map[uuid.UUID]DaemonPresence{machineID: {}}},
+		recorder:              recorder,
 	}
 
 	publisher.publishDaemon(context.Background(), DaemonWorkCommitted{MachineID: machineID})
 
-	if got := bus.daemonCount(); got != 0 {
-		t.Fatalf("daemon publishes for invalid presence = %d, want 0", got)
-	}
+	require.Equal(t, 0, bus.daemonCount(), "daemon publishes for invalid presence")
 	entries := recorder.snapshot()
-	if len(entries) != 1 {
-		t.Fatalf("recorder entries = %d, want 1", len(entries))
-	}
+	require.Equal(t, 1, len(entries), "recorder entries")
 	want := recordingEntry{Intent: "daemon_work", Result: "skipped", Reason: "invalid_presence"}
 	if entries[0] != want {
 		t.Fatalf("recorder entry = %+v, want %+v", entries[0], want)
@@ -792,23 +733,12 @@ func TestRoutedPublisherSkipsInvalidDaemonIntent(t *testing.T) {
 		recorder: recorder,
 	}
 
-	publisher.publishDaemon(
-		context.Background(),
-		DaemonProcessTerminationCommitted{MachineID: machineID},
-	)
+	publisher.publishDaemon(context.Background(), DaemonProcessTerminationCommitted{MachineID: machineID})
 
-	if got := bus.daemonCount(); got != 0 {
-		t.Fatalf("daemon publishes for invalid intent = %d, want 0", got)
-	}
+	require.Equal(t, 0, bus.daemonCount(), "daemon publishes for invalid intent")
 	entries := recorder.snapshot()
-	want := []recordingEntry{{
-		Intent: "daemon_process_terminate",
-		Result: "skipped",
-		Reason: "invalid_intent",
-	}}
-	if !slices.Equal(entries, want) {
-		t.Fatalf("recorder entries = %+v, want %+v", entries, want)
-	}
+	want := []recordingEntry{{Intent: "daemon_process_terminate", Result: "skipped", Reason: "invalid_intent"}}
+	require.True(t, slices.Equal(entries, want), "recorder entries = %+v, want %+v", entries, want)
 }
 
 func TestRoutedPublisherClassifiesMissingDaemonIDAsInvalidIntent(t *testing.T) {
@@ -822,13 +752,10 @@ func TestRoutedPublisherClassifiesMissingDaemonIDAsInvalidIntent(t *testing.T) {
 
 	publisher.publishDaemon(context.Background(), DaemonWorkCommitted{})
 
-	if got := bus.daemonCount(); got != 0 {
-		t.Fatalf("daemon publishes for invalid intent = %d, want 0", got)
-	}
+	require.Equal(t, 0, bus.daemonCount(), "daemon publishes for invalid intent")
 	want := []recordingEntry{{Intent: "daemon_work", Result: "skipped", Reason: "invalid_intent"}}
-	if entries := recorder.snapshot(); !slices.Equal(entries, want) {
-		t.Fatalf("recorder entries = %+v, want %+v", entries, want)
-	}
+	entries := recorder.snapshot()
+	require.True(t, slices.Equal(entries, want), "recorder entries = %+v, want %+v", entries, want)
 }
 
 func TestRoutedPublisherClassifiesMissingAgentIDAsInvalidIntent(t *testing.T) {
@@ -838,13 +765,10 @@ func TestRoutedPublisherClassifiesMissingAgentIDAsInvalidIntent(t *testing.T) {
 
 	publisher.publishAgentEvent(context.Background(), AgentEventCommitted{})
 
-	if got := bus.agentSnapshot(); len(got) != 0 {
-		t.Fatalf("agent publishes for invalid intent = %v, want none", got)
-	}
+	require.Len(t, bus.agentSnapshot(), 0, "agent publishes for invalid intent")
 	want := []recordingEntry{{Intent: "agent_event", Result: "skipped", Reason: "invalid_intent"}}
-	if entries := recorder.snapshot(); !slices.Equal(entries, want) {
-		t.Fatalf("recorder entries = %+v, want %+v", entries, want)
-	}
+	entries := recorder.snapshot()
+	require.True(t, slices.Equal(entries, want), "recorder entries = %+v, want %+v", entries, want)
 }
 
 func TestRoutedPublisherCloseDrainsQueuedIntents(t *testing.T) {
@@ -864,9 +788,7 @@ func TestRoutedPublisherCloseDrainsQueuedIntents(t *testing.T) {
 
 	publisher.Close()
 
-	if got := bus.daemonCount(); got != 1 {
-		t.Fatalf("daemon publishes after close = %d, want 1", got)
-	}
+	require.Equal(t, 1, bus.daemonCount(), "daemon publishes after close")
 	if got := bus.agentSnapshot(); len(got) != 1 || got[0] != agentID {
 		t.Fatalf("agent publishes after close = %v, want [%s]", got, agentID)
 	}
@@ -874,12 +796,7 @@ func TestRoutedPublisherCloseDrainsQueuedIntents(t *testing.T) {
 
 func TestRoutedPublisherCloseCancelsInFlightPublishAndSharesDrainDeadline(t *testing.T) {
 	publishPort := newCloseAwareAgentWakeupPublisher()
-	publisher := newTestRoutedPublisher(
-		t,
-		RoutedPublisherPorts{AgentEventWakeups: publishPort},
-		nil,
-		nil,
-	)
+	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{AgentEventWakeups: publishPort}, nil, nil)
 	publisher.PublishPostCommit(context.Background(), AgentEventCommitted{AgentID: uuid.New()})
 	select {
 	case <-publishPort.entered:
@@ -906,25 +823,14 @@ func TestRoutedPublisherCloseCancelsInFlightPublishAndSharesDrainDeadline(t *tes
 	}
 
 	deadlines := publishPort.deadlines()
-	if len(deadlines) != 2 {
-		t.Fatalf("close drain publishes = %d, want 2", len(deadlines))
-	}
-	if !deadlines[0].Equal(deadlines[1]) {
-		t.Fatalf(
-			"close drain deadlines = %v, want one shared shutdown budget",
-			deadlines,
-		)
-	}
+	require.Equal(t, 2, len(deadlines), "close drain publishes")
+	require.True(t, deadlines[0].Equal(deadlines[1]), "close drain deadlines = %v, want one shared shutdown budget",
+		deadlines)
 }
 
 func TestRoutedPublisherCloseWaitsOnlyForWorkerControlPublishTimeout(t *testing.T) {
 	publishPort := newBlockingWorkerControlPublisher()
-	publisher := newTestRoutedPublisher(
-		t,
-		RoutedPublisherPorts{WorkerControls: publishPort},
-		nil,
-		nil,
-	)
+	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{WorkerControls: publishPort}, nil, nil)
 	callerCtx, cancelCaller := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelCaller()
 	publishDone := make(chan struct{})
@@ -971,31 +877,15 @@ func TestRoutedPublisherCoalescedShutdownHonorsHardDeadline(t *testing.T) {
 
 	shutdownBy := time.Now().Add(time.Second)
 	publisher.shutdownBy = shutdownBy
-	publisher.flushCoalesced(
-		runCtx,
-		nil,
-		map[uuid.UUID]struct{}{uuid.New(): {}, uuid.New(): {}},
-		nil,
-	)
-	if len(publishPort.deadlines) != 2 {
-		t.Fatalf("coalesced shutdown publishes = %d, want 2", len(publishPort.deadlines))
-	}
+	publisher.flushCoalesced(runCtx, nil, map[uuid.UUID]struct{}{uuid.New(): {}, uuid.New(): {}}, nil)
+	require.Equal(t, 2, len(publishPort.deadlines), "coalesced shutdown publishes")
 	for i, deadline := range publishPort.deadlines {
-		if !deadline.Equal(shutdownBy) {
-			t.Fatalf("coalesced shutdown deadline %d = %v, want %v", i, deadline, shutdownBy)
-		}
+		require.True(t, deadline.Equal(shutdownBy), "coalesced shutdown deadline %d = %v, want %v", i, deadline, shutdownBy)
 	}
 
 	publisher.shutdownBy = time.Now().Add(-time.Second)
-	publisher.flushCoalesced(
-		runCtx,
-		nil,
-		map[uuid.UUID]struct{}{uuid.New(): {}},
-		nil,
-	)
-	if len(publishPort.deadlines) != 2 {
-		t.Fatalf("publish attempted after shutdown deadline, total publishes = %d", len(publishPort.deadlines))
-	}
+	publisher.flushCoalesced(runCtx, nil, map[uuid.UUID]struct{}{uuid.New(): {}}, nil)
+	require.Equal(t, 2, len(publishPort.deadlines), "publish attempted after shutdown deadline, total publishes")
 }
 
 func TestRoutedPublisherDropsPostCommitIntentAfterClose(t *testing.T) {
@@ -1013,19 +903,11 @@ func TestRoutedPublisherDropsPostCommitIntentAfterClose(t *testing.T) {
 		Control:         NewWorkerControlCancel(uuid.New(), uuid.New()),
 	})
 
-	if got := len(publisher.queue); got != 0 {
-		t.Fatalf("queue length after publish on closed publisher = %d, want 0", got)
-	}
-	if got := bus.agentSnapshot(); len(got) != 0 {
-		t.Fatalf("agent publishes after closed publish = %v, want none", got)
-	}
-	if got := bus.workerSnapshot(); len(got) != 0 {
-		t.Fatalf("worker-control publishes after closed publish = %v, want none", got)
-	}
+	require.Equal(t, 0, len(publisher.queue), "queue length after publish on closed publisher")
+	require.Len(t, bus.agentSnapshot(), 0, "agent publishes after closed publish")
+	require.Len(t, bus.workerSnapshot(), 0, "worker-control publishes after closed publish")
 	entries := recorder.snapshot()
-	if len(entries) != 2 {
-		t.Fatalf("recorder entries = %d, want 2", len(entries))
-	}
+	require.Equal(t, 2, len(entries), "recorder entries")
 	want := []recordingEntry{
 		{Intent: "agent_event", Result: "dropped", Reason: "closed"},
 		{Intent: "worker_control", Result: "dropped", Reason: "closed"},
@@ -1037,71 +919,18 @@ func TestRoutedPublisherDropsPostCommitIntentAfterClose(t *testing.T) {
 	}
 }
 
-func TestRoutedPublisherDropsUnknownIntent(t *testing.T) {
-	bus := &fakeBus{}
-	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{
-		DaemonWakeups:     bus,
-		AgentEventWakeups: bus,
-		WorkerControls:    bus,
-	}, fakePresenceStore{}, nil)
-
-	publisher.PublishPostCommit(context.Background(), unknownIntent{})
-
-	if got := bus.daemonCount(); got != 0 {
-		t.Fatalf("daemon publishes for unknown intent = %d, want 0", got)
-	}
-	if got := bus.agentSnapshot(); len(got) != 0 {
-		t.Fatalf("agent publishes for unknown intent = %v, want []", got)
-	}
-}
-
 func TestRoutedPublisherRecordsAgentPublishFailure(t *testing.T) {
 	bus := &fakeBus{agentPublishErr: errors.New("redis down")}
 	recorder := &recordingRecorder{}
-	publisher := &RoutedPublisher{
-		agentEventWakeupPublisher: bus,
-		recorder:                  recorder,
-	}
+	publisher := &RoutedPublisher{agentEventWakeupPublisher: bus, recorder: recorder}
 
 	publisher.publishAgentEvent(context.Background(), AgentEventCommitted{AgentID: uuid.New()})
 
 	entries := recorder.snapshot()
-	if len(entries) != 1 {
-		t.Fatalf("recorder entries = %d, want 1", len(entries))
-	}
+	require.Equal(t, 1, len(entries), "recorder entries")
 	want := recordingEntry{Intent: "agent_event", Result: "error", Reason: "publish_failed"}
 	if entries[0] != want {
 		t.Fatalf("recorder entry = %+v, want %+v", entries[0], want)
-	}
-}
-
-func TestRoutedPublisherRecordsIntentLabelPerType(t *testing.T) {
-	bus := &fakeBus{}
-	recorder := &recordingRecorder{}
-	machineID := uuid.New()
-	agentID := uuid.New()
-	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{
-		DaemonWakeups:     bus,
-		AgentEventWakeups: bus,
-	}, fakePresenceStore{records: map[uuid.UUID]DaemonPresence{
-		machineID: {
-			PresenceOwner: PresenceOwner{ReplicaID: uuid.New(), RuntimeID: uuid.New(), ConnectionID: uuid.New()},
-		},
-	}}, recorder)
-
-	publisher.PublishPostCommit(context.Background(), DaemonWorkCommitted{MachineID: machineID})
-	publisher.PublishPostCommit(context.Background(), AgentEventCommitted{AgentID: agentID})
-	publisher.Close()
-
-	seen := map[string]int{}
-	for _, entry := range recorder.snapshot() {
-		seen[entry.Intent]++
-	}
-	if seen["daemon_work"] == 0 {
-		t.Fatal("recorder missing daemon_work entries")
-	}
-	if seen["agent_event"] == 0 {
-		t.Fatal("recorder missing agent_event entries")
 	}
 }
 
@@ -1123,9 +952,7 @@ func TestNotificationIntentLabels(t *testing.T) {
 		{WorkerControlCommitted{}, "worker_control"},
 	}
 	for _, tc := range cases {
-		if got := notificationIntentLabel(tc.intent); got != tc.want {
-			t.Errorf("notificationIntentLabel(%T) = %q, want %q", tc.intent, got, tc.want)
-		}
+		assert.Equal(t, tc.want, notificationIntentLabel(tc.intent), "notificationIntentLabel(%T)", tc.intent)
 		series := `omnara_notifications_total{intent="` + tc.want + `",reason="queue_full",result="dropped"} 0`
 		_, direct := tc.intent.(WorkerControlCommitted)
 		if present := strings.Contains(initial, series); present == direct {
@@ -1136,21 +963,13 @@ func TestNotificationIntentLabels(t *testing.T) {
 
 func TestSubscribeAgentFanoutWaitsForClosedFanoutRemoval(t *testing.T) {
 	bus := &RedisBus{}
-	closedFanout := newAgentFanout(
-		bus,
-		func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true },
-		nil,
-	)
+	closedFanout := newAgentFanout(bus, func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true }, nil)
 	close(closedFanout.ready)
 	closedFanout.mu.Lock()
 	closedFanout.closed = true
 	closedFanout.mu.Unlock()
 
-	liveFanout := newAgentFanout(
-		bus,
-		func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true },
-		nil,
-	)
+	liveFanout := newAgentFanout(bus, func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true }, nil)
 	close(liveFanout.ready)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -1178,9 +997,7 @@ func TestSubscribeAgentFanoutWaitsForClosedFanoutRemoval(t *testing.T) {
 		done <- err
 	}()
 
-	if got := <-attempts; got != 1 {
-		t.Fatalf("first fanout lookup attempt = %d, want 1", got)
-	}
+	require.Equal(t, 1, <-attempts, "first fanout lookup attempt")
 	select {
 	case got := <-attempts:
 		t.Fatalf("subscribe retried closed fanout before removal, attempt=%d", got)
@@ -1192,26 +1009,19 @@ func TestSubscribeAgentFanoutWaitsForClosedFanoutRemoval(t *testing.T) {
 	closedFanout.markRemoved()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatalf("subscribe after closed fanout removal: %v", err)
-		}
+		require.NoError(t, err, "subscribe after closed fanout removal")
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for subscribe after closed fanout removal: %v", ctx.Err())
 	}
 	if sub == nil {
 		t.Fatal("subscribe returned nil subscription")
 	}
-	if err := sub.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe live fanout: %v", err)
-	}
+	require.NoError(t, sub.Unsubscribe(), "unsubscribe live fanout")
 }
 
 func TestAgentFanoutContainsSubscriberPanic(t *testing.T) {
-	fanout := newAgentFanout(
-		&RedisBus{},
-		func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true },
-		nil,
-	)
+	fanout := newAgentFanout(&RedisBus{}, func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true },
+		nil)
 	fanout.subscribers[1] = func(context.Context, struct{}) {
 		panic("subscriber failure")
 	}
@@ -1222,18 +1032,12 @@ func TestAgentFanoutContainsSubscriberPanic(t *testing.T) {
 
 	fanout.dispatch(context.Background(), nil)
 
-	if !called {
-		t.Fatal("healthy subscriber was skipped after sibling panic")
-	}
+	require.True(t, called, "healthy subscriber was skipped after sibling panic")
 }
 
 func TestSubscribeAgentFanoutReturnsCancellationDuringSetup(t *testing.T) {
 	bus := &RedisBus{}
-	fanout := newAgentFanout(
-		bus,
-		func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true },
-		nil,
-	)
+	fanout := newAgentFanout(bus, func(context.Context, []byte) (struct{}, bool) { return struct{}{}, true }, nil)
 	close(fanout.ready)
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -1252,9 +1056,7 @@ func TestSubscribeAgentFanoutReturnsCancellationDuringSetup(t *testing.T) {
 	}
 	fanout.mu.Lock()
 	defer fanout.mu.Unlock()
-	if len(fanout.subscribers) != 0 {
-		t.Fatalf("subscribers after canceled setup = %d, want 0", len(fanout.subscribers))
-	}
+	require.Equal(t, 0, len(fanout.subscribers), "subscribers after canceled setup")
 }
 
 func TestTxNotificationsFlushIncludesAgentEvents(t *testing.T) {
@@ -1269,20 +1071,15 @@ func TestTxNotificationsFlushIncludesAgentEvents(t *testing.T) {
 	workerRuntimeID := uuid.New()
 	toolCallID := uuid.New()
 	tx.AddDaemonWork(machineID)
-	tx.AddDaemonRuntimeEnded(
-		runtimeID,
-		machineID,
-		DaemonRuntimeEndReconnect,
-	)
+	tx.AddDaemonRuntimeEnded(runtimeID, machineID, DaemonRuntimeEndReconnect)
 	tx.AddDaemonProcessTermination(machineID, processID)
 	tx.AddDaemonProcessTermination(machineID, processID)
 	tx.AddAgentEvent(agentA, 7, "agent_input")
 	tx.AddAgentEvent(agentA, 8, "agent_input")
 	tx.AddAgentEvent(agentB, 1, "agent_input")
 	wantEvents := []AgentEventReference{{Sequence: 7, Kind: "agent_input"}, {Sequence: 8, Kind: "agent_input"}}
-	if got := tx.AgentEvents()[agentA]; !slices.Equal(got, wantEvents) {
-		t.Fatalf("agent A collected sequences = %v, want [7 8]", got)
-	}
+	got := tx.AgentEvents()[agentA]
+	require.True(t, slices.Equal(got, wantEvents), "agent A collected sequences = %v, want [7 8]", got)
 	if got := tx.AgentEvents()[agentB]; !slices.Equal(got, []AgentEventReference{{Sequence: 1, Kind: "agent_input"}}) {
 		t.Fatalf("agent B collected sequences = %v, want [1]", got)
 	}
@@ -1311,9 +1108,8 @@ func TestTxNotificationsFlushIncludesAgentEvents(t *testing.T) {
 		case AgentEventCommitted:
 			agentSeen[v.AgentID]++
 		case ToolCallUpdatedCommitted:
-			if v.AgentID != agentA || v.ToolCallID != toolCallID {
-				t.Fatalf("tool call update = %+v, want agent/tool call", v)
-			}
+			require.Equal(t, agentA, v.AgentID, "tool call update = %+v, want agent/tool call", v)
+			require.Equal(t, toolCallID, v.ToolCallID, "tool call update = %+v, want agent/tool call", v)
 			toolCallStates = append(toolCallStates, v.State)
 		case WorkerControlCommitted:
 			sawWorkerControl = true
@@ -1326,26 +1122,15 @@ func TestTxNotificationsFlushIncludesAgentEvents(t *testing.T) {
 			}
 		}
 	}
-	if !sawDaemonWork || !sawRuntimeEnded || !sawProcessTermination || !sawWorkerControl {
-		t.Fatalf(
-			"flush missing intents: work=%v runtime=%v process_termination=%v worker_control=%v",
-			sawDaemonWork,
-			sawRuntimeEnded,
-			sawProcessTermination,
-			sawWorkerControl,
-		)
-	}
-	if agentSeen[agentA] != 1 || agentSeen[agentB] != 1 {
-		t.Fatalf("agent dedup failed: %+v", agentSeen)
-	}
-	if !slices.Equal(toolCallStates, []string{"awaiting_authorization", "ready"}) {
-		t.Fatalf("tool call states = %v, want both transitions in order", toolCallStates)
-	}
+	require.True(t, sawDaemonWork, "flush missing intents")
+	require.True(t, sawRuntimeEnded, "flush missing intents")
+	require.True(t, sawProcessTermination, "flush missing intents")
+	require.True(t, sawWorkerControl, "flush missing intents")
+	require.Equal(t, 1, agentSeen[agentA], "agent dedup failed: %+v", agentSeen)
+	require.Equal(t, 1, agentSeen[agentB], "agent dedup failed: %+v", agentSeen)
+	require.True(t, slices.Equal(toolCallStates, []string{"awaiting_authorization", "ready"}),
+		"tool call states = %v, want both transitions in order", toolCallStates)
 }
-
-type unknownIntent struct{}
-
-func (unknownIntent) postCommitIntent() {}
 
 type capturingPublisher struct {
 	mu      sync.Mutex

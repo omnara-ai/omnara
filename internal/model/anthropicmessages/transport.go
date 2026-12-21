@@ -29,8 +29,9 @@ func (c Client) routeClient() route.Client {
 			route.Headers{"Anthropic-Version": APIVersion},
 			c.betaHeader(),
 		},
-		Transport: route.HTTPTransport{Client: c.HTTPClient, Method: http.MethodPost, IdleTimeout: c.IdleTimeout},
-		Protocol:  protocol{client: c},
+		Credentials: c.Credentials,
+		Transport:   route.HTTPTransport{Client: c.HTTPClient, Method: http.MethodPost, IdleTimeout: c.IdleTimeout},
+		Protocol:    protocol{client: c},
 	}
 }
 

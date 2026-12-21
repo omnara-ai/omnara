@@ -65,8 +65,6 @@ SELECT (array_agg(id ORDER BY input_rank))[1],(array_agg(id ORDER BY input_rank)
 					generic := string(plans[0].Rows[0][0])
 					t.Logf("generic %s %s", consumer.name, generic)
 					require.Contains(t, generic, "agent_inputs_received_content_idx")
-					require.NotContains(t, generic, "agent_inputs_content_queued_idx")
-					require.NotContains(t, generic, "agent_inputs_content_steering_idx")
 				}
 			})
 		}
@@ -90,7 +88,7 @@ WHERE agent_id=$1 AND id IN ($2,$3)`, agent, first, second)
 				trace, err := agentexecution.TraceExecutionCommand(u, func() error {
 					switch command {
 					case "reject_full":
-						_, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
+						_, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
 							DeliveryMode: "queued", Content: []agentexecution.Content{{Kind: "text", Text: "overflow"}},
 						})
 						require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)

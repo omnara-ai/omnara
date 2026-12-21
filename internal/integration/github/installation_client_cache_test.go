@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestInstallationClientCacheIdentityAndReuse(t *testing.T) {
@@ -22,19 +23,14 @@ func TestInstallationClientCacheIdentityAndReuse(t *testing.T) {
 	cache, err := NewInstallationClientCache(InstallationClientCacheConfig{
 		Capacity: 8, HTTPClient: server.Client(), APIURL: server.URL,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	credentials := testCredentials(t)
 	secretID, versionID := uuid.New(), uuid.New()
 	first, err := cache.Client(secretID, versionID, 456, credentials)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
-	if _, err := first.InstallationGitCredentials(ctx, true, nil); err != nil {
-		t.Fatal(err)
-	}
+	_, err = first.InstallationGitCredentials(ctx, true, nil)
+	require.NoError(t, err)
 	cancel()
 	second, err := cache.Client(secretID, versionID, 456, credentials)
 	if err != nil || second != first || second.beforeRequest != nil {
@@ -70,17 +66,13 @@ func TestInstallationClientCacheIdentityAndReuse(t *testing.T) {
 
 func TestInstallationClientCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	cache, err := NewInstallationClientCache(InstallationClientCacheConfig{Capacity: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	secretID, versionID := uuid.New(), uuid.New()
 	credentials := testCredentials(t)
 	get := func(installation int64) *Client {
 		t.Helper()
 		client, err := cache.Client(secretID, versionID, installation, credentials)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return client
 	}
 	first, second := get(1), get(2)
@@ -103,9 +95,7 @@ func TestInstallationClientCacheConcurrentRequests(t *testing.T) {
 	cache, err := NewInstallationClientCache(InstallationClientCacheConfig{
 		Capacity: 2, HTTPClient: server.Client(), APIURL: server.URL,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	secretID, versionID := uuid.New(), uuid.New()
 	credentials := testCredentials(t)
 	var group sync.WaitGroup
@@ -123,21 +113,17 @@ func TestInstallationClientCacheConcurrentRequests(t *testing.T) {
 		})
 	}
 	group.Wait()
-	if calls.Load() != 1 || cache.clients.Len() != 1 {
-		t.Fatal("concurrent requests did not share the client and token refresh")
-	}
+	require.Equal(t, int32(1), calls.Load(), "concurrent requests did not share the client and token refresh")
+	require.Equal(t, 1, cache.clients.Len(), "concurrent requests did not share the client and token refresh")
 }
 
 func TestInstallationClientCacheRejectsInvalidIdentityAndCredentials(t *testing.T) {
 	for _, size := range []int{-1, 0} {
-		if _, err := NewInstallationClientCache(InstallationClientCacheConfig{Capacity: size}); err == nil {
-			t.Fatal("accepted unbounded cache capacity")
-		}
+		_, err := NewInstallationClientCache(InstallationClientCacheConfig{Capacity: size})
+		require.Error(t, err, "accepted unbounded cache capacity")
 	}
 	cache, err := NewInstallationClientCache(InstallationClientCacheConfig{Capacity: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	credentials := testCredentials(t)
 	secretID, versionID := uuid.New(), uuid.New()
 	for _, dimension := range []string{"secret", "version", "installation", "app", "private key"} {
@@ -158,9 +144,7 @@ func TestInstallationClientCacheRejectsInvalidIdentityAndCredentials(t *testing.
 			if client, err := cache.Client(secret, version, installation, app); err == nil || client != nil {
 				t.Fatal("accepted invalid cache identity or credentials")
 			}
-			if cache.clients.Len() != 0 {
-				t.Fatal("failed constructor cached a client")
-			}
+			require.Equal(t, 0, cache.clients.Len(), "failed constructor cached a client")
 		})
 	}
 }

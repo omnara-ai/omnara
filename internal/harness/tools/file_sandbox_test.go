@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	log "github.com/omnara-ai/omnara/observability/wideevent"
@@ -71,5 +70,5 @@ func TestFileToolSandboxFailures(t *testing.T) {
 	cancel()
 	_, err := editFileText(ctx, nil, "d")
 	require.ErrorIs(t, err, context.Canceled)
-	require.False(t, strings.Contains(err.Error(), "unavailable"))
+	require.NotContains(t, err.Error(), "unavailable")
 }

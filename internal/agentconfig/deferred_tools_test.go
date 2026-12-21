@@ -54,7 +54,6 @@ tools:
 	search, ok := runtimeToolByName(contract, toolcatalog.ToolNameToolSearch)
 	require.True(t, ok)
 	require.False(t, search.Deferred)
-	require.True(t, contract.DefersAnyTool())
 }
 
 func TestNoDeferredToolsSkipsToolSearch(t *testing.T) {
@@ -64,7 +63,6 @@ tools:
 `)
 	_, ok := runtimeToolByName(contract, toolcatalog.ToolNameToolSearch)
 	require.False(t, ok)
-	require.False(t, contract.DefersAnyTool())
 }
 
 func TestMCPDeferredResolution(t *testing.T) {
@@ -111,16 +109,29 @@ tools:
 	require.ErrorContains(t, err, "tool_search cannot be deferred")
 }
 
-func TestCustomToolCannotUseReservedWireName(t *testing.T) {
-	_, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
+func TestToolSearchCannotBeDisabledWhileToolsAreDeferred(t *testing.T) {
+	source := []byte(validAgentSource(`
 tools:
-  call_deferred_tool:
-    type: custom
-    description: Nope.
-    input_schema:
-      type: object
-`)), CompileOptions{})
-	require.ErrorContains(t, err, "reserved")
+  tool_search:
+    enabled: false
+  web_fetch:
+    deferred: true
+`))
+	_, err := Compile(SourceFormatYAML, source, CompileOptions{})
+	require.ErrorContains(t, err, "tool_search cannot be disabled while any tool is deferred")
+	_, err = ToolsFromSource(SourceFormatYAML, source, CompileOptions{})
+	require.NoError(t, err)
+}
+
+func TestCustomToolCannotUseReservedWireName(t *testing.T) {
+	for _, name := range []string{"tool_search", "call_deferred_tool"} {
+		_, err := Compile(SourceFormatYAML, []byte(validAgentSource(
+			"tools: {"+name+": {type: custom, description: External, input_schema: {type: object}}}",
+		)), CompileOptions{})
+		require.ErrorContains(t, err, "reserved")
+		_, err = runtimeTools(map[string]ToolCompiled{name: {Type: toolcatalog.ToolTypeCustom, Enabled: true}}, nil)
+		require.ErrorContains(t, err, "reserved")
+	}
 }
 
 func TestToolSearchDefaultMatchesCompiledAndPreview(t *testing.T) {
@@ -135,7 +146,20 @@ func TestToolSearchDefaultMatchesCompiledAndPreview(t *testing.T) {
 		{"deferred but disabled", "tools: {web_search: {}, web_fetch: {deferred: true, enabled: false}}\n", false, false},
 		{"deferred MCP server", "mcp: {docs: {url: https://example.com/mcp, deferred: true}}\n", true, true},
 		{"deferred MCP tool", "mcp: {docs: {url: https://example.com/mcp, tools: {lookup: {deferred: true}}}}\n", true, true},
-		{"explicitly disabled", "tools: {web_fetch: {deferred: true}, tool_search: {enabled: false}}\n", true, false},
+		{"explicitly disabled", "tools: {web_search: {}, tool_search: {enabled: false}}\n", true, false},
+		{
+			"disabled with a disabled deferred MCP tool",
+			"tools: {tool_search: {enabled: false}}\n" +
+				"mcp: {docs: {url: https://example.com/mcp, tools: {lookup: {enabled: false, deferred: true}}}}\n",
+			true, false,
+		},
+		{
+			"disabled with only loaded MCP tools enabled",
+			"tools: {tool_search: {enabled: false}}\n" +
+				"mcp: {docs: {url: https://example.com/mcp, default_enabled: false, deferred: true, " +
+				"tools: {lookup: {enabled: true, deferred: false}}}}\n",
+			true, false,
+		},
 		{"explicitly configured", "tools: {web_fetch: {deferred: true}, tool_search: {}}\n", true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -171,17 +195,4 @@ func TestToolSearchDefaultMatchesCompiledAndPreview(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRuntimeDoesNotAddToolSearch(t *testing.T) {
-	source := validAgentSource("tools: {web_fetch: {deferred: true}}\n")
-	result, err := Compile(SourceFormatYAML, []byte(source), CompileOptions{})
-	require.NoError(t, err)
-	delete(result.Compiled.Tools, toolcatalog.ToolNameToolSearch)
-	encoded, err := EncodeCompiled(result.Compiled)
-	require.NoError(t, err)
-	contract, err := RuntimeContractFromCompiled(encoded.CanonicalJSON, encoded.Hash)
-	require.NoError(t, err)
-	_, ok := runtimeToolByName(contract, toolcatalog.ToolNameToolSearch)
-	require.False(t, ok)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	openapigen "github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/log/logent"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/publicid"
@@ -131,7 +132,26 @@ func patchModelProviderConfigInputFromOpenAPI(
 		}
 		patch.SecretHeaders = &value
 	}
+	if body.FallbackCredentialSecretIds != nil {
+		value, err := fallbackCredentialSecretIDsFromOpenAPI(*body.FallbackCredentialSecretIds)
+		if err != nil {
+			return modelstore.PatchModelProviderConfigInput{}, err
+		}
+		patch.FallbackCredentialSecretIDs = &value
+	}
 	return patch, nil
+}
+
+func fallbackCredentialSecretIDsFromOpenAPI(values []openapigen.SecretID) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, 0, len(values))
+	for _, value := range values {
+		id, err := publicid.Decode(publicid.KindSecret, value)
+		if err != nil {
+			return nil, errors.New("invalid fallback_credential_secret_ids")
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func createConfiguredModelInputFromOpenAPI(
@@ -167,7 +187,27 @@ func createConfiguredModelInputFromOpenAPI(
 	if body.OutputModalities != nil {
 		input.OutputModalities = append([]string(nil), (*body.OutputModalities)...)
 	}
+	if body.Pricing != nil {
+		input.Pricing = modelPricingFromRequest(*body.Pricing)
+	}
 	return input
+}
+
+func modelPricingFromRequest(pricing openapigen.ModelPricing) *modelprice.Pricing {
+	return &modelprice.Pricing{
+		Input: pricing.InputMtok, CacheRead: valueOrZero(pricing.CacheReadMtok),
+		CacheWrite: valueOrZero(pricing.CacheWriteMtok), Output: pricing.OutputMtok,
+	}
+}
+
+func modelPricingResponse(pricing *modelprice.Pricing) *openapigen.ModelPricing {
+	if pricing == nil {
+		return nil
+	}
+	return &openapigen.ModelPricing{
+		InputMtok: pricing.Input, CacheReadMtok: optionalNonEmpty(pricing.CacheRead),
+		CacheWriteMtok: optionalNonEmpty(pricing.CacheWrite), OutputMtok: pricing.Output,
+	}
 }
 
 func validateCreateModelProviderConfigRequest(body openapigen.CreateModelProviderConfigRequest) error {
@@ -335,20 +375,28 @@ func (s strictOpenAPIServer) CreateModelProviderConfig(
 	if err != nil {
 		return nil, apierror.FromCode(openapigen.ErrorCodeInvalidRequest, "invalid secret_headers")
 	}
+	var fallbackCredentialSecretIDs []uuid.UUID
+	if body.FallbackCredentialSecretIds != nil {
+		fallbackCredentialSecretIDs, err = fallbackCredentialSecretIDsFromOpenAPI(*body.FallbackCredentialSecretIds)
+		if err != nil {
+			return nil, apierror.FromCode(openapigen.ErrorCodeInvalidRequest, err.Error())
+		}
+	}
 	record, err := s.server.store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
-		OrgID:              org.ID,
-		Name:               command.Name,
-		APIFormat:          command.APIFormat,
-		APIVariant:         command.APIVariant,
-		BaseURL:            command.BaseURL,
-		EndpointPath:       command.EndpointPath,
-		RequestTimeoutMS:   command.RequestTimeoutMS,
-		IdleTimeoutMS:      command.IdleTimeoutMS,
-		AuthKind:           command.AuthKind,
-		AuthOptions:        command.AuthOptions,
-		CredentialSecretID: credentialSecretID,
-		Headers:            headers,
-		SecretHeaders:      secretHeaders,
+		OrgID:                       org.ID,
+		Name:                        command.Name,
+		APIFormat:                   command.APIFormat,
+		APIVariant:                  command.APIVariant,
+		BaseURL:                     command.BaseURL,
+		EndpointPath:                command.EndpointPath,
+		RequestTimeoutMS:            command.RequestTimeoutMS,
+		IdleTimeoutMS:               command.IdleTimeoutMS,
+		AuthKind:                    command.AuthKind,
+		AuthOptions:                 command.AuthOptions,
+		CredentialSecretID:          credentialSecretID,
+		Headers:                     headers,
+		SecretHeaders:               secretHeaders,
+		FallbackCredentialSecretIDs: fallbackCredentialSecretIDs,
 	})
 	if err != nil {
 		return nil, apierror.OrgScoped(err)
@@ -801,6 +849,16 @@ func patchConfiguredModelInput(
 		value := append(json.RawMessage(nil), body.ApiVariantOptions...)
 		input.APIVariantOptions = &value
 	}
+	if body.Pricing.IsSpecified() {
+		input.Pricing.Set = true
+		if !body.Pricing.IsNull() {
+			pricing, err := body.Pricing.Get()
+			if err != nil {
+				return modelstore.PatchConfiguredModelInput{}, err
+			}
+			input.Pricing.Value = modelPricingFromRequest(pricing)
+		}
+	}
 	return input, nil
 }
 
@@ -949,6 +1007,7 @@ func (s strictOpenAPIServer) ListProjectModelGrants(
 			Grant:              response,
 			Model:              model,
 			EffectiveReasoning: projectModelGrantEffectiveReasoningResponse(record.Effective),
+			SupportsTools:      record.Effective != nil && record.Effective.SupportsTools,
 		})
 	}
 	nextCursor, err := encodeResourceListNextCursor(
@@ -1171,28 +1230,37 @@ func modelProviderConfigResponse(record modelstore.ModelProviderConfigRecord) (o
 	if err := json.Unmarshal(record.Headers, &headers); err != nil {
 		return openapigen.ModelProviderConfig{}, err
 	}
+	fallbackCredentialSecretIDs := make([]openapigen.SecretID, 0, len(record.FallbackCredentialSecretIDs))
+	for _, secretID := range record.FallbackCredentialSecretIDs {
+		encoded, err := publicID(publicid.KindSecret, secretID)
+		if err != nil {
+			return openapigen.ModelProviderConfig{}, err
+		}
+		fallbackCredentialSecretIDs = append(fallbackCredentialSecretIDs, encoded)
+	}
 	var secretHeaders map[string]openapigen.SecretID
 	if err := publicSecretIDs(record.SecretHeaders, &secretHeaders); err != nil {
 		return openapigen.ModelProviderConfig{}, err
 	}
 	return openapigen.ModelProviderConfig{
-		Id:                 id,
-		OrgId:              orgID,
-		ManagementKind:     openapigen.ManagementKind(record.ManagementKind),
-		Name:               record.Name,
-		ApiFormat:          openapigen.ModelAPIFormat(record.APIFormat),
-		ApiVariant:         string(record.APIVariant),
-		BaseUrl:            record.BaseURL,
-		EndpointPath:       record.EndpointPath,
-		RequestTimeoutMs:   record.RequestTimeoutMS,
-		IdleTimeoutMs:      record.IdleTimeoutMS,
-		AuthKind:           record.AuthKind,
-		AuthOptions:        jsonOrFallback(record.AuthOptions, json.RawMessage(`{}`)),
-		CredentialSecretId: credentialSecretID,
-		Headers:            headers,
-		SecretHeaders:      secretHeaders,
-		CreatedAt:          record.CreatedAt,
-		UpdatedAt:          record.UpdatedAt,
+		Id:                          id,
+		OrgId:                       orgID,
+		ManagementKind:              openapigen.ManagementKind(record.ManagementKind),
+		Name:                        record.Name,
+		ApiFormat:                   openapigen.ModelAPIFormat(record.APIFormat),
+		ApiVariant:                  string(record.APIVariant),
+		BaseUrl:                     record.BaseURL,
+		EndpointPath:                record.EndpointPath,
+		RequestTimeoutMs:            record.RequestTimeoutMS,
+		IdleTimeoutMs:               record.IdleTimeoutMS,
+		AuthKind:                    record.AuthKind,
+		AuthOptions:                 jsonOrFallback(record.AuthOptions, json.RawMessage(`{}`)),
+		CredentialSecretId:          credentialSecretID,
+		FallbackCredentialSecretIds: fallbackCredentialSecretIDs,
+		Headers:                     headers,
+		SecretHeaders:               secretHeaders,
+		CreatedAt:                   record.CreatedAt,
+		UpdatedAt:                   record.UpdatedAt,
 	}, nil
 }
 
@@ -1240,6 +1308,7 @@ func configuredModelResponse(record modelstore.ConfiguredModelRecord) (openapige
 		InputModalities:           inputModalities,
 		OutputModalities:          outputModalities,
 		ApiVariantOptions:         jsonOrFallback(record.APIVariantOptions, json.RawMessage(`{}`)),
+		Pricing:                   modelPricingResponse(record.Pricing),
 		CreatedAt:                 record.CreatedAt,
 		UpdatedAt:                 record.UpdatedAt,
 		RevisionCreatedAt:         record.RevisionCreatedAt,

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestExpandHomeRelativePath(t *testing.T) {
@@ -22,12 +24,8 @@ func TestExpandHomeRelativePath(t *testing.T) {
 		{path: "~other/file", want: "~other/file"},
 	} {
 		got, err := ExpandHomeRelativePath(test.path)
-		if err != nil {
-			t.Fatalf("expand %q: %v", test.path, err)
-		}
-		if got != test.want {
-			t.Fatalf("expand %q = %q, want %q", test.path, got, test.want)
-		}
+		require.NoError(t, err, "expand %q", test.path)
+		require.Equal(t, test.want, got, "expand %q", test.path)
 	}
 }
 
@@ -44,25 +42,17 @@ func TestResolveShellCommandDefaultUsesExecutionOS(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ResolveShellCommand("echo ok", ShellDefault, tc.goos)
-			if err != nil {
-				t.Fatalf("resolve shell command: %v", err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("argv = %#v, want %#v", got, tc.want)
-			}
+			require.NoError(t, err, "resolve shell command")
+			require.True(t, reflect.DeepEqual(got, tc.want), "argv = %#v, want %#v", got, tc.want)
 		})
 	}
 }
 
 func TestResolveShellCommandExplicitSelectorIgnoresDefaultOS(t *testing.T) {
 	got, err := ResolveShellCommand("echo ok", ShellSH, "windows")
-	if err != nil {
-		t.Fatalf("resolve explicit sh: %v", err)
-	}
+	require.NoError(t, err, "resolve explicit sh")
 	want := []string{"/bin/sh", "-c", "echo ok"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("argv = %#v, want %#v", got, want)
-	}
+	require.True(t, reflect.DeepEqual(got, want), "argv = %#v, want %#v", got, want)
 }
 
 func TestNormalizeIOMode(t *testing.T) {
@@ -78,36 +68,22 @@ func TestNormalizeIOMode(t *testing.T) {
 		{value: "invalid"},
 	} {
 		got, err := NormalizeIOMode(test.value)
-		if (err == nil) != test.ok || got != test.want {
-			t.Fatalf(
-				"NormalizeIOMode(%q) = %q, %v; want %q, success %t",
-				test.value,
-				got,
-				err,
-				test.want,
-				test.ok,
-			)
-		}
+		require.Equal(t, test.ok, err == nil, "NormalizeIOMode(%q) %v", test.value, err)
+		require.Equal(t, test.want, got, "NormalizeIOMode(%q) %v", test.value, err)
 	}
 }
 
 func TestCommandLabelTruncatesAtAUTF8Boundary(t *testing.T) {
 	command := strings.Repeat("a", 159) + "界" + "tail"
 	label := CommandLabel(command)
-	if label != strings.Repeat("a", 159) {
-		t.Fatalf("command label = %q", label)
-	}
-	if !utf8.ValidString(label) {
-		t.Fatalf("command label is not valid UTF-8: %q", label)
-	}
+	require.Equal(t, strings.Repeat("a", 159), label, "command label")
+	require.True(t, utf8.ValidString(label), "command label is not valid UTF-8: %q", label)
 }
 
 func TestExecutionSpecRejectsPTYWithoutStdin(t *testing.T) {
 	spec := ForShell("python3", ShellDefault, IOModePTY)
 	spec.Shell.NoStdin = true
-	if err := spec.ValidateLocal(); err == nil {
-		t.Fatal("a pty command without stdin passed validation")
-	}
+	require.Error(t, spec.ValidateLocal(), "a pty command without stdin passed validation")
 }
 
 func TestAgentOutputWaitReturnsEarlyOnlyWithStdin(t *testing.T) {
@@ -125,12 +101,9 @@ func TestAgentOutputWaitReturnsEarlyOnlyWithStdin(t *testing.T) {
 			spec := ForShell("python3", ShellDefault, test.mode)
 			spec.Shell.NoStdin = test.noStdin
 			wait, ok := spec.AgentOutputWait()
-			if !ok || !wait.WaitForExit {
-				t.Fatalf("wait = %+v, ok = %t", wait, ok)
-			}
-			if (wait.QuietMS > 0) != test.quiet {
-				t.Fatalf("quiet_ms = %d, want quiet %t", wait.QuietMS, test.quiet)
-			}
+			require.True(t, ok, "wait = %+v", wait)
+			require.True(t, wait.WaitForExit, "wait = %+v", wait)
+			require.Equal(t, test.quiet, wait.QuietMS > 0, "quiet_ms = %d", wait.QuietMS)
 		})
 	}
 }

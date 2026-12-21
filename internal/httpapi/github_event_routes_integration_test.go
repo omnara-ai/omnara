@@ -116,9 +116,8 @@ func (f githubHTTPJourney) consume(t *testing.T, raw string) []integrationruntim
 	require.Equal(t, raw, string(receipt.Payload), "acknowledged receipt retains exact signed bytes")
 	router := integrationruntime.NewIntegrationRouter(f.project.Store.Execution(), inbox)
 	providers := map[integrationdefinition.Provider]integrationruntime.IntegrationInboxProvider{
-		integrationdefinition.ProviderGitHub: integrationruntime.NewGitHubIntegrationInboxProvider(
-			f.providerConfig(t), f.project.Store.Secrets(), inbox,
-		),
+		integrationdefinition.ProviderGitHub: integrationruntime.NewGitHubIntegrationInboxProvider(f.providerConfig(t),
+			f.project.Store.Secrets(), inbox),
 	}
 	consumer := integrationruntime.NewIntegrationInboxConsumer(
 		router, inbox, nil,
@@ -433,8 +432,7 @@ func TestGitHubHTTPExistingAgentSubscriptionJourney(t *testing.T) {
 	launched := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.project.ProjectPath+"/agents",
 		integrationHTTPJSON(t, map[string]any{"profile": profile["id"], "config": config["id"]}),
 		"existing-reviewer", http.StatusCreated, authHeaders(f.project.AdminToken))
-	publicAgentID := testutil.RequireType[string](t,
-		testutil.RequireType[map[string]any](t, launched["agent"])["id"])
+	publicAgentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launched["agent"])["id"])
 	requestJSONWithHeaders(t, f.handler, http.MethodPost,
 		f.project.ProjectPath+
 			"/integrations/"+testPublicID(t, publicid.KindIntegration, f.integration.ID)+"/subscriptions",

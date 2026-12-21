@@ -14,19 +14,28 @@ import (
 )
 
 const activateExecutionConfig = `-- name: ActivateExecutionConfig :execrows
-UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp()
-FROM agent_configs c WHERE a.id=$1 AND a.project_id=$2
- AND c.project_id=a.project_id AND c.id=$3
+UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
+ omnara_assistant_definition_version=coalesce($1::integer,a.omnara_assistant_definition_version)
+FROM agent_configs c WHERE a.id=$2 AND a.project_id=$3
+ AND c.project_id=a.project_id AND c.id=$4
+ AND ($1::integer IS NULL
+  OR a.omnara_assistant_definition_version<=$1::integer)
 `
 
 type ActivateExecutionConfigParams struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-	ConfigID  uuid.UUID
+	AssistantDefinitionVersion *int32
+	AgentID                    uuid.UUID
+	ProjectID                  uuid.UUID
+	ConfigID                   uuid.UUID
 }
 
 func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg ActivateExecutionConfigParams) (int64, error) {
-	result, err := db.Exec(ctx, activateExecutionConfig, arg.AgentID, arg.ProjectID, arg.ConfigID)
+	result, err := db.Exec(ctx, activateExecutionConfig,
+		arg.AssistantDefinitionVersion,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.ConfigID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -347,7 +356,8 @@ func (q *Queries) RebalanceExecutionBacklog(ctx context.Context, db DBTX, arg Re
 
 const receiveExecutionInput = `-- name: ReceiveExecutionInput :one
 INSERT INTO agent_inputs(id,project_id,agent_id,state,input_rank,actor_id,input_kind,delivery_mode,
- integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata,scheduled_for)
+ integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata,scheduled_for,
+ source_link_kind,source_tool_call_id,source_model_output_id,trace_parent)
 SELECT $1,a.project_id,a.id,
  CASE WHEN $2::timestamptz IS NULL THEN 'received' ELSE 'scheduled' END,CASE WHEN $3::text='content' THEN coalesce((
  SELECT i.input_rank+1024 FROM agent_inputs i WHERE i.agent_id=a.id AND i.state='received'
@@ -355,29 +365,54 @@ SELECT $1,a.project_id,a.id,
  ORDER BY i.input_rank DESC,i.queued_at DESC,i.id DESC LIMIT 1),1024) ELSE 1024 END,
  $5,$3,$4,$6,$7,
  $8,$9,statement_timestamp(),$10::jsonb,
- $2::timestamptz
-FROM agents a WHERE a.id=$11 AND a.project_id=$12 AND a.state='active'
-RETURNING id,queued_at
+ $2::timestamptz,
+ $11,$12,$13,
+ $14
+FROM agents a WHERE a.id=$15 AND a.project_id=$16 AND a.state='active'
+RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, integration_target_id, coalesce(idempotency_scope, '') AS idempotency_scope, coalesce(input_idempotency_key, '') AS input_idempotency_key, queued_at, admitted_event_id, admitted_at, canceled_at, delivery_mode, coalesce(control_type, '') AS control_type, target_interaction_id, agent_config_id, resolved_at, metadata, scheduled_for
 `
 
 type ReceiveExecutionInputParams struct {
-	ID           uuid.UUID
-	ScheduledFor *time.Time
-	Kind         string
-	Mode         string
-	ActorID      *uuid.UUID
-	TargetID     *uuid.UUID
-	ConfigID     *uuid.UUID
-	Scope        *string
-	Key          *string
-	Metadata     json.RawMessage
-	AgentID      uuid.UUID
-	ProjectID    uuid.UUID
+	ID                  uuid.UUID
+	ScheduledFor        *time.Time
+	Kind                string
+	Mode                string
+	ActorID             *uuid.UUID
+	TargetID            *uuid.UUID
+	ConfigID            *uuid.UUID
+	Scope               *string
+	Key                 *string
+	Metadata            json.RawMessage
+	SourceLinkKind      *string
+	SourceToolCallID    *uuid.UUID
+	SourceModelOutputID *uuid.UUID
+	TraceParent         *string
+	AgentID             uuid.UUID
+	ProjectID           uuid.UUID
 }
 
 type ReceiveExecutionInputRow struct {
-	ID       uuid.UUID
-	QueuedAt time.Time
+	ID                  uuid.UUID
+	ProjectID           uuid.UUID
+	AgentID             uuid.UUID
+	State               string
+	InputRank           int64
+	ActorID             *uuid.UUID
+	InputKind           string
+	IntegrationTargetID *uuid.UUID
+	IdempotencyScope    string
+	InputIdempotencyKey string
+	QueuedAt            time.Time
+	AdmittedEventID     *uuid.UUID
+	AdmittedAt          *time.Time
+	CanceledAt          *time.Time
+	DeliveryMode        string
+	ControlType         string
+	TargetInteractionID *uuid.UUID
+	AgentConfigID       *uuid.UUID
+	ResolvedAt          *time.Time
+	Metadata            json.RawMessage
+	ScheduledFor        *time.Time
 }
 
 func (q *Queries) ReceiveExecutionInput(ctx context.Context, db DBTX, arg ReceiveExecutionInputParams) (ReceiveExecutionInputRow, error) {
@@ -392,11 +427,37 @@ func (q *Queries) ReceiveExecutionInput(ctx context.Context, db DBTX, arg Receiv
 		arg.Scope,
 		arg.Key,
 		arg.Metadata,
+		arg.SourceLinkKind,
+		arg.SourceToolCallID,
+		arg.SourceModelOutputID,
+		arg.TraceParent,
 		arg.AgentID,
 		arg.ProjectID,
 	)
 	var i ReceiveExecutionInputRow
-	err := row.Scan(&i.ID, &i.QueuedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.State,
+		&i.InputRank,
+		&i.ActorID,
+		&i.InputKind,
+		&i.IntegrationTargetID,
+		&i.IdempotencyScope,
+		&i.InputIdempotencyKey,
+		&i.QueuedAt,
+		&i.AdmittedEventID,
+		&i.AdmittedAt,
+		&i.CanceledAt,
+		&i.DeliveryMode,
+		&i.ControlType,
+		&i.TargetInteractionID,
+		&i.AgentConfigID,
+		&i.ResolvedAt,
+		&i.Metadata,
+		&i.ScheduledFor,
+	)
 	return i, err
 }
 

@@ -3,7 +3,6 @@ package boxd
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -12,50 +11,34 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBoxdDefinitionCreatesProviderFromConfig(t *testing.T) {
-	runtime, err := (Definition{}).NewProvider(
-		json.RawMessage(`{"allowed_snapshots":["team-workspace"]}`),
-		providers.RuntimeConfig{
-			OmnaraAPIURL:      "https://api.omnara.test/v1",
-			ProviderAuthToken: "bxd_token",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create provider: %v", err)
-	}
+	runtime, err := (Definition{}).NewProvider(json.RawMessage(`{"allowed_snapshots":["team-workspace"]}`),
+		providers.RuntimeConfig{OmnaraAPIURL: "https://api.omnara.test/v1", ProviderAuthToken: "bxd_token"})
+	require.NoError(t, err, "create provider")
 	concrete, ok := runtime.(*provider)
-	if !ok {
-		t.Fatalf("provider type = %T, want *provider", runtime)
-	}
+	require.True(t, ok, "provider type = %T, want *provider", runtime)
 	client, ok := concrete.api.(*grpcClient)
 	if !ok {
 		t.Fatalf("api client type = %T, want *grpcClient", concrete.api)
 	}
-	if client.authURL != authURL || client.apiKey != "bxd_token" {
-		t.Fatalf("client config = auth %q key %q", client.authURL, client.apiKey)
-	}
-	if concrete.omnaraAPIURL != "https://api.omnara.test/v1" {
-		t.Fatalf("omnara API URL = %q", concrete.omnaraAPIURL)
-	}
+	require.Equal(t, authURL, client.authURL, "client config")
+	require.Equal(t, "bxd_token", client.apiKey, "client config")
+	require.Equal(t, "https://api.omnara.test/v1", concrete.omnaraAPIURL, "omnara API URL")
 }
 
 func TestBoxdDefinitionRequiresAuthToken(t *testing.T) {
 	_, err := (Definition{}).NewProvider(nil, providers.RuntimeConfig{OmnaraAPIURL: "https://api.omnara.test/v1"})
-	if err == nil || !strings.Contains(err.Error(), "auth token is required") {
-		t.Fatalf("missing token error = %v", err)
-	}
+	require.Error(t, err, "missing token error")
+	require.Contains(t, err.Error(), "auth token is required", "missing token error")
 }
 
 func TestParseBoxdProviderConfigDefaults(t *testing.T) {
 	config, err := parseProviderConfig(nil)
-	if err != nil {
-		t.Fatalf("parse empty boxd provider config: %v", err)
-	}
-	if config.AllowedSnapshots != nil {
-		t.Fatalf("default boxd provider config = %+v", config)
-	}
+	require.NoError(t, err, "parse empty boxd provider config")
+	require.Nil(t, config.AllowedSnapshots, "default boxd provider config = %+v", config)
 }
 
 func TestParseBoxdProviderConfigRejectsInvalidValues(t *testing.T) {
@@ -72,9 +55,8 @@ func TestParseBoxdProviderConfigRejectsInvalidValues(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := parseProviderConfig(json.RawMessage(test.raw))
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want containing %q", err, test.want)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 }
@@ -83,41 +65,28 @@ func TestBoxdValidatePoolRequiresResourceLimits(t *testing.T) {
 	policy := boxdPolicyForTest(t, "", nil)
 	policy.ResourceLimits.MaxMachineMemoryMB = nil
 	err := (Definition{}).ValidatePool(policy)
-	if err == nil || !strings.Contains(err.Error(), "max_machine_memory_mb") {
-		t.Fatalf("missing limit error = %v", err)
-	}
+	require.Error(t, err, "missing limit error")
+	require.Contains(t, err.Error(), "max_machine_memory_mb", "missing limit error")
 }
 
 func TestBoxdValidateMachineProvisioningEnforcesSnapshotAllowlist(t *testing.T) {
 	policy := boxdPolicyForTest(t, "team-workspace", json.RawMessage(`{"allowed_snapshots":["team-workspace"]}`))
 	definition := Definition{}
-	if err := definition.ValidateMachineProvisioning(
+	require.NoError(t, definition.ValidateMachineProvisioning(
 		policy,
 		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")},
-	); err != nil {
-		t.Fatalf("validate allowed snapshot: %v", err)
-	}
-	err := definition.ValidateMachineProvisioning(
-		policy,
-		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "other", "")},
-	)
-	if err == nil || !strings.Contains(err.Error(), "allowed_snapshots") {
-		t.Fatalf("disallowed snapshot error = %v", err)
-	}
-	if err := definition.ValidateMachineProvisioning(
-		policy,
-		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")},
-	); err != nil {
-		t.Fatalf("validate base image: %v", err)
-	}
+	), "validate allowed snapshot")
+	err := definition.ValidateMachineProvisioning(policy,
+		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "other", "")})
+	require.Error(t, err, "disallowed snapshot error")
+	require.Contains(t, err.Error(), "allowed_snapshots", "disallowed snapshot error")
+	require.NoError(t, definition.ValidateMachineProvisioning(policy,
+		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")}), "validate base image")
 	policy = boxdPolicyForTest(t, "team-workspace", nil)
-	err = definition.ValidateMachineProvisioning(
-		policy,
-		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "other", "")},
-	)
-	if err == nil || !strings.Contains(err.Error(), "allowed_snapshots") {
-		t.Fatalf("non-default snapshot error = %v", err)
-	}
+	err = definition.ValidateMachineProvisioning(policy,
+		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "other", "")})
+	require.Error(t, err, "non-default snapshot error")
+	require.Contains(t, err.Error(), "allowed_snapshots", "non-default snapshot error")
 }
 
 func TestBoxdValidateMachineProvisioningRejectsInvalidOptions(t *testing.T) {
@@ -160,13 +129,10 @@ func TestBoxdValidateMachineProvisioningRejectsInvalidOptions(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := (Definition{}).ValidateMachineProvisioning(
-				policy,
-				executionstore.MachineProvisioningConfig{ProviderOptions: test.options},
-			)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want containing %q", err, test.want)
-			}
+			err := (Definition{}).ValidateMachineProvisioning(policy,
+				executionstore.MachineProvisioningConfig{ProviderOptions: test.options})
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 	if err := (Definition{}).ValidateMachineProvisioning(
@@ -180,25 +146,18 @@ func TestBoxdValidateMachineProvisioningRejectsInvalidOptions(t *testing.T) {
 func TestBoxdValidateMachineProvisioningChecksSleepWindow(t *testing.T) {
 	policy := boxdPolicyForTest(t, "", nil)
 	definition := Definition{}
-	if err := definition.ValidateMachineProvisioning(
+	require.NoError(t, definition.ValidateMachineProvisioning(
 		policy,
 		executionstore.MachineProvisioningConfig{ProviderOptions: testSleepOptions(t, 30_000)},
-	); err != nil {
-		t.Fatalf("validate minimum sleep window: %v", err)
-	}
-	if err := definition.ValidateMachineProvisioning(
+	), "validate minimum sleep window")
+	require.NoError(t, definition.ValidateMachineProvisioning(
 		policy,
 		executionstore.MachineProvisioningConfig{ProviderOptions: testSleepOptions(t, 0)},
-	); err != nil {
-		t.Fatalf("validate disabled sleep window: %v", err)
-	}
-	err := definition.ValidateMachineProvisioning(
-		policy,
-		executionstore.MachineProvisioningConfig{ProviderOptions: testSleepOptions(t, 29_000)},
-	)
-	if err == nil || !strings.Contains(err.Error(), "sleep_after_ms") {
-		t.Fatalf("sub-minimum sleep window error = %v", err)
-	}
+	), "validate disabled sleep window")
+	err := definition.ValidateMachineProvisioning(policy,
+		executionstore.MachineProvisioningConfig{ProviderOptions: testSleepOptions(t, 29_000)})
+	require.Error(t, err, "sub-minimum sleep window error")
+	require.Contains(t, err.Error(), "sleep_after_ms", "sub-minimum sleep window error")
 }
 
 func TestBoxdBuildIntentLeavesResourcesUnresolved(t *testing.T) {
@@ -210,21 +169,16 @@ func TestBoxdBuildIntentLeavesResourcesUnresolved(t *testing.T) {
 			ProviderOptions: testOptions(t, "", ""),
 		},
 	)
-	if err != nil {
-		t.Fatalf("build intent: %v", err)
-	}
-	if intent.CPU != nil || intent.MemoryMB != nil {
-		t.Fatalf("intent resources = cpu %v memory %v, want unresolved", intent.CPU, intent.MemoryMB)
-	}
+	require.NoError(t, err, "build intent")
+	require.Nil(t, intent.CPU, "intent resources")
+	require.Nil(t, intent.MemoryMB, "intent resources")
 }
 
 func TestBoxdPrepareProvisioningResolvesSize(t *testing.T) {
 	t.Run("stored facts", func(t *testing.T) {
 		api := newFakeAPI()
-		facts, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			testMachineProvisioning(t, "team-workspace", ""),
-		)
+		facts, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			testMachineProvisioning(t, "team-workspace", ""))
 		if err != nil || *facts.CPU != 2 || *facts.MemoryMB != 8192 || api.snapshotName != "" {
 			t.Fatalf("facts = %+v, error %v, snapshot lookup %q", facts, err, api.snapshotName)
 		}
@@ -234,10 +188,8 @@ func TestBoxdPrepareProvisioningResolvesSize(t *testing.T) {
 		api := newFakeAPI()
 		api.snapshotFound = true
 		api.snapshot = snapshotInfo{Status: "ready", VCPU: 4, MemoryBytes: 16384 * mebibyte}
-		facts, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")},
-		)
+		facts, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")})
 		if err != nil || *facts.CPU != 4 || *facts.MemoryMB != 16384 || api.snapshotName != "team-workspace" {
 			t.Fatalf("facts = %+v, error %v, lookup %q", facts, err, api.snapshotName)
 		}
@@ -247,53 +199,38 @@ func TestBoxdPrepareProvisioningResolvesSize(t *testing.T) {
 		api := newFakeAPI()
 		api.snapshotFound = true
 		api.snapshot = snapshotInfo{Status: "pending", VCPU: 1, MemoryBytes: 4096 * mebibyte}
-		_, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")},
-		)
-		if err == nil || !strings.Contains(err.Error(), "is not ready") {
-			t.Fatalf("error = %v", err)
-		}
+		_, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")})
+		require.Error(t, err, "error")
+		require.Contains(t, err.Error(), "is not ready", "error")
 	})
 	t.Run("snapshot missing", func(t *testing.T) {
-		_, err := newTestProvider(newFakeAPI()).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")},
-		)
-		if err == nil || !strings.Contains(err.Error(), "was not found") ||
-			errors.Is(err, storeerr.ErrMachineProviderUnavailable) {
-			t.Fatalf("error = %v", err)
-		}
+		_, err := newTestProvider(newFakeAPI()).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")})
+		require.Error(t, err, "error")
+		require.Contains(t, err.Error(), "was not found", "error")
+		require.NotErrorIs(t, err, storeerr.ErrMachineProviderUnavailable, "error")
 	})
 	t.Run("snapshot lookup unavailable", func(t *testing.T) {
 		api := newFakeAPI()
 		api.snapshotErr = apiError{Code: codes.Unavailable}
-		_, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")},
-		)
-		if !errors.Is(err, storeerr.ErrMachineProviderUnavailable) {
-			t.Fatalf("error = %v, want provider unavailable", err)
-		}
+		_, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")})
+		require.ErrorIs(t, err, storeerr.ErrMachineProviderUnavailable, "error = %v, want provider unavailable", err)
 	})
 	t.Run("snapshot lookup denied", func(t *testing.T) {
 		api := newFakeAPI()
 		api.snapshotErr = apiError{Code: codes.PermissionDenied}
-		_, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")},
-		)
-		if err == nil || errors.Is(err, storeerr.ErrMachineProviderUnavailable) {
-			t.Fatalf("error = %v, want permanent failure", err)
-		}
+		_, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-workspace", "")})
+		require.Error(t, err, "error")
+		require.NotErrorIs(t, err, storeerr.ErrMachineProviderUnavailable, "error")
 	})
 	t.Run("org default", func(t *testing.T) {
 		api := newFakeAPI()
 		api.orgDefaults = machineSize{VCPU: 2, MemoryBytes: 8192 * mebibyte}
-		facts, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")},
-		)
+		facts, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")})
 		if err != nil || *facts.CPU != 2 || *facts.MemoryMB != 8192 {
 			t.Fatalf("facts = %+v, error %v", facts, err)
 		}
@@ -301,23 +238,16 @@ func TestBoxdPrepareProvisioningResolvesSize(t *testing.T) {
 	t.Run("org default unavailable", func(t *testing.T) {
 		api := newFakeAPI()
 		api.orgDefaultsErr = apiError{Code: codes.ResourceExhausted}
-		_, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")},
-		)
-		if !errors.Is(err, storeerr.ErrMachineProviderUnavailable) {
-			t.Fatalf("error = %v, want provider unavailable", err)
-		}
+		_, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")})
+		require.ErrorIs(t, err, storeerr.ErrMachineProviderUnavailable, "error = %v, want provider unavailable", err)
 	})
 	t.Run("org default unusable", func(t *testing.T) {
 		api := newFakeAPI()
 		api.orgDefaults = machineSize{VCPU: 2, MemoryBytes: 1000}
-		_, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")},
-		)
-		if err == nil || !strings.Contains(err.Error(), "unusable memory size") {
-			t.Fatalf("error = %v", err)
-		}
+		_, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "", "")})
+		require.Error(t, err, "error")
+		require.Contains(t, err.Error(), "unusable memory size", "error")
 	})
 }

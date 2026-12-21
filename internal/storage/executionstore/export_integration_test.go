@@ -67,13 +67,8 @@ func (s *Store) AcquireAgentRuntimeLock(
 					agentID,
 					workerID,
 					lease.Microseconds()).
-				Scan(&record.ID,
-					&record.AgentID,
-					&record.WorkerProcessID,
-					&record.StartedAt,
-					&record.RenewedAt,
-					&record.LeaseExpiresAt,
-					&record.CancelRequestedAt)
+				Scan(&record.ID, &record.AgentID, &record.WorkerProcessID, &record.StartedAt, &record.RenewedAt,
+					&record.LeaseExpiresAt, &record.CancelRequestedAt)
 			if err != nil {
 				return AgentRuntimeLockRecord{}, err
 			}
@@ -85,30 +80,25 @@ func (s *Store) AcquireAgentRuntimeLock(
 }
 
 func (s *Store) RepairExecutionForTest(ctx context.Context, projectID, agentID uuid.UUID) error {
-	_, retryErr := agentexecution.Retry(ctx,
-		"repair_execution_for_test",
-		func(ctx context.Context) (struct{}, error) {
-			unit, h, err := beginExecution(ctx, s, projectID, agentID, false, uuid.Nil)
-			if err != nil {
-				return struct{}{}, err
-			}
-			defer func() { _ = unit.Rollback(ctx) }()
-			if _, err = h.Repair(ctx); err != nil {
-				return struct{}{}, err
-			}
-			return struct{}{}, unit.Commit(ctx, "repair execution")
-		})
+	_, retryErr := agentexecution.Retry(ctx, "repair_execution_for_test", func(ctx context.Context) (struct{}, error) {
+		unit, h, err := beginExecution(ctx, s, projectID, agentID, false, uuid.Nil)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer func() { _ = unit.Rollback(ctx) }()
+		if _, err = h.Repair(ctx); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, unit.Commit(ctx, "repair execution")
+	})
 	return retryErr
 
 }
 
 func (s *Store) DeleteAgentWakeup(ctx context.Context, projectID, agentID uuid.UUID) error {
-	_, err := s.pool.Exec(
-		ctx,
-		`DELETE FROM agent_wakeups w USING agents a WHERE a.id=w.agent_id AND a.project_id=$1 AND a.id=$2`,
-		projectID,
-		agentID,
-	)
+	_, err := s.pool.Exec(ctx,
+		`DELETE FROM agent_wakeups w USING agents a WHERE a.id=w.agent_id AND a.project_id=$1 AND a.id=$2`, projectID,
+		agentID)
 	return err
 }
 
@@ -152,10 +142,8 @@ func (s *Store) GetToolCallResultAuthorityByToolCall(
 	ctx context.Context,
 	projectID, agentID, toolID uuid.UUID,
 ) (ToolCallResultAuthorityRecord, bool, error) {
-	row, err := s.q.GetToolCallResultByToolCall(
-		ctx,
-		dbsqlc.GetToolCallResultByToolCallParams{ProjectID: projectID, AgentID: agentID, ToolCallID: toolID},
-	)
+	row, err := s.q.GetToolCallResultByToolCall(ctx,
+		dbsqlc.GetToolCallResultByToolCallParams{ProjectID: projectID, AgentID: agentID, ToolCallID: toolID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ToolCallResultAuthorityRecord{}, false, nil
 	}
@@ -241,10 +229,8 @@ func IntegrationEnsureRuntimeLockActiveTx(
 	unit *agentexecution.Unit,
 	projectID, agentID, runtimeID uuid.UUID,
 ) error {
-	if err := unit.LockAgentRefs(ctx,
-		[]lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: agentID}},
-		&agentexecution.RuntimeAuthority{AgentID: agentID, RuntimeLockID: runtimeID},
-	); err != nil {
+	if err := unit.LockAgentRefs(ctx, []lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: agentID}},
+		&agentexecution.RuntimeAuthority{AgentID: agentID, RuntimeLockID: runtimeID}); err != nil {
 		return err
 	}
 	h, err := unit.Handle(projectID, agentID)
@@ -345,20 +331,15 @@ func IntegrationRenewAgentRuntimeLockTx(
 	projectID, agentID, runtimeID uuid.UUID,
 	lease time.Duration,
 ) (AgentRuntimeLockRenewal, error) {
-	renewal, err := unit.RenewRuntime(
-		ctx,
-		agentexecution.AgentRoute{ProjectID: projectID, AgentID: agentID},
-		runtimeID,
-		lease,
-	)
+	renewal, err := unit.RenewRuntime(ctx, agentexecution.AgentRoute{ProjectID: projectID, AgentID: agentID}, runtimeID,
+		lease)
 	if err != nil {
 		return AgentRuntimeLockRenewal{}, err
 	}
 	row, err := dbsqlc.New(unit.DB()).
-		GetAgentRuntimeLockForRelease(ctx,
-			dbsqlc.GetAgentRuntimeLockForReleaseParams{ProjectID: projectID,
-				AgentID: agentID,
-				ID:      runtimeID})
+		GetAgentRuntimeLockForRelease(ctx, dbsqlc.GetAgentRuntimeLockForReleaseParams{ProjectID: projectID,
+			AgentID: agentID,
+			ID:      runtimeID})
 	return AgentRuntimeLockRenewal{
 		RuntimeLock:               agentRuntimeLockRecordFromSQLC(row),
 		LocalLeaseBudgetStartedAt: renewal.LocalStartedAt,
@@ -403,10 +384,9 @@ func IntegrationCreateModelOutputAuthorityTx(
 		return ModelOutputAuthorityRecord{}, err
 	}
 	row, err := dbsqlc.New(db).
-		GetModelOutputByModelContext(ctx,
-			dbsqlc.GetModelOutputByModelContextParams{ProjectID: input.ProjectID,
-				AgentID:            input.AgentID,
-				ModelCallContextID: input.ModelCallContextID})
+		GetModelOutputByModelContext(ctx, dbsqlc.GetModelOutputByModelContextParams{ProjectID: input.ProjectID,
+			AgentID:            input.AgentID,
+			ModelCallContextID: input.ModelCallContextID})
 	return modelOutputAuthorityFromGetSQLC(row), err
 }
 
@@ -547,17 +527,8 @@ func (s *Store) IntegrationCompleteMachineUnreachableToolCall(
 	result json.RawMessage,
 	graceSeconds int32,
 ) (bool, error) {
-	return s.completeMachineUnreachableToolCall(
-		ctx,
-		orgID,
-		machineID,
-		fallbackAt,
-		projectID,
-		agentID,
-		toolCallID,
-		result,
-		graceSeconds,
-	)
+	return s.completeMachineUnreachableToolCall(ctx, orgID, machineID, fallbackAt, projectID, agentID, toolCallID,
+		result, graceSeconds)
 }
 
 func IntegrationMachineStillUnreachableForToolExpiryTx(
@@ -622,31 +593,19 @@ func IntegrationAppendToolResultEventTx(
 			return events.Event{}, err
 		}
 	}
-	event, err := IntegrationAppendTypedAgentEventTx(
-		ctx,
-		notifications,
-		tx,
-		AppendTypedAgentEventInput{
-			ProjectID:        record.ProjectID,
-			AgentID:          record.AgentID,
-			TurnID:           record.TurnID,
-			Kind:             events.KindToolResult,
-			ToolCallResultID: resultID,
-			IdempotencyKey:   "tool_result:" + record.ID.String(),
-		},
-	)
+	event, err := IntegrationAppendTypedAgentEventTx(ctx, notifications, tx, AppendTypedAgentEventInput{
+		ProjectID:        record.ProjectID,
+		AgentID:          record.AgentID,
+		TurnID:           record.TurnID,
+		Kind:             events.KindToolResult,
+		ToolCallResultID: resultID,
+		IdempotencyKey:   "tool_result:" + record.ID.String(),
+	})
 	if err != nil {
 		return events.Event{}, err
 	}
-	err = IntegrationUpdateAgentTurnLatestEventQuery(
-		ctx,
-		tx,
-		record.ProjectID,
-		record.AgentID,
-		record.TurnID,
-		event.Event.ID,
-		event.Event.ID,
-	)
+	err = IntegrationUpdateAgentTurnLatestEventQuery(ctx, tx, record.ProjectID, record.AgentID, record.TurnID,
+		event.Event.ID, event.Event.ID)
 	return event.Event, err
 }
 
@@ -663,9 +622,7 @@ func (s *Store) ArchiveIdleAgentCandidateAsOf(
 	projectID, agentID uuid.UUID,
 	asOf time.Time,
 ) (int, error) {
-	_, archived, err := s.archiveIdleCandidates(
-		ctx, []idleArchiveCandidate{{ProjectID: projectID, ID: agentID}}, &asOf,
-	)
+	_, archived, err := s.archiveIdleCandidates(ctx, []idleArchiveCandidate{{ProjectID: projectID, ID: agentID}}, &asOf)
 	return archived, err
 }
 

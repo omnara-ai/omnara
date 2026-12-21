@@ -3,6 +3,8 @@ package memorystore
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateDescription(t *testing.T) {
@@ -20,9 +22,7 @@ func TestValidateDescription(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := validateDescription(test.description)
-			if (err != nil) != test.invalid {
-				t.Fatalf("validate description: %v, want invalid=%t", err, test.invalid)
-			}
+			require.Equal(t, test.invalid, err != nil, "validate description: %v", err)
 		})
 	}
 }

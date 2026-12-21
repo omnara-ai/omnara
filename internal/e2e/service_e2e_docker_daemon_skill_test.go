@@ -16,21 +16,17 @@ import (
 	harnesstools "github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EDockerDaemonSkillBroadcastDeterministic(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	env := newServiceE2EEnvironment(t, ctx, "docker-daemon-skill")
 	api := env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		"docker-daemon-skill",
-		"openai-prod",
-		"service-e2e-local",
-		"run_command",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, "docker-daemon-skill", "openai-prod", "service-e2e-local",
+		"run_command")
 
 	nonce := strings.ToUpper(strings.ReplaceAll(env.seed, "-", "_"))
 	canaryToken := "CANARY_" + nonce
@@ -38,32 +34,16 @@ func TestServiceE2EDockerDaemonSkillBroadcastDeterministic(t *testing.T) {
 	skillName := "canary-skill"
 	skillArchive := buildSkillTarGz(t, skillName, canaryToken)
 	skill := project.uploadProjectSkill(t, ctx, "skill-"+env.seed, skillName, skillArchive)
-	if skill.Revision != 1 {
-		t.Fatalf("first upload revision = %d, want 1", skill.Revision)
-	}
+	require.Equal(t, 1, skill.Revision, "first upload revision")
 	var currentSkill atomic.Pointer[uploadedProjectSkill]
 	currentSkill.Store(&skill)
 
 	machine := project.bootstrapDockerMachine(t, ctx, "deterministic-skill-machine")
-	project.updateAgentProfileConfigWithMachineAndSkill(
-		t,
-		ctx,
-		"skill-config-"+env.seed,
-		"openai-prod",
-		"service-e2e-local",
-		machine.machineName,
-		"/work",
-		skill.ID,
-		"run_command",
-	)
+	project.updateAgentProfileConfigWithMachineAndSkill(t, ctx, "skill-config-"+env.seed, "openai-prod",
+		"service-e2e-local", machine.machineName, "/work", skill.ID, "run_command")
 	agentID := project.createAgent(t, ctx)
 
-	daemon := env.startDaemonContainer(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-	)
+	daemon := env.startDaemonContainer(t, ctx, machine.daemonToken, machine.workdir)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
 	waitForDockerMachineOnline(t, ctx, env, project.orgID, machine.machineID)
 
@@ -110,13 +90,8 @@ func TestServiceE2EDockerDaemonSkillBroadcastDeterministic(t *testing.T) {
 			if !fakeModelToolOutputContains(w, body, failModelRequest, "call_skill", skillName) {
 				return
 			}
-			if !fakeModelToolOutputContains(
-				w,
-				body,
-				failModelRequest,
-				"call_skill",
-				harnesstools.SkillInstallPath(skill.ID, skill.RevisionID),
-			) {
+			if !fakeModelToolOutputContains(w, body, failModelRequest, "call_skill",
+				harnesstools.SkillInstallPath(skill.ID, skill.RevisionID)) {
 				return
 			}
 			command, err := skillRevisionCanaryCommand(skill, canaryToken)
@@ -137,9 +112,8 @@ func TestServiceE2EDockerDaemonSkillBroadcastDeterministic(t *testing.T) {
 			verificationProcesses <- processID
 			writeOpenAIMessage(w, failModelRequest, "resp_done", "SKILL_E2E_DONE_"+nonce)
 		case 4:
-			writeOpenAIFunctionCall(
-				w, failModelRequest, "resp_skill_v2", "call_skill_v2", "skill", map[string]any{"name": skillName},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_skill_v2", "call_skill_v2", "skill",
+				map[string]any{"name": skillName})
 		case 5:
 			if !fakeModelToolOutputContains(w, body, failModelRequest, "call_skill_v2", "Installed on:") {
 				return
@@ -149,13 +123,8 @@ func TestServiceE2EDockerDaemonSkillBroadcastDeterministic(t *testing.T) {
 				failModelRequest(w, http.StatusInternalServerError, "second skill revision is unavailable")
 				return
 			}
-			if !fakeModelToolOutputContains(
-				w,
-				body,
-				failModelRequest,
-				"call_skill_v2",
-				harnesstools.SkillInstallPath(expectedSkill.ID, expectedSkill.RevisionID),
-			) {
+			if !fakeModelToolOutputContains(w, body, failModelRequest, "call_skill_v2",
+				harnesstools.SkillInstallPath(expectedSkill.ID, expectedSkill.RevisionID)) {
 				return
 			}
 			command, err := skillRevisionCanaryCommand(*expectedSkill, canaryTokenV2)
@@ -227,9 +196,8 @@ func TestServiceE2EDockerDaemonSkillBroadcastDeterministic(t *testing.T) {
 			agentUUID,
 		).Scan(&wakeups)
 		_ = env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).Scan(&locks)
-		_ = env.db.QueryRow(
-			ctx, `SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2`, projectUUID, agentUUID,
-		).Scan(&inputs)
+		_ = env.db.QueryRow(ctx, `SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2`,
+			projectUUID, agentUUID).Scan(&inputs)
 		var toolStates string
 		_ = env.db.QueryRow(ctx, `
 SELECT coalesce(string_agg(call.name || ':' || call.state, ',' ORDER BY call.created_at), '')
@@ -243,17 +211,9 @@ WHERE call.project_id = $1 AND call.agent_id = $2
 		)
 	})
 
-	assertSkillVerificationProcessSucceeded(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		nextSkillVerificationProcess(t, ctx, verificationProcesses),
-	)
-	if got := requestCount.Load(); got != 3 {
-		t.Fatalf("deterministic OpenAI server saw %d first-turn requests, want 3", got)
-	}
+	assertSkillVerificationProcessSucceeded(t, ctx, env, project.projectID, agentID,
+		nextSkillVerificationProcess(t, ctx, verificationProcesses))
+	require.Equal(t, int64(3), requestCount.Load(), "deterministic OpenAI server saw")
 	select {
 	case failure := <-modelFailures:
 		t.Fatalf("deterministic fake model assertion failed: %s", failure)
@@ -265,12 +225,8 @@ WHERE call.project_id = $1 AND call.agent_id = $2
 	// the new revision without any agent-config change.
 	skillArchiveV2 := buildSkillTarGz(t, skillName, canaryTokenV2)
 	skillV2 := project.uploadProjectSkill(t, ctx, "skill-v2-"+env.seed, skillName, skillArchiveV2)
-	if skillV2.ID != skill.ID {
-		t.Fatalf("second upload created a new skill id %s, want %s", skillV2.ID, skill.ID)
-	}
-	if skillV2.Revision != 2 {
-		t.Fatalf("second upload revision = %d, want 2", skillV2.Revision)
-	}
+	require.Equal(t, skill.ID, skillV2.ID, "second upload created a new skill id")
+	require.Equal(t, 2, skillV2.Revision, "second upload revision")
 	currentSkill.Store(&skillV2)
 
 	project.createInput(t, ctx, agentID, "the canary skill was updated; reinstall it and verify the new content")
@@ -301,23 +257,13 @@ WHERE call.project_id = $1 AND call.agent_id = $2
 		if count == 1 {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"v2 assistant token missing requests=%d api=%s worker=%s daemon=%s",
-			requestCount.Load(), api.logExcerpt(), worker.logExcerpt(), daemon.logExcerpt(),
-		)
+		return false, fmt.Sprintf("v2 assistant token missing requests=%d api=%s worker=%s daemon=%s",
+			requestCount.Load(), api.logExcerpt(), worker.logExcerpt(), daemon.logExcerpt())
 	})
 
-	assertSkillVerificationProcessSucceeded(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		nextSkillVerificationProcess(t, ctx, verificationProcesses),
-	)
-	if got := requestCount.Load(); got != 6 {
-		t.Fatalf("deterministic OpenAI server saw %d total requests, want 6", got)
-	}
+	assertSkillVerificationProcessSucceeded(t, ctx, env, project.projectID, agentID,
+		nextSkillVerificationProcess(t, ctx, verificationProcesses))
+	require.Equal(t, int64(6), requestCount.Load(), "deterministic OpenAI server saw")
 	select {
 	case failure := <-modelFailures:
 		t.Fatalf("deterministic fake model assertion failed: %s", failure)
@@ -364,9 +310,7 @@ WHERE project_id = $1 AND agent_id = $2 AND id = $3
 		case executionstore.ProcessStateQueued, executionstore.ProcessStateStarting, executionstore.ProcessStateRunning:
 			return false, fmt.Sprintf("skill verification process state=%q", state)
 		case executionstore.ProcessStateExited:
-			if exitCode != 0 {
-				t.Fatalf("skill verification process exited with code %d", exitCode)
-			}
+			require.Equal(t, 0, exitCode, "skill verification process exited with code")
 			return true, ""
 		case executionstore.ProcessStateFailed,
 			executionstore.ProcessStateKilled,

@@ -1,5 +1,5 @@
 export { projectActorsQueryPredicate, useCurrentActorId } from './domains/actors'
-export { isAgentActive } from './domains/agent-activity'
+export { isAgentActive, latestAgentTurnID } from './domains/agent-activity'
 export {
   type AgentChatAttachmentInput,
   type AgentChatData,
@@ -9,7 +9,6 @@ export {
   type AgentChatScope,
   AgentChatSession,
   type AgentChatSessionOptions,
-  type AgentChatSource,
   type AgentChatStatus,
   type AgentChatTransport,
   type OmnaraMessageMetadata,
@@ -18,6 +17,8 @@ export {
   type UseAgentChatResult,
 } from './domains/agent-chat'
 export { agentEventsToMessages } from './domains/agent-chat-messages'
+export { AgentChatRetry } from './domains/agent-chat-transport'
+export type { ToolCallUpdateListener } from './domains/agent-chat-types'
 export { useAgentConfigTools } from './domains/agent-config-tools'
 export {
   abbreviate,
@@ -53,6 +54,7 @@ export {
   useRenameAgentProfile,
   useUpdateAgentProfile,
 } from './domains/agent-profiles'
+export { useAgentTurns, useTurnTrace } from './domains/agent-traces'
 export {
   type AgentListFilters,
   type AgentListOptions,
@@ -68,6 +70,7 @@ export {
   useOrgAgents,
   useUpdateAgentConfig,
 } from './domains/agents'
+export { useBudgets, useCreateBudget, useDeleteBudget, useUpdateBudget } from './domains/budgets'
 export {
   type CronTriggerListFilters,
   type CronTriggerListOptions,
@@ -75,8 +78,14 @@ export {
   useCreateCronTrigger,
   useCronTriggers,
   useDeleteCronTrigger,
+  useRunCronTrigger,
   useUpdateCronTrigger,
 } from './domains/cron-triggers'
+export {
+  useCreateAssistantAgent,
+  useCurrentOrgMembership,
+  useUpdateCurrentOrgMembership,
+} from './domains/current-org-membership'
 export {
   useCreateEventWebhook,
   useDeleteEventWebhook,
@@ -218,12 +227,20 @@ export {
   useOrgMembers,
   useOrgOverview,
 } from './domains/orgs'
+export {
+  useCreateOtelExporter,
+  useDeleteOtelExporter,
+  useOrgOtelExporters,
+  useOtelExporters,
+  useUpdateOtelExporter,
+} from './domains/otel-exporters'
 export { cursorPaginated } from './domains/pagination'
 export {
   useCreatePersonalAccessToken,
   usePersonalAccessTokens,
   useRevokePersonalAccessToken,
 } from './domains/personal-access-tokens'
+export { useProgramToolCalls } from './domains/program-tool-calls'
 export {
   type ProjectMachineGrantListFilters,
   type ProjectMachineGrantListOptions,

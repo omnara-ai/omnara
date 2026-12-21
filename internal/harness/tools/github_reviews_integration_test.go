@@ -17,6 +17,7 @@ import (
 )
 
 func TestGitHubPendingReviewJourney(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-draft", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -204,6 +205,7 @@ func TestGitHubPendingReviewJourney(t *testing.T) {
 }
 
 func TestGitHubDiscardReviewIsExplicitAndReplaySafe(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-discard", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -236,6 +238,7 @@ func TestGitHubDiscardReviewIsExplicitAndReplaySafe(t *testing.T) {
 }
 
 func TestGitHubReviewSelectorsRejectAmbiguousArguments(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-choice", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -268,6 +271,7 @@ func TestGitHubReviewSelectorsRejectAmbiguousArguments(t *testing.T) {
 }
 
 func TestGitHubDraftCommentFailureGuidance(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name, response, code, hint string
 	}{
@@ -278,6 +282,8 @@ func TestGitHubDraftCommentFailureGuidance(t *testing.T) {
 			"delivery_unknown", "review commit diff"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-guidance", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true,

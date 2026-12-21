@@ -1,6 +1,14 @@
 import { type SameEditor, useUnsavedChangesWarning } from '@/hooks/use-unsaved-changes-warning'
 
 const sameAgentEditor: SameEditor = ({ current, next }) => {
+  if (
+    'agentId' in current.params &&
+    'config' in current.search &&
+    current.search.config === true &&
+    !('config' in next.search && next.search.config === true)
+  ) {
+    return false
+  }
   const sameAgent =
     'agentId' in current.params &&
     'agentId' in next.params &&

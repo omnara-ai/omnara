@@ -368,20 +368,24 @@ func findOrInsertAgentConfigVersionTx(
 	source := storeutil.TextFromEmpty(input.Source)
 	sourceFormat := storeutil.TextFromEmpty(input.SourceFormat)
 	sourceHash := storeutil.TextFromEmpty(input.SourceHash)
-	if err := qtx.LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
-		ProjectID:    input.ProjectID,
-		DefinitionID: definitionID,
-		SourceHash:   sourceHash,
-	}); err != nil {
-		return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("lock agent config version: %w", err)
-	}
-	existing, err := qtx.FindAgentConfigVersion(ctx, dbsqlc.FindAgentConfigVersionParams{
+	find := dbsqlc.FindAgentConfigVersionParams{
 		ProjectID:    input.ProjectID,
 		DefinitionID: definitionID,
 		SourceHash:   sourceHash,
 		SourceFormat: sourceFormat,
 		Source:       source,
-	})
+	}
+	existing, err := qtx.FindAgentConfigVersion(ctx, find)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := qtx.LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
+			ProjectID:    input.ProjectID,
+			DefinitionID: definitionID,
+			SourceHash:   sourceHash,
+		}); err != nil {
+			return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("lock agent config version: %w", err)
+		}
+		existing, err = qtx.FindAgentConfigVersion(ctx, find)
+	}
 	if err == nil {
 		return existing, false, nil
 	}
@@ -464,6 +468,44 @@ func lockAgentConfigForUseTx(
 	}
 	if err != nil {
 		return fmt.Errorf("lock configured model for agent config: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ValidateAgentConfigAccess(
+	ctx context.Context, projectID uuid.UUID, access agentconfig.AgentAccess[uuid.UUID],
+) error {
+	if len(access.AgentIDs) > 0 {
+		rows, err := s.q.GetAgentConfigRecipientStates(ctx, dbsqlc.GetAgentConfigRecipientStatesParams{
+			ProjectID: projectID, AgentIds: access.AgentIDs,
+		})
+		if err != nil {
+			return fmt.Errorf("load agent config recipients: %w", err)
+		}
+		states := make(map[uuid.UUID]AgentState, len(rows))
+		for _, row := range rows {
+			states[row.ID] = AgentState(row.State)
+		}
+		for i, id := range access.AgentIDs {
+			state, found := states[id]
+			if !found {
+				return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_ids/%d", i),
+					errors.New("expected a top-level agent in this project"))
+			}
+			if state != AgentStateActive {
+				return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_ids/%d", i), errors.New("agent is archived"))
+			}
+		}
+	}
+	profiles, err := s.GetAgentProfileDisplayNames(ctx, projectID, access.AgentProfileIDs)
+	if err != nil {
+		return err
+	}
+	for i, id := range access.AgentProfileIDs {
+		if _, found := profiles[id]; !found {
+			return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_profile_ids/%d", i),
+				errors.New("agent profile not found in this project"))
+		}
 	}
 	return nil
 }

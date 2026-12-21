@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetCurrentUserReturnsIdentityAndOrgs(t *testing.T) {
@@ -22,24 +23,15 @@ func TestGetCurrentUserReturnsIdentityAndOrgs(t *testing.T) {
 	handler := newIntegrationServer(pool)
 	store := storage.NewStore(pool)
 
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "me@example.com", DisplayName: "Me Myself"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "me"},
-	)
-	if err != nil {
-		t.Fatalf("create pat: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "me@example.com", DisplayName: "Me Myself"})
+	require.NoError(t, err, "create user")
+	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "me"})
+	require.NoError(t, err, "create pat")
 	token := pat.Token
 	wantUserID, err := publicid.Encode(publicid.KindUser, user.ID)
-	if err != nil {
-		t.Fatalf("encode user id: %v", err)
-	}
+	require.NoError(t, err, "encode user id")
 
 	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/me", "", "", http.StatusUnauthorized, nil)
 
@@ -54,60 +46,25 @@ func TestGetCurrentUserReturnsIdentityAndOrgs(t *testing.T) {
 	if identity["display_name"] != "Me Myself" {
 		t.Fatalf("display_name = %v, want Me Myself", identity["display_name"])
 	}
-	if orgs := testutil.RequireType[[]any](t, me["orgs"]); len(orgs) != 0 {
-		t.Fatalf("expected no orgs before joining, got %+v", orgs)
-	}
+	require.Len(t, testutil.RequireType[[]any](t, me["orgs"]), 0, "expected no orgs before joining")
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Beta Org"}`,
-		"idem-beta",
-		http.StatusCreated,
-		authHeaders(token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Alpha Org"}`,
-		"idem-alpha",
-		http.StatusCreated,
-		authHeaders(token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Beta Org"}`, "idem-beta",
+		http.StatusCreated, authHeaders(token))
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Alpha Org"}`, "idem-alpha",
+		http.StatusCreated, authHeaders(token))
 
-	other, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "other@example.com", DisplayName: "Other"},
-	)
-	if err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
-	otherPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{UserID: other.ID, Name: "other"},
-	)
-	if err != nil {
-		t.Fatalf("create other pat: %v", err)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Other Org"}`,
-		"idem-other",
-		http.StatusCreated,
-		authHeaders(otherPAT.Token),
-	)
+	other, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "other@example.com", DisplayName: "Other"})
+	require.NoError(t, err, "create other user")
+	otherPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: other.ID, Name: "other"})
+	require.NoError(t, err, "create other pat")
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Other Org"}`, "idem-other",
+		http.StatusCreated, authHeaders(otherPAT.Token))
 
 	me = requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/me", "", "", http.StatusOK, authHeaders(token))
 	orgs := testutil.RequireType[[]any](t, me["orgs"])
-	if len(orgs) != 2 {
-		t.Fatalf("expected exactly the caller's 2 orgs, got %+v", orgs)
-	}
+	require.Len(t, orgs, 2, "expected exactly the caller's 2 orgs")
 	first := testutil.RequireType[map[string]any](t, orgs[0])
 	second := testutil.RequireType[map[string]any](t, orgs[1])
 	if first["name"] != "Alpha Org" || second["name"] != "Beta Org" {

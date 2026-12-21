@@ -18,6 +18,7 @@ import { formatIssue } from '@/lib/agent-config-issues'
 
 type ToolPreviewDraft = Pick<
   BasicConfig,
+  | 'agents'
   | 'interactionHandlers'
   | 'tools'
   | 'mcpServers'
@@ -31,6 +32,7 @@ type ToolPreviewDraft = Pick<
 
 export function agentBuilderToolsDefinition(source: ToolPreviewDraft): AgentConfigToolsDefinition {
   return {
+    agents: source.agents,
     interaction_handlers: source.interactionHandlers,
     tools: Object.fromEntries(source.tools.map((tool) => [tool.name, toolWire(tool)])),
     mcp: Object.fromEntries(
@@ -98,6 +100,7 @@ function mcpPreviewWire(server: BasicMcpServer): McpEntry {
 
 export function useAgentBuilderTools(
   {
+    agents,
     interactionHandlers,
     tools,
     mcpServers,
@@ -110,11 +113,14 @@ export function useAgentBuilderTools(
   }: ToolPreviewDraft,
   scope: { orgId: string; projectId: string },
   format: ConfigSourceFormat,
+  enabled: boolean,
 ) {
   const request = useMemo(() => {
+    if (!enabled) return null
     try {
       return agentBuilderToolsRequest(
         {
+          agents,
           interactionHandlers,
           tools,
           mcpServers,
@@ -131,6 +137,8 @@ export function useAgentBuilderTools(
       return error instanceof Error ? error : new Error(String(error))
     }
   }, [
+    enabled,
+    agents,
     interactionHandlers,
     tools,
     mcpServers,
@@ -154,8 +162,8 @@ export function useAgentBuilderTools(
       : (error?.message ?? '')
   return {
     ...query,
-    isError: !!error,
-    isPending: !(request instanceof Error) && query.isPending,
+    isError: enabled && !!error,
+    isPending: enabled && !(request instanceof Error) && query.isPending,
     errorMessage: `Couldn’t load tools${detail ? ': ' + detail : '.'}`,
   }
 }

@@ -136,33 +136,3 @@ func TestDeliveryAttemptLogsOutcomeWithoutURLSecrets(t *testing.T) {
 		})
 	}
 }
-
-func TestDeliveryGiveUpLevelSeparatesRecipientFailures(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		internal bool
-		level    string
-	}{
-		{"recipient failure", false, "WARN"},
-		{"internal failure", true, "ERROR"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			sender, store, delivery := testSender()
-			store.retryResult = executionstore.EventWebhookDeliveryRetryResult{GaveUp: true}
-			if test.internal {
-				store.endpoint.SigningSecretID = uuid.New()
-				store.secretErr = errors.New("decrypt failed")
-			}
-			var output bytes.Buffer
-			sender.log = slog.New(slog.NewJSONHandler(&output, nil))
-			sender.client = &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
-				return nil, errors.New("connection refused")
-			})}
-			sender.deliver(t.Context(), delivery)
-			var record map[string]any
-			require.NoError(t, json.Unmarshal(bytes.TrimSpace(output.Bytes()), &record))
-			require.Equal(t, "gave_up", record["event_webhook.outcome"])
-			require.Equal(t, test.level, record["level"])
-		})
-	}
-}

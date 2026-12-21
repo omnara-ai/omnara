@@ -96,6 +96,9 @@ func TestProfileChoicePromptRejectsInvalidMenu(t *testing.T) {
 				options = options[:1]
 			case "seventeen":
 				options = make([]ProfileChoiceOption, 17)
+				for i := range options {
+					options[i] = ProfileChoiceOption{Key: fmt.Sprintf("profile-%d", i), Name: fmt.Sprintf("Profile %d", i)}
+				}
 			case "duplicate":
 				options[1].Key = options[0].Key
 			case "empty key":
@@ -170,6 +173,9 @@ func TestProfileChoiceRowsPreserveButtonAndModalValidation(t *testing.T) {
 				menu.Options[1].Value = menu.Options[0].Value
 			case "too many options":
 				menu.Options = make([]SelectOption, 17)
+				for i := range menu.Options {
+					menu.Options[i] = SelectOption{Label: fmt.Sprintf("Profile %d", i), Value: fmt.Sprintf("profile-%d", i)}
+				}
 			case "mixed row":
 				rows[0].Components = append(rows[0].Components,
 					Component{Type: 2, Style: 1, Label: "Answer", CustomID: callbackID(t)})

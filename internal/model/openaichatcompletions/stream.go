@@ -2,6 +2,7 @@ package openaichatcompletions
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,10 +11,14 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/route"
 )
+
+const saveGenerationIDTimeout = 10 * time.Second
 
 var errChatStreamTerminal = errors.New("chat completions stream reached a terminal event")
 
@@ -68,6 +73,23 @@ func (p protocol) ConsumeStream(
 		header:     header,
 		emit:       emit,
 		choices:    map[int]*chatStreamChoiceState{},
+	}
+	if p.client.compat().looksUpGenerationUsage {
+		acc.generationID = header.Get("X-Generation-Id")
+		if acc.generationID == "" {
+			logent.ModelResponseGenerationIDMissing(ctx)
+		} else if p.saveGenerationID != nil {
+			saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), saveGenerationIDTimeout)
+			saved := make(chan error, 1)
+			go func() { saved <- p.saveGenerationID(saveCtx, acc.generationID) }()
+			defer func() {
+				err := <-saved
+				cancelSave()
+				if err != nil {
+					logent.ModelResponseGenerationIDSaveFailed(ctx, err)
+				}
+			}()
+		}
 	}
 	readErr := route.ReadSSEEvents(ctx, body, func(ev route.SSEEvent) error {
 		if err := acc.handle(ctx, ev); err != nil {
@@ -166,21 +188,32 @@ type chatStreamAccumulator struct {
 	nextBlockIndex int
 	choices        map[int]*chatStreamChoiceState
 	id             string
+	generationID   string
 	servedModel    string
 	provider       lenientString
+	serviceTier    lenientString
 	usage          chatUsage
+	cost           json.RawMessage
 	usageReceived  bool
+	earlyUsage     bool
 	completed      bool
 	streamErr      error
 }
 
 func (a *chatStreamAccumulator) partialResponse(ctx context.Context) model.Response {
-	return a.protocol.chatResponseEvidence(ctx, chatCompletionsResponse{
-		ID:       a.id,
-		Model:    a.servedModel,
-		Provider: a.provider,
-		Usage:    a.usage,
+	out := a.protocol.chatResponseEvidence(ctx, chatCompletionsResponse{
+		ID:          cmp.Or(a.generationID, a.id),
+		Model:       a.servedModel,
+		Provider:    a.provider,
+		ServiceTier: a.serviceTier,
+		Usage:       a.usage,
+		Cost:        a.cost,
 	})
+	out.Usage.Incomplete = out.Usage.HasReportedTokens() && (a.earlyUsage || !a.hasCompleteTerminalOutcome())
+	if a.earlyUsage && out.ID != "" && out.ProviderReportedCostUSD == "0" {
+		out.ProviderReportedCostUSD = ""
+	}
+	return out
 }
 
 type chatStreamChoiceState struct {
@@ -220,12 +253,14 @@ type chatStreamReasoningDetailState struct {
 }
 
 type chatStreamChunk struct {
-	ID       string             `json:"id"`
-	Model    string             `json:"model"`
-	Provider lenientString      `json:"provider,omitempty"`
-	Choices  []chatStreamChoice `json:"choices"`
-	Usage    *chatUsage         `json:"usage"`
-	Error    chatProviderError  `json:"error"`
+	ID          string             `json:"id"`
+	Model       string             `json:"model"`
+	Provider    lenientString      `json:"provider,omitempty"`
+	ServiceTier lenientString      `json:"service_tier"`
+	Choices     []chatStreamChoice `json:"choices"`
+	Usage       *chatUsage         `json:"usage"`
+	Cost        *json.RawMessage   `json:"cost"`
+	Error       chatProviderError  `json:"error"`
 }
 
 type chatStreamChoice struct {
@@ -278,6 +313,9 @@ func (a *chatStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) e
 	}
 	if chunk.ID != "" && a.id == "" {
 		a.id = chunk.ID
+		if a.generationID != "" && a.generationID != chunk.ID {
+			logent.ModelResponseGenerationIDMismatch(ctx, a.generationID, chunk.ID)
+		}
 	}
 	if chunk.Model != "" {
 		a.servedModel = chunk.Model
@@ -285,9 +323,16 @@ func (a *chatStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) e
 	if chunk.Provider != "" {
 		a.provider = chunk.Provider
 	}
+	if chunk.ServiceTier != "" {
+		a.serviceTier = chunk.ServiceTier
+	}
 	if chunk.Usage != nil {
 		a.usage = *chunk.Usage
 		a.usageReceived = true
+		a.earlyUsage = a.protocol.client.compat().looksUpGenerationUsage
+	}
+	if chunk.Cost != nil {
+		a.cost = *chunk.Cost
 	}
 	if chunk.Error.present() {
 		a.streamErr = classifyProviderError(
@@ -320,6 +365,9 @@ func (a *chatStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) e
 		if err := a.handleChoice(ctx, choice); err != nil {
 			return err
 		}
+	}
+	if chunk.Usage != nil && a.earlyUsage && a.streamErr == nil && a.hasCompleteTerminalOutcome() {
+		a.earlyUsage = false
 	}
 	return nil
 }
@@ -595,11 +643,13 @@ func (a *chatStreamAccumulator) responseBody() (json.RawMessage, error) {
 		})
 	}
 	return json.Marshal(chatCompletionsResponse{
-		ID:       a.id,
-		Model:    a.servedModel,
-		Provider: a.provider,
-		Choices:  choices,
-		Usage:    a.usage,
+		ID:          cmp.Or(a.generationID, a.id),
+		Model:       a.servedModel,
+		Provider:    a.provider,
+		ServiceTier: a.serviceTier,
+		Choices:     choices,
+		Usage:       a.usage,
+		Cost:        a.cost,
 	})
 }
 

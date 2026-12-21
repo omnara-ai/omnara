@@ -20,6 +20,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPoolMachineCreationAndGrantRevocationSerializePoolBeforeAgent(t *testing.T) {
@@ -29,12 +31,9 @@ func TestPoolMachineCreationAndGrantRevocationSerializePoolBeforeAgent(t *testin
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockMachinePoolForUpdate(
-		ctx,
-		dbsqlc.LockMachinePoolForUpdateParams{OrgID: testOrgID, ID: fixture.machinePool.ID},
-	); err != nil {
-		t.Fatalf("lock machine pool for lifecycle order: %v", err)
-	}
+	_, err := controlQ.LockMachinePoolForUpdate(ctx,
+		dbsqlc.LockMachinePoolForUpdateParams{OrgID: testOrgID, ID: fixture.machinePool.ID})
+	require.NoError(t, err, "lock machine pool for lifecycle order")
 
 	createDone := integrationdb.RunAsync(func() (executionstore.CreatePoolMachineResult, error) {
 		return executeToolCallOnceForLockOrder[executionstore.CreatePoolMachineResult](
@@ -51,50 +50,29 @@ func TestPoolMachineCreationAndGrantRevocationSerializePoolBeforeAgent(t *testin
 
 	agentLockCtx, cancelAgentLock := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelAgentLock()
-	if _, err := controlQ.LockAgentInProject(
-		agentLockCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent while pool-machine creation waits for pool: %v", err)
-	}
+	_, err = controlQ.LockAgentInProject(agentLockCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent while pool-machine creation waits for pool")
 
 	revokeDone := integrationdb.RunAsync(func() (executionstore.DeleteProjectMachinePoolGrantResult, error) {
-		return fixture.store.Execution().IntegrationDeleteProjectMachinePoolGrantOnce(
-			ctx,
-			testOrgID,
-			testProjectID,
-			fixture.poolGrant.ID,
-		)
+		return fixture.store.Execution().IntegrationDeleteProjectMachinePoolGrantOnce(ctx, testOrgID, testProjectID,
+			fixture.poolGrant.ID)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachinePoolForUpdate", 1)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release lifecycle lock control transaction: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release lifecycle lock control transaction")
 
 	createOutcome := integrationdb.Await(t, createDone, "pool-machine creation")
-	if createOutcome.Err != nil {
-		t.Fatalf("create pool machine in one transaction attempt: %v", createOutcome.Err)
-	}
+	require.NoError(t, createOutcome.Err, "create pool machine in one transaction attempt")
 	created := createOutcome.Value
 	revokeOutcome := integrationdb.Await(t, revokeDone, "project machine-pool grant revocation")
-	if revokeOutcome.Err != nil {
-		t.Fatalf("revoke project machine-pool grant: %v", revokeOutcome.Err)
-	}
+	require.NoError(t, revokeOutcome.Err, "revoke project machine-pool grant")
 	revoked := revokeOutcome.Value
 
-	if !created.Created {
-		t.Fatalf("pool-machine creation result = %+v, want a new machine", created)
-	}
-	if len(revoked.Machines) != 1 || revoked.Machines[0].ID != created.Machine.Machine.ID {
-		t.Fatalf("revoked machines = %+v, want created machine %s", revoked.Machines, created.Machine.Machine.ID)
-	}
-	assertPoolMachineRevokedAfterConcurrentCreate(
-		t,
-		ctx,
-		fixture,
-		created.Machine.Machine.ID,
-	)
+	require.True(t, created.Created, "pool-machine creation result = %+v, want a new machine", created)
+	require.Len(t, revoked.Machines, 1, "revoked machines")
+	require.Equal(t, created.Machine.Machine.ID, revoked.Machines[0].ID, "revoked machines")
+	assertPoolMachineRevokedAfterConcurrentCreate(t, ctx, fixture, created.Machine.Machine.ID)
 }
 
 func TestMultiPoolLaunchLocksEveryPoolBeforeAnyGrant(t *testing.T) {
@@ -116,24 +94,13 @@ func TestMultiPoolLaunchLocksEveryPoolBeforeAnyGrant(t *testing.T) {
 				fixture.store,
 				"Multi Pool "+slug,
 				"test.provider",
-				defaultMachineFieldsForTest{
+				storagefixture.DefaultMachineFields{
 					DefaultMachineProviderOptions: json.RawMessage(`{"image":"multi-pool"}`),
 				},
 				2,
 				fixture.now.Add(6*time.Second),
 			)
-			secondGrant, err := fixture.store.Execution().CreateProjectMachinePoolGrant(
-				ctx,
-				executionstore.CreateProjectMachinePoolGrantInput{
-					OrgID:          testOrgID,
-					ProjectID:      testProjectID,
-					MachinePoolID:  secondPool.ID,
-					IdempotencyKey: "multi-pool-grant-" + slug,
-				},
-			)
-			if err != nil {
-				t.Fatalf("create second pool grant: %v", err)
-			}
+			secondGrant := mustGrantMachinePool(t, ctx, fixture.store, secondPool.ID, "multi-pool-grant-"+slug)
 			type source struct {
 				pool  executionstore.MachinePoolRecord
 				grant executionstore.ProjectMachinePoolGrantRecord
@@ -170,15 +137,9 @@ tools:
 
 			controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 			controlQ := dbsqlc.New(controlTx)
-			if _, err := controlQ.LockMachinePoolForLifecycle(
-				ctx,
-				dbsqlc.LockMachinePoolForLifecycleParams{
-					OrgID: testOrgID,
-					ID:    sources[1].pool.ID,
-				},
-			); err != nil {
-				t.Fatalf("lock second source pool: %v", err)
-			}
+			_, err := controlQ.LockMachinePoolForLifecycle(ctx,
+				dbsqlc.LockMachinePoolForLifecycleParams{OrgID: testOrgID, ID: sources[1].pool.ID})
+			require.NoError(t, err, "lock second source pool")
 
 			launchDone := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 				return fixture.store.Execution().IntegrationLaunchAgentOnce(
@@ -196,22 +157,13 @@ tools:
 
 			grantLockCtx, cancelGrantLock := context.WithTimeout(ctx, 2*time.Second)
 			defer cancelGrantLock()
-			if _, err := controlQ.LockProjectMachinePoolGrantForLifecycle(
-				grantLockCtx,
-				dbsqlc.LockProjectMachinePoolGrantForLifecycleParams{
-					ID: sources[0].grant.ID,
-				},
-			); err != nil {
-				t.Fatalf("lock first source grant while launch waits for second pool: %v", err)
-			}
-			if err := controlTx.Commit(ctx); err != nil {
-				t.Fatalf("release multi-pool control transaction: %v", err)
-			}
+			_, err = controlQ.LockProjectMachinePoolGrantForLifecycle(grantLockCtx,
+				dbsqlc.LockProjectMachinePoolGrantForLifecycleParams{ID: sources[0].grant.ID})
+			require.NoError(t, err, "lock first source grant while launch waits for second pool")
+			require.NoError(t, controlTx.Commit(ctx), "release multi-pool control transaction")
 
 			outcome := integrationdb.Await(t, launchDone, "multi-pool launch")
-			if outcome.Err != nil {
-				t.Fatalf("launch multi-pool agent: %v", outcome.Err)
-			}
+			require.NoError(t, outcome.Err, "launch multi-pool agent")
 		})
 	}
 }
@@ -221,18 +173,13 @@ func TestDeletePoolMachineLocksMachineBeforeAgent(t *testing.T) {
 	ctx := context.Background()
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "tool-delete")
 	created, err := fixture.createMachineOnce(ctx)
-	if err != nil {
-		t.Fatalf("create pool machine: %v", err)
-	}
+	require.NoError(t, err, "create pool machine")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: created.Machine.Machine.ID},
-	); err != nil {
-		t.Fatalf("lock machine for lifecycle order: %v", err)
-	}
+	_, err = controlQ.LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: created.Machine.Machine.ID})
+	require.NoError(t, err, "lock machine for lifecycle order")
 
 	deleteDone := integrationdb.RunAsync(func() (executionstore.PoolMachineRecord, error) {
 		return executeToolCallOnceForLockOrder[executionstore.PoolMachineRecord](
@@ -249,20 +196,13 @@ func TestDeletePoolMachineLocksMachineBeforeAgent(t *testing.T) {
 
 	agentLockCtx, cancelAgentLock := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelAgentLock()
-	if _, err := controlQ.LockAgentInProject(
-		agentLockCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent while tool deletion waits for machine: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release machine lock control transaction: %v", err)
-	}
+	_, err = controlQ.LockAgentInProject(agentLockCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent while tool deletion waits for machine")
+	require.NoError(t, controlTx.Commit(ctx), "release machine lock control transaction")
 
 	deleteOutcome := integrationdb.Await(t, deleteDone, "pool-machine tool deletion")
-	if deleteOutcome.Err != nil {
-		t.Fatalf("delete pool machine in one transaction attempt: %v", deleteOutcome.Err)
-	}
+	require.NoError(t, deleteOutcome.Err, "delete pool machine in one transaction attempt")
 	if deleteOutcome.Value.Machine.LifecycleState != "deleting" ||
 		deleteOutcome.Value.Machine.LifecycleReasonCode != "machine_tool_delete" ||
 		deleteOutcome.Value.Binding.DeleteToolCallID != fixture.deleteToolCallID {
@@ -286,19 +226,10 @@ func TestMachineDeletionLocksAllTerminalWorkAgentsInStableOrder(t *testing.T) {
 			Cwd:                   "/work",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind second agent to machine: %v", err)
-	}
-	secondLock, err := fixture.Store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		secondAgentID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire second agent runtime lock: %v", err)
-	}
+	require.NoError(t, err, "bind second agent to machine")
+	secondLock, err := fixture.Store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, secondAgentID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire second agent runtime lock")
 	second := fixture
 	second.AgentID = secondAgentID
 	second.BindingID = secondBinding.ID
@@ -308,13 +239,7 @@ func TestMachineDeletionLocksAllTerminalWorkAgentsInStableOrder(t *testing.T) {
 		lower, higher = higher, lower
 	}
 
-	higherToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		higher,
-		"terminal-agent-order-running",
-		"run_command",
-	)
+	higherToolCallID := createToolCallForProcessTest(t, ctx, higher, "terminal-agent-order-running", "run_command")
 	higherProcess, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       higher.AgentID,
@@ -325,28 +250,11 @@ func TestMachineDeletionLocksAllTerminalWorkAgentsInStableOrder(t *testing.T) {
 		AgentMachineBindingID: higher.BindingID,
 		Cwd:                   "/work",
 	})
-	if err != nil {
-		t.Fatalf("start higher-ID process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		higherProcess.ID,
-	); err != nil || !found {
-		t.Fatalf("accept higher-ID process found=%v err=%v", found, err)
-	}
+	require.NoError(t, err, "start higher-ID process")
+	fixture.mustAcceptProcess(t, ctx, higherProcess.ID)
 	markProcessStartedForTest(t, ctx, higher, higherProcess, fixture.Now)
 
-	lowerToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		lower,
-		"terminal-agent-order-queued",
-		"run_command",
-	)
+	lowerToolCallID := createToolCallForProcessTest(t, ctx, lower, "terminal-agent-order-queued", "run_command")
 	lowerProcess, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       lower.AgentID,
@@ -357,67 +265,35 @@ func TestMachineDeletionLocksAllTerminalWorkAgentsInStableOrder(t *testing.T) {
 		AgentMachineBindingID: lower.BindingID,
 		Cwd:                   "/work",
 	})
-	if err != nil {
-		t.Fatalf("queue lower-ID process: %v", err)
-	}
+	require.NoError(t, err, "queue lower-ID process")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.Store.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: lower.AgentID},
-	); err != nil {
-		t.Fatalf("lock lower-ID agent: %v", err)
-	}
+	_, err = controlQ.LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: lower.AgentID})
+	require.NoError(t, err, "lock lower-ID agent")
 
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.Store.Execution().IntegrationDeleteMachineOnce(
-			context.Background(),
-			executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID},
-		)
+		_, deleteErr := fixture.Store.Execution().IntegrationDeleteMachineOnce(context.Background(),
+			executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID})
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.Store.pool, "LockAgentInProject", 1)
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelProbe()
-	if _, err := controlQ.LockAgentInProject(
-		probeCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: higher.AgentID},
-	); err != nil {
-		t.Fatalf("lock higher-ID agent while deletion waits for lower-ID agent: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release agent-order control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "machine deletion"); err != nil {
-		t.Fatalf("delete machine in one transaction attempt: %v", err)
-	}
+	_, err = controlQ.LockAgentInProject(probeCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: higher.AgentID})
+	require.NoError(t, err, "lock higher-ID agent while deletion waits for lower-ID agent")
+	require.NoError(t, controlTx.Commit(ctx), "release agent-order control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "machine deletion"), "delete machine in one transaction attempt")
 
-	currentHigher, err := fixture.Store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		higher.AgentID,
-		higherProcess.ID,
-	)
-	if err != nil {
-		t.Fatalf("load higher-ID process: %v", err)
-	}
-	if currentHigher.State != executionstore.ProcessStateUnknown {
-		t.Fatalf("higher-ID process state = %q, want unknown", currentHigher.State)
-	}
-	currentLower, err := fixture.Store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		lower.AgentID,
-		lowerProcess.ID,
-	)
-	if err != nil {
-		t.Fatalf("load lower-ID process: %v", err)
-	}
-	if currentLower.State != executionstore.ProcessStateFailed {
-		t.Fatalf("lower-ID process state = %q, want failed", currentLower.State)
-	}
+	currentHigher, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, higher.AgentID, higherProcess.ID)
+	require.NoError(t, err, "load higher-ID process")
+	require.Equal(t, executionstore.ProcessStateUnknown, currentHigher.State, "higher-ID process state")
+	currentLower, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, lower.AgentID, lowerProcess.ID)
+	require.NoError(t, err, "load lower-ID process")
+	require.Equal(t, executionstore.ProcessStateFailed, currentLower.State, "lower-ID process state")
 }
 
 func TestCompletePoolMachineDeletionLocksPoolBeforeMachine(t *testing.T) {
@@ -425,9 +301,7 @@ func TestCompletePoolMachineDeletionLocksPoolBeforeMachine(t *testing.T) {
 	ctx := context.Background()
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "complete-delete")
 	created, err := fixture.createMachineOnce(ctx)
-	if err != nil {
-		t.Fatalf("create pool machine: %v", err)
-	}
+	require.NoError(t, err, "create pool machine")
 	deleted, err := executeToolCallOnceForLockOrder[executionstore.PoolMachineRecord](
 		ctx,
 		fixture.store,
@@ -437,9 +311,7 @@ func TestCompletePoolMachineDeletionLocksPoolBeforeMachine(t *testing.T) {
 			acceptedPoolMachineCompletionForTest,
 		),
 	)
-	if err != nil {
-		t.Fatalf("request pool machine deletion: %v", err)
-	}
+	require.NoError(t, err, "request pool machine deletion")
 	deleting, claimed, err := fixture.store.Execution().ClaimPoolMachineDeletion(
 		ctx,
 		executionstore.MachineDeletingInput{
@@ -450,47 +322,31 @@ func TestCompletePoolMachineDeletionLocksPoolBeforeMachine(t *testing.T) {
 			ExpectedLifecycleVersion: deleted.Machine.LifecycleVersion,
 		},
 	)
-	if err != nil || !claimed {
-		t.Fatalf("claim pool machine deletion claimed=%v err=%v", claimed, err)
-	}
+	require.NoError(t, err, "claim pool machine deletion claimed")
+	require.True(t, claimed, "claim pool machine deletion claimed")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockMachinePoolForLifecycle(
-		ctx,
-		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: testOrgID, ID: fixture.machinePool.ID},
-	); err != nil {
-		t.Fatalf("lock pool before deletion completion: %v", err)
-	}
+	_, err = controlQ.LockMachinePoolForLifecycle(ctx,
+		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: testOrgID, ID: fixture.machinePool.ID})
+	require.NoError(t, err, "lock pool before deletion completion")
 
 	completeDone := integrationdb.RunAsyncError(func() error {
-		return fixture.store.Execution().CompletePoolMachineDeletion(
-			ctx,
-			testOrgID,
-			deleted.Machine.ID,
-			deleting.Machine.DeleteAttempts,
-		)
+		return fixture.store.Execution().CompletePoolMachineDeletion(ctx, testOrgID, deleted.Machine.ID,
+			deleting.Machine.DeleteAttempts)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachinePoolForLifecycle", 1)
 
 	machineLockCtx, cancelMachineLock := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelMachineLock()
-	if _, err := controlQ.LockMachineForLifecycle(
-		machineLockCtx,
-		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: deleted.Machine.ID},
-	); err != nil {
-		t.Fatalf("lock machine while deletion completion waits for pool: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release pool lock control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, completeDone, "pool-machine deletion completion"); err != nil {
-		t.Fatalf("complete pool machine deletion: %v", err)
-	}
+	_, err = controlQ.LockMachineForLifecycle(machineLockCtx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: deleted.Machine.ID})
+	require.NoError(t, err, "lock machine while deletion completion waits for pool")
+	require.NoError(t, controlTx.Commit(ctx), "release pool lock control transaction")
+	require.NoError(t, integrationdb.Await(t, completeDone, "pool-machine deletion completion"),
+		"complete pool machine deletion")
 	current, err := fixture.store.Execution().GetMachine(ctx, testOrgID, deleted.Machine.ID)
-	if err != nil {
-		t.Fatalf("load completed pool-machine deletion: %v", err)
-	}
+	require.NoError(t, err, "load completed pool-machine deletion")
 	if current.LifecycleState != "deleted" || current.DeletedAt == nil {
 		t.Fatalf("completed pool-machine deletion = %+v", current)
 	}
@@ -509,25 +365,17 @@ func TestBYODaemonTokenCreationSerializesWithMachineDeletion(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			fixture := newMachineLifecycleLockOrderFixture(t, ctx, "daemon-token-delete-"+slug)
-			machine, err := fixture.store.Execution().CreateDaemonMachine(
-				ctx,
-				executionstore.CreateDaemonMachineInput{
-					OrgID:          testOrgID,
-					DisplayName:    "Daemon Token Deletion",
-					IdempotencyKey: "daemon-token-delete-" + slug,
-				},
-			)
-			if err != nil {
-				t.Fatalf("create BYO machine: %v", err)
-			}
+			machine, err := fixture.store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+				OrgID:          testOrgID,
+				DisplayName:    "Daemon Token Deletion",
+				IdempotencyKey: "daemon-token-delete-" + slug,
+			})
+			require.NoError(t, err, "create BYO machine")
 
 			controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-			if _, err := dbsqlc.New(controlTx).LockMachineForLifecycle(
-				ctx,
-				dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.ID},
-			); err != nil {
-				t.Fatalf("lock machine for daemon token contention: %v", err)
-			}
+			_, err = dbsqlc.New(controlTx).LockMachineForLifecycle(ctx,
+				dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.ID})
+			require.NoError(t, err, "lock machine for daemon token contention")
 
 			var tokenDone, deleteDone <-chan error
 			startToken := func() {
@@ -545,10 +393,8 @@ func TestBYODaemonTokenCreationSerializesWithMachineDeletion(t *testing.T) {
 			}
 			startDelete := func() {
 				deleteDone = integrationdb.RunAsyncError(func() error {
-					_, deleteErr := fixture.store.Execution().IntegrationDeleteMachineOnce(
-						context.Background(),
-						executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: machine.ID},
-					)
+					_, deleteErr := fixture.store.Execution().IntegrationDeleteMachineOnce(context.Background(),
+						executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: machine.ID})
 					return deleteErr
 				})
 			}
@@ -562,9 +408,7 @@ func TestBYODaemonTokenCreationSerializesWithMachineDeletion(t *testing.T) {
 				startToken()
 			}
 			integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 2)
-			if err := controlTx.Commit(ctx); err != nil {
-				t.Fatalf("release machine lock control transaction: %v", err)
-			}
+			require.NoError(t, controlTx.Commit(ctx), "release machine lock control transaction")
 
 			tokenErr := integrationdb.Await(t, tokenDone, "daemon token creation")
 			if tokenWins && tokenErr != nil {
@@ -573,12 +417,10 @@ func TestBYODaemonTokenCreationSerializesWithMachineDeletion(t *testing.T) {
 			if !tokenWins && !errors.Is(tokenErr, storeerr.ErrNotFound) {
 				t.Fatalf("create daemon token after deletion error = %v, want not found", tokenErr)
 			}
-			if err := integrationdb.Await(t, deleteDone, "BYO machine deletion"); err != nil {
-				t.Fatalf("delete BYO machine: %v", err)
-			}
+			require.NoError(t, integrationdb.Await(t, deleteDone, "BYO machine deletion"), "delete BYO machine")
 
 			var tokenCount, revokedCount int
-			if err := fixture.pool.QueryRow(
+			require.NoError(t, fixture.pool.QueryRow(
 				ctx,
 				`SELECT count(*)::integer,
 				        count(*) FILTER (WHERE revoked_at IS NOT NULL)::integer
@@ -586,9 +428,7 @@ func TestBYODaemonTokenCreationSerializesWithMachineDeletion(t *testing.T) {
 				 WHERE org_id = $1 AND machine_id = $2`,
 				testOrgID,
 				machine.ID,
-			).Scan(&tokenCount, &revokedCount); err != nil {
-				t.Fatalf("count daemon tokens after deletion: %v", err)
-			}
+			).Scan(&tokenCount, &revokedCount), "count daemon tokens after deletion")
 			if tokenWins && (tokenCount != 1 || revokedCount != 1) {
 				t.Fatalf("daemon token counts = total %d revoked %d, want 1 and 1", tokenCount, revokedCount)
 			}
@@ -603,17 +443,12 @@ func TestProjectAndMachineDeletionSerializeOnExplicitMachine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "project-machine-delete")
-	machine, err := fixture.store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Project Deletion Explicit Machine",
-			IdempotencyKey: "project-deletion-explicit-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create explicit machine: %v", err)
-	}
+	machine, err := fixture.store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Project Deletion Explicit Machine",
+		IdempotencyKey: "project-deletion-explicit-machine",
+	})
+	require.NoError(t, err, "create explicit machine")
 	grant, _, err := fixture.store.Execution().CreateProjectMachineGrant(
 		ctx,
 		executionstore.CreateProjectMachineGrantInput{
@@ -623,9 +458,7 @@ func TestProjectAndMachineDeletionSerializeOnExplicitMachine(t *testing.T) {
 			IdempotencyKey: "project-deletion-explicit-grant",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create explicit machine grant: %v", err)
-	}
+	require.NoError(t, err, "create explicit machine grant")
 	binding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		fixture.store.q,
@@ -636,71 +469,49 @@ func TestProjectAndMachineDeletionSerializeOnExplicitMachine(t *testing.T) {
 			BindingKind:           executionstore.MachineBindingKindExplicit,
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind explicit machine: %v", err)
-	}
-	actor, err := executionstore.OmnaraActorParams(
-		testOrgID,
-		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: fixture.userID},
-	)
-	if err != nil {
-		t.Fatalf("build project deletion actor: %v", err)
-	}
+	require.NoError(t, err, "bind explicit machine")
+	actor, err := executionstore.OmnaraActorParams(testOrgID,
+		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: fixture.userID})
+	require.NoError(t, err, "build project deletion actor")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.ID},
-	); err != nil {
-		t.Fatalf("lock explicit machine for lifecycle order: %v", err)
-	}
+	_, err = controlQ.LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.ID})
+	require.NoError(t, err, "lock explicit machine for lifecycle order")
 
 	projectDeleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-			ctx,
-			testOrgID,
-			testProjectID,
-			actor,
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+			actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
 
 	machineDeleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Execution().IntegrationDeleteMachineOnce(
-			ctx,
-			executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: machine.ID},
-		)
+		_, deleteErr := fixture.store.Execution().IntegrationDeleteMachineOnce(ctx,
+			executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: machine.ID})
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 2)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release explicit machine lock control transaction: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release explicit machine lock control transaction")
 	for label, done := range map[string]<-chan error{
 		"project deletion": projectDeleteDone,
 		"machine deletion": machineDeleteDone,
 	} {
-		if err := integrationdb.Await(t, done, label); err != nil {
-			t.Fatalf("%s after machine lock release: %v", label, err)
-		}
+		require.NoError(t, integrationdb.Await(t, done, label), "%s after machine lock release", label)
 	}
 
-	if _, err := fixture.store.Identity().GetProject(ctx, testOrgID, testProjectID); !storeerr.IsNotFound(err) {
-		t.Fatalf("deleted project lookup error = %v, want not found", err)
-	}
+	_, err = fixture.store.Identity().GetProject(ctx, testOrgID, testProjectID)
+	require.True(t, storeerr.IsNotFound(err), "deleted project lookup error = %v, want not found", err)
 	deletedMachine, err := fixture.store.Execution().GetMachine(ctx, testOrgID, machine.ID)
-	if err != nil {
-		t.Fatalf("load deleted explicit machine: %v", err)
-	}
+	require.NoError(t, err, "load deleted explicit machine")
 	if deletedMachine.LifecycleState != "deleted" || deletedMachine.DeletedAt == nil {
 		t.Fatalf("deleted explicit machine = %+v", deletedMachine)
 	}
 	var grantCount int
 	var bindingState string
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT
 		   (SELECT count(*)::integer FROM project_machine_grants WHERE id = $1),
@@ -709,31 +520,16 @@ func TestProjectAndMachineDeletionSerializeOnExplicitMachine(t *testing.T) {
 		 WHERE id = $2`,
 		grant.ID,
 		binding.ID,
-	).Scan(&grantCount, &bindingState); err != nil {
-		t.Fatalf("load explicit relationship outcome: %v", err)
-	}
-	if grantCount != 0 || bindingState != "released" {
-		t.Fatalf(
-			"explicit relationship outcome: grants=%d binding_state=%q",
-			grantCount,
-			bindingState,
-		)
-	}
+	).Scan(&grantCount, &bindingState), "load explicit relationship outcome")
+	require.Equal(t, 0, grantCount, "explicit relationship outcome")
+	require.Equal(t, "released", bindingState, "explicit relationship outcome")
 }
 
 func TestAgentLaunchEntersProjectLifecycleBeforeLockingProfile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"project-profile-order@example.com",
-		"Project Profile Order",
-	)
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "project-profile-order@example.com", "Project Profile Order")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -750,12 +546,8 @@ model:
 
 	controlTx := integrationdb.BeginTx(t, ctx, pool)
 	controlQ := dbsqlc.New(controlTx)
-	if err := controlQ.LockProjectLifecycleExclusive(
-		ctx,
-		dbsqlc.LockProjectLifecycleExclusiveParams{ProjectID: testProjectID},
-	); err != nil {
-		t.Fatalf("lock project lifecycle exclusively: %v", err)
-	}
+	require.NoError(t, controlQ.LockProjectLifecycleExclusive(ctx,
+		dbsqlc.LockProjectLifecycleExclusiveParams{ProjectID: testProjectID}), "lock project lifecycle exclusively")
 
 	launchDone := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 		return store.Execution().IntegrationLaunchAgentOnce(ctx, executionstore.LaunchAgentInput{
@@ -770,51 +562,33 @@ model:
 
 	profileLockCtx, cancelProfileLock := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelProfileLock()
-	if _, err := controlQ.LockAgentProfile(
-		profileLockCtx,
-		dbsqlc.LockAgentProfileParams{ProjectID: testProjectID, ProfileID: profile.ID},
-	); err != nil {
-		t.Fatalf("lock profile while launch waits for project lifecycle: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release project lifecycle control transaction: %v", err)
-	}
+	_, err := controlQ.LockAgentProfile(profileLockCtx,
+		dbsqlc.LockAgentProfileParams{ProjectID: testProjectID, ProfileID: profile.ID})
+	require.NoError(t, err, "lock profile while launch waits for project lifecycle")
+	require.NoError(t, controlTx.Commit(ctx), "release project lifecycle control transaction")
 
 	outcome := integrationdb.Await(t, launchDone, "agent launch")
-	if outcome.Err != nil {
-		t.Fatalf("launch after project lifecycle release: %v", outcome.Err)
-	}
-	if !outcome.Value.Created {
-		t.Fatalf("launch result = %+v, want a new agent", outcome.Value)
-	}
+	require.NoError(t, outcome.Err, "launch after project lifecycle release")
+	require.True(t, outcome.Value.Created, "launch result = %+v, want a new agent", outcome.Value)
 }
 
 func TestLaunchAndConfigReconciliationSerializePoolBeforeMachineEnvironment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "launch-config-environment")
-	machine, err := fixture.store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Shared Environment Machine",
-			IdempotencyKey: "shared-environment-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create shared environment machine: %v", err)
-	}
-	if _, _, err := fixture.store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      machine.ID,
-			IdempotencyKey: "shared-environment-grant",
-		},
-	); err != nil {
-		t.Fatalf("grant shared environment machine: %v", err)
-	}
+	machine, err := fixture.store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Shared Environment Machine",
+		IdempotencyKey: "shared-environment-machine",
+	})
+	require.NoError(t, err, "create shared environment machine")
+	_, _, err = fixture.store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      machine.ID,
+		IdempotencyKey: "shared-environment-grant",
+	})
+	require.NoError(t, err, "grant shared environment machine")
 	sourceYAML := fmt.Sprintf(`
 instruction: Exercise machine source lock ordering.
 model:
@@ -828,30 +602,15 @@ machine_sources:
 tools:
   run_command: {}
 `, machine.DisplayName, fixture.machinePool.Name)
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		fixture.store,
-		"shared-environment-launch",
-		"Shared Environment Launch",
-		sourceYAML,
-	)
-	nextConfig := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		fixture.store,
-
-		sourceYAML,
-	)
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, fixture.store, "shared-environment-launch",
+		"Shared Environment Launch", sourceYAML)
+	nextConfig := mustCreateAgentConfigFromYAML(t, ctx, fixture.store, sourceYAML)
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockMachinePoolForUpdate(
-		ctx,
-		dbsqlc.LockMachinePoolForUpdateParams{OrgID: testOrgID, ID: fixture.machinePool.ID},
-	); err != nil {
-		t.Fatalf("lock shared machine pool: %v", err)
-	}
+	_, err = controlQ.LockMachinePoolForUpdate(ctx,
+		dbsqlc.LockMachinePoolForUpdateParams{OrgID: testOrgID, ID: fixture.machinePool.ID})
+	require.NoError(t, err, "lock shared machine pool")
 
 	launchDone := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 		return fixture.store.Execution().IntegrationLaunchAgentOnce(ctx, executionstore.LaunchAgentInput{
@@ -866,12 +625,10 @@ tools:
 
 	environmentCtx, cancelEnvironment := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelEnvironment()
-	if err := controlQ.LockMachineEnvironmentKey(
+	require.NoError(t, controlQ.LockMachineEnvironmentKey(
 		environmentCtx,
 		dbsqlc.LockMachineEnvironmentKeyParams{MachineID: machine.ID},
-	); err != nil {
-		t.Fatalf("lock machine environment while launch waits for pool: %v", err)
-	}
+	), "lock machine environment while launch waits for pool")
 
 	configDone := integrationdb.RunAsync(func() (executionstore.ChangeAgentConfigResult, error) {
 		return fixture.store.Execution().IntegrationChangeAgentConfigOnce(ctx, executionstore.ChangeAgentConfigInput{
@@ -884,37 +641,24 @@ tools:
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachinePoolForLifecycle", 2)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release pool and environment lock control transaction: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release pool and environment lock control transaction")
 	launchOutcome := integrationdb.Await(t, launchDone, "launch")
-	if launchOutcome.Err != nil {
-		t.Fatalf("launch after pool lock release: %v", launchOutcome.Err)
-	}
+	require.NoError(t, launchOutcome.Err, "launch after pool lock release")
 	launched := launchOutcome.Value
 	configOutcome := integrationdb.Await(t, configDone, "configuration reconciliation")
-	if configOutcome.Err != nil {
-		t.Fatalf("configuration reconciliation after pool lock release: %v", configOutcome.Err)
-	}
+	require.NoError(t, configOutcome.Err, "configuration reconciliation after pool lock release")
 	changed := configOutcome.Value
 
-	if len(launched.MachineBindings) != 1 || launched.MachineBindings[0].MachineID != machine.ID {
-		t.Fatalf("launched machine bindings = %+v, want explicit machine %s", launched.MachineBindings, machine.ID)
-	}
-	if changed.AgentConfig.ID != nextConfig.ID {
-		t.Fatalf("changed config = %s, want %s", changed.AgentConfig.ID, nextConfig.ID)
-	}
-	if _, err := fixture.store.q.GetAgentMachineBindingByMachine(
-		ctx,
-		dbsqlc.GetAgentMachineBindingByMachineParams{
-			ProjectID:   testProjectID,
-			AgentID:     fixture.agent.ID,
-			MachineID:   machine.ID,
-			BindingKind: string(executionstore.MachineBindingKindExplicit),
-		},
-	); err != nil {
-		t.Fatalf("load reconciled explicit machine binding: %v", err)
-	}
+	require.Len(t, launched.MachineBindings, 1, "launched machine bindings")
+	require.Equal(t, machine.ID, launched.MachineBindings[0].MachineID, "launched machine bindings")
+	require.Equal(t, nextConfig.ID, changed.AgentConfig.ID, "changed config")
+	_, err = fixture.store.q.GetAgentMachineBindingByMachine(ctx, dbsqlc.GetAgentMachineBindingByMachineParams{
+		ProjectID:   testProjectID,
+		AgentID:     fixture.agent.ID,
+		MachineID:   machine.ID,
+		BindingKind: string(executionstore.MachineBindingKindExplicit),
+	})
+	require.NoError(t, err, "load reconciled explicit machine binding")
 }
 
 func TestAgentLaunchAndExplicitGrantRevocationSerialize(t *testing.T) {
@@ -924,22 +668,14 @@ func TestAgentLaunchAndExplicitGrantRevocationSerialize(t *testing.T) {
 		ctx := context.Background()
 		fixture := newMachineLifecycleLockOrderFixture(t, ctx, "explicit-launch-wins")
 		explicit := createExplicitGrantLifecycleFixture(t, ctx, fixture, "explicit-launch-wins")
-		profile := mustCreateConfigAndProfileBookmarkFromYAML(
-			t,
-			ctx,
-			fixture.store,
-			"explicit-launch-wins",
-			"Explicit Launch Wins",
-			explicit.configYAML,
-		)
+		profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, fixture.store, "explicit-launch-wins",
+			"Explicit Launch Wins", explicit.configYAML)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if err := dbsqlc.New(controlTx).LockMachineEnvironmentKey(
+		require.NoError(t, dbsqlc.New(controlTx).LockMachineEnvironmentKey(
 			ctx,
 			dbsqlc.LockMachineEnvironmentKeyParams{MachineID: explicit.machine.ID},
-		); err != nil {
-			t.Fatalf("lock explicit machine environment: %v", err)
-		}
+		), "lock explicit machine environment")
 
 		launchDone := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 			return fixture.store.Execution().IntegrationLaunchAgentOnce(ctx, executionstore.LaunchAgentInput{
@@ -953,36 +689,19 @@ func TestAgentLaunchAndExplicitGrantRevocationSerialize(t *testing.T) {
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineEnvironmentKey", 1)
 
 		revokeDone := integrationdb.RunAsync(func() (executionstore.ProjectMachineGrantRecord, error) {
-			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(
-				ctx,
-				testOrgID,
-				testProjectID,
-				explicit.grant.ID,
-			)
+			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(ctx, testOrgID, testProjectID,
+				explicit.grant.ID)
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release explicit launch control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release explicit launch control transaction")
 
 		launched := integrationdb.AwaitSuccess(t, launchDone, "launch in one transaction attempt")
-		if !launched.Created || len(launched.MachineBindings) != 1 ||
-			launched.MachineBindings[0].MachineID != explicit.machine.ID {
-			t.Fatalf("launch result = %+v", launched)
-		}
+		require.True(t, launched.Created, "launch result = %+v", launched)
+		require.Len(t, launched.MachineBindings, 1, "launch result = %+v", launched)
+		require.Equal(t, explicit.machine.ID, launched.MachineBindings[0].MachineID, "launch result = %+v", launched)
 		revoked := integrationdb.AwaitSuccess(t, revokeDone, "grant revocation in one transaction attempt")
-		if revoked.ID != explicit.grant.ID {
-			t.Fatalf("revoked grant = %s, want %s", revoked.ID, explicit.grant.ID)
-		}
-		assertExplicitGrantLifecycleOutcome(
-			t,
-			ctx,
-			fixture,
-			explicit,
-			launched.Agent.ID,
-			0,
-			1,
-		)
+		require.Equal(t, explicit.grant.ID, revoked.ID, "revoked grant")
+		assertExplicitGrantLifecycleOutcome(t, ctx, fixture, explicit, launched.Agent.ID, 0, 1)
 	})
 
 	t.Run("revocation wins", func(t *testing.T) {
@@ -990,30 +709,17 @@ func TestAgentLaunchAndExplicitGrantRevocationSerialize(t *testing.T) {
 		ctx := context.Background()
 		fixture := newMachineLifecycleLockOrderFixture(t, ctx, "explicit-revoke-launch")
 		explicit := createExplicitGrantLifecycleFixture(t, ctx, fixture, "explicit-revoke-launch")
-		profile := mustCreateConfigAndProfileBookmarkFromYAML(
-			t,
-			ctx,
-			fixture.store,
-			"explicit-revoke-launch",
-			"Explicit Revoke Launch",
-			explicit.configYAML,
-		)
+		profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, fixture.store, "explicit-revoke-launch",
+			"Explicit Revoke Launch", explicit.configYAML)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if _, err := dbsqlc.New(controlTx).LockMachineForLifecycle(
-			ctx,
-			dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: explicit.machine.ID},
-		); err != nil {
-			t.Fatalf("lock explicit machine: %v", err)
-		}
+		_, err := dbsqlc.New(controlTx).LockMachineForLifecycle(ctx,
+			dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: explicit.machine.ID})
+		require.NoError(t, err, "lock explicit machine")
 
 		revokeDone := integrationdb.RunAsync(func() (executionstore.ProjectMachineGrantRecord, error) {
-			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(
-				ctx,
-				testOrgID,
-				testProjectID,
-				explicit.grant.ID,
-			)
+			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(ctx, testOrgID, testProjectID,
+				explicit.grant.ID)
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
 
@@ -1027,27 +733,17 @@ func TestAgentLaunchAndExplicitGrantRevocationSerialize(t *testing.T) {
 			})
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 2)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release explicit revocation control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release explicit revocation control transaction")
 
 		integrationdb.AwaitSuccess(t, revokeDone, "grant revocation in one transaction attempt")
-		if outcome := integrationdb.Await(t, launchDone, "rejected launch"); !errors.Is(outcome.Err, storeerr.ErrNotFound) {
-			t.Fatalf("launch after revocation error = %v, want not found", outcome.Err)
-		}
+		require.ErrorIs(t, integrationdb.Await(t, launchDone, "rejected launch").Err, storeerr.ErrNotFound,
+			"launch after revocation error")
 		assertExplicitGrantLifecycleOutcome(t, ctx, fixture, explicit, uuid.Nil, 0, 0)
 		var agentCount int
-		if err := fixture.pool.QueryRow(
-			ctx,
-			`SELECT count(*)::integer FROM agents WHERE project_id = $1 AND idempotency_key = $2`,
-			testProjectID,
-			"explicit-revoke-launch",
-		).Scan(&agentCount); err != nil {
-			t.Fatalf("count rejected launch agents: %v", err)
-		}
-		if agentCount != 0 {
-			t.Fatalf("rejected launch agents = %d, want zero", agentCount)
-		}
+		require.NoError(t, fixture.pool.QueryRow(ctx,
+			`SELECT count(*)::integer FROM agents WHERE project_id = $1 AND idempotency_key = $2`, testProjectID,
+			"explicit-revoke-launch").Scan(&agentCount), "count rejected launch agents")
+		require.Equal(t, 0, agentCount, "rejected launch agents")
 	})
 }
 
@@ -1058,21 +754,13 @@ func TestConfigReconciliationAndExplicitGrantRevocationSerialize(t *testing.T) {
 		ctx := context.Background()
 		fixture := newMachineLifecycleLockOrderFixture(t, ctx, "explicit-config-wins")
 		explicit := createExplicitGrantLifecycleFixture(t, ctx, fixture, "explicit-config-wins")
-		nextConfig := mustCreateAgentConfigFromYAML(
-			t,
-			ctx,
-			fixture.store,
-
-			explicit.configYAML,
-		)
+		nextConfig := mustCreateAgentConfigFromYAML(t, ctx, fixture.store, explicit.configYAML)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if err := dbsqlc.New(controlTx).LockMachineEnvironmentKey(
+		require.NoError(t, dbsqlc.New(controlTx).LockMachineEnvironmentKey(
 			ctx,
 			dbsqlc.LockMachineEnvironmentKeyParams{MachineID: explicit.machine.ID},
-		); err != nil {
-			t.Fatalf("lock explicit machine environment: %v", err)
-		}
+		), "lock explicit machine environment")
 
 		configDone := integrationdb.RunAsync(func() (executionstore.ChangeAgentConfigResult, error) {
 			return fixture.store.Execution().IntegrationChangeAgentConfigOnce(
@@ -1089,22 +777,14 @@ func TestConfigReconciliationAndExplicitGrantRevocationSerialize(t *testing.T) {
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineEnvironmentKey", 1)
 
 		revokeDone := integrationdb.RunAsync(func() (executionstore.ProjectMachineGrantRecord, error) {
-			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(
-				ctx,
-				testOrgID,
-				testProjectID,
-				explicit.grant.ID,
-			)
+			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(ctx, testOrgID, testProjectID,
+				explicit.grant.ID)
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release explicit config control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release explicit config control transaction")
 
 		changed := integrationdb.AwaitSuccess(t, configDone, "config change in one transaction attempt")
-		if changed.AgentConfig.ID != nextConfig.ID {
-			t.Fatalf("activated config = %s, want %s", changed.AgentConfig.ID, nextConfig.ID)
-		}
+		require.Equal(t, nextConfig.ID, changed.AgentConfig.ID, "activated config")
 		integrationdb.AwaitSuccess(t, revokeDone, "grant revocation in one transaction attempt")
 		assertExplicitGrantLifecycleOutcome(t, ctx, fixture, explicit, fixture.agent.ID, 0, 1)
 		assertAgentCurrentConfig(t, ctx, fixture, fixture.agent.ID, nextConfig.ID)
@@ -1115,29 +795,16 @@ func TestConfigReconciliationAndExplicitGrantRevocationSerialize(t *testing.T) {
 		ctx := context.Background()
 		fixture := newMachineLifecycleLockOrderFixture(t, ctx, "explicit-revoke-config")
 		explicit := createExplicitGrantLifecycleFixture(t, ctx, fixture, "explicit-revoke-config")
-		nextConfig := mustCreateAgentConfigFromYAML(
-			t,
-			ctx,
-			fixture.store,
-
-			explicit.configYAML,
-		)
+		nextConfig := mustCreateAgentConfigFromYAML(t, ctx, fixture.store, explicit.configYAML)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if _, err := dbsqlc.New(controlTx).LockMachineForLifecycle(
-			ctx,
-			dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: explicit.machine.ID},
-		); err != nil {
-			t.Fatalf("lock explicit machine: %v", err)
-		}
+		_, err := dbsqlc.New(controlTx).LockMachineForLifecycle(ctx,
+			dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: explicit.machine.ID})
+		require.NoError(t, err, "lock explicit machine")
 
 		revokeDone := integrationdb.RunAsync(func() (executionstore.ProjectMachineGrantRecord, error) {
-			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(
-				ctx,
-				testOrgID,
-				testProjectID,
-				explicit.grant.ID,
-			)
+			return fixture.store.Execution().IntegrationDeleteProjectMachineGrantOnce(ctx, testOrgID, testProjectID,
+				explicit.grant.ID)
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
 
@@ -1154,16 +821,11 @@ func TestConfigReconciliationAndExplicitGrantRevocationSerialize(t *testing.T) {
 			)
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 2)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release explicit config revocation control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release explicit config revocation control transaction")
 
 		integrationdb.AwaitSuccess(t, revokeDone, "grant revocation in one transaction attempt")
-		if outcome := integrationdb.Await(
-			t, configDone, "rejected config change",
-		); !errors.Is(outcome.Err, storeerr.ErrNotFound) {
-			t.Fatalf("config change after revocation error = %v, want not found", outcome.Err)
-		}
+		require.ErrorIs(t, integrationdb.Await(t, configDone,
+			"rejected config change").Err, storeerr.ErrNotFound, "config change after revocation error")
 		assertExplicitGrantLifecycleOutcome(t, ctx, fixture, explicit, fixture.agent.ID, 0, 0)
 		assertAgentCurrentConfig(t, ctx, fixture, fixture.agent.ID, fixture.agent.CurrentConfigID)
 	})
@@ -1187,9 +849,7 @@ func createExplicitGrantLifecycleFixture(
 		DisplayName:    "Explicit Lifecycle " + label,
 		IdempotencyKey: "explicit-lifecycle-machine-" + label,
 	})
-	if err != nil {
-		t.Fatalf("create explicit lifecycle machine: %v", err)
-	}
+	require.NoError(t, err, "create explicit lifecycle machine")
 	grant, _, err := fixture.store.Execution().CreateProjectMachineGrant(
 		ctx,
 		executionstore.CreateProjectMachineGrantInput{
@@ -1199,9 +859,7 @@ func createExplicitGrantLifecycleFixture(
 			IdempotencyKey: "explicit-lifecycle-grant-" + label,
 		},
 	)
-	if err != nil {
-		t.Fatalf("create explicit lifecycle grant: %v", err)
-	}
+	require.NoError(t, err, "create explicit lifecycle grant")
 	return explicitGrantLifecycleFixture{
 		machine: machine,
 		grant:   grant,
@@ -1228,7 +886,7 @@ func assertExplicitGrantLifecycleOutcome(
 ) {
 	t.Helper()
 	var grantCount, bindingCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT
 		   (SELECT count(*)::integer FROM project_machine_grants WHERE id = $1),
@@ -1242,18 +900,9 @@ func assertExplicitGrantLifecycleOutcome(
 		testProjectID,
 		explicit.machine.ID,
 		agentID,
-	).Scan(&grantCount, &bindingCount); err != nil {
-		t.Fatalf("load explicit grant lifecycle outcome: %v", err)
-	}
-	if grantCount != wantGrants || bindingCount != wantBindings {
-		t.Fatalf(
-			"explicit lifecycle outcome grants=%d bindings=%d, want grants=%d bindings=%d",
-			grantCount,
-			bindingCount,
-			wantGrants,
-			wantBindings,
-		)
-	}
+	).Scan(&grantCount, &bindingCount), "load explicit grant lifecycle outcome")
+	require.Equal(t, wantGrants, grantCount, "explicit lifecycle outcome grants")
+	require.Equal(t, wantBindings, bindingCount, "explicit lifecycle outcome grants")
 }
 
 func assertAgentCurrentConfig(
@@ -1264,17 +913,10 @@ func assertAgentCurrentConfig(
 ) {
 	t.Helper()
 	var configID uuid.UUID
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT current_config_id FROM agents WHERE project_id = $1 AND id = $2`,
-		testProjectID,
-		agentID,
-	).Scan(&configID); err != nil {
-		t.Fatalf("load agent current config: %v", err)
-	}
-	if configID != wantConfigID {
-		t.Fatalf("agent current config = %s, want %s", configID, wantConfigID)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT current_config_id FROM agents WHERE project_id = $1 AND id = $2`, testProjectID,
+		agentID).Scan(&configID), "load agent current config")
+	require.Equal(t, wantConfigID, configID, "agent current config")
 }
 
 func TestProjectDeletionWaitsForConcurrentAgentArchive(t *testing.T) {
@@ -1290,18 +932,13 @@ func TestProjectDeletionWaitsForConcurrentAgentArchive(t *testing.T) {
 			actor *executionstore.ActorParams,
 			_ identitystore.PrincipalRecord,
 		) error {
-			_, err := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, err := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+				actor)
 			return err
 		},
 	)
-	if _, err := fixture.store.Identity().GetProject(ctx, testOrgID, testProjectID); !storeerr.IsNotFound(err) {
-		t.Fatalf("deleted project lookup error = %v, want not found", err)
-	}
+	_, err := fixture.store.Identity().GetProject(ctx, testOrgID, testProjectID)
+	require.True(t, storeerr.IsNotFound(err), "deleted project lookup error = %v, want not found", err)
 }
 
 func TestOrganizationDeletionWaitsForConcurrentAgentArchive(t *testing.T) {
@@ -1317,17 +954,12 @@ func TestOrganizationDeletionWaitsForConcurrentAgentArchive(t *testing.T) {
 			_ *executionstore.ActorParams,
 			owner identitystore.PrincipalRecord,
 		) error {
-			_, err := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(
-				ctx,
-				testOrgID,
-				owner,
-			)
+			_, err := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(ctx, testOrgID, owner)
 			return err
 		},
 	)
-	if _, err := fixture.store.Identity().GetOrg(ctx, testOrgID); !storeerr.IsNotFound(err) {
-		t.Fatalf("deleted organization lookup error = %v, want not found", err)
-	}
+	_, err := fixture.store.Identity().GetOrg(ctx, testOrgID)
+	require.True(t, storeerr.IsNotFound(err), "deleted organization lookup error = %v, want not found", err)
 }
 
 func TestPoolMachineToolOperationsEnterProjectLifecycle(t *testing.T) {
@@ -1345,9 +977,7 @@ func TestPoolMachineToolOperationsEnterProjectLifecycle(t *testing.T) {
 				}
 			} else {
 				created, err := fixture.createMachineOnce(ctx)
-				if err != nil {
-					t.Fatalf("create machine before delete operation: %v", err)
-				}
+				require.NoError(t, err, "create machine before delete operation")
 				runOperation = func() error {
 					_, err := executeToolCallOnceForLockOrder[executionstore.PoolMachineRecord](
 						ctx,
@@ -1363,36 +993,24 @@ func TestPoolMachineToolOperationsEnterProjectLifecycle(t *testing.T) {
 			}
 
 			controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-			if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-				ctx,
-				dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-			); err != nil {
-				t.Fatalf("lock agent for project deletion: %v", err)
-			}
+			_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+				dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+			require.NoError(t, err, "lock agent for project deletion")
 
 			actor := scopeDeletionActor(t, fixture)
 			deleteDone := integrationdb.RunAsyncError(func() error {
-				_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-					context.Background(),
-					testOrgID,
-					testProjectID,
-					actor,
-				)
+				_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(context.Background(),
+					testOrgID, testProjectID, actor)
 				return deleteErr
 			})
 			integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 			operationDone := integrationdb.RunAsyncError(runOperation)
 			integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 1)
-			if err := controlTx.Commit(ctx); err != nil {
-				t.Fatalf("release project tool control transaction: %v", err)
-			}
-			if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-				t.Fatalf("delete project: %v", err)
-			}
-			if err := integrationdb.Await(t, operationDone, "pool machine "+operation); !errors.Is(err, storeerr.ErrNotFound) {
-				t.Fatalf("%s pool machine after project deletion error = %v, want not found", operation, err)
-			}
+			require.NoError(t, controlTx.Commit(ctx), "release project tool control transaction")
+			require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project")
+			require.ErrorIs(t, integrationdb.Await(t, operationDone, "pool machine "+operation), storeerr.ErrNotFound, "%s",
+				operation)
 		})
 	}
 }
@@ -1407,41 +1025,29 @@ func TestProjectGrantCreationWaitingBehindDeletionRejectsInactiveProject(t *test
 		fixture.store,
 		"Project Admission Target",
 		"test.provider",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"project-admission"}`),
 		},
 		2,
 		fixture.now.Add(6*time.Second),
 	)
-	targetMachine, err := fixture.store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Project Admission Target",
-			IdempotencyKey: "project-admission-target",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create project admission target machine: %v", err)
-	}
+	targetMachine, err := fixture.store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Project Admission Target",
+		IdempotencyKey: "project-admission-target",
+	})
+	require.NoError(t, err, "create project admission target machine")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent for project deletion: %v", err)
-	}
+	_, err = controlQ.LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent for project deletion")
 
 	actor := scopeDeletionActor(t, fixture)
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-			ctx,
-			testOrgID,
-			testProjectID,
-			actor,
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+			actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
@@ -1472,23 +1078,17 @@ func TestProjectGrantCreationWaitingBehindDeletionRejectsInactiveProject(t *test
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 2)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release source lock control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-		t.Fatalf("delete project: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release source lock control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project")
 	for label, done := range map[string]<-chan error{
 		"machine-pool grant": poolGrantDone,
 		"explicit grant":     explicitGrantDone,
 	} {
-		if err := integrationdb.Await(t, done, label+" creation"); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("%s creation after project deletion error = %v, want not found", label, err)
-		}
+		require.ErrorIs(t, integrationdb.Await(t, done, label+" creation"), storeerr.ErrNotFound, "%s", label)
 	}
 
 	var poolGrantCount, explicitGrantCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT
 		   (SELECT count(*)::int FROM project_machine_pool_grants
@@ -1498,16 +1098,9 @@ func TestProjectGrantCreationWaitingBehindDeletionRejectsInactiveProject(t *test
 		testProjectID,
 		targetPool.ID,
 		targetMachine.ID,
-	).Scan(&poolGrantCount, &explicitGrantCount); err != nil {
-		t.Fatalf("count relationships beneath deleted project: %v", err)
-	}
-	if poolGrantCount != 0 || explicitGrantCount != 0 {
-		t.Fatalf(
-			"relationships beneath deleted project: pool grants=%d explicit grants=%d",
-			poolGrantCount,
-			explicitGrantCount,
-		)
-	}
+	).Scan(&poolGrantCount, &explicitGrantCount), "count relationships beneath deleted project")
+	require.Equal(t, 0, poolGrantCount, "relationships beneath deleted project: pool grants")
+	require.Equal(t, 0, explicitGrantCount, "relationships beneath deleted project: pool grants")
 }
 
 func TestMCPReconciliationWaitingBehindProjectDeletionRejectsInactiveProject(t *testing.T) {
@@ -1516,62 +1109,39 @@ func TestMCPReconciliationWaitingBehindProjectDeletionRejectsInactiveProject(t *
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "mcp-project-delete")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent for project deletion: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent for project deletion")
 
 	actor := scopeDeletionActor(t, fixture)
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-			ctx,
-			testOrgID,
-			testProjectID,
-			actor,
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+			actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 	reconcileDone := integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := fixture.store.Execution().ReconcileAgentMCPConnections(
-			ctx,
-			testProjectID,
-			fixture.agent.ID,
-			[]agentconfig.RuntimeMCPServer{{
-				ServerKey: "project-delete-race",
-				URL:       "https://example.com/mcp",
-			}},
-		)
+		_, reconcileErr := fixture.store.Execution().ReconcileAgentMCPConnections(ctx, testProjectID, fixture.agent.ID,
+			[]agentconfig.RuntimeMCPServer{{ServerKey: "project-delete-race", URL: "https://example.com/mcp"}})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 1)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release source lock control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-		t.Fatalf("delete project: %v", err)
-	}
-	if err := integrationdb.Await(t, reconcileDone, "mcp reconciliation"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("mcp reconciliation after project deletion error = %v, want not found", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release source lock control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project")
+	require.ErrorIs(t, integrationdb.Await(t, reconcileDone, "mcp reconciliation"), storeerr.ErrNotFound,
+		"mcp reconciliation after project deletion error")
 
 	var connectionCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT count(*)::int
 		 FROM agent_mcp_connections
 		 WHERE agent_id = $1 AND server_key = 'project-delete-race'`,
 		fixture.agent.ID,
-	).Scan(&connectionCount); err != nil {
-		t.Fatalf("count mcp connections after project deletion race: %v", err)
-	}
-	if connectionCount != 0 {
-		t.Fatalf("mcp connections created beneath deleted project = %d, want 0", connectionCount)
-	}
+	).Scan(&connectionCount), "count mcp connections after project deletion race")
+	require.Equal(t, 0, connectionCount, "mcp connections created beneath deleted project")
 }
 
 func TestMCPReconciliationWaitingBehindAgentArchiveRejectsArchivedAgent(t *testing.T) {
@@ -1580,64 +1150,39 @@ func TestMCPReconciliationWaitingBehindAgentArchiveRejectsArchivedAgent(t *testi
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "mcp-archive")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent before archive: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent before archive")
 
 	actor := scopeDeletionActor(t, fixture)
 	archiveDone := integrationdb.RunAsyncError(func() error {
-		_, _, archiveErr := fixture.store.Execution().IntegrationArchiveAgentOnce(
-			ctx,
-			testProjectID,
-			fixture.agent.ID,
-			actor,
-		)
+		_, _, archiveErr := fixture.store.Execution().IntegrationArchiveAgentOnce(ctx, testProjectID, fixture.agent.ID,
+			actor)
 		return archiveErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 	reconcileDone := integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := fixture.store.Execution().ReconcileAgentMCPConnections(
-			ctx,
-			testProjectID,
-			fixture.agent.ID,
-			[]agentconfig.RuntimeMCPServer{{
-				ServerKey: "archive-race",
-				URL:       "https://example.com/mcp",
-			}},
-		)
+		_, reconcileErr := fixture.store.Execution().ReconcileAgentMCPConnections(ctx, testProjectID, fixture.agent.ID,
+			[]agentconfig.RuntimeMCPServer{{ServerKey: "archive-race", URL: "https://example.com/mcp"}})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 2)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release agent lock control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, archiveDone, "agent archival"); err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
-	if err := integrationdb.Await(
-		t, reconcileDone, "mcp reconciliation",
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("mcp reconciliation after archive error = %v, want state transition conflict", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release agent lock control transaction")
+	require.NoError(t, integrationdb.Await(t, archiveDone, "agent archival"), "archive agent")
+	require.ErrorIs(t, integrationdb.Await(t, reconcileDone,
+		"mcp reconciliation"), storeerr.ErrStateTransitionConflict, "mcp reconciliation after archive error")
 
 	var connectionCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT count(*)::int
 		 FROM agent_mcp_connections
 		 WHERE agent_id = $1 AND server_key = 'archive-race'`,
 		fixture.agent.ID,
-	).Scan(&connectionCount); err != nil {
-		t.Fatalf("count mcp connections after archive race: %v", err)
-	}
-	if connectionCount != 0 {
-		t.Fatalf("mcp connections created beneath archived agent = %d, want 0", connectionCount)
-	}
+	).Scan(&connectionCount), "count mcp connections after archive race")
+	require.Equal(t, 0, connectionCount, "mcp connections created beneath archived agent")
 }
 
 func TestConfigChangeWaitingBehindAgentArchiveRejectsNewAdmission(t *testing.T) {
@@ -1645,18 +1190,12 @@ func TestConfigChangeWaitingBehindAgentArchiveRejectsNewAdmission(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "config-archive")
-	config := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		fixture.store,
-
-		`
+	config := mustCreateAgentConfigFromYAML(t, ctx, fixture.store, `
 instruction: Verify archived agents reject new config changes.
 model:
   provider_config: openai-prod
   name: gpt-test
-`,
-	)
+`)
 	acceptedInput := executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(config),
 		AgentID:                fixture.agent.ID,
@@ -1665,9 +1204,7 @@ model:
 		IdempotencyKey:         "config-before-archive",
 	}
 	accepted, err := fixture.store.Execution().ChangeAgentConfig(ctx, acceptedInput)
-	if err != nil {
-		t.Fatalf("change config before archive: %v", err)
-	}
+	require.NoError(t, err, "change config before archive")
 
 	releaseArchive := startAgentArchiveBlockedAtAgent(t, ctx, fixture)
 
@@ -1680,16 +1217,11 @@ model:
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentMachineSources", 1)
 
 	releaseArchive()
-	if err := integrationdb.Await(
-		t, changeDone, "rejected config change",
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("new config change after archive error = %v, want state transition conflict", err)
-	}
+	require.ErrorIs(t, integrationdb.Await(t, changeDone,
+		"rejected config change"), storeerr.ErrStateTransitionConflict, "new config change after archive error")
 
 	replayed, err := fixture.store.Execution().ChangeAgentConfig(ctx, acceptedInput)
-	if err != nil {
-		t.Fatalf("replay config change after archive: %v", err)
-	}
+	require.NoError(t, err, "replay config change after archive")
 	if replayed.ConfigChange.AgentInput.ID != accepted.ConfigChange.AgentInput.ID ||
 		replayed.ConfigChange.Event.ID != accepted.ConfigChange.Event.ID {
 		t.Fatalf("archived config replay = %+v, want %+v", replayed.ConfigChange, accepted.ConfigChange)
@@ -1698,7 +1230,7 @@ model:
 	var currentConfigID uuid.UUID
 	var rejectedInputs int
 	var hasWakeup bool
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT agent.state,
 		        agent.current_config_id,
@@ -1712,19 +1244,11 @@ model:
 		 GROUP BY agent.id`,
 		fixture.agent.ID,
 		rejectedInput.IdempotencyKey,
-	).Scan(&state, &currentConfigID, &rejectedInputs, &hasWakeup); err != nil {
-		t.Fatalf("load config archive outcome: %v", err)
-	}
-	if state != string(executionstore.AgentStateArchived) || currentConfigID != config.ID ||
-		rejectedInputs != 0 || hasWakeup {
-		t.Fatalf(
-			"config archive outcome: state=%q current_config=%s rejected_inputs=%d has_wakeup=%t",
-			state,
-			currentConfigID,
-			rejectedInputs,
-			hasWakeup,
-		)
-	}
+	).Scan(&state, &currentConfigID, &rejectedInputs, &hasWakeup), "load config archive outcome")
+	require.Equal(t, string(executionstore.AgentStateArchived), state, "config archive outcome")
+	require.Equal(t, config.ID, currentConfigID, "config archive outcome")
+	require.Equal(t, 0, rejectedInputs, "config archive outcome")
+	require.False(t, hasWakeup, "config archive outcome")
 }
 
 func TestPoolMachineCreationWaitingBehindAgentArchiveRejectsArchivedAgent(t *testing.T) {
@@ -1742,14 +1266,12 @@ func TestPoolMachineCreationWaitingBehindAgentArchiveRejectsArchivedAgent(t *tes
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentMachineSources", 1)
 
 	releaseArchive()
-	if err := integrationdb.Await(
+	require.ErrorIs(t, integrationdb.Await(
 		t, createDone, "rejected pool-machine creation",
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("pool-machine creation after archive error = %v, want state transition conflict", err)
-	}
+	), storeerr.ErrStateTransitionConflict, "pool-machine creation after archive error")
 
 	var machineCount, bindingCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT
 		   (SELECT count(*)::integer FROM machines WHERE machine_pool_id = $1),
@@ -1758,24 +1280,13 @@ func TestPoolMachineCreationWaitingBehindAgentArchiveRejectsArchivedAgent(t *tes
 		fixture.machinePool.ID,
 		fixture.agent.ID,
 		fixture.createToolCallID,
-	).Scan(&machineCount, &bindingCount); err != nil {
-		t.Fatalf("load pool-machine archive outcome: %v", err)
-	}
-	if machineCount != 0 || bindingCount != 0 {
-		t.Fatalf("pool-machine archive outcome: machines=%d bindings=%d", machineCount, bindingCount)
-	}
-	toolCall, err := fixture.store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.agent.ID,
-		fixture.createToolCallID,
-	)
-	if err != nil {
-		t.Fatalf("load archived create-machine tool call: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateCompleted {
-		t.Fatalf("archived create-machine tool call state = %q, want completed", toolCall.State)
-	}
+	).Scan(&machineCount, &bindingCount), "load pool-machine archive outcome")
+	require.Equal(t, 0, machineCount, "pool-machine archive outcome")
+	require.Equal(t, 0, bindingCount, "pool-machine archive outcome")
+	toolCall, err := fixture.store.Execution().GetToolCall(ctx, testProjectID, fixture.agent.ID,
+		fixture.createToolCallID)
+	require.NoError(t, err, "load archived create-machine tool call")
+	require.Equal(t, executionstore.ToolCallStateCompleted, toolCall.State, "archived create-machine tool call state")
 }
 
 func startAgentArchiveBlockedAtAgent(
@@ -1785,31 +1296,20 @@ func startAgentArchiveBlockedAtAgent(
 ) func() {
 	t.Helper()
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent before archive: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent before archive")
 	actor := scopeDeletionActor(t, fixture)
 	archiveDone := integrationdb.RunAsyncError(func() error {
-		_, _, archiveErr := fixture.store.Execution().IntegrationArchiveAgentOnce(
-			ctx,
-			testProjectID,
-			fixture.agent.ID,
-			actor,
-		)
+		_, _, archiveErr := fixture.store.Execution().IntegrationArchiveAgentOnce(ctx, testProjectID, fixture.agent.ID,
+			actor)
 		return archiveErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 	return func() {
 		t.Helper()
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release agent archive control transaction: %v", err)
-		}
-		if err := integrationdb.Await(t, archiveDone, "agent archive"); err != nil {
-			t.Fatalf("archive agent after source lock: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release agent archive control transaction")
+		require.NoError(t, integrationdb.Await(t, archiveDone, "agent archive"), "archive agent after source lock")
 	}
 }
 
@@ -1825,36 +1325,24 @@ func runScopeDeletionAfterConcurrentAgentArchive(
 	owner := userPrincipal(createSecretTestUser(t, ctx, fixture.store, label+" owner", "owner").ID)
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent before archive: %v", err)
-	}
+	_, err := controlQ.LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent before archive")
 
 	actor := scopeDeletionActor(t, fixture)
 	archiveDone := integrationdb.RunAsyncError(func() error {
-		_, _, archiveErr := fixture.store.Execution().IntegrationArchiveAgentOnce(
-			ctx,
-			testProjectID,
-			fixture.agent.ID,
-			actor,
-		)
+		_, _, archiveErr := fixture.store.Execution().IntegrationArchiveAgentOnce(ctx, testProjectID, fixture.agent.ID,
+			actor)
 		return archiveErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 	deleteDone := integrationdb.RunAsyncError(func() error { return deleteScope(fixture, actor, owner) })
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, deletionGateQuery, 1)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release archive control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, archiveDone, "agent archival"); err != nil {
-		t.Fatalf("archive agent that won the source gate: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "scope deletion"); err != nil {
-		t.Fatalf("delete scope after concurrent agent archival: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release archive control transaction")
+	require.NoError(t, integrationdb.Await(t, archiveDone, "agent archival"), "archive agent that won the source gate")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "scope deletion"),
+		"delete scope after concurrent agent archival")
 	return fixture
 }
 
@@ -1881,41 +1369,13 @@ func newMachineLifecycleLockOrderFixture(
 	seedMigratedDB(t, ctx, pool)
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		fmt.Sprintf("machine-lifecycle-%s@example.com", label),
-		"Machine Lifecycle "+label,
-	)
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Machine Lifecycle "+label,
-		"test.provider",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"lock-order"}`)},
-		2,
-		now.Add(time.Second),
-	)
-	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "machine-lifecycle-grant-" + label,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create project machine-pool grant: %v", err)
-	}
-	config := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		store,
-
-		fmt.Sprintf(`
+	user := mustCreateProjectDeveloperUser(t, ctx, store, fmt.Sprintf("machine-lifecycle-%s@example.com", label),
+		"Machine Lifecycle "+label)
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Machine Lifecycle "+label, "test.provider",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"lock-order"}`)},
+		2, now.Add(time.Second))
+	poolGrant := mustGrantMachinePool(t, ctx, store, machinePool.ID, "machine-lifecycle-grant-"+label)
+	config := mustCreateAgentConfigFromYAML(t, ctx, store, fmt.Sprintf(`
 instruction: Exercise pool-machine lifecycle locking.
 model:
   provider_config: openai-prod
@@ -1929,25 +1389,15 @@ tools:
     type: built_in
   delete_machine:
     type: built_in
-`, machinePool.Name),
-	)
+`, machinePool.Name))
 	agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID:       testProjectID,
 		CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatalf("create lifecycle lock-order agent: %v", err)
-	}
-	runtimeLock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire lifecycle lock-order runtime: %v", err)
-	}
+	require.NoError(t, err, "create lifecycle lock-order agent")
+	runtimeLock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire lifecycle lock-order runtime")
 	toolCalls := createPoolMachineToolCalls(
 		t,
 		ctx,
@@ -2025,31 +1475,15 @@ func assertPoolMachineRevokedAfterConcurrentCreate(
 	machineID uuid.UUID,
 ) {
 	t.Helper()
-	if _, err := fixture.store.Execution().GetProjectMachinePoolGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		fixture.poolGrant.ID,
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("revoked project machine-pool grant lookup error = %v, want not found", err)
-	}
+	_, err := fixture.store.Execution().GetProjectMachinePoolGrant(ctx, testOrgID, testProjectID, fixture.poolGrant.ID)
+	require.True(t, storeerr.IsNotFound(err), "revoked project machine-pool grant lookup error = %v, want not found", err)
 	machine, err := fixture.store.Execution().GetMachine(ctx, testOrgID, machineID)
-	if err != nil {
-		t.Fatalf("load concurrently created and revoked machine: %v", err)
-	}
+	require.NoError(t, err, "load concurrently created and revoked machine")
 	if machine.LifecycleState != "deleting" || machine.LifecycleReasonCode != "pool_grant_revoked" {
 		t.Fatalf("concurrently created and revoked machine = %+v", machine)
 	}
-	toolCall, err := fixture.store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.agent.ID,
-		fixture.createToolCallID,
-	)
-	if err != nil {
-		t.Fatalf("load concurrently completed create-machine tool call: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateCompleted {
-		t.Fatalf("create-machine tool call state = %q, want completed", toolCall.State)
-	}
+	toolCall, err := fixture.store.Execution().GetToolCall(ctx, testProjectID, fixture.agent.ID,
+		fixture.createToolCallID)
+	require.NoError(t, err, "load concurrently completed create-machine tool call")
+	require.Equal(t, executionstore.ToolCallStateCompleted, toolCall.State, "create-machine tool call state")
 }

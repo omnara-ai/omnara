@@ -10,12 +10,11 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { OrgCreateAgentProfileButton } from './CreateAgentProfileButton'
@@ -34,22 +33,7 @@ function project(id: string, name: string) {
   }
 }
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 it('waits for every page of projects before choosing how to create', async () => {
   let releaseSecondPage: () => void = () => undefined
@@ -80,7 +64,7 @@ it('waits for every page of projects before choosing how to create', async () =>
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={new QueryClient()}>
           <Suspense fallback={null}>
@@ -93,12 +77,12 @@ it('waits for every page of projects before choosing how to create', async () =>
   })
 
   // Only Alpha has loaded: a direct link to it would be wrong once Beta arrives.
-  expect(container.querySelector('a')).toBeNull()
-  expect(container.textContent).toBe('')
+  expect(dom.container.querySelector('a')).toBeNull()
+  expect(dom.container.textContent).toBe('')
 
   releaseSecondPage()
   await waitForUI(() => {
-    expect(container.querySelector('button')?.textContent).toBe('New agent')
+    expect(dom.container.querySelector('button')?.textContent).toBe('New agent')
   })
-  expect(container.querySelector('a')).toBeNull()
+  expect(dom.container.querySelector('a')).toBeNull()
 })

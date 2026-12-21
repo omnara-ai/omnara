@@ -24,26 +24,19 @@ import (
 
 func TestFileRetrievalWithoutMachine(t *testing.T) {
 	ctx := t.Context()
-	fixture := newIntegrationToolFixtureWithMCP(
-		t, ctx, "file-read", false,
-		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-	)
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "file-read", false,
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	artifact, err := fixture.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
 		ProjectID:   toolsTestProjectID,
 		AgentID:     fixture.Agent.ID,
 		ContentType: "text/plain",
 		Content:     []byte("é😀first\nTARGET\nlast\n"),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.Pool.Exec(ctx, "UPDATE artifacts SET size_bytes = NULL WHERE id = $1", artifact.ID); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = fixture.Pool.Exec(ctx, "UPDATE artifacts SET size_bytes = NULL WHERE id = $1", artifact.ID)
+	require.NoError(t, err)
 	publicID, err := publicid.Encode(publicid.KindArtifact, artifact.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := "/artifacts/" + publicID
 	call := asyncToolContext{Executor: Executor{Store: fixture.Store}, Turn: fixture.turn()}
 	call.Call = model.ToolCall{
@@ -51,24 +44,18 @@ func TestFileRetrievalWithoutMachine(t *testing.T) {
 		Input: json.RawMessage(`{"path":"` + path + `","offset_line":2,"limit_lines":1}`),
 	}
 	result, err := runStorageReadAsync(ctx, call)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if content := asyncCompletionContent(t, result); !strings.Contains(string(content), "TARGET") ||
-		!strings.Contains(string(content), artifact.Digest) {
-		t.Fatalf("read result = %s", content)
-	}
+	require.NoError(t, err)
+	content := asyncCompletionContent(t, result)
+	require.Contains(t, string(content), "TARGET", "read result = %s", content)
+	require.Contains(t, string(content), artifact.Digest, "read result = %s", content)
 	call.Call = model.ToolCall{
 		Name:  toolcatalog.ToolNameStorageRead,
 		Input: json.RawMessage(`{"path":"` + path + `","offset_char":1,"limit_chars":1}`),
 	}
 	result, err = runStorageReadAsync(ctx, call)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if content := asyncCompletionContent(t, result); !strings.Contains(string(content), "😀") {
-		t.Fatalf("character read result = %s", content)
-	}
+	require.NoError(t, err)
+	content = asyncCompletionContent(t, result)
+	require.Contains(t, string(content), "😀", "character read result = %s", content)
 	t.Run("search", func(t *testing.T) {
 		setupSandbox(t)
 		call.Call = model.ToolCall{
@@ -76,106 +63,74 @@ func TestFileRetrievalWithoutMachine(t *testing.T) {
 			Input: json.RawMessage(`{"path":"` + path + `","args":["-e","TARGET"]}`),
 		}
 		result, err := runStorageSearchAsync(ctx, call)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if content := asyncCompletionContent(t, result); !strings.Contains(string(content), "TARGET") {
-			t.Fatalf("search result = %s", content)
-		}
+		require.NoError(t, err)
+		content := asyncCompletionContent(t, result)
+		require.Contains(t, string(content), "TARGET", "search result = %s", content)
 	})
 	for _, contentType := range []string{
 		"application/sql", "application/x-ruby", "application/octet-stream", "image/png",
 	} {
-		if _, err := fixture.Pool.Exec(
-			ctx, "UPDATE artifacts SET content_type = $1 WHERE id = $2", contentType, artifact.ID,
-		); err != nil {
-			t.Fatal(err)
-		}
+		_, err := fixture.Pool.Exec(ctx, "UPDATE artifacts SET content_type = $1 WHERE id = $2", contentType,
+			artifact.ID)
+		require.NoError(t, err)
 		content, _, err := loadArtifactContent(ctx, call, artifact.ID)
-		if err != nil {
-			t.Fatalf("read %s artifact: %v", contentType, err)
-		}
-		if string(content) != "é😀first\nTARGET\nlast\n" {
-			t.Fatalf("%s artifact content = %q", contentType, content)
-		}
+		require.NoError(t, err, "read %s artifact", contentType)
+		require.Equal(t, "é😀first\nTARGET\nlast\n", string(content), "%s artifact content = %q", contentType, content)
 	}
-	if _, err := fixture.Pool.Exec(
-		ctx, "UPDATE artifacts SET content_type = 'image/png' WHERE id = $1", artifact.ID,
-	); err != nil {
-		t.Fatal(err)
-	}
+	_, err = fixture.Pool.Exec(ctx, "UPDATE artifacts SET content_type = 'image/png' WHERE id = $1", artifact.ID)
+	require.NoError(t, err)
 	call.Call = model.ToolCall{
 		Name:  toolcatalog.ToolNameStorageRead,
 		Input: json.RawMessage(`{"path":"` + path + `"}`),
 	}
 	result, err = runStorageReadAsync(ctx, call)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if content := asyncCompletionContent(t, result); !strings.Contains(string(content), "TARGET") ||
-		strings.Contains(string(content), "media_ref") {
-		t.Fatalf("text labeled image/png read result = %s", content)
-	}
+	require.NoError(t, err)
+	content = asyncCompletionContent(t, result)
+	require.Contains(t, string(content), "TARGET", "text labeled image/png read result = %s", content)
+	require.NotContains(t, string(content), "media_ref", "text labeled image/png read result = %s", content)
 	image, err := fixture.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
 		ProjectID:   toolsTestProjectID,
 		AgentID:     fixture.Agent.ID,
 		ContentType: "image/png",
 		Content:     testImages(t)["image/png"],
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	imagePublicID, err := publicid.Encode(publicid.KindArtifact, image.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	call.Call = model.ToolCall{
 		Name:  toolcatalog.ToolNameStorageRead,
 		Input: json.RawMessage(`{"path":"/artifacts/` + imagePublicID + `","offset_line":2}`),
 	}
 	result, err = runStorageReadAsync(ctx, call)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if content := asyncCompletionContent(t, result); !strings.Contains(
-		string(content), `{"type":"media_ref","artifact_id":"`+image.ID.String()+`"}`,
-	) {
-		t.Fatalf("image read result = %s", content)
-	}
+	require.NoError(t, err)
+	content = asyncCompletionContent(t, result)
+	require.Contains(t, string(content), `{"type":"media_ref","artifact_id":"`+image.ID.String()+`"}`,
+		"image read result = %s", content)
 	call.Turn.AgentID = uuid.New()
-	if _, _, err := loadArtifactContent(ctx, call, artifact.ID); err == nil {
-		t.Fatal("cross-agent access accepted")
-	}
+	_, _, err = loadArtifactContent(ctx, call, artifact.ID)
+	require.Error(t, err, "cross-agent access accepted")
 	call.Turn.AgentID = fixture.Agent.ID
 	for _, test := range []struct {
 		content, snippet string
 		binary           bool
-	}{
-		{"TARGET\n\x00binary", "TARGET", true},
-		{"TARGET\xff\n", "TARGET�", false},
-	} {
+	}{{"TARGET\n\x00binary", "TARGET", true}, {"TARGET\xff\n", "TARGET�", false}} {
 		invalidArtifact, err := fixture.Store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
 			ProjectID:   toolsTestProjectID,
 			AgentID:     fixture.Agent.ID,
 			ContentType: "text/plain",
 			Content:     []byte(test.content),
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		id, err := publicid.Encode(publicid.KindArtifact, invalidArtifact.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		path := "/artifacts/" + id
 		call.Call = model.ToolCall{
 			Name:  toolcatalog.ToolNameStorageRead,
 			Input: json.RawMessage(`{"path":"` + path + `"}`),
 		}
-		if _, err := runStorageReadAsync(ctx, call); err == nil ||
-			!strings.Contains(err.Error(), "UTF-8 text without NUL bytes") {
-			t.Fatalf("non-text read: %v", err)
-		}
+		_, err = runStorageReadAsync(ctx, call)
+		require.Error(t, err, "non-text read")
+		require.Contains(t, err.Error(), "UTF-8 text without NUL bytes", "non-text read")
 		t.Run(fmt.Sprintf("search binary=%t", test.binary), func(t *testing.T) {
 			setupSandbox(t)
 			call.Call = model.ToolCall{
@@ -183,15 +138,11 @@ func TestFileRetrievalWithoutMachine(t *testing.T) {
 				Input: json.RawMessage(`{"path":"` + path + `","args":["-e","TARGET"]}`),
 			}
 			result, err := runStorageSearchAsync(ctx, call)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var parts []struct {
 				Value searchResult `json:"value"`
 			}
-			if err := json.Unmarshal(asyncCompletionContent(t, result), &parts); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(asyncCompletionContent(t, result), &parts))
 			if len(parts) != 1 || parts[0].Value.MatchCount != 1 || len(parts[0].Value.Lines) != 1 ||
 				parts[0].Value.Lines[0].Path != path || parts[0].Value.Lines[0].Text != test.snippet ||
 				parts[0].Value.Truncated != test.binary {
@@ -202,15 +153,14 @@ func TestFileRetrievalWithoutMachine(t *testing.T) {
 }
 
 func TestReadMemoryWithoutMachine(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "memory-read", toolFixtureOptions{withMemory: true})
 	scope := memorystore.Scope{
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Principal: toolsTestUserPrincipal(fixture.User.ID),
 	}
 	store, err := fixture.Store.Memories().Resolve(ctx, toolsTestProjectID, "engineering")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	call := asyncToolContext{Executor: Executor{Store: fixture.Store}, Turn: fixture.turn()}
 	for index, test := range []struct {
 		content []byte
@@ -225,9 +175,7 @@ func TestReadMemoryWithoutMachine(t *testing.T) {
 		written, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: scope, StoreID: store.ID, Path: file, Content: test.content,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for _, paging := range []string{`"offset_line":2,"limit_lines":1`, `"offset_char":1,"limit_chars":1`} {
 			call.Call = model.ToolCall{
 				Name:  toolcatalog.ToolNameStorageRead,
@@ -235,14 +183,10 @@ func TestReadMemoryWithoutMachine(t *testing.T) {
 			}
 			result, err := runStorageReadAsync(ctx, call)
 			if test.invalid {
-				if err == nil {
-					t.Fatal("non-text memory accepted")
-				}
+				require.Error(t, err, "non-text memory accepted")
 				continue
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var parts []struct {
 				Value struct {
 					Path      string `json:"path"`
@@ -252,9 +196,7 @@ func TestReadMemoryWithoutMachine(t *testing.T) {
 				} `json:"value"`
 				Exclude bool `json:"exclude_from_model_context"`
 			}
-			if err := json.Unmarshal(asyncCompletionContent(t, result), &parts); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(asyncCompletionContent(t, result), &parts))
 			if len(parts) != 2 || parts[0].Exclude || parts[0].Value.Digest != "" || !parts[1].Exclude {
 				t.Fatalf("unexpected result: %+v", parts)
 			}
@@ -275,43 +217,36 @@ func TestReadMemoryWithoutMachine(t *testing.T) {
 		}
 	}
 	private, err := fixture.Store.Memories().Create(ctx, scope, "private", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
+	require.NoError(t, err)
+	_, err = fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: scope, StoreID: private.ID, Path: "secret.txt", Content: []byte("secret"),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
+	require.NoError(t, err)
 	for _, name := range []string{"private", "unknown"} {
 		call.Call.Input = json.RawMessage(`{"path":"/memory/` + name + `/secret.txt"}`)
-		if _, err := runStorageReadAsync(ctx, call); !storeerr.IsNotFound(err) ||
-			err.Error() != "memory store is unavailable: not found" {
-			t.Fatalf("%s store read: %v", name, err)
-		}
+		_, err := runStorageReadAsync(ctx, call)
+		require.True(t, storeerr.IsNotFound(err), "%s store read: %v", name, err)
+		require.Equal(t, "memory store is unavailable: not found", err.Error(), "%s store read: %v", name, err)
 		call.Call.Input = json.RawMessage(`{"path":"/memory/` + name + `/secret.txt","content":"replacement"}`)
-		if _, err := runStorageWriteAsync(ctx, call); !storeerr.IsNotFound(err) ||
-			err.Error() != "memory store is unavailable: not found" {
-			t.Fatalf("%s store write: %v", name, err)
-		}
+		_, err = runStorageWriteAsync(ctx, call)
+		require.True(t, storeerr.IsNotFound(err), "%s store write: %v", name, err)
+		require.Equal(t, "memory store is unavailable: not found", err.Error(), "%s store write: %v", name, err)
 	}
 	call.Call.Input = json.RawMessage(`{"path":"/memory/engineering/missing.txt"}`)
-	if _, err := runStorageReadAsync(ctx, call); !storeerr.IsNotFound(err) ||
-		err.Error() != storeerr.ErrPathNotFound.Error() {
-		t.Fatalf("missing file read: %v", err)
-	}
+	_, err = runStorageReadAsync(ctx, call)
+	require.True(t, storeerr.IsNotFound(err), "missing file read: %v", err)
+	require.Equal(t, storeerr.ErrPathNotFound.Error(), err.Error(), "missing file read: %v", err)
 	call.Call.Input = json.RawMessage(`{"path":"/memory/engineering/nested"}`)
-	if _, err := runStorageReadAsync(ctx, call); storeerr.FileErrorCode(err) != "not_a_file" {
-		t.Fatalf("directory read: %v", err)
-	}
+	_, err = runStorageReadAsync(ctx, call)
+	require.Equal(t, "not_a_file", storeerr.FileErrorCode(err), "directory read: %v", err)
 	call.Call.Input = json.RawMessage(`{"path":"/memory/engineering/nested/0.txt"}`)
 	call.Turn.ProjectID = uuid.New()
-	if _, err := runStorageReadAsync(ctx, call); !storeerr.IsNotFound(err) {
-		t.Fatalf("cross-project store read: %v", err)
-	}
+	_, err = runStorageReadAsync(ctx, call)
+	require.True(t, storeerr.IsNotFound(err), "cross-project store read: %v", err)
 }
 
 func TestReadMemoryImageSnapshots(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "memory-images", toolFixtureOptions{withMemory: true},
 		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))

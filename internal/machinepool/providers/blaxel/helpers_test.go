@@ -6,6 +6,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 const testStartupScriptEnvVar = "OMNARA_STARTUP_SCRIPT_PAYLOAD"
@@ -19,17 +21,9 @@ func mustSandboxOwnershipLabels(
 	installationID, machineID uuid.UUID,
 ) map[string]string {
 	t.Helper()
-	installationOwner, machineOwner, err := sandboxOwnershipLabelValues(
-		installationID,
-		machineID,
-	)
-	if err != nil {
-		t.Fatalf("build sandbox ownership labels: %v", err)
-	}
-	return map[string]string{
-		installationLabel: installationOwner,
-		machineLabel:      machineOwner,
-	}
+	installationOwner, machineOwner, err := sandboxOwnershipLabelValues(installationID, machineID)
+	require.NoError(t, err, "build sandbox ownership labels")
+	return map[string]string{installationLabel: installationOwner, machineLabel: machineOwner}
 }
 
 func testMachineProvisioning(
@@ -38,25 +32,16 @@ func testMachineProvisioning(
 ) executionstore.MachineProvisioningConfig {
 	t.Helper()
 	options := map[string]json.RawMessage{
-		"image":  mustRawJSON(t, "blaxel/base-image:latest"),
-		"region": mustRawJSON(t, "us-pdx-1"),
+		"image":  testutil.MustRawJSON(t, "blaxel/base-image:latest"),
+		"region": testutil.MustRawJSON(t, "us-pdx-1"),
 	}
 	for key, value := range providerOptionOverrides {
-		options[key] = mustRawJSON(t, value)
+		options[key] = testutil.MustRawJSON(t, value)
 	}
 	memoryMB := 1024
 	return executionstore.MachineProvisioningConfig{
 		MemoryMB: &memoryMB, ProviderOptions: options,
 	}
-}
-
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
 }
 
 func sandboxEnvMap(envs []sandboxEnv) map[string]string {

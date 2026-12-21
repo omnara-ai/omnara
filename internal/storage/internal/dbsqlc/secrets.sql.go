@@ -252,6 +252,82 @@ func (q *Queries) GetCurrentSecretPayload(ctx context.Context, arg GetCurrentSec
 	return i, err
 }
 
+const getCurrentSecretPayloads = `-- name: GetCurrentSecretPayloads :many
+SELECT v.id, v.org_id, v.secret_id, v.version_number, v.payload_keys, v.encryption_scheme,
+       v.key_id, v.dek_wrapped_by, v.encrypted_dek, v.encrypted_dek_nonce, v.nonce, v.ciphertext, v.created_at,
+       (v.oauth_access_token_expires_at IS NOT NULL)::boolean AS oauth_access_token_expires,
+       coalesce(greatest(extract(epoch FROM v.oauth_access_token_expires_at - statement_timestamp()), 0), 0)::double precision AS oauth_access_token_remaining_seconds,
+       s.owner_kind, s.management_kind, s.kind
+FROM secrets s
+JOIN secret_versions v ON v.org_id = s.org_id AND v.secret_id = s.id AND v.id = s.current_version_id
+WHERE s.org_id = $1 AND s.id = ANY($2::uuid[]) AND s.deleted_at IS NULL
+`
+
+type GetCurrentSecretPayloadsParams struct {
+	OrgID uuid.UUID
+	Ids   []uuid.UUID
+}
+
+type GetCurrentSecretPayloadsRow struct {
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	SecretID                         uuid.UUID
+	VersionNumber                    int32
+	PayloadKeys                      []string
+	EncryptionScheme                 string
+	KeyID                            string
+	DekWrappedBy                     string
+	EncryptedDek                     []byte
+	EncryptedDekNonce                []byte
+	Nonce                            []byte
+	Ciphertext                       []byte
+	CreatedAt                        time.Time
+	OauthAccessTokenExpires          bool
+	OauthAccessTokenRemainingSeconds float64
+	OwnerKind                        string
+	ManagementKind                   string
+	Kind                             string
+}
+
+func (q *Queries) GetCurrentSecretPayloads(ctx context.Context, arg GetCurrentSecretPayloadsParams) ([]GetCurrentSecretPayloadsRow, error) {
+	rows, err := q.db.Query(ctx, getCurrentSecretPayloads, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetCurrentSecretPayloadsRow{}
+	for rows.Next() {
+		var i GetCurrentSecretPayloadsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.SecretID,
+			&i.VersionNumber,
+			&i.PayloadKeys,
+			&i.EncryptionScheme,
+			&i.KeyID,
+			&i.DekWrappedBy,
+			&i.EncryptedDek,
+			&i.EncryptedDekNonce,
+			&i.Nonce,
+			&i.Ciphertext,
+			&i.CreatedAt,
+			&i.OauthAccessTokenExpires,
+			&i.OauthAccessTokenRemainingSeconds,
+			&i.OwnerKind,
+			&i.ManagementKind,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getProjectAvailableSecret = `-- name: GetProjectAvailableSecret :one
 WITH available AS (
   SELECT s.id, s.org_id, s.management_kind, s.owner_kind, s.owner_project_id, s.owner_user_id, s.name, s.kind, s.metadata, s.current_version_id, v.version_number AS current_version_number, v.payload_keys, NULL::uuid AS grant_id, s.created_at, s.updated_at
@@ -1390,6 +1466,10 @@ SELECT EXISTS (
   UNION ALL
   SELECT 1 FROM integrations install
   WHERE install.org_id = $1 AND install.credential_secret_id = $2::uuid
+  UNION ALL
+  SELECT 1 FROM otel_exporters exporter
+  WHERE exporter.org_id = $1 AND exporter.deleted_at IS NULL
+    AND exporter.credential_secret_id = $2::uuid
 ) AS is_referenced
 `
 
@@ -1401,7 +1481,9 @@ type SecretIsReferencedParams struct {
 // @sqlc-vet-disable model-provider-configs-deleted-at integrations-deleted-at machine-pools-deleted-at
 // Soft-deleted secrets no longer trip foreign keys, so referencing rows are
 // checked explicitly. Deleted configs, pools, and installs clear their
-// credential references; any row still holding one blocks deletion.
+// credential references; any row still holding one blocks deletion. Exporter
+// secret_headers are extras, like model provider overlay headers: they do not
+// block deletion, and export omits a header whose secret is gone.
 func (q *Queries) SecretIsReferenced(ctx context.Context, arg SecretIsReferencedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, secretIsReferenced, arg.OrgID, arg.SecretID)
 	var is_referenced bool

@@ -26,9 +26,11 @@ type RuntimeContract struct {
 	InteractionHandlers map[string]IntegrationCapabilityCompiled
 	GitCredentials      *GitCredentialsCompiled
 	Skills              []SkillCompiled
+	Agents              AgentAccess[uuid.UUID]
 	Subagents           map[string]SubagentCompiled
 	MaxSubagents        *int
 	MaxDepth            *int
+	CodeMode            *CodeModeCompiled
 }
 
 func (contract RuntimeContract) SubagentDepthLimit() int {
@@ -49,12 +51,15 @@ func (contract RuntimeContract) RequiresModelToolSupport() bool {
 }
 
 type RuntimeTool struct {
-	Name        string
-	Type        string
-	Permission  toolpermission.Selection
-	Deferred    bool
-	Description string
-	InputSchema json.RawMessage
+	Name           string
+	Type           string
+	Permission     toolpermission.Selection
+	Deferred       bool
+	Description    string
+	InputSchema    json.RawMessage
+	OutputSchema   json.RawMessage
+	CodeMode       bool
+	TimeoutSeconds *int
 }
 
 type RuntimeMachine struct {
@@ -113,7 +118,10 @@ func RuntimeContractFromCompiled(
 	if err := validateCompiledIntegrations(compiled); err != nil {
 		return RuntimeContract{}, fmt.Errorf("compiled integration capabilities: %w", err)
 	}
-	tools, err := runtimeTools(compiled.Tools)
+	if err := validateCompiledCodeMode(compiled.CodeMode); err != nil {
+		return RuntimeContract{}, err
+	}
+	tools, err := runtimeTools(compiled.Tools, compiled.CodeMode)
 	if err != nil {
 		return RuntimeContract{}, err
 	}
@@ -134,27 +142,12 @@ func RuntimeContractFromCompiled(
 		Subagents:           compiled.Subagents,
 		MaxSubagents:        compiled.MaxSubagents,
 		MaxDepth:            compiled.MaxDepth,
+		CodeMode:            compiled.CodeMode,
+	}
+	if compiled.Agents != nil {
+		contract.Agents = *compiled.Agents
 	}
 	return contract, nil
-}
-
-func (contract RuntimeContract) DefersAnyTool() bool {
-	for _, tool := range contract.IntegrationTools {
-		if tool.Enabled && tool.Deferred {
-			return true
-		}
-	}
-	for _, tool := range contract.Tools {
-		if tool.Deferred {
-			return true
-		}
-	}
-	for _, server := range contract.MCPServers {
-		if server.DefersAnyTool() {
-			return true
-		}
-	}
-	return false
 }
 
 func runtimeMachineSources(compiled []MachineSourceCompiled) []RuntimeMachine {
@@ -168,7 +161,7 @@ func runtimeMachineSources(compiled []MachineSourceCompiled) []RuntimeMachine {
 	return machines
 }
 
-func runtimeTools(compiled map[string]ToolCompiled) ([]RuntimeTool, error) {
+func runtimeTools(compiled map[string]ToolCompiled, codeMode *CodeModeCompiled) ([]RuntimeTool, error) {
 	if len(compiled) == 0 {
 		return nil, nil
 	}
@@ -196,35 +189,39 @@ func runtimeTools(compiled map[string]ToolCompiled) ([]RuntimeTool, error) {
 		}
 		if tool.Type == toolcatalog.ToolTypeCustom {
 			out = append(out, RuntimeTool{
-				Name:        name,
-				Type:        toolcatalog.ToolTypeCustom,
-				Permission:  tool.Permission,
-				Deferred:    tool.Deferred,
-				Description: tool.Description,
-				InputSchema: tool.InputSchema,
+				Name:           name,
+				Type:           toolcatalog.ToolTypeCustom,
+				Permission:     tool.Permission,
+				Deferred:       tool.Deferred,
+				Description:    tool.Description,
+				InputSchema:    tool.InputSchema,
+				CodeMode:       codeMode.allows(tool.CodeMode),
+				TimeoutSeconds: tool.TimeoutSeconds,
 			})
 			continue
 		}
 		if !builtInName {
 			return nil, fmt.Errorf("compiled tool %q is not registered", name)
 		}
-		runtime := runtimeBuiltInTool(entry, tool.Permission)
-		runtime.Deferred = tool.Deferred
-		out = append(out, runtime)
+		out = append(out, runtimeCatalogTool(entry, tool, codeMode))
 	}
 	return out, nil
 }
 
-func runtimeBuiltInTool(
+func runtimeCatalogTool(
 	entry toolcatalog.Entry,
-	permission toolpermission.Selection,
+	tool ToolCompiled,
+	codeMode *CodeModeCompiled,
 ) RuntimeTool {
 	return RuntimeTool{
-		Name:        entry.Name,
-		Type:        toolcatalog.ToolTypeBuiltIn,
-		Permission:  permission,
-		Description: entry.Description,
-		InputSchema: entry.InputSchema,
+		Name:         entry.Name,
+		Type:         toolcatalog.ToolTypeBuiltIn,
+		Permission:   tool.Permission,
+		Deferred:     tool.Deferred,
+		Description:  entry.Description,
+		InputSchema:  entry.InputSchema,
+		OutputSchema: entry.OutputSchema,
+		CodeMode:     entry.CodeMode && codeMode.allows(tool.CodeMode),
 	}
 }
 
@@ -244,22 +241,28 @@ func validateRuntimeTool(
 		if toolcatalog.IsReservedWireToolName(name) {
 			return fmt.Errorf("compiled custom tool %q uses a reserved name", name)
 		}
-		if builtInName {
-			return fmt.Errorf("compiled custom tool %q collides with a built-in tool", name)
-		}
 		if _, err := toolpermission.ValidateSelection(
 			tool.Permission,
 			toolcatalog.CustomToolPermissionModes(),
 		); err != nil {
 			return fmt.Errorf("compiled custom tool %q permission: %w", name, err)
 		}
+		if tool.TimeoutSeconds != nil && (*tool.TimeoutSeconds < 0 || *tool.TimeoutSeconds > MaxCustomToolTimeoutSeconds) {
+			return fmt.Errorf("compiled custom tool %q timeout_seconds is out of range", name)
+		}
 		return nil
+	}
+	if tool.TimeoutSeconds != nil {
+		return fmt.Errorf("compiled tool %q cannot set timeout_seconds", name)
 	}
 	if !builtInName {
 		return fmt.Errorf("compiled tool %q is not registered", name)
 	}
 	if tool.Deferred && name == toolcatalog.ToolNameToolSearch {
 		return fmt.Errorf("compiled built-in tool %q cannot be deferred", name)
+	}
+	if tool.CodeMode != nil && !entry.CodeMode {
+		return fmt.Errorf("compiled built-in tool %q cannot set code_mode", name)
 	}
 	if _, err := toolpermission.ValidateSelection(
 		tool.Permission,

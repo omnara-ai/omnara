@@ -2,6 +2,7 @@ package logent
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,19 @@ func ModelCatalogProbeFailed(ctx context.Context, modelProviderConfigID uuid.UUI
 		"model_catalog.model_provider_config_id": modelProviderConfigID,
 	})
 	log.Level(ctx, log.WarnLevel)
+}
+
+func ModelProviderFallbackCredentialSkipped(
+	ctx context.Context,
+	modelProviderConfigID, secretID uuid.UUID,
+	reason string,
+) {
+	log.Attach(ctx, log.Fields{
+		"model_provider.fallback_credential.skipped_secret_id": secretID,
+		"model_provider.fallback_credential.skip_reason":       reason,
+		"model_provider.model_provider_config_id":              modelProviderConfigID,
+	})
+	log.Escalate(ctx, log.WarnLevel)
 }
 
 func ModelContextMediaOmitted(ctx context.Context, count int, bytes int64, budget int64) {
@@ -75,6 +89,28 @@ func ModelResponseProviderCostBYOKComponentMissing(ctx context.Context) {
 	log.Level(ctx, log.WarnLevel)
 }
 
+func ModelResponseGenerationIDMissing(ctx context.Context) {
+	log.Attach(ctx, log.Fields{
+		"model_response.generation_id.unavailable_reason": "header_missing",
+	})
+	log.Level(ctx, log.WarnLevel)
+}
+
+func ModelResponseGenerationIDMismatch(ctx context.Context, headerID, chunkID string) {
+	log.Attach(ctx, log.Fields{
+		"model_response.generation_id.header": headerID,
+		"model_response.generation_id.chunk":  chunkID,
+	})
+	log.Level(ctx, log.WarnLevel)
+}
+
+func ModelResponseGenerationIDSaveFailed(ctx context.Context, err error) {
+	log.Attach(ctx, log.Fields{
+		"model_response.generation_id.save_error": err.Error(),
+	})
+	log.Level(ctx, log.WarnLevel)
+}
+
 type ModelCallOutcome string
 
 const (
@@ -88,6 +124,8 @@ type ModelCallRecord struct {
 	Purpose                     string
 	ModelCallContextID          string
 	Attempt                     int
+	CredentialIndex             int
+	CredentialCount             int
 	SourceExcerptReductionCount int
 	APIFormat                   string
 	APIVariant                  string
@@ -111,24 +149,18 @@ type ModelCallRecord struct {
 }
 
 func (r ModelCallRecord) UsageReported() bool {
-	return r.Usage.InputTokens > 0 || r.Usage.OutputTokens > 0
+	return r.Usage.HasReportedTokens()
 }
 
 func (r ModelCallRecord) CacheRatio() (float64, bool) {
-	if !r.Usage.CacheReported || r.Usage.InputTokens <= 0 {
+	if !r.Usage.CacheReadTokens.Reported || r.Usage.InputTokens.Count <= 0 {
 		return 0, false
 	}
-	return float64(r.Usage.CacheReadTokens) / float64(r.Usage.InputTokens), true
+	return float64(r.Usage.CacheReadTokens.Count) / float64(r.Usage.InputTokens.Count), true
 }
 
 func ModelCall(ctx context.Context, r ModelCallRecord) {
-	var input, cached, cacheWrite, output, reasoning, cacheRatio any
-	if u := r.Usage; r.UsageReported() {
-		input, cacheWrite, output, reasoning = u.InputTokens, u.CacheWriteTokens, u.OutputTokens, u.ReasoningTokens
-		if u.CacheReported {
-			cached = u.CacheReadTokens
-		}
-	}
+	var cacheRatio any
 	if ratio, ok := r.CacheRatio(); ok {
 		cacheRatio = ratio
 	}
@@ -151,16 +183,25 @@ func ModelCall(ctx context.Context, r ModelCallRecord) {
 		"request_bytes":                  r.RequestBytes,
 		"cache_ratio":                    cacheRatio,
 		"usage.reported":                 r.UsageReported(),
-		"usage.input_tokens":             input,
-		"usage.cached_tokens":            cached,
-		"usage.cache_write_tokens":       cacheWrite,
-		"usage.output_tokens":            output,
-		"usage.reasoning_tokens":         reasoning,
+		"usage.input_tokens":             reportedCount(r.Usage.InputTokens),
+		"usage.uncached_input_tokens":    reportedCount(r.Usage.UncachedInputTokens),
+		"usage.cached_tokens":            reportedCount(r.Usage.CacheReadTokens),
+		"usage.cache_write_tokens":       reportedCount(r.Usage.CacheWriteTokens),
+		"usage.output_tokens":            reportedCount(r.Usage.OutputTokens),
+		"usage.reasoning_tokens":         reportedCount(r.Usage.ReasoningTokens),
 		"started_at":                     r.StartedAt.UTC(),
 		"headers_ms":                     optionalMilliseconds(r.Headers),
 		"ttft_ms":                        optionalMilliseconds(r.TTFT),
 		"stream_complete_ms":             optionalMilliseconds(r.StreamComplete),
 		"duration_ms":                    r.Duration.Milliseconds(),
+	}
+	if r.CredentialCount > 1 {
+		prefix := fmt.Sprintf("credentials.%d.", r.CredentialIndex)
+		fields[prefix+"outcome"] = string(r.Outcome)
+		fields[prefix+"status_code"] = optional(r.StatusCode)
+		fields[prefix+"error_kind"] = optional(r.ErrorKind)
+		fields[prefix+"error_code"] = optional(r.ErrorCode)
+		fields[prefix+"provider_request_id"] = optional(r.ProviderRequestID)
 	}
 	prefixed := make(log.Fields, len(fields))
 	for key, value := range fields {
@@ -170,6 +211,13 @@ func ModelCall(ctx context.Context, r ModelCallRecord) {
 	if r.Outcome == ModelCallError {
 		log.Escalate(ctx, log.WarnLevel)
 	}
+}
+
+func reportedCount(count modelenvelope.ReportedCount) any {
+	if !count.Reported {
+		return nil
+	}
+	return count.Count
 }
 
 func optional[T comparable](value T) any {

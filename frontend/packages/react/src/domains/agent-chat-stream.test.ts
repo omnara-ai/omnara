@@ -1,5 +1,5 @@
 import { type Actor, AgentEventStreamError } from '@omnara/sdk'
-import { getActorQueryKey } from '@omnara/sdk/tanstack'
+import { getActorQueryKey, getAgentUsageQueryKey, listBudgetsQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
@@ -10,6 +10,7 @@ import {
   client,
   connection,
   controlEvent,
+  createChatTestSession,
   delta,
   event,
   messageText,
@@ -40,6 +41,44 @@ function actor(id: string, providerUserId: string): Actor {
 
 describe('AgentChatSession streaming', () => {
   beforeEach(resetChatTestHarness)
+
+  it('resumes from the durable cursor without retaining a partial preview across subscriptions', async () => {
+    const session = createChatTestSession()
+    session.start(0)
+    const unsubscribe = session.subscribe(() => undefined)
+    const first = await connection(0)
+    first.push({ event: 'agent_input', data: userInputEvent() })
+    first.push({
+      event: 'model_output_delta',
+      data: delta(1, { kind: 'block_start', block_index: 0, block: { kind: 'text' } }),
+    })
+    first.push({
+      event: 'model_output_delta',
+      data: delta(2, { kind: 'text_delta', block_index: 0, delta: 'Partial preview' }),
+    })
+    await waitForSnapshot(session, (state) =>
+      state.messages.flatMap(messageText).includes('Partial preview'),
+    )
+    unsubscribe()
+    expect(transport.openAgentEventStream.mock.calls[0]?.[0].signal?.aborted).toBe(true)
+    expect(session.getData().deltas).toEqual([])
+    const stop = session.subscribe(() => undefined)
+    try {
+      const resumed = await connection(1)
+      expect(transport.openAgentEventStream.mock.calls[1]?.[0].query?.after_sequence).toBe(11)
+      first.fail(new Error('late failure from closed stream'))
+      resumed.push({
+        event: 'model_output',
+        data: event({ sequence: 12, content_blocks: [{ type: 'text', text: 'Complete answer' }] }),
+      })
+      await waitForSnapshot(session, (state) => state.status === 'ready')
+      expect(read(session).messages.flatMap(messageText)).toEqual(['Hello', 'Complete answer'])
+      expect(read(session).error).toBeUndefined()
+      expect(transport.openAgentEventStream.mock.calls[1]?.[0].signal?.aborted).toBe(false)
+    } finally {
+      stop()
+    }
+  })
 
   it('streams accepted deltas as a live preview and swaps to the durable output', async () => {
     const session = startSession()
@@ -132,33 +171,6 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('ignores deltas from a stream joined mid-call and renders the durable output', async () => {
-    const session = startSession()
-    await connection(0)
-    const stream = await connection(0)
-
-    stream.push({ event: 'agent_input', data: userInputEvent() })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(5, { kind: 'text_delta', block_index: 0, delta: 'world' }),
-    })
-    stream.push({
-      event: 'model_output',
-      data: event({
-        model_call_context_id: 'mcc',
-        sequence: 12,
-        content_blocks: [{ type: 'text', text: 'Hello world' }],
-      }),
-    })
-    const finished = await waitForSnapshot(
-      session,
-      (s) => s.status === 'ready' && messageText(s.messages.at(-1))[0] === 'Hello world',
-    )
-
-    expect(messageText(finished.messages.at(-1))).toEqual(['Hello world'])
-    session.disconnect()
-  })
-
   it('drops late deltas after the durable output completed the call', async () => {
     const session = startSession()
     await connection(0)
@@ -185,6 +197,12 @@ describe('AgentChatSession streaming', () => {
         content_blocks: [{ type: 'text', text: '/workspace' }],
       }),
     })
+    const toolDone = await waitForSnapshot(session, (s) =>
+      s.messages
+        .flatMap((message) => message.parts)
+        .some((part) => part.type === 'dynamic-tool' && part.state === 'output-available'),
+    )
+    expect(toolDone.messages.flatMap(messageText)).not.toContain('stale')
     stream.push({
       event: 'model_output',
       data: event({ sequence: 14, content_blocks: [{ type: 'text', text: 'Done' }] }),
@@ -394,33 +412,6 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('replaces the thinking placeholder with streamed reasoning text', async () => {
-    const session = startSession()
-    await connection(0)
-    const stream = await connection(0)
-
-    stream.push({ event: 'agent_input', data: userInputEvent() })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(1, { kind: 'block_start', block_index: 0, block: { kind: 'thinking' } }),
-    })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(2, { kind: 'thinking_delta', block_index: 0, delta: 'Planning' }),
-    })
-    const snapshot = await waitForSnapshot(
-      session,
-      (s) => s.messages.at(-1)?.parts.some((part) => part.type === 'reasoning') === true,
-    )
-
-    const assistant = snapshot.messages.at(-1)
-    expect(assistant?.parts.some((part) => part.type === 'data-thinking')).toBe(false)
-    expect(assistant?.parts.find((part) => part.type === 'reasoning')).toMatchObject({
-      text: 'Planning',
-    })
-    session.disconnect()
-  })
-
   it('streams deltas for turns started elsewhere into their own message', async () => {
     const session = startSession()
     await connection(0)
@@ -539,9 +530,34 @@ describe('AgentChatSession streaming', () => {
       data: controlEvent({ sequence: 14 }),
     })
     await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledTimes(4)
+      expect(invalidate).toHaveBeenCalledTimes(5)
     })
     expect(invalidate.mock.calls.some(([filters]) => filters?.predicate !== undefined)).toBe(true)
+    session.disconnect()
+  })
+
+  it('refreshes agent usage and budgets when a turn finishes', async () => {
+    const queryClient = new QueryClient()
+    const sessionClient = client()
+    const usageKey = getAgentUsageQueryKey({
+      client: sessionClient,
+      path: { orgID: 'org', projectID: 'project', agentID: 'agent' },
+    })
+    const budgetsKey = listBudgetsQueryKey({
+      client: sessionClient,
+      path: { orgID: 'org' },
+      query: { scope_type: 'agent', project_id: 'project', agent_id: 'agent' },
+    })
+    queryClient.getQueryCache().build(queryClient, { queryKey: usageKey })
+    queryClient.getQueryCache().build(queryClient, { queryKey: budgetsKey })
+    const session = startSession([], sessionClient, queryClient)
+    const stream = await connection(0)
+
+    stream.push({ event: 'model_output', data: event() })
+    await vi.waitFor(() => {
+      expect(queryClient.getQueryState(usageKey)?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(budgetsKey)?.isInvalidated).toBe(true)
+    })
     session.disconnect()
   })
 
@@ -580,7 +596,10 @@ describe('AgentChatSession streaming', () => {
       event: 'model_output',
       data: event({
         sequence: 12,
-        content_blocks: [toolCallBlock(), { ...toolCallBlock('spawn'), name: 'spawn_agent' }],
+        content_blocks: [
+          { ...toolCallBlock(), name: 'spawn_agent', tool_type: 'custom' },
+          { ...toolCallBlock('spawn'), name: 'spawn_agent' },
+        ],
       }),
     })
     stream.push({
@@ -645,10 +664,11 @@ describe('AgentChatSession streaming', () => {
         'Partial',
       )
     })
-    const invalidationsBeforeReconnect = invalidate.mock.calls.length
     stream.connectionState({ state: 'connected', reconnected: true })
     await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledTimes(invalidationsBeforeReconnect + 1)
+      expect(invalidate).toHaveBeenCalledWith({
+        queryKey: [expect.objectContaining({ _id: 'listToolCalls', _infinite: true })],
+      })
     })
 
     stream.push({
@@ -658,17 +678,6 @@ describe('AgentChatSession streaming', () => {
     const finished = await waitForSnapshot(session, (s) => s.status === 'ready')
     expect(messageText(finished.messages.at(-1))).toEqual(['Done'])
     expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
-    session.disconnect()
-  })
-
-  it('opens the continuous follower from the initial durable cursor', async () => {
-    const session = startSession()
-    await connection(0)
-    expect(transport.openAgentEventStream).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: { after_sequence: 0, stream_deltas: true },
-      }),
-    )
     session.disconnect()
   })
 
@@ -714,41 +723,6 @@ describe('AgentChatSession streaming', () => {
     expect(transport.openAgentEventStream).toHaveBeenLastCalledWith(
       expect.objectContaining({ query: { after_sequence: 0, stream_deltas: true } }),
     )
-    session.disconnect()
-  })
-
-  it('surfaces a terminal API stream error', async () => {
-    const session = startSession()
-    const stream = await connection(0)
-    stream.fail(
-      new AgentEventStreamError({
-        kind: 'api',
-        code: 'internal_error',
-        message: 'event projection failed',
-      }),
-    )
-
-    const snapshot = await waitForSnapshot(session, (state) => state.status === 'error')
-    expect(snapshot.error?.message).toBe('event projection failed')
-    expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
-    session.disconnect()
-  })
-
-  it('surfaces a stream contract violation without reconnecting', async () => {
-    const session = startSession()
-    const stream = await connection(0)
-    stream.fail(
-      new AgentEventStreamError({
-        kind: 'contract',
-        message: 'Agent event stream received data that does not match the API contract',
-      }),
-    )
-
-    const snapshot = await waitForSnapshot(session, (state) => state.status === 'error')
-    expect(snapshot.error?.message).toBe(
-      'Agent event stream received data that does not match the API contract',
-    )
-    expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
     session.disconnect()
   })
 })

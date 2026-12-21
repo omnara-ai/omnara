@@ -38,6 +38,7 @@ func (s *Store) CreateCronTriggerAgentInput(ctx context.Context, input CreateCro
 		Actor:          input.Actor,
 		DeliveryMode:   AgentInputDeliveryMode(trigger.Target.DeliveryMode),
 		IdempotencyKey: input.IdempotencyKey,
+		CronTriggered:  true,
 	})
 	if err != nil {
 		return err

@@ -89,7 +89,7 @@ function BedrockProviderFields({
   onChange: EndpointChange
 }) {
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className="grid gap-4 @lg:grid-cols-2">
       <Field>
         <FieldLabel htmlFor="mp-bedrock-api">API and endpoint</FieldLabel>
         <Select
@@ -120,7 +120,7 @@ function BedrockProviderFields({
           onValueChange={(value) => {
             const option = bedrockAuthOptions.find((candidate) => candidate.value === value)
             if (!option) return
-            onChange({ bedrockAuth: option.value, secretId: '' })
+            onChange({ bedrockAuth: option.value, secretId: '', fallbackKeyRows: [] })
           }}
         >
           <SelectTrigger id="mp-bedrock-auth" className="w-full">
@@ -149,7 +149,7 @@ function CustomProviderFields({
   const baseUrlValid = baseUrlPattern.test(values.baseUrl.trim())
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className="grid gap-4 @lg:grid-cols-2">
       <Field>
         <FieldLabel htmlFor="mp-api-format">API format</FieldLabel>
         <Select

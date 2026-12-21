@@ -1,7 +1,6 @@
 package localstore
 
 import (
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -20,46 +19,32 @@ func TestChildLockInheritanceHasNoOwnershipGap(t *testing.T) {
 	if os.Getenv(stageEnv) == "child" {
 		fd, err := strconv.Atoi(os.Getenv(fdEnv))
 		require.NoError(t, err)
-		if _, err := os.Stdout.Write([]byte("R")); err != nil {
-			t.Fatal(err)
-		}
+		_, err = os.Stdout.Write([]byte("R"))
+		require.NoError(t, err)
 		proceed := make([]byte, 1)
-		if _, err := io.ReadFull(os.Stdin, proceed); err != nil {
-			t.Fatal(err)
-		}
+		_, err = io.ReadFull(os.Stdin, proceed)
+		require.NoError(t, err)
 		lock, err := AdoptLock(os.Getenv(pathEnv), fd)
 		require.NoError(t, err)
 		defer func() { _ = lock.Release() }()
-		if _, err := os.Stdout.Write([]byte("A")); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.ReadFull(os.Stdin, proceed); !errors.Is(err, io.EOF) {
-			t.Fatalf("parent did not release child lock test: %v", err)
-		}
+		_, err = os.Stdout.Write([]byte("A"))
+		require.NoError(t, err)
+		_, err = io.ReadFull(os.Stdin, proceed)
+		require.ErrorIs(t, err, io.EOF, "parent did not release child lock test")
 		return
 	}
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lifetime.lock")
 	lock, err := TryAcquireLock(path)
-	if err != nil {
-		t.Fatalf("acquire parent lock: %v", err)
-	}
-	command := exec.Command(
-		os.Args[0],
-		"-test.run=^TestChildLockInheritanceHasNoOwnershipGap$",
-	)
+	require.NoError(t, err, "acquire parent lock")
+	command := exec.Command(os.Args[0], "-test.run=^TestChildLockInheritanceHasNoOwnershipGap$")
 	fd, restoreInheritance, err := lock.PrepareChildInheritance(command)
 	if err != nil {
 		_ = lock.Release()
 		t.Fatalf("prepare child lock inheritance: %v", err)
 	}
-	command.Env = append(
-		os.Environ(),
-		stageEnv+"=child",
-		pathEnv+"="+path,
-		fdEnv+"="+strconv.Itoa(fd),
-	)
+	command.Env = append(os.Environ(), stageEnv+"=child", pathEnv+"="+path, fdEnv+"="+strconv.Itoa(fd))
 	childStdin, err := command.StdinPipe()
 	if err != nil {
 		_ = lock.Release()
@@ -97,54 +82,29 @@ func TestChildLockInheritanceHasNoOwnershipGap(t *testing.T) {
 		if _, err := io.ReadFull(childStdout, signal); err != nil {
 			select {
 			case <-childDone:
-				t.Fatalf(
-					"child exited before %s: read=%v wait=%v",
-					what,
-					err,
-					childErr,
-				)
+				t.Fatalf("child exited before %s: read=%v wait=%v", what, err, childErr)
 			default:
 			}
 			t.Fatalf("read child %s signal: %v", what, err)
 		}
 		return signal[0]
 	}
-	if err := lock.RelinquishInherited(); err != nil {
-		t.Fatalf("relinquish parent lock copy: %v", err)
-	}
+	require.NoError(t, lock.RelinquishInherited(), "relinquish parent lock copy")
 
-	if signal := childSignal("pre-adoption readiness"); signal != 'R' {
-		t.Fatalf("pre-adoption readiness signal = %q", signal)
-	}
+	require.Equal(t, byte('R'), childSignal("pre-adoption readiness"), "pre-adoption readiness signal")
 	contender, err := TryAcquireLock(path)
 	if contender != nil {
 		_ = contender.Release()
 	}
-	if !errors.Is(err, ErrLockHeld) {
-		t.Fatalf(
-			"lock during pre-adoption child delay = %v, want ErrLockHeld",
-			err,
-		)
-	}
+	require.ErrorIs(t, err, ErrLockHeld, "lock during pre-adoption child delay = %v, want ErrLockHeld", err)
 
-	if _, err := childStdin.Write([]byte("G")); err != nil {
-		t.Fatalf("release child adoption: %v", err)
-	}
-	if signal := childSignal("lock adoption"); signal != 'A' {
-		t.Fatalf("lock adoption signal = %q", signal)
-	}
-	if err := childStdin.Close(); err != nil {
-		t.Fatalf("release child lock helper: %v", err)
-	}
+	_, err = childStdin.Write([]byte("G"))
+	require.NoError(t, err, "release child adoption")
+	require.Equal(t, byte('A'), childSignal("lock adoption"), "lock adoption signal")
+	require.NoError(t, childStdin.Close(), "release child lock helper")
 	<-childDone
-	if childErr != nil {
-		t.Fatalf("child lock helper: %v", childErr)
-	}
+	require.NoError(t, childErr, "child lock helper")
 	reacquired, err := TryAcquireLock(path)
-	if err != nil {
-		t.Fatalf("reacquire lock after child exit: %v", err)
-	}
-	if err := reacquired.Release(); err != nil {
-		t.Fatalf("release reacquired lock: %v", err)
-	}
+	require.NoError(t, err, "reacquire lock after child exit")
+	require.NoError(t, reacquired.Release(), "release reacquired lock")
 }

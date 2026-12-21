@@ -1,7 +1,6 @@
 package outboundhttp
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -9,14 +8,13 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPublicClientBlocksPrivateDestinations(t *testing.T) {
 	client := NewPublicClient(PublicClientOptions{Timeout: time.Second})
 	_, err := client.Get("http://127.0.0.1:1")
-	if !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("request error = %v, want ErrBlockedAddress", err)
-	}
+	require.ErrorIs(t, err, ssrf.ErrBlockedAddress, "request error = %v, want ErrBlockedAddress", err)
 }
 
 func TestPublicClientDoesNotUseAmbientProxy(t *testing.T) {
@@ -25,9 +23,7 @@ func TestPublicClientDoesNotUseAmbientProxy(t *testing.T) {
 	if !ok {
 		t.Fatalf("transport type = %T, want an http.Transport", client.Transport)
 	}
-	if cloner.Clone().Proxy != nil {
-		t.Fatal("public client uses an ambient proxy")
-	}
+	require.Nil(t, cloner.Clone().Proxy, "public client uses an ambient proxy")
 }
 
 func TestPublicClientDoesNotFollowRedirects(t *testing.T) {
@@ -43,16 +39,10 @@ func TestPublicClientDoesNotFollowRedirects(t *testing.T) {
 
 	client := NewPublicClient(PublicClientOptions{AllowLoopback: true, Timeout: time.Second})
 	response, err := client.Get(source.URL)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
+	require.NoError(t, err, "request")
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusTemporaryRedirect)
-	}
-	if redirectedRequests.Load() != 0 {
-		t.Fatalf("redirected requests = %d, want 0", redirectedRequests.Load())
-	}
+	require.Equal(t, http.StatusTemporaryRedirect, response.StatusCode, "status")
+	require.Equal(t, int32(0), redirectedRequests.Load(), "redirected requests")
 }
 
 func TestRejectedRedirectsReturnTypedError(t *testing.T) {
@@ -66,17 +56,13 @@ func TestRejectedRedirectsReturnTypedError(t *testing.T) {
 	if response != nil {
 		_ = response.Body.Close()
 	}
-	if !errors.Is(err, ErrRedirect) {
-		t.Fatalf("request error = %v, want ErrRedirect", err)
-	}
+	require.ErrorIs(t, err, ErrRedirect, "request error = %v, want ErrRedirect", err)
 }
 
 func TestCloneWithoutRedirectsDoesNotMutateInput(t *testing.T) {
 	client := &http.Client{Timeout: time.Second}
 	secured := CloneWithoutRedirects(client)
-	if client.CheckRedirect != nil {
-		t.Fatal("input client was mutated")
-	}
+	require.Nil(t, client.CheckRedirect, "input client was mutated")
 	if secured == client || secured.Timeout != client.Timeout {
 		t.Fatal("secured client must be a policy-preserving clone")
 	}

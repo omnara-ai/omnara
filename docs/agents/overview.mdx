@@ -54,9 +54,7 @@ and preserves existing entries as a whole, including explicit disabled tools. Th
 base's pinned model and other identities are retained.
 The separate `subscriptions` array attaches integration-owned conversations to the new
 agent, using `integration_id` and `conversation`. The integration determines which
-activity is forwarded. Subscriptions alone leave the pinned config unchanged. Ordinary API attachments do not establish
-sending context. The shipped integration tools require context assigned by a provider or
-scheduled launch. Their interaction handlers use that same assigned conversation.
+activity is forwarded. Subscriptions alone leave the pinned config unchanged.
 Adding tools, handlers or subscriptions requires project management permission; operating an existing
 config requires only agent operate permission.
 
@@ -88,6 +86,44 @@ A failure leaves none of those writes. The profile stays unchanged. Supply an
 launch envelope, and reusing the key within the project returns `200` with only
 the current agent. The retry body is not applied, even if it has changed or an integration
 reference has since been deleted.
+
+## Dashboard assistant
+
+The Omnara assistant is a project agent that guides you through the dashboard.
+You can have one assistant per organization. It uses the same permissions,
+model access, usage limits and billing as other agents in its project.
+
+When you create an organization or accept an invitation, Omnara tries to set
+up your assistant in the default project. You need permission to operate
+agents there, and the project needs access to a model that supports tools
+from the cluster's default provider.
+
+If automatic setup is unavailable, choose **Set up assistant** on **Overview**.
+Choose a project where you can operate agents, then select or add a model that
+supports tools. If your assistant is archived or you lose access to its project,
+you can create a new one. Losing access leaves the original agent in its project.
+
+Open your assistant from **Overview** or the chat button in the corner of the
+dashboard. The conversation opens over the page you are viewing.
+Drag the header to move the panel or any edge or corner to resize it. The move and resize
+controls also support the arrow keys. Double-click the header or use **Reset size
+and position** to restore the original size and position. Close the panel with
+the **X** or Escape. Reopening it or refreshing the tab restores your layout for
+that organization.
+
+Messages sent from the assistant panel include an outline of the current page.
+Anyone who can read the agent's conversation can read that outline. The
+assistant can navigate, highlight controls or text, and describe what to enter. For
+actions such as creating a resource, it points to the action button for you
+to click. You can explicitly ask it to click
+that button on your behalf. Browser actions run on turns you start in the
+dashboard and use your current dashboard permissions.
+
+In **Agent configuration**, project managers can change the model, connect MCP
+servers, attach project machines, and edit other settings. Attaching a machine
+gives the assistant tools such as `run_command`. Omnara manages the assistant's
+instructions and the tools listed under the top-level `tools` field. Upgrades
+refresh those two fields and preserve your settings and conversation.
 
 ## Find agents
 

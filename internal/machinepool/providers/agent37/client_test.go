@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestRESTClient(t *testing.T, handler http.HandlerFunc) *restClient {
@@ -48,9 +49,7 @@ func TestAgent37RESTClientCreatesInstances(t *testing.T) {
 		Metadata:  map[string]string{"omnara-machine": "mch_1"},
 		Resources: instanceResources{CPU: 2, MemoryGB: 4},
 	})
-	if err != nil {
-		t.Fatalf("create instance: %v", err)
-	}
+	require.NoError(t, err, "create instance")
 	if created.ID != "a37inst001" || created.Status != instanceStatusRunning ||
 		created.Resources != (instanceResources{CPU: 2, MemoryGB: 4}) ||
 		created.Metadata["omnara-machine"] != "mch_1" {
@@ -113,25 +112,15 @@ func TestAgent37RESTClientRunsLifecycleActions(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	if err := client.ListTemplates(ctx); err != nil {
-		t.Fatalf("list templates: %v", err)
-	}
-	if err := client.StartInstance(ctx, "a37inst001"); err != nil {
-		t.Fatalf("start instance: %v", err)
-	}
+	require.NoError(t, client.ListTemplates(ctx), "list templates")
+	require.NoError(t, client.StartInstance(ctx, "a37inst001"), "start instance")
 	result, err := client.Exec(ctx, "a37inst001", "echo hi")
 	if err != nil || result != (execResult{ExitCode: 3, Stdout: "hi\n", Stderr: "oops"}) {
 		t.Fatalf("exec = %+v error %v", result, err)
 	}
-	if err := client.DeleteInstance(ctx, "a37inst001"); err != nil {
-		t.Fatalf("delete instance: %v", err)
-	}
-	if err := client.DeleteInstance(ctx, "a37gone001"); err != nil {
-		t.Fatalf("delete missing instance: %v, want a quiet no-op", err)
-	}
-	if len(calls) != 5 {
-		t.Fatalf("calls = %v", calls)
-	}
+	require.NoError(t, client.DeleteInstance(ctx, "a37inst001"), "delete instance")
+	require.NoError(t, client.DeleteInstance(ctx, "a37gone001"), "delete missing instance")
+	require.Len(t, calls, 5, "calls")
 }
 
 func TestAgent37RESTClientReportsAPIErrors(t *testing.T) {
@@ -158,7 +147,6 @@ func TestAgent37RESTClientReportsAPIErrors(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"invalid_api_key","message":"The API key is invalid."}`))
 	})
 	_, err = flat.Exec(context.Background(), "a37inst001", "true")
-	if err == nil || err.Error() != "agent37 API returned HTTP 401 (invalid_api_key): The API key is invalid." {
-		t.Fatalf("exec error = %v, want the flat error code and message", err)
-	}
+	require.Error(t, err, "exec error")
+	require.Equal(t, "agent37 API returned HTTP 401 (invalid_api_key): The API key is invalid.", err.Error(), "exec error")
 }

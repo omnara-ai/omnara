@@ -29,7 +29,11 @@ func openAgentConfigDefinitionsFixture(t *testing.T, ctx context.Context) agentC
 	db := stdlib.OpenDBFromPool(pool)
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, agentConfigDefinitionsMigration-1))
+	return seedAgentConfigDefinitions(t, ctx, db)
+}
 
+func seedAgentConfigDefinitions(t *testing.T, ctx context.Context, db *sql.DB) agentConfigDefinitionsFixture {
+	t.Helper()
 	f := agentConfigDefinitionsFixture{
 		db:                db,
 		orgID:             uuid.New(),

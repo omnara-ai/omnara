@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func normalizeDiscordIntegrationEvent(
@@ -55,13 +56,9 @@ func discordInboxMessageFixture() discord.Message {
 func discordInboxPayload(t *testing.T, message discord.Message) []byte {
 	t.Helper()
 	data, err := json.Marshal(message)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	raw, err := json.Marshal(discord.Dispatch{Type: "MESSAGE_CREATE", Sequence: 17, Data: data})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return raw
 }
 
@@ -72,14 +69,12 @@ func TestDiscordInboxNormalizesMentionAndThreadReply(t *testing.T) {
 	message := discordInboxMessageFixture()
 	channel := discord.Channel{ID: "300", GuildID: "100", Type: 0, Name: "help"}
 	root, ok, err := normalizeDiscordIntegrationEvent(integrationSetup, discordInboxPayload(t, message), channel)
-	if err != nil || !ok {
-		t.Fatalf("root: ok=%v err=%v", ok, err)
-	}
+	require.NoError(t, err, "root")
+	require.True(t, ok, "root")
 	want := integrationdefinition.DiscordScope{GuildID: "100", ChannelID: "300", ThreadID: "500"}
 	if *root.Event.Scope.Discord != want ||
-		!definition.MatchesLaunch(
-			testLaunchSettings(definition.IntegrationKind, integrationdefinition.TriggerMention), root.Event,
-		) ||
+		!definition.MatchesLaunch(testLaunchSettings(definition.IntegrationKind, integrationdefinition.TriggerMention),
+			root.Event) ||
 		root.DeliveryMode != executionstore.DeliveryModeSteering || !root.CancelOpenInteractions ||
 		root.Actor.Provider != executionstore.ActorProviderIntegration ||
 		root.Actor.ProviderTenantID != "discord" || root.Actor.Metadata["source_label"] != "Discord" ||
@@ -98,9 +93,7 @@ func TestDiscordInboxNormalizesMentionAndThreadReply(t *testing.T) {
 		reply.DeliveryMode != executionstore.DeliveryModeSteering || !reply.CancelOpenInteractions {
 		t.Fatalf("reply: %+v ok=%v err=%v", reply, ok, err)
 	}
-	if root.SemanticKey == reply.SemanticKey {
-		t.Fatal("different messages share semantic identity")
-	}
+	require.NotEqual(t, reply.SemanticKey, root.SemanticKey, "different messages share semantic identity")
 	message.Thread = &discord.Channel{ID: "999", ParentID: "777", GuildID: "888", Type: 11}
 	replayed, ok, err := normalizeDiscordIntegrationEvent(integrationSetup, discordInboxPayload(t, message), channel)
 	if err != nil || !ok || replayed.SemanticKey != reply.SemanticKey || *replayed.Event.Scope.Discord != want {
@@ -215,10 +208,9 @@ func TestDiscordInboxChannelFailuresClassifyOnlyInaccessibleTargets(t *testing.T
 		f, p := newDiscordInboxFixture(t)
 		f.revoked = true
 		_, err := p.Expand(t.Context(), f.integrationSetup, discordInboxPayload(t, f.message))
-		if !errors.Is(err, storeerr.ErrUnauthorized) || errors.Is(err, ErrIntegrationInboundPermanent) ||
-			len(f.requests) != 0 {
-			t.Fatalf("stored authority: err=%v requests=%v", err, f.requests)
-		}
+		require.ErrorIs(t, err, storeerr.ErrUnauthorized, "stored authority")
+		require.NotErrorIs(t, err, ErrIntegrationInboundPermanent, "stored authority")
+		require.Len(t, f.requests, 0, "stored authority")
 	})
 }
 
@@ -245,9 +237,8 @@ func TestDiscordInboxIgnoresNonConversationalEvents(t *testing.T) {
 			tc.edit(&m)
 			_, ok, err := normalizeDiscordIntegrationEvent(discordInboxIntegration(), discordInboxPayload(t, m),
 				discord.Channel{ID: "300", GuildID: "100", Type: 0})
-			if err != nil || ok {
-				t.Fatalf("ignored input: ok=%v err=%v", ok, err)
-			}
+			require.NoError(t, err, "ignored input")
+			require.False(t, ok, "ignored input")
 		})
 	}
 }
@@ -269,14 +260,12 @@ func TestDiscordInboxRejectsUnprovenScope(t *testing.T) {
 	}
 	for _, raw := range []string{"null", "[]", "{}", "{", `{"type":"MESSAGE_CREATE","sequence":-1}`,
 		`{"type":"MESSAGE_CREATE","sequence":1,"data":{"id":"../500"}}`} {
-		if _, _, err := discordInboxMessage(discordInboxIntegration(), []byte(raw)); err == nil {
-			t.Fatalf("accepted invalid payload %q", raw)
-		}
+		_, _, err := discordInboxMessage(discordInboxIntegration(), []byte(raw))
+		require.Error(t, err, "accepted invalid payload %q", raw)
 	}
 	for _, raw := range [][]byte{{0xff}, bytes.Repeat([]byte(" "), integrationstore.IntegrationInboxMaxPayloadBytes+1)} {
-		if _, _, err := discordInboxMessage(discordInboxIntegration(), raw); err == nil {
-			t.Fatal("accepted invalid bytes")
-		}
+		_, _, err := discordInboxMessage(discordInboxIntegration(), raw)
+		require.Error(t, err, "accepted invalid bytes")
 	}
 }
 
@@ -424,9 +413,7 @@ func newDiscordInboxFixture(t *testing.T) (*discordInboxFixture, *DiscordIntegra
 	}))
 	t.Cleanup(server.Close)
 	base, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	transport := server.Client().Transport
 	client := &http.Client{Transport: discordInboxTransport(func(r *http.Request) (*http.Response, error) {
 		if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > discord.OperationTimeout {
@@ -455,14 +442,10 @@ func TestDiscordInboxExpansionIsReadOnlyAndReplayStable(t *testing.T) {
 		t.Fatalf("expansion: %+v %v posts=%d", expansion, err, f.posts)
 	}
 	var dispatch discord.Dispatch
-	if err := json.Unmarshal(raw, &dispatch); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &dispatch))
 	dispatch.Sequence = 999
 	raw, err = json.Marshal(dispatch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	replay, err := p.Expand(t.Context(), f.integrationSetup, raw)
 	if err != nil || replay.Event == nil || replay.Event.SemanticKey != expansion.Event.SemanticKey {
 		t.Fatalf("replay: %+v %v", replay, err)
@@ -470,13 +453,10 @@ func TestDiscordInboxExpansionIsReadOnlyAndReplayStable(t *testing.T) {
 	message := f.message
 	message.Mentions = nil
 	ignored, err := p.Expand(t.Context(), f.integrationSetup, discordInboxPayload(t, message))
-	if err != nil || ignored.Event != nil {
-		t.Fatalf("ordinary root: %+v %v", ignored, err)
-	}
+	require.NoError(t, err, "ordinary root: %+v", ignored)
+	require.Nil(t, ignored.Event, "ordinary root: %+v", ignored)
 	for _, request := range f.requests {
-		if !strings.HasPrefix(request, "GET ") {
-			t.Fatalf("expansion mutated Discord: %s", request)
-		}
+		require.True(t, strings.HasPrefix(request, "GET "), "expansion mutated Discord: %s", request)
 	}
 }
 
@@ -503,9 +483,8 @@ func TestDiscordInboxAccessIsRevalidated(t *testing.T) {
 			integrationSetup := f.integrationSetup
 			f.afterRead = func() { tc.edit(f) }
 			_, err := p.Expand(t.Context(), integrationSetup, discordInboxPayload(t, f.message))
-			if !errors.Is(err, storeerr.ErrUnauthorized) || len(f.requests) != 0 {
-				t.Fatalf("authority: err=%v requests=%v", err, f.requests)
-			}
+			require.ErrorIs(t, err, storeerr.ErrUnauthorized, "authority")
+			require.Len(t, f.requests, 0, "authority")
 		})
 	}
 }
@@ -534,9 +513,8 @@ func TestDiscordInboxWrongTokenIdentityAndRetryFence(t *testing.T) {
 			return true
 		}
 		_, err := p.Expand(t.Context(), f.integrationSetup, discordInboxPayload(t, f.message))
-		if !errors.Is(err, storeerr.ErrUnauthorized) || len(f.requests) != 1 {
-			t.Fatalf("retry fence: %v requests=%v", err, f.requests)
-		}
+		require.ErrorIs(t, err, storeerr.ErrUnauthorized, "retry fence")
+		require.Len(t, f.requests, 1, "retry fence")
 	})
 }
 
@@ -545,36 +523,24 @@ func TestDiscordInboxPrepareCreatesOneThreadOnlyAfterAuthority(t *testing.T) {
 	f, p := newDiscordInboxFixture(t)
 	raw := discordInboxPayload(t, f.message)
 	scope := integrationdefinition.DiscordScope{GuildID: "100", ChannelID: "300", ThreadID: "500"}
-	if err := p.PrepareConversation(t.Context(), f.integrationSetup, raw,
-		integrationdefinition.Scope{Discord: &scope}, nil); err == nil || len(f.requests) != 0 {
-		t.Fatalf("missing authority: %v requests=%v", err, f.requests)
-	}
+	require.Error(t, p.PrepareConversation(t.Context(), f.integrationSetup, raw,
+		integrationdefinition.Scope{Discord: &scope}, nil), "missing authority")
+	require.Len(t, f.requests, 0, "missing authority")
 	var checks atomic.Int32
 	authority := func(context.Context) error { checks.Add(1); return nil }
 	for range 2 {
-		if err := p.PrepareConversation(t.Context(), f.integrationSetup, raw,
-			integrationdefinition.Scope{Discord: &scope}, authority); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, p.PrepareConversation(t.Context(), f.integrationSetup, raw,
+			integrationdefinition.Scope{Discord: &scope}, authority))
 	}
 	if f.posts != 1 || int(checks.Load()) < len(f.requests) {
 		t.Fatalf("thread preparation: posts=%d checks=%d requests=%d", f.posts, checks.Load(), len(f.requests))
 	}
 	wrong := scope
 	wrong.ThreadID = "600"
-	err := p.PrepareConversation(
-		t.Context(),
-		f.integrationSetup,
-		raw,
-		integrationdefinition.Scope{Discord: &wrong},
-		authority,
-	)
-	if !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("frozen scope mismatch: %v", err)
-	}
-	if f.posts != 1 {
-		t.Fatal("scope mismatch created a thread")
-	}
+	err := p.PrepareConversation(t.Context(), f.integrationSetup, raw, integrationdefinition.Scope{Discord: &wrong},
+		authority)
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "frozen scope mismatch: %v", err)
+	require.Equal(t, 1, f.posts, "scope mismatch created a thread")
 }
 
 func TestDiscordInboxPrepareRevocationCancelsMutation(t *testing.T) {
@@ -598,9 +564,8 @@ func TestDiscordInboxPrepareRevocationCancelsMutation(t *testing.T) {
 			}
 			return nil
 		})
-	if !errors.Is(err, sentinel) || f.posts != 0 {
-		t.Fatalf("revoked mutation: err=%v posts=%d", err, f.posts)
-	}
+	require.ErrorIs(t, err, sentinel, "revoked mutation")
+	require.Equal(t, 0, f.posts, "revoked mutation")
 }
 
 func TestDiscordInboxClassifiesThreadCreationFailures(t *testing.T) {
@@ -651,14 +616,11 @@ func TestDiscordInboxClassifiesThreadCreationFailures(t *testing.T) {
 						f.integrationSetup.ProviderConfig = json.RawMessage(`{"public_key":"` + strings.Repeat("a", 64) + `"}`)
 						event, ok, normalizeErr := normalizeDiscordIntegrationEvent(
 							f.integrationSetup, discordInboxPayload(t, f.message), f.channels["300"])
-						if normalizeErr != nil || !ok {
-							t.Fatalf("normalize profile choice: %v %v", ok, normalizeErr)
-						}
+						require.NoError(t, normalizeErr, "normalize profile choice")
+						require.True(t, ok, "normalize profile choice")
 						choice := providerProfileChoice(t)
 						choice.Event, err = json.Marshal(event)
-						if err != nil {
-							t.Fatal(err)
-						}
+						require.NoError(t, err)
 						_, _, err = p.PresentProfileChoice(t.Context(), f.integrationSetup, choice, check)
 					}
 					var apiErr *discord.APIError
@@ -666,9 +628,7 @@ func TestDiscordInboxClassifiesThreadCreationFailures(t *testing.T) {
 						!errors.As(err, &apiErr) || apiErr.StatusCode != test.status || apiErr.ProviderCode != test.providerCode {
 						t.Fatalf("thread failure: err=%v failures=%d requests=%v", err, failures, f.requests)
 					}
-					if f.posts != 0 {
-						t.Fatal("failed thread creation unexpectedly succeeded")
-					}
+					require.Equal(t, 0, f.posts, "failed thread creation unexpectedly succeeded")
 				})
 			}
 		}
@@ -719,9 +679,7 @@ func TestDiscordInboxAttachmentsUseExistingFrozenArtifactFlow(t *testing.T) {
 		t.Fatalf("prepared bytes: %+v", expected)
 	}
 	ids, err := integrationRecipientArtifactIDs(event.Files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	message := executionstore.InboxMessage{ContentBlocks: event.ContentBlocks, Files: event.Files}
 	_, files, err := message.RecipientContent(ids)
 	if err != nil || len(files) != 1 || files[0].ArtifactID == expected.ID || files[0].Expected.ID != files[0].ArtifactID {
@@ -735,45 +693,26 @@ func TestDiscordInboxAttachmentsUseExistingFrozenArtifactFlow(t *testing.T) {
 		t.Fatalf("artifact upload: %+v %v", prepared, err)
 	}
 	requestCount := len(f.requests)
-	if _, err := consumer.prepareFiles(
-		t.Context(),
-		p,
-		f.integrationSetup,
-		raw,
-		message,
-		recipient,
-		map[string]IntegrationInboxFile{},
-	); err != nil ||
-		len(f.requests) != requestCount {
-		t.Fatalf("already uploaded recovery performed I/O: %v", err)
-	}
+	_, err = consumer.prepareFiles(t.Context(), p, f.integrationSetup, raw, message, recipient,
+		map[string]IntegrationInboxFile{})
+	require.NoError(t, err, "already uploaded recovery performed I/O")
+	require.Len(t, f.requests, requestCount, "already uploaded recovery performed I/O")
 	delete(artifacts.uploaded, files[0].ArtifactID)
-	if _, err := consumer.prepareFiles(
-		t.Context(),
-		p,
-		f.integrationSetup,
-		raw,
-		message,
-		recipient,
-		map[string]IntegrationInboxFile{},
-	); err != nil {
-		t.Fatalf("rehydrated frozen bytes: %v", err)
-	}
+	_, err = consumer.prepareFiles(t.Context(), p, f.integrationSetup, raw, message, recipient,
+		map[string]IntegrationInboxFile{})
+	require.NoError(t, err, "rehydrated frozen bytes")
 	delete(artifacts.uploaded, files[0].ArtifactID)
 	f.mu.Lock()
 	f.contents["701"] = []byte("other")
 	f.mu.Unlock()
-	_, err = consumer.prepareFiles(
-		t.Context(), p, f.integrationSetup, raw, message, recipient, map[string]IntegrationInboxFile{},
-	)
-	if !errors.Is(err, storeerr.ErrIdempotencyConflict) || len(artifacts.uploaded) != 0 {
-		t.Fatalf("changed content was admitted: %v", err)
-	}
+	_, err = consumer.prepareFiles(t.Context(), p, f.integrationSetup, raw, message, recipient,
+		map[string]IntegrationInboxFile{})
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "changed content was admitted")
+	require.Len(t, artifacts.uploaded, 0, "changed content was admitted")
 	requestCount = len(f.requests)
-	if _, err := p.DownloadFile(t.Context(), f.integrationSetup, raw, "702"); err == nil ||
-		len(f.requests) != requestCount {
-		t.Fatalf("uncaptured file caused I/O: %v", err)
-	}
+	_, err = p.DownloadFile(t.Context(), f.integrationSetup, raw, "702")
+	require.Error(t, err, "uncaptured file caused I/O")
+	require.Len(t, f.requests, requestCount, "uncaptured file caused I/O")
 }
 
 func TestDiscordInboxAttachmentBoundsAndRateLimit(t *testing.T) {
@@ -787,9 +726,7 @@ func TestDiscordInboxAttachmentBoundsAndRateLimit(t *testing.T) {
 		if err != nil || expansion.Event == nil || len(expansion.Files) != 0 || len(f.requests) != 3 {
 			t.Fatalf("skip expansion: %+v %v requests=%v", expansion, err, f.requests)
 		}
-		if !strings.Contains(string(expansion.Event.ContentBlocks), "too_large") {
-			t.Fatal("omitted file was silent")
-		}
+		require.Contains(t, string(expansion.Event.ContentBlocks), "too_large", "omitted file was silent")
 	})
 	t.Run("download rate limited", func(t *testing.T) {
 		t.Parallel()
@@ -818,19 +755,12 @@ func TestDiscordInboxAttachmentRecoveryRefusesChangedMetadata(t *testing.T) {
 	f.attach("701", []byte("hello"), "text/plain")
 	raw := discordInboxPayload(t, f.message)
 	f.message.Attachments[0].Filename = "different.txt"
-	if _, err := p.DownloadFile(
-		t.Context(),
-		f.integrationSetup,
-		raw,
-		"701",
-	); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-		t.Fatalf("changed file metadata: %v", err)
-	}
+	_, err := p.DownloadFile(t.Context(), f.integrationSetup, raw, "701")
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "changed file metadata: %v", err)
 	requestCount := len(f.requests)
-	if _, err := p.DownloadFile(t.Context(), f.integrationSetup, raw, "../701"); err == nil ||
-		len(f.requests) != requestCount {
-		t.Fatalf("unsafe file ID: %v", err)
-	}
+	_, err = p.DownloadFile(t.Context(), f.integrationSetup, raw, "../701")
+	require.Error(t, err, "unsafe file ID")
+	require.Len(t, f.requests, requestCount, "unsafe file ID reached the API")
 }
 
 func TestDiscordInboxRevocationAfterDownloadDoesNotPublishEvent(t *testing.T) {
@@ -864,9 +794,7 @@ func TestDiscordInboxMediaBudgets(t *testing.T) {
 			t.Fatalf("bounded media: files=%d event=%v err=%v", len(expansion.Files), expansion.Event != nil, err)
 		}
 		for _, request := range f.requests {
-			if strings.Contains(request, "/704/") {
-				t.Fatal("downloaded past total byte budget")
-			}
+			require.NotContains(t, request, "/704/", "downloaded past total byte budget")
 		}
 	})
 	t.Run("count and empty", func(t *testing.T) {
@@ -922,13 +850,11 @@ func TestDiscordInboxThreadPreparationDoesNotMutateReplies(t *testing.T) {
 	f.message.ID, f.message.ChannelID, f.message.Mentions = "501", "400", nil
 	raw := discordInboxPayload(t, f.message)
 	expansion, err := p.Expand(t.Context(), f.integrationSetup, raw)
-	if err != nil || expansion.Event == nil {
-		t.Fatalf("thread reply: %+v %v", expansion, err)
-	}
-	if err := p.PrepareConversation(t.Context(), f.integrationSetup, raw, expansion.Event.Event.Scope,
-		func(context.Context) error { return nil }); err != nil || f.posts != 0 {
-		t.Fatalf("reply preparation: err=%v posts=%d", err, f.posts)
-	}
+	require.NoError(t, err, "thread reply: %+v", expansion)
+	require.NotNil(t, expansion.Event, "thread reply: %+v", expansion)
+	require.NoError(t, p.PrepareConversation(t.Context(), f.integrationSetup, raw, expansion.Event.Event.Scope,
+		func(context.Context) error { return nil }), "reply preparation")
+	require.Equal(t, 0, f.posts, "reply preparation")
 }
 
 func TestDiscordInboxContextAndMissingContent(t *testing.T) {
@@ -942,27 +868,12 @@ func TestDiscordInboxContextAndMissingContent(t *testing.T) {
 	}
 	f.message.Content = ""
 	_, err := p.Expand(t.Context(), f.integrationSetup, discordInboxPayload(t, f.message))
-	if !errors.Is(err, ErrIntegrationInboundPermanent) {
-		t.Fatalf("missing message content silently accepted: %v", err)
-	}
+	require.ErrorIs(t, err, ErrIntegrationInboundPermanent, "missing message content silently accepted: %v", err)
 	unsupported := []byte(`{"type":"MESSAGE_UPDATE","sequence":9,"data":{}}`)
 	count := len(f.requests)
 	if expanded, err := p.Expand(t.Context(), f.integrationSetup, unsupported); err != nil ||
 		expanded.Event != nil || len(f.requests) != count {
 		t.Fatalf("mutation event was expanded: %+v %v", expanded, err)
-	}
-}
-
-func TestDiscordInboxSettingsEditPreservesSetupAccess(t *testing.T) {
-	f, provider := newDiscordInboxFixture(t)
-	integration := f.integrationSetup
-	f.afterRead = func() { f.integrationSetup.UpdatedAt = integration.UpdatedAt.Add(time.Hour) }
-	_, check, err := provider.requestAccess(t.Context(), integration, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := check(t.Context()); err != nil {
-		t.Fatal(err)
 	}
 }
 

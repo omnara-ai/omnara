@@ -78,6 +78,7 @@ func scheduledInputState(t *testing.T, ctx context.Context, f *integrationToolFi
 }
 
 func TestScheduledMessageToolsScheduleAsTheAgentAndHideOtherActors(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-tools")
 	external := "External"
@@ -156,9 +157,10 @@ WHERE i.agent_id = $1 AND i.id = $2`, fixture.Agent.ID, createdID,
 }
 
 func TestDeleteScheduledMessageToolCancelsTheAgentsOwnMessage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-delete")
-	self, err := executionstore.SubagentActorParams(fixture.Agent.OrgID, fixture.Agent)
+	self, err := executionstore.AgentActorParams(fixture.Agent.OrgID, fixture.Agent)
 	require.NoError(t, err)
 	own := scheduleInputAs(t, ctx, &fixture, self, "own-scheduled")
 	ownID, err := publicid.Encode(publicid.KindAgentInput, own.ID)
@@ -187,6 +189,7 @@ func TestDeleteScheduledMessageToolCancelsTheAgentsOwnMessage(t *testing.T) {
 }
 
 func TestScheduledMessageToolsManageCronSchedulesForTheAgent(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-cron")
 	existing, err := fixture.Store.Execution().CreateCronTrigger(ctx, executionstore.CreateCronTriggerInput{
@@ -269,6 +272,7 @@ func executeScheduleCommand(
 }
 
 func TestAgentScheduleChangesCommitOnlyWithTheirToolResult(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-cron-cancel")
 	calls := []model.ToolCall{
@@ -331,6 +335,7 @@ func TestAgentScheduleChangesCommitOnlyWithTheirToolResult(t *testing.T) {
 }
 
 func TestScheduledMessageDelayStartsAfterTheAgentLockWait(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-lock-wait")
 	call := model.ToolCall{ID: "call_delay", Name: toolcatalog.ToolNameCreateScheduledMessage,
@@ -386,6 +391,7 @@ func TestScheduledMessageDelayStartsAfterTheAgentLockWait(t *testing.T) {
 }
 
 func TestAgentScheduleLimitRejectsOnlyNewSchedules(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-cron-limit")
 	create := func(name string) error {

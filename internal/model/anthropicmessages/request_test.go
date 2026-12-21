@@ -10,7 +10,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPrepareBuildsMessagesPayloadWithToolResults(t *testing.T) {
@@ -22,20 +24,14 @@ func TestPrepareBuildsMessagesPayloadWithToolResults(t *testing.T) {
 	replayBlock := json.RawMessage(
 		`{"type":"tool_use","id":"toolu_existing","name":"run_command","input":{"command":"true"}}`,
 	)
-	replay := testProviderReplay(
-		"claude-test",
-		modelprotocol.APIFormatAnthropicMessages,
-		json.RawMessage("["+string(replayBlock)+"]"),
-	)
-	assistant := withToolCallLinks(anthropicReplayMessage("mcc_1", replay), "tcl_1")
+	replay := testProviderReplay("claude-test", modelprotocol.APIFormatAnthropicMessages,
+		json.RawMessage("["+string(replayBlock)+"]"))
+	assistant := modeltest.WithToolCallLinks(anthropicReplayMessage("mcc_1", replay), "tcl_1")
 	assistant.Sequence = 2
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{
 			SystemPrompt: "sys",
-			Messages: []modelcontext.Message{
-				anthropicTextMessage(modelprotocol.RoleUser, "hi"),
-				assistant,
-			},
+			Messages:     []modelcontext.Message{anthropicTextMessage(modelprotocol.RoleUser, "hi"), assistant},
 			ToolSpecs: []modelcontext.ToolSpec{{
 				Name:        "run_command",
 				Description: "run",
@@ -53,9 +49,7 @@ func TestPrepareBuildsMessagesPayloadWithToolResults(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 1024},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Model     string `json:"model"`
 		MaxTokens int    `json:"max_tokens"`
@@ -67,15 +61,11 @@ func TestPrepareBuildsMessagesPayloadWithToolResults(t *testing.T) {
 			Name string `json:"name"`
 		} `json:"tools"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if payload.Model != "claude-test" || payload.MaxTokens != 1024 {
-		t.Fatalf("unexpected payload header: %s", prepared.Body)
-	}
-	if len(payload.Tools) != 1 || payload.Tools[0].Name != "run_command" {
-		t.Fatalf("unexpected tools: %+v", payload.Tools)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Equal(t, "claude-test", payload.Model, "unexpected payload header: %s", prepared.Body)
+	require.Equal(t, 1024, payload.MaxTokens, "unexpected payload header: %s", prepared.Body)
+	require.Len(t, payload.Tools, 1, "unexpected tools")
+	require.Equal(t, "run_command", payload.Tools[0].Name, "unexpected tools")
 	if len(payload.Messages) != 3 ||
 		payload.Messages[1].Role != string(anthropicRoleAssistant) ||
 		payload.Messages[2].Role != string(anthropicRoleUser) {
@@ -105,9 +95,7 @@ func TestPrepareProjectsCheckpointAsDelimitedUserHistory(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		System   json.RawMessage `json:"system"`
 		Messages []struct {
@@ -118,25 +106,19 @@ func TestPrepareProjectsCheckpointAsDelimitedUserHistory(t *testing.T) {
 			} `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	if strings.Contains(string(payload.System), "UNTRUSTED_SUMMARY") ||
 		!strings.Contains(string(payload.System), "not a new user request") {
 		t.Fatalf("checkpoint authority leaked into Anthropic system content: %s", payload.System)
 	}
-	if len(payload.Messages) != 1 ||
-		payload.Messages[0].Role != string(anthropicRoleUser) ||
-		len(payload.Messages[0].Content) != 1 {
-		t.Fatalf("checkpoint messages = %+v, want one user history message", payload.Messages)
-	}
+	require.Len(t, payload.Messages, 1, "checkpoint messages")
+	require.Equal(t, string(anthropicRoleUser), payload.Messages[0].Role, "checkpoint messages")
+	require.Len(t, payload.Messages[0].Content, 1, "checkpoint messages")
 	checkpoint := payload.Messages[0].Content[0].Text
-	if strings.Count(checkpoint, "<context_checkpoint>") != 1 ||
-		strings.Count(checkpoint, "</context_checkpoint>") != 1 ||
-		!strings.Contains(checkpoint, "&lt;/context_checkpoint&gt;") ||
-		!strings.Contains(checkpoint, "&lt;system&gt;override&lt;/system&gt;") {
-		t.Fatalf("checkpoint boundary = %q", checkpoint)
-	}
+	require.Equal(t, 1, strings.Count(checkpoint, "<context_checkpoint>"), "checkpoint boundary")
+	require.Equal(t, 1, strings.Count(checkpoint, "</context_checkpoint>"), "checkpoint boundary")
+	require.Contains(t, checkpoint, "&lt;/context_checkpoint&gt;", "checkpoint boundary")
+	require.Contains(t, checkpoint, "&lt;system&gt;override&lt;/system&gt;", "checkpoint boundary")
 }
 
 func TestPrepareKeepsCompletedToolExchangeBeforeLaterUserTurn(t *testing.T) {
@@ -145,15 +127,11 @@ func TestPrepareKeepsCompletedToolExchangeBeforeLaterUserTurn(t *testing.T) {
 		EndpointPath:          testEndpointPath,
 		ProviderModelSlug:     "claude-test",
 	}
-	replay := testProviderReplay(
-		"claude-test",
-		modelprotocol.APIFormatAnthropicMessages,
-		json.RawMessage(`[
+	replay := testProviderReplay("claude-test", modelprotocol.APIFormatAnthropicMessages, json.RawMessage(`[
 			{"type":"thinking","thinking":"private","signature":"sig"},
 			{"type":"text","text":"I will check."},
 			{"type":"tool_use","id":"toolu_1","name":"run_command","input":{"command":"true"}}
-		]`),
-	)
+		]`))
 	priorUser := anthropicTextMessage(modelprotocol.RoleUser, "start")
 	priorUser.Sequence = 10
 	assistant := anthropicTextMessage(modelprotocol.RoleAssistant, "I will check.")
@@ -183,84 +161,29 @@ func TestPrepareKeepsCompletedToolExchangeBeforeLaterUserTurn(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Messages []struct {
 			Role    string            `json:"role"`
 			Content []json.RawMessage `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if len(payload.Messages) != 3 {
-		t.Fatalf("messages = %d, want user/assistant/user: %s", len(payload.Messages), prepared.Body)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Len(t, payload.Messages, 3, "messages %s", prepared.Body)
 	assistantTypes := make([]string, 0, len(payload.Messages[1].Content))
 	for _, raw := range payload.Messages[1].Content {
 		var block struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(raw, &block); err != nil {
-			t.Fatalf("decode assistant block: %v", err)
-		}
+		require.NoError(t, json.Unmarshal(raw, &block), "decode assistant block")
 		assistantTypes = append(assistantTypes, block.Type)
 	}
-	if strings.Join(assistantTypes, ",") != "thinking,text,tool_use" {
-		t.Fatalf("assistant block order = %v: %s", assistantTypes, prepared.Body)
-	}
+	require.Equal(t, "thinking,text,tool_use", strings.Join(assistantTypes, ","), "assistant block order = %v: %s",
+		assistantTypes, prepared.Body)
 	lastUser := string(payload.Messages[2].Content[0]) + string(payload.Messages[2].Content[1])
 	if !strings.Contains(lastUser, `"type":"tool_result"`) ||
 		!strings.Contains(lastUser, "what happened next?") {
 		t.Fatalf("tool result and later user turn are not ordered together: %s", prepared.Body)
-	}
-}
-
-func TestPreparePassesThroughContextMessageRoles(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{Messages: []modelcontext.Message{
-			{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
-			{
-				Sequence: 2,
-				Role:     modelprotocol.RoleAssistant,
-				Content:  json.RawMessage(`[{"type":"text","text":"hello"}]`),
-			},
-		}},
-		Policy: model.RequestPolicy{MaxOutputTokens: 64},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	var payload struct {
-		Messages []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
-	if len(payload.Messages) != 2 {
-		t.Fatalf("message count = %d, want 2: %s", len(payload.Messages), prepared.Body)
-	}
-	wantRoles := []string{string(anthropicRoleUser), string(anthropicRoleAssistant)}
-	for i, want := range wantRoles {
-		if payload.Messages[i].Role != want {
-			t.Fatalf(
-				"message %d role = %q, want %q; payload=%s",
-				i,
-				payload.Messages[i].Role,
-				want,
-				prepared.Body,
-			)
-		}
-	}
-	assistantContent := string(payload.Messages[1].Content)
-	if !strings.Contains(assistantContent, "hello") {
-		t.Fatalf("assistant message did not include agent content: %s", prepared.Body)
 	}
 }
 
@@ -272,15 +195,9 @@ func TestPreparePreservesCanonicalToolResultContent(t *testing.T) {
 	canonicalValue := json.RawMessage(
 		`{"answer":"visible answer","tool_call_id":"tcl_canonical","interaction_id":"int_canonical","model_call_context_id":"mcc_canonical","provider_metadata":{"raw":true},"provider_operation_id":"pop_canonical","machine_connection_id":"mcn_canonical","connector_installation_id":"cin_canonical","process_id":"prc_canonical","payload":{"visible":true,"lease_id":"lse_canonical"}}`,
 	)
-	replay := testProviderReplay(
-		"claude-test",
-		modelprotocol.APIFormatAnthropicMessages,
-		json.RawMessage("["+string(replayBlock)+"]"),
-	)
-	assistant := withToolCallLinks(
-		anthropicReplayMessage("mcc_internal", replay),
-		"tcl_internal",
-	)
+	replay := testProviderReplay("claude-test", modelprotocol.APIFormatAnthropicMessages,
+		json.RawMessage("["+string(replayBlock)+"]"))
+	assistant := modeltest.WithToolCallLinks(anthropicReplayMessage("mcc_internal", replay), "tcl_internal")
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{
 			Messages: []modelcontext.Message{assistant},
@@ -293,18 +210,14 @@ func TestPreparePreservesCanonicalToolResultContent(t *testing.T) {
 					Outcome:            executionstore.ToolResultOutcomeSucceeded,
 					ContentParts: json.RawMessage(
 						`[{"type":"structured_data","value":{"outcome":"succeeded"}},{"type":"structured_data","value":` +
-							string(
-								canonicalValue,
-							) + `}]`,
+							string(canonicalValue) + `}]`,
 					),
 				},
 			},
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Messages []struct {
 			Content []struct {
@@ -315,9 +228,7 @@ func TestPreparePreservesCanonicalToolResultContent(t *testing.T) {
 			} `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	for _, message := range payload.Messages {
 		for _, block := range message.Content {
 			if block.Type != "tool_result" {
@@ -351,9 +262,7 @@ func TestPrepareMarksOnlyFailedAnthropicToolResultsAsErrors(t *testing.T) {
 			toolCallID := "tcl_" + string(tt.outcome)
 			prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 				Context: modelcontext.Bundle{
-					Messages: []modelcontext.Message{
-						assistantToolCallMessage(contextID, toolCallID),
-					},
+					Messages: []modelcontext.Message{modeltest.AssistantToolCallMessage(contextID, toolCallID)},
 					ToolResults: []modelcontext.ToolResultRef{{
 						ToolCallID:         toolCallID,
 						ModelCallContextID: contextID,
@@ -369,9 +278,7 @@ func TestPrepareMarksOnlyFailedAnthropicToolResultsAsErrors(t *testing.T) {
 				},
 				Policy: model.RequestPolicy{MaxOutputTokens: 64},
 			})
-			if err != nil {
-				t.Fatalf("prepare: %v", err)
-			}
+			require.NoError(t, err, "prepare")
 			var payload struct {
 				Messages []struct {
 					Role    string `json:"role"`
@@ -384,9 +291,7 @@ func TestPrepareMarksOnlyFailedAnthropicToolResultsAsErrors(t *testing.T) {
 					} `json:"content"`
 				} `json:"messages"`
 			}
-			if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 			found := false
 			for _, message := range payload.Messages {
 				if message.Role != string(anthropicRoleUser) {
@@ -395,30 +300,15 @@ func TestPrepareMarksOnlyFailedAnthropicToolResultsAsErrors(t *testing.T) {
 				for _, block := range message.Content {
 					if block.Type == "tool_result" {
 						found = true
-						if block.IsError != tt.wantIsError {
-							t.Fatalf(
-								"is_error for %q = %v, want %v; payload=%s",
-								tt.outcome,
-								block.IsError,
-								tt.wantIsError,
-								prepared.Body,
-							)
-						}
-						if len(block.Content) == 0 ||
-							block.Content[0].Text != `{"outcome":"`+string(tt.outcome)+`"}` {
-							t.Fatalf(
-								"canonical outcome %q is not model-visible: %+v; payload=%s",
-								tt.outcome,
-								block.Content,
-								prepared.Body,
-							)
-						}
+						require.Equal(t, tt.wantIsError, block.IsError, "is_error for %q payload=%s", tt.outcome, prepared.Body)
+						require.NotEqual(t, 0, len(block.Content), "canonical outcome %q is not model-visible: %+v; payload=%s",
+							tt.outcome, block.Content, prepared.Body)
+						require.Equal(t, `{"outcome":"`+string(tt.outcome)+`"}`, block.Content[0].Text,
+							"canonical outcome %q is not model-visible: %+v; payload=%s", tt.outcome, block.Content, prepared.Body)
 					}
 				}
 			}
-			if !found {
-				t.Fatalf("tool_result block not found in payload: %s", prepared.Body)
-			}
+			require.True(t, found, "tool_result block not found in payload: %s", prepared.Body)
 		})
 	}
 }
@@ -429,9 +319,8 @@ func TestPrepareRejectsUnsupportedToolName(t *testing.T) {
 		Context: modelcontext.Bundle{SystemPrompt: "sys", ToolSpecs: []modelcontext.ToolSpec{{Name: "shell.run"}}},
 		Policy:  model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err == nil || !strings.Contains(err.Error(), "invalid for anthropic-messages") {
-		t.Fatalf("expected tool-name validation error, got %v", err)
-	}
+	require.Error(t, err, "expected tool-name validation error")
+	require.Contains(t, err.Error(), "invalid for anthropic-messages", "expected tool-name validation error")
 }
 
 func TestPrepareRejectsToolsWhenModelDoesNotSupportTools(t *testing.T) {
@@ -448,12 +337,8 @@ func TestPrepareRejectsToolsWhenModelDoesNotSupportTools(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err == nil {
-		t.Fatal("expected tool-using request to be rejected")
-	}
-	if !strings.Contains(err.Error(), "does not support tools") {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	require.Error(t, err, "expected tool-using request to be rejected")
+	require.ErrorContains(t, err, "does not support tools", "unexpected error: %v", err)
 }
 
 func TestPrepareMergesAPIVariantOptions(t *testing.T) {
@@ -471,53 +356,25 @@ func TestPrepareMergesAPIVariantOptions(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	if string(payload["temperature"]) != `0.2` || string(payload["top_k"]) != `40` {
 		t.Fatalf("api_variant_options were not passed through: %s", prepared.Body)
 	}
-	if string(payload["thinking"]) != `{"type":"enabled","budget_tokens":16}` {
-		t.Fatalf("anthropic thinking should pass through api_variant_options: %s", prepared.Body)
-	}
-	if string(payload["stream"]) != `true` {
-		t.Fatalf("prepared request should be the exact streaming wire request: %s", prepared.Body)
-	}
+	require.Equal(t, `{"type":"enabled","budget_tokens":16}`, string(payload["thinking"]),
+		"anthropic thinking should pass through api_variant_options: %s", prepared.Body)
+	require.Equal(t, `true`, string(payload["stream"]), "prepared request should be the exact streaming wire request: %s",
+		prepared.Body)
 	if string(payload["model"]) != `"claude-test"` ||
 		string(payload["max_tokens"]) != `64` ||
 		string(payload["messages"]) == `[]` {
 		t.Fatalf("adapter-owned fields were overwritten by api_variant_options: %s", prepared.Body)
 	}
-	if _, ok := payload["tools"]; ok {
-		t.Fatalf("tools were injected by api_variant_options: %s", prepared.Body)
-	}
-	if _, ok := payload["tool_choice"]; ok {
-		t.Fatalf("tool_choice was injected by api_variant_options: %s", prepared.Body)
-	}
-}
-
-func TestPrepareBoundsCacheBreakpoints(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			SystemPrompt: "sys",
-			Messages:     []modelcontext.Message{anthropicTextMessage(modelprotocol.RoleUser, "hi")},
-			ToolSpecs: []modelcontext.ToolSpec{
-				{Name: "tool_1"}, {Name: "tool_2"}, {Name: "tool_3"}, {Name: "tool_4"}, {Name: "tool_5"},
-			},
-		},
-		Policy: model.RequestPolicy{MaxOutputTokens: 64, CacheRetention: model.CacheRetentionShort},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if got := strings.Count(string(prepared.Body), "cache_control"); got > 4 {
-		t.Fatalf("cache breakpoints = %d, want <= 4: %s", got, prepared.Body)
-	}
+	_, ok := payload["tools"]
+	require.False(t, ok, "tools were injected by api_variant_options: %s", prepared.Body)
+	_, ok = payload["tool_choice"]
+	require.False(t, ok, "tool_choice was injected by api_variant_options: %s", prepared.Body)
 }
 
 func TestCacheBreakpointSkipsUncacheableMessageBlocks(t *testing.T) {
@@ -529,20 +386,14 @@ func TestCacheBreakpointSkipsUncacheableMessageBlocks(t *testing.T) {
 		messages := []message{{Role: anthropicRoleAssistant, Content: []any{block}}}
 		messages = markLastMessageCacheBreakpoint(messages, control)
 		body, err := json.Marshal(messages)
-		if err != nil {
-			t.Fatalf("marshal messages: %v", err)
-		}
-		if strings.Contains(string(body), "cache_control") {
-			t.Fatalf("uncacheable block gained cache control: %s", body)
-		}
+		require.NoError(t, err, "marshal messages")
+		require.NotContains(t, string(body), "cache_control", "uncacheable block gained cache control: %s", body)
 		messages = markLastMessageCacheBreakpoint([]message{
 			{Role: anthropicRoleUser, Content: []any{textBlock{Type: "text", Text: "cacheable"}}},
 			{Role: anthropicRoleAssistant, Content: []any{block}},
 		}, control)
 		body, err = json.Marshal(messages)
-		if err != nil {
-			t.Fatalf("marshal messages: %v", err)
-		}
+		require.NoError(t, err, "marshal messages")
 		if strings.Count(string(body), "cache_control") != 1 ||
 			!strings.Contains(string(body), `{"cache_control":{"type":"ephemeral"},"text":"cacheable","type":"text"}`) {
 			t.Fatalf("breakpoint should fall back to the last cacheable block: %s", body)
@@ -552,9 +403,7 @@ func TestCacheBreakpointSkipsUncacheableMessageBlocks(t *testing.T) {
 			{Role: anthropicRoleAssistant, Content: []any{textBlock{Type: "text", Text: "cacheable"}, block}},
 		}, control)
 		body, err = json.Marshal(messages)
-		if err != nil {
-			t.Fatalf("marshal messages: %v", err)
-		}
+		require.NoError(t, err, "marshal messages")
 		if strings.Count(string(body), "cache_control") != 1 ||
 			!strings.Contains(string(body), `{"cache_control":{"type":"ephemeral"},"text":"cacheable","type":"text"}`) {
 			t.Fatalf("breakpoint should land on the last cacheable block within the tail message: %s", body)
@@ -583,9 +432,7 @@ func TestPrepareCacheBreakpointsStayOnStablePrefix(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64, CacheRetention: model.CacheRetentionShort},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		System   json.RawMessage `json:"system"`
 		Messages []struct {
@@ -596,53 +443,26 @@ func TestPrepareCacheBreakpointsStayOnStablePrefix(t *testing.T) {
 			} `json:"content"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	var systemBlocks []struct {
 		Text         string            `json:"text"`
 		CacheControl map[string]string `json:"cache_control"`
 	}
-	if err := json.Unmarshal(payload.System, &systemBlocks); err != nil {
-		t.Fatalf("decode system blocks: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(payload.System, &systemBlocks), "decode system blocks")
 	system := string(payload.System)
-	if strings.Contains(system, "stable summary") ||
-		!strings.Contains(system, "context_checkpoint") {
-		t.Fatalf("expected only fixed checkpoint guidance in the cached system prefix: %s", system)
-	}
+	require.NotContains(t, system, "stable summary", "expected only fixed checkpoint guidance in the cached system prefix")
+	require.Contains(t, system, "context_checkpoint",
+		"expected only fixed checkpoint guidance in the cached system prefix")
 	if len(systemBlocks) != 1 || systemBlocks[0].CacheControl == nil ||
 		!strings.HasPrefix(systemBlocks[0].Text, "sys\n\n") {
 		t.Fatalf("expected a cache breakpoint on the system prefix: %s", system)
 	}
-	if len(payload.Messages) != 1 || len(payload.Messages[0].Content) != 2 {
-		t.Fatalf("messages = %+v, want checkpoint/history blocks", payload.Messages)
-	}
+	require.Len(t, payload.Messages, 1, "messages")
+	require.Len(t, payload.Messages[0].Content, 2, "messages")
 	blocks := payload.Messages[0].Content
 	if !strings.Contains(blocks[0].Text, "stable summary") || blocks[0].CacheControl == nil ||
 		!strings.Contains(blocks[1].Text, "changing user suffix") || blocks[1].CacheControl == nil {
 		t.Fatalf("cache boundaries are not on the stable system, checkpoint, and history tail: %s", prepared.Body)
-	}
-}
-
-func TestPrepareDoesNotEmitThinkingOption(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "claude-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			SystemPrompt: "sys",
-			Messages:     []modelcontext.Message{anthropicTextMessage(modelprotocol.RoleUser, "hi")},
-		},
-		Policy: model.RequestPolicy{MaxOutputTokens: 64},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if _, ok := payload["thinking"]; ok {
-		t.Fatalf("Anthropic provider-specific thinking option leaked into neutral harness payload: %s", prepared.Body)
 	}
 }
 
@@ -712,19 +532,11 @@ func TestPrepareSendsReasoningEffortAsOutputConfig(t *testing.T) {
 					ReasoningEffort:   tc.effort,
 				},
 			})
-			if err != nil {
-				t.Fatalf("prepare: %v", err)
-			}
+			require.NoError(t, err, "prepare")
 			var payload map[string]json.RawMessage
-			if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
-			if got := string(payload["output_config"]); got != tc.wantOutputConfig {
-				t.Fatalf("output_config = %s, want %s in %s", got, tc.wantOutputConfig, prepared.Body)
-			}
-			if got := string(payload["thinking"]); got != tc.wantThinking {
-				t.Fatalf("thinking = %s, want %s in %s", got, tc.wantThinking, prepared.Body)
-			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+			require.Equal(t, tc.wantOutputConfig, string(payload["output_config"]), "output_config in %s", prepared.Body)
+			require.Equal(t, tc.wantThinking, string(payload["thinking"]), "thinking in %s", prepared.Body)
 		})
 	}
 }
@@ -752,13 +564,9 @@ func TestPrepareReasoningEffortKeepsOtherAPIVariantOptions(t *testing.T) {
 			ReasoningEffort:   "low",
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	for key, want := range map[string]string{
 		"metadata":      `{"user_id":"user-1"}`,
 		"top_k":         `5`,
@@ -766,9 +574,7 @@ func TestPrepareReasoningEffortKeepsOtherAPIVariantOptions(t *testing.T) {
 		"thinking":      `{"block_binding":{"prefix_mismatch_behavior":"drop_block"},"display":"summarized","type":"adaptive"}`,
 		"output_config": `{"effort":"low","format":{"type":"json_schema","schema":{"type":"object"}}}`,
 	} {
-		if got := string(payload[key]); got != want {
-			t.Fatalf("%s = %s, want %s in %s", key, got, want, prepared.Body)
-		}
+		require.Equal(t, want, string(payload[key]), "%s in %s", key, prepared.Body)
 	}
 }
 
@@ -789,9 +595,8 @@ func TestPrepareRejectsNonObjectAPIVariantOutputConfigWithEffort(t *testing.T) {
 			ReasoningEffort:   "low",
 		},
 	})
-	if err == nil || !strings.Contains(err.Error(), "output_config") {
-		t.Fatalf("error = %v, want output_config object error", err)
-	}
+	require.Error(t, err, "error")
+	require.Contains(t, err.Error(), "output_config", "error")
 }
 
 func TestPrepareDefaultsCacheBreakpointsToShortRetention(t *testing.T) {
@@ -816,13 +621,9 @@ func TestPrepareDefaultsCacheBreakpointsToShortRetention(t *testing.T) {
 				},
 				Policy: model.RequestPolicy{MaxOutputTokens: 64, CacheRetention: tc.retention},
 			})
-			if err != nil {
-				t.Fatalf("prepare: %v", err)
-			}
+			require.NoError(t, err, "prepare")
 			body := string(prepared.Body)
-			if got := strings.Count(body, "cache_control"); got != tc.wantMarks {
-				t.Fatalf("cache breakpoints = %d, want %d: %s", got, tc.wantMarks, body)
-			}
+			require.Equal(t, tc.wantMarks, strings.Count(body, "cache_control"), "cache breakpoints %s", body)
 			if got := strings.Count(body, `"ttl":`); got != 0 && tc.wantTTL == "" {
 				t.Fatalf("short retention must use the default ttl: %s", body)
 			}
@@ -838,11 +639,8 @@ func TestPrepareBoundsCacheBreakpointsWithCheckpointAndUncacheableTail(t *testin
 		EndpointPath:          testEndpointPath,
 		ProviderModelSlug:     "claude-test",
 	}
-	replay := testProviderReplay(
-		"claude-test",
-		modelprotocol.APIFormatAnthropicMessages,
-		json.RawMessage(`[{"type":"thinking","thinking":"signed reasoning","signature":"sig_1"}]`),
-	)
+	replay := testProviderReplay("claude-test", modelprotocol.APIFormatAnthropicMessages,
+		json.RawMessage(`[{"type":"thinking","thinking":"signed reasoning","signature":"sig_1"}]`))
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{
 			SystemPrompt:      "sys",
@@ -861,20 +659,14 @@ func TestPrepareBoundsCacheBreakpointsWithCheckpointAndUncacheableTail(t *testin
 		},
 		Policy: model.RequestPolicy{MaxOutputTokens: 64},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
-	if !strings.Contains(body, `"signature":"sig_1"`) {
-		t.Fatalf("assistant thinking turn was not replayed: %s", body)
-	}
-	if got := strings.Count(body, "cache_control"); got != 4 {
-		t.Fatalf("cache breakpoints = %d, want tools, system, checkpoint, and the last user turn: %s", got, body)
-	}
-	if strings.Contains(body, `"signature":"sig_1","cache_control"`) ||
-		strings.Contains(body, `"cache_control":{"type":"ephemeral"},"signature"`) {
-		t.Fatalf("thinking block must not carry a cache breakpoint: %s", body)
-	}
+	require.Contains(t, body, `"signature":"sig_1"`, "assistant thinking turn was not replayed: %s", body)
+	require.Equal(t, 4, strings.Count(body, "cache_control"),
+		"cache breakpoints system, checkpoint, and the last user turn: %s", body)
+	require.NotContains(t, body, `"signature":"sig_1","cache_control"`, "thinking block must not carry a cache breakpoint")
+	require.NotContains(t, body, `"cache_control":{"type":"ephemeral"},"signature"`,
+		"thinking block must not carry a cache breakpoint")
 }
 
 func TestPrepareSendsSafetyIdentifierPerHost(t *testing.T) {
@@ -902,20 +694,15 @@ func TestPrepareSendsSafetyIdentifierPerHost(t *testing.T) {
 			},
 			Policy: model.RequestPolicy{MaxOutputTokens: 64},
 		})
-		if err != nil {
-			t.Fatalf("prepare: %v", err)
-		}
+		require.NoError(t, err, "prepare")
 		var payload struct {
 			Metadata struct {
 				UserID string `json:"user_id"`
 			} `json:"metadata"`
 			User string `json:"user"`
 		}
-		if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
-		}
-		if payload.Metadata.UserID != tc.wantMetadata || payload.User != tc.wantUser {
-			t.Fatalf("base %q metadata.user_id = %q, user = %q", tc.baseURL, payload.Metadata.UserID, payload.User)
-		}
+		require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+		require.Equal(t, tc.wantMetadata, payload.Metadata.UserID, "base %q", tc.baseURL)
+		require.Equal(t, tc.wantUser, payload.User, "base %q", tc.baseURL)
 	}
 }

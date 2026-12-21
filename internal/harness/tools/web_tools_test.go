@@ -11,23 +11,21 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveWebSearchRequest(t *testing.T) {
 	resolved, err := resolveWebSearchRequest(
 		json.RawMessage(`{"query":"go generics","num_results":7,"recency":"week","domains":["go.dev","-spam.com"]}`),
 	)
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
+	require.NoError(t, err, "resolve")
 	if resolved.Query != "go generics" || resolved.NumResults != 7 || resolved.Recency != "week" ||
 		len(resolved.Domains) != 2 {
 		t.Fatalf("resolved = %+v", resolved)
 	}
 	defaulted, err := resolveWebSearchRequest(json.RawMessage(`{"query":"x"}`))
-	if err != nil || defaulted.NumResults != webSearchDefaultResults {
-		t.Fatalf("defaults: %+v err=%v", defaulted, err)
-	}
+	require.NoError(t, err, "defaults: %+v", defaulted)
+	require.Equal(t, webSearchDefaultResults, defaulted.NumResults, "defaults: %+v", defaulted)
 	bad := []string{
 		`{}`,
 		`{"query":"   "}`,
@@ -39,9 +37,8 @@ func TestResolveWebSearchRequest(t *testing.T) {
 		`{"query":null}`,
 	}
 	for _, input := range bad {
-		if _, err := resolveWebSearchRequest(json.RawMessage(input)); err == nil {
-			t.Fatalf("input %s should fail validation", input)
-		}
+		_, err := resolveWebSearchRequest(json.RawMessage(input))
+		require.Error(t, err, "input %s should fail validation", input)
 	}
 }
 
@@ -49,9 +46,7 @@ func TestResolveWebFetchRequest(t *testing.T) {
 	resolved, err := resolveWebFetchRequest(
 		json.RawMessage(`{"url":"https://example.com/docs","format":"text","timeout_seconds":10}`),
 	)
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
+	require.NoError(t, err, "resolve")
 	if resolved.URL != "https://example.com/docs" || resolved.Format != "text" || resolved.TimeoutSeconds != 10 {
 		t.Fatalf("resolved = %+v", resolved)
 	}
@@ -69,28 +64,18 @@ func TestResolveWebFetchRequest(t *testing.T) {
 		`{"url":"https://example.com","extra":1}`,
 	}
 	for _, input := range bad {
-		if _, err := resolveWebFetchRequest(json.RawMessage(input)); err == nil {
-			t.Fatalf("input %s should fail validation", input)
-		}
+		_, err := resolveWebFetchRequest(json.RawMessage(input))
+		require.Error(t, err, "input %s should fail validation", input)
 	}
 }
 
 func TestWebInputValidatorsAreRegistered(t *testing.T) {
-	if err := validateRegisteredToolInput(
-		"web_search",
-		json.RawMessage(`{"query":"x"}`),
-	); err != nil {
-		t.Fatalf("valid web_search call rejected: %v", err)
-	}
-	if err := validateRegisteredToolInput(
-		"web_fetch",
-		json.RawMessage(`{"url":"https://x.example"}`),
-	); err != nil {
-		t.Fatalf("valid web_fetch call rejected: %v", err)
-	}
-	if err := validateRegisteredToolInput("web_search", json.RawMessage(`{}`)); err == nil {
-		t.Fatal("web_search without query must fail semantic validation")
-	}
+	require.NoError(t, validateRegisteredToolInput("web_search",
+		json.RawMessage(`{"query":"x"}`)), "valid web_search call rejected")
+	require.NoError(t, validateRegisteredToolInput("web_fetch",
+		json.RawMessage(`{"url":"https://x.example"}`)), "valid web_fetch call rejected")
+	require.Error(t, validateRegisteredToolInput("web_search", json.RawMessage(`{"query":"   "}`)),
+		"web_search with a blank query must fail semantic validation")
 }
 
 type fakeSearchProvider struct {
@@ -110,9 +95,7 @@ func (f *fakeSearchProvider) Search(
 func decodeParts(t *testing.T, raw json.RawMessage) []map[string]json.RawMessage {
 	t.Helper()
 	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		t.Fatalf("decode content parts: %v (%s)", err, raw)
-	}
+	require.NoError(t, json.Unmarshal(raw, &parts), "decode content parts (%s)", raw)
 	return parts
 }
 
@@ -133,29 +116,19 @@ func partText(t *testing.T, parts []map[string]json.RawMessage, partType, field 
 func asyncCompletionContent(t *testing.T, result asyncPhaseResult) json.RawMessage {
 	t.Helper()
 	completed, ok := result.(completeAsync)
-	if !ok {
-		t.Fatalf("async result = %T, want complete", result)
-	}
+	require.True(t, ok, "async result = %T, want complete", result)
 	content, err := completed.content.contentParts()
-	if err != nil {
-		t.Fatalf("marshal completed async content: %v", err)
-	}
+	require.NoError(t, err, "marshal completed async content")
 	return content
 }
 
 func asyncFailureContent(t *testing.T, result asyncPhaseResult) json.RawMessage {
 	t.Helper()
 	failed, ok := result.(failAsync)
-	if !ok {
-		t.Fatalf("async result = %T, want failure", result)
-	}
-	if failed.cause == nil {
-		t.Fatal("async failure has no cause")
-	}
+	require.True(t, ok, "async result = %T, want failure", result)
+	require.Error(t, failed.cause, "async failure has no cause")
 	content, err := failed.content.contentParts()
-	if err != nil {
-		t.Fatalf("marshal failed async content: %v", err)
-	}
+	require.NoError(t, err, "marshal failed async content")
 	return content
 }
 
@@ -168,87 +141,51 @@ func TestWebSearchHandlerSuccessParts(t *testing.T) {
 		},
 	}}
 	executor := Executor{WebSearch: provider}
-	dispatch, err := runWebSearch(
-		context.Background(),
-		asyncToolContext{
-			Executor: executor,
-			Call: model.ToolCall{
-				Name:  "web_search",
-				Input: json.RawMessage(`{"query":"go releases","num_results":2}`),
-			},
-		},
-	)
-	if err != nil {
-		t.Fatalf("run web search: %v", err)
-	}
-	if provider.gotReq.Query != "go releases" || provider.gotReq.NumResults != 2 {
-		t.Fatalf("provider request = %+v", provider.gotReq)
-	}
+	dispatch, err := runWebSearch(context.Background(), asyncToolContext{
+		Executor: executor,
+		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{"query":"go releases","num_results":2}`)},
+	})
+	require.NoError(t, err, "run web search")
+	require.Equal(t, "go releases", provider.gotReq.Query, "provider request = %+v", provider.gotReq)
+	require.Equal(t, 2, provider.gotReq.NumResults, "provider request = %+v", provider.gotReq)
 	parts := decodeParts(t, asyncCompletionContent(t, dispatch))
-	if len(parts) != 1 {
-		t.Fatalf("content parts = %d, want a single text part so results are not duplicated", len(parts))
-	}
+	require.Equal(t, 1, len(parts), "content parts")
 	text := partText(t, parts, "text", "text")
-	if !strings.Contains(text, "Post A") || !strings.Contains(text, "https://go.dev/blog/b") {
-		t.Fatalf("text part missing results: %q", text)
-	}
+	require.Contains(t, text, "Post A", "text part missing results")
+	require.Contains(t, text, "https://go.dev/blog/b", "text part missing results")
 }
 
 func TestWebSearchHandlerFailuresPreserveStructuredContent(t *testing.T) {
 	provider := &fakeSearchProvider{
 		err: &webaccess.ProviderError{Code: webaccess.ErrorCodeRateLimited, Message: "slow down", Retryable: true},
 	}
-	dispatch, err := runWebSearch(
-		context.Background(),
-		asyncToolContext{
-			Executor: Executor{WebSearch: provider},
-			Call: model.ToolCall{
-				Name:  "web_search",
-				Input: json.RawMessage(`{"query":"q"}`),
-			},
-		},
-	)
-	if err != nil {
-		t.Fatalf("run web search failure: %v", err)
-	}
+	dispatch, err := runWebSearch(context.Background(), asyncToolContext{
+		Executor: Executor{WebSearch: provider},
+		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{"query":"q"}`)},
+	})
+	require.NoError(t, err, "run web search failure")
 	content := asyncFailureContent(t, dispatch)
-	if !strings.Contains(string(content), webaccess.ErrorCodeRateLimited) ||
-		!strings.Contains(string(content), `"retryable":true`) ||
-		strings.Contains(string(content), `"ok"`) {
-		t.Fatalf("structured failure missing fields: %s", content)
-	}
+	require.Contains(t, string(content), webaccess.ErrorCodeRateLimited, "structured failure missing fields: %s", content)
+	require.Contains(t, string(content), `"retryable":true`, "structured failure missing fields: %s", content)
+	require.NotContains(t, string(content), `"ok"`, "structured failure missing fields: %s", content)
 
 	// Nil provider → structured unconfigured result.
-	dispatch, err = runWebSearch(
-		context.Background(),
-		asyncToolContext{
-			Executor: Executor{},
-			Call: model.ToolCall{
-				Name:  "web_search",
-				Input: json.RawMessage(`{"query":"q"}`),
-			},
-		},
-	)
+	dispatch, err = runWebSearch(context.Background(), asyncToolContext{
+		Executor: Executor{},
+		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{"query":"q"}`)},
+	})
 	content = asyncFailureContent(t, dispatch)
-	if err != nil || !strings.Contains(string(content), webaccess.ErrorCodeSearchUnavailable) {
-		t.Fatalf("nil provider: err=%v result=%s", err, content)
-	}
+	require.NoError(t, err, "nil provider result=%s", content)
+	require.Contains(t, string(content), webaccess.ErrorCodeSearchUnavailable, "nil provider result=%s", content)
 
 	// Malformed input → structured failure, not error.
-	dispatch, err = runWebSearch(
-		context.Background(),
-		asyncToolContext{
-			Executor: Executor{WebSearch: provider},
-			Call: model.ToolCall{
-				Name:  "web_search",
-				Input: json.RawMessage(`{}`),
-			},
-		},
-	)
+	dispatch, err = runWebSearch(context.Background(), asyncToolContext{
+		Executor: Executor{WebSearch: provider},
+		Call:     model.ToolCall{Name: "web_search", Input: json.RawMessage(`{}`)},
+	})
 	content = asyncFailureContent(t, dispatch)
-	if err != nil || !strings.Contains(string(content), `"error"`) {
-		t.Fatalf("malformed input: err=%v result=%s", err, content)
-	}
+	require.NoError(t, err, "malformed input result=%s", content)
+	require.Contains(t, string(content), `"error"`, "malformed input result=%s", content)
 }
 
 func TestWebFetchHandlerSuccessAndBlockedParts(t *testing.T) {
@@ -261,63 +198,33 @@ func TestWebFetchHandlerSuccessAndBlockedParts(t *testing.T) {
 	fetcher := webaccess.NewFetcher(webaccess.FetcherOptions{AllowLoopback: true})
 	executor := Executor{WebFetcher: fetcher}
 	input, err := json.Marshal(map[string]string{"url": server.URL})
-	if err != nil {
-		t.Fatalf("marshal fetch input: %v", err)
-	}
-	dispatch, err := runWebFetch(
-		context.Background(),
-		asyncToolContext{
-			Executor: executor,
-			Call:     model.ToolCall{Name: "web_fetch", Input: input},
-		},
-	)
-	if err != nil {
-		t.Fatalf("run web fetch: %v", err)
-	}
+	require.NoError(t, err, "marshal fetch input")
+	dispatch, err := runWebFetch(context.Background(),
+		asyncToolContext{Executor: executor, Call: model.ToolCall{Name: "web_fetch", Input: input}})
+	require.NoError(t, err, "run web fetch")
 	parts := decodeParts(t, asyncCompletionContent(t, dispatch))
-	if text := partText(t, parts, "text", "text"); !strings.Contains(text, "plain body content") {
-		t.Fatalf("text part = %q", text)
-	}
+	require.Contains(t, partText(t, parts, "text", "text"), "plain body content", "text part")
 
 	blockedFetcher := webaccess.NewFetcher(webaccess.FetcherOptions{})
-	dispatch, err = runWebFetch(
-		context.Background(),
-		asyncToolContext{
-			Executor: Executor{WebFetcher: blockedFetcher},
-			Call: model.ToolCall{
-				Name:  "web_fetch",
-				Input: json.RawMessage(`{"url":"http://169.254.169.254/latest/"}`),
-			},
-		},
-	)
-	if err != nil {
-		t.Fatalf("run blocked web fetch: %v", err)
-	}
+	dispatch, err = runWebFetch(context.Background(), asyncToolContext{
+		Executor: Executor{WebFetcher: blockedFetcher},
+		Call:     model.ToolCall{Name: "web_fetch", Input: json.RawMessage(`{"url":"http://169.254.169.254/latest/"}`)},
+	})
+	require.NoError(t, err, "run blocked web fetch")
 	content := asyncFailureContent(t, dispatch)
-	if !strings.Contains(string(content), webaccess.ErrorCodeFetchBlocked) ||
-		!strings.Contains(string(content), "run_command") {
-		t.Fatalf("blocked result missing guidance: %s", content)
-	}
+	require.Contains(t, string(content), webaccess.ErrorCodeFetchBlocked, "blocked result missing guidance: %s", content)
+	require.Contains(t, string(content), "run_command", "blocked result missing guidance: %s", content)
 }
 
 func TestWebFetchHandlerFailuresPreserveStructuredContent(t *testing.T) {
-	dispatch, err := runWebFetch(
-		context.Background(),
-		asyncToolContext{
-			Executor: Executor{},
-			Call: model.ToolCall{
-				Name:  "web_fetch",
-				Input: json.RawMessage(`{"url":"https://example.com"}`),
-			},
-		},
-	)
-	if err != nil {
-		t.Fatalf("run unconfigured web fetch: %v", err)
-	}
+	dispatch, err := runWebFetch(context.Background(), asyncToolContext{
+		Executor: Executor{},
+		Call:     model.ToolCall{Name: "web_fetch", Input: json.RawMessage(`{"url":"https://example.com"}`)},
+	})
+	require.NoError(t, err, "run unconfigured web fetch")
 	content := asyncFailureContent(t, dispatch)
-	if !strings.Contains(string(content), "web fetch is not configured") {
-		t.Fatalf("nil fetcher result missing structured failure: %s", content)
-	}
+	require.Contains(t, string(content), "web fetch is not configured",
+		"nil fetcher result missing structured failure: %s", content)
 }
 
 func TestWebFetchToolResultContentRetainsFullExtractedContent(t *testing.T) {
@@ -331,25 +238,16 @@ func TestWebFetchToolResultContentRetainsFullExtractedContent(t *testing.T) {
 		Content:     content,
 		Bytes:       int64(len(content)),
 	})
-	if err != nil {
-		t.Fatalf("content parts: %v", err)
-	}
+	require.NoError(t, err, "content parts")
 	contentParts, err := result.contentParts()
-	if err != nil {
-		t.Fatalf("marshal content parts: %v", err)
-	}
+	require.NoError(t, err, "marshal content parts")
 	parts := decodeParts(t, contentParts)
 	text := partText(t, parts, "text", "text")
 	if !strings.HasPrefix(text, "# Example Title\n\n") || strings.Contains(text, "[content truncated:") {
 		t.Fatalf("rendered text missing title or truncation marker: %q", text[:min(len(text), 120)])
 	}
-	if !utf8.ValidString(text) || strings.Count(text, "é") != 30_005 {
-		t.Fatalf(
-			"rendered text invalid or wrong rune count: valid=%v count=%d",
-			utf8.ValidString(text),
-			strings.Count(text, "é"),
-		)
-	}
+	require.True(t, utf8.ValidString(text), "rendered text invalid or wrong rune count")
+	require.Equal(t, 30_005, strings.Count(text, "é"), "rendered text invalid or wrong rune count")
 	var structuredFound bool
 	for _, part := range parts {
 		var pt string
@@ -363,16 +261,12 @@ func TestWebFetchToolResultContentRetainsFullExtractedContent(t *testing.T) {
 			StatusCode int    `json:"status_code"`
 			Truncated  bool   `json:"truncated"`
 		}
-		if err := json.Unmarshal(part["value"], &value); err != nil {
-			t.Fatalf("decode structured value: %v", err)
-		}
+		require.NoError(t, json.Unmarshal(part["value"], &value), "decode structured value")
 		if value.Title != "Example Title" || value.StatusCode != http.StatusOK || value.Truncated {
 			t.Fatalf("structured value = %+v", value)
 		}
 	}
-	if !structuredFound {
-		t.Fatal("structured_data part missing")
-	}
+	require.True(t, structuredFound, "structured_data part missing")
 }
 
 func TestWebFetchToolResultContentPreservesEmptyTextBlock(t *testing.T) {
@@ -382,23 +276,14 @@ func TestWebFetchToolResultContentPreservesEmptyTextBlock(t *testing.T) {
 		StatusCode:  http.StatusNoContent,
 		ContentType: "text/plain",
 	})
-	if err != nil {
-		t.Fatalf("content parts: %v", err)
-	}
+	require.NoError(t, err, "content parts")
 	contentParts, err := result.contentParts()
-	if err != nil {
-		t.Fatalf("marshal content parts: %v", err)
-	}
+	require.NoError(t, err, "marshal content parts")
 	parts := decodeParts(t, contentParts)
-	if len(parts) != 2 {
-		t.Fatalf("content parts = %s, want empty text and structured blocks", contentParts)
-	}
-	if text := partText(t, parts, "text", "text"); text != "" {
-		t.Fatalf("text content = %q, want empty", text)
-	}
-	if !strings.Contains(string(contentParts), `"status_code":204`) {
-		t.Fatalf("structured content = %s, want status code 204", contentParts)
-	}
+	require.Len(t, parts, 2, "content parts = %s, want empty text and structured blocks", contentParts)
+	require.Equal(t, "", partText(t, parts, "text", "text"), "text content")
+	require.Contains(t, string(contentParts), `"status_code":204`,
+		"structured content = %s, want status code 204", contentParts)
 }
 
 func TestWebSearchToolResultContentKeepsTextVerbatim(t *testing.T) {
@@ -413,9 +298,7 @@ func TestWebSearchToolResultContentKeepsTextVerbatim(t *testing.T) {
 		}},
 	})
 	contentParts, err := result.contentParts()
-	if err != nil {
-		t.Fatalf("marshal content parts: %v", err)
-	}
+	require.NoError(t, err, "marshal content parts")
 	text := partText(t, decodeParts(t, contentParts), "text", "text")
 	for _, want := range []string{
 		`Web search results for "say "hi" \ <now>":`,

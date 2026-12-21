@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDecodeWritePayload(t *testing.T) {
@@ -15,18 +17,16 @@ func TestDecodeWritePayload(t *testing.T) {
 	}{
 		{name: "data", raw: json.RawMessage(`{"data":"hello"}`), ok: true},
 		{name: "empty data", raw: json.RawMessage(`{"data":""}`)},
-		{name: "removed close_stdin", raw: json.RawMessage(`{"close_stdin":true}`)},
+		{name: "removed close_stdin", raw: json.RawMessage(`{"data":"hello","close_stdin":true}`)},
 		{name: "empty", raw: json.RawMessage(`{}`)},
 		{name: "null", raw: json.RawMessage(`{"data":null}`)},
-		{name: "unknown", raw: json.RawMessage(`{"extra":true}`)},
+		{name: "unknown", raw: json.RawMessage(`{"data":"hello","extra":true}`)},
 		{name: "too large", raw: json.RawMessage(`{"data":"` + strings.Repeat("x", MaxWriteBytes+1) + `"}`)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := DecodeWritePayload(test.raw)
-			if (err == nil) != test.ok {
-				t.Fatalf("DecodeWritePayload() error = %v, want success %t", err, test.ok)
-			}
+			require.Equal(t, test.ok, err == nil, "DecodeWritePayload() error = %v", err)
 		})
 	}
 }
@@ -49,9 +49,7 @@ func TestDecodeReadPayload(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := DecodeReadPayload(test.raw)
-			if (err == nil) != test.ok {
-				t.Fatalf("DecodeReadPayload() error = %v, want success %t", err, test.ok)
-			}
+			require.Equal(t, test.ok, err == nil, "DecodeReadPayload() error = %v", err)
 		})
 	}
 }
@@ -69,16 +67,8 @@ func TestKindClassification(t *testing.T) {
 		{kind: KindTerminate, valid: true, mutating: true},
 		{kind: Kind("invalid")},
 	} {
-		if test.kind.Valid() != test.valid || test.kind.Mutating() != test.mutating {
-			t.Fatalf(
-				"kind %q classification = valid %t, mutating %t; want valid %t, mutating %t",
-				test.kind,
-				test.kind.Valid(),
-				test.kind.Mutating(),
-				test.valid,
-				test.mutating,
-			)
-		}
+		require.Equal(t, test.valid, test.kind.Valid(), "kind %q", test.kind)
+		require.Equal(t, test.mutating, test.kind.Mutating(), "kind %q", test.kind)
 	}
 }
 
@@ -97,9 +87,7 @@ func TestDecodeEmptyPayload(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			err := DecodeEmptyPayload(test.raw)
-			if (err == nil) != test.ok {
-				t.Fatalf("DecodeEmptyPayload() error = %v, want success %t", err, test.ok)
-			}
+			require.Equal(t, test.ok, err == nil, "DecodeEmptyPayload() error = %v", err)
 		})
 	}
 }
@@ -112,8 +100,6 @@ func TestMinOutputRawBytesCountsReplacementSymbolsAsOneByte(t *testing.T) {
 		NULSymbol + "a" + NULSymbol: 3,
 		InvalidUTF8Symbol + "é":     3,
 	} {
-		if got := MinOutputRawBytes(output); got != want {
-			t.Fatalf("MinOutputRawBytes(%q) = %d, want %d", output, got, want)
-		}
+		require.Equal(t, want, MinOutputRawBytes(output), "MinOutputRawBytes(%q)", output)
 	}
 }

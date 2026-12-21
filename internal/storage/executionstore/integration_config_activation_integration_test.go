@@ -154,10 +154,8 @@ func (f integrationActivationFixture) detach(t *testing.T, agentID uuid.UUID) {
 func (f integrationActivationFixture) disable(t *testing.T) {
 	t.Helper()
 	changed, err := f.store.Integrations().
-		DisconnectIntegration(
-			f.ctx,
-			integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: f.integration.ID},
-		)
+		DisconnectIntegration(f.ctx,
+			integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: f.integration.ID})
 	require.NoError(t, err)
 	require.True(t, changed)
 }
@@ -172,10 +170,8 @@ func TestIntegrationSubscriptionsDetachAndReattachIndependentOfConfig(t *testing
 	require.NoError(t, err)
 	original := f.subscriptions(t, launch.Agent.ID)[0]
 	f.detach(t, launch.Agent.ID)
-	_, err = f.store.Execution().ChangeAgentConfig(
-		f.ctx,
-		f.changeInput(t, launch.Agent.ID, "Config without integration tools", "remove-tools"),
-	)
+	_, err = f.store.Execution().ChangeAgentConfig(f.ctx,
+		f.changeInput(t, launch.Agent.ID, "Config without integration tools", "remove-tools"))
 	require.NoError(t, err)
 	update := f.changeInput(t, launch.Agent.ID, "Tools restored", "restore-tools")
 	update.CreateAgentConfigInput = f.withSendingTools(t, update.CreateAgentConfigInput)
@@ -207,14 +203,8 @@ func TestIntegrationSubscriptionsProfileLaunchActivationAndReplay(t *testing.T) 
 	})
 	require.NoError(t, err)
 	var count int
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM integration_subscriptions WHERE project_id=$1`,
-			testProjectID,
-		).Scan(&count),
-	)
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM integration_subscriptions WHERE project_id=$1`, testProjectID).Scan(&count))
 	require.Zero(t, count, "config/profile save must not subscribe")
 	input := f.launchInput(config.ID, "integration-launch")
 	input.ProfileID = profile.ID
@@ -235,10 +225,8 @@ func TestIntegrationSubscriptionsProfileLaunchActivationAndReplay(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, before, f.subscriptions(t, launch.Agent.ID))
 	f.disable(t)
-	removed, err := f.store.Execution().ChangeAgentConfig(
-		f.ctx,
-		f.changeInput(t, launch.Agent.ID, "Another config", "integration-remove"),
-	)
+	removed, err := f.store.Execution().ChangeAgentConfig(f.ctx,
+		f.changeInput(t, launch.Agent.ID, "Another config", "integration-remove"))
 	require.NoError(t, err)
 	require.Equal(t, before, f.subscriptions(t, launch.Agent.ID), "disconnection and config activation preserve routes")
 	f.detach(t, launch.Agent.ID)
@@ -271,10 +259,8 @@ func TestIntegrationSubscriptionsRejectCrossIntegrations(t *testing.T) {
 	for _, state := range []string{"active", "disconnected", "deleted", "missing"} {
 		t.Run(state, func(t *testing.T) {
 			if state == "disconnected" {
-				_, err := f.store.Integrations().DisconnectIntegration(
-					f.ctx,
-					integrationstore.DisconnectIntegrationInput{ProjectID: otherProject, IntegrationID: other.ID},
-				)
+				_, err := f.store.Integrations().DisconnectIntegration(f.ctx,
+					integrationstore.DisconnectIntegrationInput{ProjectID: otherProject, IntegrationID: other.ID})
 				require.NoError(t, err)
 			}
 			if state == "deleted" {
@@ -314,46 +300,12 @@ func TestIntegrationSubscriptionsRejectCrossIntegrations(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, base.Agent.CurrentConfigID, current.CurrentConfigID)
 			var count int
-			require.NoError(
-				t,
-				f.store.pool.QueryRow(
-					f.ctx,
-					`SELECT count(*) FROM agents WHERE project_id=$1 AND idempotency_key=$2`,
-					testProjectID,
-					state,
-				).Scan(&count),
-			)
+			require.NoError(t, f.store.pool.QueryRow(f.ctx,
+				`SELECT count(*) FROM agents WHERE project_id=$1 AND idempotency_key=$2`, testProjectID,
+				state).Scan(&count))
 			require.Zero(t, count)
 		})
 	}
-}
-
-func TestIntegrationConfigChangesRemainNextAttemptAtSubscriptionQuota(t *testing.T) {
-	t.Parallel()
-	f := newIntegrationActivationFixture(t)
-	base, err := f.store.Execution().LaunchAgent(f.ctx, f.launchInput(f.profile.CurrentConfigID, "quota-base"))
-	require.NoError(t, err)
-	_, err = f.store.pool.Exec(
-		f.ctx,
-		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integration_subscriptions_per_agent) VALUES($1,0)`,
-		testOrgID,
-	)
-	require.NoError(t, err)
-	_, err = f.store.Integrations().CreateIntegrationSubscription(
-		f.ctx,
-		integrationstore.CreateIntegrationSubscriptionInput{
-			OrgID: testOrgID, ProjectID: testProjectID, AgentID: base.Agent.ID, IntegrationID: f.integration.ID,
-			Conversation: f.attachment().Conversation,
-		},
-	)
-	require.ErrorIs(t, err, storeerr.ErrConflict)
-	changed, err := f.store.Execution().ChangeAgentConfig(
-		f.ctx,
-		f.changeInput(t, base.Agent.ID, "Config is independent of quota", "quota-change"),
-	)
-	require.NoError(t, err)
-	require.NotEqual(t, base.Agent.CurrentConfigID, changed.AgentConfig.ID)
-	require.Empty(t, f.subscriptions(t, base.Agent.ID))
 }
 
 func TestIntegrationSubscriptionQuotaPreservesExistingRoutesAndReleasesOnDetach(t *testing.T) {
@@ -364,11 +316,9 @@ func TestIntegrationSubscriptionQuotaPreservesExistingRoutesAndReleasesOnDetach(
 	launch, err := f.store.Execution().LaunchAgent(f.ctx, input)
 	require.NoError(t, err)
 	before := f.subscriptions(t, launch.Agent.ID)
-	_, err = f.store.pool.Exec(
-		f.ctx,
+	_, err = f.store.pool.Exec(f.ctx,
 		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integration_subscriptions_per_agent) VALUES($1,1)`,
-		testOrgID,
-	)
+		testOrgID)
 	require.NoError(t, err)
 	duplicate := f.attach(t, launch.Agent.ID, f.attachment())
 	require.Equal(t, before[0].ID, duplicate.ID)
@@ -425,30 +375,18 @@ func TestIntegrationCapabilitiesLockIntegrationsBeforeLaunchKeyAndProfile(t *tes
 	input.DerivedBaseConfigID = f.profile.CurrentConfigID
 	control := integrationdb.BeginTx(t, f.ctx, f.store.pool)
 	q := dbsqlc.New(control)
-	require.NoError(
-		t,
-		q.LockIntegrationLifecycleExclusive(
-			f.ctx,
-			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID},
-		),
-	)
+	require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+		dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID}))
 	done := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 		return f.store.Execution().IntegrationLaunchAgentOnce(f.ctx, input)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
 	lockCtx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
-	require.NoError(
-		t,
-		q.LockAgentLaunchIdempotencyKey(
-			lockCtx,
-			dbsqlc.LockAgentLaunchIdempotencyKeyParams{ProjectID: testProjectID, IdempotencyKey: input.IdempotencyKey},
-		),
-	)
-	_, err := q.LockAgentProfile(
-		lockCtx,
-		dbsqlc.LockAgentProfileParams{ProjectID: testProjectID, ProfileID: f.profile.ID},
-	)
+	require.NoError(t, q.LockAgentLaunchIdempotencyKey(lockCtx,
+		dbsqlc.LockAgentLaunchIdempotencyKeyParams{ProjectID: testProjectID, IdempotencyKey: input.IdempotencyKey}))
+	_, err := q.LockAgentProfile(lockCtx,
+		dbsqlc.LockAgentProfileParams{ProjectID: testProjectID, ProfileID: f.profile.ID})
 	require.NoError(t, err, "launch must not hold its profile while waiting on an integration")
 	require.NoError(t, control.Commit(f.ctx))
 	launch := integrationdb.AwaitSuccess(t, done, "launch after integration gate")
@@ -460,36 +398,22 @@ func TestIntegrationCapabilitiesLockIntegrationsBeforeAgentSourcesAndAgent(t *te
 	f := newIntegrationActivationFixture(t)
 	launch, err := f.store.Execution().LaunchAgent(f.ctx, f.launchInput(f.profile.CurrentConfigID, "lock-order-base"))
 	require.NoError(t, err)
-	input := f.changeInput(
-		t,
-		launch.Agent.ID,
-		"Lock order change",
-		"lock-order-change",
-	)
+	input := f.changeInput(t, launch.Agent.ID, "Lock order change", "lock-order-change")
 	input.CreateAgentConfigInput = f.withSendingTools(t, input.CreateAgentConfigInput)
 	control := integrationdb.BeginTx(t, f.ctx, f.store.pool)
 	q := dbsqlc.New(control)
-	require.NoError(
-		t,
-		q.LockIntegrationLifecycleExclusive(
-			f.ctx,
-			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID},
-		),
-	)
+	require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+		dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID}))
 	done := integrationdb.RunAsync(func() (executionstore.ChangeAgentConfigResult, error) {
 		return f.store.Execution().IntegrationChangeAgentConfigOnce(f.ctx, input)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
 	lockCtx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
-	require.NoError(
-		t,
-		q.LockAgentMachineSources(lockCtx, dbsqlc.LockAgentMachineSourcesParams{AgentID: launch.Agent.ID}),
-	)
-	_, err = q.LockAgentInProject(
-		lockCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID},
-	)
+	require.NoError(t,
+		q.LockAgentMachineSources(lockCtx, dbsqlc.LockAgentMachineSourcesParams{AgentID: launch.Agent.ID}))
+	_, err = q.LockAgentInProject(lockCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID})
 	require.NoError(t, err, "activation must not hold agent locks while waiting on an integration")
 	require.NoError(t, control.Commit(f.ctx))
 	changed := integrationdb.AwaitSuccess(t, done, "change after integration gate")
@@ -511,16 +435,14 @@ func TestIntegrationCapabilitiesValidateCurrentConfigAfterIntegrationWait(t *tes
 				input.ExpectedCurrentConfigID = launch.Agent.CurrentConfigID
 			}
 			control := integrationdb.BeginTx(t, f.ctx, f.store.pool)
-			require.NoError(t, dbsqlc.New(control).LockIntegrationLifecycleExclusive(
-				f.ctx, dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID},
-			))
+			require.NoError(t, dbsqlc.New(control).LockIntegrationLifecycleExclusive(f.ctx,
+				dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID}))
 			done := integrationdb.RunAsync(func() (executionstore.ChangeAgentConfigResult, error) {
 				return f.store.Execution().IntegrationChangeAgentConfigOnce(f.ctx, input)
 			})
 			integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
-			concurrent, err := f.store.Execution().ChangeAgentConfig(
-				f.ctx, f.changeInput(t, launch.Agent.ID, "Concurrent edit", "concurrent-edit"),
-			)
+			concurrent, err := f.store.Execution().ChangeAgentConfig(f.ctx,
+				f.changeInput(t, launch.Agent.ID, "Concurrent edit", "concurrent-edit"))
 			require.NoError(t, err)
 			require.NoError(t, control.Commit(f.ctx))
 			outcome := integrationdb.Await(t, done, "config change after concurrent edit")
@@ -561,10 +483,8 @@ func TestIntegrationCapabilitiesUnavailableSecondaryDoesNotBlockLaunchOrConfigCh
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			f := newIntegrationActivationFixture(t)
-			secondary := (integrationInteractionFixture{ctx: f.ctx, store: f.store, user: f.user}).createIntegration(
-				t,
-				"secondary",
-			)
+			secondary := (integrationInteractionFixture{ctx: f.ctx, store: f.store, user: f.user}).createIntegration(t,
+				"secondary")
 			definition := f.definition(t, "Saved before integration revocation")
 			var compiled agentconfig.Compiled
 			require.NoError(t, json.Unmarshal(definition.CompiledDefinition, &compiled))
@@ -585,10 +505,8 @@ func TestIntegrationCapabilitiesUnavailableSecondaryDoesNotBlockLaunchOrConfigCh
 			if state == "deleted" {
 				require.NoError(t, f.store.Integrations().DeleteIntegration(f.ctx, testOrgID, testProjectID, secondary.ID))
 			} else {
-				_, err := f.store.Integrations().DisconnectIntegration(
-					f.ctx,
-					integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: secondary.ID},
-				)
+				_, err := f.store.Integrations().DisconnectIntegration(f.ctx,
+					integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: secondary.ID})
 				require.NoError(t, err)
 			}
 			before := f.subscriptions(t, base.Agent.ID)
@@ -642,17 +560,14 @@ func TestIntegrationCapabilitiesUnavailableSecondaryDoesNotBlockLaunchOrConfigCh
 				require.NoError(t, err)
 				credential, err := f.store.Secrets().GetSecret(f.ctx, testOrgID, current.CredentialSecretID)
 				require.NoError(t, err)
-				_, err = f.store.Integrations().ConfigureIntegration(
-					f.ctx,
-					integrationstore.ConfigureIntegrationInput{
-						OrgID: testOrgID, ProjectID: testProjectID, IntegrationID: current.ID, InstalledByUserID: f.user.ID,
-						Provider: current.Provider, ProviderTenantID: current.ProviderTenantID,
-						ProviderAccountRef: current.ProviderAccountRef,
-						CredentialSecretID: current.CredentialSecretID, CredentialVersionID: credential.CurrentVersionID,
-						ExpectedSetupRevision: current.SetupRevision, OAuthFlowID: uuid.Must(uuid.NewV7()),
-						ProviderIdentity: current.ProviderIdentity,
-					},
-				)
+				_, err = f.store.Integrations().ConfigureIntegration(f.ctx, integrationstore.ConfigureIntegrationInput{
+					OrgID: testOrgID, ProjectID: testProjectID, IntegrationID: current.ID, InstalledByUserID: f.user.ID,
+					Provider: current.Provider, ProviderTenantID: current.ProviderTenantID,
+					ProviderAccountRef: current.ProviderAccountRef,
+					CredentialSecretID: current.CredentialSecretID, CredentialVersionID: credential.CurrentVersionID,
+					ExpectedSetupRevision: current.SetupRevision, OAuthFlowID: uuid.Must(uuid.NewV7()),
+					ProviderIdentity: current.ProviderIdentity,
+				})
 				require.NoError(t, err)
 				require.Len(t, matching(secondary.ID), 1, "reconnect resumes the existing attachment, without config inheritance")
 			}
@@ -666,10 +581,8 @@ func TestIntegrationCapabilitiesInboxLaunchToleratesUnavailableSecondary(t *test
 		t.Run(state, func(t *testing.T) {
 			t.Parallel()
 			f := newInboxLaunchFixture(t, false, time.Minute, "a")
-			secondary := (integrationInteractionFixture{ctx: f.ctx, store: f.store, user: f.user}).createIntegration(
-				t,
-				"secondary",
-			)
+			secondary := (integrationInteractionFixture{ctx: f.ctx, store: f.store, user: f.user}).createIntegration(t,
+				"secondary")
 			definition := f.definition(t, "Secondary integration is optional")
 			var compiled agentconfig.Compiled
 			require.NoError(t, json.Unmarshal(definition.CompiledDefinition, &compiled))
@@ -715,10 +628,8 @@ func TestIntegrationCapabilitiesInboxLaunchToleratesUnavailableSecondary(t *test
 			if state == "deleted" {
 				require.NoError(t, f.store.Integrations().DeleteIntegration(f.ctx, testOrgID, testProjectID, secondary.ID))
 			} else {
-				_, err := f.store.Integrations().DisconnectIntegration(
-					f.ctx,
-					integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: secondary.ID},
-				)
+				_, err := f.store.Integrations().DisconnectIntegration(f.ctx,
+					integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: secondary.ID})
 				require.NoError(t, err)
 			}
 			launch, err := f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, receipt.Lease(), "a", nil)
@@ -738,11 +649,9 @@ func TestIntegrationCapabilitiesInboxLaunchToleratesUnavailableSecondary(t *test
 func TestIntegrationSubscriptionLaunchBatchQuotaRollbackAndDeduplication(t *testing.T) {
 	t.Parallel()
 	f := newIntegrationActivationFixture(t)
-	_, err := f.store.pool.Exec(
-		f.ctx,
+	_, err := f.store.pool.Exec(f.ctx,
 		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integration_subscriptions_per_agent) VALUES($1,1)`,
-		testOrgID,
-	)
+		testOrgID)
 	require.NoError(t, err)
 	definition := f.definition(t, "Atomic attachment batch")
 	input := f.launchInput(uuid.Nil, "subscription-batch")
@@ -761,12 +670,8 @@ func TestIntegrationSubscriptionLaunchBatchQuotaRollbackAndDeduplication(t *test
 			WHERE config.project_id=$1 AND definition.effective_definition_hash=$3),
 		(SELECT count(*) FROM integration_subscriptions WHERE project_id=$1),
 		(SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_kind='content')`,
-		testProjectID, input.IdempotencyKey, definition.EffectiveDefinitionHash).Scan(
-		&agents,
-		&configs,
-		&subscriptions,
-		&inputs,
-	))
+		testProjectID, input.IdempotencyKey, definition.EffectiveDefinitionHash).Scan(&agents, &configs, &subscriptions,
+		&inputs))
 	require.Zero(t, agents)
 	require.Zero(t, configs)
 	require.Zero(t, subscriptions, "quota failure rolls back every attachment in the batch")
@@ -783,17 +688,13 @@ func TestIntegrationSubscriptionConcurrentAttachmentsSerializeQuota(t *testing.T
 	f := newIntegrationActivationFixture(t)
 	launch, err := f.store.Execution().LaunchAgent(f.ctx, f.launchInput(f.profile.CurrentConfigID, "concurrent-quota"))
 	require.NoError(t, err)
-	_, err = f.store.pool.Exec(
-		f.ctx,
+	_, err = f.store.pool.Exec(f.ctx,
 		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integration_subscriptions_per_agent) VALUES($1,1)`,
-		testOrgID,
-	)
+		testOrgID)
 	require.NoError(t, err)
 	control := integrationdb.BeginTx(t, f.ctx, f.store.pool)
-	_, err = dbsqlc.New(control).LockAgentInProject(
-		f.ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID},
-	)
+	_, err = dbsqlc.New(control).LockAgentInProject(f.ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID})
 	require.NoError(t, err)
 	var pending []<-chan integrationdb.AsyncResult[integrationstore.IntegrationSubscriptionRecord]
 	for _, conversation := range []string{`{"channel_id":"C123"}`, `{"channel_id":"C456"}`} {

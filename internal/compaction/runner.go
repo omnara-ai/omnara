@@ -112,7 +112,7 @@ func (r Runner) RunClaimed(
 			providerAttemptEvidence{},
 		)
 	}
-	providerAttempt := providerAttemptEvidence{APIFormat: apiFormat, APIVariant: apiVariant}
+	providerAttempt := providerAttemptEvidence{APIFormat: apiFormat, APIVariant: apiVariant, BaseURL: resolved.BaseURL}
 	errorSource := modelErrorSourceForAPIFormat(apiFormat)
 	summaryClient, policy, err := compactionModel(client, errorSource)
 	if err != nil {
@@ -201,6 +201,14 @@ func (r Runner) RunClaimed(
 		}),
 		model.Request{
 			ProviderRequest: prepared.Body,
+			SaveGenerationID: func(ctx context.Context, generationID string) error {
+				return r.Store.RecordModelCallGenerationID(
+					ctx, input.Plan.AgentID, input.RuntimeLockID, claim.Context.ID, generationID,
+				)
+			},
+			ClearGenerationID: func(ctx context.Context) (bool, error) {
+				return r.Store.ClearModelCallGenerationID(ctx, input.Plan.AgentID, input.RuntimeLockID, claim.Context.ID)
+			},
 		},
 	)
 	providerAttempt.ProviderRequestStarted = true
@@ -243,8 +251,10 @@ func (r Runner) RunClaimed(
 			Summary:                 summary,
 			APIFormat:               apiFormat,
 			APIVariant:              apiVariant,
+			ProviderBaseURL:         resolved.BaseURL,
 			ProviderRequestID:       response.ProviderRequestID,
 			ProviderResponseID:      response.ID,
+			ServedProviderModelSlug: response.ServedProviderModelSlug,
 			Usage:                   response.Usage,
 			ProviderReportedCostUSD: response.ProviderReportedCostUSD,
 			ProviderMetadata:        response.ProviderMetadata,

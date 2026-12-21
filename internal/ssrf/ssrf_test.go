@@ -3,6 +3,9 @@ package ssrf
 import (
 	"net"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClassifyURLHost(t *testing.T) {
@@ -24,13 +27,9 @@ func TestClassifyURLHost(t *testing.T) {
 	} {
 		t.Run(test.host, func(t *testing.T) {
 			host := ClassifyURLHost(test.host)
-			if host.LocalDev != test.localDev {
-				t.Errorf("LocalDev = %v, want %v", host.LocalDev, test.localDev)
-			}
+			assert.Equal(t, test.localDev, host.LocalDev, "LocalDev")
 			if test.ip == "" {
-				if host.IP != nil {
-					t.Errorf("IP = %v, want nil", host.IP)
-				}
+				assert.Nil(t, host.IP, "IP")
 			} else if !host.IP.Equal(net.ParseIP(test.ip)) {
 				t.Errorf("IP = %v, want %s", host.IP, test.ip)
 			}
@@ -102,15 +101,9 @@ func TestIsAllowedIPBlocksSpecialUseRanges(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ip := net.ParseIP(tc.ip)
-			if ip == nil {
-				t.Fatalf("parse %s", tc.ip)
-			}
-			if got := IsAllowedIP(ip, tc.allowLoopback); got != tc.want {
-				t.Fatalf("IsAllowedIP(%s, %v) = %v, want %v", tc.ip, tc.allowLoopback, got, tc.want)
-			}
+			require.NotNil(t, ip, "parse %s", tc.ip)
+			require.Equal(t, tc.want, IsAllowedIP(ip, tc.allowLoopback), "IsAllowedIP(%s, %v)", tc.ip, tc.allowLoopback)
 		})
 	}
-	if IsAllowedIP(nil, false) {
-		t.Fatal("invalid IP accepted")
-	}
+	require.False(t, IsAllowedIP(nil, false), "invalid IP accepted")
 }

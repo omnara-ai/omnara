@@ -56,10 +56,7 @@ func TestPrepareDropsPrefixMismatchedThinkingOnlyForClaudeModels(t *testing.T) {
 		client       Client
 		wantThinking string
 	}{
-		{
-			name:         "default base URL",
-			wantThinking: adaptiveThinkingDroppingPrefixMismatches,
-		},
+		{name: "default base URL", wantThinking: adaptiveThinkingDroppingPrefixMismatches},
 		{
 			name:         "explicit anthropic base URL",
 			client:       Client{BaseURL: "https://api.anthropic.com/v1"},
@@ -126,11 +123,8 @@ func TestPrepareDropsPrefixMismatchedThinkingOnlyForClaudeModels(t *testing.T) {
 			wantThinking: `{"type":"adaptive"}`,
 		},
 		{
-			name: "non-claude anthropic-compatible provider",
-			client: Client{
-				BaseURL:           "https://api.minimax.io/anthropic",
-				ProviderModelSlug: "MiniMax-M3",
-			},
+			name:         "non-claude anthropic-compatible provider",
+			client:       Client{BaseURL: "https://api.minimax.io/anthropic", ProviderModelSlug: "MiniMax-M3"},
 			wantThinking: `{"type":"adaptive"}`,
 		},
 		{
@@ -311,11 +305,9 @@ func TestPrepareReplaysThinkingAcrossClaudeModelSwitches(t *testing.T) {
 		{name: "claude-named non-family slug", sourceSlug: "my-claude-proxy", targetSlug: "claude-opus-5-5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			payload := prepareThinkingRequest(
-				t,
+			payload := prepareThinkingRequest(t,
 				Client{ModelProviderConfigID: testModelProviderConfigID, ProviderModelSlug: tc.targetSlug},
-				thinkingReplayConversation(tc.sourceSlug),
-			)
+				thinkingReplayConversation(tc.sourceSlug))
 			messages := string(payload["messages"])
 			require.Contains(t, messages, "answer one")
 			if tc.wantReplay {

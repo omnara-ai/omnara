@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func testRuntimeTarget(resourceID string) providers.RuntimeTarget {
@@ -35,9 +37,7 @@ func TestAgent37RuntimeStateMapsInstanceStatus(t *testing.T) {
 		instanceStatus("other"):    providers.RuntimeStateUnknown,
 		instanceStatus(""):         providers.RuntimeStateUnknown,
 	} {
-		if got := runtimeState(status); got != want {
-			t.Errorf("runtime state for %q = %v, want %v", status, got, want)
-		}
+		assert.Equal(t, want, runtimeState(status), "runtime state for %q", status)
 	}
 }
 
@@ -46,16 +46,12 @@ func TestAgent37ObserveRuntimeStateReportsOwnedAndMissingInstances(t *testing.T)
 	target := testRuntimeTarget("a37inst001")
 	api.created = ownedInstance(t, "a37inst001", instanceStatusRunning, target.InstallationID, target.MachineID)
 	observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe runtime state: %v", err)
-	}
+	require.NoError(t, err, "observe runtime state")
 	providercontract.AssertRuntimeObservation(t, target, observation, providers.RuntimeStateRunning)
 
 	api.getFound = false
 	observation, err = newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe missing runtime state: %v", err)
-	}
+	require.NoError(t, err, "observe missing runtime state")
 	providercontract.AssertRuntimeObservation(t, target, observation, providers.RuntimeStateTerminated)
 }
 
@@ -68,9 +64,7 @@ func TestAgent37ObserveRuntimeStateIgnoresForeignMismatchedAndInvalidTargets(t *
 		api := newFakeAPI()
 		api.created = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil {
-			t.Fatalf("%s: observe runtime state: %v", name, err)
-		}
+		require.NoError(t, err, "%s: observe runtime state", name)
 		providercontract.AssertRuntimeObservation(t, target, observation, providers.RuntimeStateUnknown)
 	}
 	for name, invalid := range map[string]providers.RuntimeTarget{
@@ -97,12 +91,9 @@ func TestAgent37ObserveRuntimeStatesListsOnceAndSkipsDuplicates(t *testing.T) {
 
 	listErr := errors.New("control plane is unavailable")
 	api.listErr = listErr
-	if _, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{testRuntimeTarget("a37inst001")},
-	); !errors.Is(err, listErr) {
-		t.Fatalf("observe runtime states error = %v, want the list failure", err)
-	}
+	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{testRuntimeTarget("a37inst001")})
+	require.ErrorIs(t, err, listErr, "observe runtime states error = %v, want the list failure", err)
 
 	api = newFakeAPI()
 	sharedA := testRuntimeTarget("a37shared1")
@@ -117,13 +108,9 @@ func TestAgent37ObserveRuntimeStatesListsOnceAndSkipsDuplicates(t *testing.T) {
 		ownedInstance(t, "a37second1", instanceStatusSleeping, sleeping.InstallationID, sleeping.MachineID),
 		ownedInstance(t, "a37foreign", instanceStatusRunning, uuid.New(), uuid.New()),
 	}
-	observations, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{sharedA, running, sharedB, sleeping, foreign, missing},
-	)
-	if err != nil {
-		t.Fatalf("observe runtime states: %v", err)
-	}
+	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{sharedA, running, sharedB, sleeping, foreign, missing})
+	require.NoError(t, err, "observe runtime states")
 	want := []providers.RuntimeState{
 		providers.RuntimeStateUnknown,
 		providers.RuntimeStateRunning,
@@ -132,15 +119,12 @@ func TestAgent37ObserveRuntimeStatesListsOnceAndSkipsDuplicates(t *testing.T) {
 		providers.RuntimeStateUnknown,
 		providers.RuntimeStateTerminated,
 	}
-	if len(observations) != len(want) {
-		t.Fatalf("observations = %+v", observations)
-	}
+	require.Len(t, observations, len(want), "observations")
 	for index, state := range want {
 		if observations[index].State != state {
 			t.Fatalf("observation %d = %+v, want %v", index, observations[index], state)
 		}
 	}
-	if api.listCalls != 1 || len(api.getLookups) != 0 {
-		t.Fatalf("list calls = %d lookups = %v, want one list and no lookups", api.listCalls, api.getLookups)
-	}
+	require.Equal(t, 1, api.listCalls, "list calls")
+	require.Len(t, api.getLookups, 0, "list calls")
 }

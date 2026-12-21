@@ -94,8 +94,7 @@ func TestProjectWebhookManagement(t *testing.T) {
 	queuedAgent := launch(false)
 	patchScope(selections[1], http.StatusOK)
 	profileList := endpoint + "?scope_type=profile&agent_profile_id=" + f.profileID + "&limit=1"
-	profileFirst := requestJSONWithHeaders(t, f.handler, http.MethodGet, profileList,
-		"", "", http.StatusOK, headers)
+	profileFirst := requestJSONWithHeaders(t, f.handler, http.MethodGet, profileList, "", "", http.StatusOK, headers)
 	require.Equal(t, created[1:2], profileFirst["data"])
 	profileCursor := testutil.RequireType[string](t, profileFirst["next_cursor"])
 	profileLast := requestJSONWithHeaders(t, f.handler, http.MethodGet,
@@ -150,8 +149,7 @@ func TestProjectWebhookManagement(t *testing.T) {
 		integrationHTTPJSON(t, map[string]any{"scope": selections[0], "url": subscription["url"],
 			"event_types": []string{"agent_input"}}), "", http.StatusCreated, headers)
 	patchScope(selections[0], http.StatusConflict)
-	unchanged := requestJSONWithHeaders(t, f.handler, http.MethodGet, endpoint+"/"+id,
-		"", "", http.StatusOK, headers)
+	unchanged := requestJSONWithHeaders(t, f.handler, http.MethodGet, endpoint+"/"+id, "", "", http.StatusOK, headers)
 	require.Equal(t, selections[1], unchanged["scope"])
 	requestJSONWithHeaders(t, f.handler, http.MethodPatch, f.project.ProjectPath+"/agent-profiles/"+f.profileID,
 		`{"name":"Renamed webhook profile"}`, "", http.StatusOK, headers)

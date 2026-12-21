@@ -16,6 +16,7 @@ export interface IntegrationFormValues {
   repositoryId: string
   trigger: GitHubIntegrationLauncher['trigger']
   codeWrite: boolean
+  allowExternalUsers: boolean
 }
 
 export function integrationFormValues(
@@ -31,6 +32,8 @@ export function integrationFormValues(
     repositoryId: github?.launcher?.repository_id ?? '',
     trigger: github?.launcher?.trigger ?? (integrationKind === 'github_pr' ? 'both' : 'mention'),
     codeWrite: github?.code_write ?? false,
+    allowExternalUsers:
+      integrationKind === 'slack_thread' && integration.settings.allow_external_users === true,
   }
 }
 
@@ -44,6 +47,12 @@ export function integrationFormRequest(
   delete settings.launcher
   delete settings.code_write
   if (values.codeWrite) settings.code_write = true
+  if (
+    integrationKind === 'slack_thread' &&
+    (values.allowExternalUsers || 'allow_external_users' in settings)
+  ) {
+    settings.allow_external_users = values.allowExternalUsers
+  }
   const configured = profileIntegrationSetup({
     integrationKind,
     name: integration.name,

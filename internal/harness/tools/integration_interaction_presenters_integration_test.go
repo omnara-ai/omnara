@@ -16,6 +16,7 @@ import (
 )
 
 func TestInteractionPresenterLateReceiptAfterCancelDismisses(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixture(t, ctx, "late-presentation")
 	prepareInteractionPromptFixture(t, ctx, f)
@@ -44,14 +45,8 @@ func TestInteractionPresenterLateReceiptAfterCancelDismisses(t *testing.T) {
 			close(release)
 		}
 	}()
-	call := f.recordToolCall(
-		t,
-		ctx,
-		"late-question",
-		"ask_question",
-		`{"questions":[{"prompt":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		f.Now,
-	)
+	call := f.recordToolCall(t, ctx, "late-question", "ask_question",
+		`{"questions":[{"prompt":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`, f.Now)
 	runner, waitPresentation := newQuestionPresentationRunner(t, ctx)
 	executor := Executor{
 		BackgroundRunner:      runner,
@@ -82,14 +77,12 @@ func TestInteractionPresenterLateReceiptAfterCancelDismisses(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, executionstore.AgentInteractionStateCanceled, current.State)
-	require.JSONEq(
-		t,
-		`{"provider":"slack","channel_id":"C123","message_id":"222.333"}`,
-		string(current.PresentationReceipt),
-	)
+	require.JSONEq(t, `{"provider":"slack","channel_id":"C123","message_id":"222.333"}`,
+		string(current.PresentationReceipt))
 }
 
 func TestInteractionPresenterRechecksIntegrationBeforeRetry(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixture(t, ctx, "presentation-revoked")
 	prepareInteractionPromptFixture(t, ctx, f)

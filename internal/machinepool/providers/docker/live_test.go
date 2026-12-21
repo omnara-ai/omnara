@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,16 +55,14 @@ func TestDockerProviderLiveSmoke(t *testing.T) {
 		if !found {
 			return
 		}
-		if err := machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id); err != nil {
-			t.Errorf("delete live docker machine: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
+			"delete live docker machine")
 	})
 	provision := func(firstAttempt bool) string {
 		provisionCtx, provisionCancel := context.WithTimeout(ctx, provisioningTimeout)
 		defer provisionCancel()
-		result, err := machineProvider.ProvisionMachine(
-			provisionCtx, installationID, machineID, provisioning, "live-smoke-token", nil, firstAttempt,
-		)
+		result, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,
+			"live-smoke-token", nil, firstAttempt)
 		require.NoError(t, err, "first attempt %t", firstAttempt)
 		return result.ProviderResourceID
 	}

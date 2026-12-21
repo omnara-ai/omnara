@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,8 +71,8 @@ func TestProviderBaselineCountsReplayedReasoningWithoutCountingCiphertext(t *tes
 			bundle := measuredInputBundle(t, tc.client)
 			message := &bundle.Messages[1]
 			message.Content = json.RawMessage(`[{"type":"reasoning","text":"thinking"},{"type":"text","text":"answer"}]`)
-			message.Usage.OutputTokens = 5000
-			message.Usage.ReasoningTokens = 4990
+			message.Usage.OutputTokens = modelenvelope.Reported(5000)
+			message.Usage.ReasoningTokens = modelenvelope.Reported(4990)
 			message.ProviderReplaySource.ModelProviderConfigID = providerID
 			opaque := strings.Repeat("opaque", 10000)
 			switch tc.client.APIFormat() {
@@ -117,8 +118,11 @@ func measuredInputBundle(t *testing.T, client model.Client) modelcontext.Bundle 
 			{
 				Role: modelprotocol.RoleAssistant, Sequence: 3, InputEventSequence: 1,
 				AgentConfigID: configID, ConfiguredModelRevisionID: revisionID,
-				Content:              json.RawMessage(`[{"type":"text","text":"answer"}]`),
-				Usage:                modelenvelope.Usage{InputTokens: 1000, OutputTokens: 10},
+				Content: json.RawMessage(`[{"type":"text","text":"answer"}]`),
+				Usage: modelenvelope.Usage{
+					InputTokens:  modelenvelope.Reported(1000),
+					OutputTokens: modelenvelope.Reported(10),
+				},
 				ProviderReplaySource: model.ProviderReplayIdentityForClient("", client),
 			},
 		},
@@ -155,7 +159,7 @@ func TestProviderBaselineCountsNewlyLoadedDeferredSchema(t *testing.T) {
 			bundle.ToolResults = []modelcontext.ToolResultRef{{
 				ToolCallID: "search-call", ModelCallContextID: "search-context", ProviderCallID: "search",
 				SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
-				Input: json.RawMessage(`{"pattern":"weather"}`),
+				Type: toolcatalog.ToolTypeBuiltIn, Input: json.RawMessage(`{"pattern":"weather"}`),
 			}}
 			prepare := func(description string) model.PreparedRequest {
 				t.Helper()
@@ -231,7 +235,10 @@ func TestProviderBaselineReanchorsAfterModelChange(t *testing.T) {
 				InputFingerprint:     first.InputFingerprint,
 				ProviderReplaySource: model.ProviderReplayIdentityForClient("", current.client),
 				Content:              json.RawMessage(`[{"type":"text","text":"new model answer"}]`),
-				Usage:                modelenvelope.Usage{InputTokens: 5000, OutputTokens: 10},
+				Usage: modelenvelope.Usage{
+					InputTokens:  modelenvelope.Reported(5000),
+					OutputTokens: modelenvelope.Reported(10),
+				},
 			}, modelcontext.Message{
 				Role: modelprotocol.RoleUser, Sequence: 6, Content: json.RawMessage(`[{"type":"text","text":"continue"}]`),
 			})

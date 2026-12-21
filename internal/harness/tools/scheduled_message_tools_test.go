@@ -75,9 +75,8 @@ func TestResolveCreateScheduledMessageRequestWithCron(t *testing.T) {
 	require.Nil(t, recurring.scheduledFor)
 
 	firedAt := time.Date(2026, 11, 18, 14, 0, 0, 0, time.UTC)
-	rendered, err := cronschedule.RenderMessage(
-		scheduleMessageTemplate(recurring), cronschedule.MessageData("agent-schedule", firedAt, nil),
-	)
+	rendered, err := cronschedule.RenderMessage(scheduleMessageTemplate(recurring),
+		cronschedule.MessageData("agent-schedule", firedAt, nil))
 	require.NoError(t, err)
 	require.Equal(t, "Scheduled message: your recurring schedule fired at "+
 		"2026-11-18T14:00:00Z.\n\nSummarize {{.trigger.name}} today.", rendered)

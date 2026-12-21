@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/processcmd"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPipeCommandWithoutStdinReadsEndOfInput(t *testing.T) {
@@ -26,16 +27,11 @@ func TestPipeCommandWithoutStdinReadsEndOfInput(t *testing.T) {
 		Process: Process{ExecutionSpec: spec, Cwd: commandDir},
 		Env:     map[string]string{"MARKER": markerPath},
 	})
-	if err != nil {
-		t.Fatalf("prepare command: %v", err)
-	}
+	require.NoError(t, err, "prepare command")
 	t.Cleanup(func() { _ = runner.output.Close() })
-	if _, _, err := startPreparedLocalRunner(runner); err != nil {
-		t.Fatalf("start command: %v", err)
-	}
-	if runner.stdinOK {
-		t.Fatal("a command without stdin accepts input")
-	}
+	_, _, err = startPreparedLocalRunner(runner)
+	require.NoError(t, err, "start command")
+	require.False(t, runner.stdinOK, "a command without stdin accepts input")
 
 	exited := make(chan struct{})
 	go func() {
@@ -48,13 +44,7 @@ func TestPipeCommandWithoutStdinReadsEndOfInput(t *testing.T) {
 		t.Fatal("read is still waiting for input")
 	}
 	status, err := os.ReadFile(markerPath)
-	if err != nil {
-		t.Fatalf("read status: %v", err)
-	}
-	if strings.TrimSpace(string(status)) == "0" {
-		t.Fatal("read got a line from a command without stdin")
-	}
-	if err := runner.WriteInput(ctx, "late\n"); err == nil {
-		t.Fatal("wrote to a command without stdin")
-	}
+	require.NoError(t, err, "read status")
+	require.NotEqual(t, "0", strings.TrimSpace(string(status)), "read got a line from a command without stdin")
+	require.Error(t, runner.WriteInput(ctx, "late\n"), "wrote to a command without stdin")
 }

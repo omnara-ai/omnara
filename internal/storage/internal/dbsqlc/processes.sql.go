@@ -353,86 +353,6 @@ func (q *Queries) CompleteDaemonObservedProcess(ctx context.Context, arg Complet
 	return i, err
 }
 
-const completeProcess = `-- name: CompleteProcess :one
-UPDATE processes
-SET state = $1,
-    source_ended_at = $2::timestamptz,
-    exit_code = $3,
-    exit_signal = $4,
-    state_reason_code = $5,
-    state_reason_message = $6,
-    state_changed_at = statement_timestamp(),
-    last_activity_at = statement_timestamp(),
-    updated_at = statement_timestamp()
-WHERE project_id = $7
-  AND agent_id = $8
-  AND id = $9
-  AND runtime_lock_id = $10
-  AND state IN ('starting', 'running')
-RETURNING id, org_id, project_id, agent_id, tool_call_id, runtime_lock_id, agent_machine_binding_id, machine_id, execution_granted_at, cwd, env, secret_env, timeout_seconds, initial_wait_ms, default_output_cursor, state, state_reason_code, state_reason_message, source_started_at, source_ended_at, state_changed_at, exit_code, exit_signal, created_at, updated_at, last_activity_at, execution_spec, exit_notice_decided, supervisor_daemon_version
-`
-
-type CompleteProcessParams struct {
-	State              string
-	SourceEndedAt      time.Time
-	ExitCode           *int32
-	ExitSignal         string
-	StateReasonCode    *string
-	StateReasonMessage string
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	ID                 uuid.UUID
-	RuntimeLockID      uuid.UUID
-}
-
-func (q *Queries) CompleteProcess(ctx context.Context, arg CompleteProcessParams) (Process, error) {
-	row := q.db.QueryRow(ctx, completeProcess,
-		arg.State,
-		arg.SourceEndedAt,
-		arg.ExitCode,
-		arg.ExitSignal,
-		arg.StateReasonCode,
-		arg.StateReasonMessage,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.ID,
-		arg.RuntimeLockID,
-	)
-	var i Process
-	err := row.Scan(
-		&i.ID,
-		&i.OrgID,
-		&i.ProjectID,
-		&i.AgentID,
-		&i.ToolCallID,
-		&i.RuntimeLockID,
-		&i.AgentMachineBindingID,
-		&i.MachineID,
-		&i.ExecutionGrantedAt,
-		&i.Cwd,
-		&i.Env,
-		&i.SecretEnv,
-		&i.TimeoutSeconds,
-		&i.InitialWaitMs,
-		&i.DefaultOutputCursor,
-		&i.State,
-		&i.StateReasonCode,
-		&i.StateReasonMessage,
-		&i.SourceStartedAt,
-		&i.SourceEndedAt,
-		&i.StateChangedAt,
-		&i.ExitCode,
-		&i.ExitSignal,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.LastActivityAt,
-		&i.ExecutionSpec,
-		&i.ExitNoticeDecided,
-		&i.SupervisorDaemonVersion,
-	)
-	return i, err
-}
-
 const countNonTerminalProcessesForAgent = `-- name: CountNonTerminalProcessesForAgent :one
 SELECT count(*)::bigint
 FROM processes
@@ -556,54 +476,75 @@ func (q *Queries) GetDaemonFileProcessScope(ctx context.Context, arg GetDaemonFi
 }
 
 const getDaemonGitCredentialsScope = `-- name: GetDaemonGitCredentialsScope :one
-SELECT process.project_id, process.agent_id,
-       (original_definition.compiled_definition->'git_credentials')::jsonb AS git_credentials
-FROM processes process
-JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
-JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
-  AND project.deleted_at IS NULL
-JOIN machines machine ON machine.org_id = process.org_id AND machine.id = process.machine_id
-  AND machine.deleted_at IS NULL AND machine.lifecycle_state = 'active'
-JOIN agents agent ON agent.org_id = process.org_id AND agent.project_id = process.project_id
-  AND agent.id = process.agent_id AND agent.state = 'active'
-JOIN agent_machine_bindings binding ON binding.org_id = process.org_id
-  AND binding.project_id = process.project_id AND binding.agent_id = process.agent_id
-  AND binding.id = process.agent_machine_binding_id AND binding.machine_id = process.machine_id
-  AND binding.state = 'attached'
-JOIN project_machine_grants pmgrant ON pmgrant.org_id = process.org_id
-  AND pmgrant.project_id = process.project_id AND pmgrant.machine_id = process.machine_id
-JOIN tool_calls tool_call ON tool_call.agent_id = process.agent_id AND tool_call.id = process.tool_call_id
-JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = tool_call.model_output_id
-JOIN model_call_contexts context ON context.agent_id = output.agent_id
-  AND context.id = output.model_call_context_id
-JOIN agent_configs original_config ON original_config.project_id = process.project_id
-  AND original_config.id = context.agent_config_id
-JOIN agent_configs current_config ON current_config.project_id = process.project_id
-  AND current_config.id = agent.current_config_id
-JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
-  AND original_definition.id = original_config.definition_id
-JOIN agent_config_definitions current_definition ON current_definition.project_id = current_config.project_id
-  AND current_definition.id = current_config.definition_id
-WHERE process.org_id = $1
-  AND process.machine_id = $2
-  AND process.id = $3
-  AND process.execution_spec->>'kind' = 'shell'
-  AND process.execution_granted_at IS NOT NULL
-  AND process.state IN ('starting', 'running')
-  AND original_definition.compiled_definition->'git_credentials' = current_definition.compiled_definition->'git_credentials'
-  AND EXISTS (
+WITH scoped_process AS MATERIALIZED (
+  -- Read the process by its key alone, then check its state below: a state filter here lets
+  -- the planner pick a partial index ordered by created_at and scan every live process.
+  SELECT candidate.org_id, candidate.project_id, candidate.agent_id, candidate.id, candidate.tool_call_id,
+         candidate.agent_machine_binding_id, candidate.machine_id, candidate.execution_spec,
+         candidate.execution_granted_at, candidate.state
+  FROM processes candidate
+  WHERE candidate.id = $1
+), scope AS MATERIALIZED (
+  SELECT process.project_id, process.agent_id, process.tool_call_id, agent.current_config_id
+  FROM scoped_process process
+  JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
+  JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
+    AND project.deleted_at IS NULL
+  JOIN machines machine ON machine.org_id = process.org_id AND machine.id = process.machine_id
+    AND machine.deleted_at IS NULL AND machine.lifecycle_state = 'active'
+  JOIN agents agent ON agent.org_id = process.org_id AND agent.project_id = process.project_id
+    AND agent.id = process.agent_id AND agent.state = 'active'
+  JOIN agent_machine_bindings binding ON binding.org_id = process.org_id
+    AND binding.project_id = process.project_id AND binding.agent_id = process.agent_id
+    AND binding.id = process.agent_machine_binding_id AND binding.machine_id = process.machine_id
+    AND binding.state = 'attached'
+  JOIN project_machine_grants pmgrant ON pmgrant.org_id = process.org_id
+    AND pmgrant.project_id = process.project_id AND pmgrant.machine_id = process.machine_id
+  WHERE process.org_id = $2::uuid
+    AND process.machine_id = $3::uuid
+    AND process.execution_spec->>'kind' = 'shell'
+    AND process.execution_granted_at IS NOT NULL
+    AND process.state IN ('starting', 'running')
+), source AS MATERIALIZED (
+  SELECT scope.project_id, scope.agent_id, scope.current_config_id,
+         context.agent_config_id AS original_config_id
+  FROM scope
+  JOIN tool_calls tool_call ON tool_call.agent_id = scope.agent_id AND tool_call.id = scope.tool_call_id
+  JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = tool_call.model_output_id
+  JOIN model_call_contexts context ON context.agent_id = output.agent_id
+    AND context.id = output.model_call_context_id
+  WHERE EXISTS (
     SELECT 1
     FROM agent_events source_event
     WHERE source_event.agent_id = output.agent_id
       AND source_event.model_output_id = output.id
       AND source_event.event_kind = 'model_output'
   )
+)
+SELECT source.project_id, source.agent_id,
+       (original_definition.compiled_definition->'git_credentials')::jsonb AS git_credentials
+FROM source
+JOIN agent_configs original_config ON original_config.project_id = source.project_id
+  AND original_config.id = source.original_config_id
+JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
+  AND original_definition.id = original_config.definition_id
+WHERE original_definition.compiled_definition->'git_credentials' = (
+  SELECT current_definition.compiled_definition->'git_credentials'
+  FROM agent_config_definitions current_definition
+  WHERE current_definition.project_id = source.project_id
+    AND current_definition.id = (
+      SELECT current_config.definition_id
+      FROM agent_configs current_config
+      WHERE current_config.project_id = source.project_id
+        AND current_config.id = source.current_config_id
+    )
+)
 `
 
 type GetDaemonGitCredentialsScopeParams struct {
+	ProcessID uuid.UUID
 	OrgID     uuid.UUID
 	MachineID uuid.UUID
-	ProcessID uuid.UUID
 }
 
 type GetDaemonGitCredentialsScopeRow struct {
@@ -612,8 +553,10 @@ type GetDaemonGitCredentialsScopeRow struct {
 	GitCredentials json.RawMessage
 }
 
+// Credentials are scoped only while the agent's current config still grants them. Each
+// step of the current config lookup is a key probe.
 func (q *Queries) GetDaemonGitCredentialsScope(ctx context.Context, arg GetDaemonGitCredentialsScopeParams) (GetDaemonGitCredentialsScopeRow, error) {
-	row := q.db.QueryRow(ctx, getDaemonGitCredentialsScope, arg.OrgID, arg.MachineID, arg.ProcessID)
+	row := q.db.QueryRow(ctx, getDaemonGitCredentialsScope, arg.ProcessID, arg.OrgID, arg.MachineID)
 	var i GetDaemonGitCredentialsScopeRow
 	err := row.Scan(&i.ProjectID, &i.AgentID, &i.GitCredentials)
 	return i, err
@@ -729,6 +672,85 @@ func (q *Queries) GetDaemonProcessForProjectReport(ctx context.Context, arg GetD
 		&i.ExecutionSpec,
 		&i.ExitNoticeDecided,
 		&i.SupervisorDaemonVersion,
+	)
+	return i, err
+}
+
+const getDaemonProgramToolScope = `-- name: GetDaemonProgramToolScope :one
+WITH scoped_process AS MATERIALIZED (
+  -- Read the process by its key alone, then check its state below: a state filter here lets
+  -- the planner pick a partial index ordered by created_at and scan every live process.
+  SELECT candidate.org_id, candidate.project_id, candidate.agent_id, candidate.id, candidate.tool_call_id,
+         candidate.agent_machine_binding_id, candidate.machine_id, candidate.execution_spec,
+         candidate.execution_granted_at, candidate.state
+  FROM processes candidate
+  WHERE candidate.id = $3
+)
+SELECT process.project_id, process.agent_id, process.id AS process_id, agent.current_config_id AS agent_config_id,
+  coalesce((
+    SELECT current_definition.compiled_definition->'code_mode'->>'enabled' = 'true'
+    FROM agent_config_definitions current_definition
+    WHERE current_definition.project_id = agent.project_id
+      AND current_definition.id = (
+        SELECT current_config.definition_id
+        FROM agent_configs current_config
+        WHERE current_config.project_id = agent.project_id
+          AND current_config.id = agent.current_config_id
+      )
+  ), false)::boolean AS code_mode_enabled
+FROM scoped_process process
+JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
+JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
+  AND project.deleted_at IS NULL
+JOIN machines machine ON machine.org_id = process.org_id AND machine.id = process.machine_id
+  AND machine.deleted_at IS NULL AND machine.lifecycle_state = 'active'
+JOIN agents agent ON agent.org_id = process.org_id AND agent.project_id = process.project_id
+  AND agent.id = process.agent_id AND agent.state = 'active'
+JOIN agent_machine_bindings binding ON binding.org_id = process.org_id
+  AND binding.project_id = process.project_id AND binding.agent_id = process.agent_id
+  AND binding.id = process.agent_machine_binding_id AND binding.machine_id = process.machine_id
+  AND binding.state = 'attached'
+JOIN project_machine_grants pmgrant ON pmgrant.org_id = process.org_id
+  AND pmgrant.project_id = process.project_id AND pmgrant.machine_id = process.machine_id
+JOIN tool_calls tool_call ON tool_call.agent_id = process.agent_id AND tool_call.id = process.tool_call_id
+JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = tool_call.model_output_id
+JOIN model_call_contexts context ON context.agent_id = output.agent_id
+  AND context.id = output.model_call_context_id
+JOIN agent_configs original_config ON original_config.project_id = process.project_id
+  AND original_config.id = context.agent_config_id
+JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
+  AND original_definition.id = original_config.definition_id
+WHERE process.org_id = $1::uuid
+  AND process.machine_id = $2::uuid
+  AND process.execution_spec->>'kind' = 'shell'
+  AND process.execution_granted_at IS NOT NULL
+  AND process.state IN ('starting', 'running')
+  AND original_definition.compiled_definition->'code_mode'->>'enabled' = 'true'
+`
+
+type GetDaemonProgramToolScopeParams struct {
+	OrgID     uuid.UUID
+	MachineID uuid.UUID
+	ProcessID uuid.UUID
+}
+
+type GetDaemonProgramToolScopeRow struct {
+	ProjectID       uuid.UUID
+	AgentID         uuid.UUID
+	ProcessID       uuid.UUID
+	AgentConfigID   uuid.UUID
+	CodeModeEnabled bool
+}
+
+func (q *Queries) GetDaemonProgramToolScope(ctx context.Context, arg GetDaemonProgramToolScopeParams) (GetDaemonProgramToolScopeRow, error) {
+	row := q.db.QueryRow(ctx, getDaemonProgramToolScope, arg.OrgID, arg.MachineID, arg.ProcessID)
+	var i GetDaemonProgramToolScopeRow
+	err := row.Scan(
+		&i.ProjectID,
+		&i.AgentID,
+		&i.ProcessID,
+		&i.AgentConfigID,
+		&i.CodeModeEnabled,
 	)
 	return i, err
 }
@@ -1083,6 +1105,7 @@ JOIN live_runtime runtime_lock ON runtime_lock.project_id = agent.project_id
   AND runtime_lock.agent_id = agent.id
 JOIN tool_calls tool_call ON tool_call.agent_id = agent.id
   AND tool_call.id = $7
+  AND tool_call.caller = 'model'
 JOIN agent_machine_bindings binding ON binding.project_id = agent.project_id
   AND binding.agent_id = agent.id
   AND binding.id = $8
@@ -1228,7 +1251,20 @@ SELECT process.id, process.org_id, process.project_id, process.agent_id, process
          JOIN agent_config_definitions definition ON definition.project_id = config.project_id
            AND definition.id = config.definition_id
          WHERE tool_call.agent_id = process.agent_id AND tool_call.id = process.tool_call_id
-       ) END)::uuid, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS git_credentials_integration_id
+       ) END)::uuid, '00000000-0000-0000-0000-000000000000'::uuid)::uuid AS git_credentials_integration_id,
+       coalesce(process.execution_spec->>'kind' = 'shell' AND (
+         SELECT definition.compiled_definition->'code_mode'->>'enabled' = 'true'
+         FROM tool_calls tool_call
+         JOIN model_outputs output ON output.agent_id = tool_call.agent_id
+           AND output.id = tool_call.model_output_id
+         JOIN model_call_contexts context ON context.agent_id = output.agent_id
+           AND context.id = output.model_call_context_id
+         JOIN agent_configs config ON config.project_id = context.project_id
+           AND config.id = context.agent_config_id
+         JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+           AND definition.id = config.definition_id
+         WHERE tool_call.agent_id = process.agent_id AND tool_call.id = process.tool_call_id
+       ), false)::boolean AS programmatic_tool_calls
 FROM processes process
 WHERE process.org_id = $1
   AND process.machine_id = $2
@@ -1295,6 +1331,7 @@ type ListDaemonProcessOffersRow struct {
 	ExitNoticeDecided           bool
 	SupervisorDaemonVersion     *string
 	GitCredentialsIntegrationID uuid.UUID
+	ProgrammaticToolCalls       bool
 }
 
 func (q *Queries) ListDaemonProcessOffers(ctx context.Context, arg ListDaemonProcessOffersParams) ([]ListDaemonProcessOffersRow, error) {
@@ -1344,6 +1381,7 @@ func (q *Queries) ListDaemonProcessOffers(ctx context.Context, arg ListDaemonPro
 			&i.ExitNoticeDecided,
 			&i.SupervisorDaemonVersion,
 			&i.GitCredentialsIntegrationID,
+			&i.ProgrammaticToolCalls,
 		); err != nil {
 			return nil, err
 		}

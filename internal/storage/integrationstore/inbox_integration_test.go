@@ -362,10 +362,7 @@ func TestInboxFrozenPlanRetryAndAtomicCompletion(t *testing.T) {
 
 func TestInboxCompleteRequiresValidFrozenPlan(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, plan string }{
-		{"unplanned", ""},
-		{"invalid recipient", `{"recipient":null}`},
-	} {
+	for _, tc := range []struct{ name, plan string }{{"unplanned", ""}, {"invalid recipient", `{"recipient":null}`}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newInboxFixture(t)
@@ -419,7 +416,8 @@ func TestInboxLeaseRevalidatedAfterLockWaitAndInsideTransaction(t *testing.T) {
 		`UPDATE integration_inbox SET claim_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1`, r.ID)
 	require.NoError(t, err)
 	require.ErrorIs(t, w.CheckLease(f.ctx), integrationstore.ErrIntegrationInboxLeaseLost)
-	require.ErrorIs(t, w.FreezePlan(f.ctx, json.RawMessage(`{"recipients":{}}`)), integrationstore.ErrIntegrationInboxLeaseLost)
+	require.ErrorIs(t, w.FreezePlan(f.ctx, json.RawMessage(`{"recipients":{}}`)),
+		integrationstore.ErrIntegrationInboxLeaseLost)
 	require.ErrorIs(t, w.Complete(f.ctx), integrationstore.ErrIntegrationInboxLeaseLost)
 	require.NoError(t, tx.Rollback(f.ctx))
 	var display string
@@ -576,7 +574,8 @@ func TestInboxMultipleHandlesObserveFrozenPlanAndTerminalState(t *testing.T) {
 	require.NoError(t, err)
 	plan := json.RawMessage(`{"message":{},"recipients":{"one":{},"two":{}}}`)
 	require.NoError(t, first.FreezePlan(f.ctx, plan))
-	require.ErrorIs(t, second.FreezePlan(f.ctx, json.RawMessage(`{"message":{},"recipients":{"replacement":{}}}`)), storeerr.ErrConflict)
+	require.ErrorIs(t, second.FreezePlan(f.ctx, json.RawMessage(`{"message":{},"recipients":{"replacement":{}}}`)),
+		storeerr.ErrConflict)
 	require.NoError(t, second.Complete(f.ctx))
 	require.ErrorIs(t, first.Complete(f.ctx), integrationstore.ErrIntegrationInboxLeaseLost)
 	require.NoError(t, tx.Commit(f.ctx))
@@ -711,21 +710,16 @@ func TestInboxDiscoveryPagesIntegrationsIndependentlyOfBacklog(t *testing.T) {
 		setup.OAuthFlowID = uuid.Must(uuid.NewV7())
 		_, err = f.store.ConfigureIntegration(f.ctx, setup)
 		require.NoError(t, err)
-		integrations = append(
-			integrations,
-			integrationstore.IntegrationInboxIntegration{ProjectID: f.project, IntegrationID: integration.ID},
-		)
+		integrations = append(integrations,
+			integrationstore.IntegrationInboxIntegration{ProjectID: f.project, IntegrationID: integration.ID})
 		fixture := f
 		fixture.integrationID = integration.ID
 		for n := range 101 {
 			fixture.accept(t, fmt.Sprintf("receipt-%d", n))
 		}
 	}
-	f.exec(
-		t,
-		`UPDATE integration_inbox SET next_attempt_at=now()+interval '1 day' WHERE integration_id=$1`,
-		integrations[0].IntegrationID,
-	)
+	f.exec(t, `UPDATE integration_inbox SET next_attempt_at=now()+interval '1 day' WHERE integration_id=$1`,
+		integrations[0].IntegrationID)
 	_, err := f.store.DisconnectIntegration(f.ctx, integrationstore.DisconnectIntegrationInput{
 		ProjectID: f.project, IntegrationID: integrations[1].IntegrationID,
 	})
@@ -743,20 +737,12 @@ func TestInboxDiscoveryPagesIntegrationsIndependentlyOfBacklog(t *testing.T) {
 		ready = append(ready, page.Integrations...)
 		after = page.NextCursor
 	}
-	require.Equal(
-		t,
-		integrations[2:],
-		ready,
-		"unavailable integrations and a hot backlog cannot hide the next integration",
-	)
+	require.Equal(t, integrations[2:], ready,
+		"unavailable integrations and a hot backlog cannot hide the next integration")
 	page, err := f.store.ListReadyIntegrationInboxIntegrations(f.ctx, after, 100)
 	require.NoError(t, err)
-	require.Equal(
-		t,
-		integrations[2:],
-		page.Integrations,
-		"the next round must revisit ready integrations without draining either backlog",
-	)
+	require.Equal(t, integrations[2:], page.Integrations,
+		"the next round must revisit ready integrations without draining either backlog")
 	require.Zero(t, page.NextCursor)
 }
 
@@ -796,11 +782,9 @@ func TestInboxRecoveryMakesProgressThroughMixedBacklogs(t *testing.T) {
 	require.EqualValues(t, 50, count)
 	ready, err = f.store.ListReadyIntegrationInboxIntegrations(f.ctx, integrationstore.IntegrationInboxIntegration{}, 100)
 	require.NoError(t, err)
-	require.Equal(
-		t,
+	require.Equal(t,
 		[]integrationstore.IntegrationInboxIntegration{{ProjectID: f.project, IntegrationID: f.integrationID}},
-		ready.Integrations,
-	)
+		ready.Integrations)
 	claimed := f.claim(t)
 	require.Equal(t, 2, claimed.AttemptCount, "recovered work resumes its original attempt budget")
 }

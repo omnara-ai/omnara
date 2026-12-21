@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/executionpolicy"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
@@ -19,15 +20,20 @@ type ReceiveContentInput struct {
 	ActorID             uuid.UUID
 	IntegrationTargetID uuid.UUID
 	DeliveryMode        string
-	IdempotencyScope    string
-	IdempotencyKey      string
 	Metadata            json.RawMessage
 	Content             []Content
 	SourceScheduledFor  *time.Time
+	SourceLinkKind      string
+	SourceToolCallID    uuid.UUID
+	SourceModelOutputID uuid.UUID
+	// TraceParent is the normalized W3C traceparent of the request that sent
+	// the input.
+	TraceParent string
 }
 
 type ReceivedContent struct {
-	ID uuid.UUID
+	dbsqlc.GetAgentInputRow
+	Replayed bool
 }
 
 type AdmittedContent struct {
@@ -42,24 +48,40 @@ type InputAdmission struct {
 	Inputs []AdmittedContent
 }
 
-func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) (ReceivedContent, error) {
+func (h *Handle) ReceiveContent(
+	ctx context.Context, scope, key string, input ReceiveContentInput,
+) (ReceivedContent, error) {
+	return h.ReceiveContentOnce(ctx, scope, key, func() (ReceiveContentInput, error) { return input, nil })
+}
+
+func (h *Handle) ReceiveContentOnce(
+	ctx context.Context, scope, key string, prepare func() (ReceiveContentInput, error),
+) (result ReceivedContent, err error) {
+	route, err := h.Route()
+	if err != nil {
+		return ReceivedContent{}, err
+	}
+	defer h.unit.abortOnCommandError(&err)
+	if key != "" {
+		if scope == "" {
+			return ReceivedContent{}, errors.New("input idempotency key requires a scope")
+		}
+		existing, err := dbsqlc.New(h.unit.DB()).GetAgentInputByIdempotency(ctx, dbsqlc.GetAgentInputByIdempotencyParams{
+			ProjectID: route.ProjectID, AgentID: route.AgentID, IdempotencyScope: scope, InputIdempotencyKey: key,
+		})
+		if err == nil {
+			return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(existing), Replayed: true}, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return ReceivedContent{}, err
+		}
+	}
+	input, err := prepare()
+	if err != nil {
+		return ReceivedContent{}, err
+	}
 	return executeCommand(ctx, h, func(m *executionMutation) (ReceivedContent, error) {
 		q := executiondb.New()
-		if input.IdempotencyKey != "" {
-			if input.IdempotencyScope == "" {
-				return ReceivedContent{}, errors.New("input idempotency key requires a scope")
-			}
-			id, err := q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
-				AgentID: h.route.AgentID,
-				Scope:   storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
-			})
-			if err == nil {
-				return ReceivedContent{ID: id}, nil
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return ReceivedContent{}, err
-			}
-		}
 		if input.DeliveryMode != "queued" && input.DeliveryMode != "steering" {
 			return ReceivedContent{}, errors.New("invalid content delivery mode")
 		}
@@ -110,8 +132,12 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 			TargetID: storeutil.IDFromNil(
 				input.IntegrationTargetID,
 			), Mode: input.DeliveryMode, Kind: "content", Metadata: metadata,
-			Scope: storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
-			ScheduledFor: input.SourceScheduledFor})
+			Scope: storeutil.TextFromEmpty(scope), Key: storeutil.TextFromEmpty(key),
+			ScheduledFor:        input.SourceScheduledFor,
+			SourceLinkKind:      storeutil.TextFromEmpty(input.SourceLinkKind),
+			SourceToolCallID:    storeutil.IDFromNil(input.SourceToolCallID),
+			SourceModelOutputID: storeutil.IDFromNil(input.SourceModelOutputID),
+			TraceParent:         storeutil.TextFromEmpty(input.TraceParent)})
 		if err != nil {
 			return ReceivedContent{}, err
 		}
@@ -119,7 +145,7 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 			return ReceivedContent{}, err
 		}
 		if input.SourceScheduledFor != nil {
-			return ReceivedContent{ID: row.ID}, nil
+			return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(row)}, nil
 		}
 		if m.loaded != nil {
 			m.loaded.databaseNow = row.QueuedAt
@@ -134,7 +160,7 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 		} else {
 			m.changed()
 		}
-		return ReceivedContent{ID: row.ID}, nil
+		return ReceivedContent{GetAgentInputRow: dbsqlc.GetAgentInputRow(row)}, nil
 	})
 }
 
@@ -213,6 +239,7 @@ func (h *Handle) admitInputs(
 		return InputAdmission{}, err
 	}
 	loaded := m.loaded
+	h.exportReplacedTurn(m)
 	m.openTurn(result.TurnID)
 	if loaded == nil {
 		return result, nil

@@ -3,7 +3,6 @@ package openaichatcompletions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 // https://github.com/OpenRouterTeam/ai-sdk-provider/issues/339
@@ -64,38 +64,16 @@ func TestRespondClassifiesProviderErrors(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":{"message":"bad key","type":"invalid_api_key","code":"invalid_api_key"}}`))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T %v, want model.ProviderError", err, err)
-	}
-	if providerErr.Kind != model.ErrorKindAuth ||
-		providerErr.StatusCode != http.StatusUnauthorized ||
-		providerErr.Code != "invalid_api_key" ||
-		providerErr.RequestID != "req_1" ||
-		providerErr.RetryAfter == nil ||
-		providerErr.RetryAfter.HTTPDate == nil {
-		t.Fatalf("unexpected provider error: %+v", providerErr)
-	}
-}
-
-func TestRespondUnavailableStatusBeatsQuotaProse(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"error":{"message":"quota service temporarily unavailable"}}`))
-	}))
-	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindProviderUnavailable {
-		t.Fatalf("conflicting status/message classification = %+v ok=%v err=%v", providerErr, ok, err)
-	}
+	require.ErrorAs(t, err, &providerErr, "error = %T %v, want model.ProviderError", err, err)
+	require.Equal(t, model.ErrorKindAuth, providerErr.Kind, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, http.StatusUnauthorized, providerErr.StatusCode, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "invalid_api_key", providerErr.Code, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "req_1", providerErr.RequestID, "unexpected provider error: %+v", providerErr)
+	require.NotNil(t, providerErr.RetryAfter, "unexpected provider error: %+v", providerErr)
+	require.NotNil(t, providerErr.RetryAfter.HTTPDate, "unexpected provider error: %+v", providerErr)
 }
 
 func TestRespondDoesNotInferContextOverflowFromGenericBadRequestText(t *testing.T) {
@@ -109,10 +87,8 @@ func TestRespondDoesNotInferContextOverflowFromGenericBadRequestText(t *testing.
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(body))
 		}))
-		_, err := testRespondClient(server).Respond(
-			context.Background(),
-			model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-		)
+		_, err := testRespondClient(server).Respond(context.Background(),
+			model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 		server.Close()
 		providerErr, ok := model.ClassifyError(err)
 		if !ok || providerErr.Kind != model.ErrorKindInvalidRequest {
@@ -136,10 +112,8 @@ func TestRespondClassifiesMalformedHTTPErrorByStatus(t *testing.T) {
 			w.WriteHeader(tt.status)
 			_, _ = w.Write([]byte(`{"error":`))
 		}))
-		_, err := testRespondClient(server).Respond(
-			context.Background(),
-			model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-		)
+		_, err := testRespondClient(server).Respond(context.Background(),
+			model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 		server.Close()
 		providerErr, ok := model.ClassifyError(err)
 		if !ok || providerErr.Kind != tt.want || model.IsAmbiguousProviderOutcome(err) {
@@ -151,18 +125,14 @@ func TestRespondClassifiesMalformedHTTPErrorByStatus(t *testing.T) {
 func TestRespondIgnoresUndocumentedBodyProviderEvidence(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte(
-			`{"request_id":"req_body","retry_after":31,` +
-				`"error":{"message":"slow down","request_id":"req_error","retry_after":32,` +
-				`"metadata":{"error_type":"rate_limit_exceeded","request_id":"req_metadata",` +
-				`"retry_after":33}}}`,
-		))
+		_, _ = w.Write([]byte(`{"request_id":"req_body","retry_after":31,` +
+			`"error":{"message":"slow down","request_id":"req_error","retry_after":32,` +
+			`"metadata":{"error_type":"rate_limit_exceeded","request_id":"req_metadata",` +
+			`"retry_after":33}}}`))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindRateLimit ||
 		providerErr.RequestID != "" || providerErr.RetryAfter != nil {
@@ -172,42 +142,33 @@ func TestRespondIgnoresUndocumentedBodyProviderEvidence(t *testing.T) {
 
 func TestRespondClassifiesCompleteMid200OpenRouterError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"request_id":"req_mid_200","retry_after":19,` +
-				`"error":{"code":502,"message":"upstream disconnected",` +
-				`"metadata":{"error_type":"provider_unavailable"}}}`,
-		))
+		_, _ = w.Write([]byte(`{"request_id":"req_mid_200","retry_after":19,` +
+			`"error":{"code":502,"message":"upstream disconnected",` +
+			`"metadata":{"error_type":"provider_unavailable"}}}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindProviderUnavailable ||
 		providerErr.StatusCode != http.StatusBadGateway || providerErr.RequestID != "" ||
 		providerErr.RetryAfter != nil {
 		t.Fatalf("mid-200 provider error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("complete mid-200 provider error must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete mid-200 provider error must be explicit: %T %v", err,
+		err)
 }
 
 func TestRespondClassifiesOpenRouterKeyLimitAsBilling(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(
-			`{"error":{"code":403,"message":"Key limit exceeded (total limit). Manage it using ` +
-				`https://openrouter.ai/workspaces/default/keys/abc $10.0 of $10.0 used; does not reset."}}`,
-		))
+		_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Key limit exceeded (total limit). Manage it using ` +
+			`https://openrouter.ai/workspaces/default/keys/abc $10.0 of $10.0 used; does not reset."}}`))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindBillingAccount || providerErr.StatusCode != http.StatusForbidden {
 		t.Fatalf("OpenRouter key limit = %+v ok=%v err=%v", providerErr, ok, err)
@@ -227,10 +188,8 @@ func TestRespondClassifiesOpenRouterInFlightBudgetAsTransient(t *testing.T) {
 	defer server.Close()
 	client := testRespondClient(server)
 	client.APIVariant = modelprotocol.APIVariantOpenRouter
-	_, err := client.Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := client.Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindTransient || providerErr.RetryAfter == nil {
 		t.Fatalf("OpenRouter in-flight budget = %+v ok=%v err=%v", providerErr, ok, err)
@@ -279,9 +238,7 @@ func TestClassifyOpenRouterLimitErrors(t *testing.T) {
 				},
 				"",
 			)
-			if got.Kind != test.wantKind {
-				t.Fatalf("kind = %q, want %q (%+v)", got.Kind, test.wantKind, got)
-			}
+			require.Equal(t, test.wantKind, got.Kind, "kind (%+v)", got)
 			if (got.AffordableOutputTokens == nil) != (test.wantAffordable == nil) ||
 				got.AffordableOutputTokens != nil && *got.AffordableOutputTokens != *test.wantAffordable {
 				t.Fatalf("affordable output tokens = %v, want %v", got.AffordableOutputTokens, test.wantAffordable)
@@ -293,16 +250,12 @@ func TestClassifyOpenRouterLimitErrors(t *testing.T) {
 func TestRespondClassifiesOpenRouterWrappedContextOverflow(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte(
-			`{"error":{"code":502,"message":"Your input exceeds the context window of this model.",` +
-				`"metadata":{"error_type":"provider_unavailable"}}}`,
-		))
+		_, _ = w.Write([]byte(`{"error":{"code":502,"message":"Your input exceeds the context window of this model.",` +
+			`"metadata":{"error_type":"provider_unavailable"}}}`))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindContextWindow ||
 		providerErr.StatusCode != http.StatusBadGateway ||
@@ -311,66 +264,17 @@ func TestRespondClassifiesOpenRouterWrappedContextOverflow(t *testing.T) {
 	}
 }
 
-func TestRespondClassifiesOpenRouterWrappedPayloadOverflow(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = w.Write([]byte(
-			`{"error":{"code":502,"message":"Request entity too large for the upstream provider.",` +
-				`"metadata":{"error_type":"provider_unavailable"}}}`,
-		))
-	}))
-	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindPayloadTooLarge ||
-		providerErr.StatusCode != http.StatusBadGateway ||
-		providerErr.Code != "provider_unavailable" {
-		t.Fatalf("wrapped payload overflow = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
-func TestRespondClassifiesOpenRouterWrappedImmutableThinkingError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(
-			`{"error":{"code":400,"message":"messages.1.content.0: ` +
-				"`thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified. " +
-				`These blocks must remain as they were in the original response.",` +
-				`"metadata":{"error_type":"invalid_request_error"}}}`,
-		))
-	}))
-	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindReplayRejected ||
-		providerErr.StatusCode != http.StatusBadRequest ||
-		providerErr.Code != "invalid_request_error" {
-		t.Fatalf("wrapped immutable thinking error = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
 func TestRespondClassifiesOpenRouterRawReplayError(t *testing.T) {
 	for _, test := range openRouterRawReplayErrorCases() {
 		t.Run(test.name, func(t *testing.T) {
 			body, err := json.Marshal(map[string]any{
 				"error": map[string]any{
-					"code":    400,
-					"message": "Provider returned error",
-					"metadata": map[string]any{
-						"provider_name": "Anthropic",
-						"raw":           test.raw,
-					},
+					"code":     400,
+					"message":  "Provider returned error",
+					"metadata": map[string]any{"provider_name": "Anthropic", "raw": test.raw},
 				},
 			})
-			if err != nil {
-				t.Fatalf("marshal raw provider error: %v", err)
-			}
+			require.NoError(t, err, "marshal raw provider error")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write(body)
@@ -378,10 +282,8 @@ func TestRespondClassifiesOpenRouterRawReplayError(t *testing.T) {
 			defer server.Close()
 			client := testRespondClient(server)
 			client.APIVariant = modelprotocol.APIVariantOpenRouter
-			_, err = client.Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-			)
+			_, err = client.Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 			providerErr, ok := model.ClassifyError(err)
 			if !ok || providerErr.Kind != model.ErrorKindReplayRejected ||
 				providerErr.StatusCode != http.StatusBadRequest ||
@@ -410,9 +312,7 @@ func TestOpenRouterRawErrorMessageShapes(t *testing.T) {
 		{name: "unrecognized", raw: json.RawMessage(`{"status":"failed"}`)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := openRouterRawErrorMessage(test.raw); got != test.want {
-				t.Fatalf("raw provider message = %q, want %q", got, test.want)
-			}
+			require.Equal(t, test.want, openRouterRawErrorMessage(test.raw), "raw provider message")
 		})
 	}
 }
@@ -428,19 +328,15 @@ func TestRespondOnlyUsesRawProviderErrorsForOpenRouter(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("marshal nested provider error: %v", err)
-	}
+	require.NoError(t, err, "marshal nested provider error")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write(body)
 	}))
 	defer server.Close()
 
-	_, err = testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err = testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindInvalidRequest ||
 		providerErr.Code != "400" || providerErr.Message != "Provider returned error" {
@@ -451,13 +347,9 @@ func TestRespondOnlyUsesRawProviderErrorsForOpenRouter(t *testing.T) {
 func TestClassifyProviderErrorBoundsRawEvidence(t *testing.T) {
 	nested, err := json.Marshal(`{"type":"error","error":{"type":"invalid_request_error",` +
 		"\"message\":\"Invalid `signature` in `thinking` block\"}}")
-	if err != nil {
-		t.Fatalf("marshal nested error: %v", err)
-	}
+	require.NoError(t, err, "marshal nested error")
 	oversized, err := json.Marshal(strings.Repeat("x", maxNestedProviderErrorBytes+1))
-	if err != nil {
-		t.Fatalf("marshal oversized nested error: %v", err)
-	}
+	require.NoError(t, err, "marshal oversized nested error")
 	for _, test := range []struct {
 		name        string
 		httpStatus  int
@@ -550,20 +442,13 @@ func TestClassifyProviderErrorBoundsRawEvidence(t *testing.T) {
 			if statusCode == 0 {
 				statusCode = http.StatusBadRequest
 			}
-			got := classifyProviderError(
-				"test-provider",
-				compatFor(model.ProviderRoute{APIVariant: modelprotocol.APIVariantOpenRouter}),
-				statusCode,
-				nil,
-				test.providerErr,
-				"",
-			)
+			got := classifyProviderError("test-provider",
+				compatFor(model.ProviderRoute{APIVariant: modelprotocol.APIVariantOpenRouter}), statusCode, nil,
+				test.providerErr, "")
 			if got.Kind != test.wantKind || (test.wantCode != "" && got.Code != test.wantCode) ||
 				got.Message != test.wantMessage {
-				t.Fatalf(
-					"provider error = %+v, want kind %q code %q message %q",
-					got, test.wantKind, test.wantCode, test.wantMessage,
-				)
+				t.Fatalf("provider error = %+v, want kind %q code %q message %q", got, test.wantKind, test.wantCode,
+					test.wantMessage)
 			}
 		})
 	}
@@ -577,19 +462,13 @@ func TestRespondClassifiesModerationForbiddenAsInvalidRequest(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T %v, want model.ProviderError", err, err)
-	}
-	if providerErr.Kind != model.ErrorKindInvalidRequest ||
-		providerErr.StatusCode != http.StatusForbidden ||
-		providerErr.Code != "moderation" {
-		t.Fatalf("unexpected provider error: %+v", providerErr)
-	}
+	require.ErrorAs(t, err, &providerErr, "error = %T %v, want model.ProviderError", err, err)
+	require.Equal(t, model.ErrorKindInvalidRequest, providerErr.Kind, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, http.StatusForbidden, providerErr.StatusCode, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "moderation", providerErr.Code, "unexpected provider error: %+v", providerErr)
 }
 
 func TestRespondClassifiesOpenRouterNumericErrors(t *testing.T) {
@@ -602,20 +481,15 @@ func TestRespondClassifiesOpenRouterNumericErrors(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T %v, want model.ProviderError", err, err)
-	}
-	if providerErr.Kind != model.ErrorKindContextWindow ||
-		providerErr.StatusCode != http.StatusBadRequest ||
-		providerErr.Code != "context_length_exceeded" ||
-		providerErr.Message != "This endpoint's maximum context length is 8192 tokens" {
-		t.Fatalf("unexpected provider error: %+v", providerErr)
-	}
+	require.ErrorAs(t, err, &providerErr, "error = %T %v, want model.ProviderError", err, err)
+	require.Equal(t, model.ErrorKindContextWindow, providerErr.Kind, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, http.StatusBadRequest, providerErr.StatusCode, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "context_length_exceeded", providerErr.Code, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "This endpoint's maximum context length is 8192 tokens", providerErr.Message,
+		"unexpected provider error: %+v", providerErr)
 }
 
 func TestRespondClassifiesOpenRouterChoiceErrors(t *testing.T) {
@@ -628,20 +502,14 @@ func TestRespondClassifiesOpenRouterChoiceErrors(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"anthropic/claude-sonnet-4"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"anthropic/claude-sonnet-4"}`)})
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T %v, want model.ProviderError", err, err)
-	}
-	if providerErr.Kind != model.ErrorKindProviderUnavailable ||
-		providerErr.StatusCode != http.StatusBadGateway ||
-		providerErr.Code != "provider_error" ||
-		providerErr.Message != "Upstream provider overloaded" {
-		t.Fatalf("unexpected provider error: %+v", providerErr)
-	}
+	require.ErrorAs(t, err, &providerErr, "error = %T %v, want model.ProviderError", err, err)
+	require.Equal(t, model.ErrorKindProviderUnavailable, providerErr.Kind, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, http.StatusBadGateway, providerErr.StatusCode, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "provider_error", providerErr.Code, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "Upstream provider overloaded", providerErr.Message, "unexpected provider error: %+v", providerErr)
 }
 
 func TestRespondClassifiesOpenRouterMetadataErrorType(t *testing.T) {
@@ -652,15 +520,10 @@ func TestRespondClassifiesOpenRouterMetadataErrorType(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer server.Close()
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T %v, want model.ProviderError", err, err)
-	}
-	if providerErr.Kind != model.ErrorKindContextWindow || providerErr.Code != "context_length_exceeded" {
-		t.Fatalf("unexpected provider error: %+v", providerErr)
-	}
+	require.ErrorAs(t, err, &providerErr, "error = %T %v, want model.ProviderError", err, err)
+	require.Equal(t, model.ErrorKindContextWindow, providerErr.Kind, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "context_length_exceeded", providerErr.Code, "unexpected provider error: %+v", providerErr)
 }

@@ -10,12 +10,13 @@ import {
   type ToolPart,
 } from '@/components/agents/AgentToolGroup'
 import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
+import { MessageLink } from '@/components/agents/MessageLink'
 import { CircleDashed } from '@/components/icons'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
 import {
+  isInsufficientCreditsCode,
   isInsufficientCreditsModelError,
-  isInsufficientCreditsToolError,
 } from '@/lib/insufficient-credits'
 import { useWebConfig } from '@/lib/web-config'
 
@@ -51,19 +52,15 @@ function ActorLabel({
   )
 }
 
+const markdownComponents = { a: MessageLink }
+
 function AssistantMarkdown({ children }: { children: string }) {
   return (
     <Streamdown
       className="type-body-small leading-prose max-w-3xl py-0.5 text-pretty"
       codeBlockMaxHeight={0}
       tableMaxHeight={0}
-      components={{
-        a: ({ children: linkChildren, ...props }) => (
-          <a {...props} target="_blank" rel="noreferrer">
-            {linkChildren}
-          </a>
-        ),
-      }}
+      components={markdownComponents}
     >
       {children}
     </Streamdown>
@@ -114,12 +111,14 @@ function groupToolRuns(parts: MessagePart[]): (MessagePart | Step[])[] {
 
 export function AgentChatMessage({
   message,
+  managedAssistant = false,
   currentActorId,
   orgID,
   projectID,
   agentID,
 }: {
   message: OmnaraUIMessage
+  managedAssistant?: boolean
   currentActorId?: string
   orgID: string
   projectID: string
@@ -135,7 +134,7 @@ export function AgentChatMessage({
     message.parts.some(
       (part) =>
         (part.type === 'data-model-error' && isInsufficientCreditsModelError(part.data.text)) ||
-        (part.type === 'dynamic-tool' && isInsufficientCreditsToolError(part.toolErrorCode)),
+        (part.type === 'dynamic-tool' && isInsufficientCreditsCode(part.toolErrorCode)),
     )
 
   return (
@@ -146,7 +145,14 @@ export function AgentChatMessage({
         ) : null}
         {groupToolRuns(message.parts).map((part) => {
           if (Array.isArray(part)) {
-            return <AgentToolGroup key={part[0]?.id} parts={part} />
+            return (
+              <AgentToolGroup
+                key={part[0]?.id}
+                managedAssistant={managedAssistant}
+                parts={part}
+                scope={{ orgID, projectID, agentID }}
+              />
+            )
           }
           if (part.type === 'text') {
             if (message.role === 'assistant') {

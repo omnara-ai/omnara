@@ -94,8 +94,6 @@ it.each([
       expect(container.querySelector('[aria-label="Connection"]')?.textContent).toContain(control)
     })
     expect(container.querySelector<HTMLInputElement>('#integration-name')?.value).toBe(defaultName)
-    expect(container.textContent).not.toContain('Name in Omnara')
-    expect(container.textContent).not.toContain('A permanent name for this integration')
     await enter('Integration name', 'team-helper')
     expect(container.querySelector<HTMLInputElement>('#integration-name')?.value).toBe(
       'team-helper',

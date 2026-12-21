@@ -58,6 +58,26 @@ func (q *Queries) CancelExecutionInputs(ctx context.Context, db DBTX, arg Cancel
 	return result.RowsAffected(), nil
 }
 
+const clearExecutionGeneration = `-- name: ClearExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='',api_variant='',provider_response_id=''
+WHERE agent_id=$1 AND id=$2 AND runtime_lock_id=$3
+ AND state='started'
+`
+
+type ClearExecutionGenerationParams struct {
+	AgentID   uuid.UUID
+	ContextID uuid.UUID
+	RuntimeID uuid.UUID
+}
+
+func (q *Queries) ClearExecutionGeneration(ctx context.Context, db DBTX, arg ClearExecutionGenerationParams) (int64, error) {
+	result, err := db.Exec(ctx, clearExecutionGeneration, arg.AgentID, arg.ContextID, arg.RuntimeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const consumeExecutionWakeup = `-- name: ConsumeExecutionWakeup :exec
 DELETE FROM agent_wakeups WHERE agent_id=$1
 `
@@ -327,4 +347,31 @@ func (q *Queries) TryLockExecutionRuntime(ctx context.Context, db DBTX, arg TryL
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const writeExecutionGeneration = `-- name: WriteExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='openai-chat-completions',api_variant='openrouter',
+ provider_response_id=$1
+WHERE agent_id=$2 AND id=$3 AND runtime_lock_id=$4
+ AND state IN ('started','failed','canceled') AND api_format='' AND provider_response_id=''
+`
+
+type WriteExecutionGenerationParams struct {
+	GenerationID string
+	AgentID      uuid.UUID
+	ContextID    uuid.UUID
+	RuntimeID    uuid.UUID
+}
+
+func (q *Queries) WriteExecutionGeneration(ctx context.Context, db DBTX, arg WriteExecutionGenerationParams) (int64, error) {
+	result, err := db.Exec(ctx, writeExecutionGeneration,
+		arg.GenerationID,
+		arg.AgentID,
+		arg.ContextID,
+		arg.RuntimeID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

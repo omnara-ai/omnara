@@ -14,19 +14,18 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveStorageUploadRequest(t *testing.T) {
 	resolved, err := resolveStorageUploadRequest(json.RawMessage(
 		`{"path":"/artifacts","source":"reports/final.pdf","machine_id":"mch_aaaaaaaaaaaaaaaaaaaaaaaaae"}`,
 	))
-	if err != nil {
-		t.Fatalf("resolve upload: %v", err)
-	}
-	if resolved.Source != "reports/final.pdf" ||
-		resolved.MachineID != uuid.MustParse("00000000-0000-0000-0000-000000000001") {
-		t.Fatalf("resolved upload = %+v", resolved)
-	}
+	require.NoError(t, err, "resolve upload")
+	require.Equal(t, "reports/final.pdf", resolved.Source, "resolved upload = %+v", resolved)
+	require.Equal(t, uuid.MustParse("00000000-0000-0000-0000-000000000001"), resolved.MachineID, "resolved upload = %+v",
+		resolved)
 
 	tests := []struct {
 		name string
@@ -51,28 +50,21 @@ func TestResolveStorageUploadRequest(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := resolveStorageUploadRequest(json.RawMessage(test.raw))
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want %q", err, test.want)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 }
 
 func TestResolveStorageDownloadRequest(t *testing.T) {
 	artifactID, err := publicid.Encode(publicid.KindArtifact, uuid.New())
-	if err != nil {
-		t.Fatalf("encode artifact id: %v", err)
-	}
+	require.NoError(t, err, "encode artifact id")
 	artifact, err := resolveStorageDownloadRequest(json.RawMessage(
 		`{"path":"/artifacts/` + artifactID + `","destination":"downloads/final.pdf"}`,
 	))
-	if err != nil {
-		t.Fatalf("resolve artifact download: %v", err)
-	}
-	if artifact.Path != "/artifacts/"+artifactID ||
-		artifact.Destination != "downloads/final.pdf" {
-		t.Fatalf("resolved artifact download = %+v", artifact)
-	}
+	require.NoError(t, err, "resolve artifact download")
+	require.Equal(t, "/artifacts/"+artifactID, artifact.Path, "resolved artifact download = %+v", artifact)
+	require.Equal(t, "downloads/final.pdf", artifact.Destination, "resolved artifact download = %+v", artifact)
 	tests := []struct {
 		name string
 		raw  string
@@ -100,9 +92,8 @@ func TestResolveStorageDownloadRequest(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := resolveStorageDownloadRequest(json.RawMessage(test.raw))
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want %q", err, test.want)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 }
@@ -125,62 +116,39 @@ func TestFileTransferApprovalPinsBindingAndInput(t *testing.T) {
 			bindingID := uuid.New()
 			call := model.ToolCall{ID: "call_transfer", Name: tc.tool, Input: json.RawMessage(tc.input)}
 			approvedInput, err := fileTransferAuthorizationInput(bindingID, call.Input)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			authorization, err := toolpermission.NewAuthorization(call.Name, approvedInput)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			selection := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
 			mode, ok := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), selection.Mode)
-			if !ok {
-				t.Fatal("always_ask descriptor missing")
-			}
+			require.True(t, ok, "always_ask descriptor missing")
 			value, err := toolpermission.NewAllowDenyForm("Permission requested for "+call.Name, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			request, err := toolpermission.NewRequest(mode, selection, authorization, value)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			requestJSON, err := json.Marshal(request)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			action := executionstore.AgentInteractionRecord{
 				ProviderCallID: call.ID, InteractionKind: executionstore.AgentInteractionKindPermission,
 				Request: requestJSON,
 			}
-			if !toolCallAuthorizationMatches(action, call, uuid.Nil, selection, approvedInput) {
-				t.Fatal("approved authorization did not match")
-			}
+			require.True(t, toolCallAuthorizationMatches(action, call, uuid.Nil, selection, approvedInput),
+				"approved authorization did not match")
 			otherBinding, err := fileTransferAuthorizationInput(uuid.New(), call.Input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if toolCallAuthorizationMatches(action, call, uuid.Nil, selection, otherBinding) {
-				t.Fatal("different binding matched approved authorization")
-			}
+			require.NoError(t, err)
+			require.False(t, toolCallAuthorizationMatches(action, call, uuid.Nil, selection, otherBinding),
+				"different binding matched approved authorization")
 			var fields map[string]string
-			if err := json.Unmarshal(call.Input, &fields); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(call.Input, &fields))
 			for field, original := range fields {
 				fields[field] = original + "-changed"
 				changedInput, err := json.Marshal(fields)
 				fields[field] = original
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				changedAuthorization, err := fileTransferAuthorizationInput(bindingID, changedInput)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if toolCallAuthorizationMatches(action, call, uuid.Nil, selection, changedAuthorization) {
-					t.Fatalf("changed %s matched approved authorization", field)
-				}
+				require.NoError(t, err)
+				require.False(t, toolCallAuthorizationMatches(action, call, uuid.Nil, selection, changedAuthorization),
+					"changed %s matched approved authorization", field)
 			}
 		})
 	}
@@ -202,15 +170,11 @@ func TestFileTransferProcessInput(t *testing.T) {
 		if tc.direction == processcmd.FileTransferDownload {
 			target.ID = uuid.New()
 			id, err := publicid.Encode(publicid.KindArtifact, target.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			remotePath += "/" + id
 		}
 		input, err := fileTransferProcessInput(context.Background(), nil, tc.direction, localPath, remotePath, false, tc.view)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		want := processcmd.FileTransfer{
 			Direction: tc.direction, LocalPath: localPath, Target: processcmd.FileTarget{Artifact: &target},
 		}
@@ -222,38 +186,27 @@ func TestFileTransferProcessInput(t *testing.T) {
 }
 
 func TestUploadInputValidation(t *testing.T) {
-	tool, ok, err := toolImplementationFor(toolcatalog.ToolNameStorageUpload)
-	if err != nil || !ok {
-		t.Fatalf("storage_upload registration: %v", err)
-	}
+	tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolNameStorageUpload)
+	require.NoError(t, err, "storage_upload registration")
+	require.True(t, ok, "storage_upload registration")
 	digest := "sha256:" + strings.Repeat("0", 64)
-	if err := tool.validateInput(
-		json.RawMessage(`{"path":"/memory/team/file","source":"file","expected_digest":"` + digest + `"}`),
-	); err == nil {
-		t.Fatal("accepted expected_digest")
-	}
-	if err := tool.validateInput(json.RawMessage(`{"path":"/memory/team/file","source":"file","force":true}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := tool.validateInput(json.RawMessage(`{"path":"/artifacts","source":"file","force":true}`)); err == nil {
-		t.Fatal("artifact accepted force")
-	}
-	if err := tool.validateInput(json.RawMessage(`{"path":"/artifacts","source":"shot.png","view":true}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := tool.validateInput(
+	require.Error(t, tool.validateInput(
+		json.RawMessage(`{"path":"/memory/team/file","source":"file","expected_digest":"`+digest+`"}`),
+	), "accepted expected_digest")
+	require.NoError(t, tool.validateInput(json.RawMessage(`{"path":"/memory/team/file","source":"file","force":true}`)))
+	require.Error(t, tool.validateInput(json.RawMessage(`{"path":"/artifacts","source":"file","force":true}`)),
+		"artifact accepted force")
+	require.NoError(t, tool.validateInput(json.RawMessage(`{"path":"/artifacts","source":"shot.png","view":true}`)))
+	require.Error(t, tool.validateInput(
 		json.RawMessage(`{"path":"/memory/team/file","source":"file","view":true}`),
-	); err == nil {
-		t.Fatal("memory upload accepted view")
-	}
+	), "memory upload accepted view")
 	if err := tool.validateInput(
 		json.RawMessage(`{"path":"/artifacts/shot.png","source":"shot.png"}`),
 	); err == nil || !strings.Contains(err.Error(), "with no file name after it") {
 		t.Fatalf("artifact upload to a file name error = %v", err)
 	}
-	if err := validateStorageList(json.RawMessage(`{"pattern":"/memory/*","cursor":"old"}`)); err == nil {
-		t.Fatal("storage_list accepted removed cursor field")
-	}
+	require.Error(t, validateStorageList(json.RawMessage(`{"pattern":"/memory/*","cursor":"old"}`)),
+		"storage_list accepted removed cursor field")
 }
 
 func TestFileToolPaths(t *testing.T) {
@@ -261,10 +214,9 @@ func TestFileToolPaths(t *testing.T) {
 		toolcatalog.ToolNameStorageUpload, toolcatalog.ToolNameStorageDownload, toolcatalog.ToolNameStorageWrite,
 	} {
 		t.Run(toolName, func(t *testing.T) {
-			tool, ok, err := toolImplementationFor(toolName)
-			if err != nil || !ok {
-				t.Fatal("tool missing from catalog")
-			}
+			tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolName)
+			require.NoError(t, err, "tool missing from catalog")
+			require.True(t, ok, "tool missing from catalog")
 			artifactPath := "/artifacts/art_aaaaaaaaaaaaaaaaaaaaaaaaae"
 			for _, path := range []string{
 				"/artifacts", artifactPath, "/artifacts/art_Z3JEHCYD5N6A2BFGIK7MV4QTRW",
@@ -286,12 +238,9 @@ func TestFileToolPaths(t *testing.T) {
 				}
 				wantValid = wantValid || path == "/memory/team/nested/note.md"
 				raw, err := json.Marshal(input)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := tool.validateInput(raw); (err == nil) != wantValid {
-					t.Errorf("path %q: error = %v, want valid = %t", path, err, wantValid)
-				}
+				require.NoError(t, err)
+				err = tool.validateInput(raw)
+				assert.Equal(t, wantValid, err == nil, "path %q: error = %v", path, err)
 			}
 		})
 	}

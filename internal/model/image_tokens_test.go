@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderImageTokenEstimates(t *testing.T) {
@@ -17,11 +19,7 @@ func TestProviderImageTokenEstimates(t *testing.T) {
 		got  int
 		want int
 	}{
-		{
-			name: "anthropic patches",
-			got:  AnthropicImageTokenEstimate("claude-sonnet-4-6", media),
-			want: 1_369,
-		},
+		{name: "anthropic patches", got: AnthropicImageTokenEstimate("claude-sonnet-4-6", media), want: 1_369},
 		{name: "openai original patches", got: OpenAIImageTokenEstimate("gpt-5.6-sol", media), want: 1_229},
 		{name: "openai bounded patches", got: OpenAIImageTokenEstimate("gpt-5-mini", media), want: 1_229},
 		{name: "openai nano multiplier", got: OpenAIImageTokenEstimate("gpt-5-nano", media), want: 1_536},
@@ -34,9 +32,7 @@ func TestProviderImageTokenEstimates(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if test.got != test.want {
-				t.Fatalf("estimate = %d, want %d", test.got, test.want)
-			}
+			require.Equal(t, test.want, test.got, "estimate")
 		})
 	}
 }
@@ -108,14 +104,8 @@ func TestAnthropicImageTokenEstimateMatchesDocumentedResolutionTiers(t *testing.
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := anthropicImageTokenEstimateForDimensions(
-				test.providerModelSlug,
-				test.width,
-				test.height,
-			)
-			if got != test.want {
-				t.Fatalf("estimate = %d, want %d", got, test.want)
-			}
+			got := anthropicImageTokenEstimateForDimensions(test.providerModelSlug, test.width, test.height)
+			require.Equal(t, test.want, got, "estimate")
 		})
 	}
 }
@@ -229,14 +219,8 @@ func TestOpenAIImageTokenEstimateMatchesDocumentedPatchExamples(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := openAIImageTokenEstimateForDimensions(
-				test.providerModelSlug,
-				test.width,
-				test.height,
-			)
-			if got != test.want {
-				t.Fatalf("estimate = %d, want %d", got, test.want)
-			}
+			got := openAIImageTokenEstimateForDimensions(test.providerModelSlug, test.width, test.height)
+			require.Equal(t, test.want, got, "estimate")
 		})
 	}
 }
@@ -258,66 +242,39 @@ func TestOpenAICompatibleClaudeUsesDownstreamImageTokenizer(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := openAIImageTokenEstimateForDimensions(
-				test.providerModelSlug,
-				3_840,
-				2_160,
-			)
-			if got != test.want {
-				t.Fatalf("routed Claude estimate = %d, want %d", got, test.want)
-			}
+			got := openAIImageTokenEstimateForDimensions(test.providerModelSlug, 3_840, 2_160)
+			require.Equal(t, test.want, got, "routed Claude estimate")
 		})
 	}
 }
 
 func TestAmbiguousOpenAICompatibleAliasUsesGenericImageFallback(t *testing.T) {
-	generic := openAIImageTokenEstimateForDimensions(
-		"private-deployment",
-		3_840,
-		2_160,
-	)
+	generic := openAIImageTokenEstimateForDimensions("private-deployment", 3_840, 2_160)
 	for _, alias := range []string{"company-claude-4-router", "claude-4-router"} {
-		ambiguous := openAIImageTokenEstimateForDimensions(
-			alias,
-			3_840,
-			2_160,
-		)
-		if ambiguous != generic {
-			t.Errorf("%s estimate = %d, want generic fallback %d", alias, ambiguous, generic)
-		}
+		ambiguous := openAIImageTokenEstimateForDimensions(alias, 3_840, 2_160)
+		assert.Equal(t, generic, ambiguous, "%s", alias)
 	}
 }
 
 func TestOpenAICompatibleFallbacksUseLargestImageEstimate(t *testing.T) {
 	media := modelcontext.ResolvedMedia{Data: pngImage(t, 3_840, 2_160)}
-	got := OpenAIImageTokenEstimateForModels(
-		[]string{"anthropic/claude-sonnet-4.6", "openai/gpt-5.6"},
-		media,
-	)
-	if got != 9_792 {
-		t.Fatalf("fallback estimate = %d, want 9792", got)
-	}
+	got := OpenAIImageTokenEstimateForModels([]string{"anthropic/claude-sonnet-4.6", "openai/gpt-5.6"}, media)
+	require.Equal(t, 9_792, got, "fallback estimate")
 }
 
 func TestUnknownOpenAIModelUsesWorstKnownAspectRatioFormula(t *testing.T) {
 	media := modelcontext.ResolvedMedia{Data: pngImage(t, 100, 10_000)}
 	worstKnown := OpenAIImageTokenEstimate("gpt-4o-mini", media)
-	if got := OpenAIImageTokenEstimate("routed-model", media); got < worstKnown {
-		t.Fatalf("unknown routed estimate = %d, want at least worst known %d", got, worstKnown)
-	}
+	require.GreaterOrEqual(t, OpenAIImageTokenEstimate("routed-model", media), worstKnown, "unknown routed estimate")
 }
 
 func TestProviderImageTokenEstimateFallbacksAreConservative(t *testing.T) {
 	media := modelcontext.ResolvedMedia{Data: []byte("not an image")}
-	if got := AnthropicImageTokenEstimate("claude-sonnet-4-6", media); got != anthropicStandardMaxImageTokens {
-		t.Fatalf("standard anthropic fallback = %d, want %d", got, anthropicStandardMaxImageTokens)
-	}
-	if got := AnthropicImageTokenEstimate("private-deployment", media); got != anthropicHighMaxImageTokens {
-		t.Fatalf("unknown anthropic fallback = %d, want %d", got, anthropicHighMaxImageTokens)
-	}
-	if got := OpenAIImageTokenEstimate("unknown", media); got != openAIUnknownImageTokens {
-		t.Fatalf("openai fallback = %d, want %d", got, openAIUnknownImageTokens)
-	}
+	require.Equal(t, anthropicStandardMaxImageTokens, AnthropicImageTokenEstimate("claude-sonnet-4-6", media),
+		"standard anthropic fallback")
+	require.Equal(t, anthropicHighMaxImageTokens, AnthropicImageTokenEstimate("private-deployment", media),
+		"unknown anthropic fallback")
+	require.Equal(t, openAIUnknownImageTokens, OpenAIImageTokenEstimate("unknown", media), "openai fallback")
 }
 
 func TestIsClaudeFamilyModelSlugRecognizesProviderSpellings(t *testing.T) {
@@ -332,18 +289,14 @@ func TestIsClaudeFamilyModelSlugRecognizesProviderSpellings(t *testing.T) {
 		"my-claude-proxy":                                 false,
 		"gpt-5.5":                                         false,
 	} {
-		if got := IsClaudeFamilyModelSlug(slug); got != want {
-			t.Errorf("IsClaudeFamilyModelSlug(%q) = %t, want %t", slug, got, want)
-		}
+		assert.Equal(t, want, IsClaudeFamilyModelSlug(slug), "IsClaudeFamilyModelSlug(%q)", slug)
 	}
 }
 
 func TestBedrockClaudeUsesItsResolutionTier(t *testing.T) {
 	media := modelcontext.ResolvedMedia{Data: []byte("not an image")}
 	got := AnthropicImageTokenEstimate("us.anthropic.claude-sonnet-4-6", media)
-	if got != anthropicStandardMaxImageTokens {
-		t.Fatalf("bedrock anthropic fallback = %d, want %d", got, anthropicStandardMaxImageTokens)
-	}
+	require.Equal(t, anthropicStandardMaxImageTokens, got, "bedrock anthropic fallback")
 }
 
 func pngImage(t *testing.T, width, height int) []byte {
@@ -351,8 +304,6 @@ func pngImage(t *testing.T, width, height int) []byte {
 	imageValue := image.NewRGBA(image.Rect(0, 0, width, height))
 	imageValue.Set(0, 0, color.White)
 	var body bytes.Buffer
-	if err := png.Encode(&body, imageValue); err != nil {
-		t.Fatalf("encode png: %v", err)
-	}
+	require.NoError(t, png.Encode(&body, imageValue), "encode png")
 	return body.Bytes()
 }

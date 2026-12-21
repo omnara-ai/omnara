@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func claimNormalModelCallForToolsTest(
@@ -25,18 +26,10 @@ func claimNormalModelCallForToolsTest(
 	t.Helper()
 	sourceModelOutputID := uuid.Nil
 	if sourceModelCallContextID != uuid.Nil {
-		output, found, err := store.Execution().GetModelOutputForContext(
-			ctx,
-			projectID,
-			agentID,
-			sourceModelCallContextID,
-		)
-		if err != nil {
-			t.Fatalf("load source model output: %v", err)
-		}
-		if !found {
-			t.Fatalf("source model context %s has no output", sourceModelCallContextID)
-		}
+		output, found, err := store.Execution().GetModelOutputForContext(ctx, projectID, agentID,
+			sourceModelCallContextID)
+		require.NoError(t, err, "load source model output")
+		require.True(t, found, "source model context %s has no output", sourceModelCallContextID)
 		sourceModelOutputID = output.ID
 	}
 	prepared1, err := store.Execution().
@@ -50,8 +43,6 @@ func claimNormalModelCallForToolsTest(
 		})
 	claim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim normal model call: %v", err)
-	}
+	require.NoError(t, err, "claim normal model call")
 	return claim
 }

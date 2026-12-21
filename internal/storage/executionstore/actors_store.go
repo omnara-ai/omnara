@@ -49,28 +49,45 @@ type UpsertActorIdentityInput struct {
 	Metadata         resourcemeta.Metadata
 }
 
+func validateUpsertActorIdentityInput(
+	input UpsertActorIdentityInput,
+) (ActorProvider, string, string, json.RawMessage, error) {
+	provider := ActorProvider(strings.TrimSpace(string(input.Provider)))
+	providerTenantID := strings.TrimSpace(input.ProviderTenantID)
+	providerUserID := strings.TrimSpace(input.ProviderUserID)
+	if input.ProjectID == uuid.Nil || provider == "" || providerUserID == "" {
+		return "", "", "", nil, errors.New("project, provider, and provider user id are required")
+	}
+	if provider != ActorProviderExternal && providerTenantID == "" {
+		return "", "", "", nil, errors.New("provider tenant id is required for non-external actors")
+	}
+	if err := validateActorText(providerTenantID, providerUserID, input.DisplayName); err != nil {
+		return "", "", "", nil, err
+	}
+	metadata, err := input.Metadata.JSON()
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	return provider, providerTenantID, providerUserID, metadata, nil
+}
+
 func upsertActorIdentityTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,
 	input UpsertActorIdentityInput,
 ) (ActorRecord, error) {
-	provider := ActorProvider(strings.TrimSpace(string(input.Provider)))
-	providerTenantID := strings.TrimSpace(input.ProviderTenantID)
-	providerUserID := strings.TrimSpace(input.ProviderUserID)
-	if input.ProjectID == uuid.Nil || provider == "" || providerUserID == "" {
-		return ActorRecord{}, errors.New("project, provider, and provider user id are required")
-	}
-	if provider != ActorProviderExternal && providerTenantID == "" {
-		return ActorRecord{}, errors.New("provider tenant id is required for non-external actors")
-	}
-	if err := validateActorText(providerTenantID, providerUserID, input.DisplayName); err != nil {
-		return ActorRecord{}, err
-	}
-	metadata, err := input.Metadata.JSON()
+	provider, providerTenantID, providerUserID, metadata, err := validateUpsertActorIdentityInput(input)
 	if err != nil {
 		return ActorRecord{}, err
 	}
-	displayName := strings.TrimSpace(input.DisplayName)
+	displayName := input.DisplayName
+	if provider == ActorProviderOmnara {
+		displayName, err = omnaraActorDisplayNameTx(ctx, qtx, input.ProjectID, providerUserID, displayName)
+		if err != nil {
+			return ActorRecord{}, err
+		}
+	}
+	displayName = strings.TrimSpace(displayName)
 	identity := dbsqlc.GetActorByIdentityParams{
 		ProjectID:        input.ProjectID,
 		Provider:         string(provider),
@@ -78,6 +95,9 @@ func upsertActorIdentityTx(
 		ProviderUserID:   providerUserID,
 	}
 	row, err := qtx.GetActorByIdentity(ctx, identity)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ActorRecord{}, fmt.Errorf("load actor identity: %w", err)
+	}
 	if err == nil && (displayName == "" || stringFromSQLCText(row.DisplayName) == displayName) {
 		unchanged := true
 		if len(input.Metadata) > 0 {
@@ -96,14 +116,11 @@ func upsertActorIdentityTx(
 			return actorRecordFromSQLC(row), nil
 		}
 	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return ActorRecord{}, fmt.Errorf("upsert actor: %w", err)
-	}
 	row, err = qtx.UpsertActorIdentity(ctx, dbsqlc.UpsertActorIdentityParams{
-		ProjectID:        input.ProjectID,
-		Provider:         string(provider),
-		ProviderTenantID: storeutil.TextFromEmpty(providerTenantID),
-		ProviderUserID:   providerUserID,
+		ProjectID:        identity.ProjectID,
+		Provider:         identity.Provider,
+		ProviderTenantID: identity.ProviderTenantID,
+		ProviderUserID:   identity.ProviderUserID,
 		DisplayName:      displayName,
 		Metadata:         metadata,
 	})

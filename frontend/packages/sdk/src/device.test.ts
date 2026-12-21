@@ -258,37 +258,23 @@ describe('pollDeviceAuthToken', () => {
     expect(sleeps).toEqual([5, 10])
   })
 
-  it('throws DeviceAuthError when the request is denied', async () => {
-    const { fetch } = fetchQueue([jsonResponse(400, { error: 'access_denied' })])
-    const { sleep } = recordedSleep()
-    const poll = pollDeviceAuthToken({
-      tokenEndpoint: METADATA.token_endpoint,
-      clientId: CLIENT_ID,
-      deviceCode: 'device-code-1',
-      intervalSeconds: 5,
-      fetch,
-      sleep,
-    })
-    await expect(poll).rejects.toMatchObject({
-      name: 'DeviceAuthError',
-      code: 'access_denied',
-    })
-  })
-
-  it('throws DeviceAuthError when the request expires', async () => {
-    const { fetch } = fetchQueue([jsonResponse(400, { error: 'expired_token' })])
-    const { sleep } = recordedSleep()
-    await expect(
-      pollDeviceAuthToken({
+  it.each(['access_denied', 'expired_token'] as const)(
+    'throws DeviceAuthError for %s',
+    async (code) => {
+      const { fetch } = fetchQueue([jsonResponse(400, { error: code })])
+      const { sleep } = recordedSleep()
+      const poll = pollDeviceAuthToken({
         tokenEndpoint: METADATA.token_endpoint,
         clientId: CLIENT_ID,
         deviceCode: 'device-code-1',
         intervalSeconds: 5,
         fetch,
         sleep,
-      }),
-    ).rejects.toBeInstanceOf(DeviceAuthError)
-  })
+      })
+      await expect(poll).rejects.toBeInstanceOf(DeviceAuthError)
+      await expect(poll).rejects.toMatchObject({ name: 'DeviceAuthError', code })
+    },
+  )
 
   it('throws ApiError on an unrecognized OAuth failure', async () => {
     const { fetch } = fetchQueue([jsonResponse(400, { error: 'invalid_grant' })])

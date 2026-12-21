@@ -3,11 +3,13 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -15,7 +17,7 @@ import (
 func TestResolveToolSearchRequest(t *testing.T) {
 	resolved, err := resolveToolSearchRequest(json.RawMessage(`{"pattern":" weather "}`))
 	require.NoError(t, err)
-	require.Equal(t, resolvedToolSearchRequest{Pattern: "weather", MaxResults: 5}, resolved)
+	require.Equal(t, resolvedToolSearchRequest{Pattern: "weather"}, resolved)
 
 	resolved, err = resolveToolSearchRequest(json.RawMessage(`{"pattern":"weather","max_results":7}`))
 	require.NoError(t, err)
@@ -77,6 +79,8 @@ func TestRunToolSearchLoadsMatchingDeferredTools(t *testing.T) {
 	require.Contains(t, text, "get_weather: Get the current weather for a city.")
 	search, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
 		Name:         toolcatalog.ToolNameToolSearch,
+		Type:         toolcatalog.ToolTypeBuiltIn,
+		Outcome:      executionstore.ToolResultOutcomeSucceeded,
 		ContentParts: mustContentParts(t, completed.content),
 	})
 	require.True(t, ok)
@@ -126,4 +130,38 @@ func mustContentParts(t *testing.T, content toolResultContent) json.RawMessage {
 	parts, err := content.contentParts()
 	require.NoError(t, err)
 	return parts
+}
+
+func TestRunToolSearchLoadsDeferredToolsCommandsCanCall(t *testing.T) {
+	turn := toolSearchTurn()
+	spec := turn.Tools["get_weather"]
+	spec.CodeMode, spec.OutputSchema = true, json.RawMessage(`{"type":"object"}`)
+	turn.Tools["get_weather"] = spec
+	dispatch, err := runToolSearch(context.Background(), transactionalToolContext{
+		Turn: turn,
+		Call: model.ToolCall{Name: toolcatalog.ToolNameToolSearch, Input: json.RawMessage(`{"pattern":"weather"}`)},
+	})
+	require.NoError(t, err)
+	completed, ok := dispatch.(completeTransaction)
+	require.True(t, ok)
+	search, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
+		Name: toolcatalog.ToolNameToolSearch,
+		Type: toolcatalog.ToolTypeBuiltIn, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ContentParts: mustContentParts(t, completed.content),
+	})
+	require.True(t, ok)
+	require.Equal(t, []string{"get_weather"}, search.ToolNames,
+		"code mode does not change how the model loads a deferred tool")
+	require.NotContains(t, string(mustContentParts(t, completed.content)), "omnarad call")
+}
+
+func TestProgramToolSearchLimitsResultsByDefault(t *testing.T) {
+	specs := make([]modelcontext.ToolSpec, toolcatalog.ToolSearchMaxResults+5)
+	for i := range specs {
+		specs[i] = modelcontext.ToolSpec{Name: fmt.Sprintf("tool_%03d", i)}
+	}
+	search, err := ProgramToolSearch(specs, json.RawMessage(`{"pattern":"."}`))
+	require.NoError(t, err)
+	require.Equal(t, len(specs), search.Total)
+	require.Len(t, search.Tools, toolcatalog.ToolSearchMaxResults)
 }

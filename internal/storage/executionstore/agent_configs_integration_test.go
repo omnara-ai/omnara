@@ -7,15 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/agentconfigcompile"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -26,9 +27,7 @@ import (
 func TestCreateAgentConfigWithoutSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	source := testAgentConfigYAML()
 	compiled := mustCompileAgentYAMLResolved(t, ctx, store, source)
 	input := executionstore.CreateAgentConfigInput{
@@ -67,9 +66,7 @@ func TestCreateAgentConfigWithoutSource(t *testing.T) {
 func TestCreateAgentConfigConcurrentIdenticalCreatesShareOneVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	source := "instruction: concurrent\nmodel:\n  provider_config: openai-prod\n  name: test\n"
 	compiled := mustCompileAgentYAMLResolved(t, ctx, store, source)
 	base := executionstore.CreateAgentConfigInput{
@@ -92,10 +89,7 @@ func TestCreateAgentConfigConcurrentIdenticalCreatesShareOneVersion(t *testing.T
 	for name, tc := range map[string]struct {
 		input      executionstore.CreateAgentConfigInput
 		sourceHash string
-	}{
-		"with source": {input: withSource, sourceHash: hex.EncodeToString(sourceHash[:])},
-		"sourceless":  {input: base},
-	} {
+	}{"with source": {input: withSource, sourceHash: hex.EncodeToString(sourceHash[:])}, "sourceless": {input: base}} {
 		control := integrationdb.BeginTx(t, ctx, pool)
 		_, err := control.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(
     'agent_config_version:' || $1::uuid::text || ':' || $2::uuid::text || ':' || $3::text, 0))`,
@@ -138,11 +132,40 @@ WHERE config.project_id = created.project_id
 	}
 }
 
+func TestCreateAgentConfigReusesExistingVersionWithoutVersionLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, store := newSeededIntegrationStore(t, ctx)
+	source := "instruction: reuse\nmodel:\n  provider_config: openai-prod\n  name: test\n"
+	compiled := mustCompileAgentYAMLResolved(t, ctx, store, source)
+	input := executionstore.CreateAgentConfigInput{
+		ProjectID: testProjectID, ConfiguredModelID: parseConfiguredModelID(t, compiled),
+		CompiledDefinition:      compiled.CanonicalJSON,
+		EffectiveDefinitionHash: compiled.Hash,
+		Source:                  source,
+	}
+	existing, err := store.Execution().CreateAgentConfig(ctx, input)
+	require.NoError(t, err)
+	var definitionID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT definition_id FROM agent_configs WHERE id = $1`, existing.ID).Scan(&definitionID))
+
+	control := integrationdb.BeginTx(t, ctx, pool)
+	require.NoError(t, dbsqlc.New(control).LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
+		ProjectID: testProjectID, DefinitionID: definitionID, SourceHash: &existing.SourceHash,
+	}))
+
+	reuseCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	reused, err := store.Execution().CreateAgentConfig(reuseCtx, input)
+	require.NoError(t, err)
+	require.Equal(t, existing.ID, reused.ID)
+	require.False(t, reused.Created)
+}
+
 func TestCreateAgentConfigMemoryStoreIDs(t *testing.T) {
 	ctx := t.Context()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	admin := createSecretTestUser(t, ctx, store, "Memory Admin", "admin")
 	scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(admin.ID)}
 	var attachments []agentconfig.MemoryStoreCompiled
@@ -194,9 +217,7 @@ func TestCreateAgentConfigMemoryStoreIDs(t *testing.T) {
 func TestCreateAgentConfigRejectsInvalidSource(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	_, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID: testProjectID,
 		Source: `
@@ -207,17 +228,13 @@ model:
 `,
 		SourceFormat: "yaml",
 	})
-	if !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("create agent config error = %v, want invalid request", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "create agent config error = %v, want invalid request", err)
 }
 
 func TestCreateAgentConfigRejectsUnresolvedModelContract(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	sourceYAML := testAgentConfigYAML()
 	compiled := mustCompileAgentYAML(t, sourceYAML)
 	configuredModel := ensureTestConfiguredModelForSource(t, ctx, store, sourceYAML)
@@ -229,17 +246,13 @@ func TestCreateAgentConfigRejectsUnresolvedModelContract(t *testing.T) {
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err == nil {
-		t.Fatal("expected unresolved compiled model contract to be rejected")
-	}
+	require.Error(t, err, "expected unresolved compiled model contract to be rejected")
 }
 
 func TestCreateAgentConfigRequiresActiveProjectModelGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	sourceYAML := `
 instruction: test
 model:
@@ -248,15 +261,11 @@ model:
 `
 	compiled := mustCompileAgentYAMLResolved(t, ctx, store, sourceYAML)
 	configuredModelID := parseConfiguredModelID(t, compiled)
-	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, testOrgID, testProjectID, configuredModelID,
-	)
-	if err != nil {
-		t.Fatalf("load active model grant: %v", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID); err != nil {
-		t.Fatalf("revoke model grant: %v", err)
-	}
+	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, testOrgID, testProjectID,
+		configuredModelID)
+	require.NoError(t, err, "load active model grant")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "revoke model grant")
 	_, err = store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
 		Source:                  sourceYAML,
@@ -265,17 +274,14 @@ model:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("create agent config after model grant unavailable error = %v, want ErrNotFound", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrNotFound,
+		"create agent config after model grant unavailable error = %v, want ErrNotFound", err)
 }
 
 func TestCreateAgentConfigValidatesRuntimeModelOverridesAgainstGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	sourceYAML := `
 instruction: test
 model:
@@ -292,21 +298,16 @@ model:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("create agent config with model runtime options error = %v, want ErrInvalidModelProviderConfig", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig,
+		"create agent config with model runtime options error = %v, want ErrInvalidModelProviderConfig", err)
 }
 
 func TestCreateAgentConfigAllowsProjectModelGrantModalityRestrictions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	providerConfig, err := store.Models().GetModelProviderConfigByName(ctx, testOrgID, "openai-prod")
-	if err != nil {
-		t.Fatalf("load provider config: %v", err)
-	}
+	require.NoError(t, err, "load provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: providerConfig.ID,
@@ -317,18 +318,15 @@ func TestCreateAgentConfigAllowsProjectModelGrantModalityRestrictions(t *testing
 		InputModalities:       []string{"text", "image"},
 		OutputModalities:      []string{"text"},
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
 		InputModalities:   []string{"image"},
 		OutputModalities:  []string{"text"},
-	}); err != nil {
-		t.Fatalf("create project model grant: %v", err)
-	}
+	})
+	require.NoError(t, err, "create project model grant")
 	sourceYAML := `
 instruction: test
 model:
@@ -343,27 +341,22 @@ model:
 			return resolvedTestModelSelection(configuredModel), nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile resolved agent yaml: %v", err)
-	}
-	if _, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
+	require.NoError(t, err, "compile resolved agent yaml")
+	_, err = store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
 		Source:                  sourceYAML,
 		SourceFormat:            "yaml",
 		ConfiguredModelID:       configuredModel.ID,
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
-	}); err != nil {
-		t.Fatalf("create agent config with project modality restrictions: %v", err)
-	}
+	})
+	require.NoError(t, err, "create agent config with project modality restrictions")
 }
 
 func TestAgentConfigSchemaValuesSurviveJSONBAndRuntime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	schema := `{"type":"object","properties":{"value":{"enum":[9007199254740993,0.123456789012345678901,-0.0,1e-7]}}}`
 	source := testAgentConfigYAML() +
 		"tools: {lookup: {type: custom, description: Example, input_schema: " + schema + "}}\n"
@@ -398,9 +391,8 @@ func TestAgentConfigSchemaValuesSurviveJSONBAndRuntime(t *testing.T) {
 	duplicate, err := store.Execution().CreateAgentConfig(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, withoutSource.ID, duplicate.ID)
-	exported, err := agentconfigcompile.GenerateSource(
-		ctx, store.Store, testOrgID, testProjectID, withoutSource, agentconfig.SourceFormatYAML,
-	)
+	exported, err := agentconfigcompile.GenerateSource(ctx, store.Store, testOrgID, testProjectID, withoutSource,
+		agentconfig.SourceFormatYAML)
 	require.NoError(t, err)
 	recompiled := mustCompileAgentYAMLResolved(t, ctx, store, exported)
 	require.Equal(t, withoutSource.EffectiveDefinitionHash, recompiled.Hash)

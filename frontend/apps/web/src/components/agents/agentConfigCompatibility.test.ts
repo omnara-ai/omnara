@@ -25,12 +25,17 @@ const customTools = Object.fromEntries(
   Object.entries(original.tools ?? {}).filter(([, tool]) => tool.type === 'custom'),
 )
 
-it.each(['', 'bad-name', 'mcp__reserved', 'int__reserved', 'call_deferred_tool', 'a'.repeat(65)])(
-  'rejects invalid or reserved custom tool names: %s',
-  (name) => {
-    expect(customToolNameError(name)).toBeDefined()
-  },
-)
+it.each([
+  '',
+  'bad-name',
+  'mcp__reserved',
+  'int__reserved',
+  'call_deferred_tool',
+  'tool_search',
+  'a'.repeat(65),
+])('rejects invalid or reserved custom tool names: %s', (name) => {
+  expect(customToolNameError(name)).toBeDefined()
+})
 
 function expectCustomPreserved(source: string, baseline = fixture) {
   for (const name of Object.keys(customTools)) {

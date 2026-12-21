@@ -76,7 +76,9 @@ func (s strictOpenAPIServer) GetProject(
 	if err != nil {
 		return nil, err
 	}
-	response, err := projectResponse(scope.project)
+	response, err := visibleProjectResponse(identitystore.VisibleProjectRecord{
+		Project: scope.project, Roles: scope.roles,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -150,11 +152,16 @@ func (s strictOpenAPIServer) createProject(
 	if params.IdempotencyKey != nil {
 		idempotencyKey = *params.IdempotencyKey
 	}
+	budgets, err := budgetAttachments(body.Budgets)
+	if err != nil {
+		return nil, err
+	}
 	project, err := s.server.store.Identity().CreateProjectForPrincipal(ctx, identitystore.CreateProjectForPrincipalInput{
 		OrgID:          org.ID,
 		Creator:        principal,
 		Name:           body.Name,
 		IdempotencyKey: idempotencyKey,
+		Budgets:        budgets,
 	})
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)

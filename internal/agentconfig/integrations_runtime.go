@@ -119,9 +119,7 @@ func PrepareIntegrationTools(
 		if err != nil {
 			return nil, err
 		}
-		runtime := runtimeBuiltInTool(entry, tool.Permission)
-		runtime.Deferred = tool.Deferred
-		result = append(result, runtime)
+		result = append(result, runtimeCatalogTool(entry, tool, compiled.CodeMode))
 	}
 	return result, nil
 }

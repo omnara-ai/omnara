@@ -11,6 +11,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/management"
 	"github.com/omnara-ai/omnara/internal/storage/patch"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateClusterMachinePoolUpdate(t *testing.T) {
@@ -72,9 +74,8 @@ func TestValidateClusterMachinePoolUpdate(t *testing.T) {
 	}
 	classified := make(map[string]struct{}, len(tests))
 	for _, test := range tests {
-		if _, duplicate := classified[test.field]; duplicate {
-			t.Fatalf("UpdateMachinePoolInput field %s is classified more than once", test.field)
-		}
+		_, duplicate := classified[test.field]
+		require.False(t, duplicate, "UpdateMachinePoolInput field %s is classified more than once", test.field)
 		classified[test.field] = struct{}{}
 		t.Run(test.field, func(t *testing.T) {
 			err := validateClusterMachinePoolUpdate(test.input)
@@ -89,9 +90,8 @@ func TestValidateClusterMachinePoolUpdate(t *testing.T) {
 	inputType := reflect.TypeOf(UpdateMachinePoolInput{})
 	for fieldIndex := range inputType.NumField() {
 		fieldName := inputType.Field(fieldIndex).Name
-		if _, ok := classified[fieldName]; !ok {
-			t.Errorf("UpdateMachinePoolInput field %s has no cluster update behavior test", fieldName)
-		}
+		_, ok := classified[fieldName]
+		assert.True(t, ok, "UpdateMachinePoolInput field %s has no cluster update behavior test", fieldName)
 	}
 }
 
@@ -117,9 +117,8 @@ func TestPrepareMachinePoolConfigInputAllowsIndependentResourceDefaultsAndCaps(t
 				MaxTotalMachines:              1,
 			}
 			test.apply(&input)
-			if _, err := prepareMachinePoolConfigInput(&input); err != nil {
-				t.Fatalf("prepare independent machine pool resources: %v", err)
-			}
+			_, err := prepareMachinePoolConfigInput(&input)
+			require.NoError(t, err, "prepare independent machine pool resources")
 		})
 	}
 }
@@ -128,12 +127,7 @@ func TestPrepareMachinePoolConfigInputValidatesIdleDeletionMinutes(t *testing.T)
 	for _, test := range []struct {
 		minutes *int
 		valid   bool
-	}{
-		{valid: true},
-		{minutes: new(0), valid: false},
-		{minutes: new(4), valid: false},
-		{minutes: new(5), valid: true},
-	} {
+	}{{valid: true}, {minutes: new(0), valid: false}, {minutes: new(4), valid: false}, {minutes: new(5), valid: true}} {
 		input := CreateMachinePoolInput{
 			ManagementKind:                management.Cluster,
 			ProviderAuthEnvVar:            "TEST_PROVIDER_TOKEN",
@@ -142,26 +136,16 @@ func TestPrepareMachinePoolConfigInputValidatesIdleDeletionMinutes(t *testing.T)
 			DeleteAfterIdleMinutes:        test.minutes,
 		}
 		_, err := prepareMachinePoolConfigInput(&input)
-		if (err == nil) != test.valid {
-			t.Fatalf("delete_after_idle_minutes %v error = %v, valid = %v", test.minutes, err, test.valid)
-		}
+		require.Equal(t, test.valid, err == nil, "delete_after_idle_minutes %v error = %v", test.minutes, err)
 	}
 }
 
 func TestCheckProvisioningResourceAdmissionEnforcesMinimums(t *testing.T) {
-	err := checkProvisioningResourceAdmission(
-		0,
-		0,
-		MachinePoolResources{},
+	err := checkProvisioningResourceAdmission(0, 0, MachinePoolResources{},
 		MachinePoolResources{CPU: 1, MemoryMB: 1024},
-		MachineResourceLimits{
-			MinMachineCPU:      new(2),
-			MinMachineMemoryMB: new(2048),
-		},
-	)
-	if !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("provisioning minimum error = %v, want state transition conflict", err)
-	}
+		MachineResourceLimits{MinMachineCPU: new(2), MinMachineMemoryMB: new(2048)})
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict,
+		"provisioning minimum error = %v, want state transition conflict", err)
 }
 
 func TestValidateMachineResourcesWithinPerMachineLimitsIgnoresAggregateLimits(t *testing.T) {
@@ -176,9 +160,7 @@ func TestValidateMachineResourcesWithinPerMachineLimitsIgnoresAggregateLimits(t 
 			MaxMachineMemoryMB: &maxMachineMemoryMB,
 		},
 	)
-	if err != nil {
-		t.Fatalf("total caps influenced machine shape validation: %v", err)
-	}
+	require.NoError(t, err, "total caps influenced machine shape validation")
 }
 
 func TestValidateMachineResourcesWithinPerMachineLimitsEnforcesMinimums(t *testing.T) {
@@ -203,21 +185,15 @@ func TestValidateMachineResourcesWithinPerMachineLimitsEnforcesMinimums(t *testi
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := validateMachineResourcesWithinPerMachineLimits(test.resources, test.limits)
-			if err == nil || err.Error() != test.want {
-				t.Fatalf("minimum validation error = %v, want %q", err, test.want)
-			}
+			require.Error(t, err, "minimum validation error")
+			require.Equal(t, test.want, err.Error(), "minimum validation error")
 		})
 	}
 
-	if err := validateMachineResourcesWithinPerMachineLimits(
+	require.NoError(t, validateMachineResourcesWithinPerMachineLimits(
 		MachinePoolResources{},
-		MachineResourceLimits{
-			MinMachineCPU:      new(2),
-			MinMachineMemoryMB: new(2048),
-		},
-	); err != nil {
-		t.Fatalf("unresolved resources rejected before provider resolution: %v", err)
-	}
+		MachineResourceLimits{MinMachineCPU: new(2), MinMachineMemoryMB: new(2048)},
+	), "unresolved resources rejected before provider resolution")
 }
 
 func TestValidateProjectMachinePoolGrantStaticPolicyMinimums(t *testing.T) {
@@ -248,9 +224,8 @@ func TestValidateProjectMachinePoolGrantStaticPolicyMinimums(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			err := validateProjectMachinePoolGrantStaticPolicy(test.config, test.pool)
-			if err == nil || err.Error() != test.want {
-				t.Fatalf("static minimum policy error = %v, want %q", err, test.want)
-			}
+			require.Error(t, err, "static minimum policy error")
+			require.Equal(t, test.want, err.Error(), "static minimum policy error")
 		})
 	}
 }

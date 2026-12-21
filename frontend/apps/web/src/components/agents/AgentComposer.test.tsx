@@ -36,6 +36,7 @@ function Composer({ send }: { send: Send }) {
     hasOlderMessages: false,
     isLoadingOlderMessages: false,
     loadOlderMessages: vi.fn(),
+    subscribeToolCallUpdates: () => () => undefined,
     inputBacklog: {
       inputs: [],
       actionPending: false,

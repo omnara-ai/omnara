@@ -29,12 +29,8 @@ func TestInboxSubscriptionRechecksRevocationAndPreservesReplay(t *testing.T) {
 		Alternatives: []integrationstore.ConversationAddress{{Kind: "channel", Ref: "C123"}},
 	}
 	receipt := freezeInboxInput(t, f, recipient, "subscription-receipt", time.Minute)
-	require.NoError(
-		t,
-		f.store.Execution().CheckInboxConversationAuthority(
-			f.ctx, receipt.Lease(), "recipient", recipient.Input.Origin.Address,
-		),
-	)
+	require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(f.ctx, receipt.Lease(), "recipient",
+		recipient.Input.Origin.Address))
 	require.ErrorIs(t, f.store.Execution().CheckInboxConversationAuthority(f.ctx, receipt.Lease(), "recipient",
 		integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:9.9"}), storeerr.ErrUnauthorized)
 	_, err = f.store.Execution().ChangeAgentConfig(f.ctx, f.changeInput(t, agent.Agent.ID, "unrelated edit", "unrelated"))
@@ -47,9 +43,8 @@ func TestInboxSubscriptionRechecksRevocationAndPreservesReplay(t *testing.T) {
 	f.detach(t, agent.Agent.ID)
 	require.ErrorIs(
 		t,
-		f.store.Execution().CheckInboxConversationAuthority(
-			f.ctx, revoked.Lease(), "recipient", recipient.Input.Origin.Address,
-		),
+		f.store.Execution().CheckInboxConversationAuthority(f.ctx, revoked.Lease(), "recipient",
+			recipient.Input.Origin.Address),
 		storeerr.ErrUnauthorized,
 	)
 	_, err = f.store.Execution().AdmitInboxInputRecipient(f.ctx, revoked.Lease(), "recipient", nil)
@@ -61,14 +56,8 @@ func TestInboxSubscriptionRechecksRevocationAndPreservesReplay(t *testing.T) {
 	require.Equal(t, executionstore.InboxRecipientPending, outcomes["recipient"],
 		"revocation leaves the frozen recipient retryable")
 	var count int
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`,
-			agent.Agent.ID,
-		).Scan(&count),
-	)
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`, agent.Agent.ID).Scan(&count))
 	require.Equal(t, 1, count)
 	replayed, err := f.store.Execution().AdmitInboxInputRecipient(f.ctx, receipt.Lease(), "recipient", nil)
 	require.NoError(t, err)
@@ -146,10 +135,8 @@ func TestInboxSubscriptionAuthorityUsesLiveAddressAndIntegration(t *testing.T) {
 				}
 				f.attach(t, agent.Agent.ID, attachment)
 			case "config edit":
-				_, err = f.store.Execution().ChangeAgentConfig(
-					f.ctx,
-					f.changeInput(t, agent.Agent.ID, "Config does not own receive authority", "config-edit"),
-				)
+				_, err = f.store.Execution().ChangeAgentConfig(f.ctx,
+					f.changeInput(t, agent.Agent.ID, "Config does not own receive authority", "config-edit"))
 				require.NoError(t, err)
 			case "detached":
 				f.detach(t, agent.Agent.ID)
@@ -170,30 +157,16 @@ func TestInboxSubscriptionAuthorityUsesLiveAddressAndIntegration(t *testing.T) {
 func TestSubagentExplicitSubscriptionReceivesAndArchiveCleansUp(t *testing.T) {
 	t.Parallel()
 	f := newIntegrationActivationFixture(t)
-	f.profile = mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		f.ctx,
-		f.store,
-		"subscription-parent",
-		"Subscription parent",
-		subagentParentYAML,
-	)
+	f.profile = mustCreateConfigAndProfileBookmarkFromYAML(t, f.ctx, f.store, "subscription-parent",
+		"Subscription parent", subagentParentYAML)
 	definition := f.withSendingTools(t, f.definition(t, "Parent may send"))
 	input := f.launchInput(uuid.Nil, "subscription-parent")
 	input.DerivedConfig = &definition
 	input.Subscriptions = []integrationstore.IntegrationSubscriptionAttachment{f.attachment()}
 	parent, err := f.store.Execution().LaunchAgent(f.ctx, input)
 	require.NoError(t, err)
-	child, err := spawnSubagentForTest(
-		t,
-		f.ctx,
-		f.store,
-		parent.Agent,
-		f.profile.CurrentConfigID,
-		"receiver",
-		"subscription-child",
-		nil,
-	)
+	child, err := spawnSubagentForTest(t, f.ctx, f.store, parent.Agent, f.profile.CurrentConfigID, "receiver",
+		"subscription-child", nil)
 	require.NoError(t, err)
 	require.Equal(t, parent.Agent.ID, child.Agent.ParentAgentID)
 	require.Empty(t, f.subscriptions(t, child.Agent.ID), "subagents inherit no subscriptions")

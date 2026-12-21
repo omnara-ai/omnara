@@ -5,7 +5,6 @@ export async function exerciseProjectWebhooks(
   page: Page,
   profile: Pick<AgentProfile, 'id' | 'project_id' | 'name'>,
 ) {
-  await expect(page.getByRole('button', { name: 'Webhooks', exact: true })).toHaveCount(0)
   const launched = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' &&
@@ -14,9 +13,6 @@ export async function exerciseProjectWebhooks(
   await page.getByRole('button', { name: 'Launch', exact: true }).click()
   const { agent } = schemas.zLaunchAgentResponse.parse(await (await launched).json())
   await expect(page).toHaveURL(`/projects/${profile.project_id}/agents/${agent.id}/events`)
-  await expect(
-    page.locator('[data-sidebar="group-label"]').filter({ hasText: /^Webhooks$/ }),
-  ).toHaveCount(0)
 
   await page.route(/\/event-webhooks(?:\?.*)?$/, async (route) => {
     if (route.request().method() !== 'GET') return route.continue()

@@ -7,7 +7,6 @@ import {
   useDeleteIntegration,
   useDisconnectIntegration,
   useIntegration,
-  useIntegrationDefinitions,
 } from '@omnara/react'
 import { createOmnaraClient, type CronTrigger } from '@omnara/sdk'
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -16,7 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { type FakeApi, fakeApi, jsonResponse } from '@/test/fake-api'
-import { fakeId, integration as integrationFixture, integrationDefinition } from '@/test/fixtures'
+import { fakeId, integration as integrationFixture } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 import { button, waitForUI } from '@/test/secret-editor'
 
@@ -53,24 +52,6 @@ function render(api: FakeApi, node: ReactNode) {
     )
   })
 }
-function Catalog() {
-  const query = useIntegrationDefinitions(orgID, projectID)
-  return <div>{query.data?.data.map((definition) => definition.integration_kind).join(',')}</div>
-}
-it('loads the registry through the project-scoped catalog hook', async () => {
-  const api = fakeApi([
-    {
-      method: 'GET',
-      path: path + '/integration-definitions',
-      respond: () => Response.json({ data: [integrationDefinition()] }),
-    },
-  ])
-  render(api, <Catalog />)
-  await waitForUI(() => {
-    expect(container.textContent).toContain('slack_thread')
-  })
-  expect(api.requestsTo('GET', path + '/integration-definitions')).toHaveLength(1)
-})
 function GitHubRegistration() {
   const detail = useIntegration(orgID, projectID, integration.id)
   const start = useCreateIntegrationGitHubSetup(orgID, projectID)

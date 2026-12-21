@@ -95,8 +95,7 @@ func TestEventWebhookScopeFanoutAndLifecycle(t *testing.T) {
 		require.NoError(t, unit.Commit(f.ctx, "webhook scope"))
 		var ids []uuid.UUID
 		require.NoError(t, f.store.pool.QueryRow(f.ctx,
-			`SELECT array_agg(webhook_id) FROM event_webhook_deliveries WHERE tool_call_id = $1`,
-			toolID).Scan(&ids))
+			`SELECT array_agg(webhook_id) FROM event_webhook_deliveries WHERE tool_call_id = $1`, toolID).Scan(&ids))
 		require.ElementsMatch(t, test.webhookIDs, ids)
 	}
 
@@ -128,7 +127,7 @@ func TestEventWebhookScopeFanoutAndLifecycle(t *testing.T) {
 		webhooks[1].ID, filteredToolID).Scan(&count))
 	require.Zero(t, count)
 
-	require.NoError(t, store.DeleteAgentProfile(f.ctx, testProjectID, f.profile.ID))
+	require.NoError(t, store.DeleteAgentProfile(f.ctx, testProjectID, f.profile.ID, true))
 	endpoint, err = store.GetEventWebhookEndpoint(f.ctx, testOrgID, webhooks[1].ID, first.Agent.ID)
 	require.NoError(t, err)
 	require.Empty(t, endpoint.URL)
@@ -334,10 +333,7 @@ func TestEventWebhookScopeValidationAndLimits(t *testing.T) {
 	input.Scope.ID = uuid.Nil
 	_, err = store.CreateEventWebhook(t.Context(), input)
 	require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
-	input.Scope = executionstore.EventWebhookScope{
-		Type: executionstore.EventWebhookScopeProject,
-		ID:   fixture.AgentID,
-	}
+	input.Scope = executionstore.EventWebhookScope{Type: executionstore.EventWebhookScopeProject, ID: fixture.AgentID}
 	_, err = store.CreateEventWebhook(t.Context(), input)
 	require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
 }

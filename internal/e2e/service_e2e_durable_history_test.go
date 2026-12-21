@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EDeterministicHistoricalToolExchangeSurvivesNewTurn(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "historical-tool-exchange")
@@ -52,12 +54,7 @@ func TestServiceE2EDeterministicHistoricalToolExchangeSurvivesNewTurn(t *testing
 		switch requestCount.Add(1) {
 		case 1:
 			if !requestContainsTool(body, "ask_question") {
-				failModelRequest(
-					w,
-					http.StatusBadRequest,
-					"first request did not expose ask_question: %+v",
-					body,
-				)
+				failModelRequest(w, http.StatusBadRequest, "first request did not expose ask_question: %+v", body)
 				return
 			}
 			writeOpenAIFunctionCall(
@@ -68,157 +65,78 @@ func TestServiceE2EDeterministicHistoricalToolExchangeSurvivesNewTurn(t *testing
 				"ask_question",
 				map[string]any{
 					"questions": []map[string]any{{
-						"prompt": "Provide an opaque value.",
-						"options": []map[string]any{{
-							"label": "Use the default value",
-						}},
+						"prompt":  "Provide an opaque value.",
+						"options": []map[string]any{{"label": "Use the default value"}},
 					}},
 				},
 			)
 		case 2:
 			if !requestContainsToolResult(body, callID, opaqueAnswer) {
-				failModelRequest(
-					w,
-					http.StatusBadRequest,
-					"same-turn continuation omitted opaque tool result: %+v",
-					body["input"],
-				)
+				failModelRequest(w, http.StatusBadRequest, "same-turn continuation omitted opaque tool result: %+v",
+					body["input"])
 				return
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_historical_question_complete",
-				firstTurnOutput,
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_historical_question_complete", firstTurnOutput)
 		case 3:
-			if err := validateHistoricalOpenAIToolExchange(
-				body["input"],
-				callID,
-				opaqueAnswer,
-				secondInput,
-			); err != nil {
+			if err := validateHistoricalOpenAIToolExchange(body["input"], callID, opaqueAnswer,
+				secondInput); err != nil {
 				failModelRequest(w, http.StatusBadRequest, "%v", err)
 				return
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_historical_question_new_turn",
-				secondOutput,
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_historical_question_new_turn", secondOutput)
 		default:
-			failModelRequest(
-				w,
-				http.StatusTeapot,
-				"unexpected extra OpenAI request: %+v",
-				body,
-			)
+			failModelRequest(w, http.StatusTeapot, "unexpected extra OpenAI request: %+v", body)
 		}
 	}))
 	defer openai.Close()
 
 	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		"historical-tool-exchange",
-		"openai-prod",
-		"service-e2e-local",
-		"ask_question",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, "historical-tool-exchange", "openai-prod",
+		"service-e2e-local", "ask_question")
 	agentID := project.createAgent(t, ctx)
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	project.createInput(t, ctx, agentID, "ask one question and then finish the turn")
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
-	interactionID := waitForOpenServiceE2EInteraction(
-		t,
-		ctx,
-		project,
-		agentID,
-		modelFailures,
-		worker,
-	)
-	resolved := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
+	interactionID := waitForOpenServiceE2EInteraction(t, ctx, project, agentID, modelFailures, worker)
+	resolved := env.requestJSON(t, ctx, http.MethodPost,
 		project.projectPath+"/agents/"+agentID+"/interactions/"+interactionID+"/resolve",
-		map[string]any{
-			"answers": []map[string]any{{
-				"option_indices": []int{1},
-				"text":           opaqueAnswer,
-			}},
-		},
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+		map[string]any{"answers": []map[string]any{{"option_indices": []int{1}, "text": opaqueAnswer}}}, "",
+		project.adminToken, http.StatusOK)
 	if resolved["state"] != "resolved" {
 		t.Fatalf("interaction resolution state = %v, want resolved", resolved["state"])
 	}
-	waitForServiceE2ETextOutput(
-		t,
-		ctx,
-		env,
-		projectUUID,
-		agentUUID,
-		firstTurnOutput,
-		modelFailures,
-		worker,
-	)
+	waitForServiceE2ETextOutput(t, ctx, env, projectUUID, agentUUID, firstTurnOutput, modelFailures, worker)
 
 	project.createInput(t, ctx, agentID, secondInput)
-	waitForServiceE2ETextOutput(
-		t,
-		ctx,
-		env,
-		projectUUID,
-		agentUUID,
-		secondOutput,
-		modelFailures,
-		worker,
-	)
+	waitForServiceE2ETextOutput(t, ctx, env, projectUUID, agentUUID, secondOutput, modelFailures, worker)
 
 	var completedToolCalls, contexts, distinctTurns int
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.provider_call_id = $3
   AND call.state = 'completed'
-`, projectUUID, agentUUID, callID).Scan(&completedToolCalls); err != nil {
-		t.Fatalf("query historical tool call: %v", err)
-	}
-	if err := env.db.QueryRow(ctx, `
+`, projectUUID, agentUUID, callID).Scan(&completedToolCalls), "query historical tool call")
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*), count(DISTINCT context.turn_id)
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.operation_kind = 'normal'
-`, projectUUID, agentUUID).Scan(&contexts, &distinctTurns); err != nil {
-		t.Fatalf("query historical tool model contexts: %v", err)
-	}
-	if requestCount.Load() != 3 || completedToolCalls != 1 || contexts != 3 || distinctTurns != 2 {
-		t.Fatalf(
-			"historical tool journey requests=%d tools=%d contexts=%d turns=%d, want 3/1/3/2",
-			requestCount.Load(),
-			completedToolCalls,
-			contexts,
-			distinctTurns,
-		)
-	}
+`, projectUUID, agentUUID).Scan(&contexts, &distinctTurns), "query historical tool model contexts")
+	require.Equal(t, int64(3), requestCount.Load(), "historical tool journey requests")
+	require.Equal(t, 1, completedToolCalls, "historical tool journey requests")
+	require.Equal(t, 3, contexts, "historical tool journey requests")
+	require.Equal(t, 2, distinctTurns, "historical tool journey requests")
 }
 
 func TestServiceE2ENewInputAfterTerminalModelErrorSeesDurableError(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "terminal-error-history")
@@ -252,11 +170,8 @@ func TestServiceE2ENewInputAfterTerminalModelErrorSeesDurableError(t *testing.T)
 		switch requestCount.Add(1) {
 		case 1:
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = fmt.Fprintf(
-				w,
-				`{"error":{"message":%q,"type":"authentication_error","code":"invalid_api_key"}}`,
-				errorMessage,
-			)
+			_, _ = fmt.Fprintf(w, `{"error":{"message":%q,"type":"authentication_error","code":"invalid_api_key"}}`,
+				errorMessage)
 		case 2:
 			input := mustJSONString(body["input"])
 			errorIndex := strings.Index(input, errorMessage)
@@ -266,49 +181,25 @@ func TestServiceE2ENewInputAfterTerminalModelErrorSeesDurableError(t *testing.T)
 				errorIndex < 0 ||
 				newInputIndex < 0 ||
 				errorIndex >= newInputIndex {
-				failModelRequest(
-					w,
-					http.StatusBadRequest,
-					"recovery request did not place exactly one durable error before exactly one new input: %s",
-					input,
-				)
+				failModelRequest(w, http.StatusBadRequest,
+					"recovery request did not place exactly one durable error before exactly one new input: %s", input)
 				return
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_after_terminal_error",
-				finalOutput,
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_after_terminal_error", finalOutput)
 		default:
-			failModelRequest(
-				w,
-				http.StatusTeapot,
-				"unexpected extra OpenAI request after terminal error: %+v",
-				body,
-			)
+			failModelRequest(w, http.StatusTeapot, "unexpected extra OpenAI request after terminal error: %+v", body)
 		}
 	}))
 	defer openai.Close()
 
 	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPI(
-		t,
-		ctx,
-		"terminal-error-history",
-		"openai-prod",
-		"service-e2e-local",
-	)
+	project := env.bootstrapProjectViaAPI(t, ctx, "terminal-error-history", "openai-prod", "service-e2e-local")
 	agentID := project.createAgent(t, ctx)
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	project.createInput(t, ctx, agentID, "make a request that encounters an authentication failure")
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		select {
@@ -349,12 +240,8 @@ WHERE context.project_id = $1
 `, projectUUID, agentUUID).Scan(&stoppedAuthContexts); err != nil {
 			return false, err.Error()
 		}
-		if err := env.db.QueryRow(
-			ctx,
-			scopedAgentRuntimeLockCountSQL,
-			projectUUID,
-			agentUUID,
-		).Scan(&locks); err != nil {
+		if err := env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID,
+			agentUUID).Scan(&locks); err != nil {
 			return false, err.Error()
 		}
 		if err := env.db.QueryRow(
@@ -366,40 +253,22 @@ WHERE context.project_id = $1
 			return false, err.Error()
 		}
 		return errorBlocks == 1 && stoppedAuthContexts == 1 && locks == 0 && wakeups == 0,
-			fmt.Sprintf(
-				"terminal error not settled blocks=%d contexts=%d locks=%d wakeups=%d requests=%d logs=%s",
-				errorBlocks,
-				stoppedAuthContexts,
-				locks,
-				wakeups,
-				requestCount.Load(),
-				worker.logExcerpt(),
-			)
+			fmt.Sprintf("terminal error not settled blocks=%d contexts=%d locks=%d wakeups=%d requests=%d logs=%s",
+				errorBlocks, stoppedAuthContexts, locks, wakeups, requestCount.Load(), worker.logExcerpt())
 	})
 
 	project.createInput(t, ctx, agentID, secondInput)
-	waitForServiceE2ETextOutput(
-		t,
-		ctx,
-		env,
-		projectUUID,
-		agentUUID,
-		finalOutput,
-		modelFailures,
-		worker,
-	)
+	waitForServiceE2ETextOutput(t, ctx, env, projectUUID, agentUUID, finalOutput, modelFailures, worker)
 
 	var contexts, distinctTurns, durableErrors int
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*), count(DISTINCT context.turn_id)
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.operation_kind = 'normal'
-`, projectUUID, agentUUID).Scan(&contexts, &distinctTurns); err != nil {
-		t.Fatalf("query terminal-error model contexts: %v", err)
-	}
-	if err := env.db.QueryRow(ctx, `
+`, projectUUID, agentUUID).Scan(&contexts, &distinctTurns), "query terminal-error model contexts")
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*)
 FROM content_blocks block
 JOIN agents agent ON agent.id = block.agent_id
@@ -407,18 +276,11 @@ WHERE agent.project_id = $1
   AND block.agent_id = $2
   AND block_kind = 'error'
   AND text_content = $3
-`, projectUUID, agentUUID, errorMessage).Scan(&durableErrors); err != nil {
-		t.Fatalf("query durable provider errors: %v", err)
-	}
-	if requestCount.Load() != 2 || contexts != 2 || distinctTurns != 2 || durableErrors != 1 {
-		t.Fatalf(
-			"terminal-error recovery requests=%d contexts=%d turns=%d errors=%d, want 2/2/2/1",
-			requestCount.Load(),
-			contexts,
-			distinctTurns,
-			durableErrors,
-		)
-	}
+`, projectUUID, agentUUID, errorMessage).Scan(&durableErrors), "query durable provider errors")
+	require.Equal(t, int64(2), requestCount.Load(), "terminal-error recovery requests")
+	require.Equal(t, 2, contexts, "terminal-error recovery requests")
+	require.Equal(t, 2, distinctTurns, "terminal-error recovery requests")
+	require.Equal(t, 1, durableErrors, "terminal-error recovery requests")
 }
 
 func validateHistoricalOpenAIToolExchange(
@@ -449,11 +311,7 @@ func validateHistoricalOpenAIToolExchange(
 				resultCount++
 				resultIndex = index
 				if !strings.Contains(mustJSONString(item["output"]), resultNeedle) {
-					return fmt.Errorf(
-						"historical tool result omitted opaque value %q: %+v",
-						resultNeedle,
-						item,
-					)
+					return fmt.Errorf("historical tool result omitted opaque value %q: %+v", resultNeedle, item)
 				}
 			}
 		}
@@ -462,21 +320,12 @@ func validateHistoricalOpenAIToolExchange(
 		}
 	}
 	if callCount != 1 || resultCount != 1 {
-		return fmt.Errorf(
-			"historical tool exchange appeared %d/%d times, want exactly one call and one result: %+v",
-			callCount,
-			resultCount,
-			items,
-		)
+		return fmt.Errorf("historical tool exchange appeared %d/%d times, want exactly one call and one result: %+v",
+			callCount, resultCount, items)
 	}
 	if callIndex < 0 || resultIndex <= callIndex || newInputIndex <= resultIndex {
-		return fmt.Errorf(
-			"historical tool exchange order call=%d result=%d new_input=%d: %+v",
-			callIndex,
-			resultIndex,
-			newInputIndex,
-			items,
-		)
+		return fmt.Errorf("historical tool exchange order call=%d result=%d new_input=%d: %+v", callIndex, resultIndex,
+			newInputIndex, items)
 	}
 	return nil
 }
@@ -497,16 +346,9 @@ func waitForOpenServiceE2EInteraction(
 			t.Fatalf("fake model request failed: %s", failure)
 		default:
 		}
-		listed := project.env.requestJSON(
-			t,
-			ctx,
-			http.MethodGet,
-			project.projectPath+"/agents/"+agentID+"/interactions?state=open",
-			nil,
-			"",
-			project.adminToken,
-			http.StatusOK,
-		)
+		listed := project.env.requestJSON(t, ctx, http.MethodGet,
+			project.projectPath+"/agents/"+agentID+"/interactions?state=open", nil, "", project.adminToken,
+			http.StatusOK)
 		data, ok := listed["data"].([]any)
 		if !ok || len(data) == 0 {
 			return false, "question interaction not open yet; worker_logs=" + worker.logExcerpt()
@@ -567,19 +409,12 @@ func waitForServiceE2EAgentIdle(
 	t.Helper()
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var locks, wakeups, next int
-		if err := env.db.QueryRow(
-			ctx,
-			scopedAgentRuntimeLockCountSQL,
-			projectUUID,
-			agentUUID,
-		).Scan(&locks); err != nil {
+		if err := env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID,
+			agentUUID).Scan(&locks); err != nil {
 			return false, err.Error()
 		}
-		if err := env.db.QueryRow(
-			ctx,
-			`SELECT count(*) FROM agent_wakeups WHERE agent_id=$1`,
-			agentUUID,
-		).Scan(&wakeups); err != nil {
+		if err := env.db.QueryRow(ctx, `SELECT count(*) FROM agent_wakeups WHERE agent_id=$1`,
+			agentUUID).Scan(&wakeups); err != nil {
 			return false, err.Error()
 		}
 		if err := env.db.QueryRow(
@@ -591,11 +426,6 @@ func waitForServiceE2EAgentIdle(
 			return false, err.Error()
 		}
 		return locks == 0 && wakeups == 0 &&
-				next == 0, fmt.Sprintf(
-				"locks=%d wakeups=%d next=%d",
-				locks,
-				wakeups,
-				next,
-			)
+			next == 0, fmt.Sprintf("locks=%d wakeups=%d next=%d", locks, wakeups, next)
 	})
 }

@@ -5,9 +5,10 @@ import type { Blob } from '@/components/aurora/aurora'
 import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import { DitherBackdrop } from '@/components/aurora/DitherBackdrop'
 import { OverviewSectionHeader } from '@/components/overview/OverviewSectionHeader'
-import { ReportedCost } from '@/components/usage/ReportedCost'
+import { CostInfo } from '@/components/usage/CostInfo'
 import { formatUsageValue, usageMeasureValue } from '@/components/usage/usage-chart-data'
-import { lastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { UsageCost } from '@/components/usage/UsageCost'
 import { UsageStats } from '@/components/usage/UsageStats'
 import {
   UsageTimeseriesPanel,
@@ -35,9 +36,10 @@ export function UsageOverview({
   filters?: UsageTimeseriesScope
   reportLink?: ReactNode
 }) {
+  const usageWindow = useLastDaysUsageWindow(usageDays)
   // Drawn in a panel lit by the page's backdrop, under a quiet label.
   return (
-    <section className="flex flex-col gap-3 pb-10">
+    <section className="flex flex-col gap-3">
       <OverviewSectionHeader
         title="Usage"
         subtitle={`Last ${usageDays} days`}
@@ -53,7 +55,7 @@ export function UsageOverview({
         <AuroraPanel source="usage" className="p-5 sm:p-6">
           <UsageTimeseriesPanel
             orgId={orgId}
-            filters={{ ...filters, ...lastDaysUsageWindow(usageDays), interval: 'day' }}
+            filters={{ ...filters, ...usageWindow, interval: 'day' }}
             summary={(timeseries) => <UsageFigures timeseries={timeseries} />}
             showControls={false}
           />
@@ -72,13 +74,8 @@ function UsageFigures({ timeseries }: { timeseries: UsageTimeseries }) {
         { label: 'Tokens', value: formatUsageValue('tokens', usageMeasureValue(totals, 'tokens')) },
         {
           label: 'Cost',
-          value: (
-            <ReportedCost
-              modelCalls={totals.model_calls}
-              cost={totals.cost}
-              format={(decimal) => formatUsageValue('cost', Number(decimal))}
-            />
-          ),
+          info: <CostInfo />,
+          value: <UsageCost modelCalls={totals.model_calls} cost={totals.cost} />,
         },
         { label: 'Model calls', value: formatCount(totals.model_calls) },
         { label: 'Active agents', value: formatCount(timeseries.active_agents) },

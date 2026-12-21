@@ -7,28 +7,22 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinedaemon"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFileTransferUploadRejectsFIFOWithoutBlocking(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "artifact.fifo")
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Fatalf("create fifo: %v", err)
-	}
-	err := runFileTransfer(context.Background(),
-		processcmd.FileTransferUpload,
-		fileTransferTestPublicID(t, publicid.KindProcess),
-		path, machinedaemon.FileTransferConnection{}, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "regular file") {
-		t.Fatalf("fifo error = %v", err)
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("stat fifo: %v", err)
-	}
+	require.NoError(t, syscall.Mkfifo(path, 0o600), "create fifo")
+	err := runFileTransfer(context.Background(), processcmd.FileTransferUpload,
+		fileTransferTestPublicID(t, publicid.KindProcess), path, machinedaemon.FileTransferConnection{}, io.Discard)
+	require.Error(t, err, "fifo error")
+	require.Contains(t, err.Error(), "regular file", "fifo error")
+	_, err = os.Stat(path)
+	require.NoError(t, err, "stat fifo")
 }

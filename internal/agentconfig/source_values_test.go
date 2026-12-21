@@ -71,7 +71,7 @@ sequence: {<<: [{x: 1, y: 2}, {x: 3, z: 4}], y: null}`)
 		"a: &a [*a]", "a: {1: value}", "a: {b: 1, b: 2}", "a: 1e400",
 		"a: 1e-400", "a: .nan", "a: !!int 1.5", "a: !!float nope",
 		"a: {&key x: 1, *key: 2}", "a: {<<: {? [x]: y}}", "a: {1: x, <<: {? [x]: y}}",
-		"a: &a {<<: *a}",
+		"a: &a {<<: *a}", "a: [{1: value}]", "a: .5e400", "a: +1e400", "a: -1e400", "a: 0.5e400", "a: 9e400",
 	} {
 		_, err := sourceJSONValueForTest(source)
 		require.Error(t, err, source)

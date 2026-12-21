@@ -39,8 +39,11 @@ func (b *inputArtifactBlobs) PutBlob(ctx context.Context, key string, content []
 }
 
 func TestAgentInputPreparedArtifacts(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"full and retry", "race", "validation", "deferred rejection", "replay"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			pool := openIntegrationDB(t, ctx)
 			blobs := &inputArtifactBlobs{Store: integrationblob.MustOpen(t, ctx)}
@@ -169,6 +172,7 @@ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_input_commit(
 }
 
 func TestInputArtifactCleanupUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool := openIntegrationDB(t, ctx)
 	blobs := &inputArtifactBlobs{Store: integrationblob.MustOpen(t, ctx)}

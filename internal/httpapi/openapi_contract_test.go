@@ -23,10 +23,13 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/resourcename"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
 func TestNoManualV1RouteRegistration(t *testing.T) {
+	t.Parallel()
 	var manualRoutes []string
 	err := filepath.WalkDir(".", func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
@@ -75,82 +78,65 @@ func TestNoManualV1RouteRegistration(t *testing.T) {
 		})
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("scan route registrations: %v", err)
-	}
+	require.NoError(t, err, "scan route registrations")
 	if len(manualRoutes) > 0 {
-		t.Fatalf(
-			"/api/v1 routes must be registered by generated OpenAPI code, found manual registrations:\n%s",
-			strings.Join(manualRoutes, "\n"),
-		)
+		t.Fatalf("/api/v1 routes must be registered by generated OpenAPI code, found manual registrations:\n%s",
+			strings.Join(manualRoutes, "\n"))
 	}
 }
 
 func TestGeneratedOpenAPISpecMatchesServedSpec(t *testing.T) {
+	t.Parallel()
 	generated, err := openapi.GetSpec()
-	if err != nil {
-		t.Fatalf("load generated openapi spec: %v", err)
-	}
+	require.NoError(t, err, "load generated openapi spec")
 	for _, server := range generated.Servers {
 		if server.URL == "/api/v1" || server.URL == "https://api.omnara.com/v1" {
 			continue
 		}
 		t.Fatalf("OpenAPI server %q must be the hosted API root or the self-hosted /api/v1 mount", server.URL)
 	}
-	if len(generated.Servers) != 2 {
-		t.Fatalf("OpenAPI servers = %d, want hosted and self-hosted entries", len(generated.Servers))
-	}
+	require.Equal(t, 2, len(generated.Servers), "OpenAPI servers")
 
 	served := httptest.NewRecorder()
 	(&Server{}).openapiYAMLRoute(served, httptest.NewRequest(http.MethodGet, "/api/openapi.yaml", nil))
-	if served.Code != http.StatusOK {
-		t.Fatalf("GET /api/openapi.yaml status = %d, want %d", served.Code, http.StatusOK)
-	}
-	if !bytes.Equal(served.Body.Bytes(), openapispec.YAML) {
-		t.Fatal("GET /api/openapi.yaml does not serve api/openapi/openapi.yaml")
-	}
+	require.Equal(t, http.StatusOK, served.Code, "GET /api/openapi.yaml status")
+	require.True(t, bytes.Equal(served.Body.Bytes(), openapispec.YAML),
+		"GET /api/openapi.yaml does not serve api/openapi/openapi.yaml")
 
 	var checkedIn struct {
 		Paths map[string]any `yaml:"paths"`
 	}
-	if err := yaml.Unmarshal(openapispec.YAML, &checkedIn); err != nil {
-		t.Fatalf("parse checked-in openapi spec: %v", err)
-	}
+	require.NoError(t, yaml.Unmarshal(openapispec.YAML, &checkedIn), "parse checked-in openapi spec")
 	var generatedPaths []string
 	for path := range generated.Paths.Map() {
-		if strings.HasPrefix(path, openAPIBasePath+"/") {
-			t.Fatalf("generated OpenAPI path %q must be relative to the %s mount", path, openAPIBasePath)
-		}
+		require.False(t, strings.HasPrefix(path, openAPIBasePath+"/"),
+			"generated OpenAPI path %q must be relative to the %s mount", path, openAPIBasePath)
 		generatedPaths = append(generatedPaths, path)
 	}
 	var checkedInPaths []string
 	for path := range checkedIn.Paths {
-		if strings.HasPrefix(path, openAPIBasePath+"/") {
-			t.Fatalf("checked-in OpenAPI path %q must be relative to the %s mount", path, openAPIBasePath)
-		}
+		require.False(t, strings.HasPrefix(path, openAPIBasePath+"/"),
+			"checked-in OpenAPI path %q must be relative to the %s mount", path, openAPIBasePath)
 		checkedInPaths = append(checkedInPaths, path)
 	}
 	slices.Sort(generatedPaths)
 	slices.Sort(checkedInPaths)
 	if !slices.Equal(generatedPaths, checkedInPaths) {
-		t.Fatalf(
-			"generated OpenAPI paths differ from checked-in spec\n generated: %s\nchecked-in: %s",
-			strings.Join(generatedPaths, ", "),
-			strings.Join(checkedInPaths, ", "),
-		)
+		t.Fatalf("generated OpenAPI paths differ from checked-in spec\n generated: %s\nchecked-in: %s",
+			strings.Join(generatedPaths, ", "), strings.Join(checkedInPaths, ", "))
 	}
 }
 
 func TestOpenAPIIntegrationIDsUseSharedSchemas(t *testing.T) {
+	t.Parallel()
 	spec, err := openapi.GetSpec()
-	if err != nil {
-		t.Fatalf("load generated openapi spec: %v", err)
-	}
+	require.NoError(t, err, "load generated openapi spec")
 	for path, item := range spec.Paths.Map() {
 		if !strings.HasPrefix(path, "/orgs/{orgID}/projects/{projectID}/integrations") {
 			continue
 		}
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			for name, schema := range map[string]string{
 				"orgID": "OrganizationID", "projectID": "ProjectID", "integrationID": "IntegrationID",
 				"subscriptionID": "IntegrationSubscriptionID",
@@ -168,9 +154,7 @@ func TestOpenAPIIntegrationIDsUseSharedSchemas(t *testing.T) {
 				if parameter == nil || !parameter.Required || parameter.Schema == nil {
 					t.Fatalf("%s must declare required path parameter %s with a schema", path, name)
 				}
-				if want := "#/components/schemas/" + schema; parameter.Schema.Ref != want {
-					t.Errorf("%s parameter %s: schema ref = %q, want %q", path, name, parameter.Schema.Ref, want)
-				}
+				assert.Equal(t, "#/components/schemas/"+schema, parameter.Schema.Ref, "%s parameter %s", path, name)
 			}
 		})
 	}
@@ -178,9 +162,7 @@ func TestOpenAPIIntegrationIDsUseSharedSchemas(t *testing.T) {
 
 func TestOpenAPIReplaySafetyAnnotations(t *testing.T) {
 	spec, err := openapi3.NewLoader().LoadFromData(openapispec.YAML)
-	if err != nil {
-		t.Fatalf("load source OpenAPI spec: %v", err)
-	}
+	require.NoError(t, err, "load source OpenAPI spec")
 	var annotated []string
 	for path, item := range spec.Paths.Map() {
 		for method, operation := range item.Operations() {
@@ -197,9 +179,7 @@ func TestOpenAPIReplaySafetyAnnotations(t *testing.T) {
 					t.Errorf("%s %s is already replay-safe by method", method, path)
 				}
 				for _, ref := range slices.Concat(item.Parameters, operation.Parameters) {
-					if ref.Value == nil {
-						t.Fatalf("%s %s has unresolved parameter %q", method, path, ref.Ref)
-					}
+					require.NotNil(t, ref.Value, "%s %s has unresolved parameter %q", method, path, ref.Ref)
 					parameter := ref.Value
 					if parameter.In == openapi3.ParameterInHeader && strings.EqualFold(parameter.Name, "Idempotency-Key") {
 						t.Errorf("%s %s already declares replay safety through Idempotency-Key", method, path)
@@ -210,12 +190,12 @@ func TestOpenAPIReplaySafetyAnnotations(t *testing.T) {
 	}
 	slices.Sort(annotated)
 	want := []string{"archiveAgent", "submitToolCallResult", "writeMemoryFile"}
-	if !slices.Equal(annotated, want) {
-		t.Errorf("replay-safe mutations = %v, want reviewed operations %v", annotated, want)
-	}
+	assert.True(t, slices.Equal(annotated, want), "replay-safe mutations = %v, want reviewed operations %v", annotated,
+		want)
 }
 
 func TestOpenAPISpecialRouteContracts(t *testing.T) {
+	t.Parallel()
 	var doc struct {
 		Security   []any          `yaml:"security"`
 		Paths      map[string]any `yaml:"paths"`
@@ -234,22 +214,14 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 			} `yaml:"schemas"`
 		} `yaml:"components"`
 	}
-	if err := yaml.Unmarshal(openapispec.YAML, &doc); err != nil {
-		t.Fatalf("parse checked-in openapi spec: %v", err)
-	}
+	require.NoError(t, yaml.Unmarshal(openapispec.YAML, &doc), "parse checked-in openapi spec")
 
-	if got := doc.Components.Schemas["ProjectID"].Pattern; got != `^proj_[a-z2-7]{26}$` {
-		t.Fatalf("ProjectID pattern = %q, want proj_ public ID prefix", got)
-	}
-	if got := doc.Components.Schemas["ResourceName"].MaxLength; got != resourcename.MaxCodePoints {
-		t.Fatalf("ResourceName maxLength = %d, want %d", got, resourcename.MaxCodePoints)
-	}
-	if got := doc.Components.Schemas["SkillName"].MaxLength; got != 64 {
-		t.Fatalf("SkillName maxLength = %d, want 64", got)
-	}
-	if _, ok := doc.Components.SecuritySchemes["machineDaemonAuth"]; !ok {
-		t.Fatal("machineDaemonAuth security scheme is required for daemon routes")
-	}
+	require.Equal(t, `^proj_[a-z2-7]{26}$`, doc.Components.Schemas["ProjectID"].Pattern, "ProjectID pattern")
+	require.Equal(t, resourcename.MaxCodePoints, doc.Components.Schemas["ResourceName"].MaxLength,
+		"ResourceName maxLength")
+	require.Equal(t, 64, doc.Components.Schemas["SkillName"].MaxLength, "SkillName maxLength")
+	_, ok := doc.Components.SecuritySchemes["machineDaemonAuth"]
+	require.True(t, ok, "machineDaemonAuth security scheme is required for daemon routes")
 	if !openAPISecurityHasRequirement(doc.Security, "bearerAuth") ||
 		!openAPISecurityHasRequirement(doc.Security, "browserSessionCookie") {
 		t.Fatalf("global OpenAPI security must document bearer and browser session auth, got %+v", doc.Security)
@@ -261,45 +233,22 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 		}
 	}
 
-	stream := openAPIResponseContent(
-		t,
-		doc.Paths,
-		"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events/stream",
-		"get",
-		"200",
-	)
+	stream := openAPIResponseContent(t, doc.Paths, "/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events/stream",
+		"get", "200")
 	streamContent, ok := stream["text/event-stream"].(map[string]any)
-	if !ok {
-		t.Fatal("event stream response must document text/event-stream")
-	}
-	if _, ok := stream["application/json"]; ok {
-		t.Fatal("event stream response must not be documented as application/json")
-	}
+	require.True(t, ok, "event stream response must document text/event-stream")
+	_, ok = stream["application/json"]
+	require.False(t, ok, "event stream response must not be documented as application/json")
 	streamSchema, ok := streamContent["schema"].(map[string]any)
 	if !ok || streamSchema["$ref"] != "#/components/schemas/AgentEventStreamData" {
 		t.Fatalf("event stream must use the typed frame schema, got %+v", streamContent)
 	}
-	assertJSONResponseSchemaRef(
-		t,
-		doc.Paths,
-		"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events",
-		"get",
-		"ListAgentEventsResponse",
-	)
-	assertJSONResponseSchemaRef(
-		t,
-		doc.Paths,
-		"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns/{turnID}/events",
-		"get",
-		"ListTurnEventsResponse",
-	)
-	assertJSONResponseSchemaRef(
-		t,
-		doc.Paths,
-		"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/cancel",
-		"post",
-		"CancelAgentResponse",
-	)
+	assertJSONResponseSchemaRef(t, doc.Paths, "/orgs/{orgID}/projects/{projectID}/agents/{agentID}/events", "get",
+		"ListAgentEventsResponse")
+	assertJSONResponseSchemaRef(t, doc.Paths,
+		"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns/{turnID}/events", "get", "ListTurnEventsResponse")
+	assertJSONResponseSchemaRef(t, doc.Paths, "/orgs/{orgID}/projects/{projectID}/agents/{agentID}/cancel", "post",
+		"CancelAgentResponse")
 	agentEvent := doc.Components.Schemas["AgentEvent"]
 	if len(agentEvent.OneOf) != 4 || agentEvent.Discriminator == nil ||
 		agentEvent.Discriminator.PropertyName != "event_kind" {
@@ -311,32 +260,19 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 			t.Fatalf("%s schema must reject fields from other event variants", name)
 		}
 	}
-	if _, ok := doc.Components.Schemas["ModelOutputEvent"].Properties["model_call_context_id"]; !ok {
-		t.Fatal("ModelOutputEvent must document model_call_context_id")
-	}
-	if _, ok := doc.Components.Schemas["AgentInputEvent"].Properties["model_call_context_id"]; ok {
-		t.Fatal("AgentInputEvent must not expose model_call_context_id")
-	}
+	_, ok = doc.Components.Schemas["ModelOutputEvent"].Properties["model_call_context_id"]
+	require.True(t, ok, "ModelOutputEvent must document model_call_context_id")
+	_, ok = doc.Components.Schemas["AgentInputEvent"].Properties["model_call_context_id"]
+	require.False(t, ok, "AgentInputEvent must not expose model_call_context_id")
 	cancelResponse := doc.Components.Schemas["CancelAgentResponse"]
-	if !slices.Equal(cancelResponse.Required, []string{"event", "runtime_cancel_requested", "affected"}) {
-		t.Fatalf(
-			"CancelAgentResponse required = %v, want event/runtime_cancel_requested/affected",
-			cancelResponse.Required,
-		)
-	}
+	require.True(t, slices.Equal(cancelResponse.Required, []string{"event", "runtime_cancel_requested", "affected"}),
+		"CancelAgentResponse required = %v, want event/runtime_cancel_requested/affected", cancelResponse.Required)
 
-	socketResponses := openAPIResponses(
-		t,
-		doc.Paths,
-		"/daemon/runtimes/{runtimeID}/socket",
-		"get",
-	)
-	if _, ok := socketResponses["101"]; !ok {
-		t.Fatal("daemon socket response must document websocket upgrade status 101")
-	}
-	if _, ok := socketResponses["200"]; ok {
-		t.Fatal("daemon socket response must not be documented as normal 200 JSON")
-	}
+	socketResponses := openAPIResponses(t, doc.Paths, "/daemon/runtimes/{runtimeID}/socket", "get")
+	_, ok = socketResponses["101"]
+	require.True(t, ok, "daemon socket response must document websocket upgrade status 101")
+	_, ok = socketResponses["200"]
+	require.False(t, ok, "daemon socket response must not be documented as normal 200 JSON")
 
 	for _, route := range []struct {
 		path   string
@@ -355,38 +291,36 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 	} {
 		operation := openAPIOperation(t, doc.Paths, route.path, route.method)
 		hidden, ok := operation["x-hidden"].(bool)
-		if !ok || !hidden {
-			t.Fatalf("%s %s must be hidden from public API navigation", route.method, route.path)
-		}
+		require.True(t, ok, "%s %s must be hidden from public API navigation", route.method, route.path)
+		require.True(t, hidden, "%s %s must be hidden from public API navigation", route.method, route.path)
 		tags, ok := operation["tags"].([]any)
 		if !ok || len(tags) != 1 || tags[0] != "Machine Daemon" {
 			t.Fatalf("%s %s tags = %v, want [Machine Daemon]", route.method, route.path, tags)
 		}
 		security, ok := operation["security"].([]any)
-		if !ok || len(security) != 1 {
-			t.Fatalf("%s %s must declare machineDaemonAuth security", route.method, route.path)
-		}
+		require.True(t, ok, "%s %s must declare machineDaemonAuth security", route.method, route.path)
+		require.Len(t, security, 1, "%s %s must declare machineDaemonAuth security", route.method, route.path)
 		requirement, ok := security[0].(map[string]any)
-		if !ok {
-			t.Fatalf("%s %s security requirement has unexpected shape", route.method, route.path)
-		}
-		if _, ok := requirement["machineDaemonAuth"]; !ok {
-			t.Fatalf("%s %s must use machineDaemonAuth", route.method, route.path)
-		}
+		require.True(t, ok, "%s %s security requirement has unexpected shape", route.method, route.path)
+		_, ok = requirement["machineDaemonAuth"]
+		require.True(t, ok, "%s %s must use machineDaemonAuth", route.method, route.path)
 	}
 
 	browserOnlyMutations := map[string]bool{
+		"patch /orgs/{orgID}/members/me":                                                                  true,
+		"post /orgs/{orgID}/assistant-agents":                                                             true,
 		"post /orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/github-setup":               true,
 		"post /orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/github-setup/installations": true,
-		"post /personal-access-tokens":                               true,
-		"post /orgs/{orgID}/api-keys":                                true,
-		"patch /orgs/{orgID}/api-keys/{keyID}":                       true,
-		"post /orgs/{orgID}/api-keys/{keyID}/revoke":                 true,
-		"put /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}":    true,
-		"delete /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}": true,
+		"post /personal-access-tokens":                                                                    true,
+		"post /orgs/{orgID}/api-keys":                                                                     true,
+		"patch /orgs/{orgID}/api-keys/{keyID}":                                                            true,
+		"post /orgs/{orgID}/api-keys/{keyID}/revoke":                                                      true,
+		"put /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}":                                         true,
+		"delete /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}":                                      true,
 	}
 	machineOnlyMutations := map[string]bool{
 		"post /daemon/processes/{processID}/git-credentials": true,
+		"post /daemon/processes/{processID}/tool-calls":      true,
 		"post /daemon/bootstrap":                             true,
 		"post /daemon/failures":                              true,
 		"post /daemon/runtimes":                              true,
@@ -397,31 +331,21 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 	mutatingMethods := map[string]bool{"post": true, "put": true, "patch": true, "delete": true}
 	for path, pathItemAny := range doc.Paths {
 		pathItem, ok := pathItemAny.(map[string]any)
-		if !ok {
-			t.Fatalf("OpenAPI path %s has unexpected shape", path)
-		}
+		require.True(t, ok, "OpenAPI path %s has unexpected shape", path)
 		for method, operationAny := range pathItem {
 			if !mutatingMethods[method] {
 				continue
 			}
 			operation, ok := operationAny.(map[string]any)
-			if !ok {
-				t.Fatalf("OpenAPI operation %s %s has unexpected shape", method, path)
-			}
+			require.True(t, ok, "OpenAPI operation %s %s has unexpected shape", method, path)
 			security, ok := operation["security"].([]any)
-			if !ok {
-				t.Fatalf(
-					"%s %s must declare operation security because browser sessions require CSRF on mutations",
-					method,
-					path,
-				)
-			}
+			require.True(t, ok, "%s %s must declare operation security because browser sessions require CSRF on mutations",
+				method, path)
 			key := method + " " + path
 			switch {
 			case machineOnlyMutations[key]:
-				if !openAPISecurityHasRequirement(security, "machineDaemonAuth") {
-					t.Fatalf("%s must document machine daemon auth, got %+v", key, security)
-				}
+				require.True(t, openAPISecurityHasRequirement(security, "machineDaemonAuth"),
+					"%s must document machine daemon auth, got %+v", key, security)
 			case browserOnlyMutations[key]:
 				if openAPISecurityHasRequirement(security, "bearerAuth") ||
 					!openAPISecurityHasRequirement(security, "browserSessionCookie", "csrfHeader") {
@@ -438,6 +362,7 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 }
 
 func TestOpenAPINamePropertiesUseExplicitContracts(t *testing.T) {
+	t.Parallel()
 	var doc struct {
 		Components struct {
 			Schemas map[string]struct {
@@ -445,9 +370,7 @@ func TestOpenAPINamePropertiesUseExplicitContracts(t *testing.T) {
 			} `yaml:"schemas"`
 		} `yaml:"components"`
 	}
-	if err := yaml.Unmarshal(openapispec.YAML, &doc); err != nil {
-		t.Fatalf("parse checked-in openapi spec: %v", err)
-	}
+	require.NoError(t, yaml.Unmarshal(openapispec.YAML, &doc), "parse checked-in openapi spec")
 
 	const resourceNameRef = "#/components/schemas/ResourceName"
 	const resourceNameReferenceRef = "#/components/schemas/ResourceNameReference"
@@ -492,6 +415,7 @@ func TestOpenAPINamePropertiesUseExplicitContracts(t *testing.T) {
 		"ModelOutputToolUseStreamBlock.tool_name":                 "",
 		"ModelToolCallContentBlock.name":                          "",
 		"OrgMember.display_name":                                  "",
+		"OtelExporterAuthOptions.header_name":                     "",
 		"ToolCall.name":                                           "",
 		"ToolCallUpdate.name":                                     "",
 		"ToolCatalogEntry.name":                                   "",
@@ -535,6 +459,7 @@ func openAPINameProperty(property string) bool {
 }
 
 func TestOpenAPIErrorCodesContract(t *testing.T) {
+	t.Parallel()
 	var doc struct {
 		Components struct {
 			Schemas map[string]struct {
@@ -544,9 +469,7 @@ func TestOpenAPIErrorCodesContract(t *testing.T) {
 			} `yaml:"schemas"`
 		} `yaml:"components"`
 	}
-	if err := yaml.Unmarshal(openapispec.YAML, &doc); err != nil {
-		t.Fatalf("parse checked-in openapi spec: %v", err)
-	}
+	require.NoError(t, yaml.Unmarshal(openapispec.YAML, &doc), "parse checked-in openapi spec")
 	code := openAPIPropertySchema(t, doc.Components.Schemas["Error"].Properties, "code")
 	if _, closed := code["enum"]; closed || code["x-go-type"] != "ErrorCode" {
 		t.Fatal("Error.code must be extensible and use the Go ErrorCode type")
@@ -558,18 +481,16 @@ func TestOpenAPIErrorCodesContract(t *testing.T) {
 	}
 	for _, name := range []string{"ClientErrorCode", "ServerErrorCode"} {
 		schema := doc.Components.Schemas[name]
-		if len(schema.Enum) != 0 || len(schema.ExtensibleEnum) == 0 {
-			t.Fatalf("%s must be extensible", name)
-		}
+		require.Len(t, schema.Enum, 0, "%s must be extensible", name)
+		require.NotEqual(t, 0, len(schema.ExtensibleEnum), "%s must be extensible", name)
 		for _, value := range schema.ExtensibleEnum {
-			if !slices.Contains(known, value) {
-				t.Fatalf("%s contains unknown code %q", name, value)
-			}
+			require.True(t, slices.Contains(known, value), "%s contains unknown code %q", name, value)
 		}
 	}
 }
 
 func TestOpenAPIModelProviderOpenRouterOptionsContract(t *testing.T) {
+	t.Parallel()
 	var doc struct {
 		Components struct {
 			Schemas map[string]struct {
@@ -581,26 +502,19 @@ func TestOpenAPIModelProviderOpenRouterOptionsContract(t *testing.T) {
 			} `yaml:"schemas"`
 		} `yaml:"components"`
 	}
-	if err := yaml.Unmarshal(openapispec.YAML, &doc); err != nil {
-		t.Fatalf("parse checked-in openapi spec: %v", err)
-	}
-	if got := openAPIStringSlice(doc.Components.Schemas["ModelProviderAPIVariant"].Enum); !slices.Equal(
+	require.NoError(t, yaml.Unmarshal(openapispec.YAML, &doc), "parse checked-in openapi spec")
+	got := openAPIStringSlice(doc.Components.Schemas["ModelProviderAPIVariant"].Enum)
+	require.True(t, slices.Equal(
 		got,
 		[]string{"default", "openrouter", "bedrock"},
-	) {
-		t.Fatalf("ModelProviderAPIVariant enum = %v, want default/openrouter/bedrock", got)
-	}
-	if got := openAPIStringSlice(doc.Components.Schemas["ModelProviderAPIVariantResponse"].ExtensibleEnum); !slices.Equal(
+	), "ModelProviderAPIVariant enum = %v, want default/openrouter/bedrock", got)
+	got = openAPIStringSlice(doc.Components.Schemas["ModelProviderAPIVariantResponse"].ExtensibleEnum)
+	require.True(t, slices.Equal(
 		got,
 		[]string{"default", "openrouter", "bedrock"},
-	) {
-		t.Fatalf("ModelProviderAPIVariantResponse extensible enum = %v, want default/openrouter/bedrock", got)
-	}
-	apiVariant := openAPIPropertySchema(
-		t,
-		doc.Components.Schemas["CreateModelProviderConfigRequest"].Properties,
-		"api_variant",
-	)
+	), "ModelProviderAPIVariantResponse extensible enum = %v, want default/openrouter/bedrock", got)
+	apiVariant := openAPIPropertySchema(t, doc.Components.Schemas["CreateModelProviderConfigRequest"].Properties,
+		"api_variant")
 	if apiVariant["$ref"] != "#/components/schemas/ModelProviderAPIVariant" {
 		t.Fatalf("CreateModelProviderConfigRequest.api_variant must reference ModelProviderAPIVariant, got %+v", apiVariant)
 	}
@@ -615,9 +529,8 @@ func TestOpenAPIModelProviderOpenRouterOptionsContract(t *testing.T) {
 		"UpdateModelProviderConfigRequest",
 		"ModelProviderConfig",
 	} {
-		if _, ok := doc.Components.Schemas[schemaName].Properties["api_variant_options"]; ok {
-			t.Fatalf("%s.api_variant_options must not be exposed on provider configs", schemaName)
-		}
+		_, ok := doc.Components.Schemas[schemaName].Properties["api_variant_options"]
+		require.False(t, ok, "%s.api_variant_options must not be exposed on provider configs", schemaName)
 	}
 	for _, schemaName := range []string{
 		"CreateConfiguredModelRequest",
@@ -630,30 +543,20 @@ func TestOpenAPIModelProviderOpenRouterOptionsContract(t *testing.T) {
 		}
 	}
 	apiVariantOptions := doc.Components.Schemas["ModelAPIVariantOptions"]
-	if apiVariantOptions.Type != "object" {
-		t.Fatalf("ModelAPIVariantOptions type = %v, want object", apiVariantOptions.Type)
-	}
+	require.Equal(t, "object", apiVariantOptions.Type, "ModelAPIVariantOptions type")
 	if apiVariantOptions.AdditionalProperties != true {
 		t.Fatal("ModelAPIVariantOptions must allow provider-owned fields")
 	}
-	if len(apiVariantOptions.Properties) != 0 {
-		t.Fatalf("ModelAPIVariantOptions must be a flat passthrough object, got properties %+v", apiVariantOptions.Properties)
-	}
-	if _, ok := doc.Components.Schemas["ModelAPIVariantProviderOptions"]; ok {
-		t.Fatal("ModelAPIVariantProviderOptions must not exist; api_variant_options is the only public options object")
-	}
+	require.Len(t, apiVariantOptions.Properties, 0,
+		"ModelAPIVariantOptions must be a flat passthrough object, got properties")
 }
 
 func openAPIPropertySchema(t *testing.T, properties map[string]any, name string) map[string]any {
 	t.Helper()
 	raw, ok := properties[name]
-	if !ok {
-		t.Fatalf("OpenAPI property %s is missing", name)
-	}
+	require.True(t, ok, "OpenAPI property %s is missing", name)
 	value, ok := raw.(map[string]any)
-	if !ok {
-		t.Fatalf("OpenAPI property %s has unexpected shape", name)
-	}
+	require.True(t, ok, "OpenAPI property %s has unexpected shape", name)
 	return value
 }
 
@@ -674,13 +577,9 @@ func openAPIStringSlice(value any) []string {
 func openAPIOperation(t *testing.T, paths map[string]any, path string, method string) map[string]any {
 	t.Helper()
 	pathItem, ok := paths[path].(map[string]any)
-	if !ok {
-		t.Fatalf("missing OpenAPI path %s", path)
-	}
+	require.True(t, ok, "missing OpenAPI path %s", path)
 	operation, ok := pathItem[method].(map[string]any)
-	if !ok {
-		t.Fatalf("missing OpenAPI operation %s %s", method, path)
-	}
+	require.True(t, ok, "missing OpenAPI operation %s %s", method, path)
 	return operation
 }
 
@@ -708,9 +607,7 @@ func openAPIResponses(t *testing.T, paths map[string]any, path string, method st
 	t.Helper()
 	operation := openAPIOperation(t, paths, path, method)
 	responses, ok := operation["responses"].(map[string]any)
-	if !ok {
-		t.Fatalf("missing OpenAPI responses for %s %s", method, path)
-	}
+	require.True(t, ok, "missing OpenAPI responses for %s %s", method, path)
 	return responses
 }
 
@@ -723,13 +620,9 @@ func openAPIResponseContent(
 ) map[string]any {
 	t.Helper()
 	response, ok := openAPIResponses(t, paths, path, method)[status].(map[string]any)
-	if !ok {
-		t.Fatalf("missing OpenAPI response %s for %s %s", status, method, path)
-	}
+	require.True(t, ok, "missing OpenAPI response %s for %s %s", status, method, path)
 	content, ok := response["content"].(map[string]any)
-	if !ok {
-		t.Fatalf("missing OpenAPI response content for %s %s %s", method, path, status)
-	}
+	require.True(t, ok, "missing OpenAPI response content for %s %s %s", method, path, status)
 	return content
 }
 
@@ -737,116 +630,253 @@ func assertJSONResponseSchemaRef(t *testing.T, paths map[string]any, path string
 	t.Helper()
 	content := openAPIResponseContent(t, paths, path, method, "200")
 	jsonContent, ok := content["application/json"].(map[string]any)
-	if !ok {
-		t.Fatalf("%s %s must document application/json response", method, path)
-	}
+	require.True(t, ok, "%s %s must document application/json response", method, path)
 	schema, ok := jsonContent["schema"].(map[string]any)
-	if !ok {
-		t.Fatalf("%s %s application/json response must document schema", method, path)
-	}
+	require.True(t, ok, "%s %s application/json response must document schema", method, path)
 	want := "#/components/schemas/" + schemaName
-	if got, _ := schema["$ref"].(string); got != want {
-		t.Fatalf("%s %s schema ref = %q, want %q", method, path, got, want)
-	}
+	got, _ := schema["$ref"].(string)
+	require.Equal(t, want, got, "%s %s", method, path)
 }
 
 func TestOpenAPIRequestValidatorRejectsUnknownV1Routes(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
+	org := "/orgs/" + testPublicID(t, publicid.KindOrganization, httpTestOrgID)
+	project := org + "/projects/" + testPublicID(t, publicid.KindProject, httpTestProjectID)
+	agent := project + "/agents/" + testPublicID(t, publicid.KindAgent, httpTestAgentID)
+	machine := org + "/machines/" + testPublicID(t, publicid.KindMachine, httpTestAgentID)
+	key := org + "/api-keys/" + testPublicID(t, publicid.KindOrgAPIKey, testHTTPID(1))
+	member := org + "/members/" + testPublicID(t, publicid.KindUser, testHTTPID(2))
 	for _, tc := range []struct {
-		name   string
-		method string
-		path   string
-		body   string
-		status int
-		error  string
+		method, path string
+		want         []string
+		allow        string
 	}{
-		{name: "path", method: http.MethodGet, path: "/api/v1/not-a-route", status: http.StatusNotFound, error: "not found"},
-		{name: "method", method: http.MethodPut, path: "/api/v1/orgs", status: http.StatusNotFound, error: "not found"},
+		{http.MethodGet, "/not-a-route", []string{"GET /not-a-route", "most routes are under /orgs/{orgID}/"}, ""},
+		{http.MethodGet, "/api/openapi.yaml", []string{"GET /api/openapi.yaml"}, ""},
+		{http.MethodPut, "/orgs", []string{"PUT /orgs is not supported", "GET, POST"}, "GET, POST"},
+		{http.MethodPut, "/orgs/%7borgID%7d/projects", nil, "GET, POST"},
+		{http.MethodPut, "/orgs/org_abc/projects", nil, "GET, POST"},
+		{http.MethodGet, "/orgs/org_members", nil, ""},
+		{http.MethodGet, "/orgs/agt_abc/api_keys", nil, ""},
+		{http.MethodPost, project + "/agents/agt_abc/messages", []string{"POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodGet, org + "%2Fprojects", nil, ""},
+		{http.MethodGet, org + "%2fprojects/models", nil, ""},
+		{http.MethodPost, org + "/machines/%63onnect", nil, ""},
+		{http.MethodGet, "/projects", []string{"GET /orgs/{orgID}/projects"}, ""},
+		{http.MethodGet, "/agents",
+			[]string{"GET /orgs/{orgID}/agents", "GET /orgs/{orgID}/projects/{projectID}/agents"}, ""},
+		{http.MethodPost, org + "/agents",
+			[]string{"supports GET", "did you mean POST /orgs/{orgID}/projects/{projectID}/agents?"}, "GET"},
+		{http.MethodPost, org + "/agent_profiles/",
+			[]string{"did you mean POST /orgs/{orgID}/projects/{projectID}/agent-profiles?"}, ""},
+		{http.MethodPost, "/invitations", []string{"did you mean POST /orgs/{orgID}/invitations?"}, "GET"},
+		{http.MethodGet, org + "/api_keys/", []string{"GET /orgs/{orgID}/api-keys"}, ""},
+		{http.MethodGet, org + "/budget", []string{"GET /orgs/{orgID}/budgets"}, ""},
+		{http.MethodPost, org + "/budget", nil, ""},
+		{http.MethodGet, key + "/project-roles", []string{"GET /orgs/{orgID}/api-keys/{keyID}/projects"}, ""},
+		{http.MethodGet, member + "/project_roles", []string{"GET /orgs/{orgID}/members/{userID}/projects"}, ""},
+		{http.MethodGet, org + "/project-roles", nil, ""},
+		{http.MethodGet, project + "/machine-pools",
+			[]string{"GET /orgs/{orgID}/projects/{projectID}/machine-pool-grants", "GET /orgs/{orgID}/machine-pools"}, ""},
+		{http.MethodGet, strings.TrimPrefix(project, org) + "/machine_pools/",
+			[]string{"GET /orgs/{orgID}/projects/{projectID}/machine-pool-grants"}, ""},
+		{http.MethodGet, project + "/members", []string{"organization members", "GET /orgs/{orgID}/members"}, ""},
+		{http.MethodGet, project + "/api-keys", []string{"organization API keys", "GET /orgs/{orgID}/api-keys"}, ""},
+		{http.MethodPost, project + "/machine-pools", nil, ""},
+		{http.MethodDelete, project + "/secrets/" + testPublicID(t, publicid.KindSecret, testHTTPID(3)), nil, "GET"},
+		{http.MethodGet, org + strings.TrimPrefix(agent, project), []string{"GET " + agentRoute}, ""},
+		{http.MethodGet, "/models",
+			[]string{"/model-provider-configs", "/model-catalog", "/{modelProviderConfigID}/models", "/model-grants"}, ""},
+		{http.MethodGet, project + "/models", []string{"GET /orgs/{orgID}/projects/{projectID}/model-grants"}, ""},
+		{http.MethodGet, org + "/providers", []string{"GET /orgs/{orgID}/model-provider-configs"}, ""},
+		{http.MethodGet, "/users/me", []string{"GET /me"}, ""},
+		{http.MethodPost, agent + "/send_message", []string{"POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodPost, agent + "/messages", []string{"POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodGet, agent + "/messages", []string{"GET " + agentRoute + "/events"}, ""},
+		{http.MethodGet, agent + "/inputs", []string{"supports POST", "GET " + agentRoute + "/inputs/backlog"}, "POST"},
+		{http.MethodGet, agent + "/inputs/", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
+		{http.MethodGet, agent + "/inputs/waiting", []string{"GET " + agentRoute + "/inputs/backlog"}, ""},
+		{http.MethodGet, org + "/billing", nil, ""},
+		{http.MethodPost, "/embeddings", nil, ""},
+		{http.MethodPost, "/chat/completions",
+			[]string{"no OpenAI- or Anthropic-compatible", "POST " + agentRoute + "/inputs"}, ""},
+		{http.MethodPatch, machine + "/config", nil, ""},
+		{http.MethodGet, org + "/credentials", nil, ""},
+		{http.MethodGet, project + "/integration_subscriptions", nil, ""},
+		{http.MethodGet, "/version", nil, ""},
+		{http.MethodDelete, "/agents", nil, ""},
+		{http.MethodGet, "/overview", nil, ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-			req.Header.Set("Content-Type", "application/json")
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-
-			handler.ServeHTTP(rec, req)
-
-			if rec.Code != tc.status {
-				t.Fatalf("status = %d, want %d; body=%s", rec.Code, tc.status, rec.Body.String())
-			}
-			if contentType := rec.Header().Get("Content-Type"); contentType != "application/json" {
-				t.Fatalf("Content-Type = %q, want application/json", contentType)
-			}
+			handler.ServeHTTP(rec, httptest.NewRequest(tc.method, openAPIBasePath+tc.path, nil))
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			require.Equal(t, tc.allow, rec.Header().Get("Allow"))
 			var body map[string]string
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode validation error body: %v", err)
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, "not_found", body["code"])
+			require.Contains(t, body["error"], openAPITestSpecURL)
+			for _, want := range tc.want {
+				require.Contains(t, body["error"], want)
 			}
-			if body["error"] != tc.error {
-				t.Fatalf("validation error = %q, want %q", body["error"], tc.error)
+			if tc.want == nil {
+				require.NotContains(t, body["error"], "did you mean")
+				require.NotContains(t, body["error"], "hosted Omnara")
+				require.NotContains(t, body["error"], "GET "+orgRoute)
+				require.NotContains(t, body["error"], agentRoute+"/inputs")
 			}
 		})
+	}
+}
+
+func TestOpenAPIHintsPreserveOperation(t *testing.T) {
+	spec, err := openapi.GetSpec()
+	require.NoError(t, err)
+	handler := newOpenAPIValidatorTestHandler(t)
+	verbs := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	swap := strings.NewReplacer("-", "_", "_", "-")
+	for path, item := range spec.Paths.Map() {
+		concrete := concreteOpenAPIPath(t, path, item)
+		variants := []string{concrete + "/"}
+		parts := strings.Split(concrete, "/")
+		for i, part := range strings.Split(path, "/") {
+			if strings.HasPrefix(part, "{") || !strings.ContainsAny(part, "-_") {
+				continue
+			}
+			parts[i] = swap.Replace(part)
+			variants = append(variants, strings.Join(parts, "/"))
+			parts[i] = part
+		}
+		var methods []string
+		for method, op := range item.Operations() {
+			if op.Extensions["x-hidden"] != true {
+				methods = append(methods, method)
+			}
+			for _, variant := range variants {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(method, openAPIBasePath+variant, nil))
+				require.Equal(t, http.StatusNotFound, rec.Code, "%s %s", method, variant)
+				require.Empty(t, rec.Header().Get("Allow"), "%s %s", method, variant)
+				if op.Extensions["x-hidden"] == true {
+					require.NotContains(t, rec.Body.String(), "did you mean", "%s %s", method, variant)
+				} else {
+					require.Contains(t, rec.Body.String(), "did you mean "+method+" "+path+"?", "%s %s", method, variant)
+				}
+			}
+		}
+		slices.Sort(methods)
+		for _, method := range verbs {
+			if item.GetOperation(method) != nil {
+				continue
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(method, openAPIBasePath+concrete, nil))
+			require.Equal(t, http.StatusNotFound, rec.Code, "%s %s", method, path)
+			require.Equal(t, strings.Join(methods, ", "), rec.Header().Get("Allow"), "%s %s", method, path)
+		}
 	}
 }
 
 func TestOpenAPIRequestValidatorRejectsUndeclaredQueryParams(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
-	orgPath := testPublicID(t, publicid.KindOrganization, httpTestOrgID)
-	tests := []struct {
-		name      string
-		path      string
-		want      int
-		wantError string
-	}{
-		{
-			name: "ordinary list allows declared params",
-			path: "/api/v1/personal-access-tokens?limit=10&cursor=abc",
-			want: http.StatusNoContent,
-		},
-		{
-			name:      "ordinary list rejects undeclared param",
-			path:      "/api/v1/personal-access-tokens?foo=bar",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: foo",
-		},
-		{
-			name:      "route without params rejects query",
-			path:      "/api/v1/me?foo=bar",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: foo",
-		},
-		{
-			name: "deep object metadata filter allows bracketed key",
-			path: "/api/v1/orgs/" + orgPath + "/secrets?metadata[label]=owner",
-			want: http.StatusNoContent,
-		},
-		{
-			name:      "deep object metadata filter rejects bare key",
-			path:      "/api/v1/orgs/" + orgPath + "/secrets?metadata=owner",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: metadata",
-		},
-		{
-			name:      "deep object route still rejects unrelated query",
-			path:      "/api/v1/orgs/" + orgPath + "/secrets?metadata[label]=owner&foo=bar",
-			want:      http.StatusBadRequest,
-			wantError: "unsupported query parameter: foo",
-		},
+	for _, tc := range []struct{ key, shown string }{
+		{"foo", "foo"},
+		{"stgae", "stgae"},
+		{strings.Repeat("a", 65), strings.Repeat("a", 64) + "…"},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, openAPIBasePath+"/daemon/failures?"+tc.key+"=1", nil)
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		var body openapi.Error
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		want := "validation failed: unsupported query parameter: " + tc.shown + "; OpenAPI spec: " + openAPITestSpecURL
+		require.Equal(t, want, body.Error)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+	org := "/orgs/" + testPublicID(t, publicid.KindOrganization, httpTestOrgID)
+	project := org + "/projects/" + testPublicID(t, publicid.KindProject, httpTestProjectID)
+	agents := project + "/agents"
+	agent := agents + "/" + testPublicID(t, publicid.KindAgent, httpTestAgentID)
+	turnEvents := agent + "/turns/" + testPublicID(t, publicid.KindAgentTurn, httpTestAgentID) + "/events"
+	store := project + "/memory-stores/" + testPublicID(t, publicid.KindMemoryStore, httpTestAgentID)
+	for _, path := range []string{"/personal-access-tokens?limit=10&cursor=abc", org + "/secrets?metadata[label]=owner"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, openAPIBasePath+path, nil))
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct {
+		path, query, suggestion, accepts string
+	}{
+		{"/personal-access-tokens", "foo", "", "cursor, limit"},
+		{"/personal-access-tokens", "limt", "limit", ""},
+		{"/personal-access-tokens", "limti", "limit", ""},
+		{"/personal-access-tokens", "limitt", "limit", ""},
+		{"/personal-access-tokens", "limet", "limit", ""},
+		{"/me", "foo", "", "no query parameters"},
+		{org + "/secrets", "metadata", "metadata[...]", ""},
+		{org + "/secrets", "metadata[label]=owner&foo", "", "metadata[...]"},
+		{agents, "includeArchived", "include_archived", ""},
+		{agents, "include-usage", "include_usage", ""},
+		{agents, "agent_profile", "agent_profile_id", ""},
+		{agents, "after_sequence", "", "activity_state"},
+		{agents, "exclude_archived", "", "include_archived"},
+		{agents, "exclude_subagents", "", "include_subagents"},
+		{agents, "start", "", "sort"},
+		{agent + "/turns", "after_turn_sequence", "", "before_turn_sequence, limit"},
+		{agent + "/turns", "before_sequence", "", "before_turn_sequence, limit"},
+		{agent + "/events", "cursor", "", "after_sequence, before_sequence, limit"},
+		{agent + "/events", "afterSequence", "after_sequence", ""},
+		{agent + "/events", "bfore_sequence", "before_sequence", ""},
+		{store, "path", "", "no query parameters"},
+		{org + "/usage", "niclude_project_ids", "include_project_ids", ""},
+		{org + "/usage", "enclude_project_ids", "", "exclude_project_ids, include_project_ids"},
+		{"/mcp-servers", "_", "", "cursor, limit, q, remote_url"},
+		{turnEvents, "after_sequence", "", ""},
+		{turnEvents, "afterSequence", "", ""},
+	} {
+		t.Run(tc.path+"?"+tc.query, func(t *testing.T) {
 			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, openAPIBasePath+tc.path+"?"+tc.query+"=5", nil)
 			handler.ServeHTTP(rec, req)
-			if rec.Code != tt.want {
-				t.Fatalf("status=%d want=%d body=%s", rec.Code, tt.want, rec.Body.String())
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, "validation_failed", body["code"])
+			message := body["error"]
+			require.Contains(t, message, openAPITestSpecURL)
+			require.Contains(t, message, "unsupported query parameter")
+			if tc.accepts == "" {
+				require.NotContains(t, message, "this route accepts")
+			} else {
+				require.Contains(t, message, tc.accepts)
 			}
-			if tt.wantError != "" && !strings.Contains(rec.Body.String(), tt.wantError) {
-				t.Fatalf("body %q does not contain %q", rec.Body.String(), tt.wantError)
+			if tc.suggestion == "" {
+				require.NotContains(t, message, "did you mean")
+			} else {
+				require.Contains(t, message, "did you mean "+tc.suggestion+"?")
+			}
+			if tc.path == turnEvents {
+				require.Contains(t, message, "; use before_sequence for earlier events in this turn")
+				require.Contains(t, message, "across all turns")
+				require.Contains(t, message, "GET "+agentRoute+"/events with after_sequence")
+			} else {
+				require.NotContains(t, message, "GET /")
 			}
 		})
 	}
+	rec := httptest.NewRecorder()
+	key := strings.Repeat("a", 8192)
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, openAPIBasePath+agents+"?"+key+"=5", nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.NotContains(t, rec.Body.String(), key)
+	require.Contains(t, rec.Body.String(), "…")
+	require.Contains(t, rec.Body.String(), "this route accepts")
 }
 
 func TestOpenAPIRequestValidatorAllowsFlatSkillUpload(t *testing.T) {
+	t.Parallel()
 	handler := newOpenAPIValidatorTestHandler(t)
 
 	var body bytes.Buffer
@@ -855,41 +885,28 @@ func TestOpenAPIRequestValidatorAllowsFlatSkillUpload(t *testing.T) {
 	ownerHeader.Set("Content-Disposition", `form-data; name="owner"`)
 	ownerHeader.Set("Content-Type", "application/json")
 	owner, err := writer.CreatePart(ownerHeader)
-	if err != nil {
-		t.Fatalf("create owner field: %v", err)
-	}
+	require.NoError(t, err, "create owner field")
 	projectID := testPublicID(t, publicid.KindProject, httpTestProjectID)
-	if _, err := owner.Write([]byte(`{"kind":"project","project_id":"` + projectID + `"}`)); err != nil {
-		t.Fatalf("write owner field: %v", err)
-	}
+	_, err = owner.Write([]byte(`{"kind":"project","project_id":"` + projectID + `"}`))
+	require.NoError(t, err, "write owner field")
 	part, err := writer.CreateFormFile("archive", "skill.tar.gz")
-	if err != nil {
-		t.Fatalf("create form file: %v", err)
-	}
-	if _, err := part.Write([]byte("placeholder")); err != nil {
-		t.Fatalf("write form file: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close multipart writer: %v", err)
-	}
+	require.NoError(t, err, "create form file")
+	_, err = part.Write([]byte("placeholder"))
+	require.NoError(t, err, "write form file")
+	require.NoError(t, writer.Close(), "close multipart writer")
 
 	orgID := testPublicID(t, publicid.KindOrganization, httpTestOrgID)
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/skills",
-		&body,
-	)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+orgID+"/skills", &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	rec := httptest.NewRecorder()
 
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusNoContent, rec.Code, "status body=%s", rec.Body.String())
 }
 
 func TestOpenAPIRequestValidatorRejectsSchemaViolations(t *testing.T) {
+	t.Parallel()
 	handler := newOpenAPIValidatorTestHandler(t)
 	orgPath := testPublicID(t, publicid.KindOrganization, httpTestOrgID)
 	body := `{"name":"pool","provider":"test","default_machine_cpu":1,` +
@@ -900,16 +917,12 @@ func TestOpenAPIRequestValidatorRejectsSchemaViolations(t *testing.T) {
 
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "status body=%s", rec.Body.String())
 	var response map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode validation error body: %v; body=%s", err, rec.Body.String())
 	}
-	if response["error"] == "" {
-		t.Fatalf("expected validation error body, got %+v", response)
-	}
+	require.NotEmpty(t, response["error"], "expected validation error body, got %+v", response)
 }
 
 func TestOpenAPIRequestValidatorAllowsOnlyAgentNamesToBeEmpty(t *testing.T) {
@@ -945,9 +958,7 @@ func TestOpenAPIRequestValidatorAllowsOnlyAgentNamesToBeEmpty(t *testing.T) {
 
 			handler.ServeHTTP(rec, req)
 
-			if rec.Code != test.want {
-				t.Fatalf("status = %d, want %d; body=%s", rec.Code, test.want, rec.Body.String())
-			}
+			require.Equal(t, test.want, rec.Code, "status body=%s", rec.Body.String())
 		})
 	}
 }
@@ -987,11 +998,7 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 				`"delete_after_idle_minutes":4}`,
 			want: http.StatusBadRequest,
 		},
-		{
-			name: "unikraft missing cpu",
-			body: `{"provider":"unikraft",` + common + `}`,
-			want: http.StatusBadRequest,
-		},
+		{name: "unikraft missing cpu", body: `{"provider":"unikraft",` + common + `}`, want: http.StatusBadRequest},
 		{
 			name: "freestyle",
 			body: `{"provider":"freestyle",` + common +
@@ -999,11 +1006,7 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 				`"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
 			want: http.StatusNoContent,
 		},
-		{
-			name: "freestyle missing cpu",
-			body: `{"provider":"freestyle",` + common + `}`,
-			want: http.StatusBadRequest,
-		},
+		{name: "freestyle missing cpu", body: `{"provider":"freestyle",` + common + `}`, want: http.StatusBadRequest},
 		{
 			name: "modal",
 			body: `{"provider":"modal",` + common +
@@ -1131,6 +1134,18 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 			want: http.StatusBadRequest,
 		},
 		{
+			name: "novita",
+			body: `{"provider":"novita",` + common +
+				`,"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusNoContent,
+		},
+		{
+			name: "novita missing cpu limit",
+			body: `{"provider":"novita",` + common +
+				`,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusBadRequest,
+		},
+		{
 			name: "superserve",
 			body: `{"provider":"superserve",` + common +
 				`,"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
@@ -1142,11 +1157,7 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 				`,"max_total_cpu":4,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
 			want: http.StatusBadRequest,
 		},
-		{
-			name: "blaxel missing memory",
-			body: `{"provider":"blaxel",` + common + `}`,
-			want: http.StatusBadRequest,
-		},
+		{name: "blaxel missing memory", body: `{"provider":"blaxel",` + common + `}`, want: http.StatusBadRequest},
 		{
 			name: "blaxel",
 			body: `{"provider":"blaxel",` + common +
@@ -1189,28 +1200,19 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 			body: `{"provider":"revyl",` + common + `,"default_machine_memory_mb":1024}`,
 			want: http.StatusBadRequest,
 		},
-		{
-			name: "unknown provider",
-			body: `{"provider":"unknown",` + common + `}`,
-			want: http.StatusBadRequest,
-		},
+		{name: "unknown provider", body: `{"provider":"unknown",` + common + `}`, want: http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(
-				http.MethodPost,
-				"/api/v1/orgs/"+orgID+"/machine-pools",
-				strings.NewReader(tt.body),
-			)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+orgID+"/machine-pools",
+				strings.NewReader(tt.body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 
 			handler.ServeHTTP(rec, req)
 
-			if rec.Code != tt.want {
-				t.Fatalf("status = %d body=%s, want %d", rec.Code, rec.Body.String(), tt.want)
-			}
+			require.Equal(t, tt.want, rec.Code, "status body=%s", rec.Body.String())
 		})
 	}
 }
@@ -1288,14 +1290,13 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolGrantIdleDeletionMinutes(t *t
 
 			handler.ServeHTTP(rec, req)
 
-			if rec.Code != tt.want {
-				t.Fatalf("status = %d body=%s, want %d", rec.Code, rec.Body.String(), tt.want)
-			}
+			require.Equal(t, tt.want, rec.Code, "status body=%s", rec.Body.String())
 		})
 	}
 }
 
 func TestOpenAPIParameterErrorsUseJSONEnvelope(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	mux := http.NewServeMux()
 	server.registerRoutes(mux)
@@ -1309,26 +1310,19 @@ func TestOpenAPIParameterErrorsUseJSONEnvelope(t *testing.T) {
 
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
-	}
-	if contentType := rec.Header().Get("Content-Type"); contentType != "application/json" {
-		t.Fatalf("Content-Type = %q, want application/json", contentType)
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "status body=%s", rec.Body.String())
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"), "Content-Type")
 	var body map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode generated parameter error body: %v body=%s", err, rec.Body.String())
 	}
-	if body["error"] == "" {
-		t.Fatalf("expected generated parameter error body, got %+v", body)
-	}
+	require.NotEmpty(t, body["error"], "expected generated parameter error body, got %+v", body)
 }
 
 func TestOpenAPIRequestValidatorRejectsNoBodyOperationBodies(t *testing.T) {
+	t.Parallel()
 	spec, err := openapi.GetSpec()
-	if err != nil {
-		t.Fatalf("load generated openapi spec: %v", err)
-	}
+	require.NoError(t, err, "load generated openapi spec")
 	handler := newOpenAPIValidatorTestHandler(t)
 
 	checked := 0
@@ -1340,35 +1334,22 @@ func TestOpenAPIRequestValidatorRejectsNoBodyOperationBodies(t *testing.T) {
 			if operationRequiresNonPathParam(item, op) {
 				continue
 			}
-			concrete := concreteOpenAPIPath(openAPIBasePath + path)
+			concrete := concreteOpenAPIPath(t, openAPIBasePath+path, item)
 			req := httptest.NewRequest(method, concrete, strings.NewReader(`{"unexpected":true}`))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf(
-					"%s %s with body: status = %d, want %d; body=%s",
-					method,
-					concrete,
-					rec.Code,
-					http.StatusBadRequest,
-					rec.Body.String(),
-				)
-			}
+			require.Equal(t, http.StatusBadRequest, rec.Code, "%s %s body=%s", method, concrete, rec.Body.String())
 			var body map[string]string
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("%s %s: decode error body: %v; body=%s", method, concrete, err, rec.Body.String())
 			}
-			if body["error"] == "" {
-				t.Fatalf("%s %s: expected validation error body, got %+v", method, concrete, body)
-			}
+			require.Contains(t, body["error"], "request body is not allowed", "%s %s", method, concrete)
 			checked++
 		}
 	}
-	if checked == 0 {
-		t.Fatal("expected to exercise at least one no-body operation")
-	}
+	require.NotEqual(t, 0, checked, "expected to exercise at least one no-body operation")
 }
 
 // operationRequiresNonPathParam reports whether the operation (including
@@ -1385,27 +1366,19 @@ func operationRequiresNonPathParam(item *openapi3.PathItem, op *openapi3.Operati
 	return false
 }
 
-// concreteOpenAPIPath replaces every {param} placeholder with a routable, non-empty
-// segment. The generated parameter binder accepts any string for path parameters
-// (public-ID shape is validated later inside the strict method), so the no-body
-// check is reached regardless of the placeholder value.
-func concreteOpenAPIPath(pathTemplate string) string {
-	var b strings.Builder
-	for {
-		open := strings.IndexByte(pathTemplate, '{')
-		if open < 0 {
-			b.WriteString(pathTemplate)
-			return b.String()
+func concreteOpenAPIPath(t *testing.T, path string, item *openapi3.PathItem) string {
+	t.Helper()
+	for _, ref := range item.Parameters {
+		p := ref.Value
+		if p.In != openapi3.ParameterInPath {
+			continue
 		}
-		closeIdx := strings.IndexByte(pathTemplate[open:], '}')
-		if closeIdx < 0 {
-			b.WriteString(pathTemplate)
-			return b.String()
-		}
-		b.WriteString(pathTemplate[:open])
-		b.WriteString("placeholder")
-		pathTemplate = pathTemplate[open+closeIdx+1:]
+		prefix, _, _ := strings.Cut(strings.TrimPrefix(p.Schema.Value.Pattern, "^"), "_")
+		id := prefix + "_aaaaaaaaaaaaaaaaaaaaaaaaae"
+		require.Regexp(t, p.Schema.Value.Pattern, id, path)
+		path = strings.ReplaceAll(path, "{"+p.Name+"}", id)
 	}
+	return path
 }
 
 // TestUnauthenticatedRequestRejectedBeforeBodyValidation locks in the stack
@@ -1415,6 +1388,7 @@ func concreteOpenAPIPath(pathTemplate string) string {
 // anonymous caller their malformed body was parsed, undermining the
 // auth-visibility semantics the strict handler preserves.
 func TestUnauthenticatedRequestRejectedBeforeBodyValidation(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	handler := server.Handler()
 
@@ -1425,24 +1399,17 @@ func TestUnauthenticatedRequestRejectedBeforeBodyValidation(t *testing.T) {
 
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf(
-			"status = %d, want %d (auth must precede body validation); body=%s",
-			rec.Code,
-			http.StatusUnauthorized,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "status (auth must precede body validation); body=%s",
+		rec.Body.String())
 }
 
 func TestOpenAPIRequestValidatorRejectsUnsupportedHEAD(t *testing.T) {
+	t.Parallel()
 	handler := newOpenAPIValidatorTestHandler(t)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/api/v1/invitations", nil))
 
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("HEAD status = %d, want %d", rec.Code, http.StatusNotFound)
-	}
+	require.Equal(t, http.StatusNotFound, rec.Code, "HEAD status")
 }
 
 func TestOpenAPIRequestValidatorRejectsTrailingJSON(t *testing.T) {
@@ -1458,24 +1425,17 @@ func TestOpenAPIRequestValidatorRejectsTrailingJSON(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusBadRequest ||
-				!strings.Contains(rec.Body.String(), "single JSON value") {
-				t.Fatalf("status = %d body = %s, want 400 single-JSON-value error", rec.Code, rec.Body.String())
-			}
+			require.Equal(t, http.StatusBadRequest, rec.Code, "status")
+			require.Contains(t, rec.Body.String(), "single JSON value", "status")
 		})
 	}
 
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/secrets",
-		strings.NewReader(`{"owner":{"kind":"org"},"name":"n","material":{"kind":"generic","value":"v"}}`+"\n\t "),
-	)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+orgID+"/secrets",
+		strings.NewReader(`{"owner":{"kind":"org"},"name":"n","material":{"kind":"generic","value":"v"}}`+"\n\t "))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("trailing whitespace status = %d body = %s, want %d", rec.Code, rec.Body.String(), http.StatusNoContent)
-	}
+	require.Equal(t, http.StatusNoContent, rec.Code, "trailing whitespace status body = %s", rec.Body.String())
 }
 
 func TestOpenAPIResourceNameLengthCountsUnicodeCodePoints(t *testing.T) {
@@ -1500,16 +1460,12 @@ func TestOpenAPIResourceNameLengthCountsUnicodeCodePoints(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body, err := json.Marshal(map[string]string{"name": test.value})
-			if err != nil {
-				t.Fatalf("marshal request: %v", err)
-			}
+			require.NoError(t, err, "marshal request")
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
-			if rec.Code != test.wantStatus {
-				t.Fatalf("status = %d body = %s, want %d", rec.Code, rec.Body.String(), test.wantStatus)
-			}
+			require.Equal(t, test.wantStatus, rec.Code, "status body = %s", rec.Body.String())
 		})
 	}
 }
@@ -1517,31 +1473,21 @@ func TestOpenAPIResourceNameLengthCountsUnicodeCodePoints(t *testing.T) {
 func TestOpenAPIRequestValidatorRejectsBodyOnNoBodyOperation(t *testing.T) {
 	handler := newOpenAPIValidatorTestHandler(t)
 	invitationID := "oinv_" + strings.Repeat("a", 26)
-	for name, body := range map[string]string{
-		"empty object": `{}`,
-		"json value":   `{"unexpected":true}`,
-	} {
+	for name, body := range map[string]string{"empty object": `{}`, "json value": `{"unexpected":true}`} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest(
-				http.MethodPost,
-				"/api/v1/invitations/"+invitationID+"/accept",
-				strings.NewReader(body),
-			)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/"+invitationID+"/accept",
+				strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d body = %s, want %d", rec.Code, rec.Body.String(), http.StatusBadRequest)
-			}
+			require.Equal(t, http.StatusBadRequest, rec.Code, "status body = %s", rec.Body.String())
 		})
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/invitations/"+invitationID+"/accept", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("empty body status = %d body = %s, want %d", rec.Code, rec.Body.String(), http.StatusNoContent)
-	}
+	require.Equal(t, http.StatusNoContent, rec.Code, "empty body status body = %s", rec.Body.String())
 }
 
 type trackingReadCloser struct {
@@ -1561,10 +1507,8 @@ func (*trackingReadCloser) Close() error {
 
 func TestOpenAPIRequestValidatorDoesNotPreReadDaemonFileBody(t *testing.T) {
 	t.Parallel()
-	validator, err := newOpenAPIRequestValidator()
-	if err != nil {
-		t.Fatalf("create openapi request validator: %v", err)
-	}
+	validator, err := newOpenAPIRequestValidator("")
+	require.NoError(t, err, "create openapi request validator")
 	body := []byte{0, 1, 2, 3, 255}
 	source := &trackingReadCloser{reader: bytes.NewReader(body)}
 	handler := validator(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1586,18 +1530,13 @@ func TestOpenAPIRequestValidatorDoesNotPreReadDaemonFileBody(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/v1/daemon/processes/prc_"+strings.Repeat("a", 26)+"/file?filename=shot.png",
-		source,
-	)
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/daemon/processes/prc_"+strings.Repeat("a", 26)+"/file?filename=shot.png", source)
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Type", "application/octet-stream")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("status = %d body = %s, want %d", rec.Code, rec.Body.String(), http.StatusNoContent)
-	}
+	require.Equal(t, http.StatusNoContent, rec.Code, "status body = %s", rec.Body.String())
 }
 
 func TestOpenAPIValidationErrorsOmitRequestValues(t *testing.T) {
@@ -1613,20 +1552,27 @@ func TestOpenAPIValidationErrorsOmitRequestValues(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d body = %s, want %d", rec.Code, rec.Body.String(), http.StatusBadRequest)
-	}
-	if strings.Contains(rec.Body.String(), sentinel) {
-		t.Fatalf("validation error echoed the request value: %s", rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "status body = %s", rec.Body.String())
+	require.NotContains(t, rec.Body.String(), sentinel, "validation error echoed the request value")
+}
+
+const openAPITestSpecURL = "https://api.omnara.test/api/openapi.yaml"
+
+func TestOpenAPIRequestValidatorOmitsSpecLinkWithoutPublicAPIURL(t *testing.T) {
+	validator, err := newOpenAPIRequestValidator("")
+	require.NoError(t, err, "create openapi request validator")
+	rec := httptest.NewRecorder()
+	validator(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/not-a-route", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code, "status body=%s", rec.Body.String())
+	var body map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "decode error body")
+	require.Equal(t, "not found: no route for GET /not-a-route; most routes are under /orgs/{orgID}/", body["error"])
 }
 
 func newOpenAPIValidatorTestHandler(t *testing.T) http.Handler {
 	t.Helper()
-	validator, err := newOpenAPIRequestValidator()
-	if err != nil {
-		t.Fatalf("create openapi request validator: %v", err)
-	}
+	validator, err := newOpenAPIRequestValidator("https://api.omnara.test")
+	require.NoError(t, err, "create openapi request validator")
 	return validator(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))

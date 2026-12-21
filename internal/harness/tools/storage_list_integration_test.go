@@ -5,7 +5,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -16,30 +15,27 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStorageListPagination(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "file-list", toolFixtureOptions{withMemory: true})
 	_, err := fixture.Pool.Exec(ctx, `
 INSERT INTO artifacts(agent_id, content_type, filename, created_at)
 SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_series(1, 101)`, fixture.Agent.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	scope := memorystore.Scope{
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Principal: toolsTestUserPrincipal(fixture.User.ID),
 	}
 	store, err := fixture.Store.Memories().Resolve(ctx, scope.ProjectID, "engineering")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, name := range []string{"a/x.md", "a-b.md"} {
-		if _, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
+		_, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: scope, StoreID: store.ID, Path: name, Content: []byte("note"),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
+		require.NoError(t, err)
 	}
 	call := asyncToolContext{Executor: Executor{Store: fixture.Store}, Turn: fixture.turn()}
 	type page struct {
@@ -67,9 +63,7 @@ SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_seri
 		if err := json.Unmarshal(asyncCompletionContent(t, result), &parts); err != nil {
 			return page{}, err
 		}
-		if len(parts) != 1 {
-			t.Fatalf("unexpected tool result: %+v", parts)
-		}
+		require.Len(t, parts, 1, "unexpected tool result")
 		if parts[0].Value.HasMore != (parts[0].Value.NextOffset != nil) {
 			t.Fatalf("next_offset must be present exactly when has_more: %+v", parts[0].Value)
 		}
@@ -79,16 +73,12 @@ SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_seri
 		var expected []listing.FileEntry
 		for offset := 0; ; {
 			baseline, err := fixture.Store.ListFiles(ctx, toolsTestProjectID, fixture.Agent.ID, pattern, offset, 100)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			expected = append(expected, baseline.Entries...)
 			if !baseline.HasMore {
 				break
 			}
-			if len(baseline.Entries) == 0 {
-				t.Fatal("store pagination did not advance")
-			}
+			require.NotEqual(t, 0, len(baseline.Entries), "store pagination did not advance")
 			offset += len(baseline.Entries)
 		}
 		if pattern == "/artifacts/tool-result" && len(expected) != 101 {
@@ -102,29 +92,21 @@ SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_seri
 			request := storageListRequest{Pattern: pattern, Limit: limit}
 			var got []listing.FileEntry
 			for pages := 0; ; pages++ {
-				if pages > len(expected)+1 {
-					t.Fatal("pagination failed to finish")
-				}
+				require.LessOrEqual(t, pages, len(expected)+1, "pagination failed to finish")
 				result, err := read(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(result.Entries) > limit {
-					t.Fatalf("%s limit %d: page returned %d entries", pattern, limit, len(result.Entries))
-				}
+				require.NoError(t, err)
+				require.LessOrEqual(t, len(result.Entries), limit, "%s", pattern)
 				got = append(got, result.Entries...)
 				if !result.HasMore {
 					break
 				}
-				if len(result.Entries) == 0 || *result.NextOffset != request.Offset+len(result.Entries) {
-					t.Fatalf("offset did not advance: request=%d entries=%d next=%d",
-						request.Offset, len(result.Entries), *result.NextOffset)
-				}
+				require.NotEqual(t, 0, len(result.Entries), "offset did not advance: request=%d", request.Offset)
+				require.Equal(t, request.Offset+len(result.Entries), *result.NextOffset, "offset did not advance: request=%d",
+					request.Offset)
 				request.Offset = *result.NextOffset
 			}
-			if !slices.EqualFunc(got, expected, func(a, b listing.FileEntry) bool { return a.Path == b.Path }) {
-				t.Fatalf("%s limit %d: got %d entries, want %d", pattern, limit, len(got), len(expected))
-			}
+			require.True(t, slices.EqualFunc(got, expected, func(a, b listing.FileEntry) bool { return a.Path == b.Path }),
+				"%s limit %d: got %d entries, want %d", pattern, limit, len(got), len(expected))
 			// has_more is exact: a page that ends on the last entry reports no more.
 			if len(expected) > 0 && len(expected)%limit == 0 {
 				last, err := read(storageListRequest{Pattern: pattern, Limit: limit, Offset: len(expected) - limit})
@@ -142,18 +124,15 @@ SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_seri
 	}
 	for _, pattern := range []string{"/*", "/**/review-note.txt", "/mem*/*", "/unknown/*"} {
 		_, err := fixture.Store.ListFiles(ctx, toolsTestProjectID, fixture.Agent.ID, pattern, 0, 100)
-		if !errors.Is(err, storeerr.ErrInvalidRequest) || !strings.Contains(err.Error(), "/memory or /artifacts") {
-			t.Fatalf("invalid root %s: %v", pattern, err)
-		}
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "invalid root %s", pattern)
+		require.Contains(t, err.Error(), "/memory or /artifacts", "invalid root %s", pattern)
 	}
 	for _, offset := range []int{-1, toolcatalog.StorageListMaxOffset + 1} {
 		_, err := fixture.Store.ListFiles(ctx, toolsTestProjectID, fixture.Agent.ID, "/artifacts/*", offset, 100)
-		if !errors.Is(err, storeerr.ErrInvalidRequest) || !strings.Contains(err.Error(), "offset must be between") {
-			t.Fatalf("invalid offset %d: %v", offset, err)
-		}
-		if _, err := read(storageListRequest{Pattern: "/artifacts/*", Offset: offset}); err == nil {
-			t.Fatalf("tool accepted offset %d", offset)
-		}
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "invalid offset %d", offset)
+		require.Contains(t, err.Error(), "offset must be between", "invalid offset %d", offset)
+		_, err = read(storageListRequest{Pattern: "/artifacts/*", Offset: offset})
+		require.Error(t, err, "tool accepted offset %d", offset)
 	}
 	first, err := read(storageListRequest{Pattern: "/artifacts/*", Limit: 100})
 	if err != nil || len(first.Entries) != 100 || !first.HasMore || *first.NextOffset != 100 {
@@ -172,12 +151,9 @@ SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_seri
 		t.Fatalf("exact artifact listing past its only entry: %+v, %v", single, err)
 	}
 	artifactID, err := publicid.Decode(publicid.KindArtifact, strings.TrimPrefix(first.Entries[0].Path, "/artifacts/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fixture.Pool.Exec(ctx, "DELETE FROM artifacts WHERE id = $1", artifactID); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = fixture.Pool.Exec(ctx, "DELETE FROM artifacts WHERE id = $1", artifactID)
+	require.NoError(t, err)
 	// Offsets index the current listing, so removing an earlier entry shifts later ones down.
 	continued, err := read(storageListRequest{Pattern: "/artifacts/*", Offset: 1, Limit: 100})
 	if err != nil || len(continued.Entries) != 99 || continued.HasMore ||
@@ -185,21 +161,15 @@ SELECT $1, 'text/plain', 'tool-result', statement_timestamp() FROM generate_seri
 		t.Fatalf("listing after deleting an earlier entry: %d entries, %v", len(continued.Entries), err)
 	}
 	memoryPage, err := read(storageListRequest{Pattern: "/memory/**", Limit: 1})
-	if err != nil || !memoryPage.HasMore {
-		t.Fatalf("first memory page: %+v, %v", memoryPage, err)
-	}
-	if err := fixture.Store.Memories().Delete(ctx, scope, store.ID); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err, "first memory page: %+v", memoryPage)
+	require.True(t, memoryPage.HasMore, "first memory page: %+v", memoryPage)
+	require.NoError(t, fixture.Store.Memories().Delete(ctx, scope, store.ID))
 	removed, err := read(storageListRequest{Pattern: "/memory/**", Offset: *memoryPage.NextOffset})
 	if err != nil || len(removed.Entries) != 0 || removed.HasMore {
 		t.Fatalf("deleted store remained visible: %+v, %v", removed, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := fixture.Store.ListFiles(
-		canceled, toolsTestProjectID, fixture.Agent.ID, "/memory/**", 0, 1,
-	); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled listing succeeded: %v", err)
-	}
+	_, err = fixture.Store.ListFiles(canceled, toolsTestProjectID, fixture.Agent.ID, "/memory/**", 0, 1)
+	require.ErrorIs(t, err, context.Canceled, "canceled listing succeeded")
 }

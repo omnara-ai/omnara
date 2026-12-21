@@ -40,6 +40,7 @@ func launcherObserver(t *testing.T, f *choiceJourney) executionstore.AgentRecord
 }
 
 func TestLauncherReceiveOnlyObserverDoesNotSuppressLaunch(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 1)
 	observer := launcherObserver(t, f)
 	results := f.receive("mention-with-observer", f.event)
@@ -60,11 +61,14 @@ func TestLauncherReceiveOnlyObserverDoesNotSuppressLaunch(t *testing.T) {
 }
 
 func TestLauncherDeletedProfilesFailClearlyWithoutNarrowingOrBlockingObservers(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{1, 2} {
 		t.Run(fmt.Sprintf("profiles=%d", count), func(t *testing.T) {
+			t.Parallel()
 			f := newChoiceJourney(t, count)
 			observer := launcherObserver(t, f)
-			require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, f.profiles[count-1].ID))
+			require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID,
+				f.profiles[count-1].ID, true))
 			results := f.receive("deleted-profile", f.event)
 			require.Len(t, results, 1)
 			require.Nil(t, results[0].Launch)
@@ -77,6 +81,7 @@ func TestLauncherDeletedProfilesFailClearlyWithoutNarrowingOrBlockingObservers(t
 }
 
 func TestLauncherMissingIntentProfileReportsUnavailable(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 1)
 	f.consumer.launchers.launchers[integrationdefinition.SlackThread] = func(
 		_ context.Context, input IntegrationLaunchContext,
@@ -86,12 +91,13 @@ func TestLauncherMissingIntentProfileReportsUnavailable(t *testing.T) {
 			LaunchKey: integrationdefinition.ProfileLaunchKey,
 		}}, nil
 	}
-	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, f.profiles[0].ID))
+	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, f.profiles[0].ID, true))
 	require.Empty(t, f.receive("missing-intent-profile", f.event))
 	require.Equal(t, []string{launchUnavailableMessage}, f.provider.notices)
 }
 
 func TestLauncherArchivedOwnerWithScheduledKeyPreventsRespawn(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 1)
 	results := f.receive("first-mention", f.event)
 	require.Len(t, results, 1)
@@ -102,7 +108,7 @@ func TestLauncherArchivedOwnerWithScheduledKeyPreventsRespawn(t *testing.T) {
 	_, _, err = f.store.Execution().ArchiveAgent(t.Context(), f.ids.ProjectID, owner.ID,
 		identitystore.NewUserPrincipal(f.ids.ProviderAdminUserID))
 	require.NoError(t, err)
-	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, f.profiles[0].ID))
+	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, f.profiles[0].ID, true))
 	event := f.event
 	event.SemanticKey = "later-mention"
 	event.ContentBlocks = json.RawMessage(`[{"type":"text","text":"please continue"}]`)
@@ -115,6 +121,7 @@ func TestLauncherArchivedOwnerWithScheduledKeyPreventsRespawn(t *testing.T) {
 }
 
 func TestLauncherLateSiblingFindsScheduledOwnerWithoutSubscriptionOrLiveProfile(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 2)
 	f.event.Sibling = &executionstore.InboxMessageSibling{Key: "late-files"}
 	require.Empty(t, f.receive("mention", f.event))
@@ -127,7 +134,7 @@ func TestLauncherLateSiblingFindsScheduledOwnerWithoutSubscriptionOrLiveProfile(
 	_, err = f.pool.Exec(t.Context(),
 		`UPDATE integration_targets SET launch_key='scheduled' WHERE agent_id=$1`, owner.ID)
 	require.NoError(t, err)
-	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, owner.AgentProfileID))
+	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, owner.AgentProfileID, true))
 	content, artifactID := []byte("original attachment"), uuid.New()
 	event := f.event
 	event.SemanticKey = "late-files"
@@ -152,6 +159,7 @@ func TestLauncherLateSiblingFindsScheduledOwnerWithoutSubscriptionOrLiveProfile(
 }
 
 func TestLauncherReusedIntegrationNameReportsUnavailableAndStillForwards(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name     string
 		profiles int
@@ -165,6 +173,7 @@ func TestLauncherReusedIntegrationNameReportsUnavailableAndStillForwards(t *test
 		{"direct intent", 1, false, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			f := newChoiceJourney(t, scenario.profiles)
 			profile := f.profiles[len(f.profiles)-1]
 			oldIntegration := f.integration

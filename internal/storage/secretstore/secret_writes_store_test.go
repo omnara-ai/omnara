@@ -1,6 +1,10 @@
 package secretstore
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 func TestPublishableURL(t *testing.T) {
 	for raw, want := range map[string]bool{
@@ -14,8 +18,6 @@ func TestPublishableURL(t *testing.T) {
 		"ftp://mcp.example/mcp":               false,
 		"":                                    false,
 	} {
-		if got := publishableURL(raw); got != want {
-			t.Errorf("publishableURL(%q) = %v, want %v", raw, got, want)
-		}
+		assert.Equal(t, want, publishableURL(raw), "publishableURL(%q)", raw)
 	}
 }

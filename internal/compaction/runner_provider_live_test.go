@@ -25,9 +25,7 @@ import (
 
 func TestRunnerLiveOpenAIResponsesCompactionCreatesCheckpoint(t *testing.T) {
 	apiKey := os.Getenv("OPENAI_API_KEY")
-	if apiKey == "" {
-		t.Fatal("OPENAI_API_KEY is required for live OpenAI compaction test")
-	}
+	require.NotEmpty(t, apiKey, "OPENAI_API_KEY is required for live OpenAI compaction test")
 	runLiveCompactionProvider(t, modelopenairesponses.Client{
 		Auth:              route.BearerToken{Token: apiKey},
 		BaseURL:           os.Getenv("OPENAI_BASE_URL"),
@@ -40,9 +38,7 @@ func TestRunnerLiveOpenAIResponsesCompactionCreatesCheckpoint(t *testing.T) {
 
 func TestRunnerLiveOpenAIChatCompletionsCompactionCreatesCheckpoint(t *testing.T) {
 	apiKey := strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
-	if apiKey == "" {
-		t.Fatal("OPENAI_API_KEY is required for live OpenAI Chat Completions compaction test")
-	}
+	require.NotEmpty(t, apiKey, "OPENAI_API_KEY is required for live OpenAI Chat Completions compaction test")
 	runLiveCompactionProvider(t, modelopenaichatcompletions.Client{
 		Auth:              route.BearerToken{Token: apiKey},
 		BaseURL:           os.Getenv("OPENAI_BASE_URL"),
@@ -55,16 +51,11 @@ func TestRunnerLiveOpenAIChatCompletionsCompactionCreatesCheckpoint(t *testing.T
 
 func TestRunnerLiveOpenRouterCompactionCreatesCheckpoint(t *testing.T) {
 	apiKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
-	if apiKey == "" {
-		t.Fatal("OPENROUTER_API_KEY is required for live OpenRouter compaction test")
-	}
+	require.NotEmpty(t, apiKey, "OPENROUTER_API_KEY is required for live OpenRouter compaction test")
 	runLiveCompactionProvider(t, modelopenaichatcompletions.Client{
 		Auth: route.Chain{
 			route.BearerToken{Token: apiKey},
-			route.Headers{
-				"HTTP-Referer":       "https://omnara.com",
-				"X-OpenRouter-Title": "Omnara Live Test",
-			},
+			route.Headers{"HTTP-Referer": "https://omnara.com", "X-OpenRouter-Title": "Omnara Live Test"},
 		},
 		BaseURL:           liveOpenRouterCompactionBaseURL(),
 		EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatOpenAIChatCompletions),
@@ -77,9 +68,7 @@ func TestRunnerLiveOpenRouterCompactionCreatesCheckpoint(t *testing.T) {
 
 func TestRunnerLiveAnthropicCompactionCreatesCheckpoint(t *testing.T) {
 	apiKey := os.Getenv("ANTHROPIC_API_KEY")
-	if apiKey == "" {
-		t.Fatal("ANTHROPIC_API_KEY is required for live Anthropic compaction test")
-	}
+	require.NotEmpty(t, apiKey, "ANTHROPIC_API_KEY is required for live Anthropic compaction test")
 	runLiveCompactionProvider(t, modelanthropicmessages.Client{
 		Auth:              route.HeaderAuth{Header: "x-api-key", Value: apiKey},
 		BaseURL:           os.Getenv("ANTHROPIC_BASE_URL"),
@@ -95,10 +84,7 @@ func runLiveCompactionProvider(t *testing.T, client model.Client) {
 		name       string
 		allowance  int
 		stopReason model.StopReason
-	}{
-		{"completed_summary", 4096, model.StopReasonEndTurn},
-		{"truncated_summary", 32, model.StopReasonMaxTokens},
-	} {
+	}{{"completed_summary", 4096, model.StopReasonEndTurn}, {"truncated_summary", 32, model.StopReasonMaxTokens}} {
 		t.Run(tc.name, func(t *testing.T) {
 			observed := &liveCompactionClient{Client: client, t: t, allowance: tc.allowance, responses: new([]model.Response)}
 			runLiveCompactionSummary(t, observed, tc.stopReason)
@@ -147,8 +133,8 @@ func runLiveCompactionSummary(t *testing.T, client *liveCompactionClient, stopRe
 		require.Equal(t, apiFormat, failure.APIFormat)
 		require.Equal(t, apiVariant, failure.APIVariant)
 		require.Equal(t, response.Usage, failure.Usage)
-		require.Positive(t, failure.Usage.InputTokens)
-		require.Positive(t, failure.Usage.OutputTokens)
+		require.Positive(t, failure.Usage.InputTokens.Count)
+		require.Positive(t, failure.Usage.OutputTokens.Count)
 		return
 	}
 	require.NotEmpty(t, strings.TrimSpace(response.Text()))
@@ -162,8 +148,8 @@ func runLiveCompactionSummary(t *testing.T, client *liveCompactionClient, stopRe
 	require.Equal(t, apiFormat, publication.APIFormat)
 	require.Equal(t, apiVariant, publication.APIVariant)
 	require.Equal(t, response.Usage, publication.Usage)
-	require.Positive(t, publication.Usage.InputTokens)
-	require.Positive(t, publication.Usage.OutputTokens)
+	require.Positive(t, publication.Usage.InputTokens.Count)
+	require.Positive(t, publication.Usage.OutputTokens.Count)
 	require.Equal(t, modelenvelope.NormalizeUsage(publication.Usage), publication.Usage)
 	if apiVariant == modelprotocol.APIVariantOpenRouter {
 		_, valid := modelenvelope.ParseProviderReportedCostUSD(string(publication.ProviderReportedCostUSD))

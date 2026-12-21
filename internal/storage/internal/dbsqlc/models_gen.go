@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 )
 
@@ -90,6 +91,7 @@ type AgentInteractionReadProjection struct {
 	ResolvedAt          *time.Time
 	Destination         *json.RawMessage
 	PresentationReceipt *json.RawMessage
+	ResolvedByActorID   *uuid.UUID
 }
 
 type AgentMachineBinding struct {
@@ -113,23 +115,25 @@ type AgentMachineBinding struct {
 }
 
 type AgentMcpConnection struct {
-	ID                 uuid.UUID
-	AgentID            uuid.UUID
-	ServerKey          string
-	EndpointUrl        string
-	ConfigHash         string
-	State              string
-	ProtocolVersion    string
-	McpSessionID       string
-	ServerCapabilities json.RawMessage
-	ServerInfo         json.RawMessage
-	ToolsSnapshot      json.RawMessage
-	InitializeError    *string
-	Generation         int64
-	RequestSequence    int64
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	CatalogID          *uuid.UUID
+	ID                        uuid.UUID
+	AgentID                   uuid.UUID
+	ServerKey                 string
+	EndpointUrl               string
+	ConfigHash                string
+	State                     string
+	ProtocolVersion           string
+	McpSessionID              string
+	ServerCapabilities        json.RawMessage
+	ServerInfo                json.RawMessage
+	ToolsSnapshot             json.RawMessage
+	InitializeError           *string
+	Generation                int64
+	RequestSequence           int64
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	CatalogID                 *uuid.UUID
+	SessionOpenLeaseExpiresAt *time.Time
+	InitializeRetryable       bool
 }
 
 type AgentRuntimeLock struct {
@@ -218,6 +222,7 @@ type ConfiguredModelRevision struct {
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
 	CreatedAt                 time.Time
+	Pricing                   *modelprice.Pricing
 }
 
 type EffectiveResourceLimit struct {
@@ -402,6 +407,7 @@ type McpServerCatalog struct {
 	RefreshError          string
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	RefreshRetryable      bool
 }
 
 type MemoryStore struct {
@@ -418,24 +424,25 @@ type MemoryStore struct {
 }
 
 type ModelProviderConfig struct {
-	ID                 uuid.UUID
-	OrgID              uuid.UUID
-	ManagementKind     string
-	Name               string
-	ApiFormat          string
-	ApiVariant         string
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	DeletedAt          *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	IdleTimeoutMs      int32
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
+	ID                          uuid.UUID
+	OrgID                       uuid.UUID
+	ManagementKind              string
+	Name                        string
+	ApiFormat                   string
+	ApiVariant                  string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	DeletedAt                   *time.Time
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
+	IdleTimeoutMs               int32
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
 }
 
 type OrgApiKey struct {
@@ -459,6 +466,24 @@ type OrgInvitation struct {
 	OrgRole               string
 	CreatedAt             time.Time
 	CreatedByMembershipID *uuid.UUID
+}
+
+type OtelExporter struct {
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	ProjectID          uuid.UUID
+	Endpoint           string
+	Variant            string
+	Encoding           string
+	AuthKind           string
+	AuthOptions        json.RawMessage
+	CredentialSecretID *uuid.UUID
+	Headers            json.RawMessage
+	SecretHeaders      json.RawMessage
+	SamplePercent      float64
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	DeletedAt          *time.Time
 }
 
 type PersonalAccessToken struct {

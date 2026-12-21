@@ -20,6 +20,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var callTraceStreams = map[string][3]string{
@@ -45,7 +47,7 @@ var callTraceStreams = map[string][3]string{
 	},
 	"anthropic": {
 		sseFrame("message_start", `{"type":"message_start","message":{"id":"m1","model":"test-model",`+
-			`"usage":{"input_tokens":60,"cache_read_input_tokens":40}}}`) +
+			`"usage":{"input_tokens":60,"cache_read_input_tokens":40,"cache_creation_input_tokens":0}}}`) +
 			sseFrame("ping", `{"type":"ping"}`),
 		sseFrame("content_block_start", `{"type":"content_block_start","index":0,`+
 			`"content_block":{"type":"text","text":""}}`) +
@@ -175,17 +177,11 @@ func TestRespondEmitsOneModelCallRecordPerAttemptWithPhaseTimings(t *testing.T) 
 				client := clientNamed(t, name, &http.Client{Transport: scriptedTransport(frames)})
 
 				response, err := respondInLoop(ctx, client, model.Request{ProviderRequest: body})
-				if err != nil {
-					t.Fatalf("respond: %v", err)
-				}
-				if response.Text() != "Hello" {
-					t.Fatalf("text = %q", response.Text())
-				}
+				require.NoError(t, err, "respond")
+				require.Equal(t, "Hello", response.Text(), "text")
 
 				events := modelCallEvents(t, &buf)
-				if len(events) != 1 {
-					t.Fatalf("model.call events = %d, want 1", len(events))
-				}
+				require.Equal(t, 1, len(events), "model.call events")
 				event := events[0]
 				for field, want := range map[string]any{
 					"model_call.outcome":                        "success",
@@ -212,11 +208,12 @@ func TestRespondEmitsOneModelCallRecordPerAttemptWithPhaseTimings(t *testing.T) 
 						t.Errorf("%s = %#v, want %#v", field, event[field], want)
 					}
 				}
+				for field := range event {
+					require.False(t, strings.HasPrefix(field, "model_call.credentials."), "single-key call logged %s", field)
+				}
 				line, _ := json.Marshal(event)
 				for _, banned := range []string{"Hello", "secret prompt"} {
-					if strings.Contains(string(line), banned) {
-						t.Fatalf("model.call event leaked content %q: %s", banned, line)
-					}
+					require.NotContains(t, string(line), banned, "model.call event leaked content %q: %s", banned, line)
 				}
 
 				scraped := scrapeModelCallMetrics(t, set)
@@ -229,13 +226,10 @@ func TestRespondEmitsOneModelCallRecordPerAttemptWithPhaseTimings(t *testing.T) 
 					`omnara_model_call_input_tokens_total{api_format="` + string(client.APIFormat()) +
 						`",api_variant="default",endpoint_host="example.test",model="test-model"} 100`,
 				} {
-					if !strings.Contains(scraped, want) {
-						t.Errorf("metrics missing %q", want)
-					}
+					assert.Contains(t, scraped, want, "metrics missing %q", want)
 				}
-				if strings.Contains(scraped, "ctx-1") || strings.Contains(scraped, "req_provider_1") {
-					t.Fatalf("metrics carry call IDs:\n%s", scraped)
-				}
+				require.NotContains(t, scraped, "ctx-1", "metrics carry call IDs")
+				require.NotContains(t, scraped, "req_provider_1", "metrics carry call IDs")
 			})
 		})
 	}
@@ -255,9 +249,8 @@ func TestRespondRecordsFailedAttemptWithNullTokenTimings(t *testing.T) {
 		})
 		client := clientNamed(t, "chat", &http.Client{Transport: transport})
 		for range 2 {
-			if _, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)}); err == nil {
-				t.Fatal("expected provider error")
-			}
+			_, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)})
+			require.Error(t, err, "expected provider error")
 		}
 
 		events := modelCallEvents(t, &buf)
@@ -289,20 +282,16 @@ func TestRespondTTFTCountsToolCallName(t *testing.T) {
 				var buf bytes.Buffer
 				ctx := log.WithLogger(t.Context(), slog.New(log.NewJSONHandler(&buf, nil)))
 				client := clientNamed(t, name, &http.Client{Transport: scriptedTransport(frames)})
-				if _, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)}); err != nil {
-					t.Fatalf("respond: %v", err)
-				}
+				_, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)})
+				require.NoError(t, err, "respond")
 				events := modelCallEvents(t, &buf)
-				if len(events) != 1 {
-					t.Fatalf("events = %d", len(events))
-				}
+				require.Equal(t, 1, len(events), "events")
 				event := events[0]
 				if event["model_call.ttft_ms"] != float64(2000) {
 					t.Fatalf("ttft = %#v", event["model_call.ttft_ms"])
 				}
-				if line, _ := json.Marshal(event); strings.Contains(string(line), "lookup") {
-					t.Fatalf("model.call event leaked the tool name: %s", line)
-				}
+				line, _ := json.Marshal(event)
+				require.NotContains(t, string(line), "lookup", "model.call event leaked the tool name: %s", line)
 			})
 		})
 	}
@@ -349,10 +338,7 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 			name, usage   string
 			ratio, cached any
 			measuredInput string
-		}{
-			{"omitted", omitted[name], nil, nil, "0"},
-			{"zero", usage[1], float64(0), float64(0), "100"},
-		} {
+		}{{"omitted", omitted[name], nil, nil, "0"}, {"zero", usage[1], float64(0), float64(0), "100"}} {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				var frames [3]string
 				for i, frame := range callTraceStreams[name] {
@@ -360,7 +346,11 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 				}
 				synctest.Test(t, func(t *testing.T) {
 					event, scraped := respondOnce(t, name, frames)
-					if event["model_call.usage.input_tokens"] != float64(100) ||
+					var input any = float64(100)
+					if name == "anthropic" && tc.cached == nil {
+						input = nil
+					}
+					if event["model_call.usage.input_tokens"] != input ||
 						event["model_call.cache_ratio"] != tc.ratio || event["model_call.usage.cached_tokens"] != tc.cached {
 						t.Fatalf("input = %#v ratio = %#v cached = %#v", event["model_call.usage.input_tokens"],
 							event["model_call.cache_ratio"], event["model_call.usage.cached_tokens"])
@@ -378,7 +368,8 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 func TestRespondKeepsCacheWritesWithoutCacheReadCount(t *testing.T) {
 	var frames [3]string
 	for i, frame := range callTraceStreams["anthropic"] {
-		frames[i] = strings.Replace(frame, `"cache_read_input_tokens":40`, `"cache_creation_input_tokens":40`, 1)
+		frames[i] = strings.Replace(frame, `"cache_read_input_tokens":40,"cache_creation_input_tokens":0`,
+			`"cache_creation_input_tokens":40`, 1)
 	}
 	synctest.Test(t, func(t *testing.T) {
 		event, scraped := respondOnce(t, "anthropic", frames)
@@ -401,13 +392,10 @@ func respondOnce(t *testing.T, name string, frames [3]string) (map[string]any, s
 	ctx := log.WithLogger(t.Context(), slog.New(log.NewJSONHandler(&buf, nil)))
 	ctx = route.WithModelCallMetrics(ctx, metrics.NewModelCallRecorder(set))
 	client := clientNamed(t, name, &http.Client{Transport: scriptedTransport(frames)})
-	if _, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)}); err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	_, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)})
+	require.NoError(t, err, "respond")
 	events := modelCallEvents(t, &buf)
-	if len(events) != 1 {
-		t.Fatalf("events = %d", len(events))
-	}
+	require.Equal(t, 1, len(events), "events")
 	return events[0], scrapeModelCallMetrics(t, set)
 }
 
@@ -425,13 +413,10 @@ func TestRespondLeavesTTFTNullForNonStreamedBody(t *testing.T) {
 			}, nil
 		})
 		client := clientNamed(t, "chat", &http.Client{Transport: transport})
-		if _, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)}); err != nil {
-			t.Fatalf("respond: %v", err)
-		}
+		_, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)})
+		require.NoError(t, err, "respond")
 		events := modelCallEvents(t, &buf)
-		if len(events) != 1 {
-			t.Fatalf("events = %d", len(events))
-		}
+		require.Equal(t, 1, len(events), "events")
 		event := events[0]
 		if event["model_call.streamed"] != false || event["model_call.ttft_ms"] != nil ||
 			event["model_call.stream_complete_ms"] != float64(1000) {
@@ -447,12 +432,9 @@ func TestRespondSkipsRecordWhenRequestIsNeverSent(t *testing.T) {
 		t.Fatal("request must not be sent")
 		return nil, errors.New("unreachable")
 	})})
-	if _, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`not json`)}); err == nil {
-		t.Fatal("expected setup error")
-	}
-	if events := modelCallEvents(t, &buf); len(events) != 0 {
-		t.Fatalf("events = %+v, want none", events)
-	}
+	_, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`not json`)})
+	require.Error(t, err, "expected setup error")
+	require.Len(t, modelCallEvents(t, &buf), 0, "events")
 }
 
 func TestRespondRecordsTimingsFromRealTransport(t *testing.T) {
@@ -465,13 +447,10 @@ func TestRespondRecordsTimingsFromRealTransport(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := log.WithLogger(t.Context(), slog.New(log.NewJSONHandler(&buf, nil)))
 	client := adapterWireClients(wireClientConfig{baseURL: server.URL, httpClient: server.Client()})[0].client
-	if _, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)}); err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	_, err := respondInLoop(ctx, client, model.Request{ProviderRequest: []byte(`{}`)})
+	require.NoError(t, err, "respond")
 	events := modelCallEvents(t, &buf)
-	if len(events) != 1 {
-		t.Fatalf("events = %d", len(events))
-	}
+	require.Equal(t, 1, len(events), "events")
 	for _, field := range []string{
 		"model_call.headers_ms", "model_call.ttft_ms", "model_call.stream_complete_ms",
 	} {

@@ -8,27 +8,20 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 const testStartupScriptEnvVar = "OMNARA_STARTUP_SCRIPT_PAYLOAD"
-
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
-}
 
 func testOptions(t *testing.T, templateName, startupScript string) map[string]json.RawMessage {
 	t.Helper()
 	options := map[string]json.RawMessage{}
 	if templateName != "" {
-		options["template"] = mustRawJSON(t, templateName)
+		options["template"] = testutil.MustRawJSON(t, templateName)
 	}
 	if startupScript != "" {
-		options["startup_script"] = mustRawJSON(t, startupScript)
+		options["startup_script"] = testutil.MustRawJSON(t, startupScript)
 	}
 	return options
 }
@@ -66,9 +59,7 @@ func testPoolPolicy(
 func mustOwnershipMetadata(t *testing.T, installationID, machineID uuid.UUID) map[string]string {
 	t.Helper()
 	metadata, err := ownershipMetadata(installationID, machineID)
-	if err != nil {
-		t.Fatalf("ownership metadata: %v", err)
-	}
+	require.NoError(t, err, "ownership metadata")
 	return metadata
 }
 
@@ -84,11 +75,7 @@ func ownedSandbox(t *testing.T, id string, status sandboxStatus, installationID,
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-		pollDelay:    time.Millisecond,
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1", pollDelay: time.Millisecond}
 }
 
 type fakeAPI struct {
@@ -144,12 +131,7 @@ func newFakeAPI() *fakeAPI {
 			VCPU:      1,
 			MemoryMiB: 1024,
 		}},
-		created: sandbox{
-			ID:        "sb-123",
-			Status:    sandboxStatusActive,
-			VCPUCount: 1,
-			MemoryMiB: 1024,
-		},
+		created:  sandbox{ID: "sb-123", Status: sandboxStatusActive, VCPUCount: 1, MemoryMiB: 1024},
 		getFound: true,
 	}
 }

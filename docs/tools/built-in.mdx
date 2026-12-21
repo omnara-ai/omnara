@@ -152,6 +152,53 @@ Set `run_command` to `always_ask` to require approval before execution. The prom
 
 If Omnara cannot choose a machine, the tool returns an error to the agent so it can inspect its machines and retry.
 
+### Calling tools from commands
+
+When the agent's config turns on [code mode](/agents/configuration#code-mode), commands started with `run_command` can call the agent's tools with `omnarad call <tool> '<json input>'`. The `run_command` description then tells the model how. For example, to list the paths of Markdown files in a memory store:
+
+```bash
+omnarad call storage_list '{"pattern":"/memory/notes/**/*.md"}' | jq -r '.entries[]?.path'
+```
+
+On success, stdout is always one JSON value: the tool's structured result, or its text as a JSON string when it has none. A result with no content prints `null`. Pass `-` as the input to read it from stdin; omit it to send `{}`. `--timeout` (default `10m`) sets how long to wait for the call to finish, and `--output` chooses what to print:
+
+| `--output` | Prints |
+| --- | --- |
+| `result` (default) | One JSON value, as above |
+| `envelope` | The full result envelope, with `tool_call_id`, `outcome` and `content`, whatever the outcome. The exit code still reflects the outcome |
+| `text` | The same value, with a text result printed as plain text instead of a JSON string, like `jq -r` |
+
+The daemon puts `omnarad` on the command's `PATH`. The examples use POSIX shell syntax; in PowerShell and `cmd.exe`, pass the input on stdin with `-` instead of quoting it.
+
+Results go only to the command, never into the model's context, so an agent can chain calls with pipes, `jq`, loops, or scripts, or run them in parallel with `xargs -P`, and print only what it needs. An agent can have up to 128 calls from commands in flight, counted across all of its commands. A call's input can be up to about 1 MiB. A result is delivered whole whatever its size; if a large result can't be fetched, the call exits with code `3` and running it again with the same key fetches the saved result without running the tool again.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The tool succeeded |
+| `1` | The tool failed, was denied, or was canceled. The outcome and content are printed to stderr as JSON |
+| `2` | The tool can't be called from commands, code mode is off, or the input isn't a JSON object |
+| `3` | The daemon couldn't be reached, the call timed out, or its result couldn't be fetched. The call stays open, and stderr gives the key that picks it up |
+
+`--idempotency-key <key>` names a call. Running it again with the same key, tool and input, from any command of the same agent, even while another run of it is still waiting, returns that call instead of making another: its result if it finished, its approval prompt if it is waiting for one, or the execution still in progress. Every call keeps going after the command that made it stops waiting or exits, whether or not it was named: it runs once approved even with no command waiting for it, so a script that timed out or was restarted can pick up where it left off. For a call made without a key, `omnarad call` prints the generated key to use when it stops waiting. A call never expires: only its result or archiving the agent ends it. [Canceling the agent](/api-reference/endpoints/agents/cancel-agent) stops its current turn but leaves calls from commands running, since a call can outlive the command and turn that made it. A key whose call was canceled returns that cancellation, so running the tool again takes a new key. Reusing a key with a different tool or input fails with `idempotency_conflict`.
+
+A call that fails with `error_code: "outcome_unknown"` started but never finished, for example because an MCP server's connection dropped, a gateway returned an error in its place, or the Omnara server running it stopped. It may have taken effect, so it is not run again under its key; the result's `error` holds what came back, so the script or the model can decide what to check.
+
+To find tools and their schemas, call `tool_search` with a case-insensitive regular expression. It returns every matching tool the command can call, unless `max_results` limits it:
+
+```bash
+omnarad call tool_search '{"pattern":"linear","max_results":10}'
+```
+
+While an MCP server is still connecting, `tool_search` and calls to that server's tools are refused with `tool_call_not_ready`, which `omnarad call` retries, so their tools are not reported missing. A server that can't connect, for example because its credentials were revoked, doesn't block the rest: `tool_search` returns the tools that are ready and lists the failed server under `unavailable_mcp_servers` with its error, and calls to its tools report that error. Calls to other servers' tools are unaffected.
+
+Each tool has an `input_schema` and an `output_schema` for the JSON the call prints on success. A built-in's output schema describes its result exactly. An MCP tool's is its server's `outputSchema`; when the server declares none, it says only that the call prints the tool's structured result if it returns one, and otherwise its text as a JSON string. The `run_command` description also shows the model the result types of the storage and web built-ins it can call from commands, as TypeScript types, so it can use them without searching first, and the system prompt adds examples of finding tools, filtering results with `jq`, chaining and parallel calls, and calling tools from a Python script. Called from a command, `web_search` returns `{"query", "results": [{"url", "title", "snippet", "published"}]}` and `web_fetch` returns the page's metadata with its extracted text in `content`, instead of the text the model sees.
+
+Each call from a command is a real tool call. [`GET /tool-calls`](/api-reference/endpoints/agents/list-tool-calls) lists it with `caller: "program"` and a `parent_tool_call_id` naming the `run_command` call; pass `parent_tool_call_id` to list only one command's calls. The agent's chat shows them under their `run_command` call. Each call follows the tool's [permission mode](/tools/permissions). For an `always_ask` tool, a normal permission interaction opens and the command waits, printing `omnarad: waiting for approval of <tool> in Omnara...` to stderr, until someone resolves it. Raise `--timeout` for calls that may wait on a person.
+
+Commands can call MCP tools, [custom tools](/tools/custom#calls-from-commands), `storage_read`, `storage_list`, `storage_search`, `web_search`, `web_fetch`, and integration `read` tools such as `int__engineering__read`, whether or not they are deferred. Other tools can't be called from commands, including command and process tools, `ask_question`, subagent and machine tools, `skill`, and tools that write or upload.
+
+A call to a custom tool waits, printing `omnarad: waiting for the result of <tool>...` to stderr, until your system submits its result. It stays pending when the command times out, loses its connection to the daemon, or exits, and it never expires: only its result or archiving the agent ends it; [canceling the agent](/api-reference/endpoints/agents/cancel-agent) leaves it pending. A later command picks it up by running the call again with the same `--idempotency-key`; for a call made without one, `omnarad call` prints the key to use when it stops waiting. Pending custom calls count against the agent's 128 calls in flight.
+
 ## Processes
 
 Use these tools to follow or control commands that are still running. A process moves from `starting` to `running`, then ends as `exited`, `failed`, or `killed`.
@@ -243,7 +290,7 @@ Deletes a pool-backed machine. Requires `machine_id`.
 
 ### `list_github_repositories`
 
-Lists the GitHub repositories the agent has access to through its [Git credentials](/integrations/github#git-credentials). Each repository has a `full_name`, such as `acme/app`. `can_push` is `true` when the integration has **Let agents push code** enabled and the credentials aren't `read_only`. Omnara adds this tool when a config has `git_credentials`.
+Lists the GitHub repositories the agent has access to through its [Git credentials](/integrations/github#git-credentials). Each repository has an `id` and a `full_name`, such as `acme/app`. `can_push` is `true` when the integration has **Let agents push code** enabled and the credentials aren't `read_only`. Omnara adds this tool when a config has `git_credentials`.
 
 `list_github_repositories` accepts `offset` (default 0) and `limit` (1–100, default 50). When the result has `has_more: true`, pass `next_offset` as `offset` in the next call to continue listing. A page can hold fewer than `limit` repositories even when more remain.
 
@@ -378,33 +425,76 @@ precedence over that exception, including a scheduled integration thread's initi
 Existing prompts keep their captured destination. Both tools report the current
 automatic-selection mode.
 
-## Subagents
+## Agents and subagents
 
-These tools are added automatically when the config declares [`subagents`](/agents/configuration#subagents). Each subagent is an ordinary agent with a `parent_agent_id`.
+**Subagents** are helpers this agent starts for a task. It can check on them, send another instruction, or stop their work. The subagent automatically sends its final answer back to its parent.
+
+**Agent messaging** lets an agent contact an existing agent in the same project. You choose who it can contact. A recipient can reply only if its own settings allow it to message the sender. This is available to agents launched directly in the project. Subagents can use these tools only with their own direct subagents.
+
+Selecting a messaging recipient enables listing, timeline reads, and sending messages by default. These tools also work with direct subagents. You can change each action’s permissions under **Tools**. See how to [configure subagents](/agents/configuration#subagents) or [choose who an agent can message](/agents/configuration#agent-messaging).
 
 ### `spawn_agent`
 
-Starts a subagent from a configured `subagents` key with a clean context. Requires `agent` (the key) and `task`; `name` is an optional display label. Returns immediately with the subagent's `agent_id`, which the other subagent tools take. The subagent's final answer arrives later as a message from it.
+Starts a new subagent in the background. Pass the name of a configured subagent in `agent` and describe the work in `task`. Include the context it needs because the subagent starts with a fresh conversation. You can also give it a display `name`.
+
+The call returns the new subagent's `agent_id` immediately. Use that ID to check its progress or message it while it works.
 
 ### `read_agent`
 
-Reads a subagent's timeline by `agent_id`, including its current status, messages, tool calls, results, and checkpoint summaries.
+Reads an agent's timeline, including messages, tool calls, and results. Pass the `agent_id` from `spawn_agent` or `list_agents`. An agent you have access to can still be read after it’s archived.
 
-Without `turn_id` it returns the newest turns first, each with its opening events, latest event, and latest semantic event; `before_turn_sequence` pages older turns and `limit` defaults to 10. With `turn_id` it returns the latest page of that turn's events, oldest first; `before_sequence` pages older events and `limit` defaults to 20. Each result carries `next_before_turn_sequence` or `next_before_sequence` for the next page, or `null` when there are no older results.
+| To read | What to pass | What comes back |
+| --- | --- | --- |
+| Recent turns | `agent_id` | Newest turns first, 10 by default. Pass `next_before_turn_sequence` as `before_turn_sequence` to read older turns. |
+| Events in one turn | `agent_id` and `turn_id` | The latest 20 events by default, in chronological order. Pass `next_before_sequence` as `before_sequence` to read older events. |
 
-Each event's content appears once in a turn summary. `latest_event` is omitted when it is already in `opening_events`; `latest_semantic_event` is omitted when it is already in either field.
+Set `limit` to change the page size. A page also has a 50 KiB size limit. If a turn summary is too large, it comes back marked `truncated`. Pass its turn ID to read the events. If a single event is too large, you get its size (`size_bytes`) and a preview of up to 8 KiB. The `preview_type` tells you what the preview contains. A `null` next cursor means you’ve reached the beginning.
+
+A turn summary starts with `opening_events`. The `latest_event` and `latest_semantic_event` fields appear only when they add an event you haven’t already seen in that summary. A checkpoint event includes its summary.
 
 ### `send_agent_message`
 
-Delivers `message` to the subagent identified by `agent_id` as a steering input. The subagent reads it once its current model call and tool batch finish, so running work is not stopped, but any open question or permission request is canceled. Parents cannot answer a subagent's questions; those wait for a human. The reply arrives as a message from the subagent.
+Sends `message` to the agent with the given `agent_id`. An idle recipient resumes. A busy recipient reads the message after its current model call and tool batch finish.
+
+Delivery cancels any open question or permission request on the recipient. An archived agent or one with a full input queue rejects the message. Retrying a completed tool call does not deliver it twice. If a send needs approval, the recipient must still be allowed when the send goes through.
 
 ### `stop_agent`
 
-Cancels the current work of the subagent identified by `agent_id` and leaves it idle, so `send_agent_message` can resume it later. With `archive: true` it also archives the subagent and its descendants, after which it can no longer be messaged.
+Stops work on a direct subagent. Pass its `agent_id`. The subagent becomes idle and keeps its conversation, so the parent can send it another task later. Pass `archive: true` to archive the subagent and its descendants. Archived agents can no longer receive messages.
 
 ### `list_agents`
 
-Lists the agent's subagents with their `agent_id`, name, key, state, and last activity.
+Returns the active agents this agent can see, oldest first. Each entry includes an `agent_id`, name, state, last activity, and a `relation`:
+
+- `subagent` means this agent spawned it. Its `key` identifies the subagent entry it was spawned from.
+- `peer` means it is a top-level agent this agent can reach through **Agent messaging**.
+
+Omit `relation` to list both groups, or pass `subagent` or `peer` to see just one. Set `limit` to 1–100. A page can be shorter if it reaches 50 KiB. To continue, pass `next_cursor` as `cursor` and keep the same relation. Only the agent that received the cursor can use it. Entries also include work counts when nonzero.
+
+Here’s how the two kinds appear in a result.
+
+```json
+{
+  "agents": [
+    {
+      "agent_id": "agt_aaaaaaaaaaaaaaaaaaaaaaaaae",
+      "relation": "subagent",
+      "key": "research",
+      "name": "Researcher",
+      "state": "running",
+      "last_activity_at": "2026-12-01T18:02:00Z",
+      "running_process_count": 1
+    },
+    {
+      "agent_id": "agt_aaaaaaaaaaaaaaaaaaaaaaaaai",
+      "relation": "peer",
+      "name": "Reviewer",
+      "state": "idle",
+      "last_activity_at": "2026-12-01T18:03:00Z"
+    }
+  ]
+}
+```
 
 ## Skills
 

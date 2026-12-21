@@ -94,6 +94,13 @@ func (c *Client) Run(ctx context.Context) error {
 			defer stopGitCredentials()
 		}
 	}
+	stopProgramToolCalls, err := c.startProgramToolCallServer(ctx)
+	c.programToolCallsUnavailable = err != nil
+	if err != nil {
+		c.log.Error("program tool call service unavailable", "error", err)
+	} else {
+		defer stopProgramToolCalls()
+	}
 
 	consecutiveDisconnects := 0
 	for {
@@ -161,8 +168,8 @@ func (c *Client) Run(ctx context.Context) error {
 			"daemon connection lost; reconciling before reconnect",
 			"daemon_runtime_id",
 			runtime.ID,
-			"retry_after",
-			retryDelay,
+			"retry_after_ms",
+			retryDelay.Milliseconds(),
 			"error",
 			err,
 		)
@@ -292,8 +299,8 @@ func (c *Client) bootstrapWithRetry(
 			c.instanceID,
 			"error",
 			err,
-			"retry_after",
-			backoff,
+			"retry_after_ms",
+			backoff.Milliseconds(),
 		)
 		if err := sleepContext(ctx, backoff); err != nil {
 			return daemonBootstrap{}, err
@@ -347,8 +354,8 @@ func (c *Client) registerWithRetry(
 			c.instanceID,
 			"error",
 			err,
-			"retry_after",
-			backoff,
+			"retry_after_ms",
+			backoff.Milliseconds(),
 		)
 		if err := sleepContext(ctx, backoff); err != nil {
 			return DaemonRuntime{}, localStartupState{}, err

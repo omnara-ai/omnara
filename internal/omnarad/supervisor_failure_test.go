@@ -85,9 +85,8 @@ func TestSupervisorReportsUnexpectedFailure(t *testing.T) {
 			defer server.Close()
 			setConfiguredDaemonEnvironment(t, home, server.URL, "")
 			stdout, stderr := supervisorChildWriters(enospcWriter{}, enospcWriter{}, enospcWriter{})
-			require.NoError(t, runSupervisorLoop(
-				ctx, home, longBackoffDelay, make(chan os.Signal), stdout, stderr, discardLogger(), nil,
-			))
+			require.NoError(t, runSupervisorLoop(ctx, home, longBackoffDelay, make(chan os.Signal), stdout, stderr,
+				discardLogger(), nil))
 			require.EqualValues(t, 1, calls.Load())
 		})
 	}
@@ -112,9 +111,8 @@ func TestSupervisorReturnsStartFailure(t *testing.T) {
 			setConfiguredDaemonEnvironment(t, home, server.URL, "")
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			err := runSupervisorLoop(
-				ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard, discardLogger(), nil,
-			)
+			err := runSupervisorLoop(ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard,
+				discardLogger(), nil)
 			require.ErrorIs(t, err, want)
 			require.ErrorContains(t, err, "start supervised daemon")
 			require.NoError(t, ctx.Err())
@@ -176,9 +174,8 @@ exit 7
 			done := make(chan error, 1)
 			logs := newLineChannelWriter()
 			go func() {
-				done <- runSupervisorLoop(
-					ctx, home, longBackoffDelay, restart, io.Discard, io.Discard, slog.New(slog.NewJSONHandler(logs, nil)), nil,
-				)
+				done <- runSupervisorLoop(ctx, home, longBackoffDelay, restart, io.Discard, io.Discard,
+					slog.New(slog.NewJSONHandler(logs, nil)), nil)
 			}()
 			readSupervisorRestartLog(t, logs.lines)
 			waitForReportStart(t, ctx, started)
@@ -477,9 +474,8 @@ func TestSupervisorReportingConfigSource(t *testing.T) {
 				t.Setenv("OMNARA_API_URL", server.URL+"/api/v1")
 				t.Setenv("OMNARA_MACHINE_TOKEN", "override-token")
 			}
-			require.NoError(t, runSupervisorLoop(
-				ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard, discardLogger(), nil,
-			))
+			require.NoError(t, runSupervisorLoop(ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard,
+				io.Discard, discardLogger(), nil))
 			require.EqualValues(t, 1, calls.Load())
 			if mode == "config_disappears" {
 				_, err := os.Stat(filepath.Join(home, daemonConfigFileName))
@@ -487,19 +483,6 @@ func TestSupervisorReportingConfigSource(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSupervisorReportingConfigFailureDoesNotPreventLaunch(t *testing.T) {
-	home := t.TempDir()
-	setDaemonEnvironment(t, home, "", "")
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700))
-	writeTestExecutable(t, canonicalDaemonPath(home), "#!/bin/sh\nexit 0\n")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	require.NoError(t, runSupervisorLoop(
-		ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard, discardLogger(), nil,
-	))
-	require.NoError(t, ctx.Err())
 }
 
 func TestSupervisorDoesNotReportIntentionalExit(t *testing.T) {

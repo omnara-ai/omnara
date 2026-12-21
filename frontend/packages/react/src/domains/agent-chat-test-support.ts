@@ -19,7 +19,11 @@ import {
   projectAgentChat,
   sequenceNumber,
 } from './agent-chat-messages'
-import type { AgentChatStatus, AgentChatTransport } from './agent-chat-types'
+import type {
+  AgentChatStatus,
+  AgentChatTransport,
+  CreateAgentInputResult,
+} from './agent-chat-types'
 
 const transport = {
   createAgentInput: vi.fn<AgentChatTransport['createAgentInput']>(),
@@ -55,6 +59,22 @@ export function event(overrides: Partial<ModelOutputEvent> = {}): ModelOutputEve
     content_blocks: [],
     created_at: '2026-07-14T00:00:00Z',
     ...overrides,
+  }
+}
+
+export function acceptedInput(id: string, text: string): CreateAgentInputResult {
+  return {
+    data: {
+      agent_input: {
+        id,
+        agent_id: 'agent',
+        state: 'received',
+        delivery_mode: 'queued',
+        input_kind: 'content',
+        content_blocks: [{ type: 'text', text }],
+        queued_at: '2026-07-14T00:00:00Z',
+      },
+    },
   }
 }
 

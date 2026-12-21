@@ -2,7 +2,6 @@ package agentconfig
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -97,18 +96,13 @@ func TestDefaultMachineTools(t *testing.T) {
 				source := validAgentSource(test.source)
 				result, err := Compile(SourceFormatYAML, []byte(source), opts)
 				if !supportsTools && len(test.wantTools) > 0 {
-					if err == nil || !strings.Contains(err.Error(), "does not support tools") {
-						t.Fatalf("compile without model tool support: %v", err)
-					}
+					require.Error(t, err, "compile without model tool support")
+					require.Contains(t, err.Error(), "does not support tools", "compile without model tool support")
 					continue
 				}
-				if err != nil {
-					t.Fatalf("compile: %v", err)
-				}
+				require.NoError(t, err, "compile")
 				contract, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
-				if err != nil {
-					t.Fatalf("runtime contract: %v", err)
-				}
+				require.NoError(t, err, "runtime contract")
 				var got []string
 				for _, tool := range contract.Tools {
 					got = append(got, tool.Name)
@@ -116,13 +110,9 @@ func TestDefaultMachineTools(t *testing.T) {
 					if tool.Name == test.wantAsk {
 						wantPermission = toolpermission.ModeAlwaysAsk
 					}
-					if tool.Permission.Mode != wantPermission {
-						t.Fatalf("%s permission = %s, want %s", tool.Name, tool.Permission.Mode, wantPermission)
-					}
+					require.Equal(t, wantPermission, tool.Permission.Mode, "%s", tool.Name)
 				}
-				if diff := cmp.Diff(expected, got); diff != "" {
-					t.Fatalf("tools mismatch (-want +got):\n%s", diff)
-				}
+				require.Equal(t, "", cmp.Diff(expected, got), "tools mismatch (-want +got)")
 			}
 		})
 	}
@@ -158,20 +148,6 @@ func TestDefaultRetrievalTools(t *testing.T) {
 			require.Equal(t, test.want, names)
 		})
 	}
-}
-
-func TestRuntimeDoesNotAddRetrievalTools(t *testing.T) {
-	result, err := Compile(SourceFormatYAML, []byte(validAgentSource("tools: {web_fetch: {}}\n")), CompileOptions{})
-	require.NoError(t, err)
-	delete(result.Compiled.Tools, "storage_list")
-	delete(result.Compiled.Tools, "storage_read")
-	delete(result.Compiled.Tools, "storage_search")
-	encoded, err := EncodeCompiled(result.Compiled)
-	require.NoError(t, err)
-	contract, err := RuntimeContractFromCompiled(encoded.CanonicalJSON, encoded.Hash)
-	require.NoError(t, err)
-	require.Len(t, contract.Tools, 1)
-	require.Equal(t, "web_fetch", contract.Tools[0].Name)
 }
 
 func TestDefaultMemoryTools(t *testing.T) {

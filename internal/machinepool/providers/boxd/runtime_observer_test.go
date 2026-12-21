@@ -26,9 +26,7 @@ func TestBoxdObserveRuntimeStatesNormalizesMatches(t *testing.T) {
 	api.listVMs = []vm{runningVM, duplicateVM, foreignVM, inactiveVM, duplicateVM, transitionalVM, unknownVM}
 	targets := []providers.RuntimeTarget{running, inactive, missing, duplicate, foreign, transitional, unknown}
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe boxd runtimes: %v", err)
-	}
+	require.NoError(t, err, "observe boxd runtimes")
 	wantStates := []providers.RuntimeState{
 		providers.RuntimeStateRunning,
 		providers.RuntimeStateInactive,
@@ -38,9 +36,7 @@ func TestBoxdObserveRuntimeStatesNormalizesMatches(t *testing.T) {
 		providers.RuntimeStateTransitional,
 		providers.RuntimeStateUnknown,
 	}
-	if len(observations) != len(targets) {
-		t.Fatalf("observations = %d, want %d", len(observations), len(targets))
-	}
+	require.Equal(t, len(targets), len(observations), "observations")
 	for index, observation := range observations {
 		if observation.MachineID != targets[index].MachineID ||
 			observation.ProviderResourceID != targets[index].ProviderResourceID ||
@@ -48,9 +44,8 @@ func TestBoxdObserveRuntimeStatesNormalizesMatches(t *testing.T) {
 			t.Fatalf("observation %d = %+v, want state %q for %+v", index, observation, wantStates[index], targets[index])
 		}
 	}
-	if api.listCalls != 1 || api.getCalls != 0 {
-		t.Fatalf("list calls = %d get calls = %d", api.listCalls, api.getCalls)
-	}
+	require.Equal(t, 1, api.listCalls, "list calls")
+	require.Equal(t, 0, api.getCalls, "list calls")
 	if api.listDeadline.IsZero() || api.listDeadline.After(time.Now().Add(runtimeListTimeout)) {
 		t.Fatalf("list deadline = %v, want within %v", api.listDeadline, runtimeListTimeout)
 	}
@@ -58,24 +53,16 @@ func TestBoxdObserveRuntimeStatesNormalizesMatches(t *testing.T) {
 
 func TestBoxdObserveRuntimeStatesDoesNotListWithoutValidTargets(t *testing.T) {
 	api := newFakeAPI()
-	observations, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{{}, {ProviderResourceID: " padded "}},
-	)
-	if err != nil {
-		t.Fatalf("observe invalid boxd runtime targets: %v", err)
-	}
-	if len(observations) != 2 || observations[0].State != providers.RuntimeStateUnknown ||
-		observations[1].State != providers.RuntimeStateUnknown {
-		t.Fatalf("observations = %+v, want unknown observations", observations)
-	}
-	if api.listCalls != 0 {
-		t.Fatalf("list calls = %d, want none", api.listCalls)
-	}
+	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{{}, {ProviderResourceID: " padded "}})
+	require.NoError(t, err, "observe invalid boxd runtime targets")
+	require.Len(t, observations, 2, "observations")
+	require.Equal(t, providers.RuntimeStateUnknown, observations[0].State, "observations")
+	require.Equal(t, providers.RuntimeStateUnknown, observations[1].State, "observations")
+	require.Equal(t, 0, api.listCalls, "list calls")
 	empty, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), nil)
-	if err != nil || len(empty) != 0 {
-		t.Fatalf("empty observations = %+v, error %v", empty, err)
-	}
+	require.NoError(t, err, "empty observations")
+	require.Len(t, empty, 0, "empty observations")
 }
 
 func TestBoxdObserveRuntimeStatesFailsOpenOnProviderError(t *testing.T) {
@@ -83,9 +70,8 @@ func TestBoxdObserveRuntimeStatesFailsOpenOnProviderError(t *testing.T) {
 	api := newFakeAPI()
 	api.listErr = apiError{Code: codes.Unavailable}
 	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{target})
-	if err == nil || api.getCalls != 0 {
-		t.Fatalf("observation error = %v, get calls = %d", err, api.getCalls)
-	}
+	require.Error(t, err, "observation error")
+	require.Equal(t, 0, api.getCalls, "observation error")
 }
 
 func TestBoxdObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
@@ -95,20 +81,17 @@ func TestBoxdObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api.exists = true
 		api.vm = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateRunning {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
-		if len(api.getLookups) != 1 || api.getLookups[0] != target.ProviderResourceID {
-			t.Fatalf("lookups = %#v", api.getLookups)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateRunning, observation.State, "observation = %+v", observation)
+		require.Len(t, api.getLookups, 1, "lookups")
+		require.Equal(t, target.ProviderResourceID, api.getLookups[0], "lookups")
 	})
 	t.Run("not found is terminated", func(t *testing.T) {
 		target, _ := runtimeTargetAndVM(t, "missing", vmStatusRunning)
 		api := newFakeAPI()
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateTerminated {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateTerminated, observation.State, "observation = %+v", observation)
 	})
 	t.Run("destroyed is terminated", func(t *testing.T) {
 		target, current := runtimeTargetAndVM(t, "vm-1", vmStatusDestroyed)
@@ -116,9 +99,8 @@ func TestBoxdObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api.exists = true
 		api.vm = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateTerminated {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateTerminated, observation.State, "observation = %+v", observation)
 	})
 	t.Run("ownership mismatch is unknown", func(t *testing.T) {
 		target, current := runtimeTargetAndVM(t, "foreign", vmStatusRunning)
@@ -127,9 +109,8 @@ func TestBoxdObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api.exists = true
 		api.vm = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
 	})
 	t.Run("resource id mismatch is unknown", func(t *testing.T) {
 		target, current := runtimeTargetAndVM(t, "expected", vmStatusRunning)
@@ -138,9 +119,8 @@ func TestBoxdObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api.exists = true
 		api.vm = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
 	})
 	t.Run("invalid target is unknown without a read", func(t *testing.T) {
 		api := newFakeAPI()
@@ -154,9 +134,8 @@ func TestBoxdObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api := newFakeAPI()
 		api.getErr = apiError{Code: codes.Unavailable}
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err == nil || observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.Error(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
 	})
 }
 
@@ -182,9 +161,7 @@ func TestBoxdRuntimeStateAllowlist(t *testing.T) {
 	}
 	for input, want := range tests {
 		t.Run(string(input), func(t *testing.T) {
-			if got := runtimeState(input); got != want {
-				t.Fatalf("state %q = %q, want %q", input, got, want)
-			}
+			require.Equal(t, want, runtimeState(input), "state %q", input)
 		})
 	}
 }

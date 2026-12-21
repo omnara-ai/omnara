@@ -1,4 +1,8 @@
-import type { AgentConfigDefinition, AgentConfigDefinitionInteractionHandler } from '@omnara/sdk'
+import type {
+  AgentConfigDefinition,
+  AgentConfigDefinitionInteractionHandler,
+  CompiledAgentConfig,
+} from '@omnara/sdk'
 import { useMemo, useState } from 'react'
 
 import { type BasicMemoryStore } from '@/components/agents/agentConfigBasicExtract'
@@ -66,8 +70,10 @@ export interface BasicConfig {
   tools: BasicTool[]
   interactionHandlers: Record<string, AgentConfigDefinitionInteractionHandler>
   gitCredentials: AgentConfigDefinition['git_credentials']
+  codeMode: AgentConfigDefinition['code_mode']
   mcpServers: BasicMcpServer[]
   skillIds: string[]
+  agents?: AgentConfigDefinition['agents']
   memoryStores: BasicMemoryStore[]
   subagents: BasicSubagent[]
   maxSubagents: string
@@ -102,6 +108,7 @@ export const emptyBasicConfig: BasicConfig = {
   tools: [],
   interactionHandlers: {},
   gitCredentials: undefined,
+  codeMode: undefined,
   mcpServers: [],
   skillIds: [],
   memoryStores: [],
@@ -116,6 +123,7 @@ export function useAgentBuilderForm(
   session: BasicConfigSession,
   seedConfig: BasicConfig | undefined,
   scope: { orgId: string; projectId: string },
+  saved?: CompiledAgentConfig,
 ) {
   const [draft, setDraft] = useState<BasicConfig>(
     seedConfig
@@ -126,7 +134,7 @@ export function useAgentBuilderForm(
       : (session.initialDraft ?? emptyBasicConfig),
   )
   const [initialDraft] = useState(draft)
-  const tools = useAgentBuilderTools(draft, scope, session.sourceFormat)
+  const tools = useAgentBuilderTools(draft, scope, session.sourceFormat, saved === undefined)
   const [unavailableSkillIds, setUnavailableSkillIds] = useState<string[]>([])
   const [unavailableSourceIds, setUnavailableSourceIds] = useState<string[]>([])
   const [modelUnavailable, setModelUnavailable] = useState(false)
@@ -178,6 +186,8 @@ export function useAgentBuilderForm(
       }),
     yaml: evaluated.yaml,
     problems,
+    locked: saved !== undefined,
+    savedTools: saved ? (saved.tools ?? {}) : undefined,
     resolvedTools: tools.data?.tools,
     toolsPending: tools.isPending,
     toolsError: tools.isError,
@@ -199,7 +209,12 @@ export function useAgentBuilderForm(
     tools: draft.tools,
     interactionHandlers: draft.interactionHandlers,
     gitCredentials: draft.gitCredentials,
+    codeMode: draft.codeMode,
     skillIds: draft.skillIds,
+    agents: draft.agents,
+    setAgents: (agents: BasicConfig['agents']) => {
+      patch({ agents })
+    },
     memoryStores: draft.memoryStores,
     mcpServers: draft.mcpServers,
     subagents: draft.subagents,
@@ -223,6 +238,9 @@ export function useAgentBuilderForm(
     },
     setGitCredentials: (gitCredentials: BasicConfig['gitCredentials']) => {
       patch({ gitCredentials })
+    },
+    setCodeMode: (codeMode: BasicConfig['codeMode']) => {
+      patch({ codeMode })
     },
     setSkillIds: (skillIds: string[]) => {
       patch({ skillIds })

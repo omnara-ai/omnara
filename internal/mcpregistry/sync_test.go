@@ -2,13 +2,14 @@ package mcpregistry
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 type sleepRecorder struct {
@@ -58,15 +59,10 @@ func TestSyncerRetriesWithBackoffAndRetryAfter(t *testing.T) {
 		BaseBackoff: 4 * time.Second, MaxBackoff: 30 * time.Second,
 	}
 	servers, err := syncer.Fetch(context.Background())
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if len(servers) != 1 || attempts != 4 {
-		t.Fatalf("servers = %d, attempts = %d", len(servers), attempts)
-	}
-	if len(recorder.delays) != 3 {
-		t.Fatalf("delays = %v", recorder.delays)
-	}
+	require.NoError(t, err, "fetch")
+	require.Len(t, servers, 1, "servers")
+	require.Equal(t, 4, attempts, "attempts")
+	require.Len(t, recorder.delays, 3, "delays")
 	if recorder.delays[0] != 7*time.Second {
 		t.Fatalf("retry-after seconds delay = %s, want 7s", recorder.delays[0])
 	}
@@ -88,12 +84,9 @@ func TestSyncerGivesUpAfterMaxAttempts(t *testing.T) {
 	recorder := &sleepRecorder{}
 	syncer := Syncer{UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), Sleep: recorder.sleep, MaxAttempts: 3}
 	_, err := syncer.Fetch(context.Background())
-	if !errors.Is(err, ErrUpstreamStatus) {
-		t.Fatalf("err = %v, want ErrUpstreamStatus", err)
-	}
-	if attempts != 3 || len(recorder.delays) != 2 {
-		t.Fatalf("attempts = %d, delays = %v", attempts, recorder.delays)
-	}
+	require.ErrorIs(t, err, ErrUpstreamStatus, "err = %v, want ErrUpstreamStatus", err)
+	require.Equal(t, 3, attempts, "attempts")
+	require.Len(t, recorder.delays, 2, "attempts")
 }
 
 func TestSyncerDoesNotRetryClientErrors(t *testing.T) {
@@ -105,12 +98,10 @@ func TestSyncerDoesNotRetryClientErrors(t *testing.T) {
 	defer upstream.Close()
 	recorder := &sleepRecorder{}
 	syncer := Syncer{UpstreamURL: upstream.URL, HTTPClient: upstream.Client(), Sleep: recorder.sleep}
-	if _, err := syncer.Fetch(context.Background()); !errors.Is(err, ErrUpstreamStatus) {
-		t.Fatalf("err = %v", err)
-	}
-	if attempts != 1 || len(recorder.delays) != 0 {
-		t.Fatalf("attempts = %d, delays = %v", attempts, recorder.delays)
-	}
+	_, err := syncer.Fetch(context.Background())
+	require.ErrorIs(t, err, ErrUpstreamStatus, "err = %v", err)
+	require.Equal(t, 1, attempts, "attempts")
+	require.Len(t, recorder.delays, 0, "attempts")
 }
 
 func TestSyncerPausesBetweenBatches(t *testing.T) {
@@ -133,12 +124,8 @@ func TestSyncerPausesBetweenBatches(t *testing.T) {
 		BatchPages: 3, BatchDelay: 250 * time.Millisecond,
 	}
 	servers, err := syncer.Fetch(context.Background())
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if len(servers) != pages {
-		t.Fatalf("servers = %d, want %d", len(servers), pages)
-	}
+	require.NoError(t, err, "fetch")
+	require.Equal(t, pages, len(servers), "servers")
 	want := []time.Duration{250 * time.Millisecond, 250 * time.Millisecond}
 	if len(recorder.delays) != len(want) || recorder.delays[0] != want[0] || recorder.delays[1] != want[1] {
 		t.Fatalf("batch delays = %v, want %v", recorder.delays, want)
@@ -153,28 +140,21 @@ func TestSyncerStopsSleepingWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	syncer := Syncer{UpstreamURL: upstream.URL, HTTPClient: upstream.Client()}
-	if _, err := syncer.Fetch(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
+	_, err := syncer.Fetch(ctx)
+	require.ErrorIs(t, err, context.Canceled, "err = %v, want context.Canceled", err)
 }
 
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
-	if got := parseRetryAfter("", now); got != 0 {
-		t.Fatalf("empty = %s", got)
-	}
+	require.Equal(t, time.Duration(0), parseRetryAfter("", now), "empty")
 	if got := parseRetryAfter("12", now); got != 12*time.Second {
 		t.Fatalf("seconds = %s", got)
 	}
 	if got := parseRetryAfter(now.Add(90*time.Second).Format(http.TimeFormat), now); got != 90*time.Second {
 		t.Fatalf("date = %s", got)
 	}
-	if got := parseRetryAfter(now.Add(-time.Minute).Format(http.TimeFormat), now); got != 0 {
-		t.Fatalf("past date = %s", got)
-	}
-	if got := parseRetryAfter("garbage", now); got != 0 {
-		t.Fatalf("garbage = %s", got)
-	}
+	require.Equal(t, time.Duration(0), parseRetryAfter(now.Add(-time.Minute).Format(http.TimeFormat), now), "past date")
+	require.Equal(t, time.Duration(0), parseRetryAfter("garbage", now), "garbage")
 }
 
 func TestServerFromUpstreamKeepsOnlyActiveStreamableHTTPServers(t *testing.T) {
@@ -207,12 +187,8 @@ func TestServerFromUpstreamKeepsOnlyActiveStreamableHTTPServers(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			server, ok := serverFromUpstream(tc.entry)
-			if ok != tc.ok {
-				t.Fatalf("ok = %v, want %v", ok, tc.ok)
-			}
-			if len(server.Remotes) != tc.want {
-				t.Fatalf("remotes = %d, want %d", len(server.Remotes), tc.want)
-			}
+			require.Equal(t, tc.ok, ok, "ok")
+			require.Equal(t, tc.want, len(server.Remotes), "remotes")
 			if ok && server.Remotes[0].Type != "streamable-http" {
 				t.Fatalf("remote type = %q", server.Remotes[0].Type)
 			}

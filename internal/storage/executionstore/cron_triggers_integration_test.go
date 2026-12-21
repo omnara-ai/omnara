@@ -9,14 +9,13 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCronTriggerNamesUseResourceNamePolicy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	profile := createLaunchTestAgent(t, ctx, store, "cron-trigger-name-profile", testAgentConfigYAML())
 
 	base := executionstore.CreateCronTriggerInput{
@@ -36,19 +35,14 @@ func TestCronTriggerNamesUseResourceNamePolicy(t *testing.T) {
 	base.Name = "Nightly 🚀 Review"
 	base.IdempotencyKey = "cron-trigger-valid-name"
 	created, err := store.Execution().CreateCronTrigger(ctx, base)
-	if err != nil {
-		t.Fatalf("create cron trigger: %v", err)
-	}
-	if created.Name != base.Name {
-		t.Fatalf("created cron trigger name = %q, want exact input %q", created.Name, base.Name)
-	}
+	require.NoError(t, err, "create cron trigger")
+	require.Equal(t, base.Name, created.Name, "created cron trigger name")
 
 	invalidName := " invalid trigger "
-	if _, err := store.Execution().UpdateCronTrigger(ctx, executionstore.UpdateCronTriggerInput{
+	_, err = store.Execution().UpdateCronTrigger(ctx, executionstore.UpdateCronTriggerInput{
 		ProjectID: testProjectID,
 		TriggerID: created.ID,
 		Name:      &invalidName,
-	}); !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("update cron trigger with invalid name error = %v, want invalid request", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "update cron trigger with invalid name error")
 }

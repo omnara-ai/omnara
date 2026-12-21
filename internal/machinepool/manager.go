@@ -52,6 +52,7 @@ type Manager struct {
 	Identity                   *identitystore.Store
 	Catalog                    Catalog
 	PublicAPIURL               string
+	DaemonDownloadURLs         []string
 	HTTPRecorder               *metrics.HTTPClientRecorder
 	ProviderHTTPClient         *http.Client
 	EndpointAllowlist          *ssrf.Allowlist
@@ -62,6 +63,7 @@ func NewManager(
 	execution *executionstore.Store,
 	identity *identitystore.Store,
 	publicAPIURL string,
+	daemonDownloadURLs []string,
 	httpRecorder *metrics.HTTPClientRecorder,
 	endpointAllowlist *ssrf.Allowlist,
 ) *Manager {
@@ -70,6 +72,7 @@ func NewManager(
 		Identity:                   identity,
 		Catalog:                    DefaultCatalog(),
 		PublicAPIURL:               publicAPIURL,
+		DaemonDownloadURLs:         daemonDownloadURLs,
 		HTTPRecorder:               httpRecorder,
 		ProviderHTTPClient:         providers.NewSharedHTTPClient(endpointAllowlist),
 		EndpointAllowlist:          endpointAllowlist,
@@ -730,11 +733,12 @@ func (m Manager) providerForMachine(
 		return nil, "provider_config_invalid", "machine provider credential is unavailable", err
 	}
 	runtimeConfig := providers.RuntimeConfig{
-		OmnaraAPIURL:      m.PublicAPIURL,
-		ProviderAuthToken: providerAuthToken,
-		HTTPRecorder:      m.HTTPRecorder,
-		HTTPClient:        m.ProviderHTTPClient,
-		EndpointAllowlist: m.EndpointAllowlist,
+		OmnaraAPIURL:       m.PublicAPIURL,
+		DaemonDownloadURLs: m.DaemonDownloadURLs,
+		ProviderAuthToken:  providerAuthToken,
+		HTTPRecorder:       m.HTTPRecorder,
+		HTTPClient:         m.ProviderHTTPClient,
+		EndpointAllowlist:  m.EndpointAllowlist,
 	}
 	provider, err := definition.NewProvider(pool.ProviderConfig, runtimeConfig)
 	if err != nil {

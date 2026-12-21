@@ -13,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentProcessLimitSerializesConcurrentStartsAndPreservesReplay(
@@ -36,18 +37,10 @@ func TestAgentProcessLimitSerializesConcurrentStartsAndPreservesReplay(
 
 	toolCallItems := make([]processToolCallBatchItem, processLimit+1)
 	for index := range toolCallItems {
-		toolCallItems[index] = builtInProcessToolCallBatchItem(
-			fmt.Sprintf("agent_process_limit_%d", index),
-			"run_command",
-		)
+		toolCallItems[index] = builtInProcessToolCallBatchItem(fmt.Sprintf("agent_process_limit_%d", index),
+			"run_command")
 	}
-	toolCallIDs := createToolCallBatchForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"agent_process_limit",
-		toolCallItems,
-	)
+	toolCallIDs := createToolCallBatchForProcessTest(t, ctx, fixture, "agent_process_limit", toolCallItems)
 	var err error
 
 	startProcess := func(index int) (executionstore.ProcessRecord, error) {
@@ -70,9 +63,7 @@ func TestAgentProcessLimitSerializesConcurrentStartsAndPreservesReplay(
 	processes := make([]executionstore.ProcessRecord, processLimit-1)
 	for index := range processes {
 		processes[index], err = startProcess(index)
-		if err != nil {
-			t.Fatalf("start seed process %d: %v", index, err)
-		}
+		require.NoError(t, err, "start seed process %d", index)
 	}
 
 	type startResult struct {
@@ -89,11 +80,7 @@ func TestAgentProcessLimitSerializesConcurrentStartsAndPreservesReplay(
 			ready.Done()
 			<-start
 			process, startErr := startProcess(index)
-			results <- startResult{
-				index:   index,
-				process: process,
-				err:     startErr,
-			}
+			results <- startResult{index: index, process: process, err: startErr}
 		}()
 	}
 	ready.Wait()
@@ -114,61 +101,19 @@ func TestAgentProcessLimitSerializesConcurrentStartsAndPreservesReplay(
 			t.Fatalf("concurrent start error = %v", result.err)
 		}
 	}
-	if started != 1 || limited != 1 {
-		t.Fatalf(
-			"concurrent starts succeeded=%d limited=%d, want 1 and 1",
-			started,
-			limited,
-		)
-	}
+	require.Equal(t, 1, started, "concurrent starts succeeded")
+	require.Equal(t, 1, limited, "concurrent starts succeeded")
 
 	replayed, err := startProcess(winner.index)
-	if err != nil {
-		t.Fatalf("replay process at limit: %v", err)
-	}
-	if replayed.ID != winner.process.ID {
-		t.Fatalf(
-			"replayed process = %s, want %s",
-			replayed.ID,
-			winner.process.ID,
-		)
-	}
+	require.NoError(t, err, "replay process at limit")
+	require.Equal(t, winner.process.ID, replayed.ID, "replayed process")
 
-	accepted, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		processes[0].ID)
-
-	if err != nil || !found {
-		t.Fatalf("accept process to release capacity: found=%t err=%v", found, err)
-	}
-	markProcessStartedForTest(
-		t,
-		ctx,
-		fixture,
-		accepted.Process,
-		fixture.Now.Add(41*time.Second),
-	)
+	accepted := fixture.mustAcceptProcess(t, ctx, processes[0].ID)
+	markProcessStartedForTest(t, ctx, fixture, accepted.Process, fixture.Now.Add(41*time.Second))
 	exitCode := 0
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(
-		ctx,
-		executionstore.CompleteDaemonProcessInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ID:            accepted.Process.ID,
-			Authority:     fixture.authority(),
-			State:         executionstore.ProcessStateExited,
-			ExitCode:      &exitCode,
-			SourceEndedAt: fixture.Now.Add(42 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("complete process to release capacity: %v", err)
-	}
+	fixture.mustCompleteProcess(t, ctx, accepted.Process.ID, executionstore.ProcessStateExited, &exitCode, nil,
+		fixture.Now.Add(42*time.Second))
 
-	if _, err := startProcess(loser.index); err != nil {
-		t.Fatalf("start process after terminal completion: %v", err)
-	}
+	_, err = startProcess(loser.index)
+	require.NoError(t, err, "start process after terminal completion")
 }

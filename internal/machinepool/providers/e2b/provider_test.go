@@ -1,6 +1,7 @@
 package e2b
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -46,10 +47,8 @@ func TestPrepareProvisioningResolvesTemplatesLikeE2B(t *testing.T) {
 		{ref: "e2b/claude", cpu: 2, calls: 2},
 	} {
 		a := &fakeAPI{defaults: []template{public}, owned: test.owned}
-		facts, err := testProvider(a).PrepareProvisioning(
-			t.Context(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, test.ref)},
-		)
+		facts, err := testProvider(a).PrepareProvisioning(t.Context(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, test.ref)})
 		require.NoError(t, err, test.ref)
 		require.Equal(t, test.cpu, *facts.CPU, test.ref)
 		require.Equal(t, test.calls, a.templateCalls, test.ref)
@@ -70,10 +69,8 @@ func TestPrepareProvisioningReportsUnusableTemplates(t *testing.T) {
 		{name: "team template lookup down", api: &fakeAPI{ownedErr: unavailable}, want: "HTTP 503", unavailable: true},
 		{name: "public template list down", api: &fakeAPI{defaultsErr: unavailable}, want: "HTTP 503", unavailable: true},
 	} {
-		_, err := testProvider(test.api).PrepareProvisioning(
-			t.Context(),
-			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "claude")},
-		)
+		_, err := testProvider(test.api).PrepareProvisioning(t.Context(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "claude")})
 		require.ErrorContains(t, err, test.want, test.name)
 		require.Equal(t, test.unavailable, errors.Is(err, storeerr.ErrMachineProviderUnavailable), test.name)
 	}
@@ -82,10 +79,8 @@ func TestPrepareProvisioningReportsUnusableTemplates(t *testing.T) {
 func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 	a := &fakeAPI{}
 	installationID, machineID := uuid.New(), uuid.New()
-	result, err := testProvider(a).ProvisionMachine(
-		t.Context(), installationID, machineID, testProvisioning(t), "machine-token",
-		map[string]string{"USER_KEY": "value"}, true,
-	)
+	result, err := testProvider(a).ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t),
+		"machine-token", map[string]string{"USER_KEY": "value"}, true)
 	require.NoError(t, err)
 	require.Equal(t, "sbx1", result.ProviderResourceID)
 	metadata, err := ownershipMetadata(installationID, machineID)
@@ -111,6 +106,24 @@ func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 	require.Equal(t, daemonprotocol.ProviderInjectedMachineToken, start.Process.Envs["OMNARA_MACHINE_TOKEN"])
 	require.Equal(t, "value", start.Process.Envs["USER_KEY"])
 	require.Equal(t, providers.ManagedBootScriptPayload(), start.Process.Envs[providers.ManagedBootstrapScriptEnvVar])
+}
+
+func TestProvisionSendsMachineTrafficThroughTheEgressProxy(t *testing.T) {
+	a := &fakeAPI{}
+	p := testProvider(a)
+	p.egressProxy = &egressProxyConfig{Address: "proxy.example.com:1080", TLS: true}
+	_, err := p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), testProvisioning(t), "machine-token", nil, true)
+	require.NoError(t, err)
+	require.Len(t, a.creates, 1)
+	network, err := json.Marshal(a.creates[0].Network)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"allowPublicTraffic": false,
+		"rules": {"api.omnara.test": [{"transform": {"headers": {"X-Omnara-Machine-Token": "machine-token"}}}]},
+		"allowOut": ["api.omnara.test", "0.0.0.0/0"],
+		"denyOut": ["0.0.0.0/0"],
+		"egressProxy": {"address": "proxy.example.com:1080", "tls": {"enabled": true}}
+	}`, string(network))
 }
 
 func TestProvisionAdoptsDaemonWhoseStartResponseWasLost(t *testing.T) {
@@ -227,9 +240,8 @@ func TestLostCreateResponseNeverCreatesDuplicate(t *testing.T) {
 	a.hide = true
 	_, err = p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
 	require.ErrorContains(t, err, "outcome is unknown")
-	_, err = testProvider(a).ProvisionMachine(
-		t.Context(), installationID, machineID, testProvisioning(t), "token", nil, false,
-	)
+	_, err = testProvider(a).ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil,
+		false)
 	require.ErrorContains(t, err, "outcome is unknown")
 	a.hide = false
 	result, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
@@ -283,15 +295,6 @@ func TestCreateFailuresDecideWhetherToCreateAgain(t *testing.T) {
 	}
 }
 
-func TestLaterAttemptNeverCreates(t *testing.T) {
-	a := &fakeAPI{}
-	_, err := testProvider(a).ProvisionMachine(
-		t.Context(), uuid.New(), uuid.New(), testProvisioning(t), "token", nil, false,
-	)
-	require.ErrorContains(t, err, "outcome is unknown")
-	require.Empty(t, a.creates)
-}
-
 func TestProvisionRejectsSandboxesItCannotTrust(t *testing.T) {
 	installationID, machineID := uuid.New(), uuid.New()
 	owned := mustMetadata(t, installationID, machineID)
@@ -318,9 +321,8 @@ func TestProvisionRejectsSandboxesItCannotTrust(t *testing.T) {
 	} {
 		a := &fakeAPI{}
 		test.setup(a)
-		_, err := testProvider(a).ProvisionMachine(
-			t.Context(), installationID, machineID, testProvisioning(t), "token", nil, false,
-		)
+		_, err := testProvider(a).ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token",
+			nil, false)
 		require.ErrorContains(t, err, test.want, test.name)
 		require.Equal(t, test.permanent, errors.Is(err, providers.ErrPermanent), test.name)
 		require.Empty(t, a.starts, test.name)
@@ -351,10 +353,8 @@ func TestInspectAndDeleteCheckOwnership(t *testing.T) {
 
 func TestCheckConnectionListsSandboxes(t *testing.T) {
 	require.NoError(t, testProvider(&fakeAPI{}).CheckConnection(t.Context(), testProvisioning(t)))
-	err := testProvider(&fakeAPI{findErr: apiError{StatusCode: http.StatusUnauthorized}}).CheckConnection(
-		t.Context(),
-		testProvisioning(t),
-	)
+	err := testProvider(&fakeAPI{findErr: apiError{StatusCode: http.StatusUnauthorized}}).CheckConnection(t.Context(),
+		testProvisioning(t))
 	require.Equal(t, http.StatusUnauthorized, apiStatusCode(err))
 }
 

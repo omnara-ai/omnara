@@ -6,14 +6,14 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func budgetFixtureJSON(t testing.TB, value any) json.RawMessage {
 	t.Helper()
 	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal budget fixture JSON: %v", err)
-	}
+	require.NoError(t, err, "marshal budget fixture JSON")
 	return body
 }
 
@@ -41,9 +41,8 @@ func TestPreparedRequestBudgetChargesLiteralTextAndMediaFallback(t *testing.T) {
 			}}
 			estimate := EstimatePreparedRequest(body, media)
 			minimum := len(encoded)/4 + tc.tokens
-			if estimate < minimum || estimate >= minimum+200 {
-				t.Fatalf("estimate = %d, want literal text plus %d media tokens and framing", estimate, tc.tokens)
-			}
+			require.GreaterOrEqual(t, estimate, minimum, "estimate text plus %d media tokens and framing", tc.tokens)
+			require.Less(t, estimate, minimum+200, "estimate text plus %d media tokens and framing", tc.tokens)
 		})
 	}
 }
@@ -77,17 +76,13 @@ func TestEstimatePreparedRequestExcludesDeferredToolsUntilReferenced(t *testing.
 		"tools": []map[string]any{loadedTool, deferredTool},
 	})
 	minimum := EstimatePreparedRequest(withoutDeferred, nil) + len(description)/8
-	if got := EstimatePreparedRequest(referenced, nil); got <= minimum {
-		t.Fatalf("referenced deferred tool estimate = %d, want the loaded schema charged", got)
-	}
+	require.Greater(t, EstimatePreparedRequest(referenced, nil), minimum, "referenced deferred tool estimate")
 }
 
 func TestEstimatePreparedRequestDoesNotInferAbsentMedia(t *testing.T) {
 	body := budgetFixtureJSON(t, map[string]any{"input": "small textual fallback"})
 	withNoRenderedMedia := EstimatePreparedRequest(body, nil)
-	if want := (len(body) + 3) / 4; withNoRenderedMedia != want {
-		t.Fatalf("estimate = %d, want body-only estimate %d", withNoRenderedMedia, want)
-	}
+	require.Equal(t, (len(body)+3)/4, withNoRenderedMedia, "estimate")
 }
 
 func TestEstimatePreparedRequestAccountsForDenseScripts(t *testing.T) {
@@ -102,14 +97,8 @@ func TestEstimatePreparedRequestAccountsForDenseScripts(t *testing.T) {
 }
 
 func TestModelWindowComputesExactUsableInputBoundary(t *testing.T) {
-	window := ModelWindow{
-		ContextTokens:       10_000,
-		OutputReserveTokens: 2_000,
-		SafetyMarginTokens:  1_000,
-	}
-	if got := window.UsableInputTokens(); got != 7_000 {
-		t.Fatalf("usable input = %d, want 7000", got)
-	}
+	window := ModelWindow{ContextTokens: 10_000, OutputReserveTokens: 2_000, SafetyMarginTokens: 1_000}
+	require.Equal(t, 7_000, window.UsableInputTokens(), "usable input")
 }
 
 func TestEstimatePreparedRequestCountsOnlyPresentMediaInBodiesAndSuffixes(t *testing.T) {
@@ -143,9 +132,8 @@ func TestEstimatePreparedRequestCountsOnlyPresentMediaInBodiesAndSuffixes(t *tes
 			items := "[" + strings.TrimSuffix(strings.Repeat(tc.item+",", count), ",") + "]"
 			for _, body := range []string{items, `{"` + tc.key + `":` + items + `}`} {
 				estimate := EstimatePreparedRequest(json.RawMessage(body), media)
-				if estimate < count*900 || estimate >= count*900+200 {
-					t.Fatalf("estimate = %d, want %d media occurrences plus framing", estimate, count)
-				}
+				require.GreaterOrEqual(t, estimate, count*900, "estimate want %d media occurrences plus framing", count)
+				require.Less(t, estimate, count*900+200, "estimate want %d media occurrences plus framing", count)
 			}
 		}
 	}
@@ -161,9 +149,7 @@ func TestEstimatePreparedRequestCountsOnlyPresentMediaInBodiesAndSuffixes(t *tes
 		for _, body := range []string{items, `{"messages":` + items + `}`, `{"tools":` + items + `}`} {
 			withMedia := EstimatePreparedRequest(json.RawMessage(body), media)
 			withoutMedia := EstimatePreparedRequest(json.RawMessage(body), nil)
-			if withMedia != withoutMedia {
-				t.Fatalf("ordinary text or tool input changed media estimate: %d != %d", withMedia, withoutMedia)
-			}
+			require.Equal(t, withoutMedia, withMedia, "ordinary text or tool input changed media estimate")
 		}
 	}
 }

@@ -21,6 +21,7 @@ func agentInteractionRecordFromSQLC(row dbsqlc.AgentInteractionReadProjection) A
 		Destination:         rawMessageFromSQLCPtr(row.Destination),
 		PresentationReceipt: rawMessageFromSQLCPtr(row.PresentationReceipt),
 		ResolvedByInputID:   storeutil.IDFromPtr(row.ResolvedByInputID),
+		ResolvedByActorID:   storeutil.IDFromPtr(row.ResolvedByActorID),
 		CreatedAt:           row.CreatedAt,
 		ResolvedAt:          storeutil.TimeOrZero(row.ResolvedAt),
 	}

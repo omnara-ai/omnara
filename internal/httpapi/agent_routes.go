@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -177,11 +176,32 @@ func (s strictOpenAPIServer) createAgentProfile(
 	if request.Params.IdempotencyKey != nil {
 		idempotencyKey = *request.Params.IdempotencyKey
 	}
+	if replay, found, err := s.server.store.Execution().GetAgentProfileCreationReplay(
+		ctx, project.ID, idempotencyKey,
+	); err != nil {
+		return nil, apierror.ProjectScoped(err)
+	} else if found {
+		response, err := s.server.agentProfileResponseFromRecord(ctx, replay)
+		if err != nil {
+			return nil, err
+		}
+		return openapi.CreateAgentProfile200JSONResponse(response), nil
+	}
+	budgets, err := budgetAttachments(request.Body.Budgets)
+	if err != nil {
+		return nil, err
+	}
+	if len(budgets) > 0 {
+		if err := s.server.authorizeOrgManage(ctx, project.OrgID); err != nil {
+			return nil, err
+		}
+	}
 	profile, err := s.server.store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       project.ID,
 		Name:            request.Body.Name,
 		CurrentConfigID: configID,
 		IdempotencyKey:  idempotencyKey,
+		Budgets:         budgets,
 	})
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
@@ -354,7 +374,11 @@ func (s strictOpenAPIServer) deleteAgentProfile(
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
 	}
-	if err := s.server.store.Execution().DeleteAgentProfile(ctx, project.ID, profileID); err != nil {
+	canDeleteBudgets, err := s.server.canManageOrg(ctx, project.OrgID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.server.store.Execution().DeleteAgentProfile(ctx, project.ID, profileID, canDeleteBudgets); err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
 	return openapi.DeleteAgentProfile204Response{}, nil
@@ -400,12 +424,14 @@ func (s strictOpenAPIServer) ListAgents(
 
 type resourceListScope struct {
 	key        string
+	orgID      uuid.UUID
 	projectIDs []uuid.UUID
 }
 
 func projectListScope(project identitystore.ProjectRecord) resourceListScope {
 	return resourceListScope{
 		key:        project.OrgID.String() + "/" + project.ID.String(),
+		orgID:      project.OrgID,
 		projectIDs: []uuid.UUID{project.ID},
 	}
 }
@@ -490,7 +516,7 @@ func (s strictOpenAPIServer) listAgents(
 		data = append(data, response)
 	}
 	if valueOrZero(params.IncludeUsage) {
-		if err := s.addAgentUsage(ctx, page.Agents, data); err != nil {
+		if err := s.addAgentUsage(ctx, scope.orgID, page.Agents, data); err != nil {
 			return openapi.ListAgentsResponse{}, err
 		}
 	}
@@ -507,6 +533,7 @@ func (s strictOpenAPIServer) listAgents(
 // a list doesn't need a request per agent.
 func (s strictOpenAPIServer) addAgentUsage(
 	ctx context.Context,
+	orgID uuid.UUID,
 	agents []executionstore.AgentRecord,
 	data []openapi.Agent,
 ) error {
@@ -519,7 +546,7 @@ func (s strictOpenAPIServer) addAgentUsage(
 		agentIDs = append(agentIDs, agent.ID)
 	}
 	totals, err := s.server.store.Execution().AgentUsageTotals(ctx, executionstore.AgentUsageTotalsInput{
-		ProjectIDs: projectIDs, AgentIDs: agentIDs,
+		OrgID: orgID, ProjectIDs: projectIDs, AgentIDs: agentIDs,
 	})
 	if err != nil {
 		return apierror.ProjectScoped(err)
@@ -555,6 +582,12 @@ func (s strictOpenAPIServer) listAgentProfiles(
 	if err != nil {
 		return openapi.ListAgentProfilesResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
+	window := executionstore.UsageWindow{Since: params.StatsSince}
+	if err := window.Validate(); err != nil {
+		return openapi.ListAgentProfilesResponse{}, apierror.FromCode(
+			openapi.ErrorCodeInvalidRequest, "stats_since must fall on a UTC hour",
+		)
+	}
 	filters := executionstore.AgentProfileListFilters{}
 	list, err := parseResourceListQuery(resourceListQueryInput{
 		Name: params.Name, Sort: optionalString(params.Sort),
@@ -583,7 +616,7 @@ func (s strictOpenAPIServer) listAgentProfiles(
 		data = append(data, response)
 	}
 	if valueOrZero(params.IncludeStats) {
-		if err := s.addAgentProfileStats(ctx, page.Profiles, params.StatsSince, data); err != nil {
+		if err := s.addAgentProfileStats(ctx, scope.orgID, page.Profiles, window, data); err != nil {
 			return openapi.ListAgentProfilesResponse{}, err
 		}
 	}
@@ -600,8 +633,9 @@ func (s strictOpenAPIServer) listAgentProfiles(
 // page so a list doesn't need a request per profile.
 func (s strictOpenAPIServer) addAgentProfileStats(
 	ctx context.Context,
+	orgID uuid.UUID,
 	profiles []executionstore.AgentProfileRecord,
-	since *time.Time,
+	window executionstore.UsageWindow,
 	data []openapi.AgentProfileSummary,
 ) error {
 	projectIDs := make([]uuid.UUID, 0, len(profiles))
@@ -613,8 +647,8 @@ func (s strictOpenAPIServer) addAgentProfileStats(
 		profileIDs = append(profileIDs, profile.ID)
 	}
 	stats, err := s.server.store.Execution().AgentProfileStats(ctx, executionstore.AgentProfileStatsInput{
-		ProjectIDs: projectIDs, AgentProfileIDs: profileIDs,
-		Window: executionstore.UsageWindow{Since: since},
+		OrgID: orgID, ProjectIDs: projectIDs, AgentProfileIDs: profileIDs,
+		Window: window,
 	})
 	if err != nil {
 		return apierror.ProjectScoped(err)
@@ -696,6 +730,7 @@ func (s strictOpenAPIServer) createAgent(
 		Name:           request.Body.Name,
 		Message:        message,
 		IdempotencyKey: idempotencyKey,
+		TraceParent:    valueOrEmpty(request.Params.Traceparent),
 	}
 	// Replay before compiling config_source or resolving integration references, which may have
 	// changed since launch. The kernel repeats this lookup under the launch key lock.
@@ -712,7 +747,8 @@ func (s strictOpenAPIServer) createAgent(
 	}
 	if configSource != nil {
 		// config_source saves a new config, so it needs the same access as CreateAgentConfig.
-		if err := s.server.authorizeProject(ctx, project.OrgID, project.ID, identitystore.ProjectActionManage); err != nil {
+		if _, err := s.server.authorizeProject(ctx, project.OrgID, project.ID,
+			identitystore.ProjectActionManage); err != nil {
 			return nil, *err
 		}
 		compiled, err := s.server.compileAgentConfigSourceForProject(
@@ -922,6 +958,7 @@ func (s *Server) currentAgentResponse(
 	}
 	return openapi.GetAgentResponse{
 		Agent:          agent,
+		Managed:        record.OmnaraAssistantDefinitionVersion != nil,
 		MachineIds:     machineIDs,
 		McpConnections: mcpConnections,
 	}, nil

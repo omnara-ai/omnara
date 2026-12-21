@@ -13,6 +13,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func githubEventIntegration() integrationstore.IntegrationRecord {
@@ -61,9 +63,7 @@ func githubEventFixture(eventType string) githubEventPayload {
 func githubEventJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return raw
 }
 
@@ -87,25 +87,19 @@ func TestGitHubNormalizeIntegrationEvents(t *testing.T) {
 		t.Run(tc.eventType, func(t *testing.T) {
 			t.Parallel()
 			integrationSetup := githubEventIntegration()
-			event, ok, err := NormalizeGitHubIntegrationEvent(
-				integrationSetup,
-				githubEventJSON(t, githubEventFixture(tc.eventType)),
-			)
-			if err != nil || !ok {
-				t.Fatalf("normalize: ok=%v err=%v", ok, err)
-			}
+			event, ok, err := NormalizeGitHubIntegrationEvent(integrationSetup,
+				githubEventJSON(t, githubEventFixture(tc.eventType)))
+			require.NoError(t, err, "normalize")
+			require.True(t, ok, "normalize")
 			if event.Event.Kind != tc.kind || event.SemanticKey != tc.key || event.CancelOpenInteractions != tc.human {
 				t.Fatalf("event: %+v", event)
 			}
-			if event.Event.Scope.GitHub.RepositoryID != 1001 || event.Event.Scope.GitHub.PullRequest != 42 {
-				t.Fatalf("scope: %+v", event.Event.Scope)
-			}
+			require.Equal(t, int64(1001), event.Event.Scope.GitHub.RepositoryID, "scope: %+v", event.Event.Scope)
+			require.Equal(t, 42, event.Event.Scope.GitHub.PullRequest, "scope: %+v", event.Event.Scope)
 			mentionSettings := testLaunchSettings(definition.IntegrationKind, integrationdefinition.TriggerMention)
 			openSettings := testLaunchSettings(definition.IntegrationKind, integrationdefinition.TriggerPullRequestOpened)
-			if definition.MatchesLaunch(mentionSettings, event.Event) != tc.human ||
-				definition.MatchesLaunch(openSettings, event.Event) == tc.human {
-				t.Fatalf("trigger: %+v", event.Event)
-			}
+			require.Equal(t, tc.human, definition.MatchesLaunch(mentionSettings, event.Event), "trigger: %+v", event.Event)
+			require.NotEqual(t, tc.human, definition.MatchesLaunch(openSettings, event.Event), "trigger: %+v", event.Event)
 			if event.DeliveryMode != executionstore.DeliveryModeSteering || event.Actor.ProviderUserID != "71" ||
 				event.Actor.Provider != executionstore.ActorProviderIntegration ||
 				event.Actor.ProviderTenantID != "github:github.com" || event.Actor.Metadata["source_label"] != "GitHub" {
@@ -130,9 +124,7 @@ func TestGitHubNormalizeIntegrationEvents(t *testing.T) {
 					"a.go:15", "comment_id: 3001", "side: RIGHT", "start_line: 12",
 					"in_reply_to_id: 3000", "@helper please fix this",
 				} {
-					if !strings.Contains(blocks[0]["text"], want) {
-						t.Errorf("inline input lacks %q: %s", want, blocks[0]["text"])
-					}
+					assert.Contains(t, blocks[0]["text"], want, "inline input lacks")
 				}
 			}
 		})
@@ -144,21 +136,15 @@ func TestGitHubInlineInputDoesNotInventCurrentLineForOutdatedComments(t *testing
 	payload.Comment.Line, payload.Comment.StartLine = nil, nil
 	payload.Comment.OriginalLine = new(15)
 	event, ok, err := NormalizeGitHubIntegrationEvent(githubEventIntegration(), githubEventJSON(t, payload))
-	if err != nil || !ok {
-		t.Fatalf("normalize: %v, %v", ok, err)
-	}
+	require.NoError(t, err, "normalize")
+	require.True(t, ok, "normalize")
 	var blocks []map[string]string
-	if json.Unmarshal(event.ContentBlocks, &blocks) != nil || len(blocks) != 1 {
-		t.Fatalf("blocks: %s", event.ContentBlocks)
-	}
+	require.NoError(t, json.Unmarshal(event.ContentBlocks, &blocks), "blocks: %s", event.ContentBlocks)
+	require.Len(t, blocks, 1, "blocks: %s", event.ContentBlocks)
 	for _, want := range []string{"a.go", "original line 15; current line unavailable", "comment_id: 3001"} {
-		if !strings.Contains(blocks[0]["text"], want) {
-			t.Errorf("outdated inline comment lacks %q: %s", want, blocks[0]["text"])
-		}
+		assert.Contains(t, blocks[0]["text"], want, "outdated inline comment lacks")
 	}
-	if strings.Contains(blocks[0]["text"], "a.go:15") {
-		t.Fatal("outdated comment was rendered as a current line")
-	}
+	require.NotContains(t, blocks[0]["text"], "a.go:15", "outdated comment was rendered as a current line")
 }
 
 func TestGitHubSynchronizeSteersAndUsesTransitionIdentity(t *testing.T) {
@@ -201,9 +187,8 @@ func TestGitHubSelfPush(t *testing.T) {
 	comment.Sender, comment.Comment.User = bot, bot
 	others := map[string]githubEventPayload{"human push": human, "bot open": opened, "bot comment": comment}
 	for name, payload := range others {
-		if _, ok := GitHubSelfPush(githubEventIntegration(), githubEventJSON(t, payload)); ok {
-			t.Errorf("%s detected as bot push", name)
-		}
+		_, ok := GitHubSelfPush(githubEventIntegration(), githubEventJSON(t, payload))
+		assert.False(t, ok, "%s detected as bot push", name)
 	}
 }
 
@@ -228,9 +213,8 @@ func TestGitHubNormalizeIgnoresNonInputs(t *testing.T) {
 			payload := githubEventFixture("issue_comment")
 			tc.edit(&payload)
 			_, ok, err := NormalizeGitHubIntegrationEvent(githubEventIntegration(), githubEventJSON(t, payload))
-			if err != nil || ok {
-				t.Fatalf("ignored input: ok=%v err=%v", ok, err)
-			}
+			require.NoError(t, err, "ignored input")
+			require.False(t, ok, "ignored input")
 		})
 	}
 	for _, raw := range []string{
@@ -241,9 +225,8 @@ func TestGitHubNormalizeIgnoresNonInputs(t *testing.T) {
 		integrationSetup := githubEventIntegration()
 		integrationSetup.ProviderIdentity = nil
 		_, ok, err := NormalizeGitHubIntegrationEvent(integrationSetup, []byte(raw))
-		if err != nil || ok {
-			t.Fatalf("unsupported input: ok=%v err=%v", ok, err)
-		}
+		require.NoError(t, err, "unsupported input")
+		require.False(t, ok, "unsupported input")
 	}
 }
 
@@ -284,9 +267,8 @@ func TestGitHubNormalizeRejectsWrongIdentity(t *testing.T) {
 			payload := githubEventFixture("pull_request_review_comment")
 			tc.edit(&payload, &integrationSetup)
 			_, ok, err := NormalizeGitHubIntegrationEvent(integrationSetup, githubEventJSON(t, payload))
-			if err == nil || ok {
-				t.Fatalf("invalid input: ok=%v err=%v", ok, err)
-			}
+			require.Error(t, err, "invalid input")
+			require.False(t, ok, "invalid input")
 		})
 	}
 }
@@ -296,9 +278,7 @@ func TestGitHubNormalizationStableOnRenameAndHeaderReplay(t *testing.T) {
 	integrationSetup := githubEventIntegration()
 	payload := githubEventFixture("pull_request_review_comment")
 	before, _, err := NormalizeGitHubIntegrationEvent(integrationSetup, githubEventJSON(t, payload))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	payload.Repository.FullName = "new-owner/new-name"
 	raw := githubEventJSON(t, payload)
 	raw = append([]byte(`{"event_type":"pull_request","delivery_id":"different",`), raw[1:]...)
@@ -307,10 +287,8 @@ func TestGitHubNormalizationStableOnRenameAndHeaderReplay(t *testing.T) {
 		*before.Event.Scope.GitHub != *after.Event.Scope.GitHub || before.Event.Mentioned != after.Event.Mentioned {
 		t.Fatalf("rename/replay changed identity: %+v %v", after, err)
 	}
-	if after.Event.Kind != integrationdefinition.EventReviewComment ||
-		!strings.HasPrefix(after.DisplayName, "new-owner/new-name#") {
-		t.Fatalf("renamed input: %+v", after)
-	}
+	require.Equal(t, integrationdefinition.EventReviewComment, after.Event.Kind, "renamed input: %+v", after)
+	require.True(t, strings.HasPrefix(after.DisplayName, "new-owner/new-name#"), "renamed input: %+v", after)
 	payload.Repository.ID++
 	payload.PullRequest.Base.Repo.ID = payload.Repository.ID
 	payload.Repository.FullName = "owner/repository"
@@ -325,14 +303,10 @@ func TestGitHubMentionBoundaries(t *testing.T) {
 	for _, body := range []string{
 		"@helper fix", "(@HELPER)", "@helper[bot]: fix", "hello\n@helper!", "@helper", "@helper.",
 	} {
-		if !githubMentionsBot(body, "helper[bot]") {
-			t.Errorf("missing mention: %q", body)
-		}
+		assert.True(t, githubMentionsBot(body, "helper[bot]"), "missing mention: %q", body)
 	}
 	for _, body := range []string{"helper", "a@helper", "@helper-else", "@helper_else", "@helper[wrong]", "@helper.com"} {
-		if githubMentionsBot(body, "helper[bot]") {
-			t.Errorf("false mention: %q", body)
-		}
+		assert.False(t, githubMentionsBot(body, "helper[bot]"), "false mention: %q", body)
 	}
 }
 
@@ -340,11 +314,8 @@ func TestGitHubInboxAdapter(t *testing.T) {
 	t.Parallel()
 	f, provider := newGitHubFeedbackFixture(t)
 	integrationSetup := f.integration
-	expansion, err := provider.Expand(
-		t.Context(),
-		integrationSetup,
-		githubEventJSON(t, githubEventFixture("issue_comment")),
-	)
+	expansion, err := provider.Expand(t.Context(), integrationSetup,
+		githubEventJSON(t, githubEventFixture("issue_comment")))
 	if err != nil || expansion.Event == nil || len(expansion.Files) != 0 {
 		t.Fatalf("expansion: %+v %v", expansion, err)
 	}
@@ -416,9 +387,8 @@ func TestGitHubReviewAndCommitPolicies(t *testing.T) {
 			payload := githubEventFixture(tc.eventType)
 			tc.edit(&payload)
 			event, ok, err := NormalizeGitHubIntegrationEvent(githubEventIntegration(), githubEventJSON(t, payload))
-			if ok != tc.wantEvent || (err != nil) != tc.wantError {
-				t.Fatalf("policy: event=%+v ok=%v err=%v", event, ok, err)
-			}
+			require.Equal(t, tc.wantEvent, ok, "policy: event=%+v err=%v", event, err)
+			require.Equal(t, tc.wantError, err != nil, "policy: event=%+v err=%v", event, err)
 			if tc.wantEvent && tc.eventType == "pull_request_review" {
 				if !strings.Contains(string(event.ContentBlocks), "Review "+payload.Review.State+":") ||
 					event.DeliveryMode != executionstore.DeliveryModeSteering || !event.CancelOpenInteractions {

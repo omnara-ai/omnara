@@ -27,6 +27,7 @@ const (
 	E2B        = "e2b"
 	Freestyle  = "freestyle"
 	Modal      = "modal"
+	Novita     = "novita"
 	Revyl      = "revyl"
 	Superserve = "superserve"
 	Tenki      = "tenki"
@@ -34,11 +35,12 @@ const (
 )
 
 type RuntimeConfig struct {
-	OmnaraAPIURL      string
-	ProviderAuthToken string
-	HTTPRecorder      *metrics.HTTPClientRecorder
-	HTTPClient        *http.Client
-	EndpointAllowlist *ssrf.Allowlist
+	OmnaraAPIURL       string
+	DaemonDownloadURLs []string
+	ProviderAuthToken  string
+	HTTPRecorder       *metrics.HTTPClientRecorder
+	HTTPClient         *http.Client
+	EndpointAllowlist  *ssrf.Allowlist
 }
 
 type ProvisionMachineResult struct {

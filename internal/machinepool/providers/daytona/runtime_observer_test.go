@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -26,27 +25,12 @@ func TestDaytonaObserveRuntimeStatesPaginatesAndNormalizesMatches(t *testing.T) 
 
 	api := newFakeAPI()
 	api.listPages = []sandboxPage{
-		{
-			Items:      []sandbox{runningSandbox, duplicateSandbox, foreignSandbox},
-			NextCursor: &nextCursor,
-		},
-		{
-			Items: []sandbox{inactiveSandbox, duplicateSandbox, malformedSandbox, unknownSandbox},
-		},
+		{Items: []sandbox{runningSandbox, duplicateSandbox, foreignSandbox}, NextCursor: &nextCursor},
+		{Items: []sandbox{inactiveSandbox, duplicateSandbox, malformedSandbox, unknownSandbox}},
 	}
-	targets := []providers.RuntimeTarget{
-		running,
-		inactive,
-		missing,
-		duplicate,
-		foreign,
-		malformed,
-		unknown,
-	}
+	targets := []providers.RuntimeTarget{running, inactive, missing, duplicate, foreign, malformed, unknown}
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe daytona runtimes: %v", err)
-	}
+	require.NoError(t, err, "observe daytona runtimes")
 	wantStates := []providers.RuntimeState{
 		providers.RuntimeStateRunning,
 		providers.RuntimeStateInactive,
@@ -56,9 +40,7 @@ func TestDaytonaObserveRuntimeStatesPaginatesAndNormalizesMatches(t *testing.T) 
 		providers.RuntimeStateUnknown,
 		providers.RuntimeStateUnknown,
 	}
-	if len(observations) != len(targets) {
-		t.Fatalf("observations = %d, want %d", len(observations), len(targets))
-	}
+	require.Equal(t, len(targets), len(observations), "observations")
 	for index, observation := range observations {
 		if observation.MachineID != targets[index].MachineID ||
 			observation.ProviderResourceID != targets[index].ProviderResourceID ||
@@ -66,16 +48,12 @@ func TestDaytonaObserveRuntimeStatesPaginatesAndNormalizesMatches(t *testing.T) 
 			t.Fatalf("observation %d = %+v, want state %q for %+v", index, observation, wantStates[index], targets[index])
 		}
 	}
-	if len(api.listQueries) != 2 {
-		t.Fatalf("list calls = %d, want 2", len(api.listQueries))
-	}
-	if api.listQueries[0].Cursor != "" || api.listQueries[1].Cursor != nextCursor {
-		t.Fatalf("list cursors = %q, %q", api.listQueries[0].Cursor, api.listQueries[1].Cursor)
-	}
+	require.Equal(t, 2, len(api.listQueries), "list calls")
+	require.Empty(t, api.listQueries[0].Cursor, "list cursors")
+	require.Equal(t, nextCursor, api.listQueries[1].Cursor, "list cursors")
 	for _, query := range api.listQueries {
-		if query.Limit != 100 || !slices.Equal(query.States, daytonaObservableStates[:]) {
-			t.Fatalf("list query = %+v", query)
-		}
+		require.Equal(t, 100, query.Limit, "list query = %+v", query)
+		require.True(t, slices.Equal(query.States, daytonaObservableStates[:]), "list query = %+v", query)
 	}
 }
 
@@ -83,15 +61,10 @@ func TestDaytonaObserveRuntimeStatesDoesNotListWithoutValidTargets(t *testing.T)
 	targets := []providers.RuntimeTarget{{}}
 	api := newFakeAPI()
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe invalid Daytona runtime target: %v", err)
-	}
-	if len(observations) != 1 || observations[0].State != providers.RuntimeStateUnknown {
-		t.Fatalf("observations = %+v, want one unknown observation", observations)
-	}
-	if len(api.listQueries) != 0 {
-		t.Fatalf("list queries = %+v, want none", api.listQueries)
-	}
+	require.NoError(t, err, "observe invalid Daytona runtime target")
+	require.Len(t, observations, 1, "observations")
+	require.Equal(t, providers.RuntimeStateUnknown, observations[0].State, "observations")
+	require.Len(t, api.listQueries, 0, "list queries")
 }
 
 func TestDaytonaObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
@@ -100,12 +73,10 @@ func TestDaytonaObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api := newFakeAPI()
 		api.sandbox = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateRunning {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
-		if len(api.getSandboxLookups) != 1 || api.getSandboxLookups[0] != target.ProviderResourceID {
-			t.Fatalf("sandbox lookups = %#v", api.getSandboxLookups)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateRunning, observation.State, "observation = %+v", observation)
+		require.Len(t, api.getSandboxLookups, 1, "sandbox lookups")
+		require.Equal(t, target.ProviderResourceID, api.getSandboxLookups[0], "sandbox lookups")
 	})
 
 	t.Run("not found is terminated", func(t *testing.T) {
@@ -113,9 +84,8 @@ func TestDaytonaObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api := newFakeAPI()
 		api.missingSandboxIDs = map[string]bool{target.ProviderResourceID: true}
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateTerminated {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateTerminated, observation.State, "observation = %+v", observation)
 	})
 
 	t.Run("ownership mismatch is unknown", func(t *testing.T) {
@@ -125,9 +95,8 @@ func TestDaytonaObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api := newFakeAPI()
 		api.sandbox = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
 	})
 
 	t.Run("resource id mismatch is unknown", func(t *testing.T) {
@@ -136,9 +105,8 @@ func TestDaytonaObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api := newFakeAPI()
 		api.sandbox = current
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err != nil || observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.NoError(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
 	})
 
 	t.Run("provider error fails open", func(t *testing.T) {
@@ -146,9 +114,8 @@ func TestDaytonaObserveRuntimeStateUsesFreshExactRead(t *testing.T) {
 		api := newFakeAPI()
 		api.getSandboxErr = apiError{StatusCode: http.StatusServiceUnavailable}
 		observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), target)
-		if err == nil || observation.State != providers.RuntimeStateUnknown {
-			t.Fatalf("observation = %+v, error %v", observation, err)
-		}
+		require.Error(t, err, "observation = %+v", observation)
+		require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
 	})
 }
 
@@ -160,48 +127,20 @@ func TestDaytonaObserveRuntimeStatesFailsOpenOnLaterPageError(t *testing.T) {
 	api.listErr = apiError{StatusCode: http.StatusBadRequest}
 	api.listErrCall = 2
 
-	_, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target},
-	)
-	if err == nil || api.getSandboxCalls != 0 || len(api.listQueries) != 2 {
-		t.Fatalf(
-			"second-page error = %v, get calls = %d, list calls = %d",
-			err,
-			api.getSandboxCalls,
-			len(api.listQueries),
-		)
-	}
-}
-
-func TestDaytonaObserveRuntimeStatesFailsOpenOnProviderError(t *testing.T) {
-	target, _ := runtimeTargetAndSandbox(t, "sandbox-1", "started")
-	api := newFakeAPI()
-	api.listErr = apiError{StatusCode: http.StatusServiceUnavailable}
-	_, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target},
-	)
-	if err == nil || api.getSandboxCalls != 0 {
-		t.Fatalf("observation error = %v, get calls = %d", err, api.getSandboxCalls)
-	}
+	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{target})
+	require.Error(t, err, "second-page error")
+	require.Equal(t, 0, api.getSandboxCalls, "second-page error")
+	require.Len(t, api.listQueries, 2, "second-page error")
 }
 
 func TestDaytonaObserveRuntimeStatesRejectsRepeatedCursor(t *testing.T) {
 	target, _ := runtimeTargetAndSandbox(t, "sandbox-1", "started")
 	repeated := "same-cursor"
 	api := newFakeAPI()
-	api.listPages = []sandboxPage{
-		{NextCursor: &repeated},
-		{NextCursor: &repeated},
-	}
-	_, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target},
-	)
-	if err == nil || !strings.Contains(err.Error(), "repeated pagination cursor") {
-		t.Fatalf("pagination error = %v", err)
-	}
+	api.listPages = []sandboxPage{{NextCursor: &repeated}, {NextCursor: &repeated}}
+	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{target})
+	require.Error(t, err, "pagination error")
+	require.Contains(t, err.Error(), "repeated pagination cursor", "pagination error")
 }
 
 func TestDaytonaRuntimeStateAllowlist(t *testing.T) {
@@ -234,9 +173,7 @@ func TestDaytonaRuntimeStateAllowlist(t *testing.T) {
 	}
 	for input, want := range tests {
 		t.Run(string(input), func(t *testing.T) {
-			if got := daytonaRuntimeState(input); got != want {
-				t.Fatalf("state %q = %q, want %q", input, got, want)
-			}
+			require.Equal(t, want, daytonaRuntimeState(input), "state %q", input)
 		})
 	}
 }

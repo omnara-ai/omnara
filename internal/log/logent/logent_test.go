@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -76,10 +77,7 @@ func TestLogEntitiesAttachCanonicalFields(t *testing.T) {
 					ID: lockID, AgentID: agentID, WorkerProcessID: workerID,
 				})
 			},
-			want: map[string]any{
-				"runtime_lock.id":   lockID.String(),
-				"worker.process_id": workerID.String(),
-			},
+			want: map[string]any{"runtime_lock.id": lockID.String(), "worker.process_id": workerID.String()},
 		},
 		{
 			name: "Turn",
@@ -211,9 +209,8 @@ func TestLogEntitiesAttachCanonicalFields(t *testing.T) {
 				}
 			}
 			for _, k := range tc.banned {
-				if _, ok := record[k]; ok {
-					t.Errorf("sensitive key %q leaked into record: %+v", k, record)
-				}
+				_, ok := record[k]
+				assert.False(t, ok, "sensitive key %q leaked into record: %+v", k, record)
 			}
 		})
 	}
@@ -329,10 +326,7 @@ func TestMaintenanceJobFailureIsError(t *testing.T) {
 	event.Done(context.Background())
 
 	record := oneRecord(t, &buf)
-	for key, want := range map[string]any{
-		"level":         "error",
-		"error.message": "reap failed",
-	} {
+	for key, want := range map[string]any{"level": "error", "error.message": "reap failed"} {
 		if got := record[key]; got != want {
 			t.Fatalf("%s = %v, want %v in %+v", key, got, want, record)
 		}
@@ -356,11 +350,7 @@ func TestAuthenticatedLogsNilPrincipalIDsAsNull(t *testing.T) {
 	if record["principal.id"] != testID(1).String() || record["browser_session.id"] != testID(2).String() {
 		t.Fatalf("set principal IDs were not logged as UUID strings: %+v", record)
 	}
-	for _, key := range []string{
-		"org.id",
-		"personal_access_token.id",
-		"machine_daemon_token.id",
-	} {
+	for _, key := range []string{"org.id", "personal_access_token.id", "machine_daemon_token.id"} {
 		if value, ok := record[key]; !ok || value != nil {
 			t.Fatalf("%s = %v, want JSON null in %+v", key, value, record)
 		}
@@ -501,12 +491,9 @@ func TestMCPLogEntitiesAttachIndexedFields(t *testing.T) {
 		}
 	}
 	for _, banned := range []string{"mcp.0.mcp_session_id", "mcp_session_id", "secret-session-id"} {
-		if _, ok := record[banned]; ok {
-			t.Fatalf("unexpected secret/auth-token field %q in %+v", banned, record)
-		}
-		if strings.Contains(buf.String(), banned) {
-			t.Fatalf("unexpected secret/auth-token value %q in log %s", banned, buf.String())
-		}
+		_, ok := record[banned]
+		require.False(t, ok, "unexpected secret/auth-token field %q in %+v", banned, record)
+		require.NotContains(t, buf.String(), banned, "unexpected secret/auth-token value")
 	}
 }
 
@@ -575,6 +562,15 @@ func TestWorkerFileToolsUnavailable(t *testing.T) {
 	require.Equal(t, "sandbox launcher unavailable", record["error.message"])
 }
 
+func TestAPIFileToolsUnavailable(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := log.WithLogger(context.Background(), testLogger(&buf))
+	APIFileToolsUnavailable(ctx, errors.New("sandbox launcher unavailable"))
+	record := oneRecord(t, &buf)
+	require.Equal(t, "api.file_tools_unavailable", record["event.name"])
+	require.Equal(t, "warn", record["level"])
+}
+
 func testLogger(buf *bytes.Buffer) *slog.Logger {
 	return testLoggerAtLevel(buf, slog.LevelInfo)
 }
@@ -601,9 +597,7 @@ func testLoggerAtLevel(buf *bytes.Buffer, level slog.Level) *slog.Logger {
 func oneRecord(t *testing.T, buf *bytes.Buffer) map[string]any {
 	t.Helper()
 	records := logRecords(t, buf)
-	if len(records) != 1 {
-		t.Fatalf("records = %d, want 1: %s", len(records), buf.String())
-	}
+	require.Len(t, records, 1, "records %s", buf.String())
 	return records[0]
 }
 

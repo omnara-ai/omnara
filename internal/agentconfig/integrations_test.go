@@ -83,20 +83,13 @@ func TestIntegrationSourceValidation(t *testing.T) {
 		_, err := Compile(SourceFormatYAML, []byte(validAgentSource(extra)), opts)
 		require.Error(t, err, extra)
 	}
-	_, err := Compile(
-		SourceFormatYAML,
-		[]byte(validAgentSource("tools: {int__engineering-team__read: {}}")),
-		CompileOptions{},
-	)
+	_, err := Compile(SourceFormatYAML, []byte(validAgentSource("tools: {int__engineering-team__read: {}}")),
+		CompileOptions{})
 	require.ErrorContains(t, err, "ResolveIntegrationName")
 	opts.ResolveIntegrationName = func(string) (IntegrationResolution, error) {
 		return IntegrationResolution{IntegrationID: uuid.Nil, IntegrationKind: integrationdefinition.SlackThread}, nil
 	}
-	_, err = Compile(
-		SourceFormatYAML,
-		[]byte(validAgentSource("interaction_handlers: {engineering-team: {}}")),
-		opts,
-	)
+	_, err = Compile(SourceFormatYAML, []byte(validAgentSource("interaction_handlers: {engineering-team: {}}")), opts)
 	require.ErrorContains(t, err, "integration ID")
 }
 
@@ -122,10 +115,8 @@ tools:
 interaction_handlers:
   engineering-team: {}
 git_credentials: {integration: reviews}`, opts)
-	require.Equal(t,
-		[]MemoryStoreCompiled{{ID: memoryID, Access: MemoryStoreAccessReadWrite}},
-		result.Compiled.MemoryStores,
-	)
+	require.Equal(t, []MemoryStoreCompiled{{ID: memoryID, Access: MemoryStoreAccessReadWrite}},
+		result.Compiled.MemoryStores)
 	require.Equal(t, gitID, result.Compiled.GitCredentials.IntegrationID)
 	require.Equal(t, publicidTestID(120), result.Compiled.InteractionHandlers["engineering-team"].IntegrationID)
 	for _, name := range []string{"storage_list", "storage_read", "storage_search", "storage_write", "tool_search"} {
@@ -200,17 +191,12 @@ subagents: {worker: {type: self}}`, opts).Compiled
 			"int__engineering-team__post_message": {},
 			"int__engineering-team__read":         {},
 		},
-		InteractionHandlers: map[string]AgentConfigIntegrationCapabilitySource{
-			"engineering-team": {},
-		},
+		InteractionHandlers: map[string]AgentConfigIntegrationCapabilitySource{"engineering-team": {}},
 	}
 	derived, err := DeriveWithIntegrationCapabilities(base, addition, opts)
 	require.NoError(t, err)
-	require.Equal(
-		t,
-		base.Tools["int__engineering-team__post_message"],
-		derived.Tools["int__engineering-team__post_message"],
-	)
+	require.Equal(t, base.Tools["int__engineering-team__post_message"],
+		derived.Tools["int__engineering-team__post_message"])
 	require.Equal(t, base.InteractionHandlers, derived.InteractionHandlers)
 	require.Contains(t, derived.Tools, "int__engineering-team__read")
 	require.NotContains(t, base.Tools, "int__engineering-team__read")
@@ -316,6 +302,34 @@ func TestIntegrationCompositionAddsRetrievalDefaultsWithoutOverridingPolicy(t *t
 	}
 }
 
+func TestIntegrationCompositionLoadsDeferredToolsWhenToolSearchIsDisabled(t *testing.T) {
+	opts, _ := integrationTestOptions(t)
+	for source, wantDeferred := range map[string]bool{
+		"tools: {tool_search: {}}":               true,
+		"tools: {tool_search: {enabled: false}}": false,
+	} {
+		t.Run(source, func(t *testing.T) {
+			base := compileIntegrationTest(t, source, opts).Compiled
+			derived, err := DeriveWithIntegrationCapabilities(base, IntegrationCapabilitiesSource{
+				Tools: map[string]AgentConfigToolSource{
+					"int__engineering-team__read":         {Deferred: true},
+					"int__engineering-team__post_message": {Deferred: true, Enabled: new(false)},
+				},
+			}, opts)
+			require.NoError(t, err)
+			tool, ok := derived.Tools["int__engineering-team__read"]
+			require.True(t, ok)
+			require.True(t, tool.Enabled)
+			require.Equal(t, wantDeferred, tool.Deferred)
+			disabled, ok := derived.Tools["int__engineering-team__post_message"]
+			require.True(t, ok)
+			require.False(t, disabled.Enabled)
+			require.True(t, disabled.Deferred)
+			require.Equal(t, base.Tools[toolcatalog.ToolNameToolSearch], derived.Tools[toolcatalog.ToolNameToolSearch])
+		})
+	}
+}
+
 func TestPendingIntegrationToolIdentityAndPermission(t *testing.T) {
 	opts, integrations := integrationTestOptions(t)
 	name := "int__engineering-team__post_message"
@@ -323,12 +337,8 @@ func TestPendingIntegrationToolIdentityAndPermission(t *testing.T) {
 	originalContract := runtimeIntegrationTest(t, original)
 	current := original
 	current.Instruction = "unrelated edit"
-	authority, err := ResolveIntegrationToolAuthority(
-		originalContract,
-		runtimeIntegrationTest(t, current),
-		name,
-		integrations,
-	)
+	authority, err := ResolveIntegrationToolAuthority(originalContract, runtimeIntegrationTest(t, current), name,
+		integrations)
 	require.NoError(t, err)
 	require.Equal(t, original.Tools[name].IntegrationID, authority.Tool.IntegrationID)
 	for _, mutate := range []func(*ToolCompiled){
@@ -343,12 +353,8 @@ func TestPendingIntegrationToolIdentityAndPermission(t *testing.T) {
 		tool := changed.Tools[name]
 		mutate(&tool)
 		changed.Tools[name] = tool
-		_, err := ResolveIntegrationToolAuthority(
-			originalContract,
-			RuntimeContract{IntegrationTools: changed.Tools},
-			name,
-			integrations,
-		)
+		_, err := ResolveIntegrationToolAuthority(originalContract, RuntimeContract{IntegrationTools: changed.Tools},
+			name, integrations)
 		require.Error(t, err)
 	}
 	_, err = ResolveIntegrationToolAuthority(originalContract, runtimeIntegrationTest(t, current), name, nil)
@@ -370,11 +376,8 @@ func TestInteractionToolsAreExplicitAndRespectModelAndOverrides(t *testing.T) {
 			opts,
 		)
 		require.False(t, disabled.Compiled.Tools[toolcatalog.ToolNameListInteractionHandlers].Enabled)
-		require.Equal(
-			t,
-			toolpermission.ModeAlwaysDeny,
-			disabled.Compiled.Tools[toolcatalog.ToolNameListInteractionHandlers].Permission.Mode,
-		)
+		require.Equal(t, toolpermission.ModeAlwaysDeny,
+			disabled.Compiled.Tools[toolcatalog.ToolNameListInteractionHandlers].Permission.Mode)
 		_, err := Compile(SourceFormatYAML, []byte(validAgentSource("tools: {list_interaction_handlers: {}}")), opts)
 		if supports {
 			require.NoError(t, err)
@@ -428,9 +431,7 @@ func TestCompositionChecksExistingPinsWithoutRecompilingPolicyOrMetadata(t *test
 		t.Fatal("model should not be resolved")
 		return ResolvedModelSelection{}, nil
 	}
-	source.Tools["int__engineering-team__read"] = AgentConfigToolSource{
-		Type: "invalid",
-	}
+	source.Tools["int__engineering-team__read"] = AgentConfigToolSource{Type: "invalid"}
 	source.InteractionHandlers["engineering-team"] = AgentConfigIntegrationCapabilitySource{}
 	derived, err := DeriveWithIntegrationCapabilities(base, source, opts)
 	require.NoError(t, err)
@@ -486,12 +487,8 @@ interaction_handlers:
 	contract, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
 	require.NoError(t, err)
 	require.Equal(t, want, contract.ReferencedIntegrationIDs())
-	require.Contains(
-		t,
-		contract.IntegrationTools,
-		"int__disabled__read",
-		"disabled entries remain pinned in the stored contract",
-	)
+	require.Contains(t, contract.IntegrationTools, "int__disabled__read",
+		"disabled entries remain pinned in the stored contract")
 
 	onlyDisabled := compileIntegrationTest(t, "tools: {int__disabled__read: {enabled: false}}", opts)
 	require.Empty(t, ReferencedIntegrationIDs(onlyDisabled.Compiled))

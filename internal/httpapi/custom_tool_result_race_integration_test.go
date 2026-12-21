@@ -36,8 +36,11 @@ func (b *gatedToolResultBlobs) PutBlob(ctx context.Context, key string, content 
 }
 
 func TestCustomToolResultCompletionAfterReadyPreflight(t *testing.T) {
+	t.Parallel()
 	for _, winner := range []string{"result", "cancellation"} {
 		t.Run(winner, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			pool := openIntegrationDB(t, ctx)

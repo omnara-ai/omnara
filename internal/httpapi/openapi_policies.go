@@ -77,6 +77,7 @@ const (
 	operationCreateAgent                   operationID = "CreateAgent"
 	operationCreateAgentConfig             operationID = "CreateAgentConfig"
 	operationResolveAgentConfigTools       operationID = "ResolveAgentConfigTools"
+	operationEditAgentConfigs              operationID = "EditAgentConfigs"
 	operationCreateAgentInput              operationID = "CreateAgentInput"
 	operationCreateAgentProfile            operationID = "CreateAgentProfile"
 	operationCreateBYOMachineDaemonToken   operationID = "CreateBYOMachineDaemonToken"
@@ -107,6 +108,9 @@ const (
 	operationCreateSkillGrant              operationID = "CreateSkillGrant"
 	operationCreateOrganization            operationID = "CreateOrganization"
 	operationListOrganizations             operationID = "ListOrganizations"
+	operationGetCurrentOrgMembership       operationID = "GetCurrentOrgMembership"
+	operationUpdateCurrentOrgMembership    operationID = "UpdateCurrentOrgMembership"
+	operationCreateAssistantAgent          operationID = "CreateAssistantAgent"
 	operationCreatePersonalAccessToken     operationID = "CreatePersonalAccessToken"
 	operationCreateProject                 operationID = "CreateProject"
 	operationCreateProjectMachineGrant     operationID = "CreateProjectMachineGrant"
@@ -132,7 +136,15 @@ const (
 	operationUpdateCronTrigger             operationID = "UpdateCronTrigger"
 	operationUpdateEventWebhook            operationID = "UpdateEventWebhook"
 	operationDeleteCronTrigger             operationID = "DeleteCronTrigger"
+	operationRunCronTrigger                operationID = "RunCronTrigger"
 	operationDeleteEventWebhook            operationID = "DeleteEventWebhook"
+	operationCreateOtelExporter            operationID = "CreateOtelExporter"
+	operationListOtelExporters             operationID = "ListOtelExporters"
+	operationListOrgOtelExporters          operationID = "ListOrgOtelExporters"
+	operationGetOtelExporter               operationID = "GetOtelExporter"
+	operationUpdateOtelExporter            operationID = "UpdateOtelExporter"
+	operationDeleteOtelExporter            operationID = "DeleteOtelExporter"
+	operationGetTurnTrace                  operationID = "GetTurnTrace"
 	operationDeclineInvitation             operationID = "DeclineInvitation"
 	operationArchiveAgent                  operationID = "ArchiveAgent"
 	operationDeleteAgentProfile            operationID = "DeleteAgentProfile"
@@ -169,6 +181,11 @@ const (
 	operationGetOrgAPIKey                  operationID = "GetOrgAPIKey"
 	operationGetOrgOverview                operationID = "GetOrgOverview"
 	operationGetOrgUsage                   operationID = "GetOrgUsage"
+	operationListBudgets                   operationID = "ListBudgets"
+	operationCreateBudget                  operationID = "CreateBudget"
+	operationGetBudget                     operationID = "GetBudget"
+	operationUpdateBudget                  operationID = "UpdateBudget"
+	operationDeleteBudget                  operationID = "DeleteBudget"
 	operationGetProjectUsage               operationID = "GetProjectUsage"
 	operationGetAgentProfileUsage          operationID = "GetAgentProfileUsage"
 	operationGetAgentUsage                 operationID = "GetAgentUsage"
@@ -305,14 +322,17 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationGetDaemonSkillArchive: machineDaemonPolicy(
 		customScope("machine daemon token + machine-bound download capability"),
 	),
-	operationCreatePersonalAccessToken: browserSessionPolicy(noScope()),
-	operationListPersonalAccessTokens:  userPolicy(noScope()),
-	operationRevokePersonalAccessToken: userPolicy(noScope()),
-	operationCreateOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
-	operationListOrgAPIKeys:            accountPolicy(orgScope(identitystore.OrgActionManage)),
-	operationGetOrgAPIKey:              accountPolicy(orgScope(identitystore.OrgActionManage)),
-	operationUpdateOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
-	operationRevokeOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetCurrentOrgMembership:    browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationUpdateCurrentOrgMembership: browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreateAssistantAgent:       browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreatePersonalAccessToken:  browserSessionPolicy(noScope()),
+	operationListPersonalAccessTokens:   userPolicy(noScope()),
+	operationRevokePersonalAccessToken:  userPolicy(noScope()),
+	operationCreateOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationListOrgAPIKeys:             accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetOrgAPIKey:               accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationUpdateOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationRevokeOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
 	operationListOrgAPIKeyProjectAccess: accountPolicy(
 		orgScope(identitystore.OrgActionManage),
 	),
@@ -332,6 +352,11 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationGetProject:                 accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationUpdateProject:              accountPolicy(orgScope(identitystore.OrgActionManage)),
 	operationDeleteProject:              accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationListBudgets:                accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationCreateBudget:               accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetBudget:                  accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationUpdateBudget:               accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationDeleteBudget:               accountPolicy(orgScope(identitystore.OrgActionManage)),
 	operationDeleteOrganization:         accountPolicy(orgScope(identitystore.OrgActionOwn)),
 	operationListOrgInvitations:         accountPolicy(orgScope(identitystore.OrgActionManage)),
 	operationCreateOrgInvitation:        accountPolicy(orgScope(identitystore.OrgActionManage)),
@@ -411,6 +436,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 
 	operationCreateAgentConfig:             accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationResolveAgentConfigTools:       accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationEditAgentConfigs:              accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationCreateAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationUpdateAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationRenameAgentProfile:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
@@ -435,6 +461,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationDeleteIntegrationSubscription: accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationUpdateCronTrigger:             accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationDeleteCronTrigger:             accountPolicy(projectScope(identitystore.ProjectActionManage)),
+	operationRunCronTrigger:                accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationGetCronTrigger:                accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationListCronTriggers:              accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationGetAgentConfig:                accountPolicy(projectScope(identitystore.ProjectActionRead)),
@@ -473,6 +500,13 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationListEvents:                    accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListTurns:                     accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListTurnEvents:                accountPolicy(agentScope(identitystore.AgentActionRead)),
+	operationGetTurnTrace:                  accountPolicy(agentScope(identitystore.AgentActionRead)),
+	operationCreateOtelExporter:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
+	operationListOtelExporters:             accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationListOrgOtelExporters:          accountPolicy(orgScope(identitystore.OrgActionRead)),
+	operationGetOtelExporter:               accountPolicy(projectScope(identitystore.ProjectActionRead)),
+	operationUpdateOtelExporter:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
+	operationDeleteOtelExporter:            accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationStreamEvents:                  accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationListAgentInteractions:         accountPolicy(agentScope(identitystore.AgentActionRead)),
 	operationGetArtifact:                   accountPolicy(agentScope(identitystore.AgentActionRead)),
@@ -592,7 +626,7 @@ func (s *Server) authorizeOperation(
 		}
 		return withOrgScope(ctx, org), nil
 	case scopeKindProject:
-		org, project, scopeErr := s.projectScope(
+		scope, scopeErr := s.projectScope(
 			ctx,
 			r.PathValue("orgID"),
 			r.PathValue("projectID"),
@@ -601,7 +635,7 @@ func (s *Server) authorizeOperation(
 		if scopeErr != nil {
 			return nil, *scopeErr
 		}
-		return withProjectScope(ctx, org, project), nil
+		return withProjectScope(ctx, scope), nil
 	case scopeKindAgent:
 		org, project, agent, scopeErr := s.agentScope(
 			ctx,
@@ -680,6 +714,7 @@ type machineScopeContextKey struct{}
 type projectScopeRecord struct {
 	org     identitystore.OrgRecord
 	project identitystore.ProjectRecord
+	roles   []string
 }
 
 type agentScopeRecord struct {
@@ -704,12 +739,8 @@ func orgScopeFromContext(ctx context.Context) (identitystore.OrgRecord, error) {
 	return org, nil
 }
 
-func withProjectScope(
-	ctx context.Context,
-	org identitystore.OrgRecord,
-	project identitystore.ProjectRecord,
-) context.Context {
-	return context.WithValue(ctx, projectScopeContextKey{}, projectScopeRecord{org: org, project: project})
+func withProjectScope(ctx context.Context, scope projectScopeRecord) context.Context {
+	return context.WithValue(ctx, projectScopeContextKey{}, scope)
 }
 
 func projectScopeFromContext(ctx context.Context) (projectScopeRecord, error) {

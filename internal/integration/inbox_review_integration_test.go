@@ -67,9 +67,8 @@ func TestIntegrationInboxObserverFollowupWaitsForLaunch(t *testing.T) {
 					f.choose(f.provider.menus[0], "heavy")
 					owner = f.claim()
 					if scenario.freezeChoice {
-						choice, err := inbox.GetIntegrationProfileChoice(
-							ctx, owner.ProjectID, owner.IntegrationID, owner.IntegrationStateID,
-						)
+						choice, err := inbox.GetIntegrationProfileChoice(ctx, owner.ProjectID, owner.IntegrationID,
+							owner.IntegrationStateID)
 						require.NoError(t, err)
 						event, err := selectedIntegrationEvent(choice)
 						require.NoError(t, err)
@@ -254,6 +253,7 @@ func TestIntegrationInboxCommittedLaunchDoesNotWaitForRevokedObserver(t *testing
 }
 
 func TestIntegrationInboxObserverWaiterRetainsBoundedRetryPolicy(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newChoiceJourney(t, 1)
 	launcherObserver(t, f)
@@ -317,8 +317,10 @@ func TestIntegrationInboxObserverWaiterRetainsBoundedRetryPolicy(t *testing.T) {
 }
 
 func TestIntegrationInboxWorkerInvalidFrozenPlanIsTerminal(t *testing.T) {
+	t.Parallel()
 	for _, normalized := range []bool{false, true} {
 		t.Run(fmt.Sprintf("jsonb_expansion=%t", normalized), func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			f := newChoiceJourney(t, 1)
 			launcherObserver(t, f)

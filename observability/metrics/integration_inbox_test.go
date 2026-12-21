@@ -39,7 +39,7 @@ func TestIntegrationInboxLagDistinguishesEmptyFailedAndStaleSamples(t *testing.T
 	m.RecordOldestReadyLag(0, nil)
 	require.Zero(t, value("oldest_ready_lag_seconds"))
 	body := scrapeMetrics(t, set)
-	require.Contains(t, body, "omnara_integration_inbox_oldest_ready_lag_seconds 0")
+	requireSample(t, body, "omnara_integration_inbox_oldest_ready_lag_seconds 0")
 	require.Contains(t, body, "omnara_integration_inbox_lag_sample_last_success_timestamp_seconds ")
 	require.NotContains(t, body, "omnara_integration_inbox_oldest_ready_lag_seconds{")
 }
@@ -87,7 +87,7 @@ func TestIntegrationInboxIntakeBoundsLabels(t *testing.T) {
 		}
 	}
 	require.True(t, found)
-	require.Contains(t, scrapeMetrics(t, set),
+	requireSample(t, scrapeMetrics(t, set),
 		`omnara_integration_inbox_intake_total{outcome="duplicate",provider="slack"} 2`)
 }
 
@@ -113,12 +113,12 @@ func TestIntegrationInboxProcessingCountsAndDuration(t *testing.T) {
 	require.Equal(t, 6, strings.Count(body, "\nomnara_integration_inbox_processing_total{"))
 	require.Equal(t, 6, strings.Count(body, "\nomnara_integration_inbox_processing_duration_seconds_count{"))
 	for _, outcome := range []string{"completed", "retry_scheduled", "failed", "lease_lost", "retry_not_recorded"} {
-		require.Contains(t, body, `omnara_integration_inbox_processing_total{outcome="`+outcome+`"} 2`)
-		require.Contains(t, body, `omnara_integration_inbox_processing_duration_seconds_count{outcome="`+outcome+`"} 2`)
-		require.Contains(t, body, `omnara_integration_inbox_processing_duration_seconds_sum{outcome="`+outcome+`"} 5`)
+		requireSample(t, body, `omnara_integration_inbox_processing_total{outcome="`+outcome+`"} 2`)
+		requireSample(t, body, `omnara_integration_inbox_processing_duration_seconds_count{outcome="`+outcome+`"} 2`)
+		requireSample(t, body, `omnara_integration_inbox_processing_duration_seconds_sum{outcome="`+outcome+`"} 5`)
 	}
-	require.Contains(t, body, `omnara_integration_inbox_processing_total{outcome="other"} 5`)
-	require.Contains(t, body, `omnara_integration_inbox_processing_duration_seconds_count{outcome="other"} 5`)
-	require.Contains(t, body, `omnara_integration_inbox_processing_duration_seconds_sum{outcome="other"} 5`)
+	requireSample(t, body, `omnara_integration_inbox_processing_total{outcome="other"} 5`)
+	requireSample(t, body, `omnara_integration_inbox_processing_duration_seconds_count{outcome="other"} 5`)
+	requireSample(t, body, `omnara_integration_inbox_processing_duration_seconds_sum{outcome="other"} 5`)
 	require.NotContains(t, body, "receipt-123")
 }

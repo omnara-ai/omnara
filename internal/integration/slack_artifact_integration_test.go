@@ -26,8 +26,10 @@ import (
 )
 
 func TestSlackInboxAttachmentAdmissionWithoutListBucket(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"fresh", "frozen before upload"} {
 		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			pool, store, ids, integrationID := integrationWorkerFixture(t)
 			inbox := store.Integrations()

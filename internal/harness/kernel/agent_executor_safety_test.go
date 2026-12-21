@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSafetyIdentifierIsPerOrg(t *testing.T) {
@@ -12,10 +13,7 @@ func TestSafetyIdentifierIsPerOrg(t *testing.T) {
 	if a := executor.safetyIdentifier(orgA); a == "" || a != executor.safetyIdentifier(orgA) {
 		t.Fatalf("org identifier %q is not stable and non-empty", a)
 	}
-	if executor.safetyIdentifier(orgA) == executor.safetyIdentifier(orgB) {
-		t.Fatal("different orgs share a safety identifier")
-	}
-	if id := (AgentExecutor{}).safetyIdentifier(orgA); id != "" {
-		t.Fatalf("identifier without a key = %q, want none", id)
-	}
+	require.NotEqual(t, executor.safetyIdentifier(orgB), executor.safetyIdentifier(orgA),
+		"different orgs share a safety identifier")
+	require.Equal(t, "", (AgentExecutor{}).safetyIdentifier(orgA), "identifier without a key")
 }

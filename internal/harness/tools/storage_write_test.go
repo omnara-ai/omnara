@@ -2,27 +2,26 @@ package tools
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestEditFileTextMissingExecutable(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	_, err := editFileText(t.Context(), nil, "")
-	if !errors.Is(err, errFileToolUnavailable) || !strings.Contains(err.Error(), "use storage_write with content") {
-		t.Fatalf("missing executable: %v", err)
-	}
+	require.ErrorIs(t, err, errFileToolUnavailable, "missing executable")
+	require.Contains(t, err.Error(), "use storage_write with content", "missing executable")
 }
 
 func TestStorageWriteInput(t *testing.T) {
-	tool, ok, err := toolImplementationFor(toolcatalog.ToolNameStorageWrite)
-	if err != nil || !ok {
-		t.Fatalf("storage_write registration: %v", err)
-	}
+	tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolNameStorageWrite)
+	require.NoError(t, err, "storage_write registration")
+	require.True(t, ok, "storage_write registration")
 	for _, test := range []struct {
 		input string
 		valid bool
@@ -44,17 +43,12 @@ func TestStorageWriteInput(t *testing.T) {
 		{`{"path":"/memory/notes/*.txt","content":"x"}`, false},
 		{`{"path":"/memory/notes/a.txt","content":"x","extra":true}`, false},
 	} {
-		if err := tool.validateInput(json.RawMessage(test.input)); (err == nil) != test.valid {
-			t.Errorf("input %s: %v", test.input, err)
-		}
+		err := tool.validateInput(json.RawMessage(test.input))
+		assert.Equal(t, test.valid, err == nil, "input %s: %v", test.input, err)
 	}
 	for field, limit := range map[string]int{"content": daemonprotocol.MaxFileTransferBytes, "script": 64 * 1024} {
 		raw, err := json.Marshal(map[string]any{"path": "/memory/notes/a.txt", field: strings.Repeat("x", limit+1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tool.validateInput(raw); err == nil {
-			t.Errorf("oversized %s accepted", field)
-		}
+		require.NoError(t, err)
+		assert.Error(t, tool.validateInput(raw), "oversized %s accepted", field)
 	}
 }

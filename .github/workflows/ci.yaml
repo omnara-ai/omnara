@@ -23,19 +23,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Download Go modules
+        if: steps.go-mod-cache.outputs.cache-hit != 'true'
+        run: for module in $(git ls-files ':(glob)**/go.mod' | xargs -n1 dirname); do go -C "$module" mod download; done
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: ${{ steps.go-mod-cache.outputs.cache-primary-key }}
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ runner.os }}-${{ runner.arch }}-verify-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-verify-
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-verify-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-verify-
 
       - id: golangci-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -59,6 +76,14 @@ jobs:
 
       - run: make govulncheck
 
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
   go-tests:
     name: ${{ matrix.label }}
     runs-on: ubuntu-latest
@@ -73,23 +98,95 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-
 
       - name: Install test tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep gcc libc6-dev
 
       - run: make ${{ matrix.target }}
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
+  host-tests:
+    name: Docker and NFS Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-host-tests-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-host-tests-
+
+      - name: Docker provider smoke test
+        run: |
+          docker run -d --name omnara-test-docker --privileged -e DOCKER_TLS_CERTDIR=/certs -p 127.0.0.1:2376:2376 \
+            docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+          timeout 60 sh -c 'until docker exec omnara-test-docker docker version >/dev/null 2>&1; do sleep 1; done'
+          docker cp omnara-test-docker:/certs/client "$RUNNER_TEMP/docker-certs"
+          OMNARA_DOCKER_TEST_CREDENTIAL="$(jq -c -n --rawfile ca "$RUNNER_TEMP/docker-certs/ca.pem" \
+            --rawfile cert "$RUNNER_TEMP/docker-certs/cert.pem" --rawfile key "$RUNNER_TEMP/docker-certs/key.pem" \
+            '{ca: $ca, cert: $cert, key: $key}')"
+          export OMNARA_DOCKER_TEST_CREDENTIAL OMNARA_DOCKER_TEST_HOST=https://localhost:2376
+          go test -count=1 -v -run '^TestDockerProviderLiveSmoke$' ./internal/machinepool/providers/docker
+
+      - name: Memory NFS test
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nfs-kernel-server
+          sudo mkdir -p /srv/omnara-nfs /mnt/omnara-nfs-a /mnt/omnara-nfs-b
+          sudo chown "$(id -u):$(id -g)" /srv/omnara-nfs
+          echo "/srv/omnara-nfs 127.0.0.1(rw,sync,no_subtree_check)" | sudo tee /etc/exports
+          sudo exportfs -ra
+          for client in a b; do
+            sudo mount -t nfs -o vers=4.2,nosharecache 127.0.0.1:/srv/omnara-nfs "/mnt/omnara-nfs-$client"
+          done
+          OMNARA_TEST_MEMORY_NFS_A=/mnt/omnara-nfs-a OMNARA_TEST_MEMORY_NFS_B=/mnt/omnara-nfs-b \
+            OMNARA_TEST_MEMORY_NFS_SERVER=/srv/omnara-nfs \
+            go test -count=1 -v -run '^TestNFSMissingPaths$' ./internal/storage/internal/memoryops
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
   container-images:
     name: Container Image (${{ matrix.target }})
@@ -101,13 +198,55 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - run: docker build --target ${{ matrix.target }} --tag omnara-${{ matrix.target }}:ci .
+      - name: Build image
+        run: |
+          mkdir -p "$RUNNER_TEMP/mcp-registry/out"
+          cp testdata/mcp-registry.json "$RUNNER_TEMP/mcp-registry/out/"
+          docker build --build-context mcp-registry-snapshot="$RUNNER_TEMP/mcp-registry" \
+            --target ${{ matrix.target }} --tag omnara-${{ matrix.target }}:ci .
 
       - name: Verify Compose web and gateway
         if: matrix.target == 'web'
         run: |
           docker compose --profile app up --build --no-deps --detach web gateway
           curl --fail --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 --retry-max-time 60 http://localhost:8000/ > /dev/null
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            -H 'Cookie: id=private-cookie' -e 'https://example.org/private-referrer' \
+            'http://localhost:8000/verify-email?token=private-query'
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            --request-target $'/invalid/\xff?token=private-query' http://localhost:8000/
+          curl --fail --silent --show-error --max-time 5 -o /dev/null \
+            --request-target '/encoded/%C3%BC#private-fragment' http://localhost:8000/
+          test "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8000/assets/absent.js)" = 404
+          for service in web gateway; do
+            test "$(docker compose --profile app exec -T "$service" sh -c '
+              printf "%s\r\n" \
+                "GET /api/integrations/oauth/callback?code=private-query HTTP/1.1" \
+                "Host: localhost" \
+                "Referer: https://example.org/private-referrer" \
+                "Content-Length: 120000000" \
+                "Connection: close" \
+                "" |
+                nc -w 2 127.0.0.1 8080 | head -1 | cut -d" " -f2
+            ')" = 413
+            for _ in $(seq 20); do
+              logs=$(docker compose --profile app logs --no-log-prefix --no-color "$service")
+              grep -q '"status":413' <<< "$logs" && break
+              sleep 0.5
+            done
+            jq -Rse --arg service "$service" '
+              (test("private-(query|cookie|referrer|fragment)") | not) and
+              ([split("\n")[] | fromjson? | select(.kind == "web_access")] |
+                map(select(.method == "GET" and (.duration_s | type == "number") and (.bytes | type == "number"))) |
+                (map(select(.path == "/verify-email" and .status == 200)) | length == 1) and
+                (map(select(.path == "[unavailable]" and .status == 200)) | length == 1) and
+                (map(select(.path == "/encoded/%C3%BC" and .status == 200)) | length == 1) and
+                (map(select(.path == "/assets/absent.js" and .status == 404)) | length == 1) and
+                (map(select(.path == "/api/integrations/oauth/callback" and .status == 413)) | length == 1) and
+                ($service == "web" or (map(select(.path == "/verify-email" and .upstream_status == "200" and
+                  all(.upstream_addr, .upstream_connect_time, .upstream_header_time; test("^[0-9]")))) | length == 1)))
+            ' <<< "$logs"
+          done
 
       - name: Stop Compose web services
         if: always() && matrix.target == 'web'
@@ -120,7 +259,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
           cache: true
@@ -134,12 +273,124 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
 
       - run: go test ./internal/machinedaemon ./cmd/daemon ./internal/omnarad
+
+  control-plane-windows:
+    name: Control Plane Windows Tests
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Prepare native file tools and NTFS temporary storage
+        shell: pwsh
+        run: |
+          $toolRoot = Join-Path $env:RUNNER_TEMP 'omnara-file-tools'
+          New-Item -ItemType Directory -Path $toolRoot | Out-Null
+          $rgArchive = Join-Path $toolRoot 'ripgrep.zip'
+          Invoke-WebRequest 'https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip' -OutFile $rgArchive
+          if ((Get-FileHash $rgArchive -Algorithm SHA256).Hash -ne 'f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931') { throw 'ripgrep hash mismatch' }
+          Expand-Archive $rgArchive -DestinationPath $toolRoot
+          Copy-Item "$toolRoot\ripgrep-16.0.0-x86_64-pc-windows-msvc\rg.exe" $toolRoot
+          $msysArchive = Join-Path $toolRoot 'msys2.exe'
+          Invoke-WebRequest 'https://github.com/msys2/msys2-installer/releases/download/2026-11-20/msys2-base-x86_64-20261120.sfx.exe' -OutFile $msysArchive
+          if ((Get-FileHash $msysArchive -Algorithm SHA256).Hash -ne '4f6dadfdb2c9be5fc1938e30b635cb72bb4344c35e8b6fd225bc3250fcab5897') { throw 'MSYS2 hash mismatch' }
+          & $msysArchive -y "-o$toolRoot\msys" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS2 extraction failed' }
+          foreach ($name in @('sed.exe', 'msys-2.0.dll', 'msys-intl-8.dll', 'msys-iconv-2.dll')) {
+            Copy-Item "$toolRoot\msys\msys64\usr\bin\$name" $toolRoot
+          }
+          $toolRoot >> $env:GITHUB_PATH
+          # Hosted Windows D: is moving to ReFS; memory tests require NTFS.
+          $testTemp = 'C:\omnara-test-temp'
+          if (([IO.DriveInfo]::new('C:\')).DriveFormat -ne 'NTFS') { throw 'Tests require an NTFS volume' }
+          New-Item -ItemType Directory -Path $testTemp | Out-Null
+          "TEMP=$testTemp" >> $env:GITHUB_ENV
+          "TMP=$testTemp" >> $env:GITHUB_ENV
+
+      - name: Parse Windows installers and documentation with PowerShell 5.1
+        shell: powershell
+        run: |
+          Get-ChildItem deploy/windows -Filter '*.ps1' | ForEach-Object {
+            $tokens = $null
+            $parseErrors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          }
+          Get-ChildItem docs/self-hosting -Filter 'windows*.mdx' | ForEach-Object {
+            $content = [IO.File]::ReadAllText($_.FullName)
+            $blocks = [regex]::Matches($content, '(?ms)^```powershell\r?\n(.*?)^```')
+            if (-not $blocks.Count -or $blocks.Count -ne [regex]::Matches($content, '(?m)^\s*```powershell\b').Count) {
+              throw "Unrecognized PowerShell fence in $($_.Name)"
+            }
+            foreach ($block in $blocks) {
+              $tokens = $null
+              $parseErrors = $null
+              [void][Management.Automation.Language.Parser]::ParseInput($block.Groups[1].Value, [ref]$tokens, [ref]$parseErrors)
+              if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+            }
+          }
+
+      - name: Check Windows installer port validation
+        shell: powershell
+        run: |
+          function Assert-Rejected($Script, $Parameters, $Message) {
+            $failure = $null
+            try { & $Script @Parameters } catch { $failure = $_.Exception.Message }
+            if (-not $failure -or $failure -notlike $Message) { throw "Expected '$Message', got '$failure'" }
+          }
+          $installer = '.\deploy\windows\Install-Services.ps1'
+          $parameters = @{
+            BinaryDirectory = 'unused'; FileToolsDirectory = 'unused'
+            EnvironmentFile = 'unused'; WinSWPath = 'unused'
+          }
+          $ports = @('ApiPort', 'ApiMetricsPort', 'WorkerMetricsPort', 'MaintenanceMetricsPort')
+          foreach ($port in $ports) {
+            foreach ($value in @(0, 65536)) {
+              $case = $parameters.Clone()
+              $case[$port] = $value
+              Assert-Rejected $installer $case "Cannot validate argument on parameter '$port'.*"
+            }
+          }
+          $case = $parameters.Clone()
+          $case.ApiPort = 8081
+          Assert-Rejected $installer $case '*must be distinct.*'
+          $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Any, 0)
+          try {
+            $listener.Start()
+            $port = $listener.LocalEndpoint.Port
+            $case = $parameters.Clone()
+            $case.WorkerMetricsPort = $port
+            Assert-Rejected $installer $case "Required Omnara ports are already in use:*$port*"
+          } finally {
+            $listener.Stop()
+          }
+
+      - name: Test Windows storage, file tools, configuration, and process helpers
+        run: go test -count=1 -v ./internal/config ./internal/storage/internal/memoryops ./internal/storage/memorystore ./internal/harness/tools ./internal/sandbox ./internal/testutil/integrationdb ./internal/testutil/integrationlock
+
+      - name: Test Windows scripted edit limits
+        run: go test -count=1 -v '-tags=integration' -run '^TestEditFileTextLimits$' ./internal/harness/tools
+
+      - name: Compile and vet Windows integration and service tests
+        run: go vet '-tags=integration,servicee2e,webe2e' ./internal/e2e ./internal/harness/tools ./internal/httpapi ./internal/storage/... ./internal/blobstore ./internal/httpapi/auth ./internal/notifications ./internal/redistore
+
+  windows-bundle:
+    uses: ./.github/workflows/windows-bundle.yaml
+    with:
+      mcp-registry-snapshot: ${{ github.event_name == 'pull_request' && 'testdata/mcp-registry.json' || '' }}
 
   frontend:
     name: Frontend Checks
@@ -148,7 +399,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version-file: .node-version
 
@@ -163,20 +414,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-frontend-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-frontend-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-frontend-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-frontend-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version-file: .node-version
 
@@ -195,6 +451,12 @@ jobs:
 
       - run: make build-api-from-dist
 
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
       - name: Show database logs on failure
         if: failure()
         run: docker compose logs postgres redis
@@ -212,8 +474,10 @@ jobs:
         include:
           - label: Database Contract Checks
             target: test-database-contracts
-          - label: Storage Integration Tests
-            target: test-integration-storage
+          - label: Storage Integration Tests (core)
+            target: test-integration-storage-core
+          - label: Storage Integration Tests (stores)
+            target: test-integration-storage-stores
           - label: HTTP API Integration Tests
             target: test-integration-httpapi
           - label: Runtime Integration Tests
@@ -221,18 +485,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-
 
       - name: Install file tools
         if: matrix.target == 'test-integration-runtime'
@@ -240,7 +509,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep sed libcap2-bin
           make install-chroot-sandbox
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         if: matrix.target == 'test-integration-httpapi'
         with:
           node-version-file: .node-version
@@ -251,6 +520,18 @@ jobs:
       - uses: ./.github/actions/setup-test-db
 
       - run: make ${{ matrix.target }}
+
+      - name: Check rolling upgrades against the last published cluster release
+        if: matrix.target == 'test-database-contracts'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: make test-rolling-upgrade
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
         if: failure()
@@ -276,18 +557,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-service-e2e-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-service-e2e-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-service-e2e-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-service-e2e-
 
       - name: Install file tools
         run: |
@@ -297,6 +583,12 @@ jobs:
       - uses: ./.github/actions/setup-test-db
 
       - run: make test-service-e2e SERVICE_E2E_SHARD_INDEX=${{ matrix.shard }} SERVICE_E2E_SHARD_TOTAL=3
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
         if: failure()

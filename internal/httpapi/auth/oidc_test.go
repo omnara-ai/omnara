@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 type oidcTestStore struct {
@@ -50,9 +50,7 @@ func TestOIDCScopes(t *testing.T) {
 			values.Set("scope", scope)
 			values.Set("nonce", "nonce-123")
 			request, err := resolveAuthorizeValues(values)
-			if (err == nil) != valid {
-				t.Fatalf("scope %q: %v", scope, err)
-			}
+			require.Equal(t, valid, err == nil, "scope %q: %v", scope, err)
 			if valid && (request.Scope != scope || request.Nonce != "nonce-123") {
 				t.Fatalf("lost OIDC context: %+v", request)
 			}
@@ -69,9 +67,7 @@ func TestOIDCDiscoveryUsesConfiguredTunnel(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, issuer+path, nil))
 		var metadata map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &metadata); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &metadata))
 		for field, suffix := range map[string]string{
 			"issuer": "", "authorization_endpoint": OAuthAuthorizePagePath, "token_endpoint": OAuthTokenPath,
 			"userinfo_endpoint": OIDCUserInfoPath, "jwks_uri": OIDCJWKSPath,
@@ -80,9 +76,7 @@ func TestOIDCDiscoveryUsesConfiguredTunnel(t *testing.T) {
 				t.Errorf("%s = %v", field, metadata[field])
 			}
 		}
-		if strings.Contains(rec.Body.String(), "app.omnara.com") {
-			t.Fatal("discovery points to production")
-		}
+		require.NotContains(t, rec.Body.String(), "app.omnara.com", "discovery points to production")
 	}
 }
 
@@ -122,35 +116,25 @@ func TestOIDCUserInfoRequiresOAuthScopesAndVerifiedEmail(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			handler.oidcUserInfoRoute(rec, req)
-			if rec.Code != tc.status {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-			}
+			require.Equal(t, tc.status, rec.Code, "status body=%s", rec.Body.String())
 			var claims map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &claims); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &claims))
 			_, hasEmail := claims["email"]
-			if hasEmail != tc.email {
-				t.Fatalf("email disclosure: %v", claims)
-			}
+			require.Equal(t, tc.email, hasEmail, "email disclosure: %v", claims)
 			if tc.email && (claims["email_verified"] != true || claims["email"] != "user@example.com") {
 				t.Fatalf("email claims: %v", claims)
 			}
 			if tc.status == 200 && claims["sub"] != id.String() {
 				t.Fatalf("subject: %v", claims)
 			}
-			if rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatal("userinfo must not be cached")
-			}
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "userinfo must not be cached")
 		})
 	}
 }
 
 func TestOIDCIDTokenVerifiesWithPublishedJWKS(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	now := time.Now()
 	id := uuid.New()
 	handler := &Handler{
@@ -161,39 +145,26 @@ func TestOIDCIDTokenVerifiesWithPublishedJWKS(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.oidcJWKSRoute(rec, req)
 	var keys jose.JSONWebKeySet
-	if err := json.Unmarshal(rec.Body.Bytes(), &keys); err != nil {
-		t.Fatal(err)
-	}
-	if len(keys.Keys) != 1 || !keys.Keys[0].IsPublic() {
-		t.Fatal("JWKS must contain only the public key")
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &keys))
+	require.Len(t, keys.Keys, 1, "JWKS must contain only the public key")
+	require.True(t, keys.Keys[0].IsPublic(), "JWKS must contain only the public key")
 	signer, err := handler.oidcSigner(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, email := range []string{"", "user@example.com"} {
 		signed, err := handler.oidcIDToken(req, signer, identitystore.OAuthTokenSetRecord{
 			UserID: id, ClientID: "https://client.example/client.json", Scope: "openid email",
 			Nonce: "nonce-123", Email: email,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		parsed, err := jwt.ParseSigned(signed, []jose.SignatureAlgorithm{jose.RS256})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var claims jwt.Claims
 		var extra map[string]any
-		if err := parsed.Claims(keys.Keys[0].Key, &claims, &extra); err != nil {
-			t.Fatal(err)
-		}
-		if err := claims.Validate(jwt.Expected{
+		require.NoError(t, parsed.Claims(keys.Keys[0].Key, &claims, &extra))
+		require.NoError(t, claims.Validate(jwt.Expected{
 			Issuer: handler.publicURL, Subject: id.String(),
 			AnyAudience: jwt.Audience{"https://client.example/client.json"}, Time: now,
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		if extra["nonce"] != "nonce-123" || parsed.Headers[0].KeyID != keys.Keys[0].KeyID {
 			t.Fatal("nonce or key ID missing")
 		}

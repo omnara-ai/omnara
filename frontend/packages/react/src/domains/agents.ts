@@ -4,6 +4,7 @@ import {
   type GetAgentResponse,
   type ListAgentsData,
   type ListOrgAgentsData,
+  type OmnaraClient,
   sdk,
 } from '@omnara/sdk'
 import {
@@ -20,6 +21,7 @@ import {
 } from '@omnara/sdk/tanstack'
 import {
   keepPreviousData,
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -159,6 +161,43 @@ export function useUpdateAgentConfig(orgID: string, projectID: string, agentID: 
   )
 }
 
+export function invalidateAgentLists(
+  queryClient: QueryClient,
+  client: OmnaraClient,
+  orgID: string,
+  projectID: string,
+) {
+  return Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
+    }),
+  ])
+}
+
+export function invalidateAgentListsAndCounts(
+  queryClient: QueryClient,
+  client: OmnaraClient,
+  orgID: string,
+  projectID: string,
+) {
+  return Promise.all([
+    invalidateAgentLists(queryClient, client, orgID, projectID),
+    queryClient.invalidateQueries({
+      queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
+    }),
+    // Profile lists carry each profile's agent count.
+    queryClient.invalidateQueries({
+      queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
+    }),
+  ])
+}
+
 export function useCreateAgent(orgID: string, projectID: string) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
@@ -167,24 +206,7 @@ export function useCreateAgent(orgID: string, projectID: string) {
     { orgID, projectID },
     {
       onSuccess: async () => {
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
-          }),
-          // Profile lists carry each profile's agent count.
-          queryClient.invalidateQueries({
-            queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
-          }),
-        ])
+        await invalidateAgentListsAndCounts(queryClient, client, orgID, projectID)
       },
     },
   )
@@ -205,21 +227,7 @@ export function useArchiveAgent(orgID: string, projectID: string) {
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: agentQueryKey }),
-        queryClient.invalidateQueries({
-          queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: getOrgOverviewQueryKey({ path: { orgID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listAgentProfilesQueryKey({ path: { orgID, projectID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listOrgAgentProfilesQueryKey({ path: { orgID }, client }),
-        }),
+        invalidateAgentListsAndCounts(queryClient, client, orgID, projectID),
       ])
     },
   })

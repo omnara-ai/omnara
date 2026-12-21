@@ -530,18 +530,11 @@ func chatReplaySemantics(replay chatResponseMessage) ([]chatReplaySemantic, bool
 			) != nil {
 			return nil, false
 		}
-		name, arguments := unwrapDeferredToolCall(
-			call.Function.Name,
-			json.RawMessage(call.Function.Arguments),
-		)
-		if modelenvelope.ValidateToolInput(arguments) != nil {
-			return nil, false
-		}
 		semantics = append(semantics, chatReplaySemantic{
 			kind:      "tool_call",
 			callID:    call.ID,
-			name:      name,
-			arguments: arguments,
+			name:      call.Function.Name,
+			arguments: json.RawMessage(call.Function.Arguments),
 		})
 	}
 	return semantics, true
@@ -592,20 +585,22 @@ func canonicalChatSemantics(
 	return semantics, true
 }
 
-func sameChatSemantics(left, right []chatReplaySemantic) bool {
-	if len(left) != len(right) {
+func sameChatSemantics(replayed, canonical []chatReplaySemantic) bool {
+	if len(replayed) != len(canonical) {
 		return false
 	}
-	for index := range left {
-		if left[index].kind != right[index].kind ||
-			left[index].text != right[index].text ||
-			left[index].callID != right[index].callID ||
-			left[index].name != right[index].name {
+	for index, got := range replayed {
+		want := canonical[index]
+		if got.kind != want.kind || got.text != want.text || got.callID != want.callID {
 			return false
 		}
-		if left[index].kind == "tool_call" &&
-			!jsoncanonical.Equal(left[index].arguments, right[index].arguments) {
-			return false
+		if got.kind == "tool_call" {
+			if got.name != want.name {
+				got.name, got.arguments = unwrapDeferredToolCall(got.name, got.arguments)
+			}
+			if got.name != want.name || !jsoncanonical.Equal(got.arguments, want.arguments) {
+				return false
+			}
 		}
 	}
 	return true

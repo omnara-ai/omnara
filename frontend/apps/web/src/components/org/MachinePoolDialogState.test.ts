@@ -845,6 +845,7 @@ it('lists providers alphabetically', () => {
     'E2B',
     'Freestyle',
     'Modal',
+    'Novita',
     'Revyl',
     'Superserve',
     'Tenki',

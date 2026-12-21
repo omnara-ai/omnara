@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/require"
 )
 
 // Speech synthesized with macOS `say`: "The secret word is pineapple."
@@ -106,17 +107,13 @@ func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, h
 		project.adminToken,
 		http.StatusCreated,
 	)
-	storedBlocks := testutil.RequireType[[]any](
-		t, testutil.RequireType[map[string]any](t, created["agent_input"])["content_blocks"],
-	)
-	if len(storedBlocks) != 4 {
-		t.Fatalf("stored content blocks = %+v, want text and three attachments", storedBlocks)
-	}
+	storedBlocks := testutil.RequireType[[]any](t,
+		testutil.RequireType[map[string]any](t, created["agent_input"])["content_blocks"])
+	require.Len(t, storedBlocks, 4, "stored content blocks")
 	for _, raw := range storedBlocks[1:] {
 		block := testutil.RequireType[map[string]any](t, raw)
-		if id, _ := block["artifact_id"].(string); !strings.HasPrefix(id, "art_") {
-			t.Fatalf("attachment was not stored as an artifact: %+v", block)
-		}
+		id, _ := block["artifact_id"].(string)
+		require.True(t, strings.HasPrefix(id, "art_"), "attachment was not stored as an artifact: %+v", block)
 	}
 
 	worker := env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{
@@ -152,14 +149,10 @@ func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, h
 		"image": "image=" + liveAttachmentImageColor,
 		"pdf":   "pdf=" + strings.ToLower(liveAttachmentPDFCode),
 	} {
-		if !strings.Contains(answer, want) {
-			t.Fatalf("%s attachment was not read: output=%q want %q", name, output, want)
-		}
+		require.Contains(t, answer, want, "%s attachment was not read: output=%q want %q", name, output, want)
 	}
 	heardAudio := strings.Contains(answer, "audio="+liveAttachmentAudioWord)
-	if heardAudio != hearsAudio {
-		t.Fatalf("audio heard = %t, want %t: output=%q", heardAudio, hearsAudio, output)
-	}
+	require.Equal(t, hearsAudio, heardAudio, "audio heard output=%q", output)
 }
 
 func liveAttachmentBlock(mediaType, filename string, content []byte) map[string]any {
@@ -181,9 +174,7 @@ func liveAttachmentImage(t *testing.T) []byte {
 		}
 	}
 	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, swatch); err != nil {
-		t.Fatalf("encode attachment image: %v", err)
-	}
+	require.NoError(t, png.Encode(&encoded, swatch), "encode attachment image")
 	return encoded.Bytes()
 }
 
@@ -210,11 +201,6 @@ func liveAttachmentPDF() []byte {
 	for _, offset := range offsets {
 		fmt.Fprintf(&pdf, "%010d 00000 n \n", offset)
 	}
-	fmt.Fprintf(
-		&pdf,
-		"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n",
-		len(objects)+1,
-		xref,
-	)
+	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
 	return pdf.Bytes()
 }

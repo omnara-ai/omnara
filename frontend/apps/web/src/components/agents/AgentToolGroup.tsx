@@ -1,16 +1,20 @@
-import type { OmnaraUIMessage } from '@omnara/react'
+import { type AgentChatScope, type OmnaraUIMessage, useProgramToolCalls } from '@omnara/react'
+import type { ToolCall } from '@omnara/sdk'
+import type { ReactNode } from 'react'
 import * as z from 'zod'
 
 import {
-  type ActivityItem,
   describeReasoning,
   describeTool,
   summarizeActivity,
+  type ToolInput as LabelInput,
   toolInputSchema,
+  type ToolLabelSource,
   type ToolStatus,
 } from '@/components/agents/toolLabels'
 import { ChevronRight, CircleDashed } from '@/components/icons'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { cn } from '@/lib/utils'
 
 export type ToolPart = Extract<OmnaraUIMessage['parts'][number], { type: 'dynamic-tool' }>
@@ -21,30 +25,50 @@ const toolOutputSchema = z
   .object({ contentBlocks: z.array(z.object({ text: z.string().optional() })).optional() })
   .catch({})
 
-function toolStatus(part: ToolPart): ToolStatus {
-  if (part.state === 'output-error') return 'failed'
-  if (part.state !== 'output-available') return 'running'
-  switch (part.toolOutcome) {
+function outcomeStatus(outcome: ToolPart['toolOutcome']): ToolStatus {
+  switch (outcome) {
     case 'failed':
     case 'denied':
     case 'canceled':
-      return part.toolOutcome
+      return outcome
     case 'succeeded':
     case undefined:
       return 'done'
   }
 }
 
-function activityItem(part: ToolPart | ReasoningPart): ActivityItem {
+function labelSource(part: ToolPart, managedAssistant: boolean): ToolLabelSource {
+  if (part.toolType === 'custom' && managedAssistant) return 'assistant'
+  if (
+    part.toolType === 'built_in' ||
+    (part.toolType === undefined && part.state !== 'input-streaming')
+  )
+    return 'built_in'
+  return 'other'
+}
+
+function toolStatus(part: ToolPart): ToolStatus {
+  if (part.state === 'output-error') return 'failed'
+  if (part.state !== 'output-available') return 'running'
+  return outcomeStatus(part.toolOutcome)
+}
+
+function activityStep(part: ToolPart | ReasoningPart, managedAssistant: boolean) {
   if (part.type === 'reasoning') {
-    return { kind: 'reasoning', status: part.state === 'streaming' ? 'running' : 'done' }
+    return {
+      part,
+      kind: 'reasoning',
+      status: part.state === 'streaming' ? 'running' : 'done',
+    } as const
   }
   return {
+    part,
     kind: 'tool',
+    source: labelSource(part, managedAssistant),
     name: part.toolName,
     input: toolInputSchema.parse(part.input),
     status: toolStatus(part),
-  }
+  } as const
 }
 
 /**
@@ -52,18 +76,24 @@ function activityItem(part: ToolPart | ReasoningPart): ActivityItem {
  * e.g. "Reasoned, ran 3 commands". It expands into a row per step; each row expands again to
  * show the reasoning, or what a call was given and what it returned.
  */
-export function AgentToolGroup({ parts }: { parts: (ToolPart | ReasoningPart)[] }) {
-  const steps = parts.map((part) => ({ part, item: activityItem(part) }))
-  const running = steps.some((step) => step.item.status === 'running')
+export function AgentToolGroup({
+  parts,
+  scope,
+  managedAssistant,
+}: {
+  managedAssistant: boolean
+  parts: (ToolPart | ReasoningPart)[]
+  scope: AgentChatScope
+}) {
+  const steps = parts.map((part) => activityStep(part, managedAssistant))
+  const running = steps.some((step) => step.status === 'running')
   const [only] = steps
 
   return (
     <Collapsible className="group/tools my-1.5 w-full max-w-3xl">
       <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex max-w-full items-center gap-1.5 text-left text-sm transition-colors">
         {running && <CircleDashed className="size-3.5 shrink-0 motion-safe:animate-spin" />}
-        <span className="min-w-0 truncate">
-          {summarizeActivity(steps.map((step) => step.item))}
-        </span>
+        <span className="min-w-0 truncate">{summarizeActivity(steps)}</span>
         <ChevronRight
           aria-hidden="true"
           className="size-3.5 shrink-0 transition-transform group-data-[state=open]/tools:rotate-90"
@@ -71,16 +101,24 @@ export function AgentToolGroup({ parts }: { parts: (ToolPart | ReasoningPart)[] 
       </CollapsibleTrigger>
       <CollapsibleContent>
         {steps.length === 1 && only?.part.type === 'dynamic-tool' ? (
-          <ToolDetails part={only.part} className="mt-2" />
+          <ToolDetails part={only.part} scope={scope} className="mt-2" />
         ) : steps.length === 1 && only?.part.type === 'reasoning' ? (
           <p className="text-muted-foreground mt-2 text-sm whitespace-pre-wrap">{only.part.text}</p>
         ) : (
           <div className="mt-2 divide-y overflow-hidden rounded-lg border">
-            {steps.map(({ part, item }) =>
-              part.type === 'reasoning' ? (
-                <ReasoningRow key={part.id} part={part} status={item.status} />
+            {steps.map((step) =>
+              step.kind === 'reasoning' ? (
+                <ReasoningRow key={step.part.id} part={step.part} status={step.status} />
               ) : (
-                <ToolRow key={part.id} part={part} status={item.status} />
+                <ToolRow
+                  key={step.part.id}
+                  name={step.name}
+                  input={step.input}
+                  source={step.source}
+                  status={step.status}
+                >
+                  <ToolDetails part={step.part} scope={scope} />
+                </ToolRow>
               ),
             )}
           </div>
@@ -90,8 +128,20 @@ export function AgentToolGroup({ parts }: { parts: (ToolPart | ReasoningPart)[] 
   )
 }
 
-function ToolRow({ part, status }: { part: ToolPart; status: ToolStatus }) {
-  const { verb, target } = describeTool(part.toolName, toolInputSchema.parse(part.input), status)
+function ToolRow({
+  name,
+  input,
+  status,
+  source,
+  children,
+}: {
+  name: string
+  input: LabelInput
+  status: ToolStatus
+  source: ToolLabelSource
+  children: ReactNode
+}) {
+  const { verb, target } = describeTool(name, input, status, source)
   return (
     <Collapsible className="group/tool">
       <CollapsibleTrigger className="hover:bg-muted/50 flex w-full items-center gap-1.5 px-3 py-2 text-left text-sm transition-colors">
@@ -113,9 +163,7 @@ function ToolRow({ part, status }: { part: ToolPart; status: ToolStatus }) {
           className="text-muted-foreground size-3.5 shrink-0 transition-transform group-data-[state=open]/tool:rotate-90"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent className="px-3 pb-3">
-        <ToolDetails part={part} />
-      </CollapsibleContent>
+      <CollapsibleContent className="px-3 pb-3">{children}</CollapsibleContent>
     </Collapsible>
   )
 }
@@ -141,13 +189,22 @@ function ReasoningRow({ part, status }: { part: ReasoningPart; status: ToolStatu
 }
 
 /** What the call was given and what it returned, with text results shown as text. */
-function ToolDetails({ part, className }: { part: ToolPart; className?: string }) {
+function ToolDetails({
+  part,
+  scope,
+  className,
+}: {
+  part: ToolPart
+  scope: AgentChatScope
+  className?: string
+}) {
   const result = part.state === 'output-available' ? resultText(part) : undefined
   return (
     <div className={cn('space-y-2', className)}>
-      <pre className="bg-muted/40 type-code max-h-72 overflow-auto rounded-md border p-3">
-        {JSON.stringify(part.input ?? {}, null, 2)}
-      </pre>
+      <ToolInput input={part.input ?? {}} />
+      {part.toolType === 'built_in' && part.toolName === 'run_command' && (
+        <ProgramToolCalls part={part} scope={scope} />
+      )}
       {result !== undefined && (
         <pre className="text-muted-foreground type-code max-h-72 overflow-auto whitespace-pre-wrap">
           {result}
@@ -160,10 +217,60 @@ function ToolDetails({ part, className }: { part: ToolPart; className?: string }
   )
 }
 
+function ToolInput({ input }: { input: unknown }) {
+  return (
+    <pre className="bg-muted/40 type-code max-h-72 overflow-auto rounded-md border p-3">
+      {JSON.stringify(input, null, 2)}
+    </pre>
+  )
+}
+
 function resultText(part: ToolPart): string {
   const blocks = toolOutputSchema.parse(part.output).contentBlocks
   const texts = blocks?.map((block) => block.text) ?? []
   return blocks && texts.every((text) => text !== undefined)
     ? texts.join('\n')
     : JSON.stringify(part.output, null, 2)
+}
+
+function ProgramToolCalls({ part, scope }: { part: ToolPart; scope: AgentChatScope }) {
+  const programCalls = useProgramToolCalls(scope, part.toolCallId)
+  const calls = useInfiniteQueryItems(programCalls)
+  if (calls.length === 0) return null
+  return (
+    <div className="space-y-1">
+      <p className="text-muted-foreground text-xs font-medium">Tool calls from this command</p>
+      <ul
+        className="divide-y overflow-hidden rounded-lg border"
+        aria-label="Tool calls from this command"
+      >
+        {calls.map((call) => (
+          <li key={call.id}>
+            <ToolRow
+              source={call.type === 'built_in' ? 'built_in' : 'other'}
+              name={call.name}
+              input={toolInputSchema.parse(call.input)}
+              status={programToolCallStatus(call)}
+            >
+              <ToolInput input={call.input} />
+            </ToolRow>
+          </li>
+        ))}
+      </ul>
+      {programCalls.hasNextPage && (
+        <button
+          type="button"
+          className="text-muted-foreground hover:text-foreground text-xs underline"
+          disabled={programCalls.isFetchingNextPage}
+          onClick={() => void programCalls.fetchNextPage()}
+        >
+          Show more tool calls
+        </button>
+      )}
+    </div>
+  )
+}
+
+function programToolCallStatus(call: ToolCall): ToolStatus {
+  return call.state === 'completed' ? outcomeStatus(call.outcome) : 'running'
 }

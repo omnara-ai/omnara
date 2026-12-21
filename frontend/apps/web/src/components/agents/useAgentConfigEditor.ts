@@ -1,3 +1,4 @@
+import type { AgentConfig } from '@omnara/sdk'
 import type { ConfigSourceFormat } from '@omnara/sdk/config-source'
 import { useEffect, useState } from 'react'
 
@@ -19,6 +20,7 @@ export function useAgentConfigEditor({
   projectId,
   source,
   sourceFormat,
+  saved,
   canManage,
   preferredMode,
   onModeChange,
@@ -28,16 +30,17 @@ export function useAgentConfigEditor({
   projectId: string
   source: string
   sourceFormat: ConfigSourceFormat
+  saved?: AgentConfig
   canManage: boolean
   preferredMode: AgentConfigMode
   onModeChange: (mode: AgentConfigMode) => void
   onDirtyChange: (dirty: boolean) => void
 }) {
-  const restored = useMcpBuilderOAuthRestore()
+  const restored = useMcpBuilderOAuthRestore(canManage)
   const [session, setSession] = useState(() =>
     createBasicConfigSession(restored?.draft.originalSource ?? source, sourceFormat),
   )
-  const builderSession = canManage && session.initialDraft != null ? session : null
+  const builderAvailable = (canManage || saved !== undefined) && session.initialDraft != null
   const restoredSource = restored?.draft.savedSource ?? restored?.draft.originalSource
   const restoreProblem =
     restoredSource !== undefined && restoredSource !== source
@@ -50,14 +53,15 @@ export function useAgentConfigEditor({
       savedSource: restored?.draft.savedSource ?? source,
     },
     { orgId, projectId },
+    saved?.compiled_definition,
   )
   const controller = useAgentConfigMode({
     session,
     setSession,
     form,
     source,
-    builderAvailable: builderSession != null,
-    initialMode: builderSession ? preferredMode : 'yaml',
+    builderAvailable,
+    initialMode: builderAvailable ? preferredMode : 'yaml',
   })
   const { mode, yaml } = controller
   const dirty = yaml !== source || form.dirty
@@ -74,7 +78,6 @@ export function useAgentConfigEditor({
   }, [dirty, onDirtyChange])
 
   return {
-    source,
     ...controller,
     problems,
     compatibility: restoreProblem
@@ -89,7 +92,8 @@ export function useAgentConfigEditor({
         ]
       : controller.compatibility,
     canManage,
-    builderSession,
+    saved,
+    builderAvailable,
     form,
     dirty,
     suppressUnsavedChangesWarning,

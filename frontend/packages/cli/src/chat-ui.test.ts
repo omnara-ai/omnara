@@ -4,6 +4,7 @@ import { renderToString } from 'ink'
 import { createElement } from 'react'
 import { expect, it } from 'vitest'
 
+import { toolCallSummary } from './agent-rendering.ts'
 import { InteractionPrompt } from './chat-prompts.tsx'
 import { toolOutput, type ToolPart } from './chat-ui.tsx'
 
@@ -55,6 +56,12 @@ function toolPart(outcome: 'succeeded' | 'denied'): ToolPart {
   if (part?.type !== 'dynamic-tool') throw new Error('Missing tool part')
   return part
 }
+
+it('only abbreviates the command field for native run_command calls', () => {
+  const input = { command: 'pwd', ticket: 7 }
+  expect(toolCallSummary('run_command', input, 'built_in')).toBe('command: pwd')
+  expect(toolCallSummary('run_command', input, 'custom')).toBe('command: pwd, ticket: 7')
+})
 
 it.each(['succeeded', 'denied'] as const)(
   'shows the result of a %s tool call from agent events',

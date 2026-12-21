@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 )
 
 const configuredModelHasActiveGrants = `-- name: ConfiguredModelHasActiveGrants :one
@@ -99,7 +100,8 @@ WHERE model_provider_configs.org_id = $1
   )
 RETURNING id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
           request_timeout_ms, auth_kind, auth_options,
-          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+          fallback_credential_secret_ids
 `
 
 type DeleteModelProviderConfigParams struct {
@@ -130,6 +132,7 @@ func (q *Queries) DeleteModelProviderConfig(ctx context.Context, arg DeleteModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -256,7 +259,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -295,6 +298,7 @@ type GetConfiguredModelRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	DeletedAt                 *time.Time
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
@@ -323,6 +327,7 @@ func (q *Queries) GetConfiguredModel(ctx context.Context, arg GetConfiguredModel
 		&i.InputModalities,
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
+		&i.Pricing,
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -339,7 +344,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -380,6 +385,7 @@ type GetConfiguredModelByNameRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	DeletedAt                 *time.Time
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
@@ -408,6 +414,7 @@ func (q *Queries) GetConfiguredModelByName(ctx context.Context, arg GetConfigure
 		&i.InputModalities,
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
+		&i.Pricing,
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -424,7 +431,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -461,6 +468,7 @@ type GetConfiguredModelDisplayRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	DeletedAt                 *time.Time
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
@@ -489,6 +497,7 @@ func (q *Queries) GetConfiguredModelDisplay(ctx context.Context, arg GetConfigur
 		&i.InputModalities,
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
+		&i.Pricing,
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -554,7 +563,7 @@ SELECT revision.id, revision.org_id, revision.configured_model_id,
        revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort,
        revision.supported_reasoning_efforts, revision.input_modalities,
-           revision.output_modalities, revision.api_variant_options,
+           revision.output_modalities, revision.api_variant_options, revision.pricing,
        revision.created_at,
        configured_model.name AS configured_model_name,
        provider_config.name AS provider_config_name,
@@ -591,6 +600,7 @@ type GetConfiguredModelRevisionDisplayRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	CreatedAt                 time.Time
 	ConfiguredModelName       string
 	ProviderConfigName        string
@@ -620,6 +630,7 @@ func (q *Queries) GetConfiguredModelRevisionDisplay(ctx context.Context, arg Get
 		&i.InputModalities,
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
+		&i.Pricing,
 		&i.CreatedAt,
 		&i.ConfiguredModelName,
 		&i.ProviderConfigName,
@@ -639,7 +650,7 @@ SELECT revision.id, revision.org_id, revision.configured_model_id,
        revision.default_reasoning_effort,
        revision.supported_reasoning_efforts, revision.input_modalities,
            revision.output_modalities, revision.api_variant_options,
-       revision.created_at
+       revision.created_at, revision.pricing
 FROM configured_model_revisions revision
 JOIN configured_models configured_model ON configured_model.org_id = revision.org_id
   AND configured_model.id = revision.configured_model_id
@@ -677,6 +688,7 @@ func (q *Queries) GetConfiguredModelRevisionForUse(ctx context.Context, arg GetC
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
 		&i.CreatedAt,
+		&i.Pricing,
 	)
 	return i, err
 }
@@ -685,7 +697,7 @@ const getModelProviderConfig = `-- name: GetModelProviderConfig :one
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = $1
   AND id = $2
@@ -719,6 +731,7 @@ func (q *Queries) GetModelProviderConfig(ctx context.Context, arg GetModelProvid
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -727,7 +740,7 @@ const getModelProviderConfigByName = `-- name: GetModelProviderConfigByName :one
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = $1
   AND name = $2
@@ -761,6 +774,7 @@ func (q *Queries) GetModelProviderConfigByName(ctx context.Context, arg GetModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -838,7 +852,7 @@ revision AS (
     context_window_tokens, max_output_tokens, default_max_output_tokens,
         default_cache_retention, supports_tools, supports_reasoning, default_reasoning_effort,
         supported_reasoning_efforts, input_modalities, output_modalities,
-        api_variant_options, created_at
+        api_variant_options, pricing, created_at
   )
   SELECT configured_model.current_revision_id, configured_model.org_id, configured_model.id,
          configured_model.model_provider_config_id, $5,
@@ -848,7 +862,7 @@ revision AS (
          $11::bool, $12::text,
              $13::text[],
              $14::text[], $15::text[],
-             $16, statement_timestamp()
+             $16, $17, statement_timestamp()
   FROM configured_model
   RETURNING id, org_id, configured_model_id, model_provider_config_id,
             provider_model_slug, context_window_tokens, max_output_tokens,
@@ -888,6 +902,7 @@ type InsertConfiguredModelParams struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 }
 
 type InsertConfiguredModelRow struct {
@@ -933,6 +948,7 @@ func (q *Queries) InsertConfiguredModel(ctx context.Context, arg InsertConfigure
 		arg.InputModalities,
 		arg.OutputModalities,
 		arg.ApiVariantOptions,
+		arg.Pricing,
 	)
 	var i InsertConfiguredModelRow
 	err := row.Scan(
@@ -966,40 +982,42 @@ const insertModelProviderConfig = `-- name: InsertModelProviderConfig :one
 INSERT INTO model_provider_configs(
   org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
   request_timeout_ms, idle_timeout_ms, auth_kind, auth_options, credential_secret_id,
-  headers, secret_headers, created_at, updated_at
+  headers, secret_headers, fallback_credential_secret_ids, created_at, updated_at
 )
 SELECT org.id, $1, $2, $3, $4,
        $5, $6,
        $7, $8, $9, $10,
        $11, $12, $13,
-       transaction_timestamp(), transaction_timestamp()
+       $14::uuid[], transaction_timestamp(), transaction_timestamp()
 FROM orgs org
 JOIN secrets credential ON credential.org_id = org.id
   AND credential.id = $11
   AND credential.deleted_at IS NULL
   AND credential.management_kind = $1
   AND credential.owner_kind = 'org'
-WHERE org.id = $14
+WHERE org.id = $15
 RETURNING id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
           request_timeout_ms, auth_kind, auth_options,
-          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+          credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+          fallback_credential_secret_ids
 `
 
 type InsertModelProviderConfigParams struct {
-	ManagementKind     string
-	Name               string
-	ApiFormat          string
-	ApiVariant         string
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	IdleTimeoutMs      int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
-	OrgID              uuid.UUID
+	ManagementKind              string
+	Name                        string
+	ApiFormat                   string
+	ApiVariant                  string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	IdleTimeoutMs               int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
+	OrgID                       uuid.UUID
 }
 
 func (q *Queries) InsertModelProviderConfig(ctx context.Context, arg InsertModelProviderConfigParams) (ModelProviderConfig, error) {
@@ -1017,6 +1035,7 @@ func (q *Queries) InsertModelProviderConfig(ctx context.Context, arg InsertModel
 		arg.CredentialSecretID,
 		arg.Headers,
 		arg.SecretHeaders,
+		arg.FallbackCredentialSecretIds,
 		arg.OrgID,
 	)
 	var i ModelProviderConfig
@@ -1039,6 +1058,7 @@ func (q *Queries) InsertModelProviderConfig(ctx context.Context, arg InsertModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -1134,7 +1154,8 @@ func (q *Queries) InsertProjectModelGrant(ctx context.Context, arg InsertProject
 const listClusterManagedModelProviderConfigsByName = `-- name: ListClusterManagedModelProviderConfigsByName :many
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
-       credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+       fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE name = $1
   AND management_kind = 'cluster'
@@ -1174,6 +1195,7 @@ func (q *Queries) ListClusterManagedModelProviderConfigsByName(ctx context.Conte
 			&i.IdleTimeoutMs,
 			&i.Headers,
 			&i.SecretHeaders,
+			&i.FallbackCredentialSecretIds,
 		); err != nil {
 			return nil, err
 		}
@@ -1193,7 +1215,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -1241,6 +1263,7 @@ type ListConfiguredModelsRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	DeletedAt                 *time.Time
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
@@ -1281,6 +1304,7 @@ func (q *Queries) ListConfiguredModels(ctx context.Context, arg ListConfiguredMo
 			&i.InputModalities,
 			&i.OutputModalities,
 			&i.ApiVariantOptions,
+			&i.Pricing,
 			&i.DeletedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1301,6 +1325,7 @@ WITH listed AS (
  SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
         request_timeout_ms, auth_kind, auth_options,
         credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
+        fallback_credential_secret_ids,
         CASE $6::text
           WHEN 'name' THEN lower(name)
           WHEN 'created_at' THEN to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')
@@ -1315,7 +1340,7 @@ WITH listed AS (
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at, created_at, updated_at, idle_timeout_ms, headers, secret_headers,
-       sort_key, sort_is_null
+       fallback_credential_secret_ids, sort_key, sort_is_null
 FROM listed
 WHERE $1::boolean = false
    OR ($2::boolean = false AND (sort_key, id) > ($3::text, $4::uuid))
@@ -1339,26 +1364,27 @@ type ListModelProviderConfigsParams struct {
 }
 
 type ListModelProviderConfigsRow struct {
-	ID                 uuid.UUID
-	OrgID              uuid.UUID
-	ManagementKind     string
-	Name               string
-	ApiFormat          string
-	ApiVariant         string
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	DeletedAt          *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	IdleTimeoutMs      int32
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
-	SortKey            string
-	SortIsNull         bool
+	ID                          uuid.UUID
+	OrgID                       uuid.UUID
+	ManagementKind              string
+	Name                        string
+	ApiFormat                   string
+	ApiVariant                  string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	DeletedAt                   *time.Time
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
+	IdleTimeoutMs               int32
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
+	SortKey                     string
+	SortIsNull                  bool
 }
 
 func (q *Queries) ListModelProviderConfigs(ctx context.Context, arg ListModelProviderConfigsParams) ([]ListModelProviderConfigsRow, error) {
@@ -1398,6 +1424,7 @@ func (q *Queries) ListModelProviderConfigs(ctx context.Context, arg ListModelPro
 			&i.IdleTimeoutMs,
 			&i.Headers,
 			&i.SecretHeaders,
+			&i.FallbackCredentialSecretIds,
 			&i.SortKey,
 			&i.SortIsNull,
 		); err != nil {
@@ -1446,7 +1473,12 @@ WITH listed AS (
   AND revision.id = configured_model.current_revision_id
  WHERE g.org_id = $7
   AND g.project_id = $8
-  AND ($9::text = '' OR configured_model.name ILIKE $9::text ESCAPE '\')
+  AND ($9::uuid IS NULL OR configured_model.id = $9)
+  AND ($10::text IS NULL OR (
+       provider_config.name = $10
+       AND provider_config.management_kind = 'cluster'
+       AND configured_model.management_kind = 'cluster'))
+  AND ($11::text = '' OR configured_model.name ILIKE $11::text ESCAPE '\')
 )
 SELECT id, org_id, project_id, configured_model_id,
  context_window_tokens, max_output_tokens, default_max_output_tokens,
@@ -1471,15 +1503,17 @@ LIMIT $5::bigint
 `
 
 type ListProjectModelGrantsParams struct {
-	CursorSet   bool
-	SortDesc    bool
-	CursorKey   string
-	CursorID    uuid.UUID
-	RowLimit    int64
-	SortField   string
-	OrgID       uuid.UUID
-	ProjectID   uuid.UUID
-	NamePattern string
+	CursorSet             bool
+	SortDesc              bool
+	CursorKey             string
+	CursorID              uuid.UUID
+	RowLimit              int64
+	SortField             string
+	OrgID                 uuid.UUID
+	ProjectID             uuid.UUID
+	ConfiguredModelFilter *uuid.UUID
+	ClusterProviderName   *string
+	NamePattern           string
 }
 
 type ListProjectModelGrantsRow struct {
@@ -1531,6 +1565,8 @@ func (q *Queries) ListProjectModelGrants(ctx context.Context, arg ListProjectMod
 		arg.SortField,
 		arg.OrgID,
 		arg.ProjectID,
+		arg.ConfiguredModelFilter,
+		arg.ClusterProviderName,
 		arg.NamePattern,
 	)
 	if err != nil {
@@ -1665,7 +1701,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_models configured_model
@@ -1705,6 +1741,7 @@ type LockConfiguredModelForUseRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	DeletedAt                 *time.Time
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
@@ -1733,6 +1770,7 @@ func (q *Queries) LockConfiguredModelForUse(ctx context.Context, arg LockConfigu
 		&i.InputModalities,
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
+		&i.Pricing,
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1778,7 +1816,7 @@ const lockModelProviderConfigForMutation = `-- name: LockModelProviderConfigForM
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
        request_timeout_ms, auth_kind, auth_options,
        credential_secret_id, deleted_at,
-       created_at, updated_at, idle_timeout_ms, headers, secret_headers
+       created_at, updated_at, idle_timeout_ms, headers, secret_headers, fallback_credential_secret_ids
 FROM model_provider_configs
 WHERE org_id = $1
   AND id = $2
@@ -1813,6 +1851,7 @@ func (q *Queries) LockModelProviderConfigForMutation(ctx context.Context, arg Lo
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }
@@ -1865,7 +1904,7 @@ SELECT configured_model.id, configured_model.org_id, configured_model.model_prov
        revision.default_max_output_tokens,
        revision.default_cache_retention, revision.supports_tools, revision.supports_reasoning,
        revision.default_reasoning_effort, revision.supported_reasoning_efforts,
-           revision.input_modalities, revision.output_modalities, revision.api_variant_options,
+           revision.input_modalities, revision.output_modalities, revision.api_variant_options, revision.pricing,
        configured_model.deleted_at, configured_model.created_at, configured_model.updated_at,
        revision.created_at AS revision_created_at
 FROM configured_model
@@ -1900,6 +1939,7 @@ type RenameConfiguredModelRow struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	DeletedAt                 *time.Time
 	CreatedAt                 time.Time
 	UpdatedAt                 time.Time
@@ -1933,6 +1973,7 @@ func (q *Queries) RenameConfiguredModel(ctx context.Context, arg RenameConfigure
 		&i.InputModalities,
 		&i.OutputModalities,
 		&i.ApiVariantOptions,
+		&i.Pricing,
 		&i.DeletedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1960,7 +2001,7 @@ revision AS (
     context_window_tokens, max_output_tokens, default_max_output_tokens,
         default_cache_retention, supports_tools, supports_reasoning, default_reasoning_effort,
         supported_reasoning_efforts, input_modalities, output_modalities,
-        api_variant_options, created_at
+        api_variant_options, pricing, created_at
   )
   SELECT target_configured_model.org_id, target_configured_model.id,
          target_configured_model.model_provider_config_id, $5,
@@ -1970,7 +2011,7 @@ revision AS (
          $11::bool, $12::text,
              $13::text[],
              $14::text[], $15::text[],
-             $16, statement_timestamp()
+             $16, $17, statement_timestamp()
   FROM target_configured_model
   RETURNING id, org_id, configured_model_id, model_provider_config_id,
             provider_model_slug, context_window_tokens, max_output_tokens,
@@ -1981,7 +2022,7 @@ revision AS (
 ),
 configured_model AS (
   UPDATE configured_models
-  SET name = $17,
+  SET name = $18,
       current_revision_id = revision.id,
       updated_at = revision.created_at
   FROM revision
@@ -2024,6 +2065,7 @@ type UpdateConfiguredModelParams struct {
 	InputModalities           []string
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
+	Pricing                   *modelprice.Pricing
 	Name                      string
 }
 
@@ -2070,6 +2112,7 @@ func (q *Queries) UpdateConfiguredModel(ctx context.Context, arg UpdateConfigure
 		arg.InputModalities,
 		arg.OutputModalities,
 		arg.ApiVariantOptions,
+		arg.Pricing,
 		arg.Name,
 	)
 	var i UpdateConfiguredModelRow
@@ -2111,12 +2154,13 @@ SET base_url = $1,
     credential_secret_id = $7,
     headers = $8,
     secret_headers = $9,
+    fallback_credential_secret_ids = $10::uuid[],
     updated_at = statement_timestamp()
 FROM secrets credential
-WHERE config.org_id = $10
-  AND config.id = $11
+WHERE config.org_id = $11
+  AND config.id = $12
   AND config.deleted_at IS NULL
-  AND config.management_kind = $12
+  AND config.management_kind = $13
   AND credential.org_id = config.org_id
   AND credential.id = $7
   AND credential.deleted_at IS NULL
@@ -2128,22 +2172,23 @@ RETURNING config.id, config.org_id, config.management_kind,
           config.request_timeout_ms, config.auth_kind,
           config.auth_options, config.credential_secret_id, config.deleted_at,
           config.created_at, config.updated_at, config.idle_timeout_ms,
-          config.headers, config.secret_headers
+          config.headers, config.secret_headers, config.fallback_credential_secret_ids
 `
 
 type UpdateModelProviderConfigParams struct {
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	IdleTimeoutMs      int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
-	OrgID              uuid.UUID
-	ID                 uuid.UUID
-	ManagementKind     string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	IdleTimeoutMs               int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
+	OrgID                       uuid.UUID
+	ID                          uuid.UUID
+	ManagementKind              string
 }
 
 func (q *Queries) UpdateModelProviderConfig(ctx context.Context, arg UpdateModelProviderConfigParams) (ModelProviderConfig, error) {
@@ -2157,6 +2202,7 @@ func (q *Queries) UpdateModelProviderConfig(ctx context.Context, arg UpdateModel
 		arg.CredentialSecretID,
 		arg.Headers,
 		arg.SecretHeaders,
+		arg.FallbackCredentialSecretIds,
 		arg.OrgID,
 		arg.ID,
 		arg.ManagementKind,
@@ -2181,6 +2227,7 @@ func (q *Queries) UpdateModelProviderConfig(ctx context.Context, arg UpdateModel
 		&i.IdleTimeoutMs,
 		&i.Headers,
 		&i.SecretHeaders,
+		&i.FallbackCredentialSecretIds,
 	)
 	return i, err
 }

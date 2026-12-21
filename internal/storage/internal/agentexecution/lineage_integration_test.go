@@ -12,6 +12,7 @@ import (
 )
 
 func TestExecutionGoverningCompactionRetainsTerminalIdentity(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	agent := f.agent(t)
 	f.opening(t, agent, 1, uuid.Nil, "content")
@@ -23,12 +24,9 @@ func TestExecutionGoverningCompactionRetainsTerminalIdentity(t *testing.T) {
 	smaller := f.modelContext(t, agent, 2, "compaction", new(int64(1)), 1)
 	f.fail(t, smaller, "retry")
 	latest := f.modelContext(t, agent, 2, "compaction", new(int64(1)), 2)
-	_, err := f.pool.Exec(
-		t.Context(),
-		`UPDATE model_call_contexts SET state='canceled',error_kind='cancel',completed_at=$2 WHERE id=$1`,
-		latest,
-		f.now,
-	)
+	_, err := f.pool.Exec(t.Context(),
+		`UPDATE model_call_contexts SET state='canceled',error_kind='cancel',completed_at=$2 WHERE id=$1`, latest,
+		f.now)
 	require.NoError(t, err)
 	require.NoError(t, applyExecutionCutover(t.Context(), f.pool))
 	_, h := f.handle(t, agent)
@@ -43,6 +41,7 @@ func TestExecutionGoverningCompactionRetainsTerminalIdentity(t *testing.T) {
 }
 
 func TestExecutionEmptyAndUnansweredConfigLineage(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	empty, unanswered := f.agent(t), f.agent(t)
 	f.opening(t, empty, 1, uuid.Nil, "config_change")
@@ -65,6 +64,7 @@ func TestExecutionEmptyAndUnansweredConfigLineage(t *testing.T) {
 }
 
 func TestExecutionCutoverRejectsOrphanCompaction(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	agent := f.agent(t)
 	f.opening(t, agent, 1, uuid.Nil, "content")
@@ -73,6 +73,7 @@ func TestExecutionCutoverRejectsOrphanCompaction(t *testing.T) {
 }
 
 func TestExecutionCutoverReconcilesOwnershipAgeAndDeadlines(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	ready, owned, retry, archived, dormant := f.agent(t), f.agent(t), f.agent(t), f.agent(t), f.agent(t)
 	f.opening(t, dormant, 1, uuid.Nil, "content")
@@ -93,38 +94,24 @@ func TestExecutionCutoverReconcilesOwnershipAgeAndDeadlines(t *testing.T) {
 		f.now,
 	)
 	require.NoError(t, err)
-	_, err = f.pool.Exec(
-		t.Context(),
-		`UPDATE agents SET state='archived',archived_at=$2 WHERE id=$1`,
-		archived,
-		f.now,
-	)
+	_, err = f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=$2 WHERE id=$1`, archived, f.now)
 	require.NoError(t, err)
 	require.NoError(t, applyExecutionCutover(t.Context(), f.pool))
 	var queueCount int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM agent_wakeups`).Scan(&queueCount))
 	require.Equal(t, 2, queueCount)
 	var age, deadline time.Time
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, ready).
-			Scan(&age),
-	)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, ready).
+		Scan(&age))
 	require.Equal(t, f.now.Add(-time.Hour), age.UTC())
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, retry).
-			Scan(&deadline),
-	)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, retry).
+		Scan(&deadline))
 	require.Equal(t, f.now.Add(time.Hour), deadline.UTC())
 	var ownedReady bool
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `
+	require.NoError(t, f.pool.QueryRow(t.Context(), `
 SELECT logical_ready_at IS NOT NULL FROM agent_execution_state WHERE agent_id=$1
 `, owned).
-			Scan(&ownedReady),
-	)
+		Scan(&ownedReady))
 	require.True(t, ownedReady)
 	var dormantReady, dormantQueued bool
 	require.NoError(t, f.pool.QueryRow(t.Context(), `

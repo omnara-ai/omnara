@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 type cancelWriter struct {
@@ -23,13 +25,9 @@ func (w *cancelWriter) Write(body []byte) (int, error) {
 func TestEnsureServiceLogRejectsSymlink(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	logDir := filepath.Join(home, "logs", "daemon")
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		t.Fatalf("create log directory: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(logDir, 0o700), "create log directory")
 	target := filepath.Join(t.TempDir(), "target.log")
-	if err := os.WriteFile(target, nil, 0o600); err != nil {
-		t.Fatalf("create target log: %v", err)
-	}
+	require.NoError(t, os.WriteFile(target, nil, 0o600), "create target log")
 	if err := os.Symlink(target, filepath.Join(logDir, "daemon.log")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
@@ -40,16 +38,10 @@ func TestEnsureServiceLogRejectsSymlink(t *testing.T) {
 
 func TestCreateOwnedDirectoryAllPreservesExistingMode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "service")
-	if err := os.Mkdir(path, 0o755); err != nil {
-		t.Fatalf("create service directory: %v", err)
-	}
-	if err := createOwnedDirectoryAll(path, 0o700); err != nil {
-		t.Fatalf("validate service directory: %v", err)
-	}
+	require.NoError(t, os.Mkdir(path, 0o755), "create service directory")
+	require.NoError(t, createOwnedDirectoryAll(path, 0o700), "validate service directory")
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat service directory: %v", err)
-	}
+	require.NoError(t, err, "stat service directory")
 	if got := info.Mode().Perm(); got != 0o755 {
 		t.Fatalf("service directory mode = %o, want 755", got)
 	}
@@ -57,20 +49,14 @@ func TestCreateOwnedDirectoryAllPreservesExistingMode(t *testing.T) {
 
 func writeTestExecutable(t *testing.T, path, body string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatalf("write executable %s: %v", path, err)
-	}
-	if err := os.Chmod(path, 0o700); err != nil {
-		t.Fatalf("chmod executable %s: %v", path, err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o700), "write executable %s", path)
+	require.NoError(t, os.Chmod(path, 0o700), "chmod executable %s", path)
 }
 
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	require.NoError(t, err, "read %s", path)
 	return string(body)
 }
 

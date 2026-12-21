@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/executionpolicy"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
@@ -21,9 +22,11 @@ import (
 type ModelEvidence struct {
 	APIFormat        modelprotocol.APIFormat
 	APIVariant       modelprotocol.APIVariant
+	BaseURL          string
 	RequestID        string
 	ResponseID       string
 	InputFingerprint string
+	ServedModel      string
 	Usage            modelenvelope.Usage
 	Cost             modelenvelope.ProviderReportedCostUSD
 	Metadata         modelenvelope.ProviderMetadata
@@ -44,24 +47,24 @@ type ModelFailure struct {
 
 func normalizedUsage(usage modelenvelope.Usage) modelenvelope.Usage {
 	usage = modelenvelope.NormalizeUsage(usage)
-	for _, n := range []int{usage.InputTokens,
+	for _, n := range []modelenvelope.ReportedCount{usage.InputTokens,
 		usage.UncachedInputTokens,
 		usage.CacheReadTokens,
 		usage.CacheWriteTokens,
 		usage.OutputTokens,
 		usage.ReasoningTokens} {
-		if n > math.MaxInt32 {
+		if n.Count > math.MaxInt32 {
 			return modelenvelope.Usage{}
 		}
 	}
 	return usage
 }
 
-func tokenCount(n int) *int32 {
-	if n <= 0 {
+func tokenCount(n modelenvelope.ReportedCount) *int32 {
+	if !n.Reported {
 		return nil
 	}
-	value := int32(n)
+	value := int32(n.Count)
 	return &value
 }
 
@@ -118,10 +121,15 @@ func (h *Handle) finishAttempt(
 		}
 		return false, nil
 	}
+	if state == ContextFailed && evidence.APIVariant == modelprotocol.APIVariantOpenRouter &&
+		evidence.Usage.Incomplete && evidence.Cost == "" && (row.ProviderResponseID != "" || evidence.ResponseID != "") {
+		evidence.Usage = modelenvelope.Usage{}
+	}
 	args, err := evidenceParams(evidence)
 	if err != nil {
 		return false, err
 	}
+	args.EffectiveCost, args.EffectiveCostKind = h.costColumns(ctx, row, evidence)
 	details, err := objectJSON(failure.ErrorDetails)
 	if err != nil {
 		return false, err
@@ -157,6 +165,62 @@ func (h *Handle) finishAttempt(
 	}
 	m.changed()
 	return true, nil
+}
+
+func (h *Handle) RecordRecoveredUsage(ctx context.Context, contextID uuid.UUID, evidence ModelEvidence) (bool, error) {
+	if _, err := h.Route(); err != nil {
+		return false, err
+	}
+	if evidence.ResponseID == "" || evidence.Cost == "" {
+		return false, errors.New("recovered model call usage requires a provider response ID and a cost")
+	}
+	usage := normalizedUsage(evidence.Usage)
+	if err := modelenvelope.ValidateProviderReportedCostUSD(evidence.Cost); err != nil {
+		return false, err
+	}
+	q := executiondb.New()
+	row, err := q.ReadExecutionAttempt(ctx, h.unit.DB(), executiondb.ReadExecutionAttemptParams{
+		AgentID: h.route.AgentID, ID: contextID,
+	})
+	if err != nil {
+		return false, err
+	}
+	evidence.APIFormat = modelprotocol.APIFormat(row.ApiFormat)
+	evidence.APIVariant = modelprotocol.APIVariant(row.ApiVariant)
+	effectiveCost, effectiveCostKind := h.costColumns(ctx, row, evidence)
+	n, err := q.WriteExecutionRecoveredUsage(ctx, h.unit.DB(), executiondb.WriteExecutionRecoveredUsageParams{
+		Cost:              storeutil.TextFromEmpty(string(evidence.Cost)),
+		InputTokens:       tokenCount(usage.InputTokens),
+		UncachedTokens:    tokenCount(usage.UncachedInputTokens),
+		CacheReadTokens:   tokenCount(usage.CacheReadTokens),
+		CacheWriteTokens:  tokenCount(usage.CacheWriteTokens),
+		OutputTokens:      tokenCount(usage.OutputTokens),
+		ReasoningTokens:   tokenCount(usage.ReasoningTokens),
+		EffectiveCost:     effectiveCost,
+		EffectiveCostKind: effectiveCostKind,
+		AgentID:           h.route.AgentID,
+		ID:                contextID,
+		ResponseID:        evidence.ResponseID,
+	})
+	return n > 0, err
+}
+
+func (h *Handle) costColumns(
+	ctx context.Context,
+	row executiondb.ReadExecutionAttemptRow,
+	evidence ModelEvidence,
+) (*string, *string) {
+	cost, kind := modelprice.EffectiveCost(ctx, h.unit.cell.costEstimator, row.Pricing, evidence.Cost, modelprice.Input{
+		BaseURL:         evidence.BaseURL,
+		APIFormat:       evidence.APIFormat,
+		APIVariant:      evidence.APIVariant,
+		ConfiguredModel: row.ProviderModelSlug,
+		ServedModel:     evidence.ServedModel,
+		Usage:           normalizedUsage(evidence.Usage),
+		Metadata:        evidence.Metadata,
+		CreatedAt:       row.CreatedAt,
+	})
+	return storeutil.TextFromEmpty(string(cost)), storeutil.TextFromEmpty(kind)
 }
 
 func (h *Handle) FailModel(ctx context.Context, input ModelFailure) (bool, error) {
@@ -244,20 +308,26 @@ func (h *Handle) publishTerminalFailure(ctx context.Context, m *executionMutatio
 	}
 	sourceContext := attemptRecord(row).Context
 	sourceContext.State = ContextFailed
-	if err = applyAcceptedOutput(m,
+	sourceContext.Recovery = RecoveryNone
+	finished, err := applyAcceptedOutput(m,
 		snapshot,
 		sourceContext,
 		output.ID,
 		event,
 		false,
-		false); err != nil {
+		false)
+	if err != nil {
 		return false, err
+	}
+	if finished {
+		h.exportTurn(event.TurnID)
 	}
 	if err = h.parentEffect(ctx,
 		"failed",
 		text,
 		"model_output:"+output.ID.String(),
-		uuid.Nil); err != nil {
+		uuid.Nil,
+		output.ID); err != nil {
 		return false, err
 	}
 	return true, nil

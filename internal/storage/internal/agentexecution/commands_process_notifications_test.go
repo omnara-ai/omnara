@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRenderProcessExit(t *testing.T) {
@@ -93,14 +94,10 @@ func TestRenderProcessExit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			got := renderProcessExit("prc_test", test.row, json.RawMessage(test.observed))
 			for _, want := range test.want {
-				if !strings.Contains(got, want) {
-					t.Fatalf("render =\n%s\nwant substring %q", got, want)
-				}
+				require.Contains(t, got, want, "render =\n%s\nwant substring %q", got, want)
 			}
 			for _, notWant := range test.notWant {
-				if strings.Contains(got, notWant) {
-					t.Fatalf("render =\n%s\nunexpected substring %q", got, notWant)
-				}
+				require.NotContains(t, got, notWant, "render =\n%s\nunexpected substring %q", got, notWant)
 			}
 		})
 	}
@@ -109,25 +106,19 @@ func TestRenderProcessExit(t *testing.T) {
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return string(raw)
 }
 
 func TestRenderProcessOutputMatch(t *testing.T) {
-	row := executiondb.ReadExecutionProcessOwnerRow{
-		ExecutionSpec: processcmd.ForShell("npm run dev", "sh", ""),
-	}
+	row := executiondb.ReadExecutionProcessOwnerRow{ExecutionSpec: processcmd.ForShell("npm run dev", "sh", "")}
 	got := renderProcessOutputMatch("prc_test", row, daemonprotocol.OutputMatchResult{
 		Pattern: "listening|ERROR", Lines: []string{"listening on :3000", "ERROR boom"}, Dropped: 2,
 	})
 	want := "Background process prc_test (`npm run dev`) printed lines matching `listening|ERROR`:\n\n" +
 		"```\nlistening on :3000\nERROR boom\n```\n\n" +
 		"2 more matching lines are not shown; use read_process to read them."
-	if got != want {
-		t.Fatalf("render =\n%s\nwant\n%s", got, want)
-	}
+	require.Equal(t, want, got, "render")
 }
 
 func TestMergeOutputMatches(t *testing.T) {

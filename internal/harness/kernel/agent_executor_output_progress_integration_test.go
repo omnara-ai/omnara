@@ -15,6 +15,7 @@ import (
 )
 
 func TestAgentExecutorEmptyOutputRetriesAreBoundedAcrossRestarts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name                string
 		estimate, allowance int
@@ -24,6 +25,8 @@ func TestAgentExecutorEmptyOutputRetriesAreBoundedAcrossRestarts(t *testing.T) {
 		{name: "after partial output", estimate: 3500, allowance: 5476, continuation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/output-progress", fixture.Now,
@@ -105,6 +108,7 @@ func TestAgentExecutorEmptyOutputRetriesAreBoundedAcrossRestarts(t *testing.T) {
 }
 
 func TestAgentExecutorStoredRetryReplaysItsRunawaySteering(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/output-progress", fixture.Now,

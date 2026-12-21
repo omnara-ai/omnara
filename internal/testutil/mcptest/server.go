@@ -35,9 +35,7 @@ type greetArgs struct {
 }
 
 func greet(_ context.Context, _ *sdkmcp.CallToolRequest, args greetArgs) (*sdkmcp.CallToolResult, any, error) {
-	return &sdkmcp.CallToolResult{
-		Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "Hi " + args.Name}},
-	}, nil, nil
+	return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "Hi " + args.Name}}}, nil, nil
 }
 
 type noisyArgs struct {
@@ -57,9 +55,7 @@ func noisy(ctx context.Context, req *sdkmcp.CallToolRequest, args noisyArgs) (*s
 			Message:       fmt.Sprintf("step %d/%d", i+1, args.Steps),
 		})
 	}
-	return &sdkmcp.CallToolResult{
-		Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "done"}},
-	}, nil, nil
+	return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "done"}}}, nil, nil
 }
 
 func newSDKServer(greetTool sdkmcp.ToolHandlerFor[greetArgs, any]) *sdkmcp.Server {
@@ -71,10 +67,8 @@ func newSDKServer(greetTool sdkmcp.ToolHandlerFor[greetArgs, any]) *sdkmcp.Serve
 
 func newHandler(jsonResponse bool, greetTool sdkmcp.ToolHandlerFor[greetArgs, any]) http.Handler {
 	srv := newSDKServer(greetTool)
-	return legacyOnly(sdkmcp.NewStreamableHTTPHandler(
-		func(*http.Request) *sdkmcp.Server { return srv },
-		&sdkmcp.StreamableHTTPOptions{JSONResponse: jsonResponse},
-	))
+	return legacyOnly(sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv },
+		&sdkmcp.StreamableHTTPOptions{JSONResponse: jsonResponse}))
 }
 
 func newServer(tb testing.TB, jsonResponse bool) *httptest.Server {
@@ -99,9 +93,7 @@ func NewJSONServerWithGreetResult(tb testing.TB, result string) *httptest.Server
 
 func greetResult(result string) sdkmcp.ToolHandlerFor[greetArgs, any] {
 	return func(context.Context, *sdkmcp.CallToolRequest, greetArgs) (*sdkmcp.CallToolResult, any, error) {
-		return &sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: result}},
-		}, nil, nil
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: result}}}, nil, nil
 	}
 }
 
@@ -143,11 +135,8 @@ func legacyOnly(next http.Handler) http.Handler {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if version := r.Header.Get("Mcp-Protocol-Version"); version >= StatelessProtocolVersion {
-			http.Error(
-				w,
-				"Bad Request: Unsupported protocol version (supported versions: "+legacyProtocolVersions+")",
-				http.StatusBadRequest,
-			)
+			http.Error(w, "Bad Request: Unsupported protocol version (supported versions: "+legacyProtocolVersions+")",
+				http.StatusBadRequest)
 			return
 		}
 		if inspected.Stateless || inspected.Method == "server/discover" {
@@ -181,10 +170,8 @@ func NewStatelessServer(tb testing.TB, opts StatelessOptions) *StatelessServer {
 	}
 	srv := newSDKServer(greetTool)
 	server := &StatelessServer{}
-	sdkHandler := sdkmcp.NewStreamableHTTPHandler(
-		func(*http.Request) *sdkmcp.Server { return srv },
-		&sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: opts.JSONResponse},
-	)
+	sdkHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv },
+		&sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: opts.JSONResponse})
 	server.Server = httptest.NewServer(server.handler(sdkHandler, opts))
 	tb.Cleanup(server.Close)
 	return server

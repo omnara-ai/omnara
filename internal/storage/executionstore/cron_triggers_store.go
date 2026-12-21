@@ -110,6 +110,7 @@ type CronTriggerFailureReport struct {
 	Message   string    `json:"message"`
 	WillRetry bool      `json:"will_retry"`
 	FailedAt  time.Time `json:"failed_at"`
+	Code      *string   `json:"code"`
 }
 
 func normalizeCreateCronTriggerInput(input CreateCronTriggerInput) (CreateCronTriggerInput, error) {
@@ -793,6 +794,7 @@ type CronTriggerFailureParams struct {
 	TriggerID  uuid.UUID
 	ClaimToken uuid.UUID
 	Message    string
+	Code       string
 	WillRetry  bool
 }
 
@@ -809,12 +811,115 @@ func (s *Store) RecordCronTriggerFailure(
 		ClaimToken:     &params.ClaimToken,
 		FailureMessage: cronTriggerFailureMessage(params.Message),
 		WillRetry:      params.WillRetry,
+		Code:           storeutil.TextFromEmpty(params.Code),
 	})
 	if err != nil {
 		return fmt.Errorf("record cron trigger failure: %w", err)
 	}
 	if rows == 0 {
 		return fmt.Errorf("cron trigger claim was taken over: %w", storeerr.ErrConflict)
+	}
+	return nil
+}
+
+func (s *Store) SkipCronTriggerFiring(ctx context.Context, params CronTriggerFailureParams) error {
+	if params.ProjectID == uuid.Nil || params.TriggerID == uuid.Nil || params.ClaimToken == uuid.Nil {
+		return errors.New("project, cron trigger, and claim token are required")
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin skip cron trigger firing: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return skipCronTriggerFiringTx(ctx, tx, s.q.WithTx(tx), params)
+}
+
+func skipCronTriggerFiringTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	q *dbsqlc.Queries,
+	params CronTriggerFailureParams,
+) error {
+	live, err := q.CronTriggerClaimIsLive(
+		ctx,
+		dbsqlc.CronTriggerClaimIsLiveParams{
+			ProjectID:  params.ProjectID,
+			ID:         params.TriggerID,
+			ClaimToken: &params.ClaimToken,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return nil
+	}
+	message := cronTriggerFailureMessage(params.Message)
+	if _, err := q.RecordCronTriggerFailure(ctx, dbsqlc.RecordCronTriggerFailureParams{
+		ProjectID:      params.ProjectID,
+		ID:             params.TriggerID,
+		ClaimToken:     &params.ClaimToken,
+		FailureMessage: message,
+		WillRetry:      false,
+		Code:           storeutil.TextFromEmpty(params.Code),
+	}); err != nil {
+		return err
+	}
+	if err := completeCronTriggerFiringTx(ctx, q, CompleteCronTriggerFiringInput{
+		ProjectID: params.ProjectID, TriggerID: params.TriggerID, ClaimToken: params.ClaimToken,
+	}); err != nil {
+		if !errors.Is(err, storeerr.ErrInvalidRequest) {
+			return err
+		}
+		if _, err := q.DisableCronTrigger(ctx, dbsqlc.DisableCronTriggerParams{
+			ProjectID: params.ProjectID, ID: params.TriggerID, FailureMessage: message,
+		}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) PrepareCronTriggerRun(ctx context.Context, projectID, triggerID uuid.UUID) (ClaimedCronTrigger, error) {
+	record, err := s.GetCronTrigger(ctx, projectID, triggerID)
+	if err != nil {
+		return ClaimedCronTrigger{}, err
+	}
+	now, err := s.q.DBNow(ctx)
+	if err != nil {
+		return ClaimedCronTrigger{}, fmt.Errorf("load database time: %w", err)
+	}
+	return ClaimedCronTrigger{
+		Timezone:        record.Timezone,
+		TriggerID:       record.ID,
+		OrgID:           record.OrgID,
+		ProjectID:       record.ProjectID,
+		Name:            record.Name,
+		Target:          record.Target,
+		MessageTemplate: record.MessageTemplate,
+		DueAt:           now,
+		FiredAt:         now,
+		LastFiredAt:     record.LastFiredAt,
+	}, nil
+}
+
+func (s *Store) AgentConfigManagedWorkDenied(ctx context.Context, projectID, configID uuid.UUID) (bool, error) {
+	return s.q.CronTriggerManagedWorkDenied(ctx, dbsqlc.CronTriggerManagedWorkDeniedParams{
+		ProjectID: projectID, AgentConfigID: &configID, IncludeMachines: true,
+	})
+}
+
+func requireCronTriggerWorkAllowedTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	params dbsqlc.CronTriggerManagedWorkDeniedParams,
+) error {
+	denied, err := qtx.CronTriggerManagedWorkDenied(ctx, params)
+	if err != nil {
+		return fmt.Errorf("check managed work admission: %w", err)
+	}
+	if denied {
+		return storeerr.ErrManagedWorkAdmissionDenied
 	}
 	return nil
 }
@@ -882,6 +987,13 @@ func validateCronTriggerDeliveryMode(kind CronTriggerTargetKind, mode CronTrigge
 		)
 	}
 	return nil
+}
+
+func CronTriggerRunIdempotencyKey(triggerID uuid.UUID, key string) string {
+	if key == "" {
+		return ""
+	}
+	return "cron_trigger.run:" + triggerID.String() + ":" + key
 }
 
 func cronTriggerCreateIdempotencyKey(key string) string {

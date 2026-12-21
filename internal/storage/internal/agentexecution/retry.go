@@ -40,7 +40,7 @@ func (u *Unit) expandPlan(refs ...lifecyclelock.AgentRef) error {
 	var held []lifecyclelock.AgentRef
 	for _, h := range u.handles {
 		if !h.created {
-			held = append(held, lifecyclelock.AgentRef{ProjectID: h.route.ProjectID, AgentID: h.route.AgentID})
+			held = append(held, h.route.ref())
 		}
 	}
 	agents := mergeAgentRefs(held, refs)
@@ -49,23 +49,9 @@ func (u *Unit) expandPlan(refs ...lifecyclelock.AgentRef) error {
 }
 
 func mergeAgentRefs(a, b []lifecyclelock.AgentRef) []lifecyclelock.AgentRef {
-	seen := make(map[lifecyclelock.AgentRef]struct{}, len(a)+len(b))
-	for _, refs := range [][]lifecyclelock.AgentRef{a, b} {
-		for _, ref := range refs {
-			seen[ref] = struct{}{}
-		}
-	}
-	result := make([]lifecyclelock.AgentRef, 0, len(seen))
-	for ref := range seen {
-		result = append(result, ref)
-	}
-	slices.SortFunc(result, func(a, b lifecyclelock.AgentRef) int {
-		return compareRoutes(AgentRoute{ProjectID: a.ProjectID,
-			AgentID: a.AgentID},
-			AgentRoute{ProjectID: b.ProjectID,
-				AgentID: b.AgentID})
-	})
-	return result
+	refs := slices.Concat(a, b)
+	slices.SortFunc(refs, lifecyclelock.CompareAgentRefs)
+	return slices.Compact(refs)
 }
 
 func replan[T any](ctx context.Context, run func(context.Context) (T, error)) (T, error) {

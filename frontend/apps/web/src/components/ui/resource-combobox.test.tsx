@@ -2,14 +2,13 @@
 
 import { QueryClient, QueryClientProvider, useInfiniteQuery } from '@tanstack/react-query'
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createResourceCombobox } from '@/components/ui/resource-combobox'
 import { createResourceMultiCombobox } from '@/components/ui/resource-multi-combobox'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 interface TestItem {
@@ -29,34 +28,11 @@ const TestMultiCombobox = createResourceMultiCombobox<TestItem>({
 })
 const item = { id: 'item-1', name: 'gpt-5.6' }
 
-let container: HTMLDivElement
-let root: Root
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-
-afterAll(() => {
-  restoreActEnvironment()
-})
-
-beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-})
+const dom = setupTestRoot()
 
 function renderCombobox(value: TestItem | null) {
   act(() => {
-    root.render(
+    dom.root.render(
       <TestCombobox
         items={[item]}
         value={value}
@@ -69,7 +45,7 @@ function renderCombobox(value: TestItem | null) {
 
 it('shows the selected label when a translator rewrites the previous label late', () => {
   renderCombobox(null)
-  const trigger = container.querySelector('[role="combobox"]')
+  const trigger = dom.container.querySelector('[role="combobox"]')
   const loadingLabel = trigger?.querySelector('span')?.firstChild
   if (!trigger || !loadingLabel) throw new Error('Missing trigger label')
 
@@ -84,7 +60,7 @@ it('shows the selected label when a translator rewrites the previous label late'
 it('keeps multi-select menus open after selection by default', async () => {
   let selected: TestItem[] = []
   act(() => {
-    root.render(
+    dom.root.render(
       <TestMultiCombobox
         items={[item]}
         value={[]}
@@ -94,7 +70,7 @@ it('keeps multi-select menus open after selection by default', async () => {
       />,
     )
   })
-  const input = container.querySelector('[role="combobox"]')
+  const input = dom.container.querySelector('[role="combobox"]')
   act(() => {
     input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
   })
@@ -149,14 +125,14 @@ describe('multi-select search', () => {
 
   async function renderSearch() {
     await act(async () => {
-      root.render(
+      dom.root.render(
         <QueryClientProvider client={new QueryClient()}>
           <SearchableMultiCombobox />
         </QueryClientProvider>,
       )
       await vi.advanceTimersByTimeAsync(0)
     })
-    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')
+    const input = dom.container.querySelector<HTMLInputElement>('input[role="combobox"]')
     if (!input) throw new Error('Missing search input')
     return input
   }

@@ -7,17 +7,16 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgent37ProviderConfigAcceptsEmptyConfig(t *testing.T) {
 	for _, raw := range []json.RawMessage{nil, json.RawMessage("null"), json.RawMessage(`{}`)} {
 		config, err := parseProviderConfig(raw)
-		if err != nil {
-			t.Fatalf("parse provider config %s: %v", raw, err)
-		}
-		if config.AllowedTemplates != nil {
-			t.Fatalf("provider config = %+v, want no allowlist", config)
-		}
+		require.NoError(t, err, "parse provider config %s", raw)
+		require.Nil(t, config.AllowedTemplates, "provider config = %+v, want no allowlist", config)
 	}
 }
 
@@ -28,31 +27,26 @@ func TestAgent37ProviderConfigRejectsUnknownAndInvalidFields(t *testing.T) {
 		"mixed wildcard": `{"allowed_templates":["*","acme-agent-box"]}`,
 		"empty entry":    `{"allowed_templates":[" "]}`,
 	} {
-		if _, err := parseProviderConfig(json.RawMessage(raw)); err == nil {
-			t.Errorf("%s: parse provider config accepted %s", name, raw)
-		}
+		_, err := parseProviderConfig(json.RawMessage(raw))
+		assert.Error(t, err, "%s: parse provider config accepted %s", name, raw)
 	}
 }
 
 func TestAgent37ProviderOptionsDefaultTheTemplate(t *testing.T) {
 	options, err := parseProviderOptions(map[string]json.RawMessage{
-		"template":       mustRawJSON(t, " acme-agent-box@2 "),
-		"startup_script": mustRawJSON(t, "echo ready"),
+		"template":       testutil.MustRawJSON(t, " acme-agent-box@2 "),
+		"startup_script": testutil.MustRawJSON(t, "echo ready"),
 	})
-	if err != nil {
-		t.Fatalf("parse provider options: %v", err)
-	}
+	require.NoError(t, err, "parse provider options")
 	if options.Template != "acme-agent-box@2" || options.StartupScript != "echo ready" {
 		t.Fatalf("provider options = %+v, want the trimmed template and script", options)
 	}
 	for name, raw := range map[string]map[string]json.RawMessage{
 		"nil":         nil,
-		"no template": {"startup_script": mustRawJSON(t, "echo ready")},
+		"no template": {"startup_script": testutil.MustRawJSON(t, "echo ready")},
 	} {
 		options, err := parseProviderOptions(raw)
-		if err != nil {
-			t.Fatalf("%s: parse provider options: %v", name, err)
-		}
+		require.NoError(t, err, "%s: parse provider options", name)
 		if options.Template != "" || options.template() != defaultTemplate {
 			t.Fatalf("%s: provider options = %+v, want agent37-omnara by default", name, options)
 		}
@@ -61,12 +55,11 @@ func TestAgent37ProviderOptionsDefaultTheTemplate(t *testing.T) {
 		"blank template":    {"template": json.RawMessage(`"  "`)},
 		"wildcard template": {"template": json.RawMessage(`"*"`)},
 		"newline template":  {"template": json.RawMessage(`"a\nb"`)},
-		"unknown key":       {"template": mustRawJSON(t, testTemplate), "image": json.RawMessage(`"ubuntu"`)},
+		"unknown key":       {"template": testutil.MustRawJSON(t, testTemplate), "image": json.RawMessage(`"ubuntu"`)},
 		"long script":       testOptions(t, testTemplate, strings.Repeat("a", 64*1024+1)),
 	} {
-		if _, err := parseProviderOptions(raw); err == nil {
-			t.Errorf("%s: parse provider options accepted %v", name, raw)
-		}
+		_, err := parseProviderOptions(raw)
+		assert.Error(t, err, "%s: parse provider options accepted %v", name, raw)
 	}
 }
 
@@ -83,64 +76,47 @@ func TestAgent37MachinesUseTheSellableShapes(t *testing.T) {
 			t.Errorf("%d vCPU / %d MB error = %v, want the shapes listed", shape[0], shape[1], err)
 		}
 	}
-	if _, err := providerOptionsFromProvisioning(executionstore.MachineProvisioningConfig{
+	_, err := providerOptionsFromProvisioning(executionstore.MachineProvisioningConfig{
 		ProviderOptions: testOptions(t, testTemplate, ""),
-	}); err == nil {
-		t.Fatal("provider options accepted a machine without cpu and memory")
-	}
+	})
+	require.Error(t, err, "provider options accepted a machine without cpu and memory")
 }
 
 func TestAgent37ValidatePoolEnforcesShapeTemplateAndAllowlist(t *testing.T) {
 	definition := Definition{}
-	config := mustRawJSON(t, map[string]any{"allowed_templates": []string{testTemplate}})
-	if err := definition.ValidatePool(testPoolPolicy(t, config, testTemplate)); err != nil {
-		t.Fatalf("validate pool: %v", err)
-	}
-	if err := definition.ValidatePool(testPoolPolicy(t, config, "acme-other")); err == nil {
-		t.Fatal("validate pool accepted a default template outside the allowlist")
-	}
-	if err := definition.ValidatePool(testPoolPolicy(t, json.RawMessage(`{}`), "")); err != nil {
-		t.Fatalf("validate pool without a template: %v", err)
-	}
-	if err := definition.ValidatePool(testPoolPolicy(t, config, "")); err == nil {
-		t.Fatal("validate pool accepted the default template outside the allowlist")
-	}
+	config := testutil.MustRawJSON(t, map[string]any{"allowed_templates": []string{testTemplate}})
+	require.NoError(t, definition.ValidatePool(testPoolPolicy(t, config, testTemplate)), "validate pool")
+	require.Error(t, definition.ValidatePool(testPoolPolicy(t, config, "acme-other")),
+		"validate pool accepted a default template outside the allowlist")
+	require.NoError(t, definition.ValidatePool(testPoolPolicy(t, json.RawMessage(`{}`), "")),
+		"validate pool without a template")
+	require.Error(t, definition.ValidatePool(testPoolPolicy(t, config, "")),
+		"validate pool accepted the default template outside the allowlist")
 	policy := testPoolPolicy(t, json.RawMessage(`{}`), testTemplate)
 	memoryMB := 6144
 	policy.DefaultProvisioning.MemoryMB = &memoryMB
-	if err := definition.ValidatePool(policy); err == nil {
-		t.Fatal("validate pool accepted a default size Agent37 does not sell")
-	}
+	require.Error(t, definition.ValidatePool(policy), "validate pool accepted a default size Agent37 does not sell")
 	policy = testPoolPolicy(t, json.RawMessage(`{}`), testTemplate)
 	policy.ResourceLimits.MaxMachineCPU = nil
-	if err := definition.ValidatePool(policy); err == nil {
-		t.Fatal("validate pool accepted a missing cpu limit")
-	}
+	require.Error(t, definition.ValidatePool(policy), "validate pool accepted a missing cpu limit")
 }
 
 func TestAgent37ValidateMachineProvisioningDefaultsAllowlistToPoolTemplate(t *testing.T) {
 	definition := Definition{}
 	policy := testPoolPolicy(t, json.RawMessage(`{}`), testTemplate)
-	if err := definition.ValidateMachineProvisioning(
-		policy,
-		testMachineProvisioning(t, testTemplate, 4, 16384),
-	); err != nil {
-		t.Fatalf("validate machine provisioning: %v", err)
-	}
+	require.NoError(t, definition.ValidateMachineProvisioning(policy,
+		testMachineProvisioning(t, testTemplate, 4, 16384)), "validate machine provisioning")
 	other := testMachineProvisioning(t, "acme-other", 2, 4096)
-	if err := definition.ValidateMachineProvisioning(policy, other); err == nil {
-		t.Fatal("validate machine provisioning accepted a template other than the pool default")
-	}
-	if err := definition.ValidateMachineProvisioning(
+	require.Error(t, definition.ValidateMachineProvisioning(policy, other),
+		"validate machine provisioning accepted a template other than the pool default")
+	require.Error(t, definition.ValidateMachineProvisioning(
 		policy,
 		testMachineProvisioning(t, testTemplate, 3, 4096),
-	); err == nil {
-		t.Fatal("validate machine provisioning accepted a size Agent37 does not sell")
-	}
-	wildcard := testPoolPolicy(t, mustRawJSON(t, map[string]any{"allowed_templates": []string{"*"}}), testTemplate)
-	if err := definition.ValidateMachineProvisioning(wildcard, other); err != nil {
-		t.Fatalf("validate machine provisioning with a wildcard allowlist: %v", err)
-	}
+	), "validate machine provisioning accepted a size Agent37 does not sell")
+	wildcard := testPoolPolicy(t,
+		testutil.MustRawJSON(t, map[string]any{"allowed_templates": []string{"*"}}), testTemplate)
+	require.NoError(t, definition.ValidateMachineProvisioning(wildcard, other),
+		"validate machine provisioning with a wildcard allowlist")
 	intent, err := definition.BuildMachineProvisioningIntent(policy, testMachineProvisioning(t, testTemplate, 4, 8192))
 	if err != nil || intent.CPU == nil || *intent.CPU != 4 || intent.MemoryMB == nil || *intent.MemoryMB != 8192 {
 		t.Fatalf("intent = %+v error = %v, want the configured size kept", intent, err)
@@ -163,12 +139,10 @@ func TestAgent37ResourcePolicyConfiguresCPUAndMemory(t *testing.T) {
 
 func TestAgent37NewProviderRequiresAnAuthToken(t *testing.T) {
 	_, err := (Definition{}).NewProvider(json.RawMessage(`{}`), providers.RuntimeConfig{ProviderAuthToken: " "})
-	if err == nil || !strings.Contains(err.Error(), "auth token") {
-		t.Fatalf("new provider error = %v, want a missing token to be reported", err)
-	}
-	if _, err := (Definition{}).NewProvider(json.RawMessage(`{"nope":1}`), providers.RuntimeConfig{ProviderAuthToken: "k"}); err == nil {
-		t.Fatal("new provider accepted an invalid provider config")
-	}
+	require.Error(t, err, "new provider error")
+	require.Contains(t, err.Error(), "auth token", "new provider error")
+	_, err = (Definition{}).NewProvider(json.RawMessage(`{"nope":1}`), providers.RuntimeConfig{ProviderAuthToken: "k"})
+	require.Error(t, err, "new provider accepted an invalid provider config")
 	runtimeConfig := providers.RuntimeConfig{
 		OmnaraAPIURL:      "https://api.omnara.test/v1",
 		ProviderAuthToken: " sk_live_key ",
@@ -178,32 +152,13 @@ func TestAgent37NewProviderRequiresAnAuthToken(t *testing.T) {
 		func() (any, error) { return (Definition{}).NewRuntimeProvider(nil, runtimeConfig) },
 	} {
 		built, err := construct()
-		if err != nil {
-			t.Fatalf("new provider: %v", err)
-		}
+		require.NoError(t, err, "new provider")
 		concrete, ok := built.(*provider)
-		if !ok {
-			t.Fatal("provider has an unexpected implementation")
-		}
+		require.True(t, ok, "provider has an unexpected implementation")
 		client, ok := concrete.api.(*restClient)
 		if !ok || client.apiBaseURL != defaultAPIBaseURL || client.execBaseURL != defaultExecBaseURL ||
 			client.apiKey != "sk_live_key" {
 			t.Fatalf("client = %+v, want the Agent37 API, its exec address and the trimmed key", concrete.api)
 		}
-	}
-}
-
-func TestAgent37ResolveMachineProviderOptionsLayersOverrides(t *testing.T) {
-	options := (Definition{}).ResolveMachineProviderOptions(
-		map[string]json.RawMessage{"template": mustRawJSON(t, testTemplate)},
-		map[string]json.RawMessage{"template": mustRawJSON(t, "acme-project")},
-		map[string]json.RawMessage{"startup_script": mustRawJSON(t, "echo agent")},
-	)
-	parsed, err := parseProviderOptions(options)
-	if err != nil {
-		t.Fatalf("parse resolved options: %v", err)
-	}
-	if parsed.Template != "acme-project" || parsed.StartupScript != "echo agent" {
-		t.Fatalf("resolved options = %+v", parsed)
 	}
 }

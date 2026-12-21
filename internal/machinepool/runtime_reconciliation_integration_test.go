@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderRuntimeReconciliationDeletesConfirmedRunningMismatch(t *testing.T) {
@@ -30,75 +31,43 @@ func TestProviderRuntimeReconciliationDeletesConfirmedRunningMismatch(t *testing
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "confirmed-running", provider)
 
-	discovery, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("discover provider runtime mismatch: %v", err)
-	}
-	if discovery.MarkersSet != 1 || discovery.Targets != 1 {
-		t.Fatalf("discovery stats = %+v, want one mismatch", discovery)
-	}
+	discovery, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover provider runtime mismatch")
+	require.Equal(t, 1, discovery.MarkersSet, "discovery stats = %+v, want one mismatch", discovery)
+	require.Equal(t, 1, discovery.Targets, "discovery stats = %+v, want one mismatch", discovery)
 	fixture.backdateMismatch(t, ctx)
 
-	confirmation, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-			Concurrency:       1,
-		},
-	)
-	if err != nil {
-		t.Fatalf("confirm provider runtime mismatch: %v", err)
-	}
-	if confirmation.DeletionClaims != 1 || confirmation.Confirmations != 1 {
-		t.Fatalf("confirmation stats = %+v, want one deletion", confirmation)
-	}
+	confirmation, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+		Concurrency:       1,
+	})
+	require.NoError(t, err, "confirm provider runtime mismatch")
+	require.Equal(t, 1, confirmation.DeletionClaims, "confirmation stats = %+v, want one deletion", confirmation)
+	require.Equal(t, 1, confirmation.Confirmations, "confirmation stats = %+v, want one deletion", confirmation)
 	if deleted := provider.deletedResources(); len(deleted) != 1 || deleted[0] != fixture.resourceID {
 		t.Fatalf("deleted resources = %v, want [%s]", deleted, fixture.resourceID)
 	}
 
 	var lifecycleState, reasonCode, deleteReasonCode string
 	var deletedAt, mismatchSince *time.Time
-	if err := fixture.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT lifecycle_state, lifecycle_reason_code, delete_reason_code, deleted_at, provider_runtime_mismatch_since
 FROM machines
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID).Scan(
-		&lifecycleState,
-		&reasonCode,
-		&deleteReasonCode,
-		&deletedAt,
-		&mismatchSince,
-	); err != nil {
-		t.Fatalf("load reconciled machine: %v", err)
-	}
-	if lifecycleState != string(executionstore.MachineLifecycleStateDeleted) || deletedAt == nil ||
-		reasonCode != "provider_deleted" || deleteReasonCode != "provider_runtime_mismatch" || mismatchSince == nil {
-		t.Fatalf(
-			"reconciled machine = state %q reason %q delete reason %q deleted %v mismatch %v",
-			lifecycleState,
-			reasonCode,
-			deleteReasonCode,
-			deletedAt,
-			mismatchSince,
-		)
-	}
+`, fixture.orgID, fixture.machineID).Scan(&lifecycleState, &reasonCode, &deleteReasonCode, &deletedAt,
+		&mismatchSince), "load reconciled machine")
+	require.Equal(t, string(executionstore.MachineLifecycleStateDeleted), lifecycleState, "reconciled machine")
+	require.NotNil(t, deletedAt, "reconciled machine")
+	require.Equal(t, "provider_deleted", reasonCode, "reconciled machine")
+	require.Equal(t, "provider_runtime_mismatch", deleteReasonCode, "reconciled machine")
+	require.NotNil(t, mismatchSince, "reconciled machine")
 	var revokedAt *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT revoked_at FROM machine_daemon_tokens WHERE org_id = $1 AND id = $2`,
-		fixture.orgID,
-		fixture.tokenID,
-	).Scan(&revokedAt); err != nil {
-		t.Fatalf("load daemon token: %v", err)
-	}
-	if revokedAt == nil {
-		t.Fatal("forced deletion did not revoke daemon authority")
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT revoked_at FROM machine_daemon_tokens WHERE org_id = $1 AND id = $2`, fixture.orgID,
+		fixture.tokenID).Scan(&revokedAt), "load daemon token")
+	require.NotNil(t, revokedAt, "forced deletion did not revoke daemon authority")
 }
 
 func TestProviderRuntimeReconciliationReconnectDefeatsDeletion(t *testing.T) {
@@ -109,12 +78,8 @@ func TestProviderRuntimeReconciliationReconnectDefeatsDeletion(t *testing.T) {
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "daemon-reconnect", provider)
 
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
-		t.Fatalf("discover provider runtime mismatch: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover provider runtime mismatch")
 	fixture.backdateMismatch(t, ctx)
 	provider.singleHook = func(observationCtx context.Context) error {
 		_, err := fixture.store.Execution().RegisterDaemonRuntimeWithReconciliation(
@@ -131,45 +96,29 @@ func TestProviderRuntimeReconciliationReconnectDefeatsDeletion(t *testing.T) {
 		return err
 	}
 
-	confirmation, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-			Concurrency:       1,
-		},
-	)
-	if err != nil {
-		t.Fatalf("confirm provider runtime mismatch: %v", err)
-	}
+	confirmation, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+		Concurrency:       1,
+	})
+	require.NoError(t, err, "confirm provider runtime mismatch")
 	if confirmation.DeletionClaims != 0 || confirmation.DeletionClaimsSkipped != 1 {
 		t.Fatalf("confirmation stats = %+v, want reconnect to defeat claim", confirmation)
 	}
-	if deleted := provider.deletedResources(); len(deleted) != 0 {
-		t.Fatalf("provider deleted resources after reconnect: %v", deleted)
-	}
+	require.Len(t, provider.deletedResources(), 0, "provider deleted resources after reconnect")
 
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("get reconnected machine: %v", err)
-	}
+	require.NoError(t, err, "get reconnected machine")
 	if machine.LifecycleState != executionstore.MachineLifecycleStateActive ||
 		machine.ConnectionState != executionstore.MachineConnectionStateOnline {
 		t.Fatalf("reconnected machine = %+v, want active and online", machine)
 	}
 	var mismatchSince *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`,
-		fixture.orgID,
-		fixture.machineID,
-	).Scan(&mismatchSince); err != nil {
-		t.Fatalf("load mismatch marker: %v", err)
-	}
-	if mismatchSince != nil {
-		t.Fatalf("mismatch marker survived daemon reconnect: %v", mismatchSince)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`, fixture.orgID,
+		fixture.machineID).Scan(&mismatchSince), "load mismatch marker")
+	require.Nil(t, mismatchSince, "mismatch marker survived daemon reconnect")
 }
 
 func TestProviderRuntimeTerminatedObservationLosesToReconnect(t *testing.T) {
@@ -194,21 +143,14 @@ func TestProviderRuntimeTerminatedObservationLosesToReconnect(t *testing.T) {
 		return err
 	}
 
-	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("reconcile stale terminated observation: %v", err)
-	}
+	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "reconcile stale terminated observation")
 	if stats.Confirmations != 1 || stats.Terminated != 1 ||
 		stats.DeletionClaims != 0 || stats.DeletionClaimsSkipped != 1 {
 		t.Fatalf("stale terminated observation stats = %+v", stats)
 	}
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load reconnected machine: %v", err)
-	}
+	require.NoError(t, err, "load reconnected machine")
 	if machine.LifecycleState != executionstore.MachineLifecycleStateActive ||
 		machine.ConnectionState != executionstore.MachineConnectionStateOnline {
 		t.Fatalf("reconnected machine = %+v, want active and online", machine)
@@ -223,10 +165,8 @@ func TestProviderRuntimeWakeIntentDefeatsDeletionBeforeDaemonRegistration(t *tes
 		singleState: providers.RuntimeStateRunning,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "wake-before-registration", provider)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
+	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+		RuntimeReconciliationConfig{PageSize: 1}); err != nil {
 		t.Fatalf("discover provider runtime mismatch: %v", err)
 	}
 	fixture.backdateMismatch(t, ctx)
@@ -253,30 +193,22 @@ func TestProviderRuntimeWakeIntentDefeatsDeletionBeforeDaemonRegistration(t *tes
 	}()
 	<-wakeStarted
 
-	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-		},
-	)
-	if err != nil {
-		t.Fatalf("confirm provider runtime mismatch during wake: %v", err)
-	}
+	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+	})
+	require.NoError(t, err, "confirm provider runtime mismatch during wake")
 	if stats.Confirmations != 0 || stats.DeletionClaims != 0 || stats.DeletionClaimsSkipped != 0 {
 		t.Fatalf("confirmation during wake stats = %+v, want wake excluded", stats)
 	}
 	close(releaseWake)
 	result := <-wakeDone
-	if result.err != nil || !result.shouldRetry {
-		t.Fatalf("wake result = (%t, %v), want true/nil", result.shouldRetry, result.err)
-	}
-	if deleted := provider.deletedResources(); len(deleted) != 0 {
-		t.Fatalf("wake intent allowed provider deletion: %v", deleted)
-	}
+	require.NoError(t, result.err, "wake result")
+	require.True(t, result.shouldRetry, "wake result")
+	require.Len(t, provider.deletedResources(), 0, "wake intent allowed provider deletion")
 
-	if _, err := fixture.store.Execution().RegisterDaemonRuntimeWithReconciliation(
+	_, err = fixture.store.Execution().RegisterDaemonRuntimeWithReconciliation(
 		ctx,
 		executionstore.RegisterDaemonRuntimeInput{
 			OrgID:            fixture.orgID,
@@ -286,9 +218,8 @@ func TestProviderRuntimeWakeIntentDefeatsDeletionBeforeDaemonRegistration(t *tes
 			DaemonVersion:    "1.0.0",
 			LeaseTimeout:     time.Minute,
 		},
-	); err != nil {
-		t.Fatalf("register daemon after wake: %v", err)
-	}
+	)
+	require.NoError(t, err, "register daemon after wake")
 	var mismatchSince, wakeExpiresAt *time.Time
 	if err := fixture.pool.QueryRow(ctx, `
 SELECT provider_runtime_mismatch_since, wake_attempt_expires_at
@@ -297,69 +228,46 @@ WHERE org_id = $1 AND id = $2
 `, fixture.orgID, fixture.machineID).Scan(&mismatchSince, &wakeExpiresAt); err != nil {
 		t.Fatalf("load machine runtime protection state after registration: %v", err)
 	}
-	if mismatchSince != nil || wakeExpiresAt != nil {
-		t.Fatalf("registration retained runtime protection state: mismatch=%v wake=%v", mismatchSince, wakeExpiresAt)
-	}
+	require.Nil(t, mismatchSince, "registration retained runtime protection state")
+	require.Nil(t, wakeExpiresAt, "registration retained runtime protection state")
 }
 
 func TestProviderRuntimeInactiveObservationPreservesFreshWake(t *testing.T) {
 	ctx := context.Background()
-	provider := &runtimeReconciliationTestProvider{
-		bulkState: providers.RuntimeStateInactive,
-	}
+	provider := &runtimeReconciliationTestProvider{bulkState: providers.RuntimeStateInactive}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "inactive-wake", provider)
 	if ready, err := fixture.manager.WakeMachine(ctx, fixture.orgID, fixture.machineID); err != nil || !ready {
 		t.Fatalf("wake inactive machine = (%t, %v), want true/nil", ready, err)
 	}
 
-	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("observe inactive provider runtime: %v", err)
-	}
+	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "observe inactive provider runtime")
 	if stats.Inactive != 1 || stats.MarkersCleared != 0 || stats.WakeAttemptsCleared != 0 {
 		t.Fatalf("inactive wake observation stats = %+v, want no mismatch marker clear", stats)
 	}
 	var wakeExpiresAt *time.Time
-	if err := fixture.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT wake_attempt_expires_at
 FROM machines
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID).Scan(&wakeExpiresAt); err != nil {
-		t.Fatalf("load wake intent after inactive observation: %v", err)
-	}
-	if wakeExpiresAt == nil {
-		t.Fatal("inactive observation cleared a fresh wake attempt")
-	}
-	if _, err := fixture.pool.Exec(ctx, `
+`, fixture.orgID, fixture.machineID).Scan(&wakeExpiresAt), "load wake intent after inactive observation")
+	require.NotNil(t, wakeExpiresAt, "inactive observation cleared a fresh wake attempt")
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID); err != nil {
-		t.Fatalf("expire wake attempt: %v", err)
-	}
-	stats, err = fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("reconcile expired inactive wake: %v", err)
-	}
-	if stats.WakeAttemptsCleared != 1 {
-		t.Fatalf("expired wake observation stats = %+v, want one wake attempt clear", stats)
-	}
-	if err := fixture.pool.QueryRow(ctx, `
+`, fixture.orgID, fixture.machineID)
+	require.NoError(t, err, "expire wake attempt")
+	stats, err = fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "reconcile expired inactive wake")
+	require.Equal(t, 1, stats.WakeAttemptsCleared, "expired wake observation stats = %+v, want one wake attempt clear",
+		stats)
+	require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT wake_attempt_expires_at
 FROM machines
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID).Scan(&wakeExpiresAt); err != nil {
-		t.Fatalf("reload expired wake after inactive observation: %v", err)
-	}
-	if wakeExpiresAt != nil {
-		t.Fatalf("inactive observation retained expired wake attempt: %v", wakeExpiresAt)
-	}
+`, fixture.orgID, fixture.machineID).Scan(&wakeExpiresAt), "reload expired wake after inactive observation")
+	require.Nil(t, wakeExpiresAt, "inactive observation retained expired wake attempt")
 }
 
 func TestProviderRuntimeFreshWakeDefersTerminalObservation(t *testing.T) {
@@ -372,24 +280,16 @@ func TestProviderRuntimeFreshWakeDefersTerminalObservation(t *testing.T) {
 	if ready, err := fixture.manager.WakeMachine(ctx, fixture.orgID, fixture.machineID); err != nil || !ready {
 		t.Fatalf("wake terminal machine = (%t, %v), want true/nil", ready, err)
 	}
-	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("discover terminal provider runtime during wake: %v", err)
-	}
+	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover terminal provider runtime during wake")
 	if stats.Confirmations != 0 || stats.Terminated != 0 || stats.DeletionClaims != 0 ||
 		stats.DeletionClaimsSkipped != 0 || provider.singleCallCount() != 0 {
 		t.Fatalf("fresh-wake terminal observation stats = %+v, exact calls = %d", stats, provider.singleCallCount())
 	}
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load terminal machine during wake: %v", err)
-	}
-	if machine.LifecycleState != executionstore.MachineLifecycleStateActive {
-		t.Fatalf("terminal machine during wake = %+v, want active", machine)
-	}
+	require.NoError(t, err, "load terminal machine during wake")
+	require.Equal(t, executionstore.MachineLifecycleStateActive, machine.LifecycleState,
+		"terminal machine during wake = %+v, want active", machine)
 }
 
 func TestProviderRuntimeDiscoveryRetiresMissingSandboxAfterWakeExpiry(t *testing.T) {
@@ -399,131 +299,81 @@ func TestProviderRuntimeDiscoveryRetiresMissingSandboxAfterWakeExpiry(t *testing
 		singleState: providers.RuntimeStateTerminated,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "missing-after-wake", provider)
-	if shouldRetry, err := fixture.manager.WakeMachine(
-		ctx,
-		fixture.orgID,
-		fixture.machineID,
-	); err != nil || !shouldRetry {
+	if shouldRetry, err := fixture.manager.WakeMachine(ctx, fixture.orgID,
+		fixture.machineID); err != nil || !shouldRetry {
 		t.Fatalf("wake missing sandbox = (%t, %v), want true/nil", shouldRetry, err)
 	}
 
-	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("discover during fresh wake: %v", err)
-	}
-	if stats.Confirmations != 0 || provider.singleCallCount() != 0 {
-		t.Fatalf("fresh-wake discovery stats = %+v, exact calls = %d", stats, provider.singleCallCount())
-	}
-	if _, err := fixture.pool.Exec(ctx, `
+	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover during fresh wake")
+	require.Equal(t, 0, stats.Confirmations, "fresh-wake discovery stats = %+v", stats)
+	require.Equal(t, 0, provider.singleCallCount(), "fresh-wake discovery stats = %+v", stats)
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID); err != nil {
-		t.Fatalf("expire protected wake: %v", err)
-	}
-	if shouldRetry, err := fixture.manager.WakeMachine(
-		ctx,
-		fixture.orgID,
-		fixture.machineID,
-	); !errors.Is(err, storeerr.ErrMachineWakeUnresolved) || shouldRetry {
+`, fixture.orgID, fixture.machineID)
+	require.NoError(t, err, "expire protected wake")
+	if shouldRetry, err := fixture.manager.WakeMachine(ctx, fixture.orgID,
+		fixture.machineID); !errors.Is(err, storeerr.ErrMachineWakeUnresolved) || shouldRetry {
 		t.Fatalf("unresolved wake = (%t, %v)", shouldRetry, err)
 	}
 
-	stats, err = fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
-	if err != nil {
-		t.Fatalf("resolve missing sandbox: %v", err)
-	}
+	stats, err = fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "resolve missing sandbox")
 	if stats.Confirmations != 1 || stats.Terminated != 1 ||
 		stats.DeletionClaims != 1 || stats.DeletionClaimsSkipped != 0 {
 		t.Fatalf("missing-sandbox discovery stats = %+v", stats)
 	}
-	if provider.singleCallCount() != 1 {
-		t.Fatalf("missing-sandbox exact calls = %d, want 1", provider.singleCallCount())
-	}
+	require.Equal(t, 1, provider.singleCallCount(), "missing-sandbox exact calls")
 	if deleted := provider.deletedResources(); len(deleted) != 1 || deleted[0] != fixture.resourceID {
 		t.Fatalf("missing provider resource cleanup = %v, want [%s]", deleted, fixture.resourceID)
 	}
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load retired missing machine: %v", err)
-	}
-	if machine.LifecycleState != executionstore.MachineLifecycleStateDeleted ||
-		machine.DeletedAt == nil {
-		t.Fatalf("missing machine = %+v, want deleted", machine)
-	}
+	require.NoError(t, err, "load retired missing machine")
+	require.Equal(t, executionstore.MachineLifecycleStateDeleted, machine.LifecycleState,
+		"missing machine = %+v, want deleted", machine)
+	require.NotNil(t, machine.DeletedAt, "missing machine = %+v, want deleted", machine)
 	var revokedAt *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT revoked_at FROM machine_daemon_tokens WHERE org_id = $1 AND id = $2`,
-		fixture.orgID,
-		fixture.tokenID,
-	).Scan(&revokedAt); err != nil {
-		t.Fatalf("load missing-machine daemon token: %v", err)
-	}
-	if revokedAt == nil {
-		t.Fatal("retiring missing machine did not revoke daemon authority")
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT revoked_at FROM machine_daemon_tokens WHERE org_id = $1 AND id = $2`, fixture.orgID,
+		fixture.tokenID).Scan(&revokedAt), "load missing-machine daemon token")
+	require.NotNil(t, revokedAt, "retiring missing machine did not revoke daemon authority")
 }
 
 func TestProviderRuntimeExpiredWakeExactErrorFailsOpen(t *testing.T) {
 	ctx := context.Background()
 	providerErr := errors.New("provider exact lookup unavailable")
-	provider := &runtimeReconciliationTestProvider{
-		bulkState: providers.RuntimeStateUnknown,
-		singleErr: providerErr,
-	}
+	provider := &runtimeReconciliationTestProvider{bulkState: providers.RuntimeStateUnknown, singleErr: providerErr}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "wake-exact-error", provider)
-	if shouldRetry, err := fixture.manager.WakeMachine(
-		ctx,
-		fixture.orgID,
-		fixture.machineID,
-	); err != nil || !shouldRetry {
+	if shouldRetry, err := fixture.manager.WakeMachine(ctx, fixture.orgID,
+		fixture.machineID); err != nil || !shouldRetry {
 		t.Fatalf("start protected wake = (%t, %v), want true/nil", shouldRetry, err)
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID); err != nil {
-		t.Fatalf("expire protected wake: %v", err)
-	}
+`, fixture.orgID, fixture.machineID)
+	require.NoError(t, err, "expire protected wake")
 
-	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
+	stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
 	if !errors.Is(err, providerErr) || stats.Confirmations != 1 || stats.ProviderErrors != 1 ||
 		!stats.OnlyCooldownFailures() || stats.DeletionClaims != 0 {
 		t.Fatalf("exact provider failure = stats %+v error %v", stats, err)
 	}
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load machine after exact provider failure: %v", err)
-	}
-	if machine.LifecycleState != executionstore.MachineLifecycleStateActive {
-		t.Fatalf("provider failure changed machine lifecycle: %+v", machine)
-	}
+	require.NoError(t, err, "load machine after exact provider failure")
+	require.Equal(t, executionstore.MachineLifecycleStateActive, machine.LifecycleState,
+		"provider failure changed machine lifecycle: %+v", machine)
 	var wakeExpiresAt *time.Time
-	if err := fixture.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT wake_attempt_expires_at
 FROM machines
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID).Scan(&wakeExpiresAt); err != nil {
-		t.Fatalf("load wake deadline after provider failure: %v", err)
-	}
-	if wakeExpiresAt == nil {
-		t.Fatal("provider failure cleared the unresolved wake")
-	}
-	stats, err = fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	)
+`, fixture.orgID, fixture.machineID).Scan(&wakeExpiresAt), "load wake deadline after provider failure")
+	require.NotNil(t, wakeExpiresAt, "provider failure cleared the unresolved wake")
+	stats, err = fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
 	if err != nil || stats.ScopesSkipped != 1 || stats.Confirmations != 0 {
 		t.Fatalf("provider cooldown discovery = stats %+v error %v", stats, err)
 	}
@@ -554,40 +404,29 @@ func TestProviderRuntimeExpiredWakeExactResolution(t *testing.T) {
 				singleState: test.state,
 			}
 			fixture := newRuntimeReconciliationFixture(t, ctx, "wake-exact-"+test.name, provider)
-			if shouldRetry, err := fixture.manager.WakeMachine(
-				ctx,
-				fixture.orgID,
-				fixture.machineID,
-			); err != nil || !shouldRetry {
+			if shouldRetry, err := fixture.manager.WakeMachine(ctx, fixture.orgID,
+				fixture.machineID); err != nil || !shouldRetry {
 				t.Fatalf("start protected wake = (%t, %v), want true/nil", shouldRetry, err)
 			}
-			if _, err := fixture.pool.Exec(ctx, `
+			_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID); err != nil {
-				t.Fatalf("expire protected wake: %v", err)
-			}
+`, fixture.orgID, fixture.machineID)
+			require.NoError(t, err, "expire protected wake")
 
-			stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-				ctx,
-				RuntimeReconciliationConfig{PageSize: 1},
-			)
-			if err != nil {
-				t.Fatalf("resolve expired wake: %v", err)
-			}
-			if stats.Confirmations != 1 || stats.WakeAttemptsCleared != test.wantWakeCleared ||
-				stats.MarkersSet != test.wantMarkersSet {
-				t.Fatalf("expired wake resolution stats = %+v", stats)
-			}
+			stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+				RuntimeReconciliationConfig{PageSize: 1})
+			require.NoError(t, err, "resolve expired wake")
+			require.Equal(t, 1, stats.Confirmations, "expired wake resolution stats = %+v", stats)
+			require.Equal(t, test.wantWakeCleared, stats.WakeAttemptsCleared, "expired wake resolution stats = %+v", stats)
+			require.Equal(t, test.wantMarkersSet, stats.MarkersSet, "expired wake resolution stats = %+v", stats)
 			var mismatchSince, wakeExpiresAt *time.Time
-			if err := fixture.pool.QueryRow(ctx, `
+			require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT provider_runtime_mismatch_since, wake_attempt_expires_at
 FROM machines
 WHERE org_id = $1 AND id = $2
-`, fixture.orgID, fixture.machineID).Scan(&mismatchSince, &wakeExpiresAt); err != nil {
-				t.Fatalf("load resolved wake state: %v", err)
-			}
+`, fixture.orgID, fixture.machineID).Scan(&mismatchSince, &wakeExpiresAt), "load resolved wake state")
 			if (mismatchSince != nil) != test.wantMarker || (wakeExpiresAt != nil) != test.wantWake {
 				t.Fatalf("resolved wake = mismatch %v wake %v", mismatchSince, wakeExpiresAt)
 			}
@@ -602,25 +441,16 @@ func TestProviderRuntimeTerminatedConfirmationRetiresMachine(t *testing.T) {
 		singleState: providers.RuntimeStateTerminated,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "terminated-confirmation", provider)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
-		t.Fatalf("discover runtime mismatch: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover runtime mismatch")
 	fixture.backdateMismatch(t, ctx)
-	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-			Concurrency:       1,
-		},
-	)
-	if err != nil {
-		t.Fatalf("confirm terminated provider resource: %v", err)
-	}
+	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+		Concurrency:       1,
+	})
+	require.NoError(t, err, "confirm terminated provider resource")
 	if stats.Confirmations != 1 || stats.Terminated != 1 || stats.DeletionClaims != 1 {
 		t.Fatalf("terminated confirmation stats = %+v", stats)
 	}
@@ -628,9 +458,7 @@ func TestProviderRuntimeTerminatedConfirmationRetiresMachine(t *testing.T) {
 		t.Fatalf("terminated provider resource cleanup = %v, want [%s]", deleted, fixture.resourceID)
 	}
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load terminated machine: %v", err)
-	}
+	require.NoError(t, err, "load terminated machine")
 	if machine.LifecycleState != executionstore.MachineLifecycleStateDeleted || machine.DeletedAt == nil {
 		t.Fatalf("terminated machine = %+v, want deleted", machine)
 	}
@@ -645,49 +473,36 @@ func TestProviderRuntimeTerminatedCleanupRetries(t *testing.T) {
 		deleteErr:   deleteFailure,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "terminated-delete-retry", provider)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
-		t.Fatalf("discover provider runtime mismatch: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover provider runtime mismatch")
 	fixture.backdateMismatch(t, ctx)
-	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-			Concurrency:       1,
-		},
-	)
+	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+		Concurrency:       1,
+	})
 	if !errors.Is(err, deleteFailure) || stats.DeletionClaims != 1 || stats.ProviderErrors != 1 {
 		t.Fatalf("terminal cleanup failure = stats %+v error %v", stats, err)
 	}
 	if deleted := provider.deletedResources(); len(deleted) != 1 || deleted[0] != fixture.resourceID {
 		t.Fatalf("terminal cleanup attempts = %v, want [%s]", deleted, fixture.resourceID)
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET next_reconcile_after = statement_timestamp() - interval '1 second'
 WHERE org_id = $1 AND id = $2 AND lifecycle_state = 'delete_failed'
-`, fixture.orgID, fixture.machineID); err != nil {
-		t.Fatalf("make terminal cleanup retry due: %v", err)
-	}
+`, fixture.orgID, fixture.machineID)
+	require.NoError(t, err, "make terminal cleanup retry due")
 	provider.setDeleteError(nil)
 	if count, err := fixture.manager.ReconcileCleanup(ctx, 10); err != nil || count != 1 {
 		t.Fatalf("retry terminal cleanup = (%d, %v), want 1/nil", count, err)
 	}
-	if deleted := provider.deletedResources(); len(deleted) != 2 {
-		t.Fatalf("terminal cleanup attempts after retry = %v, want 2", deleted)
-	}
+	require.Len(t, provider.deletedResources(), 2, "terminal cleanup attempts after retry")
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load terminal cleanup machine: %v", err)
-	}
-	if machine.LifecycleState != executionstore.MachineLifecycleStateDeleted {
-		t.Fatalf("terminal cleanup machine = %+v, want deleted", machine)
-	}
+	require.NoError(t, err, "load terminal cleanup machine")
+	require.Equal(t, executionstore.MachineLifecycleStateDeleted, machine.LifecycleState,
+		"terminal cleanup machine = %+v, want deleted", machine)
 }
 
 func TestProviderRuntimeDeletionDefeatsUnpersistedWake(t *testing.T) {
@@ -698,10 +513,8 @@ func TestProviderRuntimeDeletionDefeatsUnpersistedWake(t *testing.T) {
 		singleState: providers.RuntimeStateRunning,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "deletion-before-wake", provider)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
+	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+		RuntimeReconciliationConfig{PageSize: 1}); err != nil {
 		t.Fatalf("discover provider runtime mismatch: %v", err)
 	}
 	fixture.backdateMismatch(t, ctx)
@@ -712,9 +525,8 @@ func TestProviderRuntimeDeletionDefeatsUnpersistedWake(t *testing.T) {
 			InactivityGrace:   time.Millisecond,
 		},
 	)
-	if err != nil || len(due) != 1 {
-		t.Fatalf("load due runtime mismatch = (%d, %v), want one", len(due), err)
-	}
+	require.NoError(t, err, "load due runtime mismatch")
+	require.Len(t, due, 1, "load due runtime mismatch")
 
 	providerConstructed := make(chan struct{})
 	releaseProvider := make(chan struct{})
@@ -745,12 +557,9 @@ func TestProviderRuntimeDeletionDefeatsUnpersistedWake(t *testing.T) {
 	}
 	close(releaseProvider)
 	result := <-wakeDone
-	if result.err != nil || result.shouldRetry {
-		t.Fatalf("stale wake result = (%t, %v), want false/nil", result.shouldRetry, result.err)
-	}
-	if calls := provider.wakeCallCount(); calls != 0 {
-		t.Fatalf("provider wake calls after deletion = %d, want 0", calls)
-	}
+	require.NoError(t, result.err, "stale wake result")
+	require.False(t, result.shouldRetry, "stale wake result")
+	require.Equal(t, 0, provider.wakeCallCount(), "provider wake calls after deletion")
 }
 
 func TestProviderRuntimeReconciliationRetainsIncidentMarkerAcrossDeleteRetry(t *testing.T) {
@@ -763,50 +572,33 @@ func TestProviderRuntimeReconciliationRetainsIncidentMarkerAcrossDeleteRetry(t *
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "delete-retry", provider)
 
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
-		t.Fatalf("discover provider runtime mismatch: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover provider runtime mismatch")
 	fixture.backdateMismatch(t, ctx)
-	if _, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-			Concurrency:       1,
-		},
-	); !errors.Is(err, deleteFailure) {
-		t.Fatalf("confirmation error = %v, want provider delete failure", err)
-	}
+	_, err = fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+		Concurrency:       1,
+	})
+	require.ErrorIs(t, err, deleteFailure, "confirmation error = %v, want provider delete failure", err)
 	assertRuntimeMismatchMarkerPresent(t, ctx, fixture)
 
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET next_reconcile_after = statement_timestamp() - interval '1 second'
 WHERE org_id = $1 AND id = $2 AND lifecycle_state = 'delete_failed'
-`, fixture.orgID, fixture.machineID); err != nil {
-		t.Fatalf("make provider deletion retry due: %v", err)
-	}
+`, fixture.orgID, fixture.machineID)
+	require.NoError(t, err, "make provider deletion retry due")
 	provider.setDeleteError(nil)
 	count, err := fixture.manager.ReconcileCleanup(ctx, 10)
-	if err != nil {
-		t.Fatalf("retry provider deletion: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("cleanup retry count = %d, want 1", count)
-	}
+	require.NoError(t, err, "retry provider deletion")
+	require.Equal(t, 1, count, "cleanup retry count")
 	assertRuntimeMismatchMarkerPresent(t, ctx, fixture)
 
 	machine, err := fixture.store.Execution().GetMachine(ctx, fixture.orgID, fixture.machineID)
-	if err != nil {
-		t.Fatalf("load deleted machine: %v", err)
-	}
-	if machine.LifecycleState != executionstore.MachineLifecycleStateDeleted {
-		t.Fatalf("machine lifecycle = %q, want deleted", machine.LifecycleState)
-	}
+	require.NoError(t, err, "load deleted machine")
+	require.Equal(t, executionstore.MachineLifecycleStateDeleted, machine.LifecycleState, "machine lifecycle")
 }
 
 func TestProviderRuntimeReconciliationFreshNonRunningStateFailsOpen(t *testing.T) {
@@ -827,45 +619,28 @@ func TestProviderRuntimeReconciliationFreshNonRunningStateFailsOpen(t *testing.T
 				singleState: test.state,
 			}
 			fixture := newRuntimeReconciliationFixture(t, ctx, "fresh-"+test.name, provider)
-			if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-				ctx,
-				RuntimeReconciliationConfig{PageSize: 1},
-			); err != nil {
-				t.Fatalf("discover provider runtime mismatch: %v", err)
-			}
+			_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+			require.NoError(t, err, "discover provider runtime mismatch")
 			fixture.backdateMismatch(t, ctx)
-			stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-				ctx,
-				RuntimeReconciliationConfig{
-					PageSize:          1,
-					ConfirmationGrace: time.Millisecond,
-					InactivityGrace:   time.Millisecond,
-					Concurrency:       1,
-				},
-			)
-			if err != nil {
-				t.Fatalf("confirm provider runtime mismatch: %v", err)
-			}
-			if stats.DeletionClaims != 0 || len(provider.deletedResources()) != 0 {
-				t.Fatalf("fresh state %q caused deletion: stats=%+v", test.state, stats)
-			}
+			stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+				PageSize:          1,
+				ConfirmationGrace: time.Millisecond,
+				InactivityGrace:   time.Millisecond,
+				Concurrency:       1,
+			})
+			require.NoError(t, err, "confirm provider runtime mismatch")
+			require.Equal(t, 0, stats.DeletionClaims, "fresh state %q caused deletion: stats=%+v", test.state, stats)
+			require.Len(t, provider.deletedResources(), 0, "fresh state %q caused deletion: stats=%+v", test.state, stats)
 			wantObserved := 0
 			if test.state.Valid() {
 				wantObserved = 1
 			}
-			if stats.Confirmations != 1 || stats.Observed != wantObserved {
-				t.Fatalf(
-					"fresh state %q stats = %+v, want one confirmation and %d observations",
-					test.state,
-					stats,
-					wantObserved,
-				)
-			}
+			require.Equal(t, 1, stats.Confirmations, "fresh state %q stats = %+v", test.state, stats)
+			require.Equal(t, wantObserved, stats.Observed, "fresh state %q stats = %+v", test.state, stats)
 			mismatchSince := runtimeMismatchSince(t, ctx, fixture)
 			if test.wantCleared {
-				if stats.MarkersCleared != 1 || mismatchSince != nil {
-					t.Fatalf("fresh state %q did not clear marker: stats=%+v marker=%v", test.state, stats, mismatchSince)
-				}
+				require.Equal(t, 1, stats.MarkersCleared, "fresh state %q did not clear marker: stats=%+v", test.state, stats)
+				require.Nil(t, mismatchSince, "fresh state %q did not clear marker: stats=%+v", test.state, stats)
 			} else if stats.MarkersCleared != 0 || mismatchSince == nil {
 				t.Fatalf("fresh state %q did not fail open: stats=%+v marker=%v", test.state, stats, mismatchSince)
 			}
@@ -882,12 +657,8 @@ func TestProviderRuntimeReconciliationProviderErrorUsesScopeCooldown(t *testing.
 		singleErr:   providerErr,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "provider-cooldown", provider)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
-		t.Fatalf("discover provider runtime mismatch: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover provider runtime mismatch")
 	fixture.backdateMismatch(t, ctx)
 	config := RuntimeReconciliationConfig{
 		PageSize:          1,
@@ -905,9 +676,7 @@ func TestProviderRuntimeReconciliationProviderErrorUsesScopeCooldown(t *testing.
 		t.Fatalf("cooldown confirmation = stats %+v error %v", stats, err)
 	}
 	assertRuntimeMismatchMarkerPresent(t, ctx, fixture)
-	if deleted := provider.deletedResources(); len(deleted) != 0 {
-		t.Fatalf("provider error caused deletions: %v", deleted)
-	}
+	require.Len(t, provider.deletedResources(), 0, "provider error caused deletions")
 }
 
 func TestProviderRuntimeReconciliationShutdownCancellationIsNotProviderFailure(t *testing.T) {
@@ -917,12 +686,8 @@ func TestProviderRuntimeReconciliationShutdownCancellationIsNotProviderFailure(t
 		singleState: providers.RuntimeStateRunning,
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "shutdown-cancellation", provider)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 1},
-	); err != nil {
-		t.Fatalf("discover provider runtime mismatch: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{PageSize: 1})
+	require.NoError(t, err, "discover provider runtime mismatch")
 	fixture.backdateMismatch(t, ctx)
 	provider.mu.Lock()
 	provider.singleHook = func(ctx context.Context) error {
@@ -932,18 +697,13 @@ func TestProviderRuntimeReconciliationShutdownCancellationIsNotProviderFailure(t
 	}
 	provider.mu.Unlock()
 
-	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{
-			PageSize:          1,
-			ConfirmationGrace: time.Millisecond,
-			InactivityGrace:   time.Millisecond,
-			Concurrency:       1,
-		},
-	)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("confirmation cancellation error = %v, want context canceled", err)
-	}
+	stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+		PageSize:          1,
+		ConfirmationGrace: time.Millisecond,
+		InactivityGrace:   time.Millisecond,
+		Concurrency:       1,
+	})
+	require.ErrorIs(t, err, context.Canceled, "confirmation cancellation error = %v, want context canceled", err)
 	if stats.ProviderErrors != 0 || stats.Confirmations != 1 {
 		t.Fatalf("confirmation cancellation stats = %+v, want one non-provider confirmation failure", stats)
 	}
@@ -952,9 +712,8 @@ func TestProviderRuntimeReconciliationShutdownCancellationIsNotProviderFailure(t
 	cooldowns := len(state.cooldowns)
 	cursors := len(state.confirmationCursors)
 	state.mu.Unlock()
-	if cooldowns != 0 || cursors != 0 {
-		t.Fatalf("shutdown cancellation retained cooldowns=%d cursors=%d", cooldowns, cursors)
-	}
+	require.Equal(t, 0, cooldowns, "shutdown cancellation retained cooldowns")
+	require.Equal(t, 0, cursors, "shutdown cancellation retained cooldowns")
 }
 
 func TestProviderRuntimeDiscoveryPagesFleetAndProcessesScopesConcurrently(t *testing.T) {
@@ -962,13 +721,8 @@ func TestProviderRuntimeDiscoveryPagesFleetAndProcessesScopesConcurrently(t *tes
 	defer cancel()
 	provider := &runtimeReconciliationTestProvider{bulkState: providers.RuntimeStateRunning}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "concurrent-scopes", provider)
-	secondMachineID := addRuntimeReconciliationScopeMachine(
-		t,
-		ctx,
-		fixture,
-		"concurrent-scopes-second",
-		json.RawMessage(`{"scope":"second"}`),
-	)
+	secondMachineID := addRuntimeReconciliationScopeMachine(t, ctx, fixture, "concurrent-scopes-second",
+		json.RawMessage(`{"scope":"second"}`))
 
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -989,10 +743,8 @@ func TestProviderRuntimeDiscoveryPagesFleetAndProcessesScopesConcurrently(t *tes
 	}
 	done := make(chan discoveryResult, 1)
 	go func() {
-		stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-			ctx,
-			RuntimeReconciliationConfig{PageSize: 1, Concurrency: 2},
-		)
+		stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+			RuntimeReconciliationConfig{PageSize: 1, Concurrency: 2})
 		done <- discoveryResult{stats: stats, err: err}
 	}()
 
@@ -1007,24 +759,18 @@ func TestProviderRuntimeDiscoveryPagesFleetAndProcessesScopesConcurrently(t *tes
 	}
 	close(release)
 	got := <-done
-	if got.err != nil {
-		t.Fatalf("discover provider runtime scopes: %v", got.err)
-	}
+	require.NoError(t, got.err, "discover provider runtime scopes")
 	if got.stats.Scopes != 2 || got.stats.Targets != 2 ||
 		got.stats.MarkersSet != 2 || got.stats.Pages < 2 {
 		t.Fatalf("multi-scope discovery stats = %+v", got.stats)
 	}
 	var marked int
-	if err := fixture.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT count(*)
 FROM machines
 WHERE id IN ($1, $2) AND provider_runtime_mismatch_since IS NOT NULL
-`, fixture.machineID, secondMachineID).Scan(&marked); err != nil {
-		t.Fatalf("count marked scope machines: %v", err)
-	}
-	if marked != 2 {
-		t.Fatalf("marked scope machines = %d, want 2", marked)
-	}
+`, fixture.machineID, secondMachineID).Scan(&marked), "count marked scope machines")
+	require.Equal(t, 2, marked, "marked scope machines")
 }
 
 func TestProviderRuntimeDiscoveryBoundsExactWakeResolutionGlobally(t *testing.T) {
@@ -1036,22 +782,11 @@ func TestProviderRuntimeDiscoveryBoundsExactWakeResolutionGlobally(t *testing.T)
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "wake-resolution-concurrency", provider)
 	for index := range 7 {
-		seedInactiveRuntimeMachine(
-			t,
-			ctx,
-			fixture.pool,
-			fixture.machinePool,
-			fmt.Sprintf("wake-resolution-concurrency-%d", index),
-			time.Now().UTC(),
-		)
+		seedInactiveRuntimeMachine(t, ctx, fixture.pool, fixture.machinePool,
+			fmt.Sprintf("wake-resolution-concurrency-%d", index), time.Now().UTC())
 	}
-	addRuntimeReconciliationScopeMachine(
-		t,
-		ctx,
-		fixture,
-		"wake-resolution-concurrency-second-scope",
-		json.RawMessage(`{"scope":"second"}`),
-	)
+	addRuntimeReconciliationScopeMachine(t, ctx, fixture, "wake-resolution-concurrency-second-scope",
+		json.RawMessage(`{"scope":"second"}`))
 	if _, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
@@ -1091,10 +826,8 @@ WHERE org_id = $1 AND lifecycle_state = 'active' AND asleep_since IS NOT NULL
 	}
 	done := make(chan discoveryResult, 1)
 	go func() {
-		stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-			ctx,
-			RuntimeReconciliationConfig{PageSize: 2, Concurrency: 4},
-		)
+		stats, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+			RuntimeReconciliationConfig{PageSize: 2, Concurrency: 4})
 		done <- discoveryResult{stats: stats, err: err}
 	}()
 	for range 4 {
@@ -1108,12 +841,9 @@ WHERE org_id = $1 AND lifecycle_state = 'active' AND asleep_since IS NOT NULL
 	}
 	close(release)
 	result := <-done
-	if result.err != nil {
-		t.Fatalf("resolve expired protected wakes: %v", result.err)
-	}
-	if result.stats.Confirmations != 9 || maximum.Load() != 4 {
-		t.Fatalf("wake resolution stats = %+v, max concurrency = %d, want 9 and 4", result.stats, maximum.Load())
-	}
+	require.NoError(t, result.err, "resolve expired protected wakes")
+	require.Equal(t, 9, result.stats.Confirmations, "wake resolution stats = %+v", result.stats)
+	require.Equal(t, int32(4), maximum.Load(), "wake resolution stats = %+v", result.stats)
 }
 
 func TestProviderRuntimeConfirmationBoundsConcurrentTargetsGlobally(t *testing.T) {
@@ -1125,26 +855,13 @@ func TestProviderRuntimeConfirmationBoundsConcurrentTargetsGlobally(t *testing.T
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "confirmation-concurrency", provider)
 	for index := range 7 {
-		seedInactiveRuntimeMachine(
-			t,
-			ctx,
-			fixture.pool,
-			fixture.machinePool,
-			fmt.Sprintf("confirmation-concurrency-%d", index),
-			time.Now().UTC(),
-		)
+		seedInactiveRuntimeMachine(t, ctx, fixture.pool, fixture.machinePool,
+			fmt.Sprintf("confirmation-concurrency-%d", index), time.Now().UTC())
 	}
-	addRuntimeReconciliationScopeMachine(
-		t,
-		ctx,
-		fixture,
-		"confirmation-concurrency-second-scope",
-		json.RawMessage(`{"scope":"second"}`),
-	)
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 2, Concurrency: 4},
-	); err != nil {
+	addRuntimeReconciliationScopeMachine(t, ctx, fixture, "confirmation-concurrency-second-scope",
+		json.RawMessage(`{"scope":"second"}`))
+	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+		RuntimeReconciliationConfig{PageSize: 2, Concurrency: 4}); err != nil {
 		t.Fatalf("discover provider runtime mismatches: %v", err)
 	}
 	backdateAllRuntimeMismatches(t, ctx, fixture)
@@ -1180,15 +897,12 @@ func TestProviderRuntimeConfirmationBoundsConcurrentTargetsGlobally(t *testing.T
 	}
 	done := make(chan confirmationResult, 1)
 	go func() {
-		stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(
-			ctx,
-			RuntimeReconciliationConfig{
-				PageSize:          2,
-				ConfirmationGrace: time.Millisecond,
-				InactivityGrace:   time.Millisecond,
-				Concurrency:       4,
-			},
-		)
+		stats, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, RuntimeReconciliationConfig{
+			PageSize:          2,
+			ConfirmationGrace: time.Millisecond,
+			InactivityGrace:   time.Millisecond,
+			Concurrency:       4,
+		})
 		done <- confirmationResult{stats: stats, err: err}
 	}()
 	for range 4 {
@@ -1202,12 +916,9 @@ func TestProviderRuntimeConfirmationBoundsConcurrentTargetsGlobally(t *testing.T
 	}
 	close(release)
 	result := <-done
-	if result.err != nil {
-		t.Fatalf("confirm provider runtime mismatches: %v", result.err)
-	}
-	if result.stats.Confirmations != 9 || maximum.Load() != 4 {
-		t.Fatalf("confirmation stats = %+v, max concurrency = %d, want 9 and 4", result.stats, maximum.Load())
-	}
+	require.NoError(t, result.err, "confirm provider runtime mismatches")
+	require.Equal(t, 9, result.stats.Confirmations, "confirmation stats = %+v", result.stats)
+	require.Equal(t, int32(4), maximum.Load(), "confirmation stats = %+v", result.stats)
 }
 
 func TestProviderRuntimeConfirmationRotatesPastFailingTarget(t *testing.T) {
@@ -1219,21 +930,12 @@ func TestProviderRuntimeConfirmationRotatesPastFailingTarget(t *testing.T) {
 	}
 	fixture := newRuntimeReconciliationFixture(t, ctx, "confirmation-rotation", provider)
 	for index := range 8 {
-		seedInactiveRuntimeMachine(
-			t,
-			ctx,
-			fixture.pool,
-			fixture.machinePool,
-			fmt.Sprintf("confirmation-rotation-%d", index),
-			time.Now().UTC(),
-		)
+		seedInactiveRuntimeMachine(t, ctx, fixture.pool, fixture.machinePool,
+			fmt.Sprintf("confirmation-rotation-%d", index), time.Now().UTC())
 	}
-	if _, err := fixture.manager.DiscoverProviderRuntimeMismatches(
-		ctx,
-		RuntimeReconciliationConfig{PageSize: 2, Concurrency: 4},
-	); err != nil {
-		t.Fatalf("discover provider runtime mismatches: %v", err)
-	}
+	_, err := fixture.manager.DiscoverProviderRuntimeMismatches(ctx,
+		RuntimeReconciliationConfig{PageSize: 2, Concurrency: 4})
+	require.NoError(t, err, "discover provider runtime mismatches")
 	backdateAllRuntimeMismatches(t, ctx, fixture)
 
 	var seenMu sync.Mutex
@@ -1255,9 +957,8 @@ func TestProviderRuntimeConfirmationRotatesPastFailingTarget(t *testing.T) {
 		Concurrency:       4,
 	}
 	first, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, config)
-	if !errors.Is(err, providerErr) || first.Confirmations != 4 {
-		t.Fatalf("first confirmation = stats %+v error %v, want one failed four-target stripe", first, err)
-	}
+	require.ErrorIs(t, err, providerErr, "first confirmation = stats %+v", first)
+	require.Equal(t, 4, first.Confirmations, "first confirmation = stats %+v", first)
 	seenMu.Lock()
 	firstSeen := maps.Clone(seen)
 	seen = make(map[uuid.UUID]struct{})
@@ -1268,9 +969,8 @@ func TestProviderRuntimeConfirmationRotatesPastFailingTarget(t *testing.T) {
 	fixture.manager.runtimeReconciliationState.mu.Unlock()
 	failed.Store(false)
 	second, err := fixture.manager.ConfirmProviderRuntimeMismatches(ctx, config)
-	if !errors.Is(err, providerErr) || second.Confirmations != 4 {
-		t.Fatalf("second confirmation = stats %+v error %v, want one rotated four-target stripe", second, err)
-	}
+	require.ErrorIs(t, err, providerErr, "second confirmation = stats %+v", second)
+	require.Equal(t, 4, second.Confirmations, "second confirmation = stats %+v", second)
 	seenMu.Lock()
 	defer seenMu.Unlock()
 	advanced := false
@@ -1280,9 +980,7 @@ func TestProviderRuntimeConfirmationRotatesPastFailingTarget(t *testing.T) {
 			break
 		}
 	}
-	if !advanced {
-		t.Fatalf("confirmation retry did not rotate beyond first stripe: first=%v second=%v", firstSeen, seen)
-	}
+	require.True(t, advanced, "confirmation retry did not rotate beyond first stripe: first=%v second=%v", firstSeen, seen)
 }
 
 func assertRuntimeMismatchMarkerPresent(
@@ -1292,17 +990,10 @@ func assertRuntimeMismatchMarkerPresent(
 ) {
 	t.Helper()
 	var mismatchSince *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`,
-		fixture.orgID,
-		fixture.machineID,
-	).Scan(&mismatchSince); err != nil {
-		t.Fatalf("load runtime mismatch marker: %v", err)
-	}
-	if mismatchSince == nil {
-		t.Fatal("runtime mismatch incident marker was cleared")
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`, fixture.orgID,
+		fixture.machineID).Scan(&mismatchSince), "load runtime mismatch marker")
+	require.NotNil(t, mismatchSince, "runtime mismatch incident marker was cleared")
 }
 
 func runtimeMismatchSince(
@@ -1312,14 +1003,9 @@ func runtimeMismatchSince(
 ) *time.Time {
 	t.Helper()
 	var mismatchSince *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`,
-		fixture.orgID,
-		fixture.machineID,
-	).Scan(&mismatchSince); err != nil {
-		t.Fatalf("load runtime mismatch marker: %v", err)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`, fixture.orgID,
+		fixture.machineID).Scan(&mismatchSince), "load runtime mismatch marker")
 	return mismatchSince
 }
 
@@ -1343,57 +1029,35 @@ func newRuntimeReconciliationFixture(
 ) runtimeReconciliationFixture {
 	t.Helper()
 	pool := openManagerIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Now().UTC()
 	orgID := seedManagerOrg(t, ctx, pool, "runtime-reconciliation-"+seed, now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+		"runtime-reconciliation-"+seed, "provider-token")
+	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
 		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"runtime-reconciliation-"+seed,
-		"provider-token",
-	)
-	machinePool, err := store.Execution().CreateMachinePool(
-		ctx,
-		machinePoolInputWithDefaultMachineForManagerTest(
-			t,
-			executionstore.CreateMachinePoolInput{
-				OrgID:                    orgID,
-				Name:                     "Runtime Reconciliation " + seed,
-				Provider:                 "capture",
-				ProviderConfig:           json.RawMessage(`{"scope":"test"}`),
-				ProviderAuthSecretID:     providerAuthSecretID,
-				RuntimeProtectionEnabled: true,
-				MaxTotalMachines:         10,
-				MaxTotalCPU:              new(10),
-				MaxTotalMemoryMB:         new(10240),
-				MaxMachineCPU:            new(1),
-				MaxMachineMemoryMB:       new(1024),
-			},
-			1,
-			1024,
-			nil,
-			nil,
-			map[string]any{},
-		),
-	)
-	if err != nil {
-		t.Fatalf("create runtime reconciliation pool: %v", err)
-	}
-	machineID, tokenID, resourceID := seedInactiveRuntimeMachine(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		seed,
-		now,
-	)
+		executionstore.CreateMachinePoolInput{
+			OrgID:                    orgID,
+			Name:                     "Runtime Reconciliation " + seed,
+			Provider:                 "capture",
+			ProviderConfig:           json.RawMessage(`{"scope":"test"}`),
+			ProviderAuthSecretID:     providerAuthSecretID,
+			RuntimeProtectionEnabled: true,
+			MaxTotalMachines:         10,
+			MaxTotalCPU:              new(10),
+			MaxTotalMemoryMB:         new(10240),
+			MaxMachineCPU:            new(1),
+			MaxMachineMemoryMB:       new(1024),
+		},
+		1,
+		1024,
+		nil,
+		nil,
+		map[string]any{},
+	))
+	require.NoError(t, err, "create runtime reconciliation pool")
+	machineID, tokenID, resourceID := seedInactiveRuntimeMachine(t, ctx, pool, machinePool, seed, now)
 
 	definition := &runtimeReconciliationTestDefinition{provider: provider}
 	manager := Manager{
@@ -1425,15 +1089,8 @@ func addRuntimeReconciliationScopeMachine(
 ) uuid.UUID {
 	t.Helper()
 	now := time.Now().UTC()
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		fixture.pool,
-		fixture.store,
-		fixture.orgID,
-		seed,
-		"provider-token",
-	)
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, fixture.pool, fixture.store, fixture.orgID,
+		seed, "provider-token")
 	machinePool, err := fixture.store.Execution().CreateMachinePool(
 		ctx,
 		machinePoolInputWithDefaultMachineForManagerTest(
@@ -1458,17 +1115,8 @@ func addRuntimeReconciliationScopeMachine(
 			map[string]any{},
 		),
 	)
-	if err != nil {
-		t.Fatalf("create second runtime reconciliation pool: %v", err)
-	}
-	machineID, _, _ := seedInactiveRuntimeMachine(
-		t,
-		ctx,
-		fixture.pool,
-		machinePool,
-		seed,
-		now,
-	)
+	require.NoError(t, err, "create second runtime reconciliation pool")
+	machineID, _, _ := seedInactiveRuntimeMachine(t, ctx, fixture.pool, machinePool, seed, now)
 	return machineID
 }
 
@@ -1482,15 +1130,7 @@ func seedInactiveRuntimeMachine(
 ) (uuid.UUID, uuid.UUID, string) {
 	t.Helper()
 	resourceID := "runtime-resource-" + seed
-	machineID := insertPoolMachineForManagerTest(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		"active",
-		resourceID,
-		now,
-	)
+	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "active", resourceID, now)
 	tokenID := uuid.New()
 	runtimeID := uuid.New()
 	inactiveSince := now.Add(-10 * time.Minute)
@@ -1501,7 +1141,7 @@ INSERT INTO machine_daemon_tokens(
 `, tokenID, machinePool.OrgID, machineID, "runtime-reconciliation-token-"+uuid.NewString(), inactiveSince.Add(-time.Minute)); err != nil {
 		t.Fatalf("seed runtime reconciliation daemon token: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 INSERT INTO daemon_runtimes(
     id, org_id, machine_id, daemon_token_id, daemon_instance_id,
     daemon_version, state, state_reason_code, created_at, last_seen_at,
@@ -1510,19 +1150,17 @@ INSERT INTO daemon_runtimes(
     $1, $2, $3, $4, $5, 'test-daemon', 'ended', 'daemon_sleep',
     $6, $6, $7, $7, $7
 )
-`, runtimeID, machinePool.OrgID, machineID, tokenID, uuid.New(), inactiveSince.Add(-time.Minute), inactiveSince); err != nil {
-		t.Fatalf("seed runtime reconciliation daemon runtime: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+`, runtimeID, machinePool.OrgID, machineID, tokenID, uuid.New(), inactiveSince.Add(-time.Minute), inactiveSince)
+	require.NoError(t, err, "seed runtime reconciliation daemon runtime")
+	_, err = pool.Exec(ctx, `
 UPDATE machines
 SET current_daemon_runtime_id = $1,
     asleep_since = $2,
     last_observed_at = $2,
     updated_at = $2
 WHERE org_id = $3 AND id = $4
-`, runtimeID, inactiveSince, machinePool.OrgID, machineID); err != nil {
-		t.Fatalf("attach inactive runtime: %v", err)
-	}
+`, runtimeID, inactiveSince, machinePool.OrgID, machineID)
+	require.NoError(t, err, "attach inactive runtime")
 	return machineID, tokenID, resourceID
 }
 
@@ -1533,12 +1171,8 @@ UPDATE machines
 SET provider_runtime_mismatch_since = statement_timestamp() - interval '5 minutes'
 WHERE org_id = $1 AND id = $2 AND provider_runtime_mismatch_since IS NOT NULL
 `, f.orgID, f.machineID)
-	if err != nil {
-		t.Fatalf("backdate mismatch marker: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("backdate mismatch affected %d rows, want 1", tag.RowsAffected())
-	}
+	require.NoError(t, err, "backdate mismatch marker")
+	require.Equal(t, int64(1), tag.RowsAffected(), "backdate mismatch affected")
 }
 
 func backdateAllRuntimeMismatches(
@@ -1552,12 +1186,8 @@ UPDATE machines
 SET provider_runtime_mismatch_since = statement_timestamp() - interval '5 minutes'
 WHERE org_id = $1 AND provider_runtime_mismatch_since IS NOT NULL
 `, fixture.orgID)
-	if err != nil {
-		t.Fatalf("backdate provider runtime mismatches: %v", err)
-	}
-	if tag.RowsAffected() == 0 {
-		t.Fatal("backdate provider runtime mismatches affected no rows")
-	}
+	require.NoError(t, err, "backdate provider runtime mismatches")
+	require.NotEqual(t, int64(0), tag.RowsAffected(), "backdate provider runtime mismatches affected no rows")
 }
 
 type runtimeReconciliationTestDefinition struct {

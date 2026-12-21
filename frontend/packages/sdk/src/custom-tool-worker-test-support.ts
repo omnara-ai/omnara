@@ -47,6 +47,7 @@ export function toolCall(id = toolCallID) {
     name: 'lookup_customer',
     input,
     type: 'custom',
+    caller: 'model',
     state: 'ready',
     created_at: '2026-11-04T00:00:00Z',
   }

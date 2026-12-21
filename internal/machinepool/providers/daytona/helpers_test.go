@@ -6,25 +6,17 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 )
 
 const testStartupScriptEnvVar = "OMNARA_STARTUP_SCRIPT_PAYLOAD"
 
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
-}
-
 func testOptions(t *testing.T, snapshot, target, startupScript string) map[string]json.RawMessage {
 	t.Helper()
 	return map[string]json.RawMessage{
-		"snapshot":       mustRawJSON(t, snapshot),
-		"target":         mustRawJSON(t, target),
-		"startup_script": mustRawJSON(t, startupScript),
+		"snapshot":       testutil.MustRawJSON(t, snapshot),
+		"target":         testutil.MustRawJSON(t, target),
+		"startup_script": testutil.MustRawJSON(t, startupScript),
 	}
 }
 
@@ -43,10 +35,7 @@ func testMachineProvisioning(
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 }
 
 type fakeAPI struct {

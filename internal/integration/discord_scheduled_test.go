@@ -55,6 +55,7 @@ func TestDiscordScheduledRootAndThreadRecovery(t *testing.T) {
 }
 
 func TestDiscordScheduledUnknownPublicationIsTerminal(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		status    int
@@ -64,6 +65,7 @@ func TestDiscordScheduledUnknownPublicationIsTerminal(t *testing.T) {
 		{name: "missing message ID", status: http.StatusOK, wantPosts: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			f, provider := newDiscordInboxFixture(t)
 			receipt := uuid.New()
 			nonce := base64.RawURLEncoding.EncodeToString(receipt[:])

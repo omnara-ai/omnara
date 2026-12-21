@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/tokenutil"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -22,12 +23,8 @@ func TestMain(m *testing.M) {
 }
 
 func newIntegrationKeyWrapper() secrets.KeyWrapper {
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"storage-integration-key",
-		map[string][]byte{
-			"storage-integration-key": []byte("0123456789abcdef0123456789abcdef"),
-		},
-	)
+	keyWrapper, err := secrets.NewLocalKeyWrapper("storage-integration-key",
+		map[string][]byte{"storage-integration-key": []byte("0123456789abcdef0123456789abcdef")})
 	if err != nil {
 		panic(err)
 	}
@@ -43,13 +40,6 @@ func newIntegrationStore(pool *pgxpool.Pool, opts ...Option) *Store {
 
 func userPrincipal(id uuid.UUID) identitystore.PrincipalRecord {
 	return identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: id}
-}
-
-func normalizedJSON(value json.RawMessage) json.RawMessage {
-	if len(value) == 0 {
-		return json.RawMessage(`{}`)
-	}
-	return value
 }
 
 func sameJSON(a, b json.RawMessage) bool {
@@ -88,9 +78,7 @@ func (providers mergingMachinePoolProviders) BuildMachineProvisioningIntent(
 func mustTestRawJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
+	require.NoError(t, err, "marshal json")
 	return raw
 }
 
