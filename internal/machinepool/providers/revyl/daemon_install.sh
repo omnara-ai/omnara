@@ -46,14 +46,14 @@ cat >"$d/$l.plist" <<EOF
 EOF
 launchctl bootout "$u/$l" 2>/dev/null || :
 i=0
-until launchctl bootstrap "$u" "$d/$l.plist" 2>/dev/null; do
+until e=$(launchctl bootstrap "$u" "$d/$l.plist" 2>&1); do
 	i=$((i + 1))
-	[ "$i" -lt 10 ] || exit 1
+	[ "$i" -lt 10 ] || { echo "launchctl bootstrap $u failed: $e" >&2; exit 1; }
 	sleep 1
 done
 i=0
 until running; do
 	i=$((i + 1))
-	[ "$i" -lt 10 ] || exit 1
+	[ "$i" -lt 10 ] || { echo "$l did not reach state running" >&2; tail -n 20 "$d/daemon.log" >&2 2>/dev/null; exit 1; }
 	sleep 1
 done
