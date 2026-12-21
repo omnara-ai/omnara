@@ -90,8 +90,8 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       cronstrue:
-        specifier: ^3.64.0
-        version: 3.64.0
+        specifier: ^3.68.0
+        version: 3.68.0
       date-fns:
         specifier: ^4.4.0
         version: 4.4.0
@@ -3032,8 +3032,8 @@ packages:
   cookie-es@3.1.1:
     resolution: {integrity: sha512-UaXxwISYJPTr9hwQxMFYZ7kNhSXboMXP+Z3TRX6f1/NyaGPfuNUZOWP1pUEb75B2HjfklIYLVRfWiFZJyC6Npg==}
 
-  cronstrue@3.64.0:
-    resolution: {integrity: sha512-b2X8I645qhrPWt2xiolkUPOMpdaQjl68V+GOwONKf5ufVMHD7mEdW3OerB+qHz8LrJ+vMDx84maxW3bKExduEw==}
+  cronstrue@3.68.0:
+    resolution: {integrity: sha512-mXJX7U/+jedqeDYbMgVouTf6Xlj/tHXWG0626X+82CXrIzmYwyEdT6GIYSQduFk0g6OecYJT1uVYzx7Mlk09Hg==}
     hasBin: true
 
   cross-spawn@7.0.6:
@@ -7042,7 +7042,7 @@ snapshots:
 
   cookie-es@3.1.1: {}
 
-  cronstrue@3.64.0: {}
+  cronstrue@3.68.0: {}
 
   cross-spawn@7.0.6:
     dependencies:
