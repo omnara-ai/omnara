@@ -137,6 +137,17 @@ describe('modelProviderKind', () => {
 })
 
 describe('Bedrock provider requests', () => {
+  it('recognizes Runtime FIPS without treating it as a Gateway endpoint', () => {
+    const host = 'https://bedrock-runtime-fips.us-east-1.amazonaws.com'
+    const path = '/gateway/gw_example/openai/v1/responses'
+    expect(parseBedrockEndpoint(host, path)).toMatchObject({
+      region: 'us-east-1',
+      service: 'bedrock',
+      gateway: false,
+    })
+    expect(parseBedrockEndpoint(host + '.example.org')).toBeUndefined()
+  })
+
   it.each([
     ['runtime', 'openai-chat-completions', '/v1', '/openai/v1/chat/completions'],
     ['runtime', 'openai-responses', '/v1', '/openai/v1/responses'],

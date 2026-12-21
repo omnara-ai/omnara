@@ -106,10 +106,10 @@ export function modelProviderOption(value: ModelProviderOption) {
 }
 
 function bedrockHost(host: string) {
-  const runtime = /^bedrock-runtime\.([^.]+)\.amazonaws\.com\.?$/.exec(host)
-  const region = runtime?.[1] ?? /^bedrock-mantle\.([^.]+)\.api\.aws\.?$/.exec(host)?.[1]
+  const runtime = /^bedrock-runtime(-fips)?\.([^.]+)\.amazonaws\.com\.?$/.exec(host)
+  const region = runtime?.[2] ?? /^bedrock-mantle\.([^.]+)\.api\.aws\.?$/.exec(host)?.[1]
   if (!region) return undefined
-  return { region, service: runtime ? 'bedrock' : 'bedrock-mantle' }
+  return { region, service: runtime ? 'bedrock' : 'bedrock-mantle', fips: !!runtime?.[1] }
 }
 
 export function parseBedrockEndpoint(baseUrl: string, endpointPath = '') {
@@ -124,7 +124,8 @@ export function parseBedrockEndpoint(baseUrl: string, endpointPath = '') {
   const path = url.pathname.replace(/\/+$/, '') + endpointPath
   return {
     ...endpoint,
-    gateway: endpoint.service === 'bedrock' && /^\/gateway\/[a-zA-Z0-9_-]+\//.test(path),
+    gateway:
+      endpoint.service === 'bedrock' && !endpoint.fips && /^\/gateway\/[a-zA-Z0-9_-]+\//.test(path),
   }
 }
 

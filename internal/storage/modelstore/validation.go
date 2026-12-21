@@ -25,7 +25,7 @@ import (
 )
 
 var sigV4ScopeComponentPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-var bedrockRuntimeEndpointPattern = regexp.MustCompile(`^bedrock-runtime\.([^.]+)\.amazonaws\.com\.?$`)
+var bedrockRuntimeEndpointPattern = regexp.MustCompile(`^bedrock-runtime(-fips)?\.([^.]+)\.amazonaws\.com\.?$`)
 var bedrockMantleEndpointPattern = regexp.MustCompile(`^bedrock-mantle\.([^.]+)\.api\.aws\.?$`)
 var bedrockGatewayPrefix = regexp.MustCompile(`^/gateway/[a-zA-Z0-9_-]+/`)
 
@@ -372,6 +372,7 @@ type BedrockEndpoint struct {
 	GatewayPrefix string
 	region        string
 	path          string
+	fips          bool
 }
 
 func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
@@ -382,10 +383,11 @@ func parseBedrockEndpoint(baseURL, endpointPath string) BedrockEndpoint {
 	host := strings.ToLower(parsed.Hostname())
 	path := strings.TrimRight(parsed.EscapedPath(), "/") + strings.TrimSpace(endpointPath)
 	if match := bedrockRuntimeEndpointPattern.FindStringSubmatch(host); match != nil {
-		return BedrockEndpoint{
-			Service: "bedrock", region: match[1], path: path,
-			GatewayPrefix: strings.TrimSuffix(bedrockGatewayPrefix.FindString(path), "/"),
+		endpoint := BedrockEndpoint{Service: "bedrock", region: match[2], path: path, fips: match[1] != ""}
+		if !endpoint.fips {
+			endpoint.GatewayPrefix = strings.TrimSuffix(bedrockGatewayPrefix.FindString(path), "/")
 		}
+		return endpoint
 	}
 	if match := bedrockMantleEndpointPattern.FindStringSubmatch(host); match != nil {
 		return BedrockEndpoint{Service: "bedrock-mantle", region: match[1], path: path}
@@ -418,6 +420,9 @@ func validateBedrockEndpoint(
 	}
 	if strings.ContainsAny(baseURL, "?#") {
 		return fmt.Errorf("base_url cannot include query or fragment: %w", storeerr.ErrInvalidModelProviderConfig)
+	}
+	if endpoint.fips && strings.HasPrefix(endpoint.path, "/gateway/") {
+		return fmt.Errorf("cannot use Bedrock Gateway with a FIPS endpoint: %w", storeerr.ErrInvalidModelProviderConfig)
 	}
 	if authKind == ModelProviderAuthKindSigV4 {
 		signingService, signingRegion, err := ModelProviderSigV4ServiceRegion(authOptions)

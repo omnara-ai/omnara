@@ -140,19 +140,22 @@ it('clears cached model limits when switching to a Bedrock Gateway', async () =>
   expect(queryClient.getQueryData(key)).toBeUndefined()
 })
 
-it('updates the signing service when moving a Bedrock URL to Runtime', async () => {
-  const base = 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'
-  const bodies = await saveWithFallbacks(() => enter('Base URL', base), {
-    ...provider,
-    base_url: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1',
-    api_variant: 'bedrock',
-    auth_kind: 'sigv4',
-    auth_options: { region: 'us-east-1', service: 'bedrock-mantle' },
-  })
-  expect(bodies).toMatchObject([
-    { base_url: base, auth_options: { service: 'bedrock', region: 'us-east-1' } },
-  ])
-})
+it.each(['bedrock-runtime', 'bedrock-runtime-fips'])(
+  'updates the signing service when moving from Mantle to %s',
+  async (host) => {
+    const base = `https://${host}.us-east-1.amazonaws.com/openai/v1`
+    const bodies = await saveWithFallbacks(() => enter('Base URL', base), {
+      ...provider,
+      base_url: 'https://bedrock-mantle.us-east-1.api.aws/openai/v1',
+      api_variant: 'bedrock',
+      auth_kind: 'sigv4',
+      auth_options: { region: 'us-east-1', service: 'bedrock-mantle' },
+    })
+    expect(bodies).toMatchObject([
+      { base_url: base, auth_options: { service: 'bedrock', region: 'us-east-1' } },
+    ])
+  },
+)
 
 it('omits the entire SigV4 route when only the timeout changes on a legacy provider', async () => {
   const bodies = await saveWithFallbacks(() => enter('Total request timeout (ms)', '90000'), {

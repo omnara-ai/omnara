@@ -387,10 +387,26 @@ func TestBedrockEndpoints(t *testing.T) {
 	}
 }
 
+func TestBedrockRuntimeFIPS(t *testing.T) {
+	const host = "https://bedrock-runtime-fips.us-east-1.amazonaws.com"
+	config := ModelProviderConfigRecord{
+		BaseURL: host + "/openai/v1", EndpointPath: "/responses",
+		APIFormat: modelprotocol.APIFormatOpenAIResponses, AuthKind: ModelProviderAuthKindBearerToken,
+	}
+	require.True(t, config.SkipCatalogProbe())
+
+	config.BaseURL = host + "/gateway/gw_example/openai/v1"
+	require.True(t, config.SkipCatalogProbe())
+	err := validateBedrockEndpoint(config.BaseURL, config.EndpointPath, config.APIFormat, config.AuthKind, nil)
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
+	require.ErrorContains(t, err, "cannot use Bedrock Gateway with a FIPS endpoint")
+}
+
 func TestBedrockSigningScope(t *testing.T) {
 	for _, tc := range []struct{ host, service string }{
 		{"bedrock-mantle.us-west-2.api.aws", "bedrock-mantle"},
 		{"bedrock-runtime.us-west-2.amazonaws.com", "bedrock"},
+		{"bedrock-runtime-fips.us-west-2.amazonaws.com", "bedrock"},
 	} {
 		check := func(service, region string) error {
 			opts := json.RawMessage(fmt.Sprintf(`{"service":%q,"region":%q}`, service, region))
