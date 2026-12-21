@@ -11,7 +11,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { errorMessage } from '@/lib/submit-status'
 import { cn } from '@/lib/utils'
 
 /** The picker's top bar: which provider to pick from, then the search box. */
@@ -98,54 +97,12 @@ export function ConfiguredModelPickerHeader({
   )
 }
 
-export interface DiscardProviderAction {
-  pending: boolean
-  error: Error | null
-  onClick: () => void
-}
-
-export function DiscardProviderButton({
-  action,
-  disabled,
-  hasDrafts,
-}: {
-  action: DiscardProviderAction
-  disabled: boolean
-  hasDrafts: boolean
-}) {
-  return (
-    <div className="space-y-2 text-sm">
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={disabled}
-        loading={action.pending}
-        onClick={action.onClick}
-      >
-        Discard provider and edit settings
-      </Button>
-      {hasDrafts && (
-        <p className="text-muted-foreground">
-          This clears model drafts and keeps your credentials.
-        </p>
-      )}
-      {action.error && (
-        <p role="alert" className="text-destructive">
-          {errorMessage(action.error, 'Could not delete the model provider')}
-        </p>
-      )}
-    </div>
-  )
-}
-
 /** The picker's bottom bar: projects to share with, then dismiss and the primary action. */
 export function ConfiguredModelPickerFooter({
   orgId,
   projectIds,
   onProjectIdsChange,
   failedProjectIds,
-  busy,
   submitting,
   dismissLabel,
   onDismiss,
@@ -159,7 +116,6 @@ export function ConfiguredModelPickerFooter({
   onProjectIdsChange: (projectIds: string[]) => void
   /** Selected projects whose share failed, highlighted so they can be removed before a retry. */
   failedProjectIds: string[]
-  busy: boolean
   submitting: boolean
   /** Omitted to hide the secondary button. */
   dismissLabel?: ReactNode
@@ -181,12 +137,12 @@ export function ConfiguredModelPickerFooter({
         value={projectIds}
         onChange={onProjectIdsChange}
         failedProjectIds={failedProjectIds}
-        disabled={busy}
+        disabled={submitting}
         isProjectEligible={(project) => project.access.can_manage_access}
       />
       <div className={cn('flex gap-2', !inline && 'ml-auto')}>
         {dismissLabel !== undefined && (
-          <Button type="button" variant="ghost" disabled={busy} onClick={onDismiss}>
+          <Button type="button" variant="ghost" disabled={submitting} onClick={onDismiss}>
             {dismissLabel}
           </Button>
         )}

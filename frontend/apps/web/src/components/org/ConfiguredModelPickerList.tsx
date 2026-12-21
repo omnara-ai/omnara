@@ -1,8 +1,10 @@
 import type { DiscoveredProviderModel, ModelCatalog } from '@omnara/sdk'
-import type { KeyboardEvent, ReactNode, Ref } from 'react'
+import { type KeyboardEvent, type ReactNode, type Ref, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { errorMessage } from '@/lib/submit-status'
+import { cn } from '@/lib/utils'
 
 import { CustomModelRow, DiscoveredModelRow, SelectedModelRow } from './ConfiguredModelPickerRows'
 import type { ConfiguredModelDraft } from './CreateConfiguredModelDialogState'
@@ -18,6 +20,7 @@ export function ConfiguredModelPickerList({
   catalogError,
   loading,
   empty,
+  compact,
   search,
   drafts,
   draftError,
@@ -34,6 +37,7 @@ export function ConfiguredModelPickerList({
   onSelect,
   onAddCustom,
   onRowKeyDown,
+  onEditProvider,
 }: {
   listRef: Ref<HTMLUListElement>
   providerName: string
@@ -41,6 +45,7 @@ export function ConfiguredModelPickerList({
   catalogError: unknown
   loading: boolean
   empty: boolean
+  compact: boolean
   search: string
   drafts: ConfiguredModelDraft[]
   draftError: (draft: ConfiguredModelDraft) => string
@@ -58,10 +63,14 @@ export function ConfiguredModelPickerList({
   onSelect: (model: DiscoveredProviderModel) => void
   onAddCustom: () => void
   onRowKeyDown: (event: KeyboardEvent<HTMLElement>) => void
+  /** Offered when the catalog fails, to go back and fix the provider's settings. */
+  onEditProvider?: () => Promise<void>
 }) {
   return (
     <>
-      {catalog?.status === 'failed' && <CatalogWarning />}
+      {catalog?.status === 'failed' && (
+        <CatalogWarning disabled={disabled} onEditProvider={onEditProvider} />
+      )}
       {catalogError !== undefined && (
         <p role="alert" className="text-destructive text-sm">
           {errorMessage(catalogError, 'Could not load the provider’s models.')} You can still add a
@@ -71,7 +80,10 @@ export function ConfiguredModelPickerList({
       <ul
         ref={listRef}
         aria-label="Models"
-        className="@container -mx-3 flex max-h-[min(50vh,28rem)] min-h-28 flex-col overflow-y-auto"
+        className={cn(
+          '@container -mx-3 flex max-h-[min(50vh,28rem)] flex-col overflow-y-auto',
+          compact ? 'min-h-11' : 'min-h-28',
+        )}
       >
         {loading ? (
           <ListStatus>
@@ -143,7 +155,28 @@ export function ConfiguredModelPickerList({
   )
 }
 
-function CatalogWarning() {
+function CatalogWarning({
+  disabled,
+  onEditProvider,
+}: {
+  disabled: boolean
+  onEditProvider?: () => Promise<void>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [editError, setEditError] = useState('')
+
+  async function editProvider() {
+    if (!onEditProvider) return
+    setEditing(true)
+    setEditError('')
+    try {
+      await onEditProvider()
+    } catch (error) {
+      setEditError(errorMessage(error, 'Could not delete the model provider'))
+      setEditing(false)
+    }
+  }
+
   return (
     <div role="alert" className="text-warning text-sm">
       <p className="font-medium">Warning: unable to fetch available models. This might mean:</p>
@@ -153,6 +186,22 @@ function CatalogWarning() {
         <li>This API endpoint doesn&apos;t support listing models</li>
       </ul>
       <p className="mt-2">You can still add a model by entering its slug above.</p>
+      {onEditProvider && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-3"
+          disabled={disabled || editing}
+          loading={editing}
+          onClick={() => {
+            void editProvider()
+          }}
+        >
+          Back to provider settings
+        </Button>
+      )}
+      {editError && <p className="text-destructive mt-2">{editError}</p>}
     </div>
   )
 }
@@ -174,5 +223,5 @@ function emptyMessage(catalog: ModelCatalog | undefined, search: string) {
   if (catalog.models?.length) {
     return 'All models in this catalog require your own OpenRouter API key. Enter a different model slug above.'
   }
-  return 'No models to show. Enter a model slug above to add one.'
+  return 'This provider didn’t report any models. Enter a model slug above to add one.'
 }

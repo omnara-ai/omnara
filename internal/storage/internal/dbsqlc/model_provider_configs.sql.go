@@ -1320,47 +1320,6 @@ func (q *Queries) ListConfiguredModels(ctx context.Context, arg ListConfiguredMo
 	return items, nil
 }
 
-const listCurrentProviderModelSlugs = `-- name: ListCurrentProviderModelSlugs :many
-SELECT m.name, r.provider_model_slug
-FROM configured_models m
-JOIN configured_model_revisions r ON r.org_id = m.org_id
-  AND r.configured_model_id = m.id AND r.id = m.current_revision_id
-WHERE m.org_id = $1
-  AND m.model_provider_config_id = $2
-  AND m.deleted_at IS NULL
-ORDER BY m.name
-`
-
-type ListCurrentProviderModelSlugsParams struct {
-	OrgID                 uuid.UUID
-	ModelProviderConfigID uuid.UUID
-}
-
-type ListCurrentProviderModelSlugsRow struct {
-	Name              string
-	ProviderModelSlug string
-}
-
-func (q *Queries) ListCurrentProviderModelSlugs(ctx context.Context, arg ListCurrentProviderModelSlugsParams) ([]ListCurrentProviderModelSlugsRow, error) {
-	rows, err := q.db.Query(ctx, listCurrentProviderModelSlugs, arg.OrgID, arg.ModelProviderConfigID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListCurrentProviderModelSlugsRow{}
-	for rows.Next() {
-		var i ListCurrentProviderModelSlugsRow
-		if err := rows.Scan(&i.Name, &i.ProviderModelSlug); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listModelProviderConfigs = `-- name: ListModelProviderConfigs :many
 WITH listed AS (
  SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,
@@ -1820,8 +1779,8 @@ func (q *Queries) LockConfiguredModelForUse(ctx context.Context, arg LockConfigu
 	return i, err
 }
 
-const lockModelProviderConfigForModelWrite = `-- name: LockModelProviderConfigForModelWrite :one
-SELECT management_kind, api_format, api_variant, base_url, endpoint_path
+const lockModelProviderConfigForConfiguredModelCreate = `-- name: LockModelProviderConfigForConfiguredModelCreate :one
+SELECT id, management_kind, api_format, api_variant
 FROM model_provider_configs
 WHERE org_id = $1
   AND id = $2
@@ -1829,28 +1788,26 @@ WHERE org_id = $1
 FOR SHARE
 `
 
-type LockModelProviderConfigForModelWriteParams struct {
+type LockModelProviderConfigForConfiguredModelCreateParams struct {
 	OrgID uuid.UUID
 	ID    uuid.UUID
 }
 
-type LockModelProviderConfigForModelWriteRow struct {
+type LockModelProviderConfigForConfiguredModelCreateRow struct {
+	ID             uuid.UUID
 	ManagementKind string
 	ApiFormat      string
 	ApiVariant     string
-	BaseUrl        string
-	EndpointPath   string
 }
 
-func (q *Queries) LockModelProviderConfigForModelWrite(ctx context.Context, arg LockModelProviderConfigForModelWriteParams) (LockModelProviderConfigForModelWriteRow, error) {
-	row := q.db.QueryRow(ctx, lockModelProviderConfigForModelWrite, arg.OrgID, arg.ID)
-	var i LockModelProviderConfigForModelWriteRow
+func (q *Queries) LockModelProviderConfigForConfiguredModelCreate(ctx context.Context, arg LockModelProviderConfigForConfiguredModelCreateParams) (LockModelProviderConfigForConfiguredModelCreateRow, error) {
+	row := q.db.QueryRow(ctx, lockModelProviderConfigForConfiguredModelCreate, arg.OrgID, arg.ID)
+	var i LockModelProviderConfigForConfiguredModelCreateRow
 	err := row.Scan(
+		&i.ID,
 		&i.ManagementKind,
 		&i.ApiFormat,
 		&i.ApiVariant,
-		&i.BaseUrl,
-		&i.EndpointPath,
 	)
 	return i, err
 }

@@ -72,7 +72,7 @@ export function modelProviderKind(
   if (matches('theopenlake.com')) return 'openlake'
   if (matches('anthropic.com')) return 'anthropic'
   if (matches('openai.com')) return 'openai'
-  if (host.startsWith('bedrock') && host.endsWith('.api.aws')) return 'bedrock'
+  if (bedrockHost(host)) return 'bedrock'
   return 'custom'
 }
 
@@ -81,22 +81,16 @@ export function modelProviderLabel(provider: ModelProviderOption) {
 }
 
 export const apiFormatOptions = [
-  { value: 'openai-chat-completions', label: 'OpenAI Chat Completions' },
-  { value: 'openai-responses', label: 'OpenAI Responses' },
-  { value: 'anthropic-messages', label: 'Anthropic Messages' },
-] satisfies { value: ModelApiFormat; label: string }[]
+  { value: 'openai-chat-completions', label: 'OpenAI Chat Completions', path: '/chat/completions' },
+  { value: 'openai-responses', label: 'OpenAI Responses', path: '/responses' },
+  { value: 'anthropic-messages', label: 'Anthropic Messages', path: '/messages' },
+] satisfies { value: ModelApiFormat; label: string; path: string }[]
 
-export function apiFormatLabel(value: ModelApiFormat) {
-  return apiFormatOptions.find((option) => option.value === value)?.label ?? value
+export function apiFormatOption(value: string) {
+  return apiFormatOptions.find((option) => option.value === value)
 }
 
 export const baseUrlPattern = /^https?:\/\/\S+$/i
-
-const bedrockPaths = {
-  'openai-chat-completions': '/chat/completions',
-  'openai-responses': '/responses',
-  'anthropic-messages': '/messages',
-} satisfies Record<ModelApiFormat, string>
 
 export const bedrockAuthOptions = [
   { value: 'api-key', label: 'API key' },
@@ -111,6 +105,13 @@ export function modelProviderOption(value: ModelProviderOption) {
   return modelProviderOptions.find((option) => option.value === value) ?? modelProviderOptions[0]
 }
 
+function bedrockHost(host: string) {
+  const runtime = /^bedrock-runtime\.([^.]+)\.amazonaws\.com\.?$/.exec(host)
+  const region = runtime?.[1] ?? /^bedrock-mantle\.([^.]+)\.api\.aws\.?$/.exec(host)?.[1]
+  if (!region) return undefined
+  return { region, service: runtime ? 'bedrock' : 'bedrock-mantle' }
+}
+
 export function parseBedrockEndpoint(baseUrl: string, endpointPath = '') {
   let url: URL
   try {
@@ -118,69 +119,13 @@ export function parseBedrockEndpoint(baseUrl: string, endpointPath = '') {
   } catch {
     return undefined
   }
-  const runtime = /^bedrock-runtime\.([^.]+)\.amazonaws\.com\.?$/.exec(url.hostname)
-  const region = runtime?.[1] ?? /^bedrock-mantle\.([^.]+)\.api\.aws\.?$/.exec(url.hostname)?.[1]
-  if (!region) return undefined
+  const endpoint = bedrockHost(url.hostname)
+  if (!endpoint) return undefined
   const path = url.pathname.replace(/\/+$/, '') + endpointPath
   return {
-    region,
-    service: runtime ? 'bedrock' : 'bedrock-mantle',
-    path,
-    gateway: !!runtime && /^\/gateway\/[a-zA-Z0-9_-]+\//.test(path),
+    ...endpoint,
+    gateway: endpoint.service === 'bedrock' && /^\/gateway\/[a-zA-Z0-9_-]+\//.test(path),
   }
-}
-
-export function bedrockModelError(provider: ModelProviderConfig | undefined, slug: string) {
-  if (!provider) return ''
-  const endpoint = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
-  if (!endpoint || endpoint.gateway) return ''
-
-  const id = slug.trim()
-  const profile = /^(?:global|us|us-gov|eu|apac|au|ca|jp|in)\.([a-z0-9-]+\.[a-zA-Z0-9.:-]+)$/.exec(
-    id,
-  )
-  const needsRuntime = endpoint.service === 'bedrock-mantle' && profile
-  const model = profile?.[1] ?? id
-  const messages = provider.api_format === 'anthropic-messages'
-  const wrongClaudeAPI = model.startsWith('anthropic.claude-') && !messages
-  const wrongGPTAPI = model.startsWith('openai.gpt-') && messages
-  if (needsRuntime && wrongClaudeAPI)
-    return 'Use Bedrock Runtime for this Claude profile and check the AWS model card for Anthropic Messages support.'
-  if (needsRuntime && wrongGPTAPI)
-    return 'Use Bedrock Runtime for this GPT profile and check the AWS model card for Chat Completions or Responses support.'
-  if (needsRuntime)
-    return 'Cross-region inference profiles require Bedrock Runtime instead of Mantle.'
-  if (wrongClaudeAPI)
-    return 'This Claude model does not support Chat Completions or Responses on Bedrock. Check the AWS model card for Anthropic Messages support.'
-  if (wrongGPTAPI)
-    return 'This GPT model does not support Anthropic Messages on Bedrock. Check the AWS model card for Chat Completions or Responses support.'
-  const chatOnly =
-    /^google\.gemma-3-(4|12|27)b-it$/.test(model) ||
-    /^qwen\.qwen3-((235b-a22b-2507|32b)(-v1:0)?|coder-(30b-a3b|480b-a35b)(-instruct|-v1:0)|coder-next|(next-80b-a3b|vl-235b-a22b)(-instruct)?)$/.test(
-      model,
-    )
-  const gemma4 = /^google\.gemma-4-(31b|26b-a4b|e2b)$/.test(model)
-  if (chatOnly && provider.api_format !== 'openai-chat-completions')
-    return 'Use Chat Completions for this Bedrock model.'
-  if (gemma4 && (endpoint.service === 'bedrock' || messages))
-    return 'Use Mantle /openai/v1 with Chat Completions or Responses for Gemma 4.'
-  const oss = /^openai\.gpt-oss-(safeguard-)?(20b|120b)(-1:0)?$/.test(model)
-  const closedGPT =
-    /^openai\.gpt-(5\.[45]|5\.6-(sol|luna|terra|cyber)|6-(sol|astra|luna|cyber)|6\.1-(sol|terra)|6\.2-(sol|astra)|6\.3-astra|daybreak-blue-(5\.6-sol|6-(sol|luna)))$/.test(
-      model,
-    )
-  if (endpoint.service === 'bedrock') {
-    if (oss && provider.api_format === 'openai-responses')
-      return 'Use Runtime Chat Completions or Mantle Responses for GPT OSS.'
-    if (closedGPT && !profile)
-      return 'Choose a supported cross-region inference profile for this GPT model on Bedrock Runtime.'
-  } else {
-    if (endpoint.path.startsWith('/openai/v1/') && (oss || chatOnly))
-      return 'Use the Mantle /v1 prefix.'
-    if (endpoint.path.startsWith('/v1/') && (closedGPT || gemma4))
-      return 'Use the Mantle /openai/v1 prefix.'
-  }
-  return ''
 }
 
 export function mantlePrefix(values: CreateModelProviderFormValues) {
@@ -189,18 +134,22 @@ export function mantlePrefix(values: CreateModelProviderFormValues) {
 
 export function bedrockTarget(values: CreateModelProviderFormValues) {
   const region = values.region.trim()
-  const api = values.bedrockAPI
+  const api = apiFormatOption(values.bedrockAPI)
   if (!api || !awsRegionPattern.test(region)) return null
   const runtime = values.bedrockEndpoint === 'runtime'
   const host = runtime
     ? `bedrock-runtime.${region}.amazonaws.com`
     : `bedrock-mantle.${region}.api.aws`
   const prefix =
-    api === 'anthropic-messages' ? '/anthropic/v1' : runtime ? '/openai/v1' : mantlePrefix(values)
+    api.value === 'anthropic-messages'
+      ? '/anthropic/v1'
+      : runtime
+        ? '/openai/v1'
+        : mantlePrefix(values)
   return {
-    apiFormat: api,
+    apiFormat: api.value,
     baseUrl: `https://${host}${prefix}`,
-    path: bedrockPaths[api],
+    path: api.path,
     service: runtime ? 'bedrock' : 'bedrock-mantle',
     region,
   }

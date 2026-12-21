@@ -387,70 +387,6 @@ func TestBedrockEndpoints(t *testing.T) {
 	}
 }
 
-func TestBedrockModelRoutes(t *testing.T) {
-	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
-	const mantle = "https://bedrock-mantle.eu-west-1.api.aws/v1"
-	const chat = modelprotocol.APIFormatOpenAIChatCompletions
-	const responses = modelprotocol.APIFormatOpenAIResponses
-	const messages = modelprotocol.APIFormatAnthropicMessages
-	const sonnet = "anthropic.claude-sonnet-5-5"
-	for _, tc := range []struct {
-		base          string
-		format        modelprotocol.APIFormat
-		slug, problem string
-	}{
-		{mantle, chat, sonnet, "Claude"},
-		{mantle, chat, "eu." + sonnet, "Runtime for this Claude profile"},
-		{runtime, responses, "us." + sonnet, "Claude"},
-		{mantle, messages, "eu." + sonnet, "Bedrock Runtime"},
-		{mantle, messages, "in.anthropic.claude-sonnet-5", "Bedrock Runtime"},
-		{mantle, chat, "global.amazon.ergo-1.0", "Bedrock Runtime"},
-		{mantle, responses, "openai.gpt-6-astra", "/openai/v1"},
-		{mantle, messages, sonnet, ""},
-		{mantle, messages, "openai.gpt-oss-20b", "GPT"},
-		{runtime, messages, "us.openai.gpt-6.3-astra", "GPT"},
-		{mantle, messages, "vendor.gpt-alias", ""},
-		{"https://proxy.example.com/v1", messages, "openai.gpt-oss-20b", ""},
-		{"https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/anthropic/v1", messages, "openai.gpt-alias", ""},
-		{mantle, chat, "vendor.claude-alias", ""},
-		{mantle, responses, "in.unknown", ""},
-		{runtime, responses, "us.openai.gpt-6.3-astra", ""},
-		{runtime, messages, "us." + sonnet, ""},
-		{runtime, chat, "global.amazon.ergo-1.0", ""},
-		{"https://proxy.example.com/v1", chat, "eu." + sonnet, ""},
-		{"https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1", chat, sonnet, ""},
-	} {
-		endpoint := parseBedrockEndpoint(tc.base, DefaultModelProviderEndpointPath(tc.format))
-		err := endpoint.ValidateModel(tc.format, tc.slug)
-		if tc.problem == "" {
-			require.NoError(t, err, tc.slug)
-		} else {
-			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, tc.slug)
-			require.ErrorContains(t, err, tc.problem)
-		}
-	}
-}
-
-func TestSharedBedrockRoutes(t *testing.T) {
-	body, err := os.ReadFile("../../../testdata/bedrock-routes.json")
-	require.NoError(t, err)
-	var cases []struct {
-		Base, Path        string
-		Format            modelprotocol.APIFormat
-		Allowed, Rejected []string
-	}
-	require.NoError(t, json.Unmarshal(body, &cases))
-	for _, tc := range cases {
-		endpoint := parseBedrockEndpoint(tc.Base, tc.Path)
-		for _, slug := range tc.Allowed {
-			require.NoError(t, endpoint.ValidateModel(tc.Format, slug), slug)
-		}
-		for _, slug := range tc.Rejected {
-			require.ErrorIs(t, endpoint.ValidateModel(tc.Format, slug), storeerr.ErrInvalidModelProviderConfig, slug)
-		}
-	}
-}
-
 func TestBedrockSigningScope(t *testing.T) {
 	for _, tc := range []struct{ host, service string }{
 		{"bedrock-mantle.us-west-2.api.aws", "bedrock-mantle"},
@@ -486,26 +422,6 @@ func TestDefaultModelProviderTemplateRejectsSigV4(t *testing.T) {
 	}, nil)
 	require.Error(t, err, "PrepareDefaultModelProviderTemplate error")
 	require.Contains(t, err.Error(), "do not support sigv4 authentication", "PrepareDefaultModelProviderTemplate error")
-}
-
-func TestBedrockDefaultModels(t *testing.T) {
-	template := DefaultModelProviderTemplate{
-		Provisioner:          "test",
-		Name:                 "default-provider",
-		CredentialSecretName: "default-provider-credentials",
-		APIFormat:            modelprotocol.APIFormatOpenAIResponses,
-		APIVariant:           modelprotocol.APIVariantBedrock,
-		BaseURL:              "https://bedrock-mantle.us-west-2.api.aws/openai/v1",
-		Models: []DefaultConfiguredModelTemplate{{
-			Name: "astra", ProviderModelSlug: "us.openai.gpt-6.3-astra", ContextWindowTokens: 128000,
-		}},
-	}
-	_, err := PrepareDefaultModelProviderTemplate(template, nil)
-	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
-	require.ErrorContains(t, err, "astra")
-	template.BaseURL = "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1"
-	_, err = PrepareDefaultModelProviderTemplate(template, nil)
-	require.NoError(t, err)
 }
 
 func TestAPIVariantOptionsPassThroughConfig(t *testing.T) {

@@ -165,7 +165,6 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 	if err := validateModelProviderTimeoutMS("idle_timeout_ms", template.IdleTimeoutMS); err != nil {
 		return err
 	}
-	endpoint := parseBedrockEndpoint(template.BaseURL, template.EndpointPath)
 	seen := make(map[string]struct{}, len(template.Models))
 	for _, model := range template.Models {
 		if model.Name == "" || model.ProviderModelSlug == "" {
@@ -175,9 +174,6 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 			return fmt.Errorf("model name %q is duplicated", model.Name)
 		}
 		seen[model.Name] = struct{}{}
-		if err := endpoint.ValidateModel(apiFormat, model.ProviderModelSlug); err != nil {
-			return fmt.Errorf("default model %q: %w", model.Name, err)
-		}
 		if model.Name == template.AssistantModel && !boolPtrDefault(model.SupportsTools, true) {
 			return fmt.Errorf("assistant_model %q must support tools", model.Name)
 		}

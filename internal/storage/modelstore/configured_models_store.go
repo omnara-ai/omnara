@@ -100,9 +100,9 @@ func (s *Store) createConfiguredModelTx(
 	if err := lifecyclelock.EnterActiveOrganization(ctx, tx, input.OrgID); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
-	provider, err := qtx.LockModelProviderConfigForModelWrite(
+	providerConfigRow, err := qtx.LockModelProviderConfigForConfiguredModelCreate(
 		ctx,
-		dbsqlc.LockModelProviderConfigForModelWriteParams{
+		dbsqlc.LockModelProviderConfigForConfiguredModelCreateParams{
 			OrgID: input.OrgID,
 			ID:    input.ModelProviderConfigID,
 		},
@@ -110,30 +110,26 @@ func (s *Store) createConfiguredModelTx(
 	if err != nil {
 		return ConfiguredModelRecord{}, err
 	}
-	if managementKind == management.Cluster && management.Kind(provider.ManagementKind) != management.Cluster {
+	if managementKind == management.Cluster && management.Kind(providerConfigRow.ManagementKind) != management.Cluster {
 		return ConfiguredModelRecord{}, fmt.Errorf(
 			"cluster-managed configured models require a cluster-managed provider: %w",
 			storeerr.ErrStateTransitionConflict,
 		)
-	}
-	if err := parseBedrockEndpoint(provider.BaseUrl, provider.EndpointPath).ValidateModel(
-		modelprotocol.APIFormat(provider.ApiFormat), input.ProviderModelSlug); err != nil {
-		return ConfiguredModelRecord{}, err
 	}
 	if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
 	if err := validateTenantModelOnClusterProvider(
 		managementKind,
-		management.Kind(provider.ManagementKind),
-		modelprotocol.APIVariant(provider.ApiVariant),
+		management.Kind(providerConfigRow.ManagementKind),
+		modelprotocol.APIVariant(providerConfigRow.ApiVariant),
 		input.ProviderModelSlug,
 		input.APIVariantOptions,
 	); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
 	if err := validateConfiguredModelOptions(
-		modelprotocol.APIFormat(provider.ApiFormat), configuredModelOptionsFromCreate(input),
+		modelprotocol.APIFormat(providerConfigRow.ApiFormat), configuredModelOptionsFromCreate(input),
 	); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
@@ -191,12 +187,6 @@ func (s *Store) PatchConfiguredModel(
 	if err := lifecyclelock.EnterActiveOrganization(ctx, tx, input.OrgID); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
-	provider, err := qtx.LockModelProviderConfigForModelWrite(ctx, dbsqlc.LockModelProviderConfigForModelWriteParams{
-		OrgID: input.OrgID, ID: input.ModelProviderConfigID,
-	})
-	if err != nil {
-		return ConfiguredModelRecord{}, err
-	}
 	current, err := lockConfiguredModelCurrentRevisionForMutationTx(ctx, qtx, input.OrgID, input.ID)
 	if err != nil {
 		return ConfiguredModelRecord{}, err
@@ -236,20 +226,7 @@ func (s *Store) PatchConfiguredModel(
 		}
 		return record, nil
 	}
-	format := modelprotocol.APIFormat(provider.ApiFormat)
-	if update.ProviderModelSlug != current.ProviderModelSlug {
-		endpoint := parseBedrockEndpoint(provider.BaseUrl, provider.EndpointPath)
-		if err := endpoint.ValidateModel(format, update.ProviderModelSlug); err != nil {
-			return ConfiguredModelRecord{}, err
-		}
-	}
-	if err := validateTenantModelOnClusterProvider(
-		management.Tenant, management.Kind(provider.ManagementKind), modelprotocol.APIVariant(provider.ApiVariant),
-		update.ProviderModelSlug, update.APIVariantOptions,
-	); err != nil {
-		return ConfiguredModelRecord{}, err
-	}
-	record, err := updateConfiguredModelTx(ctx, qtx, update, management.Tenant, format)
+	record, err := updateConfiguredModelTx(ctx, qtx, update, management.Tenant)
 	if err != nil {
 		return ConfiguredModelRecord{}, err
 	}
@@ -330,7 +307,6 @@ func updateConfiguredModelTx(
 	qtx *dbsqlc.Queries,
 	input configuredModelUpdate,
 	managementKind management.Kind,
-	format modelprotocol.APIFormat,
 ) (ConfiguredModelRecord, error) {
 	input = normalizeConfiguredModelUpdate(input)
 	if input.Name == "" {
@@ -344,10 +320,29 @@ func updateConfiguredModelTx(
 	if input.ProviderModelSlug == "" {
 		return ConfiguredModelRecord{}, errors.New("provider model slug is required")
 	}
+	providerConfig, err := qtx.GetModelProviderConfig(
+		ctx,
+		dbsqlc.GetModelProviderConfigParams{OrgID: input.OrgID, ID: input.ModelProviderConfigID},
+	)
+	if err != nil {
+		return ConfiguredModelRecord{}, err
+	}
 	if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
-	if err := validateConfiguredModelOptions(format, configuredModelOptionsFromUpdate(input)); err != nil {
+	if err := validateTenantModelOnClusterProvider(
+		managementKind,
+		management.Kind(providerConfig.ManagementKind),
+		modelprotocol.APIVariant(providerConfig.ApiVariant),
+		input.ProviderModelSlug,
+		input.APIVariantOptions,
+	); err != nil {
+		return ConfiguredModelRecord{}, err
+	}
+	if err := validateConfiguredModelOptions(
+		modelprotocol.APIFormat(providerConfig.ApiFormat),
+		configuredModelOptionsFromUpdate(input),
+	); err != nil {
 		return ConfiguredModelRecord{}, err
 	}
 	row, err := qtx.UpdateConfiguredModel(

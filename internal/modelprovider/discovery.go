@@ -138,9 +138,6 @@ func discoverModels(
 			if len(entry.Status) > 0 && json.Unmarshal(entry.Status, &status) == nil && status == "unavailable" {
 				continue
 			}
-			if endpoint.ValidateModel(providerConfig.APIFormat, entry.ID) != nil {
-				continue
-			}
 		}
 		contextWindowTokens := entry.contextWindowTokens()
 		maxOutputTokens := clampedMaxOutput(contextWindowTokens, entry.maxOutputTokens())

@@ -1,4 +1,4 @@
-import { useConfiguredModels, useUpdateModelProvider } from '@omnara/react'
+import { useUpdateModelProvider } from '@omnara/react'
 import { type ModelProviderConfig } from '@omnara/sdk'
 import { type SyntheticEvent, useId, useState } from 'react'
 
@@ -29,7 +29,6 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { useCompleteInfiniteQueryItems } from '@/hooks/use-complete-infinite-query-items'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError } from '@/lib/submit-status'
 
@@ -63,14 +62,13 @@ function endpointEdits(
   const path = state.endpointPath.trim()
   const region = state.region.trim()
   const signed = provider.auth_kind === 'sigv4'
-  const original = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
+  const service = signed ? parseBedrockEndpoint(baseUrl)?.service : undefined
   if (
     baseUrl === provider.base_url &&
     path === provider.endpoint_path &&
     (!signed || region === provider.auth_options.region)
   ) {
-    const suggestedService =
-      signed && original?.service !== provider.auth_options.service ? original?.service : undefined
+    const suggestedService = service !== provider.auth_options.service ? service : undefined
     return {
       suggestedService,
       changes:
@@ -79,43 +77,15 @@ function endpointEdits(
           : {},
     }
   }
-  const next = parseBedrockEndpoint(baseUrl, path)
   return {
-    switchedTo:
-      original && next && !original.gateway && !next.gateway && original.service !== next.service
-        ? next.service
-        : undefined,
     changes: {
       base_url: baseUrl,
       endpoint_path: path,
       auth_options: signed
-        ? { service: next?.service ?? provider.auth_options.service, region }
+        ? { service: service ?? provider.auth_options.service, region }
         : undefined,
     },
   }
-}
-
-function BedrockModelIdHints({
-  provider,
-  toRuntime,
-}: {
-  provider: ModelProviderConfig
-  toRuntime: boolean
-}) {
-  const query = useConfiguredModels(provider.org_id, provider.id)
-  const { items } = useCompleteInfiniteQueryItems(query, true)
-  return items.map((model) => {
-    const slug = model.provider_model_slug
-    const base = slug.replace(/-1:0$/, '')
-    if (base !== 'openai.gpt-oss-20b' && base !== 'openai.gpt-oss-120b') return null
-    const target = toRuntime ? `${base}-1:0` : base
-    if (target === slug) return null
-    return (
-      <span key={model.id} className="block break-words">
-        Edit {model.name} separately to change <code>{slug}</code> to <code>{target}</code>.
-      </span>
-    )
-  })
 }
 
 function changedFallbackKeys(rows: FallbackKeyRow[], saved: string[]) {
@@ -152,7 +122,7 @@ export function EditModelProviderDialog({
   })
   const errorMessage = statusError(state.status)
   const [repairService, setRepairService] = useState(false)
-  const { changes, switchedTo, suggestedService } = endpointEdits(provider, state, repairService)
+  const { changes, suggestedService } = endpointEdits(provider, state, repairService)
 
   async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -197,14 +167,6 @@ export function EditModelProviderDialog({
                   setState((prev) => ({ ...prev, baseUrl: event.target.value }))
                 }}
               />
-              {switchedTo && (
-                <FieldDescription>
-                  Model IDs can differ between Runtime and Mantle. Check existing IDs before saving.
-                  {provider.api_format === 'openai-chat-completions' && (
-                    <BedrockModelIdHints provider={provider} toRuntime={switchedTo === 'bedrock'} />
-                  )}
-                </FieldDescription>
-              )}
             </Field>
             <Field>
               <FieldLabel htmlFor={`${idPrefix}-endpoint-path`}>Endpoint path</FieldLabel>

@@ -31,23 +31,13 @@ WHERE org_id = sqlc.arg(org_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL;
 
--- name: LockModelProviderConfigForModelWrite :one
-SELECT management_kind, api_format, api_variant, base_url, endpoint_path
+-- name: LockModelProviderConfigForConfiguredModelCreate :one
+SELECT id, management_kind, api_format, api_variant
 FROM model_provider_configs
 WHERE org_id = sqlc.arg(org_id)
   AND id = sqlc.arg(id)
   AND deleted_at IS NULL
 FOR SHARE;
-
--- name: ListCurrentProviderModelSlugs :many
-SELECT m.name, r.provider_model_slug
-FROM configured_models m
-JOIN configured_model_revisions r ON r.org_id = m.org_id
-  AND r.configured_model_id = m.id AND r.id = m.current_revision_id
-WHERE m.org_id = sqlc.arg(org_id)
-  AND m.model_provider_config_id = sqlc.arg(model_provider_config_id)
-  AND m.deleted_at IS NULL
-ORDER BY m.name;
 
 -- name: GetModelProviderConfigByName :one
 SELECT id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path,

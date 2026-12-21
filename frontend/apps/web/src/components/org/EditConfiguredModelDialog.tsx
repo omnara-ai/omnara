@@ -1,5 +1,5 @@
 import { useUpdateConfiguredModel } from '@omnara/react'
-import { type ConfiguredModel, type ModelPricing, type ModelProviderConfig } from '@omnara/sdk'
+import { type ConfiguredModel, type ModelPricing } from '@omnara/sdk'
 import { zModelPricing } from '@omnara/sdk/zod'
 import { useForm } from '@tanstack/react-form'
 import { useId } from 'react'
@@ -20,7 +20,6 @@ import { resourceNameValid } from '@/lib/resource-name'
 import { errorMessage } from '@/lib/submit-status'
 
 import { configuredModelTokenLimitsError } from './CreateConfiguredModelDialogState'
-import { bedrockModelError } from './CreateModelProviderDialogState'
 
 function optionalNumber(value: string) {
   return value.trim() === '' ? null : Number(value)
@@ -68,13 +67,11 @@ export function EditConfiguredModelDialog({
   onOpenChange,
   orgId,
   model,
-  provider,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   orgId: string
   model: ConfiguredModel
-  provider?: ModelProviderConfig
 }) {
   const idPrefix = useId()
   const mutation = useUpdateConfiguredModel(orgId)
@@ -90,12 +87,9 @@ export function EditConfiguredModelDialog({
     cacheReadPrice: model.pricing?.cache_read_mtok ?? '',
     cacheWritePrice: model.pricing?.cache_write_mtok ?? '',
   }
-  const slugError = (slug: string) =>
-    slug.trim() === model.provider_model_slug ? '' : bedrockModelError(provider, slug)
   const valid = (value: typeof defaultValues) =>
     resourceNameValid(value.name) &&
     value.slug.trim() !== '' &&
-    !slugError(value.slug) &&
     !configuredModelTokenLimitsError(value) &&
     !pricingError(value)
   const form = useForm({
@@ -104,13 +98,12 @@ export function EditConfiguredModelDialog({
       if (!valid(value)) {
         return
       }
-      const slug = value.slug.trim()
       try {
         await mutation.mutateAsync({
           modelProviderConfigID: model.model_provider_config_id,
           configuredModelID: model.id,
           name: value.name === model.name ? undefined : value.name,
-          provider_model_slug: slug === model.provider_model_slug ? undefined : slug,
+          provider_model_slug: value.slug.trim(),
           context_window_tokens: Number(value.contextWindowTokens),
           max_output_tokens: optionalNumber(value.maxOutputTokens),
           default_max_output_tokens: optionalNumber(value.defaultMaxOutputTokens),
@@ -155,27 +148,18 @@ export function EditConfiguredModelDialog({
               )}
             </form.Field>
             <form.Field name="slug">
-              {(field) => {
-                const problem = slugError(field.state.value)
-                return (
-                  <Field>
-                    <FieldLabel htmlFor={`${idPrefix}-slug`}>Provider model slug</FieldLabel>
-                    <Input
-                      id={`${idPrefix}-slug`}
-                      value={field.state.value}
-                      aria-invalid={!!problem}
-                      onChange={(event) => {
-                        field.handleChange(event.target.value)
-                      }}
-                    />
-                    {problem && (
-                      <p role="alert" className="text-destructive text-sm">
-                        {problem}
-                      </p>
-                    )}
-                  </Field>
-                )
-              }}
+              {(field) => (
+                <Field>
+                  <FieldLabel htmlFor={`${idPrefix}-slug`}>Provider model slug</FieldLabel>
+                  <Input
+                    id={`${idPrefix}-slug`}
+                    value={field.state.value}
+                    onChange={(event) => {
+                      field.handleChange(event.target.value)
+                    }}
+                  />
+                </Field>
+              )}
             </form.Field>
             <form.Field name="contextWindowTokens">
               {(field) => (

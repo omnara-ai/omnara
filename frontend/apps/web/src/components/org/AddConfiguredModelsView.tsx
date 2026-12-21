@@ -4,8 +4,6 @@ import { useState } from 'react'
 import {
   ConfiguredModelPickerFooter,
   ConfiguredModelPickerHeader,
-  type DiscardProviderAction,
-  DiscardProviderButton,
 } from './ConfiguredModelPickerChrome'
 import { ConfiguredModelPickerList } from './ConfiguredModelPickerList'
 import {
@@ -13,7 +11,7 @@ import {
   configuredModelDraft,
   configuredModelDraftError,
 } from './CreateConfiguredModelDialogState'
-import { bedrockModelError, parseBedrockEndpoint } from './CreateModelProviderDialogState'
+import { parseBedrockEndpoint } from './CreateModelProviderDialogState'
 import { useConfiguredModelSubmission } from './useConfiguredModelSubmission'
 import { useModelPickerKeyboard } from './useModelPickerKeyboard'
 import { useModelPickerOptions } from './useModelPickerOptions'
@@ -39,7 +37,7 @@ export function AddConfiguredModelsView({
   defaultProjectIds,
   dismissLabel,
   onDone,
-  discardProvider,
+  onEditProvider,
   inline,
 }: {
   orgId: string
@@ -50,7 +48,8 @@ export function AddConfiguredModelsView({
   /** Shows a secondary button that closes without adding models. */
   dismissLabel?: string
   onDone: () => void
-  discardProvider?: DiscardProviderAction
+  /** Discards the provider and returns to its settings, offered while its catalog fails. */
+  onEditProvider?: () => Promise<void>
   inline?: boolean
 }) {
   const submission = useConfiguredModelSubmission(orgId, onDone, defaultProjectIds)
@@ -70,7 +69,6 @@ export function AddConfiguredModelsView({
     availableModels,
     addedModels,
     existingNames,
-    providerNeedsCorrection,
     loading,
     empty,
   } = useModelPickerOptions({
@@ -79,10 +77,9 @@ export function AddConfiguredModelsView({
     drafts,
     search,
   })
-  const { retrying, submitting } = submission
-  const busy = submitting || !!discardProvider?.pending
-  const locked = busy || retrying
   const bedrockHint = bedrockModelHint(provider, catalog)
+  const { retrying, submitting } = submission
+  const locked = submitting || retrying
 
   /** Names a draft must not reuse: the provider's models and the other drafts. */
   function takenNames(exceptId?: string) {
@@ -92,10 +89,7 @@ export function AddConfiguredModelsView({
   }
 
   function draftError(draft: ConfiguredModelDraft) {
-    return (
-      bedrockModelError(provider, draft.slug) ||
-      configuredModelDraftError(draft, takenNames(draft.id))
-    )
+    return configuredModelDraftError(draft, takenNames(draft.id))
   }
 
   function newDraft(model: DiscoveredProviderModel) {
@@ -103,13 +97,6 @@ export function AddConfiguredModelsView({
   }
 
   const ready = drafts.length > 0 && drafts.every((draft) => !draftError(draft))
-
-  const canSubmit = !busy && (retrying || ready)
-
-  function submit() {
-    if (!canSubmit) return
-    void (retrying ? submission.retrySharing(drafts.length) : addModels())
-  }
 
   function switchProvider(nextProviderId: string) {
     const next = providers.find((candidate) => candidate.id === nextProviderId)
@@ -147,7 +134,10 @@ export function AddConfiguredModelsView({
         addCustom()
       }
     },
-    onSubmitShortcut: submit,
+    onSubmitShortcut: () => {
+      if (retrying) void retrySharing()
+      else if (ready && !submitting) void addModels()
+    },
   })
 
   function select(draft: ConfiguredModelDraft) {
@@ -170,6 +160,10 @@ export function AddConfiguredModelsView({
     const failed = await submission.add(providerId, drafts)
     setDrafts(failed)
     setExpandedId(null)
+  }
+
+  function retrySharing() {
+    return submission.retrySharing(drafts.length)
   }
 
   return (
@@ -195,6 +189,7 @@ export function AddConfiguredModelsView({
         catalogError={catalogError}
         loading={loading}
         empty={empty && !bedrockHint}
+        compact={!!bedrockHint && !catalog?.models?.length && existingNames.size === 0}
         search={search}
         drafts={drafts}
         draftError={draftError}
@@ -223,14 +218,9 @@ export function AddConfiguredModelsView({
         }}
         onAddCustom={addCustom}
         onRowKeyDown={onRowKeyDown}
+        // Once models are added the provider is in use, so it's no longer discarded.
+        onEditProvider={submission.addedCount === 0 ? onEditProvider : undefined}
       />
-      {discardProvider && submission.addedCount === 0 && providerNeedsCorrection && (
-        <DiscardProviderButton
-          action={discardProvider}
-          disabled={locked || loading}
-          hasDrafts={drafts.length > 0}
-        />
-      )}
       {submission.error && (
         <p role="alert" className="text-destructive text-sm">
           {submission.error}
@@ -241,13 +231,14 @@ export function AddConfiguredModelsView({
         projectIds={submission.projectIds}
         onProjectIdsChange={submission.setProjectIds}
         failedProjectIds={submission.failedProjectIds}
-        busy={busy}
         submitting={submitting}
         dismissLabel={dismissButtonLabel(dismissLabel, retrying, submission.addedCount)}
         onDismiss={onDone}
         primaryLabel={retrying ? 'Retry sharing' : addModelsLabel(drafts.length)}
-        primaryDisabled={!canSubmit}
-        onPrimary={submit}
+        primaryDisabled={submitting || (!retrying && !ready)}
+        onPrimary={() => {
+          void (retrying ? retrySharing() : addModels())
+        }}
         inline={inline}
       />
     </div>
@@ -255,52 +246,42 @@ export function AddConfiguredModelsView({
 }
 
 function bedrockModelHint(provider: ModelProviderConfig | undefined, catalog?: ModelCatalog) {
-  if (!provider) return null
+  if (!provider || catalog?.status !== 'ok') return null
   const endpoint = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
-  if (
-    endpoint &&
-    (provider.api_variant === 'default' || endpoint.gateway) &&
-    catalog?.models?.length
-  ) {
+  if (!endpoint && provider.api_variant !== 'bedrock') return null
+  if (catalog.models?.length) {
     return (
       <p role="status" className="text-muted-foreground text-sm">
         Some listed models may require a different Bedrock API or URL path.
       </p>
     )
   }
-  if (provider.api_variant !== 'bedrock' && (endpoint?.service !== 'bedrock' || endpoint.gateway)) {
-    return null
-  }
-  if (endpoint?.gateway && provider.auth_kind !== 'sigv4') return null
-  const untested = 'Credentials and model access haven’t been tested.'
-  if (endpoint?.gateway) {
-    return (
-      <p role="status" className="text-muted-foreground text-sm">
-        Enter a model alias or inference profile allowed by your gateway. {untested}
-      </p>
-    )
-  }
+  const skipped =
+    provider.auth_kind === 'sigv4' || (endpoint?.service === 'bedrock' && !endpoint.gateway)
+  if (!skipped && (provider.api_variant !== 'bedrock' || endpoint?.gateway)) return null
   return (
-    <div role="status" className="text-muted-foreground text-sm">
-      Enter a model ID above. Check the API and context window
-      {endpoint && ' for ' + endpoint.region} on the{' '}
-      <a
-        className="underline"
-        href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html"
-        target="_blank"
-        rel="noreferrer"
-      >
-        AWS model card
-      </a>
-      .
-      {endpoint?.service === 'bedrock' &&
-        ' If in-region inference is unavailable, use a supported geographic or global profile ID.'}
-      {endpoint?.service === 'bedrock-mantle' &&
-        ' Mantle availability varies by region. Use Runtime for cross-region profiles.'}{' '}
-      {endpoint?.service === 'bedrock' || provider.auth_kind === 'sigv4'
-        ? untested
+    <p role="status" className="text-muted-foreground text-sm">
+      {endpoint?.gateway ? (
+        'Enter a model alias or inference profile allowed by your gateway.'
+      ) : (
+        <>
+          Enter a model ID above. Check the API, path and context window
+          {endpoint && ' for ' + endpoint.region} on the{' '}
+          <a
+            className="underline"
+            href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html"
+            target="_blank"
+            rel="noreferrer"
+          >
+            AWS model card
+          </a>
+          .
+        </>
+      )}{' '}
+      {skipped
+        ? 'Credentials and model access haven’t been tested.'
         : 'Listing models does not verify inference access.'}
-    </div>
+    </p>
   )
 }
 

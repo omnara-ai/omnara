@@ -460,19 +460,6 @@ func (s *Store) PatchModelProviderConfig(
 			strings.TrimSpace(update.AuthKind), update.AuthOptions); err != nil {
 			return ModelProviderConfigRecord{}, err
 		}
-		if route := current.changedBedrockRoute(update.BaseURL, update.EndpointPath); route.Service != "" {
-			models, err := qtx.ListCurrentProviderModelSlugs(ctx, dbsqlc.ListCurrentProviderModelSlugsParams{
-				OrgID: current.OrgID, ModelProviderConfigID: current.ID,
-			})
-			if err != nil {
-				return ModelProviderConfigRecord{}, fmt.Errorf("check current provider models: %w", err)
-			}
-			for _, m := range models {
-				if err := route.ValidateModel(current.APIFormat, m.ProviderModelSlug); err != nil {
-					return ModelProviderConfigRecord{}, fmt.Errorf("configured model %q: %w", m.Name, err)
-				}
-			}
-		}
 	}
 	if input.SecretHeaders != nil {
 		headers, err := ModelProviderHeadersFromColumns(update.Headers, update.SecretHeaders)

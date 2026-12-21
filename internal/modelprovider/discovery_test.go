@@ -142,10 +142,8 @@ func TestBedrockCatalogRoutes(t *testing.T) {
 		}
 		isGateway := strings.HasPrefix(tc.want, gateway+"/")
 		slug := "vendor.model"
-		if isGateway {
+		if isGateway || strings.HasPrefix(tc.want, mantle+"/") {
 			slug = "team-instruct"
-		} else if tc.base == mantle+"/v1" && tc.format == chat {
-			slug = "qwen.qwen3-coder-30b-a3b-instruct"
 		}
 		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			require.Equal(t, http.MethodGet, req.Method)
@@ -230,51 +228,24 @@ func TestMantleDiscoveryPreservesCustomAuthHeader(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestMantleCatalogFiltersUnavailableAndIncompatibleModels(t *testing.T) {
+func TestMantleCatalogSkipsUnavailableModels(t *testing.T) {
 	t.Parallel()
-	const catalog = `{"data":[
-		{"id":"anthropic.claude-fable-5","status":"unavailable"},
-		{"id":"anthropic.claude-sonnet-5-5","status":"available"},
-		{"id":"openai.gpt-oss-20b","status":"available"},
-		{"id":"qwen.qwen3-coder-30b-a3b-instruct"},
-		{"id":"google.gemma-3-12b-it"},
-		{"id":"google.gemma-4-31b"},
-		{"id":"us.anthropic.claude-sonnet-5-5"},
-		{"id":"vendor.model"}
-	]}`
+	config := discoveryProviderConfig("https://bedrock-mantle.us-west-2.api.aws/v1",
+		modelprotocol.APIFormatOpenAIChatCompletions, modelstore.ModelProviderAuthKindBearerToken, `{}`)
+	config.APIVariant = modelprotocol.APIVariantDefault
+	config.EndpointPath = "/chat/completions"
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(catalog))}, nil
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"vendor.first","status":"unavailable"},
+				{"id":"vendor.second","status":"available"}
+			]}`)),
+		}, nil
 	})}
-	const mantle = "https://bedrock-mantle.us-west-2.api.aws"
-	for _, tc := range []struct {
-		base   string
-		format modelprotocol.APIFormat
-		want   []string
-	}{
-		{mantle + "/anthropic/v1", modelprotocol.APIFormatAnthropicMessages, []string{
-			"anthropic.claude-sonnet-5-5", "vendor.model",
-		}},
-		{mantle + "/v1", modelprotocol.APIFormatOpenAIResponses, []string{"openai.gpt-oss-20b", "vendor.model"}},
-		{mantle + "/openai/v1", modelprotocol.APIFormatOpenAIResponses, []string{"google.gemma-4-31b", "vendor.model"}},
-		{mantle + "/v1", modelprotocol.APIFormatOpenAIChatCompletions, []string{
-			"openai.gpt-oss-20b", "qwen.qwen3-coder-30b-a3b-instruct", "google.gemma-3-12b-it", "vendor.model",
-		}},
-		{"https://proxy.example.com/v1", modelprotocol.APIFormatOpenAIResponses, []string{
-			"anthropic.claude-fable-5", "anthropic.claude-sonnet-5-5", "openai.gpt-oss-20b",
-			"google.gemma-3-12b-it", "google.gemma-4-31b", "us.anthropic.claude-sonnet-5-5", "vendor.model",
-		}},
-	} {
-		config := discoveryProviderConfig(tc.base, tc.format, modelstore.ModelProviderAuthKindBearerToken, "{}")
-		config.APIVariant = modelprotocol.APIVariantDefault
-		config.EndpointPath = modelstore.DefaultModelProviderEndpointPath(tc.format)
-		models, err := discoverModels(t.Context(), client, config, "test-key", nil)
-		require.NoError(t, err)
-		var got []string
-		for _, model := range models {
-			got = append(got, model.Slug)
-		}
-		require.ElementsMatch(t, tc.want, got, tc.base)
-	}
+	models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	require.NoError(t, err)
+	require.Equal(t, []DiscoveredModel{{Slug: "vendor.second"}}, models)
 }
 
 func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing.T) {

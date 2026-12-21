@@ -43,7 +43,6 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 				prepared.Name,
 			)
 		}
-		route := current.changedBedrockRoute(prepared.BaseURL, prepared.EndpointPath)
 		desiredProvider := CreateModelProviderConfigInput{
 			OrgID:              current.OrgID,
 			Name:               prepared.Name,
@@ -158,7 +157,6 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 					qtx,
 					configuredModelUpdateFromDefault(model.ID, desired),
 					management.Cluster,
-					current.APIFormat,
 				); err != nil {
 					return nil, nil, fmt.Errorf("update default configured model %q: %w", modelTemplate.Name, err)
 				}
@@ -168,9 +166,6 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 			model := configuredModelRecordFromListSQLC(modelRow)
 			name := model.Name
 			if model.ManagementKind != management.Cluster {
-				if err := route.ValidateModel(current.APIFormat, model.ProviderModelSlug); err != nil {
-					return nil, nil, fmt.Errorf("configured model %q: %w", name, err)
-				}
 				continue
 			}
 			if _, desired := desiredNames[name]; desired {
@@ -191,9 +186,6 @@ func (s *Store) ReconcileDefaultModelProviderTx(
 				return nil, nil, fmt.Errorf("check removed configured model %q: %w", name, err)
 			}
 			if state.UsedByActiveAgent || state.UsedByAgentProfile {
-				if err := route.ValidateModel(current.APIFormat, model.ProviderModelSlug); err != nil {
-					return nil, nil, fmt.Errorf("configured model %q: %w", name, err)
-				}
 				warnings = append(warnings, fmt.Sprintf(
 					"cannot remove configured model %q because an active agent or current agent profile still references it",
 					name,

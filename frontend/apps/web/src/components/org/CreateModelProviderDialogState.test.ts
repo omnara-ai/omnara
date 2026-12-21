@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import * as z from 'zod'
 
-import { modelProviderConfig } from '@/test/fixtures'
-
-import routeCases from '../../../../../../testdata/bedrock-routes.json?raw'
 import {
-  bedrockModelError,
   bedrockTarget,
   createModelProviderFormDefaults,
   createModelProviderFormValid,
@@ -115,6 +110,12 @@ describe('modelProviderKind', () => {
     expect(
       modelProviderKind({ ...config, base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1' }),
     ).toBe('bedrock')
+    expect(
+      modelProviderKind({
+        ...config,
+        base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+      }),
+    ).toBe('bedrock')
   })
 
   it('prefers the API variant and SigV4 auth over the host', () => {
@@ -125,71 +126,17 @@ describe('modelProviderKind', () => {
   it('falls back to custom for unknown or lookalike hosts', () => {
     expect(modelProviderKind({ ...config, base_url: 'https://llm.example.com/v1' })).toBe('custom')
     expect(modelProviderKind({ ...config, base_url: 'https://notopenai.com/v1' })).toBe('custom')
+    expect(
+      modelProviderKind({
+        ...config,
+        base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com.example.org',
+      }),
+    ).toBe('custom')
     expect(modelProviderKind({ ...config, base_url: 'not a url' })).toBe('custom')
   })
 })
 
 describe('Bedrock provider requests', () => {
-  it('agrees with the server on supported Bedrock routes', () => {
-    const cases = z
-      .array(
-        z.object({
-          base: z.string(),
-          path: z.string(),
-          format: z.enum(['openai-responses', 'openai-chat-completions', 'anthropic-messages']),
-          allowed: z.array(z.string()),
-          rejected: z.array(z.string()),
-        }),
-      )
-      .parse(JSON.parse(routeCases))
-    for (const { base, path, format, allowed, rejected } of cases) {
-      const config = modelProviderConfig({
-        base_url: base,
-        endpoint_path: path,
-        api_format: format,
-        api_variant: 'bedrock',
-      })
-      for (const slug of allowed) expect(bedrockModelError(config, slug), slug).toBe('')
-      for (const slug of rejected) expect(bedrockModelError(config, slug), slug).not.toBe('')
-    }
-  })
-
-  it('rejects GPT models on direct Messages routes and allows gateway aliases', () => {
-    const messages = modelProviderConfig({
-      api_format: 'anthropic-messages',
-      api_variant: 'default',
-      base_url: 'https://bedrock-mantle.us-west-2.api.aws/anthropic/v1',
-      endpoint_path: '/messages',
-    })
-    expect(bedrockModelError(messages, 'openai.gpt-oss-20b')).toContain('GPT')
-    expect(bedrockModelError(messages, 'vendor.gpt-alias')).toBe('')
-    const runtime = { ...messages, base_url: 'https://bedrock-runtime.us-west-2.amazonaws.com' }
-    const direct = { ...runtime, endpoint_path: '/anthropic/v1/messages' }
-    expect(bedrockModelError(direct, 'us.openai.gpt-6.3-astra')).toContain('GPT')
-    const gateway = { ...runtime, endpoint_path: '/gateway/gw_test/anthropic/v1/messages' }
-    expect(bedrockModelError(gateway, 'openai.gpt-alias')).toBe('')
-  })
-
-  it('allows Runtime profiles, unknown model IDs and independently routed aliases', () => {
-    const runtime = modelProviderConfig({
-      api_variant: 'bedrock',
-      base_url: 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1',
-    })
-    expect(bedrockModelError(runtime, 'us.openai.gpt-6.3-astra')).toBe('')
-    expect(bedrockModelError(runtime, 'vendor.claude-alias')).toBe('')
-    const claude = 'eu.anthropic.claude-sonnet-5-5'
-    expect(bedrockModelError(runtime, claude)).toContain('Claude')
-    expect(bedrockModelError({ ...runtime, base_url: 'https://proxy.example.org' }, claude)).toBe(
-      '',
-    )
-    const gateway = {
-      ...runtime,
-      base_url: 'https://bedrock-runtime.us-west-2.amazonaws.com',
-      endpoint_path: '/gateway/gw_test/openai/v1/responses',
-    }
-    expect(bedrockModelError(gateway, claude)).toBe('')
-  })
-
   it.each([
     ['runtime', 'openai-chat-completions', '/v1', '/openai/v1/chat/completions'],
     ['runtime', 'openai-responses', '/v1', '/openai/v1/responses'],

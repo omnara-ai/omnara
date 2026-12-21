@@ -32,7 +32,7 @@ import {
   providerSecretName,
 } from './CreateModelProviderDialogState'
 import { FallbackKeysEditor } from './FallbackKeysEditor'
-import { ModelProviderEndpointSettings } from './ModelProviderEndpoint'
+import { BedrockProviderFields, CustomProviderFields } from './ModelProviderEndpoint'
 import { ModelProviderTypeSelect } from './ModelProviderTypeSelect'
 
 type ProviderStep =
@@ -188,16 +188,15 @@ export function ModelProviderWizard({
     }
   }
 
-  const provider = modelProviderOption(values.provider)
-  const credential = credentialFieldCopy(values, provider)
-  const endpointSettings = (
-    <ModelProviderEndpointSettings
-      values={values}
-      onChange={(patch) => {
-        setValues((prev) => ({ ...prev, ...patch }))
-      }}
-    />
-  )
+  // Deletes the provider whose catalog failed so its settings, kept in the form, can be fixed.
+  async function backToProviderSettings(providerId: string) {
+    await deleteModelProvider.mutateAsync(providerId)
+    setPhase({ step: 'provider' })
+  }
+
+  function changeEndpoint(patch: Partial<CreateModelProviderFormValues>) {
+    setValues((prev) => ({ ...prev, ...patch }))
+  }
 
   if (phase.step === 'models') {
     return (
@@ -209,21 +208,13 @@ export function ModelProviderWizard({
         dismissLabel={inline ? 'Back' : 'Skip for now'}
         inline={inline}
         onDone={onDone}
-        discardProvider={{
-          pending: deleteModelProvider.isPending,
-          error: deleteModelProvider.error,
-          onClick: () => {
-            deleteModelProvider.mutate(phase.provider.id, {
-              onSuccess: () => {
-                setPhase({ step: 'provider' })
-              },
-            })
-          },
-        }}
+        onEditProvider={() => backToProviderSettings(phase.provider.id)}
       />
     )
   }
 
+  const provider = modelProviderOption(values.provider)
+  const credential = credentialFieldCopy(values, provider)
   return (
     <>
       {!inline && (
@@ -255,7 +246,9 @@ export function ModelProviderWizard({
               if (nextProvider === 'custom') setAdvancedOpen(true)
             }}
           />
-          {values.provider === 'bedrock' && endpointSettings}
+          {values.provider === 'bedrock' && (
+            <BedrockProviderFields values={values} onChange={changeEndpoint} />
+          )}
           <div
             className={
               inline
@@ -294,7 +287,9 @@ export function ModelProviderWizard({
           </div>
           <OverridesCollapsible title="Advanced" open={advancedOpen} onOpenChange={setAdvancedOpen}>
             <FieldGroup>
-              {values.provider !== 'bedrock' && endpointSettings}
+              {values.provider !== 'bedrock' && (
+                <CustomProviderFields values={values} onChange={changeEndpoint} />
+              )}
               <FallbackKeysEditor
                 orgId={orgId}
                 enabled

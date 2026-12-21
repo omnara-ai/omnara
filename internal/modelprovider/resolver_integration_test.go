@@ -226,11 +226,11 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		CredentialSecretID: awsCredential.ID,
 	})
 	require.NoError(t, err, "create SigV4 provider config")
-	const signedModelID = "deepseek.v3.2"
+	const signedModelID = "vendor.model"
 	sigV4Model, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: sigV4Provider.ID,
-		Name:                  "deepseek",
+		Name:                  "signed-model",
 		ProviderModelSlug:     signedModelID,
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
@@ -270,37 +270,6 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	})
 	require.NoError(t, err)
 	checkSignature(runtimeURL, "/us-east-1/bedrock/aws4_request")
-
-	t.Run("historical profile after a provider move", func(t *testing.T) {
-		patchSlug := func(slug string) uuid.UUID {
-			t.Helper()
-			revision, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
-				OrgID: created.Org.ID, ModelProviderConfigID: sigV4Provider.ID, ID: sigV4Model.ID,
-				ProviderModelSlug: &slug,
-			})
-			require.NoError(t, err)
-			return revision.CurrentRevisionID
-		}
-		historical := patchSlug("global.amazon.ergo-1.0")
-		current := patchSlug(signedModelID)
-		_, err := store.Models().PatchModelProviderConfig(ctx, modelstore.PatchModelProviderConfigInput{
-			OrgID: created.Org.ID, ID: sigV4Provider.ID, BaseURL: &sigV4Provider.BaseURL,
-			AuthOptions: &sigV4Provider.AuthOptions,
-		})
-		require.NoError(t, err)
-		resolve := func(id uuid.UUID) error {
-			_, err := integrationResolver(store).Resolve(ctx, model.Selection{
-				OrgID: created.Org.ID.String(), ProjectID: created.Project.ID.String(),
-				ConfiguredModelRevisionID: id.String(),
-			})
-			return err
-		}
-		require.NoError(t, resolve(current))
-		var providerErr model.ProviderError
-		require.ErrorAs(t, resolve(historical), &providerErr)
-		require.Equal(t, model.ErrorKindInvalidRequest, providerErr.Kind)
-		require.Equal(t, "incompatible_bedrock_model", providerErr.Code)
-	})
 }
 
 func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) {

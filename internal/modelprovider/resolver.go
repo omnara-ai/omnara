@@ -131,11 +131,6 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 		}
 		return model.ResolvedClient{}, err
 	}
-	endpoint := providerConfig.BedrockEndpoint()
-	if err := endpoint.ValidateModel(providerConfig.APIFormat, revision.ProviderModelSlug); err != nil {
-		return model.ResolvedClient{}, resolverError(model.ErrorKindInvalidRequest,
-			"incompatible_bedrock_model", err.Error(), err)
-	}
 	effectiveRevision, err := modelstore.EffectiveConfiguredModelRevisionForProjectGrant(
 		providerConfig.APIFormat,
 		revision,
