@@ -150,6 +150,7 @@ function SubagentTreeRoot({
     enabled: true,
     parentActive: isAgentActive(rootNode),
     hasKnownSubagents: rootHasKnownSubagents,
+    selectedAgentID: currentNode.id,
   })
   const rootLoaded = rootQuery.data?.pages.flatMap((page) => page.data) ?? []
 
@@ -218,10 +219,12 @@ function SubagentChildNode({
   const hasKnownSubagents =
     node.has_subagents || node.activity.working_subagents.count > 0 || discoveredChildren
   const enabled = expanded && (hasKnownSubagents || isCurrent)
+  const onPath = isCurrent || shared.pathChildByParent.has(node.id)
   const query = useAgentSubagents(shared.orgId, shared.projectId, node.id, {
     enabled,
     parentActive: isAgentActive(node),
     hasKnownSubagents,
+    selectedAgentID: onPath ? shared.currentNode.id : undefined,
   })
   if (!discoveredChildren && (query.data?.pages[0]?.data.length ?? 0) > 0) {
     setDiscoveredChildren(true)

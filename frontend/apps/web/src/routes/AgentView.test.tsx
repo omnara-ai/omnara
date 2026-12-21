@@ -31,7 +31,7 @@ import {
   writeAgentViewMode,
 } from '@/lib/agent-view-mode'
 import { AgentView } from '@/routes/AgentView'
-import { fakeApi, jsonResponse } from '@/test/fake-api'
+import { fakeApi, jsonResponse, type RecordedRequest } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
@@ -171,7 +171,7 @@ function buildApi(extraAgents: Agent[] = []) {
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`,
-        respond: () => {
+        respond: ({ url }: RecordedRequest) => {
           const current = agents.get(agentId)
           const ancestors: AgentSubagentTreeNode[] = []
           for (
@@ -196,7 +196,7 @@ function buildApi(extraAgents: Agent[] = []) {
           }
           return Response.json({
             agent: current,
-            ancestors,
+            ...(url.searchParams.get('include_ancestors') === 'true' && { ancestors }),
             machine_ids: [],
             mcp_connections: [],
             managed: false,

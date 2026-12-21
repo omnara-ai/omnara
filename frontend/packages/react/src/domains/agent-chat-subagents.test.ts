@@ -1,5 +1,9 @@
 import type { ListAgentSubagentsResponse } from '@omnara/sdk'
-import { listAgentSubagentsInfiniteOptions } from '@omnara/sdk/tanstack'
+import {
+  getAgentQueryKey,
+  listAgentSubagentsInfiniteOptions,
+  listAgentSubagentsInfiniteQueryKey,
+} from '@omnara/sdk/tanstack'
 import { InfiniteQueryObserver, QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -177,5 +181,104 @@ describe('AgentChatSession subagent query invalidation', () => {
     } finally {
       unsubscribe()
     }
+  })
+
+  it('invalidates cached agent details in the project when stop_agent completes', async () => {
+    const queryClient = new QueryClient()
+    const sessionClient = client()
+    const stoppedPath = { ...scope, agentID: 'agt_stopped' }
+    const keys = {
+      stopped: getAgentQueryKey({ path: stoppedPath, client: sessionClient }),
+      stoppedWithAncestors: getAgentQueryKey({
+        path: stoppedPath,
+        query: { include_ancestors: true },
+        client: sessionClient,
+      }),
+      own: getAgentQueryKey({ path: scope, client: sessionClient }),
+      otherProject: getAgentQueryKey({
+        path: { ...stoppedPath, projectID: 'other-project' },
+        client: sessionClient,
+      }),
+    }
+    for (const key of Object.values(keys)) queryClient.setQueryData(key, {})
+    const session = startSession([], sessionClient, queryClient)
+    const stream = await connection(0)
+    stream.push({
+      event: 'model_output',
+      data: event({
+        sequence: 12,
+        content_blocks: [{ ...toolCallBlock('stop'), name: 'stop_agent' }],
+      }),
+    })
+    stream.push({
+      event: 'tool_result',
+      data: toolResultEvent({ sequence: 13, tool_call_id: 'stop', content_blocks: [] }),
+    })
+
+    await vi.waitFor(() => {
+      expect(queryClient.getQueryState(keys.stopped)?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(keys.stoppedWithAncestors)?.isInvalidated).toBe(true)
+    })
+    expect(queryClient.getQueryState(keys.own)?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(keys.otherProject)?.isInvalidated).toBe(false)
+    session.disconnect()
+  })
+
+  it('refreshes the parent subagent list when a descendant tool call update opens an interaction', async () => {
+    const queryClient = new QueryClient()
+    const sessionClient = client()
+    const subagentsKey = (agentID: string) =>
+      listAgentSubagentsInfiniteQueryKey({
+        path: { ...scope, agentID },
+        query: { limit: 20 },
+        client: sessionClient,
+      })
+    const keys = {
+      parent: subagentsKey('agt_parent'),
+      quietParent: subagentsKey('agt_quiet'),
+      own: subagentsKey(scope.agentID),
+    }
+    for (const key of Object.values(keys)) {
+      queryClient.setQueryData(key, { pages: [], pageParams: [] })
+    }
+    const session = startSession([], sessionClient, queryClient)
+    const stream = await connection(0)
+    const descendantUpdate = {
+      org_id: 'org',
+      project_id: 'project',
+      agent_profile_id: null,
+      root_agent_id: 'agent',
+      state: 'awaiting_permission' as const,
+    }
+    stream.push({
+      event: 'tool_call_update',
+      data: {
+        ...descendantUpdate,
+        agent_id: 'agt_quiet_child',
+        parent_agent_id: 'agt_quiet',
+        tool_call_id: 'quiet-call',
+      },
+    })
+    stream.push({
+      event: 'tool_call_update',
+      data: {
+        ...descendantUpdate,
+        agent_id: 'agt_child',
+        parent_agent_id: 'agt_parent',
+        tool_call_id: 'permission-call',
+        interaction_update: {
+          id: 'int_permission',
+          interaction_kind: 'permission',
+          state: 'open',
+        },
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(queryClient.getQueryState(keys.parent)?.isInvalidated).toBe(true)
+    })
+    expect(queryClient.getQueryState(keys.quietParent)?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(keys.own)?.isInvalidated).toBe(false)
+    session.disconnect()
   })
 })

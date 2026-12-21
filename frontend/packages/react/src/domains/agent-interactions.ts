@@ -17,6 +17,7 @@ import { useOmnaraClient } from '../omnara-client'
 import type { AgentChatScope } from './agent-chat-types'
 import { agentInputBacklogQueryKey } from './agent-input-backlog'
 import { invalidateAgentLists } from './agents'
+import { generatedQueryKey } from './query-keys'
 
 const openInteractionsQuery = { state: 'open', limit: 100, include_subagents: true } as const
 
@@ -106,11 +107,17 @@ export function useCancelAgent(orgID: string, projectID: string, agentID: string
   })
 }
 
-const subagentTools = new Set(['spawn_agent', 'send_agent_message', 'stop_agent'])
+const subagentTools: ReadonlySet<string> = new Set([
+  'spawn_agent',
+  'send_agent_message',
+  'stop_agent',
+])
+const stopAgentTools: ReadonlySet<string> = new Set(['stop_agent'])
 
-function changesSubagents(
+function resultOfBuiltInTool(
   event: AgentEvent,
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
+  tools: ReadonlySet<string>,
 ): boolean {
   if (event.event_kind !== 'tool_result') return false
   return hasEvent(
@@ -121,7 +128,7 @@ function changesSubagents(
           block.type === 'tool_call' &&
           block.tool_call_id === event.tool_call_id &&
           block.tool_type === 'built_in' &&
-          subagentTools.has(block.name),
+          tools.has(block.name),
       ),
   )
 }
@@ -156,11 +163,31 @@ export async function invalidateSubagentList(
   event: AgentEvent,
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
 ): Promise<void> {
+  if (resultOfBuiltInTool(event, hasEvent, stopAgentTools)) {
+    void invalidateOtherAgentDetails(queryClient, scope)
+  }
   if (
-    !changesSubagents(event, hasEvent) &&
+    !resultOfBuiltInTool(event, hasEvent, subagentTools) &&
     !(await sentBySubagent(queryClient, client, scope, event))
   ) {
     return
   }
   await invalidateAgentLists(queryClient, client, scope.orgID, scope.projectID)
+}
+
+function invalidateOtherAgentDetails(queryClient: QueryClient, scope: AgentChatScope) {
+  return queryClient.invalidateQueries(
+    {
+      predicate: (query) => {
+        const entry = generatedQueryKey(query)
+        return (
+          entry?._id === 'getAgent' &&
+          entry.path?.orgID === scope.orgID &&
+          entry.path.projectID === scope.projectID &&
+          entry.path.agentID !== scope.agentID
+        )
+      },
+    },
+    { cancelRefetch: false },
+  )
 }

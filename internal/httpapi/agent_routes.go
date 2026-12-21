@@ -405,6 +405,13 @@ func (s strictOpenAPIServer) getAgent(
 	if err != nil {
 		return nil, err
 	}
+	if request.Params.IncludeAncestors != nil && *request.Params.IncludeAncestors {
+		ancestors, err := s.server.agentAncestors(ctx, agent)
+		if err != nil {
+			return nil, err
+		}
+		response.Ancestors = &ancestors
+	}
 	return openapi.GetAgent200JSONResponse(response), nil
 }
 
@@ -994,28 +1001,26 @@ func (s *Server) currentAgentResponse(
 			UpdatedAt:       connection.UpdatedAt,
 		})
 	}
-	var ancestors *[]openapi.AgentSubagentTreeNode
-	if record.ParentAgentID != uuid.Nil {
-		ancestorRecords, err := s.store.Execution().ListAgentAncestors(ctx, record.ProjectID, record.ParentAgentID)
-		if err != nil {
-			return openapi.GetAgentResponse{}, apierror.ProjectScoped(err)
-		}
-		nodes, err := publicAgentSubagentNodes(ancestorRecords)
-		if err != nil {
-			return openapi.GetAgentResponse{}, err
-		}
-		ancestors = &nodes
-	} else {
-		empty := []openapi.AgentSubagentTreeNode{}
-		ancestors = &empty
-	}
 	return openapi.GetAgentResponse{
 		Agent:          agent,
 		Managed:        record.OmnaraAssistantDefinitionVersion != nil,
 		MachineIds:     machineIDs,
 		McpConnections: mcpConnections,
-		Ancestors:      ancestors,
 	}, nil
+}
+
+func (s *Server) agentAncestors(
+	ctx context.Context,
+	record executionstore.AgentRecord,
+) ([]openapi.AgentSubagentTreeNode, error) {
+	if record.ParentAgentID == uuid.Nil {
+		return []openapi.AgentSubagentTreeNode{}, nil
+	}
+	ancestors, err := s.store.Execution().ListAgentAncestors(ctx, record.ProjectID, record.ParentAgentID)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	return publicAgentSubagentNodes(ancestors)
 }
 
 func (s *Server) launchAgentResponse(

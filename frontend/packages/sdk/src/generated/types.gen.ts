@@ -3074,7 +3074,7 @@ export type GetAgentResponse = {
      */
     mcp_connections: Array<AgentMcpConnection>;
     /**
-     * Ancestors of this agent ordered from the top-level root down to its immediate parent. Empty for top-level agents.
+     * Ancestors of this agent ordered from the top-level root down to its immediate parent. Empty for top-level agents. Returned only when requested with `include_ancestors`.
      */
     ancestors?: Array<AgentSubagentTreeNode>;
 };
@@ -15622,7 +15622,12 @@ export type GetAgentData = {
          */
         agentID: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Include `ancestors`, the path from the top-level root down to this agent's immediate parent.
+         */
+        include_ancestors?: boolean;
+    };
     url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}';
 };
 

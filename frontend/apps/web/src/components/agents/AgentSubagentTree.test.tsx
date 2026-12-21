@@ -586,3 +586,24 @@ it('preserves a manually expanded branch after visiting one of its children and 
   await switchTo(toAgent(sibling))
   expect(labels()).toEqual(['Root', 'Lead', 'Worker', 'Sibling'])
 })
+
+it('refetches the selected path when navigating within the mounted tree', async () => {
+  const root = node('Root')
+  const siblingA = node('Sibling A', root)
+  const siblingB = node('Sibling B', root)
+  const nodes: AgentSubagentTreeNode[] = [root, siblingA, siblingB]
+  const { api, switchTo } = await mount(toAgent(siblingA), nodes)
+
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Sibling A', 'Sibling B'])
+  })
+  expect(new Set(parentIdsRequested(api))).toEqual(new Set([root.id, siblingA.id]))
+  expect(api.requests).toHaveLength(2)
+
+  nodes.push(node('Spawned', root))
+  await switchTo(toAgent(root))
+  await vi.waitFor(() => {
+    expect(labels()).toEqual(['Root', 'Sibling A', 'Sibling B', 'Spawned'])
+  })
+  expect(parentIdsRequested(api).filter((id) => id === root.id)).toHaveLength(2)
+})

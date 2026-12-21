@@ -305,12 +305,18 @@ func TestGetAgentAncestorsAndListSubagents(t *testing.T) {
 	require.NoError(t, err, "claim old parent work")
 	require.True(t, found, "expected old parent work to be claimed")
 
-	rootDetail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+rootID, "", "",
-		http.StatusOK, authHeaders(project.AdminToken))
+	getAgentDetail := func(agentID, query string) map[string]any {
+		return requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentID+query, "", "",
+			http.StatusOK, authHeaders(project.AdminToken))
+	}
+	for _, query := range []string{"", "?include_ancestors=false"} {
+		_, ok := getAgentDetail(newestID, query)["ancestors"]
+		require.False(t, ok, "ancestors returned for query %q", query)
+	}
+	rootDetail := getAgentDetail(rootID, "?include_ancestors=true")
 	require.Empty(t, nodeIDs(rootDetail["ancestors"]))
 
-	leafDetail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+newestID, "", "",
-		http.StatusOK, authHeaders(project.AdminToken))
+	leafDetail := getAgentDetail(newestID, "?include_ancestors=true")
 	require.Equal(t, []string{rootID, oldParentID}, nodeIDs(leafDetail["ancestors"]))
 
 	getSubagents := func(agentID, query string, status int) map[string]any {
@@ -332,12 +338,11 @@ func TestGetAgentAncestorsAndListSubagents(t *testing.T) {
 		}
 		page = getSubagents(rootID, "?limit=1&cursor="+url.QueryEscape(token), http.StatusOK)
 	}
-	require.Equal(t, oldParentID, walked[0])
-	require.ElementsMatch(t, []string{oldParentID, publicAgentID(siblings[0]), publicAgentID(siblings[1])}, walked)
+	require.Equal(t, []string{oldParentID, publicAgentID(siblings[0]), publicAgentID(siblings[1])}, walked)
 	require.Equal(t, nodeIDs(getSubagents(rootID, "", http.StatusOK)["data"]), walked)
 
 	oldParentChildren := getSubagents(oldParentID, "", http.StatusOK)
-	require.ElementsMatch(t, []string{newestID, publicAgentID(olderWorker)}, nodeIDs(oldParentChildren["data"]))
+	require.Equal(t, []string{newestID, publicAgentID(olderWorker)}, nodeIDs(oldParentChildren["data"]))
 	require.Nil(t, oldParentChildren["next_cursor"])
 
 	leafChildren := getSubagents(newestID, "", http.StatusOK)

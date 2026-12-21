@@ -5828,6 +5828,10 @@ export const zGetAgentPath = z.object({
     agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
 });
 
+export const zGetAgentQuery = z.object({
+    include_ancestors: z.boolean().optional().default(false)
+});
+
 /**
  * Agent.
  */
