@@ -18,7 +18,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@hono/node-server": "^2.1.8",
+    "@hono/node-server": "^2.1.12",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

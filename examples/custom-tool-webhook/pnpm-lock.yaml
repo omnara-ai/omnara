@@ -9,11 +9,11 @@ importers:
   .:
     dependencies:
       '@hono/node-server':
-        specifier: ^2.1.9
-        version: 2.1.11(hono@4.13.23)
+        specifier: ^2.1.12
+        version: 2.1.12(hono@4.13.23)
       '@omnara/sdk':
-        specifier: ^0.1.60
-        version: 0.1.60
+        specifier: ^0.1.63
+        version: 0.1.63
       hono:
         specifier: ^4.13.23
         version: 4.13.23
@@ -186,14 +186,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@hono/node-server@2.1.11':
-    resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+  '@hono/node-server@2.1.12':
+    resolution: {integrity: sha512-OgjlUO5pFUPNRYfymDdtefyUZyzD8cEf5PspbyL/zypoJpQnJVpkllrVA52JUhIM4te4f7atommq9hqij4MqHQ==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
 
-  '@omnara/sdk@0.1.60':
-    resolution: {integrity: sha512-u2bw5yt+H3ZrDml3gvUrMnb07o9brIpkg+fdQ5v+PaF4JOXDnrgwJ3+E6mToKC+qGj2VqSdhGDiUI0rT8URDog==}
+  '@omnara/sdk@0.1.63':
+    resolution: {integrity: sha512-ffeSFC++qf03l+DEMB6P73wGkOsOXOYZ95NfnMZMUv+CNL2fPXVb6MfADOEfa4wNB43JnUhfC7BGCAIpgU/xkA==}
     engines: {node: '>=22'}
     peerDependencies:
       '@tanstack/react-query': ^5.62.0
@@ -451,11 +451,11 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@hono/node-server@2.1.11(hono@4.13.23)':
+  '@hono/node-server@2.1.12(hono@4.13.23)':
     dependencies:
       hono: 4.13.23
 
-  '@omnara/sdk@0.1.60':
+  '@omnara/sdk@0.1.63':
     dependencies:
       jsonc-parser: 3.3.1
       standardwebhooks: 1.3.0
