@@ -19,7 +19,7 @@
   },
   "devDependencies": {
     "@hono/node-server": "^2.1.12",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
