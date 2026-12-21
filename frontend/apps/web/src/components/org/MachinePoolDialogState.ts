@@ -185,8 +185,14 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
     runtime_protection_enabled: values.runtimeProtectionEnabled,
     delete_after_idle_minutes: optionalInt(values.deleteAfterIdleMinutes),
   }
-  const startupScript =
-    values.startupScript.trim() === '' ? {} : { startup_script: values.startupScript }
+  const defaultMachineProviderOptions = machinePoolCoreProviderOptions(
+    values.provider,
+    values.image,
+    values.location,
+  )
+  if (values.startupScript.trim() !== '') {
+    defaultMachineProviderOptions.startup_script = values.startupScript
+  }
   switch (values.provider) {
     case 'agent37':
     case 'arker':
@@ -201,10 +207,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
         provider_config: scopedProviderConfig(values),
         default_machine_cpu: cpu,
         default_machine_memory_mb: memoryMb,
-        default_machine_provider_options: {
-          ...machinePoolCoreProviderOptions(values.provider, values.image, values.location),
-          ...startupScript,
-        },
+        default_machine_provider_options: defaultMachineProviderOptions,
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
         max_total_memory_mb: optionalMemoryMb(values.maxTotalMemoryGb) ?? memoryMb * maxMachines,
         min_machine_cpu: optionalInt(values.minMachineCpu),
@@ -217,10 +220,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
         ...common,
         provider: 'blaxel',
         default_machine_memory_mb: memoryMb,
-        default_machine_provider_options: {
-          ...machinePoolCoreProviderOptions(values.provider, values.image, values.location),
-          ...startupScript,
-        },
+        default_machine_provider_options: defaultMachineProviderOptions,
         provider_config: scopedProviderConfig(values),
         max_total_memory_mb: optionalMemoryMb(values.maxTotalMemoryGb) ?? memoryMb * maxMachines,
         min_machine_memory_mb: optionalMemoryMb(values.minMachineMemoryGb),
@@ -230,10 +230,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
       return {
         ...common,
         provider: 'revyl',
-        default_machine_provider_options: {
-          ...machinePoolCoreProviderOptions(values.provider, values.image, values.location),
-          ...startupScript,
-        },
+        default_machine_provider_options: defaultMachineProviderOptions,
       }
     case 'boxd':
     case 'createos':
@@ -244,10 +241,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
       return {
         ...common,
         provider: values.provider,
-        default_machine_provider_options: {
-          ...machinePoolCoreProviderOptions(values.provider, values.image, values.location),
-          ...startupScript,
-        },
+        default_machine_provider_options: defaultMachineProviderOptions,
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
         max_total_memory_mb: optionalMemoryMb(values.maxTotalMemoryGb) ?? memoryMb * maxMachines,
         min_machine_cpu: optionalInt(values.minMachineCpu),
