@@ -12,13 +12,13 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.9",
-    "@omnara/sdk": "^0.1.60",
-    "hono": "^4.13.23"
+    "@hono/node-server": "^2.1.12",
+    "@omnara/sdk": "^0.1.63",
+    "hono": "^5.0.3"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "tsx": "^4.19.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   },
   "pnpm": {
