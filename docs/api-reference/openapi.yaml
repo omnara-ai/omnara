@@ -5453,6 +5453,16 @@ paths:
         Returns one agent's state, model, profile, current config ID, activity (running,
         waiting_on_interaction, idle, or archived), attached machines, and MCP connection states.
         The conversation isn't included.
+      parameters:
+        - name: include_ancestors
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: >-
+            Include `ancestors`, the path from the top-level root down to this
+            agent's immediate parent.
       responses:
         '200':
           description: Agent.
@@ -5460,6 +5470,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^org_[a-z2-7]{26}$'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^proj_[a-z2-7]{26}$'
+      - name: agentID
+        in: path
+        description: Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+        required: true
+        schema:
+          type: string
+          pattern: '^agt_[a-z2-7]{26}$'
+    get:
+      operationId: listAgentSubagents
+      tags: [Agents]
+      summary: List agent subagents
+      description: >-
+        Lists direct subagents spawned by this agent (including archived ones), ordered by most
+        recent activity first: active subagents by their latest event, archived subagents by when
+        they were archived.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageCursor'
+      responses:
+        '200':
+          description: Direct subagents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListAgentSubagentsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -15126,6 +15193,59 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentMCPConnection'
+        ancestors:
+          description: >-
+            Ancestors of this agent ordered from the top-level root down to its immediate parent.
+            Empty for top-level agents. Returned only when requested with `include_ancestors`.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+    AgentSubagentTreeNode:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, name, state, activity, has_subagents, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/AgentID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        agent_profile_id:
+          $ref: '#/components/schemas/AgentProfileID'
+        parent_agent_id:
+          description: Set when this node is a subagent spawned by another agent in the tree.
+          $ref: '#/components/schemas/AgentID'
+        subagent_key:
+          description: The `subagents` key this subagent was spawned from.
+          type: string
+        name:
+          $ref: '#/components/schemas/AgentName'
+        state:
+          type: string
+          enum: [active, archived]
+        activity:
+          $ref: '#/components/schemas/AgentActivity'
+        has_subagents:
+          description: Whether this agent has spawned any subagents, including archived ones.
+          type: boolean
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        archived_at:
+          $ref: '#/components/schemas/Timestamp'
+    ListAgentSubagentsResponse:
+      type: object
+      additionalProperties: false
+      required: [data, next_cursor]
+      properties:
+        data:
+          description: Direct subagents of this agent, ordered by most recent activity descending.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page of subagents, or null when this is the last page.
     ListAgentsResponse:
       type: object
       additionalProperties: false
