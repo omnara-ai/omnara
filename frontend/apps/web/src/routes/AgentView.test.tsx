@@ -121,12 +121,7 @@ const idleActivity: AgentActivity = {
   working_subagents: { count: 0, agent_ids: [] },
 }
 
-function buildApi(extraAgents: Agent[] = []) {
-  const agents = new Map<string, Agent>([
-    [parentId, parentAgent],
-    [childId, childAgent],
-    ...extraAgents.map((agent): [string, Agent] => [agent.id, agent]),
-  ])
+function buildApi(agents: Map<string, Agent>) {
   const emptyEvents = jsonResponse({
     data: [],
     has_more: false,
@@ -262,10 +257,21 @@ function buildApi(extraAgents: Agent[] = []) {
   ])
 }
 
-function mountAgentView(initialEntry: string, extraAgents: Agent[] = []) {
-  const api = buildApi(extraAgents)
+function mountAgentView(
+  initialEntry: string,
+  extraAgents: Agent[] = [],
+  options: { staleTime?: number } = {},
+) {
+  const agents = new Map<string, Agent>([
+    [parentId, parentAgent],
+    [childId, childAgent],
+    ...extraAgents.map((agent): [string, Agent] => [agent.id, agent]),
+  ])
+  const api = buildApi(agents)
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: options.staleTime ?? 0 } },
+  })
   queryClient.setQueryDefaults(['web-config'], { enabled: false })
   queryClient.setQueryData(['web-config'], {
     apiURL: 'https://omnara.test/api/v1',
@@ -318,7 +324,7 @@ function mountAgentView(initialEntry: string, extraAgents: Agent[] = []) {
       </OmnaraClientProvider>,
     )
   })
-  return { router, api }
+  return { router, api, agents }
 }
 
 function unmountView() {
@@ -557,4 +563,37 @@ it('reuses the immediate ancestor for the Parent link without fetching the paren
   expect(api.requests.filter((request) => request.url.pathname === parentDetailPath)).toHaveLength(
     0,
   )
+})
+
+it('revalidates a cached active agent when its parent list reports it archived after navigating back within staleTime', async () => {
+  const { router, agents } = mountAgentView(
+    `/projects/${projectId}/agents/${childId}/chat`,
+    [siblingAgent],
+    { staleTime: 30_000 },
+  )
+  await waitForUI(() => {
+    expect(subagentTreeLinks()).toEqual(['Coordinator', 'Reviewer', 'Worker'])
+    expect(dom.container.textContent).not.toContain('This agent is archived')
+  })
+
+  act(() => {
+    findLink('Reviewer').click()
+  })
+  await waitForUI(() => {
+    expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${siblingId}/chat`)
+  })
+
+  agents.set(childId, {
+    ...childAgent,
+    state: 'archived',
+    activity: { ...idleActivity, state: 'archived' },
+  })
+
+  act(() => {
+    findLink('Worker').click()
+  })
+  await waitForUI(() => {
+    expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${childId}/chat`)
+    expect(dom.container.textContent).toContain('This agent is archived')
+  })
 })

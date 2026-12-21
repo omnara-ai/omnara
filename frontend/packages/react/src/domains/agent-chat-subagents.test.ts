@@ -224,7 +224,7 @@ describe('AgentChatSession subagent query invalidation', () => {
     session.disconnect()
   })
 
-  it('refreshes the parent subagent list when a descendant tool call update opens an interaction', async () => {
+  it('refreshes the parent subagent list and its leaf listing when a descendant tool call update opens an interaction', async () => {
     const queryClient = new QueryClient()
     const sessionClient = client()
     const subagentsKey = (agentID: string) =>
@@ -236,11 +236,21 @@ describe('AgentChatSession subagent query invalidation', () => {
     const keys = {
       parent: subagentsKey('agt_parent'),
       quietParent: subagentsKey('agt_quiet'),
+      unrelated: subagentsKey('agt_unrelated'),
       own: subagentsKey(scope.agentID),
     }
-    for (const key of Object.values(keys)) {
-      queryClient.setQueryData(key, { pages: [], pageParams: [] })
-    }
+    const leadAsLeaf = { ...subagentNode('p', 'Lead'), id: 'agt_parent', has_subagents: false }
+    const otherNode = { ...subagentNode('o', 'Other'), id: 'agt_other', has_subagents: false }
+    queryClient.setQueryData(keys.parent, { pages: [], pageParams: [] })
+    queryClient.setQueryData(keys.quietParent, { pages: [], pageParams: [] })
+    queryClient.setQueryData(keys.unrelated, {
+      pages: [{ data: [otherNode], next_cursor: null }],
+      pageParams: [{}],
+    })
+    queryClient.setQueryData(keys.own, {
+      pages: [{ data: [leadAsLeaf], next_cursor: null }],
+      pageParams: [{}],
+    })
     const session = startSession([], sessionClient, queryClient)
     const stream = await connection(0)
     const descendantUpdate = {
@@ -276,9 +286,10 @@ describe('AgentChatSession subagent query invalidation', () => {
 
     await vi.waitFor(() => {
       expect(queryClient.getQueryState(keys.parent)?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(keys.own)?.isInvalidated).toBe(true)
     })
     expect(queryClient.getQueryState(keys.quietParent)?.isInvalidated).toBe(false)
-    expect(queryClient.getQueryState(keys.own)?.isInvalidated).toBe(false)
+    expect(queryClient.getQueryState(keys.unrelated)?.isInvalidated).toBe(false)
     session.disconnect()
   })
 })

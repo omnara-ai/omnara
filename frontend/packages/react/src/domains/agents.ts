@@ -32,6 +32,7 @@ import {
   useSuspenseQuery,
 } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { z } from 'zod'
 
 import { useOmnaraClient } from '../omnara-client'
 import { activeAgentPollIntervalMs, activeAgentsRefetchInterval } from './agent-activity'
@@ -207,6 +208,62 @@ function consumeSubagentRefresh(
   }
 }
 
+const cachedSubagentPagesSchema = z.object({
+  pages: z.array(
+    z.object({
+      data: z.array(z.object({ id: z.string(), has_subagents: z.boolean() })),
+    }),
+  ),
+})
+
+const cachedAgentDetailSchema = z.object({
+  agent: z.object({ state: z.string() }),
+})
+
+function queryListsAgentAsLeaf(query: Query, agentID: string): boolean {
+  const parsed = cachedSubagentPagesSchema.safeParse(query.state.data)
+  if (!parsed.success) return false
+  return parsed.data.pages.some((page) =>
+    page.data.some((node) => node.id === agentID && !node.has_subagents),
+  )
+}
+
+function useRevalidateArchivedSelectedAgent(
+  queryClient: QueryClient,
+  orgID: string,
+  projectID: string,
+  selectedAgentID: string | undefined,
+  pages: readonly ListAgentSubagentsResponse[] | undefined,
+) {
+  const archivedSelectedID =
+    selectedAgentID !== undefined &&
+    pages?.some((page) =>
+      page.data.some((node) => node.id === selectedAgentID && node.state === 'archived'),
+    )
+      ? selectedAgentID
+      : undefined
+
+  useEffect(() => {
+    if (archivedSelectedID === undefined) return
+    const predicate = (query: Query) => {
+      const entry = generatedQueryKey(query)
+      if (
+        entry?._id !== 'getAgent' ||
+        entry.path?.orgID !== orgID ||
+        entry.path.projectID !== projectID ||
+        entry.path.agentID !== archivedSelectedID
+      ) {
+        return false
+      }
+      const parsed = cachedAgentDetailSchema.safeParse(query.state.data)
+      return parsed.success && parsed.data.agent.state !== 'archived'
+    }
+    if (queryClient.getQueryCache().findAll({ predicate }).length > 0) {
+      void queryClient.invalidateQueries({ predicate })
+    }
+  }, [archivedSelectedID, orgID, projectID, queryClient])
+}
+
 export function useAgentSubagents(
   orgID: string,
   projectID: string,
@@ -281,6 +338,13 @@ export function useAgentSubagents(
       { cancelRefetch: false },
     )
   }, [refreshId, queryClient, generated.queryKey])
+  useRevalidateArchivedSelectedAgent(
+    queryClient,
+    orgID,
+    projectID,
+    options.selectedAgentID,
+    query.data?.pages,
+  )
   return query
 }
 
@@ -331,12 +395,15 @@ export async function invalidateSubagentQueries(
 ) {
   const predicate = (query: Query) => {
     const entry = generatedQueryKey(query)
-    return (
-      entry?._id === 'listAgentSubagents' &&
-      entry.path?.orgID === orgID &&
-      entry.path.projectID === projectID &&
-      (parentAgentID === undefined || entry.path.agentID === parentAgentID)
-    )
+    if (
+      entry?._id !== 'listAgentSubagents' ||
+      entry.path?.orgID !== orgID ||
+      entry.path.projectID !== projectID
+    ) {
+      return false
+    }
+    if (parentAgentID === undefined) return true
+    return entry.path.agentID === parentAgentID || queryListsAgentAsLeaf(query, parentAgentID)
   }
   const inFlight = queryClient
     .getQueryCache()
