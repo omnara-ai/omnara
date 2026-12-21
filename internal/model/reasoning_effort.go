@@ -141,7 +141,11 @@ func ClaudeDefaultReasoningEffort(providerModelSlug string) string {
 	if !ok || major < 5 {
 		return ""
 	}
-	switch claudeModelFamily(providerModelSlug) {
+	family := claudeModelFamily(providerModelSlug)
+	if major == 5 && minor == 6 && (family == "opus" || family == "sonnet") {
+		return "medium"
+	}
+	switch family {
 	case "opus", "haiku":
 		if major == 5 && minor == 5 {
 			return "medium"
