@@ -508,3 +508,52 @@ func TestEventWebhookDatabaseRejectsMultipleScopes(t *testing.T) {
 		testOrgID, testProjectID, f.profile.ID, agent.Agent.ID)
 	require.ErrorContains(t, err, "event_webhooks_scope_check")
 }
+
+func TestEventWebhookMatchingPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, t.Name())
+	tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
+	_, err := tx.Exec(ctx, `
+WITH other AS (
+    INSERT INTO projects(org_id, name, created_at, updated_at)
+    SELECT $1, 'Other ' || i, now(), now() FROM generate_series(1, 1000) i
+    RETURNING id, org_id
+)
+INSERT INTO event_webhooks(org_id, project_id, url, event_types)
+SELECT org_id, id, 'https://example.com/' || n, ARRAY['agent_input','model_output']
+FROM other CROSS JOIN generate_series(1, 5) n`, testOrgID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "ANALYZE agents, projects, orgs, event_webhooks")
+	require.NoError(t, err)
+	query := integrationdb.GeneratedQuery(
+		t, "../internal/agentexecution/internal/executiondb/batch.go", "EnqueueMatchingEventWebhooks",
+	)
+	payload := fmt.Sprintf(`[{"agent_id":"%s","event_type":"agent_input","event_sequence":1}]`, f.AgentID)
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, query, payload) {
+		var indexed bool
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "event_webhooks" {
+				require.Zero(t, node.Rows)
+			}
+			if node.Index == "event_webhooks_project_created_idx" || node.Index == "event_webhooks_active_scope_url_idx" {
+				indexed = node.Loops == 1
+			}
+		})
+		require.True(t, indexed, "%s: %s", mode, raw)
+		require.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 32, "%s: %s", mode, raw)
+	}
+
+	_, err = tx.Exec(ctx, `
+INSERT INTO event_webhooks(org_id, project_id, url, event_types)
+SELECT $1, $2, 'https://example.com/' || n, ARRAY['tool_result','model_output','tool_call_update']
+FROM generate_series(1, 100) n`, testOrgID, testProjectID)
+	require.NoError(t, err)
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, query, payload) {
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Type == "Sort" || node.Type == "Incremental Sort" {
+				require.LessOrEqual(t, node.Rows*node.Loops, 1.0, "%s: %s", mode, raw)
+			}
+		})
+	}
+}

@@ -31,6 +31,11 @@ func (p *Pool) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) 
 	return queryTx{Tx: tx}, nil
 }
 
+func (p *Pool) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	//nolint:omnaralint // Wraps pgx batch errors with redaction and timeout handling.
+	return wrapBatchResults(ctx.Err, b, p.pool.SendBatch(ctx, b))
+}
+
 type queryDB struct {
 	db dbsqlc.DBTX
 }
@@ -79,6 +84,77 @@ func (tx queryTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 
 func (tx queryTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return (queryDB{db: tx.Tx}).QueryRow(ctx, sql, args...)
+}
+
+func (tx queryTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+	//nolint:omnaralint // Wraps pgx batch errors with redaction and timeout handling.
+	return wrapBatchResults(ctx.Err, b, tx.Tx.SendBatch(ctx, b))
+}
+
+func wrapBatchResults(ctxErr func() error, b *pgx.Batch, results pgx.BatchResults) pgx.BatchResults {
+	var sqls []string
+	if b != nil {
+		sqls = make([]string, len(b.QueuedQueries))
+		for i, q := range b.QueuedQueries {
+			sqls[i] = q.SQL
+		}
+	}
+	return &queryBatchResults{results: results, sqls: sqls, ctxErr: ctxErr}
+}
+
+type queryBatchResults struct {
+	results pgx.BatchResults
+	sqls    []string
+	index   int
+	ctxErr  func() error
+}
+
+func (r *queryBatchResults) nextSQL() string {
+	sql := "batch"
+	if r.index < len(r.sqls) {
+		sql = r.sqls[r.index]
+	}
+	r.index++
+	return sql
+}
+
+func (r *queryBatchResults) closeSQL() string {
+	if r.index > 0 && r.index-1 < len(r.sqls) {
+		return r.sqls[r.index-1]
+	}
+	if len(r.sqls) > 0 {
+		return r.sqls[0]
+	}
+	return "batch"
+}
+
+func (r *queryBatchResults) Exec() (pgconn.CommandTag, error) {
+	sql := r.nextSQL()
+	tag, err := r.results.Exec()
+	return tag, wrapQueryError(r.ctxErr, sql, err)
+}
+
+func (r *queryBatchResults) Query() (pgx.Rows, error) {
+	sql := r.nextSQL()
+	rows, err := r.results.Query() //nolint:rowserrcheck // Callers own and check the returned pgx.Rows.
+	return queryRows{Rows: rows, sql: sql, ctxErr: r.ctxErr}, wrapQueryError(r.ctxErr, sql, err)
+}
+
+func (r *queryBatchResults) QueryRow() pgx.Row {
+	sql := r.nextSQL()
+	return queryRow{Row: r.results.QueryRow(), sql: sql, ctxErr: r.ctxErr}
+}
+
+func (r *queryBatchResults) Close() error {
+	return wrapQueryError(r.ctxErr, r.closeSQL(), r.results.Close())
+}
+
+func (r *queryBatchResults) Tx() pgx.Tx {
+	tx := r.results.Tx()
+	if tx == nil {
+		return nil
+	}
+	return queryTx{Tx: tx}
 }
 
 type queryRow struct {

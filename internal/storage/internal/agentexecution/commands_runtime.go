@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,8 +16,19 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
+type RuntimeLease struct {
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	WorkerProcessID   uuid.UUID
+	StartedAt         time.Time
+	RenewedAt         time.Time
+	LeaseExpiresAt    time.Time
+	CancelRequestedAt *time.Time
+}
+
 type ClaimedWork struct {
-	RuntimeID uuid.UUID
+	OrgID     uuid.UUID
+	Runtime   RuntimeLease
 	Selection Selection
 	Admission InputAdmission
 }
@@ -34,16 +46,24 @@ func (h *Handle) Claim(
 			return ClaimedWork{}, err
 		}
 		q := executiondb.New()
-		_, err := q.ReadExecutionRuntime(
-			ctx,
-			h.unit.DB(),
-			executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID},
-		)
-		if err == nil {
+		if h.lockedRuntimeID != uuid.Nil {
 			return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return ClaimedWork{}, err
+		if h.unit.claimedAgent != h.route.AgentID {
+			_, err := q.ReadExecutionRuntime(
+				ctx,
+				h.unit.DB(),
+				executiondb.ReadExecutionRuntimeParams{AgentID: h.route.AgentID},
+			)
+			if err == nil {
+				return ClaimedWork{}, storeerr.ErrAgentNotAdvanceable
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return ClaimedWork{}, err
+			}
+		}
+		if m.orgID == uuid.Nil {
+			return ClaimedWork{}, fmt.Errorf("%w: claim without agent organization", ErrInvalidState)
 		}
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
@@ -53,9 +73,16 @@ func (h *Handle) Claim(
 			m.dirty = true
 			return ClaimedWork{Selection: snapshot.Selection}, nil
 		}
-		result := ClaimedWork{}
+		result := ClaimedWork{OrgID: m.orgID}
+		acquire := executiondb.AcquireExecutionRuntimeParams{
+			AgentID: h.route.AgentID, ID: uuid.New(),
+			WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
+		}
+		var acquired *executiondb.AgentRuntimeLock
 		if snapshot.Selection.Work == WorkInput {
-			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission)
+			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission, func(p *pipeline) {
+				acquired = queueRow(p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			})
 			if err != nil {
 				return ClaimedWork{}, err
 			}
@@ -66,28 +93,31 @@ func (h *Handle) Claim(
 		}
 		result.Selection = snapshot.Selection
 		if result.Selection.Work == WorkNone {
+			if acquired != nil {
+				n, err := q.DeleteExecutionRuntime(ctx, h.unit.DB(), executiondb.DeleteExecutionRuntimeParams{
+					AgentID: h.route.AgentID, ID: acquired.ID,
+				})
+				if err != nil {
+					return ClaimedWork{}, err
+				}
+				if n != 1 {
+					return ClaimedWork{}, ErrInvalidState
+				}
+			}
 			return result, nil
 		}
-		result.RuntimeID, err = q.AcquireExecutionRuntime(
-			ctx,
-			h.unit.DB(),
-			executiondb.AcquireExecutionRuntimeParams{
-				AgentID:  h.route.AgentID,
-				ID:       uuid.New(),
-				WorkerID: workerID, LeaseMicroseconds: leaseDuration.Microseconds(),
-			},
-		)
-		if err != nil {
-			return ClaimedWork{}, err
+		if acquired == nil {
+			p := newPipeline(h.unit.DB())
+			row, err := sendRow(ctx, p, q.AcquireExecutionRuntime(ctx, p, []executiondb.AcquireExecutionRuntimeParams{acquire}))
+			if err != nil {
+				return ClaimedWork{}, err
+			}
+			acquired = &row
 		}
+		result.Runtime = RuntimeLease(*acquired)
 		h.unit.runtimeLocked = true
-		h.lockedRuntimeID = result.RuntimeID
+		h.lockedRuntimeID = result.Runtime.ID
 		m.dirty = true
-		if err = q.ConsumeExecutionWakeup(ctx,
-			h.unit.DB(),
-			executiondb.ConsumeExecutionWakeupParams{AgentID: h.route.AgentID}); err != nil {
-			return ClaimedWork{}, err
-		}
 		return result, nil
 	})
 }
@@ -140,6 +170,36 @@ func (h *Handle) Release(ctx context.Context, id uuid.UUID) error {
 		return true, h.releaseRuntime(ctx, m, runtime, false)
 	})
 	return err
+}
+
+func (h *Handle) ReleaseAndDeferTool(
+	ctx context.Context, id, toolOutputID uuid.UUID, delay time.Duration,
+) (bool, error) {
+	return executeCommand(ctx, h, func(m *executionMutation) (bool, error) {
+		runtime, err := h.lockRuntime(ctx, id, false)
+		if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if err := h.releaseRuntime(ctx, m, runtime, false); err != nil {
+			return false, err
+		}
+		if delay <= 0 || toolOutputID == uuid.Nil {
+			return false, nil
+		}
+		snapshot, err := h.LoadExecution(ctx)
+		if err != nil {
+			return false, err
+		}
+		if snapshot.Selection.Work == WorkTool && snapshot.Selection.Tool != nil &&
+			snapshot.Selection.Tool.OutputID == toolOutputID {
+			m.deferWakeup = delay
+			return true, nil
+		}
+		return false, nil
+	})
 }
 
 func (h *Handle) Reap(ctx context.Context, id uuid.UUID) (bool, error) {

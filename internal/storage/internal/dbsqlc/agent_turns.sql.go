@@ -37,37 +37,6 @@ func (q *Queries) AgentTurnExistsInProject(ctx context.Context, arg AgentTurnExi
 	return column_1, err
 }
 
-const getAgentTurn = `-- name: GetAgentTurn :one
-SELECT t.id,t.turn_sequence,t.latest_event_id,t.latest_semantic_event_id
-FROM agent_turns t JOIN agents a ON a.id=t.agent_id
-WHERE a.project_id=$1 AND t.agent_id=$2 AND t.id=$3
-`
-
-type GetAgentTurnParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	ID        uuid.UUID
-}
-
-type GetAgentTurnRow struct {
-	ID                    uuid.UUID
-	TurnSequence          int64
-	LatestEventID         uuid.UUID
-	LatestSemanticEventID uuid.UUID
-}
-
-func (q *Queries) GetAgentTurn(ctx context.Context, arg GetAgentTurnParams) (GetAgentTurnRow, error) {
-	row := q.db.QueryRow(ctx, getAgentTurn, arg.ProjectID, arg.AgentID, arg.ID)
-	var i GetAgentTurnRow
-	err := row.Scan(
-		&i.ID,
-		&i.TurnSequence,
-		&i.LatestEventID,
-		&i.LatestSemanticEventID,
-	)
-	return i, err
-}
-
 const isOutputLimitBoundary = `-- name: IsOutputLimitBoundary :one
 SELECT EXISTS (
   SELECT 1

@@ -376,3 +376,75 @@ func TestDBQueryResultNonTimeoutNetworkError(t *testing.T) {
 	require.Equal(t, "error", result, "result")
 	require.Equal(t, "other", kind, "kind")
 }
+
+func TestDBRecorderBatchTracer(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+
+	set := New()
+	recorder := NewDBRecorder(set, SubsystemDB)
+	now := time.Unix(200, 0)
+	recorder.now = func() time.Time { return now }
+
+	ctx := log.WithLogger(context.Background(), logger)
+	event := log.NewEvent(ctx, "test.batch")
+	ctx = log.WithEvent(ctx, event)
+
+	batch := &pgx.Batch{}
+	batch.Queue("-- name: AppendExecutionEvent :batchone\nINSERT INTO agent_events VALUES ($1)")
+	batch.Queue("-- name: ResolveExecutionInput :batchone\nUPDATE agent_inputs SET state='resolved'")
+	bCtx := recorder.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: batch})
+	now = now.Add(12 * time.Millisecond)
+	recorder.TraceBatchQuery(bCtx, nil, pgx.TraceBatchQueryData{
+		SQL:        batch.QueuedQueries[0].SQL,
+		CommandTag: pgconn.NewCommandTag("INSERT 0 1"),
+	})
+	now = now.Add(8 * time.Millisecond)
+	pgErr := &pgconn.PgError{Code: "23514", SeverityUnlocalized: "ERROR", Message: "check failed"}
+	recorder.TraceBatchQuery(bCtx, nil, pgx.TraceBatchQueryData{
+		SQL: batch.QueuedQueries[1].SQL,
+		Err: pgErr,
+	})
+	recorder.TraceBatchEnd(bCtx, nil, pgx.TraceBatchEndData{Err: pgErr})
+
+	// 2. Pre-first-query batch failure (e.g., connection write error): pgx v5.13.0
+	// invokes TraceBatchEnd from sendBatch's defer and again from BatchResults.Close(),
+	// so the error must be recorded only once under the first statement name.
+	preBatch := &pgx.Batch{}
+	preBatch.Queue("-- name: PublishExecution :batchone\nINSERT INTO agent_execution_state")
+	pCtx := recorder.TraceBatchStart(ctx, nil, pgx.TraceBatchStartData{Batch: preBatch})
+	now = now.Add(5 * time.Millisecond)
+	recorder.TraceBatchEnd(pCtx, nil, pgx.TraceBatchEndData{Err: context.Canceled})
+	now = now.Add(7 * time.Millisecond)
+	recorder.TraceBatchEnd(pCtx, nil, pgx.TraceBatchEndData{Err: context.Canceled})
+
+	event.Done(context.Background())
+
+	var record map[string]any
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
+	assertJSONNumber(t, record, "db.queries.count", 3)
+	assertJSONNumber(t, record, "db.queries.error_count", 2)
+	assertJSONNumber(t, record, "db.queries.duration_ms_sum", 25)
+	queries := decodeTraceDetails(t, record, "db.queries.details", 3)
+	require.Equal(t, "AppendExecutionEvent", queries[0]["name"])
+	assertJSONNumber(t, queries[0], "duration_ms", 12)
+	require.Equal(t, "ResolveExecutionInput", queries[1]["name"])
+	assertJSONNumber(t, queries[1], "duration_ms", 8)
+	require.Equal(t, "23514", queries[1]["sqlstate"])
+	require.Equal(t, "PublishExecution", queries[2]["name"])
+	assertJSONNumber(t, queries[2], "duration_ms", 5)
+	require.Equal(t, "context_canceled", queries[2]["error_kind"])
+
+	req := httptest.NewRequest(http.MethodGet, ScrapePath, nil)
+	resp := httptest.NewRecorder()
+	set.Handler().ServeHTTP(resp, req)
+	require.Equal(t, http.StatusOK, resp.Code)
+	body := resp.Body.String()
+	for _, want := range []string{
+		`omnara_db_queries_total{error_kind="none",error_severity="none",query_name="AppendExecutionEvent",result="success"} 1`,
+		`omnara_db_queries_total{error_kind="postgres",error_severity="error",query_name="ResolveExecutionInput",result="error"} 1`,
+		`omnara_db_queries_total{error_kind="context_canceled",error_severity="none",query_name="PublishExecution",result="error"} 1`,
+	} {
+		requireSample(t, body, want)
+	}
+}

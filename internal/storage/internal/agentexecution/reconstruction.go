@@ -247,10 +247,17 @@ func (l *executionLoader) turn(ctx context.Context, head ExecutionHead) (*Turn, 
 		head.StopSequence > turn.FirstOpeningSequence {
 		return turn, nil
 	}
-	opening, err := l.q.CaptureExecutionOpening(ctx, l.db, executiondb.CaptureExecutionOpeningParams{
+	p := newPipeline(l.db)
+	var opening []executiondb.CaptureExecutionOpeningRow
+	watermark := turn.LastOpeningSequence
+	queueLists(p, l.q.CaptureExecutionOpening(ctx, p, []executiondb.CaptureExecutionOpeningParams{{
 		ProjectID: l.route.ProjectID, AgentID: head.AgentID, TurnID: turn.ID,
-		Watermark: turn.LastOpeningSequence, StopSequence: head.StopSequence})
-	if err != nil {
+		Watermark: &watermark, StopSequence: head.StopSequence}}),
+		func(_ int, got []executiondb.CaptureExecutionOpeningRow) error {
+			opening = got
+			return nil
+		})
+	if err := p.send(ctx); err != nil {
 		return nil, err
 	}
 	for i, input := range opening {

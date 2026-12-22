@@ -63,9 +63,11 @@ func (c *AgentCell) DeferClaim(ctx context.Context, agentID uuid.UUID) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := executiondb.New().DeferExecutionClaim(ctx, tx, executiondb.DeferExecutionClaimParams{
+	p := newPipeline(tx)
+	queueExec(p, executiondb.New().DeferExecutionClaim(ctx, p, []executiondb.DeferExecutionClaimParams{{
 		AgentID: agentID, DelaySeconds: int64(executionpolicy.ClaimFailureDelay / time.Second),
-	}); err != nil {
+	}}), "")
+	if err := p.send(ctx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
