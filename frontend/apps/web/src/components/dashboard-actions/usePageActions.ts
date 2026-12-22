@@ -221,6 +221,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       return whose === 'ours'
     },
     read: around.read,
+    restoreChat: chatWindow.expand,
     click: async (target, limits) => {
       const { signal, deadline, stillWaiting } = limits
       const element = limits.page().resolve(target, 'click')
@@ -257,15 +258,9 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           `There was no time left to click ${what}, so it was not clicked. Ask for it again.`,
         )
       }
+      const spot = await exposedSpot(element, 'click', signal, chatWindow.minimize)
       const from = router.history.location
-      const chat = { minimized: false }
       try {
-        const spot = await exposedSpot(
-          element,
-          'click',
-          signal,
-          () => (chat.minimized = chatWindow.minimize()),
-        )
         await approachWithCursor(spot, signal)
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
@@ -292,19 +287,12 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         return { what, opened: opened === from.pathname ? null : opened }
       } finally {
         releaseCursor()
-        if (chat.minimized) chatWindow.expand()
       }
     },
     point: async (target, note, limits) => {
       const element = limits.page().resolve(target, 'point')
-      const chat = { minimized: false }
+      const spot = await exposedSpot(element, 'point', limits.signal, chatWindow.minimize)
       try {
-        const spot = await exposedSpot(
-          element,
-          'point',
-          limits.signal,
-          () => (chat.minimized = chatWindow.minimize()),
-        )
         await pointWithCursor(spot, limits.signal)
         if (!(await limits.stillWaiting())) {
           throw new ActionRefused(
@@ -319,11 +307,9 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         if (hit !== 'target') throw new ActionRefused(covered[hit])
         limits.page()
         around.point({ element, note })
-        chat.minimized = false
         return describeOnPage(element)
       } finally {
         releaseCursor()
-        if (chat.minimized) chatWindow.expand()
       }
     },
     scroll: async (target, direction, limits) => {

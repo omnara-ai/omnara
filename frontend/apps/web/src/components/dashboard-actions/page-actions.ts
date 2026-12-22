@@ -95,6 +95,7 @@ export interface PageActionHost {
   point: (target: string, note: string | undefined, limits: PageActionLimits) => Promise<string>
   scroll: (target: string, direction: ScrollDirection, limits: PageActionLimits) => Promise<void>
   page: (call: CustomToolCall) => CapturedPage
+  restoreChat: () => void
 }
 
 function answer(outcome: 'succeeded' | 'failed', text: string): SubmitToolCallResultRequest {
@@ -142,7 +143,7 @@ export function createPageTools(host: PageActionHost) {
     const input = clickInput.safeParse(call.input)
     if (!input.success)
       return { outcome: 'failed', text: 'Use the reference of a control from the latest outline.' }
-    const done = await host.click(input.data.target, limits)
+    const done = await host.click(input.data.target, limits).finally(host.restoreChat)
     const opened = done.opened == null ? '' : ` It opened ${done.opened}.`
     return { outcome: 'succeeded', text: `Clicked ${done.what}.${opened}`, includeOutline: true }
   }
@@ -155,8 +156,13 @@ export function createPageTools(host: PageActionHost) {
     if (!input.success)
       return { outcome: 'failed', text: 'Use a reference from the latest outline.' }
     const { target, note } = input.data
-    const what = await host.point(target, note, limits)
-    return { outcome: 'succeeded', text: `Pointed at ${what}.` }
+    try {
+      const what = await host.point(target, note, limits)
+      return { outcome: 'succeeded', text: `Pointed at ${what}.` }
+    } catch (error) {
+      host.restoreChat()
+      throw error
+    }
   }
 
   async function scroll(call: CustomToolCall, limits: PageActionLimits): Promise<PageActionReport> {

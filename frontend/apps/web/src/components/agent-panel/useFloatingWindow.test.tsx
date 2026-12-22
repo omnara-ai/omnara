@@ -87,6 +87,23 @@ it('keeps focus where it moved while minimized', async () => {
   expect(document.activeElement).toBe(pageButton)
 })
 
+it('stays closed when someone reopened and closed it after it was minimized', async () => {
+  const { current, pageButton } = await openWindow()
+  act(() => {
+    expect(current().minimize()).toBe(true)
+  })
+  act(() => {
+    current().openFrom(pageButton)
+  })
+  act(() => {
+    current().close()
+  })
+  act(() => {
+    current().expand()
+  })
+  expect(current().open).toBe(false)
+})
+
 it('stays open while someone is typing in it', async () => {
   const { composer, current } = await openWindow()
   composer.value = 'One more thing'

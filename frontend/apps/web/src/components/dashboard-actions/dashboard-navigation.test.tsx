@@ -309,15 +309,27 @@ it('highlights only after the cursor arrives and the request is still active', a
   expect(point).toHaveBeenCalledOnce()
 })
 
-function coverWithChat({ minimize }: { minimize: Mock<() => boolean> }) {
+function coverWithChat({ minimize }: { minimize: Mock<() => boolean> }, rightEdge = Infinity) {
   const chat = document.createElement('div')
   chat.dataset.assistantSurface = ''
-  const hit = vi.spyOn(document, 'elementFromPoint').mockReturnValue(chat)
+  let open = true
+  vi.spyOn(document, 'elementFromPoint').mockImplementation((x) =>
+    open && x < rightEdge ? chat : dom.container.querySelector('button'),
+  )
   minimize.mockImplementation(() => {
-    hit.mockReturnValue(dom.container.querySelector('button'))
+    open = false
     return true
   })
 }
+
+it('clicks the part of a control that the chat leaves uncovered', async () => {
+  const { capture } = await renderDashboard(() => <button>Pause</button>)
+  const { call, outline, chatWindow } = capture()
+  coverWithChat(chatWindow, 8)
+  const report = await call(clickTool, targetLine(outline, 'Pause'))
+  expect(report?.outcome).toBe('succeeded')
+  expect(chatWindow.minimize).not.toHaveBeenCalled()
+})
 
 it('minimizes a chat that covers the target and brings it back once a click is done', async () => {
   const pressed = vi.fn()
@@ -359,7 +371,22 @@ it('asks the user to move a chat that stays open', async () => {
   const report = await call(pointAtTool, targetLine(outline, 'Pause'))
   expect(resultText(report)).toContain('Ask the user to move the window')
   expect(point).not.toHaveBeenCalled()
+})
+
+it.each([
+  { next: 'click', label: 'Pause', outcome: 'succeeded' },
+  { next: 'refused click', label: 'Resume', outcome: 'failed' },
+])('brings back a chat that a highlight minimized after a $next', async ({ label, outcome }) => {
+  const { capture } = await renderDashboard(() => <button>Pause</button>)
+  const { call, outline, chatWindow } = capture()
+  coverWithChat(chatWindow)
+  const target = targetLine(outline, 'Pause')
+  await expect(call(pointAtTool, target)).resolves.toMatchObject({ outcome: 'succeeded' })
+  expect(chatWindow.minimize).toHaveBeenCalledOnce()
   expect(chatWindow.expand).not.toHaveBeenCalled()
+  dom.container.querySelector('button')?.replaceChildren(label)
+  await expect(call(clickTool, target)).resolves.toMatchObject({ outcome })
+  expect(chatWindow.expand).toHaveBeenCalledOnce()
 })
 
 it('scrolls the nearest area that can still move and says when none can', async () => {
