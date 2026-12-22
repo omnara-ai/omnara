@@ -11,43 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 )
-
-const createExecutionCheckpoint = `-- name: CreateExecutionCheckpoint :one
-INSERT INTO context_checkpoints(agent_id,summarized_through_event_sequence,producer_model_call_context_id,summary,
- opening_input_ids,opening_event_sequence,created_at)
-VALUES($1,$2,$3,$4,
- $5::uuid[],$6,statement_timestamp())
-RETURNING id,created_at
-`
-
-type CreateExecutionCheckpointParams struct {
-	AgentID         uuid.UUID
-	SourceEnd       int64
-	ContextID       uuid.UUID
-	Summary         string
-	OpeningIds      []uuid.UUID
-	OpeningSequence *int64
-}
-
-type CreateExecutionCheckpointRow struct {
-	ID        uuid.UUID
-	CreatedAt time.Time
-}
-
-func (q *Queries) CreateExecutionCheckpoint(ctx context.Context, db DBTX, arg CreateExecutionCheckpointParams) (CreateExecutionCheckpointRow, error) {
-	row := db.QueryRow(ctx, createExecutionCheckpoint,
-		arg.AgentID,
-		arg.SourceEnd,
-		arg.ContextID,
-		arg.Summary,
-		arg.OpeningIds,
-		arg.OpeningSequence,
-	)
-	var i CreateExecutionCheckpointRow
-	err := row.Scan(&i.ID, &i.CreatedAt)
-	return i, err
-}
 
 const createExecutionOutput = `-- name: CreateExecutionOutput :one
 INSERT INTO model_outputs(agent_id,model_call_context_id,served_provider_model_slug,stop_reason,provider_replay,created_at)
@@ -79,40 +44,6 @@ func (q *Queries) CreateExecutionOutput(ctx context.Context, db DBTX, arg Create
 	var i CreateExecutionOutputRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
 	return i, err
-}
-
-const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :exec
-INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
-SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
- $7,$8::integer,'awaiting_authorization',o.created_at FROM model_outputs o
- WHERE o.agent_id=$3 AND o.id=$9
-`
-
-type CreateExecutionToolProposalParams struct {
-	ID             uuid.UUID
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	ProviderCallID string
-	Name           string
-	Input          json.RawMessage
-	Type           string
-	TimeoutSeconds *int32
-	OutputID       uuid.UUID
-}
-
-func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg CreateExecutionToolProposalParams) error {
-	_, err := db.Exec(ctx, createExecutionToolProposal,
-		arg.ID,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.ProviderCallID,
-		arg.Name,
-		arg.Input,
-		arg.Type,
-		arg.TimeoutSeconds,
-		arg.OutputID,
-	)
-	return err
 }
 
 const findExecutionCheckpoint = `-- name: FindExecutionCheckpoint :one
@@ -189,6 +120,181 @@ func (q *Queries) FindExecutionOutput(ctx context.Context, db DBTX, arg FindExec
 	return i, err
 }
 
+const prepareCheckpointPublication = `-- name: PrepareCheckpointPublication :one
+WITH source AS MATERIALIZED (
+ SELECT c.id,c.agent_id,c.turn_id,c.operation_kind,c.attempt_number,c.input_event_sequence,c.source_event_sequence_end,
+  c.state,c.recovery_kind,c.retry_at,c.opening_input_ids,c.opening_event_sequence,c.runtime_lock_id,
+  c.agent_config_id,c.configured_model_revision_id,c.api_format,c.api_variant,c.provider_request_id,c.provider_response_id,
+  c.error_kind,c.error_code,c.error_message,c.error_details,c.input_tokens_total,c.uncached_input_tokens,
+  c.cache_read_input_tokens,c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens,
+  coalesce(c.provider_reported_cost_usd::text,'')::text AS provider_reported_cost_usd,c.provider_metadata,
+  coalesce(c.input_fingerprint,'')::text AS input_fingerprint,c.created_at,c.org_id
+ FROM model_call_contexts c WHERE c.agent_id=$1 AND c.id=$2
+), covered AS MATERIALIZED (
+ SELECT s.source_event_sequence_end AS source_end,coalesce((SELECT p.summarized_through_event_sequence
+  FROM context_checkpoints p WHERE p.agent_id=$1 AND p.summarized_through_event_sequence<=s.input_event_sequence
+  ORDER BY p.summarized_through_event_sequence DESC LIMIT 1),0)::bigint AS sequence
+ FROM source s WHERE s.state='started' AND s.operation_kind='compaction' AND s.source_event_sequence_end IS NOT NULL
+), validation AS MATERIALIZED (
+ SELECT (SELECT count(*) FROM agent_events e WHERE e.agent_id=$1
+  AND e.sequence BETWEEN v.sequence+1 AND v.source_end)::bigint AS events,
+  EXISTS(SELECT 1 FROM agent_events e JOIN tool_calls c ON c.agent_id=e.agent_id AND c.model_output_id=e.model_output_id
+  LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
+  LEFT JOIN agent_events re ON re.agent_id=r.agent_id AND re.tool_call_result_id=r.id
+  WHERE e.agent_id=$1 AND e.event_kind='model_output' AND e.sequence BETWEEN v.sequence+1 AND v.source_end
+  AND (re.id IS NULL OR re.sequence>v.source_end)) AS open_authorities
+ FROM covered v WHERE v.source_end>v.sequence
+), boundary AS MATERIALIZED (
+ SELECT (a.next_event_sequence-1)::bigint AS watermark,(a.state='active')::boolean AS active,
+  greatest(coalesce((SELECT o.sequence FROM agent_events o WHERE o.agent_id=a.id AND o.event_kind='model_output'
+  AND o.sequence<=a.next_event_sequence-1 ORDER BY o.sequence DESC LIMIT 1),0),$3::bigint)::bigint AS answered
+ FROM agents a JOIN validation v ON true WHERE a.id=$1
+), content_openings AS NOT MATERIALIZED (
+ SELECT i.id,e.turn_id,e.sequence FROM agent_events e
+ CROSS JOIN LATERAL (
+  SELECT id FROM agent_inputs i
+  WHERE i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
+   AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+  LIMIT 1
+ ) i
+ WHERE e.agent_id=$1 AND e.is_opening_event AND e.sequence<=(SELECT watermark FROM boundary)
+), unanswered AS MATERIALIZED (
+ SELECT id,sequence FROM content_openings
+ WHERE sequence>(SELECT answered FROM boundary)
+), opening AS (
+ SELECT u.id,u.sequence FROM unanswered u
+ UNION ALL
+ SELECT o.id,o.sequence FROM boundary b
+ JOIN source s ON true
+ JOIN content_openings o ON o.turn_id=s.turn_id
+ WHERE NOT EXISTS(SELECT 1 FROM unanswered)
+)
+SELECT s.id,s.agent_id,s.turn_id,s.operation_kind,s.attempt_number,s.input_event_sequence,s.source_event_sequence_end,
+ s.state,s.recovery_kind,s.retry_at,s.opening_input_ids,s.opening_event_sequence,s.runtime_lock_id,
+ s.agent_config_id,s.configured_model_revision_id,s.api_format,s.api_variant,s.provider_request_id,s.provider_response_id,
+ s.error_kind,s.error_code,s.error_message,s.error_details,s.input_tokens_total,s.uncached_input_tokens,
+ s.cache_read_input_tokens,s.cache_write_input_tokens,s.output_tokens_total,s.reasoning_output_tokens,
+ s.provider_reported_cost_usd,s.provider_metadata,r.provider_model_slug,r.pricing,s.input_fingerprint,s.created_at,
+ coalesce(v.sequence,0)::bigint AS covered,coalesce(val.events,0)::bigint AS events,
+ coalesce(val.open_authorities,false)::boolean AS open_authorities,
+ coalesce(b.active,false)::boolean AS active,
+ coalesce(o.ids,'{}'::uuid[])::uuid[] AS opening_ids,coalesce(o.first_sequence,0)::bigint AS opening_sequence
+FROM source s JOIN configured_model_revisions r ON r.org_id=s.org_id AND r.id=s.configured_model_revision_id
+LEFT JOIN covered v ON true LEFT JOIN validation val ON true LEFT JOIN boundary b ON true
+LEFT JOIN LATERAL (
+ SELECT array_agg(opening.id ORDER BY opening.sequence) AS ids,min(opening.sequence) AS first_sequence FROM opening
+) o ON true
+`
+
+type PrepareCheckpointPublicationParams struct {
+	AgentID      uuid.UUID
+	ID           uuid.UUID
+	StopSequence int64
+	ProjectID    uuid.UUID
+}
+
+type PrepareCheckpointPublicationRow struct {
+	ID                        uuid.UUID
+	AgentID                   uuid.UUID
+	TurnID                    uuid.UUID
+	OperationKind             string
+	AttemptNumber             int32
+	InputEventSequence        int64
+	SourceEventSequenceEnd    *int64
+	State                     string
+	RecoveryKind              *string
+	RetryAt                   *time.Time
+	OpeningInputIds           []uuid.UUID
+	OpeningEventSequence      int64
+	RuntimeLockID             uuid.UUID
+	AgentConfigID             uuid.UUID
+	ConfiguredModelRevisionID uuid.UUID
+	ApiFormat                 string
+	ApiVariant                string
+	ProviderRequestID         string
+	ProviderResponseID        string
+	ErrorKind                 string
+	ErrorCode                 string
+	ErrorMessage              string
+	ErrorDetails              json.RawMessage
+	InputTokensTotal          *int32
+	UncachedInputTokens       *int32
+	CacheReadInputTokens      *int32
+	CacheWriteInputTokens     *int32
+	OutputTokensTotal         *int32
+	ReasoningOutputTokens     *int32
+	ProviderReportedCostUsd   string
+	ProviderMetadata          json.RawMessage
+	ProviderModelSlug         string
+	Pricing                   *modelprice.Pricing
+	InputFingerprint          string
+	CreatedAt                 time.Time
+	Covered                   int64
+	Events                    int64
+	OpenAuthorities           bool
+	Active                    bool
+	OpeningIds                []uuid.UUID
+	OpeningSequence           int64
+}
+
+// Reads a compaction attempt and, while it is still started, everything its
+// checkpoint publication validates: the covered prefix, the source range's
+// event count and open tool authorities, and the opening captured at the
+// current event watermark.
+func (q *Queries) PrepareCheckpointPublication(ctx context.Context, db DBTX, arg PrepareCheckpointPublicationParams) (PrepareCheckpointPublicationRow, error) {
+	row := db.QueryRow(ctx, prepareCheckpointPublication,
+		arg.AgentID,
+		arg.ID,
+		arg.StopSequence,
+		arg.ProjectID,
+	)
+	var i PrepareCheckpointPublicationRow
+	err := row.Scan(
+		&i.ID,
+		&i.AgentID,
+		&i.TurnID,
+		&i.OperationKind,
+		&i.AttemptNumber,
+		&i.InputEventSequence,
+		&i.SourceEventSequenceEnd,
+		&i.State,
+		&i.RecoveryKind,
+		&i.RetryAt,
+		&i.OpeningInputIds,
+		&i.OpeningEventSequence,
+		&i.RuntimeLockID,
+		&i.AgentConfigID,
+		&i.ConfiguredModelRevisionID,
+		&i.ApiFormat,
+		&i.ApiVariant,
+		&i.ProviderRequestID,
+		&i.ProviderResponseID,
+		&i.ErrorKind,
+		&i.ErrorCode,
+		&i.ErrorMessage,
+		&i.ErrorDetails,
+		&i.InputTokensTotal,
+		&i.UncachedInputTokens,
+		&i.CacheReadInputTokens,
+		&i.CacheWriteInputTokens,
+		&i.OutputTokensTotal,
+		&i.ReasoningOutputTokens,
+		&i.ProviderReportedCostUsd,
+		&i.ProviderMetadata,
+		&i.ProviderModelSlug,
+		&i.Pricing,
+		&i.InputFingerprint,
+		&i.CreatedAt,
+		&i.Covered,
+		&i.Events,
+		&i.OpenAuthorities,
+		&i.Active,
+		&i.OpeningIds,
+		&i.OpeningSequence,
+	)
+	return i, err
+}
+
 const readExecutionProposals = `-- name: ReadExecutionProposals :many
 SELECT id,provider_call_id,name,input,type,timeout_seconds FROM tool_calls
 WHERE agent_id=$1 AND model_output_id=$2::uuid ORDER BY provider_call_id
@@ -233,32 +339,4 @@ func (q *Queries) ReadExecutionProposals(ctx context.Context, db DBTX, arg ReadE
 		return nil, err
 	}
 	return items, nil
-}
-
-const validateExecutionCheckpoint = `-- name: ValidateExecutionCheckpoint :one
-SELECT (SELECT count(*) FROM agent_events e WHERE e.agent_id=$1
- AND e.sequence BETWEEN $2 AND $3)::bigint AS events,
- EXISTS(SELECT 1 FROM agent_events e JOIN tool_calls c ON c.agent_id=e.agent_id AND c.model_output_id=e.model_output_id
- LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
- LEFT JOIN agent_events re ON re.agent_id=r.agent_id AND re.tool_call_result_id=r.id
- WHERE e.agent_id=$1 AND e.sequence BETWEEN $2 AND $3
- AND (re.id IS NULL OR re.sequence>$3)) AS open_authorities
-`
-
-type ValidateExecutionCheckpointParams struct {
-	AgentID       uuid.UUID
-	StartSequence int64
-	EndSequence   int64
-}
-
-type ValidateExecutionCheckpointRow struct {
-	Events          int64
-	OpenAuthorities bool
-}
-
-func (q *Queries) ValidateExecutionCheckpoint(ctx context.Context, db DBTX, arg ValidateExecutionCheckpointParams) (ValidateExecutionCheckpointRow, error) {
-	row := db.QueryRow(ctx, validateExecutionCheckpoint, arg.AgentID, arg.StartSequence, arg.EndSequence)
-	var i ValidateExecutionCheckpointRow
-	err := row.Scan(&i.Events, &i.OpenAuthorities)
-	return i, err
 }
