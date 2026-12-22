@@ -98,6 +98,18 @@ func queueRowsOr[T any](p *pipeline, results batchRows[T], missing error, read f
 	})
 }
 
+// queueActionRows is queueRows that names the failed action, like queueExec.
+func queueActionRows[T any](p *pipeline, results batchRows[T], action string, read func(int, T) error) {
+	queueRows(p, results, read)
+	reader := p.readers[len(p.readers)-1]
+	p.readers[len(p.readers)-1] = func() error {
+		if err := reader(); err != nil {
+			return fmt.Errorf("%s: %w", action, err)
+		}
+		return nil
+	}
+}
+
 func queueRow[T any](p *pipeline, results batchRows[T]) *T {
 	row := new(T)
 	queueRows(p, results, func(_ int, value T) error {

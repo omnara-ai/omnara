@@ -51,6 +51,10 @@ type AgentToolCallUpdateSubscriber interface {
 	) (Subscription, error)
 }
 
+type EventWebhookWakeupSubscriber interface {
+	SubscribeEventWebhookWakeups(ctx context.Context, handler func(context.Context)) (Subscription, error)
+}
+
 type WorkerControlSubscriber interface {
 	SubscribeWorkerControl(
 		ctx context.Context,
@@ -65,6 +69,10 @@ type DaemonWakeupPublisher interface {
 
 type AgentEventWakeupPublisher interface {
 	PublishAgentEventWakeup(ctx context.Context, agentID uuid.UUID) error
+}
+
+type EventWebhookWakeupPublisher interface {
+	PublishEventWebhookWakeup(ctx context.Context) error
 }
 
 type AgentToolCallUpdatePublisher interface {
@@ -117,6 +125,13 @@ type AgentEventCommitted struct {
 }
 
 func (AgentEventCommitted) postCommitIntent() {}
+
+// EventWebhookDeliveriesCommitted announces that a transaction queued at
+// least one event webhook delivery. It carries no payload: senders claim
+// from the durable queue, and poll it in case the wakeup is lost.
+type EventWebhookDeliveriesCommitted struct{}
+
+func (EventWebhookDeliveriesCommitted) postCommitIntent() {}
 
 const MaxToolCallUpdateInputBytes = 64 * 1024
 
@@ -278,6 +293,7 @@ type TxNotifications struct {
 	agentEventByID              map[uuid.UUID][]AgentEventReference
 	toolCallUpdates             []ToolCallUpdatedCommitted
 	workerControls              []WorkerControlCommitted
+	eventWebhookDeliveries      bool
 }
 
 func NewTxNotifications() *TxNotifications {
@@ -391,6 +407,14 @@ func (n *TxNotifications) AddWorkerControlCancel(workerProcessID, agentID, runti
 	n.AddWorkerControl(workerProcessID, NewWorkerControlCancel(agentID, runtimeLockID))
 }
 
+// AddEventWebhookDeliveries records that the transaction inserted event
+// webhook deliveries. Call it only once the insert has succeeded.
+func (n *TxNotifications) AddEventWebhookDeliveries() {
+	if n != nil {
+		n.eventWebhookDeliveries = true
+	}
+}
+
 func (n *TxNotifications) AgentEvents() map[uuid.UUID][]AgentEventReference {
 	return n.agentEventByID
 }
@@ -427,5 +451,8 @@ func (n *TxNotifications) Flush(ctx context.Context, publisher PostCommitPublish
 	}
 	for _, intent := range n.workerControls {
 		publisher.PublishPostCommit(ctx, intent)
+	}
+	if n.eventWebhookDeliveries {
+		publisher.PublishPostCommit(ctx, EventWebhookDeliveriesCommitted{})
 	}
 }

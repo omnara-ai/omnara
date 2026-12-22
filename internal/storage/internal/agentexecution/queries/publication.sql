@@ -46,7 +46,9 @@ SET ready_at=statement_timestamp()+(sqlc.arg(delay_seconds)::bigint*interval '1 
     updated_at=statement_timestamp()
 WHERE agent_id=sqlc.arg(agent_id) AND ready_at<=statement_timestamp();
 
--- name: EnqueueMatchingEventWebhooks :batchexec
+-- name: EnqueueMatchingEventWebhooks :batchone
+-- Returns how many deliveries were queued, so the commit wakes webhook
+-- senders only when there is something to claim.
 WITH deliveries AS MATERIALIZED (
     SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
            (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
@@ -75,13 +77,16 @@ WITH deliveries AS MATERIALIZED (
     JOIN orgs org ON org.id = project.org_id
     WHERE project.deleted_at IS NULL
       AND org.deleted_at IS NULL
+), inserted AS (
+    INSERT INTO event_webhook_deliveries
+        (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+    SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+    FROM deliveries d
+    JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+    ORDER BY d.position, m.id
+    RETURNING 1
 )
-INSERT INTO event_webhook_deliveries
-    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
-FROM deliveries d
-JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
-ORDER BY d.position, m.id;
+SELECT count(*)::bigint AS inserted FROM inserted;
 
 -- name: EnqueueOtelExportDeliveries :batchexec
 -- Queues turns the execution commands have finished. Each turn finishes once,

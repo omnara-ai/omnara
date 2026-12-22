@@ -79,10 +79,12 @@ type fakeBus struct {
 	agentPublished   []uuid.UUID
 	workerPublished  []WorkerControlCommitted
 	toolCallUpdates  []ToolCallUpdatedCommitted
+	eventWebhooks    int
 	daemonPublishErr error
 	agentPublishErr  error
 	workerPublishErr error
 	toolCallError    error
+	eventWebhookErr  error
 }
 
 type closeAwareAgentWakeupPublisher struct {
@@ -198,6 +200,22 @@ func (b *fakeBus) PublishAgentToolCallUpdate(_ context.Context, update ToolCallU
 	return nil
 }
 
+func (b *fakeBus) PublishEventWebhookWakeup(context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.eventWebhookErr != nil {
+		return b.eventWebhookErr
+	}
+	b.eventWebhooks++
+	return nil
+}
+
+func (b *fakeBus) eventWebhookCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.eventWebhooks
+}
+
 func (b *fakeBus) PublishWorkerControl(_ context.Context, workerID uuid.UUID, msg WorkerControl) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -264,6 +282,9 @@ func newTestRoutedPublisher(
 	if ports.WorkerControls == nil {
 		ports.WorkerControls = fallback
 	}
+	if ports.EventWebhookWakeups == nil {
+		ports.EventWebhookWakeups = fallback
+	}
 	if presence == nil {
 		presence = fakePresenceStore{}
 	}
@@ -276,10 +297,16 @@ func newTestRoutedPublisher(
 func TestNewRoutedPublisherRejectsMissingDependencies(t *testing.T) {
 	bus := &fakeBus{}
 	validPorts := RoutedPublisherPorts{
-		DaemonWakeups:     bus,
-		AgentEventWakeups: bus,
-		ToolCallUpdates:   bus,
-		WorkerControls:    bus,
+		DaemonWakeups:       bus,
+		AgentEventWakeups:   bus,
+		ToolCallUpdates:     bus,
+		WorkerControls:      bus,
+		EventWebhookWakeups: bus,
+	}
+	without := func(remove func(*RoutedPublisherPorts)) RoutedPublisherPorts {
+		ports := validPorts
+		remove(&ports)
+		return ports
 	}
 	for _, tc := range []struct {
 		name     string
@@ -288,22 +315,27 @@ func TestNewRoutedPublisherRejectsMissingDependencies(t *testing.T) {
 	}{
 		{
 			name:     "daemon wakeups",
-			ports:    RoutedPublisherPorts{AgentEventWakeups: bus, ToolCallUpdates: bus, WorkerControls: bus},
+			ports:    without(func(p *RoutedPublisherPorts) { p.DaemonWakeups = nil }),
 			presence: fakePresenceStore{},
 		},
 		{
 			name:     "agent event wakeups",
-			ports:    RoutedPublisherPorts{DaemonWakeups: bus, ToolCallUpdates: bus, WorkerControls: bus},
+			ports:    without(func(p *RoutedPublisherPorts) { p.AgentEventWakeups = nil }),
 			presence: fakePresenceStore{},
 		},
 		{
 			name:     "worker controls",
-			ports:    RoutedPublisherPorts{DaemonWakeups: bus, AgentEventWakeups: bus, ToolCallUpdates: bus},
+			ports:    without(func(p *RoutedPublisherPorts) { p.WorkerControls = nil }),
 			presence: fakePresenceStore{},
 		},
 		{
 			name:     "tool call updates",
-			ports:    RoutedPublisherPorts{DaemonWakeups: bus, AgentEventWakeups: bus, WorkerControls: bus},
+			ports:    without(func(p *RoutedPublisherPorts) { p.ToolCallUpdates = nil }),
+			presence: fakePresenceStore{},
+		},
+		{
+			name:     "event webhook wakeups",
+			ports:    without(func(p *RoutedPublisherPorts) { p.EventWebhookWakeups = nil }),
 			presence: fakePresenceStore{},
 		},
 		{name: "presence", ports: validPorts},
@@ -344,6 +376,11 @@ func TestNotificationChannelsUseCanonicalUUIDs(t *testing.T) {
 			name: "agent tool call update",
 			got:  agentToolCallUpdateChannel(id),
 			want: "omnara:agent_tool_call_updates:00112233-4455-6677-8899-aabbccddeeff",
+		},
+		{
+			name: "event webhook",
+			got:  eventWebhookWakeupChannel(),
+			want: "omnara:event_webhook_wakeups",
 		},
 		{
 			name: "worker control",
@@ -519,6 +556,54 @@ func TestRoutedPublisherCoalescesAgentEventIntents(t *testing.T) {
 	require.True(t, ok, "missing publish for agentA")
 	_, ok = seen[agentB]
 	require.True(t, ok, "missing publish for agentB")
+}
+
+func TestRoutedPublisherCoalescesEventWebhookWakeups(t *testing.T) {
+	agentID := uuid.New()
+	bus := &fakeBus{}
+	recorder := &recordingRecorder{}
+	publisher := &RoutedPublisher{
+		agentEventWakeupPublisher:   bus,
+		eventWebhookWakeupPublisher: bus,
+		recorder:                    recorder,
+		queue:                       make(chan PostCommitIntent, 8),
+	}
+	publisher.queue <- EventWebhookDeliveriesCommitted{}
+	publisher.queue <- AgentEventCommitted{AgentID: agentID}
+	publisher.queue <- EventWebhookDeliveriesCommitted{}
+
+	publisher.publishCoalesced(context.Background(), EventWebhookDeliveriesCommitted{})
+
+	require.Equal(t, 1, bus.eventWebhookCount(), "one wakeup covers every queued webhook commit")
+	require.Equal(t, []uuid.UUID{agentID}, bus.agentSnapshot())
+	require.Contains(t, recorder.snapshot(),
+		recordingEntry{Intent: "event_webhook", Result: "published", Reason: "none"})
+}
+
+func TestRoutedPublisherQueuesEventWebhookWakeups(t *testing.T) {
+	bus := &fakeBus{}
+	recorder := &recordingRecorder{}
+	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{EventWebhookWakeups: bus}, nil, recorder)
+
+	publisher.PublishPostCommit(context.Background(), EventWebhookDeliveriesCommitted{})
+	publisher.Close()
+
+	require.Equal(t, 1, bus.eventWebhookCount())
+	require.Equal(t, []recordingEntry{
+		{Intent: "event_webhook", Result: "queued", Reason: "none"},
+		{Intent: "event_webhook", Result: "published", Reason: "none"},
+	}, recorder.snapshot())
+}
+
+func TestRoutedPublisherRecordsEventWebhookPublishFailure(t *testing.T) {
+	bus := &fakeBus{eventWebhookErr: errors.New("redis down")}
+	recorder := &recordingRecorder{}
+	publisher := &RoutedPublisher{eventWebhookWakeupPublisher: bus, recorder: recorder}
+
+	publisher.publish(context.Background(), EventWebhookDeliveriesCommitted{})
+
+	require.Equal(t, []recordingEntry{{Intent: "event_webhook", Result: "error", Reason: "publish_failed"}},
+		recorder.snapshot())
 }
 
 func TestRoutedPublisherPublishesWorkerControlDirectly(t *testing.T) {
@@ -877,14 +962,14 @@ func TestRoutedPublisherCoalescedShutdownHonorsHardDeadline(t *testing.T) {
 
 	shutdownBy := time.Now().Add(time.Second)
 	publisher.shutdownBy = shutdownBy
-	publisher.flushCoalesced(runCtx, nil, map[uuid.UUID]struct{}{uuid.New(): {}, uuid.New(): {}}, nil)
+	publisher.flushCoalesced(runCtx, nil, map[uuid.UUID]struct{}{uuid.New(): {}, uuid.New(): {}}, false, nil)
 	require.Equal(t, 2, len(publishPort.deadlines), "coalesced shutdown publishes")
 	for i, deadline := range publishPort.deadlines {
 		require.True(t, deadline.Equal(shutdownBy), "coalesced shutdown deadline %d = %v, want %v", i, deadline, shutdownBy)
 	}
 
 	publisher.shutdownBy = time.Now().Add(-time.Second)
-	publisher.flushCoalesced(runCtx, nil, map[uuid.UUID]struct{}{uuid.New(): {}}, nil)
+	publisher.flushCoalesced(runCtx, nil, map[uuid.UUID]struct{}{uuid.New(): {}}, false, nil)
 	require.Equal(t, 2, len(publishPort.deadlines), "publish attempted after shutdown deadline, total publishes")
 }
 
@@ -892,8 +977,9 @@ func TestRoutedPublisherDropsPostCommitIntentAfterClose(t *testing.T) {
 	bus := &fakeBus{}
 	recorder := &recordingRecorder{}
 	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{
-		AgentEventWakeups: bus,
-		WorkerControls:    bus,
+		AgentEventWakeups:   bus,
+		WorkerControls:      bus,
+		EventWebhookWakeups: bus,
 	}, nil, recorder)
 
 	publisher.Close()
@@ -950,6 +1036,7 @@ func TestNotificationIntentLabels(t *testing.T) {
 		{AgentEventCommitted{}, "agent_event"},
 		{ToolCallUpdatedCommitted{}, "tool_call_update"},
 		{WorkerControlCommitted{}, "worker_control"},
+		{EventWebhookDeliveriesCommitted{}, "event_webhook"},
 	}
 	for _, tc := range cases {
 		assert.Equal(t, tc.want, notificationIntentLabel(tc.intent), "notificationIntentLabel(%T)", tc.intent)
@@ -1089,6 +1176,8 @@ func TestTxNotificationsFlushIncludesAgentEvents(t *testing.T) {
 
 	publisher := &capturingPublisher{}
 	tx.Flush(context.Background(), publisher)
+	require.NotContains(t, publisher.intents, PostCommitIntent(EventWebhookDeliveriesCommitted{}),
+		"queued agent events alone do not prove a webhook delivery was inserted")
 
 	var sawDaemonWork, sawRuntimeEnded, sawProcessTermination bool
 	var sawWorkerControl bool
@@ -1141,4 +1230,18 @@ func (p *capturingPublisher) PublishPostCommit(_ context.Context, intent PostCom
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.intents = append(p.intents, intent)
+}
+
+func TestTxNotificationsFlushWakesEventWebhooksOnce(t *testing.T) {
+	tx := NewTxNotifications()
+	tx.AddEventWebhookDeliveries()
+	tx.AddEventWebhookDeliveries()
+	publisher := &capturingPublisher{}
+	tx.Flush(context.Background(), publisher)
+	require.Equal(t, []PostCommitIntent{EventWebhookDeliveriesCommitted{}}, publisher.intents)
+
+	var absent *TxNotifications
+	absent.AddEventWebhookDeliveries()
+	absent.Flush(context.Background(), publisher)
+	require.Len(t, publisher.intents, 1)
 }

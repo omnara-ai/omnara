@@ -112,10 +112,11 @@ func main() {
 	}
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     redisBus,
-			AgentEventWakeups: redisBus,
-			ToolCallUpdates:   redisBus,
-			WorkerControls:    redisBus,
+			DaemonWakeups:       redisBus,
+			AgentEventWakeups:   redisBus,
+			ToolCallUpdates:     redisBus,
+			WorkerControls:      redisBus,
+			EventWebhookWakeups: redisBus,
 		},
 		presenceStore,
 		log,
@@ -400,7 +401,7 @@ func main() {
 	eventWebhooks := eventwebhook.New(
 		store.Execution(), log, cfg.WorkerEventWebhookConcurrency, cfg.EventWebhookPerOrgConcurrency,
 		metrics.NewEventWebhookRecorder(metricSet), httpRecorder,
-		cfg.EndpointAllowlist,
+		cfg.EndpointAllowlist, redisBus,
 	)
 	eventWebhookDone := make(chan struct{})
 	go func() {

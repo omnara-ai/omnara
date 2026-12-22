@@ -1,6 +1,7 @@
 // Package deliveryrunner runs the claim loop shared by outbound delivery
 // senders: claim a queued delivery, hand it to the sender on its own
-// goroutine, and keep no more than a fixed number in flight.
+// goroutine, and keep no more than a fixed number in flight. The queue stays
+// the source of truth: an optional wakeup only shortens the idle wait.
 package deliveryrunner
 
 import (
@@ -25,8 +26,14 @@ type Config[D any] struct {
 	// MaxInFlight is how many deliveries may be in progress at once.
 	MaxInFlight int
 	// IdleInterval is how long to wait before claiming again when the queue
-	// had nothing due.
+	// had nothing due. It still bounds latency when Wakeup is set: wakeups can
+	// be lost, and retries and expired claims become due without one.
 	IdleInterval time.Duration
+	// Wakeup is optional. A receive claims at once instead of waiting out
+	// IdleInterval. It is ignored while every slot is busy, and a pending
+	// wakeup is consumed by the next claim, so senders should signal it
+	// through NewWakeup to coalesce bursts.
+	Wakeup <-chan struct{}
 	// Claim returns the next due delivery, or storeerr.ErrNotFound when there
 	// is none. It bounds its own store call.
 	Claim func(ctx context.Context) (D, error)
@@ -51,6 +58,9 @@ func Run[D any](ctx context.Context, config Config[D]) {
 	defer deliveries.Wait()
 	for ctx.Err() == nil {
 		if inFlight < config.MaxInFlight {
+			// Wakeups are sent after the enqueue commits, so this claim
+			// observes whatever a pending wakeup announced.
+			consumeWakeup(config.Wakeup)
 			delivery, err := config.Claim(ctx)
 			if err == nil {
 				inFlight++
@@ -70,16 +80,39 @@ func Run[D any](ctx context.Context, config Config[D]) {
 			}
 		}
 		// At capacity only a finished delivery frees a slot, so there is
-		// nothing to poll for.
+		// nothing to poll for and a wakeup stays pending until then.
 		var idle <-chan time.Time
+		var wakeup <-chan struct{}
 		if inFlight < config.MaxInFlight {
 			idle = time.After(config.IdleInterval)
+			wakeup = config.Wakeup
 		}
 		select {
 		case <-ctx.Done():
 		case <-completed:
 			inFlight--
+		case <-wakeup:
 		case <-idle:
 		}
+	}
+}
+
+// NewWakeup returns a channel for Config.Wakeup and a notify function that
+// never blocks. Notifications that arrive while one is pending coalesce into
+// it, so a burst costs the runner at most one extra claim.
+func NewWakeup() (<-chan struct{}, func()) {
+	wakeup := make(chan struct{}, 1)
+	return wakeup, func() {
+		select {
+		case wakeup <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func consumeWakeup(wakeup <-chan struct{}) {
+	select {
+	case <-wakeup:
+	default:
 	}
 }

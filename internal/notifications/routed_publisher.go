@@ -20,13 +20,14 @@ const publisherCoalesceLimit = 256
 var errInvalidNotificationIntent = errors.New("invalid notification intent")
 
 type RoutedPublisher struct {
-	daemonWakeupPublisher     DaemonWakeupPublisher
-	agentEventWakeupPublisher AgentEventWakeupPublisher
-	toolCallUpdatePublisher   AgentToolCallUpdatePublisher
-	workerControlPublisher    WorkerControlPublisher
-	presence                  DaemonPresenceStore
-	log                       *slog.Logger
-	recorder                  Recorder
+	daemonWakeupPublisher       DaemonWakeupPublisher
+	agentEventWakeupPublisher   AgentEventWakeupPublisher
+	toolCallUpdatePublisher     AgentToolCallUpdatePublisher
+	workerControlPublisher      WorkerControlPublisher
+	eventWebhookWakeupPublisher EventWebhookWakeupPublisher
+	presence                    DaemonPresenceStore
+	log                         *slog.Logger
+	recorder                    Recorder
 
 	publishMu  sync.RWMutex
 	closing    bool
@@ -39,10 +40,11 @@ type RoutedPublisher struct {
 }
 
 type RoutedPublisherPorts struct {
-	DaemonWakeups     DaemonWakeupPublisher
-	AgentEventWakeups AgentEventWakeupPublisher
-	ToolCallUpdates   AgentToolCallUpdatePublisher
-	WorkerControls    WorkerControlPublisher
+	DaemonWakeups       DaemonWakeupPublisher
+	AgentEventWakeups   AgentEventWakeupPublisher
+	ToolCallUpdates     AgentToolCallUpdatePublisher
+	WorkerControls      WorkerControlPublisher
+	EventWebhookWakeups EventWebhookWakeupPublisher
 }
 
 func NewRoutedPublisher(
@@ -63,21 +65,25 @@ func NewRoutedPublisher(
 	if ports.WorkerControls == nil {
 		return nil, errors.New("worker control publisher is required")
 	}
+	if ports.EventWebhookWakeups == nil {
+		return nil, errors.New("event webhook wakeup publisher is required")
+	}
 	if presence == nil {
 		return nil, errors.New("daemon presence store is required")
 	}
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	p := &RoutedPublisher{
-		daemonWakeupPublisher:     ports.DaemonWakeups,
-		agentEventWakeupPublisher: ports.AgentEventWakeups,
-		toolCallUpdatePublisher:   ports.ToolCallUpdates,
-		workerControlPublisher:    ports.WorkerControls,
-		presence:                  presence,
-		log:                       log,
-		recorder:                  recorder,
-		queue:                     make(chan PostCommitIntent, publisherQueueSize),
-		cancelRun:                 cancelRun,
-		closed:                    make(chan struct{}),
+		daemonWakeupPublisher:       ports.DaemonWakeups,
+		agentEventWakeupPublisher:   ports.AgentEventWakeups,
+		toolCallUpdatePublisher:     ports.ToolCallUpdates,
+		workerControlPublisher:      ports.WorkerControls,
+		eventWebhookWakeupPublisher: ports.EventWebhookWakeups,
+		presence:                    presence,
+		log:                         log,
+		recorder:                    recorder,
+		queue:                       make(chan PostCommitIntent, publisherQueueSize),
+		cancelRun:                   cancelRun,
+		closed:                      make(chan struct{}),
 	}
 	if recorder != nil {
 		queue := p.queue
@@ -106,7 +112,8 @@ func (p *RoutedPublisher) PublishPostCommit(ctx context.Context, intent PostComm
 		DaemonRuntimeEndedCommitted,
 		DaemonProcessTerminationCommitted,
 		AgentEventCommitted,
-		ToolCallUpdatedCommitted:
+		ToolCallUpdatedCommitted,
+		EventWebhookDeliveriesCommitted:
 	default:
 		return
 	}
@@ -204,6 +211,7 @@ func (p *RoutedPublisher) publishCoalesced(ctx context.Context, first PostCommit
 	workByMachine := map[uuid.UUID]struct{}{}
 	eventByAgent := map[uuid.UUID]struct{}{}
 	var direct []PostCommitIntent
+	eventWebhooks := false
 
 	accumulate := func(intent PostCommitIntent) {
 		switch v := intent.(type) {
@@ -211,6 +219,8 @@ func (p *RoutedPublisher) publishCoalesced(ctx context.Context, first PostCommit
 			workByMachine[v.MachineID] = struct{}{}
 		case AgentEventCommitted:
 			eventByAgent[v.AgentID] = struct{}{}
+		case EventWebhookDeliveriesCommitted:
+			eventWebhooks = true
 		default:
 			direct = append(direct, intent)
 		}
@@ -222,16 +232,17 @@ func (p *RoutedPublisher) publishCoalesced(ctx context.Context, first PostCommit
 		case intent := <-p.queue:
 			accumulate(intent)
 		default:
-			p.flushCoalesced(ctx, workByMachine, eventByAgent, direct)
+			p.flushCoalesced(ctx, workByMachine, eventByAgent, eventWebhooks, direct)
 			return
 		}
 	}
-	p.flushCoalesced(ctx, workByMachine, eventByAgent, direct)
+	p.flushCoalesced(ctx, workByMachine, eventByAgent, eventWebhooks, direct)
 }
 
 func (p *RoutedPublisher) flushCoalesced(
 	ctx context.Context,
 	workByMachine, eventByAgent map[uuid.UUID]struct{},
+	eventWebhooks bool,
 	direct []PostCommitIntent,
 ) {
 	for machineID := range workByMachine {
@@ -243,6 +254,11 @@ func (p *RoutedPublisher) flushCoalesced(
 		if !p.publishDuringRun(ctx, AgentEventCommitted{AgentID: agentID}) {
 			return
 		}
+	}
+	// Wake webhook senders after the agent-event wakeups: SSE is the
+	// latency-sensitive path, and both read rows that are already committed.
+	if eventWebhooks && !p.publishDuringRun(ctx, EventWebhookDeliveriesCommitted{}) {
+		return
 	}
 	for _, intent := range direct {
 		if !p.publishDuringRun(ctx, intent) {
@@ -287,6 +303,8 @@ func (p *RoutedPublisher) publish(ctx context.Context, intent PostCommitIntent) 
 		p.publishAgentEvent(ctx, v)
 	case ToolCallUpdatedCommitted:
 		p.publishToolCallUpdate(ctx, v)
+	case EventWebhookDeliveriesCommitted:
+		p.publishEventWebhookWakeup(ctx, v)
 	}
 }
 
@@ -340,6 +358,17 @@ func (p *RoutedPublisher) publishAgentEvent(ctx context.Context, event AgentEven
 		return
 	}
 	p.record(event, "published", "none")
+}
+
+func (p *RoutedPublisher) publishEventWebhookWakeup(ctx context.Context, intent EventWebhookDeliveriesCommitted) {
+	if err := p.eventWebhookWakeupPublisher.PublishEventWebhookWakeup(ctx); err != nil {
+		p.record(intent, "error", "publish_failed")
+		if p.log != nil {
+			p.log.Warn("publish event-webhook notification intent failed", "error", err)
+		}
+		return
+	}
+	p.record(intent, "published", "none")
 }
 
 func (p *RoutedPublisher) publishToolCallUpdate(ctx context.Context, update ToolCallUpdatedCommitted) {
@@ -480,6 +509,8 @@ func notificationIntentLabel(intent PostCommitIntent) string {
 		return "tool_call_update"
 	case WorkerControlCommitted:
 		return "worker_control"
+	case EventWebhookDeliveriesCommitted:
+		return "event_webhook"
 	default:
 		return "unknown"
 	}

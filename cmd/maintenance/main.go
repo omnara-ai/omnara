@@ -75,10 +75,11 @@ func main() {
 	}
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
-			DaemonWakeups:     redisBus,
-			AgentEventWakeups: redisBus,
-			ToolCallUpdates:   redisBus,
-			WorkerControls:    redisBus,
+			DaemonWakeups:       redisBus,
+			AgentEventWakeups:   redisBus,
+			ToolCallUpdates:     redisBus,
+			WorkerControls:      redisBus,
+			EventWebhookWakeups: redisBus,
 		},
 		presenceStore,
 		logger,

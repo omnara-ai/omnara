@@ -29,6 +29,7 @@ func NewNotificationRecorder(set *Set) *NotificationRecorder {
 	}
 	for _, intent := range []string{
 		"daemon_work", "daemon_runtime_ended", "daemon_process_terminate", "agent_event", "tool_call_update",
+		"event_webhook",
 	} {
 		m.notificationsTotal.WithLabelValues(intent, "dropped", "queue_full")
 	}

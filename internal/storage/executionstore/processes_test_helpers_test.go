@@ -221,6 +221,16 @@ func (p *recordingPostCommitPublisher) PublishPostCommit(
 	p.intents = append(p.intents, intent)
 }
 
+func (p *recordingPostCommitPublisher) eventWebhookWakeups() int {
+	count := 0
+	for _, intent := range p.intents {
+		if _, ok := intent.(notifications.EventWebhookDeliveriesCommitted); ok {
+			count++
+		}
+	}
+	return count
+}
+
 func (p *recordingPostCommitPublisher) runtimeEndedCount(runtimeID uuid.UUID) int {
 	count := 0
 	for _, intent := range p.intents {

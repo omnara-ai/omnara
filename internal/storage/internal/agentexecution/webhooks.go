@@ -44,7 +44,15 @@ func (u *Unit) queueWebhooks(ctx context.Context, writes *pipeline) error {
 	if err != nil {
 		return fmt.Errorf("encode webhook deliveries: %w", err)
 	}
-	queueExec(writes, executiondb.New().EnqueueMatchingEventWebhooks(ctx, writes,
-		[]executiondb.EnqueueMatchingEventWebhooksParams{{Deliveries: data}}), "enqueue event webhook delivery")
+	queueActionRows(writes, executiondb.New().EnqueueMatchingEventWebhooks(ctx, writes,
+		[]executiondb.EnqueueMatchingEventWebhooksParams{{Deliveries: data}}), "enqueue event webhook delivery",
+		func(_ int, inserted int64) error {
+			// The wakeup is flushed only after commit; a rollback discards it
+			// together with the rows.
+			if inserted > 0 {
+				pending.AddEventWebhookDeliveries()
+			}
+			return nil
+		})
 	return nil
 }

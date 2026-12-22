@@ -76,6 +76,15 @@ func EventWebhookDeliveryAttemptResult(
 	}
 }
 
+// EventWebhookWakeupSubscribeFailed warns rather than errs: the sender keeps
+// polling, so deliveries lose only the low-latency path while it retries.
+func EventWebhookWakeupSubscribeFailed(ctx context.Context, err error) {
+	event := log.NewEvent(ctx, "event_webhook.wakeup_subscribe_failed")
+	event.Error(err)
+	event.Level(log.WarnLevel)
+	event.Done(ctx)
+}
+
 func EventWebhookStoreFailed(ctx context.Context, operation string, err error) {
 	event := log.NewEvent(ctx, "event_webhook.store_failed", log.Fields{"event_webhook.store_operation": operation})
 	event.Error(err)

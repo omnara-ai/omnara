@@ -75,6 +75,28 @@ func TestEventWebhookDeliveryMetrics(t *testing.T) {
 	absent.StartDelivery()()
 	absent.RecordAttempt("completed", "none")
 	absent.RecordAcknowledged(time.Now(), 1)
+	absent.RecordQueueWait(time.Now(), 1)
+}
+
+func TestEventWebhookQueueWaitMetrics(t *testing.T) {
+	set := New()
+	m := NewEventWebhookRecorder(set)
+	body := scrapeMetrics(t, set)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="first"} 0`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="retry"} 0`)
+
+	m.RecordQueueWait(time.Now().Add(-300*time.Millisecond), 1)
+	m.RecordQueueWait(time.Now().Add(time.Minute), 1) // Clock skew never observes a negative wait.
+	m.RecordQueueWait(time.Now().Add(-20*time.Second), 3)
+	m.RecordQueueWait(time.Time{}, 1)
+	body = scrapeMetrics(t, set)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="first"} 2`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="first",le="0.005"} 1`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="first",le="0.25"} 1`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="first",le="0.5"} 2`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="retry"} 1`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="retry",le="10"} 0`)
+	requireSample(t, body, `omnara_event_webhook_queue_wait_seconds_bucket{attempt="retry",le="30"} 1`)
 }
 
 func TestOtelExportMetrics(t *testing.T) {

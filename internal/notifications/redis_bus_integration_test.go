@@ -75,6 +75,61 @@ func TestAgentEventWakeupBusPublishSubscribeRoundTrip(t *testing.T) {
 	}
 }
 
+// Redis pub/sub ignores the database number, so other packages' integration
+// tests can publish to this shared channel too. Assertions tolerate extra
+// wakeups and never require silence.
+func TestEventWebhookWakeupReachesEveryWorkerAfterCommit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client := integrationredis.OpenClient(t)
+	bus, err := NewRedisBus(client, nil)
+	require.NoError(t, err, "create redis bus")
+	presence, err := NewRedisPresenceStore(client)
+	require.NoError(t, err, "create presence store")
+	publisher, err := NewRoutedPublisher(RoutedPublisherPorts{
+		DaemonWakeups: bus, AgentEventWakeups: bus, ToolCallUpdates: bus, WorkerControls: bus,
+		EventWebhookWakeups: bus,
+	}, presence, nil, nil)
+	require.NoError(t, err, "create routed publisher")
+	t.Cleanup(publisher.Close)
+
+	workers := make([]chan struct{}, 2)
+	for i := range workers {
+		workers[i] = make(chan struct{}, 16)
+		sub, err := bus.SubscribeEventWebhookWakeups(ctx, func(context.Context) {
+			select {
+			case workers[i] <- struct{}{}:
+			default:
+			}
+		})
+		require.NoError(t, err, "subscribe worker %d", i)
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+	}
+
+	tx := NewTxNotifications()
+	tx.AddEventWebhookDeliveries()
+	tx.Flush(ctx, publisher)
+	for i, received := range workers {
+		select {
+		case <-received:
+		case <-ctx.Done():
+			t.Fatalf("worker %d timed out waiting for event webhook wakeup: %v", i, ctx.Err())
+		}
+	}
+
+	stopped := workers[0]
+	sub, err := bus.SubscribeEventWebhookWakeups(ctx, func(context.Context) { t.Error("handler ran after unsubscribe") })
+	require.NoError(t, err)
+	require.NoError(t, sub.Unsubscribe())
+	require.NoError(t, bus.PublishEventWebhookWakeup(ctx), "publish event webhook wakeup")
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for direct event webhook wakeup: %v", ctx.Err())
+	}
+}
+
 func TestAgentToolCallUpdateBusPublishSubscribeRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -350,6 +405,13 @@ func TestRedisBusRejectsNilHandlers(t *testing.T) {
 			name: "worker control",
 			call: func() error {
 				_, err := bus.SubscribeWorkerControl(ctx, uuid.New(), nil)
+				return err
+			},
+		},
+		{
+			name: "event webhook wakeup",
+			call: func() error {
+				_, err := bus.SubscribeEventWebhookWakeups(ctx, nil)
 				return err
 			},
 		},

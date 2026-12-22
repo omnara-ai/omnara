@@ -11,6 +11,7 @@ type EventWebhookRecorder struct {
 	slots, capacity prometheus.Gauge
 	attempts        *prometheus.CounterVec
 	deliveryAge     *prometheus.HistogramVec
+	queueWait       *prometheus.HistogramVec
 }
 
 func NewEventWebhookRecorder(set *Set) *EventWebhookRecorder {
@@ -32,6 +33,12 @@ func NewEventWebhookRecorder(set *Set) *EventWebhookRecorder {
 			Help:    "Age since enqueue when a receiver returns 2xx; retries can acknowledge a delivery more than once.",
 			Buckets: []float64{0.1, 0.5, 1, 1.5, 2, 3, 4, 5, 15, 30, 60, 120, 300, 600},
 		}, []string{"attempt"}),
+		queueWait: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: set.Namespace(), Subsystem: "event_webhook", Name: "queue_wait_seconds",
+			Help: "Time from when a delivery became due until a worker started it, before payload reads and the " +
+				"HTTP request; retries are measured from their scheduled time.",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 5, 10, 30, 60},
+		}, []string{"attempt"}),
 	}
 	for _, outcome := range []string{
 		"completed", "skipped", "retry_scheduled", "gave_up", "retry_failed", "complete_failed", "canceled",
@@ -40,9 +47,11 @@ func NewEventWebhookRecorder(set *Set) *EventWebhookRecorder {
 			m.attempts.WithLabelValues(outcome, cause)
 		}
 	}
-	m.deliveryAge.WithLabelValues("first")
-	m.deliveryAge.WithLabelValues("retry")
-	set.MustRegister(m.slots, m.capacity, m.attempts, m.deliveryAge)
+	for _, attempt := range []string{"first", "retry"} {
+		m.deliveryAge.WithLabelValues(attempt)
+		m.queueWait.WithLabelValues(attempt)
+	}
+	set.MustRegister(m.slots, m.capacity, m.attempts, m.deliveryAge, m.queueWait)
 	return m
 }
 
@@ -68,12 +77,24 @@ func (m *EventWebhookRecorder) RecordAttempt(outcome, cause string) {
 
 func (m *EventWebhookRecorder) RecordAcknowledged(createdAt time.Time, attempt int32) {
 	if m != nil && !createdAt.IsZero() {
-		label := "first"
-		if attempt > 1 {
-			label = "retry"
-		}
-		m.deliveryAge.WithLabelValues(label).Observe(math.Max(time.Since(createdAt).Seconds(), 0))
+		m.deliveryAge.WithLabelValues(attemptLabel(attempt)).Observe(math.Max(time.Since(createdAt).Seconds(), 0))
 	}
+}
+
+// RecordQueueWait observes how long a claimed delivery waited after it was
+// due. Call it when the attempt starts; HTTP time is in the HTTP client
+// histograms under host="event_webhook".
+func (m *EventWebhookRecorder) RecordQueueWait(dueAt time.Time, attempt int32) {
+	if m != nil && !dueAt.IsZero() {
+		m.queueWait.WithLabelValues(attemptLabel(attempt)).Observe(math.Max(time.Since(dueAt).Seconds(), 0))
+	}
+}
+
+func attemptLabel(attempt int32) string {
+	if attempt > 1 {
+		return "retry"
+	}
+	return "first"
 }
 
 type EventWebhookBacklogSample struct {

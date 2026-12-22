@@ -114,7 +114,7 @@ func TestSenderHTTPMetricsKeepRecipientLabelsPrivate(t *testing.T) {
 	store.endpoint.URL = "http://127.0.0.1:1/customer-private-path?token=private"
 	set := metrics.New()
 	sender := New(store, slog.Default(), 1, 1, metrics.NewEventWebhookRecorder(set),
-		metrics.NewHTTPClientRecorder(set, metrics.SubsystemHTTPClient), nil)
+		metrics.NewHTTPClientRecorder(set, metrics.SubsystemHTTPClient), nil, nil)
 	require.Equal(t, attemptTimeout, sender.client.Timeout)
 	require.ErrorIs(t, sender.client.CheckRedirect(nil, nil), http.ErrUseLastResponse)
 	sender.deliver(t.Context(), delivery)
@@ -127,4 +127,44 @@ func TestSenderHTTPMetricsKeepRecipientLabelsPrivate(t *testing.T) {
 	require.NotContains(t, body, "127.0.0.1")
 	require.NotContains(t, body, "customer-private-path")
 	require.NotContains(t, body, "token=")
+}
+
+func TestSenderRecordsQueueWaitSeparatelyFromHTTPTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender, store, delivery := testSender()
+		set := metrics.New()
+		sender.recorder = metrics.NewEventWebhookRecorder(set)
+		sender.client = metrics.NewObservedHTTPClient(&http.Client{
+			Transport: testTransport(func(*http.Request) (*http.Response, error) {
+				time.Sleep(2 * time.Second) //nolint:omnaralint // Advance synctest's virtual clock.
+				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+			}),
+		}, metrics.NewHTTPClientRecorder(set, metrics.SubsystemHTTPClient),
+			metrics.WithHTTPClientHostLabel("event_webhook"), metrics.WithHTTPClientPathLabel("/*"))
+		delivery.CreatedAt = time.Now().Add(-time.Minute)
+		delivery.NextAttemptAt = time.Now().Add(-250 * time.Millisecond)
+		store.pending <- delivery
+		retry := delivery
+		retry.ID, retry.AttemptCount, retry.NextAttemptAt = uuid.New(), 2, time.Now().Add(-4*time.Second)
+		store.pending <- retry
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); sender.Run(ctx) }()
+		synctest.Wait()
+		body := webhookMetrics(set)
+		// Both attempts started at once, mid-request: only the wait before each
+		// attempt counts, not the two seconds spent in HTTP.
+		require.Contains(t, body, `omnara_event_webhook_queue_wait_seconds_sum{attempt="first"} 0.25`)
+		require.Contains(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="first"} 1`)
+		require.Contains(t, body, `omnara_event_webhook_queue_wait_seconds_sum{attempt="retry"} 4`)
+		time.Sleep(2 * time.Second) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 2, store.completed.Load())
+		body = webhookMetrics(set)
+		require.Contains(t, body, `omnara_event_webhook_queue_wait_seconds_count{attempt="first"} 1`)
+		require.Contains(t, body, `omnara_http_client_request_duration_seconds_sum{code="204",error_kind="none",`+
+			`host="event_webhook",method="POST",path="/*",result="success"} 4`)
+		cancel()
+		<-done
+	})
 }

@@ -337,6 +337,52 @@ func TestEventWebhookFiltersBeforeEnqueue(t *testing.T) {
 	}
 }
 
+func TestEventWebhookEnqueueWakesSendersOnlyAfterCommittedInserts(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name       string
+		eventTypes []string
+		noWebhook  bool
+		rollback   bool
+		wakeups    int
+	}{
+		{name: "matching", eventTypes: nil, wakeups: 1},
+		{name: "filtered", eventTypes: []string{"context_checkpoint"}},
+		{name: "no webhook", noWebhook: true},
+		{name: "rolled back", eventTypes: nil, rollback: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			fixture := newProcessDaemonFixture(t, ctx, "webhook_wakeup")
+			if !scenario.noWebhook {
+				createAgentEventWebhook(t, fixture, scenario.eventTypes)
+			}
+			_, err := fixture.Store.pool.Exec(ctx, "DELETE FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID)
+			require.NoError(t, err)
+			publisher := &recordingPostCommitPublisher{}
+			store := newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
+			unit, err := store.Execution().IntegrationBeginUnit(ctx)
+			require.NoError(t, err)
+			defer func() { _ = unit.Rollback(ctx) }()
+			// Several deliveries in one transaction still need only one wakeup.
+			unit.Notifications().AddAgentEvent(fixture.AgentID, 1, "agent_input")
+			unit.Notifications().AddAgentEvent(fixture.AgentID, 2, "model_output")
+			unit.Notifications().AddToolCallUpdate(fixture.AgentID, uuid.New(), "ready", nil)
+			if scenario.rollback {
+				require.NoError(t, unit.Rollback(ctx))
+			} else {
+				require.NoError(t, unit.Commit(ctx, "webhook wakeup test"))
+			}
+			var queued int
+			require.NoError(t, fixture.Store.pool.QueryRow(ctx,
+				"SELECT count(*) FROM event_webhook_deliveries WHERE agent_id = $1", fixture.AgentID).Scan(&queued))
+			require.Equal(t, scenario.wakeups > 0, queued > 0, "a wakeup accompanies exactly the queued deliveries")
+			require.Equal(t, scenario.wakeups, publisher.eventWebhookWakeups())
+		})
+	}
+}
+
 func TestEventWebhookClaimsRecoverAndExpire(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -588,6 +634,7 @@ func TestEventWebhookEnqueueFailureRollsBackTransaction(t *testing.T) {
 	_, err = fixture.Store.Execution().MarkToolCallReady(ctx, input)
 	require.NoError(t, err)
 	assertWebhookToolStates(t, fixture, toolID, []string{"awaiting_authorization", "ready"})
+	require.Equal(t, 1, publisher.eventWebhookWakeups(), "the committed retry wakes webhook senders")
 }
 
 func TestEventWebhookCleanupIsBoundedAndPreservesUnexpiredDeliveries(t *testing.T) {

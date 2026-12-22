@@ -170,6 +170,36 @@ func (b *RedisBus) PublishAgentEventWakeup(ctx context.Context, agentID uuid.UUI
 	return b.client.Publish(ctx, channel, []byte{1})
 }
 
+func (b *RedisBus) PublishEventWebhookWakeup(ctx context.Context) error {
+	if b == nil || b.client == nil {
+		return errors.New("redis bus is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return b.client.Publish(ctx, eventWebhookWakeupChannel(), []byte{1})
+}
+
+// SubscribeEventWebhookWakeups subscribes one webhook sender. Every worker
+// receives every wakeup; their claims share the queue through row locks.
+func (b *RedisBus) SubscribeEventWebhookWakeups(
+	ctx context.Context,
+	handler func(context.Context),
+) (Subscription, error) {
+	if b == nil || b.client == nil {
+		return nil, errors.New("redis bus is closed")
+	}
+	if handler == nil {
+		return nil, errors.New("event webhook wakeup handler is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return b.client.Subscribe(ctx, eventWebhookWakeupChannel(), b.log, func(ctx context.Context, _ string, _ []byte) {
+		handler(ctx)
+	})
+}
+
 func (b *RedisBus) PublishAgentToolCallUpdate(
 	ctx context.Context,
 	update ToolCallUpdatedCommitted,
@@ -481,8 +511,8 @@ func subscribeAgentFanout[T any](
 	}
 }
 
-// Daemon-work, runtime-ended, agent-event, and worker-cancel messages are
-// recoverable from durable state. Process-termination and stream-delta
+// Daemon-work, runtime-ended, agent-event, event-webhook, and worker-cancel
+// messages are recoverable from durable state. Process-termination and stream-delta
 // messages are ephemeral and not replayed.
 func daemonReplicaWakeupChannel(replicaID uuid.UUID) string {
 	return "omnara:wakeup:api:" + replicaID.String()
@@ -498,6 +528,10 @@ func agentStreamDeltaChannel(agentID uuid.UUID) string {
 
 func agentToolCallUpdateChannel(agentID uuid.UUID) string {
 	return "omnara:agent_tool_call_updates:" + agentID.String()
+}
+
+func eventWebhookWakeupChannel() string {
+	return "omnara:event_webhook_wakeups"
 }
 
 func workerControlChannel(workerProcessID uuid.UUID) string {

@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
@@ -131,7 +133,7 @@ func testSender() (*Sender, *testStore, executionstore.EventWebhookDelivery) {
 	}
 	store.endpoint.OrgID = delivery.OrgID
 	store.endpoint.RootAgentID = delivery.AgentID
-	return New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7, nil, nil, nil), store, delivery
+	return New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7, nil, nil, nil, nil), store, delivery
 }
 
 func TestSenderReachesOnlyListedPrivateEndpoints(t *testing.T) {
@@ -146,7 +148,7 @@ func TestSenderReachesOnlyListedPrivateEndpoints(t *testing.T) {
 	for _, allowlist := range []*ssrf.Allowlist{listed, nil} {
 		_, store, delivery := testSender()
 		store.endpoint.URL = server.URL + "/events"
-		sender := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7, nil, nil, allowlist)
+		sender := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), 8, 7, nil, nil, allowlist, nil)
 		sender.deliver(t.Context(), delivery)
 		require.Equal(t, allowlist != nil, store.completed.Load() == 1, "allowlist %v", allowlist != nil)
 		require.Equal(t, allowlist == nil, store.retried.Load() == 1, "allowlist %v", allowlist != nil)
@@ -482,4 +484,136 @@ func TestSenderBoundsResponseDrainAndPreservesAcknowledgment(t *testing.T) {
 			require.Equal(t, 1, body.Len())
 		}
 	}
+}
+
+// testWakeups stands in for the Redis commit wakeup subscription.
+type testWakeups struct {
+	mu           sync.Mutex
+	handler      func(context.Context)
+	failures     int
+	attempts     atomic.Int64
+	unsubscribed atomic.Int64
+}
+
+func (w *testWakeups) SubscribeEventWebhookWakeups(
+	_ context.Context, handler func(context.Context),
+) (notifications.Subscription, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.attempts.Add(1) <= int64(w.failures) {
+		return nil, errors.New("redis unavailable")
+	}
+	w.handler = handler
+	return testSubscription{w}, nil
+}
+
+// wake reports whether a subscription was open to deliver the wakeup.
+func (w *testWakeups) wake(ctx context.Context) bool {
+	w.mu.Lock()
+	handler := w.handler
+	w.mu.Unlock()
+	if handler != nil {
+		handler(ctx)
+	}
+	return handler != nil
+}
+
+type testSubscription struct{ wakeups *testWakeups }
+
+func (s testSubscription) Unsubscribe() error {
+	s.wakeups.mu.Lock()
+	defer s.wakeups.mu.Unlock()
+	s.wakeups.handler = nil
+	s.wakeups.unsubscribed.Add(1)
+	return nil
+}
+
+func acknowledgingClient() *http.Client {
+	return &http.Client{Transport: testTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})}
+}
+
+func TestSenderClaimsAtOnceWhenACommitWakesIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender, store, delivery := testSender()
+		sender.client = acknowledgingClient()
+		wakeups := &testWakeups{}
+		sender.wakeups = wakeups
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { sender.Run(ctx); close(done) }()
+		synctest.Wait()
+		require.EqualValues(t, 1, store.claims.Load())
+
+		start := time.Now()
+		store.pending <- delivery
+		require.True(t, wakeups.wake(ctx))
+		synctest.Wait()
+		require.EqualValues(t, 1, store.completed.Load())
+		require.Zero(t, time.Since(start), "the wakeup bypassed the idle interval")
+
+		// A burst of wakeups for one commit batch costs one extra claim.
+		claims := store.claims.Load()
+		for range 5 {
+			wakeups.wake(ctx)
+		}
+		synctest.Wait()
+		require.Equal(t, claims+1, store.claims.Load())
+		cancel()
+		<-done
+		require.EqualValues(t, 1, wakeups.unsubscribed.Load())
+	})
+}
+
+func TestSenderPollsWhileRetryingAFailedWakeupSubscription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender, store, delivery := testSender()
+		sender.client = acknowledgingClient()
+		var output strings.Builder
+		sender.log = slog.New(slog.NewJSONHandler(&output, nil))
+		wakeups := &testWakeups{failures: 2}
+		sender.wakeups = wakeups
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { sender.Run(ctx); close(done) }()
+		synctest.Wait()
+		require.EqualValues(t, 1, wakeups.attempts.Load())
+		require.Contains(t, output.String(), `"event.name":"event_webhook.wakeup_subscribe_failed"`)
+		require.Contains(t, output.String(), `"level":"WARN"`)
+		require.False(t, wakeups.wake(ctx))
+
+		// Without a subscription, the fallback poll still delivers.
+		store.pending <- delivery
+		time.Sleep(idleInterval) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 1, store.completed.Load())
+
+		time.Sleep(2 * resubscribeDelay) //nolint:omnaralint // Advance synctest's virtual clock.
+		synctest.Wait()
+		require.EqualValues(t, 3, wakeups.attempts.Load())
+		store.pending <- delivery
+		require.True(t, wakeups.wake(ctx))
+		synctest.Wait()
+		require.EqualValues(t, 2, store.completed.Load())
+		cancel()
+		<-done
+		require.EqualValues(t, 1, wakeups.unsubscribed.Load())
+	})
+}
+
+func TestSenderStopsRetryingWakeupSubscriptionOnShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender, _, _ := testSender()
+		wakeups := &testWakeups{failures: math.MaxInt}
+		sender.wakeups = wakeups
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { sender.Run(ctx); close(done) }()
+		synctest.Wait()
+		cancel()
+		<-done
+		require.EqualValues(t, 1, wakeups.attempts.Load())
+		require.Zero(t, wakeups.unsubscribed.Load())
+	})
 }
