@@ -147,8 +147,7 @@ func discoverModels(
 		}
 		supportsReasoning, reasoningEfforts := entry.reasoning()
 		if providerConfig.APIFormat == modelprotocol.APIFormatAnthropicMessages {
-			reasoningEfforts = entry.anthropicReasoningEfforts()
-			supportsReasoning = new(len(reasoningEfforts) > 0)
+			supportsReasoning, reasoningEfforts = entry.anthropicReasoning(supportsReasoning)
 		}
 		ranked = append(ranked, rankedModel{
 			model: DiscoveredModel{
@@ -282,16 +281,20 @@ type discoveredModelEntry struct {
 	Status       json.RawMessage `json:"status"`
 }
 
-func (e discoveredModelEntry) anthropicReasoningEfforts() []string {
+func (e discoveredModelEntry) anthropicReasoning(supported *bool) (*bool, []string) {
 	var capabilities struct {
 		Effort   map[string]json.RawMessage `json:"effort"`
 		Thinking struct {
-			Types map[string]json.RawMessage `json:"types"`
+			Supported json.RawMessage            `json:"supported"`
+			Types     map[string]json.RawMessage `json:"types"`
 		} `json:"thinking"`
 	}
-	if json.Unmarshal(e.Capabilities, &capabilities) != nil ||
-		!capabilitySupported(capabilities.Thinking.Types["adaptive"]) {
-		return nil
+	_ = json.Unmarshal(e.Capabilities, &capabilities)
+	adaptive, reported := capabilities.Thinking.Types["adaptive"]
+	if string(capabilities.Thinking.Supported) == "false" ||
+		string(capabilities.Effort["supported"]) == "false" ||
+		reported && !capabilitySupported(adaptive) {
+		return new(false), nil
 	}
 	var efforts []string
 	for _, effort := range modelstore.AnthropicMessagesReasoningEfforts {
@@ -299,7 +302,10 @@ func (e discoveredModelEntry) anthropicReasoningEfforts() []string {
 			efforts = append(efforts, effort)
 		}
 	}
-	return efforts
+	if efforts == nil && !reported {
+		return supported, nil
+	}
+	return new(true), efforts
 }
 
 func capabilitySupported(raw json.RawMessage) bool {

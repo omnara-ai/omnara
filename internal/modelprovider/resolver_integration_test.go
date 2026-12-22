@@ -183,7 +183,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	require.NoError(t, err, "resolve Bedrock Anthropic model")
 	client, ok := resolved.Client.(anthropicmessages.Client)
 	require.True(t, ok, "resolved client type = %T, want anthropicmessages.Client", resolved.Client)
-	if client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
+	if !client.Bedrock || client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
 		client.EndpointPath != "/messages" ||
 		client.RequestedProviderModelSlug() != "anthropic.claude-haiku-4-5" ||
 		client.ModelAPIVariant() != modelprotocol.APIVariantBedrock || client.IdleTimeout != 23*time.Second {

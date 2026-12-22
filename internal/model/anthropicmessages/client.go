@@ -30,6 +30,7 @@ type Client struct {
 	ModelCapabilities     model.Capabilities
 	APIVariant            modelprotocol.APIVariant
 	APIVariantOptions     json.RawMessage
+	Bedrock               bool
 }
 
 var _ modelcontext.MediaProjector = Client{}
@@ -58,7 +59,8 @@ func (c Client) supportsPerMessageEffort() bool {
 	if model.IsOpenRouterHost(c.endpoint().ResolvedBaseURL()) {
 		return model.OpenRouterSupportsConfigurationUpdate(c.ProviderModelSlug)
 	}
-	return model.ClaudeSupportsPerMessageEffort(c.ProviderModelSlug)
+	bedrock := c.Bedrock || strings.Contains(c.ProviderModelSlug, "anthropic.")
+	return model.ClaudeSupportsPerMessageEffort(c.ProviderModelSlug, bedrock)
 }
 
 func (c Client) Capabilities() model.Capabilities {

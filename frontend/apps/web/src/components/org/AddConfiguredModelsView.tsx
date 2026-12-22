@@ -93,7 +93,7 @@ export function AddConfiguredModelsView({
   }
 
   function newDraft(model: DiscoveredProviderModel) {
-    return configuredModelDraft(model, takenNames())
+    return configuredModelDraft(model, takenNames(), provider?.api_format)
   }
 
   const ready = drafts.length > 0 && drafts.every((draft) => !draftError(draft))

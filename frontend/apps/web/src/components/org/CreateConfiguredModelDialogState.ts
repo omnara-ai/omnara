@@ -2,6 +2,7 @@ import type {
   ConfiguredModel,
   CreateConfiguredModelRequest,
   DiscoveredProviderModel,
+  ModelApiFormat,
 } from '@omnara/sdk'
 
 import { resourceNameError, resourceNameSuggestion } from '@/lib/resource-name'
@@ -40,6 +41,7 @@ let draftCount = 0
 export function configuredModelDraft(
   model: DiscoveredProviderModel,
   takenNames: ReadonlySet<string> = new Set(),
+  apiFormat?: ModelApiFormat,
 ): ConfiguredModelDraft {
   draftCount += 1
   return {
@@ -49,7 +51,7 @@ export function configuredModelDraft(
     contextWindowTokens:
       model.context_window_tokens === undefined ? '' : String(model.context_window_tokens),
     maxOutputTokens: model.max_output_tokens === undefined ? '' : String(model.max_output_tokens),
-    supportsReasoning: model.supports_reasoning ?? false,
+    supportsReasoning: model.supports_reasoning ?? apiFormat !== 'openai-responses',
     supportedReasoningEfforts: model.supported_reasoning_efforts ?? [],
   }
 }

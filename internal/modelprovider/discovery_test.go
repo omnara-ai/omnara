@@ -171,6 +171,9 @@ func TestBedrockCatalogRoutes(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, models, 1)
 			require.Equal(t, slug, models[0].Slug)
+			if tc.format == messages {
+				require.Nil(t, models[0].SupportsReasoning)
+			}
 		}
 		check()
 		if isGateway {
@@ -376,7 +379,11 @@ func TestDiscoverModelsAnthropicReasoningEfforts(t *testing.T) {
 			{"id":"claude-manual","capabilities":{
 			 "effort":{"supported":true,"low":{"supported":true}},
 			 "thinking":{"supported":true,"types":{"enabled":{"supported":true},"adaptive":{"supported":false}}}}},
+			{"id":"claude-no-thinking","capabilities":{"thinking":{"supported":false}}},
+			{"id":"claude-no-effort","capabilities":{"effort":{"supported":false}}},
+			{"id":"no-reasoning-parameter","supported_parameters":["tools"]},
 			{"id":"claude-unreported"},
+			{"id":"claude-unlisted-efforts","capabilities":{"thinking":{"types":{"adaptive":{"supported":true}}}}},
 			{"id":"claude-malformed","capabilities":["effort"],
 			 "supported_parameters":["reasoning"],"reasoning":{"supported_efforts":["minimal"]}}
 		]}`))
@@ -387,15 +394,15 @@ func TestDiscoverModelsAnthropicReasoningEfforts(t *testing.T) {
 		modelstore.ModelProviderAuthKindAPIKeyHeader, `{"header_name":"x-api-key"}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk-ant", nil)
 	require.NoError(t, err, "DiscoverModels")
-	require.Len(t, models, 4, "unexpected anthropic models")
+	require.Len(t, models, 8, "unexpected anthropic models")
 	if models[0].SupportsReasoning == nil || !*models[0].SupportsReasoning ||
 		!slices.Equal(models[0].SupportedReasoningEfforts, []string{"low", "medium", "high", "max"}) {
 		t.Fatalf("adaptive model should list its supported efforts: %+v", models[0])
 	}
-	for _, model := range models[1:] {
-		if model.SupportsReasoning == nil || *model.SupportsReasoning || model.SupportedReasoningEfforts != nil {
-			t.Fatalf("model %q should not support reasoning: %+v", model.Slug, model)
-		}
+	for i, want := range []*bool{new(false), new(false), new(false), new(false), nil, new(true), new(true)} {
+		model := models[i+1]
+		require.Equal(t, want, model.SupportsReasoning, model.Slug)
+		require.Nil(t, model.SupportedReasoningEfforts, model.Slug)
 	}
 }
 

@@ -101,6 +101,15 @@ func TestRetryEndsWithLoweredEffortAfterTheNotice(t *testing.T) {
 		{name: "bedrock", effort: "high", retries: 1, client: Client{
 			APIVariant: modelprotocol.APIVariantBedrock, ProviderModelSlug: "anthropic.claude-opus-5-5",
 		}},
+		{name: "opus 5 bedrock name", effort: "high", retries: 1, client: Client{
+			ProviderModelSlug: "us.anthropic.claude-opus-5",
+		}},
+		{name: "opus 5 gateway alias", effort: "high", retries: 1, client: Client{
+			ProviderModelSlug: "claude-opus-5", Bedrock: true,
+		}},
+		{name: "opus 5.5 gateway alias", effort: "high", retries: 1, wantEffort: "medium", client: Client{
+			ProviderModelSlug: "claude-opus-5-5", Bedrock: true,
+		}},
 		{name: "thinking between tools", effort: "high", retries: 1, client: Client{
 			ProviderModelSlug: "claude-sonnet-5-5", APIVariantOptions: json.RawMessage(`{"thinking":{"type":"between_tools"}}`),
 		}},
