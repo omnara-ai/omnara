@@ -139,6 +139,7 @@ async function* openConnection(
         query,
         headers: { Accept: 'text/event-stream', ...headers },
         parseAs: 'stream',
+        responseStyle: 'fields',
         signal,
         throwOnError: false,
         fetch: (input, init) => {

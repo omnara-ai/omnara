@@ -900,3 +900,21 @@ describe('openAgentEventStream', () => {
     expect(request.headers.get('Content-Type')).toBeNull()
   })
 })
+
+it('streams frames even when the client defaults to data-only responses', async () => {
+  const { client, fetch } = scriptedClient(sse(durableEvent(1)))
+  client.setConfig({ responseStyle: 'data' })
+  const stream = openAgentEventStream({
+    client,
+    path,
+    onConnectionStateChange(state) {
+      if (state.state === 'reconnecting') throw state.error
+    },
+  })
+  try {
+    await expect(stream.next()).resolves.toMatchObject({ value: { sequence: 1 } })
+    expect(fetch).toHaveBeenCalledOnce()
+  } finally {
+    await stream.return(undefined)
+  }
+})
