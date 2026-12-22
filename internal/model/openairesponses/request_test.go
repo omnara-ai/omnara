@@ -283,15 +283,15 @@ func TestPrepareMergesAPIVariantOptions(t *testing.T) {
 
 func TestPrepareResponsesReasoningPolicy(t *testing.T) {
 	client := Client{
-		EndpointPath: testEndpointPath, BaseURL: "https://openrouter.ai/api/v1", ProviderModelSlug: "gpt-test",
+		EndpointPath: testEndpointPath, BaseURL: "https://proxy.example.test/v1", ProviderModelSlug: "gpt-test",
 		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
 		APIVariantOptions: json.RawMessage(`{
-			"include":["file_search_call.results"],"reasoning":{"max_tokens":2048,"summary":"auto"}
+			"include":["file_search_call.results"],"reasoning":{"max_tokens":2048,"enabled":false,"summary":"auto"}
 		}`),
 	}
 	for effort, want := range map[string]string{
 		"high": `{"effort":"high","summary":"auto"}`,
-		"":     `{"max_tokens":2048,"summary":"auto"}`,
+		"":     `{"max_tokens":2048,"enabled":false,"summary":"auto"}`,
 	} {
 		prepared, err := client.Prepare(t.Context(), model.PrepareInput{
 			Context: modelcontext.Bundle{Messages: []modelcontext.Message{

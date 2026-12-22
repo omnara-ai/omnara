@@ -1,18 +1,14 @@
 package openaichatcompletions
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"image"
-	"image/png"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
-	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
@@ -294,82 +290,11 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 	}
 }
 
-func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
-	media := resolvedPNGMedia(t, mediaTestImageID, 3840, 2160)
-	bundle := modelcontext.Bundle{
-		AgentConfigID: uuid.New(), ConfiguredModelRevisionID: uuid.New(), InputEventSequence: 1,
-		Messages: []modelcontext.Message{{
-			Sequence: 1,
-			Role:     modelprotocol.RoleUser,
-			Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`),
-		}},
-		ResolvedMedia: map[string]modelcontext.ResolvedMedia{mediaTestImageID: media},
-	}
-	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
-	client := Client{
-		BaseURL: "https://openrouter.ai/api/v1", EndpointPath: testEndpointPath, ModelCapabilities: caps,
-		ProviderModelSlug: "anthropic/claude-sonnet-4.6",
-		APIVariant:        modelprotocol.APIVariantOpenRouter,
-		APIVariantOptions: json.RawMessage(`{"models":["openai/gpt-5.6"]}`),
-	}
-	prepare := func() model.PreparedRequest {
-		t.Helper()
-		p, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
-			Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
-		})
-		require.NoError(t, err)
-		return p
-	}
-	first := prepare()
-	fallback := model.OpenAIImageTokenEstimate("openai/gpt-5.6", media)
-	require.Greater(t, fallback, model.OpenAIImageTokenEstimate(client.ProviderModelSlug, media))
-	require.Len(t, first.RenderedMedia, 1)
-	require.Equal(t, fallback, first.RenderedMedia[0].TokenEstimate)
-
-	bundle.Messages = append(bundle.Messages, modelcontext.Message{
-		Role: modelprotocol.RoleAssistant, Sequence: 2, InputEventSequence: 1,
-		AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
-		ProviderReplaySource: model.ProviderReplayIdentityForClient("", client), InputFingerprint: first.InputFingerprint,
-		Usage:   modelenvelope.Usage{InputTokens: modelenvelope.Reported(2_000)},
-		Content: json.RawMessage(`[{"type":"text","text":"ok"}]`),
-	}, modelcontext.Message{
-		Role: modelprotocol.RoleAssistant, Sequence: 3, StopReason: modelenvelope.StopReasonError,
-		Content: json.RawMessage(`[{"type":"error","text":"failed attempt"}]`),
-	}, modelcontext.Message{
-		Role: modelprotocol.RoleUser, Sequence: 4,
-		Content: json.RawMessage(`[{"type":"text","text":"` + strings.Repeat("abc ", 10_000) + `"}]`),
-	})
-	bundle.InputEventSequence = 4
-	next := prepare()
-	require.True(t, next.InputBudget.OverBudget(), "the retry can still route to the expensive fallback")
-	require.False(t, next.UsesProviderInputUsage)
-
-	bundle.Messages[1].Usage.InputTokens = modelenvelope.Reported(12_000)
-	expensive := prepare()
-	require.True(t, expensive.UsesProviderInputUsage)
-	require.Greater(t, expensive.InputTokenEstimate, next.InputTokenEstimate)
-}
-
-func resolvedPNGMedia(t *testing.T, artifactID string, width, height int) modelcontext.ResolvedMedia {
-	t.Helper()
-	var body bytes.Buffer
-	require.NoError(t, png.Encode(&body, image.NewGray(image.Rect(0, 0, width, height))), "encode PNG")
-	return modelcontext.ResolvedMedia{
-		ArtifactID: artifactID,
-		Kind:       modelcontext.AttachmentKindImage,
-		MediaType:  "image/png",
-		SizeBytes:  int64(body.Len()),
-		Data:       body.Bytes(),
-	}
-}
-
 func TestPrepareSelectsEachOccurrenceOfRepeatedMedia(t *testing.T) {
 	client := Client{
 		EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test",
 		ModelCapabilities: model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}},
 	}
-	// For this route a historical PDF is only a reference. An opening
-	// PDF still has to be projected so modality validation can reject it.
 	id := uuid.New()
 	ref := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestDocumentID + `"}]`)
 	bundle := modelcontext.Bundle{

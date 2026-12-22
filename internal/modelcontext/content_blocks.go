@@ -25,7 +25,7 @@ type ContentBlock struct {
 	Type       BlockType
 	Text       string
 	ArtifactID string
-	Media      *RenderedMedia // Only set for occurrences selected for this projection.
+	Media      *RenderedMedia
 	ToolCallID string
 	Value      json.RawMessage
 }

@@ -56,8 +56,6 @@ func buildInput(
 				replay, replayOK = completeResponseReplay(entry.Message, entry.AssistantContent, replayIdentity, search)
 			}
 			if replayOK {
-				// Price replay consistently on both sides of a measured prefix.
-				// Output usage cannot tell us which reasoning was retained.
 				tokens := 0
 				if replay.hasReasoning {
 					tokens = modelcontext.ReplayOutput(entry.Message.Usage)
@@ -65,11 +63,10 @@ func buildInput(
 				measured := tokens > 0
 				for _, item := range replay.items {
 					if measured && !item.providerOnly {
-						items = append(items, modelcontext.AccountedValue{Value: item.raw, Tokens: tokens})
-						// Only the first generated item carries the total for this output.
+						items = append(items, modelcontext.AccountedValue{Value: item.value, Tokens: tokens})
 						tokens = 0
 					} else {
-						items = append(items, item.raw)
+						items = append(items, item.value)
 					}
 				}
 			} else {
@@ -119,13 +116,31 @@ type responseToolSearch struct {
 	loaded  map[string]bool
 }
 
-// Client search uses a flat function's own name as its namespace.
-// https://developers.openai.com/api/docs/guides/tools-tool-search#client-executed-tool-search
 func (s responseToolSearch) namespace(name string) string {
 	if s.loaded[name] {
 		return name
 	}
 	return ""
+}
+
+func (s responseToolSearch) replayFunctionCall(raw json.RawMessage, item responsesOutputItem) (any, bool) {
+	namespace := s.namespace(item.Name)
+	if item.Namespace == namespace {
+		return raw, true
+	}
+	if item.Namespace != "" && item.Namespace != item.Name {
+		return nil, false
+	}
+	var call map[string]json.RawMessage
+	if json.Unmarshal(raw, &call) != nil {
+		return nil, false
+	}
+	if namespace == "" {
+		delete(call, "namespace")
+	} else {
+		call["namespace"] = call["name"]
+	}
+	return call, true
 }
 
 func (s responseToolSearch) outputItem(callID string, loaded []modelcontext.ToolSearchDefinition) map[string]any {
@@ -208,17 +223,15 @@ type responseReplaySemantic struct {
 	text           string
 	callID         string
 	name           string
-	namespace      string
 	arguments      json.RawMessage
 	toolSearchItem bool
 }
 
 type replayItem struct {
-	raw          json.RawMessage
+	value        any
 	providerOnly bool
 }
 
-// Provider-only items such as tool results are priced separately from generated output.
 type responseReplay struct {
 	items        []replayItem
 	hasReasoning bool
@@ -238,7 +251,7 @@ func completeResponseReplay(
 	if json.Unmarshal(source.ProviderReplay, &items) != nil || len(items) == 0 {
 		return responseReplay{}, false
 	}
-	replayed, ok := parseResponseReplay(items)
+	replayed, ok := parseResponseReplay(search, items)
 	if !ok {
 		return responseReplay{}, false
 	}
@@ -249,12 +262,12 @@ func completeResponseReplay(
 	return replayed, true
 }
 
-func parseResponseReplay(items []json.RawMessage) (responseReplay, bool) {
+func parseResponseReplay(search responseToolSearch, items []json.RawMessage) (responseReplay, bool) {
 	parsed := responseReplay{items: make([]replayItem, len(items))}
 	semantics := make([]responseReplaySemantic, 0, len(items))
 	reasoningNeedsContinuation := false
 	for i, raw := range items {
-		parsed.items[i].raw = raw
+		parsed.items[i].value = raw
 		var item responsesOutputItem
 		if json.Unmarshal(raw, &item) != nil {
 			return responseReplay{}, false
@@ -299,12 +312,16 @@ func parseResponseReplay(items []json.RawMessage) (responseReplay, bool) {
 				modelenvelope.ValidateToolInput(json.RawMessage(item.Arguments)) != nil {
 				return responseReplay{}, false
 			}
+			call, ok := search.replayFunctionCall(raw, item)
+			if !ok {
+				return responseReplay{}, false
+			}
+			parsed.items[i].value = call
 			reasoningNeedsContinuation = false
 			semantics = append(semantics, responseReplaySemantic{
 				kind:      "tool_call",
 				callID:    item.CallID,
 				name:      item.Name,
-				namespace: item.Namespace,
 				arguments: json.RawMessage(item.Arguments),
 			})
 		case "tool_search_call":
@@ -391,7 +408,6 @@ func canonicalResponseSemantics(
 				kind:           "tool_call",
 				callID:         entry.ToolCall.ProviderCallID,
 				name:           entry.ToolCall.Name,
-				namespace:      search.namespace(entry.ToolCall.Name),
 				arguments:      arguments,
 				toolSearchItem: search.enabled && entry.ToolCall.IsNativeToolSearch(),
 			})
@@ -428,7 +444,6 @@ func sameResponseSemantics(left, right []responseReplaySemantic) bool {
 			left[index].text != right[index].text ||
 			left[index].callID != right[index].callID ||
 			left[index].name != right[index].name ||
-			left[index].namespace != right[index].namespace ||
 			left[index].toolSearchItem != right[index].toolSearchItem {
 			return false
 		}

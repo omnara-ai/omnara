@@ -20,29 +20,33 @@ const (
 )
 
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
+	if len(occurrences) == 0 {
+		return nil
+	}
+	route := model.ProviderRouteForClient(p.client, p.client.endpoint().ResolvedBaseURL())
+	models := route.ImageModels(p.client.APIVariantOptions)
 	var rendered []modelcontext.RenderedMedia
-	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
+	for _, occurrence := range occurrences {
 		item := occurrence.Media
 		kind, ok := modelcontext.AttachmentKindForMediaType(item.MediaType)
 		if !ok || kind == modelcontext.AttachmentKindAudio {
 			continue
 		}
-		switch {
-		case occurrence.MessageRole == modelprotocol.RoleUser || occurrence.IsToolResult():
-			tokenEstimate := 0
-			representation := modelcontext.MediaRepresentationInline
-			if item.Kind == modelcontext.AttachmentKindImage {
-				tokenEstimate = model.OpenAIImageTokenEstimate(p.client.ProviderModelSlug, item)
-			} else if rendersAsInputText(item) {
-				representation = modelcontext.MediaRepresentationInlineText
-			}
-			rendered = append(rendered, modelcontext.RenderedMedia{
-				Occurrence:     occurrence.Ref,
-				Media:          item,
-				Representation: representation,
-				TokenEstimate:  tokenEstimate,
-			})
+		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
+			continue
 		}
+		if item.Kind == modelcontext.AttachmentKindImage {
+			rendered = append(rendered, models.RenderImage(occurrence))
+			continue
+		}
+		representation := modelcontext.MediaRepresentationInline
+		if rendersAsInputText(item) {
+			representation = modelcontext.MediaRepresentationInlineText
+		}
+		rendered = append(rendered, modelcontext.RenderedMedia{
+			Occurrence: occurrence.Ref, Media: item, Representation: representation,
+		})
 	}
 	return rendered
 }

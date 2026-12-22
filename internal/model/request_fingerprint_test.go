@@ -39,8 +39,6 @@ func TestRequestInputFingerprintUsesOnlyStableInput(t *testing.T) {
 
 func TestRequestInputFingerprintRejectsLegacyMeasurementWithoutIdentity(t *testing.T) {
 	const endpoint = "https://example.org/v1/responses"
-	// The old format dropped safety_identifier, so an identified request
-	// produced the same digest as this anonymous one.
 	const anonymous = `{"input":"hello"}`
 	legacy := sha256.Sum256([]byte(endpoint + "\x00" + anonymous))
 	current := RequestInputFingerprint(json.RawMessage(anonymous), endpoint)

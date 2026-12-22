@@ -37,8 +37,6 @@ func TestMarshalRequestChargesOnlyEmittedMedia(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			item := RenderedMedia{TokenEstimate: tc.estimate, Media: ResolvedMedia{Kind: tc.kind}}
-			// Literal data in ordinary text, tool arguments, and schemas cannot
-			// masquerade as media, even when it has the exact provider wire shape.
 			literal := map[string]any{"type": "image", "source": map[string]string{"type": "base64", "data": encoded}}
 			fields := []any{encoded, literal, map[string]any{"type": "tool_use", "input": literal}}
 			for count := range 3 {

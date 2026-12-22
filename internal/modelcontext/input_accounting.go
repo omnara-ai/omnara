@@ -10,15 +10,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 )
 
-// AccountedValue goes on the wire unchanged. Its token cost replaces the
-// serialized bytes, e.g. a deferred definition costs zero until it is loaded.
 type AccountedValue struct {
 	Value  any
 	Tokens int
 }
 
-// MarshalJSONTo also keeps accounting metadata off the wire when the
-// payload is encoded outside MarshalRequest.
 func (v AccountedValue) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return jsonv2.MarshalEncode(enc, v.Value)
 }
@@ -27,7 +23,6 @@ func (m RenderedMedia) InlineData(data string) AccountedValue {
 	return AccountedValue{Value: data, Tokens: m.inputTokens()}
 }
 
-// ReplayOutput returns zero when replay must be estimated from its serialized bytes.
 func ReplayOutput(usage modelenvelope.Usage) int {
 	output := modelenvelope.NormalizeUsage(usage).OutputTokens
 	if !output.Reported || output.Count <= 0 {
@@ -36,21 +31,18 @@ func ReplayOutput(usage modelenvelope.Usage) int {
 	return output.Count
 }
 
-// Record byte spans during encoding so the estimate includes exactly what the adapter sends.
 func MarshalRequest(payload any) (json.RawMessage, int, error) {
 	type span struct{ start, end int }
 	var covered []span
 	tokens := 0
 	inside := false
 	marshaler := jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, item AccountedValue) error {
-		// A cost for the whole value includes any nested accounted fields.
 		if inside {
 			return item.MarshalJSONTo(enc)
 		}
 		if item.Tokens < 0 || item.Tokens > math.MaxInt-tokens {
 			return errors.New("rendered input token estimate overflows int")
 		}
-		// OutputOffset includes the delimiter written before the value.
 		start := int(enc.OutputOffset())
 		inside = true
 		err := item.MarshalJSONTo(enc)

@@ -238,7 +238,6 @@ func TestToolSearchReplayDoesNotResurrectRemovedDefinitions(t *testing.T) {
 					`{"name":"get_forecast","description":"old schema","input_schema":{"type":"object"}}]}}]`),
 			}}
 			b.InputEventSequence = 4
-			// Remove one match, then all matches, then the last unrelated deferred tool.
 			for _, count := range []int{3, 2, 1} {
 				b.ToolSpecs = b.ToolSpecs[:count]
 				p, err := tc.client.Project(t.Context(), model.PrepareInput{

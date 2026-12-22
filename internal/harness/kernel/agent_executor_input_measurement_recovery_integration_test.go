@@ -105,8 +105,6 @@ func (m *inputMeasurementKernelModel) Respond(_ context.Context, request model.R
 	return m.response, nil
 }
 
-// The measured input leaves less room than the configured 16k output limit.
-// Local estimation or reuse of the earlier 4k measurement would allow more.
 func assertMeasuredOutputAllowance(t *testing.T, body json.RawMessage, measuredInput int) {
 	t.Helper()
 	var request struct {

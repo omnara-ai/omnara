@@ -76,8 +76,6 @@ func (h *HistoryBuilder) parse(sequence int64, owner blockOwner, raw json.RawMes
 	return blocks, nil
 }
 
-// A repeated artifact can be eligible in one position and omitted in another.
-// Never write the projection back into the shared parsed blocks.
 type projectedMedia map[MediaOccurrenceRef]*RenderedMedia
 
 func (media projectedMedia) bind(blocks []ContentBlock, kind mediaOccurrenceOwner, index int) []ContentBlock {

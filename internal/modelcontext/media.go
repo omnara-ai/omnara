@@ -31,7 +31,6 @@ type ResolvedMedia struct {
 }
 
 func (m ResolvedMedia) ExceedsBase64Limit(limit int) bool {
-	// Before download only SizeBytes is available. Each four encoded bytes hold three raw bytes.
 	return max(m.SizeBytes, int64(len(m.Data))) > int64(limit/4)*3
 }
 

@@ -8,7 +8,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/apivariantbody"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
-	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
@@ -56,12 +55,10 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 			if payload.Reasoning == nil {
 				payload.Reasoning = &responsesReasoning{}
 			}
-			// OpenRouter accepts either a reasoning budget or an effort level.
-			delete(payload.Reasoning.Options, "max_tokens")
+			payload.Reasoning.Options.Exclude("max_tokens", "enabled")
 			payload.Reasoning.Effort = input.Policy.ReasoningEffort
 		}
 	}
-	baseURL := c.endpoint().ResolvedBaseURL()
 	payload.Input, err = buildInput(input, model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c))
 	if err != nil {
 		return nil, err
@@ -69,15 +66,8 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 	if input.Policy.MaxOutputTokens > 0 {
 		payload.MaxOutputTokens = input.Policy.MaxOutputTokens
 	}
-	plan := model.PlanPromptCache(
-		model.ProviderRoute{
-			APIFormat:  modelprotocol.APIFormatOpenAIResponses,
-			APIVariant: c.ModelAPIVariant(),
-			BaseURL:    baseURL,
-		},
-		input.Context,
-		input.Policy.CacheRetention,
-	)
+	route := model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
+	plan := model.PlanPromptCache(route, input.Context, input.Policy.CacheRetention)
 	if options["store"] == nil {
 		payload.Store = new(false)
 	}
@@ -85,7 +75,8 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 		payload.PromptCacheKey = plan.ConversationKey
 	}
 	ownedFields := responsesOwnedFields(supportsReasoning)
-	if input.Context.SafetyIdentifier != "" && (model.IsOpenAIHost(baseURL) || model.IsOpenRouterHost(baseURL)) {
+	if input.Context.SafetyIdentifier != "" &&
+		(model.IsOpenAIHost(route.BaseURL) || model.IsOpenRouterHost(route.BaseURL)) {
 		payload.SafetyIdentifier = input.Context.SafetyIdentifier
 		ownedFields = append(ownedFields, "safety_identifier")
 	}
@@ -156,8 +147,6 @@ func buildTools(specs []modelcontext.ToolSpec) []responsesTool {
 	clientToolSearch := modelcontext.DeferredToolsEnabled(specs)
 	var tools []responsesTool
 	for _, spec := range specs {
-		// Search runs locally. Even a deferred top-level function exposes its
-		// name and description, so only send matches in tool_search_output.
 		if spec.Deferred {
 			continue
 		}

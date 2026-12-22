@@ -1,4 +1,3 @@
-// Package apivariantbody merges provider options without decoding the full request.
 package apivariantbody
 
 import (

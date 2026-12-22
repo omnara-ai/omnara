@@ -2,13 +2,10 @@ package openaichatcompletions
 
 import (
 	"encoding/base64"
-	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
@@ -20,16 +17,15 @@ const (
 
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	var rendered []modelcontext.RenderedMedia
-	compat := p.client.compat()
-	modelCandidates := []string{p.client.ProviderModelSlug}
-	if compat.routesFallbackModels {
-		modelCandidates = append(
-			modelCandidates,
-			openRouterFallbackModelSlugs(p.client.APIVariantOptions, p.client.ProviderModelSlug)...,
-		)
+	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
+	if len(occurrences) == 0 {
+		return nil
 	}
-	servesClaude := slices.ContainsFunc(modelCandidates, isClaudeModelSlug)
-	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
+	route := p.client.providerRoute()
+	compat := compatFor(route)
+	models := route.ImageModels(p.client.APIVariantOptions)
+	servesClaude := models.IncludesClaude()
+	for _, occurrence := range occurrences {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
 			continue
 		}
@@ -45,7 +41,8 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 			if servesClaude && !occurrence.Opening && item.ExceedsBase64Limit(claudeImageBase64Limit) {
 				continue
 			}
-			tokenEstimate = model.OpenAIImageTokenEstimateForModels(modelCandidates, item)
+			rendered = append(rendered, models.RenderImage(occurrence))
+			continue
 		case modelcontext.AttachmentKindDocument:
 			if !occurrence.Opening && item.MediaType == "application/pdf" && !routeParsed &&
 				!p.client.ModelCapabilities.AllowsInputModality(modelcontext.InputModalityFile) {
@@ -66,12 +63,11 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 			continue
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
-			Occurrence:         occurrence.Ref,
-			Media:              item,
-			Representation:     representation,
-			RouteParsed:        routeParsed,
-			TokenEstimate:      tokenEstimate,
-			MultiModelEstimate: item.Kind == modelcontext.AttachmentKindImage && len(modelCandidates) > 1,
+			Occurrence:     occurrence.Ref,
+			Media:          item,
+			Representation: representation,
+			RouteParsed:    routeParsed,
+			TokenEstimate:  tokenEstimate,
 		})
 	}
 	return rendered
@@ -96,26 +92,6 @@ func (c Client) sendsAudio(compat compat, media modelcontext.ResolvedMedia) bool
 
 func audioTokenEstimate(item modelcontext.ResolvedMedia) int {
 	return max(minAudioTokenEstimate, int(item.SizeBytes/512))
-}
-
-func isClaudeModelSlug(slug string) bool {
-	return strings.Contains(strings.ToLower(slug), "claude")
-}
-
-func openRouterFallbackModelSlugs(options json.RawMessage, primary string) []string {
-	var decoded struct {
-		Models []string `json:"models"`
-	}
-	if json.Unmarshal(options, &decoded) != nil {
-		return nil
-	}
-	out := make([]string, 0, len(decoded.Models))
-	for _, modelSlug := range decoded.Models {
-		if modelSlug = strings.TrimSpace(modelSlug); modelSlug != "" && modelSlug != primary {
-			out = append(out, modelSlug)
-		}
-	}
-	return out
 }
 
 func userChatContentFromParts(parts []modelcontext.ContentBlock) any {

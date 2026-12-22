@@ -62,7 +62,7 @@ func TestFallbackPricesActualReasoningReplayByUsage(t *testing.T) {
 	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
-			bundle.AgentConfigID = uuid.Nil // No eligible measured input: exercise fallback.
+			bundle.AgentConfigID = uuid.Nil
 			bundle.Messages[1].Usage.OutputTokens = modelenvelope.Reported(500)
 			prepare := func(opaque string) model.PreparedRequest {
 				t.Helper()
@@ -87,7 +87,7 @@ func TestProviderBaselineAllowsReplacingSyntheticInputWithShorterContent(t *test
 	caps := model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000}
 	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
 		if tc.client.APIFormat() == modelprotocol.APIFormatOpenAIResponses {
-			continue // Responses permits empty input and does not insert Continue.
+			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
@@ -297,8 +297,6 @@ func TestResponsesPreservesMeasuredInputAcrossUserTurns(t *testing.T) {
 				return p
 			}
 			if tc.changeTools {
-				// A prefix change can make the provider drop the replayed reasoning
-				// even though the encrypted item is still in the request.
 				bundle.ToolSpecs[0].Description = "Read a file by path."
 			}
 			continuation := prepare()
@@ -306,8 +304,6 @@ func TestResponsesPreservesMeasuredInputAcrossUserTurns(t *testing.T) {
 			if !tc.changeTools {
 				require.InDelta(t, 80_000, continuation.InputTokenEstimate, 100)
 			}
-			// The continuation's measurement is authoritative. The earlier output
-			// split cannot tell us which reasoning the provider actually counted.
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleAssistant, Sequence: 5, InputEventSequence: 4,
 				AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
@@ -335,7 +331,7 @@ func TestResponsesEstimatesIdenticalContinuationNoticesEqually(t *testing.T) {
 		ModelCapabilities: caps, APIVariantOptions: json.RawMessage(`{"reasoning":{"context":"current_turn"}}`),
 	}
 	bundle := measuredInputBundle(t, client)
-	bundle.AgentConfigID = uuid.Nil // Exercise the local estimate without a measurement.
+	bundle.AgentConfigID = uuid.Nil
 	setReasoningReplay(&bundle.Messages[1], client, client.ModelProviderConfigID, "opaque")
 	bundle.Messages[1].Usage.OutputTokens = modelenvelope.Reported(20_010)
 	bundle.Messages[1].Usage.ReasoningTokens = modelenvelope.Reported(20_000)

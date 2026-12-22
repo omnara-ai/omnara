@@ -464,7 +464,6 @@ func (a *anthropicStreamAccumulator) responseBody() (json.RawMessage, error) {
 	if content == nil {
 		content = []json.RawMessage{}
 	}
-	// message_start output counts are provisional. Only deltas can price a completed replay.
 	initial := a.startUsage
 	initial.OutputTokens = modelenvelope.ReportedCount{}
 	initial.OutputTokensDetails = outputTokensDetails{}

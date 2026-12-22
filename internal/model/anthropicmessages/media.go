@@ -99,21 +99,25 @@ func (c Client) buildWithinRequestBodyLimit(
 }
 
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
+	occurrences := p.client.mediaOccurrences(bundle)
+	if len(occurrences) == 0 {
+		return nil
+	}
+	providerRoute := model.ProviderRouteForClient(p.client, p.client.endpoint().ResolvedBaseURL())
+	models := providerRoute.ImageModels(p.client.APIVariantOptions)
 	var rendered []modelcontext.RenderedMedia
-	for _, occurrence := range p.client.mediaOccurrences(bundle) {
+	for _, occurrence := range occurrences {
 		item := occurrence.Media
-		tokenEstimate := 0
-		representation := modelcontext.MediaRepresentationInline
 		if item.Kind == modelcontext.AttachmentKindImage {
-			tokenEstimate = model.AnthropicImageTokenEstimate(p.client.ProviderModelSlug, item)
-		} else if modelcontext.IsTextDocumentMediaType(item.MediaType) {
+			rendered = append(rendered, models.RenderImage(occurrence))
+			continue
+		}
+		representation := modelcontext.MediaRepresentationInline
+		if modelcontext.IsTextDocumentMediaType(item.MediaType) {
 			representation = modelcontext.MediaRepresentationInlineText
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
-			Occurrence:     occurrence.Ref,
-			Media:          item,
-			Representation: representation,
-			TokenEstimate:  tokenEstimate,
+			Occurrence: occurrence.Ref, Media: item, Representation: representation,
 		})
 	}
 	return rendered

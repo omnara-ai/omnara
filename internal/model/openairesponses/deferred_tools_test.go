@@ -114,17 +114,30 @@ func TestFunctionNamespaceFollowsEarlierSearchOutputs(t *testing.T) {
 		ToolCallID: "tcl_2", ModelCallContextID: "mcc_2", ProviderCallID: "call_weather", Name: "get_weather",
 		Input: json.RawMessage(`{}`), ContentParts: json.RawMessage(`[{"type":"text","text":"sunny"}]`),
 	}
-	reply := messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_2", "tcl_2"), 4)
-	reply.ProviderReplaySource = model.ProviderReplayIdentityForClient(testModelProviderConfigID, client)
-	reply.ProviderReplay = json.RawMessage(`[{"id":"fc_1","type":"function_call","name":"get_weather",
-		"namespace":"get_weather","call_id":"call_weather","arguments":"{}"}]`)
+	const preamble = `{"type":"message","role":"assistant","phase":"commentary",
+		"content":[{"type":"output_text","text":"Checking."}]}`
+	const reasoning = `{"type":"reasoning","id":"rs_1","encrypted_content":"opaque"}`
+	const function = `{"id":"fc_1","type":"function_call","name":"get_weather","call_id":"call_weather","arguments":"{}"`
+	const namespaced = function + `,"namespace":"get_weather"}`
+	const ordinary = function + "}"
+	replay := func(call string) json.RawMessage {
+		return json.RawMessage("[" + preamble + "," + reasoning + "," + call + "]")
+	}
+	reply := modelcontext.Message{
+		Role: modelprotocol.RoleAssistant, Sequence: 4, ModelCallContextID: "mcc_2",
+		Content: json.RawMessage(`[
+			{"type":"text","text":"Checking."},{"type":"tool_call","tool_call_id":"tcl_2"}
+		]`),
+		ProviderReplaySource: model.ProviderReplayIdentityForClient(testModelProviderConfigID, client),
+		ProviderReplay:       replay(namespaced),
+	}
 	input := model.PrepareInput{Context: modelcontext.Bundle{
 		Messages: []modelcontext.Message{
 			messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2), reply,
 		},
 		ToolSpecs: deferredToolSpecs(), ToolResults: []modelcontext.ToolResultRef{toolSearchResult(), call},
 	}}
-	check := func(namespace, replayID string) {
+	check := func(wantCall string, replay bool) {
 		t.Helper()
 		request, err := client.Project(t.Context(), input)
 		require.NoError(t, err)
@@ -132,20 +145,32 @@ func TestFunctionNamespaceFollowsEarlierSearchOutputs(t *testing.T) {
 			Input []json.RawMessage `json:"input"`
 		}
 		require.NoError(t, json.Unmarshal(request.Body, &body))
-		var fn struct{ Type, Name, Namespace, ID string }
-		require.NoError(t, json.Unmarshal(body.Input[len(body.Input)-2], &fn))
-		require.Equal(t, "function_call", fn.Type)
-		require.Equal(t, "get_weather", fn.Name)
-		require.Equal(t, namespace, fn.Namespace)
-		require.Equal(t, replayID, fn.ID)
+		n := len(body.Input)
+		require.GreaterOrEqual(t, n, 2)
+		require.JSONEq(t, wantCall, string(body.Input[n-2]))
+		if replay {
+			require.GreaterOrEqual(t, n, 4)
+			require.JSONEq(t, preamble, string(body.Input[n-4]))
+			require.JSONEq(t, reasoning, string(body.Input[n-3]))
+		} else {
+			require.NotContains(t, string(request.Body), "opaque")
+		}
 	}
-	check("get_weather", "fc_1")
+	check(namespaced, true)
+	input.Context.Messages[1].ProviderReplay = replay(ordinary)
+	check(namespaced, true)
+	input.Context.Messages[1].ProviderReplay = replay(namespaced)
 	input.Policy.ProviderReplayCutoffEventSequence = 4
-	check("get_weather", "")
+	check(`{"type":"function_call","name":"get_weather","namespace":"get_weather",
+		"call_id":"call_weather","arguments":"{}"}`, false)
 	input.Policy.ProviderReplayCutoffEventSequence = 0
 	input.Context.Messages = input.Context.Messages[1:]
 	input.Context.ToolResults = input.Context.ToolResults[1:]
-	check("", "")
+	input.Context.ContextCheckpoint = &modelcontext.CheckpointRef{Sequence: 3, Summary: "Found the weather tool."}
+	check(ordinary, true)
+	input.Context.ToolResults[0].Input = json.RawMessage(`{"city":"Tokyo"}`)
+	check(`{"type":"function_call","name":"get_weather","call_id":"call_weather",
+		"arguments":"{\"city\":\"Tokyo\"}"}`, false)
 }
 
 func TestPrepareKeepsToolSearchAsFunctionWithoutDeferredTools(t *testing.T) {

@@ -226,7 +226,6 @@ func TestUnloadedDeferredSchemaDoesNotConsumeLocalBudget(t *testing.T) {
 			require.Equal(t, before.InputTokenEstimate, after.InputTokenEstimate)
 			require.True(t, after.InputBudget.Fits())
 			if tc.client.APIFormat() == modelprotocol.APIFormatAnthropicMessages {
-				// Messages resolves tool references against the catalog sent with the request.
 				require.Contains(t, string(after.Body), "unloaded schema")
 				require.NotEqual(t, before.InputFingerprint, after.InputFingerprint)
 			} else {

@@ -13,7 +13,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-// Hold input size constant to isolate per-message and prefix verification costs.
 func BenchmarkPrepareForSend(b *testing.B) {
 	caps := model.Capabilities{ContextWindowTokens: 200_000, DefaultMaxOutputTokens: 4096}
 	for _, adapter := range adapterWireClients(wireClientConfig{capabilities: caps}) {
@@ -80,7 +79,6 @@ func BenchmarkPrepareForSend(b *testing.B) {
 	}
 }
 
-// Each case must actually send about 320 KB, including media or replay.
 func BenchmarkPrepareRichContext(b *testing.B) {
 	caps := model.Capabilities{ContextWindowTokens: 200_000, DefaultMaxOutputTokens: 4096, SupportsReasoning: true}
 	providerID := uuid.New().String()

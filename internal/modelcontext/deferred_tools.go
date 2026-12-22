@@ -188,7 +188,6 @@ func (result ToolResultRef) IsNativeToolSearch() bool {
 	return result.Type == toolcatalog.ToolTypeBuiltIn && result.Name == toolcatalog.ToolNameToolSearch
 }
 
-// Refresh only the original matches. Unrelated catalog changes must not rewrite history.
 func (result *HistoryToolResult) resolveToolSearch(specs []ToolSpec) {
 	search, ok := result.toolSearchResult()
 	if !ok {

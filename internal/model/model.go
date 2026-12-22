@@ -46,8 +46,6 @@ type Client interface {
 	APIFormat() modelprotocol.APIFormat
 	ModelAPIVariant() modelprotocol.APIVariant
 	Capabilities() Capabilities
-	// Project renders the same body, local estimate and fingerprint as Prepare
-	// without checking credentials or contacting the provider.
 	Project(ctx context.Context, input PrepareInput) (PreparedRequest, error)
 	Prepare(ctx context.Context, input PrepareInput) (PreparedRequest, error)
 	Respond(ctx context.Context, input Request) (Response, error)
@@ -180,7 +178,6 @@ func (in PrepareInput) History() ([]modelcontext.HistoryEntry, error) {
 }
 
 type PreparedRequest struct {
-	// Respond must send the exact bytes validated by Prepare.
 	Body                    json.RawMessage
 	InputFingerprint        string
 	InputTokenEstimate      int

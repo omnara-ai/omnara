@@ -41,15 +41,8 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 	if err := validateToolNames(input.Context.ToolSpecs); err != nil {
 		return nil, err
 	}
-	control := CacheControlFor(model.PlanPromptCache(
-		model.ProviderRoute{
-			APIFormat:         modelprotocol.APIFormatAnthropicMessages,
-			APIVariant:        c.APIVariant,
-			ProviderModelSlug: providerModelSlug,
-		},
-		input.Context,
-		input.Policy.CacheRetention,
-	))
+	providerRoute := model.ProviderRouteForClient(c, c.endpoint().ResolvedBaseURL())
+	control := CacheControlFor(model.PlanPromptCache(providerRoute, input.Context, input.Policy.CacheRetention))
 	supportsReasoning := c.ModelCapabilities.SupportsReasoning
 	if input.Policy.SupportsReasoning != nil {
 		supportsReasoning = *input.Policy.SupportsReasoning
@@ -91,13 +84,12 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 		"tools",
 		"tool_choice",
 	}
-	baseURL := c.endpoint().ResolvedBaseURL()
 	switch id := input.Context.SafetyIdentifier; {
 	case id == "":
-	case model.IsAnthropicHost(baseURL):
+	case model.IsAnthropicHost(providerRoute.BaseURL):
 		payload.Metadata = map[string]string{"user_id": id}
 		ownedFields = append(ownedFields, "metadata")
-	case model.IsOpenRouterHost(baseURL):
+	case model.IsOpenRouterHost(providerRoute.BaseURL):
 		payload.User = id
 		ownedFields = append(ownedFields, "user")
 	}
@@ -501,7 +493,6 @@ func withCacheControl(value any, control *CacheControl) (any, bool) {
 		block.Value = marked
 		return block, ok
 	case json.RawMessage:
-		// Preserve provider-only fields on replayed text and tool calls.
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(block, &fields) != nil {
 			return nil, false
@@ -570,8 +561,6 @@ func assistantTurnForEntry(
 			replayIdentity,
 			usedIDs,
 		); ok {
-			// Claude can accept another model's signed blocks even when its
-			// tokenizer or thinking retention differs from the source.
 			if replay.hasThinking && source.ProviderReplaySource.Matches(replayIdentity) {
 				if tokens := modelcontext.ReplayOutput(source.Usage); tokens > 0 {
 					for i, block := range blocks {
