@@ -175,24 +175,20 @@ type PrepareInput struct {
 	Policy  RequestPolicy
 }
 
-// History assembles the current projection. Only the parsed content is
-// shared between projections within PrepareForSend.
 func (in PrepareInput) History() ([]modelcontext.HistoryEntry, error) {
 	return in.history.Build(in.Context)
 }
 
 type PreparedRequest struct {
-	// Body is the exact JSON byte sequence passed to the provider transport.
-	// Prepare validates it for sending; Respond must not rebuild or mutate it.
-	Body               json.RawMessage
-	InputFingerprint   string
-	InputTokenEstimate int
-	InputBudget        InputBudgetAssessment
-	MaxOutputTokens    int
-	RenderedMedia      []modelcontext.RenderedMedia
-	// MediaPruned indicates that the adapter had to rewrite this history to fit the provider body limit.
-	MediaPruned            bool
-	UsesProviderInputUsage bool
+	// Respond must send the exact bytes validated by Prepare.
+	Body                    json.RawMessage
+	InputFingerprint        string
+	InputTokenEstimate      int
+	InputBudget             InputBudgetAssessment
+	MaxOutputTokens         int
+	RenderedMedia           []modelcontext.RenderedMedia
+	MediaPrunedForBodyLimit bool
+	UsesProviderInputUsage  bool
 }
 
 type PrepareForSendInput struct {

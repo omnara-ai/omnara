@@ -25,7 +25,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 	if compat.routesFallbackModels {
 		modelCandidates = append(
 			modelCandidates,
-			openRouterFallbackModelSlugs(p.client.APIVariantOptions)...,
+			openRouterFallbackModelSlugs(p.client.APIVariantOptions, p.client.ProviderModelSlug)...,
 		)
 	}
 	servesClaude := slices.ContainsFunc(modelCandidates, isClaudeModelSlug)
@@ -42,8 +42,7 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		routeParsed := compat.parsesPDFDocuments && item.MediaType == "application/pdf"
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if servesClaude && !occurrence.Opening &&
-				base64.StdEncoding.EncodedLen(int(item.SizeBytes)) > claudeImageBase64Limit {
+			if servesClaude && !occurrence.Opening && item.ExceedsBase64Limit(claudeImageBase64Limit) {
 				continue
 			}
 			tokenEstimate = model.OpenAIImageTokenEstimateForModels(modelCandidates, item)
@@ -67,11 +66,12 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 			continue
 		}
 		rendered = append(rendered, modelcontext.RenderedMedia{
-			Occurrence:     occurrence.Ref,
-			Media:          item,
-			Representation: representation,
-			RouteParsed:    routeParsed,
-			TokenEstimate:  tokenEstimate,
+			Occurrence:         occurrence.Ref,
+			Media:              item,
+			Representation:     representation,
+			RouteParsed:        routeParsed,
+			TokenEstimate:      tokenEstimate,
+			MultiModelEstimate: item.Kind == modelcontext.AttachmentKindImage && len(modelCandidates) > 1,
 		})
 	}
 	return rendered
@@ -102,7 +102,7 @@ func isClaudeModelSlug(slug string) bool {
 	return strings.Contains(strings.ToLower(slug), "claude")
 }
 
-func openRouterFallbackModelSlugs(options json.RawMessage) []string {
+func openRouterFallbackModelSlugs(options json.RawMessage, primary string) []string {
 	var decoded struct {
 		Models []string `json:"models"`
 	}
@@ -111,7 +111,7 @@ func openRouterFallbackModelSlugs(options json.RawMessage) []string {
 	}
 	out := make([]string, 0, len(decoded.Models))
 	for _, modelSlug := range decoded.Models {
-		if modelSlug = strings.TrimSpace(modelSlug); modelSlug != "" {
+		if modelSlug = strings.TrimSpace(modelSlug); modelSlug != "" && modelSlug != primary {
 			out = append(out, modelSlug)
 		}
 	}

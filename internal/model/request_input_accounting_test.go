@@ -68,7 +68,10 @@ func TestProviderBaselineSurvivesEmptySuccessfulOutput(t *testing.T) {
 }
 
 func TestProviderBaselineFallsBackOnProjectionError(t *testing.T) {
-	client := failedProjectionClient{}
+	client := failedProjectionClient{openairesponses.Client{
+		ProviderModelSlug: "test-model", EndpointPath: "/responses",
+		ModelCapabilities: model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000},
+	}}
 	bundle := measuredInputBundle(t, client)
 	bundle.Messages = append(bundle.Messages, modelcontext.Message{
 		Role: modelprotocol.RoleUser, Sequence: 4,
@@ -80,27 +83,17 @@ func TestProviderBaselineFallsBackOnProjectionError(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, prepared.UsesProviderInputUsage, "a failed projection must preserve the local estimate")
-	require.Equal(t, 50_000, prepared.InputTokenEstimate)
+	local, err := client.Prepare(t.Context(), model.PrepareInput{
+		Context: bundle, Policy: model.RequestPolicyFromCapabilities(client.Capabilities()),
+	})
+	require.NoError(t, err)
+	require.Equal(t, local.InputTokenEstimate, prepared.InputTokenEstimate)
 }
 
-type failedProjectionClient struct{}
+type failedProjectionClient struct{ model.Client }
 
-func (failedProjectionClient) RequestedProviderModelSlug() string { return "unknown-accounting" }
-func (failedProjectionClient) APIFormat() modelprotocol.APIFormat {
-	return modelprotocol.APIFormatOpenAIResponses
-}
-func (failedProjectionClient) ModelAPIVariant() modelprotocol.APIVariant {
-	return modelprotocol.APIVariantDefault
-}
-func (failedProjectionClient) Capabilities() model.Capabilities {
-	return model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000}
-}
-func (failedProjectionClient) Respond(context.Context, model.Request) (model.Response, error) {
-	return model.Response{}, nil
-}
-func (failedProjectionClient) Prepare(_ context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
-	body, err := json.Marshal(map[string]any{"contents": input.Context.Messages})
-	return model.PreparedRequest{Body: body, InputTokenEstimate: 50_000}, err
+func (failedProjectionClient) Project(context.Context, model.PrepareInput) (model.PreparedRequest, error) {
+	return model.PreparedRequest{}, errors.New("cannot project historical input")
 }
 
 func TestProviderBaselineWithOnlyReasoningOutputIgnoresByteAlignment(t *testing.T) {
@@ -139,26 +132,9 @@ func TestProviderBaselineDoesNotRechargeLoadedAnthropicToolSchema(t *testing.T) 
 	client := anthropicmessages.Client{ProviderModelSlug: "test-model", EndpointPath: "/messages", ModelCapabilities: caps}
 	estimate := func(description string) int {
 		t.Helper()
-		bundle := measuredInputBundle(t, client)
-		bundle.ToolSpecs = []modelcontext.ToolSpec{
-			{Name: "tool_search", InputSchema: json.RawMessage(`{"type":"object"}`)},
-			{Name: "get_weather", Deferred: true, Description: description, InputSchema: json.RawMessage(`{"type":"object"}`)},
-		}
-		search, err := modelcontext.SearchDeferredTools(bundle.ToolSpecs, "weather", 1)
-		require.NoError(t, err)
-		parts, err := json.Marshal([]any{map[string]any{"type": "structured_data", "value": search}})
-		require.NoError(t, err)
-		bundle.Messages[1].ModelCallContextID = "first-search-context"
-		bundle.Messages[1].StopReason = modelenvelope.StopReasonToolUse
-		bundle.Messages[1].Content = json.RawMessage(`[{"type":"tool_call","tool_call_id":"first-search-call"}]`)
-		bundle.ToolResults = []modelcontext.ToolResultRef{{
-			ToolCallID: "first-search-call", ModelCallContextID: "first-search-context", ProviderCallID: "first-search",
-			SourceEventSequence: 3, ResultEventSequence: 4,
-			Type: toolcatalog.ToolTypeBuiltIn, Name: "tool_search", Outcome: "succeeded",
-			Input: json.RawMessage(`{"pattern":"weather"}`), ContentParts: parts,
-		}}
-		setMeasuredInputFingerprint(t, client, &bundle)
-		bundle.InputEventSequence = 4
+		bundle := measuredSearchBundle(t, client, "weather", modelcontext.ToolSpec{
+			Name: "get_weather", Deferred: true, Description: description, InputSchema: json.RawMessage(`{"type":"object"}`),
+		})
 		measured, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
 			Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
 		})
@@ -178,7 +154,7 @@ func TestProviderBaselineDoesNotRechargeLoadedAnthropicToolSchema(t *testing.T) 
 			ToolCallID: "second-search-call", ModelCallContextID: "second-search-context", ProviderCallID: "second-search",
 			SourceEventSequence: 6, ResultEventSequence: 7,
 			Type: toolcatalog.ToolTypeBuiltIn, Name: "tool_search", Outcome: "succeeded",
-			Input: json.RawMessage(`{"pattern":"weather"}`), ContentParts: parts,
+			Input: bundle.ToolResults[0].Input, ContentParts: bundle.ToolResults[0].ContentParts,
 		})
 		bundle.InputEventSequence = 7
 		prepared, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
@@ -203,15 +179,10 @@ func TestProviderBaselineUsesOutputUsageForResponsesToolSearchCall(t *testing.T)
 	}
 	estimate := func(pattern string) (int, json.RawMessage) {
 		t.Helper()
-		bundle := measuredInputBundle(t, client)
-		bundle.InputEventSequence = 4
-		bundle.ToolSpecs = []modelcontext.ToolSpec{
-			{Name: "tool_search", InputSchema: json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"}}}`)},
-			{Name: "get_weather", Deferred: true, Description: "Get weather.", InputSchema: json.RawMessage(`{"type":"object"}`)},
-		}
+		bundle := measuredSearchBundle(t, client, pattern, modelcontext.ToolSpec{
+			Name: "get_weather", Deferred: true, Description: "Get weather.", InputSchema: json.RawMessage(`{"type":"object"}`),
+		})
 		source := &bundle.Messages[1]
-		source.ModelCallContextID = "search-context"
-		source.StopReason = modelenvelope.StopReasonToolUse
 		source.Content = json.RawMessage(`[{"type":"reasoning","text":"thinking"},{"type":"tool_call","tool_call_id":"search-call"}]`)
 		source.Usage = modelenvelope.Usage{
 			InputTokens:     modelenvelope.Reported(1_000),
@@ -219,27 +190,14 @@ func TestProviderBaselineUsesOutputUsageForResponsesToolSearchCall(t *testing.T)
 			ReasoningTokens: modelenvelope.Reported(400),
 		}
 		source.ProviderReplaySource = model.ProviderReplayIdentityForClient(providerID, client)
-		arguments, err := json.Marshal(map[string]string{"pattern": pattern})
-		require.NoError(t, err)
+		var err error
 		source.ProviderReplay, err = json.Marshal([]any{
 			map[string]any{"type": "reasoning", "id": "reasoning-output", "encrypted_content": strings.Repeat("opaque", 2_000),
 				"summary": []any{map[string]string{"type": "summary_text", "text": "thinking"}}},
 			map[string]any{"type": "tool_search_call", "id": "search-output", "execution": "client", "call_id": "search",
-				"status": "completed", "arguments": json.RawMessage(arguments)},
+				"status": "completed", "arguments": bundle.ToolResults[0].Input},
 		})
 		require.NoError(t, err)
-		search, err := modelcontext.SearchDeferredTools(bundle.ToolSpecs, pattern, 1)
-		require.NoError(t, err)
-		require.Equal(t, []string{"get_weather"}, search.ToolNames)
-		parts, err := json.Marshal([]any{map[string]any{"type": "structured_data", "value": search}})
-		require.NoError(t, err)
-		bundle.ToolResults = []modelcontext.ToolResultRef{{
-			ToolCallID: "search-call", ModelCallContextID: "search-context", ProviderCallID: "search",
-			SourceEventSequence: 3, ResultEventSequence: 4,
-			Type: toolcatalog.ToolTypeBuiltIn, Name: "tool_search", Outcome: "succeeded",
-			Input: arguments, ContentParts: parts,
-		}}
-		setMeasuredInputFingerprint(t, client, &bundle)
 		prepared, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
 			Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
 		})
@@ -269,8 +227,4 @@ func TestProviderBaselineUsesOutputUsageForResponsesToolSearchCall(t *testing.T)
 	require.JSONEq(t, string(smallResult), string(largeResult),
 		"only source call arguments grow; the tool result is unchanged")
 	require.InDelta(t, small, large, 2, "source call arguments are already covered by its output usage")
-}
-
-func (failedProjectionClient) Project(context.Context, model.PrepareInput) (model.PreparedRequest, error) {
-	return model.PreparedRequest{}, errors.New("cannot project historical input")
 }

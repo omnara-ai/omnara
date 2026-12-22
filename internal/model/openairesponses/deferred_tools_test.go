@@ -106,6 +106,48 @@ func TestPrepareLoadsDeferredFunctionsOnlyInClientSearchOutput(t *testing.T) {
 	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(output.Tools[0].Parameters))
 }
 
+func TestFunctionNamespaceFollowsEarlierSearchOutputs(t *testing.T) {
+	client := Client{
+		ProviderModelSlug: "gpt-test", EndpointPath: testEndpointPath, ModelProviderConfigID: testModelProviderConfigID,
+	}
+	call := modelcontext.ToolResultRef{
+		ToolCallID: "tcl_2", ModelCallContextID: "mcc_2", ProviderCallID: "call_weather", Name: "get_weather",
+		Input: json.RawMessage(`{}`), ContentParts: json.RawMessage(`[{"type":"text","text":"sunny"}]`),
+	}
+	reply := messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_2", "tcl_2"), 4)
+	reply.ProviderReplaySource = model.ProviderReplayIdentityForClient(testModelProviderConfigID, client)
+	reply.ProviderReplay = json.RawMessage(`[{"id":"fc_1","type":"function_call","name":"get_weather",
+		"namespace":"get_weather","call_id":"call_weather","arguments":"{}"}]`)
+	input := model.PrepareInput{Context: modelcontext.Bundle{
+		Messages: []modelcontext.Message{
+			messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2), reply,
+		},
+		ToolSpecs: deferredToolSpecs(), ToolResults: []modelcontext.ToolResultRef{toolSearchResult(), call},
+	}}
+	check := func(namespace, replayID string) {
+		t.Helper()
+		request, err := client.Project(t.Context(), input)
+		require.NoError(t, err)
+		var body struct {
+			Input []json.RawMessage `json:"input"`
+		}
+		require.NoError(t, json.Unmarshal(request.Body, &body))
+		var fn struct{ Type, Name, Namespace, ID string }
+		require.NoError(t, json.Unmarshal(body.Input[len(body.Input)-2], &fn))
+		require.Equal(t, "function_call", fn.Type)
+		require.Equal(t, "get_weather", fn.Name)
+		require.Equal(t, namespace, fn.Namespace)
+		require.Equal(t, replayID, fn.ID)
+	}
+	check("get_weather", "fc_1")
+	input.Policy.ProviderReplayCutoffEventSequence = 4
+	check("get_weather", "")
+	input.Policy.ProviderReplayCutoffEventSequence = 0
+	input.Context.Messages = input.Context.Messages[1:]
+	input.Context.ToolResults = input.Context.ToolResults[1:]
+	check("", "")
+}
+
 func TestPrepareKeepsToolSearchAsFunctionWithoutDeferredTools(t *testing.T) {
 	client := Client{
 		ModelProviderConfigID: testModelProviderConfigID,

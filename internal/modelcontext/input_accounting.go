@@ -23,13 +23,11 @@ func (v AccountedValue) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return jsonv2.MarshalEncode(enc, v.Value)
 }
 
-// InlineData replaces the encoded bytes with the cost of this occurrence.
 func (m RenderedMedia) InlineData(data string) AccountedValue {
 	return AccountedValue{Value: data, Tokens: m.inputTokens()}
 }
 
-// ReplayOutput returns a replacement only for a known, positive count. The
-// adapter first validates replay and identifies the model-generated items.
+// ReplayOutput returns zero when replay must be estimated from its serialized bytes.
 func ReplayOutput(usage modelenvelope.Usage) int {
 	output := modelenvelope.NormalizeUsage(usage).OutputTokens
 	if !output.Reported || output.Count <= 0 {
@@ -38,9 +36,7 @@ func ReplayOutput(usage modelenvelope.Usage) int {
 	return output.Count
 }
 
-// MarshalRequest computes the estimate from the exact bytes emitted by the
-// adapter. Record spans while encoding so escaping, merging adjacent messages,
-// cache placement and API options cannot diverge between accounting and send.
+// Record byte spans during encoding so the estimate includes exactly what the adapter sends.
 func MarshalRequest(payload any) (json.RawMessage, int, error) {
 	type span struct{ start, end int }
 	var covered []span

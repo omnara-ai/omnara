@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/stretchr/testify/require"
@@ -294,8 +295,9 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 }
 
 func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
-	media := resolvedPNGMedia(t, mediaTestImageID, 100, 7_000)
+	media := resolvedPNGMedia(t, mediaTestImageID, 3840, 2160)
 	bundle := modelcontext.Bundle{
+		AgentConfigID: uuid.New(), ConfiguredModelRevisionID: uuid.New(), InputEventSequence: 1,
 		Messages: []modelcontext.Message{{
 			Sequence: 1,
 			Role:     modelprotocol.RoleUser,
@@ -303,17 +305,49 @@ func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
 		}},
 		ResolvedMedia: map[string]modelcontext.ResolvedMedia{mediaTestImageID: media},
 	}
+	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
 	client := Client{
+		BaseURL: "https://openrouter.ai/api/v1", EndpointPath: testEndpointPath, ModelCapabilities: caps,
 		ProviderModelSlug: "anthropic/claude-sonnet-4.6",
 		APIVariant:        modelprotocol.APIVariantOpenRouter,
 		APIVariantOptions: json.RawMessage(`{"models":["openai/gpt-5.6"]}`),
 	}
-	rendered := client.ProjectRenderedMedia(bundle)
-	fallbackEstimate := model.OpenAIImageTokenEstimate("openai/gpt-5.6", media)
-	primaryEstimate := model.OpenAIImageTokenEstimate(client.ProviderModelSlug, media)
-	require.Greater(t, fallbackEstimate, primaryEstimate, "fixture fallback estimate")
-	require.Len(t, rendered, 1, "rendered media")
-	require.Equal(t, fallbackEstimate, rendered[0].TokenEstimate, "rendered media")
+	prepare := func() model.PreparedRequest {
+		t.Helper()
+		p, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
+			Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
+		})
+		require.NoError(t, err)
+		return p
+	}
+	first := prepare()
+	fallback := model.OpenAIImageTokenEstimate("openai/gpt-5.6", media)
+	require.Greater(t, fallback, model.OpenAIImageTokenEstimate(client.ProviderModelSlug, media))
+	require.Len(t, first.RenderedMedia, 1)
+	require.Equal(t, fallback, first.RenderedMedia[0].TokenEstimate)
+
+	bundle.Messages = append(bundle.Messages, modelcontext.Message{
+		Role: modelprotocol.RoleAssistant, Sequence: 2, InputEventSequence: 1,
+		AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
+		ProviderReplaySource: model.ProviderReplayIdentityForClient("", client), InputFingerprint: first.InputFingerprint,
+		Usage:   modelenvelope.Usage{InputTokens: modelenvelope.Reported(2_000)},
+		Content: json.RawMessage(`[{"type":"text","text":"ok"}]`),
+	}, modelcontext.Message{
+		Role: modelprotocol.RoleAssistant, Sequence: 3, StopReason: modelenvelope.StopReasonError,
+		Content: json.RawMessage(`[{"type":"error","text":"failed attempt"}]`),
+	}, modelcontext.Message{
+		Role: modelprotocol.RoleUser, Sequence: 4,
+		Content: json.RawMessage(`[{"type":"text","text":"` + strings.Repeat("abc ", 10_000) + `"}]`),
+	})
+	bundle.InputEventSequence = 4
+	next := prepare()
+	require.True(t, next.InputBudget.OverBudget(), "the retry can still route to the expensive fallback")
+	require.False(t, next.UsesProviderInputUsage)
+
+	bundle.Messages[1].Usage.InputTokens = modelenvelope.Reported(12_000)
+	expensive := prepare()
+	require.True(t, expensive.UsesProviderInputUsage)
+	require.Greater(t, expensive.InputTokenEstimate, next.InputTokenEstimate)
 }
 
 func resolvedPNGMedia(t *testing.T, artifactID string, width, height int) modelcontext.ResolvedMedia {

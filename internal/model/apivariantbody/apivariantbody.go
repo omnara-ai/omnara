@@ -1,5 +1,4 @@
-// Package apivariantbody handles the provider-specific options embedded into
-// the request by each adapter. Only the small options object is decoded.
+// Package apivariantbody merges provider options without decoding the full request.
 package apivariantbody
 
 import (
@@ -22,8 +21,6 @@ func Parse(raw json.RawMessage) (Options, error) {
 	return options, nil
 }
 
-// Exclude removes adapter-owned keys, including optional fields deliberately
-// omitted by the adapter. Each request owns its parsed options.
 func (options Options) Exclude(keys ...string) {
 	for _, key := range keys {
 		delete(options, key)

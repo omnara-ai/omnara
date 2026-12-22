@@ -281,28 +281,29 @@ func TestPrepareMergesAPIVariantOptions(t *testing.T) {
 	}
 }
 
-func TestPrepareKeepsResponsesReasoningIncludeOwned(t *testing.T) {
-	supportsReasoning := true
-	client := Client{EndpointPath: testEndpointPath,
-		ProviderModelSlug: "gpt-test",
-		APIVariantOptions: json.RawMessage(`{"include":["file_search_call.results"],"reasoning":{"effort":"low"}}`),
+func TestPrepareResponsesReasoningPolicy(t *testing.T) {
+	client := Client{
+		EndpointPath: testEndpointPath, BaseURL: "https://openrouter.ai/api/v1", ProviderModelSlug: "gpt-test",
+		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
+		APIVariantOptions: json.RawMessage(`{
+			"include":["file_search_call.results"],"reasoning":{"max_tokens":2048,"summary":"auto"}
+		}`),
 	}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			Messages: []modelcontext.Message{
+	for effort, want := range map[string]string{
+		"high": `{"effort":"high","summary":"auto"}`,
+		"":     `{"max_tokens":2048,"summary":"auto"}`,
+	} {
+		prepared, err := client.Prepare(t.Context(), model.PrepareInput{
+			Context: modelcontext.Bundle{Messages: []modelcontext.Message{
 				{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
-			},
-		},
-		Policy: model.RequestPolicy{SupportsReasoning: &supportsReasoning, ReasoningEffort: "high"},
-	})
-	require.NoError(t, err, "prepare")
-	var payload map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
-	if string(payload["include"]) != `["reasoning.encrypted_content"]` {
-		t.Fatalf("include = %s, want adapter-owned reasoning include in %s", payload["include"], prepared.Body)
-	}
-	if string(payload["reasoning"]) != `{"effort":"high"}` {
-		t.Fatalf("reasoning = %s, want adapter-owned reasoning effort in %s", payload["reasoning"], prepared.Body)
+			}},
+			Policy: model.RequestPolicy{ReasoningEffort: effort},
+		})
+		require.NoError(t, err)
+		var payload map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(prepared.Body, &payload))
+		require.JSONEq(t, `["reasoning.encrypted_content"]`, string(payload["include"]))
+		require.JSONEq(t, want, string(payload["reasoning"]))
 	}
 }
 

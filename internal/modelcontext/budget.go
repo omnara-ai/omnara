@@ -38,8 +38,6 @@ func DefaultSafetyMarginTokens(contextTokens int) int {
 	return margin
 }
 
-// EstimateSerializedTextTokens is the fallback for plain serialized text.
-// Provider requests use MarshalRequest to account for non-text input.
 func EstimateSerializedTextTokens(value []byte) int {
 	var text serializedText
 	text.add(value)

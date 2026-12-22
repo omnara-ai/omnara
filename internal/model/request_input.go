@@ -22,10 +22,14 @@ func applyRequestInputMeasurement(
 	input PrepareInput,
 ) {
 	bundle := input.Context
+	// Body-limit pruning can change earlier turns even if their own projection still matches.
+	if prepared.MediaPrunedForBodyLimit ||
+		bundle.AgentConfigID == uuid.Nil || bundle.ConfiguredModelRevisionID == uuid.Nil {
+		return
+	}
 	var source *modelcontext.Message
-	var usage modelenvelope.Usage
-	// Select the newest compatible measurement, then verify one rendered prefix.
-	// Later outputs without usable measurements remain part of the estimated delta.
+	var measuredTokens int
+	// Verify only the newest compatible prefix. Later unmeasured turns count toward the delta.
 	for i := len(bundle.Messages) - 1; i >= 0; i-- {
 		candidate := &bundle.Messages[i]
 		if candidate.Role != modelprotocol.RoleAssistant || candidate.StopReason == modelenvelope.StopReasonError {
@@ -35,8 +39,7 @@ func applyRequestInputMeasurement(
 		if !candidateUsage.InputTokens.Reported || candidateUsage.InputTokens.Count <= 0 ||
 			candidate.InputEventSequence <= 0 || candidate.InputEventSequence >= candidate.Sequence ||
 			candidate.InputFingerprint == "" ||
-			bundle.AgentConfigID == uuid.Nil || candidate.AgentConfigID != bundle.AgentConfigID ||
-			bundle.ConfiguredModelRevisionID == uuid.Nil ||
+			candidate.AgentConfigID != bundle.AgentConfigID ||
 			candidate.ConfiguredModelRevisionID != bundle.ConfiguredModelRevisionID {
 			continue
 		}
@@ -49,15 +52,10 @@ func applyRequestInputMeasurement(
 			(checkpoint.Sequence == 0 || checkpoint.Sequence > candidate.InputEventSequence) {
 			continue
 		}
-		source, usage = candidate, candidateUsage
+		source, measuredTokens = candidate, candidateUsage.InputTokens.Count
 		break
 	}
 	if source == nil {
-		return
-	}
-	// Body-limit pruning changes earlier content, so the current and
-	// historical renderings no longer necessarily share a prefix.
-	if prepared.MediaPruned {
 		return
 	}
 
@@ -84,26 +82,28 @@ func applyRequestInputMeasurement(
 	if err != nil || previous.InputFingerprint != source.InputFingerprint {
 		return
 	}
-	// Compare complete inputs rendered under the same policy. This includes
-	// loaded tool definitions once and follows adapter merging and replay choices.
-	// The signed difference also handles removal of synthetic request framing.
+	// Removing synthetic framing can make the rendered delta negative.
 	currentTokens, previousTokens := prepared.InputTokenEstimate, previous.InputTokenEstimate
 	if currentTokens < 0 || previousTokens < 0 {
 		return
 	}
 	delta := currentTokens - previousTokens
-	if (delta > 0 && usage.InputTokens.Count > math.MaxInt-delta) ||
-		(delta < 0 && usage.InputTokens.Count <= -delta) {
+	if (delta > 0 && measuredTokens > math.MaxInt-delta) ||
+		(delta < 0 && measuredTokens <= -delta) {
 		return
 	}
-	prepared.InputTokenEstimate = usage.InputTokens.Count + delta
+	// Keep the local estimate as a floor when a fallback can price the same image differently.
+	for _, media := range previous.RenderedMedia {
+		if media.MultiModelEstimate && measuredTokens < previousTokens {
+			return
+		}
+	}
+	prepared.InputTokenEstimate = measuredTokens + delta
 	prepared.UsesProviderInputUsage = true
 }
 
-// RequestInputFingerprint binds a measurement to the actual request. Normalize
-// key order and escaping without converting numbers through float64. Only
-// top-level output limits are excluded. Keep the identity fields the adapter
-// actually sends because they can change which reasoning items survive.
+// RequestInputFingerprint normalizes key order and escaping without rounding JSON numbers.
+// Exclude only output limits. Identity fields can affect which reasoning the provider retains.
 func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 	canonical, err := jsontext.AppendFormat(make([]byte, 0, len(body)), body,
 		jsontext.ReorderRawObjects(true), jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))

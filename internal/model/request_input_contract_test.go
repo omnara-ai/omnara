@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -81,36 +82,34 @@ func TestTextOnlyReplayPricesVisibleInputInsteadOfBilledOutput(t *testing.T) {
 	}
 }
 
-func TestProviderBaselineReconstructionDoesNotAuthenticate(t *testing.T) {
+func TestOnlyTheRequestToSendRequiresCredentials(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000}
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+	auth := &inputMeasurementAuthCounter{}
+	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, auth: auth}) {
 		t.Run(tc.name, func(t *testing.T) {
-			auth := &inputMeasurementAuthCounter{}
-			var client model.Client
-			switch c := tc.client.(type) {
-			case openaichatcompletions.Client:
-				c.Auth = auth
-				client = c
-			case openairesponses.Client:
-				c.Auth = auth
-				client = c
-			case anthropicmessages.Client:
-				c.Auth = auth
-				client = c
-			default:
-				t.Fatalf("unsupported adapter %T", tc.client)
-			}
+			client := tc.client
 			bundle := measuredInputBundle(t, client)
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleUser, Sequence: 4,
 				Content: json.RawMessage(`[{"type":"text","text":"next question"}]`),
 			})
 			bundle.InputEventSequence = 4
-			auth.calls = 0
+			policy := model.RequestPolicyFromCapabilities(caps)
+			input := model.PrepareInput{Context: bundle, Policy: policy}
+			auth.calls, auth.err = 0, errors.New("missing credentials")
+			projected, err := client.Project(t.Context(), input)
+			require.NoError(t, err)
+			require.Zero(t, auth.calls)
+			_, err = client.Prepare(t.Context(), input)
+			require.ErrorContains(t, err, "missing credentials")
+
+			auth.calls, auth.err = 0, nil
 			prepared, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
-				Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
+				Context: bundle, Policy: policy,
 			})
 			require.NoError(t, err)
+			require.Equal(t, projected.Body, prepared.Body)
+			require.Equal(t, projected.InputFingerprint, prepared.InputFingerprint)
 			require.True(t, prepared.UsesProviderInputUsage, "the measured prefix must actually be reconstructed")
 			require.Equal(t, caps.DefaultMaxOutputTokens, prepared.MaxOutputTokens,
 				"the fixture needs no output-limit reprepare")
@@ -119,11 +118,14 @@ func TestProviderBaselineReconstructionDoesNotAuthenticate(t *testing.T) {
 	}
 }
 
-type inputMeasurementAuthCounter struct{ calls int }
+type inputMeasurementAuthCounter struct {
+	calls int
+	err   error
+}
 
 func (a *inputMeasurementAuthCounter) Apply(*http.Request) error {
 	a.calls++
-	return nil
+	return a.err
 }
 
 func TestProjectedOptionsHaveOneOwnerPerField(t *testing.T) {

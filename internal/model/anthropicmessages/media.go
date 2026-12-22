@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
@@ -41,40 +42,24 @@ func (c Client) buildWithinRequestBodyLimit(
 	limit int,
 	build func(context.Context, model.PrepareInput) (model.PreparedRequest, error),
 ) (model.PreparedRequest, error) {
-	contextCloned := false
-	omittedArtifacts := map[string]bool{}
-	oversizedBodyBytes := 0
-	cloneContext := func() {
-		if contextCloned {
-			return
-		}
-		input.Context.Messages = append([]modelcontext.Message(nil), input.Context.Messages...)
-		input.Context.ToolResults = append([]modelcontext.ToolResultRef(nil), input.Context.ToolResults...)
-		contextCloned = true
-	}
-	imageLimit := c.imageBase64Limit()
-	for _, occurrence := range anthropicMediaOccurrences(input.Context) {
-		media := occurrence.Media
-		if media.Kind != modelcontext.AttachmentKindImage ||
-			base64.StdEncoding.EncodedLen(len(media.Data)) <= imageLimit {
+	occurrences := c.mediaOccurrences(input.Context)
+	historical := occurrences[:0]
+	for _, occurrence := range occurrences {
+		if !occurrence.Opening {
+			historical = append(historical, occurrence)
 			continue
 		}
-		if occurrence.Opening {
+		media := occurrence.Media
+		if media.Kind == modelcontext.AttachmentKindImage && media.ExceedsBase64Limit(c.imageBase64Limit()) {
 			return model.PreparedRequest{}, route.SetupError{
 				Kind: model.ErrorKindInvalidRequest,
-				Err: fmt.Errorf(
-					"current image %s exceeds Anthropic's %d byte base64 image limit",
-					media.ArtifactID,
-					imageLimit,
-				),
+				Err: fmt.Errorf("current image %s exceeds Anthropic's %d byte base64 image limit",
+					occurrence.Media.ArtifactID, c.imageBase64Limit()),
 			}
 		}
-		cloneContext()
-		if err := modelcontext.ReplaceMediaOccurrenceWithText(&input.Context, occurrence.Ref); err != nil {
-			return model.PreparedRequest{}, route.SetupError{Err: err}
-		}
-		omittedArtifacts[media.ArtifactID] = true
 	}
+	omittedArtifacts := map[string]bool{}
+	oversizedBodyBytes := 0
 	for {
 		prepared, err := build(ctx, input)
 		if err != nil {
@@ -87,14 +72,10 @@ func (c Client) buildWithinRequestBodyLimit(
 				oversizedBodyBytes,
 				limit,
 			)
-			prepared.MediaPruned = len(omittedArtifacts) > 0
+			prepared.MediaPrunedForBodyLimit = len(omittedArtifacts) > 0
 			return prepared, nil
 		}
-		if oversizedBodyBytes == 0 {
-			oversizedBodyBytes = len(prepared.Body)
-		}
-		occurrence, found := oldestOmittableAnthropicMediaOccurrence(input.Context)
-		if !found {
+		if len(historical) == 0 {
 			return model.PreparedRequest{}, route.SetupError{
 				Kind: model.ErrorKindInvalidRequest,
 				Err: fmt.Errorf(
@@ -103,7 +84,13 @@ func (c Client) buildWithinRequestBodyLimit(
 				),
 			}
 		}
-		cloneContext()
+		if oversizedBodyBytes == 0 {
+			oversizedBodyBytes = len(prepared.Body)
+			input.Context.Messages = slices.Clone(input.Context.Messages)
+			input.Context.ToolResults = slices.Clone(input.Context.ToolResults)
+		}
+		occurrence := historical[0]
+		historical = historical[1:]
 		if err := modelcontext.ReplaceMediaOccurrenceWithText(&input.Context, occurrence.Ref); err != nil {
 			return model.PreparedRequest{}, route.SetupError{Err: err}
 		}
@@ -111,20 +98,9 @@ func (c Client) buildWithinRequestBodyLimit(
 	}
 }
 
-func oldestOmittableAnthropicMediaOccurrence(
-	bundle modelcontext.Bundle,
-) (modelcontext.ResolvedMediaOccurrence, bool) {
-	for _, occurrence := range anthropicMediaOccurrences(bundle) {
-		if !occurrence.Opening {
-			return occurrence, true
-		}
-	}
-	return modelcontext.ResolvedMediaOccurrence{}, false
-}
-
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	var rendered []modelcontext.RenderedMedia
-	for _, occurrence := range anthropicMediaOccurrences(bundle) {
+	for _, occurrence := range p.client.mediaOccurrences(bundle) {
 		item := occurrence.Media
 		tokenEstimate := 0
 		representation := modelcontext.MediaRepresentationInline
@@ -143,15 +119,18 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 	return rendered
 }
 
-func anthropicMediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {
+func (c Client) mediaOccurrences(bundle modelcontext.Bundle) []modelcontext.ResolvedMediaOccurrence {
 	var rendered []modelcontext.ResolvedMediaOccurrence
 	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
 			continue
 		}
 		media := occurrence.Media
-		if media.Kind != modelcontext.AttachmentKindImage && media.MediaType != "application/pdf" &&
-			!modelcontext.IsTextDocumentMediaType(media.MediaType) {
+		if media.Kind == modelcontext.AttachmentKindImage {
+			if !occurrence.Opening && media.ExceedsBase64Limit(c.imageBase64Limit()) {
+				continue
+			}
+		} else if media.MediaType != "application/pdf" && !modelcontext.IsTextDocumentMediaType(media.MediaType) {
 			continue
 		}
 		rendered = append(rendered, occurrence)

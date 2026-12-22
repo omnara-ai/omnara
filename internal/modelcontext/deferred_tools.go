@@ -72,16 +72,6 @@ func ToolSpecByName(specs []ToolSpec, name string) (ToolSpec, bool) {
 	return ToolSpec{}, false
 }
 
-func DeferredToolSearchDefinitions(specs []ToolSpec, search ToolSearchResult) []ToolSearchDefinition {
-	definitions := make([]ToolSearchDefinition, 0, len(search.Tools))
-	for _, definition := range search.Tools {
-		if spec, ok := ToolSpecByName(specs, definition.Name); ok && spec.Deferred {
-			definitions = append(definitions, toolSearchDefinition(spec))
-		}
-	}
-	return definitions
-}
-
 func SearchDeferredTools(specs []ToolSpec, pattern string, maxResults int) (ToolSearchResult, error) {
 	if maxResults <= 0 {
 		maxResults = toolcatalog.ToolSearchDefaultResults
@@ -198,26 +188,18 @@ func (result ToolResultRef) IsNativeToolSearch() bool {
 	return result.Type == toolcatalog.ToolTypeBuiltIn && result.Name == toolcatalog.ToolNameToolSearch
 }
 
-func ToolSearchResultFromToolResult(result ToolResultRef) (ToolSearchResult, bool) {
-	if !result.IsNativeToolSearch() || result.Outcome != executionstore.ToolResultOutcomeSucceeded {
-		return ToolSearchResult{}, false
-	}
-	blocks, err := toolResultBlocks(result.ContentParts)
-	if err != nil {
-		return ToolSearchResult{}, false
-	}
-	entry := HistoryToolResult{ToolResultRef: result, Blocks: blocks}
-	return entry.toolSearchResult()
-}
-
-// The catalog size belongs to the original search. Only refresh the tools
-// that matched so unrelated catalog changes leave the measured input intact.
+// Refresh only the original matches. Unrelated catalog changes must not rewrite history.
 func (result *HistoryToolResult) resolveToolSearch(specs []ToolSpec) {
 	search, ok := result.toolSearchResult()
 	if !ok {
 		return
 	}
-	loaded := DeferredToolSearchDefinitions(specs, search)
+	loaded := make([]ToolSearchDefinition, 0, len(search.Tools))
+	for _, definition := range search.Tools {
+		if spec, ok := ToolSpecByName(specs, definition.Name); ok && spec.Deferred {
+			loaded = append(loaded, toolSearchDefinition(spec))
+		}
+	}
 	if len(loaded) > 0 {
 		result.Blocks = nil
 	} else if len(search.Tools) > 0 || len(search.ToolNames) > 0 {

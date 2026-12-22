@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
-	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -62,6 +61,46 @@ func TestInputAccountingUsesUsageOnlyForEmittedReasoning(t *testing.T) {
 			require.NotContains(t, string(withUsage.Body), "opaque-signature")
 		})
 	}
+}
+
+func TestStreamWithoutFinalUsageBudgetsTheReplayedAnswer(t *testing.T) {
+	answer := strings.Repeat("answer ", 10_000)
+	stream := anthropicSSE(
+		[2]string{"message_start", `{"message":{"id":"msg","model":"claude-test",` +
+			`"usage":{"input_tokens":17,"output_tokens":1,"output_tokens_details":{"thinking_tokens":1}}}}`},
+		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"thinking","thinking":""}}`},
+		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"thinking_delta","thinking":"thought"}}`},
+		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"signature_delta","signature":"sig-abc"}}`},
+		[2]string{"content_block_stop", `{"index":0}`},
+		[2]string{"content_block_start", `{"index":1,"content_block":{"type":"text","text":""}}`},
+		[2]string{"content_block_delta", `{"index":1,"delta":{"type":"text_delta","text":"` + answer + `"}}`},
+		[2]string{"content_block_stop", `{"index":1}`},
+		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`},
+		[2]string{"message_stop", `{}`},
+	)
+	resp, err := consumeAnthropicStream(t, stream, &recordingSink{})
+	require.NoError(t, err)
+	require.Equal(t, modelenvelope.Reported(17), resp.Usage.UncachedInputTokens)
+	require.False(t, resp.Usage.OutputTokens.Reported)
+	require.False(t, resp.Usage.ReasoningTokens.Reported)
+
+	client := accountingClient()
+	client.ModelCapabilities = model.Capabilities{ContextWindowTokens: 10_000, DefaultMaxOutputTokens: 1_000}
+	content, err := json.Marshal(resp.Content)
+	require.NoError(t, err)
+	next, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
+		Context: modelcontext.Bundle{Messages: []modelcontext.Message{
+			anthropicTextMessage(modelprotocol.RoleUser, "question"),
+			{Role: modelprotocol.RoleAssistant, Sequence: 2, Content: content, Usage: resp.Usage, StopReason: resp.StopReason,
+				ProviderReplaySource: model.ProviderReplayIdentityForClient(testModelProviderConfigID, client),
+				ProviderReplay:       resp.ProviderReplay},
+		}},
+		Policy: model.RequestPolicyFromCapabilities(client.ModelCapabilities),
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(next.Body), "sig-abc")
+	require.Contains(t, string(next.Body), answer)
+	require.True(t, next.InputBudget.OverBudget())
 }
 
 func TestClaudeModelSwitchPreservesReplayWithoutReusingSourceTokenCount(t *testing.T) {
@@ -217,27 +256,6 @@ func TestInputAccountingPreservesWireCacheBreakpoints(t *testing.T) {
 	}
 	require.Len(t, payload.Messages[1].Content, 2)
 	require.NotEmpty(t, payload.Messages[1].Content[1].CacheControl)
-}
-
-func TestProjectPreservesPrepareBodyWithoutAuthenticating(t *testing.T) {
-	client := accountingClient()
-	client.Auth = route.HeaderAuth{Header: "x-api-key"}
-	input := model.PrepareInput{
-		Context: modelcontext.Bundle{Messages: []modelcontext.Message{
-			anthropicTextMessage(modelprotocol.RoleUser, "question"),
-		}},
-		Policy: model.RequestPolicy{MaxOutputTokens: 64},
-	}
-	projected, err := client.Project(t.Context(), input)
-	require.NoError(t, err)
-	_, err = client.Prepare(t.Context(), input)
-	require.ErrorContains(t, err, "x-api-key is required")
-	client.Auth = route.HeaderAuth{Header: "x-api-key", Value: "test-key"}
-	prepared, err := client.Prepare(t.Context(), input)
-	require.NoError(t, err)
-	require.Equal(t, prepared.Body, projected.Body)
-	require.Equal(t, prepared.InputFingerprint, projected.InputFingerprint)
-	require.Equal(t, prepared.InputTokenEstimate, projected.InputTokenEstimate)
 }
 
 func accountingClient() Client {

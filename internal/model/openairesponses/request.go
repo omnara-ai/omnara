@@ -56,6 +56,8 @@ func (p protocol) BuildPayload(input model.PrepareInput) (any, error) {
 			if payload.Reasoning == nil {
 				payload.Reasoning = &responsesReasoning{}
 			}
+			// OpenRouter accepts either a reasoning budget or an effort level.
+			delete(payload.Reasoning.Options, "max_tokens")
 			payload.Reasoning.Effort = input.Policy.ReasoningEffort
 		}
 	}

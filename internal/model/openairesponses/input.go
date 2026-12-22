@@ -34,7 +34,10 @@ func buildInput(
 		capacity++
 	}
 	items := make([]any, 0, capacity)
-	clientToolSearch := modelcontext.DeferredToolsEnabled(bundle.ToolSpecs)
+	search := responseToolSearch{
+		enabled: modelcontext.DeferredToolsEnabled(bundle.ToolSpecs),
+		loaded:  make(map[string]bool),
+	}
 	if checkpoint := bundle.ContextCheckpoint; checkpoint != nil {
 		items = append(
 			items,
@@ -50,12 +53,11 @@ func buildInput(
 			var replay responseReplay
 			replayOK := false
 			if policy.AllowsProviderReplay(entry.Message.Sequence) {
-				replay, replayOK = completeResponseReplay(entry.Message, entry.AssistantContent, replayIdentity, clientToolSearch)
+				replay, replayOK = completeResponseReplay(entry.Message, entry.AssistantContent, replayIdentity, search)
 			}
 			if replayOK {
-				// An output breakdown cannot tell us which reasoning the provider
-				// retained in a later input. Price replay consistently on both
-				// sides of the measured prefix so it cancels out there.
+				// Price replay consistently on both sides of a measured prefix.
+				// Output usage cannot tell us which reasoning was retained.
 				tokens := 0
 				if replay.hasReasoning {
 					tokens = modelcontext.ReplayOutput(entry.Message.Usage)
@@ -71,7 +73,7 @@ func buildInput(
 					}
 				}
 			} else {
-				items, err = appendCanonicalAssistantResponse(items, entry.AssistantContent, clientToolSearch)
+				items, err = appendCanonicalAssistantResponse(items, entry.AssistantContent, search)
 				if err != nil {
 					return nil, err
 				}
@@ -85,12 +87,12 @@ func buildInput(
 			return nil, fmt.Errorf("unsupported canonical message role %q", entry.Message.Role)
 		}
 		for _, result := range entry.ToolResults {
-			if clientToolSearch && result.IsNativeToolSearch() {
+			if search.enabled && result.IsNativeToolSearch() {
 				var loaded []modelcontext.ToolSearchDefinition
 				if result.ToolSearch != nil {
 					loaded = result.ToolSearch.Tools
 				}
-				items = append(items, toolSearchOutputItem(result.ProviderCallID, loaded))
+				items = append(items, search.outputItem(result.ProviderCallID, loaded))
 				if len(loaded) == 0 {
 					items = append(items, map[string]any{
 						"role":    responsesRoleUser,
@@ -112,9 +114,24 @@ func buildInput(
 	return items, nil
 }
 
-func toolSearchOutputItem(callID string, loaded []modelcontext.ToolSearchDefinition) map[string]any {
+type responseToolSearch struct {
+	enabled bool
+	loaded  map[string]bool
+}
+
+// Client search uses a flat function's own name as its namespace.
+// https://developers.openai.com/api/docs/guides/tools-tool-search#client-executed-tool-search
+func (s responseToolSearch) namespace(name string) string {
+	if s.loaded[name] {
+		return name
+	}
+	return ""
+}
+
+func (s responseToolSearch) outputItem(callID string, loaded []modelcontext.ToolSearchDefinition) map[string]any {
 	tools := make([]responsesTool, 0, len(loaded))
 	for _, definition := range loaded {
+		s.loaded[definition.Name] = true
 		tools = append(tools, responsesTool{
 			Type:         "function",
 			Name:         definition.Name,
@@ -136,7 +153,7 @@ func toolSearchOutputItem(callID string, loaded []modelcontext.ToolSearchDefinit
 func appendCanonicalAssistantResponse(
 	items []any,
 	content []modelcontext.AssistantContentEntry,
-	clientToolSearch bool,
+	search responseToolSearch,
 ) ([]any, error) {
 	pending := make([]modelcontext.ContentBlock, 0, len(content))
 	flush := func() {
@@ -158,7 +175,7 @@ func appendCanonicalAssistantResponse(
 			pending = append(pending, entry.ContentBlock)
 		case modelcontext.AssistantToolCallEntry:
 			flush()
-			if clientToolSearch && entry.ToolCall.IsNativeToolSearch() {
+			if search.enabled && entry.ToolCall.IsNativeToolSearch() {
 				items = append(items, map[string]any{
 					"type":      "tool_search_call",
 					"execution": "client",
@@ -168,12 +185,16 @@ func appendCanonicalAssistantResponse(
 				})
 				continue
 			}
-			items = append(items, map[string]any{
+			call := map[string]any{
 				"type":      "function_call",
 				"call_id":   entry.ToolCall.ProviderCallID,
 				"name":      entry.ToolCall.Name,
 				"arguments": toolArguments(entry.ToolCall),
-			})
+			}
+			if namespace := search.namespace(entry.ToolCall.Name); namespace != "" {
+				call["namespace"] = namespace
+			}
+			items = append(items, call)
 		default:
 			return nil, fmt.Errorf("unsupported assistant content entry %T", entry)
 		}
@@ -187,6 +208,7 @@ type responseReplaySemantic struct {
 	text           string
 	callID         string
 	name           string
+	namespace      string
 	arguments      json.RawMessage
 	toolSearchItem bool
 }
@@ -196,8 +218,7 @@ type replayItem struct {
 	providerOnly bool
 }
 
-// Replay validation also identifies items to estimate separately from model
-// output usage. Provider-only replay, including tool results, stays locally priced.
+// Provider-only items such as tool results are priced separately from generated output.
 type responseReplay struct {
 	items        []replayItem
 	hasReasoning bool
@@ -208,7 +229,7 @@ func completeResponseReplay(
 	source modelcontext.Message,
 	content []modelcontext.AssistantContentEntry,
 	target modelenvelope.ProviderReplayIdentity,
-	clientToolSearch bool,
+	search responseToolSearch,
 ) (responseReplay, bool) {
 	if !source.ProviderReplaySource.Matches(target) {
 		return responseReplay{}, false
@@ -221,7 +242,7 @@ func completeResponseReplay(
 	if !ok {
 		return responseReplay{}, false
 	}
-	canonical, ok := canonicalResponseSemantics(content, clientToolSearch)
+	canonical, ok := canonicalResponseSemantics(content, search)
 	if !ok || !sameResponseSemantics(replayed.semantics, canonical) {
 		return responseReplay{}, false
 	}
@@ -283,6 +304,7 @@ func parseResponseReplay(items []json.RawMessage) (responseReplay, bool) {
 				kind:      "tool_call",
 				callID:    item.CallID,
 				name:      item.Name,
+				namespace: item.Namespace,
 				arguments: json.RawMessage(item.Arguments),
 			})
 		case "tool_search_call":
@@ -355,7 +377,7 @@ func validProviderOnlyResponseItem(item responsesOutputItem) bool {
 
 func canonicalResponseSemantics(
 	content []modelcontext.AssistantContentEntry,
-	clientToolSearch bool,
+	search responseToolSearch,
 ) ([]responseReplaySemantic, bool) {
 	semantics := make([]responseReplaySemantic, 0, len(content))
 	for _, entry := range content {
@@ -369,8 +391,9 @@ func canonicalResponseSemantics(
 				kind:           "tool_call",
 				callID:         entry.ToolCall.ProviderCallID,
 				name:           entry.ToolCall.Name,
+				namespace:      search.namespace(entry.ToolCall.Name),
 				arguments:      arguments,
-				toolSearchItem: clientToolSearch && entry.ToolCall.IsNativeToolSearch(),
+				toolSearchItem: search.enabled && entry.ToolCall.IsNativeToolSearch(),
 			})
 		case modelcontext.AssistantBlockEntry:
 			switch entry.Type {
@@ -405,6 +428,7 @@ func sameResponseSemantics(left, right []responseReplaySemantic) bool {
 			left[index].text != right[index].text ||
 			left[index].callID != right[index].callID ||
 			left[index].name != right[index].name ||
+			left[index].namespace != right[index].namespace ||
 			left[index].toolSearchItem != right[index].toolSearchItem {
 			return false
 		}

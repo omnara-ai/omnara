@@ -180,17 +180,21 @@ func TestUnknownReasoningDoesNotDiscardKnownPrefixBudget(t *testing.T) {
 	}
 }
 
-func TestProviderBaselineSurvivesSuccessfulOutputWithoutCompatibleMeasurement(t *testing.T) {
+func TestMeasurementSelectionVerifiesOnlyTheNewestCompatiblePrefix(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000}
 	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
 		for _, changed := range []struct {
-			name string
-			edit func(*modelcontext.Message)
+			name       string
+			edit       func(*modelcontext.Message)
+			reuseOlder bool
 		}{
-			{"missing input usage", func(m *modelcontext.Message) { m.Usage = modelenvelope.Usage{} }},
-			{"missing fingerprint", func(m *modelcontext.Message) { m.InputFingerprint = "" }},
-			{"different model", func(m *modelcontext.Message) { m.ProviderReplaySource.RequestedProviderModelSlug = "other" }},
-			{"different agent config", func(m *modelcontext.Message) { m.AgentConfigID = uuid.New() }},
+			{"missing input usage", func(m *modelcontext.Message) { m.Usage = modelenvelope.Usage{} }, true},
+			{"missing fingerprint", func(m *modelcontext.Message) { m.InputFingerprint = "" }, true},
+			{"different model", func(m *modelcontext.Message) {
+				m.ProviderReplaySource.RequestedProviderModelSlug = "other"
+			}, true},
+			{"different agent config", func(m *modelcontext.Message) { m.AgentConfigID = uuid.New() }, true},
+			{"changed request", func(m *modelcontext.Message) { m.InputFingerprint = "changed-request" }, false},
 		} {
 			t.Run(tc.name+"/"+changed.name, func(t *testing.T) {
 				bundle := measuredInputBundle(t, tc.client)
@@ -216,7 +220,13 @@ func TestProviderBaselineSurvivesSuccessfulOutputWithoutCompatibleMeasurement(t 
 					Context: bundle, Policy: policy,
 				})
 				require.NoError(t, err)
-				require.True(t, prepared.UsesProviderInputUsage, "the earlier compatible measured prefix is unchanged")
+				require.Equal(t, changed.reuseOlder, prepared.UsesProviderInputUsage)
+				if !changed.reuseOlder {
+					local, err := tc.client.Project(t.Context(), model.PrepareInput{Context: bundle, Policy: policy})
+					require.NoError(t, err)
+					require.Equal(t, local.InputTokenEstimate, prepared.InputTokenEstimate)
+					return
+				}
 				require.InDelta(t, 2_300, prepared.InputTokenEstimate, 100,
 					"reuse the older 1000-token measurement and count the later successful output locally")
 			})

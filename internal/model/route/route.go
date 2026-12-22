@@ -416,7 +416,6 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 	return prepared, nil
 }
 
-// Project renders the same request as Prepare without consulting credentials.
 func (c Client) Project(ctx context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
 	if err := ctx.Err(); err != nil {
 		return model.PreparedRequest{}, err

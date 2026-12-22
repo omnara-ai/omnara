@@ -48,9 +48,6 @@ type AssistantToolCallEntry struct {
 func (AssistantBlockEntry) assistantContentEntry()    {}
 func (AssistantToolCallEntry) assistantContentEntry() {}
 
-// HistoryBuilder reuses validated blocks only for the duration of one
-// PrepareForSend. A projected prefix, a different output allowance and a
-// media-pruned retry still assemble their own ordering and tool links.
 type HistoryBuilder struct {
 	parsed map[int64]parsedContent
 }

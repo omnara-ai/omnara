@@ -8,6 +8,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
+	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
@@ -15,6 +16,7 @@ type wireClientConfig struct {
 	baseURL               string
 	modelProviderConfigID string
 	capabilities          model.Capabilities
+	auth                  route.Auth
 	httpClient            *http.Client
 	idleTimeout           time.Duration
 }
@@ -38,8 +40,6 @@ type wireRoute struct {
 	variant       modelprotocol.APIVariant
 }
 
-// Exercise the same admission rules on native, self-hosted and routed requests.
-// These clients only prepare requests. No credentials or network are needed.
 func budgetWireClients(config wireClientConfig) []wireClient {
 	const mantle = "https://bedrock-mantle.us-west-2.api.aws"
 	openAI := wireRoute{"native/", "", "gpt-5.6-luna", modelprotocol.APIVariantDefault}
@@ -64,7 +64,7 @@ func (c wireClientConfig) chat(r wireRoute) wireClient {
 	return wireClient{r.name + "chat", "max_completion_tokens", openaichatcompletions.Client{
 		ModelProviderConfigID: c.modelProviderConfigID, ModelCapabilities: c.capabilities,
 		BaseURL: r.baseURL, ProviderModelSlug: r.slug, APIVariant: r.variant, EndpointPath: "/chat/completions",
-		HTTPClient: c.httpClient, IdleTimeout: c.idleTimeout,
+		Auth: c.auth, HTTPClient: c.httpClient, IdleTimeout: c.idleTimeout,
 	}}
 }
 
@@ -72,7 +72,7 @@ func (c wireClientConfig) responses(r wireRoute) wireClient {
 	return wireClient{r.name + "responses", "max_output_tokens", openairesponses.Client{
 		ModelProviderConfigID: c.modelProviderConfigID, ModelCapabilities: c.capabilities,
 		BaseURL: r.baseURL, ProviderModelSlug: r.slug, APIVariant: r.variant, EndpointPath: "/responses",
-		HTTPClient: c.httpClient, IdleTimeout: c.idleTimeout,
+		Auth: c.auth, HTTPClient: c.httpClient, IdleTimeout: c.idleTimeout,
 	}}
 }
 
@@ -80,6 +80,6 @@ func (c wireClientConfig) messages(r wireRoute) wireClient {
 	return wireClient{r.name + "anthropic", "max_tokens", anthropicmessages.Client{
 		ModelProviderConfigID: c.modelProviderConfigID, ModelCapabilities: c.capabilities,
 		BaseURL: r.baseURL, ProviderModelSlug: r.slug, APIVariant: r.variant, EndpointPath: "/messages",
-		HTTPClient: c.httpClient, IdleTimeout: c.idleTimeout,
+		Auth: c.auth, HTTPClient: c.httpClient, IdleTimeout: c.idleTimeout,
 	}}
 }

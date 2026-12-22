@@ -72,11 +72,12 @@ func (o ResolvedMediaOccurrence) IsToolResult() bool {
 }
 
 type RenderedMedia struct {
-	Occurrence     MediaOccurrenceRef
-	Media          ResolvedMedia
-	Representation string
-	RouteParsed    bool
-	TokenEstimate  int
+	Occurrence         MediaOccurrenceRef
+	Media              ResolvedMedia
+	Representation     string
+	RouteParsed        bool
+	TokenEstimate      int
+	MultiModelEstimate bool
 }
 
 const (

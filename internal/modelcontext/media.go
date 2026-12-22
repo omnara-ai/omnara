@@ -30,6 +30,11 @@ type ResolvedMedia struct {
 	Data       []byte `json:"-"`
 }
 
+func (m ResolvedMedia) ExceedsBase64Limit(limit int) bool {
+	// Before download only SizeBytes is available. Each four encoded bytes hold three raw bytes.
+	return max(m.SizeBytes, int64(len(m.Data))) > int64(limit/4)*3
+}
+
 // Opening media is mandatory; historical media is selected newest-first.
 func (b Builder) resolveMedia(
 	ctx context.Context, bundle *Bundle, projector MediaProjector, textBudgetTokens int,

@@ -21,8 +21,6 @@ const (
 	BlockStructuredData BlockType = "structured_data"
 )
 
-// ContentBlock is validated before adapter rendering. The only untyped value
-// is a tool's structured result, which can be arbitrary JSON.
 type ContentBlock struct {
 	Type       BlockType
 	Text       string
@@ -32,8 +30,6 @@ type ContentBlock struct {
 	Value      json.RawMessage
 }
 
-// VisibleText is the text used outside provider replay. In particular, a
-// reasoning block with no acceptable replay never becomes visible input.
 func (b ContentBlock) VisibleText() string {
 	switch b.Type {
 	case BlockReasoning, BlockToolCall:
@@ -58,8 +54,6 @@ const (
 	resultBlocks
 )
 
-// The owner determines which blocks are legal. Each block has exactly one
-// value alongside its discriminator. Validate before exposing it to adapters.
 func messageBlocks(role modelprotocol.MessageRole, raw json.RawMessage) ([]ContentBlock, error) {
 	owner, err := messageOwner(role)
 	if err != nil {
