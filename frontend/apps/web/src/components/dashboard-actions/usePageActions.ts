@@ -16,15 +16,14 @@ import {
   wait,
 } from './assistant-cursor'
 import {
-  clickTool,
   createPageTools,
   type PageActionHost,
   type PageActionLimits,
   type PagePointer,
-  pointAtTool,
+  type ScrollDirection,
   whoseCall,
 } from './page-actions'
-import { clickBlocker, describeOnPage, hitBelongsToControl } from './page-snapshot'
+import { clickBlocker, describeOnPage, hitBelongsToControl, landmark } from './page-snapshot'
 import {
   ActionRefused,
   type CapturedPage,
@@ -37,6 +36,7 @@ const pollMs = 150
 const clickTakesEffectMs = 250
 const pageSettlesMs = 3500
 const ownershipKnownMs = 3000
+const scrollSettlesMs = 150
 
 async function until<T>(
   read: () => T | null,
@@ -93,8 +93,14 @@ function pressDashboardLink(
   }
 }
 
+export interface ChatWindow {
+  minimize: () => boolean
+  expand: () => void
+}
+
 export interface Surroundings {
   router: PageRouter | undefined
+  chatWindow: ChatWindow
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
   loadEarlierConversation: () => void
   read: PageActionHost['read']
@@ -155,6 +161,7 @@ async function exposedSpot(
   element: Element,
   how: 'click' | 'point',
   signal: AbortSignal,
+  minimizeChat: ChatWindow['minimize'],
   block: 'nearest' | 'center' = 'nearest',
 ): Promise<Spot> {
   signal.throwIfAborted()
@@ -179,13 +186,22 @@ async function exposedSpot(
       if (hit === 'assistant') underAssistant = true
     }
   }
-  if (underAssistant) throw new ActionRefused(covered.assistant)
-  if (block === 'nearest') return exposedSpot(element, how, signal, 'center')
+  if (underAssistant) {
+    if (minimizeChat()) return exposedSpot(element, how, signal, () => false)
+    throw new ActionRefused(covered.assistant)
+  }
+  if (block === 'nearest') return exposedSpot(element, how, signal, minimizeChat, 'center')
   throw new ActionRefused(covered.other)
 }
 
+function canScroll(element: Element, direction: ScrollDirection) {
+  if (!['auto', 'scroll'].includes(getComputedStyle(element).overflowY)) return false
+  const { scrollTop, clientHeight, scrollHeight } = element
+  return direction === 'up' ? scrollTop > 0 : scrollTop + clientHeight < scrollHeight - 1
+}
+
 export function pageActionHost(around: Surroundings): PageActionHost {
-  const { router } = around
+  const { router, chatWindow } = around
   return {
     page: (call) => {
       const owner = around.whose(call)
@@ -241,9 +257,15 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           `There was no time left to click ${what}, so it was not clicked. Ask for it again.`,
         )
       }
-      const spot = await exposedSpot(element, 'click', signal)
       const from = router.history.location
+      const chat = { minimized: false }
       try {
+        const spot = await exposedSpot(
+          element,
+          'click',
+          signal,
+          () => (chat.minimized = chatWindow.minimize()),
+        )
         await approachWithCursor(spot, signal)
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
@@ -270,12 +292,19 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         return { what, opened: opened === from.pathname ? null : opened }
       } finally {
         releaseCursor()
+        if (chat.minimized) chatWindow.expand()
       }
     },
     point: async (target, note, limits) => {
       const element = limits.page().resolve(target, 'point')
-      const spot = await exposedSpot(element, 'point', limits.signal)
+      const chat = { minimized: false }
       try {
+        const spot = await exposedSpot(
+          element,
+          'point',
+          limits.signal,
+          () => (chat.minimized = chatWindow.minimize()),
+        )
         await pointWithCursor(spot, limits.signal)
         if (!(await limits.stillWaiting())) {
           throw new ActionRefused(
@@ -290,10 +319,21 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         if (hit !== 'target') throw new ActionRefused(covered[hit])
         limits.page()
         around.point({ element, note })
+        chat.minimized = false
         return describeOnPage(element)
       } finally {
         releaseCursor()
+        if (chat.minimized) chatWindow.expand()
       }
+    },
+    scroll: async (target, direction, limits) => {
+      const item = limits.page().resolve(target, 'point')
+      let area = item.matches(landmark) ? item : item.parentElement
+      while (area && !canScroll(area, direction)) area = area.parentElement
+      if (area == null) throw new ActionRefused(`The page can’t scroll ${direction} from there.`)
+      const distance = area.clientHeight * 0.8
+      area.scrollBy({ top: direction === 'up' ? -distance : distance, behavior: 'instant' })
+      await wait(scrollSettlesMs, limits.signal)
     },
   }
 }
@@ -337,6 +377,7 @@ export function usePageActions(
   viewerActorID: string | undefined,
   { inputs }: ReturnType<typeof useAssistantPage>,
   canOperate: boolean,
+  chatWindow: ChatWindow,
 ) {
   const client = useOmnaraClient()
   const router = useRouter()
@@ -347,6 +388,8 @@ export function usePageActions(
   const loadEarlierConversation = useEffectEvent(() => {
     if (!chat.isLoadingOlderMessages) chat.loadOlderMessages()
   })
+  const minimize = useEffectEvent(chatWindow.minimize)
+  const expand = useEffectEvent(chatWindow.expand)
   const [pointer, setPointer] = useState<PagePointer | null>(null)
 
   const { events, subscribeToolCallUpdates } = chat
@@ -370,6 +413,7 @@ export function usePageActions(
     const page = createPageTools(
       pageActionHost({
         router,
+        chatWindow: { minimize, expand },
         whose,
         loadEarlierConversation,
         point: setPointer,
@@ -397,7 +441,7 @@ export function usePageActions(
         void worker.handle(update).catch(leftToItsTimeout)
         return
       }
-      if (update.state !== 'ready' || (update.name !== clickTool && update.name !== pointAtTool))
+      if (update.state !== 'ready' || !update.name || !Object.hasOwn(page.tools, update.name))
         return
       if (seen.current.has(update.tool_call_id)) return
       seen.current.add(update.tool_call_id)

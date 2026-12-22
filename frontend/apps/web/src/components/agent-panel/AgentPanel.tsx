@@ -173,6 +173,7 @@ function Panel({ org, children, user }: PanelProps & { user: ReturnType<typeof u
             onAsk={prompt.setAsk}
             onSent={welcome.dismiss}
             shown={floatingWindow.shown}
+            chatWindow={floatingWindow}
             assistantOrgID={membership.org_id}
             assistant={assistant}
             details={details}

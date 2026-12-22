@@ -11,7 +11,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, type ReactNode } from 'react'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { expect, it, type Mock, onTestFinished, vi } from 'vitest'
 
 import { MessageLink } from '@/components/agents/MessageLink'
 import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
@@ -20,7 +20,7 @@ import { type PageRouter, registerViewOnlyControl } from '@/lib/dashboard-page'
 import { setupTestRoot } from '@/test/react-act'
 
 import { cursorID } from './assistant-cursor'
-import { clickTool, createPageTools, pointAtTool } from './page-actions'
+import { clickTool, createPageTools, pointAtTool, scrollTool } from './page-actions'
 import { ActionRefused, capturePage } from './page-view'
 import { giveElementsALayout } from './test-layout'
 import { pageActionHost, type Surroundings } from './usePageActions'
@@ -45,6 +45,7 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const page = capturePage(location)
   const scope = new AbortController()
   const point = vi.fn()
+  const chatWindow = { minimize: vi.fn(() => false), expand: vi.fn() }
   const findOwner = vi.fn()
   const read = vi.fn<Surroundings['read']>(() =>
     Promise.resolve().then(() => {
@@ -55,6 +56,7 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const tools = createPageTools(
     pageActionHost({
       router,
+      chatWindow,
       whose: () => {
         findOwner()
         return { kind: 'ours', page }
@@ -69,15 +71,21 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
     point,
     read,
     findOwner,
+    chatWindow,
     outline: page.outline,
-    call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) => {
+    call: (
+      name: typeof clickTool | typeof pointAtTool | typeof scrollTool,
+      target: string,
+      answerBy?: Date,
+      direction?: 'up' | 'down',
+    ) => {
       const toolCallID = String(++callID)
       return tools.inLine(toolCallID, scope.signal, () =>
         tools.tools[name]({
           agentID: 'assistant',
           turnID: 'turn',
           name,
-          input: { target },
+          input: { target, direction },
           toolCallID,
           signal: scope.signal,
           answerBy,
@@ -299,6 +307,140 @@ it('highlights only after the cursor arrives and the request is still active', a
   await vi.advanceTimersByTimeAsync(500)
   await expect(cancelled).resolves.toMatchObject({ outcome: 'failed' })
   expect(point).toHaveBeenCalledOnce()
+})
+
+function coverWithChat({ minimize }: { minimize: Mock<() => boolean> }) {
+  const chat = document.createElement('div')
+  chat.dataset.assistantSurface = ''
+  const hit = vi.spyOn(document, 'elementFromPoint').mockReturnValue(chat)
+  minimize.mockImplementation(() => {
+    hit.mockReturnValue(dom.container.querySelector('button'))
+    return true
+  })
+}
+
+it('minimizes a chat that covers the target and brings it back once a click is done', async () => {
+  const pressed = vi.fn()
+  const { capture } = await renderDashboard(() => <button onPointerDown={pressed}>Pause</button>)
+  const { call, outline, chatWindow } = capture()
+  coverWithChat(chatWindow)
+  pressed.mockImplementation(() => {
+    expect(chatWindow.expand).not.toHaveBeenCalled()
+  })
+  const report = await call(clickTool, targetLine(outline, 'Pause'))
+  expect(report?.outcome).toBe('succeeded')
+  expect(pressed).toHaveBeenCalledOnce()
+  expect(chatWindow.minimize).toHaveBeenCalledOnce()
+  expect(chatWindow.expand).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { highlighted: true, restored: 0 },
+  { highlighted: false, restored: 1 },
+])(
+  'keeps the chat minimized only while something is highlighted, %o',
+  async ({ highlighted, restored }) => {
+    const { capture } = await renderDashboard(() => <button>Pause</button>)
+    const { call, outline, chatWindow, point, read } = capture()
+    coverWithChat(chatWindow)
+    read.mockResolvedValue({ ready: highlighted, leftMs: undefined })
+    const report = await call(pointAtTool, targetLine(outline, 'Pause'))
+    expect(report?.outcome).toBe(highlighted ? 'succeeded' : 'failed')
+    expect(point).toHaveBeenCalledTimes(highlighted ? 1 : 0)
+    expect(chatWindow.expand).toHaveBeenCalledTimes(restored)
+  },
+)
+
+it('asks the user to move a chat that stays open', async () => {
+  const { capture } = await renderDashboard(() => <button>Pause</button>)
+  const { call, outline, chatWindow, point } = capture()
+  coverWithChat(chatWindow)
+  chatWindow.minimize.mockImplementation(() => false)
+  const report = await call(pointAtTool, targetLine(outline, 'Pause'))
+  expect(resultText(report)).toContain('Ask the user to move the window')
+  expect(point).not.toHaveBeenCalled()
+  expect(chatWindow.expand).not.toHaveBeenCalled()
+})
+
+it('scrolls the nearest area that can still move and says when none can', async () => {
+  const { capture } = await renderDashboard(() => (
+    <div style={{ overflowY: 'auto' }}>
+      <div style={{ overflowY: 'auto' }}>
+        <div style={{ overflowY: 'hidden' }}>
+          <button>Pause</button>
+        </div>
+      </div>
+    </div>
+  ))
+  const areas = [...dom.container.querySelectorAll<HTMLElement>('div[style]')]
+  for (const area of areas) {
+    Object.defineProperties(area, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 180 },
+      scrollBy: {
+        value: ({ top }: { top: number }) => {
+          area.scrollTop += top
+        },
+      },
+    })
+  }
+  const { call, outline } = capture()
+  let page = outline
+  async function scroll(direction: 'up' | 'down') {
+    const report = await call(scrollTool, targetLine(page, 'Pause'), undefined, direction)
+    page = resultText(report)
+    return report?.outcome
+  }
+  await expect(scroll('up')).resolves.toBe('failed')
+  await expect(scroll('down')).resolves.toBe('succeeded')
+  expect(areas.map((area) => area.scrollTop)).toEqual([0, 80, 0])
+  await expect(scroll('down')).resolves.toBe('succeeded')
+  expect(areas.map((area) => area.scrollTop)).toEqual([80, 80, 0])
+  await expect(scroll('down')).resolves.toBe('failed')
+  expect(page).toContain('can’t scroll down')
+  await expect(scroll('up')).resolves.toBe('succeeded')
+  expect(areas.map((area) => area.scrollTop)).toEqual([80, 0, 0])
+})
+
+it.each([
+  {
+    target: '"Messages"',
+    scrolled: 'area',
+    area: (
+      <div role="region" aria-label="Messages" style={{ overflowY: 'auto' }}>
+        <button>Pause</button>
+      </div>
+    ),
+  },
+  {
+    target: '"Instructions"',
+    scrolled: 'page',
+    area: <textarea aria-label="Instructions" style={{ overflowY: 'auto' }} />,
+  },
+  {
+    target: 'notice: Unknown model',
+    scrolled: 'page',
+    area: (
+      <ul role="alert" style={{ overflowY: 'auto' }}>
+        <li>Unknown model</li>
+      </ul>
+    ),
+  },
+])('scrolls the $scrolled when the target is $target', async ({ target, scrolled, area }) => {
+  const { capture } = await renderDashboard(() => <div style={{ overflowY: 'auto' }}>{area}</div>)
+  const moved: string[] = []
+  dom.container.querySelectorAll('[style]').forEach((element, index) => {
+    Object.defineProperties(element, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 180 },
+      scrollBy: { value: () => moved.push(index === 0 ? 'page' : 'area') },
+    })
+  })
+  const { call, outline } = capture()
+  const line = outline.split('\n').find((line) => line.includes(target)) ?? ''
+  const report = await call(scrollTool, line, undefined, 'down')
+  expect(report?.outcome).toBe('succeeded')
+  expect(moved).toEqual([scrolled])
 })
 
 it.each(['events', 'chat', 'traces'] as const)(

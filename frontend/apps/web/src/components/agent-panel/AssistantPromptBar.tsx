@@ -8,6 +8,7 @@ import { AttachmentStrip } from '@/components/agents/AttachmentStrip'
 import { BrandMark } from '@/components/brand/OmnaraMark'
 import { ArrowUp, MessageCircleQuestion } from '@/components/icons'
 import { IntegrationIcon } from '@/components/integrations/IntegrationIcon'
+import { CopySetupPrompt } from '@/components/overview/CopySetupPrompt'
 import { SkipWelcome } from '@/components/overview/SkipWelcome'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -65,6 +66,7 @@ export function AssistantPromptBar() {
           <h1 className="type-title text-center text-balance">What would you like to build?</h1>
         )}
         <Prompt key={assistant.agent_id} launch={launch} welcome={welcome} />
+        {welcome && <CopySetupPrompt />}
         {welcome && <SkipWelcome welcome={launch.welcome} />}
       </div>
     </div>
