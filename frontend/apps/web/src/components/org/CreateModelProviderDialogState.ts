@@ -106,7 +106,10 @@ export function modelProviderOption(value: ModelProviderOption) {
 }
 
 function bedrockHost(host: string) {
-  const runtime = /^bedrock-runtime(-fips)?\.([^.]+)\.amazonaws\.com\.?$/.exec(host)
+  const runtime =
+    /^(?:vpce-[a-z0-9-]+\.)?bedrock-runtime(-fips)?\.([^.]+)\.(?:vpce\.)?amazonaws\.com\.?$/.exec(
+      host,
+    )
   const region = runtime?.[2] ?? /^bedrock-mantle\.([^.]+)\.api\.aws\.?$/.exec(host)?.[1]
   if (!region) return undefined
   return { region, service: runtime ? 'bedrock' : 'bedrock-mantle', fips: !!runtime?.[1] }

@@ -407,6 +407,7 @@ func TestBedrockSigningScope(t *testing.T) {
 		{"bedrock-mantle.us-west-2.api.aws", "bedrock-mantle"},
 		{"bedrock-runtime.us-west-2.amazonaws.com", "bedrock"},
 		{"bedrock-runtime-fips.us-west-2.amazonaws.com", "bedrock"},
+		{"vpce-0example.bedrock-runtime.us-west-2.vpce.amazonaws.com", "bedrock"},
 	} {
 		check := func(service, region string) error {
 			opts := json.RawMessage(fmt.Sprintf(`{"service":%q,"region":%q}`, service, region))

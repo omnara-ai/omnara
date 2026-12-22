@@ -78,7 +78,7 @@ func TestPerMessageEffortModelSupport(t *testing.T) {
 		"anthropic.claude-sonnet-5-5": true,
 		"MiniMax-M3":                  false,
 	} {
-		require.Equal(t, want, ClaudeSupportsPerMessageEffort(slug, false), slug)
+		require.Equal(t, want, ClaudeSupportsPerMessageEffort(slug), slug)
 	}
 	for slug, want := range map[string]bool{
 		"anthropic/claude-fable-5.2":    true,

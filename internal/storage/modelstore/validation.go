@@ -25,7 +25,9 @@ import (
 )
 
 var sigV4ScopeComponentPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-var bedrockRuntimeEndpointPattern = regexp.MustCompile(`^bedrock-runtime(-fips)?\.([^.]+)\.amazonaws\.com\.?$`)
+var bedrockRuntimeEndpointPattern = regexp.MustCompile(
+	`^(?:vpce-[a-z0-9-]+\.)?bedrock-runtime(-fips)?\.([^.]+)\.(?:vpce\.)?amazonaws\.com\.?$`,
+)
 var bedrockMantleEndpointPattern = regexp.MustCompile(`^bedrock-mantle\.([^.]+)\.api\.aws\.?$`)
 var bedrockGatewayPrefix = regexp.MustCompile(`^/gateway/[a-zA-Z0-9_-]+/`)
 

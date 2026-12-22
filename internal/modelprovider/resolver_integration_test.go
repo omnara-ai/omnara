@@ -183,7 +183,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	require.NoError(t, err, "resolve Bedrock Anthropic model")
 	client, ok := resolved.Client.(anthropicmessages.Client)
 	require.True(t, ok, "resolved client type = %T, want anthropicmessages.Client", resolved.Client)
-	if !client.Bedrock || client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
+	if client.BedrockGateway || client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
 		client.EndpointPath != "/messages" ||
 		client.RequestedProviderModelSlug() != "anthropic.claude-haiku-4-5" ||
 		client.ModelAPIVariant() != modelprotocol.APIVariantBedrock || client.IdleTimeout != 23*time.Second {
@@ -202,6 +202,20 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	if got := model.ProviderReplayIdentityForClient(providerConfig.ID.String(), client); got != wantReplayIdentity {
 		t.Fatalf("resolved replay identity = %+v, want %+v", got, wantReplayIdentity)
 	}
+
+	_, err = store.Models().PatchModelProviderConfig(ctx, modelstore.PatchModelProviderConfigInput{
+		OrgID: created.Org.ID, ID: providerConfig.ID,
+		BaseURL: new("https://vpce-0example.bedrock-runtime.us-west-2.vpce.amazonaws.com/gateway/gw_example/anthropic/v1"),
+	})
+	require.NoError(t, err)
+	resolved, err = integrationResolver(store).Resolve(ctx, model.Selection{
+		OrgID:                     created.Org.ID.String(),
+		ProjectID:                 created.Project.ID.String(),
+		ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
+	})
+	require.NoError(t, err)
+	client, ok = resolved.Client.(anthropicmessages.Client)
+	require.True(t, ok && client.BedrockGateway)
 
 	awsCredential, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     created.Org.ID,

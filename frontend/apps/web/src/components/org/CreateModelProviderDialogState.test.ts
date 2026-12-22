@@ -137,6 +137,15 @@ describe('modelProviderKind', () => {
 })
 
 describe('Bedrock provider requests', () => {
+  it('recognizes a Gateway behind a VPC endpoint', () => {
+    const host = 'https://vpce-0example.bedrock-runtime.us-east-1.vpce.amazonaws.com'
+    expect(parseBedrockEndpoint(host, '/gateway/gw_example/openai/v1/responses')).toMatchObject({
+      region: 'us-east-1',
+      service: 'bedrock',
+      gateway: true,
+    })
+  })
+
   it('recognizes Runtime FIPS without treating it as a Gateway endpoint', () => {
     const host = 'https://bedrock-runtime-fips.us-east-1.amazonaws.com'
     const path = '/gateway/gw_example/openai/v1/responses'

@@ -91,7 +91,7 @@ func claudeModelFamily(providerModelSlug string) string {
 }
 
 // ClaudeSupportsPerMessageEffort follows https://platform.claude.com/docs/en/build-with-claude/effort-per-message.
-func ClaudeSupportsPerMessageEffort(providerModelSlug string, bedrock bool) bool {
+func ClaudeSupportsPerMessageEffort(providerModelSlug string) bool {
 	major, minor, ok := claudeModelVersion(providerModelSlug)
 	if !ok {
 		return false
@@ -103,7 +103,7 @@ func ClaudeSupportsPerMessageEffort(providerModelSlug string, bedrock bool) bool
 	case "fable", "mythos":
 		return atLeast(5, 1)
 	case "opus":
-		return atLeast(5, 5) || atLeast(5, 0) && !bedrock
+		return atLeast(5, 5) || atLeast(5, 0) && !strings.Contains(providerModelSlug, "anthropic.")
 	case "sonnet", "haiku":
 		return atLeast(5, 5)
 	}
