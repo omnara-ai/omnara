@@ -103,6 +103,8 @@ export interface UseAgentChatResult {
   messages: OmnaraUIMessage[]
   status: AgentChatStatus
   isWorking: boolean
+  liveReply: 'streaming' | 'finished' | undefined
+  currentTurnMessage: OmnaraUIMessage | undefined
   error: Error | undefined
   streamError: Error | undefined
   historyStatus: AgentChatHistoryStatus

@@ -12,7 +12,8 @@ import {
   type ToolLabelSource,
   type ToolStatus,
 } from '@/components/agents/toolLabels'
-import { ChevronRight, CircleDashed } from '@/components/icons'
+import { WorkingRibbon } from '@/components/agents/WorkingRibbon'
+import { ChevronRight } from '@/components/icons'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { cn } from '@/lib/utils'
@@ -80,19 +81,20 @@ export function AgentToolGroup({
   parts,
   scope,
   managedAssistant,
+  working,
 }: {
   managedAssistant: boolean
   parts: (ToolPart | ReasoningPart)[]
   scope: AgentChatScope
+  working: boolean
 }) {
   const steps = parts.map((part) => activityStep(part, managedAssistant))
-  const running = steps.some((step) => step.status === 'running')
   const [only] = steps
 
   return (
     <Collapsible className="group/tools my-1.5 w-full max-w-3xl">
       <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex max-w-full items-center gap-1.5 text-left text-sm transition-colors">
-        {running && <CircleDashed className="size-3.5 shrink-0 motion-safe:animate-spin" />}
+        {working && <WorkingRibbon />}
         <span className="min-w-0 truncate">{summarizeActivity(steps)}</span>
         <ChevronRight
           aria-hidden="true"
@@ -145,9 +147,6 @@ function ToolRow({
   return (
     <Collapsible className="group/tool">
       <CollapsibleTrigger className="hover:bg-muted/50 flex w-full items-center gap-1.5 px-3 py-2 text-left text-sm transition-colors">
-        {status === 'running' && (
-          <CircleDashed className="text-muted-foreground size-3.5 shrink-0 motion-safe:animate-spin" />
-        )}
         <span
           className={cn(
             'min-w-0 truncate',
@@ -172,9 +171,6 @@ function ReasoningRow({ part, status }: { part: ReasoningPart; status: ToolStatu
   return (
     <Collapsible className="group/tool">
       <CollapsibleTrigger className="text-muted-foreground hover:bg-muted/50 flex w-full items-center gap-1.5 px-3 py-2 text-left text-sm transition-colors">
-        {status === 'running' && (
-          <CircleDashed className="size-3.5 shrink-0 motion-safe:animate-spin" />
-        )}
         <span className="min-w-0 truncate">{describeReasoning(status)}</span>
         <ChevronRight
           aria-hidden="true"

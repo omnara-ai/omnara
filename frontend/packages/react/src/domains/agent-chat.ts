@@ -506,6 +506,8 @@ export function useAgentChat(
     messages: projected.messages,
     status: projected.status,
     isWorking: projected.isWorking,
+    liveReply: projected.liveReply,
+    currentTurnMessage: projected.currentTurnMessage,
     error: sessionData.error,
     streamError: sessionData.streamError,
     historyStatus: history.status,

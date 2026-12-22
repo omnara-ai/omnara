@@ -1,4 +1,4 @@
-import type { AgentInput } from '@omnara/sdk'
+import type { AgentEvent, AgentInput } from '@omnara/sdk'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -50,6 +50,56 @@ describe('projectAgentChat input lifecycle', () => {
       ],
     })
     expect(result.isWorking).toBe(true)
+  })
+
+  it('picks the message of the turn in progress, even before its first event arrives', () => {
+    const previous = event({
+      sequence: 5,
+      turn_id: 'previous',
+      turn_sequence: 1,
+      stop_reason: 'end_turn',
+      content_blocks: [{ type: 'text', text: 'Earlier answer' }],
+    })
+    const opening = userInputEvent({ sequence: 6, turn_id: 'next', turn_sequence: 2 })
+    const running = event({
+      sequence: 7,
+      turn_id: 'next',
+      stop_reason: 'tool_use',
+      content_blocks: [toolCallBlock('call')],
+    })
+    const preview = (turnID: string) =>
+      delta(1, { kind: 'text_delta', block_index: 0, delta: 'Hi' }, { turn_id: turnID })
+    const currentID = (events: AgentEvent[], deltas: ModelOutputDelta[]) =>
+      projectAgentChat({ ...base, localInputs: [], backlogInputs: [], events, deltas })
+        .currentTurnMessage?.id
+
+    expect(currentID([previous], [])).toBeUndefined()
+    expect(currentID([previous], [preview('next')])).toBe('turn:next')
+    expect(currentID([previous, opening], [])).toBeUndefined()
+    expect(currentID([previous, opening, running], [])).toBe('turn:next')
+    expect(currentID([previous, opening], [preview('next')])).toBe('turn:next')
+  })
+
+  it('reads a live reply only from frames it can show', () => {
+    const cutOff = event({
+      stop_reason: 'max_tokens',
+      content_blocks: [{ type: 'text', text: 'Saved half' }],
+    })
+    const text = { kind: 'text_delta', block_index: 0, delta: 'Hi' } as const
+    const stop = { kind: 'message_stop', stop: { reason: 'end_turn', usage: {} } } as const
+    const unusable = delta(2, stop, { model_call_context_id: 'unusable' })
+    const liveReply = (...deltas: ModelOutputDelta[]) =>
+      projectAgentChat({
+        ...base,
+        localInputs: [],
+        backlogInputs: [],
+        events: [cutOff],
+        deltas,
+      }).liveReply
+
+    expect(liveReply(unusable)).toBeUndefined()
+    expect(liveReply(delta(1, text), unusable)).toBe('streaming')
+    expect(liveReply(delta(1, text), delta(2, stop), unusable)).toBe('finished')
   })
 
   it.each(['max_tokens', 'end_turn'] as const)(

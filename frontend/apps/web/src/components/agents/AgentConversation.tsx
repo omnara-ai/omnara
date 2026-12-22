@@ -2,6 +2,8 @@ import type { UseAgentChatResult } from '@omnara/react'
 import type { ReactNode } from 'react'
 
 import { AgentChatMessage } from '@/components/agents/AgentChatMessage'
+import { useChatWorking } from '@/components/agents/useChatWorking'
+import { WorkingLine } from '@/components/agents/WorkingRibbon'
 import { Bot } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import {
@@ -30,6 +32,8 @@ export function AgentConversation({
   managedAssistant: boolean
   intro?: ReactNode
 }) {
+  const { working, requested } = useChatWorking(chat, { orgID, projectID, agentID })
+  const workingMessage = working ? chat.currentTurnMessage : undefined
   const showIntro =
     intro != null &&
     !chat.hasOlderMessages &&
@@ -88,6 +92,8 @@ export function AgentConversation({
                   <AgentChatMessage
                     managedAssistant={managedAssistant}
                     message={message}
+                    working={message === workingMessage}
+                    requested={requested}
                     currentActorId={currentActorId}
                     orgID={orgID}
                     projectID={projectID}
@@ -96,6 +102,11 @@ export function AgentConversation({
                 </MessageScrollerItem>
               ))}
               {showIntro && intro}
+              {working && workingMessage == null && (
+                <MessageScrollerItem>
+                  <WorkingLine />
+                </MessageScrollerItem>
+              )}
             </>
           )}
         </MessageScrollerContent>

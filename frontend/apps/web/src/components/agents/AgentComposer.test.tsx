@@ -27,6 +27,8 @@ function Composer({ send }: { send: Send }) {
     messages: [],
     status: 'ready',
     isWorking: false,
+    liveReply: undefined,
+    currentTurnMessage: undefined,
     error,
     streamError: undefined,
     historyStatus: 'success',
