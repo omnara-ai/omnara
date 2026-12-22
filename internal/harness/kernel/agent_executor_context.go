@@ -102,6 +102,11 @@ func (e AgentExecutor) executeModelStep(
 		}
 		return modelStep{State: state, Context: claim.Context}, nil
 	}
+	step := newModelStepScope(builder, claim.Context)
+	builder = step.builder
+	if input.Kind == executionstore.ModelWorkResume {
+		step.snapshot = &snapshot
+	}
 	verified, err := modelcontext.VerifySnapshot(snapshot)
 	if err != nil {
 		return e.recordNormalPreSendFailure(
@@ -130,6 +135,7 @@ func (e AgentExecutor) executeModelStep(
 			input,
 			contract,
 			mcpTrigger,
+			step,
 		); err != nil {
 			return e.recordNormalPreSendFailure(
 				ctx, input, claim, model.ResolvedClient{}, err,
@@ -230,6 +236,7 @@ func (e AgentExecutor) executeModelStep(
 			},
 		)
 	}
+	step.policy = &policy
 	if claim.Context.AttemptNumber > 1 {
 		noProgressFailures, countErr := e.Store.Execution().CountModelCallRetriesWithErrorCode(
 			ctx, input.ProjectID, input.AgentID, claim.Context.ID, modelretry.OutputNoProgressErrorCode,
@@ -273,7 +280,7 @@ func (e AgentExecutor) executeModelStep(
 		if triggerErr != nil {
 			return modelStep{}, triggerErr
 		}
-		return e.enterContextMaintenance(ctx, input, claim, resolved, trigger, false, model.Response{})
+		return e.enterContextMaintenance(ctx, input, claim, resolved, trigger, false, model.Response{}, step)
 	}
 	request := model.Request{
 		ProviderRequest: prepared.Body,
@@ -354,6 +361,7 @@ func (e AgentExecutor) executeModelStep(
 			policy,
 			err,
 			response,
+			step,
 		)
 	}
 	envelope, err := model.NewResponseEnvelopeForStorage(
@@ -375,7 +383,7 @@ func (e AgentExecutor) executeModelStep(
 	}
 	envelope.InputFingerprint = prepared.InputFingerprint
 	envelope.ProviderBaseURL = resolved.BaseURL
-	step := modelStep{
+	out := modelStep{
 		Context:             claim.Context,
 		Bundle:              bundle,
 		Envelope:            envelope,
@@ -383,13 +391,14 @@ func (e AgentExecutor) executeModelStep(
 		Resolved:            resolved,
 		StreamedToolCallIDs: streamSink.ToolCallIDs(),
 	}
-	return e.finishModelResponse(ctx, input, step)
+	return e.finishModelResponse(ctx, input, out, step)
 }
 
 func (e AgentExecutor) finishModelResponse(
 	ctx context.Context,
 	input ModelWorkExecution,
 	step modelStep,
+	scope *modelStepScope,
 ) (modelStep, error) {
 	client := step.Resolved.Client
 	errorSource := modelErrorSourceForClient(client)
@@ -413,6 +422,7 @@ func (e AgentExecutor) finishModelResponse(
 			true,
 			step.Response,
 			modelretry.Attempt{Number: step.Context.AttemptNumber},
+			scope,
 		)
 	}
 	if len(calls) > 0 {
@@ -463,6 +473,7 @@ func (e AgentExecutor) recordNormalFailure(
 		providerRequestStarted,
 		response,
 		modelretry.Attempt{Number: claim.Context.AttemptNumber},
+		nil,
 	)
 }
 
@@ -474,6 +485,7 @@ func (e AgentExecutor) recordNormalProviderFailure(
 	policy model.RequestPolicy,
 	cause error,
 	response model.Response,
+	scope *modelStepScope,
 ) (modelStep, error) {
 	return e.recordNormalFailureForAttempt(
 		ctx,
@@ -488,6 +500,7 @@ func (e AgentExecutor) recordNormalProviderFailure(
 			ProviderReplayCutoffCanAdvance: policy.ProviderReplayCutoffEventSequence <
 				claim.Context.InputEventSequence,
 		},
+		scope,
 	)
 }
 
@@ -500,6 +513,7 @@ func (e AgentExecutor) recordNormalFailureForAttempt(
 	providerRequestStarted bool,
 	response model.Response,
 	attempt modelretry.Attempt,
+	scope *modelStepScope,
 ) (modelStep, error) {
 	if trigger, ok := providerInputFailureTrigger(cause); ok {
 		return e.enterContextMaintenance(
@@ -510,6 +524,7 @@ func (e AgentExecutor) recordNormalFailureForAttempt(
 			trigger,
 			providerRequestStarted,
 			response,
+			scope,
 		)
 	}
 	now := e.now()

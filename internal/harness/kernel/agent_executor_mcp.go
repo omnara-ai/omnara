@@ -24,6 +24,7 @@ func (e AgentExecutor) ensureMCPConnections(
 	input ModelWorkExecution,
 	contract agentconfig.RuntimeContract,
 	trigger mcp.ConnectionTrigger,
+	step *modelStepScope,
 ) error {
 	if len(contract.MCPServers) == 0 {
 		connections, err := e.Store.Execution().ListAgentMCPConnections(ctx, input.ProjectID, input.AgentID)
@@ -62,6 +63,7 @@ func (e AgentExecutor) ensureMCPConnections(
 		SigV4CredentialCache: e.SigV4CredentialCache,
 		OAuthHTTPClient:      e.MCPAuthHTTPClient,
 	}
+	updated := make([]executionstore.MCPConnectionRecord, len(connections))
 	errs := make(chan error, len(connections))
 	var wg sync.WaitGroup
 	for index, conn := range connections {
@@ -98,6 +100,7 @@ func (e AgentExecutor) ensureMCPConnections(
 				server,
 				trigger,
 			)
+			updated[index] = result.Conn
 			if !result.Changed {
 				if err != nil && !mcp.InitializationRecorded(err) {
 					resultErr = err
@@ -125,6 +128,18 @@ func (e AgentExecutor) ensureMCPConnections(
 	var joined error
 	for err := range errs {
 		joined = errors.Join(joined, err)
+	}
+	if joined == nil && step != nil && step.store != nil {
+		determinate := true
+		for _, conn := range updated {
+			if conn.ID == uuid.Nil {
+				determinate = false
+				break
+			}
+		}
+		if determinate {
+			step.store.seedMCPConnections(updated)
+		}
 	}
 	return joined
 }
