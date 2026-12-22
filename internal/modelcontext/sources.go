@@ -3,6 +3,7 @@ package modelcontext
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -12,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
+	"golang.org/x/sync/errgroup"
 )
 
 type ExecutionStore interface {
@@ -92,11 +94,11 @@ func NewStore(
 }
 
 type SkillStore interface {
-	GetSkillForDispatch(
+	ListSkillCatalogEntries(
 		ctx context.Context,
 		projectID uuid.UUID,
-		skillID uuid.UUID,
-	) (skillstore.SkillRecord, error)
+		ids []uuid.UUID,
+	) ([]skillstore.SkillCatalogEntry, error)
 }
 
 type TranscriptWindowInput struct {
@@ -104,6 +106,40 @@ type TranscriptWindowInput struct {
 	AgentID       uuid.UUID
 	Watermark     int64
 	AfterSequence int64
+}
+
+func loadContextWindow(
+	ctx context.Context, store Store, input TranscriptWindowInput, noToolResults bool,
+) ([]Message, []executionstore.ToolCallRecord, error) {
+	if noToolResults {
+		messages, err := loadTranscriptWindow(ctx, store, input)
+		return messages, nil, err
+	}
+	group, readCtx := errgroup.WithContext(ctx)
+	var messages []Message
+	var toolCalls []executionstore.ToolCallRecord
+	group.Go(func() (err error) {
+		defer recoverContextReadPanic("load transcript window", &err)
+		messages, err = loadTranscriptWindow(readCtx, store, input)
+		return err
+	})
+	group.Go(func() (err error) {
+		defer recoverContextReadPanic("load completed tool calls", &err)
+		toolCalls, err = store.ListCompletedToolCallsAtWatermark(
+			readCtx, input.ProjectID, input.AgentID, input.AfterSequence, input.Watermark,
+		)
+		return err
+	})
+	if err := group.Wait(); err != nil {
+		return nil, nil, err
+	}
+	return messages, toolCalls, nil
+}
+
+func recoverContextReadPanic(operation string, err *error) {
+	if recovered := recover(); recovered != nil {
+		*err = fmt.Errorf("%s panicked: %v\n%s", operation, recovered, debug.Stack())
+	}
 }
 
 func loadTranscriptWindow(
