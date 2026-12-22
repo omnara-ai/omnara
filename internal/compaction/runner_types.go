@@ -77,6 +77,33 @@ type RunInput struct {
 	OpeningEventSequence int64
 	RuntimeLockID        uuid.UUID
 	SafetyIdentifier     string
+	Prefetched           *PrefetchedContext
+}
+
+type PrefetchedContext struct {
+	ProjectID          uuid.UUID
+	AgentID            uuid.UUID
+	InputEventSequence int64
+	EventSequenceStart int64
+	PriorCheckpoint    *executionstore.ContextCheckpointRecord
+	SourceEvents       []executionstore.CompactionSourceEventRecord
+	AtomicGroups       []executionstore.CompactionAtomicGroupRecord
+	ConfigSnapshot     *executionstore.AgentConfigSnapshotRecord
+}
+
+func (p *PrefetchedContext) forPlan(plan Plan) *PrefetchedContext {
+	if p == nil || p.ProjectID != plan.ProjectID || p.AgentID != plan.AgentID ||
+		p.InputEventSequence != plan.InputEventSequence || p.EventSequenceStart != plan.EventSequenceStart {
+		return nil
+	}
+	wantStart := int64(1)
+	if p.PriorCheckpoint != nil {
+		wantStart = p.PriorCheckpoint.SummarizedThroughEventSequence + 1
+	}
+	if wantStart != p.EventSequenceStart {
+		return nil
+	}
+	return p
 }
 
 type RunState string
