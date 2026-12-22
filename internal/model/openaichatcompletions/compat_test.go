@@ -25,7 +25,7 @@ func TestCompatForVariant(t *testing.T) {
 			reportsOpenRouterLimits:      true,
 			reportsNativeFinishReason:    true,
 			looksUpGenerationUsage:       true,
-			reportsServedProviderAndCost: true, parsesPDFDocuments: true, routesFallbackModels: true,
+			reportsServedProviderAndCost: true, parsesPDFDocuments: true,
 			acceptsM4AAndFLACAudio: true,
 		},
 	} {

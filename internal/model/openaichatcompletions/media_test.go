@@ -1,14 +1,12 @@
 package openaichatcompletions
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"image"
-	"image/png"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -105,12 +103,12 @@ func TestChatMediaPartRendersUTF8SpreadsheetsAsText(t *testing.T) {
 		{mediaType: "text/tab-separated-values", filename: "data.tsv", data: "a\tb"},
 		{mediaType: "text/x-iif", filename: "data.iif", data: "!TRNS\tTRNSID"},
 	} {
-		part, ok := chatMediaPart(modelcontext.ResolvedMedia{
+		part, ok := chatMediaPart(modelcontext.RenderedMedia{Media: modelcontext.ResolvedMedia{
 			Kind:      modelcontext.AttachmentKindDocument,
 			MediaType: test.mediaType,
 			Filename:  test.filename,
 			Data:      []byte(test.data),
-		})
+		}})
 		text, textOK := part["text"].(string)
 		if !ok || part["type"] != "text" || !textOK || !strings.Contains(text, test.data) {
 			t.Fatalf("spreadsheet part = %+v, ok = %t", part, ok)
@@ -188,7 +186,7 @@ func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T)
 		{client: Client{ProviderModelSlug: "anthropic/claude-fable-5.1"}, sizeBytes: maxClaudeImageBytes + 1},
 		{client: Client{ProviderModelSlug: "us.anthropic.claude-opus-5-5"}, sizeBytes: maxClaudeImageBytes + 1},
 		{client: openRouterGPTWithClaudeFallback, sizeBytes: maxClaudeImageBytes + 1},
-		{client: Client{ProviderModelSlug: "openai/gpt-6-sol"}, sizeBytes: maxClaudeImageBytes + 1, want: 1},
+		{client: Client{ProviderModelSlug: "claude-proxy/gpt-5.6"}, sizeBytes: maxClaudeImageBytes + 1, want: 1},
 	} {
 		resolved := mediaTestResolved()
 		image := resolved[mediaTestImageID]
@@ -207,15 +205,12 @@ func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T)
 }
 
 func TestToolResultOutputOmitsResolvedImageFromText(t *testing.T) {
-	content := json.RawMessage(`[
-		{"type":"text","text":"before image"},
-		{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"},
-		{"type":"text","text":"after image"}
-	]`)
-	got := toolResultOutput(modelcontext.ToolResultRef{
-		Name:         "inspect_image",
-		ContentParts: content,
-	}, mediaTestResolved())
+	got := toolResultOutput([]modelcontext.ContentBlock{
+		{Type: modelcontext.BlockText, Text: "before image"},
+		{Type: modelcontext.BlockMediaRef, ArtifactID: mediaTestImageID,
+			Media: &modelcontext.RenderedMedia{Media: mediaTestResolved()[mediaTestImageID]}},
+		{Type: modelcontext.BlockText, Text: "after image"},
+	})
 	require.Contains(t, got, "before image", "resolved image tool result lost content")
 	require.Contains(t, got, "after image", "resolved image tool result lost content")
 	require.NotContains(t, got, mediaTestPublicID(mediaTestImageID), "resolved image leaked into text-only tool result")
@@ -295,38 +290,25 @@ func TestPrepareAddsToolResultImageAfterAllToolMessages(t *testing.T) {
 	}
 }
 
-func TestOpenRouterFallbackModelsBudgetLargestImageCandidate(t *testing.T) {
-	media := resolvedPNGMedia(t, mediaTestImageID, 100, 7_000)
-	bundle := modelcontext.Bundle{
-		Messages: []modelcontext.Message{{
-			Sequence: 1,
-			Role:     modelprotocol.RoleUser,
-			Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"}]`),
-		}},
-		ResolvedMedia: map[string]modelcontext.ResolvedMedia{mediaTestImageID: media},
-	}
+func TestPrepareSelectsEachOccurrenceOfRepeatedMedia(t *testing.T) {
 	client := Client{
-		ProviderModelSlug: "anthropic/claude-sonnet-4.6",
-		APIVariant:        modelprotocol.APIVariantOpenRouter,
-		APIVariantOptions: json.RawMessage(`{"models":["openai/gpt-5.6"]}`),
+		EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test",
+		ModelCapabilities: model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}},
 	}
-	rendered := client.ProjectRenderedMedia(bundle)
-	fallbackEstimate := model.OpenAIImageTokenEstimate("openai/gpt-5.6", media)
-	primaryEstimate := model.OpenAIImageTokenEstimate(client.ProviderModelSlug, media)
-	require.Greater(t, fallbackEstimate, primaryEstimate, "fixture fallback estimate")
-	require.Len(t, rendered, 1, "rendered media")
-	require.Equal(t, fallbackEstimate, rendered[0].TokenEstimate, "rendered media")
-}
-
-func resolvedPNGMedia(t *testing.T, artifactID string, width, height int) modelcontext.ResolvedMedia {
-	t.Helper()
-	var body bytes.Buffer
-	require.NoError(t, png.Encode(&body, image.NewGray(image.Rect(0, 0, width, height))), "encode PNG")
-	return modelcontext.ResolvedMedia{
-		ArtifactID: artifactID,
-		Kind:       modelcontext.AttachmentKindImage,
-		MediaType:  "image/png",
-		SizeBytes:  int64(body.Len()),
-		Data:       body.Bytes(),
+	id := uuid.New()
+	ref := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestDocumentID + `"}]`)
+	bundle := modelcontext.Bundle{
+		OpeningInputIDs: []uuid.UUID{id},
+		Messages: []modelcontext.Message{
+			{Sequence: 1, Role: modelprotocol.RoleUser, Content: ref},
+			{Sequence: 2, Role: modelprotocol.RoleUser, Content: ref, AgentInputID: id.String()},
+		},
+		ResolvedMedia: mediaTestResolved(),
 	}
+	projected, err := client.Project(t.Context(), model.PrepareInput{Context: bundle})
+	require.NoError(t, err)
+	require.Len(t, projected.RenderedMedia, 1)
+	require.Equal(t, 1, strings.Count(string(projected.Body), "data:application/pdf;base64,"))
+	require.Equal(t, 2, strings.Count(string(projected.Body), mediaTestPublicID(mediaTestDocumentID)))
+	require.InDelta(t, modelcontext.DefaultBinaryDocumentTokenEstimate, projected.InputTokenEstimate, 200)
 }

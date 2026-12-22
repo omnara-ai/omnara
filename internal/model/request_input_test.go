@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -66,27 +67,14 @@ func TestProviderBaselineCountsInputArrivingDuringGeneration(t *testing.T) {
 func TestProviderBaselineCountsReplayedReasoningWithoutCountingCiphertext(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 100000, DefaultMaxOutputTokens: 1000, SupportsReasoning: true}
 	providerID := uuid.New().String()
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps, modelProviderConfigID: providerID}) {
 		t.Run(tc.name, func(t *testing.T) {
 			bundle := measuredInputBundle(t, tc.client)
 			message := &bundle.Messages[1]
-			message.Content = json.RawMessage(`[{"type":"reasoning","text":"thinking"},{"type":"text","text":"answer"}]`)
 			message.Usage.OutputTokens = modelenvelope.Reported(5000)
 			message.Usage.ReasoningTokens = modelenvelope.Reported(4990)
-			message.ProviderReplaySource.ModelProviderConfigID = providerID
 			opaque := strings.Repeat("opaque", 10000)
-			switch tc.client.APIFormat() {
-			case modelprotocol.APIFormatOpenAIChatCompletions:
-				message.ProviderReplay = json.RawMessage(`{"role":"assistant","content":"answer","reasoning":"thinking",` +
-					`"reasoning_details":[{"type":"reasoning.encrypted","data":"` + opaque + `"}]}`)
-			case modelprotocol.APIFormatOpenAIResponses:
-				message.ProviderReplay = json.RawMessage(`[{"type":"reasoning","encrypted_content":"` + opaque + `",` +
-					`"summary":[{"type":"summary_text","text":"thinking"}]},` +
-					`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]`)
-			case modelprotocol.APIFormatAnthropicMessages:
-				message.ProviderReplay = json.RawMessage(`[{"type":"thinking","thinking":"thinking","signature":"` + opaque + `"},` +
-					`{"type":"text","text":"answer"}]`)
-			}
+			setReasoningReplay(message, tc.client, providerID, opaque)
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
 				Role: modelprotocol.RoleUser, Sequence: 4, Content: json.RawMessage(`[{"type":"text","text":"next"}]`),
 			})
@@ -108,11 +96,11 @@ func TestProviderBaselineCountsReplayedReasoningWithoutCountingCiphertext(t *tes
 	}
 }
 
-func measuredInputBundle(t *testing.T, client model.Client) modelcontext.Bundle {
+func measuredInputBundle(t *testing.T, client model.Client, tools ...modelcontext.ToolSpec) modelcontext.Bundle {
 	t.Helper()
 	configID, revisionID := uuid.New(), uuid.New()
 	bundle := modelcontext.Bundle{
-		AgentConfigID: configID, ConfiguredModelRevisionID: revisionID,
+		AgentConfigID: configID, ConfiguredModelRevisionID: revisionID, ToolSpecs: tools,
 		Messages: []modelcontext.Message{
 			{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"question"}]`)},
 			{
@@ -143,34 +131,45 @@ func setMeasuredInputFingerprint(t *testing.T, client model.Client, bundle *mode
 	bundle.Messages[1].InputFingerprint = prepared.InputFingerprint
 }
 
+func measuredSearchBundle(
+	t *testing.T, client model.Client, pattern string, tools ...modelcontext.ToolSpec,
+) modelcontext.Bundle {
+	t.Helper()
+	specs := []modelcontext.ToolSpec{
+		{Name: "tool_search", InputSchema: json.RawMessage(`{"type":"object","properties":{"pattern":{"type":"string"}}}`)},
+	}
+	bundle := measuredInputBundle(t, client, append(specs, tools...)...)
+	search, err := modelcontext.SearchDeferredTools(bundle.ToolSpecs, pattern, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"get_weather"}, search.ToolNames)
+	parts, err := json.Marshal([]any{map[string]any{"type": "structured_data", "value": search}})
+	require.NoError(t, err)
+	arguments, err := json.Marshal(map[string]string{"pattern": pattern})
+	require.NoError(t, err)
+	bundle.Messages[1].ModelCallContextID = "search-context"
+	bundle.Messages[1].StopReason = modelenvelope.StopReasonToolUse
+	bundle.Messages[1].Content = json.RawMessage(`[{"type":"tool_call","tool_call_id":"search-call"}]`)
+	bundle.ToolResults = []modelcontext.ToolResultRef{{
+		ToolCallID: "search-call", ModelCallContextID: "search-context", ProviderCallID: "search",
+		SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
+		Type: toolcatalog.ToolTypeBuiltIn, Input: arguments, ContentParts: parts,
+	}}
+	bundle.InputEventSequence = 4
+	return bundle
+}
+
 func TestProviderBaselineCountsNewlyLoadedDeferredSchema(t *testing.T) {
 	caps := model.Capabilities{ContextWindowTokens: 100000, DefaultMaxOutputTokens: 1000}
-	for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps}) {
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
 		t.Run(tc.name, func(t *testing.T) {
-			bundle := measuredInputBundle(t, tc.client)
-			bundle.Messages[1].ModelCallContextID = "search-context"
-			bundle.Messages[1].Content = json.RawMessage(`[{"type":"tool_call","tool_call_id":"search-call"}]`)
-			bundle.ToolSpecs = []modelcontext.ToolSpec{
-				{Name: "tool_search", InputSchema: json.RawMessage(`{"type":"object"}`)},
-				{Name: "get_weather", Deferred: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
-				{Name: "unloaded", Deferred: true, Description: strings.Repeat("unused ", 10000),
-					InputSchema: json.RawMessage(`{"type":"object"}`)},
-			}
-			bundle.ToolResults = []modelcontext.ToolResultRef{{
-				ToolCallID: "search-call", ModelCallContextID: "search-context", ProviderCallID: "search",
-				SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
-				Type: toolcatalog.ToolTypeBuiltIn, Input: json.RawMessage(`{"pattern":"weather"}`),
-			}}
-			prepare := func(description string) model.PreparedRequest {
+			prepare := func(details string) model.PreparedRequest {
 				t.Helper()
-				bundle.ToolSpecs[1].Description = description
-				setMeasuredInputFingerprint(t, tc.client, &bundle)
-				result, err := modelcontext.SearchDeferredTools(bundle.ToolSpecs, "weather", 1)
-				require.NoError(t, err)
-				bundle.ToolResults[0].ContentParts, err = json.Marshal([]any{
-					map[string]any{"type": "structured_data", "value": result},
-				})
-				require.NoError(t, err)
+				bundle := measuredSearchBundle(t, tc.client, "weather",
+					modelcontext.ToolSpec{Name: "get_weather", Deferred: true, Description: "Get weather.",
+						InputSchema: json.RawMessage(`{"type":"object","description":"` + details + `"}`)},
+					modelcontext.ToolSpec{Name: "unloaded", Deferred: true, Description: strings.Repeat("unused ", 10000),
+						InputSchema: json.RawMessage(`{"type":"object"}`)},
+				)
 				prepared, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
 					Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
 				})
@@ -178,7 +177,7 @@ func TestProviderBaselineCountsNewlyLoadedDeferredSchema(t *testing.T) {
 				require.True(t, prepared.UsesProviderInputUsage)
 				return prepared
 			}
-			small := prepare("Get weather.")
+			small := prepare("City.")
 			large := prepare(strings.Repeat("schema detail ", 2000))
 			require.Less(t, small.InputTokenEstimate, 1500, "unused deferred schemas stay out of the estimate")
 			require.InDelta(t, 7000, large.InputTokenEstimate-small.InputTokenEstimate, 100)
@@ -186,28 +185,103 @@ func TestProviderBaselineCountsNewlyLoadedDeferredSchema(t *testing.T) {
 	}
 }
 
-func TestProviderBaselineSurvivesSafetyIdentifierChange(t *testing.T) {
-	caps := model.Capabilities{ContextWindowTokens: 100000, DefaultMaxOutputTokens: 1000}
-	providerHosts := map[string]string{
-		"chat": "https://api.openai.com/v1", "responses": "https://api.openai.com/v1",
-		"anthropic": "https://api.anthropic.com/v1",
+func TestChatReusesMeasuredSearchAfterUnrelatedDeferredToolAddition(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
+	client := openaichatcompletions.Client{
+		ProviderModelSlug: "test-model", EndpointPath: "/chat/completions", ModelCapabilities: caps,
 	}
-	for name, host := range providerHosts {
-		for _, tc := range adapterWireClients(wireClientConfig{capabilities: caps, baseURL: host}) {
-			if tc.name != name {
-				continue
+	bundle := measuredSearchBundle(t, client, "weather", modelcontext.ToolSpec{Name: "get_weather", Deferred: true})
+	prepare := func() model.PreparedRequest {
+		t.Helper()
+		p, err := model.PrepareForSend(t.Context(), client, model.PrepareForSendInput{
+			Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
+		})
+		require.NoError(t, err)
+		return p
+	}
+	measured := prepare()
+	bundle.Messages = append(bundle.Messages, modelcontext.Message{
+		Role: modelprotocol.RoleAssistant, Sequence: 5, InputEventSequence: 4,
+		AgentConfigID: bundle.AgentConfigID, ConfiguredModelRevisionID: bundle.ConfiguredModelRevisionID,
+		InputFingerprint: measured.InputFingerprint, ProviderReplaySource: model.ProviderReplayIdentityForClient("", client),
+		Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(2_000)}, StopReason: modelenvelope.StopReasonEndTurn,
+		Content: json.RawMessage(`[{"type":"text","text":"done"}]`),
+	})
+	bundle.InputEventSequence = 5
+	before := prepare()
+	require.True(t, before.UsesProviderInputUsage)
+	bundle.ToolSpecs = append(bundle.ToolSpecs, modelcontext.ToolSpec{Name: "unrelated", Deferred: true})
+	after := prepare()
+	require.True(t, after.UsesProviderInputUsage)
+	require.Equal(t, before.Body, after.Body)
+	require.Equal(t, before.InputTokenEstimate, after.InputTokenEstimate)
+}
+
+func TestToolSearchReplayDoesNotResurrectRemovedDefinitions(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 20_000, DefaultMaxOutputTokens: 1_000}
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
+		t.Run(tc.name, func(t *testing.T) {
+			b := measuredInputBundle(t, tc.client)
+			b.Messages[1].ModelCallContextID = "search"
+			b.Messages[1].Content = json.RawMessage(`[{"type":"tool_call","tool_call_id":"call"}]`)
+			b.ToolSpecs = []modelcontext.ToolSpec{
+				{Name: "tool_search"}, {Name: "unrelated", Deferred: true},
+				{Name: "get_forecast", Description: "Current forecast schema", Deferred: true},
 			}
-			t.Run(tc.name, func(t *testing.T) {
-				bundle := measuredInputBundle(t, tc.client)
-				bundle.SafetyIdentifier = "changed-safety-identifier"
-				prepared, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
+			b.ToolResults = []modelcontext.ToolResultRef{{
+				ToolCallID: "call", ModelCallContextID: "search", ProviderCallID: "search",
+				SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
+				Type: toolcatalog.ToolTypeBuiltIn, Input: json.RawMessage(`{"pattern":"weather"}`),
+				ContentParts: json.RawMessage(`[{"type":"text","text":"Loaded get_weather"},` +
+					`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather","get_forecast"],` +
+					`"tools":[{"name":"get_weather","description":"old schema","input_schema":{"type":"object"}},` +
+					`{"name":"get_forecast","description":"old schema","input_schema":{"type":"object"}}]}}]`),
+			}}
+			b.InputEventSequence = 4
+			for _, count := range []int{3, 2, 1} {
+				b.ToolSpecs = b.ToolSpecs[:count]
+				p, err := tc.client.Project(t.Context(), model.PrepareInput{
+					Context: b, Policy: model.RequestPolicyFromCapabilities(caps),
+				})
+				require.NoError(t, err)
+				require.Contains(t, string(p.Body), "weather")
+				require.NotContains(t, string(p.Body), "get_weather")
+				require.NotContains(t, string(p.Body), "old schema")
+				if count == 3 {
+					require.Contains(t, string(p.Body), "Current forecast schema")
+				} else {
+					require.NotContains(t, string(p.Body), "get_forecast")
+				}
+			}
+		})
+	}
+}
+
+func TestProviderBaselineTracksWireIdentity(t *testing.T) {
+	caps := model.Capabilities{ContextWindowTokens: 100_000, DefaultMaxOutputTokens: 1_000}
+	for _, tc := range budgetWireClients(wireClientConfig{capabilities: caps}) {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := measuredInputBundle(t, tc.client)
+			bundle.SafetyIdentifier = "original-identifier"
+			setMeasuredInputFingerprint(t, tc.client, &bundle)
+			prepare := func(id string) model.PreparedRequest {
+				t.Helper()
+				bundle.SafetyIdentifier = id
+				p, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
 					Context: bundle, Policy: model.RequestPolicyFromCapabilities(caps),
 				})
 				require.NoError(t, err)
-				require.Contains(t, string(prepared.Body), bundle.SafetyIdentifier)
-				require.True(t, prepared.UsesProviderInputUsage)
-			})
-		}
+				return p
+			}
+			original := prepare(bundle.SafetyIdentifier)
+			require.True(t, original.UsesProviderInputUsage)
+			sent := strings.Contains(string(original.Body), bundle.SafetyIdentifier)
+			for _, id := range []string{"changed-identifier", ""} {
+				next := prepare(id)
+				require.Equal(t, !sent, next.UsesProviderInputUsage, "identifier %q", id)
+				require.Equal(t, !sent, original.InputFingerprint == next.InputFingerprint)
+			}
+		})
 	}
 }
 

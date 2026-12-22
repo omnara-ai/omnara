@@ -29,7 +29,7 @@ type fakeProtocol struct {
 	buildBody      json.RawMessage
 	seen           Response
 	consumedStream bool
-	streamBuilds   int
+	requestBuilds  int
 	streamAccept   string
 	streamResponse string
 	parseErr       error
@@ -73,7 +73,8 @@ func (p *fakeProtocol) ModelAPIVariant() modelprotocol.APIVariant {
 	return "default"
 }
 
-func (p *fakeProtocol) BuildRequest(context.Context, model.PrepareInput) (json.RawMessage, error) {
+func (p *fakeProtocol) BuildPayload(model.PrepareInput) (any, error) {
+	p.requestBuilds++
 	return p.buildBody, nil
 }
 
@@ -84,16 +85,6 @@ func (p *fakeProtocol) ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.
 func (p *fakeProtocol) ParseResponse(_ context.Context, response Response) (model.Response, error) {
 	p.seen = response
 	return model.Response{ID: "parsed"}, p.parseErr
-}
-
-func (p *fakeProtocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
-	p.streamBuilds++
-	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		return nil, err
-	}
-	decoded["stream"] = json.RawMessage(`true`)
-	return json.Marshal(decoded)
 }
 
 func (p *fakeProtocol) StreamAccept() string {
@@ -124,7 +115,7 @@ func (p *fakeProtocol) ConsumeStream(
 }
 
 func TestClientPrepareDelegatesToProtocol(t *testing.T) {
-	protocol := &fakeProtocol{buildBody: json.RawMessage(`{"model":"fake","input":"prepared"}`)}
+	protocol := &fakeProtocol{buildBody: json.RawMessage(`{"model":"fake","input":"prepared","stream":true}`)}
 	client := Client{
 		ProviderModelSlug: "m",
 		Endpoint:          StaticEndpoint{BaseURL: "https://example.test", Path: "/respond"},
@@ -137,7 +128,7 @@ func TestClientPrepareDelegatesToProtocol(t *testing.T) {
 	if body["model"] != "fake" || body["input"] != "prepared" || body["stream"] != true {
 		t.Fatalf("prepared wire body = %+v, want protocol fields plus stream=true", body)
 	}
-	require.Equal(t, 1, protocol.streamBuilds, "stream request builds")
+	require.Equal(t, 1, protocol.requestBuilds, "protocol request builds")
 	require.Greater(t, prepared.InputTokenEstimate, 0, "prepared input token estimate")
 	require.NotContains(t, string(prepared.Body), "secret-token",
 		"prepared provider body must not include auth material: %s", prepared.Body)
@@ -313,7 +304,7 @@ func TestClientRespondStreamSendsStoredRequestWithRouteHeaders(t *testing.T) {
 		t.Fatalf("sent stream body = %+v, want exact prepared fields", sentBody)
 	}
 	require.Equal(t, string(stored), string(sentBytes), "sent bytes = %s, want exact prepared bytes %s", sentBytes, stored)
-	require.Equal(t, 0, protocol.streamBuilds, "respond rebuilt the provider request")
+	require.Equal(t, 0, protocol.requestBuilds, "respond rebuilt the provider request")
 	if resp.ID != "parsed" || resp.ProviderRequestID != "req_route" ||
 		protocol.seen.Header.Get("X-Request-ID") != "req_route" ||
 		string(protocol.seen.Body) != `{"ok":true}` {

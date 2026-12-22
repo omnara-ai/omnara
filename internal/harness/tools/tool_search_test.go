@@ -9,7 +9,6 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
-	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -73,17 +72,11 @@ func TestRunToolSearchLoadsMatchingDeferredTools(t *testing.T) {
 	require.NoError(t, err)
 	completed, ok := dispatch.(completeTransaction)
 	require.True(t, ok)
-	parts := decodeParts(t, mustContentParts(t, completed.content))
-	text := partText(t, parts, "text", "text")
+	parts := mustContentParts(t, completed.content)
+	text := partText(t, decodeParts(t, parts), "text", "text")
 	require.Contains(t, text, "Loaded 2 tool(s)")
 	require.Contains(t, text, "get_weather: Get the current weather for a city.")
-	search, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
-		Name:         toolcatalog.ToolNameToolSearch,
-		Type:         toolcatalog.ToolTypeBuiltIn,
-		Outcome:      executionstore.ToolResultOutcomeSucceeded,
-		ContentParts: mustContentParts(t, completed.content),
-	})
-	require.True(t, ok)
+	search := decodeToolSearchResult(t, parts)
 	require.Equal(t, modelcontext.ToolSearchResult{
 		Pattern:            "weather|orders",
 		ToolNames:          []string{"get_weather", "mcp__crm__list_orders"},
@@ -125,6 +118,13 @@ func TestRunToolSearchReportsNoMatchesAndInvalidPatterns(t *testing.T) {
 	require.Contains(t, string(mustContentParts(t, failed.content)), `"error_code":"invalid_tool_input"`)
 }
 
+func decodeToolSearchResult(t *testing.T, parts json.RawMessage) modelcontext.ToolSearchResult {
+	t.Helper()
+	var search modelcontext.ToolSearchResult
+	require.NoError(t, json.Unmarshal(firstStructuredValue(t, parts), &search))
+	return search
+}
+
 func mustContentParts(t *testing.T, content toolResultContent) json.RawMessage {
 	t.Helper()
 	parts, err := content.contentParts()
@@ -144,15 +144,11 @@ func TestRunToolSearchLoadsDeferredToolsCommandsCanCall(t *testing.T) {
 	require.NoError(t, err)
 	completed, ok := dispatch.(completeTransaction)
 	require.True(t, ok)
-	search, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
-		Name: toolcatalog.ToolNameToolSearch,
-		Type: toolcatalog.ToolTypeBuiltIn, Outcome: executionstore.ToolResultOutcomeSucceeded,
-		ContentParts: mustContentParts(t, completed.content),
-	})
-	require.True(t, ok)
+	parts := mustContentParts(t, completed.content)
+	search := decodeToolSearchResult(t, parts)
 	require.Equal(t, []string{"get_weather"}, search.ToolNames,
 		"code mode does not change how the model loads a deferred tool")
-	require.NotContains(t, string(mustContentParts(t, completed.content)), "omnarad call")
+	require.NotContains(t, string(parts), "omnarad call")
 }
 
 func TestProgramToolSearchLimitsResultsByDefault(t *testing.T) {

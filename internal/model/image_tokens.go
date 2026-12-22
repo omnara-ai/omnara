@@ -7,6 +7,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,28 @@ const (
 type imageResolutionLimits struct {
 	maxEdge   int
 	maxTokens int
+}
+
+type ImageModels struct {
+	slugs           []string
+	nativeAnthropic bool
+}
+
+func (m ImageModels) IncludesClaude() bool {
+	return slices.ContainsFunc(m.slugs, IsClaudeFamilyModelSlug)
+}
+
+func (m ImageModels) RenderImage(occurrence modelcontext.ResolvedMediaOccurrence) modelcontext.RenderedMedia {
+	image := modelcontext.RenderedMedia{
+		Occurrence: occurrence.Ref, Media: occurrence.Media, Representation: modelcontext.MediaRepresentationInline,
+	}
+	if m.nativeAnthropic {
+		image.TokenEstimate = AnthropicImageTokenEstimate(m.slugs[0], image.Media)
+	} else {
+		image.TokenEstimate = OpenAIImageTokenEstimateForModels(m.slugs, image.Media)
+		image.MultiModelEstimate = len(m.slugs) > 1
+	}
+	return image
 }
 
 // AnthropicImageTokenEstimate follows https://platform.claude.com/docs/en/build-with-claude/vision.

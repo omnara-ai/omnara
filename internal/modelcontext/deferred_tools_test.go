@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
@@ -77,33 +78,37 @@ func TestSearchDeferredToolsRejectsBadPatterns(t *testing.T) {
 	require.ErrorContains(t, err, "at most 200")
 }
 
-func TestToolSearchResultFromToolResult(t *testing.T) {
+func TestCanonicalHistoryRefreshesOnlyNativeToolSearchMatches(t *testing.T) {
+	resolve := func(result ToolResultRef) *ToolSearchResult {
+		t.Helper()
+		result.ModelCallContextID, result.ToolCallID, result.ProviderCallID = "context", "tool", "call"
+		history, err := CanonicalHistory(Bundle{
+			ToolSpecs: deferredTestSpecs(),
+			Messages: []Message{{Role: modelprotocol.RoleAssistant, Sequence: 1, ModelCallContextID: "context",
+				Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"tool"}]`)}},
+			ToolResults: []ToolResultRef{result},
+		})
+		require.NoError(t, err)
+		return history[0].ToolResults[0].ToolSearch
+	}
 	result := ToolResultRef{
 		Name:    toolcatalog.ToolNameToolSearch,
 		Type:    toolcatalog.ToolTypeBuiltIn,
 		Outcome: executionstore.ToolResultOutcomeSucceeded,
-		ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
-			`{"type":"text","text":"Loaded 1 tool(s)"},` +
-			`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":2,` +
-			`"tools":[{"name":"get_weather","description":"Get the current weather for a city.",` +
-			`"input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]}}]`),
+		ContentParts: json.RawMessage(`[
+			{"type":"structured_data","value":{"outcome":"succeeded"}},
+			{"type":"structured_data","value":{"pattern":"get","total_deferred_tools":3,
+				"tool_names":["get_weather","get_removed","get_time"],
+				"tools":[{"name":"get_weather","description":"stale"},{"name":"get_removed"},{"name":"get_time"}]}}
+		]`),
 	}
-	search, ok := ToolSearchResultFromToolResult(result)
-	require.True(t, ok)
-	require.Equal(
-		t,
-		ToolSearchResult{
-			Pattern:            "weather",
-			ToolNames:          []string{"get_weather"},
-			TotalDeferredTools: 2,
-			Tools: []ToolSearchDefinition{{
-				Name:        "get_weather",
-				Description: "Get the current weather for a city.",
-				InputSchema: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`),
-			}},
-		},
-		search,
-	)
+	require.Equal(t, &ToolSearchResult{
+		Pattern: "get", TotalDeferredTools: 3, ToolNames: []string{"get_weather"},
+		Tools: []ToolSearchDefinition{{
+			Name: "get_weather", Description: "Get the current weather for a city.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`),
+		}},
+	}, resolve(result))
 
 	for _, other := range []ToolResultRef{
 		{Name: "web_search", Type: result.Type, Outcome: result.Outcome},
@@ -112,12 +117,10 @@ func TestToolSearchResultFromToolResult(t *testing.T) {
 		{Name: result.Name, Type: result.Type, Outcome: executionstore.ToolResultOutcomeFailed},
 	} {
 		other.ContentParts = result.ContentParts
-		_, ok := ToolSearchResultFromToolResult(other)
-		require.False(t, ok, "name=%q type=%q outcome=%q", other.Name, other.Type, other.Outcome)
+		require.Nil(t, resolve(other), "name=%q type=%q outcome=%q", other.Name, other.Type, other.Outcome)
 	}
 	result.ContentParts = json.RawMessage(`[{"type":"structured_data","value":{"error":"bad pattern"}}]`)
-	_, ok = ToolSearchResultFromToolResult(result)
-	require.False(t, ok)
+	require.Nil(t, resolve(result))
 }
 
 func TestDeferredToolSpecPartitions(t *testing.T) {
@@ -126,20 +129,6 @@ func TestDeferredToolSpecPartitions(t *testing.T) {
 	require.False(t, DeferredToolsEnabled(specs[:2]))
 	require.Len(t, LoadedToolSpecs(specs), 2)
 	require.Len(t, DeferredToolSpecs(specs), 2)
-}
-
-func TestDeferredToolSearchDefinitionsUsesCurrentSpecs(t *testing.T) {
-	specs := deferredTestSpecs()
-	search := ToolSearchResult{Tools: []ToolSearchDefinition{
-		{Name: "get_weather", Description: "stale", InputSchema: json.RawMessage(`{"type":"object"}`)},
-		{Name: "get_removed", InputSchema: json.RawMessage(`{"type":"object"}`)},
-		{Name: "get_time", InputSchema: json.RawMessage(`{"type":"object"}`)},
-	}}
-	definitions := DeferredToolSearchDefinitions(specs, search)
-	require.Len(t, definitions, 1)
-	require.Equal(t, "get_weather", definitions[0].Name)
-	require.Equal(t, "Get the current weather for a city.", definitions[0].Description)
-	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(definitions[0].InputSchema))
 }
 
 func TestSearchToolsReturnsOutputSchemas(t *testing.T) {
@@ -178,8 +167,6 @@ func TestSearchDeferredToolsIgnoresCodeMode(t *testing.T) {
 	require.Equal(t, []string{"orders_list", "orders_write"}, search.ToolNames,
 		"a deferred tool commands can call is still loaded for the model")
 	require.Equal(t, 2, search.TotalDeferredTools)
-	loaded := DeferredToolSearchDefinitions(specs, search)
-	require.Len(t, loaded, 2)
 	encoded, err := json.Marshal(search)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "code_mode")

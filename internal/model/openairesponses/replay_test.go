@@ -256,7 +256,7 @@ func TestPrepareIgnoresReplayFromDifferentProviderIdentity(t *testing.T) {
 }
 
 func TestResponsesReplayRejectsNonObjectToolInput(t *testing.T) {
-	_, ok := responseReplaySemantics([]json.RawMessage{
+	_, ok := parseResponseReplay(responseToolSearch{}, []json.RawMessage{
 		json.RawMessage(
 			`{"id":"fc_1","type":"function_call","call_id":"call_1","name":"parameterless_tool","arguments":"null"}`,
 		),
@@ -265,7 +265,7 @@ func TestResponsesReplayRejectsNonObjectToolInput(t *testing.T) {
 }
 
 func TestResponsesReplayRequiresFunctionCallID(t *testing.T) {
-	_, ok := responseReplaySemantics([]json.RawMessage{
+	_, ok := parseResponseReplay(responseToolSearch{}, []json.RawMessage{
 		json.RawMessage(`{"id":"fc_1","type":"function_call","name":"lookup","arguments":"{}"}`),
 	})
 	require.False(t, ok, "replay without call_id was accepted using the item id")

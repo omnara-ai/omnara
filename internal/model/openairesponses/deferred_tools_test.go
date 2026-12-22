@@ -50,7 +50,7 @@ type responsesToolWire struct {
 	Parameters   json.RawMessage `json:"parameters"`
 }
 
-func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
+func TestPrepareLoadsDeferredFunctionsOnlyInClientSearchOutput(t *testing.T) {
 	client := Client{
 		ModelProviderConfigID: testModelProviderConfigID,
 		EndpointPath:          testEndpointPath,
@@ -70,18 +70,16 @@ func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
 		Input []json.RawMessage   `json:"input"`
 	}
 	require.NoError(t, json.Unmarshal(prepared.Body, &payload))
-	require.Len(t, payload.Tools, 3)
+	require.Len(t, payload.Tools, 2)
 	require.Equal(t, "function", payload.Tools[0].Type)
-	require.Equal(t, "get_weather", payload.Tools[0].Name)
-	require.True(t, payload.Tools[0].DeferLoading)
+	require.Equal(t, "get_time", payload.Tools[0].Name)
+	require.False(t, payload.Tools[0].DeferLoading)
 	require.NotNil(t, payload.Tools[0].Strict)
-	require.Equal(t, "get_time", payload.Tools[1].Name)
-	require.False(t, payload.Tools[1].DeferLoading)
-	require.Equal(t, "tool_search", payload.Tools[2].Type)
-	require.Equal(t, "client", payload.Tools[2].Execution)
-	require.Empty(t, payload.Tools[2].Name)
-	require.Nil(t, payload.Tools[2].Strict)
-	require.JSONEq(t, `{"type":"object","properties":{"pattern":{"type":"string"}}}`, string(payload.Tools[2].Parameters))
+	require.Equal(t, "tool_search", payload.Tools[1].Type)
+	require.Equal(t, "client", payload.Tools[1].Execution)
+	require.Empty(t, payload.Tools[1].Name)
+	require.Nil(t, payload.Tools[1].Strict)
+	require.JSONEq(t, `{"type":"object","properties":{"pattern":{"type":"string"}}}`, string(payload.Tools[1].Parameters))
 
 	require.Len(t, payload.Input, 3)
 	require.JSONEq(
@@ -103,8 +101,76 @@ func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
 	require.Equal(t, "completed", output.Status)
 	require.Len(t, output.Tools, 1)
 	require.Equal(t, "get_weather", output.Tools[0].Name)
-	require.False(t, output.Tools[0].DeferLoading)
+	require.True(t, output.Tools[0].DeferLoading)
+	require.NotNil(t, output.Tools[0].Strict)
 	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(output.Tools[0].Parameters))
+}
+
+func TestFunctionNamespaceFollowsEarlierSearchOutputs(t *testing.T) {
+	client := Client{
+		ProviderModelSlug: "gpt-test", EndpointPath: testEndpointPath, ModelProviderConfigID: testModelProviderConfigID,
+	}
+	call := modelcontext.ToolResultRef{
+		ToolCallID: "tcl_2", ModelCallContextID: "mcc_2", ProviderCallID: "call_weather", Name: "get_weather",
+		Input: json.RawMessage(`{}`), ContentParts: json.RawMessage(`[{"type":"text","text":"sunny"}]`),
+	}
+	const preamble = `{"type":"message","role":"assistant","phase":"commentary",
+		"content":[{"type":"output_text","text":"Checking."}]}`
+	const reasoning = `{"type":"reasoning","id":"rs_1","encrypted_content":"opaque"}`
+	const function = `{"id":"fc_1","type":"function_call","name":"get_weather","call_id":"call_weather","arguments":"{}"`
+	const namespaced = function + `,"namespace":"get_weather"}`
+	const ordinary = function + "}"
+	replay := func(call string) json.RawMessage {
+		return json.RawMessage("[" + preamble + "," + reasoning + "," + call + "]")
+	}
+	reply := modelcontext.Message{
+		Role: modelprotocol.RoleAssistant, Sequence: 4, ModelCallContextID: "mcc_2",
+		Content: json.RawMessage(`[
+			{"type":"text","text":"Checking."},{"type":"tool_call","tool_call_id":"tcl_2"}
+		]`),
+		ProviderReplaySource: model.ProviderReplayIdentityForClient(testModelProviderConfigID, client),
+		ProviderReplay:       replay(namespaced),
+	}
+	input := model.PrepareInput{Context: modelcontext.Bundle{
+		Messages: []modelcontext.Message{
+			messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2), reply,
+		},
+		ToolSpecs: deferredToolSpecs(), ToolResults: []modelcontext.ToolResultRef{toolSearchResult(), call},
+	}}
+	check := func(wantCall string, replay bool) {
+		t.Helper()
+		request, err := client.Project(t.Context(), input)
+		require.NoError(t, err)
+		var body struct {
+			Input []json.RawMessage `json:"input"`
+		}
+		require.NoError(t, json.Unmarshal(request.Body, &body))
+		n := len(body.Input)
+		require.GreaterOrEqual(t, n, 2)
+		require.JSONEq(t, wantCall, string(body.Input[n-2]))
+		if replay {
+			require.GreaterOrEqual(t, n, 4)
+			require.JSONEq(t, preamble, string(body.Input[n-4]))
+			require.JSONEq(t, reasoning, string(body.Input[n-3]))
+		} else {
+			require.NotContains(t, string(request.Body), "opaque")
+		}
+	}
+	check(namespaced, true)
+	input.Context.Messages[1].ProviderReplay = replay(ordinary)
+	check(namespaced, true)
+	input.Context.Messages[1].ProviderReplay = replay(namespaced)
+	input.Policy.ProviderReplayCutoffEventSequence = 4
+	check(`{"type":"function_call","name":"get_weather","namespace":"get_weather",
+		"call_id":"call_weather","arguments":"{}"}`, false)
+	input.Policy.ProviderReplayCutoffEventSequence = 0
+	input.Context.Messages = input.Context.Messages[1:]
+	input.Context.ToolResults = input.Context.ToolResults[1:]
+	input.Context.ContextCheckpoint = &modelcontext.CheckpointRef{Sequence: 3, Summary: "Found the weather tool."}
+	check(ordinary, true)
+	input.Context.ToolResults[0].Input = json.RawMessage(`{"city":"Tokyo"}`)
+	check(`{"type":"function_call","name":"get_weather","call_id":"call_weather",
+		"arguments":"{\"city\":\"Tokyo\"}"}`, false)
 }
 
 func TestPrepareKeepsToolSearchAsFunctionWithoutDeferredTools(t *testing.T) {

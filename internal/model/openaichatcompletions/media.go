@@ -2,13 +2,10 @@ package openaichatcompletions
 
 import (
 	"encoding/base64"
-	"encoding/json"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
@@ -20,16 +17,15 @@ const (
 
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	var rendered []modelcontext.RenderedMedia
-	compat := p.client.compat()
-	modelCandidates := []string{p.client.ProviderModelSlug}
-	if compat.routesFallbackModels {
-		modelCandidates = append(
-			modelCandidates,
-			openRouterFallbackModelSlugs(p.client.APIVariantOptions)...,
-		)
+	occurrences := modelcontext.ResolvedMediaOccurrences(bundle)
+	if len(occurrences) == 0 {
+		return nil
 	}
-	servesClaude := slices.ContainsFunc(modelCandidates, isClaudeModelSlug)
-	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
+	route := p.client.providerRoute()
+	compat := compatFor(route)
+	models := route.ImageModels(p.client.APIVariantOptions)
+	servesClaude := models.IncludesClaude()
+	for _, occurrence := range occurrences {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
 			continue
 		}
@@ -42,11 +38,11 @@ func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontex
 		routeParsed := compat.parsesPDFDocuments && item.MediaType == "application/pdf"
 		switch item.Kind {
 		case modelcontext.AttachmentKindImage:
-			if servesClaude && !occurrence.Opening &&
-				base64.StdEncoding.EncodedLen(int(item.SizeBytes)) > claudeImageBase64Limit {
+			if servesClaude && !occurrence.Opening && item.ExceedsBase64Limit(claudeImageBase64Limit) {
 				continue
 			}
-			tokenEstimate = model.OpenAIImageTokenEstimateForModels(modelCandidates, item)
+			rendered = append(rendered, models.RenderImage(occurrence))
+			continue
 		case modelcontext.AttachmentKindDocument:
 			if !occurrence.Opening && item.MediaType == "application/pdf" && !routeParsed &&
 				!p.client.ModelCapabilities.AllowsInputModality(modelcontext.InputModalityFile) {
@@ -98,88 +94,22 @@ func audioTokenEstimate(item modelcontext.ResolvedMedia) int {
 	return max(minAudioTokenEstimate, int(item.SizeBytes/512))
 }
 
-func isClaudeModelSlug(slug string) bool {
-	return strings.Contains(strings.ToLower(slug), "claude")
-}
-
-func openRouterFallbackModelSlugs(options json.RawMessage) []string {
-	var decoded struct {
-		Models []string `json:"models"`
-	}
-	if json.Unmarshal(options, &decoded) != nil {
-		return nil
-	}
-	out := make([]string, 0, len(decoded.Models))
-	for _, modelSlug := range decoded.Models {
-		if modelSlug = strings.TrimSpace(modelSlug); modelSlug != "" {
-			out = append(out, modelSlug)
-		}
-	}
-	return out
-}
-
-func (c Client) renderableMedia(
-	compat compat,
-	media map[string]modelcontext.ResolvedMedia,
-) map[string]modelcontext.ResolvedMedia {
-	out := make(map[string]modelcontext.ResolvedMedia, len(media))
-	for id, resolved := range media {
-		if len(resolved.Data) == 0 {
-			continue
-		}
-		switch resolved.Kind {
-		case modelcontext.AttachmentKindImage:
-		case modelcontext.AttachmentKindAudio:
-			if !c.sendsAudio(compat, resolved) {
-				continue
-			}
-		case modelcontext.AttachmentKindDocument:
-			if !rendersAsChatDocument(resolved) {
-				continue
-			}
-		default:
-			continue
-		}
-		out[id] = resolved
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-func userChatContentFromParts(
-	raw json.RawMessage,
-	media map[string]modelcontext.ResolvedMedia,
-) any {
-	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return nil
-	}
+func userChatContentFromParts(parts []modelcontext.ContentBlock) any {
 	blocks := make([]any, 0, len(parts))
 	texts := make([]string, 0, len(parts))
 	hasMedia := false
 	for _, part := range parts {
-		partType := jsonFieldText(part["type"])
-		if partType == "media_ref" {
-			artifactID := jsonFieldText(part["artifact_id"])
-			if resolved, ok := media[artifactID]; ok {
-				if block, ok := chatMediaPart(resolved); ok {
-					hasMedia = true
-					if ref := modelcontext.ArtifactPublicID(artifactID); ref != "" {
-						blocks = append(blocks, map[string]any{"type": "text", "text": "artifact_id: " + ref})
-					}
-					blocks = append(blocks, block)
+		if part.Media != nil {
+			if block, ok := chatMediaPart(*part.Media); ok {
+				hasMedia = true
+				if ref := modelcontext.ArtifactPublicID(part.ArtifactID); ref != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": "artifact_id: " + ref})
 				}
+				blocks = append(blocks, block)
 				continue
 			}
-			if text := modelcontext.MediaRefText(part); text != "" {
-				texts = append(texts, text)
-				blocks = append(blocks, map[string]any{"type": "text", "text": text})
-			}
-			continue
 		}
-		if text := textFromPart(part, partType); strings.TrimSpace(text) != "" {
+		if text := part.VisibleText(); text != "" {
 			texts = append(texts, text)
 			blocks = append(blocks, map[string]any{"type": "text", "text": text})
 		}
@@ -193,7 +123,8 @@ func userChatContentFromParts(
 	return blocks
 }
 
-func chatMediaPart(resolved modelcontext.ResolvedMedia) (map[string]any, bool) {
+func chatMediaPart(media modelcontext.RenderedMedia) (map[string]any, bool) {
+	resolved := media.Media
 	if rendersAsChatText(resolved) {
 		text := string(resolved.Data)
 		if resolved.Filename != "" {
@@ -208,8 +139,8 @@ func chatMediaPart(resolved modelcontext.ResolvedMedia) (map[string]any, bool) {
 		}
 		return map[string]any{
 			"type": "input_audio",
-			"input_audio": map[string]string{
-				"data":   base64.StdEncoding.EncodeToString(resolved.Data),
+			"input_audio": map[string]any{
+				"data":   media.InlineData(base64.StdEncoding.EncodeToString(resolved.Data)),
 				"format": format,
 			},
 		}, true
@@ -218,14 +149,14 @@ func chatMediaPart(resolved modelcontext.ResolvedMedia) (map[string]any, bool) {
 	if dataMediaType == "text/tab-separated-values" {
 		dataMediaType = "text/tsv"
 	}
-	dataURL := "data:" + dataMediaType + ";base64," + base64.StdEncoding.EncodeToString(resolved.Data)
+	dataURL := media.InlineData("data:" + dataMediaType + ";base64," + base64.StdEncoding.EncodeToString(resolved.Data))
 	switch resolved.Kind {
 	case modelcontext.AttachmentKindImage:
-		return map[string]any{"type": "image_url", "image_url": map[string]string{"url": dataURL}}, true
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL}}, true
 	case modelcontext.AttachmentKindDocument:
 		return map[string]any{
 			"type": "file",
-			"file": map[string]string{
+			"file": map[string]any{
 				"filename":  modelcontext.MediaFilename(resolved.Filename, resolved.MediaType),
 				"file_data": dataURL,
 			},
@@ -244,105 +175,35 @@ func rendersAsChatDocument(resolved modelcontext.ResolvedMedia) bool {
 	return rendersAsChatText(resolved) || resolved.MediaType == "application/pdf"
 }
 
-func toolResultOutput(
-	result modelcontext.ToolResultRef,
-	media map[string]modelcontext.ResolvedMedia,
-) string {
-	return textContentFromParts(result.ContentParts, media)
+func toolResultOutput(parts []modelcontext.ContentBlock) string {
+	var texts []string
+	for _, part := range parts {
+		if part.Media != nil {
+			continue
+		}
+		if text := part.VisibleText(); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }
 
-func toolResultMediaContent(
-	result modelcontext.ToolResultRef,
-	media map[string]modelcontext.ResolvedMedia,
-) []any {
-	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(result.ContentParts, &parts); err != nil {
-		return nil
-	}
+func toolResultMediaContent(result modelcontext.HistoryToolResult) []any {
 	var blocks []any
-	for _, part := range parts {
-		if jsonFieldText(part["type"]) != "media_ref" {
+	for _, part := range result.Blocks {
+		if part.Media == nil || part.Media.Media.Kind != modelcontext.AttachmentKindImage {
 			continue
 		}
-		artifactID := jsonFieldText(part["artifact_id"])
-		resolved, ok := media[artifactID]
-		if !ok || resolved.Kind != modelcontext.AttachmentKindImage {
-			continue
-		}
-		block, ok := chatMediaPart(resolved)
+		block, ok := chatMediaPart(*part.Media)
 		if !ok {
 			continue
 		}
 		blocks = append(blocks, map[string]any{
 			"type": "text",
 			"text": "Attachment returned by tool " + result.Name + ". tool_call_id: " +
-				result.ProviderCallID + ". artifact_id: " + modelcontext.ArtifactPublicID(artifactID),
+				result.ProviderCallID + ". artifact_id: " + modelcontext.ArtifactPublicID(part.ArtifactID),
 		})
 		blocks = append(blocks, block)
 	}
 	return blocks
-}
-
-func textContentFromParts(
-	raw json.RawMessage,
-	media map[string]modelcontext.ResolvedMedia,
-) string {
-	var parts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return ""
-	}
-	var b strings.Builder
-	emit := func(s string) {
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(s)
-	}
-	for _, part := range parts {
-		partType := jsonFieldText(part["type"])
-		if partType == "media_ref" {
-			artifactID := jsonFieldText(part["artifact_id"])
-			if _, ok := media[artifactID]; ok {
-				continue
-			}
-			if text := modelcontext.MediaRefText(part); text != "" {
-				emit(text)
-			}
-			continue
-		}
-		if text := textFromPart(part, partType); strings.TrimSpace(text) != "" {
-			emit(text)
-		}
-	}
-	return b.String()
-}
-
-func textFromPart(part map[string]json.RawMessage, partType string) string {
-	if partType == "reasoning" {
-		return ""
-	}
-	if text := jsonFieldText(part["text"]); strings.TrimSpace(text) != "" {
-		return text
-	}
-	if partType == "structured_data" {
-		if value := part["value"]; len(value) != 0 {
-			return modelcontext.StructuredDataText(value)
-		}
-	}
-	switch partType {
-	case "status", "error", "summary", "agent_ref", "tool_call_ref", "tool_result_ref", "interaction_ref":
-		body, err := json.Marshal(map[string]any{"type": partType, "payload": part})
-		if err == nil {
-			return modelcontext.StructuredDataText(body)
-		}
-	}
-	return ""
-}
-
-func jsonFieldText(raw json.RawMessage) string {
-	var value string
-	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
-		return ""
-	}
-	return value
 }
