@@ -91,6 +91,39 @@ func (s *Store) GetSkillForDispatch(
 	return skillRecordFromSQLC(dbsqlc.GetSkillByIDRow(row)), nil
 }
 
+type SkillCatalogEntry struct {
+	ID          uuid.UUID
+	Name        string
+	Description string
+}
+
+func (s *Store) ListSkillCatalogEntries(
+	ctx context.Context,
+	projectID uuid.UUID,
+	ids []uuid.UUID,
+) ([]SkillCatalogEntry, error) {
+	if projectID == uuid.Nil {
+		return nil, errors.New("project id is required")
+	}
+	for _, id := range ids {
+		if id == uuid.Nil {
+			return nil, errors.New("skill id is required")
+		}
+	}
+	if len(ids) == 0 {
+		return []SkillCatalogEntry{}, nil
+	}
+	rows, err := s.q.ListSkillCatalogEntries(ctx, dbsqlc.ListSkillCatalogEntriesParams{ProjectID: projectID, Ids: ids})
+	if err != nil {
+		return nil, fmt.Errorf("list skill catalog entries: %w", err)
+	}
+	out := make([]SkillCatalogEntry, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, SkillCatalogEntry{ID: row.ID, Name: row.Name, Description: row.Description})
+	}
+	return out, nil
+}
+
 func (s *Store) LoadSkillArchive(
 	ctx context.Context,
 	publicSkillID, publicRevisionID string,

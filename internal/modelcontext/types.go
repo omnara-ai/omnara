@@ -17,7 +17,7 @@ type BuildInput struct {
 	TurnID                     uuid.UUID
 	OpeningInputIDs            []uuid.UUID
 	Now                        time.Time
-	AgentConfigSnapshot        *executionstore.AgentConfigSnapshotRecord
+	AgentConfigSnapshot        *VerifiedSnapshot
 	CheckpointOverride         *CheckpointRef
 	MediaProjector             MediaProjector
 	TextAttachmentBudgetTokens int
