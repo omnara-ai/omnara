@@ -7,6 +7,7 @@ package executiondb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -17,6 +18,870 @@ import (
 var (
 	ErrBatchAlreadyClosed = errors.New("batch already closed")
 )
+
+const acquireExecutionRuntime = `-- name: AcquireExecutionRuntime :batchone
+INSERT INTO agent_runtime_locks(id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at)
+VALUES($1,$2,$3,statement_timestamp(),statement_timestamp(),
+ statement_timestamp()+$4::bigint*interval '1 microsecond')
+RETURNING id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at,cancel_requested_at
+`
+
+type AcquireExecutionRuntimeBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type AcquireExecutionRuntimeParams struct {
+	ID                uuid.UUID
+	AgentID           uuid.UUID
+	WorkerID          uuid.UUID
+	LeaseMicroseconds int64
+}
+
+func (q *Queries) AcquireExecutionRuntime(ctx context.Context, db DBTX, arg []AcquireExecutionRuntimeParams) *AcquireExecutionRuntimeBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.AgentID,
+			a.WorkerID,
+			a.LeaseMicroseconds,
+		}
+		batch.Queue(acquireExecutionRuntime, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &AcquireExecutionRuntimeBatchResults{br, len(arg), false}
+}
+
+func (b *AcquireExecutionRuntimeBatchResults) QueryRow(f func(int, AgentRuntimeLock, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i AgentRuntimeLock
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.WorkerProcessID,
+			&i.StartedAt,
+			&i.RenewedAt,
+			&i.LeaseExpiresAt,
+			&i.CancelRequestedAt,
+		)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *AcquireExecutionRuntimeBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const advanceExecutionTurn = `-- name: AdvanceExecutionTurn :batchone
+UPDATE agent_turns SET latest_event_id=$1,
+ latest_semantic_event_id=CASE WHEN $2::boolean THEN $1 ELSE latest_semantic_event_id END
+WHERE agent_id=$3 AND id=$4
+RETURNING id
+`
+
+type AdvanceExecutionTurnBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type AdvanceExecutionTurnParams struct {
+	EventID  uuid.UUID
+	Semantic bool
+	AgentID  uuid.UUID
+	TurnID   uuid.UUID
+}
+
+func (q *Queries) AdvanceExecutionTurn(ctx context.Context, db DBTX, arg []AdvanceExecutionTurnParams) *AdvanceExecutionTurnBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventID,
+			a.Semantic,
+			a.AgentID,
+			a.TurnID,
+		}
+		batch.Queue(advanceExecutionTurn, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &AdvanceExecutionTurnBatchResults{br, len(arg), false}
+}
+
+func (b *AdvanceExecutionTurnBatchResults) QueryRow(f func(int, uuid.UUID, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var id uuid.UUID
+		if b.closed {
+			if f != nil {
+				f(t, id, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&id)
+		if f != nil {
+			f(t, id, err)
+		}
+	}
+}
+
+func (b *AdvanceExecutionTurnBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const appendExecutionEvent = `-- name: AppendExecutionEvent :batchone
+WITH payload AS MATERIALIZED (
+ SELECT agent_payload_created_at($11,$2,CASE WHEN $8::uuid IS NOT NULL THEN 'tool_call_result' ELSE $4 END,
+ coalesce($5::uuid,$6::uuid,$7::uuid,$8::uuid),true) AS created_at
+), allocated AS (
+ UPDATE agents SET next_event_sequence=next_event_sequence+1 WHERE id=$2
+ RETURNING next_event_sequence-1 AS sequence
+)
+INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,agent_input_id,model_output_id,
+ context_checkpoint_id,tool_call_result_id,is_opening_event,created_at,idempotency_key)
+SELECT $1,$2,$3,sequence,$4,$5,
+ $6,$7,$8,$9,payload.created_at,
+ $10 FROM allocated CROSS JOIN payload
+RETURNING id,sequence,created_at
+`
+
+type AppendExecutionEventBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type AppendExecutionEventParams struct {
+	ID             uuid.UUID
+	AgentID        uuid.UUID
+	TurnID         *uuid.UUID
+	Kind           string
+	InputID        *uuid.UUID
+	OutputID       *uuid.UUID
+	CheckpointID   *uuid.UUID
+	ResultID       *uuid.UUID
+	Opening        bool
+	IdempotencyKey *string
+	ProjectID      uuid.UUID
+}
+
+type AppendExecutionEventRow struct {
+	ID        uuid.UUID
+	Sequence  int64
+	CreatedAt time.Time
+}
+
+func (q *Queries) AppendExecutionEvent(ctx context.Context, db DBTX, arg []AppendExecutionEventParams) *AppendExecutionEventBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.AgentID,
+			a.TurnID,
+			a.Kind,
+			a.InputID,
+			a.OutputID,
+			a.CheckpointID,
+			a.ResultID,
+			a.Opening,
+			a.IdempotencyKey,
+			a.ProjectID,
+		}
+		batch.Queue(appendExecutionEvent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &AppendExecutionEventBatchResults{br, len(arg), false}
+}
+
+func (b *AppendExecutionEventBatchResults) QueryRow(f func(int, AppendExecutionEventRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i AppendExecutionEventRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.Sequence, &i.CreatedAt)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *AppendExecutionEventBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const captureExecutionOpening = `-- name: CaptureExecutionOpening :batchmany
+WITH watermark AS MATERIALIZED (
+    SELECT coalesce(
+        $1::bigint,
+        (SELECT a.next_event_sequence - 1 FROM agents a WHERE a.id=$2)
+    )::bigint AS sequence
+), boundary AS MATERIALIZED (
+    SELECT greatest(
+        coalesce((SELECT output.sequence FROM agent_events output WHERE output.agent_id=$2
+                  AND output.event_kind='model_output' AND output.sequence<=(SELECT sequence FROM watermark)
+                  ORDER BY output.sequence DESC LIMIT 1),0),
+        $3::bigint
+    )::bigint AS sequence
+), content_openings AS NOT MATERIALIZED (
+    SELECT i.id,e.turn_id,e.sequence,e.created_at FROM agent_events e
+    CROSS JOIN LATERAL (
+        SELECT id FROM agent_inputs i
+        WHERE i.project_id=$4 AND i.agent_id=e.agent_id AND i.id=e.agent_input_id
+          AND i.input_kind='content' AND i.state='resolved' AND i.admitted_event_id=e.id
+        LIMIT 1
+    ) i
+    WHERE e.agent_id=$2 AND e.is_opening_event AND e.sequence<=(SELECT sequence FROM watermark)
+), unanswered AS MATERIALIZED (
+    SELECT id,sequence,created_at FROM content_openings
+    WHERE sequence>(SELECT sequence FROM boundary)
+)
+SELECT id,sequence,created_at FROM unanswered
+UNION ALL
+SELECT opening.id,opening.sequence,opening.created_at FROM content_openings opening
+WHERE opening.turn_id=$5::uuid AND NOT EXISTS(SELECT 1 FROM unanswered)
+ORDER BY sequence
+`
+
+type CaptureExecutionOpeningBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type CaptureExecutionOpeningParams struct {
+	Watermark    *int64
+	AgentID      uuid.UUID
+	StopSequence int64
+	ProjectID    uuid.UUID
+	TurnID       uuid.UUID
+}
+
+type CaptureExecutionOpeningRow struct {
+	ID        uuid.UUID
+	Sequence  int64
+	CreatedAt time.Time
+}
+
+func (q *Queries) CaptureExecutionOpening(ctx context.Context, db DBTX, arg []CaptureExecutionOpeningParams) *CaptureExecutionOpeningBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Watermark,
+			a.AgentID,
+			a.StopSequence,
+			a.ProjectID,
+			a.TurnID,
+		}
+		batch.Queue(captureExecutionOpening, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &CaptureExecutionOpeningBatchResults{br, len(arg), false}
+}
+
+func (b *CaptureExecutionOpeningBatchResults) Query(f func(int, []CaptureExecutionOpeningRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		items := []CaptureExecutionOpeningRow{}
+		if b.closed {
+			if f != nil {
+				f(t, items, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		err := func() error {
+			rows, err := b.br.Query()
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var i CaptureExecutionOpeningRow
+				if err := rows.Scan(&i.ID, &i.Sequence, &i.CreatedAt); err != nil {
+					return err
+				}
+				items = append(items, i)
+			}
+			return rows.Err()
+		}()
+		if f != nil {
+			f(t, items, err)
+		}
+	}
+}
+
+func (b *CaptureExecutionOpeningBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const createExecutionCheckpoint = `-- name: CreateExecutionCheckpoint :batchone
+INSERT INTO context_checkpoints(id,agent_id,summarized_through_event_sequence,producer_model_call_context_id,summary,
+ opening_input_ids,opening_event_sequence,created_at)
+VALUES($1,$2,$3,$4,$5,
+ $6::uuid[],$7,statement_timestamp())
+RETURNING id,created_at
+`
+
+type CreateExecutionCheckpointBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type CreateExecutionCheckpointParams struct {
+	ID              uuid.UUID
+	AgentID         uuid.UUID
+	SourceEnd       int64
+	ContextID       uuid.UUID
+	Summary         string
+	OpeningIds      []uuid.UUID
+	OpeningSequence *int64
+}
+
+type CreateExecutionCheckpointRow struct {
+	ID        uuid.UUID
+	CreatedAt time.Time
+}
+
+func (q *Queries) CreateExecutionCheckpoint(ctx context.Context, db DBTX, arg []CreateExecutionCheckpointParams) *CreateExecutionCheckpointBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.AgentID,
+			a.SourceEnd,
+			a.ContextID,
+			a.Summary,
+			a.OpeningIds,
+			a.OpeningSequence,
+		}
+		batch.Queue(createExecutionCheckpoint, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &CreateExecutionCheckpointBatchResults{br, len(arg), false}
+}
+
+func (b *CreateExecutionCheckpointBatchResults) QueryRow(f func(int, CreateExecutionCheckpointRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i CreateExecutionCheckpointRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&i.ID, &i.CreatedAt)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *CreateExecutionCheckpointBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :batchexec
+INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
+SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
+ $7,$8::integer,'awaiting_authorization',o.created_at FROM model_outputs o
+ WHERE o.agent_id=$3 AND o.id=$9
+`
+
+type CreateExecutionToolProposalBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type CreateExecutionToolProposalParams struct {
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	AgentID        uuid.UUID
+	ProviderCallID string
+	Name           string
+	Input          json.RawMessage
+	Type           string
+	TimeoutSeconds *int32
+	OutputID       uuid.UUID
+}
+
+func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg []CreateExecutionToolProposalParams) *CreateExecutionToolProposalBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.ID,
+			a.ProjectID,
+			a.AgentID,
+			a.ProviderCallID,
+			a.Name,
+			a.Input,
+			a.Type,
+			a.TimeoutSeconds,
+			a.OutputID,
+		}
+		batch.Queue(createExecutionToolProposal, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &CreateExecutionToolProposalBatchResults{br, len(arg), false}
+}
+
+func (b *CreateExecutionToolProposalBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *CreateExecutionToolProposalBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const deferExecutionClaim = `-- name: DeferExecutionClaim :batchexec
+UPDATE agent_wakeups
+SET ready_at=statement_timestamp()+($1::bigint*interval '1 second'),
+    updated_at=statement_timestamp()
+WHERE agent_id=$2 AND ready_at<=statement_timestamp()
+`
+
+type DeferExecutionClaimBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type DeferExecutionClaimParams struct {
+	DelaySeconds int64
+	AgentID      uuid.UUID
+}
+
+func (q *Queries) DeferExecutionClaim(ctx context.Context, db DBTX, arg []DeferExecutionClaimParams) *DeferExecutionClaimBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.DelaySeconds,
+			a.AgentID,
+		}
+		batch.Queue(deferExecutionClaim, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &DeferExecutionClaimBatchResults{br, len(arg), false}
+}
+
+func (b *DeferExecutionClaimBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *DeferExecutionClaimBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :batchexec
+WITH deliveries AS MATERIALIZED (
+    SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
+           (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
+           item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
+    FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS delivery(item, position)
+), matched AS MATERIALIZED (
+    SELECT agent.id AS agent_id, webhook.id, webhook.org_id, d.event_type
+    FROM (SELECT DISTINCT agent_id, event_type FROM deliveries) d
+    JOIN agents agent ON agent.id = d.agent_id
+    -- Match once per incoming agent and type. Starting with a sparse webhook
+    -- table can otherwise expand every agent in an unrelated project.
+    CROSS JOIN LATERAL (
+        SELECT DISTINCT ON (w.url, w.signing_secret_id) w.id, w.org_id, w.project_id
+        FROM event_webhooks w
+        WHERE w.project_id = agent.project_id AND w.org_id = agent.org_id
+          AND w.deleted_at IS NULL
+          AND d.event_type = ANY(w.event_types)
+          AND (
+              (w.agent_profile_id IS NULL AND w.agent_id IS NULL) OR
+              w.agent_profile_id = agent.agent_profile_id OR
+              (w.agent_profile_id IS NULL AND w.agent_id = agent.id)
+          )
+        ORDER BY w.url, w.signing_secret_id, w.id
+    ) webhook
+    JOIN projects project ON project.id = webhook.project_id
+    JOIN orgs org ON org.id = project.org_id
+    WHERE project.deleted_at IS NULL
+      AND org.deleted_at IS NULL
+)
+INSERT INTO event_webhook_deliveries
+    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+FROM deliveries d
+JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+ORDER BY d.position, m.id
+`
+
+type EnqueueMatchingEventWebhooksBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type EnqueueMatchingEventWebhooksParams struct {
+	Deliveries json.RawMessage
+}
+
+func (q *Queries) EnqueueMatchingEventWebhooks(ctx context.Context, db DBTX, arg []EnqueueMatchingEventWebhooksParams) *EnqueueMatchingEventWebhooksBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Deliveries,
+		}
+		batch.Queue(enqueueMatchingEventWebhooks, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &EnqueueMatchingEventWebhooksBatchResults{br, len(arg), false}
+}
+
+func (b *EnqueueMatchingEventWebhooksBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *EnqueueMatchingEventWebhooksBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const enqueueOtelExportDeliveries = `-- name: EnqueueOtelExportDeliveries :batchexec
+INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
+SELECT exporter.org_id, exporter.id, turn.agent_id, turn.id
+FROM agent_turns turn
+JOIN agents agent ON agent.id = turn.agent_id
+JOIN projects project ON project.id = agent.project_id
+JOIN orgs org ON org.id = project.org_id
+JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
+    AND exporter.project_id = agent.project_id
+WHERE turn.agent_id = $1
+  AND turn.id = ANY($2::uuid[])
+  AND exporter.deleted_at IS NULL
+  AND project.deleted_at IS NULL
+  AND org.deleted_at IS NULL
+  AND otel_trace_sampled(turn.id, exporter.sample_percent)
+ON CONFLICT (exporter_id, turn_id) DO NOTHING
+`
+
+type EnqueueOtelExportDeliveriesBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type EnqueueOtelExportDeliveriesParams struct {
+	AgentID uuid.UUID
+	TurnIds []uuid.UUID
+}
+
+// Queues turns the execution commands have finished. Each turn finishes once,
+// so exporter matching and sampling are decided here once per turn.
+func (q *Queries) EnqueueOtelExportDeliveries(ctx context.Context, db DBTX, arg []EnqueueOtelExportDeliveriesParams) *EnqueueOtelExportDeliveriesBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.AgentID,
+			a.TurnIds,
+		}
+		batch.Queue(enqueueOtelExportDeliveries, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &EnqueueOtelExportDeliveriesBatchResults{br, len(arg), false}
+}
+
+func (b *EnqueueOtelExportDeliveriesBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *EnqueueOtelExportDeliveriesBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const finishExecutionAttempt = `-- name: FinishExecutionAttempt :batchone
+WITH finished AS (
+UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
+ retry_at=CASE WHEN $3::bigint IS NULL THEN NULL
+ ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END,
+ api_format=CASE WHEN c.provider_response_id<>'' THEN c.api_format ELSE $4 END,
+ api_variant=CASE WHEN c.provider_response_id<>'' THEN c.api_variant ELSE $5 END,
+ provider_request_id=$6,
+ provider_response_id=CASE WHEN c.provider_response_id<>'' THEN c.provider_response_id ELSE $7 END,
+ error_kind=$8,error_code=$9,
+ error_message=$10,error_details=$11::jsonb,
+ input_tokens_total=$12::integer,uncached_input_tokens=$13::integer,
+ cache_read_input_tokens=$14::integer,cache_write_input_tokens=$15::integer,
+ output_tokens_total=$16::integer,reasoning_output_tokens=$17::integer,
+ provider_reported_cost_usd=$18::text::numeric,effective_cost_usd=$19::text::numeric,
+ effective_cost_kind=$20::text,
+ provider_metadata=$21::jsonb,
+ input_fingerprint=$22::text,completed_at=statement_timestamp()
+WHERE c.agent_id=$23 AND c.id=$24 AND c.state='started' AND c.runtime_lock_id=$25
+ AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=c.agent_id
+ AND r.id=$25 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
+RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.configured_model_revision_id,c.created_at,c.effective_cost_usd,
+ c.provider_reported_cost_usd,c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
+ c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens
+), pending AS (
+INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,
+ configured_model_revision_id,hour,effective_cost_usd,provider_reported_cost_usd,input_tokens_total,
+ uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens_total,reasoning_output_tokens)
+SELECT f.id,f.org_id,f.project_id,root.agent_profile_id,f.agent_id,f.configured_model_revision_id,
+ date_trunc('hour',f.created_at,'UTC'),coalesce(f.effective_cost_usd,f.provider_reported_cost_usd),
+ f.provider_reported_cost_usd,f.input_tokens_total,f.uncached_input_tokens,f.cache_read_input_tokens,
+ f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens
+FROM finished f JOIN agents agent ON agent.project_id=f.project_id AND agent.id=f.agent_id
+JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
+WHERE num_nonnulls(f.input_tokens_total,f.uncached_input_tokens,f.cache_read_input_tokens,
+ f.cache_write_input_tokens,f.output_tokens_total,f.reasoning_output_tokens,f.provider_reported_cost_usd)>0
+)
+SELECT count(*)::bigint FROM finished
+`
+
+type FinishExecutionAttemptBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type FinishExecutionAttemptParams struct {
+	State             string
+	Recovery          *string
+	RetryMicroseconds *int64
+	ApiFormat         string
+	ApiVariant        string
+	RequestID         string
+	ResponseID        string
+	ErrorKind         string
+	ErrorCode         string
+	ErrorMessage      string
+	ErrorDetails      json.RawMessage
+	InputTokens       *int32
+	UncachedTokens    *int32
+	CacheReadTokens   *int32
+	CacheWriteTokens  *int32
+	OutputTokens      *int32
+	ReasoningTokens   *int32
+	Cost              *string
+	EffectiveCost     *string
+	EffectiveCostKind *string
+	ProviderMetadata  json.RawMessage
+	InputFingerprint  *string
+	AgentID           uuid.UUID
+	ID                uuid.UUID
+	RuntimeID         uuid.UUID
+}
+
+func (q *Queries) FinishExecutionAttempt(ctx context.Context, db DBTX, arg []FinishExecutionAttemptParams) *FinishExecutionAttemptBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.State,
+			a.Recovery,
+			a.RetryMicroseconds,
+			a.ApiFormat,
+			a.ApiVariant,
+			a.RequestID,
+			a.ResponseID,
+			a.ErrorKind,
+			a.ErrorCode,
+			a.ErrorMessage,
+			a.ErrorDetails,
+			a.InputTokens,
+			a.UncachedTokens,
+			a.CacheReadTokens,
+			a.CacheWriteTokens,
+			a.OutputTokens,
+			a.ReasoningTokens,
+			a.Cost,
+			a.EffectiveCost,
+			a.EffectiveCostKind,
+			a.ProviderMetadata,
+			a.InputFingerprint,
+			a.AgentID,
+			a.ID,
+			a.RuntimeID,
+		}
+		batch.Queue(finishExecutionAttempt, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &FinishExecutionAttemptBatchResults{br, len(arg), false}
+}
+
+func (b *FinishExecutionAttemptBatchResults) QueryRow(f func(int, int64, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var column_1 int64
+		if b.closed {
+			if f != nil {
+				f(t, column_1, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(&column_1)
+		if f != nil {
+			f(t, column_1, err)
+		}
+	}
+}
+
+func (b *FinishExecutionAttemptBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const insertExecutionContent = `-- name: InsertExecutionContent :batchexec
+WITH payload AS MATERIALIZED (
+ SELECT agent_payload_created_at($14,$1,$2,
+ coalesce($3::uuid,$4::uuid,$5::uuid),false) AS created_at
+)
+INSERT INTO content_blocks(agent_id,owner_kind,owner_agent_input_id,owner_model_output_id,owner_tool_call_result_id,
+ ordinal,block_kind,text_content,structured_data,artifact_id,tool_call_id,exclude_from_model_context,metadata,created_at)
+SELECT $1,$2,$3,$4,$5,
+ $6,$7,$8,$9::jsonb,$10,$11,
+ $12,$13::jsonb,payload.created_at FROM payload
+`
+
+type InsertExecutionContentBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type InsertExecutionContentParams struct {
+	AgentID    uuid.UUID
+	OwnerKind  string
+	InputID    *uuid.UUID
+	OutputID   *uuid.UUID
+	ResultID   *uuid.UUID
+	Ordinal    int32
+	Kind       string
+	Text       *string
+	Data       *json.RawMessage
+	ArtifactID *uuid.UUID
+	ToolID     *uuid.UUID
+	Exclude    bool
+	Metadata   json.RawMessage
+	ProjectID  uuid.UUID
+}
+
+func (q *Queries) InsertExecutionContent(ctx context.Context, db DBTX, arg []InsertExecutionContentParams) *InsertExecutionContentBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.AgentID,
+			a.OwnerKind,
+			a.InputID,
+			a.OutputID,
+			a.ResultID,
+			a.Ordinal,
+			a.Kind,
+			a.Text,
+			a.Data,
+			a.ArtifactID,
+			a.ToolID,
+			a.Exclude,
+			a.Metadata,
+			a.ProjectID,
+		}
+		batch.Queue(insertExecutionContent, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &InsertExecutionContentBatchResults{br, len(arg), false}
+}
+
+func (b *InsertExecutionContentBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *InsertExecutionContentBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
 
 const loadExecutionContexts = `-- name: LoadExecutionContexts :batchmany
 WITH outputs AS (
@@ -483,6 +1348,81 @@ func (b *LoadExecutionPendingConfigBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const openExecutionTurn = `-- name: OpenExecutionTurn :batchone
+WITH opened AS (
+ INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
+ SELECT $2,$1,coalesce((SELECT max(turn_sequence)+1 FROM agent_turns
+  WHERE agent_id=$1),1),$3,$3
+ RETURNING turn_sequence
+)
+SELECT o.turn_sequence,a.current_config_id,a.interaction_target_id,
+ coalesce(a.interaction_handler_key,'')::text AS handler_key,a.interaction_auto_select
+FROM opened o JOIN agents a ON a.id=$1
+`
+
+type OpenExecutionTurnBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type OpenExecutionTurnParams struct {
+	AgentID uuid.UUID
+	ID      uuid.UUID
+	EventID uuid.UUID
+}
+
+type OpenExecutionTurnRow struct {
+	TurnSequence          int64
+	CurrentConfigID       uuid.UUID
+	InteractionTargetID   *uuid.UUID
+	HandlerKey            string
+	InteractionAutoSelect bool
+}
+
+func (q *Queries) OpenExecutionTurn(ctx context.Context, db DBTX, arg []OpenExecutionTurnParams) *OpenExecutionTurnBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.AgentID,
+			a.ID,
+			a.EventID,
+		}
+		batch.Queue(openExecutionTurn, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &OpenExecutionTurnBatchResults{br, len(arg), false}
+}
+
+func (b *OpenExecutionTurnBatchResults) QueryRow(f func(int, OpenExecutionTurnRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i OpenExecutionTurnRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.TurnSequence,
+			&i.CurrentConfigID,
+			&i.InteractionTargetID,
+			&i.HandlerKey,
+			&i.InteractionAutoSelect,
+		)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *OpenExecutionTurnBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const publishExecution = `-- name: PublishExecution :batchone
 WITH scope AS MATERIALIZED (
  SELECT a.id AS agent_id,$1::timestamptz AS logical_ready_at
@@ -593,6 +1533,114 @@ func (b *PublishExecutionBatchResults) QueryRow(f func(int, uuid.UUID, error)) {
 }
 
 func (b *PublishExecutionBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const resolveExecutionInput = `-- name: ResolveExecutionInput :batchone
+UPDATE agent_inputs i SET state='resolved',admitted_event_id=$1,
+ admitted_at=e.created_at,resolved_at=e.created_at,
+ opening_input_ids=$2::uuid[],opening_event_sequence=$3::bigint
+FROM agent_events e WHERE i.agent_id=$4 AND i.id=$5 AND i.state='received'
+ AND e.agent_id=i.agent_id AND e.id=$1 AND e.agent_input_id=i.id
+RETURNING i.id, i.project_id, i.agent_id, i.state, i.input_rank, i.actor_id, i.input_kind, i.integration_target_id, coalesce(i.idempotency_scope, '') AS idempotency_scope, coalesce(i.input_idempotency_key, '') AS input_idempotency_key, i.queued_at, i.admitted_event_id, i.admitted_at, i.canceled_at, i.delivery_mode, coalesce(i.control_type, '') AS control_type, i.target_interaction_id, i.agent_config_id, i.resolved_at, i.metadata, i.scheduled_for
+`
+
+type ResolveExecutionInputBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ResolveExecutionInputParams struct {
+	EventID         *uuid.UUID
+	OpeningIds      []uuid.UUID
+	OpeningSequence *int64
+	AgentID         uuid.UUID
+	ID              uuid.UUID
+}
+
+type ResolveExecutionInputRow struct {
+	ID                  uuid.UUID
+	ProjectID           uuid.UUID
+	AgentID             uuid.UUID
+	State               string
+	InputRank           int64
+	ActorID             *uuid.UUID
+	InputKind           string
+	IntegrationTargetID *uuid.UUID
+	IdempotencyScope    string
+	InputIdempotencyKey string
+	QueuedAt            time.Time
+	AdmittedEventID     *uuid.UUID
+	AdmittedAt          *time.Time
+	CanceledAt          *time.Time
+	DeliveryMode        string
+	ControlType         string
+	TargetInteractionID *uuid.UUID
+	AgentConfigID       *uuid.UUID
+	ResolvedAt          *time.Time
+	Metadata            json.RawMessage
+	ScheduledFor        *time.Time
+}
+
+func (q *Queries) ResolveExecutionInput(ctx context.Context, db DBTX, arg []ResolveExecutionInputParams) *ResolveExecutionInputBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.EventID,
+			a.OpeningIds,
+			a.OpeningSequence,
+			a.AgentID,
+			a.ID,
+		}
+		batch.Queue(resolveExecutionInput, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &ResolveExecutionInputBatchResults{br, len(arg), false}
+}
+
+func (b *ResolveExecutionInputBatchResults) QueryRow(f func(int, ResolveExecutionInputRow, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		var i ResolveExecutionInputRow
+		if b.closed {
+			if f != nil {
+				f(t, i, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		row := b.br.QueryRow()
+		err := row.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.AgentID,
+			&i.State,
+			&i.InputRank,
+			&i.ActorID,
+			&i.InputKind,
+			&i.IntegrationTargetID,
+			&i.IdempotencyScope,
+			&i.InputIdempotencyKey,
+			&i.QueuedAt,
+			&i.AdmittedEventID,
+			&i.AdmittedAt,
+			&i.CanceledAt,
+			&i.DeliveryMode,
+			&i.ControlType,
+			&i.TargetInteractionID,
+			&i.AgentConfigID,
+			&i.ResolvedAt,
+			&i.Metadata,
+			&i.ScheduledFor,
+		)
+		if f != nil {
+			f(t, i, err)
+		}
+	}
+}
+
+func (b *ResolveExecutionInputBatchResults) Close() error {
 	b.closed = true
 	return b.br.Close()
 }

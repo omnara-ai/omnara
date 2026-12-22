@@ -642,7 +642,7 @@ func IntegrationAdmitInputs(
 	if err := applyAdmissionDestination(ctx, unit, projectID, agentID, admitted); err != nil {
 		return AdmittedAgentInputTurn{}, err
 	}
-	return shapeAdmission(ctx, dbsqlc.New(unit.DB()), projectID, agentID, admitted)
+	return shapeAdmission(projectID, agentID, admitted), nil
 }
 
 type AppendTypedAgentEventInput struct {
