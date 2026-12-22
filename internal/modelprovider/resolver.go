@@ -223,6 +223,7 @@ func (r Resolver) Resolve(ctx context.Context, selection model.Selection) (model
 			ModelCapabilities:     capabilities,
 			APIVariant:            providerConfig.APIVariant,
 			APIVariantOptions:     revision.APIVariantOptions,
+			BedrockGateway:        providerConfig.BedrockEndpoint().GatewayPrefix != "",
 		}
 		return resolved, nil
 	default:

@@ -103,7 +103,7 @@ func ClaudeSupportsPerMessageEffort(providerModelSlug string) bool {
 	case "fable", "mythos":
 		return atLeast(5, 1)
 	case "opus":
-		return atLeast(5, 0)
+		return atLeast(5, 5) || atLeast(5, 0) && !strings.Contains(providerModelSlug, "anthropic.")
 	case "sonnet", "haiku":
 		return atLeast(5, 5)
 	}

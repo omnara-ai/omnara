@@ -1100,7 +1100,7 @@ export type CreateModelProviderConfigResponse = {
 };
 
 /**
- * The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+ * An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
  */
 export type ModelCatalog = {
     status: 'ok' | 'failed';
