@@ -186,7 +186,7 @@ func TestProjectRenderedMediaOmitsHistoricalImagesAboveClaudeLimit(t *testing.T)
 		{client: Client{ProviderModelSlug: "anthropic/claude-fable-5.1"}, sizeBytes: maxClaudeImageBytes + 1},
 		{client: Client{ProviderModelSlug: "us.anthropic.claude-opus-5-5"}, sizeBytes: maxClaudeImageBytes + 1},
 		{client: openRouterGPTWithClaudeFallback, sizeBytes: maxClaudeImageBytes + 1},
-		{client: Client{ProviderModelSlug: "openai/gpt-6-sol"}, sizeBytes: maxClaudeImageBytes + 1, want: 1},
+		{client: Client{ProviderModelSlug: "claude-proxy/gpt-5.6"}, sizeBytes: maxClaudeImageBytes + 1, want: 1},
 	} {
 		resolved := mediaTestResolved()
 		image := resolved[mediaTestImageID]

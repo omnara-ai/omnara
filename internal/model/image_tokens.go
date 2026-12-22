@@ -7,6 +7,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,12 +35,7 @@ type ImageModels struct {
 }
 
 func (m ImageModels) IncludesClaude() bool {
-	for _, slug := range m.slugs {
-		if strings.Contains(strings.ToLower(slug), "claude") {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(m.slugs, IsClaudeFamilyModelSlug)
 }
 
 func (m ImageModels) RenderImage(occurrence modelcontext.ResolvedMediaOccurrence) modelcontext.RenderedMedia {
