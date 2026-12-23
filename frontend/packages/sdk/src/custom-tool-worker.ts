@@ -96,6 +96,7 @@ export function createCustomToolWorker(options: CreateCustomToolWorkerOptions): 
         signal: checkOptions.signal,
         throwOnError: true,
         responseStyle: 'fields',
+        parseAs: 'json',
       })
       if (page.data.length > query.limit)
         throw new Error('tool-call page exceeded its requested limit')
