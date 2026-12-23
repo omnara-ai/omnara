@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	"github.com/omnara-ai/omnara/internal/storage/internal/skillops"
 	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
@@ -456,6 +458,69 @@ func TestSkillIdentityAndRevisionMutationPolicies(t *testing.T) {
 		_, err := pool.Exec(ctx, statement, skill.ID)
 		require.True(t, isPgCode(err, "25006"), "%s mutation error = %v, want SQLSTATE 25006", label, err)
 	}
+}
+
+type partialSkillCleanup struct {
+	blobstore.Store
+	deleted atomic.Bool
+}
+
+func (s *partialSkillCleanup) DeleteBlob(ctx context.Context, key string) error {
+	if s.deleted.Swap(true) {
+		return context.DeadlineExceeded
+	}
+	return s.Store.DeleteBlob(ctx, key)
+}
+
+func TestSkillArchiveCleanupRetriesUnconfirmedDeletes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	blobs := integrationblob.MustOpen(t, ctx)
+	store := newIntegrationStore(pool, WithBlobStore(&partialSkillCleanup{Store: blobs}))
+	admin := createSecretTestUser(t, ctx, store, "Skill cleanup admin", "admin")
+	input := skillstore.CreateSkillInput{
+		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerProject, OwnerProjectID: testProjectID,
+		Name: "retry-cleanup", Actor: userPrincipal(admin.ID),
+	}
+	var skill skillstore.SkillRecord
+	for range skillops.ArchiveDeleteConcurrency + 1 {
+		skill = createIntegrationSkill(t, ctx, store, input)
+	}
+	tx := integrationdb.BeginTx(t, ctx, pool)
+	archives, err := skillops.Delete(ctx, dbsqlc.New(tx), testOrgID, skill.ID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+	expired, cancel := context.WithTimeout(ctx, 0)
+	defer cancel()
+	skillops.PurgeDeleted(expired, testQueries(store), blobs, archives)
+	replacement := createIntegrationSkill(t, ctx, store, input)
+
+	makeDue := func(want int64) {
+		t.Helper()
+		tag, err := pool.Exec(ctx, "UPDATE pending_skill_archive_deletes SET retry_at = statement_timestamp()")
+		require.NoError(t, err)
+		require.Equal(t, want, tag.RowsAffected())
+	}
+	makeDue(skillops.ArchiveDeleteConcurrency + 1)
+	full, err := store.Skills().RetryArchiveDeletes(ctx)
+	require.NoError(t, err)
+	require.True(t, full)
+
+	worker := newIntegrationStore(pool, WithBlobStore(blobs))
+	full, err = worker.Skills().RetryArchiveDeletes(ctx)
+	require.NoError(t, err)
+	require.False(t, full)
+	makeDue(skillops.ArchiveDeleteConcurrency - 1)
+	full, err = worker.Skills().RetryArchiveDeletes(ctx)
+	require.NoError(t, err)
+	require.False(t, full)
+	makeDue(0)
+	assertSkillRevisionSetDeleted(t, ctx, worker, skill.ID)
+	_, _, err = worker.Skills().LoadSkillArchive(ctx, mustPublicID(t, publicid.KindSkill, replacement.ID),
+		mustPublicID(t, publicid.KindSkillRevision, replacement.RevisionID))
+	require.NoError(t, err)
 }
 
 func TestProjectDeletionSoftDeletesSkillRevisionSet(t *testing.T) {

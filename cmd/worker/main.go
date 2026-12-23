@@ -47,6 +47,7 @@ import (
 const (
 	integrationHTTPClientTimeout  = 5 * time.Minute
 	cronTriggerFireInterval       = 30 * time.Second
+	skillArchiveCleanupInterval   = time.Minute
 	modelPriceReloadInterval      = time.Minute
 	workerCapacityPerDBConnection = 8
 )
@@ -290,6 +291,19 @@ func main() {
 		defer close(cronTriggerDone)
 		runCronTriggerFireLoop(ctx, log, cronTriggerService, cronTriggerFireInterval)
 	}()
+	archiveCleanupDone := make(chan struct{})
+	go func() {
+		defer close(archiveCleanupDone)
+		runBatchLoop(ctx, skillArchiveCleanupInterval, func() bool {
+			batchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			full, err := store.Skills().RetryArchiveDeletes(batchCtx)
+			if err != nil && ctx.Err() == nil {
+				log.WarnContext(ctx, "retry skill archive cleanup", "error", err)
+			}
+			return full
+		})
+	}()
 	modelPricesDone := make(chan struct{})
 	go func() {
 		defer close(modelPricesDone)
@@ -441,6 +455,7 @@ func main() {
 		<-workerErr
 	}
 	<-cronTriggerDone
+	<-archiveCleanupDone
 	<-modelPricesDone
 	<-discordDone
 	if discordRunErr != nil && signalCtx.Err() == nil {

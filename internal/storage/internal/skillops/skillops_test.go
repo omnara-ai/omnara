@@ -25,16 +25,20 @@ func (s purgeStore) DeleteBlob(ctx context.Context, _ string) error {
 	return s.remove(ctx)
 }
 
+func testArchives() []ArchiveRef {
+	archives := make([]ArchiveRef, 20)
+	for i := range archives {
+		archives[i] = ArchiveRef{SkillID: uuid.New(), RevisionID: uuid.New()}
+	}
+	return archives
+}
+
 func purgeAfterCancellation(t *testing.T, remove func(context.Context) error) string {
 	t.Helper()
 	var logs bytes.Buffer
 	ctx, cancel := context.WithCancel(log.WithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil))))
 	cancel()
-	archives := make([]ArchiveRef, 20)
-	for i := range archives {
-		archives[i] = ArchiveRef{SkillID: uuid.New(), RevisionID: uuid.New()}
-	}
-	Purge(ctx, purgeStore{remove: remove}, archives)
+	Purge(ctx, purgeStore{remove: remove}, testArchives())
 	require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("level=WARN")))
 	return logs.String()
 }
@@ -55,17 +59,22 @@ func TestPurgeSurvivesCancellationAndContinuesAfterFailure(t *testing.T) {
 	require.Contains(t, warning, "timed_out=false")
 }
 
-func TestPurgeHasOneDeadlineForAllArchives(t *testing.T) {
+func TestPurgeDeletedHasOneDeadlineForAllArchives(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		ctx := log.WithLogger(t.Context(), slog.New(slog.NewTextHandler(&logs, nil)))
 		var calls atomic.Int32
-		start := time.Now()
-		warning := purgeAfterCancellation(t, func(ctx context.Context) error {
+		blobs := purgeStore{remove: func(ctx context.Context) error {
 			calls.Add(1)
 			<-ctx.Done()
 			return ctx.Err()
-		})
-		require.Equal(t, 10*time.Second, time.Since(start))
-		require.Equal(t, int32(8), calls.Load())
+		}}
+		start := time.Now()
+		PurgeDeleted(ctx, nil, blobs, testArchives())
+		require.Equal(t, 9*time.Second, time.Since(start))
+		require.Equal(t, int32(ArchiveDeleteConcurrency), calls.Load())
+		warning := logs.String()
+		require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("level=WARN")))
 		require.Contains(t, warning, "unconfirmed=20 ")
 		require.Contains(t, warning, "timed_out=true")
 		require.Contains(t, warning, context.DeadlineExceeded.Error())

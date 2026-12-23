@@ -16,6 +16,8 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+const ArchiveDeleteConcurrency = 8
+
 var (
 	ErrConflict = errors.New("skill lifecycle conflict")
 	ErrNotFound = errors.New("skill not found")
@@ -105,21 +107,37 @@ func ListArchiveRefs(
 	return refs, nil
 }
 
-// Purge best-effort deletes archives. The soft-deleted revision rows retain
-// their metadata and instructions.
+// Purge best-effort deletes archives.
 func Purge(ctx context.Context, blobs blobstore.Store, archives []ArchiveRef) {
-	if len(archives) == 0 {
+	purge(context.WithoutCancel(ctx), blobs, archives, 10*time.Second)
+}
+
+func PurgeDeleted(ctx context.Context, q *dbsqlc.Queries, blobs blobstore.Store, archives []ArchiveRef) {
+	confirmed := purge(ctx, blobs, archives, 9*time.Second)
+	if len(confirmed) == 0 {
 		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := q.ConfirmSkillArchiveDeletes(ctx, dbsqlc.ConfirmSkillArchiveDeletesParams{Ids: confirmed}); err != nil {
+		log.LoggerFromContext(ctx).WarnContext(ctx, "confirm skill archive cleanup", "archives", len(confirmed), "error", err)
+	}
+}
+
+func purge(ctx context.Context, blobs blobstore.Store, archives []ArchiveRef, timeout time.Duration) []uuid.UUID {
+	if len(archives) == 0 {
+		return nil
 	}
 	if blobs == nil {
 		log.LoggerFromContext(ctx).WarnContext(ctx, "skill archive cleanup skipped: no blob store",
 			"archives", len(archives))
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var group errgroup.Group
-	group.SetLimit(8)
+	group.SetLimit(ArchiveDeleteConcurrency)
+	ids := make([]uuid.UUID, len(archives))
 	var confirmed atomic.Int64
 	for _, archive := range archives {
 		if ctx.Err() != nil {
@@ -140,7 +158,7 @@ func Purge(ctx context.Context, blobs blobstore.Store, archives []ArchiveRef) {
 			if err := blobs.DeleteBlob(ctx, ArchiveKey(publicSkillID, publicRevisionID)); err != nil {
 				return err
 			}
-			confirmed.Add(1)
+			ids[confirmed.Add(1)-1] = archive.RevisionID
 			return nil
 		})
 	}
@@ -154,4 +172,5 @@ func Purge(ctx context.Context, blobs blobstore.Store, archives []ArchiveRef) {
 			"archives", len(archives), "unconfirmed", unconfirmed,
 			"timed_out", errors.Is(ctxErr, context.DeadlineExceeded), "error", err)
 	}
+	return ids[:confirmed.Load()]
 }

@@ -58,6 +58,11 @@ type S3Config struct {
 	UsePathStyle bool
 }
 
+type S3ResponseError interface {
+	s3.ResponseError
+	HTTPStatusCode() int
+}
+
 type S3Store struct {
 	client *s3.Client
 	bucket string

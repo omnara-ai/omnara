@@ -1679,7 +1679,7 @@ export const createSkillMutation = (options?: Partial<Options<CreateSkillData>>)
 /**
  * Delete skill
  *
- * Deletes the skill together with all of its revisions and project grants; uploaded archive content is destroyed. No other resources are deleted. Deletion is blocked while an active agent's configuration references the skill.
+ * Deletes the skill and its project grants, immediately revoking access to all revisions. Archive cleanup may finish in the background. Storage retention policies may preserve older versions of the archives. No other resources are deleted. Deletion is blocked while an active agent's configuration references the skill.
  */
 export const deleteSkillMutation = (options?: Partial<Options<DeleteSkillData>>): UseMutationOptions<DeleteSkillResponse, DeleteSkillError, Options<DeleteSkillData>> => {
     const mutationOptions: UseMutationOptions<DeleteSkillResponse, DeleteSkillError, Options<DeleteSkillData>> = {

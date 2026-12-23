@@ -41,24 +41,26 @@ func wrapContentError(ctx context.Context, operation, blobKey string, cause erro
 		return err
 	}
 	fields := log.Fields{"artifact.storage.operation": operation, "blob.key": blobKey}
-	var response interface{ HTTPStatusCode() int }
+	var response blobstore.S3ResponseError
 	var status int
-	if errors.As(cause, &response) && response.HTTPStatusCode() > 0 {
-		status = response.HTTPStatusCode()
-		fields["artifact.storage.http_status"] = status
-	}
-	var service interface{ ErrorCode() string }
 	var code string
-	if errors.As(cause, &service) && storageCodePattern.MatchString(service.ErrorCode()) {
-		code = service.ErrorCode()
-		fields["artifact.storage.code"] = code
-	}
-	var request interface{ ServiceRequestID() string }
-	if errors.As(cause, &request) && request.ServiceRequestID() != "" {
-		fields["artifact.storage.request_id"] = request.ServiceRequestID()
+	if errors.As(cause, &response) {
+		status = response.HTTPStatusCode()
+		if status > 0 {
+			fields["artifact.storage.http_status"] = status
+		}
+		if id := response.ServiceRequestID(); id != "" {
+			fields["artifact.storage.request_id"] = id
+		}
+		var service interface{ ErrorCode() string }
+		if errors.As(response, &service) && storageCodePattern.MatchString(service.ErrorCode()) {
+			code = service.ErrorCode()
+			fields["artifact.storage.code"] = code
+		}
 	}
 
 	reason := "other"
+	var upstream interface{ HTTPStatusCode() int }
 	var network net.Error
 	isNetwork := errors.As(cause, &network)
 	switch {
@@ -75,6 +77,8 @@ func wrapContentError(ctx context.Context, operation, blobKey string, cause erro
 		reason = "denied_or_missing"
 	case status > 0:
 		reason = "http"
+	case errors.As(cause, &upstream) && upstream.HTTPStatusCode() > 0:
+		reason = "non_s3_http"
 	case isNetwork:
 		reason = "network"
 	}

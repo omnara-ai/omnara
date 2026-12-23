@@ -526,7 +526,7 @@ func (s *Service) deleteProjectOnce(
 	if err := unit.Commit(ctx, "delete project"); err != nil {
 		return nil, err
 	}
-	skillops.Purge(ctx, s.blobs, skillArchives)
+	skillops.PurgeDeleted(context.WithoutCancel(ctx), s.q, s.blobs, skillArchives)
 	return machines, nil
 }
 
@@ -698,6 +698,6 @@ func (s *Service) deleteOrganizationOnce(
 	if err := unit.Commit(ctx, "delete organization"); err != nil {
 		return nil, err
 	}
-	skillops.Purge(ctx, s.blobs, skillArchives)
+	skillops.PurgeDeleted(context.WithoutCancel(ctx), s.q, s.blobs, skillArchives)
 	return machines, nil
 }

@@ -381,3 +381,26 @@ WHERE skill_id = sqlc.arg(skill_id) AND deleted_at IS NULL;
 -- name: DeleteSkillGrants :exec
 DELETE FROM skill_grants
 WHERE org_id = sqlc.arg(org_id) AND skill_id = sqlc.arg(skill_id);
+
+-- name: ClaimSkillArchiveDeletes :many
+WITH due AS (
+    SELECT p.revision_id
+    FROM pending_skill_archive_deletes p
+    WHERE p.retry_at <= statement_timestamp()
+    ORDER BY p.retry_at, p.revision_id
+    LIMIT sqlc.arg(batch_size)
+    FOR UPDATE SKIP LOCKED
+), claimed AS (
+    UPDATE pending_skill_archive_deletes p
+    SET retry_at = statement_timestamp() + interval '5 minutes'
+    FROM due
+    WHERE p.revision_id = due.revision_id
+    RETURNING p.revision_id
+)
+SELECT r.skill_id, r.id AS revision_id
+FROM claimed c JOIN skill_revisions r ON r.id = c.revision_id
+WHERE r.deleted_at IS NOT NULL;
+
+-- name: ConfirmSkillArchiveDeletes :exec
+DELETE FROM pending_skill_archive_deletes
+WHERE revision_id = ANY(sqlc.arg(ids)::uuid[]);

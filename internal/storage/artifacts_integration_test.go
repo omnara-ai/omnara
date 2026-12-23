@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -122,6 +123,10 @@ func (e blobResponseError) ErrorCode() string      { return e.code }
 func (blobResponseError) HTTPStatusCode() int      { return 403 }
 func (blobResponseError) ServiceRequestID() string { return "storage-request-id" }
 
+type s3ResponseError struct{ blobResponseError }
+
+func (s3ResponseError) ServiceHostID() string { return "" }
+
 func TestArtifactContentErrorsHideProviderDetails(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -154,9 +159,9 @@ func TestArtifactContentErrorsHideProviderDetails(t *testing.T) {
 		{blobResponseError{context.DeadlineExceeded, ""}, "timeout", nil},
 	} {
 		logs.Reset()
-		blobs.getErr = tc.cause
+		blobs.getErr = s3ResponseError{tc.cause}
 		_, _, err = store.Artifacts().GetArtifactBlob(readCtx, input.ProjectID, input.AgentID, record.ID)
-		require.ErrorIs(t, err, tc.cause)
+		require.ErrorIs(t, err, blobs.getErr)
 		require.NotErrorIs(t, err, storeerr.ErrNotFound)
 		require.EqualError(t, err, "could not read artifact content")
 		var warning map[string]any
@@ -171,6 +176,19 @@ func TestArtifactContentErrorsHideProviderDetails(t *testing.T) {
 		require.Equal(t, tc.wantCode, warning["artifact.storage.code"])
 		require.NotContains(t, logs.String(), private.Error())
 	}
+
+	logs.Reset()
+	blobs.getErr = fmt.Errorf("get identity: %w", blobResponseError{private, "AccessDenied"})
+	_, _, err = store.Artifacts().GetArtifactBlob(readCtx, input.ProjectID, input.AgentID, record.ID)
+	require.ErrorIs(t, err, private)
+	require.EqualError(t, err, "could not read artifact content")
+	var upstream map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &upstream))
+	require.Equal(t, "non_s3_http", upstream["artifact.storage.reason"])
+	require.NotContains(t, upstream, "artifact.storage.http_status")
+	require.NotContains(t, upstream, "artifact.storage.request_id")
+	require.NotContains(t, upstream, "artifact.storage.code")
+	require.NotContains(t, logs.String(), private.Error())
 
 	logs.Reset()
 	blobs.getErr = blobstore.ErrMissingDigest

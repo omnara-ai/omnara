@@ -58,8 +58,23 @@ func (s *Store) DeleteSkill(ctx context.Context, input DeleteSkillInput) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit delete skill: %w", err)
 	}
-	skillops.Purge(ctx, s.blobs, archives)
+	skillops.PurgeDeleted(context.WithoutCancel(ctx), s.q, s.blobs, archives)
 	return nil
+}
+
+func (s *Store) RetryArchiveDeletes(ctx context.Context) (bool, error) {
+	rows, err := s.q.ClaimSkillArchiveDeletes(ctx, dbsqlc.ClaimSkillArchiveDeletesParams{
+		BatchSize: skillops.ArchiveDeleteConcurrency,
+	})
+	if err != nil {
+		return false, fmt.Errorf("claim skill archive deletes: %w", err)
+	}
+	archives := make([]skillops.ArchiveRef, len(rows))
+	for i, row := range rows {
+		archives[i] = skillops.ArchiveRef(row)
+	}
+	skillops.PurgeDeleted(ctx, s.q, s.blobs, archives)
+	return len(rows) == skillops.ArchiveDeleteConcurrency, nil
 }
 
 func lockSkillTx(ctx context.Context, qtx *dbsqlc.Queries, orgID, skillID uuid.UUID) error {

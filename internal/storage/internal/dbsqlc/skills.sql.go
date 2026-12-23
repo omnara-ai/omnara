@@ -12,6 +12,69 @@ import (
 	"github.com/google/uuid"
 )
 
+const claimSkillArchiveDeletes = `-- name: ClaimSkillArchiveDeletes :many
+WITH due AS (
+    SELECT p.revision_id
+    FROM pending_skill_archive_deletes p
+    WHERE p.retry_at <= statement_timestamp()
+    ORDER BY p.retry_at, p.revision_id
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+), claimed AS (
+    UPDATE pending_skill_archive_deletes p
+    SET retry_at = statement_timestamp() + interval '5 minutes'
+    FROM due
+    WHERE p.revision_id = due.revision_id
+    RETURNING p.revision_id
+)
+SELECT r.skill_id, r.id AS revision_id
+FROM claimed c JOIN skill_revisions r ON r.id = c.revision_id
+WHERE r.deleted_at IS NOT NULL
+`
+
+type ClaimSkillArchiveDeletesParams struct {
+	BatchSize int32
+}
+
+type ClaimSkillArchiveDeletesRow struct {
+	SkillID    uuid.UUID
+	RevisionID uuid.UUID
+}
+
+func (q *Queries) ClaimSkillArchiveDeletes(ctx context.Context, arg ClaimSkillArchiveDeletesParams) ([]ClaimSkillArchiveDeletesRow, error) {
+	rows, err := q.db.Query(ctx, claimSkillArchiveDeletes, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimSkillArchiveDeletesRow{}
+	for rows.Next() {
+		var i ClaimSkillArchiveDeletesRow
+		if err := rows.Scan(&i.SkillID, &i.RevisionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const confirmSkillArchiveDeletes = `-- name: ConfirmSkillArchiveDeletes :exec
+DELETE FROM pending_skill_archive_deletes
+WHERE revision_id = ANY($1::uuid[])
+`
+
+type ConfirmSkillArchiveDeletesParams struct {
+	Ids []uuid.UUID
+}
+
+func (q *Queries) ConfirmSkillArchiveDeletes(ctx context.Context, arg ConfirmSkillArchiveDeletesParams) error {
+	_, err := q.db.Exec(ctx, confirmSkillArchiveDeletes, arg.Ids)
+	return err
+}
+
 const deleteSkill = `-- name: DeleteSkill :execrows
 UPDATE skills
 SET deleted_at = statement_timestamp()

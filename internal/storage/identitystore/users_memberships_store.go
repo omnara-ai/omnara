@@ -705,7 +705,7 @@ func (s *Store) RemoveOrgMember(ctx context.Context, input RemoveOrgMemberInput)
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit remove org member: %w", err)
 	}
-	skillops.Purge(ctx, s.blobs, skillArchives)
+	skillops.PurgeDeleted(context.WithoutCancel(ctx), s.q, s.blobs, skillArchives)
 	return nil
 }
 
@@ -1008,7 +1008,7 @@ func (s *Store) DeleteUserAccount(ctx context.Context, userID uuid.UUID) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit delete user account: %w", err)
 	}
-	skillops.Purge(ctx, s.blobs, skillArchives)
+	skillops.PurgeDeleted(context.WithoutCancel(ctx), s.q, s.blobs, skillArchives)
 	return nil
 }
 
