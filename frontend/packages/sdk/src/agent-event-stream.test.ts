@@ -419,7 +419,7 @@ describe('openAgentEventStream', () => {
   }
 
   it.each([
-    ['600', 600_500],
+    ['60', 60_500],
     ['Tue, 25 Aug 2026 12:00:03 GMT', 3_500],
     ['0', 500],
   ])('turns Retry-After %s into a %d ms delay', async (retryAfter, expected) => {
@@ -430,13 +430,13 @@ describe('openAgentEventStream', () => {
     await expect(firstReconnectDelay(retryAfter)).resolves.toBe(expected)
   })
 
-  it('surfaces a wait that would overflow the reconnect timer', async () => {
-    const { client, fetch } = scriptedClient(
-      new Response(null, { status: 429, headers: { 'Retry-After': '3000000' } }),
-    )
+  it.each([
+    new Response(null, { status: 429, headers: { 'Retry-After': '61' } }),
+    new Response('retry: 61000\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+  ])('surfaces long server waits without reconnecting early', async (response) => {
+    const { client, fetch } = scriptedClient(response)
     await expect(openAgentEventStream({ client, path }).next()).rejects.toMatchObject({
-      status: 429,
-      retryAfterMs: 3_000_000_000,
+      retryAfterMs: 61_000,
     })
     expect(fetch).toHaveBeenCalledOnce()
   })

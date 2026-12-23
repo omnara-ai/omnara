@@ -10,7 +10,7 @@ import type {
 } from './generated/types.gen'
 import { zAgentSequence, zStreamEventsResponse } from './generated/zod.gen'
 import { zJsonText } from './json-body'
-import { abortableDelay, retryDelay } from './retry'
+import { abortableDelay, retryAfterMaximumDelayMs, retryDelay } from './retry'
 import { createServerSentEventParser, type ServerSentEvent } from './server-sent-events'
 import { relaxedSchema } from './validate-response'
 
@@ -271,8 +271,16 @@ export async function* openAgentEventStream({
         consecutiveFailures = 0
       }
       consecutiveFailures += 1
-      const delayMs = retryDelay(consecutiveFailures, error.retryAfterMs ?? retryAfterMs)
-      if (delayMs > 2_147_483_647) throw error
+      const minimumMs = error.retryAfterMs ?? retryAfterMs ?? 0
+      if (minimumMs > retryAfterMaximumDelayMs) {
+        throw streamError(error.kind, error.message, {
+          status: error.status,
+          code: error.code,
+          retryAfterMs: minimumMs,
+          cause: error,
+        })
+      }
+      const delayMs = retryDelay(consecutiveFailures, minimumMs)
       onConnectionStateChange?.({
         state: 'reconnecting',
         attempt: consecutiveFailures,

@@ -85,18 +85,24 @@ func TestRoutesUseClientRateLimits(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, req)
 					require.Equal(t, tt.limits, limiter.limits)
-					if strings.Contains(tt.body, "grant_type="+OAuthDeviceGrantType) {
-						require.Equal(t, http.StatusBadRequest, response.Code)
-						require.Empty(t, response.Header().Get("Retry-After"))
-						return
-					}
-					require.Equal(t, http.StatusTooManyRequests, response.Code)
-					require.Equal(t, "2", response.Header().Get("Retry-After"))
-					if contentType == "application/json" {
+					if contentType == "application/x-www-form-urlencoded" {
+						require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+						var body oauthErrorResponse
+						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+						if strings.Contains(tt.body, "grant_type="+OAuthDeviceGrantType) {
+							require.Equal(t, http.StatusBadRequest, response.Code)
+							require.Empty(t, response.Header().Get("Retry-After"))
+							require.Equal(t, "slow_down", body.Error)
+							return
+						}
+						require.Equal(t, "temporarily_unavailable", body.Error)
+					} else {
 						var body openapi.Error
 						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 						require.Equal(t, openapi.ErrorCodeRateLimited, body.Code)
 					}
+					require.Equal(t, http.StatusTooManyRequests, response.Code)
+					require.Equal(t, "2", response.Header().Get("Retry-After"))
 				})
 			}
 		})
