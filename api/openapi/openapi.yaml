@@ -10480,13 +10480,13 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
-      description: The service dependency required to satisfy the request is unavailable.
+      description: The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     ClientError:
-      description: Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+      description: Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
       content:
         application/json:
           schema:
@@ -11231,8 +11231,6 @@ components:
           description: Human-readable error message. Do not match on it programmatically.
         code:
           $ref: '#/components/schemas/ClientErrorCode'
-        retry_after_seconds:
-          $ref: '#/components/schemas/RetryAfterSeconds'
     ServerErrorBody:
       type: object
       additionalProperties: false
@@ -11243,12 +11241,6 @@ components:
           description: Human-readable error message. Do not match on it programmatically.
         code:
           $ref: '#/components/schemas/ServerErrorCode'
-        retry_after_seconds:
-          $ref: '#/components/schemas/RetryAfterSeconds'
-    RetryAfterSeconds:
-      type: integer
-      minimum: 1
-      description: Minimum delay in seconds before retrying. Matches Retry-After when sent over HTTP.
     Error:
       type: object
       additionalProperties: false
@@ -11257,8 +11249,6 @@ components:
         error:
           type: string
           description: Human-readable error message. Do not match on it programmatically.
-        retry_after_seconds:
-          $ref: '#/components/schemas/RetryAfterSeconds'
         current_digest:
           type: string
           pattern: '^sha256:[0-9a-f]{64}$'

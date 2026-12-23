@@ -968,6 +968,11 @@ func writeStreamError(ctx context.Context, w http.ResponseWriter, err error, sta
 		}
 	}
 	defer responseWriteDeadline(w, 0)()
+	if response.RetryAfter > 0 {
+		if _, err := fmt.Fprintf(w, "retry: %d\n", response.RetryAfter.Milliseconds()); err != nil {
+			return
+		}
+	}
 	if writeSSEJSONFrame(w, "error", "", response.Body()) == nil {
 		_ = http.NewResponseController(w).Flush()
 	}

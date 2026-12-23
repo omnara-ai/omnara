@@ -24,32 +24,31 @@ func (l oauthTestLimiter) Take(context.Context, string, ratelimit.Limit) (time.D
 
 func TestOAuthRateLimitErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		tokenEndpoint bool
-		limiter       ratelimit.Limiter
-		wantStatus    int
-		wantCode      string
+		name       string
+		devicePoll bool
+		limiter    ratelimit.Limiter
+		wantStatus int
+		wantCode   string
 	}{
 		{
-			name:          "device authorization rate limit",
-			tokenEndpoint: false,
-			limiter:       oauthTestLimiter{delay: time.Second},
-			wantStatus:    http.StatusTooManyRequests,
-			wantCode:      "temporarily_unavailable",
+			name:       "device authorization rate limit",
+			limiter:    oauthTestLimiter{delay: time.Second},
+			wantStatus: http.StatusTooManyRequests,
+			wantCode:   "temporarily_unavailable",
 		},
 		{
-			name:          "token polling rate limit",
-			tokenEndpoint: true,
-			limiter:       oauthTestLimiter{delay: time.Second},
-			wantStatus:    http.StatusBadRequest,
-			wantCode:      "slow_down",
+			name:       "token polling rate limit",
+			devicePoll: true,
+			limiter:    oauthTestLimiter{delay: time.Second},
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "slow_down",
 		},
 		{
-			name:          "limiter unavailable",
-			tokenEndpoint: true,
-			limiter:       oauthTestLimiter{err: errors.New("redis unavailable")},
-			wantStatus:    http.StatusServiceUnavailable,
-			wantCode:      "temporarily_unavailable",
+			name:       "limiter unavailable",
+			devicePoll: true,
+			limiter:    oauthTestLimiter{err: errors.New("redis unavailable")},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "temporarily_unavailable",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,7 +57,7 @@ func TestOAuthRateLimitErrors(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/api/auth/device/token", nil)
 
 			require.False(t, handler.requireOAuthRateLimits(recorder, request, "device_token", "device-code", 1, 1, 1,
-				time.Minute, tc.tokenEndpoint), "rate-limited request was allowed")
+				time.Minute, tc.devicePoll), "rate-limited request was allowed")
 			var response oauthErrorResponse
 			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&response), "decode OAuth error")
 			require.Equal(t, tc.wantStatus, recorder.Code, "OAuth rate limit response status body=%s", recorder.Body.String())

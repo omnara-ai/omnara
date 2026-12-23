@@ -2,16 +2,18 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/authn"
+	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRoutesUseClientRateLimits(t *testing.T) {
@@ -82,13 +84,18 @@ func TestRoutesUseClientRateLimits(t *testing.T) {
 					req.Header.Set("Origin", "https://example.com")
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, req)
-					wantStatus := http.StatusTooManyRequests
+					require.Equal(t, tt.limits, limiter.limits)
 					if strings.Contains(tt.body, "grant_type="+OAuthDeviceGrantType) {
-						wantStatus = http.StatusBadRequest
+						require.Equal(t, http.StatusBadRequest, response.Code)
+						require.Empty(t, response.Header().Get("Retry-After"))
+						return
 					}
-					if response.Code != wantStatus || !reflect.DeepEqual(limiter.limits, tt.limits) {
-						t.Fatalf("status=%d body=%s limits=%v; want status=%d limits=%v",
-							response.Code, response.Body, limiter.limits, wantStatus, tt.limits)
+					require.Equal(t, http.StatusTooManyRequests, response.Code)
+					require.Equal(t, "2", response.Header().Get("Retry-After"))
+					if contentType == "application/json" {
+						var body openapi.Error
+						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+						require.Equal(t, openapi.ErrorCodeRateLimited, body.Code)
 					}
 				})
 			}
@@ -109,7 +116,7 @@ func (l *recordingClientLimiter) Take(_ context.Context, key string, limit ratel
 	}
 	l.limits = append(l.limits, limit.Rate)
 	if strings.Contains(key, ":client:") {
-		return time.Second, nil
+		return 1500 * time.Millisecond, nil
 	}
 	return 0, nil
 }

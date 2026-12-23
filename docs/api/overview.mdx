@@ -80,7 +80,7 @@ Organization creation also accepts this header but does not require it. A key de
 API errors include a stable `code`, a human-readable `error` message and sometimes additional fields.
 
 ```json
-{ "error": "too many requests", "code": "rate_limited", "retry_after_seconds": 1 }
+{ "error": "too many requests", "code": "rate_limited" }
 ```
 
 Branch on `code`. The OpenAPI spec lists known codes. The message in `error` may change without notice.
@@ -96,12 +96,14 @@ By default, each user has separate allowances of 100,000 reads (`GET` and `HEAD`
 
 For a `429`, use the error code to decide how to adjust your requests.
 
-- `rate_limited` means requests are arriving too fast. Slow down across clients sharing the allowance. For updates, use the [event stream](/events/streaming) or an [event webhook](/events/webhooks).
-- `concurrency_limited` means your organization has too many history reads in progress. Fetch fewer event, turn or trace pages in parallel.
+- `rate_limited` means requests are arriving too fast. Slow down across clients sharing the allowance. During integration setup, the limit can come from the provider.
+- `concurrency_limited` means your organization has too many history reads in progress. Fetch fewer event, turn or trace pages in parallel. Opening a stream that needs to replay history also counts.
+
+For updates, use the [event stream](/events/streaming) or an [event webhook](/events/webhooks). If you poll, save each agent's `next_after_sequence` even when `has_more` is false. Pass it as `after_sequence` on the next poll to fetch only new events.
 
 A history read can return `503` (`service_unavailable`) when capacity runs out or the read times out, including while waiting behind your own requests.
 
-For both `429` and `503`, honor `Retry-After` when present and stagger retries after that delay. The error body carries the same delay as `retry_after_seconds`, including in MCP tool errors.
+For both `429` and `503`, honor the `Retry-After` header when present and stagger retries after that delay. MCP tool errors report the delay as `retry_after_seconds`.
 
 ## Request size limits
 

@@ -105,13 +105,13 @@ var sentinelCodes = []sentinelMapping{
 }
 
 type ResponseError struct {
-	Status            int
-	Code              openapi.ErrorCode
-	Message           string
-	Issues            []openapi.AgentConfigErrorIssue
-	CurrentDigest     *string
-	RetryAfterSeconds *int
-	cause             error
+	Status        int
+	Code          openapi.ErrorCode
+	Message       string
+	Issues        []openapi.AgentConfigErrorIssue
+	CurrentDigest *string
+	RetryAfter    time.Duration
+	cause         error
 }
 
 func (err ResponseError) Error() string {
@@ -122,11 +122,15 @@ func (err ResponseError) Unwrap() error {
 	return err.cause
 }
 
-func (err ResponseError) WithRetryAfter(delay time.Duration) ResponseError {
+func SetRetryAfter(w http.ResponseWriter, delay time.Duration) {
 	if delay > 0 {
-		seconds := int((delay-1)/time.Second) + 1
-		err.RetryAfterSeconds = &seconds
+		seconds := (delay-1)/time.Second + 1
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
 	}
+}
+
+func (err ResponseError) WithRetryAfter(delay time.Duration) ResponseError {
+	err.RetryAfter = delay
 	return err
 }
 
@@ -157,9 +161,7 @@ func WithIssues(code openapi.ErrorCode, additionalText string, issues []openapi.
 }
 
 func (err ResponseError) Body() openapi.Error {
-	body := openapi.Error{
-		Error: err.Message, Code: err.Code, CurrentDigest: err.CurrentDigest, RetryAfterSeconds: err.RetryAfterSeconds,
-	}
+	body := openapi.Error{Error: err.Message, Code: err.Code, CurrentDigest: err.CurrentDigest}
 	if len(err.Issues) > 0 {
 		issues := append([]openapi.AgentConfigErrorIssue(nil), err.Issues...)
 		body.Issues = &issues
@@ -237,8 +239,6 @@ func (err ResponseError) write(w http.ResponseWriter) {
 	} else if err.Message == "" {
 		err.Message = def.message
 	}
-	if err.RetryAfterSeconds != nil {
-		w.Header().Set("Retry-After", strconv.Itoa(*err.RetryAfterSeconds))
-	}
+	SetRetryAfter(w, err.RetryAfter)
 	httpjson.Write(w, err.Status, err.Body())
 }

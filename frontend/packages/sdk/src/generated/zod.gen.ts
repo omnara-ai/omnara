@@ -265,14 +265,8 @@ export const zAgentConfigErrorIssue = z.object({
     column: z.int().gte(1).optional()
 });
 
-/**
- * Minimum delay in seconds before retrying. Matches Retry-After when sent over HTTP.
- */
-export const zRetryAfterSeconds = z.int().gte(1);
-
 export const zError = z.object({
     error: z.string(),
-    retry_after_seconds: zRetryAfterSeconds.optional(),
     current_digest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
     issues: z.array(zAgentConfigErrorIssue).optional(),
     code: z.string()
@@ -323,8 +317,7 @@ export const zClientErrorCode = z.string();
 
 export const zClientErrorBody = z.object({
     error: z.string(),
-    code: zClientErrorCode,
-    retry_after_seconds: zRetryAfterSeconds.optional()
+    code: zClientErrorCode
 });
 
 /**
@@ -334,8 +327,7 @@ export const zServerErrorCode = z.string();
 
 export const zServerErrorBody = z.object({
     error: z.string(),
-    code: zServerErrorCode,
-    retry_after_seconds: zRetryAfterSeconds.optional()
+    code: zServerErrorCode
 });
 
 /**

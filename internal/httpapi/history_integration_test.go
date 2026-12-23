@@ -147,7 +147,7 @@ func TestHistoryAdmissionAcrossTransports(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, rec.Code, "%s: %s", suffix, rec.Body)
 		require.Equal(t, "1", rec.Header().Get("Retry-After"))
 		require.Contains(t, rec.Body.String(), `"concurrency_limited"`)
-		require.Contains(t, rec.Body.String(), `"retry_after_seconds":1`)
+		require.NotContains(t, rec.Body.String(), "retry_after_seconds")
 	}
 	liveCtx, closeLive := context.WithCancel(ctx)
 	defer closeLive()
@@ -477,7 +477,7 @@ func TestBulkHistoryAdmissionAndLiveTail(t *testing.T) {
 	require.Contains(t, interrupted.Body.String(), "id: 100\n")
 	require.Contains(t, interrupted.Body.String(), "event: error\n")
 	require.Contains(t, interrupted.Body.String(), `"code":"service_unavailable"`)
-	require.Contains(t, interrupted.Body.String(), `"retry_after_seconds":1`)
+	require.Contains(t, interrupted.Body.String(), "retry: 1000\nevent: error\n")
 	require.Contains(t, scrapeHistoryMetrics(set), `omnara_api_history_rejections_total{class="bulk",reason="timeout"} 2`)
 	release()
 

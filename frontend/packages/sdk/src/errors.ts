@@ -36,7 +36,7 @@ export class ApiError extends Error {
     const parsed = zErrorResponse.safeParse(body)
     this.issues = parsed.data?.issues ?? []
     this.currentDigest = parsed.data?.current_digest
-    this.retryAfterMs = retryAfterMs ?? retryAfterFromBody(parsed.data)
+    this.retryAfterMs = retryAfterMs
   }
 
   static async fromResponse(response: Response): Promise<ApiError> {
@@ -54,10 +54,6 @@ export class ApiError extends Error {
       parsed.data?.error_description ?? parsed.data?.error ?? `request failed with status ${status}`
     return new ApiError(status, message, parsed.data?.code, body, retryAfterMs)
   }
-}
-
-export function retryAfterFromBody(body?: { retry_after_seconds?: number }): number | undefined {
-  return body?.retry_after_seconds === undefined ? undefined : body.retry_after_seconds * 1_000
 }
 
 export function parseRetryAfter(value: string | null): number | undefined {

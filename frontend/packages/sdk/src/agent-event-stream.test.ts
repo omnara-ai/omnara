@@ -364,7 +364,12 @@ describe('openAgentEventStream', () => {
     vi.useFakeTimers()
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
     const { client, fetch } = scriptedClient(
-      sse({ code: 'service_unavailable', error: 'Busy', retry_after_seconds: 2 }),
+      new Response(
+        'retry: 2000\nevent: error\ndata: {"code":"service_unavailable","error":"Busy"}\n\n',
+        {
+          headers: { 'Content-Type': 'text/event-stream' },
+        },
+      ),
       new Response(null, { status: 401 }),
     )
     client.setConfig({ maxRetries: 10, timeoutMs: 100 })

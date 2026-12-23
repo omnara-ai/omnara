@@ -5,9 +5,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -72,10 +72,10 @@ func TestAPIRateLimitChargesMCPToolCallsByOperation(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, response.Code)
 	body := decodeJSONBody(t, response)
 	require.Equal(t, "rate_limited", body["code"])
-	remaining := testutil.RequireType[float64](t, body["retry_after_seconds"])
+	remaining, err := strconv.Atoi(response.Header().Get("Retry-After"))
+	require.NoError(t, err)
 	require.Positive(t, remaining)
-	require.LessOrEqual(t, remaining, firstWait)
-	require.Equal(t, fmt.Sprint(remaining), response.Header().Get("Retry-After"))
+	require.LessOrEqual(t, float64(remaining), firstWait)
 }
 
 func TestAPIRateLimitLeavesTokenRevocationAvailable(t *testing.T) {

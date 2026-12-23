@@ -861,7 +861,6 @@ func TestPublicMachinePoolConnectionCheckReportsFailures(t *testing.T) {
 		authHeaders(project.AdminToken),
 	)
 	require.Equal(t, "rate_limited", limited["code"])
-	require.Equal(t, 1.0, limited["retry_after_seconds"])
 }
 
 func TestDockerMachinePoolsAreOffByDefault(t *testing.T) {

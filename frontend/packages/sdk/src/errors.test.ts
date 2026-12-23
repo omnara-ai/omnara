@@ -30,12 +30,6 @@ describe('ApiError', () => {
       ),
     )
     expect(limited.retryAfterMs).toBe(1_800_000)
-    const busy = ApiError.fromBody(429, {
-      code: 'concurrency_limited',
-      error: 'Too many concurrent requests',
-      retry_after_seconds: 2,
-    })
-    expect(busy).toMatchObject({ code: 'concurrency_limited', retryAfterMs: 2_000 })
     const conflict = await ApiError.fromResponse(
       Response.json({ code: 'conflict', error: 'Conflict' }, { status: 409 }),
     )

@@ -75,7 +75,7 @@ func TestLimitAPIRequestsSharesBudgetsPerAccountAndBucket(t *testing.T) {
 		limited := serveAs(handler, principal, http.MethodGet, path)
 		require.Equal(t, http.StatusTooManyRequests, limited.Code, "over-budget read")
 		require.Equal(t, "180", limited.Header().Get("Retry-After"), "over-budget read")
-		require.Contains(t, limited.Body.String(), `"retry_after_seconds":180`, "over-budget read")
+		require.Contains(t, limited.Body.String(), `"code":"rate_limited"`, "over-budget read")
 	}
 	require.Equal(t, http.StatusNotFound, serveAs(handler, oauth, http.MethodPost, path).Code,
 		"write after reads ran out status")
@@ -156,7 +156,6 @@ func TestLimitAPIRequestsLogsOnlyLimitsAndErrors(t *testing.T) {
 			require.Equal(t, tc.wantStatus, response.Code, "status")
 			if tc.wantStatus == http.StatusTooManyRequests {
 				require.Equal(t, "1", response.Header().Get("Retry-After"))
-				require.Contains(t, response.Body.String(), `"retry_after_seconds":1`)
 			}
 			event := decodeRequestEvent(t, buf)
 			var wantAccount any

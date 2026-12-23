@@ -1,12 +1,13 @@
 package auth
 
 import (
-	"errors"
 	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 )
 
 const (
@@ -114,9 +115,9 @@ func (h *Handler) requireOAuthRateLimits(
 	action, subject string,
 	pairLimit, subjectLimit, clientLimit int,
 	window time.Duration,
-	tokenEndpoint bool,
+	devicePoll bool,
 ) bool {
-	err := h.checkAuthRateLimits(
+	delay, err := h.checkAuthRateLimits(
 		r,
 		action,
 		subject,
@@ -125,21 +126,22 @@ func (h *Handler) requireOAuthRateLimits(
 		clientLimit,
 		window,
 	)
-	if err == nil {
-		return true
-	}
-	if errors.Is(err, errRateLimited) {
-		if tokenEndpoint {
-			writeOAuthError(w, http.StatusBadRequest, "slow_down", "polling rate limit exceeded")
-		} else {
-			writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "rate limit exceeded")
+	if err != nil {
+		if h.log != nil {
+			h.log.ErrorContext(r.Context(), "OAuth rate limiter failed", "error", err)
 		}
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "authorization server unavailable")
 		return false
 	}
-	if h.log != nil {
-		h.log.ErrorContext(r.Context(), "OAuth rate limiter failed", "error", err)
+	if delay == 0 {
+		return true
 	}
-	writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "authorization server unavailable")
+	if devicePoll {
+		writeOAuthError(w, http.StatusBadRequest, "slow_down", "polling rate limit exceeded")
+	} else {
+		apierror.SetRetryAfter(w, delay)
+		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "rate limit exceeded")
+	}
 	return false
 }
 
