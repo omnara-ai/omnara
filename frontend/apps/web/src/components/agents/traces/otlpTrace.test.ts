@@ -117,3 +117,13 @@ it('formats durations at a readable precision', () => {
     '2m 5s',
   ])
 })
+
+it('carries rounded seconds into the next minute', () => {
+  expect([60_000, 119_499, 119_500, 179_700, 3_599_600].map(formatDuration)).toEqual([
+    '1m 0s',
+    '1m 59s',
+    '2m 0s',
+    '3m 0s',
+    '60m 0s',
+  ])
+})

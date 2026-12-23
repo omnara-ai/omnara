@@ -177,6 +177,6 @@ export function formatDuration(ms: number) {
   if (ms < 1) return '<1 ms'
   if (ms < 1000) return `${String(Math.round(ms))} ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`
-  const minutes = Math.floor(ms / 60_000)
-  return `${String(minutes)}m ${String(Math.round((ms - minutes * 60_000) / 1000))}s`
+  const seconds = Math.round(ms / 1000)
+  return `${String(Math.floor(seconds / 60))}m ${String(seconds % 60)}s`
 }
