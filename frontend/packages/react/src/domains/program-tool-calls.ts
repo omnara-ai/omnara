@@ -63,9 +63,10 @@ async function invalidateToolCallQueries(
   path: AgentChatScope,
   updates: (ToolCallUpdate | undefined)[],
 ): Promise<void> {
-  const invalidations = [
-    queryClient.invalidateQueries({ queryKey: openAgentInteractionsQueryKey(client, path) }),
-  ]
+  const queryKey = openAgentInteractionsQueryKey(client, path)
+  const refresh = () => queryClient.invalidateQueries({ queryKey })
+  const loading = queryClient.getQueryState(queryKey)?.status === 'pending'
+  const invalidations = [loading ? refresh().then(refresh) : refresh()]
   if (updates.includes(undefined)) {
     invalidations.push(
       queryClient.invalidateQueries({ queryKey: listToolCallsInfiniteQueryKey({ path, client }) }),
