@@ -48,3 +48,13 @@ it.each<[ModelStopReason, boolean]>([
     finished,
   )
 })
+
+it('is not finished when the reply also calls a tool', () => {
+  const tool: ModelOutputStreamDelta = {
+    kind: 'block_start',
+    block_index: 1,
+    block: { kind: 'tool_use', tool_call_id: 'call', tool_name: 'run_command' },
+  }
+  const stop = { kind: 'message_stop', stop: { reason: 'end_turn', usage: {} } } as const
+  expect(live(tool, text('Checking'), stop)?.finished).toBe(false)
+})

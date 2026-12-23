@@ -40,7 +40,10 @@ export function latestLiveText(deltas: ModelOutputDelta[]): LiveText | undefined
     .at(-1)
   if (latest?.event.kind !== 'text_delta') return undefined
   const end = deltas.at(-1)?.event
-  const finished = end?.kind === 'message_stop' && finalStopReasons.has(end.stop.reason)
+  const finished =
+    end?.kind === 'message_stop' &&
+    finalStopReasons.has(end.stop.reason) &&
+    !deltas.some(({ event }) => event.kind === 'block_start' && event.block.kind === 'tool_use')
   return {
     key: `${latest.model_call_context_id}:${String(latest.seq)}:${String(finished)}`,
     finished,
