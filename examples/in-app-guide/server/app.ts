@@ -78,7 +78,7 @@ export function createDemoApp(env: DemoEnv) {
     apiUrl: env.OMNARA_API_URL || undefined,
     config: agentConfig({
       providerConfig: env.GUIDE_MODEL_PROVIDER_CONFIG || 'omnara-openrouter',
-      name: env.GUIDE_MODEL || 'anthropic/claude-sonnet-5.5',
+      name: env.GUIDE_MODEL || 'anthropic/claude-sonnet-5.6',
     }),
     doMode: env.GUIDE_SHOW_ONLY !== 'true',
     profilePrefix: 'Acme demo',

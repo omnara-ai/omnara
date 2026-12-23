@@ -1124,7 +1124,7 @@ export type CreateModelProviderConfigResponse = {
 };
 
 /**
- * The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+ * An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
  */
 export type ModelCatalog = {
     status: 'ok' | 'failed';
@@ -3097,6 +3097,45 @@ export type GetAgentResponse = {
      * The agent's MCP server connections, ordered by server key.
      */
     mcp_connections: Array<AgentMcpConnection>;
+    /**
+     * Ancestors of this agent ordered from the top-level root down to its immediate parent. Empty for top-level agents. Returned only when requested with `include_ancestors`.
+     */
+    ancestors?: Array<AgentSubagentTreeNode>;
+};
+
+export type AgentSubagentTreeNode = {
+    id: AgentId;
+    project_id: ProjectId;
+    agent_profile_id?: AgentProfileId;
+    /**
+     * Set when this node is a subagent spawned by another agent in the tree.
+     */
+    parent_agent_id?: AgentId;
+    /**
+     * The `subagents` key this subagent was spawned from.
+     */
+    subagent_key?: string;
+    name: AgentName;
+    state: 'active' | 'archived';
+    activity: AgentActivity;
+    /**
+     * Whether this agent has spawned any subagents, including archived ones.
+     */
+    has_subagents: boolean;
+    created_at: Timestamp;
+    updated_at: Timestamp;
+    archived_at?: Timestamp;
+};
+
+export type ListAgentSubagentsResponse = {
+    /**
+     * Direct subagents of this agent, ordered by most recent activity descending.
+     */
+    data: Array<AgentSubagentTreeNode>;
+    /**
+     * Opaque cursor for the next page of subagents, or null when this is the last page.
+     */
+    next_cursor: string | null;
 };
 
 export type ListAgentsResponse = {
@@ -14197,7 +14236,12 @@ export type GetAgentData = {
          */
         agentID: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Include `ancestors`, the path from the top-level root down to this agent's immediate parent.
+         */
+        include_ancestors?: boolean;
+    };
     url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}';
 };
 
@@ -14246,6 +14290,81 @@ export type GetAgentResponses = {
 };
 
 export type GetAgentResponse2 = GetAgentResponses[keyof GetAgentResponses];
+
+export type ListAgentSubagentsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+         */
+        agentID: string;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents';
+};
+
+export type ListAgentSubagentsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': ClientErrorBody;
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': ServerErrorBody;
+};
+
+export type ListAgentSubagentsError = ListAgentSubagentsErrors[keyof ListAgentSubagentsErrors];
+
+export type ListAgentSubagentsResponses = {
+    /**
+     * Direct subagents.
+     */
+    200: ListAgentSubagentsResponse;
+};
+
+export type ListAgentSubagentsResponse2 = ListAgentSubagentsResponses[keyof ListAgentSubagentsResponses];
 
 export type GetAgentUsageData = {
     body?: never;

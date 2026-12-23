@@ -72,6 +72,10 @@ func TestRetryEndsWithLoweredEffortAfterTheNotice(t *testing.T) {
 		{name: "one level per runaway", effort: "max", retries: 2, wantEffort: "high"},
 		{name: "floors at low", effort: "medium", retries: 5, wantEffort: "low"},
 		{name: "model default", retries: 1, wantEffort: "low"},
+		{name: "opus 5.6 default", client: Client{ProviderModelSlug: "claude-opus-5-6"},
+			retries: 1, wantEffort: "low"},
+		{name: "sonnet 5.6 default", client: Client{ProviderModelSlug: "claude-sonnet-5-6"},
+			retries: 1, wantEffort: "low"},
 		{name: "default for fable", client: Client{ProviderModelSlug: "claude-fable-5-2"}, retries: 1,
 			wantEffort: "medium"},
 		{name: "supported efforts only", effort: "max", retries: 1, wantEffort: "high",
@@ -100,6 +104,12 @@ func TestRetryEndsWithLoweredEffortAfterTheNotice(t *testing.T) {
 			client: Client{BaseURL: "https://openrouter.ai/api/v1", ProviderModelSlug: "anthropic/claude-opus-5"}},
 		{name: "bedrock", effort: "high", retries: 1, client: Client{
 			APIVariant: modelprotocol.APIVariantBedrock, ProviderModelSlug: "anthropic.claude-opus-5-5",
+		}},
+		{name: "opus 5 bedrock name", effort: "high", retries: 1, client: Client{
+			ProviderModelSlug: "us.anthropic.claude-opus-5",
+		}},
+		{name: "bedrock gateway alias", effort: "high", retries: 1, client: Client{
+			ProviderModelSlug: "claude-opus-5-5", BedrockGateway: true,
 		}},
 		{name: "thinking between tools", effort: "high", retries: 1, client: Client{
 			ProviderModelSlug: "claude-sonnet-5-5", APIVariantOptions: json.RawMessage(`{"thinking":{"type":"between_tools"}}`),

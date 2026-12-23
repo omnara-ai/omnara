@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -57,7 +58,11 @@ func NewLimitsCatalog() *LimitsCatalog {
 	}
 }
 
-func (c *LimitsCatalog) FillMissingLimits(ctx context.Context, models []DiscoveredModel) []DiscoveredModel {
+func (c *LimitsCatalog) FillMissingLimits(
+	ctx context.Context,
+	models []DiscoveredModel,
+	apiFormat modelprotocol.APIFormat,
+) []DiscoveredModel {
 	if !slices.ContainsFunc(models, missingCatalogData) {
 		return models
 	}
@@ -83,7 +88,9 @@ func (c *LimitsCatalog) FillMissingLimits(ctx context.Context, models []Discover
 		models[i].MaxOutputTokens = clampedMaxOutput(models[i].ContextWindowTokens, maxOutput)
 		if models[i].SupportsReasoning == nil {
 			models[i].SupportsReasoning = limits.supportsReasoning
-			models[i].SupportedReasoningEfforts = limits.supportedReasoningEfforts
+			if apiFormat != modelprotocol.APIFormatAnthropicMessages {
+				models[i].SupportedReasoningEfforts = limits.supportedReasoningEfforts
+			}
 		}
 	}
 	return models
@@ -246,6 +253,10 @@ func NewDiscoverer(catalog *LimitsCatalog, allowLoopback bool, endpointAllowlist
 	client := outboundhttp.CloneWithoutRedirects(&http.Client{
 		Transport: NewHTTPTransport(allowLoopback, endpointAllowlist), Timeout: discoveryRequestTimeout,
 	})
+	return newDiscoverer(catalog, client)
+}
+
+func newDiscoverer(catalog *LimitsCatalog, client *http.Client) DiscoverFunc {
 	return func(
 		ctx context.Context,
 		providerConfig modelstore.ModelProviderConfigRecord,
@@ -256,9 +267,9 @@ func NewDiscoverer(catalog *LimitsCatalog, allowLoopback bool, endpointAllowlist
 		if err != nil {
 			return nil, err
 		}
-		if catalog == nil {
+		if catalog == nil || providerConfig.BedrockEndpoint().GatewayPrefix != "" {
 			return models, nil
 		}
-		return catalog.FillMissingLimits(ctx, models), nil
+		return catalog.FillMissingLimits(ctx, models, providerConfig.APIFormat), nil
 	}
 }

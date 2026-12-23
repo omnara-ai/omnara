@@ -3,7 +3,6 @@
 package modelprovider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -184,7 +183,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	require.NoError(t, err, "resolve Bedrock Anthropic model")
 	client, ok := resolved.Client.(anthropicmessages.Client)
 	require.True(t, ok, "resolved client type = %T, want anthropicmessages.Client", resolved.Client)
-	if client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
+	if client.BedrockGateway || client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
 		client.EndpointPath != "/messages" ||
 		client.RequestedProviderModelSlug() != "anthropic.claude-haiku-4-5" ||
 		client.ModelAPIVariant() != modelprotocol.APIVariantBedrock || client.IdleTimeout != 23*time.Second {
@@ -203,6 +202,20 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	if got := model.ProviderReplayIdentityForClient(providerConfig.ID.String(), client); got != wantReplayIdentity {
 		t.Fatalf("resolved replay identity = %+v, want %+v", got, wantReplayIdentity)
 	}
+
+	_, err = store.Models().PatchModelProviderConfig(ctx, modelstore.PatchModelProviderConfigInput{
+		OrgID: created.Org.ID, ID: providerConfig.ID,
+		BaseURL: new("https://vpce-0example.bedrock-runtime.us-west-2.vpce.amazonaws.com/gateway/gw_example/anthropic/v1"),
+	})
+	require.NoError(t, err)
+	resolved, err = integrationResolver(store).Resolve(ctx, model.Selection{
+		OrgID:                     created.Org.ID.String(),
+		ProjectID:                 created.Project.ID.String(),
+		ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
+	})
+	require.NoError(t, err)
+	client, ok = resolved.Client.(anthropicmessages.Client)
+	require.True(t, ok && client.BedrockGateway)
 
 	awsCredential, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     created.Org.ID,
@@ -227,11 +240,12 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		CredentialSecretID: awsCredential.ID,
 	})
 	require.NoError(t, err, "create SigV4 provider config")
+	const signedModelID = "vendor.model"
 	sigV4Model, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: sigV4Provider.ID,
-		Name:                  "gpt-oss",
-		ProviderModelSlug:     "openai.gpt-oss-20b",
+		Name:                  "signed-model",
+		ProviderModelSlug:     signedModelID,
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 	})
@@ -242,23 +256,34 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		ConfiguredModelID: sigV4Model.ID,
 	})
 	require.NoError(t, err, "grant SigV4 configured model")
-	sigV4Resolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
-		OrgID:                     created.Org.ID.String(),
-		ProjectID:                 created.Project.ID.String(),
-		ConfiguredModelRevisionID: sigV4Model.CurrentRevisionID.String(),
+	checkSignature := func(baseURL, scope string) {
+		t.Helper()
+		resolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
+			OrgID:                     created.Org.ID.String(),
+			ProjectID:                 created.Project.ID.String(),
+			ConfiguredModelRevisionID: sigV4Model.CurrentRevisionID.String(),
+		})
+		require.NoError(t, err)
+		client, ok := resolved.Client.(openaichatcompletions.Client)
+		require.True(t, ok)
+		require.Equal(t, baseURL, client.BaseURL)
+		require.Equal(t, "/chat/completions", client.EndpointPath)
+		require.Equal(t, signedModelID, client.ProviderModelSlug)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, client.BaseURL+client.EndpointPath,
+			strings.NewReader(`{"model":"`+signedModelID+`"}`))
+		require.NoError(t, err)
+		require.NoError(t, route.CredentialAuths(client.Auth, client.Credentials)[0].Apply(request))
+		require.Contains(t, request.Header.Get("Authorization"), scope)
+		require.Equal(t, "session-token", request.Header.Get("X-Amz-Security-Token"))
+	}
+	checkSignature(sigV4Provider.BaseURL, "/us-west-2/bedrock-mantle/aws4_request")
+	const runtimeURL = "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+	_, err = store.Models().PatchModelProviderConfig(ctx, modelstore.PatchModelProviderConfigInput{
+		OrgID: created.Org.ID, ID: sigV4Provider.ID, BaseURL: new(runtimeURL),
+		AuthOptions: new(json.RawMessage(`{"service":"bedrock","region":"us-east-1"}`)),
 	})
-	require.NoError(t, err, "resolve SigV4 Bedrock model")
-	sigV4Client, ok := sigV4Resolved.Client.(openaichatcompletions.Client)
-	require.True(t, ok, "resolved SigV4 client type = %T", sigV4Resolved.Client)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions",
-		bytes.NewReader([]byte(`{"model":"openai.gpt-oss-20b"}`)))
-	require.NoError(t, err, "create SigV4 model request")
-	require.NoError(t, route.CredentialAuths(sigV4Client.Auth, sigV4Client.Credentials)[0].Apply(request),
-		"sign model request")
-	require.Contains(t, request.Header.Get("Authorization"), "/us-west-2/bedrock-mantle/aws4_request",
-		"SigV4 authorization")
-	require.Equal(t, "session-token", request.Header.Get("X-Amz-Security-Token"), "SigV4 session token")
+	require.NoError(t, err)
+	checkSignature(runtimeURL, "/us-east-1/bedrock/aws4_request")
 }
 
 func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) {
@@ -861,12 +886,6 @@ func TestResolverTriesFallbackCredentialsInOrder(t *testing.T) {
 	require.Equal(t, []string{"sk-primary:core", "sk-exhausted:core", "sk-working:core"}, sent)
 }
 
-type resolverRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f resolverRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
 func TestResolverFallsBackAcrossAWSCredentials(t *testing.T) {
 	ctx := t.Context()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
@@ -925,7 +944,7 @@ func TestResolverFallsBackAcrossAWSCredentials(t *testing.T) {
 	var signedBy []string
 	resolver := Resolver{
 		Models: store.Models(), Secrets: store.Secrets(),
-		HTTPTransport: resolverRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		HTTPTransport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			authorization := req.Header.Get("Authorization")
 			credential, _, _ := strings.Cut(strings.TrimPrefix(
 				authorization[strings.Index(authorization, "Credential="):], "Credential="), "/")

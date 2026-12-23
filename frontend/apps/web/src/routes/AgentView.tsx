@@ -102,6 +102,7 @@ export function AgentView() {
   const scope = { orgID: activeOrg.id, projectID: projectId, agentID: agentId }
   const chat = useAgentChat(scope, { getContext: () => webChatContext(agent) })
   const { data } = useAgent(activeOrg.id, projectId, agentId, {
+    includeAncestors: true,
     refetchInterval: (detail) =>
       chat.isWorking ||
       detail?.mcp_connections.some((connection) => connection.state === 'initializing')
@@ -256,6 +257,7 @@ export function AgentView() {
         orgId={activeOrg.id}
         projectId={projectId}
         agent={agent}
+        ancestors={data.ancestors}
         view={view}
         machineIds={data.machine_ids}
         mcpConnections={data.mcp_connections}

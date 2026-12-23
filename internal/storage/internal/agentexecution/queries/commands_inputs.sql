@@ -3,11 +3,6 @@ SELECT state,input_kind,delivery_mode,actor_id
 FROM agent_inputs WHERE agent_id=sqlc.arg(agent_id) AND
  id=sqlc.arg(id);
 
--- name: FindExecutionInput :one
-SELECT id
-FROM agent_inputs WHERE agent_id=sqlc.arg(agent_id) AND
- idempotency_scope=sqlc.narg(scope) AND input_idempotency_key=sqlc.narg(key);
-
 -- name: ReceiveExecutionInput :one
 INSERT INTO agent_inputs(id,project_id,agent_id,state,input_rank,actor_id,input_kind,delivery_mode,
  integration_target_id,agent_config_id,idempotency_scope,input_idempotency_key,queued_at,metadata,scheduled_for,

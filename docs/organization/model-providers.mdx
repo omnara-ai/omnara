@@ -39,7 +39,9 @@ The dashboard guides you through this chain. The [CLI](/quickstart) and API expo
 
   Presets are available for `openai`, `anthropic`, `openrouter`, and `openlake`. For a proxy, local vLLM server, or another compatible endpoint, set the API format, base URL, endpoint path, and authentication method yourself.
 
-  Omnara fetches the provider's model catalog when it creates the provider, and on demand with `omnara model-providers catalog {model-provider-config-id}`, `GET …/model-provider-configs/{id}/model-catalog`, or `sdk.getModelCatalog`. The catalog probe can fail without failing the request, which allows private or air-gapped endpoints. Check `model_catalog.status`; you can configure models manually if needed.
+  Omnara requests the model catalog during provider creation. You can request it again with `omnara model-providers catalog {model-provider-config-id}`, `GET …/model-provider-configs/{id}/model-catalog`, or `sdk.getModelCatalog`. If discovery fails, the provider is still saved and you can enter models manually.
+
+  For SigV4 providers and direct Bedrock Runtime endpoints, Omnara returns `status: ok` and an empty list without contacting the provider. Bedrock Gateways using API keys support discovery. A successful catalog response alone doesn't confirm that credentials were checked or that you can invoke a model.
 
   A provider cannot be deleted while it still has configured models.
 </Tab>
@@ -95,7 +97,7 @@ A configured model (`mdl_…`) gives a provider model a name and runtime setting
 
   A provider can have several configured models for the same slug — for example, two names with different limits. Models the provider already has are marked **Added**; check one again to add another configuration under a different name.
 
-  Detected models are added with their reasoning support when it is known, including the effort levels an agent can pick as its [reasoning effort](/agents/configuration#model). A model added as a custom slug starts with reasoning off.
+  Detected models are added with their reasoning support when it is known, including the effort levels an agent can pick as its [reasoning effort](/agents/configuration#model). When it isn't known, including for custom slugs, reasoning starts on, except for OpenAI Responses providers.
 
   To set the optional **Default output** allowance or change other settings later, open the model's row actions under its provider on the **Models** page and click **Edit**.
 </Tab>

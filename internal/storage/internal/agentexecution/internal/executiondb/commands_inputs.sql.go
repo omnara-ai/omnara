@@ -131,25 +131,6 @@ func (q *Queries) CountScheduledExecutionContent(ctx context.Context, db DBTX, a
 	return count, err
 }
 
-const findExecutionInput = `-- name: FindExecutionInput :one
-SELECT id
-FROM agent_inputs WHERE agent_id=$1 AND
- idempotency_scope=$2 AND input_idempotency_key=$3
-`
-
-type FindExecutionInputParams struct {
-	AgentID uuid.UUID
-	Scope   *string
-	Key     *string
-}
-
-func (q *Queries) FindExecutionInput(ctx context.Context, db DBTX, arg FindExecutionInputParams) (uuid.UUID, error) {
-	row := db.QueryRow(ctx, findExecutionInput, arg.AgentID, arg.Scope, arg.Key)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const firstExecutionBacklogRank = `-- name: FirstExecutionBacklogRank :one
 SELECT input_rank FROM agent_inputs
 WHERE agent_id=$1 AND input_kind='content' AND state='received'

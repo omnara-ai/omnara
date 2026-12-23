@@ -76,6 +76,7 @@
               "introduction",
               "quickstart",
               "concepts",
+              "mcp-server",
               {
                 "group": "Migrate",
                 "icon": "arrow-right-arrow-left",
@@ -133,6 +134,7 @@
             "pages": [
               "agents/overview",
               "agents/configuration",
+              "agents/multi-agent",
               "agents/failure-handling"
             ]
           },
