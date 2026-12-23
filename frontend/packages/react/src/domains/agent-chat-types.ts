@@ -16,6 +16,7 @@ import type { QueryClient, QueryStatus } from '@tanstack/react-query'
 
 import type { OmnaraUIMessage } from './agent-chat-messages'
 import type { AgentChatRetry } from './agent-chat-transport'
+import type { LiveText } from './agent-delta-frames'
 import type { AgentInputBacklogControls } from './agent-input-backlog'
 
 export interface AgentChatScope {
@@ -103,7 +104,7 @@ export interface UseAgentChatResult {
   messages: OmnaraUIMessage[]
   status: AgentChatStatus
   isWorking: boolean
-  liveReply: 'streaming' | 'finished' | undefined
+  liveText: LiveText | undefined
   currentTurnMessage: OmnaraUIMessage | undefined
   error: Error | undefined
   streamError: Error | undefined

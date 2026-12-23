@@ -22,7 +22,7 @@ import type {
   LocalAgentInput,
   OmnaraMessageMetadata,
 } from './agent-chat-types'
-import { isCompleteFrameRun, liveReplyState } from './agent-delta-frames'
+import { isCompleteFrameRun, latestLiveText, type LiveText } from './agent-delta-frames'
 import type { AgentInputBacklogItem } from './agent-input-backlog'
 
 export type { ModelOutputDelta } from '@omnara/sdk'
@@ -344,7 +344,7 @@ export interface AgentChatProjection {
   backlogInputs: AgentInputBacklogItem[]
   status: AgentChatStatus
   isWorking: boolean
-  liveReply: 'streaming' | 'finished' | undefined
+  liveText: LiveText | undefined
   currentTurnMessage: OmnaraUIMessage | undefined
 }
 
@@ -357,7 +357,7 @@ export function projectAgentChat(data: AgentChatData): AgentChatProjection {
   const deltas = data.deltas.filter(({ turn_id: id }) =>
     id === latestTurnID ? !canceled : !loadedTurnIDs.has(id),
   )
-  const { byTurn: deltaPreviews, liveReply } = deltaPreviewsByTurn(deltas)
+  const { byTurn: deltaPreviews, liveText } = deltaPreviewsByTurn(deltas)
   const isWorking = deltaPreviews.size > 0 || (lastEvent != null && !isTerminalEvent(lastEvent))
   const conversationInputIDs = new Set<string>()
   const conversationInputKeys = new Set<string>()
@@ -446,7 +446,7 @@ export function projectAgentChat(data: AgentChatData): AgentChatProjection {
   if (data.error != null) status = 'error'
   else if (localMessageCount > 0) status = 'submitted'
   else if (isWorking) status = 'streaming'
-  return { messages, backlogInputs, status, isWorking, liveReply, currentTurnMessage }
+  return { messages, backlogInputs, status, isWorking, liveText, currentTurnMessage }
 }
 
 function deltaPreviewsByTurn(deltas: ModelOutputDelta[]) {
@@ -457,7 +457,7 @@ function deltaPreviewsByTurn(deltas: ModelOutputDelta[]) {
     else call.push(delta)
   }
   const byTurn = new Map<string, OmnaraUIMessage['parts']>()
-  let liveReply: AgentChatProjection['liveReply']
+  let liveText: LiveText | undefined
   for (const [contextID, callDeltas] of byCall) {
     const ordered = [...callDeltas].sort((a, b) => a.seq - b.seq)
     const first = ordered[0]
@@ -469,9 +469,9 @@ function deltaPreviewsByTurn(deltas: ModelOutputDelta[]) {
     const parts = modelCallPreviewParts(contextID, ordered)
     if (parts.length === 0) continue
     byTurn.set(first.turn_id, [...(byTurn.get(first.turn_id) ?? []), ...parts])
-    liveReply = liveReplyState(ordered)
+    liveText = latestLiveText(ordered)
   }
-  return { byTurn, liveReply }
+  return { byTurn, liveText }
 }
 
 /** Replays one accepted model call's delta frames into preview parts. */

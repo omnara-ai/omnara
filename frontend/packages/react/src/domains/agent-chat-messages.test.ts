@@ -80,7 +80,7 @@ describe('projectAgentChat input lifecycle', () => {
     expect(currentID([previous, opening], [preview('next')])).toBe('turn:next')
   })
 
-  it('reads a live reply only from frames it can show', () => {
+  it('reads live text only from frames it can show', () => {
     const cutOff = event({
       stop_reason: 'max_tokens',
       content_blocks: [{ type: 'text', text: 'Saved half' }],
@@ -88,18 +88,24 @@ describe('projectAgentChat input lifecycle', () => {
     const text = { kind: 'text_delta', block_index: 0, delta: 'Hi' } as const
     const stop = { kind: 'message_stop', stop: { reason: 'end_turn', usage: {} } } as const
     const unusable = delta(2, stop, { model_call_context_id: 'unusable' })
-    const liveReply = (...deltas: ModelOutputDelta[]) =>
+    const liveText = (...deltas: ModelOutputDelta[]) =>
       projectAgentChat({
         ...base,
         localInputs: [],
         backlogInputs: [],
         events: [cutOff],
         deltas,
-      }).liveReply
+      }).liveText
 
-    expect(liveReply(unusable)).toBeUndefined()
-    expect(liveReply(delta(1, text), unusable)).toBe('streaming')
-    expect(liveReply(delta(1, text), delta(2, stop), unusable)).toBe('finished')
+    const start = (block_index: number, kind: 'text' | 'thinking') =>
+      ({ kind: 'block_start', block_index, block: { kind } }) as const
+
+    expect(liveText(unusable)).toBeUndefined()
+    expect(liveText(delta(1, start(0, 'text')))).toBeUndefined()
+    expect(liveText(delta(1, text), delta(2, start(1, 'thinking')))).toBeUndefined()
+    expect(liveText(delta(1, text), delta(2, start(1, 'thinking')), delta(3, text))).toBeDefined()
+    expect(liveText(delta(1, text), unusable)?.finished).toBe(false)
+    expect(liveText(delta(1, text), delta(2, stop), unusable)?.finished).toBe(true)
   })
 
   it.each(['max_tokens', 'end_turn'] as const)(

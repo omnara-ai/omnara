@@ -18,10 +18,8 @@ type ToolPart = Extract<Part, { type: 'dynamic-tool' }>
 
 const activeOrg = currentUserOrg({ id: 'org' })
 const scope = { orgID: 'org', projectID: 'project', agentID: 'agent' }
-const client = createOmnaraClient({
-  baseUrl: 'https://omnara.test/api/v1',
-  fetch: () => new Promise(() => undefined),
-})
+const load = vi.fn<typeof fetch>()
+const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: load })
 const interactionsKey = listAgentInteractionsQueryKey({
   path: scope,
   query: { state: 'open', limit: 100, include_subagents: true },
@@ -68,7 +66,7 @@ const idle: UseAgentChatResult = {
   messages: [question],
   status: 'ready',
   isWorking: false,
-  liveReply: undefined,
+  liveText: undefined,
   currentTurnMessage: undefined,
   error: undefined,
   streamError: undefined,
@@ -92,11 +90,15 @@ const idle: UseAgentChatResult = {
 }
 const working = (...parts: Part[]): UseAgentChatResult => {
   const currentTurnMessage = parts.length === 0 ? undefined : answer(parts)
+  const last = parts.at(-1)
   return {
     ...idle,
     status: 'streaming',
     isWorking: true,
-    liveReply: 'streaming',
+    liveText:
+      last?.type === 'text' && last.text.trim() !== ''
+        ? { key: last.text, finished: false }
+        : undefined,
     messages: currentTurnMessage == null ? [question] : [question, currentTurnMessage],
     currentTurnMessage,
   }
@@ -106,7 +108,8 @@ const page = setupTestRoot()
 let queryClient: QueryClient
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  load.mockReset().mockReturnValue(new Promise(() => undefined))
   queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
   queryClient.setQueryData(['web-config'], {})
   queryClient.setQueryData(interactionsKey, { data: [], next_cursor: null })
@@ -184,7 +187,11 @@ it('returns only after answer text has been quiet for a second', () => {
 })
 
 it('stays hidden after the final answer while it is saved', () => {
-  const finished = { ...working(text('All done.')), liveReply: 'finished' as const }
+  const paused = working(text('All done.'))
+  show(paused)
+  wait(1_000)
+  expect(ribbonLines()).toEqual(['Working'])
+  const finished = { ...paused, liveText: { key: 'answer', finished: true } }
   show(finished)
   wait(9_900)
   expect(ribbonLines()).toEqual([])
@@ -205,7 +212,7 @@ it('ignores answer text once it is saved, as the agent has moved on', () => {
   const chat = working(command('npm test', false), text('Checking the build.'))
   show(chat)
   expect(ribbonLines()).toEqual([])
-  show({ ...chat, liveReply: undefined })
+  show({ ...chat, liveText: undefined })
   expect(ribbonLines()).toEqual(['Running npm test'])
 })
 
@@ -285,4 +292,13 @@ it('sits on the running step, not the open request after an attachment', () => {
   const attachment: Part = { type: 'data-media', id: 'media', data: { artifactId: 'artifact' } }
   show(working(command('npm test', false), attachment, command('ask', false)))
   expect(ribbonLines()).toEqual(['Running npm test'])
+})
+
+it('rechecks requests only while a step is running', async () => {
+  show(working(command('npm test', true)))
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(load).not.toHaveBeenCalled()
+  show(working(command('npm test', false)))
+  await act(() => vi.advanceTimersByTimeAsync(30_000))
+  expect(load).toHaveBeenCalledOnce()
 })

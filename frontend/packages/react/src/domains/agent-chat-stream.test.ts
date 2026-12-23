@@ -558,6 +558,7 @@ describe('AgentChatSession streaming', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue()
     const session = startSession([], client(), queryClient)
     const stream = await connection(0)
+    invalidate.mockClear()
 
     stream.push({ event: 'agent_input', data: userInputEvent() })
     await waitForSnapshot(session, (s) => s.status === 'streaming')
@@ -652,6 +653,7 @@ describe('AgentChatSession streaming', () => {
     })
     const session = startSession([historicSpawn], sessionClient, queryClient)
     const stream = await connection(0)
+    invalidate.mockClear()
     const queryKeyEntry = z.object({ _id: z.string() })
     const agentListCalls = () =>
       invalidate.mock.calls.filter(

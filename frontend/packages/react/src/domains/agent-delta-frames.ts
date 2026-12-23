@@ -25,9 +25,24 @@ const finalStopReasons: ReadonlySet<ModelStopReason> = new Set([
   'content_filter',
 ])
 
-export function liveReplyState(deltas: ModelOutputDelta[]): 'streaming' | 'finished' {
-  const last = deltas.at(-1)?.event
-  return last?.kind === 'message_stop' && finalStopReasons.has(last.stop.reason)
-    ? 'finished'
-    : 'streaming'
+export interface LiveText {
+  key: string
+  finished: boolean
+}
+
+export function latestLiveText(deltas: ModelOutputDelta[]): LiveText | undefined {
+  const latest = deltas
+    .filter(({ event }) =>
+      event.kind === 'text_delta'
+        ? event.delta.trim() !== ''
+        : event.kind === 'block_start' && event.block.kind !== 'text',
+    )
+    .at(-1)
+  if (latest?.event.kind !== 'text_delta') return undefined
+  const end = deltas.at(-1)?.event
+  const finished = end?.kind === 'message_stop' && finalStopReasons.has(end.stop.reason)
+  return {
+    key: `${latest.model_call_context_id}:${String(latest.seq)}:${String(finished)}`,
+    finished,
+  }
 }
