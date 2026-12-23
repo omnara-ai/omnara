@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/blobstore"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
@@ -329,6 +329,7 @@ skills:
 	}), "delete skill after agent deletion")
 	_, err = store.Skills().GetSkillByPublicID(ctx, testOrgID, skillPublicID)
 	require.True(t, storeerr.IsNotFound(err), "deleted skill lookup error = %v, want not found", err)
+	assertSkillRevisionSetDeleted(t, ctx, store, skill.ID)
 }
 
 func TestSkillIdentityRequiresFirstRevision(t *testing.T) {
@@ -464,18 +465,28 @@ func TestProjectDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 	store := NewStore(pool, WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	admin := createSecretTestUser(t, ctx, store, "Project skill deletion admin", "admin")
-	skill := createIntegrationSkill(t, ctx, store, skillstore.CreateSkillInput{
+	input := skillstore.CreateSkillInput{
 		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerProject, OwnerProjectID: testProjectID,
-		Name: "project-deletion-skill", Actor: identitystore.PrincipalRecord{
-			Type: identitystore.PrincipalTypeUser,
-			ID:   admin.ID,
-		},
+		Name: "project-deletion-skill", Actor: userPrincipal(admin.ID),
+	}
+	old := createIntegrationSkill(t, ctx, store, input)
+	require.NoError(t, store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
+		OrgID: testOrgID, SkillID: old.ID, Actor: input.Actor,
+	}))
+	skill := createIntegrationSkill(t, ctx, store, input)
+	updated := createIntegrationSkill(t, ctx, store, input)
+	require.Equal(t, skill.ID, updated.ID)
+	keys, err := dbsqlc.New(pool).ListSkillRevisionKeysForOwner(ctx, dbsqlc.ListSkillRevisionKeysForOwnerParams{
+		OrgID: testOrgID, OwnerProjectID: &testProjectID,
 	})
+	require.NoError(t, err)
+	require.Len(t, keys, 3)
+	require.ElementsMatch(t, []uuid.UUID{skill.RevisionID, updated.RevisionID}, []uuid.UUID{keys[0].ID, keys[1].ID})
+	require.Equal(t, old.RevisionID, keys[2].ID)
 
-	_, err := store.Organizations().DeleteProject(ctx, testOrgID, testProjectID,
-		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: admin.ID})
+	_, err = store.Organizations().DeleteProject(ctx, testOrgID, testProjectID, input.Actor)
 	require.NoError(t, err, "delete project with owned skill")
-	assertSkillRevisionSetDeleted(t, ctx, pool, skill.ID)
+	assertSkillRevisionSetDeleted(t, ctx, store, skill.ID)
 }
 
 func TestOrganizationDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
@@ -497,23 +508,31 @@ func TestOrganizationDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
 	_, err = store.Organizations().DeleteOrganization(ctx, created.Org.ID,
 		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: owner.ID})
 	require.NoError(t, err, "delete organization with owned skill")
-	assertSkillRevisionSetDeleted(t, ctx, pool, skill.ID)
+	assertSkillRevisionSetDeleted(t, ctx, store, skill.ID)
 }
 
-func assertSkillRevisionSetDeleted(t *testing.T, ctx context.Context, pool *pgxpool.Pool, skillID uuid.UUID) {
+func assertSkillRevisionSetDeleted(t *testing.T, ctx context.Context, store *Store, skillID uuid.UUID) {
 	t.Helper()
 	var identityDeleted bool
 	var liveRevisions int
-	require.NoError(t, pool.QueryRow(ctx, `
+	var revisionIDs []uuid.UUID
+	require.NoError(t, store.pool.QueryRow(ctx, `
 SELECT skill.deleted_at IS NOT NULL,
-       count(*) FILTER (WHERE revision.deleted_at IS NULL)
+       count(*) FILTER (WHERE revision.deleted_at IS NULL),
+       array_agg(revision.id)
 FROM skills skill
 JOIN skill_revisions revision ON revision.skill_id = skill.id
 WHERE skill.id = $1
 GROUP BY skill.deleted_at
-`, skillID).Scan(&identityDeleted, &liveRevisions), "read deleted skill revision set")
+`, skillID).Scan(&identityDeleted, &liveRevisions, &revisionIDs), "read deleted skill revision set")
 	require.True(t, identityDeleted, "deleted skill revision set")
 	require.Equal(t, 0, liveRevisions, "deleted skill revision set")
+	skill := mustPublicID(t, publicid.KindSkill, skillID)
+	for _, id := range revisionIDs {
+		revision := mustPublicID(t, publicid.KindSkillRevision, id)
+		_, _, err := store.Skills().LoadSkillArchive(ctx, skill, revision)
+		require.ErrorIs(t, err, blobstore.ErrNotFound, "archive for revision %s", revision)
+	}
 }
 
 func TestCreateSkillRevisionRechecksParentAfterLockWait(t *testing.T) {

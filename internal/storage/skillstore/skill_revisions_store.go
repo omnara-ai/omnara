@@ -64,7 +64,7 @@ func (s *Store) createSkillRevisionForIdentity(
 			return SkillRecord{}, fmt.Errorf("upload skill archive: %w", err)
 		}
 		cleanupBlob := func() {
-			_ = s.blobs.DeleteBlob(context.WithoutCancel(ctx), blobKey)
+			skillops.Purge(ctx, s.blobs, []skillops.ArchiveRef{{SkillID: skillID, RevisionID: revisionID}})
 		}
 		if blobMeta.Digest == "" {
 			cleanupBlob()

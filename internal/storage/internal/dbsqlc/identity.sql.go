@@ -3825,7 +3825,7 @@ FROM skill_revisions revision
 JOIN skills skill ON skill.id = revision.skill_id
 WHERE skill.org_id = $1
   AND ($2::uuid IS NULL OR skill.owner_project_id = $2::uuid)
-ORDER BY revision.skill_id, revision.id
+ORDER BY revision.deleted_at IS NOT NULL, revision.skill_id, revision.id
 `
 
 type ListSkillRevisionKeysForOwnerParams struct {

@@ -240,7 +240,7 @@ FROM skill_revisions revision
 JOIN skills skill ON skill.id = revision.skill_id
 WHERE skill.org_id = sqlc.arg(org_id)
   AND (sqlc.narg(owner_project_id)::uuid IS NULL OR skill.owner_project_id = sqlc.narg(owner_project_id)::uuid)
-ORDER BY revision.skill_id, revision.id;
+ORDER BY revision.deleted_at IS NOT NULL, revision.skill_id, revision.id;
 
 -- name: DeleteProjectSecretGrants :exec
 -- Removes grants from project-owned secrets outward and from other secrets
