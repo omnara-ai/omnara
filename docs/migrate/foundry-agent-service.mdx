@@ -1,0 +1,233 @@
+---
+title: Migrate from Foundry Agent Service
+sidebarTitle: From Foundry Agent Service
+description: Move Microsoft Foundry prompt agents, MCP tools, approvals, skills, file search, subagents, and routines to Omnara
+icon: "arrow-right-arrow-left"
+---
+
+Move [Microsoft Foundry Agent Service](https://learn.microsoft.com/azure/foundry/agents/overview) prompt agents, with or without the Microsoft Copilot harness, to Omnara. You can keep calling the same Azure model deployment. Hosted agents run your own code, so use the [OpenAI Agents](/migrate/openai-agents) or [Google ADK](/migrate/google-adk) guide if one fits. Workflow and voice agents aren't covered.
+
+## Migrate with a coding agent
+
+Run this prompt in Claude Code, Codex, Cursor, or any coding agent inside your repo. It follows the [`migrate-from-foundry-agent-service`](https://github.com/omnara-ai/omnara/tree/main/skills/migrate-from-foundry-agent-service/SKILL.md) skill, exports your live agent, provisions Omnara resources, ports the calling code, and verifies a test run. It only reads from Foundry.
+
+```text
+Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from-foundry-agent-service/SKILL.md and follow it to migrate my Microsoft Foundry agent to Omnara.
+```
+
+## Concept mapping
+
+| Foundry Agent Service | Omnara |
+| --- | --- |
+| Prompt agent and its versions | [Agent config](/agents/configuration) + [profile](/agents/configuration#profiles). Each version becomes a new config |
+| Model deployment | The same deployment as a [custom model provider](/organization/model-providers#connect-a-provider), or any other granted model |
+| `structured_inputs` / `{{placeholders}}` | Trusted values: a config per launch. Untrusted values: in the message, never in `instruction` |
+| Harness `shell` and `filesystem_*`, code interpreter | [`machine_sources`](/agents/configuration#machines) |
+| Harness `web` (only fetches URLs) | [`web_fetch`](/tools/built-in#web_fetch) |
+| Web search tool | [`web_search`](/tools/built-in#web_search) |
+| Harness `subagents` | [`subagents`](/agents/configuration#subagents). They run in the background and report in a later turn |
+| `mcp` tool with a bearer key or OAuth | [`mcp`](/tools/mcp) + [secrets](/organization/secrets) |
+| `allowed_tools` | `default_enabled: false` + `tools.<name>.enabled: true` |
+| `require_approval` | [`permission.mode`](/tools/permissions): `always_ask` or `always_allow` for each tool |
+| `function` tool | [Custom tool](/tools/custom) that your app answers. Names can't contain hyphens |
+| `file_search` | Read-only [memory store](/agents/configuration#memory-stores) with text search, or your vector search behind an [MCP server](/tools/mcp) or [custom tool](/tools/custom) |
+| Skills | [Skills](/tools/skills) |
+| Toolboxes | The MCP servers, tools, and skills they contain |
+| OpenAPI, Azure AI Search, A2A, SharePoint, Fabric | A [custom tool](/tools/custom) or [MCP server](/tools/mcp) that calls the same service |
+| Foundry Memory | No automatic equivalent |
+| `conversations.create`, `responses.create` | One [agent](/agents/overview) per conversation, then one [input](/events/sending-input) per message |
+| `mcp_approval_response`, `function_call_output` | [Resolve the interaction](/events/interactions#resolve-it), [submit the tool result](/tools/custom#submit-the-result) |
+| Routines | [Cron triggers](/api-reference/endpoints/configs-and-profiles/create-cron-trigger) for schedules, [scheduled messages](/events/sending-input#schedule-a-message) to an existing agent for timers. For GitHub issue and Teams triggers, start the agent from your own webhook handler |
+| Application Insights traces | [Turn traces](/events/traces) and OpenTelemetry exporters |
+
+## Example
+
+<CodeGroup>
+```yaml agent.yaml
+version: v1
+instruction: |
+  Help customers with their orders. Refund only what the refund policy allows.
+  Find the policy with storage_search in /memory/policies, then read it with storage_read.
+model:
+  provider_config: my-azure-foundry # or any other granted provider
+  name: gpt-6.2-sol
+tools:
+  order_status: # was a Foundry function tool
+    type: custom
+    description: Look up an order's delivery status.
+    input_schema:
+      type: object
+      properties: { order_id: { type: string } }
+      required: [order_id]
+  delete_machine: { enabled: false } # added by the machine pool
+mcp:
+  payments:
+    url: https://payments.example.com/mcp
+    auth: { type: bearer, secret_id: sec_gik7mv4qtrwz3jehcyd5n6a2bf }
+    default_enabled: false # same meaning as a Foundry allowed_tools list
+    tools:
+      get_payment: { enabled: true, permission: { mode: always_allow } } # require_approval: never
+      refund_payment: { enabled: true, permission: { mode: always_ask } } # require_approval: always
+skills: [skl_ik7mv4qtrwz3jehcyd5n6a2bfg]
+memory_stores:
+  - { name: policies, access: read } # was file_search
+machine_sources: # was the harness shell and file tools
+  - { machine_pool_name: default-pool, cwd: /workspace, delete_after_idle_minutes: 60 }
+subagents: # was the harness subagents tool
+  researcher:
+    type: profile
+    profile: order-researcher # a profile with only the read-only tools it needs
+    description: Looks up one order or payment and reports what it finds.
+    max_instances: 2
+max_subagents: 2
+```
+
+```python caller.py (replacing responses.create)
+import os
+import time
+import uuid
+
+import httpx
+
+http = httpx.Client(
+    base_url=f"https://api.omnara.com/v1/orgs/{os.environ['ORG_ID']}/projects/{os.environ['PROJECT_ID']}",
+    headers={"Authorization": f"Bearer {os.environ['OMNARA_API_KEY']}"},
+    timeout=30,
+)
+FUNCTIONS = {"order_status": lambda order_id: {"status": "shipped"}}
+
+
+def call(method, path, conflict_ok=False, **kwargs):
+    """Send a request. Retries reuse the Idempotency-Key, so none of them can act twice."""
+    headers = {"Idempotency-Key": str(uuid.uuid4())} if method == "POST" else {}
+    for attempt in range(5):
+        try:
+            response = http.request(method, path, headers=headers, **kwargs)
+            if response.status_code not in (424, 429) and response.status_code < 500:
+                break
+        except httpx.TransportError:
+            if attempt == 4:
+                raise
+        time.sleep(2**attempt)
+    if conflict_ok and response.status_code == 409:
+        return None  # already answered, canceled or timed out
+    response.raise_for_status()
+    return response.json()
+
+
+def rows(path, **params):
+    while True:
+        page = call("GET", path, params=params)
+        yield from page["data"]
+        if not page.get("next_cursor"):
+            return
+        params["cursor"] = page["next_cursor"]
+
+
+def answer_functions(agent_id, results):
+    answered = False
+    for item in list(rows(f"/agents/{agent_id}/tool-calls", state="ready", type="custom")):
+        if item["id"] not in results:  # run each call once, even if sending its result is retried
+            try:
+                # Authorize from the trusted agent_id, never from an ID in the model's input alone.
+                block = {"type": "structured_data", "value": FUNCTIONS[item["name"]](**item["input"])}
+                results[item["id"]] = {"outcome": "succeeded", "content_blocks": [block]}
+            except Exception as error:  # an unanswered call would block the agent
+                block = {"type": "text", "text": f"{item['name']} failed: {error}"}
+                results[item["id"]] = {"outcome": "failed", "content_blocks": [block]}
+        path = f"/agents/{agent_id}/tool-calls/{item['id']}/result"
+        call("POST", path, conflict_ok=True, json=results[item["id"]])
+        answered = True
+    return answered
+
+
+def answer_approvals(agent_id):
+    answered = False
+    for item in list(rows(f"/agents/{agent_id}/interactions", state="open", include_subagents="true")):
+        if item["interaction_kind"] != "permission":
+            continue
+        owner = item["agent_id"]  # may be a subagent
+        tool = call("GET", f"/agents/{owner}/tool-calls/{item['tool_call_id']}")
+        allowed = input(f"Allow {tool['name']} {tool['input']}? [y/n] ").strip().lower() == "y"
+        answer = {"answers": [{"option_indices": [0 if allowed else 1]}]}
+        call("POST", f"/agents/{owner}/interactions/{item['id']}/resolve", conflict_ok=True, json=answer)
+        answered = True
+    return answered
+
+
+def is_quiet(agent_id):
+    activity = call("GET", f"/agents/{agent_id}")["agent"]["activity"]
+    busy = activity["working_subagents"]["count"] or activity["running_processes"]["count"]
+    return activity["state"] == "idle" and not busy
+
+
+def stop(agent_id):
+    """Cancel the subagents first: their reports would start a waiting agent again."""
+    for _ in range(5):
+        for child in list(rows(f"/agents/{agent_id}/subagents")):
+            call("POST", f"/agents/{child['id']}/cancel", conflict_ok=True)
+        call("POST", f"/agents/{agent_id}/cancel")
+        time.sleep(2)
+        if is_quiet(agent_id):
+            return
+
+
+def ask(profile_id, message, timeout=600):
+    """Start an agent and return its answer. The timeout restarts after each answer we give it."""
+    agent_id = call("POST", "/agents", json={"profile": profile_id, "message": message})["agent"]["id"]
+    results, quiet, deadline = {}, 0, time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        functions, approvals = answer_functions(agent_id, results), answer_approvals(agent_id)
+        if functions or approvals:
+            deadline = time.monotonic() + timeout
+        # An agent is briefly idle between subagent reports, so wait for three quiet polls.
+        quiet = quiet + 1 if is_quiet(agent_id) else 0
+        if quiet >= 3:
+            # before_sequence=0 returns the newest events, oldest first.
+            events = call("GET", f"/agents/{agent_id}/events", params={"before_sequence": 0})["data"]
+            last = [e for e in events if e["event_kind"] != "context_checkpoint"][-1]
+            if last["event_kind"] == "model_output" and last["stop_reason"] == "error":
+                raise RuntimeError(last["content_blocks"])
+            if last["event_kind"] == "model_output" and last["stop_reason"] not in ("tool_use", "max_tokens"):
+                return "".join(b["text"] for b in last["content_blocks"] if b["type"] == "text")
+        time.sleep(2)
+    stop(agent_id)
+    raise TimeoutError(f"{agent_id} was still working after {timeout} seconds")
+
+
+# Use the profile's ID (aprf_…), not its name.
+print(ask(os.environ["PROFILE_ID"], "Where is order 1042?"))
+```
+</CodeGroup>
+
+In TypeScript, use `openAgentEventStream` and `createCustomToolWorker` from [`@omnara/sdk`](/tools/custom#typescript-helper) instead of polling.
+
+## Key differences
+
+<Warning>
+**Missing or empty `allowed_tools`:** in Foundry this allows every tool on the MCP server. Compare the server's tool list with what the agent needs before you enable them all in Omnara. A tool without a `require_approval` setting needs approval, so map it to `always_ask`.
+</Warning>
+
+- **Export the live agent:** `azure.yaml` can be out of date, and `azd ai routine list` can print nothing for a project that has routines. The skill exports with the `azure-ai-projects` SDK instead.
+- **Subagents:** `spawn_agent` returns at once, and each report starts a later turn. Tell the agent to end its turn while it waits. `type: self` gives a subagent every tool of its parent, so use `type: profile` with only the tools it needs.
+- **File search:** `storage_search` matches text, not meaning. That works for a few text files. Keep vector search behind a tool for larger collections.
+- **Stopping a run:** canceling an agent does nothing while it waits for subagents, and their reports then start it again. Cancel the subagents first.
+- **Failed runs:** a failed model call ends with `stop_reason: error` and no text. Check for it, or your app may treat a failure as an empty answer.
+- **Machines:** each agent keeps its pool machine until the agent is archived or `delete_after_idle_minutes` passes. Without a limit, finished conversations can fill the pool. Files on a deleted machine are lost.
+- **Function tools in scheduled runs:** a custom tool call waits until something answers it. Run a worker for agents started by a cron, or set [`timeout_seconds`](/tools/custom#timeouts-and-send-only-tools).
+- **Content filters:** a filter on the Azure deployment still applies when Omnara calls that deployment. A filter set only on the Foundry agent doesn't carry over.
+- **Azure identity:** Omnara can't call tools as a Foundry agent, project, or user identity. Use a proxy or custom tool with its own least-privilege credential.
+- **Per-user sign-in:** Foundry can sign in each end user to an MCP server. In Omnara, everyone using a profile shares the secret in its config, so give each user their own config or handle those calls in a custom tool.
+- **Agent versions:** a pinned Foundry endpoint and an `agent_reference` without a `version` can run different versions. Check what your callers use before you export.
+- **Live conversations:** they don't move. Let them finish on Foundry, and start new ones on Omnara.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Model providers" icon="microchip-ai" href="/organization/model-providers">
+    Connect your Azure deployment or another provider
+  </Card>
+  <Card title="Custom tools" icon="plug" href="/tools/custom">
+    Answer function calls from your own app
+  </Card>
+</CardGroup>
