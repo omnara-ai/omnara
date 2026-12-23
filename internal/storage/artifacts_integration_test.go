@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +31,12 @@ type recordingBlobStore struct {
 	putKeys             []string
 	deleteKeys          []string
 	deleteContextErrors []error
+	putErr              error
+	getErr              error
 	deleteErr           error
 	content             map[string][]byte
 	afterPut            func()
-	beforeDelete        func()
+	beforeDelete        func(context.Context)
 }
 
 func newRecordingBlobStore() *recordingBlobStore {
@@ -41,6 +46,9 @@ func newRecordingBlobStore() *recordingBlobStore {
 func (s *recordingBlobStore) PutBlob(ctx context.Context, key string, content []byte) (blobstore.Metadata, error) {
 	_ = ctx
 	s.putKeys = append(s.putKeys, key)
+	if s.putErr != nil {
+		return blobstore.Metadata{}, s.putErr
+	}
 	s.content[key] = append([]byte(nil), content...)
 	if s.afterPut != nil {
 		s.afterPut()
@@ -50,6 +58,9 @@ func (s *recordingBlobStore) PutBlob(ctx context.Context, key string, content []
 
 func (s *recordingBlobStore) GetBlob(ctx context.Context, key string) ([]byte, blobstore.Metadata, error) {
 	_ = ctx
+	if s.getErr != nil {
+		return nil, blobstore.Metadata{}, s.getErr
+	}
 	content, ok := s.content[key]
 	if !ok {
 		return nil, blobstore.Metadata{}, blobstore.ErrNotFound
@@ -62,7 +73,7 @@ func (s *recordingBlobStore) GetBlob(ctx context.Context, key string) ([]byte, b
 
 func (s *recordingBlobStore) DeleteBlob(ctx context.Context, key string) error {
 	if s.beforeDelete != nil {
-		s.beforeDelete()
+		s.beforeDelete(ctx)
 	}
 	s.deleteKeys = append(s.deleteKeys, key)
 	s.deleteContextErrors = append(s.deleteContextErrors, ctx.Err())
@@ -100,6 +111,107 @@ func TestCreateArtifactContentRoundTrip(t *testing.T) {
 	require.Equal(t, "png bytes", string(content), "got content %q", content)
 	require.Equal(t, record.Digest, loaded.Digest, "loaded record mismatch: %+v vs %+v", loaded, record)
 	require.Equal(t, "diagram.png", loaded.Filename, "loaded record mismatch: %+v vs %+v", loaded, record)
+}
+
+type blobResponseError struct {
+	error
+	code string
+}
+
+func (e blobResponseError) Unwrap() error          { return e.error }
+func (e blobResponseError) ErrorCode() string      { return e.code }
+func (blobResponseError) HTTPStatusCode() int      { return 403 }
+func (blobResponseError) ServiceRequestID() string { return "storage-request-id" }
+
+type s3ResponseError struct{ blobResponseError }
+
+func (s3ResponseError) ServiceHostID() string { return "" }
+
+func TestArtifactContentErrorsHideProviderDetails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	blobs := newRecordingBlobStore()
+	store := newIntegrationStore(pool, WithBlobStore(blobs))
+	input := artifactstore.CreateArtifactInput{
+		ProjectID: testProjectID, AgentID: mustCreateAgent(t, ctx, store),
+		ContentType: "text/plain", Content: []byte("test"),
+	}
+	record, err := store.Artifacts().CreateArtifact(ctx, input)
+	require.NoError(t, err)
+
+	var logs bytes.Buffer
+	ctx = log.WithLogger(ctx, slog.New(log.NewJSONHandler(&logs, nil)))
+	readCtx, event := log.Start(ctx, "worker.loop")
+	event.Done(readCtx)
+	private := errors.New("private object key and request ID")
+	for _, tc := range []struct {
+		cause    blobResponseError
+		reason   string
+		wantCode any
+	}{
+		{blobResponseError{private, "AccessDenied"}, "denied_or_missing", "AccessDenied"},
+		{blobResponseError{&net.OpError{Op: "read", Err: private}, "AccessDenied"}, "denied_or_missing", "AccessDenied"},
+		{blobResponseError{private, "SignatureDoesNotMatch"}, "http", "SignatureDoesNotMatch"},
+		{blobResponseError{private, private.Error()}, "http", nil},
+		{blobResponseError{io.ErrUnexpectedEOF, ""}, "unexpected_eof", nil},
+		{blobResponseError{context.DeadlineExceeded, ""}, "timeout", nil},
+	} {
+		logs.Reset()
+		blobs.getErr = s3ResponseError{tc.cause}
+		_, _, err = store.Artifacts().GetArtifactBlob(readCtx, input.ProjectID, input.AgentID, record.ID)
+		require.ErrorIs(t, err, blobs.getErr)
+		require.NotErrorIs(t, err, storeerr.ErrNotFound)
+		require.EqualError(t, err, "could not read artifact content")
+		var warning map[string]any
+		require.NoError(t, json.Unmarshal(logs.Bytes(), &warning))
+		require.Equal(t, "warn", warning["level"])
+		require.Equal(t, "worker.loop", warning["parent.event.name"])
+		require.Equal(t, "read", warning["artifact.storage.operation"])
+		require.Equal(t, tc.reason, warning["artifact.storage.reason"])
+		require.Equal(t, artifactObjectKey(record.AgentID, record.ID), warning["blob.key"])
+		require.Equal(t, float64(403), warning["artifact.storage.http_status"])
+		require.Equal(t, tc.cause.ServiceRequestID(), warning["artifact.storage.request_id"])
+		require.Equal(t, tc.wantCode, warning["artifact.storage.code"])
+		require.NotContains(t, logs.String(), private.Error())
+	}
+
+	logs.Reset()
+	blobs.getErr = fmt.Errorf("get identity: %w", blobResponseError{private, "AccessDenied"})
+	_, _, err = store.Artifacts().GetArtifactBlob(readCtx, input.ProjectID, input.AgentID, record.ID)
+	require.ErrorIs(t, err, private)
+	require.EqualError(t, err, "could not read artifact content")
+	var upstream map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &upstream))
+	require.Equal(t, "non_s3_http", upstream["artifact.storage.reason"])
+	require.NotContains(t, upstream, "artifact.storage.http_status")
+	require.NotContains(t, upstream, "artifact.storage.request_id")
+	require.NotContains(t, upstream, "artifact.storage.code")
+	require.NotContains(t, logs.String(), private.Error())
+
+	logs.Reset()
+	blobs.getErr = blobstore.ErrMissingDigest
+	_, _, err = store.Artifacts().GetArtifactBlob(readCtx, input.ProjectID, input.AgentID, record.ID)
+	require.ErrorIs(t, err, blobstore.ErrMissingDigest)
+	require.Contains(t, logs.String(), `"artifact.storage.reason":"missing_digest"`)
+
+	logs.Reset()
+	blobs.putErr = context.DeadlineExceeded
+	_, err = store.Artifacts().CreateArtifact(ctx, input)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualError(t, err, "could not upload artifact content")
+	var warning map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &warning))
+	require.Equal(t, "timeout", warning["artifact.storage.reason"])
+	require.Len(t, blobs.putKeys, 2)
+	require.Equal(t, blobs.putKeys[1], warning["blob.key"])
+
+	logs.Reset()
+	blobs.putErr = context.Canceled
+	_, err = store.Artifacts().CreateArtifact(ctx, input)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, logs.String())
 }
 
 func TestCreateArtifactRequiresBlobStore(t *testing.T) {
@@ -182,19 +294,33 @@ func TestCreateArtifactCleansUploadedBlobWhenDBInsertFails(t *testing.T) {
 	blobs := newRecordingBlobStore()
 	store := newIntegrationStore(pool, WithBlobStore(blobs))
 
-	_, err := store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+	input := artifactstore.CreateArtifactInput{
 		ProjectID:   testProjectID,
 		AgentID:     testID("missing_artifact_cleanup_agent"),
 		ContentType: "image/png",
 		Content:     []byte("png bytes"),
-	})
-	require.Error(t, err, "expected create artifact to fail")
+	}
+	_, err := store.Artifacts().CreateArtifact(ctx, input)
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
 	require.Len(t, blobs.putKeys, 1, "uploaded blobs")
 	require.Len(t, blobs.deleteKeys, 1, "deleted blobs")
 	require.Equal(t, blobs.putKeys[0], blobs.deleteKeys[0], "deleted blobs")
 	if _, ok := blobs.content[blobs.putKeys[0]]; ok {
 		t.Fatalf("uploaded blob %q was not removed", blobs.putKeys[0])
 	}
+
+	var logs bytes.Buffer
+	ctx = log.WithLogger(ctx, slog.New(log.NewJSONHandler(&logs, nil)))
+	blobs.deleteErr = context.DeadlineExceeded
+	blobs.beforeDelete = func(cleanupCtx context.Context) {
+		_, bounded := cleanupCtx.Deadline()
+		require.True(t, bounded)
+	}
+	_, err = store.Artifacts().CreateArtifact(ctx, input)
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.Contains(t, logs.String(), "artifact.upload.cleanup")
+	require.Contains(t, logs.String(), context.DeadlineExceeded.Error())
 }
 
 func TestCreateArtifactCleanupSurvivesRequestCancellation(t *testing.T) {
@@ -369,7 +495,7 @@ func TestCreateArtifactReleasesAgentBeforeBlobCleanup(t *testing.T) {
 			// Probe from another transaction synchronously inside the blob callback:
 			// any retained agent lock would keep external cleanup from progressing.
 			var probeErr error
-			blobs.beforeDelete = func() {
+			blobs.beforeDelete = func(context.Context) {
 				probeCtx, cancel := context.WithTimeout(ctx, time.Second)
 				defer cancel()
 				probeTx := integrationdb.BeginTx(t, probeCtx, pool)
@@ -553,8 +679,19 @@ func TestGetArtifactBlobMissingContentFails(t *testing.T) {
 	})
 	require.NoError(t, err, "create artifact")
 	require.NoError(t, blobs.DeleteBlob(ctx, artifactObjectKey(record.AgentID, record.ID)), "delete blob")
+	var logs bytes.Buffer
+	ctx = log.WithLogger(ctx, slog.New(log.NewJSONHandler(&logs, nil)))
+	_, _, err = store.Artifacts().GetArtifactBlob(ctx, testProjectID, agentID, testID("missing_artifact_record"))
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
+	require.Empty(t, logs.String())
+
 	_, _, err = store.Artifacts().GetArtifactBlob(ctx, testProjectID, agentID, record.ID)
-	require.ErrorIs(t, err, storeerr.ErrNotFound, "expected ErrNotFound")
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
+	var warning map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &warning))
+	require.Equal(t, "artifact.storage.failed", warning["event.name"])
+	require.Equal(t, "missing_content", warning["artifact.storage.reason"])
+	require.Equal(t, artifactObjectKey(record.AgentID, record.ID), warning["blob.key"])
 }
 
 func TestListAgentArtifactsByIDsScopesToAgent(t *testing.T) {
