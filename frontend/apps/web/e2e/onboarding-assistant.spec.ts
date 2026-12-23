@@ -93,23 +93,15 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(builder).toBeHidden()
   await expect(composer).toHaveValue('Draft for the event log')
   const config = page.getByRole('link', { name: 'Agent configuration', exact: true })
-  const move = panel.getByRole('button', { name: 'Move assistant' })
-  const dialogBox = await panel.boundingBox()
-  const handle = await move.boundingBox()
-  const configBox = await config.boundingBox()
-  if (!dialogBox || !handle || !configBox) throw new Error('Assistant window is not visible')
-  const grabToRightEdge = dialogBox.x + dialogBox.width - (handle.x + handle.width / 2)
-  await move.dragTo(config, {
-    force: true,
-    targetPosition: { x: configBox.width * 0.6 - grabToRightEdge, y: 12 },
-  })
+  await panel.getByRole('button', { name: 'Move assistant' }).dragTo(config, { force: true })
   await expect
     .poll(() =>
       config.evaluate((link) => {
-        const { left, top, width, height } = link.getBoundingClientRect()
-        const at = (x: number) => document.elementFromPoint(x, top + height / 2)
-        return (
-          at(left + width / 2)?.closest('dialog') != null && link.contains(at(left + width - 2))
+        const { left, right, top, bottom } = link.getBoundingClientRect()
+        return [left + 1, right - 1].every((x) =>
+          [top + 1, bottom - 1].every(
+            (y) => document.elementFromPoint(x, y)?.closest('dialog') != null,
+          ),
         )
       }),
     )

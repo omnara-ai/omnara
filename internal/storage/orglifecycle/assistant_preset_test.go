@@ -22,7 +22,7 @@ func TestAssistantPreset(t *testing.T) {
 	require.Equal(t, model.ID, contract.Model.ConfiguredModelID)
 	require.Empty(t, contract.MachineSources)
 	require.Empty(t, contract.MCPServers)
-	for name, timeout := range map[string]int{"dashboard_click": 5, "dashboard_point_at": 3} {
+	for name, timeout := range map[string]int{"dashboard_click": 5, "dashboard_point_at": 3, "dashboard_scroll": 3} {
 		i := slices.IndexFunc(contract.Tools, func(tool agentconfig.RuntimeTool) bool { return tool.Name == name })
 		require.NotEqual(t, -1, i, name)
 		tool := contract.Tools[i]
@@ -34,8 +34,8 @@ func TestAssistantPreset(t *testing.T) {
 }
 
 func TestShippedAssistantVersion(t *testing.T) {
-	require.EqualValues(t, 1, AssistantDefinitionVersion)
-	require.Equal(t, "2f9591fd7f1c7c51db3603b6db9196b0f33166a41b12dca4286128706fd4b558",
+	require.EqualValues(t, 2, AssistantDefinitionVersion)
+	require.Equal(t, "a730eaf604e746bb524ebb0ee0d66274c567dcbf1019a82ea539adf8ab8a91de",
 		fmt.Sprintf("%x", sha256.Sum256([]byte(assistantPreset))),
 		"update the template digest and bump the version if the previous definition has shipped")
 }

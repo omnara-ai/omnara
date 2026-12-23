@@ -178,6 +178,7 @@ function mount({ loseFirstResult = false } = {}) {
       actorID,
       page,
       canOperate,
+      { minimize: () => false, expand: () => undefined },
     )
     return <button onClick={clicked}>Inspect</button>
   }
