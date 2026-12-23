@@ -59,11 +59,10 @@ func TestServiceE2ELiveGeminiAttachments(t *testing.T) {
 // audio; the others receive it as an artifact reference and must still answer.
 func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, hearsAudio bool) {
 	t.Helper()
-	provider := requireLiveServiceProvider(t, providerConfig)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
-	opts := provider.resolveJourneyOptions(t, ctx, "attachments")
+	opts := requireLiveServiceProvider(t, ctx, providerConfig).journeyOptions("attachments")
 	opts.ModelOptions.InputModalities = []string{"text", "image", "file"}
 	if modelSlug != "" {
 		opts.ConfiguredModelName = modelSlug
@@ -74,6 +73,7 @@ func runLiveServiceAttachments(t *testing.T, providerConfig, modelSlug string, h
 	}
 
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, opts.Seed)
+	env.modelProviderAPIKeys = opts.ModelProviderAPIKeys
 	env.startAPI(t, ctx)
 	project := env.bootstrapProjectViaAPIWithToolsAndModelOptions(
 		t,

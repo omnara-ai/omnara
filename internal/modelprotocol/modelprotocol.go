@@ -1,5 +1,7 @@
 package modelprotocol
 
+import "slices"
+
 type APIFormat string
 
 type APIVariant string
@@ -34,3 +36,16 @@ const (
 	ErrorKindCanceled            ErrorKind = "canceled"
 	ErrorKindUnknown             ErrorKind = "unknown"
 )
+
+// supportedVariants lists every API variant each API format accepts. A new
+// format supports no variants until it is added here.
+var supportedVariants = map[APIFormat][]APIVariant{
+	APIFormatOpenAIChatCompletions: {APIVariantDefault, APIVariantOpenRouter, APIVariantBedrock},
+	APIFormatOpenAIResponses:       {APIVariantDefault, APIVariantBedrock},
+	APIFormatAnthropicMessages:     {APIVariantDefault, APIVariantBedrock},
+	APIFormatGeminiInteractions:    {APIVariantDefault},
+}
+
+func SupportsVariant(format APIFormat, variant APIVariant) bool {
+	return slices.Contains(supportedVariants[format], variant)
+}

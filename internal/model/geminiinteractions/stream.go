@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 
@@ -18,7 +17,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 )
 
-var errInteractionsStreamTerminal = errors.New("gemini interactions stream reached a terminal error")
+var errInteractionsStreamTerminal = errors.New("gemini interactions stream reached a terminal event")
 
 func (p protocol) StreamAccept() string {
 	return route.ServerSentEventsMediaType
@@ -53,36 +52,35 @@ func (p protocol) ConsumeStream(
 		activeSteps:    make(map[int]*streamStepState),
 		completedSteps: make(map[int]json.RawMessage),
 	}
+	if p.run != nil {
+		acc.nextBlockIdx = p.run.nextBlockIdx
+		acc.toolIndex = p.run.toolIndex
+		defer func() {
+			hop := acc.interaction()
+			p.run.current = &hop
+		}()
+	}
 	readErr := route.ReadSSEEvents(ctx, body, func(ev route.SSEEvent) error {
 		if err := acc.handle(ctx, ev); err != nil {
-			acc.hadDecodeErr = true
 			return err
 		}
-		if acc.streamErr != nil {
+		if acc.terminalReceived || acc.streamErr != nil {
 			return errInteractionsStreamTerminal
 		}
 		return nil
 	})
 	if readErr != nil && !errors.Is(readErr, errInteractionsStreamTerminal) {
-		completedBeforeEOF := ctx.Err() == nil &&
-			!errors.Is(readErr, route.ErrProviderResponseTooLarge) &&
-			!acc.hadDecodeErr &&
-			acc.streamErr == nil &&
-			acc.terminalReceived &&
-			acc.usageAtTerminal
-		if !completedBeforeEOF {
-			acc.abortOpenBlocks(ctx)
-			emit.Error(ctx, readErr.Error())
-			return acc.partialResponse(), model.AmbiguousProviderOutcome(model.ProviderError{
-				Kind:       model.ErrorKindTransient,
-				Source:     p.errorSource(),
-				StatusCode: statusCode,
-				Message:    fmt.Sprintf("read gemini interactions stream: %v", readErr),
-				RequestID:  model.RequestIDFromHeader(header),
-				RetryAfter: model.RetryAfterFromHeader(header),
-				Cause:      readErr,
-			})
-		}
+		acc.abortOpenBlocks(ctx)
+		emit.Error(ctx, readErr.Error())
+		return acc.partialResponse(), model.AmbiguousProviderOutcome(model.ProviderError{
+			Kind:       model.ErrorKindTransient,
+			Source:     p.errorSource(),
+			StatusCode: statusCode,
+			Message:    fmt.Sprintf("read gemini interactions stream: %v", readErr),
+			RequestID:  model.RequestIDFromHeader(header),
+			RetryAfter: model.RetryAfterFromHeader(header),
+			Cause:      readErr,
+		})
 	}
 	if acc.streamErr != nil {
 		acc.abortOpenBlocks(ctx)
@@ -114,41 +112,24 @@ func (p protocol) ConsumeStream(
 			Cause:      err,
 		}
 	}
-	responseBody, err := acc.responseBody()
+	hop := acc.interaction()
+	out, done, err := p.finishInteraction(
+		ctx,
+		route.Response{StatusCode: statusCode, Header: header},
+		hop,
+		acc.incompleteCallIDs,
+	)
 	if err != nil {
 		emit.Error(ctx, err.Error())
-		return acc.partialResponse(), model.ProviderError{
-			Kind:       model.ErrorKindUnknown,
-			Source:     p.errorSource(),
-			StatusCode: statusCode,
-			Message:    err.Error(),
-			RequestID:  model.RequestIDFromHeader(header),
-			RetryAfter: model.RetryAfterFromHeader(header),
-			Cause:      err,
-		}
+		return withHopUsage(out, hop), err
 	}
-	out, err := p.parseResponse(route.Response{
-		StatusCode: statusCode,
-		Header:     header,
-		Body:       responseBody,
-	}, acc.incompleteCallIDs)
-	if err != nil {
-		emit.Error(ctx, err.Error())
-		if _, ok := model.ClassifyError(err); !ok {
-			err = model.ProviderError{
-				Kind:       model.ErrorKindUnknown,
-				Source:     p.errorSource(),
-				StatusCode: statusCode,
-				Message:    err.Error(),
-				RequestID:  model.RequestIDFromHeader(header),
-				RetryAfter: model.RetryAfterFromHeader(header),
-				Cause:      err,
-			}
-		}
-		return out, err
+	if done {
+		emit.MessageStop(ctx, out.StopReason, out.Usage)
+	} else {
+		p.run.nextBlockIdx = acc.nextBlockIdx
+		p.run.toolIndex = acc.toolIndex
 	}
-	emit.MessageStop(ctx, out.StopReason, out.Usage)
-	return out, nil
+	return withHopUsage(out, hop), nil
 }
 
 type interactionsStreamAccumulator struct {
@@ -157,16 +138,15 @@ type interactionsStreamAccumulator struct {
 	header     http.Header
 	emit       model.StreamEmitter
 
-	interactionID    string
-	fallbackStreamID string
-	modelSlug        string
-	status           string
-	serviceTier      string
-	usage            *interactionUsage
-	usageAtTerminal  bool
-	terminalReceived bool
-	finalError       *geminiErrorBody
-	finalErrors      []geminiErrorBody
+	interactionID     string
+	fallbackStreamID  string
+	modelSlug         string
+	status            string
+	serviceTier       string
+	usage             *interactionUsage
+	continuationToken string
+	terminalReceived  bool
+	finalErrors       []geminiErrorBody
 
 	activeSteps       map[int]*streamStepState
 	completedSteps    map[int]json.RawMessage
@@ -174,7 +154,6 @@ type interactionsStreamAccumulator struct {
 	toolIndex         int
 	incompleteCallIDs map[string]bool
 	streamErr         error
-	hadDecodeErr      bool
 	sawStepEvent      bool
 }
 
@@ -185,9 +164,9 @@ type streamStepState struct {
 	blockIdx     int
 	blockStarted bool
 
-	thoughtSignature string
-	thoughtSummary   []json.RawMessage
-	thoughtText      strings.Builder
+	signature      string
+	thoughtSummary []json.RawMessage
+	thoughtText    strings.Builder
 
 	outputBlocks []json.RawMessage
 	outputText   strings.Builder
@@ -200,12 +179,7 @@ type streamStepState struct {
 }
 
 func (a *interactionsStreamAccumulator) partialResponse() model.Response {
-	out := interactionResponseEvidence(interactionResponse{
-		ID:          a.interactionID,
-		Model:       a.modelSlug,
-		ServiceTier: a.serviceTier,
-		Usage:       a.usage,
-	})
+	out := interactionResponseEvidence(a.interaction())
 	out.Usage.Incomplete = out.Usage != (model.Usage{})
 	return out
 }
@@ -262,10 +236,7 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 			a.status = payload.Status
 		}
 		if payload.Usage != nil {
-			a.usage = mergeInteractionUsage(a.usage, payload.Usage)
-			if a.terminalReceived {
-				a.usageAtTerminal = true
-			}
+			a.usage = payload.Usage
 		}
 	case "step.start":
 		return a.handleStepStart(ctx, payload.Index, payload.Step)
@@ -274,22 +245,15 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 	case "step.stop":
 		a.sawStepEvent = true
 		if payload.Usage != nil {
-			a.usage = mergeInteractionUsage(a.usage, payload.Usage)
+			a.usage = payload.Usage
 		}
 		return a.handleStepStop(ctx, payload.Index, true)
 	case "interaction.completed":
 		a.terminalReceived = true
 		if payload.Interaction != nil {
 			a.captureInteractionMeta(payload.Interaction)
-			if payload.Interaction.Usage != nil {
-				a.usageAtTerminal = true
-			}
-			if payload.Interaction.Error.present() {
-				a.finalError = payload.Interaction.Error
-			}
-			if len(payload.Interaction.Errors) > 0 {
-				a.finalErrors = payload.Interaction.Errors
-			}
+			a.continuationToken = payload.Interaction.ContinuationToken
+			a.finalErrors = payload.Interaction.Errors
 			if !a.sawStepEvent {
 				if err := a.replayTerminalSteps(ctx, payload.Interaction.Steps); err != nil {
 					return err
@@ -297,30 +261,27 @@ func (a *interactionsStreamAccumulator) handle(ctx context.Context, ev route.SSE
 			}
 		}
 		if payload.Usage != nil {
-			a.usage = mergeInteractionUsage(a.usage, payload.Usage)
-			a.usageAtTerminal = true
+			a.usage = payload.Usage
 		}
 	case "error":
-		a.streamErr = interactionsProviderError(
-			a.protocol.errorSource(),
-			a.statusCode,
-			a.header,
-			payload.Error,
-			"gemini interactions stream failed",
-		)
+		a.streamErr = a.eventError(ctx, payload.Error)
 	case "done":
 	default:
 		if payload.Error.present() {
-			a.streamErr = interactionsProviderError(
-				a.protocol.errorSource(),
-				a.statusCode,
-				a.header,
-				payload.Error,
-				"gemini interactions stream failed",
-			)
+			a.streamErr = a.eventError(ctx, payload.Error)
 		}
 	}
 	return nil
+}
+
+func (a *interactionsStreamAccumulator) eventError(ctx context.Context, body *geminiErrorBody) error {
+	return preserveCallerCancellation(ctx, interactionsProviderError(
+		a.protocol.errorSource(),
+		a.statusCode,
+		a.header,
+		body,
+		"gemini interactions stream failed",
+	))
 }
 
 func (a *interactionsStreamAccumulator) replayTerminalSteps(ctx context.Context, steps []json.RawMessage) error {
@@ -349,7 +310,7 @@ func (a *interactionsStreamAccumulator) captureInteractionMeta(interaction *inte
 		a.serviceTier = interaction.ServiceTier
 	}
 	if interaction.Usage != nil {
-		a.usage = mergeInteractionUsage(a.usage, interaction.Usage)
+		a.usage = interaction.Usage
 	}
 }
 
@@ -373,9 +334,10 @@ func (a *interactionsStreamAccumulator) handleStepStart(
 		}
 	}
 	state := &streamStepState{
-		index:    index,
-		stepType: step.Type,
-		rawStart: rawStep,
+		index:     index,
+		stepType:  step.Type,
+		rawStart:  rawStep,
+		signature: step.Signature,
 	}
 	a.activeSteps[index] = state
 	switch step.Type {
@@ -396,7 +358,6 @@ func (a *interactionsStreamAccumulator) handleStepStart(
 			ToolName:   step.Name,
 		})
 	case "thought":
-		state.thoughtSignature = step.Signature
 		for i, raw := range blocks.Summary {
 			if err := flushTextBlock(&state.thoughtSummary, &state.thoughtText); err != nil {
 				return err
@@ -490,6 +451,9 @@ func (a *interactionsStreamAccumulator) handleStepDelta(
 		}
 		state = a.activeSteps[index]
 	}
+	if delta.Signature != "" {
+		state.signature = delta.Signature
+	}
 	switch delta.Type {
 	case "text":
 		a.appendOutputText(ctx, state, delta.Text)
@@ -513,10 +477,6 @@ func (a *interactionsStreamAccumulator) handleStepDelta(
 			return err
 		}
 		state.thoughtSummary = append(state.thoughtSummary, delta.Content)
-	case "thought_signature":
-		if delta.Signature != "" {
-			state.thoughtSignature = delta.Signature
-		}
 	case "arguments_delta":
 		if delta.Arguments == "" {
 			return nil
@@ -570,8 +530,8 @@ func (a *interactionsStreamAccumulator) finalizeStep(
 			return err
 		}
 		thought := map[string]any{"type": "thought"}
-		if state.thoughtSignature != "" {
-			thought["signature"] = state.thoughtSignature
+		if state.signature != "" {
+			thought["signature"] = state.signature
 		}
 		if len(state.thoughtSummary) > 0 {
 			thought["summary"] = state.thoughtSummary
@@ -600,12 +560,11 @@ func (a *interactionsStreamAccumulator) finalizeStep(
 			}
 			a.incompleteCallIDs[state.callID] = true
 		}
-		step = functionCallStep{
-			Type:      "function_call",
-			ID:        state.callID,
-			Name:      state.toolName,
-			Arguments: args,
+		call, err := streamedFunctionCallStep(state, args)
+		if err != nil {
+			return fmt.Errorf("encode accumulated function_call step: %w", err)
 		}
+		step = call
 	default:
 		if len(bytes.TrimSpace(state.rawStart)) > 0 {
 			a.completedSteps[state.index] = state.rawStart
@@ -618,6 +577,27 @@ func (a *interactionsStreamAccumulator) finalizeStep(
 	}
 	a.completedSteps[state.index] = raw
 	return nil
+}
+
+// streamedFunctionCallStep patches the step.start object so provider fields such as its signature survive replay.
+func streamedFunctionCallStep(state *streamStepState, args json.RawMessage) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(state.rawStart, &fields); err != nil {
+		return nil, err
+	}
+	patch := map[string]string{"id": state.callID, "name": state.toolName}
+	if state.signature != "" {
+		patch["signature"] = state.signature
+	}
+	for key, value := range patch {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		fields[key] = encoded
+	}
+	fields["arguments"] = args
+	return fields, nil
 }
 
 func (a *interactionsStreamAccumulator) nextSyntheticToolCallID() string {
@@ -682,7 +662,7 @@ func (a *interactionsStreamAccumulator) abortOpenBlocks(ctx context.Context) {
 	clear(a.activeSteps)
 }
 
-func (a *interactionsStreamAccumulator) responseBody() (json.RawMessage, error) {
+func (a *interactionsStreamAccumulator) interaction() interactionResponse {
 	indices := make([]int, 0, len(a.completedSteps))
 	for idx := range a.completedSteps {
 		indices = append(indices, idx)
@@ -692,54 +672,14 @@ func (a *interactionsStreamAccumulator) responseBody() (json.RawMessage, error) 
 	for _, idx := range indices {
 		steps = append(steps, a.completedSteps[idx])
 	}
-	response := interactionResponse{
-		ID:          a.interactionID,
-		Object:      "interaction",
-		Model:       a.modelSlug,
-		Status:      a.status,
-		ServiceTier: a.serviceTier,
-		Steps:       steps,
-		Usage:       a.usage,
-		Error:       a.finalError,
-		Errors:      a.finalErrors,
+	return interactionResponse{
+		ID:                a.interactionID,
+		Model:             a.modelSlug,
+		Status:            a.status,
+		ServiceTier:       a.serviceTier,
+		Steps:             steps,
+		Usage:             a.usage,
+		Errors:            a.finalErrors,
+		ContinuationToken: a.continuationToken,
 	}
-	body, err := json.Marshal(response)
-	if err != nil {
-		return nil, fmt.Errorf("assemble gemini interactions streamed response: %w", err)
-	}
-	return body, nil
-}
-
-func mergeInteractionUsage(into, delta *interactionUsage) *interactionUsage {
-	if delta == nil {
-		return into
-	}
-	if into == nil {
-		copied := *delta
-		copied.InputTokensByModality = slices.Clone(delta.InputTokensByModality)
-		copied.CachedTokensByModality = slices.Clone(delta.CachedTokensByModality)
-		return &copied
-	}
-	mergeReportedMax := func(dst, src *modelenvelope.ReportedCount) {
-		if !src.Reported {
-			return
-		}
-		if !dst.Reported || src.Count > dst.Count {
-			dst.Count = src.Count
-		}
-		dst.Reported = true
-	}
-	mergeReportedMax(&into.TotalInputTokens, &delta.TotalInputTokens)
-	mergeReportedMax(&into.TotalCachedTokens, &delta.TotalCachedTokens)
-	mergeReportedMax(&into.TotalOutputTokens, &delta.TotalOutputTokens)
-	mergeReportedMax(&into.TotalThoughtTokens, &delta.TotalThoughtTokens)
-	mergeReportedMax(&into.TotalToolUseTokens, &delta.TotalToolUseTokens)
-	mergeReportedMax(&into.TotalTokens, &delta.TotalTokens)
-	if len(delta.InputTokensByModality) > 0 {
-		into.InputTokensByModality = slices.Clone(delta.InputTokensByModality)
-	}
-	if len(delta.CachedTokensByModality) > 0 || into.CachedTokensByModality == nil {
-		into.CachedTokensByModality = slices.Clone(delta.CachedTokensByModality)
-	}
-	return into
 }

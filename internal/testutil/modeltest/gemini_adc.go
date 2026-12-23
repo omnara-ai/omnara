@@ -210,5 +210,5 @@ func resolveLiveGeminiEndpoint(baseURL, endpointPath, projectID, location string
 		}
 		return baseURL, endpointPath
 	}
-	return "https://generativelanguage.googleapis.com/v1beta", endpointPath
+	return "https://generativelanguage.googleapis.com/v1", endpointPath
 }

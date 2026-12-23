@@ -1,7 +1,6 @@
 package modelprice
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -304,28 +303,7 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 	if oneHour := input.Metadata.Anthropic.CacheWrite1hInputTokens; oneHour != nil && usage.CacheWriteTokens.Count > 0 {
 		request.Usage[genai.UsageCacheWrite1HTokens] = float64(*oneHour)
 	}
-	total := int(counts[genai.UsageInputTokens])
-	if audio := min(input.Metadata.Gemini.InputAudioTokens, total); audio > 0 {
-		cachedAudioRead := max(audio-(total-usage.CacheReadTokens.Count), 0)
-		if reported := input.Metadata.Gemini.CachedAudioTokens; reported != nil {
-			cachedAudioRead = max(*reported, cachedAudioRead)
-		} else if usage.CacheReadTokens.Count > 0 {
-			result.Assumption = "cache_audio_split_missing_priced_as_uncached"
-		}
-		cachedAudioRead = min(cachedAudioRead, audio, usage.CacheReadTokens.Count)
-		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
-		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
-	} else if audio := min(input.Metadata.OpenAI.InputAudioTokens, total); audio > 0 {
-		maxUncached := total - usage.CacheReadTokens.Count - usage.CacheWriteTokens.Count
-		cachedAudio := max(audio-maxUncached, 0)
-		cachedAudioRead := min(cachedAudio, usage.CacheReadTokens.Count)
-		request.Usage[genai.UsageInputAudioTokens] = float64(audio)
-		request.Usage[genai.UsageCacheAudioReadTokens] = float64(cachedAudioRead)
-		request.Usage[genai.UsageCacheAudioWriteTokens] = float64(cachedAudio - cachedAudioRead)
-		if usage.CacheReadTokens.Count+usage.CacheWriteTokens.Count > 0 {
-			result.Assumption = "cache_audio_split_missing_priced_as_uncached"
-		}
-	}
+	result.Assumption = addAudioUsage(request.Usage, usage, input.Metadata)
 
 	reason = "unknown_model"
 	for _, name := range candidateNames(input) {
@@ -362,6 +340,29 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		return result
 	}
 	return Result{Reason: reason}
+}
+
+// addAudioUsage splits audio input into uncached, cache-read and cache-write counts. Audio that can't fit in the
+// uncached input must have been cached; any other audio is priced as uncached unless the provider reports it as cached.
+func addAudioUsage(counts genai.Usage, usage modelenvelope.Usage, metadata modelenvelope.ProviderMetadata) string {
+	total := int(counts[genai.UsageInputTokens])
+	audio := min(metadata.InputAudioTokens, total)
+	if audio <= 0 {
+		return ""
+	}
+	reads, writes := usage.CacheReadTokens.Count, usage.CacheWriteTokens.Count
+	cached := min(max(audio-(total-reads-writes), 0), audio)
+	cachedRead := min(cached, reads)
+	if reported := metadata.CachedAudioTokens; reported != nil {
+		cachedRead = min(max(*reported, audio-(total-reads), 0), audio, reads)
+	}
+	counts[genai.UsageInputAudioTokens] = float64(audio)
+	counts[genai.UsageCacheAudioReadTokens] = float64(cachedRead)
+	counts[genai.UsageCacheAudioWriteTokens] = float64(max(cached-cachedRead, 0))
+	if writes > 0 || (reads > 0 && metadata.CachedAudioTokens == nil) {
+		return "cache_audio_split_missing_priced_as_uncached"
+	}
+	return ""
 }
 
 func genaiUsage(input Input) (genai.Usage, string) {
@@ -405,11 +406,7 @@ func priceContext(metadata modelenvelope.ProviderMetadata) map[string]string {
 	context := map[string]string{
 		"speed":         metadata.Anthropic.Speed,
 		"inference_geo": metadata.Anthropic.InferenceGeo,
-		"service_tier": cmp.Or(
-			metadata.OpenAI.ServiceTier,
-			metadata.Anthropic.ServiceTier,
-			metadata.Gemini.ServiceTier,
-		),
+		"service_tier":  metadata.ServiceTier,
 	}
 	maps.DeleteFunc(context, func(_, value string) bool { return value == "" })
 	return context

@@ -529,6 +529,24 @@ func (e AgentProfileEventWebhookScopeType) Valid() bool {
 	}
 }
 
+// Defines values for AgentSubagentTreeNodeState.
+const (
+	AgentSubagentTreeNodeStateActive   AgentSubagentTreeNodeState = "active"
+	AgentSubagentTreeNodeStateArchived AgentSubagentTreeNodeState = "archived"
+)
+
+// Valid indicates whether the value is a known member of the AgentSubagentTreeNodeState enum.
+func (e AgentSubagentTreeNodeState) Valid() bool {
+	switch e {
+	case AgentSubagentTreeNodeStateActive:
+		return true
+	case AgentSubagentTreeNodeStateArchived:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BudgetInterval.
 const (
 	BudgetIntervalDay      BudgetInterval = "day"
@@ -4026,6 +4044,35 @@ type AgentSequence = int64
 // AgentSequenceCursor Non-negative agent timeline cursor.
 type AgentSequenceCursor = int64
 
+// AgentSubagentTreeNode defines model for AgentSubagentTreeNode.
+type AgentSubagentTreeNode struct {
+	Activity       AgentActivity   `json:"activity"`
+	AgentProfileId *AgentProfileID `json:"agent_profile_id,omitempty"`
+	ArchivedAt     *Timestamp      `json:"archived_at,omitempty"`
+	CreatedAt      Timestamp       `json:"created_at"`
+
+	// HasSubagents Whether this agent has spawned any subagents, including archived ones.
+	HasSubagents bool    `json:"has_subagents"`
+	Id           AgentID `json:"id"`
+
+	// Name Agent name. Empty means the agent is unnamed; non-empty values use the ResourceName policy.
+	Name AgentName `json:"name"`
+
+	// ParentAgentId Set when this node is a subagent spawned by another agent in the tree.
+	ParentAgentId *AgentID `json:"parent_agent_id,omitempty"`
+
+	// ProjectId Project ID (proj_...).
+	ProjectId ProjectID                  `json:"project_id"`
+	State     AgentSubagentTreeNodeState `json:"state"`
+
+	// SubagentKey The `subagents` key this subagent was spawned from.
+	SubagentKey *string   `json:"subagent_key,omitempty"`
+	UpdatedAt   Timestamp `json:"updated_at"`
+}
+
+// AgentSubagentTreeNodeState defines model for AgentSubagentTreeNode.State.
+type AgentSubagentTreeNodeState string
+
 // AgentTurn defines model for AgentTurn.
 type AgentTurn struct {
 	AgentId AgentID `json:"agent_id"`
@@ -4957,7 +5004,7 @@ type CreateModelProviderConfigRequestPreset string
 type CreateModelProviderConfigResponse struct {
 	Config ModelProviderConfig `json:"config"`
 
-	// ModelCatalog The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+	// ModelCatalog An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
 	ModelCatalog ModelCatalog `json:"model_catalog"`
 }
 
@@ -5591,6 +5638,9 @@ type GenericSecretMaterialKind string
 type GetAgentResponse struct {
 	Agent Agent `json:"agent"`
 
+	// Ancestors Ancestors of this agent ordered from the top-level root down to its immediate parent. Empty for top-level agents. Returned only when requested with `include_ancestors`.
+	Ancestors *[]AgentSubagentTreeNode `json:"ancestors,omitempty"`
+
 	// MachineIds Machines currently attached to the agent, in binding creation order.
 	MachineIds []MachineID `json:"machine_ids"`
 
@@ -6001,6 +6051,15 @@ type ListAgentProfilesResponse struct {
 	Data []AgentProfileSummary `json:"data"`
 
 	// NextCursor Opaque cursor for the next page, or null when this is the last page.
+	NextCursor nullable.Nullable[string] `json:"next_cursor"`
+}
+
+// ListAgentSubagentsResponse defines model for ListAgentSubagentsResponse.
+type ListAgentSubagentsResponse struct {
+	// Data Direct subagents of this agent, ordered by most recent activity descending.
+	Data []AgentSubagentTreeNode `json:"data"`
+
+	// NextCursor Opaque cursor for the next page of subagents, or null when this is the last page.
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
 }
 
@@ -6830,7 +6889,7 @@ type ModelCacheRetention string
 // ModelCallContextID defines model for ModelCallContextID.
 type ModelCallContextID = string
 
-// ModelCatalog The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+// ModelCatalog An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
 type ModelCatalog struct {
 	// Error Why the probe failed. Present when status is failed.
 	Error *string `json:"error,omitempty"`
@@ -6916,7 +6975,7 @@ type ModelOutputEvent struct {
 	// ProjectId Project ID (proj_...).
 	ProjectId ProjectID `json:"project_id"`
 
-	// ProviderMetadata Facts the provider reported about this call, keyed by provider (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
+	// ProviderMetadata Facts the provider reported about this call. Facts shared across providers, such as `service_tier`, are top-level fields. Provider-specific facts are nested under the provider's name (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
 	ProviderMetadata json.RawMessage `json:"provider_metadata,omitempty"`
 
 	// RootAgentId The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
@@ -9614,6 +9673,12 @@ type CreateAgentParams struct {
 	Traceparent *TraceParent `json:"traceparent,omitempty"`
 }
 
+// GetAgentParams defines parameters for GetAgent.
+type GetAgentParams struct {
+	// IncludeAncestors Include `ancestors`, the path from the top-level root down to this agent's immediate parent.
+	IncludeAncestors *bool `form:"include_ancestors,omitempty" json:"include_ancestors,omitempty"`
+}
+
 // UpdateAgentConfigParams defines parameters for UpdateAgentConfig.
 type UpdateAgentConfigParams struct {
 	// IdempotencyKey Idempotency key for replay-safe mutating requests.
@@ -9667,6 +9732,15 @@ type ListAgentInteractionsParams struct {
 	// IncludeSubagents Also return interactions from every subagent beneath this agent. Resolve those against the subagent's own agent_id.
 	IncludeSubagents *bool `form:"include_subagents,omitempty" json:"include_subagents,omitempty"`
 
+	// Limit Maximum number of items to return in one page.
+	Limit *PageLimit `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+	Cursor *PageCursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListAgentSubagentsParams defines parameters for ListAgentSubagents.
+type ListAgentSubagentsParams struct {
 	// Limit Maximum number of items to return in one page.
 	Limit *PageLimit `form:"limit,omitempty" json:"limit,omitempty"`
 
@@ -14832,7 +14906,7 @@ type ServerInterface interface {
 	CreateAgent(w http.ResponseWriter, r *http.Request, orgID string, projectID string, params CreateAgentParams)
 	// GetAgent Get agent
 	// (GET /orgs/{orgID}/projects/{projectID}/agents/{agentID})
-	GetAgent(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string)
+	GetAgent(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string, params GetAgentParams)
 	// ArchiveAgent Archive agent
 	// (POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/archive)
 	ArchiveAgent(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string)
@@ -14878,6 +14952,9 @@ type ServerInterface interface {
 	// ResolveAgentInteraction Resolve agent interaction
 	// (POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/interactions/{interactionID}/resolve)
 	ResolveAgentInteraction(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string, interactionID string)
+	// ListAgentSubagents List agent subagents
+	// (GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents)
+	ListAgentSubagents(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string, params ListAgentSubagentsParams)
 	// ListToolCalls List tool calls
 	// (GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls)
 	ListToolCalls(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string, params ListToolCallsParams)
@@ -19822,8 +19899,24 @@ func (siw *ServerInterfaceWrapper) GetAgent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetAgentParams
+
+	// ------------- Optional query parameter "include_ancestors" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "include_ancestors", r.URL.Query(), &params.IncludeAncestors, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "include_ancestors"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "include_ancestors", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetAgent(w, r, orgID, projectID, agentID)
+		siw.Handler.GetAgent(w, r, orgID, projectID, agentID, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -20790,6 +20883,79 @@ func (siw *ServerInterfaceWrapper) ResolveAgentInteraction(w http.ResponseWriter
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ResolveAgentInteraction(w, r, orgID, projectID, agentID, interactionID)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListAgentSubagents operation middleware
+func (siw *ServerInterfaceWrapper) ListAgentSubagents(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "orgID" -------------
+	var orgID string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "orgID", r.PathValue("orgID"), &orgID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "orgID", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "projectID" -------------
+	var projectID string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectID", r.PathValue("projectID"), &projectID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectID", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "agentID" -------------
+	var agentID string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agentID", r.PathValue("agentID"), &agentID, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "agentID", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListAgentSubagentsParams
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "cursor" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "cursor", r.URL.Query(), &params.Cursor, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "cursor"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "cursor", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListAgentSubagents(w, r, orgID, projectID, agentID, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -26683,6 +26849,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents", wrapper.ListAgents)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents", wrapper.CreateAgent)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents/{agentID}", wrapper.GetAgent)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents", wrapper.ListAgentSubagents)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/usage", wrapper.GetAgentUsage)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/archive", wrapper.ArchiveAgent)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/orgs/{orgID}/projects/{projectID}/agents/{agentID}/config", wrapper.UpdateAgentConfig)
@@ -41521,6 +41688,7 @@ type GetAgentRequestObject struct {
 	OrgID     string `json:"orgID"`
 	ProjectID string `json:"projectID"`
 	AgentID   string `json:"agentID"`
+	Params    GetAgentParams
 }
 
 type GetAgentResponseObject interface {
@@ -43997,6 +44165,161 @@ type ResolveAgentInteraction5XXJSONResponse struct {
 }
 
 func (response ResolveAgentInteraction5XXJSONResponse) VisitResolveAgentInteractionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagentsRequestObject struct {
+	OrgID     string `json:"orgID"`
+	ProjectID string `json:"projectID"`
+	AgentID   string `json:"agentID"`
+	Params    ListAgentSubagentsParams
+}
+
+type ListAgentSubagentsResponseObject interface {
+	VisitListAgentSubagentsResponse(w http.ResponseWriter) error
+}
+
+type ListAgentSubagents200JSONResponse ListAgentSubagentsResponse
+
+func (response ListAgentSubagents200JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListAgentSubagents400JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListAgentSubagents401JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ListAgentSubagents403JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListAgentSubagents404JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ListAgentSubagents409JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents4XXJSONResponse struct {
+	Body struct {
+		// Code Stable error code carried by 4XX statuses. Subset of the Error code enum whose statuses are client errors.
+		Code ClientErrorCode `json:"code"`
+
+		// Error Human-readable error message. Do not match on it programmatically.
+		Error string `json:"error"`
+	}
+	StatusCode int
+}
+
+func (response ListAgentSubagents4XXJSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(response.StatusCode)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents503JSONResponse struct{ ServiceUnavailableJSONResponse }
+
+func (response ListAgentSubagents503JSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListAgentSubagents5XXJSONResponse struct {
+	Body struct {
+		// Code Stable error code carried by 5XX statuses. Subset of the Error code enum whose statuses are server errors.
+		Code ServerErrorCode `json:"code"`
+
+		// Error Human-readable error message. Do not match on it programmatically.
+		Error string `json:"error"`
+	}
+	StatusCode int
+}
+
+func (response ListAgentSubagents5XXJSONResponse) VisitListAgentSubagentsResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
@@ -59291,6 +59614,9 @@ type StrictServerInterface interface {
 	// ResolveAgentInteraction Resolve agent interaction
 	// (POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/interactions/{interactionID}/resolve)
 	ResolveAgentInteraction(ctx context.Context, request ResolveAgentInteractionRequestObject) (ResolveAgentInteractionResponseObject, error)
+	// ListAgentSubagents List agent subagents
+	// (GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents)
+	ListAgentSubagents(ctx context.Context, request ListAgentSubagentsRequestObject) (ListAgentSubagentsResponseObject, error)
 	// ListToolCalls List tool calls
 	// (GET /orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls)
 	ListToolCalls(ctx context.Context, request ListToolCallsRequestObject) (ListToolCallsResponseObject, error)
@@ -62505,12 +62831,13 @@ func (sh *strictHandler) CreateAgent(w http.ResponseWriter, r *http.Request, org
 }
 
 // GetAgent operation middleware
-func (sh *strictHandler) GetAgent(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string) {
+func (sh *strictHandler) GetAgent(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string, params GetAgentParams) {
 	var request GetAgentRequestObject
 
 	request.OrgID = orgID
 	request.ProjectID = projectID
 	request.AgentID = agentID
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.GetAgent(ctx, request.(GetAgentRequestObject))
@@ -63006,6 +63333,35 @@ func (sh *strictHandler) ResolveAgentInteraction(w http.ResponseWriter, r *http.
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ResolveAgentInteractionResponseObject); ok {
 		if err := validResponse.VisitResolveAgentInteractionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListAgentSubagents operation middleware
+func (sh *strictHandler) ListAgentSubagents(w http.ResponseWriter, r *http.Request, orgID string, projectID string, agentID string, params ListAgentSubagentsParams) {
+	var request ListAgentSubagentsRequestObject
+
+	request.OrgID = orgID
+	request.ProjectID = projectID
+	request.AgentID = agentID
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListAgentSubagents(ctx, request.(ListAgentSubagentsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListAgentSubagents")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListAgentSubagentsResponseObject); ok {
+		if err := validResponse.VisitListAgentSubagentsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

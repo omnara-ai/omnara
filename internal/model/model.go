@@ -83,14 +83,16 @@ func MediaProjectorForClient(client Client) modelcontext.MediaProjector {
 	if !ok {
 		return nil
 	}
-	if CapabilitiesForClient(client).AllowsInputModality(modelcontext.InputModalityImage) {
-		return projector
-	}
-	return imagelessMediaProjector{projector: projector}
+	return modalityMediaProjector{projector: projector, capabilities: CapabilitiesForClient(client)}
 }
 
-type imagelessMediaProjector struct {
-	projector modelcontext.MediaProjector
+// modalityMediaProjector omits historical media whose input modality the model
+// does not allow, so a conversation survives a switch to a model with fewer
+// modalities. Opening media is kept so that sending it reports the unsupported
+// modality instead of silently dropping what the user just attached.
+type modalityMediaProjector struct {
+	projector    modelcontext.MediaProjector
+	capabilities Capabilities
 }
 
 func (p imagelessMediaProjector) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {

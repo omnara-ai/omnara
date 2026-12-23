@@ -16,7 +16,7 @@ import (
 )
 
 func TestParseResponseTextReasoningUsageAndMetadata(t *testing.T) {
-	p := protocol{client: Client{BaseURL: "https://generativelanguage.googleapis.com/v1beta"}}
+	p := protocol{client: Client{BaseURL: "https://generativelanguage.googleapis.com/v1"}}
 	resp, err := p.ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body: []byte(`{
@@ -70,9 +70,9 @@ func TestParseResponseTextReasoningUsageAndMetadata(t *testing.T) {
 	require.Equal(t, modelenvelope.Reported(100), resp.Usage.UncachedInputTokens)
 	require.Equal(t, modelenvelope.Reported(40), resp.Usage.OutputTokens)
 	require.Equal(t, modelenvelope.Reported(25), resp.Usage.ReasoningTokens)
-	require.Equal(t, "flex", resp.ProviderMetadata.Gemini.ServiceTier)
-	require.Equal(t, 20, resp.ProviderMetadata.Gemini.InputAudioTokens)
-	require.Equal(t, new(10), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+	require.Equal(t, "flex", resp.ProviderMetadata.ServiceTier)
+	require.Equal(t, 20, resp.ProviderMetadata.InputAudioTokens)
+	require.Equal(t, new(10), resp.ProviderMetadata.CachedAudioTokens)
 }
 
 func TestParseResponseFunctionCallsAndIncompleteStatus(t *testing.T) {
@@ -194,23 +194,23 @@ func TestParseResponseCachedAudioBreakdown(t *testing.T) {
 
 	t.Run("omitted breakdown leaves cached audio unreported", func(t *testing.T) {
 		resp := parse(t, "")
-		require.Equal(t, 500, resp.ProviderMetadata.Gemini.InputAudioTokens)
-		require.Nil(t, resp.ProviderMetadata.Gemini.CachedAudioTokens)
+		require.Equal(t, 500, resp.ProviderMetadata.InputAudioTokens)
+		require.Nil(t, resp.ProviderMetadata.CachedAudioTokens)
 	})
 
 	t.Run("explicit breakdown without audio reports zero", func(t *testing.T) {
 		resp := parse(t, `, "cached_tokens_by_modality": [{"modality": "text", "tokens": 800}]`)
-		require.Equal(t, new(0), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+		require.Equal(t, new(0), resp.ProviderMetadata.CachedAudioTokens)
 	})
 
 	t.Run("explicit empty breakdown reports zero", func(t *testing.T) {
 		resp := parse(t, `, "cached_tokens_by_modality": []`)
-		require.Equal(t, new(0), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+		require.Equal(t, new(0), resp.ProviderMetadata.CachedAudioTokens)
 	})
 
 	t.Run("explicit audio breakdown is reported", func(t *testing.T) {
 		resp := parse(t, `, "cached_tokens_by_modality": [{"modality": "audio", "tokens": 400}]`)
-		require.Equal(t, new(400), resp.ProviderMetadata.Gemini.CachedAudioTokens)
+		require.Equal(t, new(400), resp.ProviderMetadata.CachedAudioTokens)
 	})
 }
 
@@ -254,28 +254,40 @@ func TestParseResponseFunctionCallArguments(t *testing.T) {
 }
 
 func TestParseResponseCancelledInteraction(t *testing.T) {
-	p := protocol{client: Client{}}
-	resp, err := p.ParseResponse(context.Background(), route.Response{
-		StatusCode: http.StatusOK,
-		Body: []byte(`{
-			"id": "int_cancel",
-			"status": "cancelled",
-			"steps": [{"type": "model_output", "content": [{"type": "text", "text": "partial"}]}],
-			"usage": {"total_input_tokens": 100, "total_output_tokens": 10, "total_tokens": 110}
-		}`),
+	parse := func(ctx context.Context) (model.Response, error) {
+		return protocol{}.ParseResponse(ctx, route.Response{
+			StatusCode: http.StatusOK,
+			Body: []byte(`{
+				"id": "int_cancel",
+				"status": "cancelled",
+				"steps": [{"type": "model_output", "content": [{"type": "text", "text": "partial"}]}],
+				"usage": {"total_input_tokens": 100, "total_output_tokens": 10, "total_tokens": 110}
+			}`),
+		})
+	}
+
+	t.Run("provider cancellation is retried", func(t *testing.T) {
+		resp, err := parse(context.Background())
+		require.False(t, model.IsAmbiguousProviderOutcome(err))
+		require.Empty(t, resp.Content)
+		require.False(t, resp.Usage.Incomplete)
+		require.Equal(t, modelenvelope.Reported(100), resp.Usage.InputTokens)
+		require.Equal(t, modelenvelope.Reported(10), resp.Usage.OutputTokens)
+
+		var providerErr model.ProviderError
+		require.ErrorAs(t, err, &providerErr)
+		require.Equal(t, "cancelled", providerErr.Code)
+		require.Equal(t, model.ErrorKindTransient, providerErr.Kind)
+		_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+		require.Equal(t, modelretry.ActionRetry, decision.Action)
 	})
-	require.Error(t, err)
-	require.False(t, model.IsAmbiguousProviderOutcome(err))
-	require.False(t, resp.Usage.Incomplete)
-	require.Equal(t, modelenvelope.Reported(100), resp.Usage.InputTokens)
-	require.Equal(t, modelenvelope.Reported(10), resp.Usage.OutputTokens)
 
-	var providerErr model.ProviderError
-	require.ErrorAs(t, err, &providerErr)
-	require.Equal(t, "cancelled", providerErr.Code)
-	require.NotNil(t, providerErr.Retryable)
-	require.False(t, *providerErr.Retryable)
-
-	_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
-	require.Equal(t, modelretry.ActionStop, decision.Action)
+	t.Run("caller cancellation is preserved", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := parse(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+		require.Equal(t, modelretry.ActionStop, decision.Action)
+	})
 }

@@ -3,6 +3,7 @@ package model_test
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -54,16 +55,28 @@ func TestProviderClientsExposeRuntimeMediaProjection(t *testing.T) {
 	}
 }
 
-func TestMediaProjectorOmitsHistoricalImagesForTextOnlyModels(t *testing.T) {
+func TestMediaProjectorOmitsHistoricalMediaForUnsupportedModalities(t *testing.T) {
 	const artifactID = "019b18be-0000-7000-8000-00000000c021"
+	const (
+		text  = modelcontext.InputModalityText
+		image = modelcontext.InputModalityImage
+		file  = modelcontext.InputModalityFile
+		audio = modelcontext.InputModalityAudio
+	)
 	mediaRef := json.RawMessage(`[{"type":"media_ref","artifact_id":"` + artifactID + `"}]`)
-	resolved := map[string]modelcontext.ResolvedMedia{
-		artifactID: {
-			ArtifactID: artifactID,
-			Kind:       modelcontext.AttachmentKindImage,
-			MediaType:  "image/png",
-			SizeBytes:  16,
-			Data:       []byte("image"),
+	openingInputID := uuid.New()
+	clients := map[string]func(model.Capabilities) model.Client{
+		"anthropic messages": func(c model.Capabilities) model.Client {
+			return anthropicmessages.Client{ModelCapabilities: c}
+		},
+		"gemini interactions": func(c model.Capabilities) model.Client {
+			return geminiinteractions.Client{ModelCapabilities: c}
+		},
+		"openai chat": func(c model.Capabilities) model.Client {
+			return openaichatcompletions.Client{ModelCapabilities: c}
+		},
+		"openai responses": func(c model.Capabilities) model.Client {
+			return openairesponses.Client{ModelCapabilities: c}
 		},
 	}
 	textOnly := model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}}
@@ -85,21 +98,27 @@ func TestMediaProjectorOmitsHistoricalImagesForTextOnlyModels(t *testing.T) {
 				}},
 				ResolvedMedia: resolved,
 			})
-			require.Len(t, historical, 0, "projected media")
-			opening := projector.ProjectRenderedMedia(modelcontext.Bundle{
-				OpeningInputIDs: []uuid.UUID{openingInputID},
-				Messages: []modelcontext.Message{{
-					AgentInputID: openingInputID.String(),
-					Sequence:     1,
-					Role:         modelprotocol.RoleUser,
-					Content:      mediaRef,
-				}},
-				ResolvedMedia: resolved,
-			})
-			require.Len(t, opening, 1, "projected media")
-			require.Equal(t, artifactID, opening[0].Media.ArtifactID, "projected media")
-		})
+		}
 	}
+}
+
+func TestMediaProjectorKeepsHistoricalRouteParsedPDFForTextOnlyModels(t *testing.T) {
+	const artifactID = "019b18be-0000-7000-8000-00000000c022"
+	client := openaichatcompletions.Client{
+		APIVariant:        modelprotocol.APIVariantOpenRouter,
+		ModelCapabilities: model.Capabilities{InputModalities: []string{modelcontext.InputModalityText}},
+	}
+	rendered := model.MediaProjectorForClient(client).ProjectRenderedMedia(modelcontext.Bundle{
+		Messages: []modelcontext.Message{{
+			Sequence: 1, Role: modelprotocol.RoleUser,
+			Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + artifactID + `"}]`),
+		}},
+		ResolvedMedia: map[string]modelcontext.ResolvedMedia{artifactID: {
+			ArtifactID: artifactID, Kind: modelcontext.AttachmentKindDocument, MediaType: "application/pdf",
+		}},
+	})
+	require.Len(t, rendered, 1)
+	require.True(t, rendered[0].RouteParsed)
 }
 
 func TestProviderMediaProjectionMatchesSerializedRepresentations(t *testing.T) {

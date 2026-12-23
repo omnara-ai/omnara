@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/apivariantbody"
+	"github.com/omnara-ai/omnara/internal/model/geminioptions"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -19,18 +20,6 @@ import (
 )
 
 var toolNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]{0,63}$`)
-
-var unsupportedTopLevelOptions = []string{
-	"previous_interaction_id",
-	"background",
-	"response_modalities",
-	"response_mime_type",
-	"environment",
-	"webhook_config",
-	"agent",
-	"agent_config",
-	"continuation_token",
-}
 
 func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (json.RawMessage, error) {
 	_ = ctx
@@ -49,7 +38,7 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	if err := validateToolNames(input.Context.ToolSpecs); err != nil {
 		return nil, err
 	}
-	options, err := decodeAPIVariantOptions(c.APIVariantOptions)
+	options, err := geminioptions.DecodeAPIVariantOptions(c.APIVariantOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +62,6 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 		Tools:             buildTools(input.Context.ToolSpecs),
 	}
 	generationConfig, err := buildGenerationConfig(
-		providerModelSlug,
 		options["generation_config"],
 		input.Policy,
 		supportsReasoning,
@@ -92,7 +80,7 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 		"input",
 		"tools",
 		"generation_config",
-	}, unsupportedTopLevelOptions...)
+	}, geminioptions.UnsupportedTopLevelFields()...)
 	return apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
 }
 
@@ -183,62 +171,14 @@ func toolInputSchema(spec modelcontext.ToolSpec) json.RawMessage {
 	return spec.InputSchema
 }
 
-func decodeAPIVariantOptions(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	raw = bytes.TrimSpace(raw)
-	options := map[string]json.RawMessage{}
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return options, nil
-	}
-	if err := json.Unmarshal(raw, &options); err != nil || options == nil {
-		return nil, fmt.Errorf("api_variant_options must be a JSON object: %w", err)
-	}
-	for _, forbidden := range unsupportedTopLevelOptions {
-		if _, found := options[forbidden]; found {
-			return nil, fmt.Errorf("api_variant_options.%s is not supported for gemini-interactions", forbidden)
-		}
-	}
-	if raw, found := options["response_format"]; found {
-		if err := validateResponseFormat(raw); err != nil {
-			return nil, err
-		}
-	}
-	return options, nil
-}
-
-func validateResponseFormat(raw json.RawMessage) error {
-	raw = bytes.TrimSpace(raw)
-	formats := []json.RawMessage{raw}
-	if len(raw) > 0 && raw[0] == '[' {
-		if err := json.Unmarshal(raw, &formats); err != nil || len(formats) == 0 {
-			return errors.New("api_variant_options.response_format must be a non-empty text response format")
-		}
-	}
-	for _, format := range formats {
-		var decoded map[string]json.RawMessage
-		if json.Unmarshal(format, &decoded) != nil || decoded == nil {
-			return errors.New("api_variant_options.response_format entries must be JSON objects")
-		}
-		if formatType := jsonFieldText(decoded["type"]); formatType != "text" {
-			return fmt.Errorf(
-				"api_variant_options.response_format type %q is not supported for gemini-interactions; only text is supported",
-				formatType,
-			)
-		}
-	}
-	return nil
-}
-
 func buildGenerationConfig(
-	modelSlug string,
 	rawExisting json.RawMessage,
 	policy model.RequestPolicy,
 	supportsReasoning bool,
 ) (map[string]json.RawMessage, error) {
-	config := map[string]json.RawMessage{}
-	if raw := bytes.TrimSpace(rawExisting); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
-			return nil, errors.New("api_variant_options.generation_config must be a JSON object")
-		}
+	config, err := geminioptions.DecodeGenerationConfig(rawExisting)
+	if err != nil {
+		return nil, err
 	}
 	if policy.MaxOutputTokens > 0 {
 		encoded, err := json.Marshal(policy.MaxOutputTokens)
@@ -256,23 +196,14 @@ func buildGenerationConfig(
 	}
 	effort := strings.ToLower(strings.TrimSpace(policy.ReasoningEffort))
 	if effort == "" {
-		if !isNonThinkingGeminiModel(modelSlug) {
-			if _, hasSummaries := config["thinking_summaries"]; !hasSummaries {
-				config["thinking_summaries"] = json.RawMessage(`"auto"`)
-			}
+		if _, hasSummaries := config["thinking_summaries"]; !hasSummaries {
+			config["thinking_summaries"] = json.RawMessage(`"auto"`)
 		}
 		return config, nil
 	}
-	if effort == "none" && !thinksByDefault(modelSlug) {
-		delete(config, "thinking_level")
-		config["thinking_summaries"] = json.RawMessage(`"none"`)
-		return config, nil
-	}
-	level, err := geminiThinkingLevel(modelSlug, effort)
-	if err != nil {
-		return nil, err
-	}
-	encodedLevel, err := json.Marshal(level)
+	// The configured model's efforts are the source of truth; the provider
+	// rejects levels it doesn't support.
+	encodedLevel, err := json.Marshal(effort)
 	if err != nil {
 		return nil, err
 	}

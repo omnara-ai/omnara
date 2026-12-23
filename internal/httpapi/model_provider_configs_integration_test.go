@@ -81,6 +81,17 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		openLakeConfig["credential_secret_id"] != secretID {
 		t.Fatalf("preset did not materialize OpenLake provider config: %+v", openLakeConfig)
 	}
+	geminiConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+		`{"name":"gemini-secondary","preset":"gemini","credential_secret_id":"`+secretID+`"}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken)))
+	if geminiConfig["api_format"] != "gemini-interactions" ||
+		geminiConfig["api_variant"] != "default" ||
+		geminiConfig["base_url"] != "https://generativelanguage.googleapis.com/v1" ||
+		geminiConfig["endpoint_path"] != "/interactions" ||
+		geminiConfig["auth_kind"] != "api_key_header" {
+		t.Fatalf("preset did not materialize Gemini provider config: %+v", geminiConfig)
+	}
 	gatewaySecretID := testutil.RequireType[string](t, requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets",
 		`{"owner":{"kind":"org"},"name":"gateway-key","material":{"kind":"generic","value":"gw-secret"}}`, "",

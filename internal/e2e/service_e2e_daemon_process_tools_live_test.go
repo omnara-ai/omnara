@@ -39,6 +39,7 @@ func TestServiceE2ELiveGeminiDockerDaemonProcessTools(t *testing.T) {
 func runLiveDockerDaemonProcessTools(t *testing.T, ctx context.Context, opts liveServiceJourneyOptions) {
 	t.Helper()
 	env := newServiceE2EEnvironment(t, ctx, opts.Seed)
+	env.modelProviderAPIKeys = opts.ModelProviderAPIKeys
 	env.startAPI(t, ctx)
 	project := env.bootstrapProjectViaAPIWithToolsAndModelOptions(
 		t,

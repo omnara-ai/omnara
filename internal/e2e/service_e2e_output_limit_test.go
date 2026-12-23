@@ -20,12 +20,6 @@ import (
 func TestServiceE2EOpenRouterOutputLimitContinuesThroughToolsAndText(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	for _, key := range []string{
-		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY",
-		"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS_JSON",
-	} {
-		t.Setenv(key, "service-e2e-test-key")
-	}
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "output-limit-recovery")
 	const modelName = "service-e2e-openrouter"
 	const finalText = "Recovered with a smaller tool call."

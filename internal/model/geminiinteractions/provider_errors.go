@@ -1,6 +1,7 @@
 package geminiinteractions
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -118,13 +119,18 @@ func interactionsProviderError(
 		kind = known.kind
 	}
 	effectiveStatus := providererrors.EffectiveStatusCode(statusCode, providerStatus)
-	if kind == model.ErrorKindBillingAccount &&
-		(effectiveStatus == http.StatusTooManyRequests ||
-			strings.EqualFold(statusText, "RESOURCE_EXHAUSTED") ||
-			strings.EqualFold(codeText, "too_many_requests") ||
-			strings.EqualFold(codeText, "quota_exceeded")) &&
-		(details.shortWindowQuota || (details.hasRetryInfo && !details.longWindowQuota)) {
-		kind = model.ErrorKindRateLimit
+	if kind == model.ErrorKindBillingAccount {
+		shortWindow := false
+		switch {
+		case strings.EqualFold(codeText, "quota_exceeded"):
+			// The code itself means the daily quota is exhausted, so only an explicit short window overrides it.
+			shortWindow = details.shortWindowQuota && !details.longWindowQuota
+		case effectiveStatus == http.StatusTooManyRequests || strings.EqualFold(statusText, "RESOURCE_EXHAUSTED"):
+			shortWindow = details.shortWindowQuota || (details.hasRetryInfo && !details.longWindowQuota)
+		}
+		if shortWindow {
+			kind = model.ErrorKindRateLimit
+		}
 	}
 	if (kind == model.ErrorKindInvalidRequest || kind == model.ErrorKindUnknown) &&
 		hasGeminiThoughtSignatureMarker(message) {
@@ -138,10 +144,6 @@ func interactionsProviderError(
 			isGeminiModelNotFoundMessage(message) {
 		userCode = providererrors.ModelNotFoundCode
 	}
-	retryable := model.ShouldRetryFromHeader(header)
-	if isKnown && known.retryable != nil {
-		retryable = known.retryable
-	}
 	return model.ProviderError{
 		Kind:       kind,
 		Source:     source,
@@ -150,20 +152,34 @@ func interactionsProviderError(
 		Message:    providererrors.UserFacingMessage(message),
 		RequestID:  model.RequestIDFromHeader(header),
 		RetryAfter: retryAfter,
-		Retryable:  retryable,
+		Retryable:  model.ShouldRetryFromHeader(header),
 	}
 }
 
+// preserveCallerCancellation keeps a provider-reported cancellation from being retried when the caller caused it.
+func preserveCallerCancellation(ctx context.Context, err model.ProviderError) model.ProviderError {
+	if ctxErr := ctx.Err(); ctxErr != nil && strings.EqualFold(err.Code, interactionsCancelledCode) {
+		err.Retryable = new(false)
+		err.Cause = ctxErr
+	}
+	return err
+}
+
+const interactionsCancelledCode = "cancelled"
+
 type interactionsErrorCode struct {
-	status    int
-	kind      model.ErrorKind
-	retryable *bool
+	status int
+	kind   model.ErrorKind
 }
 
 var (
 	interactionsInvalidRequestCode = interactionsErrorCode{
 		status: http.StatusBadRequest,
 		kind:   model.ErrorKindInvalidRequest,
+	}
+	interactionsRateLimitCode = interactionsErrorCode{
+		status: http.StatusTooManyRequests,
+		kind:   model.ErrorKindRateLimit,
 	}
 	interactionsTransientGenerationCode = interactionsErrorCode{
 		status: http.StatusInternalServerError,
@@ -175,9 +191,11 @@ var interactionsErrorCodes = map[string]interactionsErrorCode{
 	"parameter_unknown":         interactionsInvalidRequestCode,
 	"already_exists":            {status: http.StatusConflict, kind: model.ErrorKindInvalidRequest},
 	"unimplemented":             {status: http.StatusNotImplemented, kind: model.ErrorKindInvalidRequest},
+	"too_many_requests":         interactionsRateLimitCode,
+	"rate_limit_exceeded":       interactionsRateLimitCode,
 	"quota_exceeded":            {status: http.StatusTooManyRequests, kind: model.ErrorKindBillingAccount},
 	"model_not_found":           {status: http.StatusNotFound, kind: model.ErrorKindInvalidRequest},
-	"cancelled":                 {status: 499, kind: model.ErrorKindUnknown, retryable: new(false)},
+	interactionsCancelledCode:   {status: 499, kind: model.ErrorKindTransient},
 	"api_error":                 {status: http.StatusInternalServerError},
 	"gateway_timeout":           {status: http.StatusGatewayTimeout, kind: model.ErrorKindTransient},
 	"safety":                    interactionsInvalidRequestCode,
@@ -216,7 +234,7 @@ func interactionsErrorHTTPStatus(codes ...string) int {
 			return http.StatusForbidden
 		case "not_found":
 			return http.StatusNotFound
-		case "too_many_requests", "resource_exhausted", "rate_limit_exceeded":
+		case "resource_exhausted":
 			return http.StatusTooManyRequests
 		case "internal_error", "internal", "server_error":
 			return http.StatusInternalServerError

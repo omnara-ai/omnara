@@ -1,15 +1,18 @@
 package modelenvelope
 
 import (
+	"cmp"
 	"encoding/json"
 	"strings"
 )
 
 type ProviderMetadata struct {
-	OpenRouter OpenRouterMetadata `json:"openrouter,omitzero"`
-	Anthropic  AnthropicMetadata  `json:"anthropic,omitzero"`
-	OpenAI     OpenAIMetadata     `json:"openai,omitzero"`
-	Gemini     GeminiMetadata     `json:"gemini,omitzero"`
+	ServiceTier      string `json:"service_tier,omitempty"`
+	InputAudioTokens int    `json:"input_audio_tokens,omitempty"`
+	// CachedAudioTokens is nil when the provider doesn't report how much of the cached input was audio.
+	CachedAudioTokens *int               `json:"cached_audio_tokens,omitempty"`
+	OpenRouter        OpenRouterMetadata `json:"openrouter,omitzero"`
+	Anthropic         AnthropicMetadata  `json:"anthropic,omitzero"`
 }
 
 type OpenRouterMetadata struct {
@@ -19,19 +22,18 @@ type OpenRouterMetadata struct {
 type AnthropicMetadata struct {
 	Speed                   string `json:"speed,omitempty"`
 	InferenceGeo            string `json:"inference_geo,omitempty"`
-	ServiceTier             string `json:"service_tier,omitempty"`
 	CacheWrite1hInputTokens *int   `json:"cache_write_1h_input_tokens,omitempty"`
 }
 
-type OpenAIMetadata struct {
-	ServiceTier      string `json:"service_tier,omitempty"`
-	InputAudioTokens int    `json:"input_audio_tokens,omitempty"`
-}
-
-type GeminiMetadata struct {
-	ServiceTier       string `json:"service_tier,omitempty"`
-	InputAudioTokens  int    `json:"input_audio_tokens,omitempty"`
-	CachedAudioTokens *int   `json:"cached_audio_tokens,omitempty"`
+// legacyProviderMetadata reads fields that stored records kept per provider before they were shared.
+type legacyProviderMetadata struct {
+	OpenAI struct {
+		ServiceTier      string `json:"service_tier"`
+		InputAudioTokens int    `json:"input_audio_tokens"`
+	} `json:"openai"`
+	Anthropic struct {
+		ServiceTier string `json:"service_tier"`
+	} `json:"anthropic"`
 }
 
 func (m *ProviderMetadata) UnmarshalJSON(data []byte) error {
@@ -39,6 +41,11 @@ func (m *ProviderMetadata) UnmarshalJSON(data []byte) error {
 	var decoded plain
 	if json.Unmarshal(data, &decoded) != nil {
 		decoded = plain{}
+	}
+	var legacy legacyProviderMetadata
+	if json.Unmarshal(data, &legacy) == nil {
+		decoded.ServiceTier = cmp.Or(decoded.ServiceTier, legacy.OpenAI.ServiceTier, legacy.Anthropic.ServiceTier)
+		decoded.InputAudioTokens = cmp.Or(decoded.InputAudioTokens, legacy.OpenAI.InputAudioTokens)
 	}
 	*m = ProviderMetadata(decoded)
 	return nil
@@ -50,19 +57,16 @@ const (
 )
 
 func (m ProviderMetadata) MarshalJSON() ([]byte, error) {
+	m.ServiceTier = boundedMetadataText(m.ServiceTier, maxRateClassBytes)
+	m.InputAudioTokens = max(m.InputAudioTokens, 0)
+	if m.CachedAudioTokens != nil && *m.CachedAudioTokens < 0 {
+		m.CachedAudioTokens = nil
+	}
 	m.OpenRouter.Provider = boundedMetadataText(m.OpenRouter.Provider, maxProviderNameBytes)
 	m.Anthropic.Speed = boundedMetadataText(m.Anthropic.Speed, maxRateClassBytes)
 	m.Anthropic.InferenceGeo = boundedMetadataText(m.Anthropic.InferenceGeo, maxRateClassBytes)
-	m.Anthropic.ServiceTier = boundedMetadataText(m.Anthropic.ServiceTier, maxRateClassBytes)
 	if m.Anthropic.CacheWrite1hInputTokens != nil && *m.Anthropic.CacheWrite1hInputTokens < 0 {
 		m.Anthropic.CacheWrite1hInputTokens = nil
-	}
-	m.OpenAI.ServiceTier = boundedMetadataText(m.OpenAI.ServiceTier, maxRateClassBytes)
-	m.OpenAI.InputAudioTokens = max(m.OpenAI.InputAudioTokens, 0)
-	m.Gemini.ServiceTier = boundedMetadataText(m.Gemini.ServiceTier, maxRateClassBytes)
-	m.Gemini.InputAudioTokens = max(m.Gemini.InputAudioTokens, 0)
-	if m.Gemini.CachedAudioTokens != nil && *m.Gemini.CachedAudioTokens < 0 {
-		m.Gemini.CachedAudioTokens = nil
 	}
 	type plain ProviderMetadata
 	return json.Marshal(plain(m))

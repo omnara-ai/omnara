@@ -48,7 +48,7 @@ func TestResolveLiveGeminiEndpoint(t *testing.T) {
 		},
 		{
 			name:        "no project falls back to generative language API",
-			wantBaseURL: "https://generativelanguage.googleapis.com/v1beta",
+			wantBaseURL: "https://generativelanguage.googleapis.com/v1",
 			wantPath:    "/interactions",
 		},
 	}
