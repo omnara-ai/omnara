@@ -91,6 +91,13 @@ function printed(state: AgentActivity['state']): string {
   return JSON.stringify(agentPayload(state), null, 2)
 }
 
+function rateLimited(seconds: number) {
+  return Response.json(
+    { code: 'rate_limited', error: 'Too many requests' },
+    { status: 429, headers: { 'Retry-After': String(seconds) } },
+  )
+}
+
 describe('agents wait', () => {
   it('waits for idle by default and prints the agent', async () => {
     const command = cli(() => Response.json(agentPayload('idle')))
@@ -101,18 +108,26 @@ describe('agents wait', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
-  it('surfaces a server wait without polling again or writing to stdout', async () => {
-    const command = cli(() =>
-      Response.json(
-        { code: 'rate_limited', error: 'Too many requests' },
-        { status: 429, headers: { 'Retry-After': '300' } },
-      ),
-    )
+  it('surfaces a long server wait without polling again or writing to stdout', async () => {
+    const command = cli(() => rateLimited(300))
     await command.run('--json')
     expect(command.requests).toHaveLength(1)
     expect(process.exitCode).toBe(1)
     expect(console.error).toHaveBeenCalledWith('Retry after 300s')
     expect(console.log).not.toHaveBeenCalled()
+  })
+
+  it('keeps polling when the server wait fits before the next poll', async () => {
+    vi.useFakeTimers()
+    const command = cli(() =>
+      command.requests.length <= 3 ? rateLimited(1) : Response.json(agentPayload('idle')),
+    )
+    const run = command.run('--json')
+    await vi.runAllTimersAsync()
+    await run
+    expect(command.requests).toHaveLength(4)
+    expect(console.log).toHaveBeenCalledWith(printed('idle'))
+    expect(console.error).not.toHaveBeenCalled()
   })
 
   it('keeps polling until a requested state matches', async () => {

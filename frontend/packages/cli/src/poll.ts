@@ -2,7 +2,7 @@ import { ApiError } from '@omnara/sdk'
 
 import { CliInputError } from './output.ts'
 
-const POLL_INTERVAL_SECONDS = 2
+const POLL_INTERVAL_MS = 2_000
 const MAX_CONSECUTIVE_POLL_FAILURES = 3
 // setTimeout overflows past this many milliseconds and fires immediately.
 const MAX_TIMER_MS = 2 ** 31 - 1
@@ -51,7 +51,8 @@ export async function pollUntilDeadline<T>(options: {
   const deadline = Date.parse(options.expiresAt)
   // The last poll starts at the deadline, so give every request one poll
   // interval past the deadline to land and still count as a match.
-  const abortAt = deadline + POLL_INTERVAL_SECONDS * 1000
+  const abortAt = deadline + POLL_INTERVAL_MS
+  const nextPollDelayMs = () => Math.min(POLL_INTERVAL_MS, deadline - Date.now())
   let consecutiveFailures = 0
   while (true) {
     try {
@@ -61,16 +62,15 @@ export async function pollUntilDeadline<T>(options: {
       consecutiveFailures = 0
       if (found !== undefined) return found
     } catch (error) {
-      if (error instanceof PollTerminalError || (error instanceof ApiError && error.retryAfterMs)) {
-        throw error
-      }
+      if (error instanceof PollTerminalError) throw error
       if (error instanceof DeadlineExceeded || Date.now() >= deadline) break
+      if (error instanceof ApiError && (error.retryAfterMs ?? 0) > nextPollDelayMs()) throw error
       consecutiveFailures += 1
       if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) throw error
     }
-    const remainingSeconds = (deadline - Date.now()) / 1000
-    if (remainingSeconds <= 0) break
-    await sleepSeconds(Math.min(POLL_INTERVAL_SECONDS, remainingSeconds))
+    const delayMs = nextPollDelayMs()
+    if (delayMs <= 0) break
+    await sleepSeconds(delayMs / 1000)
   }
   throw new CliInputError(options.expiredMessage)
 }
