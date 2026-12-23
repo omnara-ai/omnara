@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync/atomic"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,7 +11,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
-	"golang.org/x/sync/errgroup"
 )
 
 var (
@@ -108,50 +105,33 @@ func ListArchiveRefs(
 // Purge best-effort deletes archives. The soft-deleted revision rows retain
 // their metadata and instructions.
 func Purge(ctx context.Context, blobs blobstore.Store, archives []ArchiveRef) {
-	if len(archives) == 0 {
-		return
-	}
 	if blobs == nil {
-		log.LoggerFromContext(ctx).WarnContext(ctx, "skill archive cleanup skipped: no blob store",
-			"archives", len(archives))
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	var group errgroup.Group
-	group.SetLimit(8)
-	var confirmed atomic.Int64
+	var firstErr error
+	var failed int
 	for _, archive := range archives {
-		if ctx.Err() != nil {
-			break
+		if err := archive.delete(ctx, blobs); err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
-		group.Go(func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			publicSkillID, err := publicid.Encode(publicid.KindSkill, archive.SkillID)
-			if err != nil {
-				return err
-			}
-			publicRevisionID, err := publicid.Encode(publicid.KindSkillRevision, archive.RevisionID)
-			if err != nil {
-				return err
-			}
-			if err := blobs.DeleteBlob(ctx, ArchiveKey(publicSkillID, publicRevisionID)); err != nil {
-				return err
-			}
-			confirmed.Add(1)
-			return nil
-		})
 	}
-	err := group.Wait()
-	if unconfirmed := int64(len(archives)) - confirmed.Load(); unconfirmed > 0 {
-		ctxErr := ctx.Err()
-		if err == nil {
-			err = ctxErr
-		}
+	if firstErr != nil {
 		log.LoggerFromContext(ctx).WarnContext(ctx, "skill archive cleanup incomplete",
-			"archives", len(archives), "unconfirmed", unconfirmed,
-			"timed_out", errors.Is(ctxErr, context.DeadlineExceeded), "error", err)
+			"archives", len(archives), "unconfirmed", failed, "error", firstErr)
 	}
+}
+
+func (a ArchiveRef) delete(ctx context.Context, blobs blobstore.Store) error {
+	skillID, err := publicid.Encode(publicid.KindSkill, a.SkillID)
+	if err != nil {
+		return err
+	}
+	revisionID, err := publicid.Encode(publicid.KindSkillRevision, a.RevisionID)
+	if err != nil {
+		return err
+	}
+	return blobs.DeleteBlob(ctx, ArchiveKey(skillID, revisionID))
 }

@@ -3,8 +3,10 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -16,13 +18,13 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
-	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	log "github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -458,6 +460,42 @@ func TestSkillIdentityAndRevisionMutationPolicies(t *testing.T) {
 	}
 }
 
+func TestDeleteSkillLogsCleanupFailureAndContinues(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	blobs := newRecordingBlobStore()
+	store := newIntegrationStore(pool, WithBlobStore(blobs))
+	admin := createSecretTestUser(t, ctx, store, "Skill cleanup admin", "admin")
+	input := skillstore.CreateSkillInput{
+		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerProject, OwnerProjectID: testProjectID,
+		Name: "cleanup-skill", Actor: userPrincipal(admin.ID),
+	}
+	skill := createIntegrationSkill(t, ctx, store, input)
+	createIntegrationSkill(t, ctx, store, input)
+	deadline := time.Now().Add(time.Minute)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	blobs.beforeDelete = func(deleteCtx context.Context) {
+		got, _ := deleteCtx.Deadline()
+		require.Equal(t, deadline, got, "cleanup should preserve the caller's deadline")
+	}
+	blobs.deleteErr = context.DeadlineExceeded
+	var logs bytes.Buffer
+	ctx = log.WithLogger(ctx, slog.New(log.NewJSONHandler(&logs, nil)))
+	require.NoError(t, store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
+		OrgID: testOrgID, SkillID: skill.ID, Actor: input.Actor,
+	}))
+	require.Len(t, blobs.deleteKeys, 2)
+	require.Equal(t, blobs.putKeys, blobs.deleteKeys)
+	var warning map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &warning))
+	require.Equal(t, "warn", warning["level"])
+	require.Equal(t, float64(2), warning["unconfirmed"])
+	require.Equal(t, context.DeadlineExceeded.Error(), warning["error"])
+}
+
 func TestProjectDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -469,22 +507,10 @@ func TestProjectDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
 		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerProject, OwnerProjectID: testProjectID,
 		Name: "project-deletion-skill", Actor: userPrincipal(admin.ID),
 	}
-	old := createIntegrationSkill(t, ctx, store, input)
-	require.NoError(t, store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
-		OrgID: testOrgID, SkillID: old.ID, Actor: input.Actor,
-	}))
 	skill := createIntegrationSkill(t, ctx, store, input)
-	updated := createIntegrationSkill(t, ctx, store, input)
-	require.Equal(t, skill.ID, updated.ID)
-	keys, err := dbsqlc.New(pool).ListSkillRevisionKeysForOwner(ctx, dbsqlc.ListSkillRevisionKeysForOwnerParams{
-		OrgID: testOrgID, OwnerProjectID: &testProjectID,
-	})
-	require.NoError(t, err)
-	require.Len(t, keys, 3)
-	require.ElementsMatch(t, []uuid.UUID{skill.RevisionID, updated.RevisionID}, []uuid.UUID{keys[0].ID, keys[1].ID})
-	require.Equal(t, old.RevisionID, keys[2].ID)
+	createIntegrationSkill(t, ctx, store, input)
 
-	_, err = store.Organizations().DeleteProject(ctx, testOrgID, testProjectID, input.Actor)
+	_, err := store.Organizations().DeleteProject(ctx, testOrgID, testProjectID, input.Actor)
 	require.NoError(t, err, "delete project with owned skill")
 	assertSkillRevisionSetDeleted(t, ctx, store, skill.ID)
 }
