@@ -34,8 +34,9 @@ type coordinatedSkillBlobStore struct {
 	release  chan struct{}
 	once     sync.Once
 
-	mu         sync.Mutex
-	deleteKeys []string
+	mu            sync.Mutex
+	deleteKeys    []string
+	deleteBounded bool
 }
 
 func newCoordinatedSkillBlobStore(delegate blobstore.Store) *coordinatedSkillBlobStore {
@@ -66,6 +67,8 @@ func (s *coordinatedSkillBlobStore) GetBlob(
 func (s *coordinatedSkillBlobStore) DeleteBlob(ctx context.Context, key string) error {
 	s.mu.Lock()
 	s.deleteKeys = append(s.deleteKeys, key)
+	deadline, ok := ctx.Deadline()
+	s.deleteBounded = ok && ctx.Err() == nil && time.Until(deadline) <= 10*time.Second
 	s.mu.Unlock()
 	return s.delegate.DeleteBlob(ctx, key)
 }
@@ -405,6 +408,7 @@ func TestConcurrentInitialSkillUploadsShareIdentity(t *testing.T) {
 	second := <-results
 	require.NoError(t, first.err, "concurrent skill uploads errors")
 	require.NoError(t, second.err, "concurrent skill uploads errors")
+	require.True(t, blobs.deleteBounded, "candidate cleanup should have a deadline within 10 seconds")
 	require.Equal(t, second.record.ID, first.record.ID, "concurrent skill identities")
 	if revisions := map[int32]bool{
 		first.record.Revision:  true,
