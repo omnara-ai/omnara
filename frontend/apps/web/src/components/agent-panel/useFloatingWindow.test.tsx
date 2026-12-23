@@ -30,6 +30,7 @@ async function openWindow() {
       <>
         <dialog ref={floating.dialog} open={floating.shown}>
           <textarea />
+          <input />
         </dialog>
         <button ref={floating.launcher}>Assistant</button>
         <button id="page">Create</button>
@@ -104,14 +105,17 @@ it('stays closed when someone reopened and closed it after it was minimized', as
   expect(current().open).toBe(false)
 })
 
-it('stays open while someone is typing in it', async () => {
-  const { composer, current } = await openWindow()
-  composer.value = 'One more thing'
+it.each(['textarea', 'input'] as const)('stays open while someone types in its %s', async (tag) => {
+  const { current } = await openWindow()
+  const field = dom.container.querySelector(tag)
+  if (!field) throw new Error('Missing field')
+  field.focus()
+  field.value = 'One more thing'
   act(() => {
     expect(current().minimize()).toBe(false)
   })
   expect(current().open).toBe(true)
-  composer.blur()
+  field.blur()
   act(() => {
     expect(current().minimize()).toBe(true)
   })

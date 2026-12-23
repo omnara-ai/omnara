@@ -356,8 +356,10 @@ export function useFloatingWindow(
       const active = document.activeElement
       const focused =
         active instanceof HTMLElement && target.current?.contains(active) ? active : null
-      if (!latest.current.open || (focused instanceof HTMLTextAreaElement && focused.value))
-        return false
+      const typing =
+        (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) &&
+        focused.value !== ''
+      if (!latest.current.open || typing) return false
       returnFocus.current = focused
       setOpen(false)
       minimized.current = true
