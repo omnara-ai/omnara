@@ -318,7 +318,10 @@ it.each([
         respond: ({ body }) => {
           const setup = schemas.zConfigureIntegrationRequest.parse(body)
           return ++attempts === 1
-            ? jsonResponse({ code: 'conflict', error: 'Verification failed; try again' }, 409)
+            ? Response.json(
+                { code: 'rate_limited', error: 'Verification rate limited' },
+                { status: 429, headers: { 'Retry-After': '90' } },
+              )
             : Response.json({
                 ...integration,
                 ...setup,
@@ -357,7 +360,7 @@ it.each([
     }
     await submit()
     await waitForUI(() => {
-      expect(container.textContent).toContain('Verification failed; try again')
+      expect(container.textContent).toContain('Verification rate limited (retry after 90s)')
     })
     expect(container.textContent).toContain('Credentials saved')
     await submit()

@@ -10,6 +10,8 @@ import {
 } from '@omnara/sdk'
 import * as z from 'zod'
 
+import { errorMessage } from '@/lib/submit-status'
+
 export interface IntegrationFormValues {
   launcher: boolean
   profileIds: string[]
@@ -76,7 +78,7 @@ export function integrationFormRequest(
 
 export function integrationFormError(cause: unknown, fallback: string) {
   if (cause instanceof z.ZodError) return cause.issues[0]?.message ?? fallback
-  return cause instanceof Error ? cause.message : fallback
+  return errorMessage(cause, cause instanceof Error ? cause.message : fallback)
 }
 
 export function validateIntegrationForm(

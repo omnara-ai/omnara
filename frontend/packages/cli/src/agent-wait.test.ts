@@ -101,6 +101,20 @@ describe('agents wait', () => {
     expect(console.error).not.toHaveBeenCalled()
   })
 
+  it('surfaces a server wait without polling again or writing to stdout', async () => {
+    const command = cli(() =>
+      Response.json(
+        { code: 'rate_limited', error: 'Too many requests' },
+        { status: 429, headers: { 'Retry-After': '300' } },
+      ),
+    )
+    await command.run('--json')
+    expect(command.requests).toHaveLength(1)
+    expect(process.exitCode).toBe(1)
+    expect(console.error).toHaveBeenCalledWith('Retry after 300s')
+    expect(console.log).not.toHaveBeenCalled()
+  })
+
   it('keeps polling until a requested state matches', async () => {
     const states: AgentActivity['state'][] = ['running', 'waiting_on_interaction']
     const command = cli(() => Response.json(agentPayload(states.shift() ?? 'idle')))

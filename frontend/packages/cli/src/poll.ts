@@ -1,3 +1,5 @@
+import { ApiError } from '@omnara/sdk'
+
 import { CliInputError } from './output.ts'
 
 const POLL_INTERVAL_SECONDS = 2
@@ -59,7 +61,9 @@ export async function pollUntilDeadline<T>(options: {
       consecutiveFailures = 0
       if (found !== undefined) return found
     } catch (error) {
-      if (error instanceof PollTerminalError) throw error
+      if (error instanceof PollTerminalError || (error instanceof ApiError && error.retryAfterMs)) {
+        throw error
+      }
       if (error instanceof DeadlineExceeded || Date.now() >= deadline) break
       consecutiveFailures += 1
       if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) throw error
