@@ -1,4 +1,4 @@
-import { ApiError } from '@omnara/sdk'
+import { AgentEventStreamError, ApiError } from '@omnara/sdk'
 import * as z from 'zod'
 
 const zRenderValue = z.json()
@@ -237,6 +237,12 @@ export async function runCliAction(action: () => void | Promise<void>): Promise<
       if (error.currentDigest) console.error(`current_digest: ${error.currentDigest}`)
     } else {
       console.error(`error: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (
+      (error instanceof ApiError || error instanceof AgentEventStreamError) &&
+      error.retryAfterMs
+    ) {
+      console.error(`Retry after ${Math.ceil(error.retryAfterMs / 1000)}s`)
     }
     process.exitCode = 1
   }

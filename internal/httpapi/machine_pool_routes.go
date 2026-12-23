@@ -8,12 +8,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
-	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -194,15 +194,15 @@ func (s strictOpenAPIServer) CheckMachinePoolConnection(
 		return nil, err
 	}
 	principal, _ := principalFromContext(ctx)
-	if err := s.server.authLimiter.Allow(
-		ctx,
-		"machine_pool_connection_check:"+principal.ID.String(),
-		machinePoolConnectionChecksPerMinute,
-		time.Minute,
-	); errors.Is(err, httpauth.ErrRateLimited) {
-		return nil, apierror.FromCode(openapi.ErrorCodeRateLimited, "too many connection checks; try again in a few seconds")
-	} else if err != nil {
+	delay, err := s.server.authLimiter.Take(ctx, "machine_pool_connection_check:"+principal.ID.String(),
+		ratelimit.Limit{
+			Rate: machinePoolConnectionChecksPerMinute, Period: time.Minute, Burst: machinePoolConnectionChecksPerMinute,
+		})
+	if err != nil {
 		return nil, err
+	}
+	if delay > 0 {
+		return nil, apierror.FromCode(openapi.ErrorCodeRateLimited, "too many connection checks").WithRetryAfter(delay)
 	}
 	err = s.server.machinePoolManager.CheckPoolConnection(ctx, machinepool.PoolConnectionCheck{
 		OrgID:                         org.ID,

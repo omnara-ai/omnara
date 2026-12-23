@@ -2,15 +2,18 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/authn"
+	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRoutesUseClientRateLimits(t *testing.T) {
@@ -81,14 +84,25 @@ func TestRoutesUseClientRateLimits(t *testing.T) {
 					req.Header.Set("Origin", "https://example.com")
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, req)
-					wantStatus := http.StatusTooManyRequests
-					if strings.Contains(tt.body, "grant_type="+OAuthDeviceGrantType) {
-						wantStatus = http.StatusBadRequest
+					require.Equal(t, tt.limits, limiter.limits)
+					if contentType == "application/x-www-form-urlencoded" {
+						require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+						var body oauthErrorResponse
+						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+						if strings.Contains(tt.body, "grant_type="+OAuthDeviceGrantType) {
+							require.Equal(t, http.StatusBadRequest, response.Code)
+							require.Empty(t, response.Header().Get("Retry-After"))
+							require.Equal(t, "slow_down", body.Error)
+							return
+						}
+						require.Equal(t, "temporarily_unavailable", body.Error)
+					} else {
+						var body openapi.Error
+						require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+						require.Equal(t, openapi.ErrorCodeRateLimited, body.Code)
 					}
-					if response.Code != wantStatus || !reflect.DeepEqual(limiter.limits, tt.limits) {
-						t.Fatalf("status=%d body=%s limits=%v; want status=%d limits=%v",
-							response.Code, response.Body, limiter.limits, wantStatus, tt.limits)
-					}
+					require.Equal(t, http.StatusTooManyRequests, response.Code)
+					require.Equal(t, "2", response.Header().Get("Retry-After"))
 				})
 			}
 		})
@@ -101,16 +115,16 @@ type recordingClientLimiter struct {
 	limits []int
 }
 
-func (l *recordingClientLimiter) Allow(_ context.Context, key string, limit int, window time.Duration) error {
+func (l *recordingClientLimiter) Take(_ context.Context, key string, limit ratelimit.Limit) (time.Duration, error) {
 	l.t.Helper()
-	if window != l.window {
-		l.t.Fatalf("window=%s, want %s", window, l.window)
+	if limit.Period != l.window || limit.Burst != limit.Rate {
+		l.t.Fatalf("limit=%v, want window %s and a full burst", limit, l.window)
 	}
-	l.limits = append(l.limits, limit)
+	l.limits = append(l.limits, limit.Rate)
 	if strings.Contains(key, ":client:") {
-		return ErrRateLimited
+		return 1500 * time.Millisecond, nil
 	}
-	return nil
+	return 0, nil
 }
 
 type rateLimitConnectorStore struct{ Store }

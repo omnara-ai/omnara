@@ -657,7 +657,7 @@ func (s *Server) streamAgentEvents(
 		var err error
 		replay, err = queue.reserve(&stats, agent.OrgID)
 		if err != nil {
-			writeAPIError(w, r, historyError(r.Context(), w, err))
+			writeAPIError(w, r, historyError(r.Context(), err))
 			return
 		}
 	}
@@ -791,7 +791,7 @@ func (s *Server) streamAgentEvents(
 	if replay != nil {
 		batch, err = nextBatch()
 		if streamCtx.Err() != nil {
-			writeAPIError(w, r, historyError(streamCtx, w, err))
+			writeAPIError(w, r, historyError(streamCtx, err))
 			return
 		}
 		if err != nil {
@@ -947,27 +947,33 @@ func (f *sseFrames) appendEvent(record executionstore.AgentEventReadRecord, comp
 
 func writeStreamError(ctx context.Context, w http.ResponseWriter, err error, started bool) {
 	var response apierror.ResponseError
-	if errors.As(err, &response) && response.Code == openapi.ErrorCodeRateLimited {
+	if errors.As(err, &response) && response.Code == openapi.ErrorCodeConcurrencyLimited {
 		logpkg.Escalate(ctx, logpkg.WarnLevel)
 	} else {
 		logpkg.Error(ctx, err)
 	}
-	var body openapi.Error
-	switch {
-	case errors.Is(err, errInvalidStreamEvent):
+	if errors.Is(err, errInvalidStreamEvent) {
+		response = apierror.FromCode(openapi.ErrorCodeInternalError, "")
 		if !started {
 			w.Header().Set("Content-Type", "text/event-stream")
 		}
-		body = apierror.Body(openapi.ErrorCodeInternalError)
-	case !started:
-		setHistoryRetry(w, err)
-		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
-		return
-	default:
-		body = apierror.Body(openapi.ErrorCodeServiceUnavailable, "event stream unavailable")
+	} else {
+		if response.Code != openapi.ErrorCodeServiceUnavailable {
+			response = apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "event stream unavailable").
+				WithRetryAfter(historyRetryDelay)
+		}
+		if !started {
+			apierror.WriteError(w, response)
+			return
+		}
 	}
 	defer responseWriteDeadline(w, 0)()
-	if writeSSEJSONFrame(w, "error", "", body) == nil {
+	if response.RetryAfter > 0 {
+		if _, err := fmt.Fprintf(w, "retry: %d\n", response.RetryAfter.Milliseconds()); err != nil {
+			return
+		}
+	}
+	if writeSSEJSONFrame(w, "error", "", response.Body()) == nil {
 		_ = http.NewResponseController(w).Flush()
 	}
 }

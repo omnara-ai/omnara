@@ -5,17 +5,16 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"github.com/google/uuid"
-	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
-	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -24,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPublicMachinePoolSetupLaunchFlow(t *testing.T) {
@@ -860,9 +860,7 @@ func TestPublicMachinePoolConnectionCheckReportsFailures(t *testing.T) {
 		http.StatusTooManyRequests,
 		authHeaders(project.AdminToken),
 	)
-	if limited["code"] != "rate_limited" {
-		t.Fatalf("second connection test = %+v, want rate_limited", limited)
-	}
+	require.Equal(t, "rate_limited", limited["code"])
 }
 
 func TestDockerMachinePoolsAreOffByDefault(t *testing.T) {
@@ -909,15 +907,15 @@ type singleConnectionCheckLimiter struct {
 	used bool
 }
 
-func (l *singleConnectionCheckLimiter) Allow(_ context.Context, key string, _ int, _ time.Duration) error {
+func (l *singleConnectionCheckLimiter) Take(_ context.Context, key string, _ ratelimit.Limit) (time.Duration, error) {
 	if !strings.HasPrefix(key, "machine_pool_connection_check:") {
-		return nil
+		return 0, nil
 	}
 	if l.used {
-		return httpauth.ErrRateLimited
+		return time.Second, nil
 	}
 	l.used = true
-	return nil
+	return 0, nil
 }
 
 func TestPublicDefaultMachinePoolAgentConfigValidationDoesNotRequireProviderAuth(t *testing.T) {

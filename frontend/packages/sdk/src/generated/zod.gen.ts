@@ -292,6 +292,7 @@ export const zErrorCode = z.enum([
     'unprocessable',
     'upstream_unavailable',
     'rate_limited',
+    'concurrency_limited',
     'internal_error',
     'service_unavailable',
     'idempotency_key_conflict',
@@ -314,10 +315,20 @@ export const zErrorCode = z.enum([
  */
 export const zClientErrorCode = z.string();
 
+export const zClientErrorBody = z.object({
+    error: z.string(),
+    code: zClientErrorCode
+});
+
 /**
  * Stable error code carried by 5XX statuses. Subset of the Error code enum whose statuses are server errors.
  */
 export const zServerErrorCode = z.string();
+
+export const zServerErrorBody = z.object({
+    error: z.string(),
+    code: zServerErrorCode
+});
 
 /**
  * Lifecycle owner. Tenant-managed resources can be changed through tenant APIs. Cluster-managed resources are installed and lifecycle-managed by the control plane; individual APIs may explicitly expose tenant-editable settings.

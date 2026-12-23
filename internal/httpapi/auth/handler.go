@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/authn"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 )
 
@@ -88,7 +89,7 @@ type Handler struct {
 	store                    Store
 	compromiseRevoker        CompromiseRevoker
 	clientRateLimits         authn.ClientRateLimits
-	limiter                  RateLimiter
+	limiter                  ratelimit.Limiter
 	oauthStates              OAuthStateStore
 	email                    EmailSender
 	signupEnabled            bool
@@ -106,7 +107,7 @@ type Config struct {
 	Store                    Store
 	CompromiseRevoker        CompromiseRevoker
 	ClientRateLimits         authn.ClientRateLimits
-	Limiter                  RateLimiter
+	Limiter                  ratelimit.Limiter
 	OAuthStates              OAuthStateStore
 	Email                    EmailSender
 	SignupEnabled            bool

@@ -10481,39 +10481,23 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     ServiceUnavailable:
-      description: The service dependency required to satisfy the request is unavailable.
+      description: The service or a required dependency is temporarily unavailable. When present, Retry-After gives the minimum wait in seconds.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     ClientError:
-      description: Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+      description: Any other client error. For a 429, reduce the request rate (rate_limited) or the number of parallel history reads (concurrency_limited). Honor Retry-After when present.
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: false
-            required: [error, code]
-            properties:
-              error:
-                type: string
-                description: Human-readable error message. Do not match on it programmatically.
-              code:
-                $ref: '#/components/schemas/ClientErrorCode'
+            $ref: '#/components/schemas/ClientErrorBody'
     ServerError:
       description: Any other server error. The body carries the shared Error envelope restricted to server error codes.
       content:
         application/json:
           schema:
-            type: object
-            additionalProperties: false
-            required: [error, code]
-            properties:
-              error:
-                type: string
-                description: Human-readable error message. Do not match on it programmatically.
-              code:
-                $ref: '#/components/schemas/ServerErrorCode'
+            $ref: '#/components/schemas/ServerErrorBody'
   schemas:
     # Agent config definition schemas. These are the source of truth for agent
     # configs: internal/agentconfig compiles YAML and JSON configs against them,
@@ -11238,6 +11222,26 @@ components:
           type: integer
           minimum: 1
           description: 1-based column of the offending field in the submitted source, when it can be located.
+    ClientErrorBody:
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message. Do not match on it programmatically.
+        code:
+          $ref: '#/components/schemas/ClientErrorCode'
+    ServerErrorBody:
+      type: object
+      additionalProperties: false
+      required: [error, code]
+      properties:
+        error:
+          type: string
+          description: Human-readable error message. Do not match on it programmatically.
+        code:
+          $ref: '#/components/schemas/ServerErrorCode'
     Error:
       type: object
       additionalProperties: false
@@ -11278,6 +11282,7 @@ components:
             - unprocessable
             - upstream_unavailable
             - rate_limited
+            - concurrency_limited
             - internal_error
             - service_unavailable
             - idempotency_key_conflict
@@ -11313,6 +11318,7 @@ components:
         - unprocessable
         - upstream_unavailable
         - rate_limited
+        - concurrency_limited
         - internal_error
         - service_unavailable
         - idempotency_key_conflict
@@ -11359,6 +11365,7 @@ components:
         - unprocessable
         - upstream_unavailable
         - rate_limited
+        - concurrency_limited
     ServerErrorCode:
       type: string
       description: Stable error code carried by 5XX statuses. Subset of the Error code enum whose statuses are server errors.

@@ -11,7 +11,7 @@ import type {
 import { zAgentSequence, zStreamEventsResponse } from './generated/zod.gen'
 import { zJsonText } from './json-body'
 import { abortableDelay, retryAfterMaximumDelayMs, retryDelay } from './retry'
-import { createServerSentEventParser } from './server-sent-events'
+import { createServerSentEventParser, type ServerSentEvent } from './server-sent-events'
 import { relaxedSchema } from './validate-response'
 
 export type AgentEventStreamFrame = Exclude<AgentEventStreamData, ApiErrorBody>
@@ -97,7 +97,7 @@ function retryable(error: AgentEventStreamError): boolean {
   )
 }
 
-type ConnectionEvent = { kind: 'connected' } | { kind: 'message'; data: string }
+type ConnectionEvent = { kind: 'connected' } | ServerSentEvent
 type ConnectionOptions = Pick<OpenAgentEventStreamOptions, 'path' | 'query' | 'headers'>
 
 async function settleWithin<T>(
@@ -162,10 +162,7 @@ async function* openConnection(
       throw streamError('http', apiError.message, {
         status: response.status,
         code: apiError.code,
-        retryAfterMs:
-          apiError.retryAfterMs === undefined
-            ? undefined
-            : Math.min(apiError.retryAfterMs, retryAfterMaximumDelayMs),
+        retryAfterMs: apiError.retryAfterMs,
         cause: apiError,
       })
     }
@@ -189,9 +186,7 @@ async function* openConnection(
       signal.throwIfAborted()
       const chunk = await settleWithin(reader.read(), stallTimeoutMs, attempt)
       if (chunk.done) throw streamError('transport', 'Agent event stream ended unexpectedly')
-      for (const data of parser.push(decoder.decode(chunk.value, { stream: true }))) {
-        yield { kind: 'message', data }
-      }
+      yield* parser.push(decoder.decode(chunk.value, { stream: true }))
     }
   } catch (error) {
     throw error instanceof AgentEventStreamError
@@ -237,6 +232,7 @@ export async function* openAgentEventStream({
 
   while (true) {
     let connectedAt: number | undefined
+    let retryAfterMs: number | undefined
     try {
       const connection = openConnection(
         client,
@@ -253,9 +249,15 @@ export async function* openAgentEventStream({
           onConnectionStateChange?.({ state: 'connected', reconnected: hasRetried })
           continue
         }
+        if (event.kind === 'retry') {
+          retryAfterMs = event.delayMs
+          continue
+        }
         const data = decodeFrame(event.data)
         signal?.throwIfAborted()
-        if (isErrorFrame(data)) throw streamError('api', data.error, { code: data.code })
+        if (isErrorFrame(data)) {
+          throw streamError('api', data.error, { code: data.code, retryAfterMs })
+        }
         const sequence = durableSequence(data)
         if (sequence != null && cursor != null && sequence <= cursor) continue
         yield data
@@ -269,7 +271,16 @@ export async function* openAgentEventStream({
         consecutiveFailures = 0
       }
       consecutiveFailures += 1
-      const delayMs = Math.max(retryDelay(consecutiveFailures), error.retryAfterMs ?? 0)
+      const minimumMs = error.retryAfterMs ?? retryAfterMs ?? 0
+      if (minimumMs > retryAfterMaximumDelayMs) {
+        throw streamError(error.kind, error.message, {
+          status: error.status,
+          code: error.code,
+          retryAfterMs: minimumMs,
+          cause: error,
+        })
+      }
+      const delayMs = retryDelay(consecutiveFailures, minimumMs)
       onConnectionStateChange?.({
         state: 'reconnecting',
         attempt: consecutiveFailures,

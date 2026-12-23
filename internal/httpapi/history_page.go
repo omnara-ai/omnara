@@ -74,8 +74,8 @@ func buildHistory[Data, Result any](
 		if read != nil {
 			read.queue.reject(read.stats, metrics.HistoryBuildTimeout)
 		}
-		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
-			"history read timed out, retry after "+historyBuildTimeout.String()).WithCause(context.DeadlineExceeded)
+		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "history read timed out").
+			WithRetryAfter(historyBuildTimeout).WithCause(context.DeadlineExceeded)
 	}
 	return result, err
 }
@@ -120,7 +120,7 @@ func serveHistory[Data any](
 		defer stats.log(ctx)
 		read, err := q.reserve(&stats, org)
 		if err != nil {
-			return historyError(ctx, w, err)
+			return historyError(ctx, err)
 		}
 		defer func() {
 			if read != nil {
@@ -131,7 +131,7 @@ func serveHistory[Data any](
 			return fetch(ctx, &read.historyMemory)
 		}, encode)
 		if err != nil || ctx.Err() != nil {
-			return historyError(ctx, w, err)
+			return historyError(ctx, err)
 		}
 
 		size := data.Cap()
@@ -139,7 +139,7 @@ func serveHistory[Data any](
 			size += data.Len()
 		}
 		if err := read.reserveBytes(int64(size)); err != nil {
-			return historyError(ctx, w, err)
+			return historyError(ctx, err)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if delivery != nil {
@@ -153,7 +153,7 @@ func serveHistory[Data any](
 	}
 }
 
-func historyError(ctx context.Context, w http.ResponseWriter, err error) error {
+func historyError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "").WithCause(ctx.Err())
 	}
@@ -161,18 +161,7 @@ func historyError(ctx context.Context, w http.ResponseWriter, err error) error {
 	if !errors.As(err, &response) {
 		return apierror.ProjectScoped(err)
 	}
-	if response.Status == http.StatusTooManyRequests || response.Status == http.StatusServiceUnavailable {
-		setHistoryRetry(w, err)
-	}
 	return err
-}
-
-func setHistoryRetry(w http.ResponseWriter, err error) {
-	seconds := historyRetrySeconds
-	if errors.Is(err, context.DeadlineExceeded) {
-		seconds = strconv.Itoa(int(historyBuildTimeout / time.Second))
-	}
-	w.Header().Set("Retry-After", seconds)
 }
 
 func (r *historyRead) write(w http.ResponseWriter, data []byte) error {

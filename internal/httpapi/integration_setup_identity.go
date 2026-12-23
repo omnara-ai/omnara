@@ -22,7 +22,7 @@ func integrationSetupInputError(ctx context.Context, err error) error {
 				"Discord application or bot identity could not be verified")
 		case discord.RateLimited:
 			return apierror.FromCode(openapi.ErrorCodeRateLimited,
-				"Discord integration setup is rate limited; retry later")
+				"Discord integration setup is rate limited").WithRetryAfter(discordErr.RetryAfter)
 		default:
 			logIntegrationCredentialError(ctx, "verify Discord integration identity", err)
 			return apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
@@ -43,7 +43,7 @@ func integrationSetupInputError(ctx context.Context, err error) error {
 			"GitHub App, installation, or bot identity could not be verified")
 	case github.RateLimited:
 		return apierror.FromCode(openapi.ErrorCodeRateLimited,
-			"GitHub integration setup is rate limited; retry later")
+			"GitHub integration setup is rate limited").WithRetryAfter(githubErr.RetryAfter)
 	default:
 		logIntegrationCredentialError(ctx, "verify GitHub integration identity", err)
 		return apierror.FromCode(openapi.ErrorCodeServiceUnavailable,

@@ -751,6 +751,9 @@ func scalarString(raw json.RawMessage) (string, error) {
 
 func resultFromResponse(recorder *httptest.ResponseRecorder, emptyOutput bool) *mcp.CallToolResult {
 	body := recorder.Body.Bytes()
+	if recorder.Code >= http.StatusBadRequest {
+		body = toolErrorBody(body, recorder.Header().Get("Retry-After"))
+	}
 	empty := len(bytes.TrimSpace(body)) == 0
 	text := string(body)
 	if empty {
@@ -768,6 +771,23 @@ func resultFromResponse(recorder *httptest.ResponseRecorder, emptyOutput bool) *
 		result.StructuredContent = json.RawMessage(`{}`)
 	}
 	return result
+}
+
+func toolErrorBody(body []byte, retryAfter string) []byte {
+	if retryAfter == "" {
+		return body
+	}
+	seconds, err := strconv.Atoi(retryAfter)
+	var fields map[string]json.RawMessage
+	if err != nil || seconds <= 0 || json.Unmarshal(body, &fields) != nil || fields == nil {
+		return body
+	}
+	fields["retry_after_seconds"] = json.RawMessage(strconv.Itoa(seconds))
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return encoded
 }
 
 func isObjectJSON(body []byte) bool {

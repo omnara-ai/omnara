@@ -37,5 +37,8 @@ export function statusError(status: SubmitStatus): string | null {
 }
 
 export function errorMessage(cause: unknown, fallback: string): string {
-  return cause instanceof ApiError ? cause.message : fallback
+  if (!(cause instanceof ApiError)) return fallback
+  return cause.retryAfterMs
+    ? `${cause.message} (retry after ${Math.ceil(cause.retryAfterMs / 1000)}s)`
+    : cause.message
 }

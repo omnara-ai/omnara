@@ -1,9 +1,7 @@
 package auth
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -11,64 +9,9 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
-	"github.com/omnara-ai/omnara/internal/redistore"
+	"github.com/omnara-ai/omnara/internal/ratelimit"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 )
-
-var ErrRateLimited = errors.New("rate limited")
-
-type RateLimiter interface {
-	Allow(ctx context.Context, key string, limit int, window time.Duration) error
-}
-
-type RedisRateLimiter struct {
-	client *redistore.Client
-}
-
-func NewRedisRateLimiter(client *redistore.Client) *RedisRateLimiter {
-	return &RedisRateLimiter{client: client}
-}
-
-const rateLimitScript = `
-local limit = tonumber(ARGV[1])
-local window = tonumber(ARGV[2])
-local interval = math.floor(window / limit)
-if interval < 1 then
-  interval = 1
-end
-local burst = window - interval
-if burst < 0 then
-  burst = 0
-end
-local redis_time = redis.call("TIME")
-local now = (redis_time[1] * 1000) + math.floor(redis_time[2] / 1000)
-local tat = tonumber(redis.call("GET", KEYS[1]) or "0")
-local allow_at = tat - burst
-if now < allow_at then
-  return 0
-end
-local new_tat = math.max(tat, now) + interval
-local ttl = new_tat - now + burst
-redis.call("SET", KEYS[1], new_tat, "PX", ttl)
-return 1
-`
-
-func (l *RedisRateLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) error {
-	if l == nil || l.client == nil {
-		return errors.New("limiter unavailable")
-	}
-	if limit <= 0 || window <= 0 {
-		return errors.New("invalid rate limit")
-	}
-	allowed, err := l.client.EvalInt(ctx, rateLimitScript, []string{key}, limit, int(window/time.Millisecond))
-	if err != nil {
-		return fmt.Errorf("rate limit: %w", err)
-	}
-	if allowed == 0 {
-		return ErrRateLimited
-	}
-	return nil
-}
 
 type authLimit struct {
 	scope   string
@@ -83,7 +26,7 @@ func (h *Handler) requireAuthRateLimits(
 	pairLimit, subjectLimit, clientLimit int,
 	window time.Duration,
 ) bool {
-	if err := h.checkAuthRateLimits(
+	delay, err := h.checkAuthRateLimits(
 		r,
 		action,
 		subject,
@@ -91,27 +34,33 @@ func (h *Handler) requireAuthRateLimits(
 		subjectLimit,
 		clientLimit,
 		window,
-	); err != nil {
-		h.writeAuthRateLimitError(w, err)
+	)
+	if err != nil {
+		apierror.Write(w, openapi.ErrorCodeAuthenticationUnavailable)
 		return false
 	}
-	return true
+	return allowAuthRequest(w, delay)
 }
 
 func (h *Handler) requireOAuthLoginRateLimits(w http.ResponseWriter, r *http.Request, connectorSlug string) bool {
 	client := h.clientBucket(r)
-	if err := h.checkAuthLimitBuckets(r, "oauth_login", []authLimit{
+	delay, err := h.checkAuthLimitBuckets(r, "oauth_login", []authLimit{
 		{scope: "pair", subject: connectorSlug + ":" + client, limit: h.clientRateLimits.OAuthLoginConnector},
 		{scope: "client", subject: client, limit: h.clientRateLimits.OAuthLogin},
-	}, authShortWindow); err != nil {
-		if errors.Is(err, ErrRateLimited) {
-			h.writeAuthRateLimitError(w, err)
-		} else {
-			h.redirectAuthServerError(w, r, connectorSlug, r.URL.Query().Get("return_to"), err)
-		}
+	}, authShortWindow)
+	if err != nil {
+		h.redirectAuthServerError(w, r, connectorSlug, r.URL.Query().Get("return_to"), err)
 		return false
 	}
-	return true
+	return allowAuthRequest(w, delay)
+}
+
+func allowAuthRequest(w http.ResponseWriter, delay time.Duration) bool {
+	if delay <= 0 {
+		return true
+	}
+	apierror.WriteError(w, apierror.FromCode(openapi.ErrorCodeRateLimited, "").WithRetryAfter(delay))
+	return false
 }
 
 func (h *Handler) checkAuthRateLimits(
@@ -119,7 +68,7 @@ func (h *Handler) checkAuthRateLimits(
 	action, subject string,
 	pairLimit, subjectLimit, clientLimit int,
 	window time.Duration,
-) error {
+) (time.Duration, error) {
 	client := h.clientBucket(r)
 	return h.checkAuthLimitBuckets(r, action, []authLimit{
 		{scope: "pair", subject: subject + ":" + client, limit: pairLimit},
@@ -133,28 +82,22 @@ func (h *Handler) checkAuthLimitBuckets(
 	action string,
 	limits []authLimit,
 	window time.Duration,
-) error {
+) (time.Duration, error) {
 	if h.limiter == nil {
-		return errors.New("auth limiter unavailable")
+		return 0, errors.New("auth limiter unavailable")
 	}
 	for _, authLimit := range limits {
 		if authLimit.limit <= 0 {
-			return errors.New("invalid auth rate limit")
+			return 0, errors.New("invalid auth rate limit")
 		}
 		key := "auth:" + action + ":" + authLimit.scope + ":" + identitystore.HashBearerToken(authLimit.subject)
-		if err := h.limiter.Allow(r.Context(), key, authLimit.limit, window); err != nil {
-			return err
+		limit := ratelimit.Limit{Rate: authLimit.limit, Period: window, Burst: authLimit.limit}
+		delay, err := h.limiter.Take(r.Context(), key, limit)
+		if err != nil || delay > 0 {
+			return delay, err
 		}
 	}
-	return nil
-}
-
-func (h *Handler) writeAuthRateLimitError(w http.ResponseWriter, err error) {
-	if errors.Is(err, ErrRateLimited) {
-		apierror.Write(w, openapi.ErrorCodeRateLimited)
-		return
-	}
-	apierror.Write(w, openapi.ErrorCodeAuthenticationUnavailable)
+	return 0, nil
 }
 
 func (h *Handler) clientBucket(r *http.Request) string {

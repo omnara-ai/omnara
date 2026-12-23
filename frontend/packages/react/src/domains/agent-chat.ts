@@ -1,6 +1,7 @@
 import {
   type AgentEvent,
   type AgentEventStreamConnectionState,
+  AgentEventStreamError,
   type AgentInput,
   type OmnaraClient,
   type ToolCallUpdate,
@@ -444,7 +445,10 @@ export class AgentChatSession {
     } catch (error) {
       if (signal.aborted) return
       const message = error instanceof Error ? error.message : 'Agent event stream failed'
-      this.handleStreamError(message)
+      const delay = error instanceof AgentEventStreamError ? error.retryAfterMs : undefined
+      this.handleStreamError(
+        delay ? `${message} (retry after ${Math.ceil(delay / 1000)}s)` : message,
+      )
       this.disconnect()
     }
   }

@@ -165,17 +165,11 @@ describe('openAgentEventStream', () => {
       ),
       Response.json({ code: 'unauthorized', error: 'Session expired' }, { status: 401 }),
     )
-    let reconnecting!: () => void
-    const sawReconnect = new Promise<void>((resolve) => {
-      reconnecting = resolve
-    })
-    const states = vi.fn(() => {
-      reconnecting()
-    })
+    const states = vi.fn()
     const done = expect(
       openAgentEventStream({ client, path, onConnectionStateChange: states }).next(),
     ).rejects.toMatchObject({ kind: 'http', status: 401, code: 'unauthorized' })
-    await sawReconnect
+    await vi.advanceTimersByTimeAsync(1999)
     expect(states).toHaveBeenCalledOnce()
     expect(states.mock.calls).toMatchObject([
       [
@@ -192,7 +186,6 @@ describe('openAgentEventStream', () => {
         },
       ],
     ])
-    await vi.advanceTimersByTimeAsync(1999)
     expect(fetch).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(1)
     await done
@@ -367,30 +360,22 @@ describe('openAgentEventStream', () => {
     expect(fetch).toHaveBeenCalledTimes(2)
   })
 
-  it('honors Retry-After before reconnecting', async () => {
+  it('adds jitter to the server delay when replay is interrupted', async () => {
     vi.useFakeTimers()
-    let reconnecting!: () => void
-    const sawReconnecting = new Promise<void>((resolve) => {
-      reconnecting = resolve
-    })
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
     const { client, fetch } = scriptedClient(
-      new Response(null, { status: 503, headers: { 'Retry-After': '2' } }),
+      new Response(
+        'retry: 2000\nevent: error\ndata: {"code":"service_unavailable","error":"Busy"}\n\n',
+        {
+          headers: { 'Content-Type': 'text/event-stream' },
+        },
+      ),
       new Response(null, { status: 401 }),
     )
     client.setConfig({ maxRetries: 10, timeoutMs: 100 })
-    const result = collectUntilError(
-      openAgentEventStream({
-        client,
-        path,
-        onConnectionStateChange(state) {
-          if (state.state === 'reconnecting') reconnecting()
-        },
-      }),
-    )
-    await sawReconnecting
-    expect(fetch).toHaveBeenCalledTimes(1)
+    const result = collectUntilError(openAgentEventStream({ client, path }))
 
-    await vi.advanceTimersByTimeAsync(1_999)
+    await vi.advanceTimersByTimeAsync(2_499)
     expect(fetch).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(1)
 
@@ -434,8 +419,8 @@ describe('openAgentEventStream', () => {
   }
 
   it.each([
-    ['600', 60_000],
-    ['Tue, 25 Aug 2026 12:00:03 GMT', 3_000],
+    ['60', 60_500],
+    ['Tue, 25 Aug 2026 12:00:03 GMT', 3_500],
     ['0', 500],
   ])('turns Retry-After %s into a %d ms delay', async (retryAfter, expected) => {
     vi.useFakeTimers()
@@ -443,6 +428,17 @@ describe('openAgentEventStream', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
 
     await expect(firstReconnectDelay(retryAfter)).resolves.toBe(expected)
+  })
+
+  it.each([
+    new Response(null, { status: 429, headers: { 'Retry-After': '61' } }),
+    new Response('retry: 61000\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+  ])('surfaces long server waits without reconnecting early', async (response) => {
+    const { client, fetch } = scriptedClient(response)
+    await expect(openAgentEventStream({ client, path }).next()).rejects.toMatchObject({
+      retryAfterMs: 61_000,
+    })
+    expect(fetch).toHaveBeenCalledOnce()
   })
 
   it('grows backoff, resets after a yielded frame, and never resets on an error envelope', async () => {
