@@ -13,6 +13,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
+	"github.com/omnara-ai/omnara/internal/model/geminioptions"
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -684,34 +685,17 @@ func reachesSharedOpenRouterPool(modelID string) bool {
 
 func validateModelProviderAPIVariant(
 	apiFormat modelprotocol.APIFormat,
-	value modelprotocol.APIVariant,
+	apiVariant modelprotocol.APIVariant,
 ) error {
-	switch value {
-	case modelprotocol.APIVariantDefault:
-		return nil
-	case modelprotocol.APIVariantOpenRouter:
-		if apiFormat == modelprotocol.APIFormatOpenAIChatCompletions {
-			return nil
-		}
+	if !modelprotocol.SupportsVariant(apiFormat, apiVariant) {
 		return fmt.Errorf(
-			"api_variant %q requires api_format %q: %w",
-			value,
-			modelprotocol.APIFormatOpenAIChatCompletions,
+			"api_variant %q is not supported for api_format %q: %w",
+			apiVariant,
+			apiFormat,
 			storeerr.ErrInvalidModelProviderConfig,
 		)
-	case modelprotocol.APIVariantBedrock:
-		if apiFormat == modelprotocol.APIFormatGeminiInteractions {
-			return fmt.Errorf(
-				"api_variant %q does not support api_format %q: %w",
-				value,
-				apiFormat,
-				storeerr.ErrInvalidModelProviderConfig,
-			)
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported api_variant %q: %w", value, storeerr.ErrInvalidModelProviderConfig)
 	}
+	return nil
 }
 
 func validateModelProviderAuthAPIVariant(authKind string, apiVariant modelprotocol.APIVariant) error {
@@ -780,10 +764,18 @@ func validateModelProviderTimeoutMS(name string, value int) error {
 
 const apiVariantOptionsPath = "api_variant_options"
 
-func ValidateAPIVariantOptions(value json.RawMessage) (json.RawMessage, error) {
+func ValidateAPIVariantOptions(
+	apiFormat modelprotocol.APIFormat,
+	value json.RawMessage,
+) (json.RawMessage, error) {
 	value = storeutil.NormalizeJSON(value)
 	if err := validateJSONObject(apiVariantOptionsPath, value); err != nil {
 		return nil, err
+	}
+	if apiFormat == modelprotocol.APIFormatGeminiInteractions {
+		if err := geminioptions.ValidateAPIVariantOptions(value); err != nil {
+			return nil, fmt.Errorf("%w: %w", err, storeerr.ErrInvalidModelProviderConfig)
+		}
 	}
 	return value, nil
 }
@@ -905,28 +897,14 @@ func validateEffectiveModelOptions(apiFormat modelprotocol.APIFormat, input conf
 			}
 		}
 	}
-	if apiFormat == modelprotocol.APIFormatGeminiInteractions {
-		for _, effort := range append([]string{input.DefaultReasoningEffort}, input.SupportedReasoningEfforts...) {
-			if effort != "" && !slices.Contains(GeminiInteractionsReasoningEfforts, effort) {
-				return fmt.Errorf(
-					"gemini-interactions reasoning effort %q must be one of %s: %w",
-					effort,
-					strings.Join(GeminiInteractionsReasoningEfforts, ", "),
-					storeerr.ErrInvalidModelProviderConfig,
-				)
-			}
-		}
-	}
 	return nil
 }
 
 var AnthropicMessagesReasoningEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
-var GeminiInteractionsReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-
 // acceptedReasoningEfforts returns the efforts an agent config may set for a
 // model listing supported. An empty list accepts any effort the API format
-// allows, so anthropic-messages and gemini-interactions still narrow it; nil means any value.
+// allows, so anthropic-messages still narrows it; nil means any value.
 func acceptedReasoningEfforts(apiFormat modelprotocol.APIFormat, supported []string) []string {
 	if len(supported) > 0 {
 		return append([]string(nil), supported...)
@@ -934,9 +912,9 @@ func acceptedReasoningEfforts(apiFormat modelprotocol.APIFormat, supported []str
 	switch apiFormat {
 	case modelprotocol.APIFormatAnthropicMessages:
 		return append([]string(nil), AnthropicMessagesReasoningEfforts...)
-	case modelprotocol.APIFormatGeminiInteractions:
-		return append([]string(nil), GeminiInteractionsReasoningEfforts...)
-	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
+	case modelprotocol.APIFormatOpenAIResponses,
+		modelprotocol.APIFormatOpenAIChatCompletions,
+		modelprotocol.APIFormatGeminiInteractions:
 	}
 	return nil
 }
@@ -1181,8 +1159,29 @@ func validateProjectModelGrantForConfiguredModel(
 		InputModalities:           append([]string(nil), input.InputModalities...),
 		OutputModalities:          append([]string(nil), input.OutputModalities...),
 	}
-	if _, err := EffectiveConfiguredModelForProjectGrant(apiFormat, configuredModel, grant); err != nil {
+	return validateProjectModelGrantWrite(apiFormat, configuredModel, grant)
+}
+
+// validateProjectModelGrantWrite adds the rules that apply only when saving a
+// grant. A grant that restricts reasoning efforts needs an effective default,
+// otherwise requests use the provider's default, which may not be allowed.
+// Resolution skips this rule so grants saved before it existed keep working.
+func validateProjectModelGrantWrite(
+	apiFormat modelprotocol.APIFormat,
+	configuredModel ConfiguredModelRecord,
+	grant ProjectModelGrantRecord,
+) error {
+	effective, err := EffectiveConfiguredModelForProjectGrant(apiFormat, configuredModel, grant)
+	if err != nil {
 		return err
+	}
+	// EffectiveConfiguredModelForProjectGrant already rejects a default outside the allowed efforts.
+	if len(grant.SupportedReasoningEfforts) > 0 && effective.DefaultReasoningEffort == "" {
+		return fmt.Errorf(
+			"project model grant supported_reasoning_efforts requires default_reasoning_effort "+
+				"on the grant or the configured model: %w",
+			storeerr.ErrInvalidModelProviderConfig,
+		)
 	}
 	return nil
 }

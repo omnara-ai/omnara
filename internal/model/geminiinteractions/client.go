@@ -12,7 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-const defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+const defaultBaseURL = "https://generativelanguage.googleapis.com/v1"
 
 type Client struct {
 	ModelProviderConfigID string
@@ -52,6 +52,7 @@ func (c Client) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.
 
 type protocol struct {
 	client Client
+	run    *continuationRun
 }
 
 func (p protocol) APIFormat() modelprotocol.APIFormat {

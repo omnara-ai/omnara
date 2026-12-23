@@ -3601,7 +3601,7 @@ export type ModelOutputEvent = {
     content_blocks: Array<ModelOutputContentBlock>;
     usage?: ModelUsage;
     /**
-     * Facts the provider reported about this call, keyed by provider (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
+     * Facts the provider reported about this call. Facts shared across providers, such as `service_tier`, are top-level fields. Provider-specific facts are nested under the provider's name (for example `openrouter.provider` names the upstream that served an OpenRouter request). Present only when the provider reported something.
      */
     provider_metadata?: {
         [key: string]: unknown;

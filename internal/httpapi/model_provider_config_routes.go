@@ -1406,7 +1406,7 @@ func applyModelProviderPreset(
 	case "gemini":
 		*apiFormat = modelprotocol.APIFormatGeminiInteractions
 		*apiVariant = modelprotocol.APIVariantDefault
-		*baseURL = "https://generativelanguage.googleapis.com/v1beta"
+		*baseURL = "https://generativelanguage.googleapis.com/v1"
 		*endpointPath = modelstore.DefaultModelProviderEndpointPath(*apiFormat)
 		*authKind = modelstore.DefaultModelProviderAuthKind(*apiFormat)
 		*authOptions = modelstore.DefaultModelProviderAuthOptions(*apiFormat, *authKind)

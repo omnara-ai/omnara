@@ -82,11 +82,13 @@ Search for `google.adk`, `@google/adk`, `google.golang.org/adk`, or
 Summarize what you found and ask only unresolved choices in one message with
 defaults, then wait for the reply:
 
-1. **Models:** Map each ADK model to a granted Omnara model (e.g. via
-   `omnara-openrouter` or another BYO provider preset: `openrouter`, `openai`,
-   `anthropic`, `openlake`). Do **not** point a custom `openai-chat-completions`
-   provider directly at Google's Gemini endpoint for tool-calling Gemini 3+
-   models—Omnara's `openai-chat-completions` adapter does not forward
+1. **Models:** Map each ADK model to a granted Omnara model. For Gemini models,
+   default to a BYO provider created with `--preset gemini`, which calls the
+   Gemini Interactions API directly (API format `gemini-interactions`) with a
+   Gemini API key. `omnara-openrouter`, if granted, or another preset
+   (`openrouter`, `openai`, `anthropic`, `openlake`) also works. Do **not** point
+   a custom `openai-chat-completions` provider directly at Google's Gemini
+   endpoint for tool-calling Gemini 3+ models—Omnara's `openai-chat-completions` adapter does not forward
    `extra_content.google.thought_signature` on tool-call replay, which causes
    multi-step tool calling to fail with HTTP 400.
 2. **Tools & runtime language:** Default to Omnara `type: custom` tools (using
@@ -139,7 +141,7 @@ defaults, then wait for the reply:
 
 ## 5. Provision resources & port code
 
-1. **Optional BYO model provider:** Create an org secret (`npx omnara secrets create --owner-kind org ...`), create a supported provider (`npx omnara model-providers create --name <name> --preset openrouter|openai|anthropic|openlake --credential-secret-id <sec-id> --json`), configure the model (`npx omnara models create <mpc-id> --name <model> --provider-model-slug <slug> --context-window-tokens <tokens> --json`), and grant it (`npx omnara grant models add --configured-model-id <mdl-id>`). Do not use a direct `openai-chat-completions` Gemini endpoint for tool-calling Gemini 3+ models.
+1. **Optional BYO model provider:** Create an org secret (`npx omnara secrets create --owner-kind org ...`), create a supported provider (`npx omnara model-providers create --name <name> --preset gemini|openrouter|openai|anthropic|openlake --credential-secret-id <sec-id> --json`), configure the model (`npx omnara models create <mpc-id> --name <model> --provider-model-slug <slug> --context-window-tokens <tokens> --json`), and grant it (`npx omnara grant models add --configured-model-id <mdl-id>`). For Gemini models use `--preset gemini`, not an `openai-chat-completions` provider pointed at Google's Gemini endpoint.
 2. **Secrets, skills & memory stores:** Create project secrets with `omnara secrets create`. Before running `npx omnara secrets mcp-oauth`, check `npx omnara secrets list --owner-kind project --owner-project-id <project-id> --name <name> --json` (or use a fresh migration-specific name) because colliding names rotate the existing live OAuth secret. Before uploading any skill, check the exact collision key with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json` so existing live skills are not silently overwritten, then run `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <dir> --json`. Create shared `app:` memory stores with `npx omnara memory-stores create --name <name> --agent-access read_write --json`.
 3. **Profiles (subagents first, then root):** Write `omnara/<agent-name>.yaml` (`version: v1`), check `npx omnara profiles list --name <name> --json` (confirm before updating an existing profile), then `npx omnara profiles create --name <name> --file <path> --json` or `npx omnara profiles update <id> --file <path> --json`. Create any scheduled jobs disabled with `npx omnara crons create --no-enabled ...`.
 4. **Workers & runners:** In TypeScript, install `@omnara/sdk` (and `standardwebhooks` for webhooks) and configure `createOmnaraClient({ auth })` (set `baseUrl` only when self-hosting)—use an org API key (not a personal CLI token) whenever backend callers supply external `actor` identities. Wrap `FunctionTool` handlers in `createCustomToolWorker` (return `{ outcome: 'deferred' }` for `LongRunningFunctionTool` and structured `request_confirmation()` flows), authorizing calls via `agentID`, deduplicating side effects by `toolCallID`, verifying raw webhook bodies with `verifyEventWebhook`, and running periodic paginated `worker.check()` passes. In Python, Go, or Java, call the same Bearer-authenticated REST endpoints (`/agents`, `/inputs`, `/events/stream`, `/tool-calls`, `/interactions`) and verify Standard Webhooks signatures before handling tool calls. Authorize `(app_name, user_id, session_id)` and resolve a globally unique `record.id`, launch once per `record.id` (`Idempotency-Key: session:${record.id}`) without `initial_input`, persist `record.id -> agentID`, send every message via `createAgentInput`, and correlate `agent_input.id` → `turn_id` on the event stream with a request deadline/signal (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`, and buffering instead of streaming raw `text_delta` when blocking `after_agent` checks apply).

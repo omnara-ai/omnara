@@ -32,7 +32,7 @@ export const modelProviderOptions = [
     label: 'Google Gemini',
     keyPlaceholder: 'AIza…',
     endpoint: {
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1',
       apiFormat: 'gemini-interactions',
     },
   },

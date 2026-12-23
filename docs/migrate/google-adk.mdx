@@ -19,7 +19,7 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 
 | Google ADK | Omnara |
 | --- | --- |
-| `LlmAgent` / `Agent` (`instruction`, `model`, `generate_content_config`) | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) (granted `omnara-openrouter` model or another supported provider) |
+| `LlmAgent` / `Agent` (`instruction`, `model`, `generate_content_config`) | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) (Gemini model through the `gemini` preset, or any other granted provider) |
 | `Runner.run_async()` / `run()` | [`sdk.createAgent`](/agents/overview) (once per authorized `(app_name, user_id, session_id)` record, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id` with a request deadline) |
 | `FunctionTool` / plain tool functions | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) |
 | `LongRunningFunctionTool` | [Custom tool](/tools/custom) returning `{ outcome: 'deferred' }` and submitting the final result later |
@@ -46,8 +46,8 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 version: v1
 instruction: Help employees submit expenses and answer policy questions. Confirm before approving reimbursements.
 model:
-  provider_config: omnara-openrouter # or another granted/supported model provider
-  name: openai/gpt-6.2-sol
+  provider_config: gemini-prod # a provider created with --preset gemini, or any other granted provider
+  name: gemini-3.8-flash
 tools:
   web_search: {}
   web_fetch: {}
@@ -164,7 +164,7 @@ for await (const frame of openAgentEventStream({
 
 ## Key differences
 
-- **Gemini & model providers:** Omnara includes built-in presets for `openrouter`, `openai`, `anthropic`, and `openlake`. For Gemini models, use a supported route such as a granted `omnara-openrouter` model (or switch to any other granted provider). Do **not** point a custom `openai-chat-completions` provider directly at Google's Gemini endpoint for tool-calling Gemini 3+ models: Omnara's `openai-chat-completions` adapter does not forward Google's `extra_content.google.thought_signature` fields on tool-call replay, which fails multi-step tool calling with HTTP 400. Always verify a full tool-call + follow-up turn on any custom model route.
+- **Gemini & model providers:** To keep your Gemini models, create a [model provider](/organization/model-providers) with the `gemini` preset (`omnara model-providers create --preset gemini`) and a Gemini API key. It calls the Gemini Interactions API directly through the `gemini-interactions` API format. A granted `omnara-openrouter` model or any other granted provider also works. Do **not** point a custom `openai-chat-completions` provider directly at Google's Gemini endpoint for tool-calling Gemini 3+ models: Omnara's `openai-chat-completions` adapter does not forward Google's `extra_content.google.thought_signature` fields on tool-call replay, which fails multi-step tool calling with HTTP 400. Always verify a full tool-call + follow-up turn on any custom model route.
 - **Session state, isolation, & `ArtifactService`:** ADK `Session.state` separates `app:`, `user:`, session, and ephemeral `temp:` keys. In Omnara, a profile's `memory_stores:` entry is shared by every agent launched from that profile (`actor` is attribution only). Keep `app:` state in shared `memory_stores:`, keep private `user:` and session state strictly scoped to that user or session behind authorized custom tools (or a strictly single-user `config_source` store—never a shared per-tenant store), and keep `temp:` state in memory per invocation without persisting it. Because Omnara [artifacts](/events/artifacts) are immutable agent-scoped IDs and memory stores retain only current file contents, keep versioned or cross-session `user:` `ArtifactService` lookups behind an authorized custom tool.
 - **Confirmations (`require_confirmation` vs. `request_confirmation()`):** Map boolean `require_confirmation=True` to `permission.mode: always_ask` + [`resolveAgentInteraction`](/events/interactions). For `tool_context.request_confirmation()` flows that require a verified human payload, use a deferred custom tool (`{ outcome: 'deferred' }`) that binds human approval to `toolCallID` before executing—do not use `ask_question`, whose answer is returned to the model as unverified tool output.
 - **Async subagents, `AgentTool`, & transfers:** Omnara [`subagents:`](/agents/configuration#subagents) run asynchronously (child reports arrive as follow-up steering inputs in a new turn, and child approvals surface on the parent stream—list them via `GET /agents/{id}/interactions?include_subagents=true` and resolve each against the interaction's `agent_id`). When a parent turn needs a synchronous `AgentTool` return value, orchestrate it in app code or use a deferred custom tool. For `sub_agents` transfers in multi-tenant apps, never use profile-level peer `agents:` (`agent_profile_ids`); default to app-side routing to a fresh isolated agent, or use same-conversation peer `agent_ids` / same-principal [config updates](/events/sending-input#change-the-config-mid-conversation) only when full transcript sharing is allowed.
@@ -174,7 +174,7 @@ for await (const frame of openAgentEventStream({
 
 <CardGroup cols={2}>
   <Card title="Model providers" icon="microchip-ai" href="/organization/model-providers">
-    Connect OpenRouter, OpenAI, Anthropic, or other supported providers
+    Connect Gemini, OpenRouter, OpenAI, Anthropic, or other supported providers
   </Card>
   <Card title="Custom tools" icon="plug" href="/tools/custom">
     `createCustomToolWorker`, deferred results, webhook verification, and recovery checks

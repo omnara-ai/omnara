@@ -83,6 +83,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
@@ -124,7 +125,11 @@ jobs:
             echo "anthropic=true" >> "$GITHUB_OUTPUT"
             configured=true
           fi
-          if [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ]; then
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "gemini=true" >> "$GITHUB_OUTPUT"
+            echo "gemini_wif=false" >> "$GITHUB_OUTPUT"
+            configured=true
+          elif [ -n "$GCP_WORKLOAD_IDENTITY_PROVIDER" ] && [ -n "$GCP_SERVICE_ACCOUNT" ]; then
             echo "gemini=true" >> "$GITHUB_OUTPUT"
             echo "gemini_wif=true" >> "$GITHUB_OUTPUT"
             configured=true
@@ -135,7 +140,7 @@ jobs:
           else
             echo "gemini=false" >> "$GITHUB_OUTPUT"
             echo "gemini_wif=false" >> "$GITHUB_OUTPUT"
-            echo "Neither GCP Workload Identity Federation nor GOOGLE_APPLICATION_CREDENTIALS_JSON is configured; skipping live Gemini tests."
+            echo "None of GEMINI_API_KEY, GCP Workload Identity Federation, or GOOGLE_APPLICATION_CREDENTIALS_JSON is configured; skipping live Gemini tests."
           fi
           if { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
              [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ] || \
@@ -220,6 +225,7 @@ jobs:
       - run: make test-live-gemini || { echo "::warning::make test-live-gemini failed, retrying once"; make test-live-gemini; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.gemini == 'true' }}
         env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ steps.secrets.outputs.gemini_wif != 'true' && secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON || '' }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT || vars.GOOGLE_CLOUD_PROJECT }}
           GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}
@@ -229,11 +235,12 @@ jobs:
           GEMINI_LIVE_MODEL: ${{ vars.GEMINI_LIVE_MODEL }}
 
       - run: make test-live-api-format-switching || { echo "::warning::make test-live-api-format-switching failed, retrying once"; make test-live-api-format-switching; }
-        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' && steps.secrets.outputs.openrouter == 'true' && steps.secrets.outputs.anthropic == 'true' }}
+        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' && steps.secrets.outputs.openrouter == 'true' && steps.secrets.outputs.anthropic == 'true' && steps.secrets.outputs.gemini == 'true' }}
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ steps.secrets.outputs.gemini_wif != 'true' && secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON || '' }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT || vars.GOOGLE_CLOUD_PROJECT }}
           GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION }}

@@ -1,86 +1,16 @@
 package geminiinteractions
 
 import (
-	"context"
 	"encoding/base64"
-	"fmt"
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
-	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
 
-const (
-	geminiInteractionsRequestBodyLimit = 20_000_000 - 1024
-	minAudioTokenEstimate              = 256
-)
-
-func (c Client) prepareWithinRequestBodyLimit(
-	ctx context.Context,
-	input model.PrepareInput,
-	limit int,
-) (model.PreparedRequest, error) {
-	routeClient := c.routeClient()
-	contextCloned := false
-	omittedArtifacts := map[string]bool{}
-	oversizedBodyBytes := 0
-	cloneContext := func() {
-		if contextCloned {
-			return
-		}
-		input.Context.Messages = append([]modelcontext.Message(nil), input.Context.Messages...)
-		input.Context.ToolResults = append([]modelcontext.ToolResultRef(nil), input.Context.ToolResults...)
-		contextCloned = true
-	}
-	for {
-		prepared, err := routeClient.Prepare(ctx, input)
-		if err != nil {
-			return model.PreparedRequest{}, err
-		}
-		if limit <= 0 || len(prepared.Body) <= limit {
-			logent.ModelRequestMediaOmittedForBodyLimit(
-				ctx,
-				len(omittedArtifacts),
-				oversizedBodyBytes,
-				limit,
-			)
-			return prepared, nil
-		}
-		if oversizedBodyBytes == 0 {
-			oversizedBodyBytes = len(prepared.Body)
-		}
-		occurrence, found := c.oldestOmittableMediaOccurrence(input.Context)
-		if !found {
-			return model.PreparedRequest{}, route.SetupError{
-				Kind: model.ErrorKindInvalidRequest,
-				Err: fmt.Errorf(
-					"gemini-interactions request body exceeds the %d byte provider limit",
-					limit,
-				),
-			}
-		}
-		cloneContext()
-		if err := modelcontext.ReplaceMediaOccurrenceWithText(&input.Context, occurrence.Ref); err != nil {
-			return model.PreparedRequest{}, route.SetupError{Err: err}
-		}
-		omittedArtifacts[occurrence.Media.ArtifactID] = true
-	}
-}
-
-func (c Client) oldestOmittableMediaOccurrence(
-	bundle modelcontext.Bundle,
-) (modelcontext.ResolvedMediaOccurrence, bool) {
-	for _, occurrence := range c.mediaOccurrences(bundle) {
-		if !occurrence.Opening {
-			return occurrence, true
-		}
-	}
-	return modelcontext.ResolvedMediaOccurrence{}, false
-}
+const minAudioTokenEstimate = 256
 
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	var rendered []modelcontext.RenderedMedia

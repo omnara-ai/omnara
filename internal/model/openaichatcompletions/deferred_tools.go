@@ -1,21 +1,11 @@
 package openaichatcompletions
 
 import (
-	"bytes"
 	"encoding/json"
-	"strings"
 
+	"github.com/omnara-ai/omnara/internal/model/deferredtool"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
-	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
-
-const callDeferredToolDescription = "Call a tool that tool_search loaded. Use only tool names returned by " +
-	"tool_search and follow that tool's input_schema exactly."
-
-type deferredToolCall struct {
-	ToolName  string          `json:"tool_name"`
-	Arguments json.RawMessage `json:"arguments"`
-}
 
 type toolSearchOutput struct {
 	Pattern            string                              `json:"pattern"`
@@ -32,49 +22,24 @@ func callDeferredToolDefinition(compat compat) chatToolDefinition {
 	return chatToolDefinition{
 		Type: "function",
 		Function: chatFunctionDefinition{
-			Name:        toolcatalog.ToolNameCallDeferredTool,
-			Description: callDeferredToolDescription,
-			Parameters: json.RawMessage(`{"type":"object","properties":{` +
-				`"tool_name":{"type":"string","description":"Exact name of a tool returned by tool_search."},` +
-				`"arguments":{"type":"object","additionalProperties":true,` +
-				`"description":"Arguments matching the tool's input_schema."}},` +
-				`"required":["tool_name","arguments"],"additionalProperties":false}`),
-			Strict: strict,
+			Name:        deferredtool.Name,
+			Description: deferredtool.Description,
+			Parameters:  deferredtool.Parameters(),
+			Strict:      strict,
 		},
 	}
 }
 
 func unwrapDeferredToolCall(name string, arguments json.RawMessage) (string, json.RawMessage) {
-	if name != toolcatalog.ToolNameCallDeferredTool {
-		return name, arguments
-	}
-	decoder := json.NewDecoder(bytes.NewReader(arguments))
-	decoder.DisallowUnknownFields()
-	var call deferredToolCall
-	if decoder.Decode(&call) != nil || strings.TrimSpace(call.ToolName) == "" {
-		return name, arguments
-	}
-	input := bytes.TrimSpace(call.Arguments)
-	var encoded string
-	if json.Unmarshal(input, &encoded) == nil {
-		input = bytes.TrimSpace([]byte(encoded))
-	}
-	if len(input) == 0 || bytes.Equal(input, []byte("null")) {
-		return call.ToolName, json.RawMessage(`{}`)
-	}
-	return call.ToolName, json.RawMessage(input)
+	return deferredtool.UnwrapCall(name, arguments)
 }
 
 func wrapDeferredToolCall(name string, input json.RawMessage) (json.RawMessage, error) {
-	return json.Marshal(deferredToolCall{ToolName: name, Arguments: input})
+	return deferredtool.WrapCall(name, input)
 }
 
 func deferredToolNames(specs []modelcontext.ToolSpec) map[string]bool {
-	names := map[string]bool{}
-	for _, spec := range modelcontext.DeferredToolSpecs(specs) {
-		names[spec.Name] = true
-	}
-	return names
+	return deferredtool.ToolNames(specs)
 }
 
 func toolSearchOutputContent(specs []modelcontext.ToolSpec, search modelcontext.ToolSearchResult) (string, error) {

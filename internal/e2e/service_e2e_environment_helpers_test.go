@@ -43,6 +43,8 @@ type serviceE2EEnvironment struct {
 	redisURL              string
 	secretEncryptionKey   string
 	db                    *pgxpool.Pool
+	// Keyed by model provider config name. Unset providers use a fake key.
+	modelProviderAPIKeys map[string]string
 }
 
 func newServiceE2EEnvironment(t *testing.T, ctx context.Context, seed string) *serviceE2EEnvironment {

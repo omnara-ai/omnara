@@ -3,11 +3,13 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,23 +48,14 @@ func TestServiceE2ELiveGeminiModelTurn(t *testing.T) {
 func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	openAI := requireLiveServiceProvider(t, "openai-prod")
-	openAIChat := requireLiveServiceProvider(t, "openai-chat-prod")
-	openRouter := requireLiveServiceProvider(t, "openrouter-prod")
-	anthropic := requireLiveServiceProvider(t, "anthropic-prod")
-	gemini := requireLiveServiceProvider(t, "gemini-prod")
-	for _, provider := range []liveServiceProvider{openAI, openAIChat, openRouter, anthropic} {
-		provider.requireAPIKey(t)
-	}
-	var geminiADC *modeltest.LiveGeminiADC
-	if resolved, err := modeltest.ResolveLiveGeminiADC(ctx); err == nil {
-		geminiADC = &resolved
-		gemini.BaseURL = resolved.BaseURL
-		gemini.ConfiguredModelName = resolved.ModelSlug
-	}
-	includeGemini := geminiADC != nil
+	openAI := requireLiveServiceProvider(t, ctx, "openai-prod")
+	openAIChat := requireLiveServiceProvider(t, ctx, "openai-chat-prod")
+	openRouter := requireLiveServiceProvider(t, ctx, "openrouter-prod")
+	anthropic := requireLiveServiceProvider(t, ctx, "anthropic-prod")
+	gemini := requireLiveServiceProvider(t, ctx, "gemini-prod")
 
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "live-api-format-switching")
+	env.modelProviderAPIKeys = liveModelProviderAPIKeys(openAI, openAIChat, openRouter, anthropic, gemini)
 	toolResult := "OPAQUE_TOOL_RESULT_" + rand.Text()
 	mcpServer := mcptest.NewJSONServerWithGreetResult(t, toolResult)
 	env.startAPI(t, ctx)
@@ -132,11 +125,7 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 			ExpectedVariant:    openRouter.APIVariant,
 			ExpectedModelCalls: 1,
 		},
-	}
-	finalExpected := []string{"FINAL_RECALL_" + nonce, toolResult, secondFact, thirdFact, fourthFact}
-	finalCountWord := "four"
-	if includeGemini {
-		stages = append(stages, liveAPIFormatSwitchStage{
+		{
 			ProviderConfig:      gemini.ProviderConfig,
 			ConfiguredModelName: gemini.ConfiguredModelName,
 			BaseURL:             gemini.BaseURL,
@@ -149,23 +138,23 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 			ExpectedFormat:     gemini.APIFormat,
 			ExpectedVariant:    gemini.APIVariant,
 			ExpectedModelCalls: 1,
-		})
-		finalExpected = append(finalExpected, fifthFact)
-		finalCountWord = "five"
+		},
+		{
+			ProviderConfig:      openAI.ProviderConfig,
+			ConfiguredModelName: openAI.ConfiguredModelName,
+			BaseURL:             openAI.BaseURL,
+			Prompt: strings.Join([]string{
+				"Do not call any tool. Recall the exact earlier tool greeting and all five durable facts.",
+				"Reply on one line beginning with FINAL_RECALL_" + nonce + " followed by the greeting and all five facts.",
+			}, "\n"),
+			ExpectedOutput: []string{
+				"FINAL_RECALL_" + nonce, toolResult, secondFact, thirdFact, fourthFact, fifthFact,
+			},
+			ExpectedFormat:     openAI.APIFormat,
+			ExpectedVariant:    openAI.APIVariant,
+			ExpectedModelCalls: 1,
+		},
 	}
-	stages = append(stages, liveAPIFormatSwitchStage{
-		ProviderConfig:      openAI.ProviderConfig,
-		ConfiguredModelName: openAI.ConfiguredModelName,
-		BaseURL:             openAI.BaseURL,
-		Prompt: strings.Join([]string{
-			"Do not call any tool. Recall the exact earlier tool greeting and all " + finalCountWord + " durable facts.",
-			"Reply on one line beginning with FINAL_RECALL_" + nonce + " followed by the greeting and all " + finalCountWord + " facts.",
-		}, "\n"),
-		ExpectedOutput:     finalExpected,
-		ExpectedFormat:     openAI.APIFormat,
-		ExpectedVariant:    openAI.APIVariant,
-		ExpectedModelCalls: 1,
-	})
 
 	project := env.bootstrapProjectViaAPIWithSourceAndModelOptions(
 		t,
@@ -183,7 +172,7 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 			}: openRouter.ModelOptions,
 		},
 	)
-	env.applyLiveGeminiADC(t, ctx, project, geminiADC)
+	env.applyLiveGeminiADC(t, ctx, project, gemini.GeminiADC)
 	agentID := project.createAgent(t, ctx)
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
@@ -269,6 +258,102 @@ ORDER BY context.input_event_sequence, context.attempt_number, context.created_a
 		"model context providers/formats/variants/models = %v/%v/%v/%v, want %v/%v/%v/%v", gotProviders, gotFormats,
 		gotVariants, gotModels, wantProviders, wantFormats, wantVariants, wantModels)
 	assertLiveToolResultEvidence(t, ctx, env, projectUUID, agentUUID, toolName, toolResult)
+}
+
+// Gemini must accept the placeholder thought signature Omnara sends for a tool
+// call another provider made. Switching while the tool call is still open puts
+// that call and its result in the turn Gemini continues, followed only by the
+// configuration-change notice Omnara adds for the switch.
+func TestServiceE2ELiveGeminiContinuesAfterOtherProviderToolCall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	anthropic := requireLiveServiceProvider(t, ctx, "anthropic-prod")
+	gemini := requireLiveServiceProvider(t, ctx, "gemini-prod")
+	const seed = "live-gemini-continues-tool-call"
+	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, seed)
+	env.modelProviderAPIKeys = liveModelProviderAPIKeys(anthropic, gemini)
+	env.startAPI(t, ctx)
+	configFor := func(provider liveServiceProvider) string {
+		return strings.Join([]string{
+			"instruction: Use tools only when explicitly requested. Preserve exact tool results.",
+			"model:",
+			"  provider_config: " + provider.ProviderConfig,
+			"  name: " + provider.ConfiguredModelName,
+			"tools:",
+			"  ask_question: {}",
+			"",
+		}, "\n")
+	}
+	project := env.bootstrapProjectViaAPIWithSource(t, ctx, seed, configFor(anthropic))
+	env.applyLiveGeminiADC(t, ctx, project, gemini.GeminiADC)
+	agentID := project.createAgent(t, ctx)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
+	marker := "GEMINI_CONTINUED_" + rand.Text()
+	answer := "OPAQUE_ANSWER_" + rand.Text()
+	project.createInput(t, ctx, agentID, strings.Join([]string{
+		"Call the ask_question tool exactly once with one question, \"Which code should I use?\", and one option, " +
+			"\"Default\".",
+		"The answer includes a free-text code that you cannot know in advance.",
+		"After the tool returns, do not call another tool. Reply on one line with " + marker +
+			" followed by the exact free-text code.",
+	}, "\n"))
+	worker := env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{
+		ProviderConfig: anthropic.ProviderConfig,
+		BaseURL:        anthropic.BaseURL,
+	})
+
+	var interactionID string
+	var textOptionIndex int
+	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(3*time.Minute), func() (bool, string) {
+		listed := env.requestJSON(t, ctx, http.MethodGet,
+			project.projectPath+"/agents/"+agentID+"/interactions?state=open", nil, "", project.adminToken,
+			http.StatusOK)
+		if data := testutil.RequireType[[]any](t, listed["data"]); len(data) > 0 {
+			interaction := testutil.RequireType[map[string]any](t, data[0])
+			interactionID = testutil.RequireType[string](t, interaction["id"])
+			form := testutil.RequireType[map[string]any](t, interaction["request"])
+			questions := testutil.RequireType[[]any](t, form["questions"])
+			require.Len(t, questions, 1, "ask_question form questions")
+			question := testutil.RequireType[map[string]any](t, questions[0])
+			textOptionIndex = slices.IndexFunc(testutil.RequireType[[]any](t, question["options"]), func(raw any) bool {
+				return testutil.RequireType[map[string]any](t, raw)["allows_text"] == true
+			})
+			require.NotEqual(t, -1, textOptionIndex, "ask_question form has no free-text option: %+v", question)
+			return true, ""
+		}
+		failure, err := latestTerminalLiveModelFailure(ctx, env, projectUUID, agentUUID, 0)
+		if err != nil {
+			return false, err.Error()
+		}
+		if failure != "" {
+			t.Fatalf("terminal live model failure: %s worker_logs=%s", failure, worker.logExcerpt())
+		}
+		return false, "ask_question interaction not open yet worker_logs=" + worker.logExcerpt()
+	})
+	waitForLiveAgentIdle(t, ctx, env, project.projectID, agentID, worker)
+	project.updateConfig(t, ctx, agentID, configFor(gemini))
+	waitForLiveAgentIdle(t, ctx, env, project.projectID, agentID, worker)
+	env.requestJSON(t, ctx, http.MethodPost,
+		project.projectPath+"/agents/"+agentID+"/interactions/"+interactionID+"/resolve",
+		map[string]any{"answers": []map[string]any{{"option_indices": []int{textOptionIndex}, "text": answer}}}, "",
+		project.adminToken, http.StatusOK)
+	waitForLiveModelOutputContaining(t, ctx, env, project.projectID, agentID, 0, []string{marker, answer}, worker)
+	waitForLiveAgentIdle(t, ctx, env, project.projectID, agentID, worker)
+
+	var formats string
+	var turns int
+	require.NoError(t, env.db.QueryRow(ctx, `
+SELECT coalesce(string_agg(context.api_format, ',' ORDER BY context.input_event_sequence, context.attempt_number,
+         context.created_at, context.id), ''),
+       count(DISTINCT context.turn_id)
+FROM model_call_contexts context
+WHERE context.project_id = $1
+  AND context.agent_id = $2
+  AND context.operation_kind = 'normal'
+  AND context.state = 'succeeded'`, projectUUID, agentUUID).Scan(&formats, &turns), "query model contexts")
+	require.Equal(t, anthropic.APIFormat+","+gemini.APIFormat, formats, "Gemini must answer the Anthropic tool call")
+	require.Equal(t, 1, turns, "Gemini must continue the same turn")
 }
 
 func assertLiveToolResultEvidence(
@@ -401,18 +486,17 @@ func runLiveServiceProviderJourney(
 	run func(*testing.T, context.Context, liveServiceJourneyOptions),
 ) {
 	t.Helper()
-	provider := requireLiveServiceProvider(t, providerConfig)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	opts := provider.resolveJourneyOptions(t, ctx, journey)
-	run(t, ctx, opts)
+	run(t, ctx, requireLiveServiceProvider(t, ctx, providerConfig).journeyOptions(journey))
 }
 
 type liveServiceProvider struct {
 	Name                        string
 	Seed                        string
 	APIKeyEnv                   string
-	UseGoogleADC                bool
+	APIKey                      string
+	GeminiADC                   *modeltest.LiveGeminiADC
 	ProviderConfig              string
 	ConfiguredModelName         string
 	BaseURL                     string
@@ -473,52 +557,57 @@ func liveServiceProviders() []liveServiceProvider {
 			APIVariant:          "default",
 		},
 		{
-			Name:                "Google Gemini",
-			Seed:                "gemini",
-			UseGoogleADC:        true,
-			ProviderConfig:      "gemini-prod",
-			ConfiguredModelName: modeltest.LiveGeminiProviderModelSlug,
-			APIFormat:           "gemini-interactions",
-			APIVariant:          "default",
+			Name:           "Google Gemini",
+			Seed:           "gemini",
+			APIKeyEnv:      "GEMINI_API_KEY",
+			ProviderConfig: "gemini-prod",
+			ConfiguredModelName: cmp.Or(
+				strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL")),
+				modeltest.LiveGeminiProviderModelSlug,
+			),
+			APIFormat:  "gemini-interactions",
+			APIVariant: "default",
 		},
 	}
 }
 
-func requireLiveServiceProvider(t *testing.T, providerConfig string) liveServiceProvider {
+// requireLiveServiceProvider returns the provider with its real credentials
+// resolved, failing the test when they are missing.
+func requireLiveServiceProvider(t *testing.T, ctx context.Context, providerConfig string) liveServiceProvider {
 	t.Helper()
 	for _, provider := range liveServiceProviders() {
 		if provider.ProviderConfig == providerConfig {
-			return provider
+			return provider.resolveCredentials(t, ctx)
 		}
 	}
 	t.Fatalf("live service provider %q is not registered", providerConfig)
 	return liveServiceProvider{}
 }
 
-func (provider liveServiceProvider) requireAPIKey(t *testing.T) {
+func (provider liveServiceProvider) resolveCredentials(t *testing.T, ctx context.Context) liveServiceProvider {
 	t.Helper()
-	require.NotEmpty(t, strings.TrimSpace(os.Getenv(provider.APIKeyEnv)), "%s is required for live %s service E2E",
-		provider.APIKeyEnv, provider.Name)
+	provider.APIKey = strings.TrimSpace(os.Getenv(provider.APIKeyEnv))
+	// GEMINI_BASE_URL and GEMINI_ENDPOINT_PATH configure the ADC fallback only:
+	// they may name a Vertex endpoint, which the API key flow does not use.
+	if provider.APIKey == "" && provider.ProviderConfig == "gemini-prod" {
+		adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+		require.NoError(t, err, "%s or Google Application Default Credentials are required for live %s service E2E",
+			provider.APIKeyEnv, provider.Name)
+		provider.GeminiADC = &adc
+		provider.BaseURL = adc.BaseURL
+		provider.ConfiguredModelName = adc.ModelSlug
+		return provider
+	}
+	require.NotEmpty(t, provider.APIKey, "%s is required for live %s service E2E", provider.APIKeyEnv, provider.Name)
+	return provider
 }
 
-func (provider liveServiceProvider) resolveJourneyOptions(
-	t *testing.T,
-	ctx context.Context,
-	journey string,
-) liveServiceJourneyOptions {
-	t.Helper()
-	opts := provider.journeyOptions(journey)
-	if provider.UseGoogleADC {
-		adc, err := modeltest.ResolveLiveGeminiADC(ctx)
-		require.NoError(t, err, "Google Application Default Credentials are required for live %s service E2E",
-			provider.Name)
-		opts.GeminiADC = &adc
-		opts.BaseURL = adc.BaseURL
-		opts.ConfiguredModelName = adc.ModelSlug
-		return opts
+func liveModelProviderAPIKeys(providers ...liveServiceProvider) map[string]string {
+	keys := make(map[string]string, len(providers))
+	for _, provider := range providers {
+		keys[provider.ProviderConfig] = provider.APIKey
 	}
-	provider.requireAPIKey(t)
-	return opts
+	return keys
 }
 
 func (provider liveServiceProvider) journeyOptions(journey string) liveServiceJourneyOptions {
@@ -527,6 +616,8 @@ func (provider liveServiceProvider) journeyOptions(journey string) liveServiceJo
 		ProviderConfig:              provider.ProviderConfig,
 		ConfiguredModelName:         provider.ConfiguredModelName,
 		BaseURL:                     provider.BaseURL,
+		ModelProviderAPIKeys:        liveModelProviderAPIKeys(provider),
+		GeminiADC:                   provider.GeminiADC,
 		ModelOptions:                provider.ModelOptions,
 		RequireProviderReportedCost: provider.RequireProviderReportedCost,
 	}
@@ -537,11 +628,14 @@ type liveServiceJourneyOptions struct {
 	ProviderConfig              string
 	ConfiguredModelName         string
 	BaseURL                     string
+	ModelProviderAPIKeys        map[string]string
 	GeminiADC                   *modeltest.LiveGeminiADC
 	ModelOptions                serviceE2EConfiguredModelOptions
 	RequireProviderReportedCost bool
 }
 
+// applyLiveGeminiADC points gemini-prod at the ADC endpoint with a bearer token.
+// It is a no-op with GEMINI_API_KEY, which leaves the app's own Gemini preset in place.
 func (e *serviceE2EEnvironment) applyLiveGeminiADC(
 	t *testing.T,
 	ctx context.Context,
@@ -639,6 +733,7 @@ func liveAPIFormatSwitchConfig(stage liveAPIFormatSwitchStage, mcpURL string) st
 func runLiveServiceModelTurn(t *testing.T, ctx context.Context, opts liveServiceJourneyOptions) {
 	t.Helper()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, opts.Seed)
+	env.modelProviderAPIKeys = opts.ModelProviderAPIKeys
 	env.startAPI(t, ctx)
 	project := env.bootstrapProjectViaAPIWithToolsAndModelOptions(
 		t,
@@ -793,6 +888,7 @@ func assertLivePersistedModelUsage(
 func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts liveServiceJourneyOptions) {
 	t.Helper()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, opts.Seed)
+	env.modelProviderAPIKeys = opts.ModelProviderAPIKeys
 	sampleID := "COMPACTION_SAMPLE_ID_" + rand.Text()
 	mcpServer := mcptest.NewJSONServerWithGreetResult(t, sampleID)
 	toolName := toolcatalog.MCPRuntimeToolName("docs", "greet")

@@ -15,17 +15,12 @@ import (
 )
 
 func (p protocol) ParseResponse(ctx context.Context, resp route.Response) (model.Response, error) {
-	_ = ctx
-	return p.parseResponse(resp, nil)
-}
-
-func (p protocol) parseResponse(
-	resp route.Response,
-	incompleteCallIDs map[string]bool,
-) (model.Response, error) {
 	body := resp.Body
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.Response{}, classifyHTTPError(p.errorSource(), resp.StatusCode, resp.Header, body)
+		return model.Response{}, preserveCallerCancellation(
+			ctx,
+			classifyHTTPError(p.errorSource(), resp.StatusCode, resp.Header, body),
+		)
 	}
 	if err := model.ValidateProviderJSON(body); err != nil {
 		return model.Response{}, p.invalidResponseError(resp, err)
@@ -34,15 +29,20 @@ func (p protocol) parseResponse(
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		return interactionResponseEvidence(decoded), p.invalidResponseError(resp, err)
 	}
-	if decoded.Error.present() {
-		return interactionResponseEvidence(decoded), interactionsProviderError(
-			p.errorSource(),
-			resp.StatusCode,
-			resp.Header,
-			decoded.Error,
-			"gemini interactions request failed",
-		)
+	if p.run != nil {
+		p.run.current = &decoded
 	}
+	out, _, err := p.finishInteraction(ctx, resp, decoded, nil)
+	return withHopUsage(out, decoded), err
+}
+
+// parseInteractionResponse converts a terminal interaction. resp supplies only the HTTP status and headers.
+func (p protocol) parseInteractionResponse(
+	ctx context.Context,
+	resp route.Response,
+	decoded interactionResponse,
+	incompleteCallIDs map[string]bool,
+) (model.Response, error) {
 	out := interactionResponseEvidence(decoded)
 	status := strings.ToLower(strings.TrimSpace(decoded.Status))
 	switch status {
@@ -51,28 +51,26 @@ func (p protocol) parseResponse(
 		if len(decoded.Errors) > 0 && decoded.Errors[0].present() {
 			errBody = &decoded.Errors[0]
 		}
-		return out, interactionsProviderError(
+		return out, preserveCallerCancellation(ctx, interactionsProviderError(
 			p.errorSource(),
 			resp.StatusCode,
 			resp.Header,
 			errBody,
 			"gemini interaction failed",
-		)
-	case "cancelled":
-		return out, model.ProviderError{
-			Kind:       model.ErrorKindUnknown,
-			Source:     p.errorSource(),
-			StatusCode: resp.StatusCode,
-			Code:       "cancelled",
-			Message:    "gemini interaction was canceled",
-			RequestID:  model.RequestIDFromHeader(resp.Header),
-			Retryable:  new(false),
-		}
+		))
+	case interactionsCancelledCode:
+		return out, preserveCallerCancellation(ctx, interactionsProviderError(
+			p.errorSource(),
+			resp.StatusCode,
+			resp.Header,
+			&geminiErrorBody{Code: interactionsCancelledCode},
+			"gemini interaction was canceled",
+		))
 	case "completed":
 		out.StopReason = modelenvelope.StopReasonEndTurn
 	case "requires_action":
 		out.StopReason = modelenvelope.StopReasonToolUse
-	case "incomplete", "requires_continuation", "budget_exceeded":
+	case "incomplete", "budget_exceeded":
 		out.StopReason = modelenvelope.StopReasonMaxTokens
 	default:
 		return out, p.invalidResponseError(
@@ -285,16 +283,10 @@ func providerMetadataFromInteraction(meta *interactionUsage, serviceTier string)
 			}
 		}
 	}
-	tier := normalizeGeminiServiceTier(serviceTier)
-	if inputAudio == 0 && cachedAudio == nil && tier == "" {
-		return modelenvelope.ProviderMetadata{}
-	}
 	return modelenvelope.ProviderMetadata{
-		Gemini: modelenvelope.GeminiMetadata{
-			ServiceTier:       tier,
-			InputAudioTokens:  inputAudio,
-			CachedAudioTokens: cachedAudio,
-		},
+		ServiceTier:       normalizeGeminiServiceTier(serviceTier),
+		InputAudioTokens:  inputAudio,
+		CachedAudioTokens: cachedAudio,
 	}
 }
 
@@ -308,15 +300,14 @@ func normalizeGeminiServiceTier(value string) string {
 }
 
 type interactionResponse struct {
-	ID          string            `json:"id,omitempty"`
-	Object      string            `json:"object,omitempty"`
-	Model       string            `json:"model,omitempty"`
-	Status      string            `json:"status,omitempty"`
-	ServiceTier string            `json:"service_tier,omitempty"`
-	Steps       []json.RawMessage `json:"steps,omitempty"`
-	Usage       *interactionUsage `json:"usage,omitempty"`
-	Error       *geminiErrorBody  `json:"error,omitempty"`
-	Errors      []geminiErrorBody `json:"errors,omitempty"`
+	ID                string            `json:"id,omitempty"`
+	Model             string            `json:"model,omitempty"`
+	Status            string            `json:"status,omitempty"`
+	ServiceTier       string            `json:"service_tier,omitempty"`
+	Steps             []json.RawMessage `json:"steps,omitempty"`
+	Usage             *interactionUsage `json:"usage,omitempty"`
+	Errors            []geminiErrorBody `json:"errors,omitempty"`
+	ContinuationToken string            `json:"continuation_token,omitempty"`
 }
 
 type responseStep struct {

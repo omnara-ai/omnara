@@ -3,6 +3,7 @@
 package model_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,11 +28,11 @@ import (
 )
 
 type livePromptCacheRoute struct {
-	name        string
-	keyEnv      string
-	client      func(apiKey string) model.Client
-	adcClient   func(ctx context.Context) (model.Client, error)
-	writesCache bool
+	name         string
+	keyEnv       string
+	client       func(apiKey string) model.Client
+	geminiClient func(ctx context.Context) (model.Client, error)
+	writesCache  bool
 }
 
 func livePromptCacheRoutes() []livePromptCacheRoute {
@@ -118,32 +119,53 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 		},
 		{
 			name: "gemini",
-			adcClient: func(ctx context.Context) (model.Client, error) {
-				adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+			geminiClient: func(ctx context.Context) (model.Client, error) {
+				client, err := liveGeminiClient(ctx)
 				if err != nil {
 					return nil, err
 				}
-				return geminiinteractions.Client{
-					Auth:              adc.Auth(),
-					BaseURL:           adc.BaseURL,
-					EndpointPath:      adc.EndpointPath,
-					ProviderModelSlug: adc.ModelSlug,
-					ModelCapabilities: model.Capabilities{SupportsReasoning: true},
-				}, nil
+				client.ModelCapabilities = model.Capabilities{SupportsReasoning: true}
+				return client, nil
 			},
 		},
 	}
+}
+
+// liveGeminiClient prefers GEMINI_API_KEY with the endpoint and auth of the app's
+// Gemini preset, and falls back to Google Application Default Credentials.
+func liveGeminiClient(ctx context.Context) (geminiinteractions.Client, error) {
+	if apiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); apiKey != "" {
+		return geminiinteractions.Client{
+			Auth:         route.HeaderAuth{Header: "x-goog-api-key", Value: apiKey},
+			BaseURL:      "https://generativelanguage.googleapis.com/v1",
+			EndpointPath: modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiInteractions),
+			ProviderModelSlug: cmp.Or(
+				strings.TrimSpace(os.Getenv("GEMINI_LIVE_MODEL")),
+				modeltest.LiveGeminiProviderModelSlug,
+			),
+		}, nil
+	}
+	adc, err := modeltest.ResolveLiveGeminiADC(ctx)
+	if err != nil {
+		return geminiinteractions.Client{}, err
+	}
+	return geminiinteractions.Client{
+		Auth:              adc.Auth(),
+		BaseURL:           adc.BaseURL,
+		EndpointPath:      adc.EndpointPath,
+		ProviderModelSlug: adc.ModelSlug,
+	}, nil
 }
 
 func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 	for _, r := range livePromptCacheRoutes() {
 		t.Run(r.name, func(t *testing.T) {
 			var client model.Client
-			if r.adcClient != nil {
+			if r.geminiClient != nil {
 				var err error
-				client, err = r.adcClient(context.Background())
+				client, err = r.geminiClient(context.Background())
 				if err != nil {
-					t.Skipf("Google ADC is not configured: %v", err)
+					t.Skipf("neither GEMINI_API_KEY nor Google ADC is configured: %v", err)
 				}
 			} else {
 				apiKey := strings.TrimSpace(os.Getenv(r.keyEnv))

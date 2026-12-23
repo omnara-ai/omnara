@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -371,7 +373,7 @@ func TestDiscoverModelsAcceptsEmptyDataArray(t *testing.T) {
 func TestDiscoverModelsGeminiInteractions(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1beta/models" {
+		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
 			return
 		}
@@ -427,7 +429,7 @@ func TestDiscoverModelsGeminiInteractions(t *testing.T) {
 	defer server.Close()
 
 	config := discoveryProviderConfig(
-		server.URL+"/v1beta",
+		server.URL+"/v1",
 		modelprotocol.APIFormatGeminiInteractions,
 		modelstore.ModelProviderAuthKindAPIKeyHeader,
 		`{"header_name":"x-goog-api-key"}`,
@@ -472,7 +474,7 @@ func TestDiscoverModelsGeminiAllowsGemma4Instruct(t *testing.T) {
 	defer server.Close()
 
 	config := discoveryProviderConfig(
-		server.URL+"/v1beta",
+		server.URL+"/v1",
 		modelprotocol.APIFormatGeminiInteractions,
 		modelstore.ModelProviderAuthKindAPIKeyHeader,
 		`{"header_name":"x-goog-api-key"}`,
@@ -494,7 +496,7 @@ func TestDiscoverModelsGeminiRejectsPaginationCycle(t *testing.T) {
 	defer server.Close()
 
 	config := discoveryProviderConfig(
-		server.URL+"/v1beta",
+		server.URL+"/v1",
 		modelprotocol.APIFormatGeminiInteractions,
 		modelstore.ModelProviderAuthKindAPIKeyHeader,
 		`{"header_name":"x-goog-api-key"}`,
@@ -515,4 +517,220 @@ func TestDiscoverModelsBlocksLoopbackWithoutInsecureDev(t *testing.T) {
 		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	_, err := NewDiscoverer(nil, false, nil)(context.Background(), config, "sk", nil)
 	require.Error(t, err, "expected loopback models endpoint to be blocked outside insecure dev mode")
+}
+
+const modelsDevTestResponse = `{
+	"openai":{"models":{"gpt-test":{"name":"GPT","api":{"responses":{}}}}},
+	"google":{"id":"google","models":{
+		"gemini-robotics-er-2-preview":{
+			"id":"gemini-robotics-er-2-preview","name":"Gemini Robotics-ER 2 Preview",
+			"modalities":{"input":["text","image/png"],"output":["text"]},
+			"capabilities":{"tools":{"supported":true},
+				"reasoning":{"supported":true,"default":{"type":"effort","value":"high"},"effort":["minimal","high"]}},
+			"limit":{"context":131072,"output":65536},
+			"api":{"generate-content":{},"interactions":{"base_url":"https://example.test"}}},
+		"gemini-robotics-er-2-streaming-preview":{
+			"modalities":{"output":["text"]},
+			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},
+			"api":{"bidi-generate-content":{}}},
+		"gemini-2.5-pro":{
+			"modalities":{"output":["text"]},
+			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true,"budget":{"min":128,"max":32768}}},
+			"limit":{"context":1048576,"output":65536},
+			"api":{"interactions":{}}},
+		"gemini-9-plain":{
+			"modalities":{"output":["text"]},
+			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":false}},
+			"api":{"interactions":{}}},
+		"gemini-9-no-interactions":{
+			"modalities":{"output":["text"]},
+			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},
+			"api":{"generate-content":{}}},
+		"gemini-9-no-tools":{
+			"modalities":{"output":["text"]},
+			"capabilities":{"tools":{"supported":false},"reasoning":{"supported":true}},
+			"api":{"interactions":{}}},
+		"gemini-9-video":{
+			"modalities":{"output":["video/mp4"]},
+			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},
+			"api":{"interactions":{}}},
+		"deep-research-preview":{
+			"modalities":{"output":["text"]},
+			"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},
+			"api":{"interactions":{}}},
+		"gemini-3.8-flash":{"api":"schema changed"}
+	}}
+}`
+
+const geminiModelsTestResponse = `{"models":[
+	{"name":"models/gemini-robotics-er-2-preview","displayName":"Robotics","inputTokenLimit":1000,
+	 "outputTokenLimit":500,"supportedGenerationMethods":["generateContent"]},
+	{"name":"models/gemini-robotics-er-2-streaming-preview","supportedGenerationMethods":["generateContent"]},
+	{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"],"thinking":true},
+	{"name":"models/gemini-9-plain","inputTokenLimit":2000,"outputTokenLimit":1000,
+	 "supportedGenerationMethods":["createInteraction"],"thinking":true},
+	{"name":"models/gemini-9-no-interactions","supportedGenerationMethods":["generateContent"]},
+	{"name":"models/gemini-9-no-tools","supportedGenerationMethods":["generateContent"]},
+	{"name":"models/gemini-9-video","supportedGenerationMethods":["generateContent"]},
+	{"name":"models/deep-research-preview","supportedGenerationMethods":["generateContent"]},
+	{"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"],"thinking":true}
+]}`
+
+func testModelsDevCatalog(t *testing.T, handler http.HandlerFunc) (*modelsDevCatalog, *atomic.Int64) {
+	t.Helper()
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != modelsDevCatalogPath || r.Header.Get("X-Goog-Api-Key") != "" {
+			t.Errorf("unexpected models.dev request %s, headers %v", r.URL.Path, r.Header)
+		}
+		handler(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return &modelsDevCatalog{baseURL: server.URL, client: server.Client()}, &requests
+}
+
+func discoverGeminiWithModelsDev(t *testing.T, modelsDev *modelsDevCatalog) map[string]DiscoveredModel {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(geminiModelsTestResponse))
+	}))
+	defer server.Close()
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatGeminiInteractions,
+		modelstore.ModelProviderAuthKindAPIKeyHeader, `{"header_name":"x-goog-api-key"}`)
+	models, err := discoverModels(context.Background(), server.Client(), modelsDev, config, "AIza", nil)
+	require.NoError(t, err)
+	bySlug := make(map[string]DiscoveredModel, len(models))
+	for _, model := range models {
+		bySlug[model.Slug] = model
+	}
+	return bySlug
+}
+
+func TestDiscoverModelsGeminiUsesModelsDev(t *testing.T) {
+	t.Parallel()
+	modelsDev, requests := testModelsDevCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(modelsDevTestResponse))
+	})
+
+	models := discoverGeminiWithModelsDev(t, modelsDev)
+	require.Equal(t, map[string]DiscoveredModel{
+		"gemini-robotics-er-2-preview": {
+			Slug: "gemini-robotics-er-2-preview", DisplayName: "Robotics",
+			ContextWindowTokens: new(131072), MaxOutputTokens: new(65536),
+			SupportsReasoning: new(true), SupportedReasoningEfforts: []string{"minimal", "high"},
+		},
+		// models.dev lists a budget but no efforts.
+		"gemini-2.5-pro": {
+			Slug: "gemini-2.5-pro", DisplayName: "gemini-2.5-pro",
+			ContextWindowTokens: new(1048576), MaxOutputTokens: new(65536),
+			SupportsReasoning: new(true), SupportedReasoningEfforts: []string{"low", "medium", "high"},
+		},
+		// models.dev has no limits, so the provider's are kept.
+		"gemini-9-plain": {
+			Slug: "gemini-9-plain", DisplayName: "gemini-9-plain",
+			ContextWindowTokens: new(2000), MaxOutputTokens: new(1000), SupportsReasoning: new(false),
+		},
+		// The models.dev entry is malformed, so the heuristics apply.
+		"gemini-3.8-flash": {
+			Slug: "gemini-3.8-flash", DisplayName: "gemini-3.8-flash",
+			SupportsReasoning: new(true), SupportedReasoningEfforts: []string{"low", "medium", "high"},
+		},
+	}, models)
+
+	discoverGeminiWithModelsDev(t, modelsDev)
+	require.EqualValues(t, 1, requests.Load(), "catalog must be cached")
+}
+
+func TestNewDiscovererUsesCatalogModelsDev(t *testing.T) {
+	t.Parallel()
+	modelsDev, _ := testModelsDevCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(modelsDevTestResponse))
+	})
+	catalog, _ := testLimitsCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(catalogTestResponse))
+	})
+	catalog.modelsDev = modelsDev
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(geminiModelsTestResponse))
+	}))
+	defer provider.Close()
+	config := discoveryProviderConfig(provider.URL, modelprotocol.APIFormatGeminiInteractions,
+		modelstore.ModelProviderAuthKindAPIKeyHeader, `{"header_name":"x-goog-api-key"}`)
+	models, err := NewDiscoverer(catalog, true, nil)(context.Background(), config, "AIza", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, models)
+	require.Equal(t, "gemini-robotics-er-2-preview", models[0].Slug)
+}
+
+func TestDiscoverModelsGeminiFallsBackWithoutModelsDev(t *testing.T) {
+	t.Parallel()
+	unreachable := httptest.NewServer(http.NotFoundHandler())
+	unreachable.Close()
+	respond := func(status int, body string) *modelsDevCatalog {
+		catalog, _ := testModelsDevCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		})
+		return catalog
+	}
+	for name, modelsDev := range map[string]*modelsDevCatalog{
+		"not configured":  nil,
+		"unreachable":     {baseURL: unreachable.URL, client: http.DefaultClient},
+		"error status":    respond(http.StatusInternalServerError, "oops"),
+		"invalid JSON":    respond(http.StatusOK, "<html>"),
+		"no Google entry": respond(http.StatusOK, `{"openai":{"models":{}}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			models := discoverGeminiWithModelsDev(t, modelsDev)
+			require.NotContains(t, models, "gemini-robotics-er-2-preview")
+			require.NotContains(t, models, "deep-research-preview")
+			require.Contains(t, models, "gemini-9-no-interactions")
+			require.Equal(t, []string{"low", "medium", "high"}, models["gemini-3.8-flash"].SupportedReasoningEfforts)
+		})
+	}
+}
+
+func TestModelsDevCatalogKeepsLastGoodCopyAndBacksOff(t *testing.T) {
+	t.Parallel()
+	var failing atomic.Bool
+	catalog, requests := testModelsDevCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		if failing.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(modelsDevTestResponse))
+	})
+	ctx := context.Background()
+	require.NotEmpty(t, catalog.googleModels(ctx))
+
+	failing.Store(true)
+	catalog.refreshedAt = time.Now().Add(-2 * catalogRefreshInterval)
+	require.NotEmpty(t, catalog.googleModels(ctx), "stale copy")
+	require.NotEmpty(t, catalog.googleModels(ctx), "stale copy during backoff")
+	require.EqualValues(t, 2, requests.Load(), "failed refresh must back off")
+
+	failing.Store(false)
+	catalog.lastAttempt = time.Now().Add(-2 * catalogFailureRetryBackoff)
+	require.NotEmpty(t, catalog.googleModels(ctx))
+	require.EqualValues(t, 3, requests.Load(), "retry after backoff")
+}
+
+func TestFallbackGeminiReasoningEfforts(t *testing.T) {
+	t.Parallel()
+	for slug, want := range map[string][]string{
+		"gemma-4-31b-it":                {"minimal", "high"},
+		"gemini-2.5-flash":              {"low", "medium", "high"},
+		"gemini-3-pro-preview":          {"low", "high"},
+		"gemini-3-flash-preview":        {"minimal", "low", "medium", "high"},
+		"gemini-3.1-pro-preview":        {"low", "medium", "high"},
+		"gemini-3.8-flash":              {"low", "medium", "high"},
+		"gemini-4-carbon":               {"low", "medium", "high"},
+		"google/gemini-4-neon":          {"low", "medium", "high", "xhigh"},
+		"models/gemini-4-hydrogen-0101": {"low", "medium", "high", "xhigh"},
+		"gemini-unknown":                {"low", "high"},
+	} {
+		require.Equal(t, want, fallbackGeminiReasoningEfforts(slug), slug)
+	}
 }

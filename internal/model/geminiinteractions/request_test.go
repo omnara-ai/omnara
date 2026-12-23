@@ -357,7 +357,7 @@ func TestBuildRequestDeferredToolWrappingAndSearchResult(t *testing.T) {
 	require.Equal(t, "call_1", fr.CallID)
 }
 
-func TestBuildRequestRejectsInvalidOptionsAndEfforts(t *testing.T) {
+func TestBuildRequestValidatesOptions(t *testing.T) {
 	for _, field := range []string{
 		"previous_interaction_id",
 		"background",
@@ -431,9 +431,14 @@ func TestBuildRequestRejectsInvalidOptionsAndEfforts(t *testing.T) {
 		require.Contains(t, string(prepared.Body), `"seed":7`)
 	})
 
-	t.Run("rejects unsupported effort", func(t *testing.T) {
-		_, err := geminiThinkingLevel("gemini-4-hydrogen", "bogus")
-		require.Error(t, err)
+	t.Run("rejects generation_config.tool_choice", func(t *testing.T) {
+		client := Client{
+			EndpointPath:      "/interactions",
+			ProviderModelSlug: "gemini-4-hydrogen",
+			APIVariantOptions: json.RawMessage(`{"generation_config":{"tool_choice":"any"}}`),
+		}
+		_, err := client.Prepare(context.Background(), model.PrepareInput{})
+		require.ErrorContains(t, err, "api_variant_options.generation_config.tool_choice")
 	})
 
 	t.Run("rejects unknown replay step type", func(t *testing.T) {
@@ -462,111 +467,73 @@ func TestBuildRequestRejectsInvalidOptionsAndEfforts(t *testing.T) {
 	})
 }
 
-func TestThinkingLevelsByModel(t *testing.T) {
-	for _, tc := range []struct {
-		slug    string
-		efforts []string
-		levels  map[string]string
-	}{
-		{
-			slug:    "gemini-4-neon",
-			efforts: []string{"low", "medium", "high", "xhigh"},
-			levels:  map[string]string{"none": "low", "minimal": "low", "max": "xhigh"},
-		},
-		{
-			slug:    "models/gemini-4-hydrogen",
-			efforts: []string{"low", "medium", "high", "xhigh"},
-			levels:  map[string]string{"xhigh": "xhigh", "medium": "medium"},
-		},
-		{
-			slug:    "gemini-4-argon",
-			efforts: []string{"low", "medium", "high"},
-			levels:  map[string]string{"xhigh": "high", "max": "high", "low": "low"},
-		},
-		{
-			slug:    "gemini-4-carbon",
-			efforts: []string{"low", "medium", "high"},
-			levels:  map[string]string{"xhigh": "high", "medium": "medium"},
-		},
-		{
-			slug:    "gemini-3.7-flash",
-			efforts: []string{"low", "medium", "high"},
-			levels:  map[string]string{"minimal": "low", "none": "low"},
-		},
-		{
-			slug:    "gemini-3.8-flash",
-			efforts: []string{"low", "medium", "high"},
-			levels:  map[string]string{"minimal": "low", "medium": "medium"},
-		},
-		{
-			slug:    "gemini-3-pro-preview",
-			efforts: []string{"low", "high"},
-			levels:  map[string]string{"medium": "high", "minimal": "low"},
-		},
-		{
-			slug:    "gemini-3.1-pro-preview",
-			efforts: []string{"low", "medium", "high"},
-			levels:  map[string]string{"medium": "medium", "xhigh": "high"},
-		},
-		{
-			slug:    "gemini-3-flash-preview",
-			efforts: []string{"minimal", "low", "medium", "high"},
-			levels:  map[string]string{"minimal": "minimal", "xhigh": "high"},
-		},
-		{
-			slug:    "gemini-2.5-flash-lite",
-			efforts: []string{"low", "medium", "high"},
-			levels:  map[string]string{"low": "low"},
-		},
-		{
-			slug:    "gemma-4-31b-it",
-			efforts: []string{"minimal", "high"},
-			levels:  map[string]string{"low": "minimal", "medium": "high"},
-		},
-		{
-			slug:    "gemini-pro-latest",
-			efforts: []string{"low", "high"},
-			levels:  map[string]string{"minimal": "low", "medium": "high", "xhigh": "high"},
-		},
-		{
-			slug:    "gemini-flash-latest",
-			efforts: []string{"low", "high"},
-			levels:  map[string]string{"none": "low"},
-		},
-	} {
-		t.Run(tc.slug, func(t *testing.T) {
-			require.Equal(t, tc.efforts, SupportedReasoningEfforts(tc.slug))
-			for effort, want := range tc.levels {
-				got, err := geminiThinkingLevel(tc.slug, effort)
+func TestBuildRequestPassesReasoningEffortThrough(t *testing.T) {
+	for _, slug := range []string{"gemini-helium", "gemini-3-pro-preview", "gemini-2.5-flash-lite", "gemma-4-31b-it"} {
+		for effort, want := range map[string]struct{ level, summaries string }{
+			"none":     {level: "none", summaries: "none"},
+			"minimal":  {level: "minimal", summaries: "auto"},
+			"low":      {level: "low", summaries: "auto"},
+			"medium":   {level: "medium", summaries: "auto"},
+			"high":     {level: "high", summaries: "auto"},
+			"xhigh":    {level: "xhigh", summaries: "auto"},
+			"max":      {level: "max", summaries: "auto"},
+			"future":   {level: "future", summaries: "auto"},
+			" Medium ": {level: "medium", summaries: "auto"},
+		} {
+			t.Run(slug+"/"+effort, func(t *testing.T) {
+				client := Client{
+					EndpointPath:      "/interactions",
+					ProviderModelSlug: slug,
+					ModelCapabilities: model.Capabilities{SupportsReasoning: true},
+					APIVariantOptions: json.RawMessage(`{"generation_config":{"thinking_level":"high"}}`),
+				}
+				prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+					Policy: model.RequestPolicy{ReasoningEffort: effort},
+				})
 				require.NoError(t, err)
-				require.Equal(t, want, got, "effort %q", effort)
-			}
-		})
+				var body struct {
+					GenerationConfig map[string]any `json:"generation_config"`
+				}
+				require.NoError(t, json.Unmarshal(prepared.Body, &body))
+				require.Equal(t, want.level, body.GenerationConfig["thinking_level"])
+				require.Equal(t, want.summaries, body.GenerationConfig["thinking_summaries"])
+			})
+		}
 	}
 }
 
-func TestBuildGenerationConfigEffortNone(t *testing.T) {
-	t.Run("omits thinking level on models that do not think by default", func(t *testing.T) {
-		config, err := buildGenerationConfig(
-			"gemini-2.5-flash-lite",
-			json.RawMessage(`{"thinking_level":"high"}`),
-			model.RequestPolicy{ReasoningEffort: "none"},
-			true,
-		)
-		require.NoError(t, err)
-		require.NotContains(t, config, "thinking_level")
-		require.JSONEq(t, `"none"`, string(config["thinking_summaries"]))
-	})
-
-	t.Run("uses the lowest level on models that always think", func(t *testing.T) {
-		config, err := buildGenerationConfig(
-			"gemini-3-flash-preview",
-			nil,
-			model.RequestPolicy{ReasoningEffort: "none"},
-			true,
-		)
-		require.NoError(t, err)
-		require.JSONEq(t, `"minimal"`, string(config["thinking_level"]))
-		require.JSONEq(t, `"none"`, string(config["thinking_summaries"]))
-	})
+func TestBuildGenerationConfigThinkingDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		config            string
+		effort            string
+		supportsReasoning bool
+		want              string
+	}{
+		{name: "defaults summaries", supportsReasoning: true, want: `{"thinking_summaries":"auto"}`},
+		{
+			name:              "keeps configured thinking options",
+			config:            `{"thinking_level":"low","thinking_summaries":"none"}`,
+			supportsReasoning: true,
+			want:              `{"thinking_level":"low","thinking_summaries":"none"}`,
+		},
+		{
+			name:   "drops thinking options without reasoning support",
+			config: `{"seed":7,"thinking_level":"low","thinking_summaries":"auto"}`,
+			effort: "high",
+			want:   `{"seed":7}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, err := buildGenerationConfig(
+				json.RawMessage(tc.config),
+				model.RequestPolicy{ReasoningEffort: tc.effort},
+				tc.supportsReasoning,
+			)
+			require.NoError(t, err)
+			encoded, err := json.Marshal(config)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(encoded))
+		})
+	}
 }

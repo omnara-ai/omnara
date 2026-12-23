@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -55,6 +54,7 @@ const (
 func discoverModels(
 	ctx context.Context,
 	client *http.Client,
+	modelsDev *modelsDevCatalog,
 	providerConfig modelstore.ModelProviderConfigRecord,
 	apiKey string,
 	headers map[string]string,
@@ -74,7 +74,7 @@ func discoverModels(
 	ctx, cancel := context.WithTimeout(ctx, discoveryRequestTimeout)
 	defer cancel()
 	if providerConfig.APIFormat == modelprotocol.APIFormatGeminiInteractions {
-		return discoverGeminiModels(ctx, client, providerConfig.BaseURL, auth)
+		return discoverGeminiModels(ctx, client, modelsDev, providerConfig.BaseURL, auth)
 	}
 	if providerConfig.APIVariant == modelprotocol.APIVariantOpenRouter {
 		body, err := getDiscoveryEndpoint(
@@ -165,13 +165,47 @@ func discoverModels(
 func discoverGeminiModels(
 	ctx context.Context,
 	client *http.Client,
+	modelsDev *modelsDevCatalog,
 	baseURL string,
 	auth route.Auth,
 ) ([]DiscoveredModel, error) {
+	entries, err := fetchGeminiModelEntries(ctx, client, baseURL, auth)
+	if err != nil || len(entries) == 0 {
+		return nil, err
+	}
+	catalog := modelsDev.googleModels(ctx)
+	var models []DiscoveredModel
+	seenSlugs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		slug := strings.TrimPrefix(strings.TrimSpace(entry.Name), "models/")
+		if slug == "" {
+			slug = strings.TrimSpace(entry.BaseModelID)
+		}
+		if slug == "" {
+			continue
+		}
+		model, supported := discoveredGeminiModel(entry, slug, catalog)
+		if !supported {
+			continue
+		}
+		if _, seen := seenSlugs[slug]; seen {
+			continue
+		}
+		seenSlugs[slug] = struct{}{}
+		models = append(models, model)
+	}
+	return models, nil
+}
+
+func fetchGeminiModelEntries(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	auth route.Auth,
+) ([]geminiDiscoveredModel, error) {
 	const maxGeminiDiscoveryPages = 20
 	var (
-		models     []DiscoveredModel
-		seenSlugs  = make(map[string]struct{})
+		entries    []geminiDiscoveredModel
 		seenTokens = make(map[string]struct{})
 		pageToken  string
 	)
@@ -194,57 +228,10 @@ func discoverGeminiModels(
 		if err := json.Unmarshal(body, &decoded); err != nil || decoded.Models == nil {
 			return nil, errors.New("models endpoint returned an unrecognized response")
 		}
-		for _, entry := range decoded.Models {
-			if !slices.Contains(entry.SupportedGenerationMethods, "generateContent") {
-				continue
-			}
-			slug := strings.TrimPrefix(strings.TrimSpace(entry.Name), "models/")
-			if slug == "" {
-				slug = strings.TrimSpace(entry.BaseModelID)
-			}
-			if slug == "" || !geminiModelSupportsChat(slug) {
-				continue
-			}
-			if _, seen := seenSlugs[slug]; seen {
-				continue
-			}
-			seenSlugs[slug] = struct{}{}
-			var contextWindowTokens *int
-			if entry.InputTokenLimit >= 2 && entry.InputTokenLimit <= math.MaxInt32 {
-				value := entry.InputTokenLimit
-				contextWindowTokens = &value
-			}
-			var rawMaxOutput *int
-			if entry.OutputTokenLimit > 0 && entry.OutputTokenLimit <= math.MaxInt32 {
-				value := entry.OutputTokenLimit
-				rawMaxOutput = &value
-			}
-			maxOutputTokens := clampedMaxOutput(contextWindowTokens, rawMaxOutput)
-			displayName := strings.TrimSpace(entry.DisplayName)
-			if displayName == "" {
-				displayName = slug
-			}
-			var supportsReasoning *bool
-			var reasoningEfforts []string
-			if entry.Thinking != nil {
-				value := *entry.Thinking
-				supportsReasoning = &value
-				if value {
-					reasoningEfforts = geminiinteractions.SupportedReasoningEfforts(slug)
-				}
-			}
-			models = append(models, DiscoveredModel{
-				Slug:                      slug,
-				DisplayName:               displayName,
-				ContextWindowTokens:       contextWindowTokens,
-				MaxOutputTokens:           maxOutputTokens,
-				SupportsReasoning:         supportsReasoning,
-				SupportedReasoningEfforts: reasoningEfforts,
-			})
-		}
+		entries = append(entries, decoded.Models...)
 		nextPageToken := strings.TrimSpace(decoded.NextPageToken)
 		if nextPageToken == "" {
-			return models, nil
+			return entries, nil
 		}
 		if _, repeated := seenTokens[nextPageToken]; repeated {
 			return nil, errors.New("models endpoint returned a repeated pagination token")
@@ -265,6 +252,8 @@ type geminiDiscoveredModel struct {
 	Thinking                   *bool    `json:"thinking"`
 }
 
+// geminiModelSupportsChat guesses from the slug alone, for models missing from
+// models.dev.
 func geminiModelSupportsChat(slug string) bool {
 	lower := strings.ToLower(slug)
 	for _, marker := range nonChatModelMarkers {

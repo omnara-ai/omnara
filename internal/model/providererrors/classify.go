@@ -239,14 +239,17 @@ func hasReplayRejectionMarker(message string) bool {
 			strings.Contains(message, "must remain as they were"))
 }
 
+// Gemini reports "The input token count (N) exceeds the maximum number of tokens allowed (M)." The count must be the
+// subject of "exceeds" so that output token limit errors don't trigger compaction.
+var inputTokenOverflowPattern = regexp.MustCompile(`\binput token count(?: (?:of )?\(?[\d,]+\)?)? exceeds\b`)
+
 func hasContextWindowMarker(message string) bool {
 	return strings.Contains(message, "maximum context length") ||
 		strings.Contains(message, "reduce the length of the messages") ||
 		strings.Contains(message, "prompt is too long") ||
 		strings.Contains(message, "exceeds the context window") ||
 		strings.Contains(message, "input length and max_tokens exceed context limit") ||
-		strings.Contains(message, "exceeds the maximum number of tokens") ||
-		strings.Contains(message, "input token count") && strings.Contains(message, "exceeds")
+		inputTokenOverflowPattern.MatchString(message)
 }
 
 func hasBillingMarker(message string) bool {

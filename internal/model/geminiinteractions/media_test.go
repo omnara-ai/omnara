@@ -15,7 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
-func TestMediaEncodingAndBodyLimitOmission(t *testing.T) {
+func TestMediaEncoding(t *testing.T) {
 	client := Client{
 		EndpointPath:      "/interactions",
 		ProviderModelSlug: "gemini-4-hydrogen",
@@ -120,12 +120,41 @@ func TestMediaEncodingAndBodyLimitOmission(t *testing.T) {
 
 	rendered := client.ProjectRenderedMedia(bundle)
 	require.Len(t, rendered, 5)
+}
 
-	trimmed, err := client.prepareWithinRequestBodyLimit(
-		context.Background(),
-		model.PrepareInput{Context: bundle},
-		len(prepared.Body)-50,
-	)
+func TestPrepareKeepsLargeMedia(t *testing.T) {
+	const imageBytes = 8 << 20
+	client := Client{
+		EndpointPath:      "/interactions",
+		ProviderModelSlug: "gemini-4-hydrogen",
+	}
+	resolved := map[string]modelcontext.ResolvedMedia{}
+	for id, fill := range map[string]byte{"art_1": 'a', "art_2": 'b'} {
+		resolved[id] = modelcontext.ResolvedMedia{
+			ArtifactID: id,
+			Kind:       modelcontext.AttachmentKindImage,
+			MediaType:  "image/png",
+			Data:       bytes.Repeat([]byte{fill}, imageBytes),
+			SizeBytes:  imageBytes,
+		}
+	}
+	// The first image is in an older message, which the former limit replaced with text.
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
+		Messages: []modelcontext.Message{
+			{
+				Role:     modelprotocol.RoleUser,
+				Sequence: 10,
+				Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"art_1"}]`),
+			},
+			{
+				Role:     modelprotocol.RoleUser,
+				Sequence: 20,
+				Content:  json.RawMessage(`[{"type":"media_ref","artifact_id":"art_2"}]`),
+			},
+		},
+		ResolvedMedia: resolved,
+	}})
 	require.NoError(t, err)
-	require.LessOrEqual(t, len(trimmed.Body), len(prepared.Body)-50)
+	require.Greater(t, len(prepared.Body), 20_000_000)
+	require.Equal(t, 2, bytes.Count(prepared.Body, []byte(`"type":"image"`)))
 }

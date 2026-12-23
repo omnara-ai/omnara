@@ -111,35 +111,35 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 		{
 			name: "openai flex tier",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-5", Usage: tokens(1_000, 1_000),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{ServiceTier: "flex"}}},
+				Metadata: modelenvelope.ProviderMetadata{ServiceTier: "flex"}},
 			cost:  "0.005625",
 			model: "gpt-5",
 		},
 		{
 			name: "openai priority tier",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-5", Usage: tokens(1_000, 1_000),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{ServiceTier: "priority"}}},
+				Metadata: modelenvelope.ProviderMetadata{ServiceTier: "priority"}},
 			cost:  "0.0225",
 			model: "gpt-5",
 		},
 		{
 			name: "tier without its own price falls back to the standard price",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-4o", Usage: tokens(1_000, 1_000),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{ServiceTier: "flex"}}},
+				Metadata: modelenvelope.ProviderMetadata{ServiceTier: "flex"}},
 			cost:  "0.0125",
 			model: "gpt-4o",
 		},
 		{
 			name: "openai default tier",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-5", Usage: tokens(1_000, 1_000),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{ServiceTier: "default"}}},
+				Metadata: modelenvelope.ProviderMetadata{ServiceTier: "default"}},
 			cost:  "0.01125",
 			model: "gpt-5",
 		},
 		{
 			name: "groq on_demand tier",
 			input: Input{BaseURL: groqURL, ServedModel: "llama-3.3-70b-versatile", Usage: tokens(1_000, 1_000),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{ServiceTier: "on_demand"}}},
+				Metadata: modelenvelope.ProviderMetadata{ServiceTier: "on_demand"}},
 			cost:  "0.00138",
 			model: "llama-3.3-70b-versatile",
 		},
@@ -256,9 +256,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-2.5-flash",
 				Usage:       tokens(1_000_000, 0),
-				Metadata: modelenvelope.ProviderMetadata{
-					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500_000},
-				},
+				Metadata:    modelenvelope.ProviderMetadata{InputAudioTokens: 500_000},
 			},
 			cost:  "0.65",
 			model: "gemini-2.5-flash",
@@ -272,9 +270,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
 					CacheReadTokens: modelenvelope.Reported(800),
 					OutputTokens:    modelenvelope.Reported(0)},
-				Metadata: modelenvelope.ProviderMetadata{
-					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500},
-				},
+				Metadata: modelenvelope.ProviderMetadata{InputAudioTokens: 500},
 			},
 			cost:       "0.000245",
 			model:      "gemini-2.5-flash",
@@ -289,9 +285,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
 					CacheReadTokens: modelenvelope.Reported(800),
 					OutputTokens:    modelenvelope.Reported(0)},
-				Metadata: modelenvelope.ProviderMetadata{
-					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500, CachedAudioTokens: new(0)},
-				},
+				Metadata: modelenvelope.ProviderMetadata{InputAudioTokens: 500, CachedAudioTokens: new(0)},
 			},
 			cost:  "0.000245",
 			model: "gemini-2.5-flash",
@@ -305,9 +299,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
 					CacheReadTokens: modelenvelope.Reported(800),
 					OutputTokens:    modelenvelope.Reported(0)},
-				Metadata: modelenvelope.ProviderMetadata{
-					Gemini: modelenvelope.GeminiMetadata{InputAudioTokens: 500, CachedAudioTokens: new(400)},
-				},
+				Metadata: modelenvelope.ProviderMetadata{InputAudioTokens: 500, CachedAudioTokens: new(400)},
 			},
 			cost:  "0.000182",
 			model: "gemini-2.5-flash",
@@ -319,9 +311,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-4-argon",
 				Usage:       tokens(1_000_000, 0),
-				Metadata: modelenvelope.ProviderMetadata{
-					Gemini: modelenvelope.GeminiMetadata{ServiceTier: "flex"},
-				},
+				Metadata:    modelenvelope.ProviderMetadata{ServiceTier: "flex"},
 			},
 			cost:  "1",
 			model: "gemini-4-argon",
@@ -333,9 +323,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				APIFormat:   modelprotocol.APIFormatGeminiInteractions,
 				ServedModel: "gemini-4-argon",
 				Usage:       tokens(1_000_000, 0),
-				Metadata: modelenvelope.ProviderMetadata{
-					Gemini: modelenvelope.GeminiMetadata{ServiceTier: "priority"},
-				},
+				Metadata:    modelenvelope.ProviderMetadata{ServiceTier: "priority"},
 			},
 			cost:  "3.6",
 			model: "gemini-4-argon",
@@ -343,14 +331,14 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 		{
 			name: "audio input at the audio price",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-audio", Usage: tokens(1_000_000, 0),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: 400_000}}},
+				Metadata: modelenvelope.ProviderMetadata{InputAudioTokens: 400_000}},
 			cost:  "14.3",
 			model: "gpt-audio",
 		},
 		{
 			name: "audio beyond the input total is capped",
 			input: Input{BaseURL: openAIURL, ServedModel: "gpt-audio", Usage: tokens(1_000, 0),
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: 5_000}}},
+				Metadata: modelenvelope.ProviderMetadata{InputAudioTokens: 5_000}},
 			cost:  "0.032",
 			model: "gpt-audio",
 		},
@@ -360,7 +348,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 				Usage: modelenvelope.Usage{InputTokens: modelenvelope.Reported(1_000),
 					CacheReadTokens: modelenvelope.Reported(800),
 					OutputTokens:    modelenvelope.Reported(0)},
-				Metadata: modelenvelope.ProviderMetadata{OpenAI: modelenvelope.OpenAIMetadata{InputAudioTokens: 500}}},
+				Metadata: modelenvelope.ProviderMetadata{InputAudioTokens: 500}},
 			cost:       "0.000245",
 			model:      "gemini-2.5-flash",
 			assumption: "cache_audio_split_missing_priced_as_uncached",
@@ -676,19 +664,92 @@ func TestEstimatePassesRateClassAsPriceContext(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, pricer.Load(data))
 	for _, test := range []struct {
-		metadata modelenvelope.AnthropicMetadata
+		metadata modelenvelope.ProviderMetadata
 		cost     modelenvelope.ProviderReportedCostUSD
 	}{
-		{modelenvelope.AnthropicMetadata{Speed: "fast"}, "12"},
-		{modelenvelope.AnthropicMetadata{InferenceGeo: "us"}, "6"},
-		{modelenvelope.AnthropicMetadata{ServiceTier: "priority"}, "8"},
-		{modelenvelope.AnthropicMetadata{}, "2"},
-		{modelenvelope.AnthropicMetadata{Speed: "standard", InferenceGeo: "global", ServiceTier: "standard"}, "2"},
+		{modelenvelope.ProviderMetadata{Anthropic: modelenvelope.AnthropicMetadata{Speed: "fast"}}, "12"},
+		{modelenvelope.ProviderMetadata{Anthropic: modelenvelope.AnthropicMetadata{InferenceGeo: "us"}}, "6"},
+		{modelenvelope.ProviderMetadata{ServiceTier: "priority"}, "8"},
+		{modelenvelope.ProviderMetadata{}, "2"},
+		{modelenvelope.ProviderMetadata{
+			ServiceTier: "standard",
+			Anthropic:   modelenvelope.AnthropicMetadata{Speed: "standard", InferenceGeo: "global"},
+		}, "2"},
 	} {
 		require.Equal(t, test.cost, pricer.Estimate(context.Background(), Input{
 			BaseURL: anthropicURL, APIFormat: modelprotocol.APIFormatAnthropicMessages, ServedModel: "claude-0",
 			Usage: tokens(1_000_000, 1_000_000), CreatedAt: callTime,
-			Metadata: modelenvelope.ProviderMetadata{Anthropic: test.metadata},
+			Metadata: test.metadata,
 		}), "%+v", test.metadata)
 	}
+}
+
+func TestGeminiPricesTheSameThroughChatAndInteractions(t *testing.T) {
+	calculator := builtin(t)
+	cachedUsage := modelenvelope.Usage{
+		InputTokens:     modelenvelope.Reported(1_000),
+		CacheReadTokens: modelenvelope.Reported(800),
+		OutputTokens:    modelenvelope.Reported(100),
+	}
+	for _, test := range []struct {
+		name     string
+		model    string
+		usage    modelenvelope.Usage
+		metadata modelenvelope.ProviderMetadata
+	}{
+		{"service tier", "gemini-4-argon", tokens(1_000, 100), modelenvelope.ProviderMetadata{ServiceTier: "flex"}},
+		{"uncached audio", "gemini-2.5-flash", tokens(1_000, 100), modelenvelope.ProviderMetadata{InputAudioTokens: 500}},
+		{"unreported cached audio", "gemini-2.5-flash", cachedUsage, modelenvelope.ProviderMetadata{InputAudioTokens: 500}},
+		{"reported cached audio", "gemini-2.5-flash", cachedUsage,
+			modelenvelope.ProviderMetadata{InputAudioTokens: 500, CachedAudioTokens: new(400)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := Input{
+				BaseURL: geminiURL, APIFormat: modelprotocol.APIFormatOpenAIChatCompletions,
+				ServedModel: test.model, Usage: test.usage, Metadata: test.metadata, CreatedAt: callTime,
+			}
+			chat := estimate(calculator, input)
+			input.BaseURL, input.APIFormat = geminiNativeURL, modelprotocol.APIFormatGeminiInteractions
+			require.NotEmpty(t, chat.CostUSD)
+			require.Equal(t, chat, estimate(calculator, input))
+		})
+	}
+}
+
+func TestAddAudioUsageSplitsCachedAudio(t *testing.T) {
+	const missingSplit = "cache_audio_split_missing_priced_as_uncached"
+	for _, test := range []struct {
+		name          string
+		audio         int
+		reported      *int
+		reads, writes int
+		read, write   float64
+		assumption    string
+	}{
+		{name: "no cache", audio: 500},
+		{name: "cached audio fits in the uncached input", audio: 100, reads: 800, assumption: missingSplit},
+		{name: "overflow fills reads before writes", audio: 900, reads: 500, writes: 300,
+			read: 500, write: 200, assumption: missingSplit},
+		{name: "reported reads leave the rest of the overflow in writes", audio: 900, reported: new(650),
+			reads: 700, writes: 200, read: 650, write: 150, assumption: missingSplit},
+		{name: "reported below the minimum overlap is raised", audio: 500, reported: new(0), reads: 800, read: 300},
+		{name: "reported above the cache reads is capped", audio: 500, reported: new(900), reads: 200, read: 200},
+		{name: "reported above the audio total is capped", audio: 100, reported: new(900), reads: 800, read: 100},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			counts := genai.Usage{genai.UsageInputTokens: 1_000}
+			assumption := addAudioUsage(counts, modelenvelope.Usage{
+				CacheReadTokens:  modelenvelope.Reported(test.reads),
+				CacheWriteTokens: modelenvelope.Reported(test.writes),
+			}, modelenvelope.ProviderMetadata{InputAudioTokens: test.audio, CachedAudioTokens: test.reported})
+			require.Equal(t, test.assumption, assumption)
+			require.InDelta(t, test.audio, counts[genai.UsageInputAudioTokens], 0)
+			require.InDelta(t, test.read, counts[genai.UsageCacheAudioReadTokens], 0)
+			require.InDelta(t, test.write, counts[genai.UsageCacheAudioWriteTokens], 0)
+		})
+	}
+
+	counts := genai.Usage{genai.UsageInputTokens: 1_000}
+	require.Empty(t, addAudioUsage(counts, modelenvelope.Usage{}, modelenvelope.ProviderMetadata{}))
+	require.Equal(t, genai.Usage{genai.UsageInputTokens: 1_000}, counts)
 }

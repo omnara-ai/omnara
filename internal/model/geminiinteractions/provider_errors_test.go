@@ -11,6 +11,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/providererrors"
+	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelretry"
 )
 
@@ -90,7 +91,9 @@ func TestInteractionsErrorCodes(t *testing.T) {
 			kind:     model.ErrorKindInvalidRequest,
 			userCode: providererrors.ModelNotFoundCode,
 		},
-		{code: "cancelled", status: 499, kind: model.ErrorKindUnknown},
+		{code: "cancelled", status: 499, kind: transient, retryable: true},
+		{code: "too_many_requests", status: http.StatusTooManyRequests, kind: model.ErrorKindRateLimit, retryable: true},
+		{code: "rate_limit_exceeded", status: http.StatusTooManyRequests, kind: model.ErrorKindRateLimit, retryable: true},
 		{
 			code:      "api_error",
 			status:    http.StatusInternalServerError,
@@ -212,4 +215,34 @@ func TestAPIErrorPreservesSpecificProseClassifications(t *testing.T) {
 			require.Equal(t, tc.want, providerErr.Kind)
 		})
 	}
+}
+
+func TestRateLimitCodesIgnoreBillingProse(t *testing.T) {
+	const message = "You exceeded your current quota, please check your plan and billing details."
+	for _, code := range []string{"too_many_requests", "rate_limit_exceeded"} {
+		t.Run(code, func(t *testing.T) {
+			body := []byte(`{"error":{"code":"` + code + `","message":"` + message + `"}}`)
+			err := classifyHTTPError("gemini", http.StatusTooManyRequests, http.Header{}, body)
+			require.Equal(t, model.ErrorKindRateLimit, err.Kind)
+			_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+			require.Equal(t, modelretry.ActionRetry, decision.Action)
+		})
+	}
+}
+
+func TestQuotaExceededIgnoresRetryInfoWithoutShortWindow(t *testing.T) {
+	body := []byte(`{"error":{"code":"quota_exceeded","message":"Daily request quota exceeded.",` +
+		`"details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"4s"}]}}`)
+	err := classifyHTTPError("gemini", http.StatusTooManyRequests, http.Header{}, body)
+	require.Equal(t, model.ErrorKindBillingAccount, err.Kind)
+}
+
+func TestCancelledErrorPreservesCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	body := []byte(`{"error":{"code":"cancelled","message":"The request was cancelled."}}`)
+	_, err := protocol{}.ParseResponse(ctx, route.Response{StatusCode: 499, Body: body})
+	require.ErrorIs(t, err, context.Canceled)
+	_, decision := modelretry.Decide(err, modelretry.Attempt{Number: 1}, "ctx", time.Now())
+	require.Equal(t, modelretry.ActionStop, decision.Action)
 }

@@ -214,6 +214,15 @@ func TestPrepareForSendEnforcesLiveModalities(t *testing.T) {
 	require.Equal(t, "unsupported_input_modality", providerErr.Code, "file modality error")
 
 	client.capabilities.InputModalities = []string{"text", "image", "file"}
+	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindAudio
+	prepareInput.Context = bundle
+	_, err = PrepareForSend(context.Background(), client, prepareInput)
+	require.ErrorAs(t, err, &providerErr, "audio modality error")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code, "audio modality error")
+	require.Contains(t, providerErr.Message, "audio input", "audio modality error")
+
+	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindDocument
+	prepareInput.Context = bundle
 	client.capabilities.OutputModalities = []string{"audio"}
 	_, err = PrepareForSend(context.Background(), client, prepareInput)
 	require.ErrorAs(t, err, &providerErr, "output modality error")

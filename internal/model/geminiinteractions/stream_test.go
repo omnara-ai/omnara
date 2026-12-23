@@ -3,9 +3,12 @@ package geminiinteractions
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/require"
 
@@ -382,4 +385,59 @@ func TestConsumeStreamFunctionCallArguments(t *testing.T) {
 		require.Equal(t, "call_bad", resp.Content[1].ProviderCallID)
 		require.Equal(t, model.IncompleteToolCallError, resp.Content[1].ToolCallError)
 	})
+}
+
+func TestConsumeStreamStopsReadingAtInteractionCompleted(t *testing.T) {
+	stream := sseStream(
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output","content":[{"type":"text","text":"Done."}]}}`,
+		`{"event_type":"step.stop","index":0}`,
+		`{"event_type":"interaction.completed","interaction":{"id":"int_1","status":"completed"}}`,
+	)
+	body := io.MultiReader(strings.NewReader(stream), iotest.ErrReader(errors.New("read past the terminal event")))
+	resp, err := protocol{}.ConsumeStream(context.Background(), body, http.StatusOK, http.Header{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, "Done.", resp.Text())
+}
+
+func TestConsumeStreamKeepsLatestUsageSnapshot(t *testing.T) {
+	resp, _, err := consumeTestStream(t,
+		`{"event_type":"interaction.status_update","interaction_id":"int_u","status":"in_progress",`+
+			`"usage":{"total_input_tokens":50,"total_cached_tokens":20,"total_output_tokens":9}}`,
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output","content":[{"type":"text","text":"ok"}]}}`,
+		`{"event_type":"step.stop","index":0}`,
+		`{"event_type":"interaction.completed","interaction":{"id":"int_u","status":"completed",`+
+			`"usage":{"total_input_tokens":40,"total_output_tokens":7}}}`,
+	)
+	require.NoError(t, err)
+	require.Equal(t, modelenvelope.Reported(40), resp.Usage.InputTokens)
+	require.Equal(t, modelenvelope.Reported(7), resp.Usage.OutputTokens)
+	require.False(t, resp.Usage.CacheReadTokens.Reported)
+}
+
+func TestConsumeStreamPreservesFunctionCallStepFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start string
+		delta string
+	}{
+		"signature in step.start": {
+			start: `"signature":"sig-call",`,
+			delta: `{"type":"arguments_delta","arguments":"{\"path\":\"a\"}"}`,
+		},
+		"signature in delta": {
+			delta: `{"type":"arguments_delta","arguments":"{\"path\":\"a\"}","signature":"sig-call"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, _, err := consumeTestStream(t,
+				`{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"call_1","name":"read",`+
+					tc.start+`"future_field":{"a":1},"arguments":{}}}`,
+				`{"event_type":"step.delta","index":0,"delta":`+tc.delta+`}`,
+				`{"event_type":"step.stop","index":0}`,
+				`{"event_type":"interaction.completed","interaction":{"id":"int_1","status":"requires_action"}}`,
+			)
+			require.NoError(t, err)
+			require.JSONEq(t, `[{"type":"function_call","id":"call_1","name":"read","signature":"sig-call",`+
+				`"future_field":{"a":1},"arguments":{"path":"a"}}]`, string(resp.ProviderReplay))
+		})
+	}
 }

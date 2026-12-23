@@ -556,7 +556,7 @@ test-live-api-format-switching:
 	: "$${OPENAI_API_KEY:?OPENAI_API_KEY is required for live API-format switching tests}"; \
 	: "$${OPENROUTER_API_KEY:?OPENROUTER_API_KEY is required for live API-format switching tests}"; \
 	: "$${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY is required for live API-format switching tests}"; \
-	$(SERVICE_E2E_ENV) $(GO) test -count=1 -v -timeout=20m -tags='integration servicee2e live' ./internal/e2e -run '^TestServiceE2ELiveAPIFormatSwitchingPreservesHistory$$'
+	$(SERVICE_E2E_ENV) $(GO) test -count=1 -v -timeout=25m -tags='integration servicee2e live' ./internal/e2e -run '^TestServiceE2ELive(APIFormatSwitchingPreservesHistory|GeminiContinuesAfterOtherProviderToolCall)$$'
 
 test-live-sandbox-providers:
 	@$(LOAD_DOTENV); \

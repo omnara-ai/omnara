@@ -272,11 +272,6 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 	require.Equal(t, ModelProviderAuthKindBearerToken, DefaultModelProviderAuthKind(
 		modelprotocol.APIFormatOpenAIChatCompletions,
 	), "chat completions auth kind")
-	require.NoError(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIVariantOpenRouter), "openrouter API variant rejected for chat completions")
-	require.ErrorIs(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIResponses,
-		modelprotocol.APIVariantOpenRouter), storeerr.ErrInvalidModelProviderConfig,
-		"openrouter API variant accepted for openai responses")
 
 	validOptions := json.RawMessage(`{"provider":{"only":["anthropic"],` +
 		`"require_parameters":true,"data_collection":"deny",` +
@@ -284,10 +279,11 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 		`"preferred_max_latency":{"p50":350,"p90":900},` +
 		`"preferred_min_throughput":25,` +
 		`"max_price":{"prompt":"0","completion":0,"request":"0.03","image":0.04,"audio":"0.05"}}}`)
-	options, err := ValidateAPIVariantOptions(validOptions)
+	options, err := ValidateAPIVariantOptions(modelprotocol.APIFormatOpenAIChatCompletions, validOptions)
 	require.NoError(t, err, "validate openrouter API variant options")
 	require.True(t, json.Valid(options), "unexpected openrouter options: %+v", options)
 	if _, err := ValidateAPIVariantOptions(
+		modelprotocol.APIFormatOpenAIChatCompletions,
 		json.RawMessage(`{"provider":{"unknown":true,"data_collection":"maybe","max_price":{"video":0.03},"sort":{"partition":"none"}}}`),
 	); err != nil {
 		t.Fatalf("provider pass-through rejected provider-owned fields: %v", err)
@@ -302,7 +298,7 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 		{name: "rejects string", raw: json.RawMessage(`"temperature=0"`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateAPIVariantOptions(tc.raw)
+			_, err := ValidateAPIVariantOptions(modelprotocol.APIFormatOpenAIChatCompletions, tc.raw)
 			require.Error(t, err, "API variant options unexpectedly accepted")
 		})
 	}
@@ -324,24 +320,8 @@ func TestModelProviderGeminiInteractionsDefaults(t *testing.T) {
 			ModelProviderAuthKindAPIKeyHeader,
 		)),
 	)
-	require.ErrorIs(
+	require.Nil(
 		t,
-		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariantOpenRouter),
-		storeerr.ErrInvalidModelProviderConfig,
-	)
-	require.ErrorIs(
-		t,
-		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariantBedrock),
-		storeerr.ErrInvalidModelProviderConfig,
-	)
-	require.ErrorIs(
-		t,
-		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiInteractions, modelprotocol.APIVariant("bogus")),
-		storeerr.ErrInvalidModelProviderConfig,
-	)
-	require.Equal(
-		t,
-		GeminiInteractionsReasoningEfforts,
 		acceptedReasoningEfforts(modelprotocol.APIFormatGeminiInteractions, nil),
 	)
 	require.NoError(
@@ -350,15 +330,116 @@ func TestModelProviderGeminiInteractionsDefaults(t *testing.T) {
 	)
 }
 
-func TestBedrockProviderVariantSupportsAllAPIFormats(t *testing.T) {
-	for _, apiFormat := range []modelprotocol.APIFormat{
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIFormatOpenAIResponses,
-		modelprotocol.APIFormatAnthropicMessages,
+func TestValidateModelProviderAPIVariant(t *testing.T) {
+	const (
+		chat      = modelprotocol.APIFormatOpenAIChatCompletions
+		responses = modelprotocol.APIFormatOpenAIResponses
+		anthropic = modelprotocol.APIFormatAnthropicMessages
+		gemini    = modelprotocol.APIFormatGeminiInteractions
+
+		defaultVariant = modelprotocol.APIVariantDefault
+		openRouter     = modelprotocol.APIVariantOpenRouter
+		bedrock        = modelprotocol.APIVariantBedrock
+	)
+	for _, tc := range []struct {
+		format  modelprotocol.APIFormat
+		variant modelprotocol.APIVariant
+		valid   bool
+	}{
+		{format: chat, variant: defaultVariant, valid: true},
+		{format: chat, variant: openRouter, valid: true},
+		{format: chat, variant: bedrock, valid: true},
+		{format: chat, variant: "bogus"},
+		{format: responses, variant: defaultVariant, valid: true},
+		{format: responses, variant: openRouter},
+		{format: responses, variant: bedrock, valid: true},
+		{format: responses, variant: "bogus"},
+		{format: anthropic, variant: defaultVariant, valid: true},
+		{format: anthropic, variant: openRouter},
+		{format: anthropic, variant: bedrock, valid: true},
+		{format: anthropic, variant: "bogus"},
+		{format: gemini, variant: defaultVariant, valid: true},
+		{format: gemini, variant: openRouter},
+		{format: gemini, variant: bedrock},
+		{format: gemini, variant: "bogus"},
+		{format: "bogus", variant: defaultVariant},
 	} {
-		require.NoError(t, validateModelProviderAPIVariant(apiFormat, modelprotocol.APIVariantBedrock),
-			"Bedrock variant rejected for %q", apiFormat)
+		t.Run(fmt.Sprintf("%s/%s", tc.format, tc.variant), func(t *testing.T) {
+			err := validateModelProviderAPIVariant(tc.format, tc.variant)
+			if tc.valid {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
+			require.ErrorContains(t, err, fmt.Sprintf("api_variant %q", tc.variant))
+			require.ErrorContains(t, err, fmt.Sprintf("api_format %q", tc.format))
+		})
 	}
+}
+
+func TestValidateAPIVariantOptionsGeminiInteractions(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		format          modelprotocol.APIFormat
+		raw             string
+		messageContains string
+	}{
+		{name: "empty", format: modelprotocol.APIFormatGeminiInteractions},
+		{
+			name:   "supported options",
+			format: modelprotocol.APIFormatGeminiInteractions,
+			raw:    `{"generation_config":{"temperature":0.2},"response_format":{"type":"text"}}`,
+		},
+		{
+			name:            "unsupported field",
+			format:          modelprotocol.APIFormatGeminiInteractions,
+			raw:             `{"background":true}`,
+			messageContains: "api_variant_options.background",
+		},
+		{
+			name:            "tool choice",
+			format:          modelprotocol.APIFormatGeminiInteractions,
+			raw:             `{"generation_config":{"tool_choice":"any"}}`,
+			messageContains: "api_variant_options.generation_config.tool_choice",
+		},
+		{
+			name:            "non-text response format",
+			format:          modelprotocol.APIFormatGeminiInteractions,
+			raw:             `{"response_format":{"type":"image"}}`,
+			messageContains: "api_variant_options.response_format",
+		},
+		{
+			name:   "rules do not apply to other formats",
+			format: modelprotocol.APIFormatOpenAIResponses,
+			raw:    `{"background":true,"generation_config":{"tool_choice":"any"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateAPIVariantOptions(tc.format, json.RawMessage(tc.raw))
+			if tc.messageContains == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
+			require.ErrorContains(t, err, tc.messageContains)
+		})
+	}
+}
+
+func TestDefaultModelProviderTemplateValidatesGeminiOptions(t *testing.T) {
+	_, err := PrepareDefaultModelProviderTemplate(DefaultModelProviderTemplate{
+		Provisioner:          "test",
+		Name:                 "gemini",
+		CredentialSecretName: "gemini-credentials",
+		APIFormat:            modelprotocol.APIFormatGeminiInteractions,
+		BaseURL:              "https://generativelanguage.googleapis.com/v1beta",
+		Models: []DefaultConfiguredModelTemplate{{
+			Name: "model", ProviderModelSlug: "model", ContextWindowTokens: 8192,
+			APIVariantOptions: json.RawMessage(`{"generation_config":{"tool_choice":"any"}}`),
+		}},
+	}, nil)
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
+	require.ErrorContains(t, err, "generation_config.tool_choice")
 }
 
 func TestModelProviderSigV4Validation(t *testing.T) {
@@ -412,35 +493,40 @@ func TestDefaultModelProviderTemplateRejectsSigV4(t *testing.T) {
 
 func TestAPIVariantOptionsPassThroughConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		raw  json.RawMessage
+		name   string
+		format modelprotocol.APIFormat
+		raw    json.RawMessage
 	}{
 		{
-			name: "chat completions provider params",
+			name:   "chat completions provider params",
+			format: modelprotocol.APIFormatOpenAIChatCompletions,
 			raw: json.RawMessage(`{"temperature":0.2,"top_k":40,"stop_token_ids":[1,2],` +
 				`"stream":true,"stream_options":{"include_usage":true},"n":2,` +
 				`"max_tokens":16,"response_format":{"type":"json_object"},"reasoning":{"effort":"high"},` +
 				`"cache_control":{"type":"ephemeral"}}`),
 		},
 		{
-			name: "core request fields accepted at config write",
+			name:   "core request fields accepted at config write",
+			format: modelprotocol.APIFormatOpenAIChatCompletions,
 			raw: json.RawMessage(`{"model":"override","messages":[],"provider":{"only":["anthropic"]},` +
 				`"parallel_tool_calls":false,"store":false,"prompt_cache_retention":"24h",` +
 				`"reasoning_effort":"high"}`),
 		},
 		{
-			name: "responses provider params",
+			name:   "responses provider params",
+			format: modelprotocol.APIFormatOpenAIResponses,
 			raw: json.RawMessage(`{"stream":true,"stream_options":{"include_usage":true},` +
 				`"reasoning_effort":"high","cache_control":{"type":"ephemeral"}}`),
 		},
 		{
-			name: "anthropic provider params",
+			name:   "anthropic provider params",
+			format: modelprotocol.APIFormatAnthropicMessages,
 			raw: json.RawMessage(`{"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},` +
 				`"metadata":{"user_id":"u"},"cache_control":{"type":"ephemeral"}}`),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateAPIVariantOptions(tc.raw)
+			_, err := ValidateAPIVariantOptions(tc.format, tc.raw)
 			require.NoError(t, err, "api_variant_options rejected")
 		})
 	}
@@ -579,6 +665,101 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateProjectModelGrantReasoningDefault(t *testing.T) {
+	const missingDefault = "requires default_reasoning_effort"
+	const defaultNotAllowed = "default_reasoning_effort must be listed"
+	for _, tc := range []struct {
+		name            string
+		modelDefault    string
+		modelEfforts    []string
+		grantDefault    string
+		grantEfforts    []string
+		messageContains string
+	}{
+		{name: "explicit default", grantDefault: "low", grantEfforts: []string{"low", "medium"}},
+		{name: "inherited default", modelDefault: "medium", grantEfforts: []string{"low", "medium"}},
+		{
+			name:         "explicit default replaces disallowed inherited default",
+			modelDefault: "high",
+			grantDefault: "low",
+			grantEfforts: []string{"low"},
+		},
+		{name: "no default", grantEfforts: []string{"low"}, messageContains: missingDefault},
+		{
+			name:            "no default with model efforts",
+			modelEfforts:    []string{"low", "high"},
+			grantEfforts:    []string{"low"},
+			messageContains: missingDefault,
+		},
+		{name: "blank default", grantDefault: "  ", grantEfforts: []string{"low"}, messageContains: missingDefault},
+		{
+			name:            "explicit default not allowed",
+			modelDefault:    "low",
+			grantDefault:    "high",
+			grantEfforts:    []string{"low"},
+			messageContains: defaultNotAllowed,
+		},
+		{
+			name:            "inherited default not allowed",
+			modelDefault:    "high",
+			grantEfforts:    []string{"low"},
+			messageContains: defaultNotAllowed,
+		},
+		{name: "unrestricted grant without default"},
+		{name: "model efforts without grant restriction", modelEfforts: []string{"low", "high"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := ConfiguredModelRecord{
+				ID:                        uuid.New(),
+				ContextWindowTokens:       128000,
+				SupportsReasoning:         true,
+				DefaultReasoningEffort:    tc.modelDefault,
+				SupportedReasoningEfforts: tc.modelEfforts,
+			}
+			created := validateProjectModelGrantForConfiguredModel(
+				modelprotocol.APIFormatGeminiInteractions,
+				model,
+				normalizeProjectModelGrantInput(CreateProjectModelGrantInput{
+					ConfiguredModelID:         model.ID,
+					DefaultReasoningEffort:    tc.grantDefault,
+					SupportedReasoningEfforts: tc.grantEfforts,
+				}),
+			)
+			patched := validateProjectModelGrantWrite(
+				modelprotocol.APIFormatGeminiInteractions,
+				model,
+				applyProjectModelGrantPatch(
+					ProjectModelGrantRecord{ConfiguredModelID: model.ID},
+					UpdateProjectModelGrantInput{
+						DefaultReasoningEffort:    &tc.grantDefault,
+						SupportedReasoningEfforts: &tc.grantEfforts,
+					},
+				),
+			)
+			for operation, err := range map[string]error{"create": created, "update": patched} {
+				if tc.messageContains == "" {
+					require.NoError(t, err, operation)
+					continue
+				}
+				require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, operation)
+				require.ErrorContains(t, err, tc.messageContains, operation)
+			}
+		})
+	}
+}
+
+func TestExistingGrantWithoutReasoningDefaultStillResolves(t *testing.T) {
+	model := ConfiguredModelRecord{ID: uuid.New(), ContextWindowTokens: 128000, SupportsReasoning: true}
+	effective, err := EffectiveConfiguredModelForAgentOptions(
+		modelprotocol.APIFormatOpenAIResponses,
+		model,
+		ProjectModelGrantRecord{ConfiguredModelID: model.ID, SupportedReasoningEfforts: []string{"low"}},
+		agentconfig.ModelOverrides{ReasoningEffort: "low"},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "low", effective.DefaultReasoningEffort)
 }
 
 func TestEffectiveConfiguredModelRevisionForAgentOptions(t *testing.T) {

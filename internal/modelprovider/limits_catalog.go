@@ -40,6 +40,8 @@ type catalogModel struct {
 type LimitsCatalog struct {
 	baseURL string
 	client  *http.Client
+	// modelsDev is optional; without it Gemini discovery uses heuristics.
+	modelsDev *modelsDevCatalog
 
 	mu           sync.Mutex
 	entries      map[string]catalogLimits
@@ -52,8 +54,9 @@ func NewLimitsCatalog() *LimitsCatalog {
 	client := &http.Client{Transport: defaultHTTPTransport}
 	client.Timeout = catalogRequestTimeout
 	return &LimitsCatalog{
-		baseURL: openRouterCatalogBaseURL,
-		client:  outboundhttp.CloneWithoutRedirects(client),
+		baseURL:   openRouterCatalogBaseURL,
+		client:    outboundhttp.CloneWithoutRedirects(client),
+		modelsDev: newModelsDevCatalog(),
 	}
 }
 
@@ -246,13 +249,17 @@ func NewDiscoverer(catalog *LimitsCatalog, allowLoopback bool, endpointAllowlist
 	client := outboundhttp.CloneWithoutRedirects(&http.Client{
 		Transport: NewHTTPTransport(allowLoopback, endpointAllowlist), Timeout: discoveryRequestTimeout,
 	})
+	var modelsDev *modelsDevCatalog
+	if catalog != nil {
+		modelsDev = catalog.modelsDev
+	}
 	return func(
 		ctx context.Context,
 		providerConfig modelstore.ModelProviderConfigRecord,
 		apiKey string,
 		headers map[string]string,
 	) ([]DiscoveredModel, error) {
-		models, err := discoverModels(ctx, client, providerConfig, apiKey, headers)
+		models, err := discoverModels(ctx, client, modelsDev, providerConfig, apiKey, headers)
 		if err != nil {
 			return nil, err
 		}

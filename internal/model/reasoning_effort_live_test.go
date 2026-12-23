@@ -15,7 +15,6 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
-	"github.com/omnara-ai/omnara/internal/model/geminiinteractions"
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -99,17 +98,11 @@ func TestLiveAnthropicReasoningEffort(t *testing.T) {
 }
 
 func TestLiveGeminiReasoningEffort(t *testing.T) {
-	adc, err := modeltest.ResolveLiveGeminiADC(context.Background())
+	client, err := liveGeminiClient(context.Background())
 	if err != nil {
-		t.Skipf("Google ADC is not configured: %v", err)
+		t.Skipf("neither GEMINI_API_KEY nor Google ADC is configured: %v", err)
 	}
-	client := geminiinteractions.Client{
-		Auth:              adc.Auth(),
-		BaseURL:           adc.BaseURL,
-		EndpointPath:      adc.EndpointPath,
-		ProviderModelSlug: adc.ModelSlug,
-		ModelCapabilities: model.Capabilities{SupportsReasoning: true},
-	}
+	client.ModelCapabilities = model.Capabilities{SupportsReasoning: true}
 	for _, effort := range []string{"", "low", "high"} {
 		name := "effort " + effort
 		if effort == "" {

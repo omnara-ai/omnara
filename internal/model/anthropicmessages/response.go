@@ -149,15 +149,16 @@ func anthropicResponseEvidence(response messagesResponse) model.Response {
 	return model.Response{
 		ID:                      response.ID,
 		ServedProviderModelSlug: response.Model,
-		ProviderMetadata:        modelenvelope.ProviderMetadata{Anthropic: rateClassFromUsage(response.Usage)},
-		Usage:                   usageFromResponse(response.Usage),
+		ProviderMetadata: modelenvelope.ProviderMetadata{
+			ServiceTier: response.Usage.ServiceTier,
+			Anthropic:   rateClassFromUsage(response.Usage),
+		},
+		Usage: usageFromResponse(response.Usage),
 	}
 }
 
 func rateClassFromUsage(value usage) modelenvelope.AnthropicMetadata {
-	out := modelenvelope.AnthropicMetadata{
-		Speed: value.Speed, InferenceGeo: value.InferenceGeo, ServiceTier: value.ServiceTier,
-	}
+	out := modelenvelope.AnthropicMetadata{Speed: value.Speed, InferenceGeo: value.InferenceGeo}
 	writes := value.CacheCreationInputTokens.Count
 	oneHour := value.CacheCreation.Ephemeral1hInputTokens
 	if writes > 0 && oneHour.Count >= 0 && oneHour.Count <= writes {

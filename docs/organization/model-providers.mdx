@@ -58,7 +58,7 @@ The dashboard guides you through this chain. The [CLI](/quickstart) and API expo
 </Tab>
 </Tabs>
 
-The `gemini` preset uses the Gemini API's Interactions endpoint (the `gemini-interactions` API format). Discovery lists Gemini 2.5 and newer chat models and Gemma 4 instruction models. Gemini 1.x and 2.0 models don't support the Interactions API. A Vertex AI Gemini endpoint, such as `https://aiplatform.googleapis.com/v1/projects/{project}/locations/global`, needs manual model configuration. Its `/models` endpoint lists the project's own Model Registry rather than Google's Gemini models, so add each model by slug, for example `gemini-3.8-flash`.
+The `gemini` preset uses the Gemini API's Interactions endpoint (the `gemini-interactions` API format). Discovery lists the models that can call tools and return text through the Interactions API, using [models.dev](https://models.dev) for model capabilities. If models.dev is unreachable or doesn't list a model, Omnara decides from the model's name. Gemini 1.x and 2.0 models don't support the Interactions API. A Vertex AI Gemini endpoint, such as `https://aiplatform.googleapis.com/v1/projects/{project}/locations/global`, needs manual model configuration. Its `/models` endpoint lists the project's own Model Registry rather than Google's Gemini models, so add each model by slug, for example `gemini-3.8-flash`.
 
 Provider timeouts apply to each attempt, including reasoning and response streaming:
 

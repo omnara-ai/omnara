@@ -228,7 +228,7 @@ func responseEvidence(response responsesResponse) model.Response {
 		ServedProviderModelSlug: response.Model,
 		Usage:                   usageFromResponse(response.Usage),
 	}
-	out.ProviderMetadata.OpenAI.ServiceTier = response.ServiceTier
+	out.ProviderMetadata.ServiceTier = response.ServiceTier
 	out.ProviderReportedCostUSD, _ = modelenvelope.ProviderReportedCostFromTicks(response.Usage.CostInUSDTicks)
 	return out
 }

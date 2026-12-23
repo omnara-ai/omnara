@@ -389,3 +389,24 @@ func TestEffectiveStatusCode(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyInputTokenOverflow(t *testing.T) {
+	for _, test := range []struct {
+		message string
+		want    model.ErrorKind
+	}{
+		{"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+			model.ErrorKindContextWindow},
+		{"The input token count exceeds the maximum number of tokens allowed (1048576).", model.ErrorKindContextWindow},
+		{"Input token count of 1,200,000 exceeds the limit.", model.ErrorKindContextWindow},
+		{"max_output_tokens exceeds the maximum number of tokens", model.ErrorKindInvalidRequest},
+		{"`max_output_tokens` (100000) exceeds the maximum number of tokens allowed (65536).", model.ErrorKindInvalidRequest},
+		{"The output token count exceeds the maximum number of tokens allowed (65536).", model.ErrorKindInvalidRequest},
+		{"The input token count is 10, but max_output_tokens exceeds the maximum number of tokens.",
+			model.ErrorKindInvalidRequest},
+	} {
+		t.Run(test.message, func(t *testing.T) {
+			require.Equal(t, test.want, Classify(http.StatusBadRequest, 0, test.message, "invalid_request_error"))
+		})
+	}
+}
