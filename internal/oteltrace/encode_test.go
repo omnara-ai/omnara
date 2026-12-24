@@ -73,6 +73,8 @@ func TestParsePartialSuccess(t *testing.T) {
 			[]byte(`{"partialSuccess":{"rejectedSpans":"3","errorMessage":"too big"}}`), 3, false},
 		{"json number count", "application/json; charset=utf-8", []byte(`{"partialSuccess":{"rejectedSpans":3}}`), 3, false},
 		{"json full success", "application/json", []byte(`{}`), 0, false},
+		{"json fields outside OTLP", "application/json",
+			[]byte(`{"status":"ok","file_key":"events/ingest/p/1.pb"}`), 0, false},
 		{"empty body", "", nil, 0, false},
 		{"not json", "text/html", []byte(`<html>ok</html>`), 0, true},
 		{"protobuf", "application/x-protobuf", encoded, 3, false},
@@ -93,6 +95,7 @@ func TestVariantsListTheirEncodingsDefaultFirst(t *testing.T) {
 		VariantLangfuse:   {EncodingProtobuf, EncodingJSON},
 		VariantBraintrust: {EncodingProtobuf},
 		VariantLangSmith:  {EncodingProtobuf},
+		VariantTraceRoot:  {EncodingProtobuf},
 	} {
 		got := variant.Encodings()
 		assert.True(t, slices.Equal(got, want), "%s encodings = %v, want %v", variant, got, want)
