@@ -69,11 +69,7 @@ func programCommand[T any](h *Handle, run func() (T, error)) (result T, err erro
 	if h.identity == nil {
 		return result, errors.New("program tool commands require a locked agent")
 	}
-	defer func() {
-		if err != nil {
-			h.unit.aborted = true
-		}
-	}()
+	defer h.unit.abortOnCommandError(&err)
 	return run()
 }
 

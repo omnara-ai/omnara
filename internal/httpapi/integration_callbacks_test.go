@@ -20,7 +20,7 @@ import (
 
 func rejectionTestHandler() http.Handler {
 	limit := func(*http.Request) int64 { return 16 }
-	return maxBody(limit, uploadBudget)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return maxBody(limit, transferBudget)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/next":
 			_, _ = fmt.Fprintf(w, "canceled=%t", r.Context().Err() != nil)

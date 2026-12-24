@@ -33,6 +33,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"golang.org/x/sync/semaphore"
 )
 
 type Server struct {
@@ -44,6 +45,9 @@ type Server struct {
 	skills                              *skillstore.Store
 	authLimiter                         httpauth.RateLimiter
 	apiRateLimit                        *apiRateLimit
+	smallHistory                        *historyQueue
+	bulkHistory                         *historyQueue
+	liveEvents                          historyBudget
 	authOAuthStates                     httpauth.OAuthStateStore
 	trustedProxyNets                    []*net.IPNet
 	email                               httpauth.EmailSender
@@ -69,6 +73,7 @@ type Server struct {
 	programToolRecoveryInterval         time.Duration
 	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
+	apiRequests                         *metrics.APIRequestRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
 	agentStreamRecorder                 *metrics.AgentStreamRecorder
@@ -273,6 +278,10 @@ func WithHTTPRecorder(recorder *metrics.HTTPRecorder) Option {
 	}
 }
 
+func WithAPIRequestRecorder(recorder *metrics.APIRequestRecorder) Option {
+	return func(s *Server) { s.apiRequests = recorder }
+}
+
 func WithIntegrationInboxIntakeRecorder(recorder *metrics.IntegrationInboxIntakeRecorder) Option {
 	return func(s *Server) { s.integrationInboxIntake = recorder }
 }
@@ -404,10 +413,14 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	if log == nil {
 		log = slog.Default()
 	}
+	smallHistory, bulkHistory := newHistoryQueues()
 	server := &Server{
 		log:                               log,
 		store:                             store,
 		authSignupEnabled:                 true,
+		smallHistory:                      smallHistory,
+		bulkHistory:                       bulkHistory,
+		liveEvents:                        historyBudget{name: "live", bytes: semaphore.NewWeighted(historyExtraBytes)},
 		authResetEnabled:                  true,
 		daemonRuntimeLeaseDuration:        executionstore.DaemonRuntimeLeaseDuration,
 		daemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
@@ -434,6 +447,10 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	}
 	for _, opt := range opts {
 		opt(server)
+	}
+	if server.apiRequests != nil {
+		server.apiMCP.AddReceivingMiddleware(observeMCPListen)
+		server.apiMCP.AddSendingMiddleware(observeMCPAcknowledgement)
 	}
 	if server.programToolRuns.slots == nil {
 		WithProgramToolCapacity(defaultProgramToolCapacity)(server)
@@ -561,8 +578,8 @@ func (s *Server) Handler() http.Handler {
 	apiDispatch := chain(mux, s.apiDispatchMiddlewares(mux)...)
 	s.apiDispatch.Store(&apiDispatch)
 	return chain(mux,
-		maxBody(requestBodyLimit, uploadBudget),
-		requestEvents(s.log, s.recorder, mux),
+		maxBody(requestBodyLimit, transferBudget),
+		requestEventsWithTiming(s.log, s.recorder, mux, s.apiRequests),
 		rejectCanceledRequests,
 		s.publicHostGuard,
 		s.auth,

@@ -828,6 +828,54 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/assistant-agents:
+    parameters:
+      - name: orgID
+        in: path
+        required: true
+        description: Organization ID (org_...).
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    post:
+      operationId: createAssistantAgent
+      tags: [Agents]
+      summary: Get or create your Omnara assistant
+      description: >-
+        Returns your active, readable assistant in this organization. If you have none,
+        creates one using the selected project and a granted model with tool support.
+        This endpoint requires permission to operate agents in the selected project, even if an assistant already exists.
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAssistantAgentRequest'
+      responses:
+        '200':
+          description: Your existing or newly created assistant.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberAssistant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /me:
     get:
       operationId: getCurrentUser
@@ -1637,14 +1685,14 @@ paths:
       operationId: getProject
       tags: [Organizations and Projects]
       summary: Get project
-      description: Returns one project the caller can access.
+      description: Returns the project and the caller’s access to it.
       responses:
         '200':
           description: The project.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Project'
+                $ref: '#/components/schemas/VisibleProject'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1812,6 +1860,79 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/members/me:
+    parameters:
+      - name: orgID
+        in: path
+        required: true
+        description: Organization ID (org_...).
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    get:
+      operationId: getCurrentOrgMembership
+      tags: [Organizations and Projects]
+      summary: Get your membership in an organization
+      description: Returns the signed-in user's membership in this organization, including their active assistant when accessible.
+      security:
+        - browserSessionCookie: []
+      responses:
+        '200':
+          description: The signed-in user's membership.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentOrgMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateCurrentOrgMembership
+      tags: [Organizations and Projects]
+      summary: Dismiss your welcome screen
+      description: Dismisses the welcome screen for the signed-in member of this organization.
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCurrentOrgMembershipRequest'
+      responses:
+        '200':
+          description: The updated membership.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentOrgMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '4XX':
@@ -5332,6 +5453,16 @@ paths:
         Returns one agent's state, model, profile, current config ID, activity (running,
         waiting_on_interaction, idle, or archived), attached machines, and MCP connection states.
         The conversation isn't included.
+      parameters:
+        - name: include_ancestors
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: >-
+            Include `ancestors`, the path from the top-level root down to this
+            agent's immediate parent.
       responses:
         '200':
           description: Agent.
@@ -5339,6 +5470,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^org_[a-z2-7]{26}$'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^proj_[a-z2-7]{26}$'
+      - name: agentID
+        in: path
+        description: Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+        required: true
+        schema:
+          type: string
+          pattern: '^agt_[a-z2-7]{26}$'
+    get:
+      operationId: listAgentSubagents
+      tags: [Agents]
+      summary: List agent subagents
+      description: >-
+        Lists direct subagents spawned by this agent (including archived ones), ordered by most
+        recent activity first: active subagents by their latest event, archived subagents by when
+        they were archived.
+      parameters:
+        - $ref: '#/components/parameters/PageLimit'
+        - $ref: '#/components/parameters/PageCursor'
+      responses:
+        '200':
+          description: Direct subagents.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListAgentSubagentsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -7723,7 +7911,10 @@ paths:
       operationId: createModelProviderConfig
       tags: [Models]
       summary: Create model provider config
-      description: Create a model provider config, validate the configured credential where the provider exposes a validation endpoint, then probe the provider's /models endpoint. The result is returned as model_catalog; a failed probe does not fail creation.
+      description: >-
+        Creates the provider and returns discovery results in model_catalog. Discovery failures do
+        not prevent creation. For SigV4 providers and direct Bedrock Runtime endpoints, Omnara skips
+        the credential probe and returns status ok with an empty list.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -7930,9 +8121,9 @@ paths:
       tags: [Models]
       summary: Get model catalog
       description: >-
-        Fetches the provider's live model catalog by validating the configured credential and
-        probing the provider's /models endpoint. The call waits on the upstream provider, so it
-        is slower than the other model provider config routes and can report failure as data.
+        Requests the provider's model catalog and reports discovery failures in the response.
+        SigV4 providers and direct Bedrock Runtime endpoints return status ok with an empty list
+        without contacting the provider. Bedrock Gateways using API keys support discovery.
       responses:
         '200':
           description: Route response.
@@ -10900,6 +11091,14 @@ components:
         permission:
           description: Overrides the tool's default permission. GET /tool-catalog lists defaults and modes.
           $ref: '#/components/schemas/AgentConfigDefinitionToolPermission'
+        timeout_seconds:
+          description: >-
+            Custom tools only. Seconds a ready model-issued call waits for a result before
+            Omnara completes it as failed. 0 completes the call immediately.
+            Omit to wait indefinitely. Calls from commands always wait for a result.
+          type: integer
+          minimum: 0
+          maximum: 86400
         type:
           description: built_in for an Omnara tool, custom for a tool your system runs.
           enum: [built_in, custom]
@@ -10913,12 +11112,10 @@ components:
       then:
         required: [description, input_schema]
       else:
-        not:
-          anyOf:
-            - type: object
-              required: [description]
-            - type: object
-              required: [input_schema]
+        properties:
+          description: false
+          input_schema: false
+          timeout_seconds: false
       x-go-type: agentconfig.AgentConfigToolSource
       x-go-type-import:
         path: github.com/omnara-ai/omnara/internal/agentconfig
@@ -11899,7 +12096,10 @@ components:
           $ref: '#/components/schemas/ModelCatalog'
     ModelCatalog:
       type: object
-      description: The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+      description: >-
+        An empty list with status ok can mean discovery was skipped, no models matched, or the
+        provider requires manual model entry. Status ok does not guarantee that credentials were
+        checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
       additionalProperties: false
       required: [status]
       properties:
@@ -12389,7 +12589,7 @@ components:
     ProjectModelGrantListItem:
       type: object
       additionalProperties: false
-      required: [grant, model, effective_reasoning]
+      required: [grant, model, effective_reasoning, supports_tools]
       properties:
         grant:
           $ref: '#/components/schemas/ProjectModelGrant'
@@ -12397,6 +12597,9 @@ components:
           $ref: '#/components/schemas/ConfiguredModelSummary'
         effective_reasoning:
           $ref: '#/components/schemas/ProjectModelGrantEffectiveReasoning'
+        supports_tools:
+          type: boolean
+          description: Whether the effective model after project overrides is valid and supports tool calls.
     ProjectModelGrantEffectiveReasoning:
       type: object
       additionalProperties: false
@@ -14057,6 +14260,10 @@ components:
           additionalProperties: true
           x-go-type: json.RawMessage
           x-go-type-skip-optional-pointer: true
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
     CompiledIntegrationCapability:
       type: object
       additionalProperties: false
@@ -14973,10 +15180,15 @@ components:
     GetAgentResponse:
       type: object
       additionalProperties: false
-      required: [agent, machine_ids, mcp_connections]
+      required: [agent, managed, machine_ids, mcp_connections]
       properties:
         agent:
           $ref: '#/components/schemas/Agent'
+        managed:
+          type: boolean
+          description: >-
+            True for an Omnara assistant. Omnara maintains the instruction and explicit tools.
+            Project managers can edit the rest of the configuration, which upgrades preserve.
         machine_ids:
           description: Machines currently attached to the agent, in binding creation order.
           type: array
@@ -14987,6 +15199,59 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AgentMCPConnection'
+        ancestors:
+          description: >-
+            Ancestors of this agent ordered from the top-level root down to its immediate parent.
+            Empty for top-level agents. Returned only when requested with `include_ancestors`.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+    AgentSubagentTreeNode:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, name, state, activity, has_subagents, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/AgentID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        agent_profile_id:
+          $ref: '#/components/schemas/AgentProfileID'
+        parent_agent_id:
+          description: Set when this node is a subagent spawned by another agent in the tree.
+          $ref: '#/components/schemas/AgentID'
+        subagent_key:
+          description: The `subagents` key this subagent was spawned from.
+          type: string
+        name:
+          $ref: '#/components/schemas/AgentName'
+        state:
+          type: string
+          enum: [active, archived]
+        activity:
+          $ref: '#/components/schemas/AgentActivity'
+        has_subagents:
+          description: Whether this agent has spawned any subagents, including archived ones.
+          type: boolean
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        archived_at:
+          $ref: '#/components/schemas/Timestamp'
+    ListAgentSubagentsResponse:
+      type: object
+      additionalProperties: false
+      required: [data, next_cursor]
+      properties:
+        data:
+          description: Direct subagents of this agent, ordered by most recent activity descending.
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentSubagentTreeNode'
+        next_cursor:
+          type: [string, "null"]
+          description: Opaque cursor for the next page of subagents, or null when this is the last page.
     ListAgentsResponse:
       type: object
       additionalProperties: false
@@ -15569,6 +15834,21 @@ components:
           $ref: '#/components/schemas/Timestamp'
         created_at:
           $ref: '#/components/schemas/Timestamp'
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: >-
+            Seconds a custom call waits for its result once it is ready, as its tool was configured
+            when the call was made. Absent when the call waits indefinitely.
+        expires_in_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Milliseconds left before a ready call with a timeout stops waiting, measured by the
+            server when it produced this response. Absent for a call that waits indefinitely or
+            is not ready.
     ToolCallUpdate:
       description: >-
         A notification that a tool call entered a lifecycle state.
@@ -19402,6 +19682,66 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CurrentUserOrg'
+    CurrentOrgMembership:
+      type: object
+      additionalProperties: false
+      required: [org_id, user_id, role, created_at, assistant, assistant_setup_pending, welcome_pending]
+      properties:
+        org_id:
+          description: >-
+            Organization the user belongs to.
+          $ref: '#/components/schemas/OrganizationID'
+        user_id:
+          description: >-
+            User who holds this membership.
+          $ref: '#/components/schemas/UserID'
+        role:
+          description: >-
+            The user's organization role, which sets what they can do in the org.
+          type: string
+        created_at:
+          description: >-
+            When the user joined the organization; role changes do not update it.
+          $ref: '#/components/schemas/Timestamp'
+        assistant:
+          description: The active assistant, or null if none is accessible.
+          oneOf:
+            - $ref: '#/components/schemas/MemberAssistant'
+            - type: "null"
+        assistant_setup_pending:
+          type: boolean
+          description: Automatic assistant setup for this member is pending.
+        welcome_pending:
+          type: boolean
+          description: Whether to show this member the welcome screen for this organization.
+    MemberAssistant:
+      type: object
+      additionalProperties: false
+      required: [agent_id, project_id]
+      properties:
+        agent_id:
+          $ref: '#/components/schemas/AgentID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+    UpdateCurrentOrgMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [welcome_pending]
+      properties:
+        welcome_pending:
+          type: boolean
+          enum: [false]
+          description: Pass false to dismiss the welcome screen for this membership.
+    CreateAssistantAgentRequest:
+      type: object
+      additionalProperties: false
+      required: [project_id, model_id]
+      properties:
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        model_id:
+          description: A tool-capable configured model granted to the selected project.
+          $ref: '#/components/schemas/ConfiguredModelID'
     CurrentUser:
       type: object
       additionalProperties: false

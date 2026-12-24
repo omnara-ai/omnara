@@ -1,41 +1,42 @@
 import {
+  type AgentChatScope,
   isAgentActive,
-  isScheduledBacklogInput,
   useAgent,
   useAgentChat,
   useAgentConfig,
-  useAgentInteractions,
   useAgentProfileQuery,
-  useCancelAgent,
   useCurrentActorId,
   useMe,
 } from '@omnara/react'
-import { useMatchRoute, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { type ComponentProps, useRef, useState } from 'react'
+import { Link, useMatchRoute, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
 
 import { agentPaneWidth } from '@/components/agents/agent-pane'
-import { AgentComposer } from '@/components/agents/AgentComposer'
 import { AgentConfigPanel, discardConfigEditsPrompt } from '@/components/agents/AgentConfigPanel'
 import { AgentConversation } from '@/components/agents/AgentConversation'
+import { AgentDock } from '@/components/agents/AgentDock'
 import { AgentEventLog } from '@/components/agents/AgentEventLog'
 import { AgentIcon } from '@/components/agents/AgentIcon'
-import { AgentInputQueue } from '@/components/agents/AgentInputQueue'
-import { AgentInteractions } from '@/components/agents/AgentInteractions'
 import {
   AgentSidebar,
   AgentSidebarToggle,
   sidebarToggleActiveClass,
 } from '@/components/agents/AgentSidebar'
+import { webChatContext } from '@/components/agents/chat-context'
 import { hasPendingMcpBuilderOAuthOutcome } from '@/components/agents/pendingMcpBuilderOAuth'
 import { PillTabs } from '@/components/agents/PillTabs'
 import { AgentTraces } from '@/components/agents/traces/AgentTraces'
 import { SettingsIcon } from '@/components/icons'
 import { PageBreadcrumb } from '@/components/layout/PageBreadcrumb'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
+import { type AgentViewMode, agentViewPaths, writeAgentViewMode } from '@/lib/agent-view-mode'
 import type { CssVariables } from '@/lib/css'
+import { registerViewOnlyControl } from '@/lib/dashboard-page'
 import { canManageOrg } from '@/lib/permissions'
 import { useActiveOrg } from '@/lib/use-active-org'
 import { useProjectPage } from '@/lib/use-project-page'
@@ -44,65 +45,48 @@ import { cn } from '@/lib/utils'
 const agentDetailPollInterval = 5_000
 const agentSidebarStyle: CssVariables = { '--sidebar-width': agentPaneWidth }
 
-type AgentViewMode = 'events' | 'chat' | 'traces'
-
 const viewTabs: { value: AgentViewMode; label: string }[] = [
   { value: 'events', label: 'Event log' },
   { value: 'chat', label: 'Chat' },
   { value: 'traces', label: 'Traces' },
 ]
-const viewPaths = {
-  events: '/projects/$projectId/agents/$agentId/events',
-  chat: '/projects/$projectId/agents/$agentId/chat',
-  traces: '/projects/$projectId/agents/$agentId/traces',
-} as const
 
 function useAgentViewMode(): AgentViewMode {
   const matchRoute = useMatchRoute()
-  if (matchRoute({ to: viewPaths.chat })) return 'chat'
-  if (matchRoute({ to: viewPaths.traces })) return 'traces'
+  if (matchRoute({ to: agentViewPaths.chat })) return 'chat'
+  if (matchRoute({ to: agentViewPaths.traces })) return 'traces'
   return 'events'
 }
 
 /** The agent's event log, chat or traces, whichever view the route names. */
 function AgentViewBody({
   view,
+  managedAssistant,
   chat,
   currentActorId,
-  orgId,
-  projectId,
-  agentId,
+  scope,
   initialTurnId,
   initialSpanId,
 }: {
   view: AgentViewMode
+  managedAssistant: boolean
   chat: ReturnType<typeof useAgentChat>
   currentActorId: ReturnType<typeof useCurrentActorId>
-  orgId: string
-  projectId: string
-  agentId: string
+  scope: AgentChatScope
   initialTurnId?: string
   initialSpanId?: string
 }) {
+  const { orgID, projectID, agentID } = scope
   if (view === 'events')
-    return <AgentEventLog chat={chat} orgId={orgId} projectId={projectId} agentId={agentId} />
+    return <AgentEventLog chat={chat} orgId={orgID} projectId={projectID} agentId={agentID} />
   if (view === 'traces')
-    return (
-      <AgentTraces
-        orgID={orgId}
-        projectID={projectId}
-        agentID={agentId}
-        initialTurnId={initialTurnId}
-        initialSpanId={initialSpanId}
-      />
-    )
+    return <AgentTraces {...scope} initialTurnId={initialTurnId} initialSpanId={initialSpanId} />
   return (
     <AgentConversation
+      managedAssistant={managedAssistant}
       chat={chat}
       currentActorId={currentActorId}
-      orgID={orgId}
-      projectID={projectId}
-      agentID={agentId}
+      {...scope}
     />
   )
 }
@@ -115,11 +99,10 @@ export function AgentView() {
   const params = useParams({ strict: false })
   const projectId = params.projectId ?? ''
   const agentId = params.agentId ?? ''
-  const chat = useAgentChat(
-    { orgID: activeOrg.id, projectID: projectId, agentID: agentId },
-    { source: 'web' },
-  )
+  const scope = { orgID: activeOrg.id, projectID: projectId, agentID: agentId }
+  const chat = useAgentChat(scope, { getContext: () => webChatContext(agent) })
   const { data } = useAgent(activeOrg.id, projectId, agentId, {
+    includeAncestors: true,
     refetchInterval: (detail) =>
       chat.isWorking ||
       detail?.mcp_connections.some((connection) => connection.state === 'initializing')
@@ -128,58 +111,27 @@ export function AgentView() {
   })
   const agent = data.agent
   const { data: agentConfig } = useAgentConfig(activeOrg.id, projectId, agent.current_config_id)
-  const archived = agent.state === 'archived'
   const { data: profile } = useAgentProfileQuery(activeOrg.id, projectId, agent.agent_profile_id)
   const { data: me } = useMe()
-  const interactions = useAgentInteractions(activeOrg.id, projectId, agentId)
-  const cancelAgent = useCancelAgent(activeOrg.id, projectId, agentId)
   const currentActorId = useCurrentActorId(activeOrg.id, projectId, me.user.id)
   const canOperate = project?.access.can_operate ?? false
   const search = useSearch({ strict: false })
-  const [configOpen, setConfigOpen] = useState(
-    () => search.config === true || hasPendingMcpBuilderOAuthOutcome(),
+  const [restoringOAuth, setRestoringOAuth] = useState(
+    () => search.config !== true && hasPendingMcpBuilderOAuthOutcome(),
   )
-  const configDirty = useRef(false)
-  const canSendNow =
-    canOperate &&
-    interactions.data != null &&
-    !interactions.data.data.some((interaction) => interaction.agent_id === agentId)
-
+  const configOpen = search.config === true || restoringOAuth
+  const configDirty = useRef<boolean>(null)
   function closeConfig() {
     configDirty.current = false
-    setConfigOpen(false)
+    setRestoringOAuth(false)
     if (search.config) {
       void navigate({
-        to: viewPaths[view],
+        to: agentViewPaths[view],
         params: { projectId, agentId },
-        search: {},
+        search: (previous) => ({ ...previous, config: undefined }),
         replace: true,
+        ignoreBlocker: true,
       })
-    }
-  }
-
-  function toggleConfig() {
-    if (!configOpen) {
-      setConfigOpen(true)
-      return
-    }
-    if (configDirty.current && !window.confirm(discardConfigEditsPrompt)) return
-    closeConfig()
-  }
-
-  async function cancelCurrent() {
-    const steeringInputIDs: string[] = []
-    for (const input of chat.inputBacklog.inputs) {
-      if (input.delivery_mode === 'steering' && !isScheduledBacklogInput(input)) {
-        steeringInputIDs.push(input.id)
-      }
-    }
-    const rollback = await chat.inputBacklog.beginCancellation(steeringInputIDs)
-    try {
-      await cancelAgent.mutateAsync()
-    } catch (error) {
-      rollback()
-      throw error
     }
   }
 
@@ -209,7 +161,7 @@ export function AgentView() {
                         {
                           id: 'profile',
                           label: profile.name,
-                          to: '/projects/$projectId/agent-profiles/$profileId' as const,
+                          to: '/projects/$projectId/agent-profiles/$profileId/configuration' as const,
                           params: { projectId, profileId: profile.id },
                           icon: (
                             <AgentIcon
@@ -241,15 +193,16 @@ export function AgentView() {
                   agentId={agentId}
                 />
                 {agent.current_config_id !== undefined && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Agent configuration"
-                    className={cn('text-muted-foreground', configOpen && sidebarToggleActiveClass)}
-                    onClick={toggleConfig}
-                  >
-                    <SettingsIcon />
-                  </Button>
+                  <AgentConfigToggle
+                    open={configOpen}
+                    view={view}
+                    projectId={projectId}
+                    agentId={agentId}
+                    onClose={() => {
+                      if (configDirty.current && !window.confirm(discardConfigEditsPrompt)) return
+                      closeConfig()
+                    }}
+                  />
                 )}
                 <AgentSidebarToggle />
               </div>
@@ -262,49 +215,50 @@ export function AgentView() {
                 orgId={activeOrg.id}
                 projectId={projectId}
                 agent={agent}
+                managed={data.managed}
                 canManage={project?.access.can_manage ?? false}
-                onDirtyChange={(dirty) => {
-                  configDirty.current = dirty
-                }}
+                dirtyRef={configDirty}
                 onClose={closeConfig}
               />
             </main>
           ) : (
             <main className="min-h-0 flex-1">
               <AgentViewBody
+                managedAssistant={data.managed}
                 view={view}
                 chat={chat}
                 currentActorId={currentActorId}
-                orgId={activeOrg.id}
-                projectId={projectId}
-                agentId={agentId}
+                scope={scope}
                 initialTurnId={search.turn}
                 initialSpanId={search.span}
               />
             </main>
           )}
 
-          <AgentDock
-            archived={archived}
-            configOpen={configOpen}
-            composer={view === 'chat'}
-            chat={chat}
-            model={agentConfig?.model}
-            canOperate={canOperate}
-            canSendNow={canSendNow}
-            orgID={activeOrg.id}
-            projectID={projectId}
-            agentID={agentId}
-            cancelPending={cancelAgent.isPending}
-            cancelError={cancelAgent.error}
-            onCancel={cancelCurrent}
-          />
+          <div
+            className={cn(
+              'mx-auto grid w-full max-w-3xl shrink-0 gap-3 pt-3',
+              !configOpen && 'pinned-actions',
+            )}
+          >
+            <AgentDock
+              archived={agent.state === 'archived'}
+              scope={scope}
+              chat={chat}
+              model={agentConfig?.model}
+              canOperate={canOperate}
+              showRequests={!configOpen}
+              hidden={view !== 'chat' || configOpen}
+            />
+          </div>
         </div>
       </MessageScrollerProvider>
       <AgentSidebar
         orgId={activeOrg.id}
         projectId={projectId}
         agent={agent}
+        ancestors={data.ancestors}
+        view={view}
         machineIds={data.machine_ids}
         mcpConnections={data.mcp_connections}
         profile={profile}
@@ -313,6 +267,56 @@ export function AgentView() {
         canManageBudget={canManageOrg(activeOrg.role)}
       />
     </SidebarProvider>
+  )
+}
+
+function AgentConfigToggle({
+  open,
+  view,
+  projectId,
+  agentId,
+  onClose,
+}: {
+  open: boolean
+  view: AgentViewMode
+  projectId: string
+  agentId: string
+  onClose: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">
+          {open ? (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Agent configuration"
+              className={cn('text-muted-foreground', sidebarToggleActiveClass)}
+              onClick={onClose}
+            >
+              <SettingsIcon />
+            </Button>
+          ) : (
+            <Link
+              ref={registerViewOnlyControl}
+              to={agentViewPaths[view]}
+              params={{ projectId, agentId }}
+              search={(previous) => ({ ...previous, config: true })}
+              replace
+              aria-label="Agent configuration"
+              className={cn(
+                buttonVariants({ variant: 'ghost', size: 'icon' }),
+                'text-muted-foreground',
+              )}
+            >
+              <SettingsIcon />
+            </Link>
+          )}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>Agent configuration</TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -334,83 +338,12 @@ function AgentViewTabs({
       value={view}
       tabs={viewTabs}
       onValueChange={(nextView) => {
+        writeAgentViewMode(nextView)
         void navigate({
-          to: viewPaths[nextView],
+          to: agentViewPaths[nextView],
           params: { projectId, agentId },
         })
       }}
     />
-  )
-}
-
-function AgentDock({
-  archived,
-  configOpen,
-  composer,
-  chat,
-  model,
-  canOperate,
-  canSendNow,
-  orgID,
-  projectID,
-  agentID,
-  cancelPending,
-  cancelError,
-  onCancel,
-}: {
-  archived: boolean
-  configOpen: boolean
-  composer: boolean
-  chat: ReturnType<typeof useAgentChat>
-  model: ComponentProps<typeof AgentComposer>['model']
-  canOperate: boolean
-  canSendNow: boolean
-  orgID: string
-  projectID: string
-  agentID: string
-  cancelPending: boolean
-  cancelError: Error | null
-  onCancel: () => Promise<void>
-}) {
-  const composerHidden = !composer || configOpen
-  return (
-    <div className="mx-auto grid w-full max-w-3xl shrink-0 gap-3 pt-3">
-      {!archived && !configOpen && (
-        <AgentInteractions
-          orgID={orgID}
-          projectID={projectID}
-          agentID={agentID}
-          canOperate={canOperate}
-        />
-      )}
-      {archived ? (
-        composer &&
-        !configOpen && (
-          <div className="bg-muted/30 rounded-xl border px-4 py-3 text-center">
-            <p className="text-sm font-medium">This agent is archived</p>
-            <p className="text-muted-foreground mt-1 text-xs">
-              You can view its conversation, but it can no longer receive messages.
-            </p>
-          </div>
-        )
-      ) : (
-        <div className={cn('min-w-0', composerHidden && 'hidden')}>
-          <AgentInputQueue
-            backlog={chat.inputBacklog}
-            canOperate={canOperate}
-            canSendNow={canSendNow}
-          />
-          <AgentComposer
-            chat={chat}
-            model={model}
-            cancelPending={cancelPending}
-            cancelError={cancelError}
-            onCancel={onCancel}
-            canOperate={canOperate}
-            hidden={composerHidden}
-          />
-        </div>
-      )}
-    </div>
   )
 }

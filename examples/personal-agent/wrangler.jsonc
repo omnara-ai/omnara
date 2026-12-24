@@ -1,0 +1,11 @@
+{
+  "name": "omnara-personal-agent",
+  "main": "app.ts",
+  "compatibility_date": "2026-11-17",
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true }
+  // Optional: host outbound Omnara artifacts (/artifacts/art_...) on R2 for Twilio RCS media.
+  // Create a bucket with `npx wrangler r2 bucket create personal-agent-media`, enable public
+  // access (r2.dev or custom domain), set MEDIA_PUBLIC_BASE_URL, and uncomment (after a comma above):
+  // "r2_buckets": [{ "binding": "MEDIA_BUCKET", "bucket_name": "personal-agent-media" }]
+}

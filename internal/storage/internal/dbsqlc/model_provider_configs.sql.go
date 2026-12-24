@@ -1473,7 +1473,12 @@ WITH listed AS (
   AND revision.id = configured_model.current_revision_id
  WHERE g.org_id = $7
   AND g.project_id = $8
-  AND ($9::text = '' OR configured_model.name ILIKE $9::text ESCAPE '\')
+  AND ($9::uuid IS NULL OR configured_model.id = $9)
+  AND ($10::text IS NULL OR (
+       provider_config.name = $10
+       AND provider_config.management_kind = 'cluster'
+       AND configured_model.management_kind = 'cluster'))
+  AND ($11::text = '' OR configured_model.name ILIKE $11::text ESCAPE '\')
 )
 SELECT id, org_id, project_id, configured_model_id,
  context_window_tokens, max_output_tokens, default_max_output_tokens,
@@ -1498,15 +1503,17 @@ LIMIT $5::bigint
 `
 
 type ListProjectModelGrantsParams struct {
-	CursorSet   bool
-	SortDesc    bool
-	CursorKey   string
-	CursorID    uuid.UUID
-	RowLimit    int64
-	SortField   string
-	OrgID       uuid.UUID
-	ProjectID   uuid.UUID
-	NamePattern string
+	CursorSet             bool
+	SortDesc              bool
+	CursorKey             string
+	CursorID              uuid.UUID
+	RowLimit              int64
+	SortField             string
+	OrgID                 uuid.UUID
+	ProjectID             uuid.UUID
+	ConfiguredModelFilter *uuid.UUID
+	ClusterProviderName   *string
+	NamePattern           string
 }
 
 type ListProjectModelGrantsRow struct {
@@ -1558,6 +1565,8 @@ func (q *Queries) ListProjectModelGrants(ctx context.Context, arg ListProjectMod
 		arg.SortField,
 		arg.OrgID,
 		arg.ProjectID,
+		arg.ConfiguredModelFilter,
+		arg.ClusterProviderName,
 		arg.NamePattern,
 	)
 	if err != nil {

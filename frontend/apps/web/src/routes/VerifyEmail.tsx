@@ -1,13 +1,13 @@
 import { completeEmailVerification } from '@omnara/sdk/browser'
 import type { SyntheticEvent } from 'react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { AuthHeading, AuthLayout } from '@/components/auth/AuthLayout'
 import { PasswordRequirements } from '@/components/auth/PasswordRequirements'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { authTokenFromURL, clearAuthTokenFromURL } from '@/lib/auth-link'
+import { reloadIfAuthLinkChanged, useAuthLink } from '@/lib/auth-link'
 import { safeReturnTo } from '@/lib/auth-return-to'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError, submitting } from '@/lib/submit-status'
@@ -21,35 +21,30 @@ interface VerifyEmailState {
 }
 
 export function VerifyEmail() {
-  const [token] = useState(authTokenFromURL)
-  const [returnTo] = useState(() =>
-    safeReturnTo(new URLSearchParams(window.location.search).get('return_to')),
-  )
+  const link = useAuthLink()
   const [state, setState] = useState<VerifyEmailState>({
     displayName: '',
     password: '',
     confirmPassword: '',
     passwordsMismatch: false,
-    status: token ? idle : { phase: 'error', message: 'Verification link is missing a token.' },
+    status: link
+      ? idle
+      : { phase: 'error', message: 'Reopen the verification link from your email.' },
   })
   const isSubmitting = state.status.phase === 'submitting'
   const errorMessage = statusError(state.status)
 
-  useEffect(() => {
-    clearAuthTokenFromURL()
-  }, [])
-
   async function handleSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!token) return
+    if (!link || reloadIfAuthLinkChanged()) return
     if (state.password !== state.confirmPassword) {
       setState((prev) => ({ ...prev, passwordsMismatch: true, status: idle }))
       return
     }
     setState((prev) => ({ ...prev, status: submitting }))
     try {
-      await completeEmailVerification(token, state.password, state.displayName)
-      window.location.assign(returnTo)
+      await completeEmailVerification(link.token, state.password, state.displayName)
+      window.location.replace(safeReturnTo(link.returnTo))
     } catch (err) {
       const status = submitError(err, 'Email verification failed')
       setState((prev) => ({ ...prev, status }))
@@ -124,7 +119,7 @@ export function VerifyEmail() {
             <Button
               type="submit"
               className="w-full"
-              disabled={isSubmitting || !token}
+              disabled={isSubmitting || !link}
               loading={isSubmitting}
             >
               Continue

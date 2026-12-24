@@ -115,9 +115,7 @@ func (r *frontierTestRunner) IsDone() bool {
 }
 
 func TestActionQueueWaitsForReconciledPredecessorReport(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	const testTimeout = 3 * time.Second
+	ctx := t.Context()
 
 	const (
 		installationID       = "ins_action_frontier"
@@ -181,6 +179,8 @@ func TestActionQueueWaitsForReconciledPredecessorReport(t *testing.T) {
 		runner:               runner,
 	})
 	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
+	// Allow for SQLite's five-second busy timeout while the two connections settle reports.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer transport.stopAndWait(cancel)
 	next := pendingAction{
 		processID: processID,
@@ -194,19 +194,18 @@ func TestActionQueueWaitsForReconciledPredecessorReport(t *testing.T) {
 
 	select {
 	case <-runner.blocked:
-	case <-time.After(testTimeout):
-		t.Fatal("later action did not wait at the local sequence frontier")
-	}
-	select {
 	case err := <-transport.fatal:
 		t.Fatalf("blocked action incorrectly failed the transport: %v", err)
-	default:
+	case <-ctx.Done():
+		t.Fatal("later action did not wait at the local sequence frontier")
 	}
 
 	require.NoError(t, store.AcknowledgeReport(ctx, firstReport.ID))
 	select {
 	case <-runner.applied:
-	case <-time.After(testTimeout):
+	case err := <-transport.fatal:
+		t.Fatalf("applying the next action failed: %v", err)
+	case <-ctx.Done():
 		t.Fatal("later action did not resume after predecessor settlement")
 	}
 	nextReport, found, err := store.ReportBySlot(ctx, statedb.ReportActionTerminal, processID, next.action.ID)

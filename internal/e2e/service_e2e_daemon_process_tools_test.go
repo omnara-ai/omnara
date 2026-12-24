@@ -1513,6 +1513,13 @@ func currentProcessID(mu *sync.Mutex, processID *string) string {
 
 type fakeModelFailureFunc func(http.ResponseWriter, int, string, ...any)
 
+func failServiceE2EModelRequest(t *testing.T) fakeModelFailureFunc {
+	return func(w http.ResponseWriter, status int, format string, args ...any) {
+		t.Errorf(format, args...)
+		http.Error(w, "fake model failure", status)
+	}
+}
+
 func fakeModelRequestContainsTools(
 	w http.ResponseWriter,
 	body map[string]any,

@@ -385,7 +385,7 @@ function useProfileActions(
         profile: profile.id,
       })
       await navigate({
-        to: '/projects/$projectId/agents/$agentId/events',
+        to: '/projects/$projectId/agents/$agentId',
         params: { projectId, agentId: launched.agent.id },
         ignoreBlocker: true,
       })

@@ -23,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
@@ -404,7 +405,51 @@ func (s strictOpenAPIServer) getAgent(
 	if err != nil {
 		return nil, err
 	}
+	if request.Params.IncludeAncestors != nil && *request.Params.IncludeAncestors {
+		ancestors, err := s.server.agentAncestors(ctx, agent)
+		if err != nil {
+			return nil, err
+		}
+		response.Ancestors = &ancestors
+	}
 	return openapi.GetAgent200JSONResponse(response), nil
+}
+
+func (s strictOpenAPIServer) ListAgentSubagents(
+	ctx context.Context,
+	request openapi.ListAgentSubagentsRequestObject,
+) (openapi.ListAgentSubagentsResponseObject, error) {
+	scope, err := agentScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := parseOpenAPIPageLimit(request.Params.Limit)
+	if err != nil {
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
+	}
+	var after *executionstore.SubagentCursor
+	if request.Params.Cursor != nil && *request.Params.Cursor != "" {
+		token, err := listing.DecodeKeysetToken(*request.Params.Cursor, request.AgentID)
+		if err != nil {
+			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, errMalformedCursor.Error())
+		}
+		cursorID, err := publicid.Decode(publicid.KindAgent, token.ID)
+		if err != nil {
+			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, errMalformedCursor.Error())
+		}
+		after = &executionstore.SubagentCursor{SortAt: token.CreatedAt, ID: cursorID}
+	}
+	result, err := s.server.store.Execution().ListAgentSubagents(
+		ctx, scope.agent.ProjectID, scope.agent.ID, after, limit,
+	)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	response, err := publicListAgentSubagentsResponse(request.AgentID, result)
+	if err != nil {
+		return nil, err
+	}
+	return openapi.ListAgentSubagents200JSONResponse(response), nil
 }
 
 func (s strictOpenAPIServer) ListAgents(
@@ -747,7 +792,8 @@ func (s strictOpenAPIServer) createAgent(
 	}
 	if configSource != nil {
 		// config_source saves a new config, so it needs the same access as CreateAgentConfig.
-		if err := s.server.authorizeProject(ctx, project.OrgID, project.ID, identitystore.ProjectActionManage); err != nil {
+		if _, err := s.server.authorizeProject(ctx, project.OrgID, project.ID,
+			identitystore.ProjectActionManage); err != nil {
 			return nil, *err
 		}
 		compiled, err := s.server.compileAgentConfigSourceForProject(
@@ -957,9 +1003,24 @@ func (s *Server) currentAgentResponse(
 	}
 	return openapi.GetAgentResponse{
 		Agent:          agent,
+		Managed:        record.OmnaraAssistantDefinitionVersion != nil,
 		MachineIds:     machineIDs,
 		McpConnections: mcpConnections,
 	}, nil
+}
+
+func (s *Server) agentAncestors(
+	ctx context.Context,
+	record executionstore.AgentRecord,
+) ([]openapi.AgentSubagentTreeNode, error) {
+	if record.ParentAgentID == uuid.Nil {
+		return []openapi.AgentSubagentTreeNode{}, nil
+	}
+	ancestors, err := s.store.Execution().ListAgentAncestors(ctx, record.ProjectID, record.ParentAgentID)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	return publicAgentSubagentNodes(ancestors)
 }
 
 func (s *Server) launchAgentResponse(

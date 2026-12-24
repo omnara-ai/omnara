@@ -492,9 +492,10 @@ func apiOptions(
 		&http.Client{Timeout: outboundHTTPClientTimeout},
 		httpRecorder,
 	)
-	publicServiceHTTPClient := metrics.NewObservedHTTPClient(
-		outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{Timeout: outboundHTTPClientTimeout}),
-		httpRecorder,
+	publicClient := outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{Timeout: outboundHTTPClientTimeout})
+	publicServiceHTTPClient := metrics.NewObservedHTTPClient(publicClient, httpRecorder)
+	metadataHTTPClient := metrics.NewObservedHTTPClient(
+		publicClient, httpRecorder, metrics.WithHTTPClientHostLabel("oauth_client_metadata"),
 	)
 	assets, serveWeb, err := webAssets(cfg)
 	if err != nil {
@@ -502,6 +503,8 @@ func apiOptions(
 	}
 	opts := []httpapi.Option{
 		httpapi.WithHTTPRecorder(metrics.NewHTTPRecorder(metricSet, metrics.SubsystemAPI)),
+		httpapi.WithHistoryMetrics(metricSet),
+		httpapi.WithAPIRequestRecorder(metrics.NewAPIRequestRecorder(metricSet)),
 		httpapi.WithAgentStreamRecorder(metrics.NewAgentStreamRecorder(metricSet)),
 		httpapi.WithIntegrationInboxIntakeRecorder(metrics.NewIntegrationInboxIntakeRecorder(metricSet)),
 		httpapi.WithDaemonRecorder(daemonRecorder),
@@ -585,7 +588,7 @@ func apiOptions(
 	}
 	opts = append(opts, httpapi.WithSkillDownloadSigningKey(skillSigningKey))
 	opts = append(opts, httpapi.WithAuthHTTPClient(operatorHTTPClient))
-	opts = append(opts, httpapi.WithOAuthClientMetadataHTTPClient(publicServiceHTTPClient))
+	opts = append(opts, httpapi.WithOAuthClientMetadataHTTPClient(metadataHTTPClient))
 	opts = append(opts, httpapi.WithSlackOAuth(httpapi.SlackOAuthConfig{HTTPClient: publicServiceHTTPClient}))
 	opts = append(opts, httpapi.WithIntegrationHTTPClient(publicServiceHTTPClient))
 	opts = append(opts, httpapi.WithRedisBackedAuth(redisClient))

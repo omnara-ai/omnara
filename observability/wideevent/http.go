@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"syscall"
 	"time"
 )
 
@@ -24,7 +26,7 @@ func HTTPRequest(
 		r.Body = body
 	}
 	event.beforeDoneFunc(func(f Finalizer) {
-		status := rec.StatusCode()
+		status := rec.TelemetryStatusCode()
 		canceledOnly := false
 		if errors.Is(ctx.Err(), context.Canceled) {
 			rec.canceled = true
@@ -50,9 +52,10 @@ func HTTPRequest(
 				"http.response_aborted":    true,
 				"http.written_status_code": rec.StatusCode(),
 			})
-			status = http.StatusInternalServerError
 		}
-		rec.telemetryStatus = status
+		if rec.writeFailure != "" {
+			f.Attach(Fields{"http.response_write_failure": rec.writeFailure})
+		}
 		f.Attach(Fields{
 			"http.status_code":    status,
 			"http.response_bytes": rec.BytesWritten(),
@@ -92,11 +95,11 @@ func (b *requestBody) Read(p []byte) (int, error) {
 
 type ResponseRecorder struct {
 	http.ResponseWriter
-	status          int
-	telemetryStatus int
-	bytes           int64
-	aborted         bool
-	canceled        bool
+	status       int
+	bytes        int64
+	aborted      bool
+	canceled     bool
+	writeFailure string
 }
 
 func NewResponseRecorder(w http.ResponseWriter) *ResponseRecorder {
@@ -119,16 +122,38 @@ func (r *ResponseRecorder) Write(body []byte) (int, error) {
 	}
 	n, err := r.ResponseWriter.Write(body)
 	r.bytes += int64(n)
+	if err != nil {
+		r.recordWriteFailure(err)
+	}
 	return n, err
 }
 
-func (r *ResponseRecorder) Flush() {
-	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
+func (r *ResponseRecorder) Flush() { _ = r.FlushError() }
+
+func (r *ResponseRecorder) FlushError() error {
+	err := http.NewResponseController(r.ResponseWriter).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		r.recordWriteFailure(err)
+	}
+	return err
+}
+
+func (r *ResponseRecorder) recordWriteFailure(err error) {
+	if r.writeFailure != "" {
 		return
 	}
-	_ = http.NewResponseController(r.ResponseWriter).Flush()
+	var networkError net.Error
+	switch {
+	case errors.As(err, &networkError) && networkError.Timeout():
+		r.writeFailure = "timeout"
+	case errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.ECONNRESET), errors.Is(err, context.Canceled):
+		r.writeFailure = "disconnect"
+	default:
+		r.writeFailure = "other"
+	}
 }
+
+func (r *ResponseRecorder) WriteFailure() string { return r.writeFailure }
 
 func (r *ResponseRecorder) Started() bool { return r.status != 0 }
 
@@ -144,10 +169,10 @@ func (r *ResponseRecorder) StatusCode() int {
 }
 
 func (r *ResponseRecorder) TelemetryStatusCode() int {
-	if r.telemetryStatus == 0 {
-		return r.StatusCode()
+	if r.aborted {
+		return http.StatusInternalServerError
 	}
-	return r.telemetryStatus
+	return r.StatusCode()
 }
 
 func (r *ResponseRecorder) Canceled() bool { return r.canceled }

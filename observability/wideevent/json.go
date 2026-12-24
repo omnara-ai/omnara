@@ -7,9 +7,9 @@ import (
 )
 
 // NewJSONHandler returns the service JSON log handler with Omnara's standard
-// field normalization and secret scrubbing.
+// field normalization, secret scrubbing and CloudWatch field limit.
 func NewJSONHandler(w io.Writer, opts *slog.HandlerOptions) slog.Handler {
-	return slog.NewJSONHandler(w, jsonHandlerOptionsWith(false, opts))
+	return slog.NewJSONHandler(fieldLimitWriter{w}, jsonHandlerOptionsWith(false, opts))
 }
 
 func jsonHandlerOptions(dropTime bool) *slog.HandlerOptions {

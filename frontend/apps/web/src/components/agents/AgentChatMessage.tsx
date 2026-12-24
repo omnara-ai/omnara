@@ -10,6 +10,7 @@ import {
   type ToolPart,
 } from '@/components/agents/AgentToolGroup'
 import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
+import { MessageLink } from '@/components/agents/MessageLink'
 import { CircleDashed } from '@/components/icons'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
@@ -51,27 +52,15 @@ function ActorLabel({
   )
 }
 
+const markdownComponents = { a: MessageLink }
+
 function AssistantMarkdown({ children }: { children: string }) {
   return (
     <Streamdown
       className="type-body-small leading-prose max-w-3xl py-0.5 text-pretty"
       codeBlockMaxHeight={0}
       tableMaxHeight={0}
-      components={{
-        a: ({ node: _node, children: linkChildren, ...props }) => {
-          if (props.href === 'streamdown:incomplete-link') return linkChildren
-          return (
-            <a
-              {...props}
-              target="_blank"
-              rel="noreferrer"
-              className="text-link hover:text-link-hover underline underline-offset-2"
-            >
-              {linkChildren}
-            </a>
-          )
-        },
-      }}
+      components={markdownComponents}
     >
       {children}
     </Streamdown>
@@ -122,12 +111,14 @@ function groupToolRuns(parts: MessagePart[]): (MessagePart | Step[])[] {
 
 export function AgentChatMessage({
   message,
+  managedAssistant = false,
   currentActorId,
   orgID,
   projectID,
   agentID,
 }: {
   message: OmnaraUIMessage
+  managedAssistant?: boolean
   currentActorId?: string
   orgID: string
   projectID: string
@@ -157,6 +148,7 @@ export function AgentChatMessage({
             return (
               <AgentToolGroup
                 key={part[0]?.id}
+                managedAssistant={managedAssistant}
                 parts={part}
                 scope={{ orgID, projectID, agentID }}
               />

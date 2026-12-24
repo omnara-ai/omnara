@@ -1,10 +1,18 @@
-import type { Agent } from '@omnara/sdk'
+import type { AgentActivity, AgentEvent } from '@omnara/sdk'
+
+export function latestAgentTurnID(events: AgentEvent[]): string | undefined {
+  let latest: AgentEvent | undefined
+  for (const event of events) {
+    if (latest == null || event.turn_sequence >= latest.turn_sequence) latest = event
+  }
+  return latest?.turn_id
+}
 
 /** How often a query holding an active agent refetches, so its status settles once the agent finishes. */
 export const activeAgentPollIntervalMs = 5_000
 
 /** Whether the agent is working, waiting on someone, or has background work, so its shown status can still change. */
-export function isAgentActive(agent: Agent) {
+export function isAgentActive(agent: { activity?: AgentActivity }) {
   const activity = agent.activity
   if (!activity) return false
   return (
@@ -20,7 +28,7 @@ export function isAgentActive(agent: Agent) {
  * one, so a query can also poll for reasons of its own.
  */
 export function activeAgentsRefetchInterval<T>(
-  getAgents: (data: T | undefined) => Agent[],
+  getAgents: (data: T | undefined) => readonly { activity?: AgentActivity }[],
   refetchInterval?: (data: T | undefined) => number | false,
 ) {
   return (query: { state: { data?: T } }) => {

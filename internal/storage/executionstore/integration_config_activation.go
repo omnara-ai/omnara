@@ -58,6 +58,7 @@ func lockConfigChangeIntegrationsTx(
 		input.ProjectID,
 		uuid.Nil,
 		input.CreateAgentConfigInput,
+		false,
 	)
 	if err != nil {
 		return err

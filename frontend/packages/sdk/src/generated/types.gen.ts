@@ -438,6 +438,10 @@ export type AgentConfigDefinitionTool = {
      */
     permission?: AgentConfigDefinitionToolPermission;
     /**
+     * Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.
+     */
+    timeout_seconds?: number;
+    /**
      * built_in for an Omnara tool, custom for a tool your system runs.
      */
     type?: 'built_in' | 'custom';
@@ -1096,7 +1100,7 @@ export type CreateModelProviderConfigResponse = {
 };
 
 /**
- * The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+ * An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
  */
 export type ModelCatalog = {
     status: 'ok' | 'failed';
@@ -1502,6 +1506,10 @@ export type ProjectModelGrantListItem = {
     grant: ProjectModelGrant;
     model: ConfiguredModelSummary;
     effective_reasoning: ProjectModelGrantEffectiveReasoning;
+    /**
+     * Whether the effective model after project overrides is valid and supports tool calls.
+     */
+    supports_tools: boolean;
 };
 
 /**
@@ -2502,6 +2510,7 @@ export type CompiledTool = {
     input_schema?: {
         [key: string]: unknown;
     };
+    timeout_seconds?: number;
 };
 
 export type CompiledIntegrationCapability = {
@@ -3053,6 +3062,10 @@ export type CurrentAgentResponse = {
 export type GetAgentResponse = {
     agent: Agent;
     /**
+     * True for an Omnara assistant. Omnara maintains the instruction and explicit tools. Project managers can edit the rest of the configuration, which upgrades preserve.
+     */
+    managed: boolean;
+    /**
      * Machines currently attached to the agent, in binding creation order.
      */
     machine_ids: Array<MachineId>;
@@ -3060,6 +3073,45 @@ export type GetAgentResponse = {
      * The agent's MCP server connections, ordered by server key.
      */
     mcp_connections: Array<AgentMcpConnection>;
+    /**
+     * Ancestors of this agent ordered from the top-level root down to its immediate parent. Empty for top-level agents. Returned only when requested with `include_ancestors`.
+     */
+    ancestors?: Array<AgentSubagentTreeNode>;
+};
+
+export type AgentSubagentTreeNode = {
+    id: AgentId;
+    project_id: ProjectId;
+    agent_profile_id?: AgentProfileId;
+    /**
+     * Set when this node is a subagent spawned by another agent in the tree.
+     */
+    parent_agent_id?: AgentId;
+    /**
+     * The `subagents` key this subagent was spawned from.
+     */
+    subagent_key?: string;
+    name: AgentName;
+    state: 'active' | 'archived';
+    activity: AgentActivity;
+    /**
+     * Whether this agent has spawned any subagents, including archived ones.
+     */
+    has_subagents: boolean;
+    created_at: Timestamp;
+    updated_at: Timestamp;
+    archived_at?: Timestamp;
+};
+
+export type ListAgentSubagentsResponse = {
+    /**
+     * Direct subagents of this agent, ordered by most recent activity descending.
+     */
+    data: Array<AgentSubagentTreeNode>;
+    /**
+     * Opaque cursor for the next page of subagents, or null when this is the last page.
+     */
+    next_cursor: string | null;
 };
 
 export type ListAgentsResponse = {
@@ -3417,6 +3469,14 @@ export type ToolCall = {
     outcome?: ToolCallOutcome;
     completed_at?: Timestamp;
     created_at: Timestamp;
+    /**
+     * Seconds a custom call waits for its result once it is ready, as its tool was configured when the call was made. Absent when the call waits indefinitely.
+     */
+    timeout_seconds?: number;
+    /**
+     * Milliseconds left before a ready call with a timeout stops waiting, measured by the server when it produced this response. Absent for a call that waits indefinitely or is not ready.
+     */
+    expires_in_ms?: number;
 };
 
 /**
@@ -5984,6 +6044,57 @@ export type ListOrganizationsResponse = {
     data: Array<CurrentUserOrg>;
 };
 
+export type CurrentOrgMembership = {
+    /**
+     * Organization the user belongs to.
+     */
+    org_id: OrganizationId;
+    /**
+     * User who holds this membership.
+     */
+    user_id: UserId;
+    /**
+     * The user's organization role, which sets what they can do in the org.
+     */
+    role: string;
+    /**
+     * When the user joined the organization; role changes do not update it.
+     */
+    created_at: Timestamp;
+    /**
+     * The active assistant, or null if none is accessible.
+     */
+    assistant: MemberAssistant | null;
+    /**
+     * Automatic assistant setup for this member is pending.
+     */
+    assistant_setup_pending: boolean;
+    /**
+     * Whether to show this member the welcome screen for this organization.
+     */
+    welcome_pending: boolean;
+};
+
+export type MemberAssistant = {
+    agent_id: AgentId;
+    project_id: ProjectId;
+};
+
+export type UpdateCurrentOrgMembershipRequest = {
+    /**
+     * Pass false to dismiss the welcome screen for this membership.
+     */
+    welcome_pending: false;
+};
+
+export type CreateAssistantAgentRequest = {
+    project_id: ProjectId;
+    /**
+     * A tool-capable configured model granted to the selected project.
+     */
+    model_id: ConfiguredModelId;
+};
+
 export type CurrentUser = {
     user: CurrentUserIdentity;
     orgs: Array<CurrentUserOrg>;
@@ -7709,6 +7820,76 @@ export type DeleteOrganizationResponses = {
 
 export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof DeleteOrganizationResponses];
 
+export type CreateAssistantAgentData = {
+    body: CreateAssistantAgentRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/assistant-agents';
+};
+
+export type CreateAssistantAgentErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateAssistantAgentErrors];
+
+export type CreateAssistantAgentResponses = {
+    /**
+     * Your existing or newly created assistant.
+     */
+    200: MemberAssistant;
+};
+
+export type CreateAssistantAgentResponse = CreateAssistantAgentResponses[keyof CreateAssistantAgentResponses];
+
 export type DeleteCurrentUserData = {
     body?: never;
     path?: never;
@@ -9138,7 +9319,7 @@ export type GetProjectResponses = {
     /**
      * The project.
      */
-    200: Project;
+    200: VisibleProject;
 };
 
 export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];
@@ -9371,6 +9552,142 @@ export type ListOrgMembersResponses = {
 };
 
 export type ListOrgMembersResponse2 = ListOrgMembersResponses[keyof ListOrgMembersResponses];
+
+export type GetCurrentOrgMembershipData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type GetCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetCurrentOrgMembershipError = GetCurrentOrgMembershipErrors[keyof GetCurrentOrgMembershipErrors];
+
+export type GetCurrentOrgMembershipResponses = {
+    /**
+     * The signed-in user's membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type GetCurrentOrgMembershipResponse = GetCurrentOrgMembershipResponses[keyof GetCurrentOrgMembershipResponses];
+
+export type UpdateCurrentOrgMembershipData = {
+    body: UpdateCurrentOrgMembershipRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type UpdateCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateCurrentOrgMembershipError = UpdateCurrentOrgMembershipErrors[keyof UpdateCurrentOrgMembershipErrors];
+
+export type UpdateCurrentOrgMembershipResponses = {
+    /**
+     * The updated membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type UpdateCurrentOrgMembershipResponse = UpdateCurrentOrgMembershipResponses[keyof UpdateCurrentOrgMembershipResponses];
 
 export type RemoveOrgMemberData = {
     body?: never;
@@ -15305,7 +15622,12 @@ export type GetAgentData = {
          */
         agentID: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Include `ancestors`, the path from the top-level root down to this agent's immediate parent.
+         */
+        include_ancestors?: boolean;
+    };
     url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}';
 };
 
@@ -15366,6 +15688,93 @@ export type GetAgentResponses = {
 };
 
 export type GetAgentResponse2 = GetAgentResponses[keyof GetAgentResponses];
+
+export type ListAgentSubagentsData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Agent ID (agt_...). May be either a top-level agent or a nested subagent.
+         */
+        agentID: string;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/subagents';
+};
+
+export type ListAgentSubagentsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListAgentSubagentsError = ListAgentSubagentsErrors[keyof ListAgentSubagentsErrors];
+
+export type ListAgentSubagentsResponses = {
+    /**
+     * Direct subagents.
+     */
+    200: ListAgentSubagentsResponse;
+};
+
+export type ListAgentSubagentsResponse2 = ListAgentSubagentsResponses[keyof ListAgentSubagentsResponses];
 
 export type GetAgentUsageData = {
     body?: never;

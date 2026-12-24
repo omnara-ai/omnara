@@ -36,7 +36,7 @@ func SeedProject(t testing.TB, ctx context.Context, pool *pgxpool.Pool, ids Proj
 		ctx,
 		`
 INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at)
-VALUES ($1, 'Test Org', 'idem-test-org', $2, $2)
+VALUES ($1, 'Test Org', $1::uuid::text, $2, $2)
 `,
 		ids.OrgID,
 		now,

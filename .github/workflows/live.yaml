@@ -1,12 +1,5 @@
 name: Live Tests
 
-# Runs provider-backed live tests against real credentials. They run on every
-# push to main and on manual dispatch. On pull requests they are opt-in: add the
-# `live-tests` label to the PR. Adding an unrelated label to an already-labeled
-# PR does not retrigger a run. Only users with triage access or higher can add
-# labels. Pull requests from forks never receive repository secrets, so the
-# jobs fail early with a clear message instead of silently skipping.
-
 on:
   pull_request:
     types:
@@ -130,16 +123,6 @@ jobs:
             echo "sandboxes=false" >> "$GITHUB_OUTPUT"
             echo "No complete sandbox-provider credentials are configured; skipping live sandbox tests."
           fi
-          if [ -n "$ARKER_API_KEY" ] || { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
-             [ -n "$DAYTONA_API_KEY" ] || [ -n "$E2B_API_KEY" ] || \
-             { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || [ -n "$NOVITA_API_KEY" ] || \
-             [ -n "$SUPERSERVE_API_KEY" ]; then
-            echo "machines=true" >> "$GITHUB_OUTPUT"
-            configured=true
-          else
-            echo "machines=false" >> "$GITHUB_OUTPUT"
-            echo "No machine-provider credentials are configured; skipping live machine provider tests."
-          fi
           echo "configured=$configured" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -169,7 +152,7 @@ jobs:
 
       - uses: ./.github/actions/setup-test-db
         id: testdb
-        if: steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true'
+        if: steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true'
 
       - run: make test-live-openai-responses || { echo "::warning::make test-live-openai-responses failed, retrying once"; make test-live-openai-responses; }
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.openai == 'true' }}
@@ -218,8 +201,43 @@ jobs:
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
           TENKI_API_KEY: ${{ secrets.TENKI_API_KEY }}
 
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.secrets.outputs.configured == 'true' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
+      - name: Show database logs on failure
+        if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true')
+        run: docker compose logs postgres redis
+
+      - name: Stop test database
+        if: always() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true')
+        run: docker compose down -v
+
+  live-machines:
+    name: Live Machine Provider Tests
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: live-machine-tests
+    # Overlapping runs could route a machine's requests to the wrong runner.
+    concurrency:
+      group: live-machine-tunnel
+    steps: &machine-test-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: ./.github/actions/setup-test-db
+        id: testdb
+
       - name: Install cloudflared
-        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.machines == 'true' }}
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/cloudflared" \
             https://github.com/cloudflare/cloudflared/releases/download/2026.10.3/cloudflared-linux-amd64
@@ -227,8 +245,9 @@ jobs:
           sudo install -m 0755 "$RUNNER_TEMP/cloudflared" /usr/local/bin/cloudflared
 
       - run: make test-live-machine-providers || { echo "::warning::make test-live-machine-providers failed, retrying once"; make test-live-machine-providers; }
-        if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.machines == 'true' }}
         env:
+          CI_TUNNEL_URL: ${{ vars.CI_TUNNEL_URL }}
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
           ARKER_API_KEY: ${{ secrets.ARKER_API_KEY }}
           BL_API_KEY: ${{ secrets.BL_API_KEY }}
           BL_WORKSPACE: ${{ secrets.BL_WORKSPACE }}
@@ -239,16 +258,23 @@ jobs:
           NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
 
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.secrets.outputs.configured == 'true' && steps.go-build-cache.outputs.cache-hit != 'true'
-        with:
-          path: ~/.cache/go-build
-          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
-
       - name: Show database logs on failure
-        if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')
+        if: failure() && steps.testdb.outcome != 'skipped'
         run: docker compose logs postgres redis
 
       - name: Stop test database
-        if: always() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')
+        if: always() && steps.testdb.outcome != 'skipped'
         run: docker compose down -v
+
+  live-machines-quick:
+    name: Live Machine Provider Tests (temporary tunnel)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'live-tests') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'live-tests'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    concurrency:
+      group: live-machine-quick-${{ github.event.pull_request.number || github.ref }}
+    steps: *machine-test-steps

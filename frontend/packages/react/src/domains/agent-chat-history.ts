@@ -28,10 +28,6 @@ export function useAgentChatHistory(client: OmnaraClient, scope: AgentChatScope)
       const nextBeforeSequence = lastPage.next_before_sequence
       return nextBeforeSequence == null ? undefined : sequenceNumber(nextBeforeSequence)
     },
-    select: (data) => ({
-      ...data,
-      events: [...data.pages].reverse().flatMap((page) => page.data),
-    }),
     staleTime: Infinity,
   })
 }

@@ -1,7 +1,12 @@
--- name: ListMatchingEventWebhooks :many
-WITH matched AS (
-    SELECT DISTINCT ON (webhook.url, webhook.signing_secret_id, event_type)
-        webhook.id, webhook.org_id, event_type
+-- name: EnqueueMatchingEventWebhooks :exec
+WITH deliveries AS MATERIALIZED (
+    SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
+           (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
+           item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
+    FROM jsonb_array_elements(sqlc.arg(deliveries)::jsonb) WITH ORDINALITY AS delivery(item, position)
+), matched AS (
+    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
+        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
     FROM agents agent
     JOIN projects project ON project.id = agent.project_id
     JOIN orgs org ON org.id = project.org_id
@@ -11,16 +16,18 @@ WITH matched AS (
         (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
     )
     CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
-    WHERE agent.id = sqlc.arg(agent_id)
+    WHERE agent.id IN (SELECT agent_id FROM deliveries)
       AND webhook.deleted_at IS NULL
       AND project.deleted_at IS NULL
       AND org.deleted_at IS NULL
-    ORDER BY webhook.url, webhook.signing_secret_id, event_type, webhook.id
+    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
 )
-SELECT id, org_id, array_agg(event_type ORDER BY event_type)::text[] AS event_types
-FROM matched
-GROUP BY id, org_id
-ORDER BY id;
+INSERT INTO event_webhook_deliveries
+    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+FROM deliveries d
+JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+ORDER BY d.position, m.id;
 
 -- name: GetEventWebhookEndpoint :one
 SELECT webhook.org_id, webhook.project_id, webhook.url, webhook.signing_secret_id,
@@ -88,11 +95,6 @@ WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL;
 -- name: DeleteEventWebhooksForAgentProfile :exec
 UPDATE event_webhooks SET deleted_at = statement_timestamp(), updated_at = statement_timestamp()
 WHERE project_id = $1 AND agent_profile_id = $2 AND deleted_at IS NULL;
-
-
--- name: EnqueueEventWebhookDelivery :exec
-INSERT INTO event_webhook_deliveries (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
 
 -- name: ClaimEventWebhookDelivery :one
 WITH saturated_orgs AS MATERIALIZED (

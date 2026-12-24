@@ -47,5 +47,5 @@ export function renderIntegration(
     })
   }
   rerender(content)
-  return { cache, client, rerender }
+  return { cache, client, rerender, router }
 }

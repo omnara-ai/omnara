@@ -95,6 +95,9 @@ func TestPublicOrgAPIKeyManagement(t *testing.T) {
 		"", http.StatusOK, authHeaders(keyToken))
 	data, _ = grantedProjects["data"].([]any)
 	require.Len(t, data, 1, "key with project role should see the project, got %+v", grantedProjects)
+	detail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath, "", "", http.StatusOK,
+		authHeaders(keyToken))
+	require.Equal(t, data[0], detail)
 	listedGrants := requestJSONWithHeaders(t, handler, http.MethodGet, grantListPath, "", "", http.StatusOK,
 		authHeaders(project.AdminToken))
 	grantRows, _ := listedGrants["data"].([]any)

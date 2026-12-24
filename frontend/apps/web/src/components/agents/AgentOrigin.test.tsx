@@ -125,7 +125,7 @@ it('links the project when listed across projects and the profile the agent came
     await Promise.resolve()
   })
 
-  const profileHref = `/projects/${project.id}/agent-profiles/${profileId}`
+  const profileHref = `/projects/${project.id}/agent-profiles/${profileId}/configuration`
   await waitForUI(() => {
     expect(origin('all-projects')).toEqual({
       text: 'AlphaResearcher',

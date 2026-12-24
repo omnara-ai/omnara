@@ -14,19 +14,28 @@ import (
 )
 
 const activateExecutionConfig = `-- name: ActivateExecutionConfig :execrows
-UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp()
-FROM agent_configs c WHERE a.id=$1 AND a.project_id=$2
- AND c.project_id=a.project_id AND c.id=$3
+UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
+ omnara_assistant_definition_version=coalesce($1::integer,a.omnara_assistant_definition_version)
+FROM agent_configs c WHERE a.id=$2 AND a.project_id=$3
+ AND c.project_id=a.project_id AND c.id=$4
+ AND ($1::integer IS NULL
+  OR a.omnara_assistant_definition_version<=$1::integer)
 `
 
 type ActivateExecutionConfigParams struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-	ConfigID  uuid.UUID
+	AssistantDefinitionVersion *int32
+	AgentID                    uuid.UUID
+	ProjectID                  uuid.UUID
+	ConfigID                   uuid.UUID
 }
 
 func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg ActivateExecutionConfigParams) (int64, error) {
-	result, err := db.Exec(ctx, activateExecutionConfig, arg.AgentID, arg.ProjectID, arg.ConfigID)
+	result, err := db.Exec(ctx, activateExecutionConfig,
+		arg.AssistantDefinitionVersion,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.ConfigID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -120,25 +129,6 @@ func (q *Queries) CountScheduledExecutionContent(ctx context.Context, db DBTX, a
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const findExecutionInput = `-- name: FindExecutionInput :one
-SELECT id
-FROM agent_inputs WHERE agent_id=$1 AND
- idempotency_scope=$2 AND input_idempotency_key=$3
-`
-
-type FindExecutionInputParams struct {
-	AgentID uuid.UUID
-	Scope   *string
-	Key     *string
-}
-
-func (q *Queries) FindExecutionInput(ctx context.Context, db DBTX, arg FindExecutionInputParams) (uuid.UUID, error) {
-	row := db.QueryRow(ctx, findExecutionInput, arg.AgentID, arg.Scope, arg.Key)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
 }
 
 const firstExecutionBacklogRank = `-- name: FirstExecutionBacklogRank :one
@@ -360,7 +350,7 @@ SELECT $1,a.project_id,a.id,
  $11,$12,$13,
  $14
 FROM agents a WHERE a.id=$15 AND a.project_id=$16 AND a.state='active'
-RETURNING id,queued_at
+RETURNING id, project_id, agent_id, state, input_rank, actor_id, input_kind, integration_target_id, coalesce(idempotency_scope, '') AS idempotency_scope, coalesce(input_idempotency_key, '') AS input_idempotency_key, queued_at, admitted_event_id, admitted_at, canceled_at, delivery_mode, coalesce(control_type, '') AS control_type, target_interaction_id, agent_config_id, resolved_at, metadata, scheduled_for
 `
 
 type ReceiveExecutionInputParams struct {
@@ -383,8 +373,27 @@ type ReceiveExecutionInputParams struct {
 }
 
 type ReceiveExecutionInputRow struct {
-	ID       uuid.UUID
-	QueuedAt time.Time
+	ID                  uuid.UUID
+	ProjectID           uuid.UUID
+	AgentID             uuid.UUID
+	State               string
+	InputRank           int64
+	ActorID             *uuid.UUID
+	InputKind           string
+	IntegrationTargetID *uuid.UUID
+	IdempotencyScope    string
+	InputIdempotencyKey string
+	QueuedAt            time.Time
+	AdmittedEventID     *uuid.UUID
+	AdmittedAt          *time.Time
+	CanceledAt          *time.Time
+	DeliveryMode        string
+	ControlType         string
+	TargetInteractionID *uuid.UUID
+	AgentConfigID       *uuid.UUID
+	ResolvedAt          *time.Time
+	Metadata            json.RawMessage
+	ScheduledFor        *time.Time
 }
 
 func (q *Queries) ReceiveExecutionInput(ctx context.Context, db DBTX, arg ReceiveExecutionInputParams) (ReceiveExecutionInputRow, error) {
@@ -407,7 +416,29 @@ func (q *Queries) ReceiveExecutionInput(ctx context.Context, db DBTX, arg Receiv
 		arg.ProjectID,
 	)
 	var i ReceiveExecutionInputRow
-	err := row.Scan(&i.ID, &i.QueuedAt)
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.AgentID,
+		&i.State,
+		&i.InputRank,
+		&i.ActorID,
+		&i.InputKind,
+		&i.IntegrationTargetID,
+		&i.IdempotencyScope,
+		&i.InputIdempotencyKey,
+		&i.QueuedAt,
+		&i.AdmittedEventID,
+		&i.AdmittedAt,
+		&i.CanceledAt,
+		&i.DeliveryMode,
+		&i.ControlType,
+		&i.TargetInteractionID,
+		&i.AgentConfigID,
+		&i.ResolvedAt,
+		&i.Metadata,
+		&i.ScheduledFor,
+	)
 	return i, err
 }
 

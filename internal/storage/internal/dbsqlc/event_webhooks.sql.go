@@ -174,31 +174,44 @@ func (q *Queries) DeleteExpiredEventWebhookDeliveries(ctx context.Context, arg D
 	return result.RowsAffected(), nil
 }
 
-const enqueueEventWebhookDelivery = `-- name: EnqueueEventWebhookDelivery :exec
-INSERT INTO event_webhook_deliveries (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :exec
+WITH deliveries AS MATERIALIZED (
+    SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
+           (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
+           item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
+    FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS delivery(item, position)
+), matched AS (
+    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
+        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
+    FROM agents agent
+    JOIN projects project ON project.id = agent.project_id
+    JOIN orgs org ON org.id = project.org_id
+    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
+        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
+        webhook.agent_profile_id = agent.agent_profile_id OR
+        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
+    )
+    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
+    WHERE agent.id IN (SELECT agent_id FROM deliveries)
+      AND webhook.deleted_at IS NULL
+      AND project.deleted_at IS NULL
+      AND org.deleted_at IS NULL
+    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
+)
+INSERT INTO event_webhook_deliveries
+    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+FROM deliveries d
+JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+ORDER BY d.position, m.id
 `
 
-type EnqueueEventWebhookDeliveryParams struct {
-	OrgID             uuid.UUID
-	WebhookID         uuid.UUID
-	AgentID           uuid.UUID
-	EventSequence     *int64
-	ToolCallID        *uuid.UUID
-	ToolState         *string
-	InteractionUpdate *json.RawMessage
+type EnqueueMatchingEventWebhooksParams struct {
+	Deliveries json.RawMessage
 }
 
-func (q *Queries) EnqueueEventWebhookDelivery(ctx context.Context, arg EnqueueEventWebhookDeliveryParams) error {
-	_, err := q.db.Exec(ctx, enqueueEventWebhookDelivery,
-		arg.OrgID,
-		arg.WebhookID,
-		arg.AgentID,
-		arg.EventSequence,
-		arg.ToolCallID,
-		arg.ToolState,
-		arg.InteractionUpdate,
-	)
+func (q *Queries) EnqueueMatchingEventWebhooks(ctx context.Context, arg EnqueueMatchingEventWebhooksParams) error {
+	_, err := q.db.Exec(ctx, enqueueMatchingEventWebhooks, arg.Deliveries)
 	return err
 }
 
@@ -418,61 +431,6 @@ func (q *Queries) ListEventWebhooks(ctx context.Context, arg ListEventWebhooksPa
 			&i.DeletedAt,
 			&i.ScopeName,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMatchingEventWebhooks = `-- name: ListMatchingEventWebhooks :many
-WITH matched AS (
-    SELECT DISTINCT ON (webhook.url, webhook.signing_secret_id, event_type)
-        webhook.id, webhook.org_id, event_type
-    FROM agents agent
-    JOIN projects project ON project.id = agent.project_id
-    JOIN orgs org ON org.id = project.org_id
-    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
-        webhook.agent_profile_id = agent.agent_profile_id OR
-        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
-    )
-    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
-    WHERE agent.id = $1
-      AND webhook.deleted_at IS NULL
-      AND project.deleted_at IS NULL
-      AND org.deleted_at IS NULL
-    ORDER BY webhook.url, webhook.signing_secret_id, event_type, webhook.id
-)
-SELECT id, org_id, array_agg(event_type ORDER BY event_type)::text[] AS event_types
-FROM matched
-GROUP BY id, org_id
-ORDER BY id
-`
-
-type ListMatchingEventWebhooksParams struct {
-	AgentID uuid.UUID
-}
-
-type ListMatchingEventWebhooksRow struct {
-	ID         uuid.UUID
-	OrgID      uuid.UUID
-	EventTypes []string
-}
-
-func (q *Queries) ListMatchingEventWebhooks(ctx context.Context, arg ListMatchingEventWebhooksParams) ([]ListMatchingEventWebhooksRow, error) {
-	rows, err := q.db.Query(ctx, listMatchingEventWebhooks, arg.AgentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListMatchingEventWebhooksRow{}
-	for rows.Next() {
-		var i ListMatchingEventWebhooksRow
-		if err := rows.Scan(&i.ID, &i.OrgID, &i.EventTypes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

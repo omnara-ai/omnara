@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
@@ -47,4 +48,24 @@ func TestNormalizeAuthEmailCanonicalizesInternationalizedDomain(t *testing.T) {
 	if !valid || email != "User@BÜCHER.example" || normalized != "user@xn--bcher-kva.example" {
 		t.Fatalf("normalize auth email = (%q, %q, %t)", email, normalized, valid)
 	}
+}
+
+func TestEmailLinkKeepsCredentialsOutOfRequestURI(t *testing.T) {
+	t.Parallel()
+	h := Handler{publicURL: "https://app.example.com/"}
+	for _, path := range []string{"/verify-email", "/reset-password"} {
+		values := url.Values{"token": {"example+value/="}}
+		if path == "/verify-email" {
+			values.Set("return_to", "/oauth/authorize?client_id=client&state=abc%2B123&scope=openid+email")
+		}
+		link, err := url.Parse(h.emailLink(path, values))
+		require.NoError(t, err)
+		require.Equal(t, "app.example.com", link.Host)
+		require.Equal(t, path, link.RequestURI())
+		fields, err := url.ParseQuery(link.EscapedFragment())
+		require.NoError(t, err)
+		require.Equal(t, values, fields)
+	}
+	require.Equal(t, "https://app.example.com/device?user_code=ABCDE-F1234",
+		h.authURL("/device", url.Values{"user_code": {"ABCDE-F1234"}}))
 }

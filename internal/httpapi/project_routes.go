@@ -76,7 +76,9 @@ func (s strictOpenAPIServer) GetProject(
 	if err != nil {
 		return nil, err
 	}
-	response, err := projectResponse(scope.project)
+	response, err := visibleProjectResponse(identitystore.VisibleProjectRecord{
+		Project: scope.project, Roles: scope.roles,
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -54,7 +54,7 @@ func (s *testStore) GetEventWebhookEndpoint(
 	return s.endpoint, nil
 }
 
-func (s *testStore) GetAgentEventForWebhook(
+func (s *testStore) GetAgentEventForRead(
 	_ context.Context, _, _ uuid.UUID, sequence int64,
 ) (executionstore.AgentEventReadRecord, error) {
 	if sequence != s.record.Sequence {

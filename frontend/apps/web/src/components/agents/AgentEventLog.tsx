@@ -7,7 +7,6 @@ import { DataTable, type DataTableColumn } from '@/components/data-table/DataTab
 import { ArrowUpRight } from '@/components/icons'
 import { CodeTabsBlock, CopyButton, nodeHint, terminalHint } from '@/components/overview/CodeBlock'
 import { Highlighted } from '@/components/overview/highlight'
-import { inputCommands } from '@/components/overview/onboardingCli'
 import { Button } from '@/components/ui/button'
 import {
   MessageScroller,
@@ -15,10 +14,13 @@ import {
   MessageScrollerContent,
   MessageScrollerViewport,
 } from '@/components/ui/message-scroller'
+import { writeAgentViewMode } from '@/lib/agent-view-mode'
 import { docsUrl, guides } from '@/lib/docs'
 import { formatTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useWebConfig } from '@/lib/web-config'
+
+import { inputCommands } from './inputCommands'
 
 const kindClass: Record<AgentEvent['event_kind'], string> = {
   agent_input: 'text-sky-700 dark:text-sky-300',
@@ -126,7 +128,21 @@ function SendInputGuide({
         <p className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
           Build your own application or send a message via the
           <Button asChild variant="outline" size="sm">
-            <Link to="/projects/$projectId/agents/$agentId/chat" params={{ projectId, agentId }}>
+            <Link
+              to="/projects/$projectId/agents/$agentId/chat"
+              params={{ projectId, agentId }}
+              onClick={(event) => {
+                if (
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  writeAgentViewMode('chat')
+                }
+              }}
+            >
               Chat
             </Link>
           </Button>
@@ -164,7 +180,7 @@ export function AgentEventLog({
       <MessageScrollerViewport>
         <MessageScrollerContent
           className={cn(
-            'mx-auto w-full max-w-5xl gap-0 px-4 pt-2 pb-6 sm:px-6',
+            'before-pinned-actions:floating-launcher:pb-20 mx-auto w-full max-w-5xl gap-0 px-4 pt-2 pb-6 sm:px-6',
             showSendInputGuide && 'justify-center',
           )}
         >

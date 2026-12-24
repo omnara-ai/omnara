@@ -1,9 +1,9 @@
 import { useAgentProfiles, useAgents } from '@omnara/react'
 import type { EventWebhookScope } from '@omnara/sdk'
-import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
 
 import { ProfileReferenceLink } from '@/components/agents/AgentReferenceLinks'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { createResourceCombobox } from '@/components/ui/resource-combobox'
 import {
@@ -221,13 +221,13 @@ export function EventWebhookScopeLabel({
   return (
     <span className="flex items-center gap-1">
       Agent:{' '}
-      <Link
-        to="/projects/$projectId/agents/$agentId"
-        params={{ projectId, agentId: scope.agent_id }}
+      <PreferredAgentLink
+        projectId={projectId}
+        agentId={scope.agent_id}
         className="flex min-w-0 items-center gap-1.5 hover:underline"
       >
         <span className="truncate">{name ?? scope.agent_id}</span>
-      </Link>
+      </PreferredAgentLink>
     </span>
   )
 }

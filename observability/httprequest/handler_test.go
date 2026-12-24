@@ -5,16 +5,32 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/omnara-ai/omnara/observability/wideevent"
 	"github.com/stretchr/testify/require"
 )
+
+type failingFlusher struct{ *httptest.ResponseRecorder }
+
+func (failingFlusher) FlushError() error { return io.ErrClosedPipe }
+
+func TestHandlerForwardsStreamFlushErrors(t *testing.T) {
+	var logs bytes.Buffer
+	var flushErr error
+	handler := Handler(Config{Logger: testLogger(&logs)}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		flushErr = http.NewResponseController(w).Flush()
+	}))
+	handler.ServeHTTP(failingFlusher{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/stream", nil))
+	require.ErrorIs(t, flushErr, io.ErrClosedPipe)
+}
 
 func TestHandlerEmitsRoutedRequestEvent(t *testing.T) {
 	var logs bytes.Buffer
@@ -41,6 +57,53 @@ func TestHandlerEmitsRoutedRequestEvent(t *testing.T) {
 		}
 	}
 	require.NotContains(t, logs.String(), "secret", "query string was logged")
+}
+
+type failingWriter struct {
+	*httptest.ResponseRecorder
+	writeErr error
+}
+
+func (w failingWriter) Write(p []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w failingWriter) FlushError() error { return context.DeadlineExceeded }
+
+func TestHandlerCountsFirstWriteFailureWithoutChangingStatus(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		err    error
+	}{{"disconnect", syscall.EPIPE}, {"timeout", nil}} {
+		t.Run(tc.reason, func(t *testing.T) {
+			var logs bytes.Buffer
+			var flushErr error
+			set := metrics.New()
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("data"))
+				flushErr = http.NewResponseController(w).Flush()
+			})
+			handler := Handler(Config{
+				Logger: testLogger(&logs), Metrics: metrics.NewHTTPRecorder(set, metrics.SubsystemAPI),
+			}, mux)
+			request := httptest.NewRequest(http.MethodGet, "/items/123", nil)
+			handler.ServeHTTP(failingWriter{httptest.NewRecorder(), tc.err}, request)
+			require.ErrorIs(t, flushErr, context.DeadlineExceeded)
+			event := oneLogRecord(t, &logs)
+			require.Equal(t, float64(http.StatusOK), event["http.status_code"])
+			require.Equal(t, tc.reason, event["http.response_write_failure"])
+			scrape := httptest.NewRecorder()
+			set.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
+			require.Contains(t, scrape.Body.String(),
+				`omnara_api_response_write_failures_total{reason="`+tc.reason+`",route="/items/{id}"} 1`)
+			require.Equal(t, 1, strings.Count(scrape.Body.String(), "omnara_api_response_write_failures_total{"))
+		})
+	}
 }
 
 func TestHandlerWritesInternalErrorForPanic(t *testing.T) {
@@ -117,6 +180,7 @@ func TestHandlerPropagatesAbortHandler(t *testing.T) {
 
 func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
 	set := metrics.New(metrics.WithNamespace("test"))
+	requests := metrics.NewAPIRequestRecorder(set)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /orgs/{org}/ok", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -131,6 +195,9 @@ func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		panic("boom")
 	})
+	mux.HandleFunc("POST /panic", func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	})
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/guarded") {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -142,6 +209,9 @@ func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
 		Logger:  testLogger(&bytes.Buffer{}),
 		Metrics: metrics.NewHTTPRecorder(set, metrics.SubsystemAPI),
 		Mux:     mux,
+		StartTimer: func(ctx context.Context, _ *http.Request) (context.Context, *metrics.APIRequestTimer) {
+			return ctx, requests.Start(false)
+		},
 	}, guard)
 
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/orgs/org_123/ok", nil))
@@ -151,6 +221,7 @@ func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
 	cancel()
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/canceled", nil))
 	serveRecovering(handler, httptest.NewRequest(http.MethodPost, "/aborted", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/panic", nil))
 
 	scrape := httptest.NewRecorder()
 	set.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
@@ -163,6 +234,9 @@ func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
 		`test_api_requests_canceled_total{code="200",method="get",route="/canceled"} 1`,
 		`test_api_requests_total{code="500",method="post",route="/aborted"} 1`,
 		`test_api_request_duration_seconds_count{code="500",method="post",route="/aborted"} 1`,
+		`test_api_non_stream_request_duration_seconds_count{kind="http",status_class="2xx"} 2`,
+		`test_api_non_stream_request_duration_seconds_count{kind="http",status_class="4xx"} 2`,
+		`test_api_non_stream_request_duration_seconds_count{kind="http",status_class="5xx"} 2`,
 		`test_api_requests_in_flight 0`,
 	} {
 		require.Contains(t, body, want, "metrics missing %q:\n%s", want, body)

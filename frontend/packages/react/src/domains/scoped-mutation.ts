@@ -19,10 +19,13 @@ type BodyOf<TFn extends AnySdkFn<unknown>> = Parameters<TFn>[0]['body']
  * the full path+body envelope. Path, body, and response types are inferred
  * from the SDK function, so spec changes still surface at call sites.
  */
-export function useScopedMutation<TFn extends AnySdkFn<Data>, Data>(
+export function useScopedMutation<TFn extends AnySdkFn<Data>, Data, OnMutateResult = unknown>(
   fn: TFn & ((options: never) => Promise<{ data: Data }>),
   path: PathOf<TFn>,
-  options?: Omit<UseMutationOptions<NonNullable<Data>, Error, BodyOf<TFn>>, 'mutationFn'>,
+  options?: Omit<
+    UseMutationOptions<NonNullable<Data>, Error, BodyOf<TFn>, OnMutateResult>,
+    'mutationFn'
+  >,
 ) {
   const client = useOmnaraClient()
   return useMutation({

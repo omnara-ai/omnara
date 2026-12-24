@@ -19,11 +19,11 @@
     "format:check": "prettier --check ."
   },
   "devDependencies": {
-    "@oxlint/plugins": "1.97.0",
+    "@oxlint/plugins": "1.98.0",
     "eslint-plugin-simple-import-sort": "^14.0.0",
-    "oxlint": "1.97.0",
+    "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "react-doctor": "0.9.23",
     "typescript": "^5.6.0"

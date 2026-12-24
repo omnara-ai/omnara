@@ -82,11 +82,8 @@ func TestReadAgentTimelinePages(t *testing.T) {
 	older := turn
 	older.ID = uuid.New()
 	older.TurnSequence = 2
-	oldest := older
-	oldest.ID = uuid.New()
-	oldest.TurnSequence = 1
-
-	content, err := readAgentTurnsContent(summary, []executionstore.AgentTurnReadRecord{turn, older, oldest}, 2)
+	content, err := readAgentTurnsContent(summary,
+		executionstore.AgentTurnPage{Turns: []executionstore.AgentTurnReadRecord{turn, older}, HasMore: true})
 	require.NoError(t, err)
 	value := readAgentStructuredValue(t, content)
 	var page struct {
@@ -119,7 +116,8 @@ func TestReadAgentTimelinePages(t *testing.T) {
 	}
 	turnID, err := publicid.Encode(publicid.KindAgentTurn, event.TurnID)
 	require.NoError(t, err)
-	content, err = readAgentTurnEventsContent(summary, turnID, events, 2)
+	content, err = readAgentTurnEventsContent(summary, turnID,
+		executionstore.AgentEventPage{Events: events[1:], HasMore: true})
 	require.NoError(t, err)
 	var eventPage struct {
 		Agent  agentSummary `json:"agent"`
@@ -143,12 +141,12 @@ func TestReadAgentEmptyTimelinePages(t *testing.T) {
 	status := executionstore.AgentToolTarget{ID: uuid.New()}
 	summary, err := agentSummaryFromTarget(status)
 	require.NoError(t, err)
-	turns, err := readAgentTurnsContent(summary, nil, 10)
+	turns, err := readAgentTurnsContent(summary, executionstore.AgentTurnPage{})
 	require.NoError(t, err)
 	fields := readAgentJSONFields(t, readAgentStructuredValue(t, turns))
 	require.JSONEq(t, `[]`, string(fields["turns"]))
 	require.JSONEq(t, `null`, string(fields["next_before_turn_sequence"]))
-	events, err := readAgentTurnEventsContent(summary, "trn_example", nil, 20)
+	events, err := readAgentTurnEventsContent(summary, "trn_example", executionstore.AgentEventPage{})
 	require.NoError(t, err)
 	fields = readAgentJSONFields(t, readAgentStructuredValue(t, events))
 	require.JSONEq(t, `[]`, string(fields["events"]))
@@ -181,7 +179,8 @@ func TestReadAgentTurnSummaryIncludesEachEventOnce(t *testing.T) {
 				OpeningEvents:   []executionstore.AgentEventReadRecord{opening},
 				LatestEvent:     test.latest, LatestSemanticEvent: test.semantic,
 			}
-			content, err := readAgentTurnsContent(summary, []executionstore.AgentTurnReadRecord{turn}, 10)
+			content, err := readAgentTurnsContent(summary,
+				executionstore.AgentTurnPage{Turns: []executionstore.AgentTurnReadRecord{turn}})
 			require.NoError(t, err)
 			value := readAgentStructuredValue(t, content)
 			var result struct {
@@ -348,9 +347,11 @@ func TestReadAgentTimelineBytePagination(t *testing.T) {
 			var content toolResultContent
 			var err error
 			if turnPage {
-				content, err = readAgentTurnsContent(summary, turns[len(turns)-int(before)+1:], 20)
+				content, err = readAgentTurnsContent(summary,
+					executionstore.AgentTurnPage{Turns: turns[len(turns)-int(before)+1:]})
 			} else {
-				content, err = readAgentTurnEventsContent(summary, "trn_test", records[:before-1], 20)
+				content, err = readAgentTurnEventsContent(summary, "trn_test",
+					executionstore.AgentEventPage{Events: records[:before-1]})
 			}
 			require.NoError(t, err)
 			requireMatchesOutputSchema(t, schema, readAgentStructuredValue(t, content))

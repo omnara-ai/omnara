@@ -417,8 +417,7 @@ func (s strictOpenAPIServer) providerModelCatalog(
 	orgID uuid.UUID,
 	record modelstore.ModelProviderConfigRecord,
 ) openapigen.ModelCatalog {
-	if record.APIVariant == modelprotocol.APIVariantBedrock &&
-		record.AuthKind == modelstore.ModelProviderAuthKindSigV4 {
+	if record.SkipCatalogProbe() {
 		models := []openapigen.DiscoveredProviderModel{}
 		return openapigen.ModelCatalog{
 			Status: openapigen.ModelCatalogStatusOk,
@@ -1007,6 +1006,7 @@ func (s strictOpenAPIServer) ListProjectModelGrants(
 			Grant:              response,
 			Model:              model,
 			EffectiveReasoning: projectModelGrantEffectiveReasoningResponse(record.Effective),
+			SupportsTools:      record.Effective != nil && record.Effective.SupportsTools,
 		})
 	}
 	nextCursor, err := encodeResourceListNextCursor(

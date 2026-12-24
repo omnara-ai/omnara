@@ -1,4 +1,4 @@
-import type { DiscoveredProviderModel, ModelProviderConfig } from '@omnara/sdk'
+import type { DiscoveredProviderModel, ModelCatalog, ModelProviderConfig } from '@omnara/sdk'
 import { useState } from 'react'
 
 import {
@@ -11,6 +11,7 @@ import {
   configuredModelDraft,
   configuredModelDraftError,
 } from './CreateConfiguredModelDialogState'
+import { parseBedrockEndpoint } from './CreateModelProviderDialogState'
 import { useConfiguredModelSubmission } from './useConfiguredModelSubmission'
 import { useModelPickerKeyboard } from './useModelPickerKeyboard'
 import { useModelPickerOptions } from './useModelPickerOptions'
@@ -37,6 +38,7 @@ export function AddConfiguredModelsView({
   dismissLabel,
   onDone,
   onEditProvider,
+  inline,
 }: {
   orgId: string
   providers: ModelProviderConfig[]
@@ -48,6 +50,7 @@ export function AddConfiguredModelsView({
   onDone: () => void
   /** Discards the provider and returns to its settings, offered while its catalog fails. */
   onEditProvider?: () => Promise<void>
+  inline?: boolean
 }) {
   const submission = useConfiguredModelSubmission(orgId, onDone, defaultProjectIds)
   const { provider, providerId, options, setSelected } = useProviderSelection(
@@ -74,6 +77,7 @@ export function AddConfiguredModelsView({
     drafts,
     search,
   })
+  const bedrockHint = bedrockModelHint(provider, catalog)
   const { retrying, submitting } = submission
   const locked = submitting || retrying
 
@@ -89,7 +93,7 @@ export function AddConfiguredModelsView({
   }
 
   function newDraft(model: DiscoveredProviderModel) {
-    return configuredModelDraft(model, takenNames())
+    return configuredModelDraft(model, takenNames(), provider?.api_format)
   }
 
   const ready = drafts.length > 0 && drafts.every((draft) => !draftError(draft))
@@ -175,14 +179,17 @@ export function AddConfiguredModelsView({
         onSearchKeyDown={onSearchKeyDown}
         searchRef={searchRef}
         disabled={locked}
+        inline={inline}
       />
+      {bedrockHint}
       <ConfiguredModelPickerList
         listRef={listRef}
         providerName={provider?.name ?? 'the provider'}
         catalog={catalog}
         catalogError={catalogError}
         loading={loading}
-        empty={empty}
+        empty={empty && !bedrockHint}
+        compact={!!bedrockHint && !catalog?.models?.length && existingNames.size === 0}
         search={search}
         drafts={drafts}
         draftError={draftError}
@@ -232,8 +239,49 @@ export function AddConfiguredModelsView({
         onPrimary={() => {
           void (retrying ? retrySharing() : addModels())
         }}
+        inline={inline}
       />
     </div>
+  )
+}
+
+function bedrockModelHint(provider: ModelProviderConfig | undefined, catalog?: ModelCatalog) {
+  if (!provider || catalog?.status !== 'ok') return null
+  const endpoint = parseBedrockEndpoint(provider.base_url, provider.endpoint_path)
+  if (!endpoint && provider.api_variant !== 'bedrock') return null
+  if (catalog.models?.length) {
+    return (
+      <p role="status" className="text-muted-foreground text-sm">
+        Some listed models may require a different Bedrock API or URL path.
+      </p>
+    )
+  }
+  const skipped =
+    provider.auth_kind === 'sigv4' || (endpoint?.service === 'bedrock' && !endpoint.gateway)
+  if (!skipped && (provider.api_variant !== 'bedrock' || endpoint?.gateway)) return null
+  return (
+    <p role="status" className="text-muted-foreground text-sm">
+      {endpoint?.gateway ? (
+        'Enter a model alias or inference profile allowed by your gateway.'
+      ) : (
+        <>
+          Enter a model ID above. Check the API, path and context window
+          {endpoint && ' for ' + endpoint.region} on the{' '}
+          <a
+            className="underline"
+            href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html"
+            target="_blank"
+            rel="noreferrer"
+          >
+            AWS model card
+          </a>
+          .
+        </>
+      )}{' '}
+      {skipped
+        ? 'Credentials and model access haven’t been tested.'
+        : 'Listing models does not verify inference access.'}
+    </p>
   )
 }
 

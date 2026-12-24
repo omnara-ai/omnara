@@ -815,7 +815,7 @@ func TestCustomOverridesUseExternalCompletion(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, DispatchDeferred, waiting.Disposition)
 		result, err := f.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
-			ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: record.ID,
+			ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: record.ID, Caller: record.Caller,
 			Outcome:       executionstore.ToolResultOutcomeSucceeded,
 			ContentBlocks: json.RawMessage(`[{"type":"text","text":"external result"}]`),
 		})
@@ -831,7 +831,8 @@ func TestNativeOverrideMismatchIsTerminal(t *testing.T) {
 	call := f.recordToolCall(t, ctx, "command", "run_command", `{"command":"ignored"}`, f.Now)
 	id := f.toolCallID(t, ctx, call.ID)
 	_, err := f.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
-		ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: id, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: id, Caller: "model",
+		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"external"}]`),
 	})
 	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)

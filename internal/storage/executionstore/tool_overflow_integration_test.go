@@ -238,6 +238,7 @@ func TestToolOverflowCompletionAndReplay(t *testing.T) {
 				ProjectID:     testProjectID,
 				AgentID:       fixture.AgentID,
 				ID:            id,
+				Caller:        "model",
 				Outcome:       executionstore.ToolResultOutcomeSucceeded,
 				ContentBlocks: parts,
 			})

@@ -13,18 +13,18 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "hono": "^4.13.19",
+    "hono": "^5.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@hono/node-server": "^2.1.8",
-    "@types/node": "^26.6.6",
+    "@hono/node-server": "^2.1.12",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.3"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

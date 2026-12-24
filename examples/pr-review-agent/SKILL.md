@@ -82,7 +82,7 @@ Ask the user these in one message, with the defaults, so they can answer
 ## 3. Pick the model and machine pool
 
 1. `npx omnara grant models list --json`: each item has `model.provider_config`
-   and `model.name`. Use `anthropic/claude-opus-5.5` on `omnara-openrouter` if
+   and `model.name`. Use `anthropic/claude-opus-5.6` on `omnara-openrouter` if
    it's granted (`agent.yaml` runs it at high reasoning effort), otherwise the
    strongest coding model on the list. The choice gives `MODEL_PROVIDER_CONFIG`
    and `MODEL_NAME`.

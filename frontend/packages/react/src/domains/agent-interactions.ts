@@ -10,24 +10,21 @@ import {
   getAgentQueryKey,
   listAgentInteractionsOptions,
   listAgentInteractionsQueryKey,
-  listAgentsQueryKey,
-  listOrgAgentsQueryKey,
 } from '@omnara/sdk/tanstack'
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
 import type { AgentChatScope } from './agent-chat-types'
 import { agentInputBacklogQueryKey } from './agent-input-backlog'
+import { invalidateAgentLists } from './agents'
+import { generatedQueryKey } from './query-keys'
 
 const openInteractionsQuery = { state: 'open', limit: 100, include_subagents: true } as const
 
 /** The query key for an agent's open interactions, shared by everything that
  * reads or invalidates them (the hook, the resolve mutation, and the chat
  * session). */
-export function openAgentInteractionsQueryKey(
-  client: OmnaraClient,
-  path: { orgID: string; projectID: string; agentID: string },
-) {
+export function openAgentInteractionsQueryKey(client: OmnaraClient, path: AgentChatScope) {
   return listAgentInteractionsQueryKey({ path, query: openInteractionsQuery, client })
 }
 
@@ -90,39 +87,37 @@ export function useResolveAgentInteraction(orgID: string, projectID: string, age
 export function useCancelAgent(orgID: string, projectID: string, agentID: string) {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
+  const scope = { orgID, projectID, agentID }
   return useMutation({
-    mutationFn: async () => {
-      const { data } = await sdk.cancelAgent({
-        client,
-        path: { orgID, projectID, agentID },
-      })
-      return data
-    },
+    mutationFn: async () => (await sdk.cancelAgent({ client, path: scope })).data,
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({
-          queryKey: getAgentQueryKey({ path: { orgID, projectID, agentID }, client }),
+          queryKey: getAgentQueryKey({ path: scope, client }),
+        }),
+        invalidateAgentLists(queryClient, client, orgID, projectID),
+        queryClient.invalidateQueries({
+          queryKey: openAgentInteractionsQueryKey(client, scope),
         }),
         queryClient.invalidateQueries({
-          queryKey: listAgentsQueryKey({ path: { orgID, projectID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: listOrgAgentsQueryKey({ path: { orgID }, client }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: openAgentInteractionsQueryKey(client, { orgID, projectID, agentID }),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: agentInputBacklogQueryKey(client, { orgID, projectID, agentID }),
+          queryKey: agentInputBacklogQueryKey(client, scope),
         }),
       ])
     },
   })
 }
 
-function spawnsSubagent(
+const subagentTools: ReadonlySet<string> = new Set([
+  'spawn_agent',
+  'send_agent_message',
+  'stop_agent',
+])
+const stopAgentTools: ReadonlySet<string> = new Set(['stop_agent'])
+
+function resultOfBuiltInTool(
   event: AgentEvent,
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
+  tools: ReadonlySet<string>,
 ): boolean {
   if (event.event_kind !== 'tool_result') return false
   return hasEvent(
@@ -133,7 +128,7 @@ function spawnsSubagent(
           block.type === 'tool_call' &&
           block.tool_call_id === event.tool_call_id &&
           block.tool_type === 'built_in' &&
-          block.name === 'spawn_agent',
+          tools.has(block.name),
       ),
   )
 }
@@ -168,21 +163,31 @@ export async function invalidateSubagentList(
   event: AgentEvent,
   hasEvent: (matches: (event: AgentEvent) => boolean) => boolean,
 ): Promise<void> {
+  if (resultOfBuiltInTool(event, hasEvent, stopAgentTools)) {
+    void invalidateOtherAgentDetails(queryClient, scope)
+  }
   if (
-    !spawnsSubagent(event, hasEvent) &&
+    !resultOfBuiltInTool(event, hasEvent, subagentTools) &&
     !(await sentBySubagent(queryClient, client, scope, event))
   ) {
     return
   }
-  await Promise.all([
-    queryClient.invalidateQueries({
-      queryKey: listAgentsQueryKey({
-        path: { orgID: scope.orgID, projectID: scope.projectID },
-        client,
-      }),
-    }),
-    queryClient.invalidateQueries({
-      queryKey: listOrgAgentsQueryKey({ path: { orgID: scope.orgID }, client }),
-    }),
-  ])
+  await invalidateAgentLists(queryClient, client, scope.orgID, scope.projectID)
+}
+
+function invalidateOtherAgentDetails(queryClient: QueryClient, scope: AgentChatScope) {
+  return queryClient.invalidateQueries(
+    {
+      predicate: (query) => {
+        const entry = generatedQueryKey(query)
+        return (
+          entry?._id === 'getAgent' &&
+          entry.path?.orgID === scope.orgID &&
+          entry.path.projectID === scope.projectID &&
+          entry.path.agentID !== scope.agentID
+        )
+      },
+    },
+    { cancelRefetch: false },
+  )
 }

@@ -64,6 +64,16 @@ func newServiceProcess(cmd *exec.Cmd, logs *safeLogBuffer) serviceProcess {
 	}
 }
 
+func (e *serviceE2EEnvironment) processLabel(name string, cmd *exec.Cmd) string {
+	if e.releaseLabel == "" {
+		return name
+	}
+	if cmd.Process == nil {
+		return e.releaseLabel + " " + name
+	}
+	return fmt.Sprintf("%s %s (pid %d)", e.releaseLabel, name, cmd.Process.Pid)
+}
+
 func serviceProcessEnv(overrides ...string) []string {
 	overrideKeys := make(map[string]bool, len(overrides))
 	for _, item := range overrides {
@@ -208,7 +218,7 @@ func (e *serviceE2EEnvironment) startAPIWithWebServing(
 	cmd.Stderr = stderr
 	require.NoError(t, cmd.Start(), "start api")
 	proc := newServiceProcess(cmd, stderr)
-	registerSubprocessCleanup(t, "api", proc)
+	registerSubprocessCleanup(t, e.processLabel("api", cmd), proc)
 	waitForHTTP(t, ctx, e.apiMetricsURL+"/healthz", stderr)
 	return proc
 }
@@ -258,7 +268,7 @@ func (e *serviceE2EEnvironment) startWorker(
 	cmd.Stderr = stderr
 	require.NoError(t, cmd.Start(), "start worker binary")
 	proc := newServiceProcess(cmd, stderr)
-	registerSubprocessCleanup(t, "worker", proc)
+	registerSubprocessCleanup(t, e.processLabel("worker", cmd), proc)
 	waitForHTTP(t, ctx, e.workerURL+"/healthz", stderr)
 	return proc
 }
@@ -284,6 +294,13 @@ WHERE org_id = (SELECT org_id FROM projects WHERE id = $1)
 
 func (e *serviceE2EEnvironment) startMaintenance(t *testing.T, ctx context.Context) serviceProcess {
 	t.Helper()
+	return e.startMaintenanceWithInterval(t, ctx, "10s")
+}
+
+func (e *serviceE2EEnvironment) startMaintenanceWithInterval(
+	t *testing.T, ctx context.Context, interval string,
+) serviceProcess {
+	t.Helper()
 	maintenancePath := serviceE2EBinary(t, ctx, e.repoRoot, "maintenance", "./cmd/maintenance")
 	cmd := exec.Command(maintenancePath)
 	prepareServiceProcess(t, cmd)
@@ -292,13 +309,14 @@ func (e *serviceE2EEnvironment) startMaintenance(t *testing.T, ctx context.Conte
 		"OMNARA_MAINTENANCE_METRICS_ADDR="+e.maintenanceListenAddr, "OMNARA_DATABASE_URL="+e.databaseURL,
 		"OMNARA_REDIS_URL="+e.redisURL, "OMNARA_MEMORY_DIR="+filepath.Join(e.root, "memory"),
 		"OMNARA_SECRET_ENCRYPTION_KEYS={\"e2e-local\":\""+e.secretEncryptionKey+"\"}",
-		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local", "OMNARA_MAINTENANCE_INTERVAL=10s", "OMNARA_LOG_LEVEL=error")
+		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local", "OMNARA_MAINTENANCE_INTERVAL="+interval,
+		"OMNARA_LOG_LEVEL=error")
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
 	require.NoError(t, cmd.Start(), "start maintenance binary")
 	proc := newServiceProcess(cmd, stderr)
-	registerSubprocessCleanup(t, "maintenance", proc)
+	registerSubprocessCleanup(t, e.processLabel("maintenance", cmd), proc)
 	waitForHTTP(t, ctx, e.maintenanceURL+"/healthz", stderr)
 	return proc
 }
@@ -748,7 +766,7 @@ func serviceE2EBinary(t *testing.T, ctx context.Context, repoRoot, name, pkg str
 }
 
 func buildServiceE2EBinary(ctx context.Context, repoRoot, name, pkg string, env []string) (string, error) {
-	key := strings.Join(append([]string{pkg}, env...), "\x00")
+	key := strings.Join(append([]string{repoRoot, name, pkg}, env...), "\x00")
 	serviceE2EBinaryMu.Lock()
 	build, ok := serviceE2EBinaryBuilds[key]
 	if !ok {

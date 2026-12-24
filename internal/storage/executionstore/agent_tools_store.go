@@ -264,27 +264,31 @@ func CompleteAgentToolRead(
 
 func (r *ToolCallReader) ReadConfiguredAgentTurns(
 	ctx context.Context, id uuid.UUID, before int64, limit int32,
-) (AgentToolTarget, []AgentTurnReadRecord, error) {
+) (AgentToolTarget, AgentTurnPage, error) {
 	target, err := r.readAgentToolTarget(ctx, id)
 	if err != nil {
-		return AgentToolTarget{}, nil, err
+		return AgentToolTarget{}, AgentTurnPage{}, err
 	}
-	turns, err := listAgentTurnsForReadTx(ctx, r.transaction.q, r.transaction.input.ProjectID, id, before, limit)
+	turns, err := listAgentTurnsForReadTx(
+		ctx, r.transaction.q, r.transaction.input.ProjectID, id, before, HistoryPageRequest{Limit: limit},
+	)
 	return target, turns, err
 }
 
 func (r *ToolCallReader) ReadConfiguredAgentTurnEvents(
 	ctx context.Context, id, turnID uuid.UUID, before int64, limit int32,
-) (AgentToolTarget, []AgentEventReadRecord, error) {
+) (AgentToolTarget, AgentEventPage, error) {
 	target, err := r.readAgentToolTarget(ctx, id)
 	if err != nil {
-		return AgentToolTarget{}, nil, err
+		return AgentToolTarget{}, AgentEventPage{}, err
 	}
 	projectID := r.transaction.input.ProjectID
 	if err := checkAgentToolTurn(ctx, r.transaction.q, projectID, id, turnID); err != nil {
-		return AgentToolTarget{}, nil, err
+		return AgentToolTarget{}, AgentEventPage{}, err
 	}
-	events, err := listTurnEventsForReadTx(ctx, r.transaction.q, projectID, id, turnID, before, limit)
+	events, err := listTurnEventsForReadTx(
+		ctx, r.transaction.q, projectID, id, turnID, before, HistoryPageRequest{Limit: limit},
+	)
 	return target, events, err
 }
 

@@ -14,6 +14,7 @@ import (
 )
 
 type defaultModelProviderTemplateFile struct {
+	AssistantModel       string                       `yaml:"assistant_model"`
 	Provisioner          string                       `yaml:"provisioner"`
 	Name                 string                       `yaml:"name"`
 	CredentialSecretName string                       `yaml:"credential_secret_name"`
@@ -89,6 +90,7 @@ func defaultModelProviderTemplateFromFile(
 		return modelstore.DefaultModelProviderTemplate{}, err
 	}
 	template := modelstore.DefaultModelProviderTemplate{
+		AssistantModel:       parsed.AssistantModel,
 		Provisioner:          parsed.Provisioner,
 		Name:                 parsed.Name,
 		CredentialSecretName: parsed.CredentialSecretName,

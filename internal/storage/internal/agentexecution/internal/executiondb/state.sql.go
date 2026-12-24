@@ -12,7 +12,7 @@ import (
 )
 
 const loadExecutionFamily = `-- name: LoadExecutionFamily :one
-SELECT root_agent_id,parent_agent_id FROM agents WHERE project_id=$1 AND id=$2
+SELECT parent_agent_id FROM agents WHERE project_id=$1 AND id=$2
 `
 
 type LoadExecutionFamilyParams struct {
@@ -20,16 +20,11 @@ type LoadExecutionFamilyParams struct {
 	ID        uuid.UUID
 }
 
-type LoadExecutionFamilyRow struct {
-	RootAgentID   uuid.UUID
-	ParentAgentID *uuid.UUID
-}
-
-func (q *Queries) LoadExecutionFamily(ctx context.Context, db DBTX, arg LoadExecutionFamilyParams) (LoadExecutionFamilyRow, error) {
+func (q *Queries) LoadExecutionFamily(ctx context.Context, db DBTX, arg LoadExecutionFamilyParams) (*uuid.UUID, error) {
 	row := db.QueryRow(ctx, loadExecutionFamily, arg.ProjectID, arg.ID)
-	var i LoadExecutionFamilyRow
-	err := row.Scan(&i.RootAgentID, &i.ParentAgentID)
-	return i, err
+	var parent_agent_id *uuid.UUID
+	err := row.Scan(&parent_agent_id)
+	return parent_agent_id, err
 }
 
 const loadExecutionScope = `-- name: LoadExecutionScope :one

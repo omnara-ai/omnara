@@ -26,11 +26,13 @@ func publicID(kind publicid.Kind, id uuid.UUID) (string, error) {
 }
 
 func setVariant(dst json.Unmarshaler, variant any) error {
-	raw, err := json.Marshal(variant)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(variant); err != nil {
 		return err
 	}
-	return dst.UnmarshalJSON(raw)
+	return dst.UnmarshalJSON(bytes.TrimSpace(buf.Bytes()))
 }
 
 func encodeEvent[T openapi.AgentInputEvent | openapi.ModelOutputEvent |
@@ -396,17 +398,6 @@ func TimelineLimit(value *int32, defaultValue, maxValue int32) (int32, error) {
 		return 0, fmt.Errorf("limit must be an integer between 1 and %d", maxValue)
 	}
 	return *value, nil
-}
-
-func TrimEventsBeforePage(
-	events []executionstore.AgentEventReadRecord,
-	limit int32,
-) ([]executionstore.AgentEventReadRecord, *int64) {
-	if len(events) <= int(limit) {
-		return events, nil
-	}
-	nextBeforeSequence := events[1].Sequence
-	return events[1:], &nextBeforeSequence
 }
 
 type storedContentBlockType struct {

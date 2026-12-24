@@ -91,13 +91,16 @@ func (q *Queries) ListAgentEventFrontiers(ctx context.Context, arg ListAgentEven
 const listCompactionAtomicGroups = `-- name: ListCompactionAtomicGroups :many
 WITH atomic_groups AS (
   SELECT 'tool_call_result'::text AS group_kind,
-         tool_call.source_event_sequence AS start_sequence,
+         source.sequence AS start_sequence,
          CASE
            WHEN bool_or(result_event.sequence IS NULL)
              THEN $1::bigint + 1
            ELSE max(result_event.sequence)
          END::bigint AS end_sequence
-  FROM tool_call_read_projection tool_call
+  FROM agent_events source
+  JOIN tool_calls tool_call
+    ON tool_call.agent_id = source.agent_id
+   AND tool_call.model_output_id = source.model_output_id
   LEFT JOIN tool_call_results result
     ON result.agent_id = tool_call.agent_id
    AND result.tool_call_id = tool_call.id
@@ -105,35 +108,47 @@ WITH atomic_groups AS (
     ON result_event.agent_id = result.agent_id
    AND result_event.tool_call_result_id = result.id
   WHERE tool_call.project_id = $2
-    AND tool_call.agent_id = $3
+    AND source.agent_id = $3
+    AND source.event_kind = 'model_output'
     AND tool_call.caller = 'model'
-    AND tool_call.source_event_sequence <= $1
+    AND (SELECT true FROM tool_calls c WHERE c.agent_id = $3 ORDER BY c.created_at LIMIT 1)
+    AND source.sequence > CASE WHEN $4::bigint <= 0 THEN 0 ELSE coalesce((
+      SELECT max(checkpoint.summarized_through_event_sequence)
+      FROM context_checkpoints checkpoint
+      WHERE checkpoint.agent_id = $3
+        AND checkpoint.summarized_through_event_sequence <= $4
+    ), 0) END
+    AND source.sequence <= $1
     AND (result_event.sequence IS NULL OR result_event.sequence > $4)
-  GROUP BY tool_call.source_event_sequence
-  HAVING CASE
-           WHEN bool_or(result_event.sequence IS NULL)
-             THEN $1::bigint + 1
-           ELSE max(result_event.sequence)
-         END > tool_call.source_event_sequence
+  GROUP BY source.sequence
 
   UNION ALL
 
   SELECT 'turn_opening'::text AS group_kind,
-         min(opening_event.sequence)::bigint AS start_sequence,
+         CASE WHEN $4 > 0 AND opening_event.turn_id = (
+                SELECT prior.turn_id FROM agent_events prior
+                WHERE prior.agent_id = $3 AND prior.is_opening_event
+                  AND prior.sequence <= $4
+                ORDER BY prior.sequence DESC LIMIT 1
+              )
+              THEN (SELECT min(first_opening.sequence) FROM agent_events first_opening
+                    WHERE first_opening.agent_id = $3
+                      AND first_opening.turn_id = opening_event.turn_id
+                      AND first_opening.is_opening_event)
+              ELSE min(opening_event.sequence)
+         END::bigint AS start_sequence,
          max(opening_event.sequence)::bigint AS end_sequence
   FROM agent_events opening_event
-  JOIN agents opening_agent
-    ON opening_agent.project_id = $2
-   AND opening_agent.id = opening_event.agent_id
-  WHERE opening_event.agent_id = $3
+  WHERE EXISTS (SELECT 1 FROM agents WHERE id = $3 AND project_id = $2)
+    AND opening_event.agent_id = $3
     AND opening_event.is_opening_event
+    AND opening_event.sequence > greatest($4, 0)
     AND opening_event.sequence <= $1
   GROUP BY opening_event.turn_id
-  HAVING count(*) > 1
-     AND max(opening_event.sequence) > $4
 )
 SELECT group_kind, start_sequence, end_sequence
 FROM atomic_groups
+WHERE end_sequence > start_sequence
 ORDER BY start_sequence, end_sequence, group_kind
 `
 

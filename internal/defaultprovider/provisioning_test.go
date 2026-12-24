@@ -3,6 +3,7 @@ package defaultprovider
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 )
 
 type provisioningStoreStub struct {
+	assistantCalls        int
+	assistantErr          error
 	claim                 orglifecycle.DefaultModelProviderProvisioningClaim
 	found                 bool
 	claimedOrganizationID uuid.UUID
@@ -44,6 +47,13 @@ func (stub *provisioningStoreStub) CompleteDefaultModelProviderProvisioning(
 	return stub.complete(input)
 }
 
+func (stub *provisioningStoreStub) SetupDefaultAssistant(
+	context.Context, uuid.UUID, uuid.UUID, modelstore.DefaultModelProviderTemplate,
+) error {
+	stub.assistantCalls++
+	return stub.assistantErr
+}
+
 func (stub *provisioningStoreStub) RetryDefaultModelProviderProvisioning(
 	_ context.Context,
 	input orglifecycle.RetryDefaultModelProviderProvisioningInput,
@@ -66,7 +76,7 @@ func (stub hostedCredentialProvisionerStub) ProvisionHostedCredential(
 func TestRunnerCompletesIssuedCredential(t *testing.T) {
 	claim := testProvisioningClaim()
 	template := testProvisioningTemplate()
-	store := &provisioningStoreStub{claim: claim, found: true}
+	store := &provisioningStoreStub{claim: claim, found: true, assistantErr: errors.New("assistant unavailable")}
 	store.complete = func(input orglifecycle.CompleteDefaultModelProviderProvisioningInput) error {
 		require.Equal(t, claim.ClaimToken, input.Claim.ClaimToken, "unexpected completion input: %+v", input)
 		require.Equal(t, template.Name, input.Template.Name, "unexpected completion input: %+v", input)
@@ -77,7 +87,7 @@ func TestRunnerCompletesIssuedCredential(t *testing.T) {
 		t.Fatalf("unexpected retry: %+v", input)
 		return nil
 	}
-	runner := NewRunner(store, hostedCredentialProvisionerStub(func(
+	runner := NewRunner(slog.Default(), store, hostedCredentialProvisionerStub(func(
 		_ context.Context,
 		request modelprovider.HostedCredentialRequest,
 	) (modelprovider.ProvisionHostedCredentialResponse, error) {
@@ -90,6 +100,7 @@ func TestRunnerCompletesIssuedCredential(t *testing.T) {
 	}), template)
 
 	attempted, organizationID, err := runner.RunNext(context.Background())
+	require.Equal(t, 1, store.assistantCalls)
 	if err != nil || !attempted || organizationID == "" {
 		t.Fatalf("run next = attempted=%t org=%q err=%v", attempted, organizationID, err)
 	}
@@ -103,7 +114,7 @@ func TestRunnerClaimsRequestedOrganization(t *testing.T) {
 		t.Fatalf("unexpected retry: %+v", input)
 		return nil
 	}
-	runner := NewRunner(store, hostedCredentialProvisionerStub(func(
+	runner := NewRunner(slog.Default(), store, hostedCredentialProvisionerStub(func(
 		context.Context,
 		modelprovider.HostedCredentialRequest,
 	) (modelprovider.ProvisionHostedCredentialResponse, error) {
@@ -128,7 +139,7 @@ func TestRunnerSchedulesPendingRetry(t *testing.T) {
 		retry = input
 		return nil
 	}
-	runner := NewRunner(store, hostedCredentialProvisionerStub(func(
+	runner := NewRunner(slog.Default(), store, hostedCredentialProvisionerStub(func(
 		context.Context,
 		modelprovider.HostedCredentialRequest,
 	) (modelprovider.ProvisionHostedCredentialResponse, error) {
@@ -151,7 +162,7 @@ func TestRunnerSurfacesRetryScheduleFailure(t *testing.T) {
 		return nil
 	}
 	store.retry = func(orglifecycle.RetryDefaultModelProviderProvisioningInput) error { return retryErr }
-	runner := NewRunner(store, hostedCredentialProvisionerStub(func(
+	runner := NewRunner(slog.Default(), store, hostedCredentialProvisionerStub(func(
 		context.Context,
 		modelprovider.HostedCredentialRequest,
 	) (modelprovider.ProvisionHostedCredentialResponse, error) {
@@ -175,7 +186,7 @@ func TestRunnerRetriesCompletionFailure(t *testing.T) {
 		retry = input
 		return nil
 	}
-	runner := NewRunner(store, hostedCredentialProvisionerStub(func(
+	runner := NewRunner(slog.Default(), store, hostedCredentialProvisionerStub(func(
 		context.Context,
 		modelprovider.HostedCredentialRequest,
 	) (modelprovider.ProvisionHostedCredentialResponse, error) {
@@ -185,6 +196,7 @@ func TestRunnerRetriesCompletionFailure(t *testing.T) {
 	attempted, _, err := runner.RunNext(context.Background())
 	require.True(t, attempted, "run next")
 	require.ErrorIs(t, err, completeErr, "run next")
+	require.Zero(t, store.assistantCalls)
 	require.Equal(t, claim.ClaimToken, retry.Claim.ClaimToken, "retry = %+v, want initial retry delay", retry)
 	require.Equal(t, initialRetryDelay, retry.Delay, "retry = %+v, want initial retry delay", retry)
 }
@@ -205,7 +217,7 @@ func TestRunnerDoesNotRetryTerminalCompletion(t *testing.T) {
 				t.Fatalf("unexpected retry: %+v", input)
 				return nil
 			}
-			runner := NewRunner(store, hostedCredentialProvisionerStub(func(
+			runner := NewRunner(slog.Default(), store, hostedCredentialProvisionerStub(func(
 				context.Context,
 				modelprovider.HostedCredentialRequest,
 			) (modelprovider.ProvisionHostedCredentialResponse, error) {

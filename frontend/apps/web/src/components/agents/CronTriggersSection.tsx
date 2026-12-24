@@ -176,7 +176,7 @@ function CronTriggerRunButton({
           onSuccess: (result) => {
             if (trigger.target.type === 'profile' && result.agent_id) {
               void navigate({
-                to: '/projects/$projectId/agents/$agentId/events',
+                to: '/projects/$projectId/agents/$agentId',
                 params: { projectId, agentId: result.agent_id },
                 ignoreBlocker: true,
               })

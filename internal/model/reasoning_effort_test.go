@@ -112,13 +112,19 @@ func TestClaudeDefaultReasoningEffort(t *testing.T) {
 	t.Parallel()
 
 	for slug, want := range map[string]string{
-		"claude-opus-5-5":   "medium",
-		"claude-haiku-5-5":  "medium",
-		"claude-sonnet-5-5": "high",
-		"claude-fable-5-2":  "high",
-		"claude-opus-5":     "high",
-		"claude-opus-4-8":   "",
-		"gpt-6-sol":         "",
+		"claude-opus-5-6":             "medium",
+		"claude-sonnet-5-6":           "medium",
+		"anthropic/claude-opus-5.6":   "medium",
+		"anthropic/claude-sonnet-5.6": "medium",
+		"claude-opus-5-6-20261221":    "medium",
+		"claude-sonnet-5-6-20261221":  "medium",
+		"claude-opus-5-5":             "medium",
+		"claude-haiku-5-5":            "medium",
+		"claude-sonnet-5-5":           "high",
+		"claude-fable-5-2":            "high",
+		"claude-opus-5":               "high",
+		"claude-opus-4-8":             "",
+		"gpt-6-sol":                   "",
 	} {
 		require.Equal(t, want, ClaudeDefaultReasoningEffort(slug), slug)
 	}

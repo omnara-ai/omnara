@@ -2,6 +2,7 @@ package modelprovider
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,6 +16,12 @@ import (
 )
 
 var discoverWithLoopback = NewDiscoverer(nil, true, nil)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 func discoveryProviderConfig(
 	baseURL string,
@@ -98,6 +105,150 @@ func TestDiscoverModelsSendsProviderHeadersWithoutOverridingAuth(t *testing.T) {
 	headers := map[string]string{"X-Gateway-Key": "gw-secret", "Authorization": "Bearer custom"}
 	_, err := discoverWithLoopback(context.Background(), config, "sk-good", headers)
 	require.NoError(t, err, "DiscoverModels")
+}
+
+func TestBedrockCatalogRoutes(t *testing.T) {
+	t.Parallel()
+	const runtime = "https://bedrock-runtime.us-west-2.amazonaws.com"
+	const mantle = "https://bedrock-mantle.us-west-2.api.aws"
+	const gateway = runtime + "/gateway/gw_example"
+	const responses = modelprotocol.APIFormatOpenAIResponses
+	const chat = modelprotocol.APIFormatOpenAIChatCompletions
+	const messages = modelprotocol.APIFormatAnthropicMessages
+	for _, tc := range []struct {
+		base, path string
+		format     modelprotocol.APIFormat
+		want       string
+	}{
+		{runtime + "/openai/v1", "/responses", responses, ""},
+		{mantle + "/v1", "/chat/completions", chat, mantle + "/v1/models"},
+		{mantle + "/openai/v1", "/responses", responses, mantle + "/v1/models"},
+		{mantle + "/anthropic/v1", "/messages", messages, mantle + "/v1/models"},
+		{mantle, "/openai/v1/chat/completions", chat, mantle + "/v1/models"},
+		{gateway + "/openai/v1", "/responses", responses, gateway + "/openai/v1/models"},
+		{runtime, "/gateway/gw_example/openai/v1/responses", responses, gateway + "/openai/v1/models"},
+		{gateway, "/openai/v1/chat/completions", chat, gateway + "/openai/v1/models"},
+		{gateway + "/anthropic", "/v1/messages", messages, gateway + "/anthropic/v1/models"},
+		{"https://proxy.example.com/openai/v1", "/responses", responses, "https://proxy.example.com/openai/v1/models"},
+	} {
+		config := modelstore.ModelProviderConfigRecord{
+			APIFormat: tc.format, APIVariant: modelprotocol.APIVariantDefault,
+			BaseURL: tc.base, EndpointPath: tc.path, AuthKind: modelstore.DefaultModelProviderAuthKind(tc.format),
+		}
+		config.AuthOptions = modelstore.DefaultModelProviderAuthOptions(tc.format, config.AuthKind)
+		require.Equal(t, tc.want == "", config.SkipCatalogProbe(), tc.base+tc.path)
+		if tc.want == "" {
+			continue
+		}
+		isGateway := strings.HasPrefix(tc.want, gateway+"/")
+		slug := "vendor.model"
+		if isGateway || strings.HasPrefix(tc.want, mantle+"/") {
+			slug = "team-instruct"
+		}
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			require.Equal(t, http.MethodGet, req.Method)
+			require.Equal(t, tc.want, req.URL.String(), tc.base+tc.path)
+			if tc.want == gateway+"/anthropic/v1/models" {
+				require.Equal(t, "test-key", req.Header.Get("X-Api-Key"))
+				require.Empty(t, req.Header.Get("Authorization"))
+				require.NotEmpty(t, req.Header.Get("Anthropic-Version"))
+			} else {
+				require.Equal(t, "Bearer test-key", req.Header.Get("Authorization"))
+				require.Empty(t, req.Header.Get("X-Api-Key"))
+				require.Empty(t, req.Header.Get("Anthropic-Version"))
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body: io.NopCloser(strings.NewReader(`{"data":[{"id":"` + slug + `"},
+					{"id":"no-tools","architecture":{"output_modalities":["text"]},"supported_parameters":["temperature"]},
+					{"id":"no-text","architecture":{"output_modalities":["image"]},"supported_parameters":["tools"]}]}`)),
+			}, nil
+		})}
+		check := func() {
+			t.Helper()
+			require.False(t, config.SkipCatalogProbe())
+			models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+			require.NoError(t, err)
+			require.Len(t, models, 1)
+			require.Equal(t, slug, models[0].Slug)
+			if tc.format == messages {
+				require.Nil(t, models[0].SupportsReasoning)
+			}
+		}
+		check()
+		if isGateway {
+			config.APIVariant = modelprotocol.APIVariantBedrock
+			check()
+			config.AuthKind = modelstore.ModelProviderAuthKindSigV4
+			require.True(t, config.SkipCatalogProbe())
+		}
+	}
+}
+
+func TestDiscovererPreservesBedrockGatewayAliasesWithoutCatalogEnrichment(t *testing.T) {
+	t.Parallel()
+	catalog, requests := testLimitsCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(catalogTestResponse))
+	})
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"gpt-test"},
+				{"id":"o-test","context_length":8192}
+			]}`)),
+		}, nil
+	})}
+	discover := newDiscoverer(catalog, client)
+	config := discoveryProviderConfig("https://bedrock-runtime.us-west-2.amazonaws.com",
+		modelprotocol.APIFormatOpenAIChatCompletions, modelstore.ModelProviderAuthKindBearerToken, `{}`)
+	config.EndpointPath = "/gateway/gw_example/openai/v1/chat/completions"
+	for _, variant := range []modelprotocol.APIVariant{modelprotocol.APIVariantDefault, modelprotocol.APIVariantBedrock} {
+		config.APIVariant = variant
+		models, err := discover(t.Context(), config, "test-key", nil)
+		require.NoError(t, err)
+		require.Equal(t, []DiscoveredModel{
+			{Slug: "gpt-test"},
+			{Slug: "o-test", ContextWindowTokens: new(8192)},
+		}, models)
+	}
+	require.Zero(t, requests.Load())
+}
+
+func TestMantleDiscoveryPreservesCustomAuthHeader(t *testing.T) {
+	t.Parallel()
+	config := discoveryProviderConfig("https://bedrock-mantle.us-west-2.api.aws/anthropic/v1",
+		modelprotocol.APIFormatAnthropicMessages, modelstore.ModelProviderAuthKindAPIKeyHeader,
+		`{"header_name":"X-Custom-Key"}`)
+	config.APIVariant = modelprotocol.APIVariantDefault
+	config.EndpointPath = "/messages"
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "test-key", req.Header.Get("X-Custom-Key"))
+		require.Empty(t, req.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[]}`))}, nil
+	})}
+	_, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	require.NoError(t, err)
+}
+
+func TestMantleCatalogSkipsUnavailableModels(t *testing.T) {
+	t.Parallel()
+	config := discoveryProviderConfig("https://bedrock-mantle.us-west-2.api.aws/v1",
+		modelprotocol.APIFormatOpenAIChatCompletions, modelstore.ModelProviderAuthKindBearerToken, `{}`)
+	config.APIVariant = modelprotocol.APIVariantDefault
+	config.EndpointPath = "/chat/completions"
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"vendor.first","status":"unavailable"},
+				{"id":"vendor.second","status":"available"}
+			]}`)),
+		}, nil
+	})}
+	models, err := discoverModels(t.Context(), client, config, "test-key", nil)
+	require.NoError(t, err)
+	require.Equal(t, []DiscoveredModel{{Slug: "vendor.second"}}, models)
 }
 
 func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing.T) {
@@ -228,7 +379,11 @@ func TestDiscoverModelsAnthropicReasoningEfforts(t *testing.T) {
 			{"id":"claude-manual","capabilities":{
 			 "effort":{"supported":true,"low":{"supported":true}},
 			 "thinking":{"supported":true,"types":{"enabled":{"supported":true},"adaptive":{"supported":false}}}}},
+			{"id":"claude-no-thinking","capabilities":{"thinking":{"supported":false}}},
+			{"id":"claude-no-effort","capabilities":{"effort":{"supported":false}}},
+			{"id":"no-reasoning-parameter","supported_parameters":["tools"]},
 			{"id":"claude-unreported"},
+			{"id":"claude-unlisted-efforts","capabilities":{"thinking":{"types":{"adaptive":{"supported":true}}}}},
 			{"id":"claude-malformed","capabilities":["effort"],
 			 "supported_parameters":["reasoning"],"reasoning":{"supported_efforts":["minimal"]}}
 		]}`))
@@ -239,15 +394,15 @@ func TestDiscoverModelsAnthropicReasoningEfforts(t *testing.T) {
 		modelstore.ModelProviderAuthKindAPIKeyHeader, `{"header_name":"x-api-key"}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk-ant", nil)
 	require.NoError(t, err, "DiscoverModels")
-	require.Len(t, models, 4, "unexpected anthropic models")
+	require.Len(t, models, 8, "unexpected anthropic models")
 	if models[0].SupportsReasoning == nil || !*models[0].SupportsReasoning ||
 		!slices.Equal(models[0].SupportedReasoningEfforts, []string{"low", "medium", "high", "max"}) {
 		t.Fatalf("adaptive model should list its supported efforts: %+v", models[0])
 	}
-	for _, model := range models[1:] {
-		if model.SupportsReasoning == nil || *model.SupportsReasoning || model.SupportedReasoningEfforts != nil {
-			t.Fatalf("model %q should not support reasoning: %+v", model.Slug, model)
-		}
+	for i, want := range []*bool{new(false), new(false), new(false), new(false), nil, new(true), new(true)} {
+		model := models[i+1]
+		require.Equal(t, want, model.SupportsReasoning, model.Slug)
+		require.Nil(t, model.SupportedReasoningEfforts, model.Slug)
 	}
 }
 

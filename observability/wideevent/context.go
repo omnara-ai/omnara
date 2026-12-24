@@ -9,7 +9,7 @@ import (
 type eventContextKey struct{}
 type loggerContextKey struct{}
 
-var Default = slog.New(slog.NewJSONHandler(os.Stdout, jsonHandlerOptions(false)))
+var Default = slog.New(NewJSONHandler(os.Stdout, nil))
 
 func WithLogger(ctx context.Context, log *slog.Logger) context.Context {
 	if log == nil {

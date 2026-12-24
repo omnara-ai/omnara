@@ -80,7 +80,14 @@ func upsertActorIdentityTx(
 	if err != nil {
 		return ActorRecord{}, err
 	}
-	displayName := strings.TrimSpace(input.DisplayName)
+	displayName := input.DisplayName
+	if provider == ActorProviderOmnara {
+		displayName, err = omnaraActorDisplayNameTx(ctx, qtx, input.ProjectID, providerUserID, displayName)
+		if err != nil {
+			return ActorRecord{}, err
+		}
+	}
+	displayName = strings.TrimSpace(displayName)
 	identity := dbsqlc.GetActorByIdentityParams{
 		ProjectID:        input.ProjectID,
 		Provider:         string(provider),
@@ -88,6 +95,9 @@ func upsertActorIdentityTx(
 		ProviderUserID:   providerUserID,
 	}
 	row, err := qtx.GetActorByIdentity(ctx, identity)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ActorRecord{}, fmt.Errorf("load actor identity: %w", err)
+	}
 	if err == nil && (displayName == "" || stringFromSQLCText(row.DisplayName) == displayName) {
 		unchanged := true
 		if len(input.Metadata) > 0 {
@@ -106,14 +116,11 @@ func upsertActorIdentityTx(
 			return actorRecordFromSQLC(row), nil
 		}
 	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return ActorRecord{}, fmt.Errorf("upsert actor: %w", err)
-	}
 	row, err = qtx.UpsertActorIdentity(ctx, dbsqlc.UpsertActorIdentityParams{
-		ProjectID:        input.ProjectID,
-		Provider:         string(provider),
-		ProviderTenantID: storeutil.TextFromEmpty(providerTenantID),
-		ProviderUserID:   providerUserID,
+		ProjectID:        identity.ProjectID,
+		Provider:         identity.Provider,
+		ProviderTenantID: identity.ProviderTenantID,
+		ProviderUserID:   identity.ProviderUserID,
 		DisplayName:      displayName,
 		Metadata:         metadata,
 	})

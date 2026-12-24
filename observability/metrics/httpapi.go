@@ -13,6 +13,7 @@ type HTTPRecorder struct {
 	requestsTotal    *prometheus.CounterVec
 	requestDuration  *prometheus.HistogramVec
 	requestsCanceled *prometheus.CounterVec
+	writeFailures    *prometheus.CounterVec
 	inFlight         prometheus.Gauge
 }
 
@@ -37,6 +38,10 @@ func NewHTTPRecorder(set *Set, subsystem string) *HTTPRecorder {
 			Name:      "requests_canceled_total",
 			Help:      "Total number of HTTP requests whose context was canceled, by recorded status.",
 		}, []string{"method", "route", "code"}),
+		writeFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: set.namespace, Subsystem: subsystem, Name: "response_write_failures_total",
+			Help: "HTTP responses where the handler observed a write or flush error, counted once by the first failure.",
+		}, []string{"route", "reason"}),
 		inFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: set.namespace,
 			Subsystem: subsystem,
@@ -48,6 +53,7 @@ func NewHTTPRecorder(set *Set, subsystem string) *HTTPRecorder {
 		m.requestsTotal,
 		m.requestDuration,
 		m.requestsCanceled,
+		m.writeFailures,
 		m.inFlight,
 	)
 	return m
@@ -76,12 +82,14 @@ func (m *HTTPRecorder) RecordCanceled(method, pattern string, status int) {
 	m.requestsCanceled.WithLabelValues(httpRequestLabels(method, pattern, status)...).Inc()
 }
 
-func httpRequestLabels(method, pattern string, status int) []string {
-	route := "unmatched"
-	if pattern != "" {
-		route = routePathPattern(pattern)
+func (m *HTTPRecorder) RecordWriteFailure(pattern, reason string) {
+	if m != nil {
+		m.writeFailures.WithLabelValues(routePathPattern(pattern), reason).Inc()
 	}
-	return []string{httpMethodLabel(method), route, strconv.Itoa(status)}
+}
+
+func httpRequestLabels(method, pattern string, status int) []string {
+	return []string{httpMethodLabel(method), routePathPattern(pattern), strconv.Itoa(status)}
 }
 
 // httpMethodLabel collapses nonstandard methods so clients cannot grow the
@@ -97,6 +105,9 @@ func httpMethodLabel(method string) string {
 }
 
 func routePathPattern(pattern string) string {
+	if pattern == "" {
+		return "unmatched"
+	}
 	method, path, ok := strings.Cut(pattern, " ")
 	if !ok {
 		return pattern

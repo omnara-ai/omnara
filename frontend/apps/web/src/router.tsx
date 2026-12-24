@@ -10,6 +10,7 @@ import { Suspense } from 'react'
 import { z } from 'zod'
 
 import { FullPageSpinner } from '@/components/ui/spinner'
+import { redirectToPreferredAgentView } from '@/lib/agent-view-mode'
 import { safeReturnTo } from '@/lib/auth-return-to'
 import { queryClient } from '@/lib/query'
 import { requireOrganization } from '@/lib/require-organization'
@@ -387,10 +388,7 @@ const agentRoute = createRoute({
 const agentIndexRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: '/',
-  beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router throws redirects.
-    throw redirect({ to: '/projects/$projectId/agents/$agentId/events', params })
-  },
+  beforeLoad: redirectToPreferredAgentView,
 })
 
 const agentEventsRoute = createRoute({

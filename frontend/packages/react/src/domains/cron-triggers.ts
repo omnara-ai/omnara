@@ -9,7 +9,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 
 import { useOmnaraClient } from '../omnara-client'
 import { agentInputBacklogQueryKey } from './agent-input-backlog'
-import { invalidateAgentLists } from './agents'
+import { invalidateAgentListsAndCounts } from './agents'
 import {
   type ListFilters,
   type ListSort,
@@ -117,7 +117,7 @@ export function useRunCronTrigger(orgID: string, projectID: string) {
           queryKey: listCronTriggersQueryKey({ path: { orgID, projectID }, client }),
         }),
         trigger.target.type === 'profile'
-          ? invalidateAgentLists(queryClient, client, orgID, projectID)
+          ? invalidateAgentListsAndCounts(queryClient, client, orgID, projectID)
           : undefined,
         trigger.target.type === 'agent'
           ? queryClient.invalidateQueries({

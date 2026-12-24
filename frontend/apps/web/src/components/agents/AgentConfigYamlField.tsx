@@ -13,10 +13,6 @@ const LazyAgentConfigYamlEditor = lazy(async () => {
   return { default: module.AgentConfigYamlEditor }
 })
 
-export interface AgentConfigYamlFieldProps extends AgentConfigYamlEditorProps {
-  hideLabel?: boolean
-}
-
 function AgentConfigYamlEditorFallback({
   id,
   className,
@@ -59,29 +55,18 @@ function AgentConfigYamlEditorError() {
   )
 }
 
-export function AgentConfigYamlField({
-  hideLabel = false,
-  format = 'yaml',
-  id,
-  className,
-  ...editorProps
-}: AgentConfigYamlFieldProps) {
-  const editor = (
-    <CatchBoundary getResetKey={() => id} errorComponent={AgentConfigYamlEditorError}>
-      <Suspense fallback={<AgentConfigYamlEditorFallback id={id} className={className} />}>
-        <LazyAgentConfigYamlEditor format={format} id={id} className={className} {...editorProps} />
-      </Suspense>
-    </CatchBoundary>
-  )
-
-  if (hideLabel) return editor
-
+export function AgentConfigYamlField(props: AgentConfigYamlEditorProps) {
+  const { id, className, format = 'yaml' } = props
   return (
     <Field className="min-h-0 flex-1">
       <RequiredFieldLabel asChild>
         <span>Config ({format.toUpperCase()})</span>
       </RequiredFieldLabel>
-      {editor}
+      <CatchBoundary getResetKey={() => id} errorComponent={AgentConfigYamlEditorError}>
+        <Suspense fallback={<AgentConfigYamlEditorFallback id={id} className={className} />}>
+          <LazyAgentConfigYamlEditor {...props} />
+        </Suspense>
+      </CatchBoundary>
     </Field>
   )
 }

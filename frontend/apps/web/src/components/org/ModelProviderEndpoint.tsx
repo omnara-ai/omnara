@@ -9,30 +9,23 @@ import {
 } from '@/components/ui/select'
 
 import {
-  apiFormatLabel,
+  apiFormatOption,
   apiFormatOptions,
   awsRegionPattern,
   baseUrlPattern,
-  bedrockAPIOption,
-  bedrockAPIOptions,
   bedrockAuthOption,
   bedrockAuthOptions,
+  bedrockTarget,
   type CreateModelProviderFormValues,
+  mantlePrefix,
 } from './CreateModelProviderDialogState'
 
-type EndpointChange = (patch: Partial<CreateModelProviderFormValues>) => void
-
-/**
- * Bedrock's AWS region, shown outside Advanced: it decides which region serves requests,
- * so its prefilled default shouldn't go unnoticed.
- */
-export function BedrockRegionField({
-  values,
-  onChange,
-}: {
+interface EndpointProps {
   values: CreateModelProviderFormValues
-  onChange: EndpointChange
-}) {
+  onChange: (patch: Partial<CreateModelProviderFormValues>) => void
+}
+
+function BedrockRegionField({ values, onChange }: EndpointProps) {
   const regionValid = awsRegionPattern.test(values.region.trim())
   const sigv4 = values.bedrockAuth === 'sigv4'
 
@@ -64,55 +57,66 @@ export function BedrockRegionField({
   )
 }
 
-/**
- * Endpoint settings shown under Advanced: Bedrock's API and auth, or the base URL
- * and API format for every other provider, prefilled with the provider's own endpoint.
- */
-export function ModelProviderEndpointSettings({
-  values,
-  onChange,
-}: {
-  values: CreateModelProviderFormValues
-  onChange: EndpointChange
-}) {
-  if (values.provider === 'bedrock') {
-    return <BedrockProviderFields values={values} onChange={onChange} />
-  }
-  return <CustomProviderFields values={values} onChange={onChange} />
+function ApiFormatField({ values, onChange }: EndpointProps) {
+  const bedrock = values.provider === 'bedrock'
+  const id = bedrock ? 'mp-bedrock-api' : 'mp-api-format'
+  const format = bedrock ? values.bedrockAPI : values.apiFormat
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>API format</FieldLabel>
+      <Select
+        value={format}
+        onValueChange={(value) => {
+          const option = apiFormatOption(value)
+          if (!option) return
+          onChange(bedrock ? { bedrockAPI: option.value } : { apiFormat: option.value })
+        }}
+      >
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue placeholder="Choose an API">{apiFormatOption(format)?.label}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {apiFormatOptions.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <FieldDescription>
+        {bedrock
+          ? 'Check the model card before choosing. The API format can’t be changed later.'
+          : 'The wire protocol the endpoint speaks.'}
+      </FieldDescription>
+    </Field>
+  )
 }
 
-function BedrockProviderFields({
-  values,
-  onChange,
-}: {
-  values: CreateModelProviderFormValues
-  onChange: EndpointChange
-}) {
+export function BedrockProviderFields({ values, onChange }: EndpointProps) {
+  const runtime = values.bedrockEndpoint === 'runtime'
+  const target = bedrockTarget(values)
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
+    <div className="grid gap-4 @lg:grid-cols-2">
       <Field>
-        <FieldLabel htmlFor="mp-bedrock-api">API and endpoint</FieldLabel>
+        <FieldLabel htmlFor="mp-bedrock-endpoint">Bedrock endpoint</FieldLabel>
         <Select
-          value={values.bedrockAPI}
+          value={values.bedrockEndpoint}
           onValueChange={(value) => {
-            const option = bedrockAPIOptions.find((candidate) => candidate.value === value)
-            if (!option) return
-            onChange({ bedrockAPI: option.value })
+            if (value === 'runtime' || value === 'mantle') onChange({ bedrockEndpoint: value })
           }}
         >
-          <SelectTrigger id="mp-bedrock-api" className="w-full">
-            <SelectValue>{bedrockAPIOption(values.bedrockAPI).label}</SelectValue>
+          <SelectTrigger id="mp-bedrock-endpoint" className="w-full">
+            <SelectValue>{runtime ? 'Runtime (recommended)' : 'Mantle'}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            {bedrockAPIOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
+            <SelectItem value="runtime">Runtime (recommended)</SelectItem>
+            <SelectItem value="mantle">Mantle</SelectItem>
           </SelectContent>
         </Select>
-        <FieldDescription>Use the endpoint listed for the model by AWS.</FieldDescription>
+        <FieldDescription>Use Runtime for cross-region inference profiles.</FieldDescription>
       </Field>
+      <BedrockRegionField values={values} onChange={onChange} />
+      <ApiFormatField values={values} onChange={onChange} />
       <Field>
         <FieldLabel htmlFor="mp-bedrock-auth">Authentication</FieldLabel>
         <Select
@@ -135,44 +139,48 @@ function BedrockProviderFields({
           </SelectContent>
         </Select>
       </Field>
+      {!runtime && values.bedrockAPI && values.bedrockAPI !== 'anthropic-messages' && (
+        <Field className="col-span-full">
+          <FieldLabel htmlFor="mp-mantle-prefix">Mantle path prefix</FieldLabel>
+          <Select
+            value={mantlePrefix(values)}
+            onValueChange={(value) => {
+              if (value === '/v1' || value === '/openai/v1') onChange({ mantlePrefix: value })
+            }}
+          >
+            <SelectTrigger id="mp-mantle-prefix" className="w-full">
+              <SelectValue>{mantlePrefix(values)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="/v1">/v1</SelectItem>
+              <SelectItem value="/openai/v1">/openai/v1</SelectItem>
+            </SelectContent>
+          </Select>
+          <FieldDescription>Use the prefix listed on the AWS model card.</FieldDescription>
+        </Field>
+      )}
+      {target && (
+        <code className="bg-muted col-span-full min-w-0 rounded-md px-3 py-2 text-xs break-all">
+          {target.baseUrl}
+          {target.path}
+        </code>
+      )}
+      {runtime && values.bedrockAPI === 'anthropic-messages' && values.bedrockAuth === 'sigv4' && (
+        <FieldDescription className="text-warning col-span-full">
+          Direct SigV4 signing for this Messages URL is unverified. Use a Bedrock API key for the
+          documented setup.
+        </FieldDescription>
+      )}
     </div>
   )
 }
 
-function CustomProviderFields({
-  values,
-  onChange,
-}: {
-  values: CreateModelProviderFormValues
-  onChange: EndpointChange
-}) {
+export function CustomProviderFields({ values, onChange }: EndpointProps) {
   const baseUrlValid = baseUrlPattern.test(values.baseUrl.trim())
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      <Field>
-        <FieldLabel htmlFor="mp-api-format">API format</FieldLabel>
-        <Select
-          value={values.apiFormat}
-          onValueChange={(value) => {
-            const option = apiFormatOptions.find((candidate) => candidate.value === value)
-            if (!option) return
-            onChange({ apiFormat: option.value })
-          }}
-        >
-          <SelectTrigger id="mp-api-format" className="w-full">
-            <SelectValue>{apiFormatLabel(values.apiFormat)}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {apiFormatOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FieldDescription>The wire protocol the endpoint speaks.</FieldDescription>
-      </Field>
+    <div className="grid gap-4 @lg:grid-cols-2">
+      <ApiFormatField values={values} onChange={onChange} />
       <Field>
         <FieldLabel htmlFor="mp-base-url">Base URL</FieldLabel>
         <Input

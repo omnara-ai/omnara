@@ -121,7 +121,7 @@ func (o clientObserver) recordGRPC(
 	} else {
 		request.StatusCode = http.StatusOK
 	}
-	o.recorder.recordCall(ctx, request, start, err)
+	o.recordCall(ctx, request, start, err)
 }
 
 func grpcErrorKind(code codes.Code) string {

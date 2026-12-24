@@ -47,6 +47,11 @@ Run deterministic service end-to-end tests:
 make test-service-e2e
 ```
 
+Database migrations must remain compatible with the previous cluster release.
+Use expand/contract across releases.
+Run `make db-up`, then `make test-rolling-upgrade` (requires jq and an
+authenticated GitHub CLI).
+
 Provider-backed live tests are available through the `make test-live-*` targets
 and require the corresponding credentials. CI runs them on every push to `main`;
 to run them on a pull request, ask a maintainer to add the `live-tests` label.

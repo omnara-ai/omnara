@@ -38,7 +38,7 @@ curl "$BASE/agents/$AGENT/events?after_sequence=0&limit=100" \
 }
 ```
 
-To fetch the next page, pass `next_after_sequence` as `after_sequence`. Stop when `has_more` is `false`.
+A page can contain fewer than `limit` events when the events are large. While `has_more` is `true`, pass `next_after_sequence` as `after_sequence` to fetch the next page.
 
 To start with the newest events, use `before_sequence=0` instead and pass each `next_before_sequence` value into the next request. `limit` defaults to 100 and accepts up to 500.
 
@@ -103,7 +103,7 @@ When the completed `model_output` event arrives, replace the preview with it. De
 
 ### Resuming after a disconnect
 
-Raw HTTP clients should reconnect after a network failure or an unexpected end of the response. Set `Last-Event-ID` to the last saved sequence you processed. You can also pass the same value as `after_sequence`:
+Raw HTTP clients should reconnect after a network failure or an unexpected end of the response. If the server returns `429` or `503`, honor `Retry-After` when present. Resume from the last saved sequence you processed using `Last-Event-ID` or `after_sequence`.
 
 ```bash
 curl -N "$BASE/agents/$AGENT/events/stream?stream_deltas=true" \
@@ -167,7 +167,7 @@ curl "$BASE/agents/$AGENT/turns?limit=20" -H "Authorization: Bearer $OMNARA_TOKE
       "updated_at": "2026-08-03T19:14:02Z"
     }
   ],
-  "next_before_turn_sequence": 1
+  "next_before_turn_sequence": 2
 }
 ```
 
@@ -177,7 +177,7 @@ The response includes enough to preview each turn without fetching all of its ev
 - `latest_semantic_event` is the latest event useful to show in a conversation preview.
 - `latest_event` is the newest event overall, including internal processing events.
 
-To fetch the next page of older turns, pass `next_before_turn_sequence` as `before_turn_sequence`. When it is `null`, you have reached the first turn.
+A page can be shorter than requested, and each turn stays intact. To fetch the next page of older turns, pass `next_before_turn_sequence` as `before_turn_sequence`. When it is `null`, you have reached the first turn.
 
 To load all events in a turn, page backward from its end:
 

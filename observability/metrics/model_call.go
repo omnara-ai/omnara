@@ -32,6 +32,7 @@ type ModelCallSample struct {
 }
 
 type ModelCallRecorder struct {
+	labels                 *labelBudget
 	attemptsTotal          *prometheus.CounterVec
 	ttftSeconds            *prometheus.HistogramVec
 	durationSeconds        *prometheus.HistogramVec
@@ -62,6 +63,7 @@ func NewModelCallRecorder(set *Set) *ModelCallRecorder {
 		}, model)
 	}
 	m := &ModelCallRecorder{
+		labels: newLabelBudget(set, SubsystemModelCall),
 		attemptsTotal: counter("attempts_total",
 			"Model provider attempts, including retries and failures.", "purpose", "outcome", "error_kind"),
 		ttftSeconds: histogram("ttft_seconds",
@@ -92,7 +94,11 @@ func (m *ModelCallRecorder) Observe(s ModelCallSample) {
 	if m == nil {
 		return
 	}
-	model := []string{labelOr(s.APIFormat), labelOr(s.APIVariant), labelOr(s.EndpointHost), labelOr(s.Model)}
+	host, name := m.labels.dynamicPair(
+		m.labels.value("endpoint_host", labelOr(s.EndpointHost)),
+		m.labels.value("model", labelOr(s.Model)),
+	)
+	model := []string{labelOr(s.APIFormat), labelOr(s.APIVariant), host, name}
 	m.attemptsTotal.WithLabelValues(append(model, labelOr(s.Purpose), labelOr(s.Outcome), s.ErrorKind)...).Inc()
 	if s.TTFT != nil {
 		m.ttftSeconds.WithLabelValues(model...).Observe(s.TTFT.Seconds())

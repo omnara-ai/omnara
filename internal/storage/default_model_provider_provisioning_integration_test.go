@@ -261,6 +261,138 @@ func TestCreatorAccountDeletionPreservesDefaultModelProviderProvisioning(t *test
 	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, created.Org.ID, template, "cluster-value")
 }
 
+func newAssistantOrg(t *testing.T) (*Store, uuid.UUID, identitystore.CreateOrgForUserRecord) {
+	t.Helper()
+	ctx := t.Context()
+	store := newSecretIntegrationStore(openIntegrationDB(t, ctx))
+	creator := mustCreateIdentityUser(t, ctx, store, "assistant@example.com", "Creator")
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID: creator.ID, Name: "Assistant", ProvisionDefaultModelProvider: true,
+	})
+	require.NoError(t, err)
+	return store, creator.ID, created
+}
+
+func TestDefaultAssistantModelSelection(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"preferred", "fallback", "no-tools"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store, userID, created := newAssistantOrg(t)
+			orgID, projectID := created.Org.ID, created.Project.ID
+			orgs := store.Organizations()
+			template := testProvisioningTemplate()
+			preferred := template.Models[0]
+			preferred.Name, preferred.ProviderModelSlug = "preferred-model", "example/preferred"
+			template.Models = append(template.Models, preferred)
+			template.AssistantModel = preferred.Name
+			template.Models[0].SupportsTools = new(scenario != "no-tools")
+			mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
+			wantModel := preferred.Name
+			if scenario != "preferred" {
+				_, err := store.pool.Exec(ctx, `
+					UPDATE project_model_grants g SET supports_tools=false
+					FROM configured_models m WHERE m.id = g.configured_model_id AND g.project_id = $1 AND m.name = $2
+				`, projectID, preferred.Name)
+				require.NoError(t, err)
+				wantModel = template.Models[0].Name
+			}
+			require.NoError(t, orgs.SetupDefaultAssistant(ctx, orgID, userID, template))
+			member, err := orgs.GetCurrentOrgMembership(ctx, userPrincipal(userID), orgID)
+			require.NoError(t, err)
+			if scenario == "no-tools" {
+				require.Nil(t, member.Assistant)
+				require.False(t, member.AssistantSetupPending)
+				return
+			}
+			require.NotNil(t, member.Assistant)
+			require.Equal(t, projectID, member.Assistant.ProjectID)
+			agent, err := store.Execution().GetAgentInProject(ctx, projectID, member.Assistant.AgentID)
+			require.NoError(t, err)
+			require.Equal(t, wantModel, agent.Model.Name)
+		})
+	}
+}
+
+func assistantBrowserPrincipal(t *testing.T, store *Store, userID uuid.UUID) identitystore.PrincipalRecord {
+	t.Helper()
+	ctx := t.Context()
+	token := uuid.NewString()
+	_, err := store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+		UserID: userID, Token: token, CSRFToken: uuid.NewString(), TTL: time.Hour,
+	})
+	require.NoError(t, err)
+	principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, token)
+	require.NoError(t, err)
+	return principal
+}
+
+func runAssistantDuringRoleChange(t *testing.T, store *Store, orgID, userID uuid.UUID, run func() error) {
+	t.Helper()
+	ctx := t.Context()
+	coOwner := mustCreateIdentityUser(t, ctx, store, "co-owner@example.com", "Co-owner")
+	_, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		OrgID: orgID, UserID: coOwner.ID, Role: "owner",
+	})
+	require.NoError(t, err)
+	principal := assistantBrowserPrincipal(t, store, coOwner.ID)
+	control := integrationdb.BeginTx(t, ctx, store.pool)
+	_, err = control.Exec(ctx, "SELECT id FROM orgs WHERE id=$1 FOR UPDATE", orgID)
+	require.NoError(t, err)
+	role := integrationdb.RunAsyncError(func() error {
+		_, err := store.Identity().UpdateOrgMemberRole(ctx, identitystore.UpdateOrgMemberRoleInput{
+			OrgID: orgID, UserID: userID, ActorPrincipal: principal, Role: "admin",
+		})
+		return err
+	})
+	integrationdb.WaitForNamedLockWaiters(t, ctx, store.pool, "LockOrg", 1)
+	assistant := integrationdb.RunAsyncError(run)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, store.pool, "LockUserForKeyShare", 1)
+	_, err = control.Exec(ctx, `SELECT user_id FROM org_memberships
+		WHERE org_id=$1 AND user_id=$2 FOR UPDATE NOWAIT`, orgID, userID)
+	require.NoError(t, err, "the assistant must wait for the user before locking their membership")
+	require.NoError(t, control.Commit(ctx))
+	require.NoError(t, integrationdb.Await(t, role, "change member role"))
+	require.NoError(t, integrationdb.Await(t, assistant, "create assistant"))
+}
+
+func TestDefaultAssistantPreservesManualAssignment(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, userID, created := newAssistantOrg(t)
+	orgID, projectID := created.Org.ID, created.Project.ID
+	orgs := store.Organizations()
+	principal := assistantBrowserPrincipal(t, store, userID)
+	member, err := orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.True(t, member.AssistantSetupPending)
+	template := testProvisioningTemplate()
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
+
+	var modelID uuid.UUID
+	require.NoError(t, store.pool.QueryRow(ctx, "SELECT id FROM configured_models").Scan(&modelID))
+	var manual orglifecycle.MemberAssistant
+	runAssistantDuringRoleChange(t, store, orgID, userID, func() error {
+		var err error
+		manual, err = orgs.CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+			Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: modelID,
+		})
+		return err
+	})
+	require.NoError(t, orgs.SetupDefaultAssistant(ctx, orgID, userID, template))
+	member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Equal(t, &manual, member.Assistant)
+
+	_, _, err = store.Execution().ArchiveAgent(ctx, projectID, manual.AgentID, principal)
+	require.NoError(t, err)
+	require.NoError(t, orgs.SetupDefaultAssistant(ctx, orgID, userID, template))
+	member, err = orgs.GetCurrentOrgMembership(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Nil(t, member.Assistant)
+}
+
 func testProvisioningTemplate() modelstore.DefaultModelProviderTemplate {
 	return modelstore.DefaultModelProviderTemplate{
 		Provisioner:          "test",

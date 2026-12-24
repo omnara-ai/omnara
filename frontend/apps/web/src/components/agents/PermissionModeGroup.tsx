@@ -37,10 +37,10 @@ export function PermissionModeGroup({
                 aria-label={option.label}
                 disabled={disabled}
                 className={cn(
-                  'control-focus flex size-8 items-center justify-center rounded-md transition-colors disabled:pointer-events-none disabled:opacity-50 sm:size-7',
+                  'control-focus flex size-8 items-center justify-center rounded-md transition-colors disabled:opacity-50 sm:size-7',
                   checked
                     ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
+                    : 'text-muted-foreground enabled:hover:text-foreground',
                 )}
                 onClick={() => {
                   if (!checked) onChange(option.value)

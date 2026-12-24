@@ -27,7 +27,7 @@ interface ToolExecutionOptions {
 
 export type CustomToolWork = {
   call: CustomToolCallRef
-} & ({ source: 'notification' } | { source: 'recovery'; current: ToolCall })
+} & ({ source: 'notification' } | { source: 'recovery'; current: ToolCall; readSentAt: number })
 
 export type CustomToolTask = CustomToolWork & {
   cancel: AbortController
@@ -53,9 +53,12 @@ export async function executeCustomTool(
   const { signal } = cancel
   const path = { ...options.path, agentID: call.agentID, toolCallID: call.toolCallID }
   let current: ToolCall
+  let readSentAt: number
   if (task.source === 'recovery') {
     current = task.current
+    readSentAt = task.readSentAt
   } else {
+    readSentAt = Date.now()
     const readStarted = performance.now()
     let readiness: 'ready' | 'completed' | 'ignored' | 'failed' = 'failed'
     try {
@@ -90,7 +93,14 @@ export async function executeCustomTool(
   let handlerOutcome: 'succeeded' | 'failed' | 'deferred' | 'canceled' = 'canceled'
   let body: SubmitToolCallResultRequest
   try {
-    const result = await options.handler({ ...call, input: current.input, signal })
+    const result = await options.handler({
+      ...call,
+      turnID: current.turn_id,
+      input: current.input,
+      answerBy:
+        current.expires_in_ms == null ? undefined : new Date(readSentAt + current.expires_in_ms),
+      signal,
+    })
     if (task.completed) return { status: 'completed' }
     if (result.outcome === 'deferred') {
       signal.throwIfAborted()

@@ -113,6 +113,7 @@ updates:
       - /frontend
       - /examples/custom-tool-webhook
       - /examples/in-app-guide
+      - /examples/personal-agent
     schedule:
       interval: weekly
       day: monday

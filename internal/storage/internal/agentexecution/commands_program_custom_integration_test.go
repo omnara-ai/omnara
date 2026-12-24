@@ -101,9 +101,11 @@ func TestProgramCustomToolWaitsForItsResult(t *testing.T) {
 		"the ready update carries what the runner needs")
 	state, _ := programState(t, f, tool.ID)
 	require.Equal(t, "ready", state)
-	var claimed bool
-	require.NoError(t, f.pool.QueryRow(t.Context(),
-		`SELECT program_claim_id IS NOT NULL FROM tool_calls WHERE id=$1`, tool.ID).Scan(&claimed))
+	var claimed, hasDeadline bool
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT program_claim_id IS NOT NULL,
+		timeout_seconds IS NOT NULL OR expires_at IS NOT NULL FROM tool_calls WHERE id=$1`, tool.ID).
+		Scan(&claimed, &hasDeadline))
+	require.False(t, hasDeadline, "program calls wait for an explicit result")
 	require.False(t, claimed, "nothing on the server holds a claim on a call its runner completes")
 	_, found := f.claim(t, tool.ID, uuid.New())
 	require.False(t, found, "a server never runs a custom call")

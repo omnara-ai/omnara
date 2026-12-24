@@ -47,6 +47,7 @@ function agentPayload(state: AgentActivity['state']) {
       updated_at: now,
       activity: activity(state),
     },
+    managed: false,
     machine_ids: [],
     mcp_connections: [],
   }

@@ -27,7 +27,7 @@ This folder is also a standalone workspace demo (**Acme**) with the guide built 
 | `OMNARA_ORG_ID`, `OMNARA_PROJECT_ID` | Organization and project where guide agents run |
 | `GUIDE_SESSION_SECRET` | Random secret (`openssl rand -base64 32`) used to sign visitor cookies and session tokens |
 
-Optional overrides: `GUIDE_MODEL_PROVIDER_CONFIG` and `GUIDE_MODEL` (defaults to `omnara-openrouter` / `anthropic/claude-sonnet-5.5`, which must be granted to the project), `GUIDE_SHOW_ONLY=true` (disables "Do it for me"), and `OMNARA_API_URL`.
+Optional overrides: `GUIDE_MODEL_PROVIDER_CONFIG` and `GUIDE_MODEL` (defaults to `omnara-openrouter` / `anthropic/claude-sonnet-5.6`, which must be granted to the project), `GUIDE_SHOW_ONLY=true` (disables "Do it for me"), and `OMNARA_API_URL`.
 
 > **Note:** The demo has no sign-in—each browser gets an anonymous cookie-backed profile in your project, workspace state stays in `localStorage`, and conversations use your Omnara credits.
 

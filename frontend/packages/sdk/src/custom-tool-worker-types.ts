@@ -9,12 +9,14 @@ import type {
 export interface CustomToolCall {
   agentID: string
   toolCallID: string
+  turnID: string
   name: string
   input: ToolInput
+  answerBy?: Date
   signal: AbortSignal
 }
 
-export type CustomToolCallRef = Omit<CustomToolCall, 'input' | 'signal'>
+export type CustomToolCallRef = Pick<CustomToolCall, 'agentID' | 'toolCallID' | 'name'>
 export type CustomToolHandlerResult = SubmitToolCallResultRequest | { outcome: 'deferred' }
 export type CustomToolHandler = (call: CustomToolCall) => Promise<CustomToolHandlerResult>
 export interface CustomToolOutcome {

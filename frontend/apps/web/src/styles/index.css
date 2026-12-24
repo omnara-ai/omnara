@@ -7,6 +7,17 @@
 @source '../../node_modules/streamdown/dist/*.js';
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant floating-launcher (&:is(:root:has([data-floating-launcher]) *));
+@custom-variant before-pinned-actions (&:is(:has(+ .pinned-actions), :has(+ .pinned-actions) *));
+
+#agent-panel {
+  --muted-foreground: color-mix(in oklab, var(--foreground) 80%, var(--background));
+}
+
+[data-assistant-point] {
+  outline: 3px solid var(--primary);
+  outline-offset: -2px;
+}
 
 .message-scroll-fade {
   --message-scroll-fade-size: 2.5rem;
@@ -59,6 +70,32 @@
     #000 calc(100% - var(--message-scroll-fade-size)),
     transparent 100%
   );
+}
+
+.pinned-actions {
+  anchor-name: --pinned-actions;
+}
+
+.above-pinned-actions {
+  bottom: 1rem;
+}
+
+@supports (anchor-name: --pinned-actions) {
+  .above-pinned-actions {
+    bottom: max(1rem, calc(anchor(--pinned-actions top, 0px) + 0.75rem));
+  }
+
+  :root:has([data-side='right'][data-state='expanded']) .above-pinned-actions {
+    bottom: 1rem;
+  }
+}
+
+@supports not (anchor-name: --pinned-actions) {
+  :root:not(:has([data-side='right'][data-state='expanded'])) .pinned-actions {
+    @variant floating-launcher {
+      padding-inline-end: 4.5rem;
+    }
+  }
 }
 
 @theme inline {
@@ -193,8 +230,7 @@
   }
 }
 
-.code-panel-ring,
-.static-panel-ring {
+.code-panel-ring {
   padding: 1px;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -204,24 +240,6 @@
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
-}
-
-.static-panel-ring {
-  --ring-primary: 80%;
-  --ring-primary-soft: 35%;
-  background: conic-gradient(
-    from 200deg,
-    color-mix(in oklch, var(--primary) var(--ring-primary), transparent),
-    color-mix(in oklch, var(--border) 80%, transparent) 30%,
-    color-mix(in oklch, var(--primary) var(--ring-primary-soft), transparent) 55%,
-    color-mix(in oklch, var(--border) 80%, transparent) 75%,
-    color-mix(in oklch, var(--primary) var(--ring-primary), transparent)
-  );
-}
-
-.dark .static-panel-ring {
-  --ring-primary: 55%;
-  --ring-primary-soft: 20%;
 }
 
 .expanded-surface[data-state='open'] {

@@ -8,6 +8,7 @@ import type { Secret, SecretKind } from '@omnara/sdk'
 import { type ReactNode, useId } from 'react'
 
 import { PlusIcon } from '@/components/icons'
+import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { createResourceCombobox } from '@/components/ui/resource-combobox'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
@@ -56,19 +57,7 @@ function selectedSecret(
   return null
 }
 
-export function SecretSelect({
-  inputId,
-  orgId,
-  projectId,
-  enabled,
-  value,
-  onChange,
-  placeholder = 'Search secrets…',
-  onCreateSecret,
-  knownSecret,
-  emptyDescription,
-  kind = 'generic',
-}: {
+interface SecretSelectProps {
   inputId?: string
   orgId: string
   /** When set, offers project-available secrets instead of org-owned ones. */
@@ -80,24 +69,26 @@ export function SecretSelect({
   onCreateSecret?: () => void
   knownSecret?: Secret
   emptyDescription?: string
+  createWhenEmpty?: boolean
   kind?: SecretKind
-}) {
+}
+
+function useSecretOptions({
+  orgId,
+  projectId,
+  enabled,
+  kind = 'generic',
+  value,
+  knownSecret,
+}: SecretSelectProps) {
   const search = useTypeaheadSearch()
-  const orgQuery = useSecrets(
-    orgId,
-    { kind: 'org' },
-    {
-      filters: { ...search.filters, kind },
-      sort: 'name',
-      pageSize: 25,
-      enabled: enabled && projectId === undefined,
-    },
-  )
+  const options = { filters: { ...search.filters, kind }, sort: 'name' as const, pageSize: 25 }
+  const orgEnabled = enabled && projectId === undefined
+  const projectEnabled = enabled && projectId !== undefined
+  const orgQuery = useSecrets(orgId, { kind: 'org' }, { ...options, enabled: orgEnabled })
   const projectQuery = useProjectAvailableSecrets(orgId, projectId ?? '', {
-    filters: { ...search.filters, kind },
-    sort: 'name',
-    pageSize: 25,
-    enabled: enabled && projectId !== undefined,
+    ...options,
+    enabled: projectEnabled,
   })
   const query = projectId === undefined ? orgQuery : projectQuery
   const orgSecrets = useInfiniteQueryItems(orgQuery)
@@ -108,15 +99,51 @@ export function SecretSelect({
     kind,
   )
   const selectedOrgSecret = useSecret(orgId, value, {
-    enabled: enabled && projectId === undefined,
+    enabled: orgEnabled,
   })
   const selectedProjectSecret = useProjectAvailableSecret(orgId, projectId ?? '', value, {
-    enabled: enabled && projectId !== undefined,
+    enabled: projectEnabled,
   })
-  const resolvedSecret = selectedProjectSecret.data?.secret ?? selectedOrgSecret.data
+  const resolvedSecret =
+    projectId === undefined ? selectedOrgSecret.data : selectedProjectSecret.data?.secret
   const selected = selectedSecret(secrets, resolvedSecret, value, kind)
-  const empty = !query.isPending && !query.isError && secrets.length === 0
+  return { search, query, secrets, selected }
+}
 
+export function SecretSelect(props: SecretSelectProps) {
+  const {
+    inputId,
+    value,
+    onChange,
+    placeholder = 'Search secrets…',
+    onCreateSecret,
+    emptyDescription,
+    createWhenEmpty,
+  } = props
+  const { search, query, secrets, selected } = useSecretOptions(props)
+  const empty = query.isSuccess && secrets.length === 0
+
+  if (
+    createWhenEmpty &&
+    empty &&
+    !query.hasNextPage &&
+    !search.search &&
+    !search.name &&
+    !value &&
+    onCreateSecret
+  )
+    return (
+      <Button
+        id={inputId}
+        aria-label="New secret"
+        type="button"
+        variant="outline"
+        onClick={onCreateSecret}
+      >
+        <PlusIcon className="size-4" />
+        New secret
+      </Button>
+    )
   return (
     <>
       <SecretCombobox
@@ -148,30 +175,11 @@ export function SecretSelect({
 }
 
 export function SecretTypeaheadField({
-  orgId,
-  projectId,
-  enabled,
-  value,
-  onChange,
   label,
-  placeholder = 'Search secrets…',
-  emptyDescription,
-  onCreateSecret,
-  knownSecret,
-  kind = 'generic',
   status,
-}: {
-  orgId: string
-  projectId?: string
-  enabled: boolean
-  value: string
-  onChange: (value: string) => void
+  ...select
+}: Omit<SecretSelectProps, 'inputId' | 'createWhenEmpty'> & {
   label: string
-  placeholder?: string
-  emptyDescription: string
-  onCreateSecret?: () => void
-  knownSecret?: Secret
-  kind?: SecretKind
   status?: ReactNode
 }) {
   const inputId = useId()
@@ -179,17 +187,9 @@ export function SecretTypeaheadField({
     <Field>
       <FieldLabel htmlFor={inputId}>{label}</FieldLabel>
       <SecretSelect
+        {...select}
         inputId={inputId}
-        orgId={orgId}
-        projectId={projectId}
-        enabled={enabled}
-        value={value}
-        onChange={onChange}
-        placeholder={placeholder}
-        onCreateSecret={onCreateSecret}
-        knownSecret={knownSecret}
-        emptyDescription={emptyDescription}
-        kind={kind}
+        createWhenEmpty={select.emptyDescription == null}
       />
       {status}
     </Field>

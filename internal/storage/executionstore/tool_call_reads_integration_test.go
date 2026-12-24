@@ -24,7 +24,7 @@ func TestToolCallNarrowReads(t *testing.T) {
 	} {
 		if state == executionstore.ToolCallStateCompleted {
 			_, err := f.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
-				ProjectID: testProjectID, AgentID: f.AgentID, ID: id,
+				ProjectID: testProjectID, AgentID: f.AgentID, ID: id, Caller: "model",
 				Outcome:       executionstore.ToolResultOutcomeSucceeded,
 				ContentBlocks: json.RawMessage(`[{"type":"text","text":"customer found"}]`),
 			})
@@ -37,7 +37,7 @@ func TestToolCallNarrowReads(t *testing.T) {
 		require.Equal(t, full.Summary(), summary)
 		status, err := f.Store.Execution().GetToolCallStatus(ctx, testProjectID, f.AgentID, id)
 		require.NoError(t, err)
-		require.Equal(t, executionstore.ToolCallStatus{Type: "custom", State: state}, status)
+		require.Equal(t, executionstore.ToolCallStatus{Type: "custom", State: state, Caller: "model"}, status)
 	}
 	for _, scope := range [][3]uuid.UUID{
 		{uuid.New(), f.AgentID, id},

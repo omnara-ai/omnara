@@ -1,11 +1,15 @@
-import { useAgentInteractions, useResolveAgentInteraction } from '@omnara/react'
+import {
+  type AgentChatScope,
+  type useAgentInteractions,
+  useResolveAgentInteraction,
+} from '@omnara/react'
 import type {
   AgentInteraction,
   InteractionAnswer,
   InteractionFormOption,
   ResolveAgentInteractionRequest,
 } from '@omnara/sdk'
-import { useState } from 'react'
+import { type SyntheticEvent, useId, useState } from 'react'
 
 import { KeyRound, MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -16,10 +20,7 @@ import { isImeComposing } from '@/lib/ime-composition'
 import { errorMessage } from '@/lib/submit-status'
 import { cn } from '@/lib/utils'
 
-type Resolve = (
-  interaction: AgentInteraction,
-  body: ResolveAgentInteractionRequest,
-) => Promise<void>
+type Resolve = (interaction: AgentInteraction, body: ResolveAgentInteractionRequest) => void
 
 function selectedOptions(
   options: InteractionFormOption[],
@@ -52,25 +53,24 @@ function PermissionActions({
   pending: boolean
   canOperate: boolean
 }) {
-  const [reason, setReason] = useState('')
-  const [reasonOpen, setReasonOpen] = useState(false)
+  const [reason, setReason] = useState<string>()
   const [chosen, setChosen] = useState<number | null>(null)
   const options = interaction.request.questions[0]?.options ?? []
   const reasonIndex = options.findIndex((option) => option.allows_text === true)
-  const reasonId = `${interaction.id}-reason`
+  const reasonId = useId()
   const disabled = !canOperate || pending
 
   function answer(optionIndex: number) {
-    const text = reason.trim()
+    const text = reason?.trim()
     const selection: InteractionAnswer = { option_indices: [optionIndex] }
-    if (optionIndex === reasonIndex && text !== '') selection.text = text
+    if (optionIndex === reasonIndex && text) selection.text = text
     setChosen(optionIndex)
-    void resolve(interaction, { answers: [selection] }).catch(() => undefined)
+    resolve(interaction, { answers: [selection] })
   }
 
   return (
     <div className="grid min-w-0 gap-2">
-      {reasonOpen && reasonIndex !== -1 && (
+      {reason != null && reasonIndex !== -1 && (
         <>
           <Label htmlFor={reasonId} className="sr-only">
             Reason for denying (optional)
@@ -95,13 +95,13 @@ function PermissionActions({
         </>
       )}
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-        {reasonIndex !== -1 && !reasonOpen && (
+        {reasonIndex !== -1 && reason == null && (
           <button
             type="button"
             className="text-muted-foreground hover:text-foreground mr-auto text-xs underline-offset-2 hover:underline disabled:opacity-50"
             disabled={disabled}
             onClick={() => {
-              setReasonOpen(true)
+              setReason('')
             }}
           >
             Add a reason
@@ -144,6 +144,7 @@ function InteractionFormCard({
   pending: boolean
   canOperate: boolean
 }) {
+  const formId = useId()
   const [selections, setSelections] = useState<Record<number, number[]>>({})
   const [responses, setResponses] = useState<Record<number, string>>({})
   const isPermission = interaction.interaction_kind === 'permission'
@@ -157,7 +158,9 @@ function InteractionFormCard({
       ? null
       : `From subagent ${(interaction.agent_name ?? '') || interaction.agent_id}`
 
-  function submit() {
+  function submit(event: SyntheticEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!canOperate || pending || directPermission) return
     const answers: InteractionAnswer[] = []
     for (const [questionIndex, question] of interaction.request.questions.entries()) {
       const optionIndices = selections[questionIndex]
@@ -172,183 +175,170 @@ function InteractionFormCard({
       }
       answers.push(answer)
     }
-    void resolve(interaction, {
-      answers,
-    }).catch(() => undefined)
+    resolve(interaction, { answers })
   }
 
   return (
-    <Card className="border-primary/35 bg-primary/[0.04] min-w-0 gap-3 shadow-none">
-      <CardHeader className="min-w-0 gap-1">
-        {isPermission ? (
-          <CardTitle className="text-link flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
-            <KeyRound className="size-4 shrink-0" />
-            {toolName == null ? (
-              interaction.request.title
-            ) : (
-              <>
-                Permission requested for
-                <span className="bg-muted text-foreground rounded-md px-2 py-1 font-mono text-xs">
-                  {toolName}
-                </span>
-              </>
-            )}
-          </CardTitle>
-        ) : (
-          <CardTitle className="text-primary flex items-center gap-2 text-sm wrap-anywhere">
-            <MessageCircleQuestion className="size-4 shrink-0" />
-            {interaction.request.title}
-          </CardTitle>
-        )}
-      </CardHeader>
-      <CardContent className="grid min-w-0 gap-4">
-        {subagentLabel != null && (
-          <p className="text-muted-foreground text-xs wrap-anywhere">{subagentLabel}</p>
-        )}
-        {contextItems.length > 0 && (
-          <dl className="bg-background grid min-w-0 gap-2 rounded-md border p-3 text-xs">
-            {contextItems.map(({ item, key }) => (
-              <div key={key} className="grid min-w-0 gap-1">
-                <dt className="text-muted-foreground font-medium wrap-anywhere">{item.label}</dt>
-                <dd className="font-mono wrap-anywhere whitespace-pre-wrap">{item.value}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-        {directPermission && (
-          <PermissionActions
-            interaction={interaction}
-            resolve={resolve}
-            pending={pending}
-            canOperate={canOperate}
-          />
-        )}
-        {!directPermission &&
-          questions.map((question, questionIndex) => {
-            const optionIndices = selections[questionIndex] ?? []
-            const optionIndexSet = new Set(optionIndices)
-            const allowsText = selectedOptions(question.options, optionIndices).some(
-              (option) => option.allows_text === true,
-            )
-            const isLast = questionIndex === questions.length - 1
-            const responseId = `${interaction.id}-${questionIndex}-response`
-            const responseLabel = isPermission ? 'Reason (optional)' : 'Details (optional)'
-            return (
-              <fieldset key={questionIndex} className="grid min-w-0 gap-3">
-                <legend
-                  className={cn(
-                    'mb-3 text-sm font-medium wrap-anywhere',
-                    isPermission && 'sr-only',
-                  )}
-                >
-                  {question.prompt}
-                </legend>
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  {question.options.map((candidate, optionIndex) => (
-                    <Button
-                      key={optionIndex}
-                      type="button"
-                      size="sm"
-                      variant={optionIndexSet.has(optionIndex) ? 'default' : 'outline'}
-                      className="h-auto min-h-8 max-w-full text-left wrap-anywhere whitespace-normal"
-                      disabled={!canOperate || pending}
-                      onClick={() => {
-                        const nextOptionIndices =
-                          question.multiple === true
-                            ? optionIndexSet.has(optionIndex)
-                              ? optionIndices.filter((index) => index !== optionIndex)
-                              : [...optionIndices, optionIndex]
-                            : [optionIndex]
-                        const nextOptionIndexSet = new Set(nextOptionIndices)
-                        setSelections((current) => ({
-                          ...current,
-                          [questionIndex]: nextOptionIndices,
-                        }))
-                        const nextAllowsText = question.options.some(
-                          (option, index) =>
-                            option.allows_text === true && nextOptionIndexSet.has(index),
-                        )
-                        if (!nextAllowsText) {
-                          setResponses((current) => ({
-                            ...current,
-                            [questionIndex]: '',
-                          }))
-                        }
-                      }}
-                    >
-                      {candidate.label}
-                    </Button>
-                  ))}
-                  {allowsText && (
-                    <>
-                      <Label htmlFor={responseId} className="sr-only">
-                        {responseLabel}
-                      </Label>
-                      <Input
-                        id={responseId}
-                        className="h-8 min-w-40 flex-1 sm:h-8"
-                        value={responses[questionIndex] ?? ''}
-                        placeholder={responseLabel}
+    <form className="min-w-0" onSubmit={submit}>
+      <Card className="border-primary/35 bg-primary/[0.04] min-w-0 gap-3 shadow-none">
+        <CardHeader className="min-w-0 gap-1">
+          {isPermission ? (
+            <CardTitle className="text-link flex flex-wrap items-center gap-2 text-sm wrap-anywhere">
+              <KeyRound className="size-4 shrink-0" />
+              {toolName == null ? (
+                interaction.request.title
+              ) : (
+                <>
+                  Permission requested for
+                  <span className="bg-muted text-foreground rounded-md px-2 py-1 font-mono text-xs">
+                    {toolName}
+                  </span>
+                </>
+              )}
+            </CardTitle>
+          ) : (
+            <CardTitle className="text-primary flex items-center gap-2 text-sm wrap-anywhere">
+              <MessageCircleQuestion className="size-4 shrink-0" />
+              {interaction.request.title}
+            </CardTitle>
+          )}
+        </CardHeader>
+        <CardContent className="grid min-w-0 gap-4">
+          {subagentLabel != null && (
+            <p className="text-muted-foreground text-xs wrap-anywhere">{subagentLabel}</p>
+          )}
+          {contextItems.length > 0 && (
+            <dl className="bg-background grid min-w-0 gap-2 rounded-md border p-3 text-xs">
+              {contextItems.map(({ item, key }) => (
+                <div key={key} className="grid min-w-0 gap-1">
+                  <dt className="text-muted-foreground font-medium wrap-anywhere">{item.label}</dt>
+                  <dd className="font-mono wrap-anywhere whitespace-pre-wrap">{item.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {directPermission && (
+            <PermissionActions
+              interaction={interaction}
+              resolve={resolve}
+              pending={pending}
+              canOperate={canOperate}
+            />
+          )}
+          {!directPermission &&
+            questions.map((question, questionIndex) => {
+              const optionIndices = selections[questionIndex] ?? []
+              const optionIndexSet = new Set(optionIndices)
+              const allowsText = selectedOptions(question.options, optionIndices).some(
+                (option) => option.allows_text === true,
+              )
+              const isLast = questionIndex === questions.length - 1
+              const responseId = `${formId}-${questionIndex}-response`
+              const responseLabel = isPermission ? 'Reason (optional)' : 'Details (optional)'
+              return (
+                <fieldset key={questionIndex} className="grid min-w-0 gap-3">
+                  <legend
+                    className={cn(
+                      'mb-3 text-sm font-medium wrap-anywhere',
+                      isPermission && 'sr-only',
+                    )}
+                  >
+                    {question.prompt}
+                  </legend>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    {question.options.map((candidate, optionIndex) => (
+                      <Button
+                        key={optionIndex}
+                        type="button"
+                        size="sm"
+                        variant={optionIndexSet.has(optionIndex) ? 'default' : 'outline'}
+                        aria-pressed={optionIndexSet.has(optionIndex)}
+                        className="h-auto min-h-8 max-w-full text-left wrap-anywhere whitespace-normal"
                         disabled={!canOperate || pending}
-                        onChange={(event) => {
-                          setResponses((current) => ({
+                        onClick={() => {
+                          const nextOptionIndices =
+                            question.multiple === true
+                              ? optionIndexSet.has(optionIndex)
+                                ? optionIndices.filter((index) => index !== optionIndex)
+                                : [...optionIndices, optionIndex]
+                              : [optionIndex]
+                          const nextOptionIndexSet = new Set(nextOptionIndices)
+                          setSelections((current) => ({
                             ...current,
-                            [questionIndex]: event.target.value,
+                            [questionIndex]: nextOptionIndices,
                           }))
-                        }}
-                        onKeyDown={(event) => {
-                          if (
-                            event.key === 'Enter' &&
-                            !isImeComposing(event.nativeEvent) &&
-                            complete &&
-                            !pending
-                          ) {
-                            event.preventDefault()
-                            submit()
+                          const nextAllowsText = question.options.some(
+                            (option, index) =>
+                              option.allows_text === true && nextOptionIndexSet.has(index),
+                          )
+                          if (!nextAllowsText) {
+                            setResponses((current) => ({
+                              ...current,
+                              [questionIndex]: '',
+                            }))
                           }
                         }}
-                      />
-                    </>
-                  )}
-                  {isLast && (
-                    <Button
-                      size="sm"
-                      className="ml-auto"
-                      disabled={!canOperate || pending || !complete}
-                      onClick={submit}
-                    >
-                      Submit
-                    </Button>
-                  )}
-                </div>
-              </fieldset>
-            )
-          })}
-      </CardContent>
-    </Card>
+                      >
+                        {candidate.label}
+                      </Button>
+                    ))}
+                    {allowsText && (
+                      <>
+                        <Label htmlFor={responseId} className="sr-only">
+                          {responseLabel}
+                        </Label>
+                        <Input
+                          id={responseId}
+                          className="h-8 min-w-40 flex-1 sm:h-8"
+                          value={responses[questionIndex] ?? ''}
+                          placeholder={responseLabel}
+                          disabled={!canOperate || pending}
+                          onChange={(event) => {
+                            setResponses((current) => ({
+                              ...current,
+                              [questionIndex]: event.target.value,
+                            }))
+                          }}
+                        />
+                      </>
+                    )}
+                    {isLast && (
+                      <Button
+                        type="submit"
+                        size="sm"
+                        className="ml-auto"
+                        disabled={!canOperate || pending || !complete}
+                      >
+                        Submit
+                      </Button>
+                    )}
+                  </div>
+                </fieldset>
+              )
+            })}
+        </CardContent>
+      </Card>
+    </form>
   )
 }
 
 export function AgentInteractions({
-  orgID,
-  projectID,
-  agentID,
+  scope,
+  query,
   canOperate,
 }: {
-  orgID: string
-  projectID: string
-  agentID: string
+  scope: AgentChatScope
+  query: ReturnType<typeof useAgentInteractions>
   canOperate: boolean
 }) {
-  const interactionsQuery = useAgentInteractions(orgID, projectID, agentID)
+  const { orgID, projectID, agentID } = scope
   const resolveInteraction = useResolveAgentInteraction(orgID, projectID, agentID)
-  const interactions = interactionsQuery.data?.data ?? []
-  const loadError =
-    interactionsQuery.error != null ? errorMessage(interactionsQuery.error, 'Unknown error') : null
+  const interactions = query.data?.data ?? []
+  const loadError = query.error != null ? errorMessage(query.error, 'Unknown error') : null
   const error = resolveInteraction.error
   const pending = resolveInteraction.isPending
-  const onResolve: Resolve = async (interaction, body) => {
-    await resolveInteraction.mutateAsync({
+  const onResolve: Resolve = (interaction, body) => {
+    resolveInteraction.mutate({
       interactionID: interaction.id,
       body,
       targetAgentID: interaction.agent_id,

@@ -95,6 +95,7 @@ export const zAgentConfigDefinitionTool = z.object({
     enabled: z.boolean().nullish(),
     input_schema: zAgentConfigDefinitionToolInputSchema.optional(),
     permission: zAgentConfigDefinitionToolPermission.optional(),
+    timeout_seconds: z.int().gte(0).lte(86400).optional(),
     type: z.enum(['built_in', 'custom']).optional()
 });
 
@@ -539,7 +540,7 @@ export const zDiscoveredProviderModel = z.object({
 });
 
 /**
- * The provider's model catalog, obtained by validating the configured credential and probing the provider's /models endpoint. A failed probe does not affect the stored config; treat it as a warning that the base URL or API key may be invalid.
+ * An empty list with status ok can mean discovery was skipped, no models matched, or the provider requires manual model entry. Status ok does not guarantee that credentials were checked or that a model can be invoked. A failed probe leaves the stored configuration intact.
  */
 export const zModelCatalog = z.object({
     status: z.enum(['ok', 'failed']),
@@ -913,7 +914,8 @@ export const zConfiguredModelSummary = z.object({
 export const zProjectModelGrantListItem = z.object({
     grant: zProjectModelGrant,
     model: zConfiguredModelSummary,
-    effective_reasoning: zProjectModelGrantEffectiveReasoning
+    effective_reasoning: zProjectModelGrantEffectiveReasoning,
+    supports_tools: z.boolean()
 });
 
 export const zListProjectModelGrantsResponse = z.object({
@@ -1758,6 +1760,26 @@ export const zAgentMcpConnection = z.object({
     updated_at: zTimestamp
 });
 
+export const zAgentSubagentTreeNode = z.object({
+    id: zAgentId,
+    project_id: zProjectId,
+    agent_profile_id: zAgentProfileId.optional(),
+    parent_agent_id: zAgentId.optional(),
+    subagent_key: z.string().optional(),
+    name: zAgentName,
+    state: z.enum(['active', 'archived']),
+    activity: zAgentActivity,
+    has_subagents: z.boolean(),
+    created_at: zTimestamp,
+    updated_at: zTimestamp,
+    archived_at: zTimestamp.optional()
+});
+
+export const zListAgentSubagentsResponse = z.object({
+    data: z.array(zAgentSubagentTreeNode),
+    next_cursor: z.string().nullable()
+});
+
 export const zAgentInputKind = z.enum([
     'content',
     'control',
@@ -2077,7 +2099,9 @@ export const zToolCall = z.object({
     state: zToolCallState,
     outcome: zToolCallOutcome.optional(),
     completed_at: zTimestamp.optional(),
-    created_at: zTimestamp
+    created_at: zTimestamp,
+    timeout_seconds: z.int().gte(0).lte(86400).optional(),
+    expires_in_ms: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }).optional()
 });
 
 export const zListToolCallsResponse = z.object({
@@ -3650,6 +3674,30 @@ export const zListOrganizationsResponse = z.object({
     data: z.array(zCurrentUserOrg)
 });
 
+export const zMemberAssistant = z.object({
+    agent_id: zAgentId,
+    project_id: zProjectId
+});
+
+export const zCurrentOrgMembership = z.object({
+    org_id: zOrganizationId,
+    user_id: zUserId,
+    role: z.string(),
+    created_at: zTimestamp,
+    assistant: zMemberAssistant.nullable(),
+    assistant_setup_pending: z.boolean(),
+    welcome_pending: z.boolean()
+});
+
+export const zUpdateCurrentOrgMembershipRequest = z.object({
+    welcome_pending: z.literal(false)
+});
+
+export const zCreateAssistantAgentRequest = z.object({
+    project_id: zProjectId,
+    model_id: zConfiguredModelId
+});
+
 export const zCurrentUser = z.object({
     user: zCurrentUserIdentity,
     orgs: z.array(zCurrentUserOrg)
@@ -3735,7 +3783,8 @@ export const zCompiledTool = z.object({
     deferred: z.boolean().optional(),
     code_mode: z.boolean().optional(),
     description: z.string().optional(),
-    input_schema: z.record(z.string(), z.unknown()).optional()
+    input_schema: z.record(z.string(), z.unknown()).optional(),
+    timeout_seconds: z.int().gte(0).lte(86400).optional()
 });
 
 export const zCompiledIntegrationCapability = z.object({
@@ -3980,8 +4029,10 @@ export const zCurrentAgentResponse = z.object({
 
 export const zGetAgentResponse = z.object({
     agent: zAgent,
+    managed: z.boolean(),
     machine_ids: z.array(zMachineId),
-    mcp_connections: z.array(zAgentMcpConnection)
+    mcp_connections: z.array(zAgentMcpConnection),
+    ancestors: z.array(zAgentSubagentTreeNode).optional()
 });
 
 export const zListAgentsResponse = z.object({
@@ -4479,6 +4530,17 @@ export const zDeleteOrganizationPath = z.object({
  */
 export const zDeleteOrganizationResponse = z.void();
 
+export const zCreateAssistantAgentBody = zCreateAssistantAgentRequest;
+
+export const zCreateAssistantAgentPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * Your existing or newly created assistant.
+ */
+export const zCreateAssistantAgentResponse = zMemberAssistant;
+
 /**
  * Account deleted.
  */
@@ -4712,7 +4774,7 @@ export const zGetProjectPath = z.object({
 /**
  * The project.
  */
-export const zGetProjectResponse = zProject;
+export const zGetProjectResponse = zVisibleProject;
 
 export const zUpdateProjectBody = zUpdateProjectRequest;
 
@@ -4756,6 +4818,26 @@ export const zListOrgMembersQuery = z.object({
  * Members of the organization.
  */
 export const zListOrgMembersResponse2 = zListOrgMembersResponse;
+
+export const zGetCurrentOrgMembershipPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * The signed-in user's membership.
+ */
+export const zGetCurrentOrgMembershipResponse = zCurrentOrgMembership;
+
+export const zUpdateCurrentOrgMembershipBody = zUpdateCurrentOrgMembershipRequest;
+
+export const zUpdateCurrentOrgMembershipPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * The updated membership.
+ */
+export const zUpdateCurrentOrgMembershipResponse = zCurrentOrgMembership;
 
 export const zRemoveOrgMemberPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
@@ -5747,10 +5829,30 @@ export const zGetAgentPath = z.object({
     agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
 });
 
+export const zGetAgentQuery = z.object({
+    include_ancestors: z.boolean().optional().default(false)
+});
+
 /**
  * Agent.
  */
 export const zGetAgentResponse2 = zGetAgentResponse;
+
+export const zListAgentSubagentsPath = z.object({
+    orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
+    projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
+    agentID: z.string().regex(/^agt_[a-z2-7]{26}$/)
+});
+
+export const zListAgentSubagentsQuery = z.object({
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * Direct subagents.
+ */
+export const zListAgentSubagentsResponse2 = zListAgentSubagentsResponse;
 
 export const zGetAgentUsagePath = z.object({
     orgID: zOrganizationId,

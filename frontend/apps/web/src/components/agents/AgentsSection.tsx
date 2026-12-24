@@ -20,6 +20,7 @@ import {
 } from '@/components/agents/AgentCardList'
 import { AgentIcon } from '@/components/agents/AgentIcon'
 import { AgentOrigin } from '@/components/agents/AgentOrigin'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { ResourceListToolbar } from '@/components/data-table/ResourceListToolbar'
 import { Ellipsis, SettingsIcon } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
@@ -260,13 +261,13 @@ function AgentInstanceCard({
       animated={isAgentActive(agent)}
       title={
         <>
-          <Link
-            to="/projects/$projectId/agents/$agentId"
-            params={{ projectId, agentId: agent.id }}
+          <PreferredAgentLink
+            projectId={projectId}
+            agentId={agent.id}
             className={agentCardLinkClass}
           >
             {agent.name || 'Agent'}
-          </Link>
+          </PreferredAgentLink>
           {agent.parent_agent_id && (
             <Badge variant="outline" title={`Subagent of ${agent.parent_agent_id}`}>
               subagent
@@ -332,14 +333,10 @@ function AgentActionsMenu({
         {profileId && <ProfileMenuItem orgId={orgId} projectId={projectId} profileId={profileId} />}
         {canEditConfig && (
           <DropdownMenuItem asChild>
-            <Link
-              to="/projects/$projectId/agents/$agentId/events"
-              params={{ projectId, agentId: agent.id }}
-              search={{ config: true }}
-            >
+            <PreferredAgentLink projectId={projectId} agentId={agent.id} search={{ config: true }}>
               <SettingsIcon />
               Edit config
-            </Link>
+            </PreferredAgentLink>
           </DropdownMenuItem>
         )}
         {onArchive && (
@@ -367,7 +364,10 @@ function ProfileMenuItem({
   const { data: profile } = useAgentProfileQuery(orgId, projectId, profileId)
   return (
     <DropdownMenuItem asChild>
-      <Link to="/projects/$projectId/agent-profiles/$profileId" params={{ projectId, profileId }}>
+      <Link
+        to="/projects/$projectId/agent-profiles/$profileId/configuration"
+        params={{ projectId, profileId }}
+      >
         <AgentIcon icon={profileIcon(profileId)} className="size-4 rounded-[2px]" />
         <span className="truncate">{profile?.name ?? 'Agent profile'}</span>
       </Link>

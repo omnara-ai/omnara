@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -37,6 +38,18 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 		{"expire process tools", "expired process tool calls", "expire process tool calls",
 			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
 				return expireProcessTools(log, func(context.Context, time.Duration) (int64, error) { return 1, err })
+			}},
+		{"expire custom tools", "expired custom tool calls", "expire custom tool calls",
+			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
+				return expireCustomTools(log, func(context.Context, int32) (int64, bool, error) { return 1, false, err })
+			}},
+		{"update assistants", "updated assistants", "update assistants",
+			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
+				return updateAssistants(log, func(
+					context.Context, int32, uuid.UUID,
+				) (orglifecycle.AssistantUpdateResult, error) {
+					return orglifecycle.AssistantUpdateResult{Updated: 1}, err
+				})
 			}},
 		{"delete expired webhook deliveries",
 			"cleaned expired event webhook deliveries", "cleanup expired event webhook deliveries",
@@ -104,6 +117,31 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 	}
 }
 
+func TestAssistantUpdateGoesOnFromWhereTheLastRunStopped(t *testing.T) {
+	t.Parallel()
+	first, second := uuid.New(), uuid.New()
+	passes := []struct {
+		result orglifecycle.AssistantUpdateResult
+		err    error
+	}{
+		{orglifecycle.AssistantUpdateResult{Next: first, More: true}, nil},
+		{orglifecycle.AssistantUpdateResult{Next: second}, errors.New("one assistant could not be updated")},
+		{orglifecycle.AssistantUpdateResult{}, nil},
+	}
+	var asked []uuid.UUID
+	job := updateAssistants(slog.New(slog.DiscardHandler), func(
+		_ context.Context, _ int32, after uuid.UUID,
+	) (orglifecycle.AssistantUpdateResult, error) {
+		pass := passes[len(asked)]
+		asked = append(asked, after)
+		return pass.result, pass.err
+	})
+	for range passes {
+		job(t.Context())
+	}
+	require.Equal(t, []uuid.UUID{uuid.Nil, first, second}, asked)
+}
+
 func TestCleanupJobsRerunOnlyWhileBehind(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	full := int64(integrationInboxCleanupBatch)
@@ -122,6 +160,13 @@ func TestCleanupJobsRerunOnlyWhileBehind(t *testing.T) {
 			return identitystore.AuthStateCleanupResult{DeletedInactiveTokens: deleted}, nil
 		})(t.Context()).more
 	}
+	customTools := func(expired int64, fullBatch bool) bool {
+		return expireCustomTools(log, func(context.Context, int32) (int64, bool, error) {
+			return expired, fullBatch, nil
+		})(t.Context()).more
+	}
+	require.True(t, customTools(int64(customToolExpiryBatchSize)-1, true))
+	require.False(t, customTools(1, false))
 	require.True(t, webhooks(int64(deliveryCleanupBatchSize)))
 	require.False(t, webhooks(int64(deliveryCleanupBatchSize)-1))
 	require.True(t, states(full))

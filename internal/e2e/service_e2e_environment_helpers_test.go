@@ -28,6 +28,7 @@ type serviceE2EEnvironment struct {
 	seed                  string
 	root                  string
 	repoRoot              string
+	releaseLabel          string
 	apiURL                string
 	publicURL             string
 	publicURLHost         string
@@ -46,11 +47,11 @@ type serviceE2EEnvironment struct {
 }
 
 func newServiceE2EEnvironment(t *testing.T, ctx context.Context, seed string) *serviceE2EEnvironment {
-	return newServiceE2EEnvironmentWithOptions(t, ctx, seed, true)
+	return newServiceE2EEnvironmentWithOptions(t, ctx, seed, true, nil)
 }
 
 func newDaemonOnlyServiceE2EEnvironment(t *testing.T, ctx context.Context, seed string) *serviceE2EEnvironment {
-	return newServiceE2EEnvironmentWithOptions(t, ctx, seed, false)
+	return newServiceE2EEnvironmentWithOptions(t, ctx, seed, false, nil)
 }
 
 var serviceE2ETemplate struct {
@@ -65,6 +66,7 @@ func newServiceE2EEnvironmentWithOptions(
 	ctx context.Context,
 	seed string,
 	requireDocker bool,
+	db *pgxpool.Pool,
 ) *serviceE2EEnvironment {
 	t.Helper()
 	if requireDocker && runtime.GOOS == "windows" {
@@ -101,13 +103,20 @@ func newServiceE2EEnvironmentWithOptions(
 	}
 	redisURL := integrationredis.URL(t)
 	integrationdb.AssertTestDatabaseURL(t, databaseURL)
-	template := serviceE2ETemplateDatabase(t, repoRoot, databaseURL)
-	databaseName := integrationdb.CreateDatabaseFromTemplate(t, ctx, databaseURL, template)
+	var databaseName string
+	if db == nil {
+		template := serviceE2ETemplateDatabase(t, repoRoot, databaseURL)
+		databaseName = integrationdb.CreateDatabaseFromTemplate(t, ctx, databaseURL, template)
+	} else {
+		databaseName = db.Config().ConnConfig.Database
+	}
 	testDatabaseURL, err := databaseURLWithName(databaseURL, databaseName)
 	require.NoError(t, err, "build service e2e database URL")
-	db, err := storage.Open(ctx, testDatabaseURL)
-	require.NoError(t, err, "open service e2e database")
-	t.Cleanup(db.Close)
+	if db == nil {
+		db, err = storage.Open(ctx, testDatabaseURL)
+		require.NoError(t, err, "open service e2e database")
+		t.Cleanup(db.Close)
+	}
 	ports := freePorts(t, 3)
 	apiPort := ports[0]
 	apiMetricsPort := ports[1]

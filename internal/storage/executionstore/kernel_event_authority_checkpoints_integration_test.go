@@ -82,9 +82,10 @@ WHERE agent.project_id = $1
 		&latestSemanticEventID), "load checkpoint turn projection")
 	require.Equal(t, checkpoint.CheckpointEventID, latestEventID, "turn event pointers")
 	require.Equal(t, semanticEventID, latestSemanticEventID, "turn event pointers")
-	eventsForRead, err := fixture.Store.Execution().ListTurnEventsForRead(ctx, testProjectID, fixture.AgentID,
-		producerTurnID, 0, 100)
+	eventsForReadPage, err := fixture.Store.Execution().ListTurnEventsForRead(ctx, testProjectID, fixture.AgentID,
+		producerTurnID, 0, executionstore.HistoryPageRequest{Limit: 100})
 	require.NoError(t, err, "list checkpoint turn events")
+	eventsForRead := eventsForReadPage.Events
 	var checkpointEvent executionstore.AgentEventReadRecord
 	for _, event := range eventsForRead {
 		if event.ID == checkpoint.CheckpointEventID {

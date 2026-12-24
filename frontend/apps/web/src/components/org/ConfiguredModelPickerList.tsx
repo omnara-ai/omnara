@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, type Ref, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { errorMessage } from '@/lib/submit-status'
+import { cn } from '@/lib/utils'
 
 import { CustomModelRow, DiscoveredModelRow, SelectedModelRow } from './ConfiguredModelPickerRows'
 import type { ConfiguredModelDraft } from './CreateConfiguredModelDialogState'
@@ -19,6 +20,7 @@ export function ConfiguredModelPickerList({
   catalogError,
   loading,
   empty,
+  compact,
   search,
   drafts,
   draftError,
@@ -43,6 +45,7 @@ export function ConfiguredModelPickerList({
   catalogError: unknown
   loading: boolean
   empty: boolean
+  compact: boolean
   search: string
   drafts: ConfiguredModelDraft[]
   draftError: (draft: ConfiguredModelDraft) => string
@@ -77,7 +80,10 @@ export function ConfiguredModelPickerList({
       <ul
         ref={listRef}
         aria-label="Models"
-        className="-mx-3 flex max-h-[min(50vh,28rem)] flex-col overflow-y-auto"
+        className={cn(
+          '@container -mx-3 flex max-h-[min(50vh,28rem)] flex-col overflow-y-auto',
+          compact ? 'min-h-11' : 'min-h-28',
+        )}
       >
         {loading ? (
           <ListStatus>

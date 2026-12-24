@@ -455,7 +455,7 @@ func TestConcurrentEventUseLogsOnce(t *testing.T) {
 }
 
 func testLogger(buf *bytes.Buffer) *slog.Logger {
-	return slog.New(slog.NewJSONHandler(buf, jsonHandlerOptions(true)))
+	return slog.New(NewJSONHandler(buf, nil))
 }
 
 func oneRecord(t *testing.T, buf *bytes.Buffer) map[string]any {

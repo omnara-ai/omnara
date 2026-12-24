@@ -79,13 +79,6 @@ func subagentIDFromSpawnResult(output string) string {
 	return match[1]
 }
 
-func failSubagentServiceE2ERequest(t *testing.T) fakeModelFailureFunc {
-	return func(w http.ResponseWriter, status int, format string, args ...any) {
-		t.Errorf(format, args...)
-		http.Error(w, "fake model failure", status)
-	}
-}
-
 func assistantTextRecorded(ctx context.Context, env *serviceE2EEnvironment, projectUUID, agentUUID, text string) bool {
 	var count int
 	if err := env.db.QueryRow(ctx, assistantTextCountSQL, projectUUID, agentUUID, text).Scan(&count); err != nil {
@@ -128,7 +121,7 @@ func TestServiceE2EDeterministicSubagentResultArrivesAsMessage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-subagent-result")
-	fail := failSubagentServiceE2ERequest(t)
+	fail := failServiceE2EModelRequest(t)
 	var parentIdentity atomic.Value
 	const childTask = "Summarize why the build failed."
 	const childPartialText = "SUBAGENT_PARTIAL: the build failed because"
@@ -241,7 +234,7 @@ func TestServiceE2EDeterministicSubagentStopAbortsChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-subagent-stop")
-	fail := failSubagentServiceE2ERequest(t)
+	fail := failServiceE2EModelRequest(t)
 	const parentText = "parent stopped the slow helper"
 	childReleased := make(chan struct{})
 	childStarted := make(chan struct{})
@@ -338,7 +331,7 @@ func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-subagent-profile")
-	fail := failSubagentServiceE2ERequest(t)
+	fail := failServiceE2EModelRequest(t)
 	const childText = "PROFILE_SUBAGENT_RESULT: done"
 	const delegatedText = "parent delegated to the helper profile"
 	const parentText = "parent relayed the helper profile's result"

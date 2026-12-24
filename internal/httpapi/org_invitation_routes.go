@@ -181,6 +181,13 @@ func (s strictOpenAPIServer) answerInvitation(
 		apiErr := apierror.UserScoped(err)
 		return identitystore.OrgInvitationWithOrgNameRecord{}, &apiErr
 	}
+	if accept && s.server.defaultModelProvider != nil {
+		if err := s.server.store.Organizations().SetupDefaultAssistant(
+			ctx, invitation.OrgID, principal.ID, *s.server.defaultModelProvider,
+		); err != nil {
+			s.server.log.Warn("set up invited member assistant", "invitation_id", invitationIDRaw, "error", err)
+		}
+	}
 	return invitation, nil
 }
 

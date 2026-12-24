@@ -17,6 +17,24 @@ func run(args []string, stderr io.Writer) int {
 	if len(args) == 0 {
 		return usage(stderr)
 	}
+	switch args[0] {
+	case "postgres-plan":
+		if len(args) < 2 {
+			return usage(stderr)
+		}
+		if err := postgresPlan(args[1:], os.Stdout); err != nil {
+			return operationalFailure(stderr, err.Error())
+		}
+		return 0
+	case "postgres-checks":
+		if len(args) != 1 {
+			return usage(stderr)
+		}
+		if err := checkPostgresConstraints(os.Stdin, os.Stdout); err != nil {
+			return operationalFailure(stderr, err.Error())
+		}
+		return 0
+	}
 	root, err := repositoryRoot()
 	if err != nil {
 		return operationalFailure(stderr, fmt.Sprintf("resolve repository root: %v", err))
@@ -56,7 +74,7 @@ func repositoryRoot() (string, error) {
 func usage(stderr io.Writer) int {
 	return operationalFailure(
 		stderr,
-		"usage: migrationcheck check|compare-releases [--release-ref-root REF_ROOT]",
+		"usage: migrationcheck check|compare-releases [--release-ref-root REF_ROOT]|postgres-plan FILE...|postgres-checks",
 	)
 }
 

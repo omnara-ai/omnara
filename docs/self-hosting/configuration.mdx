@@ -162,8 +162,10 @@ Direct PostgreSQL, RDS Proxy, and PgBouncer session pooling work with these
 settings. PgBouncer transaction pooling requires `max_prepared_statements > 0`;
 statement pooling is not supported.
 
-The migrator defaults to a 30-second lock timeout and a 15-minute statement
-timeout. Explicit values in `OMNARA_DATABASE_URL` take precedence.
+The migrator defaults to a 3-second lock timeout for transactional migrations
+(30 seconds otherwise) and a 15-minute statement timeout. Transactional
+migrations retry lock conflicts up to twice. Explicit values in
+`OMNARA_DATABASE_URL` take precedence.
 
 ## Web serving and proxy
 
@@ -352,6 +354,7 @@ api_variant: openrouter
 base_url: https://openrouter.ai/api/v1
 endpoint_path: /chat/completions
 auth_kind: bearer_token
+assistant_model: openai/gpt-6.2-sol
 models:
   - name: openai/gpt-6.2-sol
     provider_model_slug: openai/gpt-6.2-sol
@@ -364,6 +367,18 @@ models:
     input_modalities: [file, image, text]
     output_modalities: [text]
 ```
+
+Omnara tries to create an assistant when someone creates an organization or
+accepts an invitation. They must have permission to operate agents in the
+default project. The optional `assistant_model` names the preferred model.
+If omitted or unavailable, Omnara uses the first tool-capable model in template
+order that the project can access. Members can set up an assistant manually
+if automatic setup is unavailable.
+
+Changing `assistant_model` affects only new assistant provisioning.
+Before adding `assistant_model`, upgrade every process
+configured to read this template. Remove the field before rolling a reader back
+to a version that does not recognize it.
 
 Templates support the [token settings and timeouts](/organization/model-providers)
 described for model providers.

@@ -19,6 +19,7 @@ import { CreateAgentFormView } from '@/components/agents/CreateAgentFormView'
 import { savePendingMcpBuilderOAuth } from '@/components/agents/pendingMcpBuilderOAuth'
 import { emptyBasicConfig } from '@/components/agents/useAgentBuilderForm'
 import { ActiveOrgContext } from '@/lib/active-org-context'
+import { savePendingMcpSecretGrants } from '@/lib/pending-mcp-secret-grants'
 import { type FakeApi, fakeApi, jsonResponse } from '@/test/fake-api'
 import { agentConfigModel, currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
@@ -71,6 +72,18 @@ function builderApi(profileReady: Promise<void> = Promise.resolve()) {
     { method: 'POST', path: `${projectPath}/agent-configs`, respond: () => Response.json(config) },
     {
       method: 'POST',
+      path: `/api/v1/orgs/${orgId}/secrets/sec_a/grants`,
+      respond: () =>
+        jsonResponse({
+          id: fakeId('sgr'),
+          org_id: orgId,
+          secret_id: fakeId('sec'),
+          target_project_id: projectId,
+          created_at: timestamp,
+        }),
+    },
+    {
+      method: 'POST',
       path: `${projectPath}/agent-profiles`,
       respond: async () => {
         await profileReady
@@ -116,7 +129,7 @@ async function render(api: FakeApi, activeOrg: CurrentUserOrg) {
       }),
       createRoute({
         getParentRoute: () => rootRoute,
-        path: '/projects/$projectId/agent-profiles/$profileId',
+        path: '/projects/$projectId/agent-profiles/$profileId/configuration',
         component: () => <p>Profile page</p>,
       }),
     ]),
@@ -268,13 +281,23 @@ it('keeps the budget through an MCP sign-in', async () => {
     budget: { interval: 'week', amount: '40' },
     draft: emptyBasicConfig,
   })
+  savePendingMcpSecretGrants(orgId, [projectId])
   window.history.replaceState(null, '', `${path}?mcp_oauth=success&secret_id=sec_a`)
   try {
-    await render(builderApi(), currentUserOrg({ id: orgId, role: 'admin' }))
+    const api = builderApi()
+    await render(api, currentUserOrg({ id: orgId, role: 'admin' }))
 
     const amount = field('Budget (USD)')
     expect(amount.value).toBe('40')
     expect(document.getElementById(`${amount.id}-interval`)?.textContent).toBe('Weekly')
+    await waitForUI(() => {
+      expect(
+        api
+          .requestsTo('POST', `/api/v1/orgs/${orgId}/secrets/sec_a/grants`)
+          .map(({ body }) => body),
+      ).toEqual([{ target_project_id: projectId }])
+    })
+    expect(document.body.textContent).toContain('MCP secret connected')
   } finally {
     window.history.replaceState(null, '', '/')
   }

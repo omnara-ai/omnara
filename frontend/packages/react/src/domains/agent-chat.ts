@@ -3,10 +3,10 @@ import {
   type AgentEventStreamConnectionState,
   type AgentInput,
   type OmnaraClient,
+  type ToolCallUpdate,
 } from '@omnara/sdk'
-import { getAgentOptions } from '@omnara/sdk/tanstack'
 import { type QueryClient, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 
 import { useOmnaraClient } from '../omnara-client'
 import { projectActorsQueryPredicate } from './actors'
@@ -21,12 +21,12 @@ import {
   projectAgentChat,
   sequenceNumber,
 } from './agent-chat-messages'
+import { ToolCallUpdates } from './agent-chat-tool-calls'
 import {
+  AgentChatRetry,
   createAgentChatInput,
   isDefiniteSendFailure,
-  sameMessage,
   sdkAgentChatTransport,
-  sourceHint,
 } from './agent-chat-transport'
 import type {
   AgentChatData,
@@ -39,6 +39,7 @@ import type {
   UseAgentChatResult,
 } from './agent-chat-types'
 import {
+  agentInputBacklogControls,
   agentInputBacklogQueryKey,
   cacheAgentInputBacklog,
   invalidateBacklogOnEvent,
@@ -46,6 +47,7 @@ import {
   useAgentInputBacklog,
 } from './agent-input-backlog'
 import { invalidateSubagentList, openAgentInteractionsQueryKey } from './agent-interactions'
+import { invalidateSubagentQueries } from './agents'
 import { invalidateBudgetQueries } from './budgets'
 import { ToolCallQueryRefresher } from './program-tool-calls'
 import { agentUsageQueryPredicate } from './usage'
@@ -59,7 +61,6 @@ export type {
   AgentChatOptions,
   AgentChatScope,
   AgentChatSessionOptions,
-  AgentChatSource,
   AgentChatStatus,
   AgentChatTransport,
   OmnaraMessageMetadata,
@@ -77,6 +78,7 @@ export class AgentChatSession {
   private readonly toolCallQueries: ToolCallQueryRefresher
 
   private listeners: (() => void)[] = []
+  readonly toolCallUpdates = new ToolCallUpdates()
   private runController: AbortController | null = null
 
   private events: AgentEvent[] = []
@@ -84,7 +86,7 @@ export class AgentChatSession {
   private completedCalls = new Set<string>()
   private cursor: number | undefined
   private localInputs = new Map<string, LocalAgentInput>()
-  private lastFailedSend: LocalAgentInput | null = null
+  private readonly retry: AgentChatRetry
   private error: Error | undefined
   private errorSource: 'send' | 'stream' | undefined
 
@@ -105,9 +107,11 @@ export class AgentChatSession {
     projectID,
     agentID,
     inputReconciliationDelayMs = 1000,
+    retry = new AgentChatRetry(),
     transport = sdkAgentChatTransport,
   }: AgentChatSessionOptions) {
     this.client = client
+    this.retry = retry
     this.transport = transport
     this.scope = { orgID, projectID, agentID }
     this.queryClient = queryClient
@@ -135,55 +139,57 @@ export class AgentChatSession {
   sendMessage = async (
     message: AgentChatMessageInput,
     placement: LocalAgentInput['placement'] = 'conversation',
-    resolveHint?: () => Promise<string | undefined>,
+    getContext?: AgentChatOptions['getContext'],
   ): Promise<void> => {
     const text = message.text.trim()
-    const attachments = message.attachments ?? []
+    const attachments = message.attachments?.map((attachment) => ({ ...attachment })) ?? []
     if (text === '' && attachments.length === 0) {
       throw new Error('Agent messages must contain text or an attachment')
     }
     this.connect()
     const normalized = { text, attachments, attachmentCount: attachments.length }
-    const previous = this.lastFailedSend
-    const id =
-      previous != null && sameMessage(previous, normalized) ? previous.id : crypto.randomUUID()
-    this.lastFailedSend = null
+    const attempt = this.retry.begin(this.scope, normalized)
+    const { id } = attempt
+    let context = attempt.context
+    const confirmed = () => {
+      if (this.localInputs.get(id)?.agentInputID != null) return true
+      if (!attempt.confirmed() && !this.inputEchoLoaded(id)) return false
+      this.clearLocalInput(id)
+      return true
+    }
     this.error = undefined
     this.errorSource = undefined
     this.localInputs.set(id, { id, ...normalized, placement })
     this.notify()
     try {
-      const hint = resolveHint == null ? undefined : await resolveHint()
+      context ??=
+        getContext == null
+          ? []
+          : (await getContext(id)).map((block) => ({
+              ...block,
+              metadata: { ...block.metadata, omnara_hidden: 'true' },
+            }))
       const input = await createAgentChatInput(
         this.transport,
         this.client,
         this.scope,
         id,
         normalized,
-        hint,
+        context,
       )
       this.acceptAgentInput(id, input)
     } catch (error) {
-      if (this.inputEchoLoaded(id)) {
-        this.clearLocalInput(id)
-        return
-      }
+      if (confirmed()) return
       const sendError = error instanceof Error ? error : new Error('Could not send message')
-      if (!isDefiniteSendFailure(sendError)) {
+      if (context != null && !isDefiniteSendFailure(sendError)) {
         void this.queryClient.invalidateQueries({
           queryKey: agentInputBacklogQueryKey(this.client, this.scope),
         })
-        const signal = this.runController?.signal
         await new Promise((resolve) =>
           globalThis.setTimeout(resolve, this.inputReconciliationDelayMs),
         )
-        if (signal?.aborted && this.listeners.length === 0) return
-        if (this.inputEchoLoaded(id)) {
-          this.clearLocalInput(id)
-          return
-        }
-        if (this.localInputs.get(id)?.agentInputID != null) return
-        this.lastFailedSend = { id, ...normalized, placement }
+        if (confirmed()) return
+        attempt.remember(context)
       }
       this.localInputs.delete(id)
       this.error = sendError
@@ -234,14 +240,26 @@ export class AgentChatSession {
     }
   }
 
+  private confirmSubmission(id: string | undefined): boolean {
+    if (!this.retry.confirm(id)) return false
+    if (this.errorSource === 'send') {
+      this.error = undefined
+      this.errorSource = undefined
+    }
+    return true
+  }
+
   confirmBacklogInputs = (inputs: AgentInput[]): void => {
-    const byID = new Map(inputs.map((input) => [input.id, input]))
-    const byKey = new Map(
-      inputs.flatMap((input) =>
-        input.input_idempotency_key == null ? [] : [[input.input_idempotency_key, input] as const],
-      ),
-    )
     let changed = false
+    const byID = new Map<string, AgentInput>()
+    const byKey = new Map<string, AgentInput>()
+    for (const input of inputs) {
+      byID.set(input.id, input)
+      const key = input.input_idempotency_key
+      if (key == null) continue
+      byKey.set(key, input)
+      if (this.confirmSubmission(key)) changed = true
+    }
     for (const [id, localInput] of this.localInputs) {
       const backlogInput = byID.get(localInput.agentInputID ?? '') ?? byKey.get(id)
       if (backlogInput == null) continue
@@ -287,15 +305,7 @@ export class AgentChatSession {
 
     const inputIdempotencyKey =
       event.event_kind === 'agent_input' ? event.input_idempotency_key : undefined
-    let localInputEcho =
-      inputIdempotencyKey != null && inputIdempotencyKey === this.lastFailedSend?.id
-    if (localInputEcho) {
-      this.lastFailedSend = null
-      if (this.errorSource === 'send') {
-        this.error = undefined
-        this.errorSource = undefined
-      }
-    }
+    let localInputEcho = this.confirmSubmission(inputIdempotencyKey)
     if (event.event_kind === 'agent_input') {
       for (const [id, input] of this.localInputs) {
         if (id !== inputIdempotencyKey && input.agentInputID !== event.agent_input_id) continue
@@ -324,6 +334,7 @@ export class AgentChatSession {
     if (hasToolCalls(event) || event.event_kind === 'tool_result' || isControlEvent(event)) {
       this.invalidateInteractions()
     }
+    if (event.event_kind === 'tool_result') this.toolCallUpdates.completed(event)
     const hasEvent = this.hasLoadedEvent.bind(this)
     invalidateBacklogOnEvent(this.queryClient, this.client, this.scope, event, hasEvent)
     void invalidateSubagentList(this.queryClient, this.client, this.scope, event, hasEvent)
@@ -351,6 +362,19 @@ export class AgentChatSession {
     this.notify()
   }
 
+  private refreshSubagentInteraction(update: ToolCallUpdate): void {
+    const parentAgentID = update.parent_agent_id
+    if (!update.interaction_update || update.agent_id === this.scope.agentID || !parentAgentID) {
+      return
+    }
+    void invalidateSubagentQueries(
+      this.queryClient,
+      this.scope.orgID,
+      this.scope.projectID,
+      parentAgentID,
+    )
+  }
+
   private handleStreamError(message: string): void {
     this.error = new Error(message)
     this.errorSource = 'stream'
@@ -369,6 +393,10 @@ export class AgentChatSession {
   disconnect = (): void => {
     this.runController?.abort()
     this.runController = null
+    if (this.deltas.length > 0) {
+      this.deltas = []
+      this.notify()
+    }
     this.toolCallQueries.cancel()
   }
 
@@ -407,7 +435,11 @@ export class AgentChatSession {
         const parsed = parseStreamData(data)
         if (parsed.kind === 'delta') this.handleDelta(parsed.delta)
         else if (parsed.kind === 'event') this.handleEvent(parsed.event)
-        else this.toolCallQueries.refresh(parsed.update)
+        else {
+          this.toolCallQueries.refresh(parsed.update)
+          this.toolCallUpdates.emit(parsed.update)
+          this.refreshSubagentInteraction(parsed.update)
+        }
       }
     } catch (error) {
       if (signal.aborted) return
@@ -418,35 +450,20 @@ export class AgentChatSession {
   }
 }
 
-export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): UseAgentChatResult {
+export function useAgentChat(
+  scope: AgentChatScope,
+  { getContext, retry }: AgentChatOptions = {},
+): UseAgentChatResult {
   const client = useOmnaraClient()
   const queryClient = useQueryClient()
   const { orgID, projectID, agentID } = scope
   const inputBacklog = useAgentInputBacklog(scope)
-  const { source } = options
-  const resolveHint = useCallback(async () => {
-    const { agent } = await queryClient.query({
-      ...getAgentOptions({ path: { orgID, projectID, agentID }, client }),
-      staleTime: 'static',
-    })
-    return agent.integration_target == null ? undefined : sourceHint(source)
-  }, [agentID, client, orgID, projectID, queryClient, source])
-
   const history = useAgentChatHistory(client, scope)
 
-  const newestLoadedSequence = sequenceNumber(
-    history.data?.pages[0]?.data.at(-1)?.sequence ?? undefined,
-  )
+  const newestLoadedSequence = sequenceNumber(history.data?.pages[0]?.data.at(-1)?.sequence)
   const session = useMemo(
-    () =>
-      new AgentChatSession({
-        client,
-        queryClient,
-        orgID,
-        projectID,
-        agentID,
-      }),
-    [agentID, client, orgID, projectID, queryClient],
+    () => new AgentChatSession({ client, queryClient, orgID, projectID, agentID, retry }),
+    [agentID, client, orgID, projectID, queryClient, retry],
   )
   useEffect(() => {
     if (history.status === 'success') session.start(newestLoadedSequence)
@@ -457,19 +474,26 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
     session.confirmBacklogInputs(authoritativeBacklogInputs)
   }, [authoritativeBacklogInputs, session])
   const hasOlderEvents = history.status !== 'success' || history.hasNextPage
-  const data = useMemo(
-    () => ({
-      ...sessionData,
-      events: [
-        ...(history.data?.events ?? []),
-        ...eventsAfterSequence(sessionData.events, newestLoadedSequence),
-      ],
-      backlogInputs: authoritativeBacklogInputs,
-      hasOlderEvents,
-    }),
-    [authoritativeBacklogInputs, history.data, hasOlderEvents, newestLoadedSequence, sessionData],
+  const events = useMemo(
+    () => [
+      ...(history.data?.pages
+        .slice()
+        .reverse()
+        .flatMap((page) => page.data) ?? []),
+      ...eventsAfterSequence(sessionData.events, newestLoadedSequence),
+    ],
+    [history.data, newestLoadedSequence, sessionData.events],
   )
-  const projected = useMemo(() => projectAgentChat(data), [data])
+  const projected = useMemo(
+    () =>
+      projectAgentChat({
+        ...sessionData,
+        events,
+        backlogInputs: authoritativeBacklogInputs,
+        hasOlderEvents,
+      }),
+    [sessionData, events, authoritativeBacklogInputs, hasOlderEvents],
+  )
   const inputPlacement =
     projected.isWorking ||
     projected.backlogInputs.some((input) => !isScheduledBacklogInput(input)) ||
@@ -478,12 +502,12 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
       : 'conversation'
 
   return {
-    events: data.events,
+    events,
     messages: projected.messages,
     status: projected.status,
     isWorking: projected.isWorking,
-    error: data.error,
-    streamError: data.streamError,
+    error: sessionData.error,
+    streamError: sessionData.streamError,
     historyStatus: history.status,
     historyError: history.error,
     retryHistory: () => void history.refetch(),
@@ -491,28 +515,12 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
     hasOlderMessages: history.hasNextPage,
     isLoadingOlderMessages: history.isFetchingNextPage,
     loadOlderMessages: () => void history.fetchNextPage(),
-    sendMessage: (message) => session.sendMessage(message, inputPlacement, resolveHint),
-    inputBacklog: {
-      inputs: projected.backlogInputs,
-      actionPending:
-        inputBacklog.cancel.isPending ||
-        inputBacklog.promote.isPending ||
-        inputBacklog.move.isPending,
-      beginCancellation: (inputIDs) =>
-        inputBacklog.beginCancellation(inputIDs, () =>
-          session.beginBacklogInputCancellation(inputIDs),
-        ),
-      cancel: async (inputID) => {
-        const rollback = session.beginBacklogInputCancellation([inputID])
-        try {
-          return await inputBacklog.cancel.mutateAsync(inputID)
-        } catch (error) {
-          rollback()
-          throw error
-        }
-      },
-      promote: inputBacklog.promote.mutateAsync,
-      move: inputBacklog.move.mutateAsync,
-    },
+    sendMessage: (message) => session.sendMessage(message, inputPlacement, getContext),
+    subscribeToolCallUpdates: session.toolCallUpdates.subscribe,
+    inputBacklog: agentInputBacklogControls(
+      inputBacklog,
+      projected.backlogInputs,
+      session.beginBacklogInputCancellation,
+    ),
   }
 }

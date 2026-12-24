@@ -5,6 +5,7 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -399,6 +400,11 @@ func TestOmnaradInstallerRejectsInvalidReleaseURL(t *testing.T) {
 }
 
 func TestOmnaradInstallerDownloadsVerifiesAndDelegates(t *testing.T) {
+	t.Run("http", func(t *testing.T) { testOmnaradInstallerDownload(t, false) })
+	t.Run("https", func(t *testing.T) { testOmnaradInstallerDownload(t, true) })
+}
+
+func testOmnaradInstallerDownload(t *testing.T, useTLS bool) {
 	requireInstallerShell(t)
 	curlPath, err := exec.LookPath("curl")
 	if err != nil {
@@ -431,7 +437,7 @@ esac
 	var manifestRequests atomic.Int32
 	var artifactRequests atomic.Int32
 	var releaseServer *httptest.Server
-	releaseServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	releaseServer = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/stable/") && strings.HasSuffix(r.URL.Path, ".txt"):
 			manifestRequests.Add(1)
@@ -457,21 +463,32 @@ exec `+shellQuote(curlPath)+` "$@"
 [ -z "${OMNARA_MACHINE_TOKEN+x}" ] || exit 91
 exec `+shellQuote(checksumPath)+checksumArgs+` "$@"
 `)
-	pathEnv := "PATH=" + wrapperDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	env := []string{
+		"PATH=" + wrapperDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"OMNARA_MACHINE_TOKEN=secret-token", "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1",
+	}
+	if useTLS {
+		releaseServer.StartTLS()
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: releaseServer.Certificate().Raw})
+		require.NoError(t, os.WriteFile(ca, cert, 0o600))
+		env = append(env, "CURL_CA_BUNDLE="+ca)
+	} else {
+		releaseServer.Start()
+	}
 	home := filepath.Join(t.TempDir(), "home")
 	_, stderr, err := runInstaller(t, writeInstaller(t, "https://releases.omnara.test/default"), home,
-		[]string{"--install-only"}, pathEnv, "OMNARA_DAEMON_RELEASE_URL="+releaseServer.URL+"/stable",
-		"OMNARA_DAEMON_SEED_PATH=/does/not/exist", "OMNARA_MACHINE_TOKEN=secret-token", "NO_PROXY=localhost,127.0.0.1",
-		"no_proxy=localhost,127.0.0.1")
+		[]string{"--install-only"}, append(env, "OMNARA_DAEMON_RELEASE_URL="+releaseServer.URL+"/stable",
+			"OMNARA_DAEMON_SEED_PATH=/does/not/exist")...)
 	require.NoError(t, err, "run download installer stderr: %s", stderr)
 	assertInstallInvocation(t, marker, true)
 	manifestURL := strings.Split(strings.TrimSpace(readTestFile(t, marker)), "\n")[2]
-	require.Contains(t, manifestURL, "/stable/", "release manifest URL")
+	require.True(t, strings.HasPrefix(manifestURL, releaseServer.URL+"/stable/"), "release manifest URL %q", manifestURL)
 	require.NotContains(t, manifestURL, "/latest/", "release manifest URL")
 
 	badHome := filepath.Join(t.TempDir(), "home")
-	_, stderr, err = runInstaller(t, writeInstaller(t, releaseServer.URL+"/bad"), badHome, []string{"--install-only"},
-		pathEnv, "OMNARA_MACHINE_TOKEN=secret-token", "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+	_, stderr, err = runInstaller(t, writeInstaller(t, releaseServer.URL+"/bad"), badHome,
+		[]string{"--install-only"}, env...)
 	require.Error(t, err, "bad checksum error")
 	require.Contains(t, stderr, "omnarad checksum mismatch", "bad checksum error")
 	require.Equal(t, int32(2), manifestRequests.Load(), "release requests")

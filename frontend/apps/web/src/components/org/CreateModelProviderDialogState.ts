@@ -72,7 +72,7 @@ export function modelProviderKind(
   if (matches('theopenlake.com')) return 'openlake'
   if (matches('anthropic.com')) return 'anthropic'
   if (matches('openai.com')) return 'openai'
-  if (host.startsWith('bedrock') && host.endsWith('.api.aws')) return 'bedrock'
+  if (bedrockHost(host)) return 'bedrock'
   return 'custom'
 }
 
@@ -81,39 +81,16 @@ export function modelProviderLabel(provider: ModelProviderOption) {
 }
 
 export const apiFormatOptions = [
-  { value: 'openai-chat-completions', label: 'OpenAI Chat Completions' },
-  { value: 'openai-responses', label: 'OpenAI Responses' },
-  { value: 'anthropic-messages', label: 'Anthropic Messages' },
-] satisfies { value: ModelApiFormat; label: string }[]
+  { value: 'openai-chat-completions', label: 'OpenAI Chat Completions', path: '/chat/completions' },
+  { value: 'openai-responses', label: 'OpenAI Responses', path: '/responses' },
+  { value: 'anthropic-messages', label: 'Anthropic Messages', path: '/messages' },
+] satisfies { value: ModelApiFormat; label: string; path: string }[]
 
-export function apiFormatLabel(value: ModelApiFormat) {
-  return apiFormatOptions.find((option) => option.value === value)?.label ?? value
+export function apiFormatOption(value: string) {
+  return apiFormatOptions.find((option) => option.value === value)
 }
 
 export const baseUrlPattern = /^https?:\/\/\S+$/i
-
-export const bedrockAPIOptions = [
-  {
-    value: 'chat-completions-v1',
-    label: 'Chat Completions (/v1)',
-    apiFormat: 'openai-chat-completions',
-    basePath: '/v1',
-  },
-  {
-    value: 'responses-openai-v1',
-    label: 'Responses (/openai/v1)',
-    apiFormat: 'openai-responses',
-    basePath: '/openai/v1',
-  },
-  {
-    value: 'anthropic-messages',
-    label: 'Anthropic Messages (/anthropic/v1)',
-    apiFormat: 'anthropic-messages',
-    basePath: '/anthropic/v1',
-  },
-] as const
-
-export type BedrockAPI = (typeof bedrockAPIOptions)[number]['value']
 
 export const bedrockAuthOptions = [
   { value: 'api-key', label: 'API key' },
@@ -128,12 +105,58 @@ export function modelProviderOption(value: ModelProviderOption) {
   return modelProviderOptions.find((option) => option.value === value) ?? modelProviderOptions[0]
 }
 
-export function bedrockBaseUrl(api: BedrockAPI, region: string) {
-  return `https://bedrock-mantle.${region.trim()}.api.aws${bedrockAPIOption(api).basePath}`
+function bedrockHost(host: string) {
+  const runtime =
+    /^(?:vpce-[a-z0-9-]+\.)?bedrock-runtime(-fips)?\.([^.]+)\.(?:vpce\.)?amazonaws\.com\.?$/.exec(
+      host,
+    )
+  const region = runtime?.[2] ?? /^bedrock-mantle\.([^.]+)\.api\.aws\.?$/.exec(host)?.[1]
+  if (!region) return undefined
+  return { region, service: runtime ? 'bedrock' : 'bedrock-mantle', fips: !!runtime?.[1] }
 }
 
-export function bedrockAPIOption(value: BedrockAPI) {
-  return bedrockAPIOptions.find((option) => option.value === value) ?? bedrockAPIOptions[0]
+export function parseBedrockEndpoint(baseUrl: string, endpointPath = '') {
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return undefined
+  }
+  const endpoint = bedrockHost(url.hostname)
+  if (!endpoint) return undefined
+  const path = url.pathname.replace(/\/+$/, '') + endpointPath
+  return {
+    ...endpoint,
+    gateway:
+      endpoint.service === 'bedrock' && !endpoint.fips && /^\/gateway\/[a-zA-Z0-9_-]+\//.test(path),
+  }
+}
+
+export function mantlePrefix(values: CreateModelProviderFormValues) {
+  return values.mantlePrefix ?? (values.bedrockAPI === 'openai-responses' ? '/openai/v1' : '/v1')
+}
+
+export function bedrockTarget(values: CreateModelProviderFormValues) {
+  const region = values.region.trim()
+  const api = apiFormatOption(values.bedrockAPI)
+  if (!api || !awsRegionPattern.test(region)) return null
+  const runtime = values.bedrockEndpoint === 'runtime'
+  const host = runtime
+    ? `bedrock-runtime.${region}.amazonaws.com`
+    : `bedrock-mantle.${region}.api.aws`
+  const prefix =
+    api.value === 'anthropic-messages'
+      ? '/anthropic/v1'
+      : runtime
+        ? '/openai/v1'
+        : mantlePrefix(values)
+  return {
+    apiFormat: api.value,
+    baseUrl: `https://${host}${prefix}`,
+    path: api.path,
+    service: runtime ? 'bedrock' : 'bedrock-mantle',
+    region,
+  }
 }
 
 export function bedrockAuthOption(value: BedrockAuth) {
@@ -143,7 +166,9 @@ export function bedrockAuthOption(value: BedrockAuth) {
 export interface CreateModelProviderFormValues {
   name: string
   provider: ModelProviderOption
-  bedrockAPI: BedrockAPI
+  bedrockEndpoint: 'runtime' | 'mantle'
+  bedrockAPI: ModelApiFormat | ''
+  mantlePrefix?: '/v1' | '/openai/v1'
   bedrockAuth: BedrockAuth
   region: string
   apiFormat: ModelApiFormat
@@ -157,7 +182,8 @@ export interface CreateModelProviderFormValues {
 export const createModelProviderFormDefaults: CreateModelProviderFormValues = {
   name: '',
   provider: 'openai',
-  bedrockAPI: 'chat-completions-v1',
+  bedrockEndpoint: 'runtime',
+  bedrockAPI: '',
   bedrockAuth: 'api-key',
   region: 'us-west-2',
   apiFormat: 'openai-responses',
@@ -172,7 +198,7 @@ export function createModelProviderFormValid(values: CreateModelProviderFormValu
   return (
     resourceNameValid(values.name) &&
     values.secretId !== '' &&
-    (values.provider !== 'bedrock' || awsRegionPattern.test(values.region.trim())) &&
+    (values.provider !== 'bedrock' || bedrockTarget(values) !== null) &&
     (values.provider === 'bedrock' || baseUrlPattern.test(values.baseUrl.trim())) &&
     fallbackKeyRowsValid(values.fallbackKeyRows, values.secretId) &&
     textRowsValid(values.headerRows) &&

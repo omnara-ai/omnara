@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/defaultprovider"
 	"github.com/omnara-ai/omnara/internal/errutil"
 	integrationruntime "github.com/omnara-ai/omnara/internal/integration"
@@ -33,6 +34,7 @@ const (
 	expiredDataCleanupInterval       = 5 * time.Minute
 	deliveryCleanupInterval          = time.Minute
 	idleAgentArchiveInterval         = time.Minute
+	assistantUpdateInterval          = time.Minute
 )
 
 type Options struct {
@@ -46,6 +48,7 @@ type Options struct {
 	DefaultModelProvider *defaultprovider.Runner
 	ModelPrices          *modelprice.Source
 	ModelResolver        *modelprovider.Resolver
+	AgentConfigOptions   agentconfig.CompileOptions
 }
 
 // Run runs every maintenance job on its own schedule until ctx ends.
@@ -61,6 +64,9 @@ func Run(ctx context.Context, options Options) {
 		{"expire_daemon_runtimes", interval, interval, expireDaemonRuntimes(log, execution.EndExpiredDaemonRuntimes)},
 		{"expire_process_tools", interval, interval, expireProcessTools(log, execution.ExpireProcessToolCallsForAllProjects)},
 		{"reap_program_tool_calls", interval, interval, reapProgramToolCalls(log, execution.ReapProgramToolCalls)},
+		{"expire_custom_tools", interval, 0, expireCustomTools(log, execution.ExpireCustomToolCalls)},
+		{"update_assistants", assistantUpdateInterval, interval,
+			updateAssistants(log, options.updateAssistants)},
 		{"delete_expired_webhook_deliveries", deliveryCleanupInterval, interval,
 			deleteExpiredWebhookDeliveries(log, execution.DeleteExpiredEventWebhookDeliveries, webhookRecorder)},
 		{"delete_expired_otel_export_deliveries", deliveryCleanupInterval, interval,
