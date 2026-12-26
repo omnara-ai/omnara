@@ -23,6 +23,7 @@ import {
   TableCellsIcon,
 } from '@/components/icons'
 import { MemoryFileDialog } from '@/components/memory/MemoryFileDialog'
+import { MemoryFileLayout } from '@/components/memory/MemoryFileLayout'
 import { MemoryFileViewer } from '@/components/memory/MemoryFileViewer'
 import { MemoryStoreDialog } from '@/components/memory/MemoryStoreDialog'
 import { ProjectPageFrame } from '@/components/projects/ProjectPageFrame'
@@ -131,10 +132,12 @@ function StoreBrowser({ scope, canManage }: { scope: MemoryScope; canManage: boo
           )}
         </div>
       </div>
-      <div className="bg-card grid min-h-[32rem] min-w-0 overflow-hidden rounded-lg border md:grid-cols-[16rem_minmax(0,1fr)]">
-        <DirectoryBrowser scope={scope} folder={folder} selected={selected} onSelect={select} />
-        <div className="min-w-0">
-          {selected ? (
+      <MemoryFileLayout
+        files={
+          <DirectoryBrowser scope={scope} folder={folder} selected={selected} onSelect={select} />
+        }
+        preview={
+          selected ? (
             <MemoryFileViewer
               key={selected}
               scope={scope}
@@ -153,9 +156,9 @@ function StoreBrowser({ scope, canManage }: { scope: MemoryScope; canManage: boo
             <Empty className="min-h-64">
               <EmptyDescription>Select a file to preview.</EmptyDescription>
             </Empty>
-          )}
-        </div>
-      </div>
+          )
+        }
+      />
       {dialog === 'settings' && (
         <MemoryStoreDialog
           orgId={scope.orgID}
@@ -211,10 +214,7 @@ function DirectoryBrowser({
   const isExpanded = (path: string): boolean => expansion.paths.get(path) ?? expansion.all ?? false
   const canCollapse = expansion.all === true || [...expansion.paths.values()].some(Boolean)
   return (
-    <aside
-      aria-label="Store files"
-      className="bg-muted/20 max-h-[35vh] overflow-y-auto border-b md:max-h-[75vh] md:border-r md:border-b-0"
-    >
+    <aside aria-label="Store files">
       <DirectoryEntries
         limitDirectoryRequests={limitDirectoryRequests}
         folderToggle={
@@ -301,7 +301,7 @@ function DirectoryEntries({
                 aria-current={selected === file.path ? 'true' : undefined}
                 aria-expanded={file.type === 'directory' ? isExpanded(file.path) : undefined}
                 title={file.path}
-                className={`flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm ${selected === file.path ? 'bg-muted' : 'hover:bg-muted/60'}`}
+                className={`flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-2 text-left text-sm ${selected === file.path ? 'bg-muted' : 'hover:bg-muted/60'}`}
                 onClick={() => {
                   if (file.type === 'directory') onToggle(file.path)
                   else onSelect(file.path)
@@ -310,18 +310,18 @@ function DirectoryEntries({
                 {file.type === 'directory' ? (
                   <>
                     {isExpanded(file.path) ? (
-                      <ChevronDown className="size-4 shrink-0" />
+                      <ChevronDown className="mt-0.5 size-4 shrink-0" />
                     ) : (
-                      <ChevronRight className="size-4 shrink-0" />
+                      <ChevronRight className="mt-0.5 size-4 shrink-0" />
                     )}
-                    <Folder className="size-4 shrink-0" />
+                    <Folder className="mt-0.5 size-4 shrink-0" />
                   </>
                 ) : (
                   <MemoryFileIcon path={file.path} />
                 )}
-                <span className="min-w-0 flex-1 truncate">{file.path.split('/').at(-1)}</span>
+                <span className="min-w-0 flex-1 wrap-anywhere">{file.path.split('/').at(-1)}</span>
                 {file.type === 'file' && (
-                  <span className="text-muted-foreground shrink-0 text-xs">
+                  <span className="text-muted-foreground mt-0.5 shrink-0 text-xs">
                     {attachmentSize(file.size_bytes)}
                   </span>
                 )}
@@ -374,5 +374,5 @@ const fileTypeIcons = [
 
 function MemoryFileIcon({ path }: { path: string }) {
   const Icon = fileTypeIcons.find(([pattern]) => pattern.test(path))?.[1] ?? File
-  return <Icon className="text-muted-foreground ml-6 size-4 shrink-0" />
+  return <Icon className="text-muted-foreground mt-0.5 ml-6 size-4 shrink-0" />
 }
