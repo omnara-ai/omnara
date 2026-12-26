@@ -56,6 +56,54 @@ async function createMemoryFile(page: Page, content = 'Original notes') {
   return { editor, fileURL, request }
 }
 
+test('memory file names wrap and the file list can be resized responsively', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { failures } = await createMemoryStore(page)
+  const filename = 'agent-recovery-and-distributed-workflow-observability-long-filename.md'
+  const path = `notes/${filename}`
+  await page.getByRole('button', { name: 'Add file', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Path', { exact: true }).fill(path)
+  await dialog.getByLabel('Content', { exact: true }).fill('Reference notes')
+  await dialog.getByRole('button', { name: 'Create file', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  const files = page.getByRole('complementary', { name: 'Store files' })
+  const label = files.getByText(filename, { exact: true })
+  const separator = page.getByRole('separator', { name: 'Resize file list' })
+  await expect(label).toBeVisible()
+  await expect(separator).toBeVisible()
+  await expect(separator).toHaveAttribute('aria-valuenow', '40')
+  const before = await files.boundingBox()
+  const handle = await separator.boundingBox()
+  if (!before || !handle) throw new Error('Memory file layout is not visible')
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 20)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + 100, handle.y + 20, { steps: 5 })
+  await page.mouse.up()
+  await expect
+    .poll(async () => (await files.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(before.width)
+
+  await separator.focus()
+  await page.keyboard.press('End')
+  await expect(separator).toHaveAttribute('aria-valuenow', '65')
+  await page.keyboard.press('Home')
+  await expect(separator).toHaveAttribute('aria-valuenow', '30')
+  await separator.dblclick()
+  await expect(separator).toHaveAttribute('aria-valuenow', '40')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(separator).toBeHidden()
+  await expect(label).toBeVisible()
+  await expect
+    .poll(() => label.evaluate((element) => element.scrollWidth <= element.clientWidth))
+    .toBe(true)
+  await label.click()
+  await expect(page.getByRole('heading', { name: path, exact: true })).toBeVisible()
+  expect(failures).toEqual([])
+})
+
 test('memory files preserve text bytes, guard unsaved edits, download, and delete', async ({
   page,
 }) => {
