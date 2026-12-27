@@ -172,6 +172,9 @@ func TestDatabaseToolClaimUncertainCommit(t *testing.T) {
 				builtInProcessToolCallBatchItem("first", "list_agents"), builtInProcessToolCallBatchItem("second", "list_agents"),
 			})
 			require.NoError(t, f.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, f.AgentID, f.Lock.ID))
+			// Steering takes precedence over the continuation. This exercises
+			// resolution of a completed tool claim with no retained lease.
+			ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "steer")
 			input := testClaimNextAgentWorkInput()
 			input.DatabaseTools = func(
 				_ executionstore.ClaimedAgentWork, _ executionstore.ToolCallRecord,
@@ -272,4 +275,48 @@ func TestDatabaseToolClaimUncertainCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDatabaseToolContinuationUncertainCommit(t *testing.T) {
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, "continuation_ack")
+	toolID := createToolCallForProcessTest(t, ctx, f, "continuation", "list_agents")
+	require.NoError(t, f.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, f.AgentID, f.Lock.ID))
+	input := testClaimNextAgentWorkInput()
+	input.DatabaseTools = func(
+		_ executionstore.ClaimedAgentWork, _ executionstore.ToolCallRecord,
+	) (executionstore.DatabaseToolPlan, bool, error) {
+		return func(context.Context, *executionstore.ToolCallReader) (executionstore.ToolCallCompletionInput, bool, error) {
+			return executionstore.ToolCallCompletionInput{Outcome: executionstore.ToolResultOutcomeSucceeded,
+				ResultContentParts: json.RawMessage(`[{"type":"text","text":"ok"}]`)}, true, nil
+		}, true, nil
+	}
+	armed := &atomic.Bool{}
+	armed.Store(true)
+	f.Store.Execution().IntegrationWrapTransactions(func(tx pgx.Tx) pgx.Tx {
+		return stepFaultTx{Tx: tx, armed: armed, committed: true, after: func() {}}
+	})
+	work, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, input)
+	require.ErrorIs(t, err, storeerr.ErrCommitOutcomeUnknown)
+	require.False(t, found)
+	require.Empty(t, work)
+	var lease, attempt uuid.UUID
+	require.NoError(t, f.Store.pool.QueryRow(ctx, `
+SELECT r.id, c.id FROM agent_runtime_locks r
+JOIN model_call_contexts c ON c.agent_id=r.agent_id AND c.runtime_lock_id=r.id
+WHERE r.agent_id=$1 AND c.state='started'`, f.AgentID).Scan(&lease, &attempt))
+	expireAgentRuntimeLockForTest(t, ctx, f.Store, lease)
+	n, err := f.Store.Execution().ReapExpiredAgentRuntimeLocks(ctx, 100)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	replacement, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, input)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, executionstore.ModelWorkResume, replacement.Model.Kind)
+	require.Equal(t, attempt, replacement.Model.ModelCallContextID)
+	require.NotEqual(t, lease, replacement.RuntimeLock.ID)
+	var results int
+	require.NoError(t, f.Store.pool.QueryRow(ctx,
+		`SELECT count(*) FROM tool_call_results WHERE tool_call_id=$1`, toolID).Scan(&results))
+	require.Equal(t, 1, results)
 }

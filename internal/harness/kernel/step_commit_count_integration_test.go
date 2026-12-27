@@ -128,7 +128,9 @@ subagents:
 			claim, found, err = counted.Execution().ClaimNextAgentWork(ctx, toolClaimInput)
 			require.NoError(t, err)
 			require.True(t, found)
-			require.Equal(t, executionstore.AgentWorkTool, claim.Kind)
+			if !inline {
+				require.Equal(t, executionstore.AgentWorkTool, claim.Kind)
+			}
 			if merged {
 				require.EqualValues(t, 0, trace.ExecutionBase.Load(), "tool claim base loads")
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load(), "tool claim fact loads")
@@ -142,7 +144,7 @@ subagents:
 				SourceEventID: claim.Tool.SourceEventID, RuntimeLockID: claim.RuntimeLock.ID,
 			}
 			if inline {
-				require.Equal(t, executionstore.StepFinished, claim.StepDisposition)
+				requireToolContinuation(t, f, claim)
 				require.EqualValues(t, 3, trace.Commits.Load())
 			} else if merged {
 				disposition, err := executor.ExecuteToolWorkStep(ctx, tool)
@@ -164,8 +166,8 @@ subagents:
 				require.LessOrEqual(t, toolStatements, int64(38), "merged list_agents statement count")
 			}
 			if inline {
-				require.LessOrEqual(t, toolStatements, int64(22))
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(17))
+				require.LessOrEqual(t, toolStatements, int64(26), "tools and next model preparation")
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(21))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
@@ -181,6 +183,10 @@ subagents:
  (SELECT count(*) FROM tool_call_results WHERE agent_id=$1 AND outcome='succeeded'),
  (SELECT count(*) FROM agent_wakeups WHERE agent_id=$1)`, launch.Agent.ID).Scan(&results, &wakes))
 			require.Equal(t, 1, results)
+			if inline {
+				require.Zero(t, wakes)
+				return
+			}
 			require.Equal(t, 1, wakes)
 			if merged {
 				newer, found, err := counted.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(f.Now))
@@ -214,6 +220,26 @@ subagents:
 			}
 		})
 	}
+}
+
+func requireToolContinuation(t *testing.T, f kernelFixture, claim executionstore.ClaimedAgentWork) {
+	t.Helper()
+	require.Equal(t, executionstore.AgentWorkModel, claim.Kind)
+	require.Equal(t, executionstore.ModelWorkContinue, claim.Model.Kind)
+	require.Equal(t, executionstore.StepRetained, claim.StepDisposition)
+	require.Empty(t, claim.Tool)
+	require.NotNil(t, claim.Model.Prepared)
+	attempt := claim.Model.Prepared.Claim.Context
+	var watermark int64
+	require.NoError(t, f.Pool.QueryRow(t.Context(), `
+SELECT max(e.sequence)
+FROM agent_events e
+JOIN agent_runtime_locks r ON r.agent_id=e.agent_id
+JOIN model_call_contexts c ON c.agent_id=r.agent_id AND c.runtime_lock_id=r.id
+WHERE e.agent_id=$1 AND e.event_kind='tool_result' AND r.id=$2 AND c.id=$3 AND c.state='started'`,
+		claim.AgentID, claim.RuntimeLock.ID, attempt.ID).Scan(&watermark))
+	require.Equal(t, watermark, attempt.InputEventSequence)
+	require.Equal(t, watermark, claim.Model.Prepared.Snapshot.InputEventSequence)
 }
 
 func databaseToolClaimFixture(t *testing.T, calls []model.ToolCall, extra string) (kernelFixture, uuid.UUID) {
@@ -356,22 +382,21 @@ func TestDatabaseToolClaimBatchAndFallback(t *testing.T) {
 			claim, found, err := counted.Execution().ClaimNextAgentWork(t.Context(), input)
 			require.NoError(t, err)
 			require.True(t, found)
-			require.Equal(t, executionstore.AgentWorkTool, claim.Kind)
 			var results, leases, wakes, attempts int
 			require.NoError(t, f.Pool.QueryRow(t.Context(), `SELECT
     (SELECT count(*) FROM tool_call_results WHERE agent_id=$1),
     (SELECT count(*) FROM agent_runtime_locks WHERE agent_id=$1),
     (SELECT count(*) FROM agent_wakeups WHERE agent_id=$1),
     (SELECT count(*) FROM model_call_contexts WHERE agent_id=$1)`, agentID).Scan(&results, &leases, &wakes, &attempts))
-			require.Equal(t, 1, attempts)
 			if test.finished {
+				requireToolContinuation(t, f, claim)
+				require.Equal(t, 2, attempts)
 				require.EqualValues(t, 1, advances.Load())
 				require.Zero(t, toolReads.Load())
 				require.Zero(t, contextReads.Load())
-				require.Equal(t, executionstore.StepFinished, claim.StepDisposition)
 				require.Equal(t, 2, results)
-				require.Zero(t, leases)
-				require.Equal(t, 1, wakes)
+				require.Equal(t, 1, leases)
+				require.Zero(t, wakes)
 				for _, state := range []string{"awaiting_authorization", "ready", "completed"} {
 					var count int
 					require.NoError(t, f.Pool.QueryRow(t.Context(),
@@ -379,11 +404,9 @@ func TestDatabaseToolClaimBatchAndFallback(t *testing.T) {
 						agentID, state).Scan(&count))
 					require.Equal(t, 2, count, state)
 				}
-				next, found, err := f.Store.Execution().ClaimNextAgentWork(t.Context(), kernelTestClaimInput(f.Now))
-				require.NoError(t, err)
-				require.True(t, found)
-				require.Equal(t, executionstore.AgentWorkModel, next.Kind)
 			} else {
+				require.Equal(t, executionstore.AgentWorkTool, claim.Kind)
+				require.Equal(t, 1, attempts)
 				require.Equal(t, executionstore.StepRetained, claim.StepDisposition)
 				require.Zero(t, results, fmt.Sprintf("%s must not partially execute", test.name))
 				require.Equal(t, 1, leases)
@@ -463,7 +486,7 @@ func TestDatabaseToolClaimOverlappingReplay(t *testing.T) {
 	close(release)
 	original := integrationdb.Await(t, claimed, "database claim")
 	require.NoError(t, original.Err)
-	require.Equal(t, executionstore.StepFinished, original.Value.StepDisposition)
+	requireToolContinuation(t, f, original.Value)
 	replay := integrationdb.Await(t, replayed, "overlapping tool replay")
 	require.NoError(t, replay.Err)
 	require.False(t, replay.Value.Applied)
@@ -561,10 +584,6 @@ func TestProductionContinueStepStatements(t *testing.T) {
 	f, agentID := databaseToolClaimFixtureWithWebhook(t, []model.ToolCall{{ID: "initial", Name: "list_agents", Input: json.RawMessage(`{}`)}}, "", false)
 	toolInput := kernelTestClaimInput(f.Now)
 	toolInput.DatabaseTools = tools.PlanDatabaseTool
-	finished, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, toolInput)
-	require.NoError(t, err)
-	require.True(t, found)
-	require.Equal(t, executionstore.StepFinished, finished.StepDisposition)
 	trace := &integrationdb.QueryTrace{}
 	config := f.Pool.Config()
 	config.ConnConfig.Tracer = trace
@@ -575,16 +594,16 @@ func TestProductionContinueStepStatements(t *testing.T) {
 	client := &sequenceKernelModel{providerModelSlug: "database-tools", responses: []model.Response{{ID: "continued", StopReason: model.StopReasonToolUse, Content: modeltest.ResponsePartsForToolCalls([]model.ToolCall{{ID: "continued-tool", Name: "list_agents", Input: json.RawMessage(`{}`)}})}}}
 	resolver := &productionPolicyTestResolver{Resolver: modelprovider.Resolver{Models: counted.Models(),
 		Secrets: counted.Secrets()}, Client: client}
-	_, err = resolver.Resolve(ctx, model.Selection{OrgID: finished.OrgID.String(),
-		ProjectID:                 finished.ProjectID.String(),
-		ConfiguredModelRevisionID: finished.Tool.Prepared.Context.ConfiguredModelRevisionID.String()})
-	require.NoError(t, err)
-	beforeStatements, beforeTrips, beforeCommits := trace.Statements.Load(), trace.RoundTrips.Load(), trace.Commits.Load()
-	claim, found, err := counted.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(f.Now))
+	claim, found, err := counted.Execution().ClaimNextAgentWork(ctx, toolInput)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, agentID, claim.AgentID)
-	require.Equal(t, executionstore.ModelWorkContinue, claim.Model.Kind)
+	requireToolContinuation(t, f, claim)
+	_, err = resolver.Resolve(ctx, model.Selection{OrgID: claim.OrgID.String(),
+		ProjectID:                 claim.ProjectID.String(),
+		ConfiguredModelRevisionID: claim.Model.Prepared.Claim.Context.ConfiguredModelRevisionID.String()})
+	require.NoError(t, err)
+	beforeStatements, beforeTrips, beforeCommits := trace.Statements.Load(), trace.RoundTrips.Load(), trace.Commits.Load()
 	executor := AgentExecutor{Store: counted, ModelResolver: resolver}
 	disposition, err := executor.ExecuteModelWorkStep(ctx, modelWorkExecutionFromClaimForKernelTest(claim, f.Now))
 	require.NoError(t, err)
@@ -592,9 +611,9 @@ func TestProductionContinueStepStatements(t *testing.T) {
 	statements, trips, commits := trace.Statements.Load()-beforeStatements,
 		trace.RoundTrips.Load()-beforeTrips, trace.Commits.Load()-beforeCommits
 	t.Logf("production continue: statements=%d round_trips=%d commits=%d", statements, trips, commits)
-	require.LessOrEqual(t, statements, int64(36))
-	require.LessOrEqual(t, trips, int64(27))
-	require.EqualValues(t, 2, commits)
+	require.LessOrEqual(t, statements, int64(25))
+	require.LessOrEqual(t, trips, int64(17))
+	require.EqualValues(t, 1, commits)
 }
 
 func TestDatabaseToolClaimKeepsEarlierResults(t *testing.T) {
@@ -633,4 +652,70 @@ func TestDatabaseToolClaimKeepsEarlierResults(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, executionstore.ModelWorkContinue, next.Model.Kind)
+}
+
+func TestBlockedDatabaseToolDoesNotBlockAnotherAgent(t *testing.T) {
+	ctx := t.Context()
+	f, slow := databaseToolClaimFixture(t, []model.ToolCall{
+		{ID: "slow", Name: "list_agents", Input: json.RawMessage(`{}`)},
+	}, "")
+	profile := f.createConfigAndProfileBookmark(t, ctx, "Neighbor", "neighbor", `instruction: Answer.
+model:
+  provider_config: openai-prod
+  name: neighbor
+`)
+	other, err := f.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID: kernelTestProjectID, ProfileID: profile.ID, AgentConfigID: profile.CurrentConfigID,
+		LaunchedBy: kernelTestUserPrincipal(kernelTestUserID), IdempotencyKey: "neighbor",
+	})
+	require.NoError(t, err)
+	_, _, _, err = f.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID: kernelTestProjectID, AgentID: other.Agent.ID, Actor: kernelTestOmnaraActorParams(t, kernelTestUserID),
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`), IdempotencyKey: "neighbor",
+	})
+	require.NoError(t, err)
+
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	input := kernelTestClaimInput(f.Now)
+	input.DatabaseTools = func(
+		claim executionstore.ClaimedAgentWork, call executionstore.ToolCallRecord,
+	) (executionstore.DatabaseToolPlan, bool, error) {
+		plan, eligible, err := tools.PlanDatabaseTool(claim, call)
+		if err != nil || !eligible {
+			return nil, false, err
+		}
+		return func(
+			ctx context.Context, r *executionstore.ToolCallReader,
+		) (executionstore.ToolCallCompletionInput, bool, error) {
+			close(blocked)
+			select {
+			case <-release:
+				return plan(ctx, r)
+			case <-ctx.Done():
+				return executionstore.ToolCallCompletionInput{}, false, ctx.Err()
+			}
+		}, true, nil
+	}
+	pending := integrationdb.RunAsync(func() (executionstore.ClaimedAgentWork, error) {
+		work, _, err := f.Store.Execution().ClaimNextAgentWork(waitCtx, input)
+		return work, err
+	})
+	select {
+	case <-blocked:
+	case <-waitCtx.Done():
+		t.Fatal("tool did not reach its plan")
+	}
+	work, found, err := f.Store.Execution().ClaimNextAgentWork(waitCtx, kernelTestClaimInput(f.Now))
+	close(release)
+	result := integrationdb.Await(t, pending, "slow tool")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, other.Agent.ID, work.AgentID)
+	require.Equal(t, executionstore.AgentWorkModel, work.Kind)
+	require.NoError(t, result.Err)
+	require.Equal(t, slow, result.Value.AgentID)
+	requireToolContinuation(t, f, result.Value)
 }
