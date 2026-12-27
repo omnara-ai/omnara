@@ -159,6 +159,10 @@ func TestClaimNextAgentWorkReturnsDurablePreparedModel(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, prepared.Claim.Context, saved)
+	config, found, err := f.Store.Execution().GetAgentConfig(ctx, testProjectID, saved.AgentConfigID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, config, prepared.Snapshot.AgentConfig)
 }
 
 func TestDatabaseToolClaimUncertainCommit(t *testing.T) {

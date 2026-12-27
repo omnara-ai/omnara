@@ -54,7 +54,6 @@ func (h *Handle) Claim(
 		}
 		result := ClaimedWork{}
 		if snapshot.Selection.Work == WorkInput {
-			h.claimBoundary = nil
 			result.Admission, err = h.admitInputs(ctx, m, snapshot.Selection.Admission)
 			if err != nil {
 				return ClaimedWork{}, err

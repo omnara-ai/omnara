@@ -213,10 +213,6 @@ func (u *Unit) ClaimAgent(ctx context.Context) (AgentRoute, error) {
 		PendingConfigInputID: wakeup.PendingConfigInputID, PendingCheckpointID: wakeup.PendingCheckpointID,
 		IncompleteTools: wakeup.IncompleteTools, LogicalReadyAt: wakeup.LogicalReadyAt, HeadExists: wakeup.HeadExists,
 	}
-	h.claimBoundary = &executiondb.ExecutionPreparationBoundaryRow{
-		CurrentConfigID: wakeup.CurrentConfigID, Watermark: wakeup.Watermark, Started: wakeup.Started,
-		DatabaseNow: wakeup.DatabaseNow,
-	}
 	u.claimedAgent = route.AgentID
 	return route, nil
 }

@@ -10,7 +10,6 @@ import (
 type Handle struct {
 	claimTools      *claimedToolBatch
 	claimBase       *executiondb.LoadExecutionBaseRow
-	claimBoundary   *executiondb.ExecutionPreparationBoundaryRow
 	claimUnleased   bool
 	unit            *Unit
 	route           AgentRoute

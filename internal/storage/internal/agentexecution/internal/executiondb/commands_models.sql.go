@@ -142,6 +142,8 @@ const executionModelRevision = `-- name: ExecutionModelRevision :one
 SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
  ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
  r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
+ c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
+ d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
  EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
  (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
  OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
@@ -163,15 +165,24 @@ type ExecutionModelRevisionParams struct {
 }
 
 type ExecutionModelRevisionRow struct {
-	CurrentRevisionID  uuid.UUID
-	Allowed            bool
-	OrgID              uuid.UUID
-	RootAgentProfileID *uuid.UUID
-	ProviderModelSlug  string
-	Pricing            *modelprice.Pricing
-	BaseUrl            string
-	ApiVariant         string
-	Budgeted           bool
+	CurrentRevisionID       uuid.UUID
+	Allowed                 bool
+	OrgID                   uuid.UUID
+	RootAgentProfileID      *uuid.UUID
+	ProviderModelSlug       string
+	Pricing                 *modelprice.Pricing
+	BaseUrl                 string
+	ApiVariant              string
+	AgentConfigID           uuid.UUID
+	ProjectID               uuid.UUID
+	Source                  *string
+	SourceFormat            *string
+	SourceHash              *string
+	ConfigCreatedAt         time.Time
+	ConfiguredModelID       uuid.UUID
+	CompiledDefinition      json.RawMessage
+	EffectiveDefinitionHash string
+	Budgeted                bool
 }
 
 // @sqlc-vet-disable configured-models-deleted-at
@@ -188,6 +199,15 @@ func (q *Queries) ExecutionModelRevision(ctx context.Context, db DBTX, arg Execu
 		&i.Pricing,
 		&i.BaseUrl,
 		&i.ApiVariant,
+		&i.AgentConfigID,
+		&i.ProjectID,
+		&i.Source,
+		&i.SourceFormat,
+		&i.SourceHash,
+		&i.ConfigCreatedAt,
+		&i.ConfiguredModelID,
+		&i.CompiledDefinition,
+		&i.EffectiveDefinitionHash,
 		&i.Budgeted,
 	)
 	return i, err
@@ -239,6 +259,41 @@ func (q *Queries) FenceExecutionRuntime(ctx context.Context, db DBTX, arg FenceE
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const fenceModelPreparation = `-- name: FenceModelPreparation :one
+SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
+ EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
+FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+WHERE a.project_id=$1 AND a.id=$2 AND a.state='active'
+ AND r.id=$3 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp()
+`
+
+type FenceModelPreparationParams struct {
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+	RuntimeID uuid.UUID
+}
+
+type FenceModelPreparationRow struct {
+	CurrentConfigID uuid.UUID
+	Watermark       int64
+	DatabaseNow     time.Time
+	Started         bool
+}
+
+// Read after locking the agent and after admitting inputs or completing tools.
+// The earlier wakeup snapshot can predate their newly appended events.
+func (q *Queries) FenceModelPreparation(ctx context.Context, db DBTX, arg FenceModelPreparationParams) (FenceModelPreparationRow, error) {
+	row := db.QueryRow(ctx, fenceModelPreparation, arg.ProjectID, arg.AgentID, arg.RuntimeID)
+	var i FenceModelPreparationRow
+	err := row.Scan(
+		&i.CurrentConfigID,
+		&i.Watermark,
+		&i.DatabaseNow,
+		&i.Started,
+	)
+	return i, err
 }
 
 const latestExecutionAttempt = `-- name: LatestExecutionAttempt :one

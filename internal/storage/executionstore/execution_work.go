@@ -89,12 +89,14 @@ func shapePreparedModel(
 			return PreparedNormalModelCall{}, err
 		}
 	}
-	config, err := q.GetAgentConfig(
-		ctx,
-		dbsqlc.GetAgentConfigParams{ProjectID: projectID, ID: record.AgentConfigID},
-	)
-	if err != nil {
-		return PreparedNormalModelCall{}, err
+	var config dbsqlc.GetAgentConfigRow
+	if prepared.Config != nil && prepared.Config.ID == record.AgentConfigID && prepared.Config.ProjectID == projectID {
+		config = *prepared.Config
+	} else {
+		config, err = q.GetAgentConfig(ctx, dbsqlc.GetAgentConfigParams{ProjectID: projectID, ID: record.AgentConfigID})
+		if err != nil {
+			return PreparedNormalModelCall{}, err
+		}
 	}
 	return PreparedNormalModelCall{
 		Claim: ModelCallClaim{Context: record, Created: prepared.Created, Claimed: prepared.Claimed},

@@ -134,9 +134,6 @@ func (h *Handle) CompleteClaimedToolBatch(ctx context.Context, runtimeID, output
 		next := snapshot.Selection.Model
 		if snapshot.Selection.Work == WorkModel && next != nil && next.Kind == ModelContinue &&
 			next.Origin == OriginTools && next.SourceOutputID == outputID {
-			// Preparing the attempt will fence the lease and read the new
-			// watermark, which must include every tool result.
-			h.claimBoundary = nil
 			return next, nil
 		}
 		if err := h.FenceRuntime(ctx, runtimeID); err != nil {

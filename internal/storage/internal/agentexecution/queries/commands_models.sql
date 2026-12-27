@@ -3,6 +3,15 @@ SELECT r.id FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
 WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state='active'
  AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp();
 
+-- name: FenceModelPreparation :one
+-- Read after locking the agent and after admitting inputs or completing tools.
+-- The earlier wakeup snapshot can predate their newly appended events.
+SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
+ EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
+FROM agent_runtime_locks r JOIN agents a ON a.id=r.agent_id
+WHERE a.project_id=sqlc.arg(project_id) AND a.id=sqlc.arg(agent_id) AND a.state='active'
+ AND r.id=sqlc.arg(runtime_id) AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp();
+
 -- name: ExecutionPreparationBoundary :one
 SELECT a.current_config_id,(a.next_event_sequence-1)::bigint AS watermark,statement_timestamp()::timestamptz AS database_now,
  EXISTS(SELECT 1 FROM model_call_contexts c WHERE c.agent_id=a.id AND c.state='started') AS started
@@ -38,6 +47,8 @@ WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id);
 SELECT m.current_revision_id,CASE WHEN p.management_kind='cluster' THEN coalesce(w.new_managed_work_allowed,true)
  ELSE true END::boolean AS allowed,c.org_id,root.agent_profile_id AS root_agent_profile_id,
  r.provider_model_slug,r.pricing,p.base_url,p.api_variant,
+ c.id AS agent_config_id,c.project_id,c.source,c.source_format,c.source_hash,c.created_at AS config_created_at,
+ d.configured_model_id,d.compiled_definition,d.effective_definition_hash,
  EXISTS(SELECT 1 FROM budgets b WHERE b.org_id=c.org_id AND (
  (b.project_id IS NULL AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)
  OR (b.project_id=c.project_id AND b.agent_profile_id IS NULL AND b.agent_id IS NULL)

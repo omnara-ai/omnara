@@ -1,10 +1,9 @@
 -- name: ClaimNextAgentWakeup :one
 WITH candidate AS MATERIALIZED (
-  SELECT agent.id,agent.project_id,agent.root_agent_id,agent.org_id,agent.state,agent.current_config_id,agent.next_event_sequence,locked_wake.agent_id
+  SELECT agent.id,agent.project_id,agent.root_agent_id,agent.org_id,agent.state,locked_wake.agent_id
   FROM agent_wakeups wake
   CROSS JOIN LATERAL (
-    SELECT a.id, a.project_id, a.root_agent_id, a.org_id, a.state,
-           a.current_config_id, a.next_event_sequence
+    SELECT a.id, a.project_id, a.root_agent_id, a.org_id, a.state
     FROM agents a
     WHERE a.id=wake.agent_id AND a.state<>'archived'
     FOR UPDATE OF a SKIP LOCKED
@@ -28,8 +27,6 @@ SELECT c.agent_id,c.project_id,c.root_agent_id,c.org_id,c.state,
        h.pending_config_input_id,h.pending_checkpoint_id,
        coalesce(h.incomplete_tools,false)::boolean AS incomplete_tools,h.logical_ready_at,
        (h.agent_id IS NOT NULL)::boolean AS head_exists,
-       c.current_config_id,(c.next_event_sequence-1)::bigint AS watermark,
-       EXISTS(SELECT 1 FROM model_call_contexts m WHERE m.agent_id=c.agent_id AND m.state='started')::boolean AS started,
        statement_timestamp()::timestamptz AS database_now
 FROM candidate c LEFT JOIN LATERAL (
  SELECT head.agent_id,head.current_turn_id,head.stop_sequence,head.max_normal_input_sequence,head.max_context_input_sequence,head.normal_context_id,head.compaction_context_id,head.pending_tool_output_id,head.pending_output_limit_id,head.pending_config_input_id,head.pending_checkpoint_id,head.incomplete_tools,head.logical_ready_at FROM agent_execution_state head WHERE head.agent_id=c.agent_id FOR UPDATE OF head

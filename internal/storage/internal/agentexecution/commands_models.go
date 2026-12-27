@@ -19,6 +19,7 @@ import (
 )
 
 type PreparedModel struct {
+	Config        *dbsqlc.GetAgentConfigRow
 	Record        *dbsqlc.GetModelCallContextRow
 	Context       ModelContext
 	ConfigID      uuid.UUID
@@ -33,14 +34,32 @@ type PrepareModelInput struct {
 	Selected      ModelDecision
 }
 
-func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
+func (h *Handle) lockRuntimeAuthority(ctx context.Context, id uuid.UUID) error {
 	if id == uuid.Nil {
 		return storeerr.ErrRuntimeLockInactive
 	}
-	if err := h.unit.LockAgentRefs(ctx,
+	return h.unit.LockAgentRefs(ctx,
 		[]lifecyclelock.AgentRef{{ProjectID: h.route.ProjectID,
 			AgentID: h.route.AgentID}},
-		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: id}); err != nil {
+		&RuntimeAuthority{AgentID: h.route.AgentID, RuntimeLockID: id})
+}
+
+func (h *Handle) fenceModelPreparation(
+	ctx context.Context, id uuid.UUID,
+) (executiondb.FenceModelPreparationRow, error) {
+	if err := h.lockRuntimeAuthority(ctx, id); err != nil {
+		return executiondb.FenceModelPreparationRow{}, err
+	}
+	boundary, err := executiondb.New().FenceModelPreparation(ctx, h.unit.DB(), executiondb.FenceModelPreparationParams{
+		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, RuntimeID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return executiondb.FenceModelPreparationRow{}, storeerr.ErrRuntimeLockInactive
+	}
+	return boundary, err
+}
+
+func (h *Handle) FenceRuntime(ctx context.Context, id uuid.UUID) error {
+	if err := h.lockRuntimeAuthority(ctx, id); err != nil {
 		return err
 	}
 	_, err := executiondb.New().FenceExecutionRuntime(ctx, h.unit.DB(), executiondb.FenceExecutionRuntimeParams{
@@ -76,28 +95,17 @@ func sameDecision(a, b ModelDecision) bool {
 
 func (h *Handle) PrepareModel(ctx context.Context, input PrepareModelInput) (PreparedModel, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
+		boundary, err := h.fenceModelPreparation(ctx, input.RuntimeLockID)
+		if err != nil {
 			return PreparedModel{}, err
 		}
-		return h.prepareFencedModel(ctx, m, input)
+		return h.prepareFencedModel(ctx, m, boundary, input)
 	})
 }
 
 func (h *Handle) prepareFencedModel(ctx context.Context, m *executionMutation,
-	input PrepareModelInput) (PreparedModel, error) {
+	boundary executiondb.FenceModelPreparationRow, input PrepareModelInput) (PreparedModel, error) {
 	q := executiondb.New()
-	var boundary executiondb.ExecutionPreparationBoundaryRow
-	var err error
-	if h.claimBoundary != nil {
-		boundary = *h.claimBoundary
-		h.claimBoundary = nil
-	} else {
-		boundary, err = q.ExecutionPreparationBoundary(ctx, h.unit.DB(),
-			executiondb.ExecutionPreparationBoundaryParams{AgentID: h.route.AgentID})
-		if err != nil {
-			return PreparedModel{}, err
-		}
-	}
 	desired := PreparedModel{ConfigID: boundary.CurrentConfigID, RuntimeLockID: input.RuntimeLockID,
 		Context: ModelContext{
 			ID:                 uuid.New(),
@@ -248,6 +256,12 @@ func (h *Handle) createAttempt(
 	if err := m.updated(snapshot); err != nil {
 		return PreparedModel{}, err
 	}
+	desired.Config = &dbsqlc.GetAgentConfigRow{
+		ID: revision.AgentConfigID, OrgID: revision.OrgID, ProjectID: revision.ProjectID,
+		ConfiguredModelID: revision.ConfiguredModelID, Source: revision.Source,
+		SourceFormat: revision.SourceFormat, SourceHash: revision.SourceHash, CreatedAt: revision.ConfigCreatedAt,
+		CompiledDefinition: revision.CompiledDefinition, EffectiveDefinitionHash: revision.EffectiveDefinitionHash,
+	}
 	desired.Record = &dbsqlc.GetModelCallContextRow{
 		ID: created.ID, OrgID: created.OrgID, ProjectID: created.ProjectID, AgentID: created.AgentID,
 		OperationKind: string(c.Operation), AttemptNumber: c.Attempt, AgentConfigID: desired.ConfigID,
@@ -316,7 +330,8 @@ type PrepareNormalInput struct {
 
 func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (PreparedModel, error) {
 	return executeCommand(ctx, h, func(m *executionMutation) (PreparedModel, error) {
-		if err := h.FenceRuntime(ctx, input.RuntimeLockID); err != nil {
+		boundary, err := h.fenceModelPreparation(ctx, input.RuntimeLockID)
+		if err != nil {
 			return PreparedModel{}, err
 		}
 		snapshot, err := h.LoadExecution(ctx)
@@ -347,7 +362,7 @@ func (h *Handle) PrepareNormal(ctx context.Context, input PrepareNormalInput) (P
 			return PreparedModel{}, storeerr.ErrAgentNotAdvanceable
 		}
 		prepared, err := h.prepareFencedModel(
-			ctx, m,
+			ctx, m, boundary,
 			PrepareModelInput{RuntimeLockID: input.RuntimeLockID, Selected: *selected},
 		)
 		if err != nil {
