@@ -517,10 +517,12 @@ func (h *Handle) ResolveToolBatch(ctx context.Context, outputID uuid.UUID) (bool
 	return ownership.Present && !ownership.Retained, ownership.Transferred, nil
 }
 
-func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *factsBatch, toolID uuid.UUID, closed *[]executiondb.CloseExecutionToolInteractionsRow) {
-	interactions := executiondb.New().CloseExecutionToolInteractions(ctx, batch, []executiondb.CloseExecutionToolInteractionsParams{{
-		AgentID: h.route.AgentID, ToolID: toolID,
-	}})
+func (h *Handle) queueCloseToolInteractions(ctx context.Context, batch *factsBatch, toolID uuid.UUID,
+	closed *[]executiondb.CloseExecutionToolInteractionsRow) {
+	interactions := executiondb.New().CloseExecutionToolInteractions(ctx, batch,
+		[]executiondb.CloseExecutionToolInteractionsParams{{
+			AgentID: h.route.AgentID, ToolID: toolID,
+		}})
 
 	batch.readers = append(batch.readers, func() {
 		interactions.Query(func(_ int, rows []executiondb.CloseExecutionToolInteractionsRow, err error) {

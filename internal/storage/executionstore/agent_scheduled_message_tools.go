@@ -124,7 +124,8 @@ func CreateScheduledMessageForToolCall(
 }
 
 func CancelScheduledMessageForToolCall(inputID uuid.UUID, completion ToolCallCompletionInput) ToolCallCommand {
-	return replayableToolCommand(replayCompletion(completion), func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+	replay := replayCompletion(completion)
+	return replayableToolCommand(replay, func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		if err := tx.lockForMutation(ctx); err != nil {
 			return nil, err
 		}

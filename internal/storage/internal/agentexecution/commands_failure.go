@@ -333,7 +333,8 @@ func (h *Handle) publishTerminalFailure(ctx context.Context, m *executionMutatio
 	return true, nil
 }
 
-func finishExecutionAttempt(ctx context.Context, db executiondb.DBTX, args executiondb.FinishExecutionAttemptParams) (int64, error) {
+func finishExecutionAttempt(ctx context.Context, db executiondb.DBTX,
+	args executiondb.FinishExecutionAttemptParams) (int64, error) {
 	writes := executiondb.New().FinishExecutionAttempt(ctx, db, []executiondb.FinishExecutionAttemptParams{args})
 	var count int64
 	var err error

@@ -90,7 +90,8 @@ func (r *ToolCallReader) agentToolAccess(
 		if read.call.ID != tx.input.ToolCallID || read.call.Name != name || read.call.Type != toolcatalog.ToolTypeBuiltIn {
 			return nil, storeerr.ErrInvalidRequest
 		}
-		original, err := agentconfig.RuntimeContractFromCompiled(read.config.CompiledDefinition, read.config.EffectiveDefinitionHash)
+		original, err := agentconfig.RuntimeContractFromCompiled(read.config.CompiledDefinition,
+			read.config.EffectiveDefinitionHash)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +264,8 @@ func (cmd agentToolReadCommand) apply(ctx context.Context, tx *toolCallTransacti
 // PrepareClaimedAgentRead runs the same access check as dispatch. The claim
 // already holds the caller lock, and no result is written until the whole
 // batch has passed validation. Other commands require normal dispatch.
-func (r *ToolCallReader) PrepareClaimedAgentRead(ctx context.Context, command ToolCallCommand) (ToolCallCompletionInput, bool, error) {
+func (r *ToolCallReader) PrepareClaimedAgentRead(ctx context.Context,
+	command ToolCallCommand) (ToolCallCompletionInput, bool, error) {
 	cmd, ok := command.(agentToolReadCommand)
 	if !ok {
 		return ToolCallCompletionInput{}, false, nil
@@ -277,7 +279,9 @@ func (r *ToolCallReader) PrepareClaimedAgentRead(ctx context.Context, command To
 func (cmd agentToolReadCommand) check(ctx context.Context, reader *ToolCallReader) error {
 	tx := reader.transaction
 	access := tx.agentAccess
-	if access == nil || (access.name != toolcatalog.ToolNameListAgents && access.name != toolcatalog.ToolNameReadAgent) || (access.name == toolcatalog.ToolNameReadAgent && len(cmd.targets) != 1) {
+	if access == nil ||
+		(access.name != toolcatalog.ToolNameListAgents && access.name != toolcatalog.ToolNameReadAgent) ||
+		(access.name == toolcatalog.ToolNameReadAgent && len(cmd.targets) != 1) {
 		return storeerr.ErrInvalidRequest
 	}
 	caller, err := reader.Agent(ctx)

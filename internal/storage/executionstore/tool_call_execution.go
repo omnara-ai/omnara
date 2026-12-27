@@ -107,7 +107,8 @@ func (s *Store) executeToolCallOnce(
 }
 
 func (s *Store) executeToolCallCommand(
-	ctx context.Context, input ExecuteToolCallInput, program *ProgramToolCallRef, plan ToolCallPlan, replay ToolCallCommand,
+	ctx context.Context, input ExecuteToolCallInput, program *ProgramToolCallRef,
+	plan ToolCallPlan, replay ToolCallCommand,
 ) (ExecuteToolCallResult, error) {
 	unit, err := s.cell.Begin(ctx)
 	if err != nil {
@@ -331,7 +332,8 @@ func (t *toolCallTransaction) lockToolCall(ctx context.Context, acceptExisting b
 		}
 	} else {
 		dispatch, err = h.DispatchTool(ctx,
-			agentexecution.ToolRef{ID: t.input.ToolCallID, RuntimeLockID: t.input.RuntimeLockID}, acceptExisting, t.input.Authorize,
+			agentexecution.ToolRef{ID: t.input.ToolCallID, RuntimeLockID: t.input.RuntimeLockID},
+			acceptExisting, t.input.Authorize,
 		)
 	}
 	if err != nil {
@@ -403,7 +405,8 @@ func (t *toolCallTransaction) completeToolCall(
 			return ToolCallRecord{}, err
 		}
 		t.completionID = record.resultID
-		t.locked, t.disposition, t.applied, t.completed = true, ToolCallDispositionCompleted, record.Applied, &record.ToolCallRecord
+		t.locked, t.disposition = true, ToolCallDispositionCompleted
+		t.applied, t.completed = record.Applied, &record.ToolCallRecord
 		return record.ToolCallRecord, nil
 	}
 	record, completed, err := completeExecutionTool(ctx, t.unit, CompleteToolCallInput{

@@ -194,7 +194,9 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 			Projections: make(map[uuid.UUID]dbsqlc.GetToolCallRow)}
 		writes := make([]executiondb.CreateExecutionToolProposalParams, len(proposals))
 		for i, call := range proposals {
-			writes[i] = executiondb.CreateExecutionToolProposalParams{ID: call.ID, ProjectID: h.route.ProjectID, TimeoutSeconds: call.TimeoutSeconds, AgentID: h.route.AgentID, OutputID: outputID,
+			writes[i] = executiondb.CreateExecutionToolProposalParams{
+				ID: call.ID, ProjectID: h.route.ProjectID, TimeoutSeconds: call.TimeoutSeconds,
+				AgentID: h.route.AgentID, OutputID: outputID,
 				ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type}
 		}
 		batch := factsBatch{DBTX: h.unit.DB()}
