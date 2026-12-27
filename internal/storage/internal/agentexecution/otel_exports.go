@@ -2,10 +2,9 @@ package agentexecution
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
+	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution/internal/executiondb"
 )
 
 // exportTurn queues the turn's trace for export when the unit commits. It is
@@ -31,14 +30,13 @@ func (h *Handle) exportReplacedTurn(m *executionMutation) {
 	}
 }
 
-func (u *Unit) enqueueOtelExports(ctx context.Context) error {
-	q := dbsqlc.New(u.DB())
-	for agentID, turnIDs := range u.finishedTurns {
-		if err := q.EnqueueOtelExportDeliveries(ctx, dbsqlc.EnqueueOtelExportDeliveriesParams{
-			AgentID: agentID, TurnIds: turnIDs,
-		}); err != nil {
-			return fmt.Errorf("enqueue otel export deliveries: %w", err)
-		}
+func (u *Unit) queueOtelExports(ctx context.Context, batch *factsBatch) {
+	if len(u.finishedTurns) == 0 {
+		return
 	}
-	return nil
+	writes := make([]executiondb.EnqueueOtelExportDeliveriesParams, 0, len(u.finishedTurns))
+	for agentID, turnIDs := range u.finishedTurns {
+		writes = append(writes, executiondb.EnqueueOtelExportDeliveriesParams{AgentID: agentID, TurnIds: turnIDs})
+	}
+	batch.expectExec("enqueue otel export deliveries", executiondb.New().EnqueueOtelExportDeliveries(ctx, batch, writes))
 }

@@ -233,36 +233,6 @@ func (q *Queries) DeleteProjectOtelExporters(ctx context.Context, arg DeleteProj
 	return err
 }
 
-const enqueueOtelExportDeliveries = `-- name: EnqueueOtelExportDeliveries :exec
-INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
-SELECT exporter.org_id, exporter.id, turn.agent_id, turn.id
-FROM agent_turns turn
-JOIN agents agent ON agent.id = turn.agent_id
-JOIN projects project ON project.id = agent.project_id
-JOIN orgs org ON org.id = project.org_id
-JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
-    AND exporter.project_id = agent.project_id
-WHERE turn.agent_id = $1
-  AND turn.id = ANY($2::uuid[])
-  AND exporter.deleted_at IS NULL
-  AND project.deleted_at IS NULL
-  AND org.deleted_at IS NULL
-  AND otel_trace_sampled(turn.id, exporter.sample_percent)
-ON CONFLICT (exporter_id, turn_id) DO NOTHING
-`
-
-type EnqueueOtelExportDeliveriesParams struct {
-	AgentID uuid.UUID
-	TurnIds []uuid.UUID
-}
-
-// Queues turns the execution commands have finished. Each turn finishes once,
-// so exporter matching and sampling are decided here once per turn.
-func (q *Queries) EnqueueOtelExportDeliveries(ctx context.Context, arg EnqueueOtelExportDeliveriesParams) error {
-	_, err := q.db.Exec(ctx, enqueueOtelExportDeliveries, arg.AgentID, arg.TurnIds)
-	return err
-}
-
 const getOtelExporter = `-- name: GetOtelExporter :one
 SELECT exporter.id, exporter.org_id, exporter.project_id, exporter.endpoint, exporter.variant,
        exporter.encoding, exporter.auth_kind, exporter.auth_options, exporter.credential_secret_id,

@@ -68,7 +68,7 @@ func (m *executionMutation) publicationParams(route AgentRoute) executiondb.Publ
 	}
 }
 
-func (u *Unit) publishExecution(ctx context.Context) error {
+func (u *Unit) queueExecution(ctx context.Context, batch *factsBatch) error {
 	var handles []*Handle
 	loads := factsBatch{DBTX: u.DB()}
 	var facts []*executionFacts
@@ -91,7 +91,6 @@ func (u *Unit) publishExecution(ctx context.Context) error {
 	if len(handles) == 0 {
 		return nil
 	}
-	var failure error
 	q := executiondb.New()
 	if err := loads.read(ctx); err != nil {
 		return err
@@ -107,20 +106,17 @@ func (u *Unit) publishExecution(ctx context.Context) error {
 	for i, h := range handles {
 		writes[i] = h.mutation.publicationParams(h.route)
 	}
-	published := q.PublishExecution(ctx, u.DB(), writes)
-	published.QueryRow(func(i int, agentID uuid.UUID, err error) {
-		if failure != nil {
-			return
-		}
-		if err != nil {
-			failure = err
-			return
-		}
-		if agentID != handles[i].route.AgentID {
-			failure = fmt.Errorf("%w: missing execution head", ErrInvalidState)
-		}
+	published := q.PublishExecution(ctx, batch, writes)
+	batch.readers = append(batch.readers, func() {
+		published.QueryRow(func(i int, agentID uuid.UUID, err error) {
+			if err == nil && agentID != handles[i].route.AgentID {
+				err = fmt.Errorf("%w: missing execution head", ErrInvalidState)
+			}
+			batch.err = errors.Join(batch.err, err)
+		})
+		batch.err = errors.Join(batch.err, published.Close())
 	})
-	return errors.Join(failure, published.Close())
+	return nil
 }
 
 func (u *Unit) abortOnCommandError(err *error) {

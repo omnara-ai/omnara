@@ -197,7 +197,8 @@ func TestWebhookMatchingLooksUpOnlyDeliveryAgents(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, "ANALYZE agents")
 	require.NoError(t, err)
-	query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/event_webhooks.sql.go", "EnqueueMatchingEventWebhooks")
+	query := integrationdb.GeneratedQuery(t,
+		"../internal/agentexecution/internal/executiondb/batch.go", "EnqueueMatchingEventWebhooks")
 	data := []byte(`[{"agent_id":"` + agent.String() + `","event_type":"model_output","event_sequence":1},
  {"agent_id":"` + agent.String() + `","event_type":"tool_result","event_sequence":2}]`)
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {

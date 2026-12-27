@@ -223,6 +223,154 @@ func (b *CreateExecutionToolProposalBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const enqueueMatchingEventWebhooks = `-- name: EnqueueMatchingEventWebhooks :batchexec
+WITH deliveries AS MATERIALIZED (
+    SELECT position, (item->>'agent_id')::uuid AS agent_id, item->>'event_type' AS event_type,
+           (item->>'event_sequence')::bigint AS event_sequence, (item->>'tool_call_id')::uuid AS tool_call_id,
+           item->>'tool_state' AS tool_state, item->'interaction_update' AS interaction_update
+    FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS delivery(item, position)
+), matched AS (
+    SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
+        agent.id AS agent_id, webhook.id, webhook.org_id, event_type
+    -- PostgreSQL estimates 100 rows for jsonb_array_elements even for
+    -- a single delivery. Keep each unique recipient lookup on the ID
+    -- index instead of scanning every agent for every execution commit.
+    FROM (SELECT DISTINCT agent_id FROM deliveries) recipient
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
+        FROM agents a
+        WHERE a.id = recipient.agent_id
+        LIMIT 1
+    ) agent
+    JOIN projects project ON project.id = agent.project_id
+    JOIN orgs org ON org.id = project.org_id
+    JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
+        (webhook.agent_profile_id IS NULL AND webhook.agent_id IS NULL) OR
+        webhook.agent_profile_id = agent.agent_profile_id OR
+        (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
+    )
+    CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
+    WHERE webhook.deleted_at IS NULL
+      AND project.deleted_at IS NULL
+      AND org.deleted_at IS NULL
+    ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
+)
+INSERT INTO event_webhook_deliveries
+    (org_id, webhook_id, agent_id, event_sequence, tool_call_id, tool_state, interaction_update)
+SELECT m.org_id, m.id, d.agent_id, d.event_sequence, d.tool_call_id, d.tool_state, d.interaction_update
+FROM deliveries d
+JOIN matched m ON m.agent_id = d.agent_id AND m.event_type = d.event_type
+ORDER BY d.position, m.id
+`
+
+type EnqueueMatchingEventWebhooksBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type EnqueueMatchingEventWebhooksParams struct {
+	Deliveries json.RawMessage
+}
+
+func (q *Queries) EnqueueMatchingEventWebhooks(ctx context.Context, db DBTX, arg []EnqueueMatchingEventWebhooksParams) *EnqueueMatchingEventWebhooksBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Deliveries,
+		}
+		batch.Queue(enqueueMatchingEventWebhooks, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &EnqueueMatchingEventWebhooksBatchResults{br, len(arg), false}
+}
+
+func (b *EnqueueMatchingEventWebhooksBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *EnqueueMatchingEventWebhooksBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
+const enqueueOtelExportDeliveries = `-- name: EnqueueOtelExportDeliveries :batchexec
+INSERT INTO otel_export_deliveries (org_id, exporter_id, agent_id, turn_id)
+SELECT exporter.org_id, exporter.id, turn.agent_id, turn.id
+FROM agent_turns turn
+JOIN agents agent ON agent.id = turn.agent_id
+JOIN projects project ON project.id = agent.project_id
+JOIN orgs org ON org.id = project.org_id
+JOIN otel_exporters exporter ON exporter.org_id = agent.org_id
+    AND exporter.project_id = agent.project_id
+WHERE turn.agent_id = $1
+  AND turn.id = ANY($2::uuid[])
+  AND exporter.deleted_at IS NULL
+  AND project.deleted_at IS NULL
+  AND org.deleted_at IS NULL
+  AND otel_trace_sampled(turn.id, exporter.sample_percent)
+ON CONFLICT (exporter_id, turn_id) DO NOTHING
+`
+
+type EnqueueOtelExportDeliveriesBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type EnqueueOtelExportDeliveriesParams struct {
+	AgentID uuid.UUID
+	TurnIds []uuid.UUID
+}
+
+// Queues turns the execution commands have finished. Each turn finishes once,
+// so exporter matching and sampling are decided here once per turn.
+func (q *Queries) EnqueueOtelExportDeliveries(ctx context.Context, db DBTX, arg []EnqueueOtelExportDeliveriesParams) *EnqueueOtelExportDeliveriesBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.AgentID,
+			a.TurnIds,
+		}
+		batch.Queue(enqueueOtelExportDeliveries, vals...)
+	}
+	br := db.SendBatch(ctx, batch)
+	return &EnqueueOtelExportDeliveriesBatchResults{br, len(arg), false}
+}
+
+func (b *EnqueueOtelExportDeliveriesBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *EnqueueOtelExportDeliveriesBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const findExecutionOutput = `-- name: FindExecutionOutput :batchone
 SELECT o.id,o.served_provider_model_slug,o.stop_reason,o.provider_replay,e.id AS event_id,e.turn_id,e.sequence,e.created_at
 FROM model_outputs o JOIN agent_events e ON e.agent_id=o.agent_id AND e.model_output_id=o.id

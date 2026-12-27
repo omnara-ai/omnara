@@ -19,12 +19,16 @@ import (
 
 func TestExecutionCommitRoundTrips(t *testing.T) {
 	t.Parallel()
-	for _, step := range []string{"model", "tool"} {
+	for _, step := range []string{"model", "end_turn", "tool"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
-			if step == "model" {
+			if step != "tool" {
+				stop := modelenvelope.StopReasonMaxTokens
+				if step == "end_turn" {
+					stop = modelenvelope.StopReasonEndTurn
+				}
 				receiveCommand(t, h, "queued", "input")
 				_, err := h.AdmitInputs(t.Context())
 				require.NoError(t, err)
@@ -32,7 +36,7 @@ func TestExecutionCommitRoundTrips(t *testing.T) {
 				_, err = h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
 					RuntimeLockID: lease,
 					ContextID:     prepared.Context.ID,
-					Response:      commandResponse(modelenvelope.StopReasonMaxTokens),
+					Response:      commandResponse(stop),
 				})
 				require.NoError(t, err)
 			} else {
@@ -47,9 +51,14 @@ func TestExecutionCommitRoundTrips(t *testing.T) {
 			}
 			statements, roundTrips, err := agentexecution.CountCommit(t.Context(), u)
 			require.NoError(t, err)
-			expectedStatements, expectedRoundTrips := 2, 2
-			if step == "tool" {
-				expectedStatements, expectedRoundTrips = 3, 3
+			// Head, webhook and optional export share a batch. Tool completion
+			// additionally reads the updated batch before publication.
+			expectedStatements, expectedRoundTrips := 2, 1
+			switch step {
+			case "end_turn":
+				expectedStatements = 3
+			case "tool":
+				expectedStatements, expectedRoundTrips = 3, 2
 			}
 			require.Equal(t, expectedStatements, statements)
 			require.Equal(t, expectedRoundTrips, roundTrips)

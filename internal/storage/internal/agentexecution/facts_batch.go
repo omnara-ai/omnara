@@ -3,6 +3,7 @@ package agentexecution
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -40,6 +41,22 @@ func (r factsResults) QueryRow() pgx.Row                { return r.batch.results
 func (r factsResults) Exec() (pgconn.CommandTag, error) { return r.batch.results.Exec() }
 func (r factsResults) Close() error                     { return nil }
 func (r factsResults) Tx() pgx.Tx                       { return nil }
+
+type batchExecResults interface {
+	Exec(func(int, error))
+	Close() error
+}
+
+func (b *factsBatch) expectExec(operation string, results batchExecResults) {
+	b.readers = append(b.readers, func() {
+		results.Exec(func(_ int, err error) {
+			if err != nil && b.err == nil {
+				b.err = fmt.Errorf("%s: %w", operation, err)
+			}
+		})
+		b.err = errors.Join(b.err, results.Close())
+	})
+}
 
 func (b *factsBatch) read(ctx context.Context) error {
 	if b.queued.Len() == 0 {

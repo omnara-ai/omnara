@@ -110,7 +110,7 @@ subagents:
 			modelStatements := trace.Statements.Load()
 			modelTrips := trace.RoundTrips.Load()
 			if merged {
-				require.LessOrEqual(t, modelTrips, int64(38))
+				require.LessOrEqual(t, modelTrips, int64(36))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 2, trace.ExecutionFacts.Load())
 				require.Zero(t, trace.ExecutionContexts.Load())
@@ -165,12 +165,12 @@ subagents:
 			}
 			if inline {
 				require.LessOrEqual(t, toolStatements, int64(22))
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(20))
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(19))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
 			} else if merged {
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(36))
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(35))
 				require.EqualValues(t, 1, trace.ExecutionBase.Load())
 				require.EqualValues(t, 4, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
@@ -593,7 +593,7 @@ func TestProductionContinueStepStatements(t *testing.T) {
 		trace.RoundTrips.Load()-beforeTrips, trace.Commits.Load()-beforeCommits
 	t.Logf("production continue: statements=%d round_trips=%d commits=%d", statements, trips, commits)
 	require.LessOrEqual(t, statements, int64(36))
-	require.LessOrEqual(t, trips, int64(28))
+	require.LessOrEqual(t, trips, int64(27))
 	require.EqualValues(t, 2, commits)
 }
 
