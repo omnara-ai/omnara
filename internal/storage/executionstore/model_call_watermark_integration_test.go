@@ -241,6 +241,19 @@ func TestHistoryPagePlans(t *testing.T) {
 		defaultPage = executionstore.DefaultAgentEventsReadPageLimit + 1
 		turnPage    = executionstore.DefaultAgentTurnsReadPageLimit + 1
 	)
+	// Every output in this fixture was produced on attempt one. Neither
+	// prepared plan should probe earlier failures per historical output.
+	transcript := integrationdb.GeneratedQuery(t, file, "ListContextEvents")
+	for mode, raw := range integrationdb.PreparedPlans(t, tx, transcript,
+		lt.agentID, int64(0), lt.watermark, testProjectID, int32(50)) {
+		plan := integrationdb.ReadPlan(t, raw)
+		require.Equal(t, float64(50), plan.Rows, mode)
+		plan.Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "model_call_contexts" && node.Alias == "failure" {
+				require.Zero(t, node.Loops, "%s: %s", mode, raw)
+			}
+		})
+	}
 	events := integrationdb.GeneratedQuery(t, file, "ListAgentEventPageSizes")
 	turns := integrationdb.GeneratedQuery(t, file, "ListAgentTurnsForRead")
 	read := integrationdb.GeneratedQuery(t, file, "ListAgentEventsForRead")
