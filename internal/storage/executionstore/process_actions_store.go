@@ -34,8 +34,19 @@ func (t *toolCallTransaction) replayProcessAction(
 	)
 	if replayErr == nil {
 		record := processActionRecordFromSQLC(replay)
+		requested := input.Payload
+		if record.ActionKind == ProcessActionKindWatch && input.ActionKind == ProcessActionKindWatch {
+			// The stored watch carries the read cursor it defaulted to.
+			if replayed, err := processaction.DecodeWatchPayload(record.Payload); err == nil &&
+				replayed.Cursor != nil {
+				requested, err = defaultWatchCursor(input.Payload, *replayed.Cursor)
+				if err != nil {
+					return ProcessActionRecord{}, false, err
+				}
+			}
+		}
 		if record.ProcessID != input.ProcessID || record.ActionKind != input.ActionKind ||
-			!sameJSON(record.Payload, input.Payload) ||
+			!sameJSON(record.Payload, requested) ||
 			record.ToolCallID != toolCallID {
 			return ProcessActionRecord{}, false, storeerr.ErrIdempotencyConflict
 		}
