@@ -166,8 +166,8 @@ subagents:
 				require.LessOrEqual(t, toolStatements, int64(38), "merged list_agents statement count")
 			}
 			if inline {
-				require.LessOrEqual(t, toolStatements, int64(24), "tools and next model preparation")
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(19))
+				require.LessOrEqual(t, toolStatements, int64(23), "tools and next model preparation")
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(18))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())

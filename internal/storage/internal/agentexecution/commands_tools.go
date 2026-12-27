@@ -239,19 +239,17 @@ func (h *Handle) CompleteTool(ctx context.Context, input ToolCompletion) (Comple
 				return CompletedTool{}, err
 			}
 		}
-		if input.Authorize && row.State == "awaiting_authorization" {
-			if err := h.transitionTool(ctx, m, row, "ready", uuid.Nil, input.RuntimeLockID); err != nil {
-				return CompletedTool{}, err
-			}
+		switch {
+		case input.Authorize && row.State == "awaiting_authorization" && row.Type != "custom":
+			// Authorization and completion commit together. Publish both updates,
+			// but transition the locked row directly from its original state.
 			h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, row.ID, "ready", nil)
-			row.State = "ready"
-		}
-		allowed := row.State == "completed" || (row.State == "ready" && row.Type != "custom") ||
-			(row.State == "running" && storeutil.ValueOrZero(row.RuntimeLockID) == input.RuntimeLockID) ||
-			((row.State == "awaiting_authorization" ||
-				row.State == "awaiting_permission") &&
-				input.Outcome != "succeeded")
-		if !allowed {
+		case row.State == "completed",
+			row.State == "ready" && row.Type != "custom",
+			row.State == "running" && storeutil.ValueOrZero(row.RuntimeLockID) == input.RuntimeLockID,
+			row.State == "awaiting_authorization" && !input.Authorize && input.Outcome != "succeeded",
+			row.State == "awaiting_permission" && input.Outcome != "succeeded":
+		default:
 			return CompletedTool{}, storeerr.ErrStateTransitionConflict
 		}
 		return h.completeTool(ctx, m, row, input.Outcome, input.Content, input.RuntimeLockID, nil, input.Prepared)

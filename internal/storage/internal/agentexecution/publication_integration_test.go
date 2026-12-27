@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
+	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
 )
 
@@ -217,6 +218,52 @@ func TestUnchangedToolReadinessPreservesNotificationsAndWebhooks(t *testing.T) {
 		`SELECT array_agg(tool_state ORDER BY created_at,id) FROM event_webhook_deliveries WHERE tool_call_id=$1`,
 		output.Tools[0].ID).Scan(&states))
 	require.Equal(t, []string{"awaiting_authorization", "ready"}, states)
+}
+
+func TestToolCompletionWithAuthorization(t *testing.T) {
+	f, a := stepFixture(t)
+	u, _, work, prepared := claimPreparedStep(t, f)
+	require.NoError(t, u.Commit(t.Context(), "prepare"))
+	u, h := f.handle(t, a)
+	output, err := h.AcceptOutput(t.Context(), stepToolOutput(prepared, work.RuntimeID, 1))
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(t.Context(), "output"))
+	u, h = f.handle(t, a)
+	tools, err := h.Claim(t.Context(), uuid.New(), time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, u.Commit(t.Context(), "claim tools"))
+	completion := agentexecution.ToolCompletion{
+		ToolRef: agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: tools.RuntimeID},
+		Outcome: "succeeded",
+	}
+	u, h = f.handle(t, a)
+	_, err = h.CompleteTool(t.Context(), completion)
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
+	require.NoError(t, u.Rollback(t.Context()))
+
+	collector := &publicationCollector{}
+	u, err = agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, collector, nil, nil))
+	require.NoError(t, err)
+	defer func() { _ = u.Rollback(t.Context()) }()
+	h, err = agentexecution.LockTestAgent(t.Context(), u, f.project, a, nil)
+	require.NoError(t, err)
+	completion.Authorize = true
+	_, err = h.CompleteTool(t.Context(), completion)
+	require.NoError(t, err)
+	require.Empty(t, collector.intents)
+	require.NoError(t, u.Commit(t.Context(), "authorize and complete"))
+	var updates []string
+	for _, intent := range collector.intents {
+		if update, ok := intent.(notifications.ToolCallUpdatedCommitted); ok && update.ToolCallID == completion.ID {
+			updates = append(updates, update.State)
+		}
+	}
+	require.Equal(t, []string{"ready", "completed"}, updates)
+	var states []string
+	require.NoError(t, f.pool.QueryRow(t.Context(),
+		`SELECT array_agg(tool_state ORDER BY created_at,id) FROM event_webhook_deliveries
+		WHERE tool_call_id=$1 AND tool_state IS NOT NULL`, completion.ID).Scan(&states))
+	require.Equal(t, []string{"awaiting_authorization", "ready", "completed"}, states)
 }
 
 func TestCompletedToolBatchFactsMatchReconstruction(t *testing.T) {
