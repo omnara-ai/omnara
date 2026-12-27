@@ -295,14 +295,6 @@ func (u *Unit) PlanKnownAgents(routes []AgentRoute) MutationPlan {
 	}
 	return MutationPlan{unit: u, agents: refs}
 }
-
-func (u *Unit) ReuseAgentRoute(route AgentRoute) {
-	if u.knownRoutes == nil {
-		u.knownRoutes = make(map[uuid.UUID]AgentRoute)
-	}
-	u.knownRoutes[route.AgentID] = route
-}
-
 func (u *Unit) LockStepAgent(ctx context.Context, route AgentRoute, runtimeID uuid.UUID) (*Handle, error) {
 	if len(u.expanded.agents) > 0 || len(u.handles) > 0 {
 		if err := u.LockAgents(ctx, u.PlanKnownAgents([]AgentRoute{route})); err != nil {

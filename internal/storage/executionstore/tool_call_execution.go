@@ -114,11 +114,6 @@ func (s *Store) executeToolCallCommand(
 		return ExecuteToolCallResult{}, err
 	}
 	defer func() { _ = unit.Rollback(ctx) }()
-	if input.RootAgentID != uuid.Nil {
-		unit.ReuseAgentRoute(agentexecution.AgentRoute{
-			ProjectID: input.ProjectID, AgentID: input.AgentID, RootAgentID: input.RootAgentID,
-		})
-	}
 	tx := unit.DB()
 	toolTx := &toolCallTransaction{
 		unit:          unit,
@@ -169,6 +164,11 @@ func (s *Store) executeToolCallCommand(
 		}
 		commandResult, err = command.apply(ctx, toolTx)
 		if err != nil {
+			// Program claims are fenced independently and have no runtime
+			// authority. Never replay a rejected command as a runtime tool.
+			if program != nil {
+				return ExecuteToolCallResult{}, err
+			}
 			if rollbackErr := unit.Rollback(ctx); rollbackErr != nil {
 				return ExecuteToolCallResult{}, errors.Join(err, rollbackErr)
 			}
@@ -218,6 +218,17 @@ func (s *Store) executeToolCallCommand(
 		h, err := unit.Handle(input.ProjectID, input.AgentID)
 		if err != nil {
 			return ExecuteToolCallResult{}, err
+		}
+		// The lock already returned the authoritative root. A stale caller
+		// cannot substitute its own route for the locked agent.
+		if input.RootAgentID != uuid.Nil {
+			route, err := h.Route()
+			if err != nil {
+				return ExecuteToolCallResult{}, err
+			}
+			if route.RootAgentID != input.RootAgentID {
+				return ExecuteToolCallResult{}, storeerr.ErrStateTransitionConflict
+			}
 		}
 		finished, transferred, err := h.FinishToolBatch(ctx, input.RuntimeLockID, input.BatchOutputID)
 		if err != nil {

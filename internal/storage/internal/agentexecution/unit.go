@@ -30,7 +30,6 @@ type Unit struct {
 	notifications     *notifications.TxNotifications
 	finishedTurns     map[uuid.UUID][]uuid.UUID
 	handles           map[uuid.UUID]*Handle
-	knownRoutes       map[uuid.UUID]AgentRoute
 	exclusiveProjects map[uuid.UUID]struct{}
 	runtimeLocked     bool
 	closed            bool
