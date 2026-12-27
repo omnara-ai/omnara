@@ -5,12 +5,16 @@ import {
   DEFAULT_API_URL,
   DEFAULT_ISSUER_URL,
   migrateLegacyBaseUrl,
+  resolveSavedToken,
   resolveUrls,
 } from './config.ts'
 
 describe('resolveUrls', () => {
   it('defaults to the hosted API root for requests and the hosted app for the issuer', () => {
-    expect(resolveUrls({}, {})).toEqual({ apiUrl: DEFAULT_API_URL, issuerUrl: DEFAULT_ISSUER_URL })
+    expect(resolveUrls({}, {})).toEqual({
+      apiUrl: 'https://api.omnara.com/v1',
+      issuerUrl: 'https://app.omnara.com',
+    })
   })
 
   it('prefers environment variables over the config file', () => {
@@ -40,19 +44,30 @@ describe('resolveUrls', () => {
     })
   })
 
-  it('keeps an explicit api_url next to a self-hosted issuer', () => {
+  it('ignores blank environment overrides and keeps the saved or hosted URL', () => {
     expect(
       resolveUrls(
-        {
-          issuer_url: 'https://self-hosted.example',
-          api_url: 'https://api.self-hosted.example/v1',
-        },
-        {},
+        { api_url: 'https://api.file.example/v1', issuer_url: 'https://file.example' },
+        { OMNARA_API_URL: '', OMNARA_ISSUER_URL: ' \t' },
       ),
-    ).toEqual({
-      apiUrl: 'https://api.self-hosted.example/v1',
-      issuerUrl: 'https://self-hosted.example',
+    ).toEqual({ apiUrl: 'https://api.file.example/v1', issuerUrl: 'https://file.example' })
+    expect(resolveUrls({}, { OMNARA_API_URL: '', OMNARA_ISSUER_URL: '' })).toEqual({
+      apiUrl: DEFAULT_API_URL,
+      issuerUrl: DEFAULT_ISSUER_URL,
     })
+  })
+
+  it('ignores a blank API key and keeps the saved token', () => {
+    expect(resolveSavedToken({ OMNARA_API_KEY: '' }, 'omnara_pat_v1_saved')).toBe(
+      'omnara_pat_v1_saved',
+    )
+    expect(resolveSavedToken({ OMNARA_API_KEY: ' \t' }, 'omnara_pat_v1_saved')).toBe(
+      'omnara_pat_v1_saved',
+    )
+    expect(resolveSavedToken({ OMNARA_API_KEY: 'omnara_pat_v1_env' }, 'omnara_pat_v1_saved')).toBe(
+      'omnara_pat_v1_env',
+    )
+    expect(resolveSavedToken({}, undefined)).toBeUndefined()
   })
 })
 

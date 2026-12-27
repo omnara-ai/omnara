@@ -1,6 +1,7 @@
 package openaichatcompletions
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,15 +34,18 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	if err := validateToolResultProviderCallIDs(input.Context.ToolResults); err != nil {
 		return nil, err
 	}
+	compat := c.compat()
+	bundle := input.Context
+	bundle.ResolvedMedia = c.renderableMedia(compat, bundle.ResolvedMedia)
 	messages, err := buildMessages(
-		input.Context,
+		bundle,
 		model.ProviderReplayIdentityForClient(c.ModelProviderConfigID, c),
 		input.Policy,
+		c.effortSteering(compat, input.Policy),
 	)
 	if err != nil {
 		return nil, err
 	}
-	compat := c.compat()
 	payload := chatCompletionsRequest{
 		Model:    providerModelSlug,
 		Messages: messages,
@@ -71,11 +75,76 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 		plan.ConversationKey = ""
 	}
 	applyPromptCachePlan(&payload, plan, compat)
-	return apivariantbody.MarshalWithAPIVariantOptions(
-		c.APIVariantOptions,
-		payload,
-		chatCompletionsOwnedFields(reasoningOwned)...,
-	)
+	ownedFields := chatCompletionsOwnedFields(reasoningOwned)
+	baseURL := c.endpoint().ResolvedBaseURL()
+	switch id := input.Context.SafetyIdentifier; {
+	case id == "":
+	case model.IsOpenRouterHost(baseURL):
+		payload.User = id
+		ownedFields = append(ownedFields, "user")
+	case model.IsOpenAIHost(baseURL):
+		payload.SafetyIdentifier = id
+		ownedFields = append(ownedFields, "safety_identifier")
+	}
+	return apivariantbody.MarshalWithAPIVariantOptions(c.APIVariantOptions, payload, ownedFields...)
+}
+
+func (c Client) effortSteering(compat compat, policy model.RequestPolicy) *model.EffortSteering {
+	steering := model.EffortSteering{}
+	supportsReasoning := c.ModelCapabilities.SupportsReasoning
+	if policy.SupportsReasoning != nil {
+		supportsReasoning = *policy.SupportsReasoning
+	}
+	slug := c.RequestedProviderModelSlug()
+	if !supportsReasoning || compat.reasoningFormat != reasoningFormatOpenRouter ||
+		!model.OpenRouterSupportsConfigurationUpdate(slug) {
+		return &steering
+	}
+	base, ok := c.topLevelEffort(policy)
+	if ok {
+		steering = model.NewEffortSteering(base, c.ModelCapabilities.SupportedReasoningEfforts)
+	}
+	return &steering
+}
+
+// OpenRouter rejects configuration updates in pro mode.
+func (c Client) topLevelEffort(policy model.RequestPolicy) (string, bool) {
+	if policy.ReasoningEffort != "" {
+		return policy.ReasoningEffort, true
+	}
+	var options struct {
+		Reasoning       json.RawMessage `json:"reasoning"`
+		ReasoningEffort json.RawMessage `json:"reasoning_effort"`
+	}
+	if raw := bytes.TrimSpace(c.APIVariantOptions); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if err := json.Unmarshal(raw, &options); err != nil {
+			return "", false
+		}
+	}
+	var reasoning struct {
+		Effort string `json:"effort"`
+		Mode   string `json:"mode"`
+	}
+	if len(options.Reasoning) > 0 {
+		if err := json.Unmarshal(options.Reasoning, &reasoning); err != nil {
+			return "", false
+		}
+		if reasoning.Mode == "pro" {
+			return "", false
+		}
+	}
+	if len(options.ReasoningEffort) > 0 {
+		var effort string
+		if err := json.Unmarshal(options.ReasoningEffort, &effort); err != nil || effort == "" {
+			return "", false
+		}
+		return effort, true
+	}
+	if len(options.Reasoning) > 0 {
+		return reasoning.Effort, reasoning.Effort != ""
+	}
+	effort := model.ClaudeDefaultReasoningEffort(c.RequestedProviderModelSlug())
+	return effort, effort != ""
 }
 
 func chatCompletionsOwnedFields(reasoningOwned bool) []string {
@@ -122,6 +191,8 @@ type chatCompletionsRequest struct {
 	N                   int                  `json:"n"`
 	PromptCacheKey      string               `json:"prompt_cache_key,omitempty"`
 	SessionID           string               `json:"session_id,omitempty"`
+	User                string               `json:"user,omitempty"`
+	SafetyIdentifier    string               `json:"safety_identifier,omitempty"`
 	ReasoningEffort     string               `json:"reasoning_effort,omitempty"`
 	Reasoning           *chatReasoning       `json:"reasoning,omitempty"`
 	Store               *bool                `json:"store,omitempty"`
@@ -141,11 +212,16 @@ const (
 )
 
 type chatMessage struct {
-	Role           chatRole        `json:"role"`
-	Content        any             `json:"content"`
-	ToolCalls      []chatToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID     string          `json:"tool_call_id,omitempty"`
-	ProviderReplay json.RawMessage `json:"-"`
+	Role                chatRole                 `json:"role"`
+	Content             any                      `json:"content"`
+	ToolCalls           []chatToolCall           `json:"tool_calls,omitempty"`
+	ToolCallID          string                   `json:"tool_call_id,omitempty"`
+	ConfigurationUpdate *chatConfigurationUpdate `json:"configuration_update,omitempty"`
+	ProviderReplay      json.RawMessage          `json:"-"`
+}
+
+type chatConfigurationUpdate struct {
+	Reasoning chatReasoning `json:"reasoning"`
 }
 
 func (m chatMessage) MarshalJSON() ([]byte, error) {
@@ -179,16 +255,23 @@ type chatFunction struct {
 	Arguments model.ToolArgumentString `json:"arguments,omitempty"`
 }
 
+func configurationUpdate(effort string) chatMessage {
+	return chatMessage{
+		Role: chatRoleSystem, Content: "",
+		ConfigurationUpdate: &chatConfigurationUpdate{Reasoning: chatReasoning{Effort: effort}},
+	}
+}
+
 func buildMessages(
 	bundle modelcontext.Bundle,
 	replayIdentity modelenvelope.ProviderReplayIdentity,
 	policy model.RequestPolicy,
+	steering *model.EffortSteering,
 ) ([]chatMessage, error) {
 	history, err := modelcontext.CanonicalHistory(bundle)
 	if err != nil {
 		return nil, fmt.Errorf("build openai-chat-completions history: %w", err)
 	}
-	bundle.ResolvedMedia = renderableMedia(bundle.ResolvedMedia)
 	capacity := 1 + len(bundle.Messages) + len(bundle.ToolResults)*2
 	if bundle.ContextCheckpoint != nil {
 		capacity++
@@ -217,11 +300,19 @@ func buildMessages(
 				return nil, buildErr
 			}
 			messages = append(messages, assistantMessages...)
+			if len(assistantMessages) > 0 {
+				if effort, ok := steering.Restore(); ok {
+					messages = append(messages, configurationUpdate(effort))
+				}
+			}
 			continue
 		}
 		message, ok := messageFromContext(entry.Message, bundle.ResolvedMedia)
 		if ok {
 			messages = append(messages, message)
+		}
+		if effort, ok := steering.Lower(entry.ReasoningEffortReduction); ok {
+			messages = append(messages, configurationUpdate(effort))
 		}
 	}
 	if len(messages) == 0 {
@@ -439,18 +530,11 @@ func chatReplaySemantics(replay chatResponseMessage) ([]chatReplaySemantic, bool
 			) != nil {
 			return nil, false
 		}
-		name, arguments := unwrapDeferredToolCall(
-			call.Function.Name,
-			json.RawMessage(call.Function.Arguments),
-		)
-		if modelenvelope.ValidateToolInput(arguments) != nil {
-			return nil, false
-		}
 		semantics = append(semantics, chatReplaySemantic{
 			kind:      "tool_call",
 			callID:    call.ID,
-			name:      name,
-			arguments: arguments,
+			name:      call.Function.Name,
+			arguments: json.RawMessage(call.Function.Arguments),
 		})
 	}
 	return semantics, true
@@ -501,20 +585,22 @@ func canonicalChatSemantics(
 	return semantics, true
 }
 
-func sameChatSemantics(left, right []chatReplaySemantic) bool {
-	if len(left) != len(right) {
+func sameChatSemantics(replayed, canonical []chatReplaySemantic) bool {
+	if len(replayed) != len(canonical) {
 		return false
 	}
-	for index := range left {
-		if left[index].kind != right[index].kind ||
-			left[index].text != right[index].text ||
-			left[index].callID != right[index].callID ||
-			left[index].name != right[index].name {
+	for index, got := range replayed {
+		want := canonical[index]
+		if got.kind != want.kind || got.text != want.text || got.callID != want.callID {
 			return false
 		}
-		if left[index].kind == "tool_call" &&
-			!jsoncanonical.Equal(left[index].arguments, right[index].arguments) {
-			return false
+		if got.kind == "tool_call" {
+			if got.name != want.name {
+				got.name, got.arguments = unwrapDeferredToolCall(got.name, got.arguments)
+			}
+			if got.name != want.name || !jsoncanonical.Equal(got.arguments, want.arguments) {
+				return false
+			}
 		}
 	}
 	return true

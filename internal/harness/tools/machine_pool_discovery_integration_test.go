@@ -19,6 +19,7 @@ import (
 )
 
 func TestMachinePoolDiscoveryAndCreationUseStableIDs(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newMachineDispatchEnvironment(t, ctx, "pool-discovery", management.Tenant)
 	store := fixture.Store.Execution()
@@ -69,11 +70,10 @@ func TestMachinePoolDiscoveryAndCreationUseStableIDs(t *testing.T) {
 	listCreatedCall := model.ToolCall{ID: "list-created", Name: "list_machines", Input: json.RawMessage(`{}`)}
 	inspectCall := model.ToolCall{ID: "inspect-created", Name: "inspect_machine", Input: json.RawMessage(`{}`)}
 	listAfterRevokeCall := model.ToolCall{ID: "list-after-revoke", Name: "list_machines", Input: json.RawMessage(`{}`)}
-	records, lock, admitted, modelContext := recordMachineToolCallsForDirectStoreTest(
-		t, ctx, fixture.Store, launch.Agent.ID, fixture.UserID, config.ID,
-		"pool-discovery", []model.ToolCall{listEmptyCall, createCall, listCreatedCall, inspectCall, listAfterRevokeCall},
-		fixture.Now.Add(time.Second),
-	)
+	records, lock, admitted, modelContext := recordMachineToolCallsForDirectStoreTest(t, ctx, fixture.Store,
+		launch.Agent.ID, fixture.UserID, config.ID, "pool-discovery",
+		[]model.ToolCall{listEmptyCall, createCall, listCreatedCall, inspectCall, listAfterRevokeCall},
+		fixture.Now.Add(time.Second))
 	var createToolCallID uuid.UUID
 	for _, record := range records {
 		if record.ProviderCallID == createCall.ID {
@@ -130,9 +130,8 @@ func TestMachinePoolDiscoveryAndCreationUseStableIDs(t *testing.T) {
 	renamePool(otherPool.ID, selectedPool.Name)
 	renamePool(selectedPool.ID, otherPool.Name)
 	require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, createCall))
-	interaction, found, err := store.GetAgentInteractionByToolCallKind(
-		ctx, toolsTestProjectID, launch.Agent.ID, createToolCallID, executionstore.AgentInteractionKindPermission,
-	)
+	interaction, found, err := store.GetAgentInteractionByToolCallKind(ctx, toolsTestProjectID, launch.Agent.ID,
+		createToolCallID, executionstore.AgentInteractionKindPermission)
 	require.NoError(t, err)
 	require.True(t, found)
 	var request toolpermission.Request

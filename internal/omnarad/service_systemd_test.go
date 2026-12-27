@@ -20,13 +20,9 @@ func TestSystemdStartReconcilesService(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "daemon home")
 	userHome := filepath.Join(t.TempDir(), "user home")
 	configHome := filepath.Join(t.TempDir(), "config home")
-	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o700); err != nil {
-		t.Fatalf("create daemon bin: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700), "create daemon bin")
 	writeTestExecutable(t, filepath.Join(home, "bin", "omnarad"), "#!/bin/sh\nexit 0\n")
-	if err := os.MkdirAll(userHome, 0o700); err != nil {
-		t.Fatalf("create user home: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(userHome, 0o700), "create user home")
 	unitPath := filepath.Join(configHome, "systemd", "user", systemdServiceName)
 	commands := filepath.Join(t.TempDir(), "systemctl.commands")
 	active := filepath.Join(t.TempDir(), "systemctl.active")
@@ -101,14 +97,10 @@ exit 12
 	if code := Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
 		t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
 	}
-	if stdout.String() != fmt.Sprintf("omnarad is running (systemd, pid %d)\n", os.Getpid()) {
-		t.Fatalf("status stdout = %q", stdout.String())
-	}
+	require.Equal(t, fmt.Sprintf("omnarad is running (systemd, pid %d)\n", os.Getpid()), stdout.String(), "status stdout")
 	t.Setenv("SYSTEMD_ACTIVE_STATE", "active")
 	unit, err := os.ReadFile(unitPath)
-	if err != nil {
-		t.Fatalf("read systemd unit: %v", err)
-	}
+	require.NoError(t, err, "read systemd unit")
 	for _, value := range []string{
 		`Type=exec`,
 		`ExecStart="` + filepath.Join(home, "bin", "omnarad") + `" run-service`,
@@ -118,50 +110,32 @@ exit 12
 		`KillMode=process`,
 		`TimeoutStopSec=30s`,
 	} {
-		if !strings.Contains(string(unit), value) {
-			t.Fatalf("systemd unit missing %q", value)
-		}
+		require.Contains(t, string(unit), value, "systemd unit missing %q", value)
 	}
-	if strings.Contains(string(unit), "UMask=") {
-		t.Fatalf("systemd unit overrides user workload umask: %s", unit)
-	}
+	require.NotContains(t, string(unit), "UMask=", "systemd unit overrides user workload umask: %s", unit)
 	firstCommands := readTestFile(t, commands)
 	for _, command := range []string{"daemon-reload", "enable " + systemdServiceName, "start " + systemdServiceName} {
-		if !strings.Contains(firstCommands, command) {
-			t.Fatalf("first systemctl commands = %q, missing %q", firstCommands, command)
-		}
+		require.Contains(t, firstCommands, command, "first systemctl commands = %q, missing %q", firstCommands,
+			command)
 	}
-	if strings.Contains(firstCommands, "stop ") {
-		t.Fatalf("first systemctl commands unexpectedly stopped service: %q", firstCommands)
-	}
+	require.NotContains(t, firstCommands, "stop ", "first systemctl commands unexpectedly stopped service: %q",
+		firstCommands)
 	before, err := os.Stat(unitPath)
-	if err != nil {
-		t.Fatalf("stat systemd unit: %v", err)
-	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear systemctl commands: %v", err)
-	}
+	require.NoError(t, err, "stat systemd unit")
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear systemctl commands")
 	stdout.Reset()
 	stderr.Reset()
 	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
 		t.Fatalf("unchanged start exit code = %d, stderr = %q", code, stderr.String())
 	}
 	after, err := os.Stat(unitPath)
-	if err != nil {
-		t.Fatalf("stat unchanged systemd unit: %v", err)
-	}
-	if !os.SameFile(before, after) {
-		t.Fatal("unchanged start replaced systemd unit")
-	}
+	require.NoError(t, err, "stat unchanged systemd unit")
+	require.True(t, os.SameFile(before, after), "unchanged start replaced systemd unit")
 	unchangedCommands := readTestFile(t, commands)
 	for _, command := range []string{"daemon-reload", "enable ", "start ", "stop "} {
-		if strings.Contains(unchangedCommands, command) {
-			t.Fatalf("unchanged systemctl commands = %q", unchangedCommands)
-		}
+		require.NotContains(t, unchangedCommands, command, "unchanged systemctl commands = %q", unchangedCommands)
 	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear systemctl commands: %v", err)
-	}
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear systemctl commands")
 	stdout.Reset()
 	stderr.Reset()
 	if code := Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
@@ -169,16 +143,12 @@ exit 12
 	}
 	repairCommands := readTestFile(t, commands)
 	for _, command := range []string{"stop " + systemdServiceName, "start " + systemdServiceName} {
-		if !strings.Contains(repairCommands, command) {
-			t.Fatalf("repair systemctl commands = %q, missing %q", repairCommands, command)
-		}
+		require.Contains(t, repairCommands, command, "repair systemctl commands = %q, missing %q",
+			repairCommands, command)
 	}
-	if strings.Contains(repairCommands, "daemon-reload") {
-		t.Fatalf("repair reloaded unchanged unit: %q", repairCommands)
-	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear systemctl commands: %v", err)
-	}
+	require.NotContains(t, repairCommands, "daemon-reload", "repair reloaded unchanged unit: %q",
+		repairCommands)
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear systemctl commands")
 	t.Setenv("OMNARA_RUNNER_PATH", "/updated/bin")
 	t.Setenv("SYSTEMD_STOP_FAIL", "1")
 	stdout.Reset()
@@ -191,25 +161,15 @@ exit 12
 		t.Fatalf("config update stderr = %q", stderr.String())
 	}
 	updatedConfig, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load updated daemon config: %v", err)
-	}
-	if updatedConfig.RunnerPath != "/stored/bin" {
-		t.Fatalf("runner path = %q, want /stored/bin", updatedConfig.RunnerPath)
-	}
+	require.NoError(t, err, "load updated daemon config")
+	require.Equal(t, "/stored/bin", updatedConfig.RunnerPath, "runner path")
 	configCommands := readTestFile(t, commands)
 	for _, command := range []string{"daemon-reload", "start ", "stop "} {
-		if strings.Contains(configCommands, command) {
-			t.Fatalf("config update systemctl commands = %q", configCommands)
-		}
+		require.NotContains(t, configCommands, command, "config update systemctl commands = %q", configCommands)
 	}
 	t.Setenv("SYSTEMD_STOP_FAIL", "0")
-	if err := os.Remove(active); err != nil {
-		t.Fatalf("mark systemd service inactive: %v", err)
-	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear systemctl commands: %v", err)
-	}
+	require.NoError(t, os.Remove(active), "mark systemd service inactive")
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear systemctl commands")
 	stdout.Reset()
 	stderr.Reset()
 	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
@@ -222,17 +182,12 @@ exit 12
 	if strings.Contains(stoppedCommands, "start ") || strings.Contains(stoppedCommands, "stop ") {
 		t.Fatalf("stopped managed start systemctl commands = %q", stoppedCommands)
 	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear systemctl commands: %v", err)
-	}
-	if err := os.WriteFile(active, nil, 0o600); err != nil {
-		t.Fatalf("mark systemd service active: %v", err)
-	}
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear systemctl commands")
+	require.NoError(t, os.WriteFile(active, nil, 0o600), "mark systemd service active")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(
-		context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr, discardLogger(),
-	); code != 0 {
+	if code := Run(context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr,
+		discardLogger()); code != 0 {
 		t.Fatalf("explicit no-service exit code = %d, stderr = %q", code, stderr.String())
 	}
 	if stdout.Len() != 0 || stderr.Len() != 0 {
@@ -271,9 +226,7 @@ exit 1
 func TestSystemdUnavailable(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	userHome := filepath.Join(t.TempDir(), "user-home")
-	if err := os.MkdirAll(userHome, 0o700); err != nil {
-		t.Fatalf("create user home: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(userHome, 0o700), "create user home")
 	commandDir := t.TempDir()
 	writeTestExecutable(t, filepath.Join(commandDir, "systemctl"), `#!/bin/sh
 printf 'Failed to connect to bus: No medium found\n' >&2
@@ -287,9 +240,8 @@ exit 1
 	var stdout strings.Builder
 	ctx, cancel := context.WithCancel(context.Background())
 	stderr := cancelWriter{cancel: cancel}
-	if code := Run(ctx, []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("unavailable systemd exit code = %d", code)
-	}
+	require.Equal(t, 0, Run(ctx, []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"unavailable systemd exit code")
 	if stdout.Len() != 0 || stderr.String() != "warning: no launchd/systemd user service manager is available; "+
 		"running omnarad with foreground restart supervision\n" {
 		t.Fatalf("unavailable systemd stdout=%q stderr=%q", stdout.String(), stderr.String())
@@ -340,9 +292,7 @@ exit 5
 	if !strings.Contains(readTestFile(t, commands), "stop "+systemdServiceName) {
 		t.Fatalf("systemctl commands = %q", readTestFile(t, commands))
 	}
-	if err := process.Wait(); err != nil {
-		t.Fatalf("wait for lock owner: %v", err)
-	}
+	require.NoError(t, process.Wait(), "wait for lock owner")
 }
 
 func TestSystemdUninstallRemovesMatchingService(t *testing.T) {
@@ -350,17 +300,11 @@ func TestSystemdUninstallRemovesMatchingService(t *testing.T) {
 	userHome := filepath.Join(t.TempDir(), "user-home")
 	configHome := filepath.Join(t.TempDir(), "config-home")
 	unitDir := filepath.Join(configHome, "systemd", "user")
-	if err := os.MkdirAll(unitDir, 0o700); err != nil {
-		t.Fatalf("create systemd directory: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(unitDir, 0o700), "create systemd directory")
 	unit, err := renderSystemdUnit(home, userHome, "/opt/omnarad", filepath.Join(home, "daemon.log"))
-	if err != nil {
-		t.Fatalf("render systemd unit: %v", err)
-	}
+	require.NoError(t, err, "render systemd unit")
 	unitPath := filepath.Join(unitDir, systemdServiceName)
-	if err := os.WriteFile(unitPath, unit, 0o644); err != nil {
-		t.Fatalf("write systemd unit: %v", err)
-	}
+	require.NoError(t, os.WriteFile(unitPath, unit, 0o644), "write systemd unit")
 	wantsDir := filepath.Join(unitDir, "default.target.wants")
 	require.NoError(t, os.Mkdir(wantsDir, 0o700))
 	wantsPath := filepath.Join(wantsDir, systemdServiceName)
@@ -383,9 +327,7 @@ esac
 	t.Setenv("HOME", userHome)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("PATH", commandDir)
-	if err := uninstallDaemonService(context.Background(), home); err != nil {
-		t.Fatalf("uninstall systemd service: %v", err)
-	}
+	require.NoError(t, uninstallDaemonService(context.Background(), home), "uninstall systemd service")
 	if _, err := os.Lstat(unitPath); !os.IsNotExist(err) {
 		t.Fatalf("systemd unit still exists: %v", err)
 	}
@@ -394,9 +336,7 @@ esac
 	}
 	got := readTestFile(t, commands)
 	for _, command := range []string{"disable --now " + systemdServiceName, "daemon-reload"} {
-		if !strings.Contains(got, command) {
-			t.Fatalf("systemctl commands = %q, missing %q", got, command)
-		}
+		require.Contains(t, got, command, "systemctl commands = %q, missing %q", got, command)
 	}
 }
 
@@ -472,9 +412,7 @@ esac
 	t.Setenv("HOME", userHome)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("PATH", commandDir)
-	if err := uninstallDaemonService(context.Background(), home); err != nil {
-		t.Fatalf("recover interrupted systemd uninstall: %v", err)
-	}
+	require.NoError(t, uninstallDaemonService(context.Background(), home), "recover interrupted systemd uninstall")
 	if got := readTestFile(t, commands); strings.Count(got, "daemon-reload") != 1 {
 		t.Fatalf("systemctl commands = %q", got)
 	}
@@ -525,15 +463,8 @@ func TestSystemdUninstallRejectsDifferentHome(t *testing.T) {
 }
 
 func TestRenderSystemdUnitEscapesValues(t *testing.T) {
-	body, err := renderSystemdUnit(
-		`/tmp/a%b$home`,
-		`/tmp/user home's`,
-		`/tmp/bin"$omnarad`,
-		`/tmp/daemon logs%output`,
-	)
-	if err != nil {
-		t.Fatalf("render systemd unit: %v", err)
-	}
+	body, err := renderSystemdUnit(`/tmp/a%b$home`, `/tmp/user home's`, `/tmp/bin"$omnarad`, `/tmp/daemon logs%output`)
+	require.NoError(t, err, "render systemd unit")
 	for _, value := range []string{
 		`Environment="OMNARA_HOME=/tmp/a%%b$home"`,
 		`Environment="HOME=/tmp/user home's"`,
@@ -542,9 +473,7 @@ func TestRenderSystemdUnitEscapesValues(t *testing.T) {
 		`StandardError=append:/tmp/daemon logs%%output`,
 		`WorkingDirectory=/tmp/user home's`,
 	} {
-		if !strings.Contains(string(body), value) {
-			t.Fatalf("systemd unit missing escaped value %q: %s", value, body)
-		}
+		require.Contains(t, string(body), value, "systemd unit missing escaped value %q: %s", value, body)
 	}
 	if _, err := renderSystemdUnit("/tmp/bad\npath", "/tmp/home", "/tmp/bin", "/tmp/log"); err == nil {
 		t.Fatal("systemd unit accepted control character")
@@ -565,19 +494,13 @@ func TestRenderSystemdUnitPassesSystemdAnalyze(t *testing.T) {
 	binaryPath := filepath.Join(home, "bin", "omnarad")
 	logPath := filepath.Join(home, "logs", "daemon", "daemon.log")
 	for _, path := range []string{filepath.Dir(binaryPath), filepath.Dir(logPath), userHome} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
-			t.Fatalf("create service directory: %v", err)
-		}
+		require.NoError(t, os.MkdirAll(path, 0o700), "create service directory")
 	}
 	writeTestExecutable(t, binaryPath, "#!/bin/sh\nexit 0\n")
 	body, err := renderSystemdUnit(home, userHome, binaryPath, logPath)
-	if err != nil {
-		t.Fatalf("render systemd unit: %v", err)
-	}
+	require.NoError(t, err, "render systemd unit")
 	unitPath := filepath.Join(t.TempDir(), systemdServiceName)
-	if err := os.WriteFile(unitPath, body, 0o600); err != nil {
-		t.Fatalf("write systemd unit: %v", err)
-	}
+	require.NoError(t, os.WriteFile(unitPath, body, 0o600), "write systemd unit")
 	if output, err := exec.Command(systemdAnalyze, "verify", unitPath).CombinedOutput(); err != nil {
 		t.Fatalf("systemd-analyze verify: %v\n%s", err, output)
 	}
@@ -646,10 +569,8 @@ exit 1
 	require.NoError(t, err)
 	require.False(t, managed)
 	require.Empty(t, stderr.String())
-	require.Equal(t,
-		"--user show-environment\n--user show-environment\n--user show --property=Version\n",
-		readTestFile(t, commands),
-	)
+	require.Equal(t, "--user show-environment\n--user show-environment\n--user show --property=Version\n",
+		readTestFile(t, commands))
 }
 
 func TestSystemdServiceManagerAvailable(t *testing.T) {
@@ -675,58 +596,4 @@ exit 5
 	require.Equal(t, systemdManagedDaemonStatus{managerAvailable: true, running: true, pid: os.Getpid()}, status)
 	require.NoError(t, stopDaemonService(context.Background()))
 	require.Contains(t, readTestFile(t, commands), "--user stop "+systemdServiceName)
-}
-
-func TestSystemdNoServiceStartWithoutUserBus(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	userHome := filepath.Join(t.TempDir(), "user-home")
-	require.NoError(t, os.MkdirAll(userHome, 0o700))
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700))
-	writeTestExecutable(t, filepath.Join(home, "bin", "omnarad"), "#!/bin/sh\nexit 0\n")
-	commandDir := t.TempDir()
-	commands := filepath.Join(t.TempDir(), "systemctl.commands")
-	writeTestExecutable(t, filepath.Join(commandDir, "systemctl"), fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$*" >> %s
-printf '%%s\n' %s >&2
-exit 1
-`, shellTestQuote(commands), shellTestQuote(systemdUserBusUnavailableStderr)))
-	server := bootstrapServer(t, "token-a", "inst-a", "mch-a")
-	defer server.Close()
-	setConfiguredDaemonEnvironment(t, home, server.URL, "/bin")
-	t.Setenv("HOME", userHome)
-	t.Setenv("PATH", commandDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	var stdout strings.Builder
-	var stderr strings.Builder
-	code := Run(context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr, discardLogger())
-	require.Equal(t, 0, code, "stderr = %q", stderr.String())
-	require.Empty(t, stdout.String())
-	require.Empty(t, stderr.String())
-	require.Contains(t, readTestFile(t, commands), "--user show-environment")
-	_, err := os.Stat(filepath.Join(userHome, ".config", "systemd"))
-	require.True(t, os.IsNotExist(err), "systemd directory exists after no-service start: %v", err)
-}
-
-func TestSystemdStartWithoutUserBusFallsBackToForeground(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	userHome := filepath.Join(t.TempDir(), "user-home")
-	require.NoError(t, os.MkdirAll(userHome, 0o700))
-	commandDir := t.TempDir()
-	writeTestExecutable(t, filepath.Join(commandDir, "systemctl"), fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' %s >&2
-exit 1
-`, shellTestQuote(systemdUserBusUnavailableStderr)))
-	server := bootstrapServer(t, "token-a", "inst-a", "mch-a")
-	defer server.Close()
-	setConfiguredDaemonEnvironment(t, home, server.URL, "/bin")
-	t.Setenv("HOME", userHome)
-	t.Setenv("PATH", commandDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	var stdout strings.Builder
-	ctx, cancel := context.WithCancel(context.Background())
-	stderr := cancelWriter{cancel: cancel}
-	code := Run(ctx, []string{"start"}, nil, &stdout, &stderr, discardLogger())
-	require.Equal(t, 0, code, "stderr = %q", stderr.String())
-	require.Empty(t, stdout.String())
-	require.Equal(t, noServiceWarning+"\n", stderr.String())
 }

@@ -3,6 +3,8 @@ package migrations
 import (
 	"database/sql"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestStorageToolsMigrationRenamesConfigTools(t *testing.T) {
@@ -11,9 +13,7 @@ func TestStorageToolsMigrationRenamesConfigTools(t *testing.T) {
 	compiled := []byte(`{"name":"agent","tools":{"list_files":{},"read_file":{"enabled":false},` +
 		`"run_command":{},"upload_file":{}}}`)
 	hash, err := explicitDefaultToolsConfigHash(compiled)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	wantCompiled := `{"name":"agent","tools":{"run_command":{},"storage_list":{},` +
 		`"storage_read":{"enabled":false},"storage_upload":{}}}`
 	wantSource := "name: agent\ntools:\n  storage_read: {enabled: false}\n  storage_upload: {}\n  run_command: {}\n"
@@ -32,13 +32,10 @@ func TestStorageToolsMigrationRenamesConfigTools(t *testing.T) {
 				config.sourceHash = sql.NullString{String: hashBytes([]byte(source)), Valid: true}
 			}
 			migrated, changed, err := migrateStorageToolConfig(config)
-			if err != nil || !changed {
-				t.Fatalf("changed=%t err=%v", changed, err)
-			}
+			require.NoError(t, err, "changed")
+			require.True(t, changed, "changed")
 			wantHash, err := explicitDefaultToolsConfigHash([]byte(wantCompiled))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if string(migrated.compiled) != wantCompiled || migrated.hash != wantHash ||
 				migrated.source != test.wantSource {
 				t.Fatalf("migrated = %+v", migrated)
@@ -67,12 +64,10 @@ func TestStorageToolsMigrationKeepsYAMLFormatting(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, _, err := renameStorageToolsYAML([]byte(test.source))
-			if err != nil || string(got) != test.want {
-				t.Fatalf("renamed = %q, %v; want %q", got, err, test.want)
-			}
+			require.NoError(t, err, "renamed = %q", got)
+			require.Equal(t, test.want, string(got), "renamed = %q", got)
 		})
 	}
-	if _, _, err := renameStorageToolsYAML([]byte("tools:\n  read_file: {}\n  storage_read: {}\n")); err == nil {
-		t.Fatal("accepted both old and new tool names")
-	}
+	_, _, err := renameStorageToolsYAML([]byte("tools:\n  read_file: {}\n  storage_read: {}\n"))
+	require.Error(t, err, "accepted both old and new tool names")
 }

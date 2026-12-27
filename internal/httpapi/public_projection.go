@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 )
 
 func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.Agent, error) {
@@ -89,7 +90,11 @@ func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.A
 		if !state.Valid() {
 			return openapi.Agent{}, fmt.Errorf("invalid agent activity state %q", record.Activity.State)
 		}
-		response.Activity = &openapi.AgentActivity{State: state, LastActivityAt: record.Activity.LastActivityAt}
+		activity, err := publicAgentActivity(state, *record.Activity)
+		if err != nil {
+			return openapi.Agent{}, err
+		}
+		response.Activity = &activity
 	}
 	if record.Model.ProviderConfig != "" && record.Model.Name != "" {
 		response.Model = &openapi.AgentModel{
@@ -98,6 +103,96 @@ func publicAgentResponseFromRecord(record executionstore.AgentRecord) (openapi.A
 		}
 	}
 	return response, nil
+}
+
+func publicAgentSubagentNodes(
+	records []executionstore.SubagentTreeNode,
+) ([]openapi.AgentSubagentTreeNode, error) {
+	nodes := make([]openapi.AgentSubagentTreeNode, 0, len(records))
+	for _, record := range records {
+		node, err := publicAgentSubagentTreeNode(record)
+		if err != nil {
+			return nil, err
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
+func publicListAgentSubagentsResponse(
+	parentAgentID string,
+	result executionstore.ListAgentSubagentsResult,
+) (openapi.ListAgentSubagentsResponse, error) {
+	nodes, err := publicAgentSubagentNodes(result.Agents)
+	if err != nil {
+		return openapi.ListAgentSubagentsResponse{}, err
+	}
+	var nextCursor *string
+	if result.Next != nil {
+		lastID, err := publicID(publicid.KindAgent, result.Next.ID)
+		if err != nil {
+			return openapi.ListAgentSubagentsResponse{}, err
+		}
+		token, err := listing.EncodeKeysetToken(result.Next.SortAt, lastID, parentAgentID)
+		if err != nil {
+			return openapi.ListAgentSubagentsResponse{}, err
+		}
+		nextCursor = &token
+	}
+	return openapi.ListAgentSubagentsResponse{
+		Data:       nodes,
+		NextCursor: nullableFromPtr(nextCursor),
+	}, nil
+}
+
+func publicAgentSubagentTreeNode(
+	record executionstore.SubagentTreeNode,
+) (openapi.AgentSubagentTreeNode, error) {
+	id, err := publicID(publicid.KindAgent, record.ID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	projectID, err := publicID(publicid.KindProject, record.ProjectID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	agentProfileID, err := idOrEmpty(publicid.KindAgentProfile, record.AgentProfileID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	parentAgentID, err := idOrEmpty(publicid.KindAgent, record.ParentAgentID)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	activityState := openapi.AgentActivityState(record.Activity.State)
+	if !activityState.Valid() {
+		return openapi.AgentSubagentTreeNode{}, fmt.Errorf("invalid agent activity state %q", record.Activity.State)
+	}
+	activity, err := publicAgentActivity(activityState, record.Activity)
+	if err != nil {
+		return openapi.AgentSubagentTreeNode{}, err
+	}
+	node := openapi.AgentSubagentTreeNode{
+		Id:           id,
+		ProjectId:    projectID,
+		Name:         record.Name,
+		State:        openapi.AgentSubagentTreeNodeState(record.State),
+		Activity:     activity,
+		HasSubagents: record.HasSubagents,
+		CreatedAt:    record.CreatedAt,
+		UpdatedAt:    record.UpdatedAt,
+		ArchivedAt:   record.ArchivedAt,
+	}
+	if agentProfileID != "" {
+		node.AgentProfileId = &agentProfileID
+	}
+	if parentAgentID != "" {
+		node.ParentAgentId = &parentAgentID
+	}
+	if record.SubagentKey != "" {
+		node.SubagentKey = &record.SubagentKey
+	}
+	return node, nil
 }
 
 func integrationTargetProviderURI(target executionstore.IntegrationTargetDisplay) string {
@@ -149,8 +244,8 @@ func publicArtifactResponseFromRecord(
 	return response, nil
 }
 
-func publicToolCallFromRecord(
-	record executionstore.ToolCallRecord,
+func publicToolCallFromSummary(
+	record executionstore.ToolCallSummary,
 ) (openapi.ToolCall, error) {
 	toolCallID, err := publicID(publicid.KindToolCall, record.ID)
 	if err != nil {
@@ -187,6 +282,22 @@ func publicToolCallFromRecord(
 		response.Outcome = &outcome
 	}
 	response.CompletedAt = record.CompletedAt
+	if record.TimeoutSeconds != nil {
+		seconds := int(*record.TimeoutSeconds)
+		response.TimeoutSeconds = &seconds
+	}
+	if record.ExpiresIn != nil {
+		left := record.ExpiresIn.Milliseconds()
+		response.ExpiresInMs = &left
+	}
+	response.Caller = openapi.ToolCallCaller(record.Caller)
+	if record.ParentToolCallID != uuid.Nil {
+		parentID, err := publicID(publicid.KindToolCall, record.ParentToolCallID)
+		if err != nil {
+			return openapi.ToolCall{}, err
+		}
+		response.ParentToolCallId = &parentID
+	}
 	return response, nil
 }
 
@@ -195,11 +306,7 @@ func publicToolResultFromRecord(
 	event executionstore.TypedAgentEventRecord,
 	contentBlocks json.RawMessage,
 ) (openapi.ToolResult, error) {
-	id, err := publicID(publicid.KindAgentEvent, event.Event.ID)
-	if err != nil {
-		return openapi.ToolResult{}, err
-	}
-	agentID, err := publicID(publicid.KindAgent, event.Event.AgentID)
+	agentID, err := publicID(publicid.KindAgent, toolCall.AgentID)
 	if err != nil {
 		return openapi.ToolResult{}, err
 	}
@@ -215,14 +322,25 @@ func publicToolResultFromRecord(
 	if err != nil {
 		return openapi.ToolResult{}, err
 	}
-	return openapi.ToolResult{
-		EventId:       id,
+	result := openapi.ToolResult{
 		AgentId:       agentID,
 		ToolCallId:    toolCallID,
 		Outcome:       outcome,
 		ContentBlocks: blocks,
-		CreatedAt:     event.Event.At,
-	}, nil
+	}
+	if event.Event.ID == uuid.Nil {
+		if toolCall.CompletedAt == nil {
+			return openapi.ToolResult{}, fmt.Errorf("tool result %s has neither an event nor a completion time", toolCall.ID)
+		}
+		result.CreatedAt = *toolCall.CompletedAt
+		return result, nil
+	}
+	id, err := publicID(publicid.KindAgentEvent, event.Event.ID)
+	if err != nil {
+		return openapi.ToolResult{}, err
+	}
+	result.EventId, result.CreatedAt = &id, event.Event.At
+	return result, nil
 }
 
 func publicAgentInputResponseFromRecord(record executionstore.AgentInputRecord) (openapi.AgentInput, error) {
@@ -245,13 +363,18 @@ func publicAgentInputResponseFromRecordWithContent(
 	if !inputKind.Valid() {
 		return openapi.AgentInput{}, fmt.Errorf("invalid agent input kind %q", record.InputKind)
 	}
+	state := openapi.AgentInputState(record.State)
+	if !state.Valid() {
+		return openapi.AgentInput{}, fmt.Errorf("invalid agent input state %q", record.State)
+	}
 	response := openapi.AgentInput{
 		Id:           id,
 		AgentId:      agentID,
-		State:        record.State,
+		State:        state,
 		DeliveryMode: openapi.AgentInputDeliveryMode(record.DeliveryMode),
 		InputKind:    inputKind,
 		QueuedAt:     record.QueuedAt,
+		ScheduledFor: record.ScheduledFor,
 	}
 	if record.ActorID != uuid.Nil {
 		actorID, err := publicID(publicid.KindActor, record.ActorID)
@@ -301,4 +424,46 @@ func jsonMapOrFallback(raw json.RawMessage, fallback json.RawMessage) (map[strin
 		out = map[string]interface{}{}
 	}
 	return out, nil
+}
+
+func publicAgentActivity(
+	state openapi.AgentActivityState,
+	activity executionstore.AgentActivity,
+) (openapi.AgentActivity, error) {
+	processIDs, err := publicIDs(publicid.KindProcess, activity.RunningProcesses.IDs)
+	if err != nil {
+		return openapi.AgentActivity{}, err
+	}
+	subagentIDs, err := publicIDs(publicid.KindAgent, activity.WorkingSubagents.IDs)
+	if err != nil {
+		return openapi.AgentActivity{}, err
+	}
+	return openapi.AgentActivity{
+		State:          state,
+		LastActivityAt: activity.LastActivityAt,
+		OpenInteractions: openapi.AgentOpenInteractions{
+			QuestionCount:          activity.OpenQuestionCount,
+			PermissionRequestCount: activity.OpenPermissionRequestCount,
+		},
+		RunningProcesses: openapi.AgentRunningProcesses{
+			Count:      activity.RunningProcesses.Count,
+			ProcessIds: processIDs,
+		},
+		WorkingSubagents: openapi.AgentWorkingSubagents{
+			Count:    activity.WorkingSubagents.Count,
+			AgentIds: subagentIDs,
+		},
+	}, nil
+}
+
+func publicIDs(kind publicid.Kind, ids []uuid.UUID) ([]string, error) {
+	encoded := make([]string, 0, len(ids))
+	for _, id := range ids {
+		value, err := publicid.Encode(kind, id)
+		if err != nil {
+			return nil, err
+		}
+		encoded = append(encoded, value)
+	}
+	return encoded, nil
 }

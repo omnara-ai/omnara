@@ -1,3 +1,4 @@
+import { TZDate } from '@date-fns/tz'
 import type { UsageTimeseries, UsageTotals } from '@omnara/sdk'
 import { describe, expect, it } from 'vitest'
 
@@ -14,6 +15,7 @@ import {
   usageMeasureValue,
   usageTicks,
 } from '@/components/usage/usage-chart-data'
+import { usageTimeZone } from '@/components/usage/usage-date-range'
 import { profileIcon, tintColor } from '@/lib/agent-icon'
 
 function totals(input: number, output: number, cost: string, calls: number): UsageTotals {
@@ -27,7 +29,12 @@ function totals(input: number, output: number, cost: string, calls: number): Usa
       output_tokens_total: output,
       reasoning_output_tokens: 0,
     },
-    cost: { provider_reported_usd: cost, model_calls_with_reported_cost: calls },
+    cost: {
+      provider_reported_usd: cost,
+      model_calls_with_reported_cost: calls,
+      effective_usd: cost,
+      model_calls_with_effective_cost: calls,
+    },
   }
 }
 
@@ -162,27 +169,47 @@ describe('usageChartData', () => {
     expect(data.columns.map((column) => column.total)).toEqual([1, 0, 0.5])
   })
 
-  it('says when calls were made but no cost was reported, rather than no usage', () => {
+  it('says when calls were made but none could be priced, rather than no usage', () => {
     const unreported = { ...timeseries([{ kind: 'all', total: 0, values: [0, 0, 0] }]) }
     unreported.totals = {
       ...unreported.totals,
-      cost: { provider_reported_usd: '0', model_calls_with_reported_cost: 0 },
+      cost: {
+        provider_reported_usd: '0',
+        model_calls_with_reported_cost: 0,
+        effective_usd: '0',
+        model_calls_with_effective_cost: 0,
+      },
     }
-    expect(usageChartData(unreported, 'cost').emptyMessage).toBe('No cost reported for 10 calls')
-    expect(usageChartData(unreported, 'tokens').emptyMessage).toBe('No usage')
+    expect(usageChartData(unreported, 'cost').emptyMessage).toBe("10 calls couldn't be priced")
+    const free = {
+      ...unreported,
+      totals: {
+        ...unreported.totals,
+        cost: { ...unreported.totals.cost, model_calls_with_effective_cost: 10 },
+      },
+    }
+    expect(usageChartData(free, 'cost').emptyMessage).toBe('10 calls cost $0')
     const idle = { ...unreported, totals: totals(0, 0, '0', 0) }
     expect(usageChartData(idle, 'cost').emptyMessage).toBe('No usage')
+  })
+
+  it('distinguishes calls with zero tokens to plot from no calls', () => {
+    const empty = timeseries([])
+    empty.totals = totals(0, 0, '0', 1)
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No tokens to plot')
+    empty.totals = totals(0, 0, '0', 0)
+    expect(usageChartData(empty, 'tokens').emptyMessage).toBe('No usage')
   })
 })
 
 describe('bucket formatting', () => {
   it('labels months by month and weeks by their first day', () => {
-    const start = new Date(2026, 8, 1)
+    const start = new TZDate(2026, 8, 1, usageTimeZone)
     expect(formatBucketLabel(start, 'month')).toContain('2026')
     expect(formatBucketTitle(start, 'week')).toMatch(/^Week of /)
-    expect(usageBucketEnd(start, 'month')).toEqual(new Date(2026, 9, 1))
-    expect(usageBucketEnd(start, 'week')).toEqual(new Date(2026, 8, 8))
-    expect(usageBucketEnd(start, 'day')).toEqual(new Date(2026, 8, 2))
+    expect(usageBucketEnd(start, 'month')).toEqual(new TZDate(2026, 9, 1, usageTimeZone))
+    expect(usageBucketEnd(start, 'week')).toEqual(new TZDate(2026, 8, 8, usageTimeZone))
+    expect(usageBucketEnd(start, 'day')).toEqual(new TZDate(2026, 8, 2, usageTimeZone))
   })
 
   it('labels hours by time of day and ends them an hour later', () => {

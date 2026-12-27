@@ -19,10 +19,8 @@ func TestIntegrationLaunchClaimFreezesEntireRecipientSet(t *testing.T) {
 	f := newInboxFixture(t)
 	store := integrationstore.New(f.pool, integrationstore.Config{})
 	var profileID uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1 LIMIT 1`, f.project).Scan(&profileID),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_profiles WHERE project_id=$1 LIMIT 1`, f.project).Scan(&profileID))
 	f.exec(t, `UPDATE integrations SET provider_tenant_id='T123' WHERE id=$1`, f.integrationID)
 	setup := integrationstore.SaveIntegrationInput{
 		OrgID:           f.org,

@@ -7,13 +7,12 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/redistore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewWithTimeoutBoundsUnresponsiveRedis(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	require.NoError(t, err, "listen")
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		var conns []net.Conn
@@ -29,16 +28,11 @@ func TestNewWithTimeoutBoundsUnresponsiveRedis(t *testing.T) {
 		}
 	}()
 	client, err := redistore.NewWithTimeout("redis://"+listener.Addr().String(), 50*time.Millisecond)
-	if err != nil {
-		t.Fatalf("create client: %v", err)
-	}
+	require.NoError(t, err, "create client")
 	t.Cleanup(func() { _ = client.Close() })
 
 	started := time.Now()
-	if _, err := client.EvalInt(context.Background(), "return 1", nil); err == nil {
-		t.Fatal("eval against an unresponsive server succeeded")
-	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("eval took %s, want it bounded by the client timeout", elapsed)
-	}
+	_, err = client.EvalInt(context.Background(), "return 1", nil)
+	require.Error(t, err, "eval against an unresponsive server succeeded")
+	require.LessOrEqual(t, time.Since(started), time.Second, "eval took")
 }

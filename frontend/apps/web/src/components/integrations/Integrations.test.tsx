@@ -302,8 +302,6 @@ it.each(['slack_thread', 'discord_thread', 'github_pr'] as const)(
     render(fakeApi([]), <IntegrationAdvanced integration={integration} />)
     const section = container.querySelector('[aria-label="Advanced"]')
     const keys = [...(section?.querySelectorAll('code') ?? [])].map((code) => code.textContent)
-    // Tools aren't listed; the docs describe what the launched agents get.
-    expect(keys).not.toContain('int__customer-support__read')
     const docs = section?.querySelector('a')
     expect(docs?.textContent).toBe('Tools added to the agent profile')
     expect(docs?.getAttribute('href')).toBe(
@@ -315,7 +313,6 @@ it.each(['slack_thread', 'discord_thread', 'github_pr'] as const)(
         }[integrationKind]
       }`,
     )
-    expect(section?.textContent).not.toContain('Conversation subscriptions')
     if (integrationKind === 'github_pr') {
       expect(keys).not.toContain('interaction_handlers')
     } else {
@@ -324,16 +321,6 @@ it.each(['slack_thread', 'discord_thread', 'github_pr'] as const)(
     }
   },
 )
-
-it('shows tools without optional subscription or handler capabilities', () => {
-  const integration = integrationFixture()
-  integration.capabilities = { tools: integration.capabilities.tools }
-  render(fakeApi([]), <IntegrationAdvanced integration={integration} />)
-  const section = container.querySelector('[aria-label="Advanced"]')
-  expect(section?.textContent).toContain('Tools added to the agent profile')
-  expect(section?.textContent).not.toContain('Conversation subscriptions')
-  expect(section?.textContent).not.toContain('Interaction handler')
-})
 
 it.each(['active', 'disconnected'] as const)(
   'shows current connection failures only for an active integration and refreshes status (%s)',
@@ -522,7 +509,6 @@ it('keeps an edit draft mounted through a failed background refresh', async () =
   act(() => {
     field('PR opened').click()
   })
-  expect(container.querySelector('#launcher-scope')).toBeNull()
   expect(container.textContent).toContain('Restricted to repository 123')
   const draft = container.querySelector('form')
   unavailable = true

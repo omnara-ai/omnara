@@ -455,18 +455,12 @@ func TestIntegrationInboxWorkerProvisionsPartialSuccessAndDoesNotRewriteLostLeas
 		func(context.Context, integrationstore.IntegrationInboxLease) ([]IntegrationRecipientAdmission, error) {
 			return []IntegrationRecipientAdmission{
 				{Launch: &executionstore.LaunchAgentResult{ProvisionMachineIDs: []uuid.UUID{machine}}},
-			}, errors.Join(
-				integrationstore.ErrIntegrationInboxLeaseLost,
-				errors.New("another recipient failed"),
-			)
+			}, errors.Join(integrationstore.ErrIntegrationInboxLeaseLost, errors.New("another recipient failed"))
 		},
 	)
 	provisioner := &integrationWorkerTestProvisioner{}
-	worker := NewIntegrationInboxWorker(
-		store,
-		consumer,
-		IntegrationInboxWorkerOptions{MachinePools: provisioner, Log: slog.New(slog.NewTextHandler(io.Discard, nil))},
-	)
+	worker := NewIntegrationInboxWorker(store, consumer,
+		IntegrationInboxWorkerOptions{MachinePools: provisioner, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	worked, err := worker.RunOnce(t.Context())
 	require.True(t, worked)
 	require.ErrorIs(t, err, integrationstore.ErrIntegrationInboxLeaseLost)
@@ -610,9 +604,7 @@ func TestIntegrationInboxRetryDelayHonorsProviderHints(t *testing.T) {
 		{"negative ignored", 1, &discord.APIError{RetryAfter: -time.Hour}, 5 * time.Second},
 		{"storage bound", 1, &discord.APIError{RetryAfter: 48 * time.Hour}, 24 * time.Hour},
 	} {
-		t.Run(
-			test.name,
-			func(t *testing.T) { require.Equal(t, test.want, integrationInboxRetryDelay(test.attempt, test.err)) },
-		)
+		t.Run(test.name,
+			func(t *testing.T) { require.Equal(t, test.want, integrationInboxRetryDelay(test.attempt, test.err)) })
 	}
 }

@@ -19,8 +19,9 @@ BEGIN
     SET CONSTRAINTS ALL DEFERRED;
     SELECT * INTO STRICT agent FROM agents WHERE id = target;
     SELECT model.current_revision_id INTO STRICT revision
-    FROM agent_configs config JOIN configured_models model ON model.org_id = config.org_id
-      AND model.id = config.configured_model_id
+    FROM agent_configs config
+    JOIN agent_config_definitions d ON d.project_id=config.project_id AND d.id=config.definition_id
+    JOIN configured_models model ON model.org_id = config.org_id AND model.id = d.configured_model_id
     WHERE config.project_id = agent.project_id AND config.id = agent.current_config_id;
 
     INSERT INTO agent_inputs(id,project_id,agent_id,state,input_kind,delivery_mode,queued_at)
@@ -43,8 +44,8 @@ BEGIN
       revision,b,context_id,now(),ARRAY[input_id],b);
     INSERT INTO model_outputs(id,agent_id,model_call_context_id,stop_reason,created_at)
     VALUES (output_id,target,context_id,'tool_use',now());
-    INSERT INTO tool_calls(id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
-    VALUES (call_id,target,output_id,'call','list_agents','{}','built_in','awaiting_authorization',now());
+    INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
+    VALUES (call_id,agent.project_id,target,output_id,'call','list_agents','{}','built_in','awaiting_authorization',now());
     INSERT INTO content_blocks(agent_id,owner_kind,owner_model_output_id,ordinal,block_kind,tool_call_id,created_at)
     VALUES (target,'model_output',output_id,0,'tool_call',call_id,
       agent_payload_created_at(agent.project_id,target,'model_output',output_id,false));
@@ -54,8 +55,8 @@ BEGIN
     UPDATE model_call_contexts SET state='succeeded',api_format='openai-responses',api_variant='default',
       input_tokens_total=1,uncached_input_tokens=1,output_tokens_total=1,input_fingerprint=repeat('a',64),completed_at=now()
     WHERE agent_id=target AND id=context_id;
-    INSERT INTO agent_interactions(id,agent_id,tool_call_id,interaction_kind,state,created_at)
-    VALUES (interaction_id,target,call_id,'permission','open',now()+k*interval '1 microsecond');
+    INSERT INTO agent_interactions(id,project_id,agent_id,tool_call_id,interaction_kind,state,created_at)
+    VALUES (interaction_id,agent.project_id,target,call_id,'permission','open',now()+k*interval '1 microsecond');
     IF NOT keep_open THEN
       UPDATE agent_interactions SET state='canceled',resolved_at=now()
       WHERE agent_id=target AND id=interaction_id;

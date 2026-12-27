@@ -39,7 +39,7 @@ export function AgentOrigin({
         )}
         {profileId && profileName && (
           <Link
-            to="/projects/$projectId/agent-profiles/$profileId"
+            to="/projects/$projectId/agent-profiles/$profileId/configuration"
             params={{ projectId: agent.project_id, profileId }}
             className="hover:text-foreground relative inline-flex min-w-0 shrink items-center gap-1 hover:underline"
           >

@@ -184,9 +184,8 @@ func testDiscordDeploymentHandoff(t *testing.T, scenario string) {
 	providerFixture.message.Content = "<@456> survive deployment"
 	providerFixture.message.Mentions = []discord.User{{ID: "456", Bot: true}}
 	provider.integrations, provider.secrets = f.store.Integrations(), f.store.Secrets()
-	config := storagefixture.SeedAgentConfig(t, ctx, f.store.Models(), f.store.Execution(),
-		f.integrationSetup.OrgID, f.integrationSetup.ProjectID,
-		"instruction: Help\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n")
+	config := storagefixture.SeedAgentConfig(t, ctx, f.store.Models(), f.store.Execution(), f.integrationSetup.OrgID,
+		f.integrationSetup.ProjectID, "instruction: Help\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n")
 	profile, err := f.store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID: f.integrationSetup.ProjectID, Name: "deployment", CurrentConfigID: config.ID,
 	})
@@ -282,11 +281,8 @@ func testDiscordDeploymentHandoff(t *testing.T, scenario string) {
 		lock, err := f.pool.Begin(ctx)
 		require.NoError(t, err)
 		defer lock.Rollback(ctx)
-		_, err = lock.Exec(
-			ctx,
-			`SELECT integration_id FROM integration_runtime WHERE integration_id=$1 FOR UPDATE`,
-			f.integrationSetup.ID,
-		)
+		_, err = lock.Exec(ctx, `SELECT integration_id FROM integration_runtime WHERE integration_id=$1 FOR UPDATE`,
+			f.integrationSetup.ID)
 		require.NoError(t, err)
 		one.dispatch(t, "MESSAGE_CREATE", 4, followup)
 		integrationdb.WaitForNamedLockWaiters(t, ctx, f.pool, "LockIntegrationRuntime", 1)

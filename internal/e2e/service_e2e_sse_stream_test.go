@@ -9,9 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2ESSEStreamDeliversLiveWakeup(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "sse-stream-wakeup")
@@ -19,25 +22,15 @@ func TestServiceE2ESSEStreamDeliversLiveWakeup(t *testing.T) {
 	project := env.bootstrapProjectViaAPI(t, ctx, "sse-stream-wakeup", "openai-prod", "service-e2e-local")
 	agentID := project.createAgent(t, ctx)
 
-	streamReq, err := env.newAPIRequest(
-		ctx,
-		http.MethodGet,
-		project.projectPath+"/agents/"+agentID+"/events/stream",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	streamReq, err := env.newAPIRequest(ctx, http.MethodGet, project.projectPath+"/agents/"+agentID+"/events/stream",
+		nil)
+	require.NoError(t, err, "build sse request")
 	streamReq.Header.Set("Authorization", "Bearer "+project.adminToken)
 	streamReq.Header.Set("Last-Event-ID", "1")
 	resp, err := http.DefaultClient.Do(streamReq)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 
 	scanner := bufio.NewScanner(resp.Body)
 	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), ":") {
@@ -60,9 +53,7 @@ func TestServiceE2ESSEStreamDeliversLiveWakeup(t *testing.T) {
 
 	select {
 	case line := <-frames:
-		if line != ": heartbeat" {
-			t.Fatalf("first idle stream frame=%q, want heartbeat comment", line)
-		}
+		require.Equal(t, ": heartbeat", line, "first idle stream frame")
 	case <-time.After(15 * time.Second):
 		t.Fatalf("sse stream did not deliver a heartbeat through the real API service")
 	}
@@ -83,10 +74,8 @@ func TestServiceE2ESSEStreamDeliversLiveWakeup(t *testing.T) {
 				sawWakeupFrame = true
 			}
 		case <-deadline:
-			t.Fatalf(
-				"sse did not receive live wakeup frame within 10s; " +
-					"the Redis publish/subscribe path through the real cmd/api binary is not working",
-			)
+			t.Fatalf("sse did not receive live wakeup frame within 10s; " +
+				"the Redis publish/subscribe path through the real cmd/api binary is not working")
 		}
 	}
 	elapsed := time.Since(postStart)

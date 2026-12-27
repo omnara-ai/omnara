@@ -19,39 +19,33 @@ func TestBackgroundExecutionRunnerQueuesWorkAtCapacity(t *testing.T) {
 	metricSet := metrics.New()
 	ctx, cancel := context.WithCancel(t.Context())
 	runner, err := NewBackgroundExecutionRunner(ctx, slog.Default(), 1, metricSet)
-	if err != nil {
-		t.Fatalf("new background runner: %v", err)
-	}
+	require.NoError(t, err, "new background runner")
 	defer runner.Shutdown()
 	defer cancel()
 
 	firstStarted := make(chan struct{})
 	firstRelease := make(chan struct{})
-	if !runner.Submit("first", func(ctx context.Context) error {
+	require.True(t, runner.Submit("first", func(ctx context.Context) error {
 		close(firstStarted)
 		select {
 		case <-firstRelease:
 		case <-ctx.Done():
 		}
 		return nil
-	}) {
-		t.Fatal("first background task was rejected")
-	}
+	}), "first background task was rejected")
 	<-firstStarted
 	require.Contains(t, scrapeBackgroundMetrics(t, metricSet), "omnara_background_execution_queue_depth 0\n")
 
 	secondStarted := make(chan struct{})
 	secondRelease := make(chan struct{})
-	if !runner.TrySubmit("second", func(ctx context.Context) error {
+	require.True(t, runner.TrySubmit("second", func(ctx context.Context) error {
 		close(secondStarted)
 		select {
 		case <-secondRelease:
 		case <-ctx.Done():
 		}
 		return nil
-	}) {
-		t.Fatal("second background task was not queued")
-	}
+	}), "second background task was not queued")
 	body := scrapeBackgroundMetrics(t, metricSet)
 	require.Contains(t, body, "omnara_background_execution_queue_capacity 1\n")
 	require.Contains(t, body, "omnara_background_execution_queue_depth 1\n")
@@ -60,16 +54,11 @@ func TestBackgroundExecutionRunnerQueuesWorkAtCapacity(t *testing.T) {
 
 	optionalAccepted := make(chan bool, 1)
 	go func() {
-		optionalAccepted <- runner.TrySubmit(
-			"optional",
-			func(context.Context) error { return nil },
-		)
+		optionalAccepted <- runner.TrySubmit("optional", func(context.Context) error { return nil })
 	}()
 	select {
 	case accepted := <-optionalAccepted:
-		if accepted {
-			t.Fatal("optional background task was accepted while the queue was full")
-		}
+		require.False(t, accepted, "optional background task was accepted while the queue was full")
 	case <-time.After(time.Second):
 		t.Fatal("optional background submission blocked on queue capacity")
 	}
@@ -102,9 +91,7 @@ func TestBackgroundExecutionRunnerQueuesWorkAtCapacity(t *testing.T) {
 	}
 	select {
 	case accepted := <-thirdAccepted:
-		if !accepted {
-			t.Fatal("third background task was dropped")
-		}
+		require.True(t, accepted, "third background task was dropped")
 	case <-time.After(time.Second):
 		t.Fatal("third submission did not proceed when queue space became available")
 	}

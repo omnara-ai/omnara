@@ -48,10 +48,8 @@ func TestInteractionDismissalPreservesPromptAndStatus(t *testing.T) {
 	record.ResolvedByInputID = uuid.Nil
 	require.True(t, strings.HasSuffix(interactionClosedText(record, 2000), "Dismissed."))
 	record.State = executionstore.AgentInteractionStateResolved
-	require.Equal(t,
-		"Question\nRepository: owner/repo\nDeploy?\n• Yes\n• No\n\nAnswers recorded.",
-		interactionClosedText(record, 2000),
-	)
+	require.Equal(t, "Question\nRepository: owner/repo\nDeploy?\n• Yes\n• No\n\nAnswers recorded.",
+		interactionClosedText(record, 2000))
 	record.State = executionstore.AgentInteractionStateCanceled
 	form.Questions[0].Prompt = strings.Repeat("界", 4000)
 	record.Request, err = json.Marshal(form)

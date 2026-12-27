@@ -48,8 +48,7 @@ func startQueuedExpiryProcessForTool(
 
 func ageQueuedExpiryProcess(t *testing.T, ctx context.Context, fixture processDaemonFixture, processID uuid.UUID) {
 	t.Helper()
-	_, err := fixture.Store.pool.Exec(
-		ctx,
+	_, err := fixture.Store.pool.Exec(ctx,
 		`UPDATE processes SET created_at = statement_timestamp() - ($2::int * interval '1 second') WHERE id = $1`,
 		processID, int32((executionstore.ProcessQueueTimeout+time.Minute)/time.Second))
 	require.NoError(t, err)
@@ -211,13 +210,8 @@ func TestProcessQueueExpiryRecoversSteeringOnOnlineMachine(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, t.Name())
 	process := startQueuedExpiryProcess(t, ctx, fixture)
 	ageQueuedExpiryProcess(t, ctx, fixture, process.ID)
-	require.NoError(
-		t,
-		fixture.Store.Execution().ReleaseAgentRuntimeLock(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			fixture.Lock.ID))
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID))
 	steering, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
 		ctx,
 		executionstore.CreateAgentContentInputInput{
@@ -227,16 +221,11 @@ func TestProcessQueueExpiryRecoversSteeringOnOnlineMachine(t *testing.T) {
 		})
 	require.NoError(t, err)
 	var inputState string
-	require.NoError(
-		t,
-		fixture.Store.pool.QueryRow(
-			ctx,
-			`SELECT state FROM agent_inputs WHERE id=$1`,
-			steering.ID).Scan(&inputState))
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id=$1`,
+		steering.ID).Scan(&inputState))
 	require.Equal(t, "received", inputState)
 	for iteration, want := range []int64{1, 0} {
-		expired, expiryErr := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-			ctx,
+		expired, expiryErr := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
 			executionstore.ProcessToolMachineUnreachableGrace)
 		require.NoError(t, expiryErr)
 		require.Equal(t, want, expired, "sweep %d", iteration)
@@ -251,22 +240,14 @@ func TestProcessQueueExpiryRecoversSteeringOnOnlineMachine(t *testing.T) {
 	require.Nil(t, current.ExitCode)
 	tool, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, process.ToolCallID)
 	require.NoError(t, err)
-	assertCompletedToolCallWithResult(
-		t,
-		fixture.Store,
-		fixture.AgentID,
-		tool,
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, tool,
 		executionstore.ProcessToolReasonQueueTimeout)
 	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, executionstore.AgentWorkModel, work.Kind)
-	require.NoError(
-		t,
-		fixture.Store.pool.QueryRow(
-			ctx,
-			`SELECT state FROM agent_inputs WHERE id=$1`,
-			steering.ID).Scan(&inputState))
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `SELECT state FROM agent_inputs WHERE id=$1`,
+		steering.ID).Scan(&inputState))
 	require.Equal(t, "resolved", inputState)
 }
 
@@ -287,8 +268,7 @@ func TestProcessQueueExpiryLeavesFreshGrantedAndCanceledWorkAlone(t *testing.T) 
 				require.True(t, found)
 			}
 			if state == "running" {
-				_, err := fixture.Store.pool.Exec(
-					ctx,
+				_, err := fixture.Store.pool.Exec(ctx,
 					`UPDATE processes SET state='running', source_started_at=statement_timestamp() WHERE id=$1`,
 					process.ID)
 				require.NoError(t, err)
@@ -301,8 +281,7 @@ func TestProcessQueueExpiryLeavesFreshGrantedAndCanceledWorkAlone(t *testing.T) 
 			}
 			before, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
 			require.NoError(t, err)
-			expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-				ctx,
+			expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
 				executionstore.ProcessToolMachineUnreachableGrace)
 			require.NoError(t, err)
 			require.Zero(t, expired)
@@ -325,16 +304,12 @@ func TestProcessQueueExpiryRejectsLateAcceptanceAndPreservesResult(t *testing.T)
 			ProcessID: process.ID})
 	require.NoError(t, err)
 	require.False(t, found)
-	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx,
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
 		executionstore.ProcessToolMachineUnreachableGrace)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, expired)
-	before, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		process.ToolCallID)
+	before, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, process.ToolCallID)
 	require.NoError(t, err)
 	require.True(t, found)
 	for range 2 {
@@ -349,11 +324,8 @@ func TestProcessQueueExpiryRejectsLateAcceptanceAndPreservesResult(t *testing.T)
 		require.False(t, report.ToolResultCommitted)
 		require.Equal(t, executionstore.ProcessToolReasonQueueTimeout, report.Process.StateReasonCode)
 	}
-	after, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		process.ToolCallID)
+	after, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, process.ToolCallID)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, before, after)
@@ -391,15 +363,13 @@ func TestProcessQueueExpiryAcceptanceRechecksDeadlineAfterLock(t *testing.T) {
 	var pid int32
 	require.NoError(t, blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid))
 	var deadline time.Time
-	require.NoError(
-		t,
-		blocker.QueryRow(
-			ctx,
-			`UPDATE processes
+	require.NoError(t, blocker.QueryRow(
+		ctx,
+		`UPDATE processes
 SET created_at=statement_timestamp() - ($2::int * interval '1 second') + interval '1 second'
 WHERE id=$1
 RETURNING created_at + ($2::int * interval '1 second')`,
-			process.ID, int32(executionstore.ProcessQueueTimeout/time.Second)).Scan(&deadline))
+		process.ID, int32(executionstore.ProcessQueueTimeout/time.Second)).Scan(&deadline))
 	type result struct {
 		found bool
 		err   error
@@ -418,8 +388,7 @@ RETURNING created_at + ($2::int * interval '1 second')`,
 	accepted := <-done
 	require.NoError(t, accepted.err)
 	require.False(t, accepted.found)
-	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx,
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
 		executionstore.ProcessToolMachineUnreachableGrace)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, expired)
@@ -448,8 +417,7 @@ func TestProcessQueueExpiryRechecksCancellationAfterMachineLock(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		count, expiryErr := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-			ctx,
+		count, expiryErr := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
 			executionstore.ProcessToolMachineUnreachableGrace)
 		done <- result{count, expiryErr}
 	}()
@@ -467,27 +435,18 @@ func TestProcessQueueExpiryOverridesActiveWakeDeadline(t *testing.T) {
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "queue-expiry-wake", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "queue-expiry-wake")
 	processFixture, processID, toolID := fixture.createQueuedProcess(t, ctx, machine, "queue-expiry-wake")
-	disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Hour)
+	disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Hour)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.MachineWakeReady, disposition)
 	ageQueuedExpiryProcess(t, ctx, processFixture, processID)
-	expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx,
+	expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
 		executionstore.ProcessToolMachineUnreachableGrace)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, expired)
 	tool, err := fixture.store.Execution().GetToolCall(ctx, testProjectID, processFixture.AgentID, toolID)
 	require.NoError(t, err)
-	assertCompletedToolCallWithResult(
-		t,
-		fixture.store,
-		processFixture.AgentID,
-		tool,
+	assertCompletedToolCallWithResult(t, fixture.store, processFixture.AgentID, tool,
 		executionstore.ProcessToolReasonQueueTimeout)
 }
 
@@ -526,9 +485,8 @@ func TestProcessQueueExpiryOnlyExpiresOverdueQueuedWorkOnSelectedMachine(t *test
 	for _, process := range processes[:2] {
 		ageQueuedExpiryProcess(t, ctx, fixture, process.ID)
 	}
-	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, executionstore.ProcessToolMachineUnreachableGrace,
-	)
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
+		executionstore.ProcessToolMachineUnreachableGrace)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, expired)
 	for _, toolID := range ids[1:] {
@@ -537,8 +495,7 @@ func TestProcessQueueExpiryOnlyExpiresOverdueQueuedWorkOnSelectedMachine(t *test
 		require.Equal(t, executionstore.ToolCallState("waiting"), tool.State)
 	}
 	var state string
-	require.NoError(t, fixture.Store.pool.QueryRow(
-		ctx, `SELECT state FROM process_actions WHERE id=$1`, action.ID,
-	).Scan(&state))
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `SELECT state FROM process_actions WHERE id=$1`,
+		action.ID).Scan(&state))
 	require.Equal(t, "queued", state)
 }

@@ -48,25 +48,26 @@ func (q *Queries) ClearExecutionIntegrationTargets(ctx context.Context, db DBTX,
 
 const createExecutionAgent = `-- name: CreateExecutionAgent :one
 INSERT INTO agents(id,org_id,project_id,root_agent_id,parent_agent_id,subagent_key,state,name,agent_profile_id,
- current_config_id,idempotency_key,archive_after_idle_minutes,created_at,updated_at)
+ current_config_id,idempotency_key,archive_after_idle_minutes,omnara_assistant_definition_version,created_at,updated_at)
  SELECT $1,p.org_id,p.id,$2,$3,$4,'active',$5,
  $6,$7,$8,$9,
- statement_timestamp(),statement_timestamp()
- FROM projects p JOIN orgs o ON o.id=p.org_id WHERE p.id=$10 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+ $10,statement_timestamp(),statement_timestamp()
+ FROM projects p JOIN orgs o ON o.id=p.org_id WHERE p.id=$11 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
  RETURNING org_id
 `
 
 type CreateExecutionAgentParams struct {
-	ID                      uuid.UUID
-	RootID                  uuid.UUID
-	ParentID                *uuid.UUID
-	SubagentKey             string
-	Name                    string
-	ProfileID               *uuid.UUID
-	ConfigID                uuid.UUID
-	IdempotencyKey          *string
-	ArchiveAfterIdleMinutes *int32
-	ProjectID               uuid.UUID
+	ID                         uuid.UUID
+	RootID                     uuid.UUID
+	ParentID                   *uuid.UUID
+	SubagentKey                string
+	Name                       string
+	ProfileID                  *uuid.UUID
+	ConfigID                   uuid.UUID
+	IdempotencyKey             *string
+	ArchiveAfterIdleMinutes    *int32
+	AssistantDefinitionVersion *int32
+	ProjectID                  uuid.UUID
 }
 
 func (q *Queries) CreateExecutionAgent(ctx context.Context, db DBTX, arg CreateExecutionAgentParams) (uuid.UUID, error) {
@@ -80,6 +81,7 @@ func (q *Queries) CreateExecutionAgent(ctx context.Context, db DBTX, arg CreateE
 		arg.ConfigID,
 		arg.IdempotencyKey,
 		arg.ArchiveAfterIdleMinutes,
+		arg.AssistantDefinitionVersion,
 		arg.ProjectID,
 	)
 	var org_id uuid.UUID

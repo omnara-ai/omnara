@@ -4,6 +4,8 @@ import { Link } from '@tanstack/react-router'
 
 import { AgentIcon } from '@/components/agents/AgentIcon'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
+import { type AgentViewMode, agentViewPaths } from '@/lib/agent-view-mode'
+import { registerViewOnlyControl } from '@/lib/dashboard-page'
 import { cn } from '@/lib/utils'
 
 const referenceLinkClass = 'flex min-w-0 items-center gap-1.5 hover:underline'
@@ -22,7 +24,8 @@ export function ProfileReferenceLink({
 }) {
   return (
     <Link
-      to="/projects/$projectId/agent-profiles/$profileId"
+      ref={registerViewOnlyControl}
+      to="/projects/$projectId/agent-profiles/$profileId/configuration"
       params={{ projectId, profileId }}
       className={cn(referenceLinkClass, className)}
     >
@@ -32,10 +35,21 @@ export function ProfileReferenceLink({
   )
 }
 
-export function AgentReferenceLink({ agent, name }: { agent: Agent; name: string }) {
+export type AgentReference = Pick<Agent, 'id' | 'project_id' | 'agent_profile_id' | 'activity'>
+
+export function AgentReferenceLink({
+  agent,
+  name,
+  view,
+}: {
+  agent: AgentReference
+  name: string
+  view: AgentViewMode
+}) {
   return (
     <Link
-      to="/projects/$projectId/agents/$agentId"
+      ref={registerViewOnlyControl}
+      to={agentViewPaths[view]}
       params={{ projectId: agent.project_id, agentId: agent.id }}
       className={referenceLinkClass}
     >
@@ -53,16 +67,19 @@ export function FetchedAgentReferenceLink({
   orgId,
   projectId,
   agentId,
+  view,
 }: {
   orgId: string
   projectId: string
   agentId: string
+  view: AgentViewMode
 }) {
   const { data } = useAgentQuery(orgId, projectId, agentId)
   if (!data) {
     return (
       <Link
-        to="/projects/$projectId/agents/$agentId"
+        ref={registerViewOnlyControl}
+        to={agentViewPaths[view]}
         params={{ projectId, agentId }}
         className="truncate font-mono text-xs hover:underline"
       >
@@ -70,5 +87,5 @@ export function FetchedAgentReferenceLink({
       </Link>
     )
   }
-  return <AgentReferenceLink agent={data.agent} name={data.agent.name || 'Agent'} />
+  return <AgentReferenceLink agent={data.agent} name={data.agent.name || 'Agent'} view={view} />
 }

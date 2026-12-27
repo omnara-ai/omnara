@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func webhookHeaders(body []byte) http.Header {
@@ -24,12 +26,9 @@ func TestWebhookSignatureKnownVector(t *testing.T) {
 	body := []byte("Hi There")
 	header := http.Header{}
 	header.Set(SignatureHeader, "sha256=b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
-	if !ValidSignature(header, body, secret) {
-		t.Fatal("known HMAC fixture did not verify")
-	}
-	if ValidSignature(header, []byte("Hello, world!"), secret) || ValidSignature(header, body, "") {
-		t.Fatal("accepted modified bytes or missing secret")
-	}
+	require.True(t, ValidSignature(header, body, secret), "known HMAC fixture did not verify")
+	require.False(t, ValidSignature(header, []byte("Hello, world!"), secret), "accepted modified bytes or missing secret")
+	require.False(t, ValidSignature(header, body, ""), "accepted modified bytes or missing secret")
 }
 
 func TestWebhookExtractionPreservesActorAndAction(t *testing.T) {
@@ -46,9 +45,7 @@ func TestWebhookExtractionPreservesActorAndAction(t *testing.T) {
 	header.Set("X-Github-Hook-Installation-Target-Id", "123")
 	header.Set("X-Github-Hook-Installation-Target-Type", "integration")
 	event, err := DecodeWebhook(header, body, "test-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if event.EventType != "pull_request_review_comment" || event.Action != "created" ||
 		event.DeliveryID != header.Get(DeliveryHeader) || event.HookID != 1234 ||
 		event.InstallationTargetID != 123 || event.InstallationTargetType != "integration" ||
@@ -75,9 +72,8 @@ func TestWebhookIssueCommentAndPullRequestEvents(t *testing.T) {
 			header := webhookHeaders(body)
 			header.Set(EventHeader, test.event)
 			event, err := DecodeWebhook(header, body, "test-secret")
-			if err != nil || event.EventType != test.event {
-				t.Fatalf("event = %+v, error = %v", event, err)
-			}
+			require.NoError(t, err, "event = %+v", event)
+			require.Equal(t, test.event, event.EventType, "event = %+v", event)
 			if test.event == "issue_comment" && (event.Issue.PullRequest != nil) != strings.Contains(test.body, "pull_request") {
 				t.Fatal("lost issue vs PR distinction")
 			}
@@ -102,17 +98,14 @@ func TestWebhookRejectsInvalidSignatureHeadersAndBody(t *testing.T) {
 	} {
 		header := webhookHeaders(body)
 		change(header)
-		if _, err := DecodeWebhook(header, body, "test-secret"); err == nil {
-			t.Fatal("accepted invalid webhook headers")
-		}
+		_, err := DecodeWebhook(header, body, "test-secret")
+		require.Error(t, err, "accepted invalid webhook headers")
 	}
 	for _, body := range []string{`null`, `[]`, `{} {}`, `{"comment":`, strings.Repeat("x", EventBodyMaxBytes+1)} {
 		raw := []byte(body)
-		if _, err := DecodeWebhook(webhookHeaders(raw), raw, "test-secret"); err == nil {
-			t.Fatal("accepted invalid or oversized webhook body")
-		}
+		_, err := DecodeWebhook(webhookHeaders(raw), raw, "test-secret")
+		require.Error(t, err, "accepted invalid or oversized webhook body")
 	}
-	if _, err := DecodeWebhook(webhookHeaders(body), body, "wrong-secret"); err == nil {
-		t.Fatal("accepted wrong webhook secret")
-	}
+	_, err := DecodeWebhook(webhookHeaders(body), body, "wrong-secret")
+	require.Error(t, err, "accepted wrong webhook secret")
 }

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Test 1: the happy path. Creating an agent from the suite profile and config
@@ -24,34 +26,19 @@ func TestCreateAgentHappyPath(t *testing.T) {
 	}, uniqueKey(t, "create"))
 
 	agentID := getString(t, launched, "agent.id")
-	if !strings.HasPrefix(agentID, "agt_") {
-		t.Errorf("agent id %q does not have the agt_ public-id prefix", agentID)
-	}
-	if state := getString(t, launched, "agent.state"); state != "active" {
-		t.Errorf("new agent state = %q, want active", state)
-	}
-	if orgID := getString(t, launched, "agent.org_id"); orgID != fx.orgID {
-		t.Errorf("agent org_id = %q, want %q", orgID, fx.orgID)
-	}
-	if projectID := getString(t, launched, "agent.project_id"); projectID != fx.projectID {
-		t.Errorf("agent project_id = %q, want %q", projectID, fx.projectID)
-	}
-	if configID := getString(t, launched, "agent_config.id"); configID != fx.configID {
-		t.Errorf("agent_config.id = %q, want launch config %q", configID, fx.configID)
-	}
+	assert.True(t, strings.HasPrefix(agentID, "agt_"), "agent id %q does not have the agt_ public-id prefix", agentID)
+	assert.Equal(t, "active", getString(t, launched, "agent.state"), "new agent state")
+	assert.Equal(t, fx.orgID, getString(t, launched, "agent.org_id"), "agent org_id")
+	assert.Equal(t, fx.projectID, getString(t, launched, "agent.project_id"), "agent project_id")
+	assert.Equal(t, fx.configID, getString(t, launched, "agent_config.id"), "agent_config.id")
 	if _, ok := launched["machine_bindings"].([]any); !ok {
 		t.Errorf("machine_bindings missing or not an array: %v", launched["machine_bindings"])
 	}
 
-	fetched := api(t, "read agent back",
-		http.MethodGet, fx.projectPath+"/agents/"+agentID, nil).
+	fetched := api(t, "read agent back", http.MethodGet, fx.projectPath+"/agents/"+agentID, nil).
 		requireStatus(t, http.StatusOK).json(t)
-	if fetchedID := getString(t, fetched, "agent.id"); fetchedID != agentID {
-		t.Errorf("GET returned agent id %q, want %q", fetchedID, agentID)
-	}
-	if state := getString(t, fetched, "agent.state"); state != "active" {
-		t.Errorf("GET agent state = %q, want active", state)
-	}
+	assert.Equal(t, agentID, getString(t, fetched, "agent.id"), "GET returned agent id")
+	assert.Equal(t, "active", getString(t, fetched, "agent.state"), "GET agent state")
 }
 
 // Test 2: creating an agent with an initial message queues that message as
@@ -59,11 +46,7 @@ func TestCreateAgentHappyPath(t *testing.T) {
 func TestCreateAgentWithInitialMessage(t *testing.T) {
 	const message = "Blackbox suite initial message. Do not act on this."
 	launched := createAgentForTest(t, "create agent with initial message",
-		map[string]any{
-			"profile": fx.profileID,
-			"config":  fx.configID,
-			"message": message,
-		}, uniqueKey(t, "create"))
+		map[string]any{"profile": fx.profileID, "config": fx.configID, "message": message}, uniqueKey(t, "create"))
 
 	agentInput, ok := launched["agent_input"].(map[string]any)
 	if !ok {
@@ -72,9 +55,7 @@ func TestCreateAgentWithInitialMessage(t *testing.T) {
 	if inputID := getString(t, agentInput, "id"); !strings.HasPrefix(inputID, "ain_") {
 		t.Errorf("agent_input.id %q does not have the ain_ public-id prefix", inputID)
 	}
-	if inputAgentID := getString(t, agentInput, "agent_id"); inputAgentID != getString(t, launched, "agent.id") {
-		t.Errorf("agent_input.agent_id = %q, want %q", inputAgentID, getString(t, launched, "agent.id"))
-	}
+	assert.Equal(t, getString(t, launched, "agent.id"), getString(t, agentInput, "agent_id"), "agent_input.agent_id")
 }
 
 // Test 3: replaying the same create request with the same idempotency key
@@ -86,15 +67,10 @@ func TestCreateAgentIdempotentReplay(t *testing.T) {
 	launched := createAgentForTest(t, "create agent", body, key)
 	agentID := getString(t, launched, "agent.id")
 
-	replayed := apiIdem(t, "repeat identical request (replay)",
-		http.MethodPost, fx.projectPath+"/agents", body, key).
+	replayed := apiIdem(t, "repeat identical request (replay)", http.MethodPost, fx.projectPath+"/agents", body, key).
 		requireStatus(t, http.StatusOK).json(t)
-	if replayedID := getString(t, replayed, "agent.id"); replayedID != agentID {
-		t.Errorf("replay returned agent %q, want original agent %q", replayedID, agentID)
-	}
-	if len(replayed) != 1 {
-		t.Errorf("replay returned launch-only fields: %v", replayed)
-	}
+	assert.Equal(t, agentID, getString(t, replayed, "agent.id"), "replay returned agent")
+	assert.Len(t, replayed, 1, "replay returned launch-only fields")
 }
 
 // Test 4: the first launch associated with an idempotency key wins. Reusing
@@ -115,9 +91,7 @@ func TestCreateAgentIdempotencyKeyFirstWriteWins(t *testing.T) {
 	if got, want := getString(t, replayed, "agent.id"), getString(t, launched, "agent.id"); got != want {
 		t.Errorf("changed replay returned agent %q, want original agent %q", got, want)
 	}
-	if len(replayed) != 1 {
-		t.Errorf("changed replay returned launch-only fields: %v", replayed)
-	}
+	assert.Len(t, replayed, 1, "changed replay returned launch-only fields")
 }
 
 // Test 5: malformed create requests are rejected with 400 and a structured
@@ -151,8 +125,7 @@ func TestCreateAgentUnknownConfig(t *testing.T) {
 	// still a valid public ID (so it passes request validation) but refers to
 	// a config that does not exist.
 	missingConfigID := flipPublicIDChar(t, fx.configID)
-	apiIdem(t, "create with nonexistent config id",
-		http.MethodPost, fx.projectPath+"/agents",
+	apiIdem(t, "create with nonexistent config id", http.MethodPost, fx.projectPath+"/agents",
 		map[string]any{"config": missingConfigID}, uniqueKey(t, "missing")).
 		requireStatus(t, http.StatusNotFound).errorMessage(t)
 }
@@ -167,12 +140,11 @@ func TestCreateAgentAuthentication(t *testing.T) {
 			requireStatus(t, http.StatusUnauthorized).errorMessage(t)
 	})
 	t.Run("invalid token", func(t *testing.T) {
-		apiWith(t, http.MethodPost, fx.projectPath+"/agents", body,
-			requestOptions{
-				useAuth:       true,
-				tokenOverride: "not-an-omnara-token",
-				note:          "create with invalid token",
-			}).
+		apiWith(t, http.MethodPost, fx.projectPath+"/agents", body, requestOptions{
+			useAuth:       true,
+			tokenOverride: "not-an-omnara-token",
+			note:          "create with invalid token",
+		}).
 			requireStatus(t, http.StatusUnauthorized).errorMessage(t)
 	})
 }
@@ -180,15 +152,12 @@ func TestCreateAgentAuthentication(t *testing.T) {
 // Test 8: a config from one project cannot be used to launch an agent in a
 // different project, even within the same org.
 func TestCreateAgentProjectScoping(t *testing.T) {
-	otherProject := apiIdem(t, "create second project",
-		http.MethodPost, fx.orgPath+"/projects",
-		map[string]any{"name": "Blackbox scoping " + fx.runID},
-		uniqueKey(t, "project")).
+	otherProject := apiIdem(t, "create second project", http.MethodPost, fx.orgPath+"/projects",
+		map[string]any{"name": "Blackbox scoping " + fx.runID}, uniqueKey(t, "project")).
 		requireStatus(t, http.StatusCreated).json(t)
 	otherProjectPath := fx.orgPath + "/projects/" + getString(t, otherProject, "id")
 
-	apiIdem(t, "create agent there with other project's config",
-		http.MethodPost, otherProjectPath+"/agents",
+	apiIdem(t, "create agent there with other project's config", http.MethodPost, otherProjectPath+"/agents",
 		map[string]any{"config": fx.configID}, uniqueKey(t, "cross")).
 		requireStatus(t, http.StatusNotFound).errorMessage(t)
 }
@@ -203,26 +172,19 @@ func TestCreateAgentArchiveLifecycle(t *testing.T) {
 	agentID := getString(t, launched, "agent.id")
 	agentPath := fx.projectPath + "/agents/" + agentID
 
-	archived := api(t, "archive agent",
-		http.MethodPost, agentPath+"/archive", nil).
+	archived := api(t, "archive agent", http.MethodPost, agentPath+"/archive", nil).
 		requireStatus(t, http.StatusOK).json(t)
-	if getString(t, archived, "agent.state") != "archived" {
-		t.Errorf("archive response = %v, want state archived", archived)
-	}
+	assert.Equal(t, "archived", getString(t, archived, "agent.state"), "archive response = %v, want state archived",
+		archived)
 
-	read := api(t, "read archived agent",
-		http.MethodGet, agentPath, nil).
+	read := api(t, "read archived agent", http.MethodGet, agentPath, nil).
 		requireStatus(t, http.StatusOK).json(t)
-	if getString(t, read, "agent.state") != "archived" {
-		t.Errorf("archived agent read = %v, want state archived", read)
-	}
+	assert.Equal(t, "archived", getString(t, read, "agent.state"), "archived agent read = %v, want state archived", read)
 
-	rearchived := api(t, "archive again (idempotent)",
-		http.MethodPost, agentPath+"/archive", nil).
+	rearchived := api(t, "archive again (idempotent)", http.MethodPost, agentPath+"/archive", nil).
 		requireStatus(t, http.StatusOK).json(t)
-	if getString(t, rearchived, "agent.state") != "archived" {
-		t.Errorf("repeat archive response = %v, want state archived", rearchived)
-	}
+	assert.Equal(t, "archived", getString(t, rearchived, "agent.state"),
+		"repeat archive response = %v, want state archived", rearchived)
 
 	// A well-formed agent ID that never existed still yields 404.
 	api(t, "archive nonexistent agent id",
@@ -235,9 +197,8 @@ func TestCreateAgentArchiveLifecycle(t *testing.T) {
 func flipPublicIDChar(t *testing.T, id string) string {
 	t.Helper()
 	prefix, token, ok := strings.Cut(id, "_")
-	if !ok || len(token) < 10 {
-		t.Fatalf("unexpected public id shape: %q", id)
-	}
+	require.True(t, ok, "unexpected public id shape: %q", id)
+	require.GreaterOrEqual(t, len(token), 10, "unexpected public id shape: %q", id)
 	chars := []byte(token)
 	// Position 10 is mid-token: far from the base32 tail, so flipping it keeps
 	// the decoded payload 16 bytes and non-nil.
@@ -326,8 +287,7 @@ func TestCreateAgentConcurrent(t *testing.T) {
 		return
 	}
 
-	listed := api(t, "list agents, verify all present",
-		http.MethodGet, fx.projectPath+"/agents?limit=100", nil).
+	listed := api(t, "list agents, verify all present", http.MethodGet, fx.projectPath+"/agents?limit=100", nil).
 		requireStatus(t, http.StatusOK).json(t)
 	inList := map[string]bool{}
 	for _, raw := range testutil.RequireType[[]any](t, listed["data"]) {

@@ -22,9 +22,7 @@ func TestLaunchProfileLocks(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			pool := openIntegrationDB(t, ctx)
-			seedMigratedDB(t, ctx, pool)
-			store := newIntegrationStore(pool)
+			pool, store := newSeededIntegrationStore(t, ctx)
 			user := mustCreateProjectDeveloperUser(t, ctx, store, "profile-lock@example.com", "Profile lock")
 			profile := mustCreateConfigAndProfileBookmarkFromYAML(
 				t, ctx, store, "profile-lock", "Profile lock", subagentParentYAML)
@@ -89,7 +87,7 @@ func TestLaunchProfileLocks(t *testing.T) {
 			after, err := store.Execution().LaunchAgent(ctx, input)
 			require.NoError(t, err)
 			require.Equal(t, config.ID, after.Agent.CurrentConfigID)
-			require.NoError(t, store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID))
+			require.NoError(t, store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true))
 			input.IdempotencyKey = "after-delete"
 			_, err = store.Execution().LaunchAgent(ctx, input)
 			require.ErrorIs(t, err, storeerr.ErrNotFound)
@@ -100,9 +98,7 @@ func TestLaunchProfileLocks(t *testing.T) {
 func TestLaunchProfileRetargetRetries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	user := mustCreateProjectDeveloperUser(t, ctx, store, "profile-retry@example.com", "Profile retry")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t, ctx, store, "profile-retry", "Profile retry", subagentParentYAML)

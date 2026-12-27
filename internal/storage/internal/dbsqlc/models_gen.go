@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 )
 
@@ -24,14 +25,11 @@ type Actor struct {
 	UpdatedAt        time.Time
 }
 
-type AgentConfig struct {
+type AgentConfigDefinition struct {
 	ID                      uuid.UUID
 	OrgID                   uuid.UUID
 	ProjectID               uuid.UUID
 	ConfiguredModelID       uuid.UUID
-	Source                  *string
-	SourceFormat            *string
-	SourceHash              *string
 	CompiledDefinition      json.RawMessage
 	EffectiveDefinitionHash string
 	CreatedAt               time.Time
@@ -71,6 +69,9 @@ type AgentEventReadProjection struct {
 	OutputTokensTotal              *int32
 	ReasoningOutputTokens          *int32
 	ProviderMetadata               *json.RawMessage
+	AgentProfileID                 *uuid.UUID
+	ParentAgentID                  *uuid.UUID
+	RootAgentID                    uuid.UUID
 }
 
 type AgentInteractionReadProjection struct {
@@ -90,6 +91,7 @@ type AgentInteractionReadProjection struct {
 	ResolvedAt          *time.Time
 	Destination         *json.RawMessage
 	PresentationReceipt *json.RawMessage
+	ResolvedByActorID   *uuid.UUID
 }
 
 type AgentMachineBinding struct {
@@ -113,23 +115,25 @@ type AgentMachineBinding struct {
 }
 
 type AgentMcpConnection struct {
-	ID                 uuid.UUID
-	AgentID            uuid.UUID
-	ServerKey          string
-	EndpointUrl        string
-	ConfigHash         string
-	State              string
-	ProtocolVersion    string
-	McpSessionID       string
-	ServerCapabilities json.RawMessage
-	ServerInfo         json.RawMessage
-	ToolsSnapshot      json.RawMessage
-	InitializeError    *string
-	Generation         int64
-	RequestSequence    int64
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	CatalogID          *uuid.UUID
+	ID                        uuid.UUID
+	AgentID                   uuid.UUID
+	ServerKey                 string
+	EndpointUrl               string
+	ConfigHash                string
+	State                     string
+	ProtocolVersion           string
+	McpSessionID              string
+	ServerCapabilities        json.RawMessage
+	ServerInfo                json.RawMessage
+	ToolsSnapshot             json.RawMessage
+	InitializeError           *string
+	Generation                int64
+	RequestSequence           int64
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	CatalogID                 *uuid.UUID
+	SessionOpenLeaseExpiresAt *time.Time
+	InitializeRetryable       bool
 }
 
 type AgentRuntimeLock struct {
@@ -218,6 +222,7 @@ type ConfiguredModelRevision struct {
 	OutputModalities          []string
 	ApiVariantOptions         json.RawMessage
 	CreatedAt                 time.Time
+	Pricing                   *modelprice.Pricing
 }
 
 type EffectiveResourceLimit struct {
@@ -241,6 +246,20 @@ type EffectiveResourceLimit struct {
 	MaxMemoriesPerStore                       int64
 	MaxActiveIntegrationsPerProject           int64
 	MaxActiveIntegrationSubscriptionsPerAgent int64
+}
+
+type EventWebhook struct {
+	ID              uuid.UUID
+	OrgID           uuid.UUID
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+	Url             string
+	EventTypes      []string
+	SigningSecretID *uuid.UUID
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	DeletedAt       *time.Time
 }
 
 type ExpiredIdlePoolMachineCandidate struct {
@@ -388,6 +407,7 @@ type McpServerCatalog struct {
 	RefreshError          string
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+	RefreshRetryable      bool
 }
 
 type MemoryStore struct {
@@ -400,27 +420,29 @@ type MemoryStore struct {
 	UpdatedAt      time.Time
 	DeletedAt      *time.Time
 	FilesRemovedAt *time.Time
+	FileCount      *int64
 }
 
 type ModelProviderConfig struct {
-	ID                 uuid.UUID
-	OrgID              uuid.UUID
-	ManagementKind     string
-	Name               string
-	ApiFormat          string
-	ApiVariant         string
-	BaseUrl            string
-	EndpointPath       string
-	RequestTimeoutMs   int32
-	AuthKind           string
-	AuthOptions        json.RawMessage
-	CredentialSecretID *uuid.UUID
-	DeletedAt          *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	IdleTimeoutMs      int32
-	Headers            json.RawMessage
-	SecretHeaders      json.RawMessage
+	ID                          uuid.UUID
+	OrgID                       uuid.UUID
+	ManagementKind              string
+	Name                        string
+	ApiFormat                   string
+	ApiVariant                  string
+	BaseUrl                     string
+	EndpointPath                string
+	RequestTimeoutMs            int32
+	AuthKind                    string
+	AuthOptions                 json.RawMessage
+	CredentialSecretID          *uuid.UUID
+	DeletedAt                   *time.Time
+	CreatedAt                   time.Time
+	UpdatedAt                   time.Time
+	IdleTimeoutMs               int32
+	Headers                     json.RawMessage
+	SecretHeaders               json.RawMessage
+	FallbackCredentialSecretIds []uuid.UUID
 }
 
 type OrgApiKey struct {
@@ -437,12 +459,31 @@ type OrgApiKey struct {
 }
 
 type OrgInvitation struct {
-	ID              uuid.UUID
-	OrgID           uuid.UUID
-	Email           string
-	NormalizedEmail string
-	OrgRole         string
-	CreatedAt       time.Time
+	ID                    uuid.UUID
+	OrgID                 uuid.UUID
+	Email                 string
+	NormalizedEmail       string
+	OrgRole               string
+	CreatedAt             time.Time
+	CreatedByMembershipID *uuid.UUID
+}
+
+type OtelExporter struct {
+	ID                 uuid.UUID
+	OrgID              uuid.UUID
+	ProjectID          uuid.UUID
+	Endpoint           string
+	Variant            string
+	Encoding           string
+	AuthKind           string
+	AuthOptions        json.RawMessage
+	CredentialSecretID *uuid.UUID
+	Headers            json.RawMessage
+	SecretHeaders      json.RawMessage
+	SamplePercent      float64
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	DeletedAt          *time.Time
 }
 
 type PersonalAccessToken struct {
@@ -457,33 +498,35 @@ type PersonalAccessToken struct {
 }
 
 type Process struct {
-	ID                    uuid.UUID
-	OrgID                 uuid.UUID
-	ProjectID             uuid.UUID
-	AgentID               uuid.UUID
-	ToolCallID            uuid.UUID
-	RuntimeLockID         uuid.UUID
-	AgentMachineBindingID uuid.UUID
-	MachineID             uuid.UUID
-	ExecutionGrantedAt    *time.Time
-	Cwd                   string
-	Env                   json.RawMessage
-	SecretEnv             json.RawMessage
-	TimeoutSeconds        int32
-	InitialWaitMs         int32
-	DefaultOutputCursor   int64
-	State                 string
-	StateReasonCode       *string
-	StateReasonMessage    string
-	SourceStartedAt       *time.Time
-	SourceEndedAt         *time.Time
-	StateChangedAt        time.Time
-	ExitCode              *int32
-	ExitSignal            string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
-	LastActivityAt        time.Time
-	ExecutionSpec         processcmd.ExecutionSpec
+	ID                      uuid.UUID
+	OrgID                   uuid.UUID
+	ProjectID               uuid.UUID
+	AgentID                 uuid.UUID
+	ToolCallID              uuid.UUID
+	RuntimeLockID           uuid.UUID
+	AgentMachineBindingID   uuid.UUID
+	MachineID               uuid.UUID
+	ExecutionGrantedAt      *time.Time
+	Cwd                     string
+	Env                     json.RawMessage
+	SecretEnv               json.RawMessage
+	TimeoutSeconds          int32
+	InitialWaitMs           int32
+	DefaultOutputCursor     int64
+	State                   string
+	StateReasonCode         *string
+	StateReasonMessage      string
+	SourceStartedAt         *time.Time
+	SourceEndedAt           *time.Time
+	StateChangedAt          time.Time
+	ExitCode                *int32
+	ExitSignal              string
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+	LastActivityAt          time.Time
+	ExecutionSpec           processcmd.ExecutionSpec
+	ExitNoticeDecided       bool
+	SupervisorDaemonVersion *string
 }
 
 type ProcessAction struct {

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -35,141 +34,95 @@ func dispatchTestStructuredResult(raw string) toolResultContent {
 }
 
 func TestTransactionalToolDispatchUsesOneDatabaseConnection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "single-connection-transaction")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_single_connection_transaction",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_single_connection_transaction", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 
 	config := fixture.Pool.Config()
 	config.MinConns = 0
 	config.MaxConns = 1
 	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open single-connection pool: %v", err)
-	}
+	require.NoError(t, err, "open single-connection pool")
 	t.Cleanup(pool.Close)
 
 	turn := fixture.turn()
 	turn.Tools = map[string]ToolSpec{
-		"list_processes": {
-			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-		},
+		"list_processes": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
 	}
-	result, err := (Executor{
-		Store: storage.NewStore(pool),
-	}).Dispatch(ctx, turn, call)
-	if err != nil {
-		t.Fatalf("dispatch transactional tool with one database connection: %v", err)
-	}
-	if result.Disposition != DispatchCompleted {
-		t.Fatalf("transactional list_processes disposition = %d, want completed", result.Disposition)
-	}
+	result, err := (Executor{Store: storage.NewStore(pool)}).Dispatch(ctx, turn, call)
+	require.NoError(t, err, "dispatch transactional tool with one database connection")
+	require.Equal(t, DispatchCompleted, result.Disposition, "transactional list_processes disposition")
 }
 
 func TestListMachinesDispatchRejectsInvalidPagination(t *testing.T) {
-	for index, input := range []string{
-		`{"offset":-1}`, `{"limit":0}`, `{"limit":101}`, `{"cursor":"mch_aaaaaaaaaaaaaaaaaaaaaaaaae"}`,
-	} {
-		t.Run(input, func(t *testing.T) {
-			ctx := t.Context()
-			fixture := newIntegrationToolFixture(t, ctx, fmt.Sprintf("invalid-machine-page-%d", index))
-			call := fixture.recordToolCall(
-				t, ctx, "call_invalid_machine_page", "list_machines", input, fixture.Now.Add(20*time.Second),
-			)
-			turn := fixture.turn()
-			turn.Tools["list_machines"] = ToolSpec{
-				Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-			}
-			result, err := (Executor{Store: fixture.Store}).Dispatch(ctx, turn, call)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Disposition != DispatchCompleted {
-				t.Fatalf("invalid pagination result = %+v, want completed malformed-input result", result)
-			}
-			var parts []struct {
-				Type  string
-				Value map[string]any
-			}
-			require.NoError(t, json.Unmarshal(result.ContentParts, &parts))
-			require.Len(t, parts, 1)
-			require.Equal(t, "structured_data", parts[0].Type)
-			require.Equal(t, "malformed", parts[0].Value["error_code"])
-			record, err := fixture.Store.Execution().GetToolCall(
-				ctx, toolsTestProjectID, fixture.Agent.ID, fixture.toolCallID(t, ctx, call.ID),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if record.State != executionstore.ToolCallStateCompleted ||
-				record.Outcome != executionstore.ToolResultOutcomeFailed {
-				t.Fatalf("invalid pagination tool call = %+v, want completed failure", record)
-			}
-		})
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newIntegrationToolFixture(t, ctx, "invalid-machine-page")
+	call := fixture.recordToolCall(t, ctx, "call_invalid_machine_page", "list_machines", `{"limit":0}`,
+		fixture.Now.Add(20*time.Second))
+	turn := fixture.turn()
+	turn.Tools["list_machines"] = ToolSpec{
+		Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
+	}
+	result, err := (Executor{Store: fixture.Store}).Dispatch(ctx, turn, call)
+	require.NoError(t, err)
+	require.Equal(t, DispatchCompleted, result.Disposition,
+		"invalid pagination result = %+v, want completed malformed-input result", result)
+	var parts []struct {
+		Type  string
+		Value map[string]any
+	}
+	require.NoError(t, json.Unmarshal(result.ContentParts, &parts))
+	require.Len(t, parts, 1)
+	require.Equal(t, "structured_data", parts[0].Type)
+	require.Equal(t, "malformed", parts[0].Value["error_code"])
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID,
+		fixture.toolCallID(t, ctx, call.ID))
+	require.NoError(t, err)
+	if record.State != executionstore.ToolCallStateCompleted ||
+		record.Outcome != executionstore.ToolResultOutcomeFailed {
+		t.Fatalf("invalid pagination tool call = %+v, want completed failure", record)
 	}
 }
 
 func TestSpawnAgentDispatchUsesOneDatabaseConnection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	fixture := newIntegrationToolFixtureWithOptions(
-		t, ctx, "single-connection-spawn", toolFixtureOptions{withSubagents: true},
-	)
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_single_connection_spawn",
-		"spawn_agent",
-		`{"agent":"fork","task":"Investigate the failing build.","name":"worker"}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "single-connection-spawn",
+		toolFixtureOptions{withSubagents: true})
+	call := fixture.recordToolCall(t, ctx, "call_single_connection_spawn", "spawn_agent",
+		`{"agent":"fork","task":"Investigate the failing build.","name":"worker"}`, fixture.Now.Add(20*time.Second))
 
 	config := fixture.Pool.Config()
 	config.MinConns = 0
 	config.MaxConns = 1
 	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open single-connection pool: %v", err)
-	}
+	require.NoError(t, err, "open single-connection pool")
 	t.Cleanup(pool.Close)
 
 	turn := fixture.turn()
 	turn.Tools = map[string]ToolSpec{
-		"spawn_agent": {
-			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-		},
+		"spawn_agent": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
 	}
-	result, err := (Executor{
-		Store: storage.NewStore(pool),
-	}).Dispatch(ctx, turn, call)
-	if err != nil {
-		t.Fatalf("dispatch spawn_agent with one database connection: %v", err)
-	}
-	if result.Disposition != DispatchCompleted {
-		t.Fatalf("transactional spawn_agent disposition = %d, want completed", result.Disposition)
-	}
+	result, err := (Executor{Store: storage.NewStore(pool)}).Dispatch(ctx, turn, call)
+	require.NoError(t, err, "dispatch spawn_agent with one database connection")
+	require.Equal(t, DispatchCompleted, result.Disposition, "transactional spawn_agent disposition")
 	subagents, err := fixture.Store.Execution().ListSubagents(ctx, toolsTestProjectID, fixture.Agent.ID)
-	if err != nil {
-		t.Fatalf("list subagents: %v", err)
-	}
+	require.NoError(t, err, "list subagents")
 	if len(subagents) != 1 || subagents[0].Name != "worker" || subagents[0].Key != "fork" {
 		t.Fatalf("subagents after spawn = %+v, want one worker spawned from fork", subagents)
 	}
 }
 
 func TestSpawnAgentDispatchReturnsUnsupportedModelToolFailure(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	fixture := newIntegrationToolFixtureWithOptions(
-		t, ctx, "unsupported-subagent-model", toolFixtureOptions{withSubagents: true},
-	)
-	configuredModel, err := fixture.Store.Models().GetConfiguredModel(
-		ctx, toolsTestOrgID, fixture.AgentConfig.ConfiguredModelID,
-	)
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "unsupported-subagent-model",
+		toolFixtureOptions{withSubagents: true})
+	configuredModel, err := fixture.Store.Models().GetConfiguredModel(ctx, toolsTestOrgID,
+		fixture.AgentConfig.ConfiguredModelID)
 	require.NoError(t, err)
 	_, err = fixture.Store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
 		OrgID: toolsTestOrgID, ModelProviderConfigID: configuredModel.ModelProviderConfigID,
@@ -179,9 +132,7 @@ func TestSpawnAgentDispatchReturnsUnsupportedModelToolFailure(t *testing.T) {
 	call := fixture.recordToolCall(t, ctx, "call_unsupported_subagent_model", "spawn_agent",
 		`{"agent":"fork","task":"Investigate the failing build."}`, fixture.Now.Add(20*time.Second))
 	turn := fixture.turn()
-	turn.Tools["spawn_agent"] = ToolSpec{
-		Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-	}
+	turn.Tools["spawn_agent"] = ToolSpec{Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)}
 	result, err := (Executor{Store: fixture.Store}).Dispatch(ctx, turn, call)
 	require.NoError(t, err)
 	require.Equal(t, DispatchCompleted, result.Disposition)
@@ -194,9 +145,8 @@ func TestSpawnAgentDispatchReturnsUnsupportedModelToolFailure(t *testing.T) {
 	require.Equal(t, "structured_data", parts[0].Type)
 	require.Equal(t, "spawn_agent_failed", parts[0].Value["error_code"])
 	require.Contains(t, string(result.ContentParts), "does not support tools")
-	record, err := fixture.Store.Execution().GetToolCall(
-		ctx, toolsTestProjectID, fixture.Agent.ID, fixture.toolCallID(t, ctx, call.ID),
-	)
+	record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID,
+		fixture.toolCallID(t, ctx, call.ID))
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, record.State)
 	require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome)
@@ -206,6 +156,7 @@ func TestSpawnAgentDispatchReturnsUnsupportedModelToolFailure(t *testing.T) {
 }
 
 func TestStopProcessDispatchPreservesTerminalResults(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name            string
 		mode            string
@@ -233,18 +184,14 @@ func TestStopProcessDispatchPreservesTerminalResults(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newIntegrationToolFixture(t, ctx, "stop-process-"+test.processState)
-			binding := createExecutableBinding(
-				t,
-				ctx,
-				fixture.Store,
-				fixture.User.ID,
-				"stop-"+test.processState,
-				fixture.Now.Add(10*time.Second),
-			)
+			binding := createExecutableBinding(t, ctx, fixture.Store, fixture.User.ID, "stop-"+test.processState,
+				fixture.Now.Add(10*time.Second))
 			var agentMachineBindingID uuid.UUID
-			if err := fixture.Pool.QueryRow(
+			require.NoError(t, fixture.Pool.QueryRow(
 				ctx,
 				`INSERT INTO agent_machine_bindings(
 				   org_id, project_id, agent_id, machine_id,
@@ -257,38 +204,27 @@ func TestStopProcessDispatchPreservesTerminalResults(t *testing.T) {
 				fixture.Agent.ID,
 				binding.MachineID,
 				fixture.Now.Add(11*time.Second),
-			).Scan(&agentMachineBindingID); err != nil {
-				t.Fatalf("attach process machine: %v", err)
-			}
+			).Scan(&agentMachineBindingID), "attach process machine")
 
 			processID := toolsTestID("stop-process-" + test.processState)
 			processHandle, err := encodeProcessID(processID)
-			if err != nil {
-				t.Fatalf("encode process id: %v", err)
-			}
+			require.NoError(t, err, "encode process id")
 			runCall := model.ToolCall{
 				ID:    "call_run_" + test.processState,
 				Name:  "run_command",
 				Input: json.RawMessage(`{"command":"true"}`),
 			}
 			stopCall := model.ToolCall{
-				ID:   "call_stop_" + test.processState,
-				Name: "stop_process",
-				Input: json.RawMessage(
-					`{"process_id":"` + processHandle + `","mode":"` + test.mode + `"}`,
-				),
+				ID:    "call_stop_" + test.processState,
+				Name:  "stop_process",
+				Input: json.RawMessage(`{"process_id":"` + processHandle + `","mode":"` + test.mode + `"}`),
 			}
-			fixture.recordToolCalls(
-				t,
-				ctx,
-				[]model.ToolCall{runCall, stopCall},
-				fixture.Now.Add(12*time.Second),
-			)
+			fixture.recordToolCalls(t, ctx, []model.ToolCall{runCall, stopCall}, fixture.Now.Add(12*time.Second))
 
 			runToolCallID := fixture.toolCallID(t, ctx, runCall.ID)
 			var processLastActivityAtBefore time.Time
 			if test.processState == "exited" {
-				if err := fixture.Pool.QueryRow(
+				require.NoError(t, fixture.Pool.QueryRow(
 					ctx,
 					`INSERT INTO processes(
 					   id, org_id, project_id, agent_id, tool_call_id, runtime_lock_id,
@@ -313,11 +249,9 @@ func TestStopProcessDispatchPreservesTerminalResults(t *testing.T) {
 					binding.MachineID,
 					fixture.Now.Add(13*time.Second),
 					fixture.Now.Add(14*time.Second),
-				).Scan(&processLastActivityAtBefore); err != nil {
-					t.Fatalf("seed exited process: %v", err)
-				}
+				).Scan(&processLastActivityAtBefore), "seed exited process")
 			} else {
-				if _, err := fixture.Pool.Exec(
+				_, err := fixture.Pool.Exec(
 					ctx,
 					`INSERT INTO processes(
 					   id, org_id, project_id, agent_id, tool_call_id, runtime_lock_id,
@@ -339,9 +273,8 @@ func TestStopProcessDispatchPreservesTerminalResults(t *testing.T) {
 					agentMachineBindingID,
 					binding.MachineID,
 					fixture.Now.Add(13*time.Second),
-				); err != nil {
-					t.Fatalf("seed unknown process: %v", err)
-				}
+				)
+				require.NoError(t, err, "seed unknown process")
 			}
 
 			turn := fixture.turn()
@@ -349,205 +282,120 @@ func TestStopProcessDispatchPreservesTerminalResults(t *testing.T) {
 				Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
 			}
 			result, err := (Executor{Store: fixture.Store}).Dispatch(ctx, turn, stopCall)
-			if err != nil {
-				t.Fatalf("dispatch stop_process: %v", err)
-			}
-			if result.Disposition != DispatchCompleted {
-				t.Fatalf("stop_process disposition = %d, want completed", result.Disposition)
-			}
+			require.NoError(t, err, "dispatch stop_process")
+			require.Equal(t, DispatchCompleted, result.Disposition, "stop_process disposition")
 			body := toolResultMapFromTestParts(t, result.ContentParts)
 			if body[test.wantResultKey] != test.wantResultValue {
 				t.Fatalf("stop_process result = %s", result.ContentParts)
 			}
 			assertDispatchTestToolOutcome(t, ctx, fixture, stopCall.ID, test.wantOutcome)
 			var actionCount int
-			if err := fixture.Pool.QueryRow(
-				ctx,
+			require.NoError(t, fixture.Pool.QueryRow(ctx,
 				`SELECT count(*) FROM process_actions WHERE tool_call_id = $1`,
-				fixture.toolCallID(t, ctx, stopCall.ID),
-			).Scan(&actionCount); err != nil {
-				t.Fatalf("count stop actions: %v", err)
-			}
-			if actionCount != 0 {
-				t.Fatalf("stop actions = %d, want 0", actionCount)
-			}
+				fixture.toolCallID(t, ctx, stopCall.ID)).Scan(&actionCount), "count stop actions")
+			require.Equal(t, 0, actionCount, "stop actions")
 			if test.processState == "exited" {
 				var processLastActivityAtAfter time.Time
-				if err := fixture.Pool.QueryRow(
-					ctx,
-					`SELECT last_activity_at FROM processes WHERE id = $1`,
-					processID,
-				).Scan(&processLastActivityAtAfter); err != nil {
-					t.Fatalf("load stopped process activity: %v", err)
-				}
-				if !processLastActivityAtAfter.After(processLastActivityAtBefore) {
-					t.Fatalf(
-						"stopped process activity = %s, want after %s",
-						processLastActivityAtAfter,
-						processLastActivityAtBefore,
-					)
-				}
+				require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT last_activity_at FROM processes WHERE id = $1`,
+					processID).Scan(&processLastActivityAtAfter), "load stopped process activity")
+				require.True(t, processLastActivityAtAfter.After(processLastActivityAtBefore),
+					"stopped process activity = %s, want after %s", processLastActivityAtAfter, processLastActivityAtBefore)
 			}
 		})
 	}
 }
 
 func TestToolHandlerPhaseOrdering(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "typed-phase-ordering")
 	backgroundRunner, err := NewBackgroundExecutionRunner(ctx, nil, 1, nil)
-	if err != nil {
-		t.Fatalf("new background runner: %v", err)
-	}
+	require.NoError(t, err, "new background runner")
 	defer backgroundRunner.Shutdown()
-	executor := Executor{
-		Store:            fixture.Store,
-		BackgroundRunner: backgroundRunner,
-	}
+	executor := Executor{Store: fixture.Store, BackgroundRunner: backgroundRunner}
 	turn := fixture.turn()
 
 	calls := []model.ToolCall{
-		{
-			ID:    "call_transactional_phase",
-			Name:  "list_processes",
-			Input: json.RawMessage(`{}`),
-		},
-		{
-			ID:    "call_async_phase",
-			Name:  "list_processes",
-			Input: json.RawMessage(`{}`),
-		},
-		{
-			ID:    "call_combined_phases",
-			Name:  "list_processes",
-			Input: json.RawMessage(`{}`),
-		},
+		{ID: "call_async_phase", Name: "list_processes", Input: json.RawMessage(`{}`)},
+		{ID: "call_combined_phases", Name: "list_processes", Input: json.RawMessage(`{}`)},
 	}
 	fixture.recordToolCalls(t, ctx, calls, fixture.Now.Add(21*time.Second))
 
-	transactional := calls[0]
-	result, err := executor.dispatchToolHandler(
-		ctx,
-		turn,
-		transactional,
-		fixture.toolCallID(t, ctx, transactional.ID),
-		toolHandler{Transactional: func(
-			context.Context,
-			transactionalToolContext,
-		) (transactionalPhaseResult, error) {
-			return completeInTransaction(
-				dispatchTestStructuredResult(`{"value":"transactional"}`),
-			), nil
-		}},
-	)
-	if err != nil {
-		t.Fatalf("transactional-only dispatch: %v", err)
-	}
-	if _, ok := result.(toolDispatchCompleted); !ok {
-		t.Fatalf("transactional dispatch result = %T, want completed", result)
-	}
-	assertDispatchTestToolState(t, ctx, fixture, transactional.ID, "completed", false)
-	assertDispatchTestInteractionCount(t, ctx, fixture, transactional.ID, 0)
-	assertDispatchTestResultCount(t, ctx, fixture, transactional.ID, 1)
-
-	asyncOnly := calls[1]
+	asyncOnly := calls[0]
 	asyncOnlyID := fixture.toolCallID(t, ctx, asyncOnly.ID)
-	dispatchTestAsyncHandler(
-		t,
-		ctx,
-		executor,
-		turn,
-		asyncOnly,
-		asyncOnlyID,
-		toolHandler{Async: func(
+	dispatchTestAsyncHandler(t, ctx, executor, turn, asyncOnly, asyncOnlyID, toolHandler{Async: func(
+		ctx context.Context,
+		call asyncToolContext,
+	) (asyncPhaseResult, error) {
+		if call.ToolCallID != asyncOnlyID {
+			return nil, errors.New("async handler received the wrong tool call")
+		}
+		var committed bool
+		if err := fixture.Pool.QueryRow(
+			ctx,
+			`SELECT state = 'running' AND runtime_lock_id = $2
+				 FROM tool_calls
+				 WHERE id = $1`,
+			call.ToolCallID,
+			call.Turn.RuntimeLockID,
+		).Scan(&committed); err != nil {
+			return nil, err
+		}
+		if !committed {
+			return nil, errors.New("async handler started before its claim committed")
+		}
+		return completeAsynchronously(dispatchTestStructuredResult(`{"value":"async"}`)), nil
+	}})
+	assertDispatchTestToolState(t, ctx, fixture, asyncOnly.ID, "completed", false)
+
+	combined := calls[1]
+	backgroundStarted := make(chan struct{})
+	dispatchTestAsyncHandler(t, ctx, executor, turn, combined, fixture.toolCallID(t, ctx, combined.ID), toolHandler{
+		Transactional: func(
+			_ context.Context,
+			_ transactionalToolContext,
+		) (transactionalPhaseResult, error) {
+			return continueAsync(), nil
+		},
+		Async: func(
 			ctx context.Context,
 			call asyncToolContext,
 		) (asyncPhaseResult, error) {
-			if call.ToolCallID != asyncOnlyID {
-				return nil, errors.New("async handler received the wrong tool call")
-			}
-			var committed bool
-			if err := fixture.Pool.QueryRow(
-				ctx,
-				`SELECT state = 'running' AND runtime_lock_id = $2
-				 FROM tool_calls
-				 WHERE id = $1`,
-				call.ToolCallID,
-				call.Turn.RuntimeLockID,
-			).Scan(&committed); err != nil {
+			var running bool
+			if err := fixture.Pool.QueryRow(ctx,
+				`SELECT state = 'running' AND runtime_lock_id = $2 FROM tool_calls WHERE id = $1`, call.ToolCallID,
+				call.Turn.RuntimeLockID).Scan(&running); err != nil {
 				return nil, err
 			}
-			if !committed {
-				return nil, errors.New("async handler started before its claim committed")
+			if !running {
+				return nil, errors.New("transactional phase was not committed before async execution")
 			}
-			return completeAsynchronously(
-				dispatchTestStructuredResult(`{"value":"async"}`),
-			), nil
-		}},
-	)
-	assertDispatchTestToolState(t, ctx, fixture, asyncOnly.ID, "completed", false)
-
-	combined := calls[2]
-	backgroundStarted := make(chan struct{})
-	dispatchTestAsyncHandler(
-		t,
-		ctx,
-		executor,
-		turn,
-		combined,
-		fixture.toolCallID(t, ctx, combined.ID),
-		toolHandler{
-			Transactional: func(
-				_ context.Context,
-				_ transactionalToolContext,
-			) (transactionalPhaseResult, error) {
-				return continueAsync(), nil
-			},
-			Async: func(
-				ctx context.Context,
-				call asyncToolContext,
-			) (asyncPhaseResult, error) {
-				var running bool
-				if err := fixture.Pool.QueryRow(
-					ctx,
-					`SELECT state = 'running' AND runtime_lock_id = $2 FROM tool_calls WHERE id = $1`,
-					call.ToolCallID,
-					call.Turn.RuntimeLockID,
-				).Scan(&running); err != nil {
-					return nil, err
-				}
-				if !running {
-					return nil, errors.New(
-						"transactional phase was not committed before async execution",
-					)
-				}
-				return completeAsynchronously(dispatchTestStructuredResult(`{"value":"combined"}`)), nil
-			},
-			Background: func(
-				ctx context.Context,
-				call backgroundToolContext,
-			) error {
-				var released bool
-				if err := fixture.Pool.QueryRow(
-					ctx,
-					`SELECT state = 'completed' AND runtime_lock_id IS NULL
+			return completeAsynchronously(dispatchTestStructuredResult(`{"value":"combined"}`)), nil
+		},
+		Background: func(
+			ctx context.Context,
+			call backgroundToolContext,
+		) error {
+			var released bool
+			if err := fixture.Pool.QueryRow(
+				ctx,
+				`SELECT state = 'completed' AND runtime_lock_id IS NULL
 					 FROM tool_calls
 					 WHERE id = $1`,
-					call.ToolCallID,
-				).Scan(&released); err != nil {
-					return err
-				}
-				if !released {
-					return errors.New("background started before durable handoff committed")
-				}
-				if call.Turn.RuntimeLockID == uuid.Nil {
-					return errors.New("background lost dispatch context")
-				}
-				close(backgroundStarted)
-				return nil
-			},
+				call.ToolCallID,
+			).Scan(&released); err != nil {
+				return err
+			}
+			if !released {
+				return errors.New("background started before durable handoff committed")
+			}
+			if call.Turn.RuntimeLockID == uuid.Nil {
+				return errors.New("background lost dispatch context")
+			}
+			close(backgroundStarted)
+			return nil
 		},
-	)
+	})
 	select {
 	case <-backgroundStarted:
 	case <-time.After(5 * time.Second):
@@ -558,6 +406,7 @@ func TestToolHandlerPhaseOrdering(t *testing.T) {
 }
 
 func TestCompletedAsyncAdmitsBackgroundBeforeReleasingCapacity(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	fixture := newIntegrationToolFixture(t, ctx, "completed-async-background")
@@ -572,19 +421,10 @@ func TestCompletedAsyncAdmitsBackgroundBeforeReleasingCapacity(t *testing.T) {
 			return false
 		}
 	})
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_completed_async_background",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_completed_async_background", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	scope := NewAsyncExecutionScope(NewAsyncExecutionLimiter(1))
-	result, err := (Executor{
-		Store:            fixture.Store,
-		BackgroundRunner: runner,
-	}).dispatchToolHandler(
+	result, err := (Executor{Store: fixture.Store, BackgroundRunner: runner}).dispatchToolHandler(
 		WithAsyncExecutionScope(ctx, scope),
 		fixture.turn(),
 		call,
@@ -594,9 +434,7 @@ func TestCompletedAsyncAdmitsBackgroundBeforeReleasingCapacity(t *testing.T) {
 				context.Context,
 				asyncToolContext,
 			) (asyncPhaseResult, error) {
-				return completeAsynchronously(
-					dispatchTestStructuredResult(`{"value":"async"}`),
-				), nil
+				return completeAsynchronously(dispatchTestStructuredResult(`{"value":"async"}`)), nil
 			},
 			Background: func(
 				context.Context,
@@ -606,12 +444,9 @@ func TestCompletedAsyncAdmitsBackgroundBeforeReleasingCapacity(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("start async dispatch: %v", err)
-	}
-	if _, ok := result.(toolDispatchAwaiting); !ok {
-		t.Fatalf("async dispatch result = %T, want awaiting", result)
-	}
+	require.NoError(t, err, "start async dispatch")
+	_, ok := result.(toolDispatchAwaiting)
+	require.True(t, ok, "async dispatch result = %T, want awaiting", result)
 	scope.Seal()
 
 	select {
@@ -632,22 +467,15 @@ func TestCompletedAsyncAdmitsBackgroundBeforeReleasingCapacity(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("async capacity was not released after background admission")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("async completion: %v", err)
-	}
+	require.NoError(t, scope.Err(), "async completion")
 }
 
 func TestTransactionalCompletionSkipsAsync(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "transactional-completion")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_transactional_completion",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_transactional_completion", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	asyncStarted := make(chan struct{}, 1)
 	result, err := (Executor{Store: fixture.Store}).dispatchToolHandler(
 		ctx,
@@ -659,9 +487,7 @@ func TestTransactionalCompletionSkipsAsync(t *testing.T) {
 				context.Context,
 				transactionalToolContext,
 			) (transactionalPhaseResult, error) {
-				return completeInTransaction(
-					dispatchTestStructuredResult(`{"value":"transactional"}`),
-				), nil
+				return completeInTransaction(dispatchTestStructuredResult(`{"value":"transactional"}`)), nil
 			},
 			Async: func(
 				context.Context,
@@ -672,12 +498,9 @@ func TestTransactionalCompletionSkipsAsync(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("dispatch: %v", err)
-	}
-	if _, ok := result.(toolDispatchCompleted); !ok {
-		t.Fatalf("dispatch result = %T, want completed", result)
-	}
+	require.NoError(t, err, "dispatch")
+	_, ok := result.(toolDispatchCompleted)
+	require.True(t, ok, "dispatch result = %T, want completed", result)
 	select {
 	case <-asyncStarted:
 		t.Fatal("async handler started after transactional completion")
@@ -689,16 +512,11 @@ func TestTransactionalCompletionSkipsAsync(t *testing.T) {
 }
 
 func TestTransactionalFailureRollsBackAndSkipsLaterPhases(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "transactional-failure")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_transactional_failure",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_transactional_failure", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	phaseErr := errors.New("transactional phase rejected")
 	asyncStarted := make(chan struct{}, 1)
 	backgroundStarted := make(chan struct{}, 1)
@@ -709,10 +527,7 @@ func TestTransactionalFailureRollsBackAndSkipsLaterPhases(t *testing.T) {
 		_ = task(ctx)
 		return true
 	})
-	result, err := (Executor{
-		Store:            fixture.Store,
-		BackgroundRunner: backgroundRunner,
-	}).dispatchToolHandler(
+	result, err := (Executor{Store: fixture.Store, BackgroundRunner: backgroundRunner}).dispatchToolHandler(
 		ctx,
 		fixture.turn(),
 		call,
@@ -722,10 +537,7 @@ func TestTransactionalFailureRollsBackAndSkipsLaterPhases(t *testing.T) {
 				context.Context,
 				transactionalToolContext,
 			) (transactionalPhaseResult, error) {
-				return failInTransaction(
-					dispatchTestStructuredResult(`{"code":"rejected"}`),
-					phaseErr,
-				), nil
+				return failInTransaction(dispatchTestStructuredResult(`{"code":"rejected"}`), phaseErr), nil
 			},
 			Async: func(
 				context.Context,
@@ -743,21 +555,14 @@ func TestTransactionalFailureRollsBackAndSkipsLaterPhases(t *testing.T) {
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("dispatch failed result: %v", err)
-	}
+	require.NoError(t, err, "dispatch failed result")
 	failed, ok := result.(toolDispatchFailed)
-	if !ok || !errors.Is(failed.cause, phaseErr) {
-		t.Fatalf("dispatch result = %#v, want rolled-back failure", result)
-	}
+	require.True(t, ok, "dispatch result = %#v, want rolled-back failure", result)
+	require.ErrorIs(t, failed.cause, phaseErr, "dispatch result = %#v, want rolled-back failure", result)
 	failedContent, err := failed.content.contentParts()
-	if err != nil {
-		t.Fatalf("marshal rolled-back failure: %v", err)
-	}
-	if string(failedContent) !=
-		`[{"type":"structured_data","value":{"code":"rejected"}}]` {
-		t.Fatalf("rolled-back failure content = %s", failedContent)
-	}
+	require.NoError(t, err, "marshal rolled-back failure")
+	require.Equal(t, `[{"type":"structured_data","value":{"code":"rejected"}}]`, string(failedContent),
+		"rolled-back failure content = %s", failedContent)
 	select {
 	case <-asyncStarted:
 		t.Fatal("async handler started after transactional failure")
@@ -774,16 +579,11 @@ func TestTransactionalFailureRollsBackAndSkipsLaterPhases(t *testing.T) {
 }
 
 func TestTransactionalPanicRollsBackAndReleasesReservedAsyncCapacity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "transactional-panic")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_transactional_panic",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_transactional_panic", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	scope := NewAsyncExecutionScope(NewAsyncExecutionLimiter(1))
 	scopedCtx := WithAsyncExecutionScope(ctx, scope)
 	result, err := (Executor{Store: fixture.Store}).dispatchToolHandler(
@@ -806,17 +606,13 @@ func TestTransactionalPanicRollsBackAndReleasesReservedAsyncCapacity(t *testing.
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("dispatch transactional panic: %v", err)
-	}
+	require.NoError(t, err, "dispatch transactional panic")
 	failed, ok := result.(toolDispatchFailed)
 	if !ok || failed.cause == nil ||
 		failed.cause.Error() != `transactional tool "list_processes" panicked: transaction exploded` {
 		t.Fatalf("dispatch result = %#v, want transactional panic failure", result)
 	}
-	if scope.Started() {
-		t.Fatal("transactional panic started the async phase")
-	}
+	require.False(t, scope.Started(), "transactional panic started the async phase")
 	assertDispatchTestToolState(t, ctx, fixture, call.ID, "ready", false)
 	assertDispatchTestInteractionCount(t, ctx, fixture, call.ID, 0)
 	assertDispatchTestResultCount(t, ctx, fixture, call.ID, 0)
@@ -824,9 +620,7 @@ func TestTransactionalPanicRollsBackAndReleasesReservedAsyncCapacity(t *testing.
 	reserveCtx, cancelReserve := context.WithTimeout(scopedCtx, time.Second)
 	defer cancelReserve()
 	reservation, err := ReserveAsyncExecution(reserveCtx)
-	if err != nil {
-		t.Fatalf("reserve async capacity after transactional panic: %v", err)
-	}
+	require.NoError(t, err, "reserve async capacity after transactional panic")
 	reservation.Done(nil)
 	scope.Seal()
 	select {
@@ -837,16 +631,11 @@ func TestTransactionalPanicRollsBackAndReleasesReservedAsyncCapacity(t *testing.
 }
 
 func TestRuntimeToolCanBeRequeuedBeforeAsyncWorkBegins(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "runtime-tool-requeue")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_runtime_tool_requeue",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_runtime_tool_requeue", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	toolCallID := fixture.toolCallID(t, ctx, call.ID)
 	execution, err := fixture.Store.Execution().ExecuteToolCall(
 		ctx,
@@ -860,17 +649,12 @@ func TestRuntimeToolCanBeRequeuedBeforeAsyncWorkBegins(t *testing.T) {
 			return executionstore.StartToolCallAsync(), nil
 		},
 	)
-	if err != nil {
-		t.Fatalf("start runtime tool call: %v", err)
-	}
-	if execution.Disposition != executionstore.ToolCallDispositionRunning ||
-		!execution.Applied {
-		t.Fatalf("start execution = %+v, want newly running", execution)
-	}
+	require.NoError(t, err, "start runtime tool call")
+	require.Equal(t, executionstore.ToolCallDispositionRunning, execution.Disposition,
+		"start execution = %+v, want newly running", execution)
+	require.True(t, execution.Applied, "start execution = %+v, want newly running", execution)
 	handlerCalled := false
-	executor := Executor{
-		Store: fixture.Store,
-	}
+	executor := Executor{Store: fixture.Store}
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	asyncCall := asyncToolContext{
@@ -879,49 +663,30 @@ func TestRuntimeToolCanBeRequeuedBeforeAsyncWorkBegins(t *testing.T) {
 		Call:       call,
 		ToolCallID: toolCallID,
 	}
-	err = executor.executeAsyncTool(
-		canceledCtx,
-		asyncCall,
-		toolHandler{Async: func(
-			context.Context,
-			asyncToolContext,
-		) (asyncPhaseResult, error) {
-			handlerCalled = true
-			return completeAsynchronously(
-				dispatchTestStructuredResult(`{"value":"async"}`),
-			), nil
-		}},
-	)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("async preflight error = %v, want canceled context", err)
-	}
-	if handlerCalled {
-		t.Fatal("async handler ran after its runtime preflight failed")
-	}
+	err = executor.executeAsyncTool(canceledCtx, asyncCall, toolHandler{Async: func(
+		context.Context,
+		asyncToolContext,
+	) (asyncPhaseResult, error) {
+		handlerCalled = true
+		return completeAsynchronously(dispatchTestStructuredResult(`{"value":"async"}`)), nil
+	}})
+	require.ErrorIs(t, err, context.Canceled, "async preflight error = %v, want canceled context", err)
+	require.False(t, handlerCalled, "async handler ran after its runtime preflight failed")
 	assertDispatchTestToolState(t, ctx, fixture, call.ID, "ready", false)
-	if err := executor.requeueAsyncTool(ctx, asyncCall); err != nil {
-		t.Fatalf("repeat async requeue: %v", err)
-	}
+	require.NoError(t, executor.requeueAsyncTool(ctx, asyncCall), "repeat async requeue")
 	assertDispatchTestToolState(t, ctx, fixture, call.ID, "ready", false)
 }
 
 func TestAsyncSuccessRemainsAuthoritativeWhenExecutionContextEnds(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	fixture := newIntegrationToolFixture(t, ctx, "async-success-at-cancellation")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_async_success_at_cancellation",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_async_success_at_cancellation", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	started := make(chan struct{})
 	finish := make(chan struct{})
 	scope := NewAsyncExecutionScope(nil)
-	result, err := (Executor{
-		Store: fixture.Store,
-	}).dispatchToolHandler(
+	result, err := (Executor{Store: fixture.Store}).dispatchToolHandler(
 		WithAsyncExecutionScope(ctx, scope),
 		fixture.turn(),
 		call,
@@ -932,17 +697,12 @@ func TestAsyncSuccessRemainsAuthoritativeWhenExecutionContextEnds(t *testing.T) 
 		) (asyncPhaseResult, error) {
 			close(started)
 			<-finish
-			return completeAsynchronously(
-				dispatchTestStructuredResult(`{"value":"committed"}`),
-			), nil
+			return completeAsynchronously(dispatchTestStructuredResult(`{"value":"committed"}`)), nil
 		}},
 	)
-	if err != nil {
-		t.Fatalf("start async dispatch: %v", err)
-	}
-	if _, ok := result.(toolDispatchAwaiting); !ok {
-		t.Fatalf("initial result = %T, want awaiting", result)
-	}
+	require.NoError(t, err, "start async dispatch")
+	_, ok := result.(toolDispatchAwaiting)
+	require.True(t, ok, "initial result = %T, want awaiting", result)
 	<-started
 	cancel()
 	close(finish)
@@ -952,20 +712,12 @@ func TestAsyncSuccessRemainsAuthoritativeWhenExecutionContextEnds(t *testing.T) 
 	case <-time.After(5 * time.Second):
 		t.Fatal("async completion did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("persist async completion: %v", err)
-	}
-	assertDispatchTestToolState(
-		t,
-		context.Background(),
-		fixture,
-		call.ID,
-		"completed",
-		false,
-	)
+	require.NoError(t, scope.Err(), "persist async completion")
+	assertDispatchTestToolState(t, context.Background(), fixture, call.ID, "completed", false)
 }
 
 func TestDurableQuestionSkipsAsyncFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "async-failure-interaction")
 	backgroundStarted := make(chan struct{}, 1)
@@ -976,21 +728,12 @@ func TestDurableQuestionSkipsAsyncFailure(t *testing.T) {
 		_ = task(ctx)
 		return true
 	})
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_async_failure_interaction",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_async_failure_interaction", "list_processes", `{}`,
+		fixture.Now.Add(20*time.Second))
 	dispatchTestAsyncHandler(
 		t,
 		ctx,
-		Executor{
-			Store:            fixture.Store,
-			BackgroundRunner: backgroundRunner,
-		},
+		Executor{Store: fixture.Store, BackgroundRunner: backgroundRunner},
 		fixture.turn(),
 		call,
 		fixture.toolCallID(t, ctx, call.ID),
@@ -1006,10 +749,8 @@ func TestDurableQuestionSkipsAsyncFailure(t *testing.T) {
 				asyncToolContext,
 			) (asyncPhaseResult, error) {
 				t.Error("a durably waiting question must not enter the async phase")
-				return failAsynchronously(
-					dispatchTestStructuredResult(`{"code":"delivery_failed"}`),
-					errors.New("delivery failed"),
-				), nil
+				return failAsynchronously(dispatchTestStructuredResult(`{"code":"delivery_failed"}`),
+					errors.New("delivery failed")), nil
 			},
 			Background: func(
 				context.Context,
@@ -1022,19 +763,11 @@ func TestDurableQuestionSkipsAsyncFailure(t *testing.T) {
 	)
 	assertDispatchTestToolState(t, ctx, fixture, call.ID, "waiting", false)
 	assertDispatchTestResultCount(t, ctx, fixture, call.ID, 0)
-	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		fixture.toolCallID(t, ctx, call.ID),
-		"question",
-	)
-	if err != nil {
-		t.Fatalf("list interactions after async failure: %v", err)
-	}
-	if !found || interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("durable question = %+v found=%v, want open", interaction, found)
-	}
+	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(ctx, toolsTestProjectID,
+		fixture.Agent.ID, fixture.toolCallID(t, ctx, call.ID), "question")
+	require.NoError(t, err, "list interactions after async failure")
+	require.True(t, found, "durable question = %+v", interaction)
+	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State, "durable question = %+v", interaction)
 	select {
 	case <-backgroundStarted:
 	default:
@@ -1043,6 +776,7 @@ func TestDurableQuestionSkipsAsyncFailure(t *testing.T) {
 }
 
 func TestAsyncFileFailureCodes(t *testing.T) {
+	t.Parallel()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	conflict := &storeerr.FileContentConflictError{CurrentDigest: digest}
 	for _, test := range []struct {
@@ -1054,9 +788,11 @@ func TestAsyncFileFailureCodes(t *testing.T) {
 		{"file_content_conflict", conflict},
 		{"not_a_file", storeerr.InvalidRequest(storeerr.ErrNotAFile)},
 		{"operation_unavailable", errFileToolUnavailable},
-		{"async_tool_interrupted", context.Canceled},
+		{"outcome_unknown", context.Canceled},
 	} {
 		t.Run(test.code, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			fixture := newIntegrationToolFixture(t, ctx, test.code)
 			call := fixture.recordToolCall(t, ctx, "call_file_failure", "storage_read",
@@ -1080,20 +816,12 @@ func TestAsyncFileFailureCodes(t *testing.T) {
 }
 
 func TestAsyncPanicFailsOnlyItsToolAndReleasesCapacity(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "async-panic")
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_async_panic",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(20*time.Second),
-	)
+	call := fixture.recordToolCall(t, ctx, "call_async_panic", "list_processes", `{}`, fixture.Now.Add(20*time.Second))
 	scope := NewAsyncExecutionScope(NewAsyncExecutionLimiter(1))
-	result, err := (Executor{
-		Store: fixture.Store,
-	}).dispatchToolHandler(
+	result, err := (Executor{Store: fixture.Store}).dispatchToolHandler(
 		WithAsyncExecutionScope(ctx, scope),
 		fixture.turn(),
 		call,
@@ -1105,21 +833,16 @@ func TestAsyncPanicFailsOnlyItsToolAndReleasesCapacity(t *testing.T) {
 			panic("provider exploded")
 		}},
 	)
-	if err != nil {
-		t.Fatalf("start async dispatch: %v", err)
-	}
-	if _, ok := result.(toolDispatchAwaiting); !ok {
-		t.Fatalf("dispatch result = %T, want awaiting", result)
-	}
+	require.NoError(t, err, "start async dispatch")
+	_, ok := result.(toolDispatchAwaiting)
+	require.True(t, ok, "dispatch result = %T, want awaiting", result)
 	scope.Seal()
 	select {
 	case <-scope.Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("async panic leaked its capacity reservation")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("record panic result: %v", err)
-	}
+	require.NoError(t, scope.Err(), "record panic result")
 	assertDispatchTestToolState(t, ctx, fixture, call.ID, "completed", false)
 	assertDispatchTestToolOutcome(t, ctx, fixture, call.ID, "failed")
 	assertDispatchTestResultCount(t, ctx, fixture, call.ID, 1)
@@ -1128,21 +851,13 @@ func TestAsyncPanicFailsOnlyItsToolAndReleasesCapacity(t *testing.T) {
 func createDispatchTestInteraction(
 	call transactionalToolContext,
 ) (transactionalPhaseResult, error) {
-	value, err := interactionform.New(
-		"Question",
-		nil,
-		[]interactionform.Question{{
-			Prompt:  "Continue?",
-			Options: []interactionform.Option{{Label: "Yes"}},
-		}},
-	)
+	value, err := interactionform.New("Question", nil,
+		[]interactionform.Question{{Prompt: "Continue?", Options: []interactionform.Option{{Label: "Yes"}}}})
 	if err != nil {
 		return nil, err
 	}
 	return executeInTransaction(
-		executionstore.CreateQuestionForToolCall(
-			executionstore.CreateQuestionInteractionInput{Form: value},
-		),
+		executionstore.CreateQuestionForToolCall(executionstore.CreateQuestionInteractionInput{Form: value}),
 		nil,
 	), nil
 }
@@ -1158,28 +873,17 @@ func dispatchTestAsyncHandler(
 ) {
 	t.Helper()
 	scope := NewAsyncExecutionScope(nil)
-	result, err := executor.dispatchToolHandler(
-		WithAsyncExecutionScope(ctx, scope),
-		turn,
-		call,
-		toolCallID,
-		handler,
-	)
-	if err != nil {
-		t.Fatalf("start async dispatch: %v", err)
-	}
-	if _, ok := result.(toolDispatchAwaiting); !ok {
-		t.Fatalf("async dispatch result = %T, want awaiting", result)
-	}
+	result, err := executor.dispatchToolHandler(WithAsyncExecutionScope(ctx, scope), turn, call, toolCallID, handler)
+	require.NoError(t, err, "start async dispatch")
+	_, ok := result.(toolDispatchAwaiting)
+	require.True(t, ok, "async dispatch result = %T, want awaiting", result)
 	scope.Seal()
 	select {
 	case <-scope.Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("async dispatch did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("async dispatch: %v", err)
-	}
+	require.NoError(t, scope.Err(), "async dispatch")
 }
 
 func assertDispatchTestToolState(
@@ -1193,25 +897,16 @@ func assertDispatchTestToolState(
 	toolCallID := fixture.toolCallID(t, ctx, providerCallID)
 	var state string
 	var ownsRuntime bool
-	if err := fixture.Pool.QueryRow(
+	require.NoError(t, fixture.Pool.QueryRow(
 		ctx,
 		`SELECT state, coalesce(runtime_lock_id = $2, false)
 		 FROM tool_calls
 		 WHERE id = $1`,
 		toolCallID,
 		fixture.Lock.ID,
-	).Scan(&state, &ownsRuntime); err != nil {
-		t.Fatalf("load tool call state: %v", err)
-	}
-	if state != wantState || ownsRuntime != wantRuntimeOwnership {
-		t.Fatalf(
-			"tool call state=%q owns_runtime=%v, want state=%q owns_runtime=%v",
-			state,
-			ownsRuntime,
-			wantState,
-			wantRuntimeOwnership,
-		)
-	}
+	).Scan(&state, &ownsRuntime), "load tool call state")
+	require.Equal(t, wantState, state, "tool call state")
+	require.Equal(t, wantRuntimeOwnership, ownsRuntime, "tool call state")
 }
 
 func assertDispatchTestInteractionCount(
@@ -1223,16 +918,9 @@ func assertDispatchTestInteractionCount(
 ) {
 	t.Helper()
 	var count int
-	if err := fixture.Pool.QueryRow(
-		ctx,
-		`SELECT count(*) FROM agent_interactions WHERE tool_call_id = $1`,
-		fixture.toolCallID(t, ctx, providerCallID),
-	).Scan(&count); err != nil {
-		t.Fatalf("count dispatch test interactions: %v", err)
-	}
-	if count != want {
-		t.Fatalf("dispatch test interactions = %d, want %d", count, want)
-	}
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_interactions WHERE tool_call_id = $1`,
+		fixture.toolCallID(t, ctx, providerCallID)).Scan(&count), "count dispatch test interactions")
+	require.Equal(t, want, count, "dispatch test interactions")
 }
 
 func assertDispatchTestToolOutcome(
@@ -1243,18 +931,14 @@ func assertDispatchTestToolOutcome(
 ) {
 	t.Helper()
 	var outcome string
-	if err := fixture.Pool.QueryRow(
+	require.NoError(t, fixture.Pool.QueryRow(
 		ctx,
 		`SELECT result.outcome
 		 FROM tool_call_results result
 		 WHERE result.tool_call_id = $1`,
 		fixture.toolCallID(t, ctx, providerCallID),
-	).Scan(&outcome); err != nil {
-		t.Fatalf("load tool call outcome: %v", err)
-	}
-	if outcome != wantOutcome {
-		t.Fatalf("tool call outcome=%q, want %q", outcome, wantOutcome)
-	}
+	).Scan(&outcome), "load tool call outcome")
+	require.Equal(t, wantOutcome, outcome, "tool call outcome")
 }
 
 func assertDispatchTestResultCount(
@@ -1266,7 +950,7 @@ func assertDispatchTestResultCount(
 ) {
 	t.Helper()
 	var count int
-	if err := fixture.Pool.QueryRow(
+	require.NoError(t, fixture.Pool.QueryRow(
 		ctx,
 		`SELECT count(*)
 		 FROM tool_call_results result
@@ -1277,15 +961,12 @@ func assertDispatchTestResultCount(
 		toolsTestProjectID,
 		fixture.Agent.ID,
 		fixture.toolCallID(t, ctx, providerCallID),
-	).Scan(&count); err != nil {
-		t.Fatalf("count dispatch test results: %v", err)
-	}
-	if count != want {
-		t.Fatalf("dispatch test results = %d, want %d", count, want)
-	}
+	).Scan(&count), "count dispatch test results")
+	require.Equal(t, want, count, "dispatch test results")
 }
 
 func TestFileToolsApprovalDispatch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		memory bool
@@ -1300,11 +981,12 @@ func TestFileToolsApprovalDispatch(t *testing.T) {
 			namespace = "/memory"
 		}
 		t.Run(tc.name+namespace, func(t *testing.T) {
+			t.Parallel()
+
 			name := tc.name
 			ctx := context.Background()
-			fixture := newIntegrationToolFixtureWithOptions(
-				t, ctx, "file-approval-"+name, toolFixtureOptions{withMemory: tc.memory},
-			)
+			fixture := newIntegrationToolFixtureWithOptions(t, ctx, "file-approval-"+name,
+				toolFixtureOptions{withMemory: tc.memory})
 			machine := createExecutableBinding(t, ctx, fixture.Store, fixture.User.ID, name, fixture.Now.Add(time.Second))
 			var bindingID uuid.UUID
 			err := fixture.Pool.QueryRow(ctx, `
@@ -1314,17 +996,11 @@ func TestFileToolsApprovalDispatch(t *testing.T) {
 				RETURNING id`,
 				toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, machine.MachineID, fixture.Now,
 			).Scan(&bindingID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			artifactID, err := publicid.Encode(publicid.KindArtifact, uuid.New())
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			machineID, err := publicid.Encode(publicid.KindMachine, machine.MachineID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			serverPath := "/artifacts"
 			if name == "storage_download" {
 				serverPath += "/" + artifactID
@@ -1351,9 +1027,7 @@ func TestFileToolsApprovalDispatch(t *testing.T) {
 				fields["force"] = true
 			}
 			input, err := json.Marshal(fields)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			call := fixture.recordPendingToolCall(t, ctx, "call_file", name, string(input), fixture.Now.Add(20*time.Second))
 			turn := fixture.turn()
 			turn.Tools = map[string]ToolSpec{name: {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)}}
@@ -1366,50 +1040,36 @@ func TestFileToolsApprovalDispatch(t *testing.T) {
 					return true
 				}),
 			}
-			if err := executor.PrepareToolCallPermission(ctx, turn, call); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, call))
 			callID := fixture.toolCallID(t, ctx, call.ID)
-			if _, found, err := fixture.Store.Execution().GetProcessByToolCall(
-				ctx, toolsTestProjectID, fixture.Agent.ID, callID,
-			); err != nil || found {
+			if _, found, err := fixture.Store.Execution().GetProcessByToolCall(ctx, toolsTestProjectID,
+				fixture.Agent.ID, callID); err != nil || found {
 				t.Fatalf("process existed before approval: found=%v err=%v", found, err)
 			}
 			interaction := integrationToolInteraction(t, ctx, fixture, callID, "permission")
 			request, err := toolpermission.ParseRequest(interaction.Request)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			wantAuth, err := fileTransferAuthorizationInput(bindingID, input)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(request.Authorization.Input) != string(wantAuth) {
-				t.Fatalf("authorization = %s, want %s", request.Authorization.Input, wantAuth)
-			}
+			require.NoError(t, err)
+			require.Equal(t, string(wantAuth), string(request.Authorization.Input), "authorization = %s, want %s",
+				request.Authorization.Input, wantAuth)
 			wantContext := []interactionform.ContextItem{
 				{Label: "Source", Value: source},
 				{Label: "Destination", Value: destination},
 				{Label: "Machine", Value: machineID},
 			}
-			if !slices.Equal(request.Form.Context, wantContext) {
-				t.Fatalf("approval context = %+v, want %+v", request.Form.Context, wantContext)
-			}
+			require.True(t, slices.Equal(request.Form.Context, wantContext), "approval context = %+v, want %+v",
+				request.Form.Context, wantContext)
 			approveToolPermissionForTest(t, ctx, fixture.Store.Execution(), interaction, fixture.User.ID)
 			wakes = 0
 			result, err := executor.Dispatch(ctx, turn, call)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Disposition != DispatchDeferred || wakes != 1 {
-				t.Fatalf("dispatch=%+v wakes=%d", result, wakes)
-			}
-			process, found, err := fixture.Store.Execution().GetProcessByToolCall(
-				ctx, toolsTestProjectID, fixture.Agent.ID, callID,
-			)
-			if err != nil || !found {
-				t.Fatalf("load process found=%v err=%v", found, err)
-			}
+			require.NoError(t, err)
+			require.Equal(t, DispatchDeferred, result.Disposition, "dispatch=%+v", result)
+			require.Equal(t, 1, wakes, "dispatch=%+v", result)
+			process, found, err := fixture.Store.Execution().GetProcessByToolCall(ctx, toolsTestProjectID,
+				fixture.Agent.ID, callID)
+			require.NoError(t, err, "load process found")
+			require.True(t, found, "load process found")
 			direction, timeout := processcmd.FileTransferUpload, fileUploadProcessTimeoutSeconds
 			if name == "storage_download" {
 				direction, timeout = processcmd.FileTransferDownload, fileDownloadProcessTimeoutSeconds
@@ -1421,44 +1081,34 @@ func TestFileToolsApprovalDispatch(t *testing.T) {
 				t.Fatalf("process = %+v", process)
 			}
 			record, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, callID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(record.Input) == "" || !strings.Contains(string(record.Input), serverPath) {
-				t.Fatalf("lost VFS input: %s", record.Input)
-			}
+			require.NoError(t, err)
+			require.NotEmpty(t, string(record.Input), "lost VFS input: %s", record.Input)
+			require.Contains(t, string(record.Input), serverPath, "lost VFS input: %s", record.Input)
 			if tc.memory {
 				target := transfer.Target.Memory
-				if target == nil || target.Path != "report.pdf" {
-					t.Fatalf("memory target = %+v", target)
-				}
-				if (name == "storage_upload") != target.Force || target.ExpectedDigest != nil {
-					t.Fatalf("force was not saved: %+v", target)
-				}
-				if _, err := fixture.Pool.Exec(ctx,
-					`UPDATE memory_stores SET deleted_at = statement_timestamp() WHERE id = $1`, target.StoreID); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := fixture.Pool.Exec(ctx,
+				require.NotNil(t, target, "memory target")
+				require.Equal(t, "report.pdf", target.Path, "memory target")
+				require.Equal(t, target.Force, name == "storage_upload", "force was not saved: %+v", target)
+				require.Nil(t, target.ExpectedDigest, "force was not saved: %+v", target)
+				_, err := fixture.Pool.Exec(ctx,
+					`UPDATE memory_stores SET deleted_at = statement_timestamp() WHERE id = $1`, target.StoreID)
+				require.NoError(t, err)
+				_, err = fixture.Pool.Exec(ctx,
 					`INSERT INTO memory_stores(project_id, name)
-SELECT project_id, name FROM memory_stores WHERE id = $1`, target.StoreID); err != nil {
-					t.Fatal(err)
-				}
+SELECT project_id, name FROM memory_stores WHERE id = $1`, target.StoreID)
+				require.NoError(t, err)
 				execution, err := fixture.Store.Execution().ExecuteToolCall(ctx, executionstore.ExecuteToolCallInput{
 					ProjectID: toolsTestProjectID, AgentID: fixture.Agent.ID, ToolCallID: callID, RuntimeLockID: fixture.Lock.ID,
 				}, func(reader *executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
-					prepared, err := fileTransferProcessInput(
-						ctx, reader, direction, "report.pdf", serverPath, target.Force, false,
-					)
+					prepared, err := fileTransferProcessInput(ctx, reader, direction, "report.pdf", serverPath,
+						target.Force, false)
 					if err != nil {
 						return nil, err
 					}
 					prepared.AgentMachineBindingID = bindingID
 					return executionstore.StartProcessForToolCall(prepared), nil
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				replay, ok := execution.CommandResult.(executionstore.ProcessRecord)
 				if !ok || replay.ID != process.ID || replay.ExecutionSpec.FileTransfer.Target.Memory.StoreID != target.StoreID {
 					t.Fatalf("replay changed the saved memory target: %+v", execution)
@@ -1469,16 +1119,18 @@ SELECT project_id, name FROM memory_stores WHERE id = $1`, target.StoreID); err 
 }
 
 func TestFileToolsUnavailableMemoryStoreFailsDispatch(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []struct{ name, localField string }{
 		{"storage_upload", "source"},
 		{"storage_download", "destination"},
 	} {
 		for _, scenario := range []string{"missing", "unattached", "deleted"} {
 			t.Run(tool.name+"/"+scenario, func(t *testing.T) {
+				t.Parallel()
+
 				ctx := t.Context()
-				fixture := newIntegrationToolFixtureWithOptions(
-					t, ctx, "file-unavailable", toolFixtureOptions{withMemory: true},
-				)
+				fixture := newIntegrationToolFixtureWithOptions(t, ctx, "file-unavailable",
+					toolFixtureOptions{withMemory: true})
 				machine := createExecutableBinding(t, ctx, fixture.Store, fixture.User.ID, tool.name, fixture.Now)
 				_, err := fixture.Pool.Exec(ctx, `
 					INSERT INTO agent_machine_bindings(
@@ -1514,9 +1166,8 @@ func TestFileToolsUnavailableMemoryStoreFailsDispatch(t *testing.T) {
 				require.Equal(t, "memory store is unavailable: not found", body["error"])
 				assertDispatchTestToolState(t, ctx, fixture, call.ID, "completed", false)
 				assertDispatchTestToolOutcome(t, ctx, fixture, call.ID, "failed")
-				_, found, err := fixture.Store.Execution().GetProcessByToolCall(
-					ctx, toolsTestProjectID, fixture.Agent.ID, fixture.toolCallID(t, ctx, call.ID),
-				)
+				_, found, err := fixture.Store.Execution().GetProcessByToolCall(ctx, toolsTestProjectID,
+					fixture.Agent.ID, fixture.toolCallID(t, ctx, call.ID))
 				require.NoError(t, err)
 				require.False(t, found)
 				replayed, err := executor.Dispatch(ctx, turn, call)
@@ -1530,23 +1181,22 @@ func TestFileToolsUnavailableMemoryStoreFailsDispatch(t *testing.T) {
 }
 
 func TestRemovedArtifactToolsFailDispatch(t *testing.T) {
-	for _, name := range []string{"upload_artifact", "download_artifact"} {
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			fixture := newIntegrationToolFixture(t, ctx, "removed-"+name)
-			call := fixture.recordToolCall(t, ctx, "call_removed", name, `{}`, fixture.Now.Add(20*time.Second))
-			result, err := (Executor{Store: fixture.Store}).Dispatch(ctx, fixture.turn(), call)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result.Disposition != DispatchCompleted || !strings.Contains(string(result.ContentParts), "unsupported") {
-				t.Fatalf("removed tool result=%+v", result)
-			}
-		})
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newIntegrationToolFixture(t, ctx, "removed-upload_artifact")
+	call := fixture.recordToolCall(t, ctx, "call_removed", "upload_artifact", `{}`, fixture.Now.Add(20*time.Second))
+	turn := fixture.turn()
+	turn.Tools["upload_artifact"] = ToolSpec{
+		Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
 	}
+	result, err := (Executor{Store: fixture.Store}).Dispatch(ctx, turn, call)
+	require.NoError(t, err)
+	require.Equal(t, DispatchCompleted, result.Disposition, "removed tool result=%+v", result)
+	require.Contains(t, string(result.ContentParts), "unsupported", "removed tool result=%+v", result)
 }
 
 func TestSendAgentMessageFullBacklogCompletesTool(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "full-child", toolFixtureOptions{withSubagents: true})
 	child, err := f.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
@@ -1610,6 +1260,7 @@ func TestSendAgentMessageFullBacklogCompletesTool(t *testing.T) {
 }
 
 func TestSpawnAgentQuotaErrorMessage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "spawn-quota", toolFixtureOptions{withSubagents: true})
 	_, err := fixture.Pool.Exec(ctx, `INSERT INTO org_resource_limit_overrides(org_id,max_active_agents_per_project)

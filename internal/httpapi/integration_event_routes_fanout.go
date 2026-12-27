@@ -37,6 +37,18 @@ func fanoutIntegrations(
 	accept func(context.Context, integrationstore.IntegrationRecord) (bool, error),
 ) (integrationFanoutResult, error) {
 	var result integrationFanoutResult
+	defer func() {
+		fields := log.Fields{
+			"integration.provider":        provider,
+			"integration_fanout.matched":  result.Matched,
+			"integration_fanout.verified": result.Verified,
+		}
+		if result.Verified > 0 {
+			fields["integration.provider_tenant_id"] = tenant
+			fields["integration.provider_account_ref"] = account
+		}
+		log.Attach(ctx, fields)
+	}()
 	var retryErr error
 	var disconnectedVerificationErr error
 	after := uuid.Nil

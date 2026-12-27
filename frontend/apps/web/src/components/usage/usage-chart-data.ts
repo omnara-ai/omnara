@@ -5,8 +5,9 @@ import type {
   UsageTimeseriesSeries,
   UsageTotals,
 } from '@omnara/sdk'
-import { addDays, addHours, addMonths, addWeeks } from 'date-fns'
+import { addDays, addHours, addMonths, addWeeks, startOfDay } from 'date-fns'
 
+import { inUsageTimeZone, usageTimeZone } from '@/components/usage/usage-date-range'
 import { type AgentIconSpec, profileIcon, tintColor } from '@/lib/agent-icon'
 import { formatCompactCount, formatCount, formatUsd } from '@/lib/format'
 
@@ -57,12 +58,11 @@ export interface UsageChartData {
   interval: UsageTimeseriesInterval
   series: UsageSeries[]
   columns: UsageColumn[]
-  /** Shown over an empty chart: no usage, or calls whose provider reported no cost. */
   emptyMessage: string
 }
 
 export function usageMeasureValue(totals: UsageTotals, measure: UsageMeasure) {
-  if (measure === 'cost') return Number(totals.cost.provider_reported_usd)
+  if (measure === 'cost') return Number(totals.cost.effective_usd)
   if (measure === 'calls') return totals.model_calls
   return totals.tokens.input_tokens_total + totals.tokens.output_tokens_total
 }
@@ -117,18 +117,22 @@ export function usageChartData(timeseries: UsageTimeseries, measure: UsageMeasur
     return { start: new Date(start), total, values }
   })
   const { totals } = timeseries
-  const emptyMessage =
-    measure === 'cost' && totals.model_calls > 0
-      ? `No cost reported for ${formatCount(totals.model_calls)} ${totals.model_calls === 1 ? 'call' : 'calls'}`
-      : 'No usage'
+  const unpriced = totals.model_calls - totals.cost.model_calls_with_effective_cost
+  let emptyMessage = 'No usage'
+  if (measure === 'cost' && unpriced > 0) {
+    emptyMessage = `${formatCount(unpriced)} ${unpriced === 1 ? 'call' : 'calls'} couldn't be priced`
+  } else if (measure === 'cost' && totals.model_calls > 0) {
+    emptyMessage = `${formatCount(totals.model_calls)} ${totals.model_calls === 1 ? 'call' : 'calls'} cost $0`
+  } else if (measure === 'tokens' && totals.model_calls > 0) {
+    emptyMessage = 'No tokens to plot'
+  }
   return { measure, interval: timeseries.interval, series, columns, emptyMessage }
 }
 
 export function usageBucketEnd(start: Date, interval: UsageTimeseriesInterval) {
   if (interval === 'hour') return addHours(start, 1)
-  if (interval === 'month') return addMonths(start, 1)
-  if (interval === 'week') return addWeeks(start, 1)
-  return addDays(start, 1)
+  const add = interval === 'month' ? addMonths : interval === 'week' ? addWeeks : addDays
+  return startOfDay(add(start, 1, inUsageTimeZone), inUsageTimeZone)
 }
 
 export function usageTicks(max: number) {
@@ -152,15 +156,8 @@ export function labelledColumns(count: number, maxLabels: number) {
   return indexes
 }
 
-function costFractionDigits(value: number) {
-  const magnitude = Math.abs(value)
-  if (magnitude >= 1) return 2
-  if (magnitude >= 0.01) return 3
-  return 4
-}
-
 export function formatUsageValue(measure: UsageMeasure, value: number) {
-  if (measure === 'cost') return formatUsd(value.toFixed(costFractionDigits(value)))
+  if (measure === 'cost') return formatUsd(String(value))
   if (measure === 'calls') return formatCount(value)
   return formatCompactCount(value)
 }
@@ -177,20 +174,35 @@ export function formatUsageAxisValue(measure: UsageMeasure, value: number) {
   return formatCompactCount(value)
 }
 
-const dayLabelFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
-const monthLabelFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' })
+const timeZone = usageTimeZone
+const dayLabelFormatter = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  timeZone,
+})
+const monthLabelFormatter = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  year: 'numeric',
+  timeZone,
+})
 const dayTitleFormatter = new Intl.DateTimeFormat(undefined, {
   month: 'long',
   day: 'numeric',
   year: 'numeric',
+  timeZone,
 })
-const monthTitleFormatter = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
-const hourLabelFormatter = new Intl.DateTimeFormat(undefined, { hour: 'numeric' })
+const monthTitleFormatter = new Intl.DateTimeFormat(undefined, {
+  month: 'long',
+  year: 'numeric',
+  timeZone,
+})
+const hourLabelFormatter = new Intl.DateTimeFormat(undefined, { hour: 'numeric', timeZone })
 const hourTitleFormatter = new Intl.DateTimeFormat(undefined, {
   month: 'long',
   day: 'numeric',
   hour: 'numeric',
   minute: '2-digit',
+  timeZone,
 })
 
 export function formatBucketLabel(start: Date, interval: UsageTimeseriesInterval) {

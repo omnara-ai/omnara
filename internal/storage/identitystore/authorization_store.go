@@ -17,49 +17,52 @@ func (s *Store) AuthorizeProject(ctx context.Context, input AuthorizeProjectInpu
 }
 
 func AuthorizeProject(ctx context.Context, q *dbsqlc.Queries, input AuthorizeProjectInput) (bool, error) {
-	if input.Principal.Type == "" || input.Principal.ID == uuid.Nil {
-		return false, storeerr.ErrUnauthorized
-	}
-	if input.OrgID == uuid.Nil {
-		return false, errors.New("org id is required")
-	}
-	if input.ProjectID == uuid.Nil {
-		return false, errors.New("project id is required")
-	}
 	if input.Action == "" {
 		return false, errors.New("action is required")
 	}
-	if !IsAccountPrincipal(input.Principal) {
-		return false, nil
+	roles, err := ProjectRoles(ctx, q, input.Principal, input.OrgID, input.ProjectID)
+	return ProjectRolesAllow(roles, input.Action), err
+}
+
+func (s *Store) ProjectRoles(
+	ctx context.Context, principal PrincipalRecord, orgID, projectID uuid.UUID,
+) ([]string, error) {
+	return ProjectRoles(ctx, s.q, principal, orgID, projectID)
+}
+
+func ProjectRoles(
+	ctx context.Context, q *dbsqlc.Queries, principal PrincipalRecord, orgID, projectID uuid.UUID,
+) ([]string, error) {
+	if principal.Type == "" || principal.ID == uuid.Nil {
+		return nil, storeerr.ErrUnauthorized
 	}
-	if input.Principal.OrgID != uuid.Nil && input.Principal.OrgID != input.OrgID {
-		return false, nil
+	if orgID == uuid.Nil {
+		return nil, errors.New("org id is required")
 	}
-	userID, orgAPIKeyID := AccountPrincipalIDs(input.Principal)
+	if projectID == uuid.Nil {
+		return nil, errors.New("project id is required")
+	}
+	if principal.OrgID != uuid.Nil && principal.OrgID != orgID {
+		return nil, nil
+	}
+	userID, orgAPIKeyID := AccountPrincipalIDs(principal)
 	if userID == nil && orgAPIKeyID == nil {
-		return false, nil
+		return nil, nil
 	}
-	roles, err := q.ListProjectAuthorizationRolesForPrincipal(
-		ctx,
-		dbsqlc.ListProjectAuthorizationRolesForPrincipalParams{
-			OrgID:       input.OrgID,
-			ProjectID:   input.ProjectID,
-			UserID:      userID,
-			OrgApiKeyID: orgAPIKeyID,
-		},
-	)
+	roles, err := q.ListProjectAuthorizationRolesForPrincipal(ctx, dbsqlc.ListProjectAuthorizationRolesForPrincipalParams{
+		OrgID: orgID, ProjectID: projectID, UserID: userID, OrgApiKeyID: orgAPIKeyID,
+	})
 	if err != nil {
-		return false, fmt.Errorf("load project authorization roles: %w", err)
+		return nil, fmt.Errorf("load project authorization roles: %w", err)
 	}
-	for _, role := range roles {
-		if authz.ProjectRoleAllows(role, input.Action) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return roles, nil
 }
 
 func (s *Store) AuthorizeOrg(ctx context.Context, input AuthorizeOrgInput) (bool, error) {
+	return AuthorizeOrg(ctx, s.q, input)
+}
+
+func AuthorizeOrg(ctx context.Context, q *dbsqlc.Queries, input AuthorizeOrgInput) (bool, error) {
 	if input.Principal.Type == "" || input.Principal.ID == uuid.Nil {
 		return false, storeerr.ErrUnauthorized
 	}
@@ -79,7 +82,7 @@ func (s *Store) AuthorizeOrg(ctx context.Context, input AuthorizeOrgInput) (bool
 	if userID == nil && orgAPIKeyID == nil {
 		return false, nil
 	}
-	role, err := s.q.GetOrgAuthorizationRoleForPrincipal(
+	role, err := q.GetOrgAuthorizationRoleForPrincipal(
 		ctx,
 		dbsqlc.GetOrgAuthorizationRoleForPrincipalParams{
 			OrgID:       input.OrgID,
@@ -94,6 +97,17 @@ func (s *Store) AuthorizeOrg(ctx context.Context, input AuthorizeOrgInput) (bool
 		return false, fmt.Errorf("load org authorization role: %w", err)
 	}
 	return authz.OrgRoleAllows(role, input.Action), nil
+}
+
+func RequireOrgOwner(ctx context.Context, q *dbsqlc.Queries, orgID uuid.UUID, principal PrincipalRecord) error {
+	owner, err := AuthorizeOrg(ctx, q, AuthorizeOrgInput{Principal: principal, OrgID: orgID, Action: OrgActionOwn})
+	if err != nil {
+		return err
+	}
+	if !owner {
+		return storeerr.ErrUnauthorized
+	}
+	return nil
 }
 
 func (s *Store) HasOrgMembership(ctx context.Context, principal PrincipalRecord, orgID uuid.UUID) (bool, error) {

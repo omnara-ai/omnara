@@ -6,6 +6,8 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/net/idna"
 	"golang.org/x/text/unicode/bidi"
 	"golang.org/x/text/unicode/norm"
@@ -19,9 +21,7 @@ func TestReviewedUnicodeVersions(t *testing.T) {
 		"normalization": norm.Version,
 		"bidi":          bidi.UnicodeVersion,
 	} {
-		if version != "17.0.0" {
-			t.Errorf("%s uses Unicode %s; review email-key compatibility before updating this test", source, version)
-		}
+		assert.Equal(t, "17.0.0", version, "%s", source)
 	}
 }
 
@@ -80,9 +80,7 @@ func TestNormalize(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := Normalize(test.email); got != test.want {
-				t.Fatalf("Normalize(%q) = %q, want %q", test.email, got, test.want)
-			}
+			require.Equal(t, test.want, Normalize(test.email), "Normalize(%q)", test.email)
 		})
 	}
 }
@@ -128,9 +126,7 @@ func TestNormalizeIsIdempotent(t *testing.T) {
 		}
 		input := string(runes)
 		once := Normalize(input)
-		if twice := Normalize(once); twice != once {
-			t.Fatalf("Normalize is not idempotent for %q: %q then %q", input, once, twice)
-		}
+		require.Equal(t, once, Normalize(once), "Normalize is not idempotent for %q", input)
 	}
 }
 
@@ -179,12 +175,9 @@ func TestNormalizeASCIIIsFixedPoint(t *testing.T) {
 
 func TestDomainProfileOnlyAddsFailuresToLookup(t *testing.T) {
 	t.Parallel()
-	inputs := append(asciiCorpus(),
-		"bücher.example", "BÜCHER.example", "bu\u0308cher.example", "straße.de", "STRAẞE.de",
-		"İstanbul.com", "I\u0307stanbul.com", "example。com", "\u0308example.com", "中文.中国",
-		"\u04c0.example", "\u0628\U0001171e.example", "BÜCHER.example.",
-		"ex\u3164ample.com",
-	)
+	inputs := append(asciiCorpus(), "bücher.example", "BÜCHER.example", "bu\u0308cher.example", "straße.de",
+		"STRAẞE.de", "İstanbul.com", "I\u0307stanbul.com", "example。com", "\u0308example.com", "中文.中国",
+		"\u04c0.example", "\u0628\U0001171e.example", "BÜCHER.example.", "ex\u3164ample.com")
 	for _, input := range inputs {
 		want, lookupErr := idna.Lookup.ToASCII(input)
 		got, err := domain.ToASCII(input)

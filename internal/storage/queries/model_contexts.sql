@@ -32,7 +32,7 @@ WHERE context.agent_id = sqlc.arg(agent_id)
       AND scoped_agent.id = sqlc.arg(agent_id)
   );
 
--- name: GetProviderReplaySuppressionCutoff :one
+-- name: ListProviderReplayRejectionCutoffs :many
 -- @sqlc-vet-disable model-provider-configs-deleted-at
 -- Replay safety remains part of immutable call lineage after provider soft deletion.
 WITH current_replay_identity AS MATERIALIZED (
@@ -53,8 +53,16 @@ WITH current_replay_identity AS MATERIALIZED (
         AND scoped_agent.id = sqlc.arg(agent_id)
     )
 )
-SELECT COALESCE((
-  SELECT MAX(failure.input_event_sequence)
+-- One row per rejected model slug, or a single row with a zero cutoff when
+-- there are none; callers decide which slugs share replay with the current one.
+SELECT current.provider_model_slug AS current_provider_model_slug,
+       current.api_format AS current_api_format,
+       COALESCE(failure.provider_model_slug, '')::text AS rejected_provider_model_slug,
+       COALESCE(failure.cutoff_event_sequence, 0)::bigint AS cutoff_event_sequence
+FROM current_replay_identity current
+LEFT JOIN LATERAL (
+  SELECT failure_revision.provider_model_slug,
+         MAX(failure.input_event_sequence) AS cutoff_event_sequence
   FROM model_call_contexts failure
   JOIN configured_model_revisions failure_revision
     ON failure_revision.org_id = failure.org_id
@@ -66,11 +74,10 @@ SELECT COALESCE((
     AND failure.error_kind = 'replay_rejected'
     AND failure.input_event_sequence <= current.input_event_sequence
     AND failure_revision.model_provider_config_id = current.model_provider_config_id
-    AND failure_revision.provider_model_slug = current.provider_model_slug
     AND failure.api_format = current.api_format
     AND failure.api_variant = current.api_variant
-), 0)::bigint AS cutoff_event_sequence
-FROM current_replay_identity current;
+  GROUP BY failure_revision.provider_model_slug
+) failure ON true;
 
 -- name: CountModelCallRetries :one
 SELECT (
@@ -95,3 +102,74 @@ WHERE context.agent_id = sqlc.arg(agent_id)
     WHERE scoped_agent.project_id = sqlc.arg(project_id)
       AND scoped_agent.id = sqlc.arg(agent_id)
   );
+
+-- name: CountModelCallRetriesWithErrorCode :one
+SELECT (
+  SELECT count(*) FROM model_call_contexts failure
+  WHERE failure.project_id = context.project_id
+    AND failure.agent_id = context.agent_id
+    AND failure.input_event_sequence = context.input_event_sequence
+    AND failure.operation_kind = context.operation_kind
+    AND failure.state = 'failed' AND failure.recovery_kind = 'retry'
+    AND failure.error_code = sqlc.arg(error_code)::text
+    AND (
+      failure.source_event_sequence_end > context.source_event_sequence_end
+      OR (failure.source_event_sequence_end IS NOT DISTINCT FROM context.source_event_sequence_end
+          AND failure.attempt_number <= context.attempt_number)
+    )
+)::bigint AS retry_count
+FROM model_call_contexts context
+WHERE context.agent_id = sqlc.arg(agent_id)
+  AND context.id = sqlc.arg(model_call_context_id)
+  AND EXISTS (
+    SELECT 1
+    FROM agents scoped_agent
+    WHERE scoped_agent.project_id = sqlc.arg(project_id)
+      AND scoped_agent.id = sqlc.arg(agent_id)
+  );
+
+-- name: ReadModelUsageRecoveryClock :one
+SELECT statement_timestamp()::timestamptz AS database_now;
+
+-- name: ListModelUsageRecoveries :many
+WITH schedule AS (
+  SELECT delay.microseconds * interval '1 microsecond' AS delay,
+    lead(delay.microseconds) OVER (ORDER BY delay.microseconds) * interval '1 microsecond' AS next_delay
+  FROM unnest(sqlc.arg(delay_microseconds)::bigint[]) AS delay(microseconds)
+), bounds AS (
+  SELECT schedule.delay, schedule.next_delay,
+    greatest(sqlc.arg(after_due_at)::timestamptz - schedule.delay,
+      sqlc.arg(until)::timestamptz - schedule.next_delay) AS start_at,
+    CASE WHEN sqlc.arg(until)::timestamptz - schedule.next_delay
+        >= sqlc.arg(after_due_at)::timestamptz - schedule.delay
+      THEN 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid
+      ELSE sqlc.arg(after_id)::uuid END AS start_id
+  FROM schedule
+)
+SELECT due.org_id, due.project_id, due.agent_id, due.id, due.provider_response_id,
+  revision.model_provider_config_id, due.due_at::timestamptz AS due_at,
+  (bounds.next_delay IS NULL)::boolean AS final
+FROM bounds
+CROSS JOIN LATERAL (
+  SELECT context.org_id, context.project_id, context.agent_id, context.id, context.provider_response_id,
+    context.configured_model_revision_id, context.completed_at + bounds.delay AS due_at
+  FROM model_call_contexts context
+  WHERE context.state IN ('failed', 'canceled')
+    AND context.api_variant = 'openrouter'
+    AND context.provider_response_id <> ''
+    AND context.provider_reported_cost_usd IS NULL
+    AND context.input_tokens_total IS NULL
+    AND context.output_tokens_total IS NULL
+    AND context.uncached_input_tokens IS NULL
+    AND context.cache_read_input_tokens IS NULL
+    AND context.cache_write_input_tokens IS NULL
+    AND context.reasoning_output_tokens IS NULL
+    AND (context.completed_at, context.id) > (bounds.start_at, bounds.start_id)
+    AND context.completed_at <= sqlc.arg(until)::timestamptz - bounds.delay
+  ORDER BY context.completed_at, context.id
+  LIMIT sqlc.arg(limit_count)
+) due
+JOIN configured_model_revisions revision ON revision.org_id = due.org_id
+  AND revision.id = due.configured_model_revision_id
+ORDER BY due.due_at, due.id
+LIMIT sqlc.arg(limit_count);

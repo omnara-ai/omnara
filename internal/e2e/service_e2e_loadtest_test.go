@@ -45,6 +45,7 @@ type loadModelConfig struct {
 }
 
 type loadFakeModel struct {
+	nonstream   atomic.Int64
 	cfg         atomic.Pointer[loadModelConfig]
 	historyDone sync.Map
 	requestMu   sync.Mutex
@@ -130,6 +131,9 @@ func (m *loadFakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} `json:"input"`
 	}
 	_ = json.Unmarshal(raw, &body)
+	if !body.Stream {
+		m.nonstream.Add(1)
+	}
 	messages := 0
 	for _, item := range body.Input {
 		if item.Role != "" || item.Type == "message" {
@@ -914,6 +918,10 @@ type loadStageResult struct {
 }
 
 func TestServiceE2ELoadAgents(t *testing.T) {
+	resultPath := os.Getenv("LOADTEST_RESULT_PATH")
+	if resultPath == "" {
+		resultPath = filepath.Join(os.TempDir(), "omnara-loadtest-results.json")
+	}
 	stages := loadEnvInts("LOADTEST_STAGES", []int{100, 250})
 	stageSeconds := loadEnvInt("LOADTEST_STAGE_SECONDS", 90)
 	warmupSeconds := loadEnvInt("LOADTEST_WARMUP_SECONDS", 30)
@@ -986,6 +994,9 @@ func TestServiceE2ELoadAgents(t *testing.T) {
 	defer redisClient.Close()
 	baseURL := env.databaseURL
 	env.databaseURL = withPoolMax(baseURL, apiPool)
+	env.apiListenAddr = strings.Replace(env.apiListenAddr, "0.0.0.0:", "127.0.0.1:", 1)
+	env.apiMetricsListenAddr = strings.Replace(env.apiMetricsListenAddr, "0.0.0.0:", "127.0.0.1:", 1)
+	env.maintenanceListenAddr = strings.Replace(env.maintenanceListenAddr, "0.0.0.0:", "127.0.0.1:", 1)
 	api := env.startAPI(t, ctx)
 	env.databaseURL = baseURL
 
@@ -1006,6 +1017,9 @@ func TestServiceE2ELoadAgents(t *testing.T) {
 		var firstErr atomic.Value
 		var created atomic.Int64
 		for i := range totalAgents {
+			if firstErr.Load() != nil {
+				break
+			}
 			wg.Add(1)
 			sem <- struct{}{}
 			go func(i int) {
@@ -1018,7 +1032,7 @@ func TestServiceE2ELoadAgents(t *testing.T) {
 					return
 				}
 				agents[i] = &loadAgent{id: id, project: project}
-				if c := created.Add(1); c%50000 == 0 {
+				if c := created.Add(1); c%25000 == 0 || c == 1000 {
 					t.Logf("created %d/%d agents, %.0f/s", c, totalAgents, float64(c)/time.Since(createStart).Seconds())
 				}
 			}(i)
@@ -1035,9 +1049,16 @@ func TestServiceE2ELoadAgents(t *testing.T) {
 		uuidByID[agent.uuid] = agent
 	}
 
+	if os.Getenv("LOADTEST_ANALYZE_BEFORE_MEASURE") == "1" {
+		_, err = env.db.Exec(ctx, "ANALYZE agents, agent_execution_state, agent_events")
+		require.NoError(t, err)
+	}
 	workerEnv := []string{
 		"OMNARA_DATABASE_URL=" + withPoolMax(baseURL, workerPool),
 		"OMNARA_WORKER_CAPACITY=" + strconv.Itoa(workerCapacity),
+	}
+	if claims := os.Getenv("LOADTEST_WORKER_CLAIM_CONCURRENCY"); claims != "" {
+		workerEnv = append(workerEnv, "OMNARA_WORKER_CLAIM_CONCURRENCY="+claims)
 	}
 	if profileDir != "" {
 		workerEnv = append(workerEnv, "OMNARA_PPROF=1")
@@ -1060,10 +1081,13 @@ func TestServiceE2ELoadAgents(t *testing.T) {
 	var turnSamples []loadTurnSample
 	var sendErrors atomic.Int64
 	var lastSendErr atomic.Value
+	var senders sync.WaitGroup
 	driverCtx, stopDriver := context.WithCancel(ctx)
 	defer stopDriver()
 	sendSem := make(chan struct{}, 128)
+	senders.Add(1)
 	go func() {
+		defer senders.Done()
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -1143,8 +1167,14 @@ WHERE NOT EXISTS (SELECT 1 FROM agent_wakeups w WHERE w.agent_id = a.id)
 			}
 			mu.Unlock()
 			for _, agent := range toSend {
-				sendSem <- struct{}{}
+				select {
+				case sendSem <- struct{}{}:
+				case <-driverCtx.Done():
+					return
+				}
+				senders.Add(1)
 				go func(agent *loadAgent) {
+					defer senders.Done()
 					defer func() { <-sendSem }()
 					observer.inputSent(agent.id, time.Now())
 					err := env.sendLoadInput(driverCtx, agent)
@@ -1152,6 +1182,9 @@ WHERE NOT EXISTS (SELECT 1 FROM agent_wakeups w WHERE w.agent_id = a.id)
 					defer mu.Unlock()
 					agent.sending = false
 					if err != nil {
+						if errors.Is(err, context.Canceled) && driverCtx.Err() != nil {
+							return
+						}
 						sendErrors.Add(1)
 						lastSendErr.Store(err.Error())
 						agent.nextAt = time.Now().Add(time.Second)
@@ -1250,6 +1283,7 @@ WHERE a.id = ANY($1::uuid[]) GROUP BY a.id`, ids)
 		windowStart := time.Now()
 		startTurns := len(turnSamples)
 		mu.Unlock()
+		t.Logf("MEASURE %s", windowStart.UTC().Format(time.RFC3339Nano))
 		startQueries, err := env.loadQuerySnapshot(ctx)
 		if err != nil {
 			t.Logf("query statistics unavailable: %v", err)
@@ -1307,7 +1341,11 @@ SELECT
 				inTurnMax = inTurn
 			}
 			samples++
-			stats := dockerStats("omnara-loadtest-pg", "omnara-loadtest-redis")
+			t.Logf("SAMPLE t=%.2f in_turn=%d ready=%d locks=%d inflight=%d requests_total=%d", time.Since(windowStart).Seconds(), inTurn, ready, locks, model.inflight.Load(), model.calls.Load())
+			var stats map[string]dockerSample
+			if os.Getenv("LOADTEST_PG_PIDFILE") == "" {
+				stats = dockerStats("omnara-loadtest-pg", "omnara-loadtest-redis")
+			}
 			for name, s := range stats {
 				dockerCPU[name] += s.cpuPercent
 				dockerMem[name] += s.memMB
@@ -1392,14 +1430,18 @@ SELECT
  WHERE created_at >= $1 AND created_at < $2`, windowStart, windowEnd).Scan(&acceptedOutputs))
 		providerRequests := observer.requestsInWindow(windowStart, windowEnd)
 		var modelCalls, failed, toolResults int64
-		_ = env.db.QueryRow(ctx, `
+		err = env.db.QueryRow(ctx, `
 SELECT
   count(*) FILTER (WHERE state = 'succeeded'),
   count(*) FILTER (WHERE state = 'failed')
 FROM model_call_contexts WHERE completed_at >= $1 AND completed_at < $2`,
 			windowStart, windowEnd).Scan(&modelCalls, &failed)
-		_ = env.db.QueryRow(ctx, `SELECT count(*) FROM tool_call_results WHERE completed_at >= $1 AND completed_at < $2`,
-			windowStart, windowEnd).Scan(&toolResults)
+		require.NoError(t, err)
+		var badTools int64
+		err = env.db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE outcome <> 'succeeded') FROM tool_call_results WHERE completed_at >= $1 AND completed_at < $2`,
+			windowStart, windowEnd).Scan(&toolResults, &badTools)
+		require.NoError(t, err)
+		t.Logf("AUDIT from=%s to=%s model_success=%d model_failed=%d tool_results=%d nonsuccess_tools=%d", windowStart.UTC().Format(time.RFC3339Nano), windowEnd.UTC().Format(time.RFC3339Nano), modelCalls, failed, toolResults, badTools)
 		var gaps []float64
 		rows, err := env.db.Query(ctx, `
 WITH calls AS (
@@ -1427,6 +1469,12 @@ WHERE created_at >= $1::timestamptz AND prev_stop = 'tool_use' AND prev_done IS 
 		}
 		sort.Float64s(gaps)
 		providerGaps, providerStarts := observer.window(windowStart, windowEnd)
+		var inputs, distinctAgents, canceled int64
+		err = env.db.QueryRow(ctx, `SELECT count(*), count(DISTINCT agent_id) FROM agent_inputs WHERE input_kind='content' AND queued_at >= $1 AND queued_at < $2`, windowStart, windowEnd).Scan(&inputs, &distinctAgents)
+		require.NoError(t, err)
+		err = env.db.QueryRow(ctx, `SELECT count(*) FROM model_call_contexts WHERE state='canceled' AND completed_at >= $1 AND completed_at < $2`, windowStart, windowEnd).Scan(&canceled)
+		require.NoError(t, err)
+		t.Logf("VOLUME inputs=%d distinct_agents=%d model_canceled=%d tool_gaps=%d starts=%d nonstream_cumulative=%d", inputs, distinctAgents, canceled, len(providerGaps), len(providerStarts), model.nonstream.Load())
 		var starts []float64
 		startRows, err := env.db.Query(ctx, `
 SELECT extract(epoch FROM first_call.created_at - input.queued_at) * 1000
@@ -1475,7 +1523,7 @@ WHERE input.queued_at >= $1::timestamptz AND input.queued_at < $2::timestamptz`,
 			WorkerCPUMSPerCall: workerMS, TranscriptEventsAvg: transcriptEvents,
 			PGExitedBackends: exitedBackends, PGCPUWarning: pgWarning,
 			HistorySeconds: historySeconds, HistoryEventsAvg: historyEventsAvg,
-			HistoryCompactionAvoidance: "reported_input_tokens_1",
+			HistoryCompactionAvoidance: map[bool]string{true: "reported_input_tokens_1", false: "none"}[historyTarget > 0],
 
 			AcceptedModelOutputs:       acceptedOutputs,
 			AcceptedModelOutputsPerSec: float64(acceptedOutputs) / window,
@@ -1529,11 +1577,15 @@ WHERE input.queued_at >= $1::timestamptz AND input.queued_at < $2::timestamptz`,
 		encoded, err := json.Marshal(result)
 		require.NoError(t, err)
 		t.Logf("RESULT %s", encoded)
+		stageBytes, err := json.MarshalIndent(results, "", "  ")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(resultPath, stageBytes, 0600))
 		if v := lastSendErr.Load(); v != nil {
 			t.Logf("send errors so far: %d (last: %v)", sendErrors.Load(), v)
 		}
 	}
 	stopDriver()
+	senders.Wait()
 	var dbSize string
 	_ = env.db.QueryRow(ctx, `SELECT pg_size_pretty(pg_database_size(current_database()))`).Scan(&dbSize)
 	var events, agentsCount int64
@@ -1543,9 +1595,9 @@ WHERE input.queued_at >= $1::timestamptz AND input.queued_at < $2::timestamptz`,
 		agentsCount, events, dbSize, model.calls.Load(), model.maxInflight.Load(), sendErrors.Load())
 	encoded, err := json.MarshalIndent(results, "", "  ")
 	require.NoError(t, err)
-	_ = os.WriteFile("/tmp/omnara-loadtest-results.json", encoded, 0o644)
+	require.NoError(t, os.WriteFile(resultPath, encoded, 0o600))
 	if os.Getenv("LOADTEST_HOLD") == "1" {
-		t.Logf("holding environment; schema=%s", env.databaseSchema)
+		t.Logf("holding environment; database=%s", env.db.Config().ConnConfig.Database)
 		<-ctx.Done()
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMachineMetadataLimits(t *testing.T) {
@@ -26,12 +28,9 @@ func TestMachineMetadataLimits(t *testing.T) {
 		IdempotencyKey: "idem-object-metadata-machine",
 		Metadata:       resourcemeta.Metadata{"team": "infra", "region": "us-east-1"},
 	})
-	if err != nil {
-		t.Fatalf("create machine with object metadata: %v", err)
-	}
-	if !sameJSON(machine.Metadata, json.RawMessage(`{"team":"infra","region":"us-east-1"}`)) {
-		t.Fatalf("machine metadata = %s", machine.Metadata)
-	}
+	require.NoError(t, err, "create machine with object metadata")
+	require.True(t, sameJSON(machine.Metadata, json.RawMessage(`{"team":"infra","region":"us-east-1"}`)),
+		"machine metadata = %s", machine.Metadata)
 
 	_, err = store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
 		OrgID:          testOrgID,
@@ -39,9 +38,8 @@ func TestMachineMetadataLimits(t *testing.T) {
 		IdempotencyKey: "idem-bad-metadata-machine",
 		Metadata:       resourcemeta.Metadata{"": "value"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "machine metadata") {
-		t.Fatalf("create machine invalid metadata error = %v", err)
-	}
+	require.Error(t, err, "create machine invalid metadata error")
+	require.Contains(t, err.Error(), "machine metadata", "create machine invalid metadata error")
 
 	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
 		OrgID:          testOrgID,
@@ -56,7 +54,7 @@ func TestMachineMetadataLimits(t *testing.T) {
 
 	machinePool, err := store.Execution().CreateMachinePool(
 		ctx,
-		completeMachinePoolCreateInputForTest(t, ctx, store, machinePoolInputWithDefaultMachineForTest(
+		completeMachinePoolCreateInputForTest(t, ctx, store, storagefixture.MachinePoolInputWithDefaultMachine(
 			executionstore.CreateMachinePoolInput{
 				OrgID:              testOrgID,
 				Name:               "Metadata Pool",
@@ -67,7 +65,7 @@ func TestMachineMetadataLimits(t *testing.T) {
 				MaxMachineCPU:      new(32),
 				MaxMachineMemoryMB: new(65536),
 			},
-			defaultMachineFieldsForTest{
+			storagefixture.DefaultMachineFields{
 				DefaultMachineCPU:             1,
 				DefaultMachineMemoryMB:        1024,
 				DefaultMachineEnv:             json.RawMessage(`{}`),
@@ -75,9 +73,7 @@ func TestMachineMetadataLimits(t *testing.T) {
 			},
 		)))
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	_, err = store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
 		OrgID:          testOrgID,
 		ProjectID:      testProjectID,
@@ -91,13 +87,8 @@ func TestMachineMetadataLimits(t *testing.T) {
 	}
 
 	var badMachineRows int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM machines WHERE org_id = $1 AND display_name = 'Bad Metadata Machine'`, testOrgID,
-	).
-		Scan(&badMachineRows); err != nil {
-		t.Fatalf("count invalid machine rows: %v", err)
-	}
-	if badMachineRows != 0 {
-		t.Fatalf("invalid metadata persisted %d machine rows", badMachineRows)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM machines WHERE org_id = $1 AND display_name = 'Bad Metadata Machine'`, testOrgID).
+		Scan(&badMachineRows), "count invalid machine rows")
+	require.Equal(t, 0, badMachineRows, "invalid metadata persisted")
 }

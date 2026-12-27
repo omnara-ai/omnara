@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListFilesOffsetValidation(t *testing.T) {
@@ -36,13 +37,10 @@ func TestListFilesOffsetValidation(t *testing.T) {
 	}
 	for _, offset := range []int{-1, toolcatalog.StorageListMaxOffset + 1} {
 		raw, err := json.Marshal(storageListRequest{Pattern: "/memory/**", Offset: offset})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := validateStorageList(raw); err == nil ||
-			!strings.Contains(err.Error(), "offset must be between 0 and") {
-			t.Fatalf("offset %d: %v", offset, err)
-		}
+		require.NoError(t, err)
+		err = validateStorageList(raw)
+		require.Error(t, err, "offset %d", offset)
+		require.Contains(t, err.Error(), "offset must be between 0 and", "offset %d", offset)
 	}
 }
 
@@ -52,9 +50,7 @@ func TestStorageListLiteralRootValidation(t *testing.T) {
 		"/artifacts/*.pdf", "/artifacts/art_*", "/*", "/**", "/**/review-note.txt", "/mem*/*", "/unknown/*",
 	} {
 		raw, err := json.Marshal(storageListRequest{Pattern: pattern})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		err = validateRegisteredToolInput(toolcatalog.ToolNameStorageList, raw)
 		valid := pattern == "/memory" || pattern == "/artifacts" ||
 			strings.HasPrefix(pattern, "/memory/") || strings.HasPrefix(pattern, "/artifacts/")

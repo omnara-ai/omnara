@@ -14,6 +14,7 @@ import {
   type UsageSeries,
   usageTicks,
 } from '@/components/usage/usage-chart-data'
+import { usageInUTC, useCurrentHour } from '@/components/usage/usage-date-range'
 import { cn } from '@/lib/utils'
 
 const plotHeightClass = 'h-56 sm:h-72'
@@ -32,7 +33,7 @@ const axisTitles = {
 
 export function UsageChart({ data, label }: { data: UsageChartData; label: string }) {
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null)
-  const [now] = useState(Date.now)
+  const now = useCurrentHour()
   const count = data.columns.length
   const ticks = usageTicks(Math.max(0, ...data.columns.map((column) => column.total)))
   const top = ticks.at(-1) ?? 0
@@ -162,6 +163,9 @@ export function UsageChart({ data, label }: { data: UsageChartData; label: strin
           ) : null,
         )}
       </div>
+      {usageInUTC && (
+        <p className="text-muted-foreground col-start-3 text-right text-xs">Times are in UTC</p>
+      )}
     </div>
   )
 }

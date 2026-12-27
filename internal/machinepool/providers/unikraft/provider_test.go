@@ -23,26 +23,13 @@ func TestUnikraftProviderProvisionCreatesDisposableInstance(t *testing.T) {
 	provider := newTestProvider(api)
 	machineID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision unikraft machine: %v", err)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "machine-token", nil, true)
+	require.NoError(t, err, "provision unikraft machine")
 	wantName := mustInstanceName(t, machineID)
 	wantResourceID := "uuid-" + wantName
-	if result.ProviderResourceID != wantResourceID {
-		t.Fatalf("provider resource id = %q, want UUID %q", result.ProviderResourceID, wantResourceID)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	require.Equal(t, wantResourceID, result.ProviderResourceID, "provider resource id")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 	create := api.createRequests[0]
 	if create.Name != wantName || create.Image != "registry.example/daemon:latest" || create.MemoryMB != 1024 ||
 		create.VCPUs != 1 ||
@@ -56,9 +43,7 @@ func TestUnikraftProviderProvisionCreatesDisposableInstance(t *testing.T) {
 		"OMNARA_MACHINE_TOKEN",
 		providers.ManagedBootstrapScriptEnvVar,
 	} {
-		if create.Env[key] == "" {
-			t.Fatalf("missing bootstrap env %s in %+v", key, create.Env)
-		}
+		require.NotEmpty(t, create.Env[key], "missing bootstrap env %s in %+v", key, create.Env)
 	}
 	for _, key := range []string{
 		"OMNARA_HOME",
@@ -66,31 +51,24 @@ func TestUnikraftProviderProvisionCreatesDisposableInstance(t *testing.T) {
 		"OMNARA_DAEMON_RELEASE_URL",
 		"OMNARA_DAEMON_SEED_PATH",
 	} {
-		if _, ok := create.Env[key]; ok {
-			t.Fatalf("provider should not supply %s: %+v", key, create.Env)
-		}
+		_, ok := create.Env[key]
+		require.False(t, ok, "provider should not supply %s: %+v", key, create.Env)
 	}
 	if !reflect.DeepEqual(create.Args, providers.ManagedDaemonLauncherArgs()) {
 		t.Fatalf("create args = %#v, want %#v", create.Args, providers.ManagedDaemonLauncherArgs())
 	}
 	bootstrapScript := decodeManagedBootstrapScript(t, create.Env[providers.ManagedBootstrapScriptEnvVar])
 	for _, value := range []string{`"${OMNARA_INSTALLER_URL:?}"`, "--install-only", "start --no-service"} {
-		if !strings.Contains(bootstrapScript, value) {
-			t.Fatalf("bootstrap script missing %q", value)
-		}
+		require.Contains(t, bootstrapScript, value, "bootstrap script missing %q", value)
 	}
-	if _, ok := create.Env["OMNARA_INSTALLATION_ID"]; ok {
-		t.Fatalf("installation id should not be supplied to daemon: %+v", create.Env)
-	}
-	if _, ok := create.Env["OMNARA_MACHINE_ID"]; ok {
-		t.Fatalf("machine id should not be supplied to daemon: %+v", create.Env)
-	}
-	if _, ok := create.Env["APP_ENV"]; ok {
-		t.Fatalf("provisioning env includes execution env: %+v", create.Env)
-	}
-	if _, ok := create.Env[testStartupScriptEnvVar]; ok {
-		t.Fatalf("startup script env should be omitted without startup_script: %+v", create.Env)
-	}
+	_, ok := create.Env["OMNARA_INSTALLATION_ID"]
+	require.False(t, ok, "installation id should not be supplied to daemon: %+v", create.Env)
+	_, ok = create.Env["OMNARA_MACHINE_ID"]
+	require.False(t, ok, "machine id should not be supplied to daemon: %+v", create.Env)
+	_, ok = create.Env["APP_ENV"]
+	require.False(t, ok, "provisioning env includes execution env: %+v", create.Env)
+	_, ok = create.Env[testStartupScriptEnvVar]
+	require.False(t, ok, "startup script env should be omitted without startup_script: %+v", create.Env)
 }
 
 func TestUnikraftProviderProvisionTrimsImage(t *testing.T) {
@@ -102,24 +80,14 @@ func TestUnikraftProviderProvisionTrimsImage(t *testing.T) {
 		context.Background(),
 		testInstallationID(),
 		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{
-				"provider_options": map[string]any{
-					"image": " registry.example/daemon:latest ",
-				},
-			},
-		),
+		testMachineProvisioning(t,
+			map[string]any{"provider_options": map[string]any{"image": " registry.example/daemon:latest "}}),
 		"machine-token",
 		nil,
 		true,
 	)
-	if err != nil {
-		t.Fatalf("provision unikraft machine: %v", err)
-	}
-	if got := api.createRequests[0].Image; got != "registry.example/daemon:latest" {
-		t.Fatalf("create image = %q, want trimmed image", got)
-	}
+	require.NoError(t, err, "provision unikraft machine")
+	require.Equal(t, "registry.example/daemon:latest", api.createRequests[0].Image, "create image")
 }
 
 func TestUnikraftProviderProvisionIncludesStartupScriptOrchestration(t *testing.T) {
@@ -132,24 +100,17 @@ func TestUnikraftProviderProvisionIncludesStartupScriptOrchestration(t *testing.
 		context.Background(),
 		testInstallationID(),
 		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"startup_script": "echo startup-ready\n"}},
-		),
+		testMachineProvisioning(t,
+			map[string]any{"provider_options": map[string]any{"startup_script": "echo startup-ready\n"}}),
 		"opaque-machine-token",
 		map[string]string{"USER_TOKEN": strings.Repeat("b", 256)},
 		true,
 	)
-	if err != nil {
-		t.Fatalf("provision unikraft machine: %v", err)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	require.NoError(t, err, "provision unikraft machine")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 	create := api.createRequests[0]
-	if got := create.Env[testStartupScriptEnvVar]; got != base64.StdEncoding.EncodeToString([]byte(startupScript)) {
-		t.Fatalf("startup script env = %q, want encoded script", got)
-	}
+	require.Equal(t, base64.StdEncoding.EncodeToString([]byte(startupScript)), create.Env[testStartupScriptEnvVar],
+		"startup script env")
 	if !reflect.DeepEqual(create.Args, providers.ManagedDaemonLauncherArgs()) {
 		t.Fatalf("create args = %#v, want %#v", create.Args, providers.ManagedDaemonLauncherArgs())
 	}
@@ -158,9 +119,8 @@ func TestUnikraftProviderProvisionIncludesStartupScriptOrchestration(t *testing.
 		!strings.Contains(bootstrapScript, `"${OMNARA_INSTALLER_URL:?}"`) {
 		t.Fatalf("bootstrap script does not include startup orchestration and daemon launcher")
 	}
-	if size := unikraftApplicationCommandLineBytes(create.Args, create.Env); size > 2560 {
-		t.Fatalf("managed application command line is %d bytes, want at most 2560", size)
-	}
+	require.LessOrEqual(t, unikraftApplicationCommandLineBytes(create.Args, create.Env), 2560,
+		"managed application command line is")
 }
 
 func unikraftApplicationCommandLineBytes(args []string, env map[string]string) int {
@@ -179,25 +139,14 @@ func TestUnikraftProviderProvisionIncludesMachineEnv(t *testing.T) {
 	provider := newTestProvider(api)
 	machineID := uuid.New()
 
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"},
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision unikraft machine: %v", err)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "machine-token",
+		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"}, true)
+	require.NoError(t, err, "provision unikraft machine")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 	create := api.createRequests[0]
-	if create.Env["APP_ENV"] != "production" || create.Env["GITHUB_TOKEN"] != "resolved-secret" {
-		t.Fatalf("create env missing machine env: %+v", create.Env)
-	}
+	require.Equal(t, "production", create.Env["APP_ENV"], "create env missing machine env: %+v", create.Env)
+	require.Equal(t, "resolved-secret", create.Env["GITHUB_TOKEN"], "create env missing machine env: %+v", create.Env)
 	if create.Env["OMNARA_API_URL"] == "" || create.Env["OMNARA_MACHINE_TOKEN"] != "machine-token" {
 		t.Fatalf("create env missing bootstrap env: %+v", create.Env)
 	}
@@ -207,41 +156,20 @@ func TestUnikraftProviderAcceptsFutureMetroSlug(t *testing.T) {
 	api := &fakeAPI{instancesByName: map[string]instance{}}
 	provider := newTestProvider(api)
 	machineID := uuid.New()
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"metro": "future-us-1"}},
-		),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("expected future metro slug to pass local validation: %v", err)
-	}
+	_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, map[string]any{"provider_options": map[string]any{"metro": "future-us-1"}}),
+		"machine-token", nil, true)
+	require.NoError(t, err, "expected future metro slug to pass local validation")
 }
 
 func TestUnikraftProviderRejectsInvalidMetroSlug(t *testing.T) {
 	provider := newTestProvider(&fakeAPI{instancesByName: map[string]instance{}})
 	machineID := uuid.New()
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"metro": "bad/metro"}},
-		),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), "lowercase letters, numbers, or hyphens") {
-		t.Fatalf("expected invalid metro slug error, got %v", err)
-	}
+	_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, map[string]any{"provider_options": map[string]any{"metro": "bad/metro"}}),
+		"machine-token", nil, true)
+	require.Error(t, err, "expected invalid metro slug error")
+	require.Contains(t, err.Error(), "lowercase letters, numbers, or hyphens", "expected invalid metro slug error")
 }
 
 func TestUnikraftProviderRequiresMetro(t *testing.T) {
@@ -254,60 +182,25 @@ func TestUnikraftProviderRequiresMetro(t *testing.T) {
 		testInstallationID(),
 		machineID,
 		executionstore.MachineProvisioningConfig{
-			CPU:      &cpu,
-			MemoryMB: &memoryMB,
-			ProviderOptions: map[string]json.RawMessage{
-				"image": json.RawMessage(`"registry.example/daemon:latest"`),
-			},
+			CPU:             &cpu,
+			MemoryMB:        &memoryMB,
+			ProviderOptions: map[string]json.RawMessage{"image": json.RawMessage(`"registry.example/daemon:latest"`)},
 		},
 		"machine-token",
 		nil,
 		true,
 	)
-	if err == nil || !strings.Contains(err.Error(), "requires metro") {
-		t.Fatalf("expected missing metro error, got %v", err)
-	}
+	require.Error(t, err, "expected missing metro error")
+	require.Contains(t, err.Error(), "requires metro", "expected missing metro error")
 }
 
-func TestUnikraftProviderRejectsRestartPolicyProviderOption(t *testing.T) {
-	api := &fakeAPI{instancesByName: map[string]instance{}}
-	provider := newTestProvider(api)
-	machineID := uuid.New()
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"restart_policy": "never"}},
-		),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), `unknown field "restart_policy"`) {
-		t.Fatalf("expected restart_policy to be rejected as a config field, got %v", err)
-	}
-}
-
-func TestUnikraftProviderRejectsUserArgsUntilStartupScriptsAreSupported(t *testing.T) {
-	api := &fakeAPI{instancesByName: map[string]instance{}}
-	provider := newTestProvider(api)
-	machineID := uuid.New()
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"args": []string{"echo", "user"}}},
-		),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), `unknown field "args"`) {
-		t.Fatalf("expected args to be rejected, got %v", err)
+func TestUnikraftProviderRejectsUnsupportedProviderOptions(t *testing.T) {
+	for key, value := range map[string]any{"restart_policy": "never", "args": []string{"echo", "user"}} {
+		provider := newTestProvider(&fakeAPI{instancesByName: map[string]instance{}})
+		_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+			testMachineProvisioning(t, map[string]any{"provider_options": map[string]any{key: value}}),
+			"machine-token", nil, true)
+		require.ErrorContains(t, err, `unknown field "`+key+`"`)
 	}
 }
 
@@ -318,34 +211,21 @@ func TestUnikraftProviderRejectsInvalidStartupScriptShape(t *testing.T) {
 		context.Background(),
 		testInstallationID(),
 		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"startup_script": []string{"echo", "bad"}}},
-		),
+		testMachineProvisioning(t,
+			map[string]any{"provider_options": map[string]any{"startup_script": []string{"echo", "bad"}}}),
 		"machine-token",
 		nil,
 		true,
 	)
-	if err == nil || !strings.Contains(err.Error(), "cannot unmarshal array") {
-		t.Fatalf("expected non-string startup_script error, got %v", err)
-	}
+	require.Error(t, err, "expected non-string startup_script error")
+	require.Contains(t, err.Error(), "cannot unmarshal array", "expected non-string startup_script error")
 
 	oversized := strings.Repeat("x", 64*1024+1)
-	_, err = provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(
-			t,
-			map[string]any{"provider_options": map[string]any{"startup_script": oversized}},
-		),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), "startup_script must be at most") {
-		t.Fatalf("expected startup_script size error, got %v", err)
-	}
+	_, err = provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, map[string]any{"provider_options": map[string]any{"startup_script": oversized}}),
+		"machine-token", nil, true)
+	require.Error(t, err, "expected startup_script size error")
+	require.Contains(t, err.Error(), "startup_script must be at most", "expected startup_script size error")
 }
 
 func TestUnikraftProviderProvisionRecoversFromCreateErrorWhenInstanceExists(t *testing.T) {
@@ -357,25 +237,12 @@ func TestUnikraftProviderProvisionRecoversFromCreateErrorWhenInstanceExists(t *t
 		createErrStillCreatesRecord: true,
 	}
 	provider := newTestProvider(api)
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision should recover by inspecting existing instance: %v", err)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "machine-token", nil, true)
+	require.NoError(t, err, "provision should recover by inspecting existing instance")
 	wantResourceID := "uuid-" + name
-	if result.ProviderResourceID != wantResourceID {
-		t.Fatalf("provider resource id = %q, want %q", result.ProviderResourceID, wantResourceID)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	require.Equal(t, wantResourceID, result.ProviderResourceID, "provider resource id")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 }
 
 func TestUnikraftProviderProvisionRetriesDoNotCreateCompetingInstances(t *testing.T) {
@@ -384,43 +251,16 @@ func TestUnikraftProviderProvisionRetriesDoNotCreateCompetingInstances(t *testin
 	provider := newTestProvider(api)
 	machineProvisioning := testMachineProvisioning(t, nil)
 
-	first, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"machine-token-a",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("first provision: %v", err)
-	}
-	second, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"machine-token-b",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("second provision: %v", err)
-	}
-	if first.ProviderResourceID == "" || first.ProviderResourceID != second.ProviderResourceID {
-		t.Fatalf(
-			"provider resource ids first=%q second=%q, want same non-empty id",
-			first.ProviderResourceID,
-			second.ProviderResourceID,
-		)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
-	if got := api.createRequests[0].Env["OMNARA_MACHINE_TOKEN"]; got != "machine-token-a" {
-		t.Fatalf("created instance token = %q, want first bootstrap token", got)
-	}
+	first, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID, machineProvisioning,
+		"machine-token-a", nil, true)
+	require.NoError(t, err, "first provision")
+	second, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID, machineProvisioning,
+		"machine-token-b", nil, true)
+	require.NoError(t, err, "second provision")
+	require.NotEmpty(t, first.ProviderResourceID, "provider resource ids first")
+	require.Equal(t, second.ProviderResourceID, first.ProviderResourceID, "provider resource ids first")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
+	require.Equal(t, "machine-token-a", api.createRequests[0].Env["OMNARA_MACHINE_TOKEN"], "created instance token")
 }
 
 func TestUnikraftProviderInspectMachineByUUIDAndMachineID(t *testing.T) {
@@ -430,33 +270,17 @@ func TestUnikraftProviderInspectMachineByUUIDAndMachineID(t *testing.T) {
 	provider := &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 	machineProvisioning := testMachineProvisioning(t, nil)
 
-	byUUID, found, err := provider.InspectMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"uuid-1",
-	)
-	if err != nil {
-		t.Fatalf("inspect by uuid: %v", err)
-	}
-	if !found || byUUID != "uuid-1" {
-		t.Fatalf("inspect by uuid found=%v resourceID=%q, want found with uuid", found, byUUID)
-	}
+	byUUID, found, err := provider.InspectMachine(context.Background(), testInstallationID(), machineID,
+		machineProvisioning, "uuid-1")
+	require.NoError(t, err, "inspect by uuid")
+	require.True(t, found, "inspect by uuid found")
+	require.Equal(t, "uuid-1", byUUID, "inspect by uuid found")
 
-	byMachineID, found, err := provider.InspectMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"",
-	)
-	if err != nil {
-		t.Fatalf("inspect by machine id: %v", err)
-	}
-	if !found || byMachineID != "uuid-1" {
-		t.Fatalf("inspect by machine id found=%v resourceID=%q, want found with uuid", found, byMachineID)
-	}
+	byMachineID, found, err := provider.InspectMachine(context.Background(), testInstallationID(), machineID,
+		machineProvisioning, "")
+	require.NoError(t, err, "inspect by machine id")
+	require.True(t, found, "inspect by machine id found")
+	require.Equal(t, "uuid-1", byMachineID, "inspect by machine id found")
 }
 
 func TestUnikraftProviderInspectMachineByUUIDRejectsMissingUUID(t *testing.T) {
@@ -464,16 +288,10 @@ func TestUnikraftProviderInspectMachineByUUIDRejectsMissingUUID(t *testing.T) {
 	api := &fakeAPI{instancesByUUID: map[string]instance{"uuid-1": {Name: "bad"}}}
 	provider := &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 
-	_, _, err := provider.InspectMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"uuid-1",
-	)
-	if err == nil || !strings.Contains(err.Error(), "missing instance uuid") {
-		t.Fatalf("expected missing uuid error, got %v", err)
-	}
+	_, _, err := provider.InspectMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "uuid-1")
+	require.Error(t, err, "expected missing uuid error")
+	require.Contains(t, err.Error(), "missing instance uuid", "expected missing uuid error")
 }
 
 func TestUnikraftProviderDeleteByUUID(t *testing.T) {
@@ -485,66 +303,33 @@ func TestUnikraftProviderDeleteByUUID(t *testing.T) {
 		"uuid-foreign": {UUID: "uuid-foreign", Name: "other"},
 	}}
 	provider := &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
-	err = provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
+	err = provider.DeleteMachine(context.Background(), testInstallationID(), machineID, testMachineProvisioning(t, nil),
+		"uuid-1")
+	require.NoError(t, err, "delete by uuid")
+	require.Len(t, api.deletedUUIDs, 1, "delete by uuid deleted")
+	require.Equal(t, "uuid-1", api.deletedUUIDs[0], "delete by uuid deleted")
+	if err := provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
 		testMachineProvisioning(t, nil),
-		"uuid-1",
-	)
-	if err != nil {
-		t.Fatalf("delete by uuid: %v", err)
-	}
-	if len(api.deletedUUIDs) != 1 || api.deletedUUIDs[0] != "uuid-1" {
-		t.Fatalf("delete by uuid deleted=%+v, want uuid-1", api.deletedUUIDs)
-	}
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"uuid-foreign",
-	); err == nil || !strings.Contains(err.Error(), "expected allocation name") {
+		"uuid-foreign"); err == nil || !strings.Contains(err.Error(), "expected allocation name") {
 		t.Fatalf("foreign machine error = %v, want ownership error", err)
 	}
-	if len(api.deletedUUIDs) != 1 {
-		t.Fatalf("deleted foreign instance: %v", api.deletedUUIDs)
-	}
+	require.Len(t, api.deletedUUIDs, 1, "deleted foreign instance")
 	api.instancesByName = map[string]instance{name: {UUID: "uuid-current", Name: name}}
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"uuid-stale",
-	); err != nil {
-		t.Fatalf("delete by allocation name: %v", err)
-	}
-	if len(api.deletedUUIDs) != 2 || api.deletedUUIDs[1] != "uuid-current" {
-		t.Fatalf("deleted instances: %v", api.deletedUUIDs)
-	}
+	require.NoError(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "uuid-stale"), "delete by allocation name")
+	require.Len(t, api.deletedUUIDs, 2, "deleted instances")
+	require.Equal(t, "uuid-current", api.deletedUUIDs[1], "deleted instances")
 	delete(api.instancesByName, name)
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"uuid-already-absent",
-	); err != nil {
-		t.Fatalf("delete already absent machine: %v", err)
-	}
-	if len(api.deletedUUIDs) != 2 {
-		t.Fatalf("already absent machine caused a delete request: %v", api.deletedUUIDs)
-	}
+	require.NoError(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "uuid-already-absent"), "delete already absent machine")
+	require.Len(t, api.deletedUUIDs, 2, "already absent machine caused a delete request")
 }
 
 func TestUnikraftProviderDeleteUsesOnlyImmutableMetroFromStoredProvisioning(t *testing.T) {
 	machineID := uuid.New()
 	name, err := providers.MachineAllocationName(testInstallationID(), machineID)
 	require.NoError(t, err)
-	api := &fakeAPI{instancesByUUID: map[string]instance{
-		"uuid-existing": {UUID: "uuid-existing", Name: name},
-	}}
+	api := &fakeAPI{instancesByUUID: map[string]instance{"uuid-existing": {UUID: "uuid-existing", Name: name}}}
 	provider := &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 	machineProvisioning := testMachineProvisioning(t, nil)
 	machineProvisioning.CPU = nil
@@ -553,25 +338,14 @@ func TestUnikraftProviderDeleteUsesOnlyImmutableMetroFromStoredProvisioning(t *t
 	machineProvisioning.ProviderOptions["startup_script"] = json.RawMessage(`["stored"]`)
 	machineProvisioning.ProviderOptions["removed_option"] = json.RawMessage(`true`)
 
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"uuid-existing",
-	); err != nil {
-		t.Fatalf("delete machine with stored provisioning: %v", err)
-	}
-	if len(api.deletedUUIDs) != 1 || api.deletedUUIDs[0] != "uuid-existing" {
-		t.Fatalf("deleted instances = %v, want uuid-existing", api.deletedUUIDs)
-	}
+	require.NoError(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		machineProvisioning, "uuid-existing"), "delete machine with stored provisioning")
+	require.Len(t, api.deletedUUIDs, 1, "deleted instances")
+	require.Equal(t, "uuid-existing", api.deletedUUIDs[0], "deleted instances")
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 }
 
 type fakeAPI struct {
@@ -691,26 +465,15 @@ func TestProviderCheckConnectionReadsQuotas(t *testing.T) {
 	}))
 	defer server.Close()
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
-	err = (&provider{api: client}).CheckConnection(
-		context.Background(),
-		executionstore.MachineProvisioningConfig{
-			ProviderOptions: map[string]json.RawMessage{"metro": json.RawMessage(`"fra"`)},
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "401") {
-		t.Fatalf("check connection error = %v, want HTTP 401", err)
-	}
-	err = (&provider{api: client}).CheckConnection(
-		context.Background(),
-		executionstore.MachineProvisioningConfig{
-			ProviderOptions: map[string]json.RawMessage{"metro": json.RawMessage(`"bad metro"`)},
-		},
-	)
-	if !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("check connection error = %v, want an invalid request", err)
-	}
+	err = (&provider{api: client}).CheckConnection(context.Background(), executionstore.MachineProvisioningConfig{
+		ProviderOptions: map[string]json.RawMessage{"metro": json.RawMessage(`"fra"`)},
+	})
+	require.Error(t, err, "check connection error")
+	require.Contains(t, err.Error(), "401", "check connection error")
+	err = (&provider{api: client}).CheckConnection(context.Background(), executionstore.MachineProvisioningConfig{
+		ProviderOptions: map[string]json.RawMessage{"metro": json.RawMessage(`"bad metro"`)},
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "check connection error = %v, want an invalid request", err)
 }

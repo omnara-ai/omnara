@@ -35,9 +35,9 @@ func TestCaptureOpeningPlanWithStaleInputStatistics(t *testing.T) {
 		"sqlc.arg(watermark)", "$2::bigint",
 		"sqlc.arg(stop_sequence)", "$3::bigint",
 		"sqlc.arg(turn_id)", "$4::uuid",
+		"sqlc.arg(project_id)", "$5::uuid",
 	).Replace(string(raw))
-	require.NotContains(t, query, "project_id")
-	_, err = u.DB().Exec(ctx, "PREPARE opening_plan(uuid,bigint,bigint,uuid) AS "+query)
+	_, err = u.DB().Exec(ctx, "PREPARE opening_plan(uuid,bigint,bigint,uuid,uuid) AS "+query)
 	require.NoError(t, err)
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		_, err = u.DB().Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
@@ -47,14 +47,14 @@ func TestCaptureOpeningPlanWithStaleInputStatistics(t *testing.T) {
 			require.NoError(t, u.DB().QueryRow(ctx,
 				"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE opening_plan('"+agent.String()+"',"+
 					strconv.FormatInt(admitted.Inputs[0].Event.Sequence, 10)+","+strconv.FormatInt(stop, 10)+
-					",'"+admitted.TurnID.String()+"')").Scan(&plan))
+					",'"+admitted.TurnID.String()+"','"+f.project.String()+"')").Scan(&plan))
 			require.NotContains(t, string(plan), "agent_inputs_content_project_queued_idx", "%s", plan)
 			require.Contains(t, string(plan), "agent_inputs_agent_id_id_key", "%s", plan)
 			var id uuid.UUID
 			var sequence int64
 			var created any
 			require.NoError(t, u.DB().QueryRow(ctx, query, agent, admitted.Inputs[0].Event.Sequence,
-				stop, admitted.TurnID).Scan(&id, &sequence, &created))
+				stop, admitted.TurnID, f.project).Scan(&id, &sequence, &created))
 			require.Equal(t, received.ID, id)
 		}
 	}

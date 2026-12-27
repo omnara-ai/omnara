@@ -111,44 +111,6 @@ it('authorizes in the same tab without polling and restarts an expired flow with
   expect(container.querySelector('[role="alert"]')).toBeNull()
 })
 
-it('explains an integration creation conflict before creating the Slack app', async () => {
-  const orgId = fakeId('org'),
-    projectId = fakeId('proj')
-  const projectPath = `/api/v1/orgs/${orgId}/projects/${projectId}`
-  const api = fakeApi([
-    {
-      method: 'POST',
-      path: projectPath + '/integrations',
-      respond: () =>
-        jsonResponse({ code: 'conflict', error: 'Integration name already exists' }, 409),
-    },
-  ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
-  act(() => {
-    root.render(
-      <OmnaraClientProvider client={client}>
-        <QueryClientProvider client={cache}>
-          <ConnectSlackForm orgId={orgId} projectId={projectId} />
-        </QueryClientProvider>
-      </OmnaraClientProvider>,
-    )
-  })
-  await enter('Name in Slack', 'Reviewer')
-  await enter('App configuration token', 'config-token')
-  await act(async () => {
-    document
-      .querySelector('form')
-      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-    await Promise.resolve()
-  })
-  await waitForUI(() => {
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-      'Integration name already exists. If you started setup earlier, open it from Integrations to continue.',
-    )
-  })
-  expect(api.requests.filter((request) => request.method === 'POST')).toHaveLength(1)
-})
-
 it('keeps focus and each Slack setup draft, including the icon, when switching methods', async () => {
   vi.stubGlobal(
     'createImageBitmap',

@@ -12,7 +12,36 @@ const (
 	AgentBacklogFullCode             = "agent_backlog_full"
 	ManagedWorkAdmissionDeniedCode   = "managed_work_admission_denied"
 	InsufficientOmnaraCreditsMessage = "Insufficient Omnara credits."
+	BudgetReachedCode                = "budget_reached"
+	BudgetModelUnpricedCode          = "budget_model_unpriced"
+	BudgetModelUnpricedMessage       = "This model has no price, so it can't run while a budget applies. " +
+		"An org admin can set its prices under Advanced in the model's Edit dialog."
 )
+
+func BudgetReachedMessage(scope, interval string) string {
+	period := interval
+	switch interval {
+	case "day":
+		period = "daily"
+	case "week":
+		period = "weekly"
+	case "month":
+		period = "monthly"
+	}
+	switch scope {
+	case "project":
+		return fmt.Sprintf("This project's %s budget has been reached. "+
+			"An org admin can raise it on the Usage page.", period)
+	case "profile":
+		return fmt.Sprintf("The top-level agent's profile has reached its %s budget. "+
+			"An org admin can raise it on that profile's Usage tab.", period)
+	case "agent":
+		return fmt.Sprintf("The top-level agent's %s budget has been reached. "+
+			"An org admin can raise it on that agent's page.", period)
+	}
+	return fmt.Sprintf("This organization's %s budget has been reached. "+
+		"An org admin can raise it on the Usage page.", period)
+}
 
 var (
 	ErrCheckpointBoundaryUnsafe = errors.New("context checkpoint boundary is unsafe")
@@ -21,7 +50,12 @@ var (
 		"This agent already has %d pending messages. "+
 			"Wait for messages to be processed or cancel a pending message, then try again.",
 		executionpolicy.MaxPendingAgentContentInputs)
-	ErrAgentBacklogFull              = errors.New(AgentBacklogFullMessage)
+	ErrAgentBacklogFull             = errors.New(AgentBacklogFullMessage)
+	AgentScheduledInputsFullMessage = fmt.Sprintf(
+		"This agent already has %d scheduled messages. "+
+			"Wait for one to be delivered or cancel one, then try again.",
+		executionpolicy.MaxScheduledAgentContentInputs)
+	ErrAgentScheduledInputsFull      = errors.New(AgentScheduledInputsFullMessage)
 	ErrInvalidRequest                = errors.New("invalid request")
 	ErrNoClaimableAgentWakeup        = errors.New("no claimable agent wakeup")
 	ErrAgentNotAdvanceable           = errors.New("agent is not advanceable")
@@ -47,6 +81,7 @@ var (
 	ErrFileReadOnly                  = errors.New("file access is read-only")
 	ErrExpectedDigestRequired        = errors.New("expected_digest is required")
 	ErrNotAFile                      = errors.New("path is a directory; list its contents and choose a file")
+	ErrPathNotFound                  = errors.New("no file or directory exists at this path")
 	ErrIdempotencyConflict           = errors.New("idempotency key used for different resource")
 	ErrAuthConnectorImmutable        = errors.New("auth connector kind and issuer are immutable for slug")
 	ErrAuthConnectorIdentityConflict = errors.New("auth connector issuer already exists")
@@ -54,6 +89,7 @@ var (
 	ErrDaemonRuntimeUnregistered     = errors.New("daemon runtime is no longer registered for this machine")
 	ErrDaemonInstanceSuperseded      = errors.New("daemon instance has been superseded")
 	ErrProcessExecutionNotGranted    = errors.New("process execution was not granted")
+	ErrInvalidProcessOutputMatch     = errors.New("invalid process output match")
 	ErrMachineSleepPendingWork       = errors.New("machine has pending daemon work")
 	ErrMachineNotWakeCapable         = errors.New("machine is not wake capable")
 	ErrMachineWakeUnresolved         = errors.New("machine wake outcome is unresolved")
@@ -61,6 +97,7 @@ var (
 		"process action report is blocked by earlier non-terminal action",
 	)
 	ErrStateTransitionConflict      = errors.New("state transition conflict")
+	ErrToolCallCompleted            = fmt.Errorf("tool call already completed: %w", ErrStateTransitionConflict)
 	ErrMachineProviderUnavailable   = errors.New("machine provider unavailable")
 	ErrPermanentEnvironment         = errors.New("permanent environment resolution error")
 	ErrModelGrantUnavailable        = errors.New("model grant unavailable")
@@ -69,6 +106,8 @@ var (
 	ErrNotFound                     = errors.New("not found")
 	ErrMCPOAuthFlowConsumed         = errors.New("mcp oauth flow already consumed")
 	ErrIntegrationOAuthFlowConsumed = errors.New("integration oauth flow already consumed")
+	ErrProgramToolCallClaimLost     = errors.New("program tool call claim was lost")
+	ErrProgramToolCallLimitReached  = errors.New("program tool call limit reached")
 )
 
 type FileContentConflictError struct {
@@ -88,6 +127,8 @@ func FileErrorCode(err error) string {
 		return "expected_digest_required"
 	case errors.Is(err, ErrNotAFile):
 		return "not_a_file"
+	case errors.Is(err, ErrPathNotFound):
+		return "path_not_found"
 	case errors.As(err, &conflict):
 		return "file_content_conflict"
 	default:

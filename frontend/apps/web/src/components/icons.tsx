@@ -2,8 +2,11 @@ import type { ComponentProps } from 'react'
 
 export {
   ArrowDownIcon,
+  ArrowLeftIcon as ArrowLeft,
   ArrowRightIcon as ArrowRight,
+  ArrowUpIcon as ArrowUp,
   ArrowUpRightIcon as ArrowUpRight,
+  ArrowUturnLeftIcon,
   BoltIcon,
   BookOpenIcon as BookOpen,
   CpuChipIcon as Bot,
@@ -78,6 +81,7 @@ export {
   PaperAirplaneIcon as SendHorizontal,
   ServerIcon as Server,
   Cog6ToothIcon as SettingsIcon,
+  SignalIcon as Signal,
   SparklesIcon as Sparkles,
   StopIcon as Square,
   SunIcon as Sun,

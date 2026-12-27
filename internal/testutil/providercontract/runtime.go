@@ -26,12 +26,8 @@ func WaitForPresentRuntimeObservation(
 	var lastErr error
 	for {
 		lastObservation, lastErr = observe()
-		if lastErr == nil && runtimeObservationMatches(
-			target,
-			lastObservation,
-			providers.RuntimeStateRunning,
-			providers.RuntimeStateInactive,
-		) {
+		if lastErr == nil && runtimeObservationMatches(target, lastObservation, providers.RuntimeStateRunning,
+			providers.RuntimeStateInactive) {
 			return lastObservation
 		}
 		if time.Now().After(deadline) {
@@ -39,20 +35,13 @@ func WaitForPresentRuntimeObservation(
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf(
-				"wait for provider runtime observation: %v; last error: %v; last observation: %+v",
-				ctx.Err(),
-				lastErr,
-				lastObservation,
-			)
+			t.Fatalf("wait for provider runtime observation: %v; last error: %v; last observation: %+v", ctx.Err(),
+				lastErr, lastObservation)
 		case <-time.After(runtimeObservationPollInterval):
 		}
 	}
-	t.Fatalf(
-		"provider runtime observation did not settle; last error: %v; last observation: %+v",
-		lastErr,
-		lastObservation,
-	)
+	t.Fatalf("provider runtime observation did not settle; last error: %v; last observation: %+v", lastErr,
+		lastObservation)
 	return providers.RuntimeObservation{}
 }
 

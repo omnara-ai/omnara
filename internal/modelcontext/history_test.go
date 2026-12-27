@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanonicalHistoryUsesStoredContentOrder(t *testing.T) {
@@ -28,12 +29,9 @@ func TestCanonicalHistoryUsesStoredContentOrder(t *testing.T) {
 			{ToolCallID: "tool-1", ModelCallContextID: "context", ProviderCallID: "call-1"},
 		},
 	})
-	if err != nil {
-		t.Fatalf("canonical history: %v", err)
-	}
-	if len(history) != 1 || len(history[0].AssistantContent) != 5 {
-		t.Fatalf("history = %+v", history)
-	}
+	require.NoError(t, err, "canonical history")
+	require.Len(t, history, 1, "history")
+	require.Len(t, history[0].AssistantContent, 5, "history")
 	got := make([]string, 0, len(history[0].AssistantContent))
 	for _, entry := range history[0].AssistantContent {
 		switch entry := entry.(type) {
@@ -45,15 +43,12 @@ func TestCanonicalHistoryUsesStoredContentOrder(t *testing.T) {
 			t.Fatalf("unexpected assistant content entry %T", entry)
 		}
 	}
-	if strings.Join(got, "|") !=
-		`{"type":"text","text":"before"}|call-1|{"type":"reasoning","text":"between"}|call-2|{"type":"text","text":"after"}` {
-		t.Fatalf("assistant content = %s", strings.Join(got, "|"))
-	}
-	if len(history[0].ToolResults) != 2 ||
-		history[0].ToolResults[0].ProviderCallID != "call-1" ||
-		history[0].ToolResults[1].ProviderCallID != "call-2" {
-		t.Fatalf("tool result order = %+v", history[0].ToolResults)
-	}
+	require.Equal(t,
+		`{"type":"text","text":"before"}|call-1|{"type":"reasoning","text":"between"}|call-2|{"type":"text","text":"after"}`,
+		strings.Join(got, "|"), "assistant content")
+	require.Len(t, history[0].ToolResults, 2, "tool result order")
+	require.Equal(t, "call-1", history[0].ToolResults[0].ProviderCallID, "tool result order")
+	require.Equal(t, "call-2", history[0].ToolResults[1].ProviderCallID, "tool result order")
 }
 
 func TestCanonicalHistoryKeepsPriorTurnToolsBeforeLaterMessages(t *testing.T) {
@@ -66,12 +61,7 @@ func TestCanonicalHistoryKeepsPriorTurnToolsBeforeLaterMessages(t *testing.T) {
 				Sequence:           20,
 				Content:            json.RawMessage(`[{"type":"tool_call","tool_call_id":"prior-tool"}]`),
 			},
-			{
-				ID:       "next-turn",
-				Role:     modelprotocol.RoleUser,
-				Sequence: 50,
-				Content:  json.RawMessage(`[]`),
-			},
+			{ID: "next-turn", Role: modelprotocol.RoleUser, Sequence: 50, Content: json.RawMessage(`[]`)},
 		},
 		ToolResults: []ToolResultRef{{
 			ToolCallID:          "prior-tool",
@@ -81,15 +71,11 @@ func TestCanonicalHistoryKeepsPriorTurnToolsBeforeLaterMessages(t *testing.T) {
 			ResultEventSequence: 30,
 		}},
 	})
-	if err != nil {
-		t.Fatalf("canonical history: %v", err)
-	}
-	if len(history) != 2 ||
-		history[0].Sequence != 20 ||
-		len(history[0].ToolResults) != 1 ||
-		history[1].Message.ID != "next-turn" {
-		t.Fatalf("prior tool exchange moved after next turn: %+v", history)
-	}
+	require.NoError(t, err, "canonical history")
+	require.Len(t, history, 2, "prior tool exchange moved after next turn")
+	require.Equal(t, int64(20), history[0].Sequence, "prior tool exchange moved after next turn")
+	require.Len(t, history[0].ToolResults, 1, "prior tool exchange moved after next turn")
+	require.Equal(t, "next-turn", history[1].Message.ID, "prior tool exchange moved after next turn")
 }
 
 func TestCanonicalHistoryRejectsToolResultWithoutSourceOutput(t *testing.T) {
@@ -98,9 +84,7 @@ func TestCanonicalHistoryRejectsToolResultWithoutSourceOutput(t *testing.T) {
 		ModelCallContextID: "context",
 		ProviderCallID:     "call",
 	}}})
-	if err == nil {
-		t.Fatal("tool result without its source output was accepted")
-	}
+	require.Error(t, err, "tool result without its source output was accepted")
 }
 
 func TestCanonicalHistoryRejectsToolCallWithoutResult(t *testing.T) {
@@ -111,9 +95,7 @@ func TestCanonicalHistoryRejectsToolCallWithoutResult(t *testing.T) {
 		Sequence:           1,
 		Content:            json.RawMessage(`[{"type":"tool_call","tool_call_id":"tool"}]`),
 	}}})
-	if err == nil {
-		t.Fatal("tool call without a completed result was accepted")
-	}
+	require.Error(t, err, "tool call without a completed result was accepted")
 }
 
 func TestCanonicalHistoryRejectsMissingSequence(t *testing.T) {
@@ -122,9 +104,7 @@ func TestCanonicalHistoryRejectsMissingSequence(t *testing.T) {
 		Role:    modelprotocol.RoleUser,
 		Content: json.RawMessage(`[]`),
 	}}})
-	if err == nil {
-		t.Fatal("message without an event sequence was accepted")
-	}
+	require.Error(t, err, "message without an event sequence was accepted")
 }
 
 func TestCanonicalHistoryRejectsProviderWireRole(t *testing.T) {
@@ -134,7 +114,6 @@ func TestCanonicalHistoryRejectsProviderWireRole(t *testing.T) {
 		Sequence: 1,
 		Content:  json.RawMessage(`[{"type":"text","text":"wire-only role"}]`),
 	}}})
-	if err == nil || !strings.Contains(err.Error(), "unsupported message role") {
-		t.Fatalf("provider wire role error = %v", err)
-	}
+	require.Error(t, err, "provider wire role error")
+	require.Contains(t, err.Error(), "unsupported message role", "provider wire role error")
 }

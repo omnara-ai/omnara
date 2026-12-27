@@ -450,5 +450,14 @@ func applyRuntimeEnvironment(runtimeConfig *machinedaemon.Config) error {
 		runtimeConfig.WakeListenAddr = ":" + strconv.Itoa(daemonprotocol.WakeListenerPort)
 	}
 	runtimeConfig.SleepPlatform = os.Getenv(daemonprotocol.SleepPlatformEnvVar)
+	runtimeConfig.ProviderEnv = nil
+	for _, name := range strings.Split(os.Getenv(daemonprotocol.ProviderEnvVar), ",") {
+		if value, found := os.LookupEnv(name); name != "" && found {
+			if runtimeConfig.ProviderEnv == nil {
+				runtimeConfig.ProviderEnv = map[string]string{}
+			}
+			runtimeConfig.ProviderEnv[name] = value
+		}
+	}
 	return nil
 }

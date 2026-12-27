@@ -4,24 +4,19 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestToolOutputReducerCreatesPreviewWithoutMutatingOriginal(t *testing.T) {
 	original := json.RawMessage(`[{"type":"structured_data","value":{"stdout":"abcdefghijklmnopqrstuvwxyz"}}]`)
 	reduced, err := (ToolOutputReducer{PreviewBytes: 20}).Reduce(original)
-	if err != nil {
-		t.Fatalf("reduce tool output: %v", err)
-	}
-	if string(original) != `[{"type":"structured_data","value":{"stdout":"abcdefghijklmnopqrstuvwxyz"}}]` {
-		t.Fatalf("original was mutated: %s", string(original))
-	}
+	require.NoError(t, err, "reduce tool output")
+	require.Equal(t, `[{"type":"structured_data","value":{"stdout":"abcdefghijklmnopqrstuvwxyz"}}]`, string(original),
+		"original was mutated")
 	var parts []map[string]any
-	if err := json.Unmarshal(reduced, &parts); err != nil {
-		t.Fatalf("reduced output is not content parts: %v", err)
-	}
-	if len(parts) != 1 {
-		t.Fatalf("reduced parts = %d, want 1: %s", len(parts), string(reduced))
-	}
+	require.NoError(t, json.Unmarshal(reduced, &parts), "reduced output is not content parts")
+	require.Len(t, parts, 1, "reduced parts %s", string(reduced))
 	omittedBytes, omittedBytesOK := parts[0]["omitted_bytes"].(float64)
 	text, textOK := parts[0]["text"].(string)
 	if parts[0]["type"] != "text" ||

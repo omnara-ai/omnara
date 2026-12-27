@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/statedb"
+	"github.com/omnara-ai/omnara/internal/processaction"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 )
 
@@ -33,6 +34,7 @@ type Config struct {
 	SleepAfter             time.Duration
 	WakeListenAddr         string
 	SleepPlatform          string
+	ProviderEnv            map[string]string
 }
 
 type BootstrapIdentity struct {
@@ -46,16 +48,19 @@ type DaemonRuntime struct {
 }
 
 type Client struct {
-	gitCredentialsUnavailable bool
-	cfg                       Config
-	instanceID                uuid.UUID
-	http                      *http.Client
-	log                       *slog.Logger
-	bootstrap                 daemonBootstrap
-	runnerLauncher            processRunnerLauncher
+	gitCredentialsUnavailable   bool
+	programToolCallsUnavailable bool
+	cfg                         Config
+	instanceID                  uuid.UUID
+	http                        *http.Client
+	programToolCalls            *programToolCallHandler
+	log                         *slog.Logger
+	bootstrap                   daemonBootstrap
+	runnerLauncher              processRunnerLauncher
 
-	stateMu sync.Mutex
-	state   *statedb.Store
+	stateMu          sync.Mutex
+	state            *statedb.Store
+	programToolBinMu sync.Mutex
 
 	transportMu   sync.RWMutex
 	transport     daemonReportTransport
@@ -121,14 +126,26 @@ type daemonBootstrap struct {
 type daemonReportedEvent = daemonprotocol.ReportedEvent
 
 type ProcessAssignment struct {
-	GitCredentials      bool                 `json:"git_credentials,omitempty"`
-	GitCredentialHelper *gitCredentialHelper `json:"git_credential_helper,omitempty"`
-	Process             Process              `json:"process"`
-	ID                  string               `json:"process_id"`
-	Env                 map[string]string    `json:"env,omitempty"`
-	PreparationError    string               `json:"preparation_error,omitempty"`
-	WaitMs              int                  `json:"wait_ms,omitempty"`
-	TimeoutSeconds      int                  `json:"timeout_seconds"`
+	GitCredentials         bool                    `json:"git_credentials,omitempty"`
+	GitCredentialHelper    *processServiceHelper   `json:"git_credential_helper,omitempty"`
+	FileTransferConnection *FileTransferConnection `json:"file_transfer_connection,omitempty"`
+	ProgrammaticToolCalls  bool                    `json:"programmatic_tool_calls,omitempty"`
+	ProgramToolHelper      *processServiceHelper   `json:"program_tool_helper,omitempty"`
+	Process                Process                 `json:"process"`
+	ID                     string                  `json:"process_id"`
+	Env                    map[string]string       `json:"env,omitempty"`
+	PreparationError       string                  `json:"preparation_error,omitempty"`
+	WaitMs                 int                     `json:"wait_ms,omitempty"`
+	TimeoutSeconds         int                     `json:"timeout_seconds"`
+	OutputBytes            int                     `json:"output_bytes,omitempty"`
+	processaction.OutputWait
+}
+
+func (a ProcessAssignment) outputBudget() (int, int) {
+	if a.OutputBytes <= 0 {
+		return processaction.MaxObservationBytes, 0
+	}
+	return min(a.OutputBytes, processaction.MaxObservationBytes), a.HeadBytes
 }
 
 type Process struct {
@@ -205,22 +222,24 @@ type processRuntime struct {
 }
 
 type localProcessRunner struct {
-	fileTransfer        *processcmd.FileTransfer
-	transferReader      *os.File
-	transferResult      chan fileTransferOutcome
-	cmd                 *exec.Cmd
-	startErr            error
-	containment         atomic.Pointer[processContainment]
-	startedAt           time.Time
-	stdin               *os.File
-	stdinMu             sync.Mutex
-	stdinOK             bool
-	ptyMode             bool
-	output              processOutput
-	outputDone          chan struct{}
-	outputErr           error
-	terminalResultReady chan struct{}
-	terminalResultOnce  sync.Once
+	fileTransfer           *processcmd.FileTransfer
+	fileTransferConnection *FileTransferConnection
+	transferReader         *os.File
+	transferResult         chan fileTransferOutcome
+	cmd                    *exec.Cmd
+	startErr               error
+	containment            atomic.Pointer[processContainment]
+	startedAt              time.Time
+	stdin                  *os.File
+	stdinMu                sync.Mutex
+	stdinOK                bool
+	noStdin                bool
+	ptyMode                bool
+	output                 processOutput
+	outputDone             chan struct{}
+	outputErr              error
+	terminalResultReady    chan struct{}
+	terminalResultOnce     sync.Once
 
 	errMu sync.Mutex
 	exit  processRunnerExit
@@ -395,9 +414,7 @@ func (r *localProcessRunner) WriteInput(
 
 func (r *localProcessRunner) CloseInput() error {
 	if r.ptyMode {
-		return errors.New(
-			"close_stdin is not supported for pty-backed processes",
-		)
+		return errors.New("closing input is not supported for pty-backed processes")
 	}
 	r.stdinMu.Lock()
 	defer r.stdinMu.Unlock()
@@ -427,15 +444,8 @@ func (r *localProcessRunner) terminateForAction(
 	return requestTerminateProcessCommand(ctx, r)
 }
 
-func (r *localProcessRunner) Slice(
-	cursor *int64,
-	maxBytes int,
-) (string, int64, int64, bool, error) {
-	var useCursor int64
-	if cursor != nil {
-		useCursor = *cursor
-	}
-	return r.output.Slice(useCursor, maxBytes)
+func (r *localProcessRunner) Window(cursor int64, maxBytes, headBytes int) (outputWindow, error) {
+	return r.output.Window(cursor, maxBytes, headBytes)
 }
 
 func (r *localProcessRunner) waitOutputDrain() error {

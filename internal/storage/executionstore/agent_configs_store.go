@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/dbsafe"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
@@ -28,7 +29,10 @@ func (s *Store) CreateAgentConfig(ctx context.Context, input CreateAgentConfigIn
 	if input.ProjectID == uuid.Nil {
 		return AgentConfigRecord{}, errors.New("project id is required")
 	}
-	input = withDefaultAgentConfigCompilation(input)
+	input, err := withDefaultAgentConfigCompilation(input)
+	if err != nil {
+		return AgentConfigRecord{}, storeerr.InvalidRequest(err)
+	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -215,7 +219,10 @@ func insertAgentConfigTx(
 	input CreateAgentConfigInput,
 	track func(resourceguard.Creation),
 ) (AgentConfigRecord, error) {
-	input = withDefaultAgentConfigCompilation(input)
+	input, err := withDefaultAgentConfigCompilation(input)
+	if err != nil {
+		return AgentConfigRecord{}, storeerr.InvalidRequest(err)
+	}
 	if input.Source != "" {
 		if _, err := agentconfig.ParseSource(agentconfig.SourceFormat(input.SourceFormat), []byte(input.Source)); err != nil {
 			return AgentConfigRecord{}, storeerr.InvalidRequest(err)
@@ -238,54 +245,32 @@ func insertAgentConfigTx(
 	if err := lockAndValidateAgentConfigModelContractTx(ctx, qtx, input); err != nil {
 		return AgentConfigRecord{}, err
 	}
-	row, err := qtx.UpsertAgentConfigByHash(
-		ctx,
-		dbsqlc.UpsertAgentConfigByHashParams{
-			OrgID:                   input.OrgID,
-			ProjectID:               input.ProjectID,
-			ConfiguredModelID:       input.ConfiguredModelID,
-			Source:                  storeutil.TextFromEmpty(input.Source),
-			SourceFormat:            storeutil.TextFromEmpty(input.SourceFormat),
-			SourceHash:              storeutil.TextFromEmpty(input.SourceHash),
-			CompiledDefinition:      input.CompiledDefinition,
-			EffectiveDefinitionHash: input.EffectiveDefinitionHash,
-		},
-	)
-	var record AgentConfigRecord
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		// Insert-or-select race: a concurrent transaction inserted the same hash
-		// and committed after our statement snapshot was taken, so ON CONFLICT
-		// DO NOTHING skipped the insert while the select branch could not see
-		// the committed row. Re-select on a fresh snapshot.
-		existing, selectErr := qtx.GetAgentConfigByHash(
-			ctx,
-			dbsqlc.GetAgentConfigByHashParams{
-				ProjectID:               input.ProjectID,
-				EffectiveDefinitionHash: input.EffectiveDefinitionHash,
-				SourceFormat:            storeutil.TextFromEmpty(input.SourceFormat),
-				SourceHash:              storeutil.TextFromEmpty(input.SourceHash),
-			},
-		)
-		if selectErr != nil {
-			return AgentConfigRecord{}, fmt.Errorf(
-				"reload agent config after upsert race: %w",
-				selectErr,
-			)
-		}
-		record = agentConfigRecordFromSQLC(existing)
-		record.Created = false
-	case err != nil:
-		return AgentConfigRecord{}, fmt.Errorf("upsert agent config: %w", err)
-	default:
-		record = agentConfigRecordFromUpsertSQLC(row)
-		record.Created = row.Inserted
+	definition, err := upsertAgentConfigDefinitionTx(ctx, qtx, input)
+	if err != nil {
+		return AgentConfigRecord{}, err
 	}
-	if !sameAgentConfigAuthority(record, input) {
+	if !sameAgentConfigDefinition(definition, input) {
 		return AgentConfigRecord{}, fmt.Errorf(
 			"agent config hash collision or canonicalization mismatch: %w",
 			storeerr.ErrIdempotencyConflict,
 		)
+	}
+	version, created, err := findOrInsertAgentConfigVersionTx(ctx, qtx, input, definition.ID)
+	if err != nil {
+		return AgentConfigRecord{}, err
+	}
+	record := AgentConfigRecord{
+		ID:                      version.ID,
+		OrgID:                   input.OrgID,
+		ProjectID:               input.ProjectID,
+		Source:                  input.Source,
+		SourceFormat:            input.SourceFormat,
+		SourceHash:              input.SourceHash,
+		ConfiguredModelID:       definition.ConfiguredModelID,
+		CompiledDefinition:      definition.CompiledDefinition,
+		EffectiveDefinitionHash: definition.EffectiveDefinitionHash,
+		CreatedAt:               version.CreatedAt,
+		Created:                 created,
 	}
 	if record.Created {
 		track(resourceguard.Creation{Kind: resourceguard.AgentConfigs, OrgID: input.OrgID, ProjectID: input.ProjectID})
@@ -331,13 +316,107 @@ func lockAndValidateAgentConfigModelContractTx(
 	return nil
 }
 
-func sameAgentConfigAuthority(record AgentConfigRecord, input CreateAgentConfigInput) bool {
-	return record.Source == input.Source &&
-		record.SourceFormat == input.SourceFormat &&
-		record.SourceHash == input.SourceHash &&
-		record.ConfiguredModelID == input.ConfiguredModelID &&
-		sameJSON(record.CompiledDefinition, input.CompiledDefinition) &&
-		record.EffectiveDefinitionHash == input.EffectiveDefinitionHash
+func upsertAgentConfigDefinitionTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	input CreateAgentConfigInput,
+) (dbsqlc.AgentConfigDefinition, error) {
+	row, err := qtx.UpsertAgentConfigDefinition(
+		ctx,
+		dbsqlc.UpsertAgentConfigDefinitionParams{
+			OrgID:                   input.OrgID,
+			ProjectID:               input.ProjectID,
+			ConfiguredModelID:       input.ConfiguredModelID,
+			CompiledDefinition:      input.CompiledDefinition,
+			EffectiveDefinitionHash: input.EffectiveDefinitionHash,
+		},
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Insert-or-select race: a concurrent transaction inserted the same hash
+		// and committed after our statement snapshot was taken, so ON CONFLICT
+		// DO NOTHING skipped the insert while the select branch could not see
+		// the committed row. Re-select on a fresh snapshot.
+		existing, selectErr := qtx.GetAgentConfigDefinitionByHash(
+			ctx,
+			dbsqlc.GetAgentConfigDefinitionByHashParams{
+				ProjectID:               input.ProjectID,
+				EffectiveDefinitionHash: input.EffectiveDefinitionHash,
+			},
+		)
+		if selectErr != nil {
+			return dbsqlc.AgentConfigDefinition{}, fmt.Errorf(
+				"reload agent config definition after upsert race: %w",
+				selectErr,
+			)
+		}
+		return existing, nil
+	}
+	if err != nil {
+		return dbsqlc.AgentConfigDefinition{}, fmt.Errorf("upsert agent config definition: %w", err)
+	}
+	return dbsqlc.AgentConfigDefinition(row), nil
+}
+
+// Versions have no unique key, since migrations may repoint two versions at one
+// definition; the advisory lock keeps concurrent identical creates from both inserting.
+func findOrInsertAgentConfigVersionTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	input CreateAgentConfigInput,
+	definitionID uuid.UUID,
+) (dbsqlc.FindAgentConfigVersionRow, bool, error) {
+	source := storeutil.TextFromEmpty(input.Source)
+	sourceFormat := storeutil.TextFromEmpty(input.SourceFormat)
+	sourceHash := storeutil.TextFromEmpty(input.SourceHash)
+	find := dbsqlc.FindAgentConfigVersionParams{
+		ProjectID:    input.ProjectID,
+		DefinitionID: definitionID,
+		SourceHash:   sourceHash,
+		SourceFormat: sourceFormat,
+		Source:       source,
+	}
+	existing, err := qtx.FindAgentConfigVersion(ctx, find)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := qtx.LockAgentConfigVersionKey(ctx, dbsqlc.LockAgentConfigVersionKeyParams{
+			ProjectID:    input.ProjectID,
+			DefinitionID: definitionID,
+			SourceHash:   sourceHash,
+		}); err != nil {
+			return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("lock agent config version: %w", err)
+		}
+		existing, err = qtx.FindAgentConfigVersion(ctx, find)
+	}
+	if err == nil {
+		return existing, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("find agent config version: %w", err)
+	}
+	inserted, err := qtx.InsertAgentConfigVersion(ctx, dbsqlc.InsertAgentConfigVersionParams{
+		OrgID:        input.OrgID,
+		ProjectID:    input.ProjectID,
+		DefinitionID: definitionID,
+		Source:       source,
+		SourceFormat: sourceFormat,
+		SourceHash:   sourceHash,
+	})
+	if err != nil {
+		return dbsqlc.FindAgentConfigVersionRow{}, false, fmt.Errorf("insert agent config version: %w", err)
+	}
+	return dbsqlc.FindAgentConfigVersionRow(inserted), true, nil
+}
+
+func sameAgentConfigDefinition(definition dbsqlc.AgentConfigDefinition, input CreateAgentConfigInput) bool {
+	if definition.ConfiguredModelID != input.ConfiguredModelID ||
+		definition.EffectiveDefinitionHash != input.EffectiveDefinitionHash {
+		return false
+	}
+	stored, err := agentconfig.VerifiedDefinition(definition.CompiledDefinition, definition.EffectiveDefinitionHash)
+	if err != nil {
+		return false
+	}
+	incoming, err := agentconfig.VerifiedDefinition(input.CompiledDefinition, input.EffectiveDefinitionHash)
+	return err == nil && bytes.Equal(stored, incoming)
 }
 
 func loadAgentConfigTx(
@@ -389,6 +468,44 @@ func lockAgentConfigForUseTx(
 	}
 	if err != nil {
 		return fmt.Errorf("lock configured model for agent config: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ValidateAgentConfigAccess(
+	ctx context.Context, projectID uuid.UUID, access agentconfig.AgentAccess[uuid.UUID],
+) error {
+	if len(access.AgentIDs) > 0 {
+		rows, err := s.q.GetAgentConfigRecipientStates(ctx, dbsqlc.GetAgentConfigRecipientStatesParams{
+			ProjectID: projectID, AgentIds: access.AgentIDs,
+		})
+		if err != nil {
+			return fmt.Errorf("load agent config recipients: %w", err)
+		}
+		states := make(map[uuid.UUID]AgentState, len(rows))
+		for _, row := range rows {
+			states[row.ID] = AgentState(row.State)
+		}
+		for i, id := range access.AgentIDs {
+			state, found := states[id]
+			if !found {
+				return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_ids/%d", i),
+					errors.New("expected a top-level agent in this project"))
+			}
+			if state != AgentStateActive {
+				return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_ids/%d", i), errors.New("agent is archived"))
+			}
+		}
+	}
+	profiles, err := s.GetAgentProfileDisplayNames(ctx, projectID, access.AgentProfileIDs)
+	if err != nil {
+		return err
+	}
+	for i, id := range access.AgentProfileIDs {
+		if _, found := profiles[id]; !found {
+			return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_profile_ids/%d", i),
+				errors.New("agent profile not found in this project"))
+		}
 	}
 	return nil
 }
@@ -615,7 +732,7 @@ func (s *Store) ResolveAgentConfigMachinePoolName(
 	return machinePoolID, nil
 }
 
-func withDefaultAgentConfigCompilation(input CreateAgentConfigInput) CreateAgentConfigInput {
+func withDefaultAgentConfigCompilation(input CreateAgentConfigInput) (CreateAgentConfigInput, error) {
 	if input.Source != "" && input.SourceFormat == "" {
 		input.SourceFormat = string(agentconfig.SourceFormatYAML)
 	}
@@ -624,25 +741,17 @@ func withDefaultAgentConfigCompilation(input CreateAgentConfigInput) CreateAgent
 	}
 	input.CompiledDefinition = normalizedJSON(input.CompiledDefinition)
 	if input.EffectiveDefinitionHash == "" {
-		input.EffectiveDefinitionHash = configDefinitionHash(input.CompiledDefinition)
+		canonical, err := jsoncanonical.Canonical(input.CompiledDefinition)
+		if err != nil {
+			return input, err
+		}
+		input.EffectiveDefinitionHash = agentconfig.DefinitionHash(canonical)
 	}
-	return input
+	return input, nil
 }
 
 func agentConfigSourceHash(source string) string {
 	sum := sha256.Sum256([]byte(source))
-	return hex.EncodeToString(sum[:])
-}
-
-func configDefinitionHash(definition json.RawMessage) string {
-	normalized := normalizedJSON(definition)
-	var canonical any
-	if err := json.Unmarshal(normalized, &canonical); err == nil {
-		if encoded, err := json.Marshal(canonical); err == nil {
-			normalized = encoded
-		}
-	}
-	sum := sha256.Sum256(normalized)
 	return hex.EncodeToString(sum[:])
 }
 

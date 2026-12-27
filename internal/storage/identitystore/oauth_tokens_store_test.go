@@ -3,6 +3,8 @@ package identitystore
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateOAuthURLField(t *testing.T) {
@@ -19,9 +21,7 @@ func TestValidateOAuthURLField(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := validateOAuthURLField("client_id", tc.value)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("validateOAuthURLField(%q) error = %v, wantErr %t", tc.value, err, tc.wantErr)
-			}
+			require.Equal(t, tc.wantErr, err != nil, "validateOAuthURLField(%q) error = %v", tc.value, err)
 		})
 	}
 }

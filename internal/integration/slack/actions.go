@@ -95,16 +95,6 @@ func DecodeActionsEnvelope(raw []byte) (ActionsEnvelope, error) {
 	return envelope, nil
 }
 
-func ValidateActionIdentity(identity Identity, envelope ActionsEnvelope) bool {
-	if envelope.APIAppID != identity.AppID || envelope.Team.ID != identity.WorkspaceID {
-		return false
-	}
-	if envelope.User.TeamID != "" && envelope.User.TeamID != identity.WorkspaceID {
-		return false
-	}
-	return true
-}
-
 func PromptActionFromActions(envelope ActionsEnvelope) (PromptActionValue, error) {
 	for _, action := range envelope.Actions {
 		if !PromptActionID(action.ActionID) || action.Value == "" {

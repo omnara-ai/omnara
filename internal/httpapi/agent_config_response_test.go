@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +25,7 @@ func TestPublicCompiledDefinition(t *testing.T) {
 	source := strings.ReplaceAll(`{
 		"version":"v1","instruction":"11111111-1111-4111-8111-111111111111","max_depth":2,"max_subagents":4,
 		"model":{"configured_model_id":"UUID","context_window_tokens":32000,"default_max_output_tokens":1000,"cache_retention":"long","reasoning":{"effort":"high"}},
+		"agents":{"all_project_agents":true,"agent_ids":["UUID"],"agent_profile_ids":["UUID"]},
 		"machine_sources":[
 			{"machine_id":"UUID","description":"BYO"},
 			{"machine_pool_id":"UUID","max_machines":3,"initial_num_machines":1,"delete_after_idle_minutes":0,
@@ -37,13 +40,13 @@ func TestPublicCompiledDefinition(t *testing.T) {
 			"int__chat__read":{"integration_id":"UUID","enabled":false,"permission":{"mode":"always_allow","parameters":{}}}},
 		"interaction_handlers":{"chat":{"integration_id":"UUID"}},
 		"git_credentials":{"integration":"reviews","integration_id":"UUID"},
+		"code_mode":{"enabled":true},
 		"mcp":{"docs":{"url":"https://example.com","default_enabled":false,"permission":{"mode":"always_ask","parameters":{}},"deferred":true,
 			"auth":{"type":"sigv4","secret_id":"UUID","region":"us-west-2","service":"execute-api"},
 			"tools":{"read":{"enabled":false,"permission":{"mode":"always_allow","parameters":{}},"deferred":false},"inherit":{}}},
 			"bearer":{"url":"https://example.org","default_enabled":true,"permission":{"mode":"always_allow","parameters":{}},"auth":{"type":"bearer","secret_id":"UUID"}},
 			"oauth":{"url":"https://example.org","default_enabled":true,"permission":{"mode":"always_allow","parameters":{}},"auth":{"type":"oauth","secret_id":"UUID"}},
 			"public":{"url":"https://example.org","default_enabled":true,"permission":{"mode":"always_allow","parameters":{}}}},
-		"event_webhook":{"url":"https://example.com/events","events":["model_output"],"signing_secret_id":"UUID"},
 		"skills":[{"id":"UUID"}],
 		"memory_stores":[{"id":"UUID","access":"read_write"}],
 		"subagents":{"self":{"type":"self","description":"self","instruction_append":"more","max_instances":2,"archive_after_idle_minutes":0,"model":{"reasoning":{"effort":"low"}}},
@@ -57,6 +60,8 @@ func TestPublicCompiledDefinition(t *testing.T) {
 	actual, err := json.Marshal(projected)
 	require.NoError(t, err)
 	expected := strings.NewReplacer(
+		`"agent_ids":["`+id.String()+`"]`, `"agent_ids":["`+public(publicid.KindAgent)+`"]`,
+		`"agent_profile_ids":["`+id.String()+`"]`, `"agent_profile_ids":["`+public(publicid.KindAgentProfile)+`"]`,
 		`"configured_model_id":"`+id.String()+`"`, `"configured_model_id":"`+public(publicid.KindConfiguredModel)+`"`,
 		`"machine_id":"`+id.String()+`"`, `"machine_id":"`+public(publicid.KindMachine)+`"`,
 		`"machine_pool_id":"`+id.String()+`"`, `"machine_pool_id":"`+public(publicid.KindMachinePool)+`"`,
@@ -68,14 +73,15 @@ func TestPublicCompiledDefinition(t *testing.T) {
 		`"profile_id":"`+id.String()+`"`, `"profile_id":"`+public(publicid.KindAgentProfile)+`"`,
 		`"integration_id":"`+id.String()+`"`, `"integration_id":"`+public(publicid.KindIntegration)+`"`,
 	).Replace(source)
-	decode := func(raw []byte) any {
+	decode := func(t *testing.T, raw []byte) any {
+		t.Helper()
 		var value any
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.UseNumber()
 		require.NoError(t, decoder.Decode(&value))
 		return value
 	}
-	require.Equal(t, decode([]byte(expected)), decode(actual))
+	require.Equal(t, decode(t, []byte(expected)), decode(t, actual))
 	require.Equal(t, publicid.ID(public(publicid.KindConfiguredModel)), projected.Model.ConfiguredModelId)
 	spec, err := openapi.GetSpec()
 	require.NoError(t, err)
@@ -83,18 +89,19 @@ func TestPublicCompiledDefinition(t *testing.T) {
 	require.NoError(t, json.Unmarshal(actual, &value))
 	require.NoError(t, spec.Components.Schemas["CompiledAgentConfig"].Value.VisitJSON(value))
 
-	t.Run("detail without source", func(t *testing.T) {
-		t.Parallel()
-		detail, err := agentConfigDetailResponse(openapi.AgentConfigSummary{}, raw)
-		require.NoError(t, err)
-		body, err := json.Marshal(detail)
-		require.NoError(t, err)
-		var fields map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(body, &fields))
-		require.NotContains(t, fields, "source")
-		require.NotContains(t, fields, "source_format")
-		require.JSONEq(t, string(actual), string(fields["compiled_definition"]))
-	})
+	exact, err := jsoncanonical.Canonical(raw)
+	require.NoError(t, err)
+	detail, err := agentConfigDetailResponse(openapi.AgentConfigSummary{
+		EffectiveDefinitionHash: agentconfig.DefinitionHash(exact),
+	}, raw)
+	require.NoError(t, err)
+	body, err := json.Marshal(detail)
+	require.NoError(t, err)
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &fields))
+	require.NotContains(t, fields, "source")
+	require.NotContains(t, fields, "source_format")
+	require.True(t, jsoncanonical.Equal(actual, fields["compiled_definition"]))
 }
 
 func TestCompiledConfigEnums(t *testing.T) {
@@ -146,6 +153,9 @@ func TestCompiledConfigVariants(t *testing.T) {
 			`{"integration":"reviews","integration_id":"11111111-1111-4111-8111-111111111111"}`, false,
 		},
 		{"CompiledGitCredentials", `{"integration":"reviews","integration_id":"PROFILE"}`, false},
+		{"CompiledCodeMode", `{"enabled":true}`, true},
+		{"CompiledCodeMode", `{}`, false},
+		{"CompiledCodeMode", `{"enabled":true,"unexpected":true}`, false},
 		{
 			"CompiledTool",
 			`{"integration_id":"INTEGRATION","enabled":true,"permission":{"mode":"always_allow","parameters":{}}}`,

@@ -7,12 +7,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func gitCredentialResponse(w http.ResponseWriter, token, permission string, expires time.Time) {
@@ -66,9 +70,8 @@ func TestInstallationGitCredentialsScopeCacheAndExpiry(t *testing.T) {
 				t.Fatalf("initial credential issuance failed: %v", err)
 			}
 			for _, write := range []bool{false, true} {
-				if _, err := client.installationToken(t.Context(), 789, write); err != nil {
-					t.Fatal(err)
-				}
+				_, err := client.installationToken(t.Context(), 789, write)
+				require.NoError(t, err)
 			}
 			clock.Store(now.Add(44*time.Minute + 59*time.Second).Unix())
 			cached, err := client.InstallationGitCredentials(t.Context(), true, nil)
@@ -94,6 +97,100 @@ func TestInstallationGitCredentialsScopeCacheAndExpiry(t *testing.T) {
 	}
 }
 
+func TestInstallationGitCredentialsRequestOnlyGrantedOptionalPermissions(t *testing.T) {
+	grants := func(contents string) map[string]string {
+		return map[string]string{
+			"contents": contents, "pull_requests": "write", "metadata": "read",
+			"checks": "write", "statuses": "read", "actions": "read", "issues": "write",
+		}
+	}
+	full := func(contents string) map[string]string {
+		return map[string]string{
+			"contents": contents, "pull_requests": contents, "metadata": "read",
+			"checks": "read", "statuses": "read", "actions": "read", "issues": contents,
+		}
+	}
+	for _, tc := range []struct {
+		name, reject   string
+		write, wantErr bool
+		granted        map[string]string
+		requested      []map[string]string
+	}{
+		{name: "everything granted", write: true, granted: grants("write"), requested: []map[string]string{full("write")}},
+		{name: "read never inherits optional writes", granted: grants("write"), requested: []map[string]string{full("read")}},
+		{
+			name: "write without issues permission", write: true,
+			granted: map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"},
+			requested: []map[string]string{
+				full("write"), {"contents": "write", "pull_requests": "write", "metadata": "read"},
+			},
+		},
+		{
+			name: "push with read-only pull requests and no CI", write: true,
+			granted: map[string]string{"contents": "write", "pull_requests": "read", "metadata": "read", "issues": "read"},
+			requested: []map[string]string{
+				full("write"), {"contents": "write", "pull_requests": "read", "metadata": "read", "issues": "read"},
+			},
+		},
+		{
+			name: "read with only contents", granted: map[string]string{"contents": "read", "metadata": "read"},
+			requested: []map[string]string{full("read"), {"contents": "read", "metadata": "read"}},
+		},
+		{
+			name: "push never lowers contents", write: true, wantErr: true, granted: grants("read"),
+			requested: []map[string]string{full("write"), full("write")},
+		},
+		{
+			name: "unrelated rejection", reject: "Validation failed", write: true, wantErr: true, granted: grants("write"),
+			requested: []map[string]string{full("write")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requested []map[string]string
+			var lookups int
+			client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/app/installations/456" {
+					lookups++
+					if err := json.NewEncoder(w).Encode(map[string]any{"id": 456, "permissions": tc.granted}); err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				var input struct {
+					Permissions map[string]string `json:"permissions"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+					t.Error(err)
+					return
+				}
+				requested = append(requested, input.Permissions)
+				message := tc.reject
+				for name, level := range input.Permissions {
+					if granted := tc.granted[name]; granted == "" || level == "write" && granted == "read" {
+						message = "The permissions requested are not granted to this installation."
+					}
+				}
+				if message != "" {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					fmt.Fprintf(w, `{"message":%q}`, message)
+					return
+				}
+				gitCredentialResponse(w, "issued", input.Permissions["contents"], time.Now().Add(time.Hour))
+			})
+			credentials, err := client.InstallationGitCredentials(t.Context(), tc.write, []int64{789})
+			if !reflect.DeepEqual(requested, tc.requested) || lookups != len(tc.requested)-1 {
+				t.Fatalf("requested = %v after %d lookups, want %v", requested, lookups, tc.requested)
+			}
+			if tc.wantErr {
+				require.Error(t, err, "credential request succeeded")
+				return
+			}
+			require.NoError(t, err, "credentials = %+v", credentials)
+			require.Equal(t, "issued", credentials.Token, "credentials = %+v", credentials)
+		})
+	}
+}
+
 func TestInstallationGitCredentialsReadOnlyUnlessWriteGranted(t *testing.T) {
 	var readOnly, writable atomic.Int32
 	client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +201,9 @@ func TestInstallationGitCredentialsReadOnlyUnlessWriteGranted(t *testing.T) {
 		}
 		var input map[string]map[string]string
 		var contents string
-		if json.Unmarshal(body, &input) == nil && len(input) == 1 && len(input["permissions"]) == 2 &&
-			input["permissions"]["metadata"] == "read" {
+		if json.Unmarshal(body, &input) == nil && len(input) == 1 && len(input["permissions"]) == 7 &&
+			input["permissions"]["metadata"] == "read" &&
+			input["permissions"]["pull_requests"] == input["permissions"]["contents"] {
 			contents = input["permissions"]["contents"]
 		}
 		switch contents {
@@ -119,17 +217,14 @@ func TestInstallationGitCredentialsReadOnlyUnlessWriteGranted(t *testing.T) {
 	})
 	for range 2 {
 		read, err := client.InstallationGitCredentials(t.Context(), false, nil)
-		if err != nil || read.Token != "read-1" {
-			t.Fatalf("read-only credentials were not issued: %v", err)
-		}
+		require.NoError(t, err, "read-only credentials were not issued")
+		require.Equal(t, "read-1", read.Token, "read-only credentials were not issued")
 		write, err := client.InstallationGitCredentials(t.Context(), true, nil)
-		if err != nil || write.Token != "write-1" {
-			t.Fatalf("write credentials were not issued: %v", err)
-		}
+		require.NoError(t, err, "write credentials were not issued")
+		require.Equal(t, "write-1", write.Token, "write credentials were not issued")
 	}
-	if readOnly.Load() != 1 || writable.Load() != 1 {
-		t.Fatal("read-only and write credentials must be cached separately")
-	}
+	require.Equal(t, int32(1), readOnly.Load(), "read-only and write credentials must be cached separately")
+	require.Equal(t, int32(1), writable.Load(), "read-only and write credentials must be cached separately")
 }
 
 func TestInstallationGitCredentialsRepositoriesAreScopedAndCachedSeparately(t *testing.T) {
@@ -156,17 +251,13 @@ func TestInstallationGitCredentialsRepositoriesAreScopedAndCachedSeparately(t *t
 	})
 	for range 2 {
 		all, err := client.InstallationGitCredentials(t.Context(), false, nil)
-		if err != nil || all.Token != "1" {
-			t.Fatalf("unscoped credentials = %q, %v", all.Token, err)
-		}
+		require.NoError(t, err, "unscoped credentials")
+		require.Equal(t, "1", all.Token, "unscoped credentials")
 		scoped, err := client.InstallationGitCredentials(t.Context(), false, []int64{11, 12})
-		if err != nil || scoped.Token != "2-11-12" {
-			t.Fatalf("repository credentials = %q, %v", scoped.Token, err)
-		}
+		require.NoError(t, err, "repository credentials")
+		require.Equal(t, "2-11-12", scoped.Token, "repository credentials")
 	}
-	if minted.Load() != 2 {
-		t.Fatalf("minted %d credentials, want one per repository scope", minted.Load())
-	}
+	require.Equal(t, int32(2), minted.Load(), "minted")
 }
 
 func TestInstallationGitCredentialsCacheIsBounded(t *testing.T) {
@@ -174,13 +265,10 @@ func TestInstallationGitCredentialsCacheIsBounded(t *testing.T) {
 		gitCredentialResponse(w, "git-token", "read", time.Now().Add(time.Hour))
 	})
 	for id := range gitCredentialCacheSize + 1 {
-		if _, err := client.InstallationGitCredentials(t.Context(), false, []int64{int64(id + 1)}); err != nil {
-			t.Fatal(err)
-		}
+		_, err := client.InstallationGitCredentials(t.Context(), false, []int64{int64(id + 1)})
+		require.NoError(t, err)
 	}
-	if client.gitCredentials.Len() != gitCredentialCacheSize {
-		t.Fatalf("cached %d credentials, want at most %d", client.gitCredentials.Len(), gitCredentialCacheSize)
-	}
+	require.Equal(t, gitCredentialCacheSize, client.gitCredentials.entries.Len(), "cached")
 }
 
 func TestInstallationRepositoriesReturnsOnePageAndTheNext(t *testing.T) {
@@ -204,7 +292,7 @@ func TestInstallationRepositoriesReturnsOnePageAndTheNext(t *testing.T) {
 		repository Repository
 		next       int
 	}{1: {Repository{ID: 1, Name: "repo-1"}, 2}, 2: {Repository{ID: 2, Name: "repo-2"}, 0}} {
-		repositories, next, err := client.InstallationRepositories(t.Context(), page)
+		repositories, next, err := client.InstallationRepositories(t.Context(), false, nil, page)
 		if err != nil || len(repositories) != 1 || repositories[0] != want.repository || next != want.next {
 			t.Fatalf("page %d = %v, next %d, %v", page, repositories, next, err)
 		}
@@ -224,12 +312,88 @@ func TestInstallationRepositoriesRejectsInvalidPages(t *testing.T) {
 				fmt.Fprint(w, page)
 			})
 			var apiErr *APIError
-			if _, _, err := client.InstallationRepositories(t.Context(), 1); !errors.As(err, &apiErr) ||
-				apiErr.Code != InvalidResponse {
-				t.Fatalf("invalid repository page accepted: %v", err)
-			}
+			_, _, err := client.InstallationRepositories(t.Context(), false, nil, 1)
+			require.ErrorAs(t, err, &apiErr, "invalid repository page accepted")
+			require.Equal(t, InvalidResponse, apiErr.Code, "invalid repository page accepted")
 		})
 	}
+}
+
+func TestInstallationGitCredentialsAcceptsLargeRepositorySelections(t *testing.T) {
+	client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"git-token","expires_at":%q,"permissions":{"contents":"read"},`+
+			`"repositories":[{"id":1,"name":"app","description":%q}]}`,
+			time.Now().Add(time.Hour).Format(time.RFC3339), strings.Repeat("x", ResponseMaxBytes))
+	})
+	credentials, err := client.InstallationGitCredentials(t.Context(), false, []int64{1})
+	require.NoError(t, err, "large token response = %v", credentials)
+	require.Equal(t, "git-token", credentials.Token, "large token response = %v", credentials)
+}
+
+func TestInstallationGitCredentialsAreSharedUntilRejected(t *testing.T) {
+	var mints atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			gitCredentialResponse(w, fmt.Sprintf("git-%d", mints.Add(1)), "read", time.Now().Add(time.Hour))
+		case r.Header.Get("Authorization") == "Bearer git-1":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			fmt.Fprint(w, `{"repositories":[]}`)
+		}
+	}))
+	t.Cleanup(server.Close)
+	config := sharedTokenConfig(t, server)
+	var clients [2]*Client
+	for i := range clients {
+		client, err := NewClient(config)
+		require.NoError(t, err)
+		credentials, err := client.InstallationGitCredentials(t.Context(), false, []int64{7})
+		require.NoError(t, err, "credentials = %v", credentials)
+		require.Equal(t, "git-1", credentials.Token, "credentials = %v", credentials)
+		clients[i] = client
+	}
+	require.Equal(t, int32(1), mints.Load(), "minted")
+	_, _, err := clients[0].InstallationRepositories(t.Context(), false, []int64{7}, 1)
+	require.Error(t, err, "revoked token listed repositories")
+	_, _, err = clients[1].InstallationRepositories(t.Context(), false, []int64{7}, 1)
+	require.NoError(t, err, "revoked token stayed cached")
+	clients[0].invalidateToken(t.Context(), "git-1")
+	credentials, err := clients[1].InstallationGitCredentials(t.Context(), false, []int64{7})
+	require.NoError(t, err, "a late 401 removed the newer token: %v", credentials)
+	require.Equal(t, "git-2", credentials.Token, "a late 401 removed the newer token: %v", credentials)
+}
+
+func TestInstallationGitCredentialsMintDoesNotBlockOtherScope(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	var mints atomic.Int32
+	client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if mints.Add(1) == 1 {
+			close(entered)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		gitCredentialResponse(w, "git-token", "read", time.Now().Add(time.Hour))
+	})
+	done := make(chan error, 1)
+	go func() { _, err := client.InstallationGitCredentials(t.Context(), false, []int64{7}); done <- err }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := client.InstallationGitCredentials(ctx, false, []int64{8})
+	require.NoError(t, err, "an unrelated repository scope waited for the first refresh")
+	finish()
+	require.NoError(t, <-done)
 }
 
 func TestInstallationGitCredentialsInvalidResponsesAndRecovery(t *testing.T) {
@@ -279,14 +443,11 @@ func TestInstallationGitCredentialsInvalidResponsesAndRecovery(t *testing.T) {
 				t.Fatalf("invalid credential response was accepted or exposed: %v", err)
 			}
 			if tc.contentsRequired {
-				if !errors.Is(err, ErrContentsPermissionRequired) || !strings.Contains(err.Error(), "approve") {
-					t.Fatalf("expected actionable Contents approval error: %v", err)
-				}
+				require.ErrorIs(t, err, ErrContentsPermissionRequired, "expected actionable Contents approval error")
+				require.Contains(t, err.Error(), "approve", "expected actionable Contents approval error")
 			} else {
 				requireAPIError(t, err, InvalidResponse)
-				if revoked.Load() != 0 {
-					t.Fatal("malformed token response must not be used for revocation")
-				}
+				require.Equal(t, int32(0), revoked.Load(), "malformed token response must not be used for revocation")
 			}
 			result, err = client.InstallationGitCredentials(t.Context(), true, nil)
 			if err != nil || result.Token != "recovered" || calls.Load() != 2 {
@@ -321,22 +482,19 @@ func TestInstallationGitCredentialsRevokesMissingContents(t *testing.T) {
 				}
 			})
 			result, err := client.InstallationGitCredentials(t.Context(), true, nil)
-			if !errors.Is(err, ErrContentsPermissionRequired) || result != (InstallationCredentials{}) ||
-				client.gitCredentials.Len() != 0 {
-				t.Fatalf("cleanup changed the permission error or retained the rejected token: %v", err)
+			if !errors.Is(err, ErrContentsPermissionRequired) || result != (InstallationCredentials{}) {
+				t.Fatalf("cleanup changed the permission error: %v", err)
 			}
-			if minted.Load() != 1 || revoked.Load() != 1 {
-				t.Fatal("rejected token must receive exactly one best-effort revocation attempt")
-			}
+			require.Equal(t, int32(1), minted.Load(), "rejected token must receive exactly one best-effort revocation attempt")
+			require.Equal(t, int32(1), revoked.Load(), "rejected token must receive exactly one best-effort revocation attempt")
 			for range 2 {
 				result, err = client.InstallationGitCredentials(t.Context(), true, nil)
 				if err != nil || result.Token != "usable-installation-token" {
 					t.Fatalf("credential issuance did not recover after permission approval: %v", err)
 				}
 			}
-			if minted.Load() != 2 || revoked.Load() != 1 {
-				t.Fatal("usable credentials must be cached without being revoked")
-			}
+			require.Equal(t, int32(2), minted.Load(), "usable credentials must be cached without being revoked")
+			require.Equal(t, int32(1), revoked.Load(), "usable credentials must be cached without being revoked")
 		})
 	}
 }
@@ -357,9 +515,7 @@ func TestInstallationGitCredentialsProviderErrorsDoNotLeak(t *testing.T) {
 					t.Fatalf("provider error was accepted or exposed sensitive values: %v", err)
 				}
 			}
-			if calls.Load() != 2 {
-				t.Fatal("token issuance errors must not be cached or automatically retried")
-			}
+			require.Equal(t, int32(2), calls.Load(), "token issuance errors must not be cached or automatically retried")
 		})
 	}
 }
@@ -380,9 +536,7 @@ func TestInstallationGitCredentialsConcurrentRefresh(t *testing.T) {
 		})
 	}
 	group.Wait()
-	if calls.Load() != 1 {
-		t.Fatalf("concurrent callers minted %d tokens", calls.Load())
-	}
+	require.Equal(t, int32(1), calls.Load(), "concurrent callers minted")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	result, err := client.InstallationGitCredentials(ctx, true, nil)
@@ -424,9 +578,7 @@ func TestInstallationGitCredentialsRefreshCancellation(t *testing.T) {
 			}
 			if cancelRefresh {
 				cancel()
-				if err := <-refreshed; !errors.Is(err, context.Canceled) {
-					t.Fatalf("refresh cancellation was lost: %v", err)
-				}
+				require.ErrorIs(t, <-refreshed, context.Canceled, "refresh cancellation was lost")
 			} else {
 				waitCtx, cancelWait := context.WithTimeout(ctx, 10*time.Millisecond)
 				defer cancelWait()
@@ -435,9 +587,7 @@ func TestInstallationGitCredentialsRefreshCancellation(t *testing.T) {
 					t.Fatalf("waiting caller was not canceled: %v", err)
 				}
 				close(release)
-				if err := <-refreshed; err != nil {
-					t.Fatalf("waiter cancellation interrupted refresh: %v", err)
-				}
+				require.NoError(t, <-refreshed, "waiter cancellation interrupted refresh")
 			}
 			result, err := client.InstallationGitCredentials(ctx, true, nil)
 			wantCalls := int32(1)

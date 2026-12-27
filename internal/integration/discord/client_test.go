@@ -13,6 +13,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func credentials() Credentials {
@@ -31,9 +34,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) (*Client, *httptest.Serv
 	client, err := NewClient(Config{
 		Credentials: credentials(), HTTPClient: server.Client(), APIURL: server.URL + "/api/v10",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return client, server
 }
 
@@ -50,9 +51,8 @@ func prepared(handler http.HandlerFunc) http.HandlerFunc {
 func requireAPIError(t *testing.T, err error, code ErrorCode) *APIError {
 	t.Helper()
 	var result *APIError
-	if !errors.As(err, &result) || result.Code != code {
-		t.Fatalf("error = %v, want %s", err, code)
-	}
+	require.ErrorAs(t, err, &result, "error")
+	require.Equal(t, code, result.Code, "error")
 	return result
 }
 
@@ -81,16 +81,12 @@ func TestBoundedReadsAndScope(t *testing.T) {
 		t.Fatalf("page = %+v, error = %v, requests = %d", page, err, requests.Load())
 	}
 	for _, bad := range []string{"../666", "1?token=secret", "01", "0", "+4", "18446744073709551616"} {
-		if _, err := client.GetMessage(t.Context(), scope(), bad); err == nil {
-			t.Error("accepted unsafe ID")
-		}
-		if _, err := client.ListMessages(t.Context(), scope(), PageOptions{Before: bad}); err == nil {
-			t.Error("unsafe cursor")
-		}
+		_, err := client.GetMessage(t.Context(), scope(), bad)
+		assert.Error(t, err, "accepted unsafe ID")
+		_, err = client.ListMessages(t.Context(), scope(), PageOptions{Before: bad})
+		assert.Error(t, err, "unsafe cursor")
 	}
-	if requests.Load() != 2 {
-		t.Fatal("invalid arguments attempted I/O")
-	}
+	require.Equal(t, int32(2), requests.Load(), "invalid arguments attempted I/O")
 }
 
 func TestScopeMismatchBlocksWrites(t *testing.T) {
@@ -109,9 +105,7 @@ func TestScopeMismatchBlocksWrites(t *testing.T) {
 		})
 		_, err := client.CreateMessage(t.Context(), scope(), MessageArgs{Content: "hello", Nonce: "send_1"})
 		requireAPIError(t, err, ScopeMismatch)
-		if requests.Load() != 1 {
-			t.Fatal("unexpected scope I/O")
-		}
+		require.Equal(t, int32(1), requests.Load(), "unexpected scope I/O")
 	}
 }
 
@@ -205,9 +199,8 @@ func TestUncertainSendThenDefiniteFailureStaysUncertain(t *testing.T) {
 	}))
 	_, err := client.CreateMessage(t.Context(), scope(), MessageArgs{Content: "hi", Nonce: "send_1"})
 	apiErr := requireAPIError(t, err, DeliveryUnknown)
-	if apiErr.RetryAfter != time.Minute || requests.Load() != 2 {
-		t.Fatal("lost prior delivery uncertainty")
-	}
+	require.Equal(t, time.Minute, apiErr.RetryAfter, "lost prior delivery uncertainty")
+	require.Equal(t, int32(2), requests.Load(), "lost prior delivery uncertainty")
 }
 
 func TestBeforeRequestAndSharedDeadline(t *testing.T) {
@@ -236,9 +229,7 @@ func TestBeforeRequestAndSharedDeadline(t *testing.T) {
 			}
 			return context.Canceled
 		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = client.CreateMessage(t.Context(), scope(), MessageArgs{Content: "hi", Nonce: "send_1"})
 	if err != context.Canceled || hooks != 2 || requests.Load() != 1 { //nolint:errorlint // Require unchanged hook error.
 		t.Fatalf("error=%v, hooks=%d, requests=%d", err, hooks, requests.Load())
@@ -254,9 +245,7 @@ func TestRedirectsAndResponseBounds(t *testing.T) {
 	})
 	_, err := client.GetChannel(t.Context(), "444")
 	requireAPIError(t, err, PermanentFailure)
-	if escaped.Load() != 0 {
-		t.Fatal("forwarded bot token through redirect")
-	}
+	require.Equal(t, int32(0), escaped.Load(), "forwarded bot token through redirect")
 	client, _ = testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, strings.Repeat("x", ResponseMaxBytes+1))
 	})
@@ -267,9 +256,8 @@ func TestRedirectsAndResponseBounds(t *testing.T) {
 func TestClientConfigAndIdentity(t *testing.T) {
 	for _, raw := range []string{"http://discord.com/api/v10", "https://u:p@discord.com/api/v10",
 		"https://discord.com/api/v10?q=x", "https://discord.com/api/v9"} {
-		if _, err := NewClient(Config{Credentials: credentials(), APIURL: raw}); err == nil {
-			t.Error("unsafe API URL")
-		}
+		_, err := NewClient(Config{Credentials: credentials(), APIURL: raw})
+		assert.Error(t, err, "unsafe API URL")
 	}
 	var appID = "111"
 	client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -282,9 +270,7 @@ func TestClientConfigAndIdentity(t *testing.T) {
 			t.Error("wrong identity endpoint")
 		}
 	})
-	if err := client.CheckIdentity(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, client.CheckIdentity(t.Context()))
 	appID = "333"
 	requireAPIError(t, client.CheckIdentity(t.Context()), ScopeMismatch)
 }
@@ -309,9 +295,8 @@ func TestDiscoverIdentityFromCustomerBotToken(t *testing.T) {
 	}
 	globalName = ""
 	identity, err = DiscoverIdentity(t.Context(), config)
-	if err != nil || identity.DisplayName != "helper" {
-		t.Fatalf("identity=%+v, error=%v", identity, err)
-	}
+	require.NoError(t, err, "identity=%+v", identity)
+	require.Equal(t, "helper", identity.DisplayName, "identity=%+v", identity)
 	config.Credentials.ApplicationID = "333"
 	_, err = DiscoverIdentity(t.Context(), config)
 	requireAPIError(t, err, ScopeMismatch)
@@ -348,9 +333,8 @@ func TestShortRateLimitRecoversWithoutChangingSend(t *testing.T) {
 			} else {
 				_, err = client.ListMessages(t.Context(), scope(), PageOptions{})
 			}
-			if err != nil || calls.Load() != 2 {
-				t.Fatalf("calls=%d error=%v", calls.Load(), err)
-			}
+			require.NoError(t, err, "calls")
+			require.Equal(t, int32(2), calls.Load(), "calls")
 		})
 	}
 }
@@ -370,9 +354,8 @@ func TestShortRateLimitRechecksAuthority(t *testing.T) {
 		return nil
 	}
 	_, err := client.GetChannel(t.Context(), "555")
-	if !errors.Is(err, denied) || calls.Load() != 1 {
-		t.Fatalf("calls=%d error=%v", calls.Load(), err)
-	}
+	require.ErrorIs(t, err, denied, "calls")
+	require.Equal(t, int32(1), calls.Load(), "calls")
 }
 
 func TestMessageLengthErrorBeforeNetwork(t *testing.T) {
@@ -386,9 +369,8 @@ func TestMessageLengthErrorBeforeNetwork(t *testing.T) {
 		t.Fatalf("calls=%d error=%v", calls.Load(), err)
 	}
 	_, err = client.CreateMessage(t.Context(), scope(), MessageArgs{Content: strings.Repeat("🙂", 2000), Nonce: "send_1"})
-	if err != nil || calls.Load() != 1 {
-		t.Fatalf("calls=%d error=%v", calls.Load(), err)
-	}
+	require.NoError(t, err, "calls")
+	require.Equal(t, int32(1), calls.Load(), "calls")
 }
 
 func TestShortRateLimitWaitHonorsCancellation(t *testing.T) {
@@ -401,14 +383,11 @@ func TestShortRateLimitWaitHonorsCancellation(t *testing.T) {
 					Body: io.NopCloser(strings.NewReader(`{"retry_after":1}`)), Request: r}, nil
 			}),
 		}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		defer cancel()
 		_, err = client.GetChannel(ctx, "555")
-		if !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
-			t.Fatalf("calls=%d error=%v", calls, err)
-		}
+		require.ErrorIs(t, err, context.DeadlineExceeded, "calls")
+		require.Equal(t, 1, calls, "calls")
 	})
 }

@@ -3,41 +3,30 @@ package httpapi
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfiguredOriginMatchesCanonicalHosts(t *testing.T) {
 	origin, err := parseConfiguredOrigin(" https://Example.COM./ ")
-	if err != nil {
-		t.Fatalf("parse configured origin: %v", err)
-	}
+	require.NoError(t, err, "parse configured origin")
 	for _, host := range []string{"example.com", "example.com:443", "EXAMPLE.COM."} {
-		if !origin.matchesHost(host) {
-			t.Fatalf("expected configured origin to match host %q", host)
-		}
+		require.True(t, origin.matchesHost(host), "expected configured origin to match host %q", host)
 	}
 	for _, host := range []string{"", "example.com:444", "other.example.com"} {
-		if origin.matchesHost(host) {
-			t.Fatalf("expected configured origin not to match host %q", host)
-		}
+		require.False(t, origin.matchesHost(host), "expected configured origin not to match host %q", host)
 	}
 }
 
 func TestConfiguredOriginMatchesIPv6Hosts(t *testing.T) {
 	origin, err := parseConfiguredOrigin("https://[2001:db8::1]:8443")
-	if err != nil {
-		t.Fatalf("parse configured origin: %v", err)
-	}
+	require.NoError(t, err, "parse configured origin")
 	for _, host := range []string{"[2001:db8::1]:8443", "[2001:DB8::1]:8443"} {
-		if !origin.matchesHost(host) {
-			t.Fatalf("expected configured origin to match host %q", host)
-		}
+		require.True(t, origin.matchesHost(host), "expected configured origin to match host %q", host)
 	}
 	for _, host := range []string{"[2001:db8::1]", "[2001:db8::1]:443", "[2001:db8::2]:8443"} {
-		if origin.matchesHost(host) {
-			t.Fatalf("expected configured origin not to match host %q", host)
-		}
+		require.False(t, origin.matchesHost(host), "expected configured origin not to match host %q", host)
 	}
 }
 
@@ -51,9 +40,7 @@ func TestIsLocalOnlyHost(t *testing.T) {
 		"host.docker.internal",
 		"host.docker.internal:8080",
 	} {
-		if !isLocalOnlyHost(host) {
-			t.Fatalf("expected %q to be a local-only host", host)
-		}
+		require.True(t, isLocalOnlyHost(host), "expected %q to be a local-only host", host)
 	}
 	for _, host := range []string{
 		"",
@@ -63,25 +50,21 @@ func TestIsLocalOnlyHost(t *testing.T) {
 		"localhost.example.com",
 		"evil-host.docker.internal.example.com",
 	} {
-		if isLocalOnlyHost(host) {
-			t.Fatalf("expected %q not to be a local-only host", host)
-		}
+		require.False(t, isLocalOnlyHost(host), "expected %q not to be a local-only host", host)
 	}
 }
 
 func TestConfiguredOriginRejectsMalformedPublicURL(t *testing.T) {
+	t.Parallel()
 	_, err := New(discardLogger(), nil, WithPublicURL("not-a-url"))
-	if err == nil || !strings.Contains(err.Error(), "invalid public URL") {
-		t.Fatalf("New error = %v, want invalid public URL", err)
-	}
+	require.Error(t, err, "New error")
+	require.Contains(t, err.Error(), "invalid public URL", "New error")
 }
 
 func TestPublicHostGuardAcceptsConfiguredAppAndAPIHosts(t *testing.T) {
-	server := mustNewUnitServer(
-		t,
-		WithPublicURL("https://app.omnara.test"),
-		WithPublicAPIURL("https://api.omnara.test/v1"),
-	)
+	t.Parallel()
+	server := mustNewUnitServer(t, WithPublicURL("https://app.omnara.test"),
+		WithPublicAPIURL("https://api.omnara.test/v1"))
 	handler := server.publicHostGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -89,14 +72,10 @@ func TestPublicHostGuardAcceptsConfiguredAppAndAPIHosts(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "https://"+host+"/healthz", nil)
 		handler.ServeHTTP(recorder, request)
-		if recorder.Code != http.StatusNoContent {
-			t.Fatalf("host %q status = %d, want %d", host, recorder.Code, http.StatusNoContent)
-		}
+		require.Equal(t, http.StatusNoContent, recorder.Code, "host %q", host)
 	}
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "https://other.omnara.test/healthz", nil)
 	handler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusNotFound {
-		t.Fatalf("unconfigured host status = %d, want %d", recorder.Code, http.StatusNotFound)
-	}
+	require.Equal(t, http.StatusNotFound, recorder.Code, "unconfigured host status")
 }

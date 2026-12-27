@@ -34,13 +34,7 @@ func handlerSelectionPlan(key, args string) executionstore.ToolCallPlan {
 
 func (f integrationInteractionFixture) selectionCall(t *testing.T) executionstore.ExecuteToolCallInput {
 	t.Helper()
-	id := createToolCallForProcessTest(
-		t,
-		f.ctx,
-		f.process,
-		uuid.NewString(),
-		toolcatalog.ToolNameSetInteractionHandler,
-	)
+	id := createToolCallForProcessTest(t, f.ctx, f.process, uuid.NewString(), toolcatalog.ToolNameSetInteractionHandler)
 	return executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       f.process.AgentID,
@@ -57,30 +51,22 @@ func TestIntegrationHandlerSelectionRequiresAssignedTarget(t *testing.T) {
 			f := newIntegrationInteractionFixture(t)
 			switch test {
 			case "unassigned":
-				_, err := f.store.pool.Exec(
-					f.ctx,
+				_, err := f.store.pool.Exec(f.ctx,
 					`DELETE FROM integration_states WHERE integration_id=$1 AND kind='agent_conversation'`,
-					f.integration.ID,
-				)
+					f.integration.ID)
 				require.NoError(t, err)
 			case "invalid-state", "invalid-address":
 				data := `{"unexpected":true}`
 				if test == "invalid-address" {
 					data = `{"kind":"thread","ref":"invalid"}`
 				}
-				_, err := f.store.pool.Exec(
-					f.ctx,
+				_, err := f.store.pool.Exec(f.ctx,
 					`UPDATE integration_states SET data=$2 WHERE integration_id=$1 AND kind='agent_conversation'`,
-					f.integration.ID,
-					data,
-				)
+					f.integration.ID, data)
 				require.NoError(t, err)
 			case "missing-target":
-				_, err := f.store.pool.Exec(
-					f.ctx,
-					`UPDATE integration_targets SET deleted_at=now() WHERE id=$1`,
-					f.a.ID,
-				)
+				_, err := f.store.pool.Exec(f.ctx, `UPDATE integration_targets SET deleted_at=now() WHERE id=$1`,
+					f.a.ID)
 				require.NoError(t, err)
 			}
 			var before, after int
@@ -168,20 +154,11 @@ func TestIntegrationHandlerPendingSelectionCannotAcquireChangedAuthority(t *test
 					ExecuteToolCall(f.ctx, input, handlerSelectionPlan("chat", `{}`))
 			})
 			integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
-			_, err = activation.Exec(
-				f.ctx,
-				`UPDATE agents SET current_config_id=$3 WHERE project_id=$1 AND id=$2`,
-				testProjectID,
-				f.process.AgentID,
-				config.ID,
-			)
+			_, err = activation.Exec(f.ctx, `UPDATE agents SET current_config_id=$3 WHERE project_id=$1 AND id=$2`,
+				testProjectID, f.process.AgentID, config.ID)
 			require.NoError(t, err)
 			require.NoError(t, activation.Commit(f.ctx))
-			result := integrationdb.Await(
-				t,
-				done,
-				"selection after config changed while waiting for agent lock",
-			)
+			result := integrationdb.Await(t, done, "selection after config changed while waiting for agent lock")
 			if change == "unrelated" {
 				require.NoError(t, result.Err)
 			} else {
@@ -205,37 +182,20 @@ func TestIntegrationHandlerSelectionIntegrationGatePrecedesAgentLock(t *testing.
 	input := f.selectionCall(t)
 	revocation := integrationdb.BeginTx(t, f.ctx, f.store.pool)
 	q := dbsqlc.New(revocation)
-	require.NoError(
-		t,
-		q.LockIntegrationLifecycleExclusive(
-			f.ctx,
-			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID},
-		),
-	)
+	require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+		dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID}))
 	done := integrationdb.RunAsync(func() (executionstore.ExecuteToolCallResult, error) {
 		return f.store.Execution().
 			ExecuteToolCall(f.ctx, input, handlerSelectionPlan("chat", `{}`))
 	})
-	integrationdb.WaitForNamedLockWaiters(
-		t,
-		f.ctx,
-		f.store.pool,
-		"LockIntegrationLifecycleShared",
-		1,
-	)
+	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
 	lockCtx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
-	_, err := q.LockAgentInProject(
-		lockCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: f.process.AgentID},
-	)
+	_, err := q.LockAgentInProject(lockCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: f.process.AgentID})
 	require.NoError(t, err, "selection cannot hold the agent while waiting for the integration")
-	_, err = revocation.Exec(
-		f.ctx,
-		`UPDATE integrations SET state='disconnected' WHERE project_id=$1 AND id=$2`,
-		testProjectID,
-		f.integration.ID,
-	)
+	_, err = revocation.Exec(f.ctx, `UPDATE integrations SET state='disconnected' WHERE project_id=$1 AND id=$2`,
+		testProjectID, f.integration.ID)
 	require.NoError(t, err)
 	require.NoError(t, revocation.Commit(f.ctx))
 	result := integrationdb.Await(t, done, "pending selection after integration revocation")

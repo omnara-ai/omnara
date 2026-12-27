@@ -2,8 +2,9 @@ package slack
 
 import (
 	"encoding/base64"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultAppIconValid(t *testing.T) {
@@ -12,23 +13,17 @@ func TestDefaultAppIconValid(t *testing.T) {
 		t.Fatalf("default icon = %+v bytes=%d", icon, len(icon.Content))
 	}
 	validated, err := NewAppIcon(icon.Filename, icon.Content)
-	if err != nil {
-		t.Fatalf("validate default icon: %v", err)
-	}
-	if validated.Filename != icon.Filename || validated.ContentType != icon.ContentType {
-		t.Fatalf("validated default icon = %+v", validated)
-	}
+	require.NoError(t, err, "validate default icon")
+	require.Equal(t, icon.Filename, validated.Filename, "validated default icon = %+v", validated)
+	require.Equal(t, icon.ContentType, validated.ContentType, "validated default icon = %+v", validated)
 }
 
 func TestNewAppIconRejectsSmallImage(t *testing.T) {
 	content, err := base64.StdEncoding.DecodeString(
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABh6FO1AAAAABJRU5ErkJggg==",
 	)
-	if err != nil {
-		t.Fatalf("decode test icon: %v", err)
-	}
+	require.NoError(t, err, "decode test icon")
 	_, err = NewAppIcon("small.png", content)
-	if err == nil || !strings.Contains(err.Error(), "between 512x512 and 2000x2000") {
-		t.Fatalf("NewAppIcon error = %v, want dimension error", err)
-	}
+	require.Error(t, err, "NewAppIcon error")
+	require.Contains(t, err.Error(), "between 512x512 and 2000x2000", "NewAppIcon error")
 }

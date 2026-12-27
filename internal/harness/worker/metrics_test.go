@@ -2,16 +2,15 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWorkerRecordsSlotAndExecutionMetrics(t *testing.T) {
@@ -37,19 +36,11 @@ func TestWorkerRecordsSlotAndExecutionMetrics(t *testing.T) {
 			t.Fatal("worker did not fill its slots")
 		}
 	}
-	requireWorkerMetrics(t, set,
-		"omnara_worker_capacity 2",
-		"omnara_worker_slots_used 2",
-		"omnara_worker_executions_active 2",
-	)
+	requireWorkerMetrics(t, set, "omnara_worker_capacity 2", "omnara_worker_slots_used 2",
+		"omnara_worker_executions_active 2")
 	cancel()
-	if err := <-runDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("run error = %v, want context canceled", err)
-	}
-	requireWorkerMetrics(t, set,
-		"omnara_worker_slots_used 0",
-		"omnara_worker_executions_active 0",
-	)
+	require.ErrorIs(t, <-runDone, context.Canceled, "run error")
+	requireWorkerMetrics(t, set, "omnara_worker_slots_used 0", "omnara_worker_executions_active 0")
 }
 
 func requireWorkerMetrics(t *testing.T, set *metrics.Set, want ...string) {
@@ -58,8 +49,6 @@ func requireWorkerMetrics(t *testing.T, set *metrics.Set, want ...string) {
 	set.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
 	body := response.Body.String()
 	for _, line := range want {
-		if !strings.Contains(body, line) {
-			t.Fatalf("missing %q in:\n%s", line, body)
-		}
+		require.Contains(t, body, line, "missing %q in:\n%s", line, body)
 	}
 }

@@ -181,6 +181,13 @@ func (s strictOpenAPIServer) answerInvitation(
 		apiErr := apierror.UserScoped(err)
 		return identitystore.OrgInvitationWithOrgNameRecord{}, &apiErr
 	}
+	if accept && s.server.defaultModelProvider != nil {
+		if err := s.server.store.Organizations().SetupDefaultAssistant(
+			ctx, invitation.OrgID, principal.ID, *s.server.defaultModelProvider,
+		); err != nil {
+			s.server.log.Warn("set up invited member assistant", "invitation_id", invitationIDRaw, "error", err)
+		}
+	}
 	return invitation, nil
 }
 
@@ -238,10 +245,12 @@ func (s strictOpenAPIServer) createOrgInvitation(
 	org identitystore.OrgRecord,
 	body openapi.CreateOrgInvitationJSONRequestBody,
 ) (openapi.CreateOrgInvitationResponseObject, error) {
+	principal, _ := principalFromContext(ctx)
 	invitation, err := s.server.store.Identity().CreateOrgInvitation(ctx, identitystore.CreateOrgInvitationInput{
-		OrgID: org.ID,
-		Email: string(body.Email),
-		Role:  body.Role,
+		OrgID:          org.ID,
+		Email:          string(body.Email),
+		Role:           body.Role,
+		ActorPrincipal: principal,
 	})
 	if err != nil {
 		return nil, apierror.OrgScoped(err)

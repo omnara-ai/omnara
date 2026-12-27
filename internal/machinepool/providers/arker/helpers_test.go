@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 const testVMID = "vmh-abc123-01TESTVM"
@@ -27,9 +28,7 @@ func ptr[T any](value T) *T { return &value }
 func testAllocationName(t *testing.T) string {
 	t.Helper()
 	name, err := providers.MachineAllocationName(testInstallationID, testMachineID)
-	if err != nil {
-		t.Fatalf("build allocation name: %v", err)
-	}
+	require.NoError(t, err, "build allocation name")
 	return name
 }
 
@@ -78,6 +77,7 @@ type fakeArker struct {
 	runState           string
 	existingRunState   string
 	existingRunCommand string
+	vmMissingUntilFork bool
 
 	mu            sync.Mutex
 	lookup        string
@@ -148,8 +148,7 @@ func (f *fakeArker) start(t *testing.T, name string) *httptest.Server {
 				if command == "" {
 					command = daemonLauncherCommand
 				}
-				fmt.Fprintf(w, `{"runs":[{"run_id":"run_0","state":%q,"command":%q}]}`,
-					f.existingRunState, command)
+				fmt.Fprintf(w, `{"runs":[{"run_id":"run_0","state":%q,"command":%q}]}`, f.existingRunState, command)
 				return
 			}
 			fmt.Fprint(w, `{"runs":[]}`)
@@ -169,6 +168,11 @@ func (f *fakeArker) start(t *testing.T, name string) *httptest.Server {
 			}
 			fmt.Fprintf(w, `{"run_id":"run_1","state":%q}`, f.runState)
 		default:
+			if f.vmMissingUntilFork && f.forks.Load() == 0 {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":{"code":"not_found","message":"no vm"}}`)
+				return
+			}
 			f.record(func() { f.lookup = path })
 			vmName := f.vmName
 			if vmName == "" {
@@ -192,11 +196,7 @@ func writeVM(w http.ResponseWriter, name, state string) {
 
 func newTestProvider(baseURL string) *provider {
 	return &provider{
-		api: &restClient{
-			baseURL:    baseURL,
-			apiToken:   "ark_test",
-			httpClient: http.DefaultClient,
-		},
+		api:          &restClient{baseURL: baseURL, apiToken: "ark_test", httpClient: http.DefaultClient},
 		apiBaseURL:   baseURL,
 		omnaraAPIURL: "https://omnara.example",
 	}

@@ -37,7 +37,7 @@ CREATE TABLE agents(id uuid PRIMARY KEY, project_id uuid NOT NULL, org_id uuid N
 CREATE TABLE unit_probe(id bigint GENERATED ALWAYS AS IDENTITY, agent_id uuid, phase text, labels text[]);
 CREATE TABLE deferred_probe(id integer UNIQUE DEFERRABLE INITIALLY DEFERRED);`)
 	require.NoError(t, err)
-	return NewCell(pool, publisher, nil), pool
+	return NewCell(pool, publisher, nil, nil), pool
 }
 
 func unitTestAgent(t *testing.T, u *Unit, project, agent uuid.UUID) *Handle {
@@ -58,10 +58,7 @@ func TestUnitCommitLifecycle(t *testing.T) {
 			require.NoError(t, ctx.Err())
 			require.Nil(t, ctx.Done())
 			var phases []string
-			require.NoError(
-				t,
-				pool.QueryRow(ctx, `SELECT array_agg(phase ORDER BY id) FROM unit_probe`).Scan(&phases),
-			)
+			require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(phase ORDER BY id) FROM unit_probe`).Scan(&phases))
 			require.Equal(t, []string{"write"}, phases)
 			published = append(published, intent)
 		}},
@@ -89,10 +86,7 @@ func TestUnitCommitLifecycle(t *testing.T) {
 	require.NoError(t, u.Commit(ctx, "probe"))
 	require.Len(t, published, 1)
 	var agents []uuid.UUID
-	require.NoError(
-		t,
-		pool.QueryRow(ctx, `SELECT array_agg(agent_id ORDER BY id) FROM unit_probe`).Scan(&agents),
-	)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(agent_id ORDER BY id) FROM unit_probe`).Scan(&agents))
 	require.Equal(t, []uuid.UUID{lower}, agents)
 	_, err = u.handles[lower].Route()
 	require.ErrorIs(t, err, ErrUnitClosed)
@@ -100,18 +94,19 @@ func TestUnitCommitLifecycle(t *testing.T) {
 }
 
 func TestUnitFailuresSuppressPublication(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"rollback", "deferred commit", "aborted SQL", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
-			cell, pool := unitTestCell(
-				t,
-				unitPublisher{publish: func(context.Context, notifications.PostCommitIntent) {
-					t.Error("notification from failed transaction")
-				}},
-			)
+			cell, pool := unitTestCell(t, unitPublisher{publish: func(context.Context, notifications.PostCommitIntent) {
+				t.Error("notification from failed transaction")
+			}})
 			u, err := BeginTestUnit(ctx, cell)
 			require.NoError(t, err)
 			defer func() { _ = u.Rollback(ctx) }()
+			_, err = u.DB().Exec(ctx, `INSERT INTO unit_probe(phase) VALUES ('write')`)
+			require.NoError(t, err)
 			unitTestAgent(t, u, uuid.New(), uuid.New())
 			u.Notifications().AddDaemonWork(uuid.New())
 			switch scenario {
@@ -169,11 +164,54 @@ func TestUnitLockPlans(t *testing.T) {
 			nil),
 		ErrLockPlan)
 	require.ErrorIs(t, u.active(), ErrUnitAborted)
-	other, err := BeginTestUnit(ctx, NewCell(pool, nil, nil))
+	other, err := BeginTestUnit(ctx, NewCell(pool, nil, nil, nil))
 	require.NoError(t, err)
 	defer func() { _ = other.Rollback(ctx) }()
 	require.ErrorIs(t, other.LockAgents(ctx, plan), ErrLockPlan)
 
+}
+
+func TestAgentLockPlansReadRoutesFromLockedRows(t *testing.T) {
+	ctx := t.Context()
+	_, pool := unitTestCell(t, nil)
+	project, root, child := uuid.New(), uuid.New(), uuid.New()
+	_, err := pool.Exec(ctx, `INSERT INTO agents(id,project_id,org_id,parent_agent_id,root_agent_id)
+ VALUES ($1,$3,$4,NULL,$1),($2,$3,$4,$1,$1)`, root, child, project, uuid.New())
+	require.NoError(t, err)
+
+	trace := &integrationdb.QueryTrace{}
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = trace
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer traced.Close()
+	cell := NewCell(traced, nil, nil, nil)
+	refs := []lifecyclelock.AgentRef{
+		{ProjectID: project, AgentID: child},
+		{ProjectID: project, AgentID: root},
+		{ProjectID: project, AgentID: child},
+	}
+	for _, skipLocked := range []bool{false, true} {
+		t.Run("skipLocked="+strconv.FormatBool(skipLocked), func(t *testing.T) {
+			u, err := BeginTestUnit(ctx, cell)
+			require.NoError(t, err)
+			defer func() { _ = u.Rollback(ctx) }()
+			start := trace.Statements.Load()
+			if skipLocked {
+				plan, err := u.PlanAgents(ctx, refs, nil)
+				require.NoError(t, err)
+				locked, err := u.TryLockAgents(ctx, plan)
+				require.NoError(t, err)
+				require.True(t, locked)
+			} else {
+				require.NoError(t, u.LockAgentRefs(ctx, refs, nil))
+			}
+			require.NoError(t, u.LockAgentRefs(ctx, refs, nil))
+			require.EqualValues(t, 2, trace.Statements.Load()-start)
+			require.Equal(t, root, u.handles[child].route.RootAgentID)
+			require.Equal(t, root, u.handles[root].route.RootAgentID)
+		})
+	}
 }
 
 func TestUnitExpandsLockPlanAndRollsBackAttempt(t *testing.T) {
@@ -185,11 +223,8 @@ func TestUnitExpandsLockPlanAndRollsBackAttempt(t *testing.T) {
 		uuid.MustParse("ffffffff-ffff-4fff-8fff-ffffffffffff")
 	_,
 		err := pool.Exec(ctx,
-		`INSERT INTO agents(id,project_id,org_id,root_agent_id) VALUES($1,$3,$4,$1),($2,$3,$4,$2)`,
-		low,
-		high,
-		project,
-		org)
+		`INSERT INTO agents(id,project_id,org_id,root_agent_id) VALUES($1,$3,$4,$1),($2,$3,$4,$2)`, low, high,
+		project, org)
 	require.NoError(t, err)
 	for _, first := range []uuid.UUID{low, high} {
 		t.Run(first.String(), func(t *testing.T) {
@@ -345,8 +380,10 @@ func (tx uncertainCommitTx) Commit(ctx context.Context) error {
 }
 
 func TestUnitUnknownCommitOutcome(t *testing.T) {
+	t.Parallel()
 	for _, committed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(committed), func(t *testing.T) {
+			t.Parallel()
 			cell, pool := unitTestCell(t, nil)
 			u, err := BeginTestUnit(t.Context(), cell)
 			require.NoError(t, err)
@@ -364,6 +401,7 @@ func TestUnitUnknownCommitOutcome(t *testing.T) {
 }
 
 func TestUnitCommitErrorClassification(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name    string
 		cause   error
@@ -376,6 +414,7 @@ func TestUnitCommitErrorClassification(t *testing.T) {
 		{"shutdown", &pgconn.PgError{Severity: "FATAL", Code: "57P01"}, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			cell, _ := unitTestCell(t, nil)
 			u, err := BeginTestUnit(t.Context(), cell)
 			require.NoError(t, err)

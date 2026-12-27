@@ -20,14 +20,11 @@ func IntegrationApplyAdmissionDestination(
 ) error {
 	admission := agentexecution.InputAdmission{}
 	for _, input := range inputs {
-		admission.Inputs = append(
-			admission.Inputs,
-			agentexecution.AdmittedContent{
-				ID:                  input.ID,
-				ActorID:             input.ActorID,
-				IntegrationTargetID: input.IntegrationTargetID,
-			},
-		)
+		admission.Inputs = append(admission.Inputs, agentexecution.AdmittedContent{
+			ID:                  input.ID,
+			ActorID:             input.ActorID,
+			IntegrationTargetID: input.IntegrationTargetID,
+		})
 	}
 	return applyAdmissionDestination(ctx, unit, projectID, agentID, admission)
 }

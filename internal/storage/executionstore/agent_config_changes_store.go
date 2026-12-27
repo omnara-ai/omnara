@@ -18,13 +18,14 @@ import (
 )
 
 type ActivateAgentConfigInput struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	AgentConfigID  uuid.UUID
-	ActorType      string
-	ActorID        uuid.UUID
-	Reason         string
-	IdempotencyKey string
+	ProjectID                  uuid.UUID
+	AgentID                    uuid.UUID
+	AgentConfigID              uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
+	AssistantDefinitionVersion int32
 }
 
 type AgentConfigChangeRecord struct {
@@ -34,18 +35,20 @@ type AgentConfigChangeRecord struct {
 
 type ChangeAgentConfigInput struct {
 	CreateAgentConfigInput
-	AgentID                 uuid.UUID
-	ExpectedCurrentConfigID uuid.UUID
-	ActorType               string
-	ActorID                 uuid.UUID
-	Reason                  string
-	IdempotencyKey          string
+	AgentID                    uuid.UUID
+	ExpectedCurrentConfigID    uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
+	AssistantDefinitionVersion int32
 }
 
 type ChangeAgentConfigResult struct {
 	AgentConfig    AgentConfigRecord
 	ConfigChange   AgentConfigChangeRecord
 	DeleteMachines []MachineRecord
+	Created        bool
 }
 
 func (s *Store) ChangeAgentConfig(
@@ -126,16 +129,6 @@ func (s *Store) changeAgentConfigOnce(
 	configInput := input.CreateAgentConfigInput
 	configInput.OrgID = project.OrgID
 	configInput.ProjectID = input.ProjectID
-	currentContract, nextContract, err := validateLiveAgentConfigChangeTx(
-		ctx,
-		qtx,
-		input.ProjectID,
-		agent.CurrentConfigID,
-		configInput,
-	)
-	if err != nil {
-		return ChangeAgentConfigResult{}, err
-	}
 	config, err := insertAgentConfigTx(ctx, qtx, configInput, unit.TrackCreation)
 	if err != nil {
 		return ChangeAgentConfigResult{}, err
@@ -148,6 +141,18 @@ func (s *Store) changeAgentConfigOnce(
 			storeerr.ErrStateTransitionConflict,
 		)
 	}
+	changedByAccount := input.ActorType != "" && input.ActorType != identitystore.PrincipalTypeSystem
+	currentContract, nextContract, err := validateLiveAgentConfigChangeTx(
+		ctx,
+		qtx,
+		input.ProjectID,
+		agent.CurrentConfigID,
+		configInput,
+		agent.OmnaraAssistantDefinitionVersion != nil && changedByAccount,
+	)
+	if err != nil {
+		return ChangeAgentConfigResult{}, err
+	}
 	activationInput := ActivateAgentConfigInput{
 		ProjectID:      input.ProjectID,
 		AgentID:        input.AgentID,
@@ -156,6 +161,8 @@ func (s *Store) changeAgentConfigOnce(
 		ActorID:        input.ActorID,
 		Reason:         input.Reason,
 		IdempotencyKey: input.IdempotencyKey,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	var nextSources []launchMachineSource
 	if !reflect.DeepEqual(currentContract.MachineSources, nextContract.MachineSources) {
@@ -257,7 +264,28 @@ func (s *Store) changeAgentConfigOnce(
 		AgentConfig:    config,
 		ConfigChange:   configChange,
 		DeleteMachines: deleteMachines,
+		Created:        true,
 	}, nil
+}
+
+func sourceRemovedPoolMachinesTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	projectID, agentID uuid.UUID,
+) ([]MachineRecord, error) {
+	poolMachines, err := listPoolMachinesTx(ctx, qtx, projectID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	var machines []MachineRecord
+	for _, poolMachine := range poolMachines {
+		machine := poolMachine.Machine
+		if machine.LifecycleState == MachineLifecycleStateDeleting &&
+			poolMachine.DeleteReasonCode == "agent_config_machine_source_removed" {
+			machines = append(machines, machine)
+		}
+	}
+	return machines, nil
 }
 
 func replayAgentConfigChangeTx(
@@ -294,17 +322,9 @@ func replayAgentConfigChangeTx(
 	if err != nil {
 		return ChangeAgentConfigResult{}, err
 	}
-	poolMachines, err := listPoolMachinesTx(ctx, qtx, input.ProjectID, input.AgentID)
+	deleteMachines, err := sourceRemovedPoolMachinesTx(ctx, qtx, input.ProjectID, input.AgentID)
 	if err != nil {
 		return ChangeAgentConfigResult{}, err
-	}
-	var deleteMachines []MachineRecord
-	for _, poolMachine := range poolMachines {
-		machine := poolMachine.Machine
-		if machine.LifecycleState == MachineLifecycleStateDeleting &&
-			machine.LifecycleReasonCode == "agent_config_machine_source_removed" {
-			deleteMachines = append(deleteMachines, machine)
-		}
 	}
 	if err := unit.Commit(ctx, "replay agent config change"); err != nil {
 		return ChangeAgentConfigResult{}, err
@@ -321,8 +341,12 @@ func validateLiveAgentConfigChangeTx(
 	qtx *dbsqlc.Queries,
 	projectID, currentConfigID uuid.UUID,
 	next CreateAgentConfigInput,
+	protectAssistantFields bool,
 ) (agentconfig.RuntimeContract, agentconfig.RuntimeContract, error) {
-	next = withDefaultAgentConfigCompilation(next)
+	next, err := withDefaultAgentConfigCompilation(next)
+	if err != nil {
+		return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+	}
 	nextContract, err := agentconfig.RuntimeContractFromCompiled(
 		next.CompiledDefinition,
 		next.EffectiveDefinitionHash,
@@ -339,6 +363,21 @@ func validateLiveAgentConfigChangeTx(
 	current, err := loadAgentConfigTx(ctx, qtx, projectID, currentConfigID)
 	if err != nil {
 		return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+	}
+	if protectAssistantFields {
+		before, _, err := agentconfig.SplitAssistantFields(
+			agentconfig.SourceFormat(current.SourceFormat), []byte(current.Source))
+		if err != nil {
+			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+		}
+		after, _, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormat(next.SourceFormat), []byte(next.Source))
+		if err != nil {
+			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+		}
+		if !reflect.DeepEqual(before, after) {
+			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, storeerr.Tag(storeerr.ErrConflict,
+				errors.New("the instruction and tools are managed by Omnara for this assistant"))
+		}
 	}
 	currentContract, err := agentconfig.RuntimeContractFromCompiled(
 		current.CompiledDefinition,
@@ -443,7 +482,8 @@ func activateLockedAuthorizedAgentConfigTx(
 		return AgentConfigChangeRecord{}, err
 	}
 	result, err := h.ActivateConfig(ctx, agentexecution.ActivateConfigInput{
-		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata})
+		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata,
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentConfigChangeRecord{}, err
 	}

@@ -49,15 +49,6 @@ it('ignores only canceled POST reads for agent config tools', () => {
   expect(failures).toEqual([`request: POST ${origin}${path} (net::ERR_CONNECTION_RESET)`])
 })
 
-it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
-  'records an aborted %s to an exempt read URL',
-  (method) => {
-    const { page, failures } = tracker()
-    page.emit('requestfailed', request(method))
-    expect(failures).toEqual([`request: ${method} ${origin}${integrationPath} (net::ERR_ABORTED)`])
-  },
-)
-
 it.each(['POST', 'PUT', 'PATCH'])('records an aborted %s even after a 204', (method) => {
   const { page, failures } = tracker()
   const write = request(method)

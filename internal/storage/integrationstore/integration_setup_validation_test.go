@@ -33,16 +33,8 @@ func TestIntegrationSetupValidation(t *testing.T) {
 			"unsupported integration provider",
 			func(i *ConfigureIntegrationInput) { i.Provider = "unknown" },
 		},
-		{
-			"missing owner",
-			"installed-by user",
-			func(i *ConfigureIntegrationInput) { i.InstalledByUserID = uuid.Nil },
-		},
-		{
-			"missing identity",
-			"provider_account_ref",
-			func(i *ConfigureIntegrationInput) { i.ProviderAccountRef = " " },
-		},
+		{"missing owner", "installed-by user", func(i *ConfigureIntegrationInput) { i.InstalledByUserID = uuid.Nil }},
+		{"missing identity", "provider_account_ref", func(i *ConfigureIntegrationInput) { i.ProviderAccountRef = " " }},
 		{
 			"byte bound",
 			"512 bytes",
@@ -131,11 +123,7 @@ func TestIntegrationProviderIdentities(t *testing.T) {
 	input.ProviderConfig = json.RawMessage(`{"public_key":"` + strings.Repeat("AB", 32) + `"}`)
 	normalized, err = normalizeConfigureIntegrationInput(input)
 	require.NoError(t, err)
-	require.JSONEq(
-		t,
-		`{"public_key":"`+strings.Repeat("ab", 32)+`"}`,
-		string(normalized.ProviderConfig),
-	)
+	require.JSONEq(t, `{"public_key":"`+strings.Repeat("ab", 32)+`"}`, string(normalized.ProviderConfig))
 	for _, bad := range []string{"0", "01", "+1", "-1", "18446744073709551616"} {
 		changed := input
 		changed.ProviderTenantID = bad

@@ -28,6 +28,8 @@ const (
 	serverName           = "omnara"
 	bodyArgument         = "body"
 	idempotencyHeader    = "Idempotency-Key"
+	traceParentHeader    = "Traceparent"
+	traceParentMetaKey   = "traceparent"
 	componentSchemaRef   = "#/components/schemas/"
 	definitionsRef       = "#/$defs/"
 	definitionsKey       = "$defs"
@@ -83,6 +85,8 @@ type operation struct {
 	bodyFlattened bool
 	bodyKeys      []string
 	idempotency   bool
+	traceParent   bool
+	emptyOutput   bool
 	dispatch      http.Handler
 }
 
@@ -98,7 +102,12 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 		return nil, errors.New("dispatch handler is required")
 	}
 	operations := indexOperations(spec)
-	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: specVersion(spec)}, nil)
+	server := mcp.NewServer(serverImplementation(specVersion(spec)), &mcp.ServerOptions{
+		Instructions: serverInstructions,
+		Capabilities: &mcp.ServerCapabilities{
+			Tools: &mcp.ToolCapabilities{ListChanged: false},
+		},
+	})
 	operationByTool := make(map[string]string, len(tools))
 	for _, tool := range tools {
 		if _, duplicate := operationByTool[tool.Name]; duplicate {
@@ -112,17 +121,23 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 		if err != nil {
 			return nil, fmt.Errorf("mcp tool %q: %w", tool.Name, err)
 		}
+		outputSchema, emptyOutput, err := outputSchemaFor(spec, source.operation)
+		if err != nil {
+			return nil, fmt.Errorf("mcp tool %q output schema: %w", tool.Name, err)
+		}
+		compiled.emptyOutput = emptyOutput
 		operationByTool[tool.Name] = compiled.operationID
 		description := tool.Description
 		if description == "" {
 			description = operationDescription(source.operation)
 		}
 		mcp.AddTool(server, &mcp.Tool{
-			Name:        tool.Name,
-			Title:       tool.Title,
-			Description: description,
-			InputSchema: inputSchema,
-			Annotations: annotationsFor(tool, compiled.method),
+			Name:         tool.Name,
+			Title:        tool.Title,
+			Description:  description,
+			InputSchema:  inputSchema,
+			OutputSchema: outputSchema,
+			Annotations:  annotationsFor(tool, compiled.method),
 		}, compiled.handle)
 	}
 	if options.Grants != nil {
@@ -131,13 +146,14 @@ func NewServer(spec *openapi3.T, tools []Tool, options Options) (*mcp.Server, er
 	return server, nil
 }
 
-func NewHandler(server *mcp.Server) http.Handler {
+func NewHandler(server *mcp.Server, onSummary func(context.Context, mcp.StreamableHTTPRequestSummary)) http.Handler {
 	return mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{
 			Stateless:                  true,
 			JSONResponse:               true,
 			DisableLocalhostProtection: true,
+			OnRequestSummary:           onSummary,
 		},
 	)
 }
@@ -236,6 +252,11 @@ func compileOperation(
 		case openapi3.ParameterInHeader:
 			if parameter.Name == idempotencyHeader {
 				compiled.idempotency = true
+				continue
+			}
+			// Trace context comes from the tool call's _meta, not from a tool's arguments.
+			if http.CanonicalHeaderKey(parameter.Name) == traceParentHeader {
+				compiled.traceParent = true
 				continue
 			}
 			return nil, nil, fmt.Errorf(unsupportedParameter, parameter.Name, tool.OperationID, parameter.In)
@@ -349,7 +370,7 @@ func soleComponentReference(decoded map[string]any) (string, bool) {
 		target = member
 	}
 	ref, ok := target["$ref"].(string)
-	if !ok || len(target) != 1 || !strings.HasPrefix(ref, componentSchemaRef) {
+	if !ok || !hasOnlyKeys(target, "$ref", "description") || !strings.HasPrefix(ref, componentSchemaRef) {
 		return "", false
 	}
 	return strings.TrimPrefix(ref, componentSchemaRef), true
@@ -512,6 +533,7 @@ func assembleInputSchema(
 		return nil, err
 	}
 	stripDefaults(decoded)
+	stripExtensions(decoded)
 	return decoded, nil
 }
 
@@ -567,7 +589,7 @@ func rewriteComponentRefs(encoded []byte) []byte {
 
 func (o *operation) handle(
 	ctx context.Context,
-	_ *mcp.CallToolRequest,
+	request *mcp.CallToolRequest,
 	arguments map[string]json.RawMessage,
 ) (result *mcp.CallToolResult, _ any, err error) {
 	defer func() {
@@ -584,9 +606,15 @@ func (o *operation) handle(
 	if err != nil {
 		return nil, nil, err
 	}
+	// MCP carries W3C trace context in _meta, where HTTP carries it in headers.
+	if o.traceParent && request != nil && request.Params != nil {
+		if traceParent, ok := request.Params.Meta[traceParentMetaKey].(string); ok {
+			httpRequest.Header.Set(traceParentHeader, traceParent)
+		}
+	}
 	recorder := httptest.NewRecorder()
 	o.dispatch.ServeHTTP(recorder, httpRequest)
-	return resultFromResponse(recorder), nil, nil
+	return resultFromResponse(recorder, o.emptyOutput), nil, nil
 }
 
 func internalError() error {
@@ -721,10 +749,11 @@ func scalarString(raw json.RawMessage) (string, error) {
 	}
 }
 
-func resultFromResponse(recorder *httptest.ResponseRecorder) *mcp.CallToolResult {
+func resultFromResponse(recorder *httptest.ResponseRecorder, emptyOutput bool) *mcp.CallToolResult {
 	body := recorder.Body.Bytes()
+	empty := len(bytes.TrimSpace(body)) == 0
 	text := string(body)
-	if len(bytes.TrimSpace(body)) == 0 {
+	if empty {
 		text = http.StatusText(recorder.Code)
 	}
 	result := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
@@ -732,8 +761,11 @@ func resultFromResponse(recorder *httptest.ResponseRecorder) *mcp.CallToolResult
 		result.IsError = true
 		return result
 	}
-	if isObjectJSON(body) {
+	switch {
+	case isObjectJSON(body):
 		result.StructuredContent = json.RawMessage(body)
+	case emptyOutput && empty:
+		result.StructuredContent = json.RawMessage(`{}`)
 	}
 	return result
 }

@@ -82,30 +82,34 @@ func (q *Queries) CreateExecutionOutput(ctx context.Context, db DBTX, arg Create
 }
 
 const createExecutionToolProposal = `-- name: CreateExecutionToolProposal :exec
-INSERT INTO tool_calls(id,agent_id,model_output_id,provider_call_id,name,input,type,state,created_at)
-SELECT $1,$2,o.id,$3,$4,$5::jsonb,
- $6,'awaiting_authorization',o.created_at FROM model_outputs o
- WHERE o.agent_id=$2 AND o.id=$7
+INSERT INTO tool_calls(id,project_id,agent_id,model_output_id,provider_call_id,name,input,type,timeout_seconds,state,created_at)
+SELECT $1,$2,$3,o.id,$4,$5,$6::jsonb,
+ $7,$8::integer,'awaiting_authorization',o.created_at FROM model_outputs o
+ WHERE o.agent_id=$3 AND o.id=$9
 `
 
 type CreateExecutionToolProposalParams struct {
 	ID             uuid.UUID
+	ProjectID      uuid.UUID
 	AgentID        uuid.UUID
 	ProviderCallID string
 	Name           string
 	Input          json.RawMessage
 	Type           string
+	TimeoutSeconds *int32
 	OutputID       uuid.UUID
 }
 
 func (q *Queries) CreateExecutionToolProposal(ctx context.Context, db DBTX, arg CreateExecutionToolProposalParams) error {
 	_, err := db.Exec(ctx, createExecutionToolProposal,
 		arg.ID,
+		arg.ProjectID,
 		arg.AgentID,
 		arg.ProviderCallID,
 		arg.Name,
 		arg.Input,
 		arg.Type,
+		arg.TimeoutSeconds,
 		arg.OutputID,
 	)
 	return err
@@ -186,8 +190,8 @@ func (q *Queries) FindExecutionOutput(ctx context.Context, db DBTX, arg FindExec
 }
 
 const readExecutionProposals = `-- name: ReadExecutionProposals :many
-SELECT id,provider_call_id,name,input,type FROM tool_calls
-WHERE agent_id=$1 AND model_output_id=$2 ORDER BY provider_call_id
+SELECT id,provider_call_id,name,input,type,timeout_seconds FROM tool_calls
+WHERE agent_id=$1 AND model_output_id=$2::uuid ORDER BY provider_call_id
 `
 
 type ReadExecutionProposalsParams struct {
@@ -201,6 +205,7 @@ type ReadExecutionProposalsRow struct {
 	Name           string
 	Input          json.RawMessage
 	Type           string
+	TimeoutSeconds *int32
 }
 
 func (q *Queries) ReadExecutionProposals(ctx context.Context, db DBTX, arg ReadExecutionProposalsParams) ([]ReadExecutionProposalsRow, error) {
@@ -218,6 +223,7 @@ func (q *Queries) ReadExecutionProposals(ctx context.Context, db DBTX, arg ReadE
 			&i.Name,
 			&i.Input,
 			&i.Type,
+			&i.TimeoutSeconds,
 		); err != nil {
 			return nil, err
 		}

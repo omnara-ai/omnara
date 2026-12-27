@@ -3,11 +3,11 @@
 import { OmnaraClientProvider } from '@omnara/react'
 import { type ConfiguredModel, createOmnaraClient, type ModelProviderConfig } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, type ReactNode, Suspense, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { type ReactNode, Suspense, useState } from 'react'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
-import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { ActionRefused, capturePage } from '@/components/dashboard-actions/page-view'
+import { ModelDialogs } from '@/components/overview/ModelManagement'
 import {
   type FakeApi,
   fakeApi,
@@ -16,17 +16,29 @@ import {
   type JsonValue,
   neverResponds,
 } from '@/test/fake-api'
-import { fakeId } from '@/test/fixtures'
+import { fakeId, modelProviderConfig } from '@/test/fixtures'
+import {
+  clickButton,
+  element,
+  focusedLabel,
+  focusedRow,
+  interact,
+  labeledControl,
+  modelRows,
+  press,
+  selectOption,
+  toggleModel,
+  type,
+} from '@/test/model-picker'
 import {
   addProject,
   closeProjectMenu,
   openProjectMenu,
   projectOptions,
 } from '@/test/project-share-chips'
-import { enableReactActEnvironment } from '@/test/react-act'
-import { waitForUI } from '@/test/secret-editor'
+import { setupTestRoot } from '@/test/react-act'
+import { button, waitForUI } from '@/test/secret-editor'
 
-import { AddConfiguredModelsView } from './AddConfiguredModelsView'
 import { CreateConfiguredModelDialog } from './CreateConfiguredModelDialog'
 import { CreateModelProviderDialog } from './CreateModelProviderDialog'
 import { EditConfiguredModelDialog } from './EditConfiguredModelDialog'
@@ -35,25 +47,7 @@ import { GrantConfiguredModelDialog } from './GrantConfiguredModelDialog'
 
 const timestamp = '2026-01-01T00:00:00Z'
 const orgId = fakeId('org')
-const provider = {
-  id: fakeId('mpc'),
-  org_id: orgId,
-  management_kind: 'tenant',
-  name: 'Provider',
-  api_format: 'openai-responses',
-  api_variant: 'openai',
-  base_url: 'https://provider.example.com',
-  endpoint_path: '/responses',
-  request_timeout_ms: 120000,
-  idle_timeout_ms: 300000,
-  auth_kind: 'bearer_token',
-  auth_options: {},
-  credential_secret_id: fakeId('sec'),
-  headers: {},
-  secret_headers: {},
-  created_at: timestamp,
-  updated_at: timestamp,
-} satisfies ModelProviderConfig
+const provider = modelProviderConfig()
 const model = {
   id: fakeId('mdl'),
   org_id: orgId,
@@ -86,12 +80,7 @@ const discoveredModels: JsonValue[] = [
     supported_reasoning_efforts: ['low', 'high'],
   },
 ]
-const existingModel = {
-  ...model,
-  id: fakeId('mdl'),
-  name: 'zero',
-  provider_model_slug: 'model-zero',
-}
+const existingModel = { ...model, name: 'zero', provider_model_slug: 'model-zero' }
 const projects = ['Alpha', 'Beta', 'Gamma'].map((name) => ({
   id: `proj_${name.charAt(0).toLowerCase().repeat(26)}`,
   org_id: orgId,
@@ -104,33 +93,18 @@ const modelsPath = `/api/v1/orgs/${orgId}/model-provider-configs/${provider.id}/
 const catalogPath = `/api/v1/orgs/${orgId}/model-provider-configs/${provider.id}/model-catalog`
 const grantPath = (projectId: string) => `/api/v1/orgs/${orgId}/projects/${projectId}/model-grants`
 
-let container: HTMLDivElement
-let root: Root
 let queryClient: QueryClient
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-afterAll(() => {
-  restoreActEnvironment()
-})
 beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 })
 afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
   queryClient.clear()
-  container.remove()
 })
+const dom = setupTestRoot()
 
 function creationApi({
   createModel = () => jsonResponse(model, 201),
+  configured = [existingModel],
   catalog = { status: 'ok', models: discoveredModels },
   failingProjects = new Map([
     ['Beta', 1],
@@ -139,6 +113,7 @@ function creationApi({
   extraRoutes = [],
 }: {
   createModel?: FakeRoute['respond']
+  configured?: JsonValue[]
   catalog?: JsonValue
   failingProjects?: Map<string, number>
   extraRoutes?: FakeRoute[]
@@ -149,7 +124,7 @@ function creationApi({
     {
       method: 'GET',
       path: modelsPath,
-      respond: () => jsonResponse({ data: [existingModel], next_cursor: null }),
+      respond: () => jsonResponse({ data: configured, next_cursor: null }),
     },
     {
       method: 'GET',
@@ -187,17 +162,10 @@ function creationApi({
   ])
 }
 
-async function interact(action: () => void) {
-  await act(async () => {
-    action()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-}
-
 async function render(api: FakeApi, content: ReactNode) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   await interact(() => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <Suspense fallback={null}>{content}</Suspense>
@@ -207,85 +175,61 @@ async function render(api: FakeApi, content: ReactNode) {
   })
 }
 
-function element(selector: string): HTMLElement {
-  const match = document.querySelector(selector)
-  if (!(match instanceof HTMLElement)) throw new Error(`Missing test element: ${selector}`)
-  return match
-}
-
-function labeledControl(text: string): HTMLElement {
-  const label = [...document.querySelectorAll('label')].find(
-    (candidate) => candidate.textContent === text,
-  )
-  const control = label?.control
-  if (!(control instanceof HTMLElement)) throw new Error(`Missing labeled control: ${text}`)
-  return control
-}
-
-function button(label: string): HTMLButtonElement {
-  const match = [...document.querySelectorAll('button')].find(
-    (candidate) => (candidate.getAttribute('aria-label') ?? candidate.textContent) === label,
-  )
-  if (!match) throw new Error(`Missing button: ${label}`)
-  return match
-}
-
-async function clickButton(label: string) {
-  await interact(() => {
-    button(label).click()
-  })
-}
-
-async function type(selector: string, value: string) {
-  await interact(() => {
-    const input = element(selector)
-    if (!(input instanceof HTMLInputElement)) throw new Error(`Not an input: ${selector}`)
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-}
-
-async function toggleModel(slug: string) {
-  await interact(() => {
-    const row = [...document.querySelectorAll('[aria-label="Models"] > li')].find(
-      (candidate) => candidate.querySelector('.font-mono')?.textContent === slug,
-    )
-    const checkbox = row?.querySelector('input[type="checkbox"]')
-    if (!(checkbox instanceof HTMLInputElement)) throw new Error(`Missing model row: ${slug}`)
-    checkbox.click()
-  })
-}
-
-function modelRows() {
-  return [...document.querySelectorAll('[aria-label="Models"] > li')].map((row) =>
-    row.textContent.trim(),
-  )
-}
-
-async function selectOption(control: HTMLElement, label: string) {
-  await interact(() => {
-    control.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-  })
-  await interact(() => {
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (candidate) => candidate.textContent === label,
-    )
-    if (!option) throw new Error(`Missing option: ${label}`)
-    option.click()
-  })
-}
-
-function AddModelsDialog() {
+function AddModelsDialog({ config = provider }: { config?: ModelProviderConfig }) {
   const [open, setOpen] = useState(true)
   return (
     <CreateConfiguredModelDialog
       open={open}
       onOpenChange={setOpen}
       orgId={orgId}
-      providers={[provider]}
+      providers={[config]}
     />
   )
 }
+
+const openRouter = {
+  ...provider,
+  api_format: 'openai-chat-completions',
+  api_variant: 'openrouter',
+} satisfies ModelProviderConfig
+
+it.each(['ok', 'failed'])(
+  'filters shared OpenRouter choices when discovery is %s',
+  async (status) => {
+    const slug = 'vendor/model:free'
+    const models: JsonValue[] = [
+      { slug },
+      { slug: 'vendor/model:online' },
+      { slug: 'vendor/model:freedom', context_window_tokens: 8000 },
+    ]
+    const api = creationApi({
+      configured: [{ ...model, management_kind: 'cluster', provider_model_slug: slug }],
+      catalog: status === 'ok' ? { status, models } : { status, error: 'unavailable' },
+    })
+    await render(api, <AddModelsDialog config={{ ...openRouter, management_kind: 'cluster' }} />)
+    await waitForUI(() => {
+      expect(modelRows()).toEqual(
+        status === 'ok' ? ['vendor/model:freedom8K'] : ['Enter a model slug above to add one.'],
+      )
+    })
+    for (const search of [slug, '@preset/other']) {
+      await type('[aria-label="Search models"]', search)
+      expect(modelRows().join(' ')).toContain('your own API key')
+      await press('Enter')
+      expect(element('[aria-label="Search models"]')).toHaveProperty('value', search)
+    }
+    await type('[aria-label="Search models"]', 'vendor/custom')
+    expect(modelRows()).toContain('Add vendor/custom as a custom model')
+  },
+)
+
+it('allows restricted variants with a tenant OpenRouter key', async () => {
+  const api = creationApi({ catalog: { status: 'ok', models: [{ slug: 'vendor/model:free' }] } })
+  await render(api, <AddModelsDialog config={openRouter} />)
+  await waitForUI(() => {
+    expect(modelRows()).toContain('vendor/model:freeNo limits')
+  })
+})
 
 it('lists catalog models, marks configured ones added, and creates the edited selection', async () => {
   const api = creationApi({ failingProjects: new Map() })
@@ -336,21 +280,6 @@ it('lists catalog models, marks configured ones added, and creates the edited se
   expect(api.requestsTo('POST', grantPath(projects[0]?.id ?? ''))).toHaveLength(2)
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
-
-async function press(key: string, init: KeyboardEventInit = {}) {
-  await interact(() => {
-    const target = document.activeElement ?? document.body
-    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...init }))
-  })
-}
-
-function focusedLabel() {
-  return document.activeElement?.getAttribute('aria-label')
-}
-
-function focusedRow() {
-  return document.activeElement?.closest('label')?.querySelector('.font-mono')?.textContent
-}
 
 it('configures an already-added slug again under another name', async () => {
   const api = creationApi({ failingProjects: new Map() })
@@ -434,24 +363,99 @@ it('shows one loading state until the models arrive', async () => {
 })
 
 it('says so when the provider reports no models', async () => {
-  await render(
-    creationApi({
-      catalog: { status: 'ok', models: [] },
-      extraRoutes: [
-        {
-          method: 'GET',
-          path: modelsPath,
-          respond: () => jsonResponse({ data: [], next_cursor: null }),
-        },
-      ],
-    }),
-    <AddModelsDialog />,
-  )
+  const api = creationApi({ catalog: { status: 'ok', models: [] }, configured: [] })
+  await render(api, <AddModelsDialog />)
   await waitForUI(() => {
     expect(modelRows()).toEqual([
       'This provider didn’t report any models. Enter a model slug above to add one.',
     ])
   })
+})
+
+const gateway = 'https://bedrock-runtime.us-west-2.amazonaws.com/gateway/gw_test/openai/v1'
+
+it.each([
+  ['default', 'https://bedrock-mantle.us-east-1.api.aws/openai/v1'],
+  ['bedrock', gateway],
+])(
+  'explains that a %s catalog on %s may include models for other APIs',
+  async (api_variant, base_url) => {
+    const config = modelProviderConfig({ api_variant, base_url })
+    await render(creationApi(), <AddModelsDialog config={config} />)
+    await waitForUI(() => {
+      expect(modelRows()).toContain('model-one100K')
+      expect(document.body.textContent).toContain('different Bedrock API or URL path')
+    })
+  },
+)
+
+it.each([
+  ['bearer_token', 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1', 'for us-west-2'],
+  ['sigv4', gateway, 'a model alias or inference profile allowed by your gateway'],
+])('explains skipped discovery with %s on %s', async (auth_kind, base_url, hint) => {
+  const api = creationApi({ catalog: { status: 'ok', models: [] }, configured: [] })
+  const config = modelProviderConfig({ api_variant: 'bedrock', base_url, auth_kind })
+  await render(api, <AddModelsDialog config={config} />)
+  await waitForUI(() => {
+    expect(document.body.textContent).toContain('Credentials and model access haven’t been tested')
+  })
+  expect(document.body.textContent).toContain(hint)
+  expect(modelRows()).toEqual([])
+})
+
+it('distinguishes a fully restricted catalog and still allows custom models', async () => {
+  const api = creationApi({
+    catalog: { status: 'ok', models: [{ slug: 'vendor/model:free' }] },
+    configured: [],
+  })
+  await render(api, <AddModelsDialog config={{ ...openRouter, management_kind: 'cluster' }} />)
+  await waitForUI(() => {
+    expect(modelRows()).toEqual([
+      'All models in this catalog require your own OpenRouter API key. Enter a different model slug above.',
+    ])
+  })
+  await type('[aria-label="Search models"]', 'vendor/custom')
+  expect(modelRows()).toEqual(['Add vendor/custom as a custom model'])
+})
+
+it('keeps the selected provider, restrictions and drafts across page refreshes', async () => {
+  const shared = {
+    ...openRouter,
+    management_kind: 'cluster',
+    name: 'Shared',
+  } satisfies ModelProviderConfig
+  const other = { ...provider, id: `mpc_${'b'.repeat(26)}`, name: 'Other' }
+  const api = creationApi()
+  const search = '[aria-label="Search models"]'
+  const show = (providers: ModelProviderConfig[]) =>
+    render(
+      api,
+      <ModelDialogs
+        orgId={orgId}
+        providers={providers}
+        dialog={{ kind: 'create-model', providerId: shared.id }}
+        onClose={vi.fn()}
+      />,
+    )
+  await show([other])
+  await type(search, 'vendor/model:free')
+  await press('Enter')
+  await show([other, shared])
+  await waitForUI(() => {
+    expect(modelRows().join(' ')).toContain('your own API key')
+  })
+  await type(search, '')
+  await toggleModel('model-one')
+  await show([other])
+  expect(element('[aria-label="Provider"]').textContent).toBe('Shared')
+  await show([])
+  await type(search, 'vendor/model:free')
+  await press('Enter')
+  expect(element(search)).toHaveProperty('value', 'vendor/model:free')
+  expect(modelRows().join(' ')).toContain('your own API key')
+  await clickButton('Add 1 model')
+  expect(api.requestsTo('POST', modelsPath)).toHaveLength(1)
+  expect(api.requestsTo('GET', catalogPath)).toHaveLength(1)
 })
 
 it('keeps only failed models selected and retries only failed shares', async () => {
@@ -536,23 +540,6 @@ it('counts a project once when it fails for several models and retries only its 
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
-it('finishes sharing once the failing project is removed', async () => {
-  const api = creationApi({
-    createModel: distinctModels(),
-    failingProjects: new Map([['Beta', 3]]),
-  })
-  await addThreeModels(api)
-
-  expect(document.body.textContent).toContain('Sharing with 1 project failed')
-  expect(failedChips()).toEqual(['Beta'])
-  await clickButton('Remove Beta')
-  await clickButton('Retry sharing')
-
-  expect(api.requestsTo('POST', grantPath(projects[0]?.id ?? ''))).toHaveLength(3)
-  expect(api.requestsTo('POST', grantPath(projects[1]?.id ?? ''))).toHaveLength(3)
-  expect(document.querySelector('[role="dialog"]')).toBeNull()
-})
-
 it('shares the added models with a project picked while retrying', async () => {
   const api = creationApi({
     createModel: distinctModels(),
@@ -565,37 +552,20 @@ it('shares the added models with a project picked while retrying', async () => {
   await clickButton('Retry sharing')
 
   expect(api.requestsTo('POST', grantPath(projects[0]?.id ?? ''))).toHaveLength(3)
+  expect(api.requestsTo('POST', grantPath(projects[1]?.id ?? ''))).toHaveLength(3)
   expect(api.requestsTo('POST', grantPath(projects[2]?.id ?? ''))).toHaveLength(3)
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 it('warns when the catalog fails and adds a model by slug', async () => {
   const api = creationApi({ catalog: { status: 'failed', error: 'unauthorized' } })
-  const onDone = vi.fn()
-  await render(
-    api,
-    <Dialog open>
-      <DialogContent>
-        <AddConfiguredModelsView
-          orgId={orgId}
-          providers={[provider]}
-          defaultProviderId={provider.id}
-          dismissLabel="Skip for now"
-          onDone={onDone}
-        />
-      </DialogContent>
-    </Dialog>,
-  )
-
+  const dialog = { orgId, providers: [provider], onOpenChange: vi.fn() }
+  await render(api, <CreateConfiguredModelDialog open {...dialog} />)
   await waitForUI(() => {
     expect(element('[role="alert"]').textContent).toContain('unable to fetch available models')
   })
   await type('[aria-label="Search models"]', 'vendor/custom-model')
-  await interact(() => {
-    element('[aria-label="Search models"]').dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-    )
-  })
+  await press('Enter')
   await type('#cm-draft-0-context', '64000')
   await clickButton('Add 1 model')
 
@@ -608,7 +578,7 @@ it('warns when the catalog fails and adds a model by slug', async () => {
       supports_reasoning: false,
     },
   ])
-  expect(onDone).toHaveBeenCalledOnce()
+  expect(dialog.onOpenChange).toHaveBeenCalledExactlyOnceWith(false)
 })
 
 it('Share model retains successful grants across partial failures', async () => {
@@ -642,6 +612,27 @@ it('Share model retains successful grants across partial failures', async () => 
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
+it('withdraws guidance for Share model when the user selects a different project', async () => {
+  const layout = vi
+    .spyOn(Element.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 20, 20))
+  onTestFinished(() => {
+    layout.mockRestore()
+  })
+  await render(
+    creationApi(),
+    <GrantConfiguredModelDialog open onOpenChange={vi.fn()} orgId={orgId} model={model} />,
+  )
+  await addProject('Alpha')
+  const page = capturePage(() => '/models')
+  const share = page.outline.split('\n').find((line) => line.startsWith('button "Share model"'))
+  if (!share) throw new Error('Missing Share model in the outline')
+  expect(page.resolve(share, 'point')).toBe(button('Share model'))
+  await clickButton('Remove Alpha')
+  await addProject('Beta')
+  expect(() => page.resolve(share, 'point')).toThrow(ActionRefused)
+})
+
 const credentialSecret = {
   id: provider.credential_secret_id,
   org_id: orgId,
@@ -654,6 +645,11 @@ const credentialSecret = {
   payload_keys: ['value'],
   created_at: timestamp,
   updated_at: timestamp,
+}
+const fallbackSecret = {
+  ...credentialSecret,
+  id: `sec_${'f'.repeat(26)}`,
+  name: 'openai-backup-key',
 }
 const providersPath = `/api/v1/orgs/${orgId}/model-provider-configs`
 
@@ -668,12 +664,18 @@ function providerApi(modelCatalog: JsonValue = { status: 'ok', models: discovere
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/secrets`,
-        respond: () => jsonResponse({ data: [credentialSecret], next_cursor: null }),
+        respond: () =>
+          jsonResponse({ data: [credentialSecret, fallbackSecret], next_cursor: null }),
       },
       {
         method: 'GET',
         path: `/api/v1/orgs/${orgId}/secrets/${credentialSecret.id}`,
         respond: () => jsonResponse(credentialSecret),
+      },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${orgId}/secrets/${fallbackSecret.id}`,
+        respond: () => jsonResponse(fallbackSecret),
       },
       {
         method: 'POST',
@@ -684,23 +686,53 @@ function providerApi(modelCatalog: JsonValue = { status: 'ok', models: discovere
   })
 }
 
-it('creates a preset provider and continues straight into the model picker', async () => {
+it.each([
+  ['OpenAI', 'openai'],
+  ['OpenLake', 'openlake'],
+])('creates the %s preset and opens the picker', async (label, preset) => {
   const api = providerApi()
   await render(api, <CreateModelProviderDialog open onOpenChange={vi.fn()} orgId={orgId} />)
 
   expect(element('#mp-provider').textContent).toContain('OpenAI')
-  await type('#mp-name', 'production-openai')
-  await selectOption(labeledControl('API key'), 'openai-api-key')
+  if (label !== 'OpenAI') await selectOption(element('#mp-provider'), label)
+  const name = `production-${preset}`
+  await type('#mp-name', name)
+  await selectOption(labeledControl('API key'), credentialSecret.name)
   await clickButton('Add provider')
 
   expect(api.requestsTo('POST', providersPath).map((request) => request.body)).toEqual([
-    { name: 'production-openai', credential_secret_id: credentialSecret.id, preset: 'openai' },
+    { name, credential_secret_id: credentialSecret.id, preset },
   ])
   await waitForUI(() => {
     expect(modelRows()).toContain('model-one100K')
   })
   expect(api.requestsTo('GET', catalogPath)).toEqual([])
   expect(button('Skip for now')).toBeDefined()
+})
+
+it('submits the selected Mantle prefix and API shown in the preview', async () => {
+  const api = providerApi()
+  await render(api, <CreateModelProviderDialog open onOpenChange={vi.fn()} orgId={orgId} />)
+  await selectOption(element('#mp-provider'), 'Amazon Bedrock')
+  await selectOption(element('#mp-bedrock-endpoint'), 'Mantle')
+  await selectOption(element('#mp-bedrock-api'), 'OpenAI Responses')
+  await selectOption(element('#mp-mantle-prefix'), '/v1')
+  await type('#mp-region', 'us-east-1')
+  await type('#mp-name', 'example')
+  await selectOption(labeledControl('API key'), credentialSecret.name)
+  const baseUrl = 'https://bedrock-mantle.us-east-1.api.aws/v1'
+  expect(document.body.textContent).toContain(`${baseUrl}/responses`)
+  await clickButton('Add provider')
+
+  expect(api.requestsTo('POST', providersPath).map((request) => request.body)).toEqual([
+    {
+      name: 'example',
+      credential_secret_id: credentialSecret.id,
+      api_variant: 'bedrock',
+      api_format: 'openai-responses',
+      base_url: baseUrl,
+    },
+  ])
 })
 
 it('deletes the provider and returns to its settings when the catalog fails', async () => {
@@ -745,6 +777,27 @@ it('edits a preset endpoint under Advanced without switching provider', async ()
   ])
 })
 
+it('sends fallback keys picked under Advanced', async () => {
+  const api = providerApi()
+  await render(api, <CreateModelProviderDialog open onOpenChange={vi.fn()} orgId={orgId} />)
+  await type('#mp-name', 'production-openai')
+  await selectOption(labeledControl('API key'), 'openai-api-key')
+  await clickButton('Advanced')
+  await clickButton('Add fallback')
+  expect(button('Add provider').disabled).toBe(true)
+  await selectOption(labeledControl('Fallback 1'), 'openai-backup-key')
+  await clickButton('Add provider')
+
+  expect(api.requestsTo('POST', providersPath).map((request) => request.body)).toEqual([
+    {
+      name: 'production-openai',
+      credential_secret_id: credentialSecret.id,
+      fallback_credential_secret_ids: [fallbackSecret.id],
+      preset: 'openai',
+    },
+  ])
+})
+
 it('labels the configured model edit controls', async () => {
   await render(
     creationApi(),
@@ -761,6 +814,31 @@ it('labels the configured model edit controls', async () => {
     if (!(control instanceof HTMLInputElement)) throw new Error(`Expected input: ${label}`)
     expect(control.value).toBe(value)
   }
+})
+
+it('sets custom prices under Advanced and requires input and output prices', async () => {
+  const modelPath = `${modelsPath}/${model.id}`
+  const api = creationApi({
+    extraRoutes: [{ method: 'PUT', path: modelPath, respond: () => jsonResponse(model) }],
+  })
+  await render(
+    api,
+    <EditConfiguredModelDialog open onOpenChange={() => undefined} orgId={orgId} model={model} />,
+  )
+  await clickButton('Advanced')
+  await type('[id$="-inputPrice"]', '0.15')
+  expect(button('Save changes').disabled).toBe(true)
+  await type('[id$="-outputPrice"]', '0.6')
+  await clickButton('Save changes')
+  expect(api.requestsTo('PUT', modelPath).map((request) => request.body)).toEqual([
+    {
+      provider_model_slug: model.provider_model_slug,
+      context_window_tokens: model.context_window_tokens,
+      max_output_tokens: null,
+      default_max_output_tokens: null,
+      pricing: { input_mtok: '0.15', output_mtok: '0.6' },
+    },
+  ])
 })
 
 it('labels the provider edit controls including AWS signing region', async () => {

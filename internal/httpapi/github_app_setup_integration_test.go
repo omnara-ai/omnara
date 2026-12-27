@@ -48,37 +48,26 @@ func TestGitHubHTTPSetupRejectsUnverifiedIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			provider := httptest.NewServer(
-				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "/app", r.URL.Path, "identity failure must stop setup")
-					w.WriteHeader(tc.status)
-					fmt.Fprint(w, tc.body)
-				}),
-			)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/app", r.URL.Path, "identity failure must stop setup")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
 			t.Cleanup(provider.Close)
-			handler := newIntegrationServer(
-				openIntegrationDB(t, t.Context()),
-				WithGitHubClientConfig(github.Config{
-					APIURL: provider.URL, HTTPClient: provider.Client(),
-				}),
-			)
+			handler := newIntegrationServer(openIntegrationDB(t, t.Context()), WithGitHubClientConfig(github.Config{
+				APIURL: provider.URL, HTTPClient: provider.Client(),
+			}))
 			project := bootstrapPublicHTTPProject(t, handler, "github-invalid-identity")
 			key, err := rsa.GenerateKey(rand.Reader, 2048)
 			require.NoError(t, err)
-			secretID := createIntegrationSetupHTTPSecret(
-				t,
-				handler,
-				project,
-				"github-credentials",
-				map[string]any{
-					"kind":           "github_app_credentials",
-					"app_id":         "123",
-					"webhook_secret": githubJourneyWebhookSecret,
-					"private_key": string(pem.EncodeToMemory(&pem.Block{
-						Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
-					})),
-				},
-			)
+			secretID := createIntegrationSetupHTTPSecret(t, handler, project, "github-credentials", map[string]any{
+				"kind":           "github_app_credentials",
+				"app_id":         "123",
+				"webhook_secret": githubJourneyWebhookSecret,
+				"private_key": string(pem.EncodeToMemory(&pem.Block{
+					Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+				})),
+			})
 			body := integrationSetupHTTPBody("123", "456")
 			body["credential_secret_id"] = secretID
 			integration := createSetupHTTPIntegration(t, handler, project, "github", integrationdefinition.GitHubPR)
@@ -145,11 +134,7 @@ func githubSetupTestConfig(t *testing.T, appSlug ...func() string) github.Config
 			assert.Equal(t, http.MethodPost, r.Method)
 			var input map[string]any
 			assert.NoError(t, json.NewDecoder(r.Body).Decode(&input))
-			assert.Equal(
-				t,
-				map[string]any{"permissions": map[string]any{"metadata": "read"}},
-				input,
-			)
+			assert.Equal(t, map[string]any{"permissions": map[string]any{"metadata": "read"}}, input)
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprintf(w, `{"token":"setup-metadata-token","expires_at":%q}`,
 				time.Now().Add(time.Hour).Format(time.RFC3339))
@@ -190,8 +175,7 @@ func TestGitHubHTTPSetupRefreshesRenamedBotLogin(t *testing.T) {
 	response = requestJSONWithHeaders(t, f.handler, http.MethodPost, path, integrationHTTPJSON(t, body),
 		"", http.StatusOK, headers)
 	require.Equal(t, "@renamed-helper", response["bot_mention"])
-	current, err := f.project.Store.Integrations().GetIntegration(
-		t.Context(), f.project.ProjectUUID, f.integration.ID)
+	current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 	require.NoError(t, err)
 	var identity github.AppIdentity
 	require.NoError(t, json.Unmarshal(current.ProviderIdentity, &identity))
@@ -200,19 +184,12 @@ func TestGitHubHTTPSetupRefreshesRenamedBotLogin(t *testing.T) {
 		AppSlug: "renamed-helper", BotLogin: "renamed-helper[bot]", DisplayName: "renamed-helper[bot]",
 	}, identity)
 	require.Equal(t, f.integration.CredentialSecretID, current.CredentialSecretID)
-	require.Equal(
-		t,
-		verifiedIntegrationCredentialVersion(t, f.integration),
-		verifiedIntegrationCredentialVersion(t, current),
-	)
+	require.Equal(t, verifiedIntegrationCredentialVersion(t, f.integration),
+		verifiedIntegrationCredentialVersion(t, current))
 	event, ok, err = integrationruntime.NormalizeGitHubIntegrationEvent(current, raw)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.True(
-		t,
-		event.Event.Mentioned,
-		"ordinary PUT must repair mention routing after the App is renamed",
-	)
+	require.True(t, event.Event.Mentioned, "ordinary PUT must repair mention routing after the App is renamed")
 	response = requestJSONWithHeaders(t, f.handler, http.MethodGet, f.project.ProjectPath+"/integrations",
 		"", "", http.StatusOK, headers)
 	data := testutil.RequireType[[]any](t, response["data"])
@@ -238,35 +215,19 @@ func newGitHubSetupJourney(t *testing.T, seed string, options ...Option) githubS
 	project := bootstrapPublicHTTPProject(t, handler, seed)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	secretID := createIntegrationSetupHTTPSecret(
-		t,
-		handler,
-		project,
-		"github-credentials",
-		map[string]any{
-			"kind":           "github_app_credentials",
-			"app_id":         "123",
-			"webhook_secret": githubJourneyWebhookSecret,
-			"private_key": string(
-				pem.EncodeToMemory(
-					&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)},
-				),
-			),
-		},
-	)
+	secretID := createIntegrationSetupHTTPSecret(t, handler, project, "github-credentials", map[string]any{
+		"kind":           "github_app_credentials",
+		"app_id":         "123",
+		"webhook_secret": githubJourneyWebhookSecret,
+		"private_key": string(
+			pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
+		),
+	})
 	integration := createSetupHTTPIntegration(t, handler, project, "github", integrationdefinition.GitHubPR)
 	body := integrationSetupHTTPBody("123", "456")
 	body["credential_secret_id"] = secretID
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		integrationSetupPath(t, project, integration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, integrationSetupPath(t, project, integration),
+		integrationHTTPJSON(t, body), "", http.StatusOK, authHeaders(project.AdminToken))
 	integration, err = project.Store.Integrations().GetIntegration(t.Context(), project.ProjectUUID, integration.ID)
 	require.NoError(t, err)
 	return githubSetupJourney{

@@ -15,8 +15,10 @@ import (
 )
 
 func TestExecutionPermissionAndPresentation(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"allow", "deny", "supersede", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			ref := toolCommand(t, h, lease, "built_in")
@@ -28,17 +30,13 @@ func TestExecutionPermissionAndPresentation(t *testing.T) {
 				Form:          form,
 			}
 			dest := json.RawMessage(`{"target":"test"}`)
-			opened, err := h.OpenInteraction(
-				t.Context(),
-				agentexecution.OpenInteractionInput{ToolRef: ref, Permission: &permission, Destination: dest},
-			)
+			opened, err := h.OpenInteraction(t.Context(),
+				agentexecution.OpenInteractionInput{ToolRef: ref, Permission: &permission, Destination: dest})
 			require.NoError(t, err)
 			assertCommandState(t, u, h)
 			if mode == "cancel" {
-				_, err = h.Cancel(
-					t.Context(),
-					agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"},
-				)
+				_, err = h.Cancel(t.Context(),
+					agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"})
 				require.NoError(t, err)
 			} else if mode == "supersede" {
 				received := receiveCommand(t, h, "steering", "supersede")
@@ -99,6 +97,7 @@ func TestExecutionPermissionAndPresentation(t *testing.T) {
 }
 
 func TestExecutionIntegrationTargetCleanup(t *testing.T) {
+	t.Parallel()
 	f, a, _ := commandFixture(t)
 	u, h := f.handle(t, a)
 	integration, target := uuid.New(), uuid.New()
@@ -115,8 +114,7 @@ func TestExecutionIntegrationTargetCleanup(t *testing.T) {
 	changed, err := h.SetInteractionTarget(t.Context(), target, "handler", false)
 	require.NoError(t, err)
 	require.True(t, changed)
-	_, err = u.DB().Exec(t.Context(),
-		`UPDATE integration_targets SET deleted_at=statement_timestamp() WHERE id=$1`,
+	_, err = u.DB().Exec(t.Context(), `UPDATE integration_targets SET deleted_at=statement_timestamp() WHERE id=$1`,
 		target)
 	require.NoError(t, err)
 	require.NoError(t, u.ClearIntegrationTargets(t.Context(), f.project, integration))

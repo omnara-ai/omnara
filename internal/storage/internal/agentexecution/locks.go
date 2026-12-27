@@ -20,7 +20,7 @@ type RuntimeAuthority struct {
 }
 
 type MutationPlan struct {
-	agents    []AgentRoute
+	agents    []lifecyclelock.AgentRef
 	authority *RuntimeAuthority
 	unit      *Unit
 }
@@ -31,27 +31,10 @@ func (u *Unit) PlanAgents(
 	if err := u.active(); err != nil {
 		return MutationPlan{}, err
 	}
-	plan := MutationPlan{authority: authority, unit: u}
-	q := executiondb.New()
-	for _, ref := range refs {
-		if h := u.handles[ref.AgentID]; h != nil && h.route.ProjectID == ref.ProjectID {
-			plan.agents = append(plan.agents, h.route)
-			continue
-		}
-		root, err := q.LoadExecutionScope(ctx, u.DB(), executiondb.LoadExecutionScopeParams{
-			ProjectID: ref.ProjectID, ID: ref.AgentID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return MutationPlan{}, storeerr.ErrNotFound
-		}
-		if err != nil {
-			return MutationPlan{}, err
-		}
-		plan.agents = append(plan.agents, AgentRoute{
-			ProjectID: ref.ProjectID, AgentID: ref.AgentID, RootAgentID: root,
-		})
+	if err := ctx.Err(); err != nil {
+		return MutationPlan{}, err
 	}
-	return plan, nil
+	return MutationPlan{agents: slices.Clone(refs), authority: authority, unit: u}, nil
 }
 
 func (u *Unit) LockAgents(ctx context.Context, plan MutationPlan) error {
@@ -70,62 +53,51 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 	if plan.unit != u {
 		return false, fmt.Errorf("%w: plan belongs to a different unit", ErrLockPlan)
 	}
-	if len(u.handles) == 0 && len(u.expanded.agents) > 0 {
-		expanded, err := u.PlanAgents(ctx, u.expanded.agents, nil)
-		if err != nil {
-			return false, err
-		}
-		plan.agents = append(plan.agents, expanded.agents...)
+	var expanded []lifecyclelock.AgentRef
+	if len(u.handles) == 0 {
+		expanded = u.expanded.agents
 	}
-	routes := slices.Clone(plan.agents)
-	slices.SortFunc(routes, compareRoutes)
-	routes = slices.Compact(routes)
-	var missing []lifecyclelock.AgentRef
-	for _, route := range routes {
-		if u.handles[route.AgentID] == nil {
-			missing = append(missing, lifecyclelock.AgentRef{ProjectID: route.ProjectID, AgentID: route.AgentID})
+	refs := mergeAgentRefs(plan.agents, expanded)
+	missing := refs[:0]
+	for _, ref := range refs {
+		if ref.ProjectID == uuid.Nil || ref.AgentID == uuid.Nil {
+			return false, fmt.Errorf("%w: invalid agent reference", ErrLockPlan)
 		}
-	}
-	for _, route := range routes {
-		if route.ProjectID == uuid.Nil ||
-			route.AgentID == uuid.Nil || route.RootAgentID == uuid.Nil {
-			return false, fmt.Errorf("%w: invalid agent route", ErrLockPlan)
-		}
-		if h := u.handles[route.AgentID]; h != nil {
-			if h.route != route {
-				return false, fmt.Errorf("%w: route changed", ErrLockPlan)
+		if h := u.handles[ref.AgentID]; h != nil {
+			if h.route.ProjectID != ref.ProjectID {
+				return false, storeerr.ErrNotFound
 			}
 			continue
 		}
+		missing = append(missing, ref)
+	}
+	for _, ref := range missing {
 		if u.runtimeLocked {
 			return false, u.expandPlan(missing...)
 		}
-		_, excluded := u.exclusiveProjects[route.ProjectID]
+		_, excluded := u.exclusiveProjects[ref.ProjectID]
 		for _, held := range u.handles {
 			if held.created || excluded {
 				continue
 			}
-			if compareRoutes(route, held.route) < 0 {
+			if lifecyclelock.CompareAgentRefs(ref, held.route.ref()) < 0 {
 				return false, u.expandPlan(missing...)
 			}
 		}
 	}
 	q := dbsqlc.New(u.DB())
-	for _, route := range routes {
-		if u.handles[route.AgentID] != nil {
-			continue
-		}
+	for _, ref := range missing {
 		var err error
 		var identity dbsqlc.LockAgentInProjectRow
 		if skipLocked {
 			var row dbsqlc.TryLockAgentInProjectRow
 			row, err = q.TryLockAgentInProject(ctx, dbsqlc.TryLockAgentInProjectParams{
-				ProjectID: route.ProjectID, ID: route.AgentID,
+				ProjectID: ref.ProjectID, ID: ref.AgentID,
 			})
 			identity = dbsqlc.LockAgentInProjectRow(row)
 		} else {
 			identity, err = q.LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
-				ProjectID: route.ProjectID, ID: route.AgentID,
+				ProjectID: ref.ProjectID, ID: ref.AgentID,
 			})
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -137,6 +109,10 @@ func (u *Unit) lockAgents(ctx context.Context, plan MutationPlan, skipLocked boo
 		if err != nil {
 			return false, err
 		}
+		if identity.RootAgentID == uuid.Nil {
+			return false, fmt.Errorf("%w: invalid agent root", ErrLockPlan)
+		}
+		route := AgentRoute{ProjectID: ref.ProjectID, AgentID: ref.AgentID, RootAgentID: identity.RootAgentID}
 		u.handles[route.AgentID] = &Handle{unit: u, route: route, identity: &identity}
 	}
 	if owned := plan.authority; owned != nil {
@@ -254,7 +230,7 @@ func (u *Unit) PlanAgentFamily(
 	if err := u.active(); err != nil {
 		return MutationPlan{}, err
 	}
-	row, err := executiondb.New().LoadExecutionFamily(ctx, u.DB(), executiondb.LoadExecutionFamilyParams{
+	parent, err := executiondb.New().LoadExecutionFamily(ctx, u.DB(), executiondb.LoadExecutionFamilyParams{
 		ProjectID: projectID, ID: agentID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -263,20 +239,34 @@ func (u *Unit) PlanAgentFamily(
 	if err != nil {
 		return MutationPlan{}, err
 	}
-	routes := []AgentRoute{{ProjectID: projectID, AgentID: agentID, RootAgentID: row.RootAgentID}}
-	if row.ParentAgentID != nil {
-		routes = append(routes, AgentRoute{ProjectID: projectID,
-			AgentID: *row.ParentAgentID, RootAgentID: row.RootAgentID})
+	refs := []lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: agentID}}
+	if parent != nil {
+		refs = append(refs, lifecyclelock.AgentRef{ProjectID: projectID, AgentID: *parent})
 	}
-	return MutationPlan{unit: u, agents: routes, authority: authority}, nil
+	return MutationPlan{unit: u, agents: refs, authority: authority}, nil
 }
 
 func (u *Unit) PlanSubagentLaunch(ctx context.Context, projectID, parentID uuid.UUID) (MutationPlan, error) {
-	plan, err := u.PlanAgents(ctx, []lifecyclelock.AgentRef{{ProjectID: projectID, AgentID: parentID}}, nil)
-	if err != nil {
+	if err := u.active(); err != nil {
 		return MutationPlan{}, err
 	}
-	root := plan.agents[0].RootAgentID
-	plan.agents = append(plan.agents, AgentRoute{ProjectID: projectID, AgentID: root, RootAgentID: root})
-	return plan, nil
+	var root uuid.UUID
+	if h := u.handles[parentID]; h != nil && h.route.ProjectID == projectID {
+		root = h.route.RootAgentID
+	} else {
+		var err error
+		root, err = executiondb.New().LoadExecutionScope(ctx, u.DB(), executiondb.LoadExecutionScopeParams{
+			ProjectID: projectID, ID: parentID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return MutationPlan{}, storeerr.ErrNotFound
+		}
+		if err != nil {
+			return MutationPlan{}, err
+		}
+	}
+	return u.PlanAgents(ctx, []lifecyclelock.AgentRef{
+		{ProjectID: projectID, AgentID: parentID},
+		{ProjectID: projectID, AgentID: root},
+	}, nil)
 }

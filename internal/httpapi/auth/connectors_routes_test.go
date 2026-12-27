@@ -2,6 +2,7 @@ package auth
 
 import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 	"testing"
 )
 
@@ -29,9 +30,7 @@ func TestConnectorLoginURL(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := connectorLoginURL(tc.connector); got != tc.want {
-				t.Fatalf("connectorLoginURL() = %q, want %q", got, tc.want)
-			}
+			require.Equal(t, tc.want, connectorLoginURL(tc.connector), "connectorLoginURL()")
 		})
 	}
 }
@@ -51,9 +50,8 @@ func TestGoogleEmailAuthoritative(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := googleEmailAuthoritative(tc.email, tc.hostedDomain); got != tc.want {
-				t.Fatalf("googleEmailAuthoritative(%q, %q) = %v, want %v", tc.email, tc.hostedDomain, got, tc.want)
-			}
+			require.Equal(t, tc.want, googleEmailAuthoritative(tc.email, tc.hostedDomain), "googleEmailAuthoritative(%q, %q)",
+				tc.email, tc.hostedDomain)
 		})
 	}
 }

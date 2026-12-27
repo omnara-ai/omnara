@@ -164,8 +164,7 @@ SELECT (SELECT array_agg(name || '=' || expected ORDER BY name) FROM connection_
                          ORDER BY connection_case.name, state.connection_state)
         FROM connection_cases connection_case
         JOIN machine_connection_states state ON state.org_id = md5('connection-org')::uuid
-          AND state.machine_id = md5('connection-machine-' || connection_case.name)::uuid)`,
-	).Scan(&expected, &actual))
+          AND state.machine_id = md5('connection-machine-' || connection_case.name)::uuid)`).Scan(&expected, &actual))
 	require.Equal(t, expected, actual)
 }
 
@@ -216,8 +215,7 @@ func requireSingleRowConnectionReads(t *testing.T, tx pgx.Tx, lookups []machineC
 			require.NoError(t, err)
 			var raw json.RawMessage
 			require.NoError(t, tx.QueryRow(ctx,
-				"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE lookup("+sqlArguments(lookup.args)+")",
-			).Scan(&raw))
+				"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE lookup("+sqlArguments(lookup.args)+")").Scan(&raw))
 			integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
 				if node.Relation == "daemon_runtimes" || node.Relation == "machine_daemon_tokens" {
 					require.LessOrEqual(t, node.Loops*node.Rows, 1.0, "%s: %s", label, raw)

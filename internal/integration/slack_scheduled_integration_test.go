@@ -19,6 +19,7 @@ import (
 )
 
 func TestScheduledSlackPublicationOutcomes(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		status int
@@ -50,17 +51,15 @@ func TestScheduledSlackPublicationOutcomes(t *testing.T) {
 		{name: "missing message ID", status: http.StatusOK, body: `{"ok":true,"channel":"C123"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			f := newScheduledJourney(t)
 			receipt := f.fire()
 			event, err := receipt.ScheduledEvent()
 			require.NoError(t, err)
 			integration, err := f.store.Integrations().GetIntegrationByID(t.Context(), f.integrationID)
 			require.NoError(t, err)
-			launch, err := integrationdefinition.PrepareThreadSchedule(
-				integration.IntegrationKind,
-				event.Settings,
-				event.Occurrence,
-			)
+			launch, err := integrationdefinition.PrepareThreadSchedule(integration.IntegrationKind, event.Settings,
+				event.Occurrence)
 			require.NoError(t, err)
 			var posts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,0 +1,406 @@
+// The chat import starts after the detail queries resolve, potentially after dynamicImportSettled.
+import './AgentPanelChat'
+
+import { type CurrentOrgMembership, schemas, type VisibleProject } from '@omnara/sdk'
+import {
+  getAgentQueryKey,
+  getCurrentOrgMembershipQueryKey,
+  getCurrentUserQueryKey,
+  getProjectQueryKey,
+} from '@omnara/sdk/tanstack'
+import {
+  createControlledPromise,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { act, Suspense } from 'react'
+import { afterEach, expect, vi } from 'vitest'
+
+import { AssistantSlot } from '@/components/overview/AssistantSlot'
+import { ActiveOrgContext } from '@/lib/active-org-context'
+import { useActiveOrg } from '@/lib/use-active-org'
+import { Overview } from '@/routes/Overview'
+import { fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
+import {
+  agentConfigModel,
+  currentUser,
+  currentUserOrg,
+  fakeId,
+  projectModelGrant,
+} from '@/test/fixtures'
+import { renderIntegration } from '@/test/integration-render'
+import { setupTestRoot } from '@/test/react-act'
+import { waitForUI } from '@/test/secret-editor'
+
+import { AgentPanel } from './AgentPanel'
+import { AssistantPromptBar } from './AssistantPromptBar'
+
+export const dom = setupTestRoot()
+export const nextUserID = `usr_${'b'.repeat(26)}`
+
+afterEach(() => {
+  sessionStorage.clear()
+})
+
+export async function mountPanel({
+  routes = [],
+  history = 'pending',
+  savedWindow,
+  overview = false,
+  welcome = false,
+}: {
+  routes?: FakeRoute[]
+  history?: 'pending' | 'initial'
+  savedWindow?: string
+  overview?: boolean
+  welcome?: boolean | 'setup' | 'provisioning'
+} = {}) {
+  const org = currentUserOrg()
+  const user = currentUser([org])
+  const windowKey = `omnara:assistant-window:${user.user.id}:${org.id}`
+  if (savedWindow != null) sessionStorage.setItem(windowKey, savedWindow)
+  const projectID = fakeId('proj')
+  const agentID = fakeId('agt')
+  const agent = {
+    id: agentID,
+    current_config_id: fakeId('acfg'),
+    name: 'Omnara assistant',
+    org_id: org.id,
+    project_id: projectID,
+    state: 'active',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+  const projectsPath = `/api/v1/orgs/${org.id}/projects`
+  const projectPath = `${projectsPath}/${projectID}`
+  const agentPath = `${projectPath}/agents/${agentID}`
+  const historyPath = `${agentPath}/events`
+  const project: VisibleProject = {
+    id: projectID,
+    org_id: org.id,
+    name: 'Default',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    access: {
+      can_read: true,
+      can_manage: true,
+      can_manage_access: true,
+      can_operate: true,
+    },
+  }
+  const withAssistant: CurrentOrgMembership = {
+    org_id: org.id,
+    user_id: fakeId('usr'),
+    role: org.role,
+    created_at: '2026-12-01T00:00:00Z',
+    assistant: { agent_id: agentID, project_id: projectID },
+    assistant_setup_pending: false,
+    welcome_pending: Boolean(welcome),
+  }
+  const withoutAssistant = {
+    ...withAssistant,
+    assistant: null,
+    assistant_setup_pending: welcome === 'provisioning',
+  }
+  let membership =
+    welcome === 'setup' || welcome === 'provisioning' ? withoutAssistant : withAssistant
+  let signedIn = user
+  const delay = {
+    membership: Promise.resolve(),
+    patch: Promise.resolve(),
+    input: Promise.resolve(),
+  }
+  const status = {
+    me: 200,
+    membership: 200,
+    dismiss: 200,
+    agent: 200,
+    project: 200,
+    history: 200,
+    input: 201,
+  }
+  const membershipPath = `/api/v1/orgs/${org.id}/members/me`
+  const api = fakeApi([
+    ...routes,
+    {
+      method: 'GET',
+      path: `${projectPath}/agent-configs/${agent.current_config_id}`,
+      respond: () =>
+        jsonResponse({
+          id: agent.current_config_id,
+          org_id: org.id,
+          project_id: projectID,
+          created_at: agent.created_at,
+          effective_definition_hash: 'hash',
+          model: agentConfigModel(),
+          compiled_definition: {
+            instruction: 'Help',
+            model: { configured_model_id: fakeId('mdl') },
+          },
+        }),
+    },
+    {
+      method: 'GET',
+      path: `${projectPath}/model-grants`,
+      respond: () => jsonResponse({ data: [projectModelGrant()], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: agentPath,
+      respond: () =>
+        status.agent === 200
+          ? jsonResponse({
+              agent,
+              managed: true,
+              machine_ids: [],
+              mcp_connections: [],
+            })
+          : jsonResponse({ error: 'Refresh failed' }, status.agent),
+    },
+    {
+      method: 'POST',
+      path: `${agentPath}/inputs`,
+      respond: async () => {
+        await delay.input
+        if (status.input === 503) return jsonResponse({ error: 'Response lost' }, 503)
+        if (status.input === 409)
+          return jsonResponse({ code: 'agent_backlog_full', error: 'Backlog full' }, 409)
+        return jsonResponse(
+          {
+            agent_input: {
+              id: fakeId('ain'),
+              agent_id: agentID,
+              state: 'received',
+              input_kind: 'content',
+              delivery_mode: 'queued',
+              queued_at: '2026-12-01T00:00:00Z',
+            },
+          },
+          201,
+        )
+      },
+    },
+    ...[`${agentPath}/inputs/backlog`, `${agentPath}/interactions`, `${historyPath}/stream`].map(
+      (path) => ({
+        method: 'GET',
+        path,
+        respond: neverResponds,
+      }),
+    ),
+    {
+      method: 'GET',
+      path: historyPath,
+      respond: () => {
+        if (status.history !== 200) return jsonResponse({ error: 'Refresh failed' }, status.history)
+        return history === 'pending'
+          ? neverResponds()
+          : jsonResponse({
+              data: [
+                {
+                  id: fakeId('evt'),
+                  org_id: org.id,
+                  project_id: projectID,
+                  agent_id: agentID,
+                  agent_profile_id: null,
+                  parent_agent_id: null,
+                  root_agent_id: agentID,
+                  turn_id: fakeId('trn'),
+                  turn_sequence: 1,
+                  is_opening_event: true,
+                  sequence: 5,
+                  event_kind: 'agent_input',
+                  agent_input_id: fakeId('ain'),
+                  input_kind: 'config_change',
+                  content_blocks: [],
+                  created_at: '2026-12-01T00:00:00Z',
+                },
+              ],
+              next_after_sequence: 5,
+              next_before_sequence: null,
+              has_more: false,
+            })
+      },
+    },
+    {
+      method: 'GET',
+      path: `${projectPath}/actors`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: projectPath,
+      respond: () =>
+        status.project === 200
+          ? jsonResponse(project)
+          : jsonResponse({ error: 'Refresh failed' }, status.project),
+    },
+    {
+      method: 'GET',
+      path: projectsPath,
+      respond: () => jsonResponse({ data: [project], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/me',
+      respond: () =>
+        status.me === 200
+          ? jsonResponse(signedIn)
+          : jsonResponse({ error: 'Refresh failed' }, status.me),
+    },
+    {
+      method: 'GET',
+      path: membershipPath,
+      respond: async () => {
+        await delay.membership
+        return status.membership === 200
+          ? jsonResponse(membership)
+          : jsonResponse({ error: 'Refresh failed' }, status.membership)
+      },
+    },
+    {
+      method: 'PATCH',
+      path: membershipPath,
+      respond: async ({ body }) => {
+        schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
+        if (status.dismiss !== 200) return jsonResponse({ error: 'Could not save' }, status.dismiss)
+        membership = { ...membership, welcome_pending: false }
+        const response = jsonResponse(membership)
+        await delay.patch
+        return response
+      },
+    },
+  ])
+  const { client, cache, rerender } = renderIntegration(dom.root, api, null)
+  const keys = {
+    me: getCurrentUserQueryKey({ client }),
+    membership: getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
+    agent: getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } }),
+    project: getProjectQueryKey({ client, path: { orgID: org.id, projectID } }),
+  }
+  cache.setQueryData(keys.membership, membership)
+  cache.setQueryData(keys.me, user)
+  const rootRoute = createRootRoute({
+    component: function PanelRoute() {
+      const { activeOrg } = useActiveOrg()
+      return (
+        <AgentPanel key={activeOrg.id} org={activeOrg}>
+          <Outlet />
+          <AssistantPromptBar />
+        </AgentPanel>
+      )
+    },
+  })
+  const page = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/',
+    component: welcome ? Overview : AssistantSlot,
+  })
+  const agents = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/agents',
+    component: () => <h1>Agents</h1>,
+  })
+  const projectOverview = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$projectId',
+    component: () => <h1>Project</h1>,
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([page, agents, projectOverview]),
+    history: createMemoryHistory({ initialEntries: [overview ? '/' : '/agents'] }),
+  })
+  function button(label: string) {
+    const match = [...dom.container.querySelectorAll('button')].find(
+      (item) => item.textContent.trim() === label || item.getAttribute('aria-label') === label,
+    )
+    if (match == null) throw new Error(`Missing ${label}`)
+    return match
+  }
+  rerender(
+    <ActiveOrgContext value={{ activeOrg: org, orgs: user.orgs, setActiveOrgId: vi.fn() }}>
+      <Suspense fallback={null}>
+        <RouterProvider router={router} />
+      </Suspense>
+    </ActiveOrgContext>,
+  )
+  await act(() => router.load())
+  const setHasAssistant = (assigned: boolean) => {
+    membership = assigned ? withAssistant : withoutAssistant
+  }
+  const refreshPanel = async (code: number, resource: keyof typeof keys = 'membership') => {
+    status[resource] = code
+    await act(async () => {
+      await cache.refetchQueries({ queryKey: keys[resource] })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  }
+  const open = async () => {
+    act(() => {
+      button('Assistant').click()
+    })
+    await act(() => vi.dynamicImportSettled())
+  }
+  async function holdMembershipUpdate() {
+    const writes = () => api.requestsTo('PATCH', membershipPath)
+    const previousWrites = writes().length
+    const ack = createControlledPromise<undefined>()
+    delay.patch = ack
+    act(() => {
+      button('Skip to dashboard').click()
+    })
+    await waitForUI(() => {
+      expect(writes()).toHaveLength(previousWrites + 1)
+    })
+    return async () => {
+      const reads = () =>
+        api.requestsTo('GET', membershipPath).length + api.requestsTo('GET', '/api/v1/me').length
+      const previous = reads()
+      const confirmation = createControlledPromise<undefined>()
+      delay.membership = confirmation
+      ack.resolve(undefined)
+      await waitForUI(() => {
+        expect(reads()).toBeGreaterThan(previous)
+      })
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+      return () => {
+        confirmation.resolve(undefined)
+      }
+    }
+  }
+
+  const signInElsewhere = () => {
+    signedIn = { ...user, user: { ...user.user, id: nextUserID } }
+    membership = { ...withAssistant, user_id: nextUserID }
+  }
+  return {
+    api,
+    cache,
+    delay,
+    expireProject: () =>
+      act(() => cache.invalidateQueries({ queryKey: keys.project, refetchType: 'none' })),
+    resetMembership: () => act(() => cache.resetQueries({ queryKey: keys.membership })),
+    org,
+    project,
+    agent,
+    agentPath,
+    membershipPath,
+    historyRequests: () => api.requestsTo('GET', historyPath),
+    button,
+    router,
+    holdMembershipUpdate,
+    setHasAssistant,
+    signInElsewhere,
+    status,
+    refreshPanel,
+    retry: () => {
+      act(() => {
+        button('Try again').click()
+      })
+    },
+    open,
+  }
+}

@@ -1,6 +1,10 @@
 package authz
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestOrgRoleAllows(t *testing.T) {
 	tests := []struct {
@@ -29,9 +33,7 @@ func TestOrgRoleAllows(t *testing.T) {
 		{"", OrgSecretsManage, false},
 	}
 	for _, tt := range tests {
-		if got := OrgRoleAllows(tt.role, tt.action); got != tt.allowed {
-			t.Fatalf("OrgRoleAllows(%q, %q)=%v want %v", tt.role, tt.action, got, tt.allowed)
-		}
+		require.Equal(t, tt.allowed, OrgRoleAllows(tt.role, tt.action), "OrgRoleAllows(%q, %q)", tt.role, tt.action)
 	}
 }
 
@@ -73,15 +75,11 @@ func TestProjectRoleAllows(t *testing.T) {
 	for role, allowedActions := range allowedByRole {
 		for _, action := range actions {
 			want := allowedActions[action]
-			if got := ProjectRoleAllows(role, action); got != want {
-				t.Fatalf("ProjectRoleAllows(%q, %q)=%v want %v", role, action, got, want)
-			}
+			require.Equal(t, want, ProjectRoleAllows(role, action), "ProjectRoleAllows(%q, %q)", role, action)
 		}
 	}
 	for _, action := range actions {
-		if ProjectRoleAllows("", action) {
-			t.Fatalf("empty project role should reject %s", action)
-		}
+		require.False(t, ProjectRoleAllows("", action), "empty project role should reject %s", action)
 	}
 }
 
@@ -108,35 +106,23 @@ func TestActionImplies(t *testing.T) {
 		{MachineRead, MachineManage, false},
 	}
 	for _, tt := range tests {
-		if got := ActionImplies(tt.granted, tt.requested); got != tt.allowed {
-			t.Fatalf("ActionImplies(%q, %q)=%v want %v", tt.granted, tt.requested, got, tt.allowed)
-		}
+		require.Equal(t, tt.allowed, ActionImplies(tt.granted, tt.requested), "ActionImplies(%q, %q)", tt.granted,
+			tt.requested)
 	}
 }
 
 func TestActionImpliesRejectsCycles(t *testing.T) {
 	original := actionImplications
-	actionImplications = map[string][]string{
-		"cycle.a": {"cycle.b"},
-		"cycle.b": {"cycle.a"},
-	}
+	actionImplications = map[string][]string{"cycle.a": {"cycle.b"}, "cycle.b": {"cycle.a"}}
 	defer func() { actionImplications = original }()
 
-	if ActionImplies("cycle.a", "missing") {
-		t.Fatal("cyclic implication graph should not imply missing actions")
-	}
-	if !ActionImplies("cycle.a", "cycle.b") {
-		t.Fatal("direct implication inside cycle should still apply")
-	}
+	require.False(t, ActionImplies("cycle.a", "missing"), "cyclic implication graph should not imply missing actions")
+	require.True(t, ActionImplies("cycle.a", "cycle.b"), "direct implication inside cycle should still apply")
 }
 
 func TestMachineRoleAllows(t *testing.T) {
 	for _, action := range []string{MachineRead, MachineManage} {
-		if !MachineRoleAllows(action) {
-			t.Fatalf("machine predicate should allow machine action %s", action)
-		}
+		require.True(t, MachineRoleAllows(action), "machine predicate should allow machine action %s", action)
 	}
-	if MachineRoleAllows(ProjectRead) {
-		t.Fatal("machine predicate should reject non-machine action")
-	}
+	require.False(t, MachineRoleAllows(ProjectRead), "machine predicate should reject non-machine action")
 }

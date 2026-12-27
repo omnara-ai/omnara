@@ -4,14 +4,13 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient, type Secret } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { SecretsSection } from '@/components/overview/SecretsSection'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, enter, field, submit, waitForUI } from '@/test/secret-editor'
 
 const secret: Secret = {
@@ -27,22 +26,7 @@ const secret: Secret = {
   created_at: '2026-08-03T00:00:00Z',
   updated_at: '2026-08-03T00:00:00Z',
 }
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 it('retains the editor and retries value-only after rename removes the filtered row', async () => {
   const path = `/api/v1/orgs/${secret.org_id}/secrets/${secret.id}`
   let renamed = false
@@ -75,7 +59,7 @@ it('retains the editor and retries value-only after rename removes the filtered 
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <ActiveOrgContext

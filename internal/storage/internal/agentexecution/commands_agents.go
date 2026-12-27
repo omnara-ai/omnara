@@ -20,15 +20,16 @@ import (
 )
 
 type CreateAgentInput struct {
-	ID                      uuid.UUID
-	ProjectID               uuid.UUID
-	ParentID                uuid.UUID
-	ConfigID                uuid.UUID
-	ProfileID               uuid.UUID
-	Name                    string
-	SubagentKey             string
-	IdempotencyKey          string
-	ArchiveAfterIdleMinutes *int32
+	ID                         uuid.UUID
+	ProjectID                  uuid.UUID
+	ParentID                   uuid.UUID
+	ConfigID                   uuid.UUID
+	ProfileID                  uuid.UUID
+	Name                       string
+	SubagentKey                string
+	IdempotencyKey             string
+	ArchiveAfterIdleMinutes    *int32
+	AssistantDefinitionVersion int32
 }
 
 func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle, error) {
@@ -69,7 +70,10 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		Name:                    input.Name,
 		SubagentKey:             input.SubagentKey,
 		IdempotencyKey:          storeutil.TextFromEmpty(input.IdempotencyKey),
-		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes})
+		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes,
+		AssistantDefinitionVersion: optionalDefinitionVersion(
+			input.AssistantDefinitionVersion,
+		)})
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +106,9 @@ func (h *Handle) SetInteractionTarget(
 	return n > 0, err
 }
 
-func (h *Handle) parentEffect(ctx context.Context, kind, text, key string, interactionID uuid.UUID) error {
+func (h *Handle) parentEffect(
+	ctx context.Context, kind, text, key string, interactionID, sourceModelOutputID uuid.UUID,
+) error {
 	if h.route.RootAgentID == h.route.AgentID {
 		return nil
 	}
@@ -126,24 +132,23 @@ func (h *Handle) parentEffect(ctx context.Context, kind, text, key string, inter
 	if snapshot.View.State == AgentArchived {
 		return nil
 	}
-	_, err = executiondb.New().FindExecutionInput(ctx,
-		h.unit.DB(),
-		executiondb.FindExecutionInputParams{AgentID: parent.route.AgentID,
-			Scope: storeutil.TextFromEmpty("subagent_message"),
-			Key:   storeutil.TextFromEmpty(key)})
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
+	_, err = parent.ReceiveContentOnce(ctx, "subagent_message", key, func() (ReceiveContentInput, error) {
+		return h.subagentMessage(ctx, child, kind, text, interactionID, sourceModelOutputID)
+	})
+	return err
+}
+
+func (h *Handle) subagentMessage(
+	ctx context.Context, child executiondb.ReadExecutionAgentIdentityRow,
+	kind, text string, interactionID, sourceModelOutputID uuid.UUID,
+) (ReceiveContentInput, error) {
 	principal, err := publicid.Encode(publicid.KindAgent, h.route.AgentID)
 	if err != nil {
-		return err
+		return ReceiveContentInput{}, err
 	}
 	tenant, err := publicid.Encode(publicid.KindOrganization, child.OrgID)
 	if err != nil {
-		return err
+		return ReceiveContentInput{}, err
 	}
 	q := dbsqlc.New(h.unit.DB())
 	actor, err := q.GetActorByIdentity(
@@ -168,11 +173,11 @@ func (h *Handle) parentEffect(ctx context.Context, kind, text, key string, inter
 			},
 		)
 		if createErr != nil {
-			return createErr
+			return ReceiveContentInput{}, createErr
 		}
 		actorID = created.ID
 	} else if err != nil {
-		return err
+		return ReceiveContentInput{}, err
 	} else {
 		actorID = actor.ID
 	}
@@ -185,13 +190,13 @@ func (h *Handle) parentEffect(ctx context.Context, kind, text, key string, inter
 	if interactionID != uuid.Nil {
 		encoded, err := publicid.Encode(publicid.KindAgentInteraction, interactionID)
 		if err != nil {
-			return err
+			return ReceiveContentInput{}, err
 		}
 		metadata["interaction_id"] = encoded
 	}
 	data, err := json.Marshal(map[string]any{"subagent_message": metadata})
 	if err != nil {
-		return err
+		return ReceiveContentInput{}, err
 	}
 	name := child.Name
 	if name == "" {
@@ -201,19 +206,19 @@ func (h *Handle) parentEffect(ctx context.Context, kind, text, key string, inter
 		name = "agent"
 	}
 	body := renderChildMessage(name, child.SubagentKey, principal, kind, text)
-	_, err = parent.ReceiveContent(
-		ctx,
-		ReceiveContentInput{
-			capacityExempt:   true,
-			ActorID:          actorID,
-			DeliveryMode:     "steering",
-			IdempotencyScope: "subagent_message",
-			IdempotencyKey:   key,
-			Metadata:         data,
-			Content:          []Content{{Kind: "text", Text: body}},
-		},
-	)
-	return err
+	var sourceLinkKind string
+	if sourceModelOutputID != uuid.Nil {
+		sourceLinkKind = "result_from"
+	}
+	return ReceiveContentInput{
+		capacityExempt:      true,
+		ActorID:             actorID,
+		DeliveryMode:        "steering",
+		Metadata:            data,
+		Content:             []Content{{Kind: "text", Text: body}},
+		SourceLinkKind:      sourceLinkKind,
+		SourceModelOutputID: sourceModelOutputID,
+	}, nil
 }
 
 func (h *Handle) questionEffect(ctx context.Context, i Interaction, form interactionform.Form) error {
@@ -223,6 +228,7 @@ func (h *Handle) questionEffect(ctx context.Context, i Interaction, form interac
 		interactionform.RenderQuestion(form),
 		"question:"+i.ID.String(),
 		i.ID,
+		uuid.Nil,
 	)
 }
 

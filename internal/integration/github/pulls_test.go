@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadPagesAndDiff(t *testing.T) {
@@ -97,13 +100,10 @@ func TestOversizedDiffOffersPagedFilesWithoutReturningPartialText(t *testing.T) 
 	diff, err := client.GetDiff(t.Context(), testScope())
 	requireAPIError(t, err, ResponseTooLarge)
 	for _, hint := range []string{"2 MiB", "section=files", "next_page"} {
-		if !strings.Contains(err.Error(), hint) {
-			t.Errorf("diff error lacks %q: %v", hint, err)
-		}
+		assert.ErrorContains(t, err, hint, "diff error lacks %q: %v", hint, err)
 	}
-	if diff.Text != "" || diffReads.Load() != 1 {
-		t.Fatal("oversized diff must fail once without partial text")
-	}
+	require.Empty(t, diff.Text, "oversized diff must fail once without partial text")
+	require.Equal(t, int32(1), diffReads.Load(), "oversized diff must fail once without partial text")
 	files, err := client.ListFiles(t.Context(), testScope(), PageOptions{})
 	if err != nil || len(files.Files) != 1 || files.Files[0].Patch == nil {
 		t.Fatalf("files fallback = %+v, %v", files, err)
@@ -114,10 +114,7 @@ func TestIncompleteDiffDoesNotClaimSizeLimitAndCanBeReadAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		cause error
-	}{
-		{"interrupted body", io.ErrUnexpectedEOF},
-		{"body timeout", context.DeadlineExceeded},
-	} {
+	}{{"interrupted body", io.ErrUnexpectedEOF}, {"body timeout", context.DeadlineExceeded}} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, _ := testClient(t, withPreparedPull(func(w http.ResponseWriter, r *http.Request) {
 				t.Errorf("unexpected request: %s", r.URL.Path)
@@ -135,22 +132,18 @@ func TestIncompleteDiffDoesNotClaimSizeLimitAndCanBeReadAgain(t *testing.T) {
 				reads++
 				response := fixtureResponse(r, completeDiff)
 				if reads == 1 {
-					response.Body = io.NopCloser(io.MultiReader(
-						strings.NewReader("diff --git a/file"), iotest.ErrReader(tc.cause),
-					))
+					response.Body = io.NopCloser(io.MultiReader(strings.NewReader("diff --git a/file"),
+						iotest.ErrReader(tc.cause)))
 				}
 				return response, nil
 			})
 			diff, err := client.GetDiff(t.Context(), testScope())
 			requireAPIError(t, err, InvalidResponse)
 			for _, hint := range []string{"2 MiB", "section=files", "next_page"} {
-				if strings.Contains(err.Error(), hint) {
-					t.Errorf("incomplete body was described as oversized: %v", err)
-				}
+				assert.NotContains(t, err.Error(), hint, "incomplete body was described as oversized: %v", err)
 			}
-			if diff.Text != "" || reads != 1 {
-				t.Fatalf("partial diff escaped: %+v, reads=%d", diff, reads)
-			}
+			require.Empty(t, diff.Text, "partial diff escaped: %+v", diff)
+			require.Equal(t, 1, reads, "partial diff escaped: %+v", diff)
 			if errors.Is(tc.cause, context.DeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("body deadline cause lost: %v", err)
 			}
@@ -197,9 +190,7 @@ func TestPaginationCannotChangeScope(t *testing.T) {
 			before := calls.Load()
 			_, err := client.ListReviewComments(t.Context(), testScope(), PageOptions{})
 			requireAPIError(t, err, InvalidResponse)
-			if calls.Load() != before+1 {
-				t.Fatal("followed provider URL")
-			}
+			require.Equal(t, before+1, calls.Load(), "followed provider URL")
 		}
 		valid := "<" + server.URL + path + `?page=2&per_page=30>; rel="next"`
 		link = valid + ", " + valid
@@ -207,9 +198,8 @@ func TestPaginationCannotChangeScope(t *testing.T) {
 		requireAPIError(t, err, InvalidResponse)
 		link = valid
 		page, err := client.ListReviewComments(t.Context(), testScope(), PageOptions{})
-		if err != nil || page.NextPage != 2 {
-			t.Fatalf("valid pagination rejected: %v", err)
-		}
+		require.NoError(t, err, "valid pagination rejected")
+		require.Equal(t, 2, page.NextPage, "valid pagination rejected")
 	}
 	link = "<" + server.URL + pullPath(testRepository(), 42) + `/comments?per_page=30&page=2>; rel="next", <` +
 		server.URL + `/repositories/789/pulls/42/comments?per_page=30&page=2>; rel="next"`
@@ -226,24 +216,18 @@ func TestScopesAndPageBoundsRejectedBeforeIO(t *testing.T) {
 		{RepositoryID: 789, PullRequest: 0},
 		{RepositoryID: 789, PullRequest: -1},
 	} {
-		if _, err := client.GetPullRequest(t.Context(), scope); err == nil {
-			t.Fatal("accepted invalid scope")
-		}
-		if _, err := client.CreateDiscussionComment(t.Context(), scope, "body"); err == nil {
-			t.Fatal("accepted invalid mutation scope")
-		}
-		if _, err := client.GetDiff(t.Context(), scope); err == nil {
-			t.Fatal("accepted invalid diff scope")
-		}
+		_, err := client.GetPullRequest(t.Context(), scope)
+		require.Error(t, err, "accepted invalid scope")
+		_, err = client.CreateDiscussionComment(t.Context(), scope, "body")
+		require.Error(t, err, "accepted invalid mutation scope")
+		_, err = client.GetDiff(t.Context(), scope)
+		require.Error(t, err, "accepted invalid diff scope")
 	}
 	for _, options := range []PageOptions{{PerPage: 101}, {PerPage: -1}, {Page: -1}} {
-		if _, err := client.ListReviewComments(t.Context(), testScope(), options); err == nil {
-			t.Fatal("accepted invalid page bounds")
-		}
+		_, err := client.ListReviewComments(t.Context(), testScope(), options)
+		require.Error(t, err, "accepted invalid page bounds")
 	}
-	if calls.Load() != 0 {
-		t.Fatal("invalid scope/page made a request")
-	}
+	require.Equal(t, int32(0), calls.Load(), "invalid scope/page made a request")
 }
 
 func TestPaginationResponseBounds(t *testing.T) {
@@ -295,14 +279,12 @@ func TestCommentRequests(t *testing.T) {
 	args := ReviewCommentArgs{
 		Body: "inline", CommitID: strings.Repeat("a", 40), Path: "dir/a b#?%.go", Line: 10, Side: "RIGHT",
 	}
-	if _, err := client.CreateReviewComment(t.Context(), testScope(), args); err != nil {
-		t.Fatal(err)
-	}
+	_, err = client.CreateReviewComment(t.Context(), testScope(), args)
+	require.NoError(t, err)
 	start := 8
 	args.StartLine, args.StartSide = &start, "RIGHT"
-	if _, err := client.CreateReviewComment(t.Context(), testScope(), args); err != nil {
-		t.Fatal(err)
-	}
+	_, err = client.CreateReviewComment(t.Context(), testScope(), args)
+	require.NoError(t, err)
 	if len(received) != 3 || len(received[0]) != 1 || len(received[1]) != 5 || len(received[2]) != 7 ||
 		received[1]["path"] != args.Path || received[2]["start_line"] != float64(8) || received[2]["start_side"] != "RIGHT" {
 		t.Fatalf("incorrect tool argument mapping: %+v", received)
@@ -327,19 +309,14 @@ func TestReviewCommentValidationBeforeIO(t *testing.T) {
 	} {
 		args := ReviewCommentArgs{Body: "body", CommitID: "sha", Path: "file", Line: 5, Side: "RIGHT"}
 		change(&args)
-		if _, err := client.CreateReviewComment(t.Context(), testScope(), args); err == nil {
-			t.Fatal("accepted invalid inline args")
-		}
+		_, err := client.CreateReviewComment(t.Context(), testScope(), args)
+		require.Error(t, err, "accepted invalid inline args")
 	}
-	if _, err := client.Reply(t.Context(), testScope(), 0, "body"); err == nil {
-		t.Fatal("accepted nonpositive reply ID")
-	}
-	if _, err := client.Reply(t.Context(), testScope(), 1, ""); err == nil {
-		t.Fatal("accepted empty reply")
-	}
-	if calls.Load() != 0 {
-		t.Fatal("invalid args made a request")
-	}
+	_, err := client.Reply(t.Context(), testScope(), 0, "body")
+	require.Error(t, err, "accepted nonpositive reply ID")
+	_, err = client.Reply(t.Context(), testScope(), 1, "")
+	require.Error(t, err, "accepted empty reply")
+	require.Equal(t, int32(0), calls.Load(), "invalid args made a request")
 }
 
 func TestReplyChecksScopeAndNormalizesRoot(t *testing.T) {
@@ -408,15 +385,11 @@ func TestReviewCommentValidationFailureGuidesCorrection(t *testing.T) {
 		Body: "comment", CommitID: "commit", Path: "file.go", Line: 5, Side: "RIGHT",
 	})
 	apiErr := requireAPIError(t, err, PermanentFailure)
-	if apiErr.StatusCode != http.StatusUnprocessableEntity || posts.Load() != 1 {
-		t.Fatalf("validation failure = %v, posts = %d", err, posts.Load())
-	}
+	require.Equal(t, http.StatusUnprocessableEntity, apiErr.StatusCode, "validation failure = %v", err)
+	require.Equal(t, int32(1), posts.Load(), "validation failure = %v", err)
 	for _, text := range []string{"body", "commit_id", "path", "line", "side", "pull request diff"} {
-		if !strings.Contains(err.Error(), text) {
-			t.Errorf("missing guidance %q: %v", text, err)
-		}
+		assert.ErrorContains(t, err, text, "missing guidance %q: %v", text, err)
 	}
-	if strings.Contains(err.Error(), "private-comment") || strings.Contains(err.Error(), "installation-token") {
-		t.Fatalf("validation error exposed provider details: %v", err)
-	}
+	require.NotContains(t, err.Error(), "private-comment", "validation error exposed provider details: %v", err)
+	require.NotContains(t, err.Error(), "installation-token", "validation error exposed provider details: %v", err)
 }

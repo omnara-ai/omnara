@@ -64,20 +64,16 @@ func TestPrepareNormalModelCallRollbackAndReplay(t *testing.T) {
 		RuntimeLockID:   f.Lock.ID,
 		OpeningInputIDs: []uuid.UUID{input.ID},
 	}
-	_, err := f.Store.pool.Exec(
-		ctx,
-		`CREATE FUNCTION reject_prepared_context() RETURNS trigger LANGUAGE plpgsql AS $$
+	_, err := f.Store.pool.Exec(ctx, `CREATE FUNCTION reject_prepared_context() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'reject'; END $$;
 CREATE CONSTRAINT TRIGGER reject_prepared_context AFTER INSERT ON model_call_contexts
-DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_prepared_context();`,
-	)
+DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_prepared_context();`)
 	require.NoError(t, err)
 	_, err = f.Store.Execution().PrepareNormalModelCall(ctx, prepare)
 	require.ErrorContains(t, err, "commit prepare model call")
 	var count int
-	require.NoError(t, f.Store.pool.QueryRow(ctx,
-		`SELECT count(*) FROM model_call_contexts WHERE agent_id=$1`, f.AgentID,
-	).Scan(&count))
+	require.NoError(t, f.Store.pool.QueryRow(ctx, `SELECT count(*) FROM model_call_contexts WHERE agent_id=$1`,
+		f.AgentID).Scan(&count))
 	require.Zero(t, count)
 	_, err = f.Store.pool.Exec(ctx, `DROP TRIGGER reject_prepared_context ON model_call_contexts`)
 	require.NoError(t, err)
@@ -109,8 +105,11 @@ func TestPrepareNormalModelCallValidatesOwnershipAndSelectedWork(t *testing.T) {
 				require.Equal(t, []uuid.UUID{first.ID, second.ID}, work.Model.InputIDs)
 				admitted := work.Model.AdmittedInputTurn
 				require.Len(t, admitted.Events, 2)
-				turns, err := f.Store.Execution().ListAgentTurnsForRead(ctx, testProjectID, f.AgentID, 0, 1)
+				turnsPage, err := f.Store.Execution().ListAgentTurnsForRead(
+					ctx, testProjectID, f.AgentID, 0, executionstore.HistoryPageRequest{Limit: 1},
+				)
 				require.NoError(t, err)
+				turns := turnsPage.Turns
 				require.Len(t, turns, 1)
 				require.Equal(t, admitted.Turn.ID, turns[0].ID)
 				require.True(t, turns[0].StartedAt.Equal(admitted.Events[0].At))

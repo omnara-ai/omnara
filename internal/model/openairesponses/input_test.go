@@ -3,13 +3,14 @@ package openairesponses
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPreparePassesThroughContextMessageRoles(t *testing.T) {
@@ -24,9 +25,7 @@ func TestPreparePassesThroughContextMessageRoles(t *testing.T) {
 			},
 		}},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Input []struct {
 			Role    string `json:"role"`
@@ -35,42 +34,19 @@ func TestPreparePassesThroughContextMessageRoles(t *testing.T) {
 			} `json:"content"`
 		} `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
-	if len(payload.Input) != 2 {
-		t.Fatalf("input count = %d, want 2: %s", len(payload.Input), prepared.Body)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
+	require.Len(t, payload.Input, 2, "input count %s", prepared.Body)
 	wantRoles := []string{string(responsesRoleUser), string(responsesRoleAssistant)}
 	for i, want := range wantRoles {
-		if payload.Input[i].Role != want {
-			t.Fatalf(
-				"input %d role = %q, want %q; payload=%s",
-				i,
-				payload.Input[i].Role,
-				want,
-				prepared.Body,
-			)
-		}
+		require.Equal(t, want, payload.Input[i].Role, "input %d payload=%s", i, prepared.Body)
 	}
-	wantContentTypes := []string{
-		string(responsesContentTypeInputText),
-		string(responsesContentTypeOutputText),
-	}
+	wantContentTypes := []string{string(responsesContentTypeInputText), string(responsesContentTypeOutputText)}
 	for i, want := range wantContentTypes {
-		if len(payload.Input[i].Content) != 1 || payload.Input[i].Content[0].Type != want {
-			t.Fatalf(
-				"input %d content = %+v, want one %q part; payload=%s",
-				i,
-				payload.Input[i].Content,
-				want,
-				prepared.Body,
-			)
-		}
+		require.Len(t, payload.Input[i].Content, 1, "input %d part; payload=%s", i, prepared.Body)
+		require.Equal(t, want, payload.Input[i].Content[0].Type, "input %d part; payload=%s", i, prepared.Body)
 	}
-	if strings.Contains(string(prepared.Body), "Message from omnara_user") {
-		t.Fatalf("human producer sender leaked into model content: %s", prepared.Body)
-	}
+	require.NotContains(t, string(prepared.Body), "Message from omnara_user",
+		"human producer sender leaked into model content: %s", prepared.Body)
 }
 
 func TestPreparePreservesCanonicalToolResultContent(t *testing.T) {
@@ -78,32 +54,23 @@ func TestPreparePreservesCanonicalToolResultContent(t *testing.T) {
 	canonicalValue := json.RawMessage(
 		`{"answer":"visible answer","tool_call_id":"tcl_canonical","interaction_id":"int_canonical","model_call_context_id":"mcc_canonical","provider_metadata":{"raw":true},"provider_operation_id":"pop_canonical","machine_connection_id":"mcn_canonical","connector_installation_id":"cin_canonical","process_id":"prc_canonical","payload":{"visible":true,"lease_id":"lse_canonical"}}`,
 	)
-	prepared, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{Context: modelcontext.Bundle{
-			Messages: []modelcontext.Message{
-				assistantToolCallMessage("mcc_internal", "tcl_internal"),
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
+		Messages: []modelcontext.Message{modeltest.AssistantToolCallMessage("mcc_internal", "tcl_internal")},
+		ToolResults: []modelcontext.ToolResultRef{
+			{ToolCallID: "tcl_internal",
+				ModelCallContextID: "mcc_internal",
+				ProviderCallID:     "call_ordinary",
+				Name:               "ask_question",
+				Input:              json.RawMessage(`{"question":"continue?"}`),
+				Outcome:            executionstore.ToolResultOutcomeSucceeded,
+				ContentParts: json.RawMessage(
+					`[{"type":"structured_data","value":{"outcome":"succeeded"}},{"type":"structured_data","value":` +
+						string(canonicalValue) + `}]`,
+				),
 			},
-			ToolResults: []modelcontext.ToolResultRef{
-				{ToolCallID: "tcl_internal",
-					ModelCallContextID: "mcc_internal",
-					ProviderCallID:     "call_ordinary",
-					Name:               "ask_question",
-					Input:              json.RawMessage(`{"question":"continue?"}`),
-					Outcome:            executionstore.ToolResultOutcomeSucceeded,
-					ContentParts: json.RawMessage(
-						`[{"type":"structured_data","value":{"outcome":"succeeded"}},{"type":"structured_data","value":` +
-							string(
-								canonicalValue,
-							) + `}]`,
-					),
-				},
-			},
-		}},
-	)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+		},
+	}})
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Input []struct {
 			Type   string `json:"type"`
@@ -112,9 +79,7 @@ func TestPreparePreservesCanonicalToolResultContent(t *testing.T) {
 			} `json:"output"`
 		} `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	for _, item := range payload.Input {
 		if item.Type != "function_call_output" {
 			continue
@@ -134,45 +99,14 @@ func TestPrepareRejectsStructuredDataOutsideToolResults(t *testing.T) {
 	content := json.RawMessage(
 		`[{"type":"structured_data","value":{"visible":true,"raw":"user raw value","process_id":"prc_internal"}}]`,
 	)
-	_, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{
-			Context: modelcontext.Bundle{
-				SystemPrompt: "sys",
-				Messages:     []modelcontext.Message{{Sequence: 1, Role: modelprotocol.RoleUser, Content: content}},
-			},
+	_, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			SystemPrompt: "sys",
+			Messages:     []modelcontext.Message{{Sequence: 1, Role: modelprotocol.RoleUser, Content: content}},
 		},
-	)
-	if err == nil || !strings.Contains(err.Error(), `unsupported type "structured_data"`) {
-		t.Fatalf("structured message content error = %v", err)
-	}
-}
-
-func TestPreparePassesThroughAssistantMessageRole(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
-	prepared, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{Context: modelcontext.Bundle{SystemPrompt: "sys", Messages: []modelcontext.Message{
-			{
-				Sequence: 1,
-				Role:     modelprotocol.RoleAssistant,
-				Content:  json.RawMessage(`[{"type":"text","text":"agent says hi"}]`),
-			},
-		}}},
-	)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	body := string(prepared.Body)
-	for _, want := range []string{
-		`"role":"` + string(responsesRoleAssistant) + `"`,
-		`"type":"` + string(responsesContentTypeOutputText) + `"`,
-		`"text":"agent says hi"`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("prepared body missing %s: %s", want, body)
-		}
-	}
+	})
+	require.Error(t, err, "structured message content error")
+	require.Contains(t, err.Error(), `unsupported type "structured_data"`, "structured message content error")
 }
 
 func TestPrepareSkipsReasoningContentPartsInProviderInput(t *testing.T) {
@@ -189,14 +123,9 @@ func TestPrepareSkipsReasoningContentPartsInProviderInput(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
-	if strings.Contains(body, "my hidden reasoning") {
-		t.Fatalf("visible reasoning summary was echoed back to the model: %s", body)
-	}
-	if !strings.Contains(body, "visible answer") {
-		t.Fatalf("assistant text was dropped: %s", body)
-	}
+	require.NotContains(t, body, "my hidden reasoning",
+		"visible reasoning summary was echoed back to the model: %s", body)
+	require.Contains(t, body, "visible answer", "assistant text was dropped: %s", body)
 }

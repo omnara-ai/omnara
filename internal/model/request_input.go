@@ -45,7 +45,7 @@ func applyRequestInputMeasurement(
 		return
 	}
 	usage := modelenvelope.NormalizeUsage(source.Usage)
-	if usage.InputTokens <= 0 {
+	if usage.InputTokens.Count <= 0 {
 		return
 	}
 	if projector, ok := client.(modelcontext.MediaProjector); ok &&
@@ -58,6 +58,7 @@ func applyRequestInputMeasurement(
 	}
 
 	prefix, suffix := bundle, bundle
+	prefix.OutputNoProgressRetries = source.OutputNoProgressRetries
 	prefix.InputEventSequence = source.InputEventSequence
 	prefix.Messages = nil
 	prefix.ToolResults = nil
@@ -67,6 +68,9 @@ func applyRequestInputMeasurement(
 	suffix.ToolResults = nil
 	for _, message := range bundle.Messages {
 		if message.Sequence > source.InputEventSequence {
+			if message.Sequence == source.Sequence {
+				message.OutputNoProgressRetries = 0
+			}
 			suffix.Messages = append(suffix.Messages, message)
 		} else {
 			prefix.Messages = append(prefix.Messages, message)
@@ -113,10 +117,10 @@ func applyRequestInputMeasurement(
 	}
 	outputTokens := 0
 	if inputHasReasoning(items) {
-		if usage.OutputTokens <= 0 {
+		if usage.OutputTokens.Count <= 0 {
 			return
 		}
-		outputTokens = usage.OutputTokens
+		outputTokens = usage.OutputTokens.Count
 	}
 	var newItems []json.RawMessage
 	for _, raw := range items {
@@ -155,10 +159,10 @@ func applyRequestInputMeasurement(
 		}
 		newTokens = modelcontext.EstimatePreparedRequest(raw, rendered.RenderedMedia)
 	}
-	if outputTokens > math.MaxInt-newTokens || usage.InputTokens > math.MaxInt-outputTokens-newTokens {
+	if outputTokens > math.MaxInt-newTokens || usage.InputTokens.Count > math.MaxInt-outputTokens-newTokens {
 		return
 	}
-	prepared.InputTokenEstimate = usage.InputTokens + outputTokens + newTokens
+	prepared.InputTokenEstimate = usage.InputTokens.Count + outputTokens + newTokens
 	prepared.UsesProviderInputUsage = true
 }
 
@@ -207,6 +211,9 @@ func RequestInputFingerprint(body json.RawMessage, endpoint string) string {
 	delete(request, "max_tokens")
 	delete(request, "max_output_tokens")
 	delete(request, "max_completion_tokens")
+	delete(request, "user")
+	delete(request, "safety_identifier")
+	delete(request, "metadata")
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return ""

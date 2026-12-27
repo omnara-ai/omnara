@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRESTClientUsesFreestyleVMLifecycle(t *testing.T) {
@@ -68,30 +68,21 @@ func TestRESTClientUsesFreestyleVMLifecycle(t *testing.T) {
 		AutoDeleteSeconds: -1,
 		AutomaticRestart:  true,
 	})
-	if err != nil || created.ID != "vm-1" {
-		t.Fatalf("create VM = %+v, error %v", created, err)
-	}
+	require.NoError(t, err, "create VM = %+v", created)
+	require.Equal(t, "vm-1", created.ID, "create VM = %+v", created)
 	current, found, err := client.GetVM(context.Background(), "vm-1")
 	if err != nil || !found || current.State != "running" {
 		t.Fatalf("get VM = %+v, found %v, error %v", current, found, err)
 	}
-	if err := client.ResizeVM(context.Background(), "vm-1", resizeVMRequest{CPU: 2, MemoryMB: 4096}); err != nil {
-		t.Fatalf("resize VM: %v", err)
-	}
-	if _, err := client.StartVM(context.Background(), "vm-1"); err != nil {
-		t.Fatalf("start VM: %v", err)
-	}
-	if _, err := client.ExecVM(context.Background(), "vm-1", execVMRequest{
+	require.NoError(t, client.ResizeVM(context.Background(), "vm-1", resizeVMRequest{CPU: 2, MemoryMB: 4096}), "resize VM")
+	_, err = client.StartVM(context.Background(), "vm-1")
+	require.NoError(t, err, "start VM")
+	_, err = client.ExecVM(context.Background(), "vm-1", execVMRequest{
 		Command: "true", LinuxUser: "root", TimeoutMS: 30000,
-	}); err != nil {
-		t.Fatalf("exec VM: %v", err)
-	}
-	if err := client.DeleteVM(context.Background(), "vm-1"); err != nil {
-		t.Fatalf("delete VM: %v", err)
-	}
-	if len(paths) != 6 {
-		t.Fatalf("request paths = %#v", paths)
-	}
+	})
+	require.NoError(t, err, "exec VM")
+	require.NoError(t, client.DeleteVM(context.Background(), "vm-1"), "delete VM")
+	require.Len(t, paths, 6, "request paths")
 }
 
 func TestRESTClientTreatsNotFoundAsAbsentAndSanitizesErrors(t *testing.T) {
@@ -112,10 +103,9 @@ func TestRESTClientTreatsNotFoundAsAbsentAndSanitizesErrors(t *testing.T) {
 		t.Fatalf("missing VM found = %v, error %v", found, err)
 	}
 	err := client.DeleteVM(context.Background(), "limited")
-	if err == nil || !strings.Contains(err.Error(), "rate_limited") ||
-		strings.Contains(err.Error(), "provider secret") {
-		t.Fatalf("sanitized API error = %v", err)
-	}
+	require.Error(t, err, "sanitized API error")
+	require.Contains(t, err.Error(), "rate_limited", "sanitized API error")
+	require.NotContains(t, err.Error(), "provider secret", "sanitized API error")
 	if delay, ok := providers.RetryAfter(err); !ok || delay != 3*time.Second {
 		t.Fatalf("retry-after = %s, found %v", delay, ok)
 	}

@@ -12,10 +12,18 @@ import (
 )
 
 type ActivateConfigInput struct {
-	ConfigID       uuid.UUID
-	ActorID        uuid.UUID
-	IdempotencyKey string
-	Metadata       json.RawMessage
+	ConfigID                   uuid.UUID
+	ActorID                    uuid.UUID
+	IdempotencyKey             string
+	Metadata                   json.RawMessage
+	AssistantDefinitionVersion int32
+}
+
+func optionalDefinitionVersion(n int32) *int32 {
+	if n == 0 {
+		return nil
+	}
+	return &n
 }
 
 type ActivatedConfig struct {
@@ -25,7 +33,7 @@ type ActivatedConfig struct {
 
 func (h *Handle) captureOpening(ctx context.Context, turn uuid.UUID, watermark, stop int64) (Opening, error) {
 	rows, err := executiondb.New().CaptureExecutionOpening(ctx, h.unit.DB(), executiondb.CaptureExecutionOpeningParams{
-		AgentID: h.route.AgentID, TurnID: turn, Watermark: watermark, StopSequence: stop})
+		ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: turn, Watermark: watermark, StopSequence: stop})
 	if err != nil {
 		return Opening{}, err
 	}
@@ -84,7 +92,8 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 			return ActivatedConfig{}, storeerr.ErrStateTransitionConflict
 		}
 		n, err = q.ActivateExecutionConfig(ctx, h.unit.DB(), executiondb.ActivateExecutionConfigParams{
-			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ConfigID: input.ConfigID})
+			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ConfigID: input.ConfigID,
+			AssistantDefinitionVersion: optionalDefinitionVersion(input.AssistantDefinitionVersion)})
 		if err != nil {
 			return ActivatedConfig{}, err
 		}
@@ -99,6 +108,7 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 					EventID: event.ID}); err != nil {
 				return ActivatedConfig{}, err
 			}
+			h.exportReplacedTurn(m)
 			m.openTurn(turn)
 		} else {
 			if err = h.advanceTurn(ctx, event, true); err != nil {

@@ -1,8 +1,8 @@
 import { useDeleteIntegrationSubscription, useIntegrationSubscriptions } from '@omnara/react'
 import type { Integration, IntegrationSubscription } from '@omnara/sdk'
-import { Link } from '@tanstack/react-router'
 
 import { AgentCard, agentCardLinkClass, AgentCardTime } from '@/components/agents/AgentCardList'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
@@ -88,17 +88,21 @@ function ConversationCard({
 }) {
   const conversation = integrationConversation(integration, subscription)
   const agentName = subscription.agent_name || subscription.agent_id
+  const pullRequestNote =
+    integration.integration_kind === 'github_pr'
+      ? " The agent's pull request tools also stop acting on this pull request unless the agent was launched for it."
+      : ''
   return (
     <AgentCard
       icon={agentIcon(undefined, subscription.agent_id)}
       title={
-        <Link
-          to="/projects/$projectId/agents/$agentId/events"
-          params={{ projectId, agentId: subscription.agent_id }}
+        <PreferredAgentLink
+          projectId={projectId}
+          agentId={subscription.agent_id}
           className={agentCardLinkClass}
         >
           {agentName}
-        </Link>
+        </PreferredAgentLink>
       }
       subtitle={
         <>
@@ -130,7 +134,7 @@ function ConversationCard({
             onClick={() => {
               if (
                 !window.confirm(
-                  `Stop forwarding ${conversation.label} to ${agentName}? Future updates from this conversation will no longer be forwarded to this agent. The agent, its sending tools and history are kept. To resume forwarding, reattach the conversation through the subscriptions API.`,
+                  `Stop forwarding ${conversation.label} to ${agentName}? Future updates from this conversation will no longer be forwarded to this agent.${pullRequestNote} To resume forwarding, reattach the conversation through the subscriptions API.`,
                 )
               )
                 return

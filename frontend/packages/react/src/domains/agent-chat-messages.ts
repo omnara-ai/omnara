@@ -7,6 +7,7 @@ import type {
   MediaRefContentBlock,
   ModelOutputDelta,
   ModelOutputEvent,
+  ToolCallOutcome,
   ToolCallType,
   ToolCallUpdate,
   ToolResultContentBlock,
@@ -14,6 +15,7 @@ import type {
 import type { UIMessage } from 'ai'
 import { z } from 'zod'
 
+import { latestAgentTurnID } from './agent-activity'
 import type {
   AgentChatData,
   AgentChatStatus,
@@ -44,6 +46,8 @@ type BaseOmnaraUIMessage = UIMessage<OmnaraMessageMetadata, OmnaraUIData>
 type OmnaraUIMessagePart = BaseOmnaraUIMessage['parts'][number] & {
   id: string
   toolType?: ToolCallType
+  /** How a finished tool call ended; set alongside `output-available`. */
+  toolOutcome?: ToolCallOutcome
   toolErrorCode?: string
 }
 export type OmnaraUIMessage = Omit<BaseOmnaraUIMessage, 'parts'> & {
@@ -250,10 +254,8 @@ export function agentEventsToMessages(
       toolType: part.toolType,
       state: 'output-available',
       input: part.input,
-      output: {
-        outcome: event.outcome,
-        contentBlocks,
-      },
+      output: { contentBlocks },
+      toolOutcome: event.outcome,
     }
     if (toolErrorCode != null) toolPart.toolErrorCode = toolErrorCode
     const mediaParts = contentBlocks.flatMap((block, blockIndex) =>
@@ -309,13 +311,11 @@ export function isTerminalEvent(event: AgentEvent): boolean {
  * actually says something about turn state, skipping past that cleanup.
  */
 function lastStatusEvent(events: AgentEvent[]): AgentEvent | undefined {
+  const turnID = latestAgentTurnID(events)
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const candidate = events[index]
-    if (
-      candidate != null &&
-      candidate.event_kind !== 'tool_result' &&
-      candidate.event_kind !== 'context_checkpoint'
-    ) {
+    if (candidate == null || candidate.turn_id !== turnID) continue
+    if (candidate.event_kind !== 'tool_result' && candidate.event_kind !== 'context_checkpoint') {
       return candidate
     }
   }

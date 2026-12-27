@@ -30,24 +30,10 @@ func checkOrgCreationCapacity(
 	q *dbsqlc.Queries,
 	userID uuid.UUID,
 ) error {
-	ownedCount, err := q.CountOwnedOrgMembershipsForUser(
-		ctx,
-		dbsqlc.CountOwnedOrgMembershipsForUserParams{UserID: userID},
-	)
-	if err != nil {
-		return fmt.Errorf("count owned orgs: %w", err)
+	if err := checkOwnedOrgCapacity(ctx, q, userID); err != nil {
+		return err
 	}
-	membershipCount, err := q.CountOrgMembershipsForUser(
-		ctx,
-		dbsqlc.CountOrgMembershipsForUserParams{UserID: userID},
-	)
-	if err != nil {
-		return fmt.Errorf("count user org memberships: %w", err)
-	}
-	if ownedCount >= MaxOwnedOrgsPerUser || membershipCount >= MaxOrgMembershipsPerUser {
-		return storeerr.ErrUnauthorized
-	}
-	return nil
+	return checkOrgMembershipCapacity(ctx, q, userID)
 }
 
 func (s *Store) ProvisionOrganizationTx(
@@ -110,9 +96,6 @@ func (s *Store) ProvisionOrganizationTx(
 	}
 	org.IdempotencyKey = input.IdempotencyKey
 	org.Created = created
-	if org.Name != input.Name {
-		return CreateOrgForUserRecord{}, storeerr.ErrIdempotencyConflict
-	}
 
 	var membership OrgMembershipRecord
 	if created {
@@ -280,9 +263,6 @@ func (s *Store) CreateProjectForPrincipal(
 			return ProjectRecord{}, fmt.Errorf("load idempotent project: %w", err)
 		}
 		record = projectRecordFromGetByIdempotencySQLC(idempotentRow)
-		if record.Name != input.Name {
-			return ProjectRecord{}, storeerr.ErrIdempotencyConflict
-		}
 	}
 	if created {
 		if err := resourceguard.Lock(ctx, qtx, resourceProjects, input.OrgID.String()); err != nil {
@@ -315,6 +295,10 @@ func (s *Store) CreateProjectForPrincipal(
 			},
 		); err != nil {
 			return ProjectRecord{}, fmt.Errorf("create project creator membership: %w", err)
+		}
+		scope := CreateBudgetInput{OrgID: input.OrgID, ProjectID: &record.ID}
+		if err := CreateBudgetsTx(ctx, tx, scope, input.Budgets); err != nil {
+			return ProjectRecord{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -406,9 +390,6 @@ func (s *Store) GetOrgCreationReplay(
 	if strings.TrimSpace(input.IdempotencyKey) == "" {
 		return CreateOrgForUserRecord{}, false, errors.New("idempotency key is required")
 	}
-	if input.Name == "" {
-		return CreateOrgForUserRecord{}, false, errors.New("organization name is required")
-	}
 	scopedIdempotencyKey := scopedOrgIdempotencyKey(input.UserID, input.IdempotencyKey)
 	orgRow, err := s.q.GetOrgByIdempotencyKey(ctx, dbsqlc.GetOrgByIdempotencyKeyParams{
 		IdempotencyKey: scopedIdempotencyKey,
@@ -420,9 +401,6 @@ func (s *Store) GetOrgCreationReplay(
 		return CreateOrgForUserRecord{}, false, fmt.Errorf("load organization creation replay: %w", err)
 	}
 	org := orgRecordFromGetByIdempotencySQLC(orgRow)
-	if org.Name != input.Name {
-		return CreateOrgForUserRecord{}, true, storeerr.ErrIdempotencyConflict
-	}
 	row, err := s.q.GetOrgCreationReplayForUser(ctx, dbsqlc.GetOrgCreationReplayForUserParams{
 		UserID:         input.UserID,
 		IdempotencyKey: scopedIdempotencyKey,
@@ -475,4 +453,28 @@ func (s *Store) GetProject(ctx context.Context, orgID, projectID uuid.UUID) (Pro
 		return ProjectRecord{}, fmt.Errorf("load project: %w", err)
 	}
 	return projectRecordFromGetSQLC(row), nil
+}
+
+func (s *Store) RenameProject(ctx context.Context, orgID, projectID uuid.UUID, name string) (ProjectRecord, error) {
+	if orgID == uuid.Nil {
+		return ProjectRecord{}, errors.New("org id is required")
+	}
+	if projectID == uuid.Nil {
+		return ProjectRecord{}, errors.New("project id is required")
+	}
+	normalizedName, err := resourcename.CanonicalizeRequired("project name", name)
+	if err != nil {
+		return ProjectRecord{}, storeerr.InvalidRequest(err)
+	}
+	row, err := s.q.RenameProject(ctx, dbsqlc.RenameProjectParams{OrgID: orgID, ID: projectID, Name: normalizedName})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProjectRecord{}, storeerr.ErrNotFound
+	}
+	if err != nil {
+		if storeutil.IsUniqueViolation(err) {
+			return ProjectRecord{}, fmt.Errorf("project name already exists: %w", storeerr.ErrConflict)
+		}
+		return ProjectRecord{}, fmt.Errorf("rename project: %w", err)
+	}
+	return projectRecordFromRenameSQLC(row), nil
 }

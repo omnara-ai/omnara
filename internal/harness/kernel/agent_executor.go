@@ -24,8 +24,10 @@ type AgentExecutor struct {
 	ContextBuilder           modelcontext.Builder
 	ModelResolver            model.Resolver
 	MCP                      mcp.Client
+	DeferMCPSessions         bool
 	MCPAuthHTTPClient        *http.Client
 	SigV4CredentialCache     *sigv4.CredentialCache
+	SafetyIdentifierKey      []byte
 	ToolExecutor             tools.Executor
 	Now                      func() time.Time
 	StreamPublisher          notifications.AgentStreamDeltaPublisher
@@ -49,7 +51,6 @@ func (e AgentExecutor) ExecuteModelWork(ctx context.Context, input ModelWorkExec
 	if e.ModelResolver == nil {
 		return errors.New("kernel model resolver is required")
 	}
-
 	if input.Kind == executionstore.ModelWorkResume {
 		contextRow, found, loadErr := e.Store.Execution().GetModelCallContext(
 			ctx,

@@ -3,6 +3,8 @@ package modelcontext
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestStructuredDataTextUndoesHTMLEscapes(t *testing.T) {
@@ -12,21 +14,13 @@ func TestStructuredDataTextUndoesHTMLEscapes(t *testing.T) {
 		"html":      "<b>a & b</b>" + lineSeparators,
 		"backslash": literalEscape,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := StructuredDataText(raw)
 	want := `{"backslash":"literal \\` + "u003c" + ` stays","html":"<b>a & b</b>` + lineSeparators + `"}`
-	if got != want {
-		t.Fatalf("StructuredDataText = %s, want %s", got, want)
-	}
+	require.Equal(t, want, got, "StructuredDataText")
 	var decoded map[string]string
-	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
-		t.Fatalf("rendered text is no longer valid JSON: %v", err)
-	}
-	if decoded["backslash"] != literalEscape {
-		t.Fatalf("escaped backslash was rewritten: %q", decoded["backslash"])
-	}
+	require.NoError(t, json.Unmarshal([]byte(got), &decoded), "rendered text is no longer valid JSON")
+	require.Equal(t, literalEscape, decoded["backslash"], "escaped backslash was rewritten")
 }
 
 func TestStructuredDataTextLiftsMultilineFieldsVerbatim(t *testing.T) {
@@ -36,13 +30,9 @@ func TestStructuredDataTextLiftsMultilineFieldsVerbatim(t *testing.T) {
 		Output    string `json:"output"`
 		Done      bool   `json:"done"`
 	}{ProcessID: "prc_1", Output: output, Done: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	want := `{"process_id":"prc_1","done":true}` + "\n\n<output>\n" + output + "</output>"
-	if got := StructuredDataText(raw); got != want {
-		t.Fatalf("StructuredDataText =\n%s\nwant\n%s", got, want)
-	}
+	require.Equal(t, want, StructuredDataText(raw), "StructuredDataText")
 }
 
 func TestStructuredDataTextOmitsEmptyMetadata(t *testing.T) {
@@ -54,7 +44,5 @@ func TestStructuredDataTextOmitsEmptyMetadata(t *testing.T) {
 
 func TestStructuredDataTextKeepsSingleLineJSON(t *testing.T) {
 	raw := json.RawMessage(`{"nested":{"text":"a\nb"},"list":["x"],"s":"one line"}`)
-	if got := StructuredDataText(raw); got != string(raw) {
-		t.Fatalf("StructuredDataText = %s, want unchanged %s", got, raw)
-	}
+	require.Equal(t, string(raw), StructuredDataText(raw), "StructuredDataText %s", raw)
 }

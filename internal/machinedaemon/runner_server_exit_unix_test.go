@@ -22,9 +22,7 @@ func TestSupervisorExitReturnsContainmentClosureFailure(t *testing.T) {
 
 	wantErr := errors.New("injected process-group signal failure")
 	runner := &localProcessRunner{
-		cmd: &exec.Cmd{
-			Process: &os.Process{Pid: 4242},
-		},
+		cmd:                 &exec.Cmd{Process: &os.Process{Pid: 4242}},
 		terminalResultReady: make(chan struct{}),
 	}
 	runner.containment.Store(&unixProcessGroup{
@@ -41,9 +39,7 @@ func TestSupervisorExitReturnsContainmentClosureFailure(t *testing.T) {
 	state := &runnerServerState{prepared: runner}
 
 	err := state.stopForSupervisorExit(context.Background())
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("supervisor exit error = %v, want %v", err, wantErr)
-	}
+	require.ErrorIs(t, err, wantErr, "supervisor exit error = %v, want %v", err, wantErr)
 }
 
 func TestUnexpectedSupervisorListenerFailureClosesProcessContainment(
@@ -54,10 +50,7 @@ func TestUnexpectedSupervisorListenerFailureClosesProcessContainment(
 	command := exec.Command("/bin/sh", "-c", "sleep 30")
 	require.NoError(t, setupProcessCommand(command))
 	require.NoError(t, command.Start())
-	runner := &localProcessRunner{
-		cmd:                 command,
-		terminalResultReady: make(chan struct{}),
-	}
+	runner := &localProcessRunner{cmd: command, terminalResultReady: make(chan struct{})}
 	released := false
 	t.Cleanup(func() {
 		if released {
@@ -66,9 +59,7 @@ func TestUnexpectedSupervisorListenerFailureClosesProcessContainment(
 		_ = command.Process.Kill()
 		_ = command.Wait()
 	})
-	if err := afterStartProcessCommand(runner); err != nil {
-		t.Fatalf("establish process containment: %v", err)
-	}
+	require.NoError(t, afterStartProcessCommand(runner), "establish process containment")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -89,14 +80,8 @@ func TestUnexpectedSupervisorListenerFailureClosesProcessContainment(
 			})
 		},
 	}
-	if err := serveCommandSupervisor(
-		ctx,
-		listener,
-		state,
-		shutdown,
-	); err == nil {
-		t.Fatal("closed listener did not fail the supervisor accept loop")
-	}
+	require.Error(t, serveCommandSupervisor(ctx, listener, state,
+		shutdown), "closed listener did not fail the supervisor accept loop")
 
 	state.prepared.terminalMu.Lock()
 	override := state.prepared.terminal
@@ -105,13 +90,9 @@ func TestUnexpectedSupervisorListenerFailureClosesProcessContainment(
 		override.StateReasonCode != "supervisor_shutdown" {
 		t.Fatalf("supervisor exit override = %+v", override)
 	}
-	if err := releaseProcessCommand(ctx, runner); err != nil {
-		t.Fatalf("release stopped process containment: %v", err)
-	}
+	require.NoError(t, releaseProcessCommand(ctx, runner), "release stopped process containment")
 	released = true
-	if command.ProcessState == nil {
-		t.Fatal("unexpected listener failure left the child unreaped")
-	}
+	require.NotNil(t, command.ProcessState, "unexpected listener failure left the child unreaped")
 }
 
 func TestStorageExhaustionClosesProcessBeforeTerminalReadiness(t *testing.T) {
@@ -120,10 +101,7 @@ func TestStorageExhaustionClosesProcessBeforeTerminalReadiness(t *testing.T) {
 	command := exec.Command("/bin/sh", "-c", "sleep 30")
 	require.NoError(t, setupProcessCommand(command))
 	require.NoError(t, command.Start())
-	runner := &localProcessRunner{
-		cmd:                 command,
-		terminalResultReady: make(chan struct{}),
-	}
+	runner := &localProcessRunner{cmd: command, terminalResultReady: make(chan struct{})}
 	released := false
 	t.Cleanup(func() {
 		if !released {
@@ -135,18 +113,10 @@ func TestStorageExhaustionClosesProcessBeforeTerminalReadiness(t *testing.T) {
 	state := &runnerServerState{prepared: runner}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := state.closeForStorageExhaustion(ctx); !errors.Is(
-		err,
-		errStorageExhaustionTerminalReady,
-	) {
-		t.Fatalf("storage closure error = %v", err)
-	}
-	if command.ProcessState == nil {
-		t.Fatal("storage terminal readiness preceded process reaping")
-	}
-	if response := state.status(ctx); response.ErrorCode != runnerErrorStorageExhaustionReady {
-		t.Fatalf("storage-ready status = %+v", response)
-	}
+	require.ErrorIs(t, state.closeForStorageExhaustion(ctx), errStorageExhaustionTerminalReady, "storage closure error")
+	require.NotNil(t, command.ProcessState, "storage terminal readiness preceded process reaping")
+	response := state.status(ctx)
+	require.Equal(t, runnerErrorStorageExhaustionReady, response.ErrorCode, "storage-ready status = %+v", response)
 	require.NoError(t, releaseProcessCommand(ctx, runner))
 	released = true
 }

@@ -28,32 +28,25 @@ func executionLockOrderAgents(t *testing.T, parentFirst bool) (processDaemonFixt
 	if !parentFirst {
 		parent, child = child, parent
 	}
-	original, err := f.Store.Execution().GetAgentInProject(ctx, testProjectID, f.AgentID)
-	require.NoError(t, err)
+	config := mustCreateAgentConfigFromYAML(t, ctx, f.Store, subagentParentYAML)
 	unit, err := f.Store.Execution().IntegrationBeginUnit(ctx)
 	require.NoError(t, err)
 	defer func() { _ = unit.Rollback(ctx) }()
-	_, err = unit.CreateAgent(
-		ctx,
-		agentexecution.CreateAgentInput{
-			ID:        parent,
-			ProjectID: testProjectID,
-			ConfigID:  original.CurrentConfigID,
-			Name:      "parent",
-		},
-	)
+	_, err = unit.CreateAgent(ctx, agentexecution.CreateAgentInput{
+		ID:        parent,
+		ProjectID: testProjectID,
+		ConfigID:  config.ID,
+		Name:      "parent",
+	})
 	require.NoError(t, err)
-	_, err = unit.CreateAgent(
-		ctx,
-		agentexecution.CreateAgentInput{
-			ID:          child,
-			ProjectID:   testProjectID,
-			ConfigID:    original.CurrentConfigID,
-			ParentID:    parent,
-			SubagentKey: "fork",
-			Name:        "child",
-		},
-	)
+	_, err = unit.CreateAgent(ctx, agentexecution.CreateAgentInput{
+		ID:          child,
+		ProjectID:   testProjectID,
+		ConfigID:    config.ID,
+		ParentID:    parent,
+		SubagentKey: "fork",
+		Name:        "child",
+	})
 	require.NoError(t, err)
 	require.NoError(t, unit.Commit(ctx, "seed family"))
 	return f, parent, child
@@ -73,11 +66,7 @@ func assertExecutionAgentOrder(
 	_, err = blocker.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE NOWAIT`, second)
 	require.NoError(t, err, "the later agent must remain free while waiting for the first")
 	require.NoError(t, blocker.Commit(ctx))
-	require.ErrorIs(
-		t,
-		integrationdb.Await(t, done, "ordered execution mutation"),
-		storeerr.ErrRuntimeLockInactive,
-	)
+	require.ErrorIs(t, integrationdb.Await(t, done, "ordered execution mutation"), storeerr.ErrRuntimeLockInactive)
 }
 
 func TestModelMutationsPlanLocksBeforeFencing(t *testing.T) {
@@ -98,24 +87,18 @@ func TestModelMutationsPlanLocksBeforeFencing(t *testing.T) {
 						s := f.Store.Execution()
 						switch operation {
 						case "retry":
-							_, err := s.ClaimNextModelCallContext(
-								ctx,
-								executionstore.ClaimNextModelCallContextInput{
-									ProjectID:                     testProjectID,
-									AgentID:                       child,
-									RuntimeLockID:                 runtime,
-									PredecessorModelCallContextID: source},
-							)
+							_, err := s.ClaimNextModelCallContext(ctx, executionstore.ClaimNextModelCallContextInput{
+								ProjectID:                     testProjectID,
+								AgentID:                       child,
+								RuntimeLockID:                 runtime,
+								PredecessorModelCallContextID: source})
 							return err
 						case "prepare":
-							_, err := s.PrepareNormalModelCall(
-								ctx,
-								executionstore.PrepareNormalModelCallInput{
-									ProjectID:       testProjectID,
-									AgentID:         child,
-									RuntimeLockID:   runtime,
-									OpeningInputIDs: []uuid.UUID{source}},
-							)
+							_, err := s.PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+								ProjectID:       testProjectID,
+								AgentID:         child,
+								RuntimeLockID:   runtime,
+								OpeningInputIDs: []uuid.UUID{source}})
 							return err
 						case "begin compaction":
 							_, err := s.RecordModelCallFailureAndClaimCompaction(ctx,
@@ -186,16 +169,8 @@ func TestSubagentLaunchLocksMachinesBeforeParentAndInsert(t *testing.T) {
 	_, err = blocker.Exec(ctx, `SELECT id FROM machines WHERE id=$1 FOR UPDATE`, f.MachineID)
 	require.NoError(t, err)
 	done := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
-		return spawnSubagentForTest(
-			t,
-			ctx,
-			f.Store,
-			parent,
-			parent.CurrentConfigID,
-			"helper",
-			"machine-order-child",
-			nil,
-		)
+		return spawnSubagentForTest(t, ctx, f.Store, parent, parent.CurrentConfigID, "helper", "machine-order-child",
+			nil)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, f.Store.pool, "LockMachineForLifecycle", 1)
 	_, err = blocker.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE NOWAIT`, parent.ID)
@@ -224,16 +199,7 @@ func TestSubagentLaunchReplansAfterMachineTeardown(t *testing.T) {
 	})
 	require.NoError(t, err)
 	done := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
-		return spawnSubagentForTest(
-			t,
-			ctx,
-			f.Store,
-			parent,
-			parent.CurrentConfigID,
-			"helper",
-			"teardown-child",
-			nil,
-		)
+		return spawnSubagentForTest(t, ctx, f.Store, parent, parent.CurrentConfigID, "helper", "teardown-child", nil)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, f.Store.pool, "LockMachineForLifecycle", 1)
 	_, err = teardown.DB().Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE NOWAIT`, parent.ID)
@@ -262,10 +228,7 @@ func TestNestedLaunchAndRootMessageLockOrder(t *testing.T) {
 			parentRecord, err := f.Store.Execution().GetAgentInProject(ctx, testProjectID, parent)
 			require.NoError(t, err)
 			runtime,
-				err := f.Store.Execution().AcquireAgentRuntimeLock(ctx,
-				testProjectID,
-				root,
-				testWorkerProcessID,
+				err := f.Store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, root, testWorkerProcessID,
 				time.Minute)
 			require.NoError(t, err)
 			calls := createReadyToolCallsForTest(t, ctx, f.Store, root, f.UserID, parentRecord.CurrentConfigID, runtime, "nested-launch-message", []toolCallSpecForTest{{Label: "send", Name: "send_agent_message", Input: json.RawMessage(`{}`)}})
@@ -290,7 +253,12 @@ func TestNestedLaunchAndRootMessageLockOrder(t *testing.T) {
 			_, err = blocker.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE NOWAIT`, second)
 			require.NoError(t, err)
 			message := integrationdb.RunAsync(func() (executionstore.ExecuteToolCallResult, error) {
-				return f.Store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{ProjectID: testProjectID, AgentID: root, ToolCallID: calls["send"], RuntimeLockID: runtime.ID}, executionstore.SendSubagentMessageForToolCall(executionstore.SendSubagentMessageInput{TargetAgentID: parent, Message: "continue"}, executionstore.ToolCallCompletionInput{Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: json.RawMessage(`[{"type":"text","text":"sent"}]`)}))
+				return f.Store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{
+					ProjectID: testProjectID, AgentID: root,
+					ToolCallID: calls["send"], RuntimeLockID: runtime.ID,
+				}, executionstore.SendAgentMessageForToolCall(executionstore.SendAgentMessageInput{
+					TargetAgentID: parent, Message: "continue",
+				}, sentMessageCompletion))
 			})
 			integrationdb.WaitForLockWaiters(t, ctx, f.Store.pool, "", 2)
 			require.NoError(t, blocker.Commit(ctx))

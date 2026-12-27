@@ -9,6 +9,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
+	"github.com/omnara-ai/omnara/internal/processaction"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
@@ -264,13 +265,18 @@ func daemonProcessOfferMessage(processID string, offer executionstore.DaemonProc
 	}
 	if processOffer.PreparationError == "" {
 		processOffer = &daemonprotocol.ProcessOffer{
-			ExecutionSpec:  offer.Process.ExecutionSpec,
-			ProcessID:      processID,
-			Cwd:            offer.Process.Cwd,
-			Env:            offer.Env,
-			GitCredentials: offer.GitCredentials,
-			WaitMs:         offer.Process.InitialWaitMS,
-			TimeoutSeconds: offer.Process.TimeoutSeconds,
+			ExecutionSpec:         offer.Process.ExecutionSpec,
+			ProcessID:             processID,
+			Cwd:                   offer.Process.Cwd,
+			Env:                   offer.Env,
+			GitCredentials:        offer.GitCredentials,
+			ProgrammaticToolCalls: offer.ProgrammaticToolCalls,
+			WaitMs:                offer.Process.InitialWaitMS,
+			TimeoutSeconds:        offer.Process.TimeoutSeconds,
+		}
+		if wait, ok := offer.Process.ExecutionSpec.AgentOutputWait(); ok {
+			processOffer.OutputBytes = processaction.AgentOutputBytes
+			processOffer.OutputWait = wait
 		}
 	}
 	message := daemonprotocol.Message{
@@ -343,5 +349,6 @@ func (s *daemonSocket) forgetAcceptedWork(event *daemonprotocol.ReportedEvent) {
 		if actionErr == nil {
 			delete(s.acceptedActions, actionID)
 		}
+	case daemonprotocol.EventProcessOutputMatched:
 	}
 }

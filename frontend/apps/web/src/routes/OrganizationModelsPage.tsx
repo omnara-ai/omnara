@@ -1,9 +1,11 @@
 import { ModelProvidersSection } from '@/components/overview/ModelProvidersSection'
+import { useActiveOrg } from '@/lib/use-active-org'
 
 export function OrganizationModelsPage() {
+  const { activeOrg } = useActiveOrg()
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
-      <ModelProvidersSection />
+      <ModelProvidersSection key={activeOrg.id} />
     </div>
   )
 }

@@ -1,15 +1,15 @@
 <CodeGroup>
 ```bash REST
-jq -n --arg data "$(base64 < chart.png)" '{
+base64 < chart.png | tr -d '\r\n' | jq -Rs '{
   content_blocks: [
     { type: "text", text: "Does this chart match the numbers you found?" },
-    { type: "media", media_type: "image/png", filename: "chart.png", data: $data }
+    { type: "media", media_type: "image/png", filename: "chart.png", data: . }
   ]
 }' |
 curl "$BASE/agents/$AGENT/inputs" \
   -H "Authorization: Bearer $OMNARA_TOKEN" \
   -H "Content-Type: application/json" \
-  -d @-
+  --data-binary @-
 ```
 
 ```typescript SDK

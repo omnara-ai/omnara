@@ -23,7 +23,7 @@ Node.js 24 or newer with Corepack, ripgrep (`rg` on `PATH`), and Docker with
 Compose.
 
 `make run-worker` builds the sandbox launcher. File search and scripted
-edits require a Linux worker; see the
+edits require a supported Linux or Windows worker; see the
 [worker prerequisites](https://docs.omnara.com/self-hosting/configuration#memory-storage).
 
 Run the fast repository gate:
@@ -46,6 +46,11 @@ Run deterministic service end-to-end tests:
 ```sh
 make test-service-e2e
 ```
+
+Database migrations must remain compatible with the previous cluster release.
+Use expand/contract across releases.
+Run `make db-up`, then `make test-rolling-upgrade` (requires jq and an
+authenticated GitHub CLI).
 
 Provider-backed live tests are available through the `make test-live-*` targets
 and require the corresponding credentials. CI runs them on every push to `main`;

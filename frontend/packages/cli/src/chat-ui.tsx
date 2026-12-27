@@ -5,12 +5,16 @@ import {
   type AgentInputBacklogItem,
   backlogInputPreview,
   blockText,
+  isScheduledBacklogInput,
   type OmnaraUIMessage,
   useAgentChat,
   useAgentInteractions,
+  useOmnaraClient,
   useResolveAgentInteraction,
 } from '@omnara/react'
+import { getAgentOptions } from '@omnara/sdk/tanstack'
 import * as schemas from '@omnara/sdk/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { Box, Static, Text, useApp } from 'ink'
 import { useEffect, useMemo, useReducer, useState } from 'react'
 import * as z from 'zod'
@@ -19,14 +23,13 @@ import { summaryWidth, toolCallSummary } from './agent-rendering.ts'
 import { InteractionPrompt, Label, TextInput } from './chat-prompts.tsx'
 
 type MessagePart = OmnaraUIMessage['parts'][number]
-type ToolPart = Extract<MessagePart, { type: 'dynamic-tool' }>
+export type ToolPart = Extract<MessagePart, { type: 'dynamic-tool' }>
 
 const spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const streamingTailLines = 8
 const streamingTailChars = 1500
 const zToolInput = z.record(z.string(), z.json())
 const zToolOutput = z.object({
-  outcome: schemas.zToolCallOutcome,
   contentBlocks: z.array(schemas.zToolResultContentBlock),
 })
 
@@ -43,19 +46,22 @@ function outcomeColor(outcome: string): string {
 
 function toolSummary(part: ToolPart): string | undefined {
   const input = zToolInput.safeParse(part.input)
-  return input.success ? toolCallSummary(part.toolName, input.data) : undefined
+  return input.success ? toolCallSummary(part.toolName, input.data, part.toolType) : undefined
 }
 
-function toolOutput(part: ToolPart): { outcome: string; text: string | undefined } | undefined {
+export function toolOutput(
+  part: ToolPart,
+): { outcome: string; text: string | undefined } | undefined {
   if (part.state !== 'output-available') return undefined
   const output = zToolOutput.safeParse(part.output)
   if (!output.success) return undefined
+  const outcome = part.toolOutcome ?? 'succeeded'
   for (const block of output.data.contentBlocks) {
     if (block.type !== 'text' && block.type !== 'structured_data') continue
     const text = blockText(block)
-    if (text.trim() !== '') return { outcome: output.data.outcome, text }
+    if (text.trim() !== '') return { outcome, text }
   }
-  return { outcome: output.data.outcome, text: undefined }
+  return { outcome, text: undefined }
 }
 
 function ToolPartView({ part }: { part: ToolPart }) {
@@ -244,6 +250,7 @@ function StatusLine({
 }
 
 function backlogState(input: AgentInputBacklogItem, queueIndex: number): string {
+  if (isScheduledBacklogInput(input)) return 'scheduled'
   if (input.delivery_mode === 'steering') return 'sending'
   if (input.delivery_mode === 'optimistic') return 'pending'
   return queueIndex === 0 ? 'next' : `queued #${String(queueIndex + 1)}`
@@ -252,7 +259,9 @@ function backlogState(input: AgentInputBacklogItem, queueIndex: number): string 
 function BacklogView({ inputs }: { inputs: AgentInputBacklogItem[] }) {
   const queueIndexes = new Map<string, number>()
   for (const input of inputs) {
-    if (input.delivery_mode !== 'steering') queueIndexes.set(input.id, queueIndexes.size)
+    if (input.delivery_mode !== 'steering' && !isScheduledBacklogInput(input)) {
+      queueIndexes.set(input.id, queueIndexes.size)
+    }
   }
   return (
     <Box flexDirection="column">
@@ -359,7 +368,23 @@ function Transcript({ items, live }: { items: TranscriptItem[]; live: OmnaraUIMe
 }
 
 export function Chat({ scope }: { scope: AgentChatScope }) {
-  const chat = useAgentChat(scope, { source: 'cli' })
+  const client = useOmnaraClient()
+  const queryClient = useQueryClient()
+  const chat = useAgentChat(scope, {
+    getContext: async () => {
+      const { agent } = await queryClient.query({
+        ...getAgentOptions({ client, path: scope }),
+        staleTime: 'static',
+      })
+      if (agent.integration_target == null) return []
+      return [
+        {
+          type: 'text',
+          text: 'This message came from the Omnara CLI. Reply with normal assistant text unless explicitly asked to send a message through an integration.',
+        },
+      ]
+    },
+  })
   const interactions = useAgentInteractions(scope.orgID, scope.projectID, scope.agentID)
   const resolveInteraction = useResolveAgentInteraction(scope.orgID, scope.projectID, scope.agentID)
   const { exit } = useApp()
@@ -404,6 +429,7 @@ export function Chat({ scope }: { scope: AgentChatScope }) {
         <InteractionPrompt
           key={interaction.id}
           interaction={interaction}
+          agentID={scope.agentID}
           onAnswer={(answers) => {
             void resolveInteraction
               .mutateAsync({

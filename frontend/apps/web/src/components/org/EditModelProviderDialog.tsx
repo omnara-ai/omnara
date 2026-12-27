@@ -21,12 +21,25 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  CheckboxField,
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import type { SubmitStatus } from '@/lib/submit-status'
 import { idle, statusError, submitError } from '@/lib/submit-status'
 
-import { awsRegionPattern } from './CreateModelProviderDialogState'
+import {
+  awsRegionPattern,
+  type FallbackKeyRow,
+  fallbackKeyRowsValid,
+  newFallbackKeyRow,
+  parseBedrockEndpoint,
+} from './CreateModelProviderDialogState'
+import { FallbackKeysEditor } from './FallbackKeysEditor'
 
 interface EditModelProviderState {
   baseUrl: string
@@ -34,9 +47,51 @@ interface EditModelProviderState {
   timeout: string
   idleTimeout: string
   region: string
+  fallbackKeyRows: FallbackKeyRow[]
   headerRows: TextRow[]
   secretHeaderRows: SecretRow[]
   status: SubmitStatus
+}
+
+function endpointEdits(
+  provider: ModelProviderConfig,
+  state: EditModelProviderState,
+  repairService: boolean,
+) {
+  const baseUrl = state.baseUrl.trim()
+  const path = state.endpointPath.trim()
+  const region = state.region.trim()
+  const signed = provider.auth_kind === 'sigv4'
+  const service = signed ? parseBedrockEndpoint(baseUrl)?.service : undefined
+  if (
+    baseUrl === provider.base_url &&
+    path === provider.endpoint_path &&
+    (!signed || region === provider.auth_options.region)
+  ) {
+    const suggestedService = service !== provider.auth_options.service ? service : undefined
+    return {
+      suggestedService,
+      changes:
+        suggestedService && repairService
+          ? { auth_options: { service: suggestedService, region } }
+          : {},
+    }
+  }
+  return {
+    changes: {
+      base_url: baseUrl,
+      endpoint_path: path,
+      auth_options: signed
+        ? { service: service ?? provider.auth_options.service, region }
+        : undefined,
+    },
+  }
+}
+
+function changedFallbackKeys(rows: FallbackKeyRow[], saved: string[]) {
+  const ids = rows.map((row) => row.secretId)
+  const unchanged = ids.length === saved.length && ids.every((id, index) => id === saved[index])
+  return unchanged ? undefined : ids
 }
 
 export function EditModelProviderDialog({
@@ -58,11 +113,16 @@ export function EditModelProviderDialog({
     timeout: String(provider.request_timeout_ms),
     idleTimeout: String(provider.idle_timeout_ms),
     region: provider.auth_options.region ?? '',
+    fallbackKeyRows: provider.fallback_credential_secret_ids.map((secretId) =>
+      newFallbackKeyRow(secretId),
+    ),
     headerRows: textRowsFromRecord(provider.headers),
     secretHeaderRows: secretRowsFromRecord(provider.secret_headers),
     status: idle,
   })
   const errorMessage = statusError(state.status)
+  const [repairService, setRepairService] = useState(false)
+  const { changes, suggestedService } = endpointEdits(provider, state, repairService)
 
   async function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -70,17 +130,13 @@ export function EditModelProviderDialog({
     try {
       await mutation.mutateAsync({
         modelProviderConfigID: provider.id,
-        base_url: state.baseUrl.trim(),
-        endpoint_path: state.endpointPath.trim(),
+        ...changes,
         request_timeout_ms: Number(state.timeout),
         idle_timeout_ms: Number(state.idleTimeout),
-        auth_options:
-          provider.auth_kind === 'sigv4'
-            ? {
-                service: provider.auth_options.service,
-                region: state.region.trim(),
-              }
-            : undefined,
+        fallback_credential_secret_ids: changedFallbackKeys(
+          state.fallbackKeyRows,
+          provider.fallback_credential_secret_ids,
+        ),
         headers: recordFromTextRows(state.headerRows) ?? {},
         secret_headers: recordFromSecretRows(state.secretHeaderRows) ?? {},
       })
@@ -175,6 +231,25 @@ export function EditModelProviderDialog({
                 />
               </Field>
             )}
+            {suggestedService && (
+              <CheckboxField
+                name="repairService"
+                label={`Fix signing service on save (${provider.auth_options.service} → ${suggestedService})`}
+                checked={repairService}
+                onChange={(event) => {
+                  setRepairService(event.target.checked)
+                }}
+              />
+            )}
+            <FallbackKeysEditor
+              orgId={orgId}
+              enabled={open}
+              kind={provider.auth_kind === 'sigv4' ? 'aws_credentials' : 'generic'}
+              rows={state.fallbackKeyRows}
+              onChange={(update) => {
+                setState((prev) => ({ ...prev, fallbackKeyRows: update(prev.fallbackKeyRows) }))
+              }}
+            />
             <KeyValueEditor
               orgId={orgId}
               enabled={open}
@@ -199,6 +274,7 @@ export function EditModelProviderDialog({
                   mutation.isPending ||
                   state.baseUrl.trim() === '' ||
                   (provider.auth_kind === 'sigv4' && !awsRegionPattern.test(state.region.trim())) ||
+                  !fallbackKeyRowsValid(state.fallbackKeyRows, provider.credential_secret_id) ||
                   !textRowsValid(state.headerRows) ||
                   !secretRowsValid(state.secretHeaderRows)
                 }

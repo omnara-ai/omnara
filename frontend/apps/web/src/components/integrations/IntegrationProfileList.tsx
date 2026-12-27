@@ -52,7 +52,7 @@ function ProfileRow({
       <AgentIcon icon={profileIcon(profileId)} className="size-4 rounded-[2px]" />
       {profile ? (
         <Link
-          to="/projects/$projectId/agent-profiles/$profileId"
+          to="/projects/$projectId/agent-profiles/$profileId/configuration"
           params={{ projectId, profileId }}
           className="truncate font-medium hover:underline"
         >
