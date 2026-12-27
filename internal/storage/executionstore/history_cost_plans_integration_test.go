@@ -75,6 +75,11 @@ func TestHistoryTriggerInsertsStayBounded(t *testing.T) {
 		_, err = tx.Exec(ctx, historyCostStatistics)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))
+		// Bulk seeding starts and finishes thousands of calls in one transaction.
+		// Clean its dead one-live index entries before measuring trigger work.
+		// Otherwise uniqueness checks depend on when PostgreSQL prunes them.
+		_, err = store.pool.Exec(ctx, "VACUUM (INDEX_CLEANUP ON, ANALYZE) model_call_contexts")
+		require.NoError(t, err)
 		tx = integrationdb.BeginTx(t, ctx, store.pool)
 		for m, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 			_, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)

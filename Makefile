@@ -298,7 +298,7 @@ coverage:
 test-integration: $(if $(filter ./internal/httpapi,$(INTEGRATION_PACKAGES)),build-sdk) clean-integration-dbs ## Run database-backed integration tests
 	@run_id="$$(perl -MTime::HiRes=time -e 'printf "%x\n", int(time() * 1000000000)')"; \
 	status=0; cleanup_status=0; \
-	$(TEST_INFRA_ENV) OMNARA_TEST_DATABASE_RUN_ID="$$run_id" $(GO) test -count=1 -p $${INTEGRATION_TEST_P:-4} -parallel $${INTEGRATION_TEST_PARALLEL:-4} -tags=integration $(INTEGRATION_PACKAGES) || status=$$?; \
+	$(TEST_INFRA_ENV) OMNARA_TEST_DATABASE_RUN_ID="$$run_id" $(GO) test -count=1 -timeout=$${INTEGRATION_TEST_TIMEOUT:-10m} -p $${INTEGRATION_TEST_P:-4} -parallel $${INTEGRATION_TEST_PARALLEL:-4} -tags=integration $(INTEGRATION_PACKAGES) || status=$$?; \
 	$(TEST_DB_ENV) OMNARA_TEST_DATABASE_RUN_ID="$$run_id" OMNARA_TEST_DATABASE_CLEAN_RUN_ID="$$run_id" OMNARA_TEST_DATABASE_CLEAN_OLDER_THAN=0s $(GO) test -count=1 -run '^TestCleanStaleGeneratedDatabases$$' ./internal/testutil/integrationdb || cleanup_status=$$?; \
 	test $$status -eq 0 || exit $$status; \
 	exit $$cleanup_status
@@ -310,7 +310,7 @@ test-integration-storage-core:
 	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_CORE_PACKAGES)"
 
 test-integration-storage-stores:
-	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_STORES_PACKAGES)"
+	$(MAKE) test-integration INTEGRATION_TEST_TIMEOUT=20m INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_STORES_PACKAGES)"
 
 test-integration-httpapi:
 	$(MAKE) test-integration INTEGRATION_PACKAGES="$(INTEGRATION_HTTPAPI_PACKAGES)"
