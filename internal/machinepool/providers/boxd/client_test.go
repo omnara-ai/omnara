@@ -567,3 +567,13 @@ func TestBoxdGRPCClientExchangesOnceUnderConcurrency(t *testing.T) {
 	}
 	require.Equal(t, 1, exchange.calls, "exchange calls exchange shared by %d callers", callers)
 }
+
+func TestSessionTokenKeyScopesCredentialsToCacheAndEndpoint(t *testing.T) {
+	cache := newSessionTokenCache()
+	client := &grpcClient{authURL: authURL, apiKey: "first"}
+	key := cache.tokenKey(client)
+	require.Equal(t, key, cache.tokenKey(client))
+	require.NotEqual(t, key, newSessionTokenCache().tokenKey(client))
+	require.NotEqual(t, key, cache.tokenKey(&grpcClient{authURL: authURL, apiKey: "second"}))
+	require.NotEqual(t, key, cache.tokenKey(&grpcClient{authURL: "https://other.example", apiKey: "first"}))
+}

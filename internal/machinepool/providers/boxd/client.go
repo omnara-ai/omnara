@@ -2,8 +2,9 @@ package boxd
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -448,27 +449,39 @@ type sessionToken struct {
 	expiresAt time.Time
 }
 
+type sessionTokenKey struct {
+	authURL    string
+	credential [sha256.Size]byte
+}
+
 type sessionTokenCache struct {
+	key    [sha256.Size]byte
 	mu     sync.Mutex
-	tokens *simplelru.LRU[string, *sessionToken]
+	tokens *simplelru.LRU[sessionTokenKey, *sessionToken]
 	now    func() time.Time
 }
 
 var sharedSessionTokens = newSessionTokenCache()
 
 func newSessionTokenCache() *sessionTokenCache {
-	tokens, _ := simplelru.NewLRU[string, *sessionToken](maxSessionTokens, nil)
-	return &sessionTokenCache{tokens: tokens, now: time.Now}
+	tokens, _ := simplelru.NewLRU[sessionTokenKey, *sessionToken](maxSessionTokens, nil)
+	cache := &sessionTokenCache{tokens: tokens, now: time.Now}
+	_, _ = rand.Read(cache.key[:])
+	return cache
 }
 
-func sessionTokenKey(client *grpcClient) string {
-	sum := sha256.Sum256([]byte(client.authURL + "\n" + client.apiKey))
-	return hex.EncodeToString(sum[:])
+// Scope credential fingerprints to this in-memory cache. The LRU never
+// retains the API key or a fingerprint reusable across process restarts.
+func (c *sessionTokenCache) tokenKey(client *grpcClient) sessionTokenKey {
+	mac := hmac.New(sha256.New, c.key[:])
+	_, _ = mac.Write([]byte(client.apiKey))
+	return sessionTokenKey{authURL: client.authURL, credential: [sha256.Size]byte(mac.Sum(nil))}
 }
 
 func (c *sessionTokenCache) evict(client *grpcClient, rejected string) {
+	key := c.tokenKey(client)
 	c.mu.Lock()
-	entry, ok := c.tokens.Peek(sessionTokenKey(client))
+	entry, ok := c.tokens.Peek(key)
 	c.mu.Unlock()
 	if !ok {
 		return
@@ -481,7 +494,7 @@ func (c *sessionTokenCache) evict(client *grpcClient, rejected string) {
 }
 
 func (c *sessionTokenCache) token(ctx context.Context, client *grpcClient) (string, error) {
-	key := sessionTokenKey(client)
+	key := c.tokenKey(client)
 	c.mu.Lock()
 	entry, ok := c.tokens.Get(key)
 	if !ok {

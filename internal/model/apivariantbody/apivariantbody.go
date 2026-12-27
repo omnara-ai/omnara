@@ -22,8 +22,8 @@ func MarshalWithAPIVariantOptions(
 	if len(apiVariantOptions) == 0 || bytes.Equal(apiVariantOptions, []byte("null")) {
 		return body, nil
 	}
-	var base map[string]json.RawMessage
-	if err := json.Unmarshal(body, &base); err != nil {
+	var merged map[string]json.RawMessage
+	if err := json.Unmarshal(body, &merged); err != nil {
 		return nil, err
 	}
 	var extra map[string]json.RawMessage
@@ -33,9 +33,8 @@ func MarshalWithAPIVariantOptions(
 	if extra == nil {
 		return nil, fmt.Errorf("%s", apiVariantOptionsObjectMergeError)
 	}
-	merged := make(map[string]json.RawMessage, len(extra)+len(base))
-	for key, value := range base {
-		merged[key] = value
+	if merged == nil {
+		merged = make(map[string]json.RawMessage)
 	}
 	owned := make(map[string]bool, len(adapterOwnedFields))
 	for _, key := range adapterOwnedFields {

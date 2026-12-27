@@ -88,3 +88,9 @@ func TestSetsReportsTopLevelKeys(t *testing.T) {
 		t.Fatal("unset, empty, and non-object options must not report keys")
 	}
 }
+
+func TestMarshalWithAPIVariantOptionsMergesIntoNullPayload(t *testing.T) {
+	body, err := MarshalWithAPIVariantOptions(json.RawMessage(`{"store":true,"model":"ignored"}`), nil, "model")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"store":true}`, string(body))
+}
