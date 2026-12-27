@@ -128,7 +128,7 @@ func TestInteractionPagesStayOutputBounded(t *testing.T) {
 			require.LessOrEqual(t, integrationdb.PlanningBuffers(t, raw), 700, "%s", raw)
 			seen := false
 			integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
-				if node.Relation == "agent_interactions" && node.Loops > 0 {
+				if node.Relation == "agent_interactions" && node.Loops > 0 && node.Index != "agent_interactions_agent_id_id_key" {
 					seen = true
 					require.Equal(t, variant.index, node.Index, "%s", raw)
 					require.LessOrEqual(t, node.Rows, 4.0, "%s", raw)

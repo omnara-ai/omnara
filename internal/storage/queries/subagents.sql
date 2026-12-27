@@ -127,34 +127,26 @@ WITH page AS MATERIALIZED (
   ORDER BY interaction.created_at, interaction.id
   LIMIT sqlc.arg(row_limit)::bigint
 )
-SELECT interaction.id, agent.project_id, interaction.agent_id, tool_call.turn_id,
-       tool_call.model_call_context_id, interaction.tool_call_id, tool_call.provider_call_id,
+SELECT interaction.id, agent.project_id, interaction.agent_id, context.turn_id,
+       output.model_call_context_id, interaction.tool_call_id, tool_call.provider_call_id,
        interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
        interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
        interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
        agent.name AS agent_name, agent.subagent_key
 FROM page interaction
 JOIN agents agent ON agent.id = interaction.agent_id
-CROSS JOIN LATERAL (
-    SELECT call.turn_id, call.model_call_context_id, call.provider_call_id
-    FROM tool_call_read_projection call
-    WHERE call.agent_id = interaction.agent_id AND call.id = interaction.tool_call_id
-    LIMIT 1
-) tool_call
+JOIN tool_calls tool_call ON tool_call.agent_id = interaction.agent_id AND tool_call.id = interaction.tool_call_id
+LEFT JOIN tool_calls parent ON parent.agent_id = tool_call.agent_id AND parent.id = tool_call.parent_tool_call_id
+JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = coalesce(tool_call.model_output_id, parent.model_output_id)
+JOIN model_call_contexts context ON context.agent_id = output.agent_id AND context.id = output.model_call_context_id
 ORDER BY interaction.created_at, interaction.id;
 
 -- name: ListOpenAgentInteractionsForAgents :many
 WITH page AS MATERIALIZED (
-  SELECT interaction.id, interaction.agent_id, interaction.tool_call_id, interaction.interaction_kind,
-         interaction.state, interaction.request, interaction.resolution, interaction.resolved_by_input_id,
-         interaction.created_at, interaction.resolved_at, interaction.destination, interaction.presentation_receipt,
-         interaction.resolved_by_actor_id
+  SELECT interaction.id, interaction.agent_id, interaction.created_at
   FROM agents scoped_agent
   CROSS JOIN LATERAL (
-    SELECT interaction.id, interaction.agent_id, interaction.tool_call_id, interaction.interaction_kind,
-         interaction.state, interaction.request, interaction.resolution, interaction.resolved_by_input_id,
-         interaction.created_at, interaction.resolved_at, interaction.destination, interaction.presentation_receipt,
-         interaction.resolved_by_actor_id
+    SELECT interaction.id, interaction.agent_id, interaction.created_at
     FROM agent_interactions interaction
     WHERE interaction.agent_id = scoped_agent.id
       AND interaction.state = 'open'
@@ -169,20 +161,23 @@ WITH page AS MATERIALIZED (
   ORDER BY interaction.created_at, interaction.id
   LIMIT sqlc.arg(row_limit)::bigint
 )
-SELECT interaction.id, agent.project_id, interaction.agent_id, tool_call.turn_id,
-       tool_call.model_call_context_id, interaction.tool_call_id, tool_call.provider_call_id,
+SELECT interaction.id, agent.project_id, interaction.agent_id, context.turn_id,
+       output.model_call_context_id, interaction.tool_call_id, tool_call.provider_call_id,
        interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
        interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
        interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
        agent.name AS agent_name, agent.subagent_key
-FROM page interaction
-JOIN agents agent ON agent.id = interaction.agent_id
+FROM page
+JOIN agents agent ON agent.id = page.agent_id
 CROSS JOIN LATERAL (
-    SELECT call.turn_id, call.model_call_context_id, call.provider_call_id
-    FROM tool_call_read_projection call
-    WHERE call.agent_id = interaction.agent_id AND call.id = interaction.tool_call_id
-    LIMIT 1
-) tool_call
+    SELECT i.id, i.agent_id, i.tool_call_id, i.interaction_kind, i.state, i.request, i.resolution, i.resolved_by_input_id,
+           i.created_at, i.resolved_at, i.destination, i.presentation_receipt, i.resolved_by_actor_id
+    FROM agent_interactions i WHERE i.agent_id = page.agent_id AND i.id = page.id LIMIT 1
+) interaction
+JOIN tool_calls tool_call ON tool_call.agent_id = interaction.agent_id AND tool_call.id = interaction.tool_call_id
+LEFT JOIN tool_calls parent ON parent.agent_id = tool_call.agent_id AND parent.id = tool_call.parent_tool_call_id
+JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = coalesce(tool_call.model_output_id, parent.model_output_id)
+JOIN model_call_contexts context ON context.agent_id = output.agent_id AND context.id = output.model_call_context_id
 ORDER BY interaction.created_at, interaction.id;
 
 -- name: ListAllAgentInteractionsForAgents :many
@@ -210,20 +205,18 @@ WITH page AS MATERIALIZED (
   ORDER BY interaction.created_at, interaction.id
   LIMIT sqlc.arg(row_limit)::bigint
 )
-SELECT interaction.id, agent.project_id, interaction.agent_id, tool_call.turn_id,
-       tool_call.model_call_context_id, interaction.tool_call_id, tool_call.provider_call_id,
+SELECT interaction.id, agent.project_id, interaction.agent_id, context.turn_id,
+       output.model_call_context_id, interaction.tool_call_id, tool_call.provider_call_id,
        interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
        interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
        interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
        agent.name AS agent_name, agent.subagent_key
 FROM page interaction
 JOIN agents agent ON agent.id = interaction.agent_id
-CROSS JOIN LATERAL (
-    SELECT call.turn_id, call.model_call_context_id, call.provider_call_id
-    FROM tool_call_read_projection call
-    WHERE call.agent_id = interaction.agent_id AND call.id = interaction.tool_call_id
-    LIMIT 1
-) tool_call
+JOIN tool_calls tool_call ON tool_call.agent_id = interaction.agent_id AND tool_call.id = interaction.tool_call_id
+LEFT JOIN tool_calls parent ON parent.agent_id = tool_call.agent_id AND parent.id = tool_call.parent_tool_call_id
+JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = coalesce(tool_call.model_output_id, parent.model_output_id)
+JOIN model_call_contexts context ON context.agent_id = output.agent_id AND context.id = output.model_call_context_id
 ORDER BY interaction.created_at, interaction.id;
 
 -- name: ListAgentInteractionsForAgent :many
