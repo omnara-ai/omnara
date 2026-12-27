@@ -182,15 +182,16 @@ func ExtractInto(format ArchiveFormat, raw []byte, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return fmt.Errorf("create skill destination: %w", err)
 	}
-	absDst, err := filepath.Abs(dst)
+	destination, err := os.OpenRoot(dst)
 	if err != nil {
-		return fmt.Errorf("resolve skill destination: %w", err)
+		return fmt.Errorf("open skill destination: %w", err)
 	}
+	defer func() { _ = destination.Close() }()
 	switch format {
 	case FormatZip:
-		return extractZip(raw, absDst)
+		return extractZip(raw, destination)
 	case FormatTarGz:
-		return extractTarGz(raw, absDst)
+		return extractTarGz(raw, destination)
 	default:
 		return fmt.Errorf("unsupported skill archive format %q", format)
 	}
@@ -471,7 +472,7 @@ func cleanEntryPath(raw string) (string, error) {
 	if cleaned == "." || cleaned == "" {
 		return "", fmt.Errorf("archive entry %q is empty after cleaning", raw)
 	}
-	for _, segment := range strings.Split(cleaned, "/") {
+	for _, segment := range strings.Split(trimmed, "/") {
 		if segment == ".." {
 			return "", fmt.Errorf("archive entry %q escapes top-level directory", raw)
 		}
@@ -500,6 +501,7 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 		return Metadata{}, errors.New("skill archive is empty")
 	}
 	budget := newExtractionBudget()
+	files := make(map[string]struct{})
 	var (
 		rootDir    string
 		skillMd    string
@@ -528,6 +530,15 @@ func validateAndExtract(format ArchiveFormat, entries []archiveEntry) (Metadata,
 		if entry.IsDir {
 			continue
 		}
+		// Extraction creates each file exclusively. Reject ambiguous archives
+		// at upload time instead of waiting for the daemon to install them.
+		if len(segments) < 2 {
+			return Metadata{}, fmt.Errorf("skill archive file %q must be inside the top-level directory", entry.Path)
+		}
+		if _, exists := files[entry.Path]; exists {
+			return Metadata{}, fmt.Errorf("skill archive contains duplicate file %q", entry.Path)
+		}
+		files[entry.Path] = struct{}{}
 		if err := budget.accountFileSize(entry.Path, entry.Size); err != nil {
 			return Metadata{}, err
 		}
@@ -676,7 +687,7 @@ type extractPlan struct {
 	open  func() (io.ReadCloser, error)
 }
 
-func extractZip(raw []byte, absDst string) error {
+func extractZip(raw []byte, dst *os.Root) error {
 	reader, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return fmt.Errorf("read zip archive: %w", err)
@@ -711,10 +722,10 @@ func extractZip(raw []byte, absDst string) error {
 			open:  func() (io.ReadCloser, error) { return f.Open() },
 		})
 	}
-	return materializePlans(absDst, root, plans, budget)
+	return materializePlans(dst, plans, budget)
 }
 
-func extractTarGz(raw []byte, absDst string) error {
+func extractTarGz(raw []byte, dst *os.Root) error {
 	gz, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
 		return fmt.Errorf("open gzip stream: %w", err)
@@ -722,9 +733,6 @@ func extractTarGz(raw []byte, absDst string) error {
 	defer func() { _ = gz.Close() }()
 	tr := tar.NewReader(gz)
 	root := ""
-	if err := os.MkdirAll(absDst, 0o755); err != nil {
-		return fmt.Errorf("ensure skill destination: %w", err)
-	}
 	budget := newExtractionBudget()
 	for {
 		header, err := tr.Next()
@@ -747,42 +755,28 @@ func extractTarGz(raw []byte, absDst string) error {
 			}
 			continue
 		}
-		segments := strings.SplitN(cleaned, "/", 2)
+		top, rel, _ := strings.Cut(cleaned, "/")
 		if root == "" {
-			root = segments[0]
-		} else if segments[0] != root {
-			return fmt.Errorf("skill archive must contain exactly one top-level directory; got %q and %q", root, segments[0])
-		}
-		rel := strings.TrimPrefix(cleaned, root)
-		rel = strings.TrimPrefix(rel, "/")
-		if rel == "" {
-			continue
-		}
-		target, err := skillEntryTarget(absDst, rel)
-		if err != nil {
-			return err
+			root = top
+		} else if top != root {
+			return fmt.Errorf("skill archive must contain exactly one top-level directory; got %q and %q", root, top)
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return fmt.Errorf("create skill dir %q: %w", rel, err)
+			if rel == "" {
+				continue
+			}
+			if err := makeSkillDir(dst, rel); err != nil {
+				return err
 			}
 		case tar.TypeSymlink, tar.TypeLink:
 			return fmt.Errorf("skill archive contains a symlink at %q", cleaned)
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return fmt.Errorf("create skill parent dir for %q: %w", rel, err)
+			if rel == "" {
+				return fmt.Errorf("skill archive file %q must be inside the top-level directory", cleaned)
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-			if err != nil {
-				return fmt.Errorf("create skill file %q: %w", rel, err)
-			}
-			if _, copyErr := budget.copyBounded(out, tr, rel); copyErr != nil {
-				_ = out.Close()
-				return fmt.Errorf("write skill file %q: %w", rel, copyErr)
-			}
-			if err := out.Close(); err != nil {
-				return fmt.Errorf("close skill file %q: %w", rel, err)
+			if err := writeSkillFile(dst, rel, tr, budget); err != nil {
+				return err
 			}
 		default:
 			return fmt.Errorf("unsupported tar entry type %q for %q", string(header.Typeflag), header.Name)
@@ -791,56 +785,65 @@ func extractTarGz(raw []byte, absDst string) error {
 	return nil
 }
 
-func materializePlans(absDst, root string, plans []extractPlan, budget *extractionBudget) error {
+func materializePlans(dst *os.Root, plans []extractPlan, budget *extractionBudget) error {
 	for _, item := range plans {
-		rel := strings.TrimPrefix(item.path, root)
-		rel = strings.TrimPrefix(rel, "/")
+		_, rel, _ := strings.Cut(item.path, "/")
 		if rel == "" {
-			continue
-		}
-		target, err := skillEntryTarget(absDst, rel)
-		if err != nil {
-			return err
-		}
-		if item.isDir {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return fmt.Errorf("create skill dir %q: %w", rel, err)
+			if !item.isDir {
+				return fmt.Errorf("skill archive file %q must be inside the top-level directory", item.path)
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return fmt.Errorf("create skill parent dir for %q: %w", rel, err)
+		if item.isDir {
+			if err := makeSkillDir(dst, rel); err != nil {
+				return err
+			}
+			continue
 		}
 		body, err := item.open()
 		if err != nil {
 			return fmt.Errorf("open skill entry %q: %w", rel, err)
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			_ = body.Close()
-			return fmt.Errorf("create skill file %q: %w", rel, err)
-		}
-		if _, copyErr := budget.copyBounded(out, body, rel); copyErr != nil {
-			_ = out.Close()
-			_ = body.Close()
-			return fmt.Errorf("write skill file %q: %w", rel, copyErr)
-		}
+		err = writeSkillFile(dst, rel, body, budget)
 		_ = body.Close()
-		if err := out.Close(); err != nil {
-			return fmt.Errorf("close skill file %q: %w", rel, err)
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func skillEntryTarget(absDst, rel string) (string, error) {
-	target := filepath.Join(absDst, filepath.FromSlash(rel))
-	absTarget, err := filepath.Abs(target)
+// Keep every filesystem operation relative to the open destination. Checking
+// a cleaned path alone cannot prevent a parent being replaced with a symlink.
+func makeSkillDir(dst *os.Root, rel string) error {
+	target, err := filepath.Localize(rel)
 	if err != nil {
-		return "", fmt.Errorf("resolve skill entry target: %w", err)
+		return fmt.Errorf("invalid skill directory %q: %w", rel, err)
 	}
-	if absTarget != absDst && !strings.HasPrefix(absTarget, absDst+string(os.PathSeparator)) {
-		return "", fmt.Errorf("skill archive entry %q escapes destination", rel)
+	if err := dst.MkdirAll(target, 0o755); err != nil {
+		return fmt.Errorf("create skill dir %q: %w", rel, err)
 	}
-	return absTarget, nil
+	return nil
+}
+
+func writeSkillFile(dst *os.Root, rel string, body io.Reader, budget *extractionBudget) error {
+	target, err := filepath.Localize(rel)
+	if err != nil {
+		return fmt.Errorf("invalid skill file %q: %w", rel, err)
+	}
+	if err := dst.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("create skill parent dir for %q: %w", rel, err)
+	}
+	out, err := dst.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("create skill file %q: %w", rel, err)
+	}
+	if _, err := budget.copyBounded(out, body, rel); err != nil {
+		_ = out.Close()
+		return fmt.Errorf("write skill file %q: %w", rel, err)
+	}
+	if err := out.Close(); err != nil {
+		return fmt.Errorf("close skill file %q: %w", rel, err)
+	}
+	return nil
 }

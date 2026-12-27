@@ -463,3 +463,57 @@ func TestTarGzMacOSMetadataBombIsRejected(t *testing.T) {
 	_, err = ReplaceSkillMd(FormatTarGz, raw, sampleSkillMd)
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "ReplaceSkillMd: expected extraction-limit error, got %v", err)
 }
+
+func TestSkillExtractionConfinesWritesToDestination(t *testing.T) {
+	for format, build := range map[ArchiveFormat]func(*testing.T, map[string]string) []byte{
+		FormatZip: buildZip, FormatTarGz: buildTarGz,
+	} {
+		t.Run(string(format), func(t *testing.T) {
+			outside := t.TempDir()
+			dir := t.TempDir()
+			dst, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer func() { _ = dst.Close() }()
+			require.NoError(t, os.Symlink(outside, filepath.Join(dir, "scripts")))
+			raw := build(t, map[string]string{"pdf-tools/scripts/run": "body"})
+			switch format {
+			case FormatZip:
+				err = extractZip(raw, dst)
+			case FormatTarGz:
+				err = extractTarGz(raw, dst)
+			}
+			require.Error(t, err)
+			require.NoFileExists(t, filepath.Join(outside, "run"))
+		})
+	}
+}
+
+func TestSkillArchiveRejectsParentSegmentsBeforeCleaning(t *testing.T) {
+	for format, build := range map[ArchiveFormat]func(*testing.T, map[string]string) []byte{
+		FormatZip: buildZip, FormatTarGz: buildTarGz,
+	} {
+		t.Run(string(format), func(t *testing.T) {
+			raw := build(t, map[string]string{"pdf-tools/sub/../SKILL.md": sampleSkillMd})
+			_, err := ExtractMetadata(format, raw)
+			require.ErrorContains(t, err, "escapes top-level directory")
+			require.ErrorContains(t, ExtractInto(format, raw, t.TempDir()), "escapes top-level directory")
+		})
+	}
+}
+
+func TestSkillArchiveRejectsDuplicateFiles(t *testing.T) {
+	for format, build := range map[ArchiveFormat]func(*testing.T, map[string]string) []byte{
+		FormatZip: buildZip, FormatTarGz: buildTarGz,
+	} {
+		t.Run(string(format), func(t *testing.T) {
+			raw := build(t, map[string]string{
+				"pdf-tools/SKILL.md":      sampleSkillMd,
+				"pdf-tools/scripts/run":   "first",
+				"./pdf-tools/scripts/run": "second",
+			})
+			_, err := ExtractMetadata(format, raw)
+			require.ErrorContains(t, err, "duplicate file")
+			require.ErrorIs(t, ExtractInto(format, raw, t.TempDir()), os.ErrExist)
+		})
+	}
+}
