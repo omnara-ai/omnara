@@ -220,6 +220,45 @@ func TestUnchangedToolReadinessPreservesNotificationsAndWebhooks(t *testing.T) {
 	require.Equal(t, []string{"awaiting_authorization", "ready"}, states)
 }
 
+func TestIdleInputPublishesWithoutReloadingHistory(t *testing.T) {
+	for _, mode := range []string{"queued", "steering"} {
+		t.Run(mode, func(t *testing.T) {
+			f := migratedExecutionFixture(t)
+			a := f.create(t, uuid.New(), uuid.Nil)
+			u, h := f.handle(t, a)
+			receiveCommand(t, h, mode, "first")
+			require.NoError(t, u.Commit(t.Context(), "receive"))
+			u, _, work, prepared := claimPreparedStep(t, f)
+			require.NoError(t, u.Commit(t.Context(), "prepare"))
+			u, h = f.handle(t, a)
+			_, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+				RuntimeLockID: work.RuntimeID, ContextID: prepared.Context.ID, FinishClaim: true,
+				Response: commandResponse(modelenvelope.StopReasonEndTurn),
+			})
+			require.NoError(t, err)
+			require.NoError(t, u.Commit(t.Context(), "end turn"))
+			u, h = f.handle(t, a)
+			trace, err := agentexecution.TraceExecutionCommand(u, func() error {
+				receiveCommand(t, h, mode, "second")
+				return u.Commit(t.Context(), "receive after end turn")
+			})
+			require.NoError(t, err)
+			for _, statement := range trace {
+				require.NotContains(t, statement.Query.SQL, "name: LoadExecutionFacts")
+				require.NotContains(t, statement.Query.SQL, "name: LoadExecutionContexts")
+			}
+			u, h = f.handle(t, a)
+			defer func() { _ = u.Rollback(t.Context()) }()
+			require.Equal(t, agentexecution.WorkInput, assertCommandState(t, u, h).Selection.Work)
+			var ready bool
+			require.NoError(t, u.DB().QueryRow(t.Context(),
+				`SELECT EXISTS(SELECT 1 FROM agent_wakeups WHERE agent_id=$1 AND ready_at<=statement_timestamp())`,
+				a).Scan(&ready))
+			require.True(t, ready)
+		})
+	}
+}
+
 func TestToolCompletionWithAuthorization(t *testing.T) {
 	f, a := stepFixture(t)
 	u, _, work, prepared := claimPreparedStep(t, f)

@@ -166,6 +166,12 @@ func (h *Handle) ReceiveContentOnce(
 			if err := m.updated(*m.loaded); err != nil {
 				return ReceivedContent{}, err
 			}
+		} else if !m.dirty && !m.head.IncompleteTools && m.head.LogicalReadyAt == nil {
+			// On a clean head, SelectNext would already have published a
+			// deadline for any model work. With no incomplete tools, either
+			// input mode makes the agent ready. Publication still checks the lease.
+			m.head.LogicalReadyAt = &row.QueuedAt
+			m.dirty = true
 		} else {
 			m.changed()
 		}

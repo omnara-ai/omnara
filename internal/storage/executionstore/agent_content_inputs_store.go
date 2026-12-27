@@ -236,11 +236,11 @@ func admitAgentContentInputTx(
 					"scheduled_for must be at most %s in the future", scheduledDelayLabel(input.MaxScheduledDelay)))
 			}
 		}
-		snapshot, err := h.LoadExecution(ctx)
+		state, err := h.State(ctx)
 		if err != nil {
 			return err
 		}
-		if snapshot.View.State == agentexecution.AgentArchived {
+		if state == agentexecution.AgentArchived {
 			return fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
 		}
 		return nil
