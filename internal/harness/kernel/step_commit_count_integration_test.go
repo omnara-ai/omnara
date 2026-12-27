@@ -165,12 +165,12 @@ subagents:
 			}
 			if inline {
 				require.LessOrEqual(t, toolStatements, int64(22))
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(19))
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(17))
 				require.EqualValues(t, 0, trace.ExecutionBase.Load())
 				require.EqualValues(t, 3, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())
 			} else if merged {
-				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(35))
+				require.LessOrEqual(t, trace.RoundTrips.Load()-modelTrips, int64(33))
 				require.EqualValues(t, 1, trace.ExecutionBase.Load())
 				require.EqualValues(t, 4, trace.ExecutionFacts.Load())
 				require.EqualValues(t, 1, trace.ExecutionContexts.Load())

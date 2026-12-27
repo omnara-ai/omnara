@@ -371,26 +371,14 @@ func (h *Handle) completeTool(
 	if err != nil {
 		return CompletedTool{}, err
 	}
-	if err = h.writePreparedContent(ctx, "tool_call_result", id, blocks); err != nil {
-		return CompletedTool{}, err
-	}
-	event, err := q.AppendExecutionEvent(ctx, h.unit.DB(), executiondb.AppendExecutionEventParams{
-		ID:             uuid.New(),
-		ProjectID:      h.route.ProjectID,
-		AgentID:        h.route.AgentID,
-		TurnID:         &row.TurnID,
-		Kind:           "tool_result",
-		ResultID:       &id,
-		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String())})
-	if err != nil {
-		return CompletedTool{}, err
-	}
-	admitted := ExecutionEvent{
-		ID:            event.ID,
-		TurnID:        row.TurnID,
-		EventBoundary: EventBoundary{Sequence: event.Sequence, Time: event.CreatedAt},
-	}
 	batch := factsBatch{DBTX: h.unit.DB()}
+	h.queueResultContent(ctx, &batch, blocks,
+		executiondb.QueueExecutionContentParams{OwnerKind: "tool_call_result", ResultID: &id})
+	admitted := ExecutionEvent{ID: uuid.New(), TurnID: row.TurnID}
+	h.queueResultEvent(ctx, &batch, &admitted, executiondb.QueueExecutionEventParams{
+		Kind: "tool_result", ResultID: &id,
+		IdempotencyKey: storeutil.TextFromEmpty("tool-call-result-authority:" + row.ID.String()),
+	})
 	if h.claimTools == nil || len(h.claimTools.rows) == 0 {
 		h.queueTurnAdvance(ctx, &batch, admitted, false)
 		if h.claimTools != nil {
@@ -422,7 +410,6 @@ func (h *Handle) completeTool(
 		h.claimTools.completed = append(h.claimTools.completed, CompletedTool{ID: row.ID, ResultID: id,
 			Event: admitted, Changed: true})
 	}
-	h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, "tool_result")
 	h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, row.ID, "completed", interaction)
 	return CompletedTool{ID: row.ID, ResultID: id, Event: admitted, Changed: true,
 		Projection: dbsqlc.GetToolCallRow{

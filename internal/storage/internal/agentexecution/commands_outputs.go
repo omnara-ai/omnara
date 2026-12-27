@@ -222,7 +222,8 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				batch.err = errors.Join(batch.err, err, inserted.Close())
 			})
 		}
-		h.queueOutputContent(ctx, &batch, outputID, input.prepared.content)
+		h.queueResultContent(ctx, &batch, input.prepared.content,
+			executiondb.QueueExecutionContentParams{OwnerKind: "model_output", OutputID: &outputID})
 		h.queueTurnAdvance(ctx, &batch, result.Event, len(proposals) == 0)
 		pipelined := true
 		for _, call := range proposals {

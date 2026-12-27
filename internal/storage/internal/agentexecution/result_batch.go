@@ -20,10 +20,6 @@ func (h *Handle) queueOutputEvent(ctx context.Context, batch *factsBatch, id uui
 		ID: id, AgentID: h.route.AgentID, ContextID: input.ContextID, ServedModel: input.Response.ServedProviderModelSlug,
 		StopReason: string(input.Response.Normalized.StopReason), Replay: replay,
 	}})
-	appended := q.QueueExecutionEvent(ctx, batch, []executiondb.QueueExecutionEventParams{{
-		ID: event.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: &event.TurnID, Kind: "model_output",
-		OutputID: &id,
-	}})
 	batch.readers = append(batch.readers, func() {
 		output.QueryRow(func(_ int, row executiondb.QueueExecutionOutputRow, err error) {
 			if err == nil && row.ID != id {
@@ -32,25 +28,37 @@ func (h *Handle) queueOutputEvent(ctx context.Context, batch *factsBatch, id uui
 			batch.err = errors.Join(batch.err, err)
 		})
 		batch.err = errors.Join(batch.err, output.Close())
-	}, func() {
+	})
+	h.queueResultEvent(ctx, batch, event, executiondb.QueueExecutionEventParams{Kind: "model_output", OutputID: &id})
+}
+
+func (h *Handle) queueResultEvent(ctx context.Context, batch *factsBatch, event *ExecutionEvent,
+	params executiondb.QueueExecutionEventParams) {
+	params.ID, params.TurnID = event.ID, &event.TurnID
+	params.ProjectID, params.AgentID = h.route.ProjectID, h.route.AgentID
+	appended := executiondb.New().QueueExecutionEvent(ctx, batch, []executiondb.QueueExecutionEventParams{params})
+	batch.readers = append(batch.readers, func() {
 		appended.QueryRow(func(_ int, row executiondb.QueueExecutionEventRow, err error) {
+			if err == nil && row.ID != event.ID {
+				err = ErrInvalidState
+			}
 			event.EventBoundary = EventBoundary{Sequence: row.Sequence, Time: row.CreatedAt}
 			batch.err = errors.Join(batch.err, err)
 		})
 		batch.err = errors.Join(batch.err, appended.Close())
 		if batch.err == nil {
-			h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, "model_output")
+			h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, params.Kind)
 		}
 	})
 }
 
-func (h *Handle) queueOutputContent(ctx context.Context, batch *factsBatch, id uuid.UUID, parts PreparedContent) {
+func (h *Handle) queueResultContent(ctx context.Context, batch *factsBatch, parts PreparedContent,
+	params executiondb.QueueExecutionContentParams) {
 	if parts.count == 0 {
 		return
 	}
-	writes := executiondb.New().QueueExecutionContent(ctx, batch, []executiondb.QueueExecutionContentParams{{
-		AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, OwnerKind: "model_output", OutputID: &id, Parts: parts.data,
-	}})
+	params.AgentID, params.ProjectID, params.Parts = h.route.AgentID, h.route.ProjectID, parts.data
+	writes := executiondb.New().QueueExecutionContent(ctx, batch, []executiondb.QueueExecutionContentParams{params})
 	batch.readers = append(batch.readers, func() {
 		writes.QueryRow(func(_ int, count int64, err error) {
 			if err == nil && count != parts.count {
