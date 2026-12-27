@@ -240,8 +240,10 @@ subagents:
 	require.NoError(t, err)
 	if webhook {
 		_, err = f.Store.Execution().CreateEventWebhook(t.Context(), executionstore.CreateEventWebhookInput{
-			ProjectID: kernelTestProjectID, Scope: executionstore.EventWebhookScope{Type: executionstore.EventWebhookScopeAgent, ID: launch.Agent.ID},
-			Settings: webhookconfig.Settings{URL: "https://example.com/events", EventTypes: []string{"model_output", "tool_call_update", "tool_result"}},
+			ProjectID: kernelTestProjectID,
+			Scope:     executionstore.EventWebhookScope{Type: executionstore.EventWebhookScopeAgent, ID: launch.Agent.ID},
+			Settings: webhookconfig.Settings{URL: "https://example.com/events",
+				EventTypes: []string{"model_output", "tool_call_update", "tool_result"}},
 		})
 		require.NoError(t, err)
 	}
@@ -546,7 +548,9 @@ func TestDatabaseToolClaimInvalidLaterMemberFallsBack(t *testing.T) {
 				`SELECT count(*) FROM tool_call_results WHERE agent_id=$1`, agentID).Scan(&results))
 			require.Equal(t, 2, results)
 			var secondOutcome string
-			require.NoError(t, f.Pool.QueryRow(ctx, `SELECT r.outcome FROM tool_call_results r JOIN tool_calls c ON c.agent_id=r.agent_id AND c.id=r.tool_call_id WHERE c.agent_id=$1 AND c.provider_call_id='second'`, agentID).Scan(&secondOutcome))
+			require.NoError(t, f.Pool.QueryRow(ctx, `SELECT r.outcome
+ FROM tool_call_results r JOIN tool_calls c ON c.agent_id=r.agent_id AND c.id=r.tool_call_id
+ WHERE c.agent_id=$1 AND c.provider_call_id='second'`, agentID).Scan(&secondOutcome))
 			require.Equal(t, string(executionstore.ToolResultOutcomeFailed), secondOutcome)
 		})
 	}
