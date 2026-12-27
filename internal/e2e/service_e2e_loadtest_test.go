@@ -1429,19 +1429,20 @@ SELECT
 		require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM model_outputs
  WHERE created_at >= $1 AND created_at < $2`, windowStart, windowEnd).Scan(&acceptedOutputs))
 		providerRequests := observer.requestsInWindow(windowStart, windowEnd)
-		var modelCalls, failed, toolResults int64
+		var modelCalls, failed, toolResults, successfulAgents int64
 		err = env.db.QueryRow(ctx, `
 SELECT
   count(*) FILTER (WHERE state = 'succeeded'),
-  count(*) FILTER (WHERE state = 'failed')
+  count(*) FILTER (WHERE state = 'failed'),
+  count(DISTINCT agent_id) FILTER (WHERE state = 'succeeded')
 FROM model_call_contexts WHERE completed_at >= $1 AND completed_at < $2`,
-			windowStart, windowEnd).Scan(&modelCalls, &failed)
+			windowStart, windowEnd).Scan(&modelCalls, &failed, &successfulAgents)
 		require.NoError(t, err)
 		var badTools int64
 		err = env.db.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE outcome <> 'succeeded') FROM tool_call_results WHERE completed_at >= $1 AND completed_at < $2`,
 			windowStart, windowEnd).Scan(&toolResults, &badTools)
 		require.NoError(t, err)
-		t.Logf("AUDIT from=%s to=%s model_success=%d model_failed=%d tool_results=%d nonsuccess_tools=%d", windowStart.UTC().Format(time.RFC3339Nano), windowEnd.UTC().Format(time.RFC3339Nano), modelCalls, failed, toolResults, badTools)
+		t.Logf("AUDIT from=%s to=%s model_success=%d model_failed=%d tool_results=%d nonsuccess_tools=%d successful_agents=%d", windowStart.UTC().Format(time.RFC3339Nano), windowEnd.UTC().Format(time.RFC3339Nano), modelCalls, failed, toolResults, badTools, successfulAgents)
 		var gaps []float64
 		rows, err := env.db.Query(ctx, `
 WITH calls AS (
