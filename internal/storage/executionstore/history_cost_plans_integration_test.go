@@ -175,3 +175,30 @@ func TestInteractionPagesStayOutputBounded(t *testing.T) {
 		require.Empty(t, wrong)
 	}
 }
+
+func TestWebhookMatchingLooksUpOnlyDeliveryAgents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, store := newSeededIntegrationStore(t, ctx)
+	agent := mustCreateAgent(t, ctx, store)
+	tx := integrationdb.BeginTx(t, ctx, pool)
+	_, err := tx.Exec(ctx, `INSERT INTO agents(id,org_id,project_id,state,current_config_id,root_agent_id,created_at,updated_at)
+ SELECT md5('webhook-sibling-'||n)::uuid,org_id,project_id,'active',current_config_id,
+ md5('webhook-sibling-'||n)::uuid,now(),now() FROM agents CROSS JOIN generate_series(1,2000) n WHERE id=$1`, agent)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, "ANALYZE agents")
+	require.NoError(t, err)
+	query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/event_webhooks.sql.go", "EnqueueMatchingEventWebhooks")
+	data := []byte(`[{"agent_id":"` + agent.String() + `","event_type":"model_output","event_sequence":1},{"agent_id":"` + agent.String() + `","event_type":"tool_result","event_sequence":2}]`)
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		_, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode)
+		require.NoError(t, err)
+		raw := integrationdb.ExplainPrepared(t, ctx, tx, query, data)
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "agents" && node.Loops > 0 {
+				require.NotEmpty(t, node.Index, "%s", raw)
+				require.LessOrEqual(t, float64(node.Rows)*float64(node.Loops), 1.0, "%s", raw)
+			}
+		})
+	}
+}

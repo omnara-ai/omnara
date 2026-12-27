@@ -7,7 +7,16 @@ WITH deliveries AS MATERIALIZED (
 ), matched AS (
     SELECT DISTINCT ON (agent.id, webhook.url, webhook.signing_secret_id, event_type)
         agent.id AS agent_id, webhook.id, webhook.org_id, event_type
-    FROM agents agent
+    -- PostgreSQL estimates 100 rows for jsonb_array_elements even for
+    -- a single delivery. Keep each unique recipient lookup on the ID
+    -- index instead of scanning every agent for every execution commit.
+    FROM (SELECT DISTINCT agent_id FROM deliveries) recipient
+    CROSS JOIN LATERAL (
+        SELECT a.id, a.org_id, a.project_id, a.agent_profile_id
+        FROM agents a
+        WHERE a.id = recipient.agent_id
+        LIMIT 1
+    ) agent
     JOIN projects project ON project.id = agent.project_id
     JOIN orgs org ON org.id = project.org_id
     JOIN event_webhooks webhook ON webhook.org_id = agent.org_id AND webhook.project_id = agent.project_id AND (
@@ -16,8 +25,7 @@ WITH deliveries AS MATERIALIZED (
         (webhook.agent_profile_id IS NULL AND webhook.agent_id = agent.id)
     )
     CROSS JOIN LATERAL unnest(webhook.event_types) AS types(event_type)
-    WHERE agent.id IN (SELECT agent_id FROM deliveries)
-      AND webhook.deleted_at IS NULL
+    WHERE webhook.deleted_at IS NULL
       AND project.deleted_at IS NULL
       AND org.deleted_at IS NULL
     ORDER BY agent.id, webhook.url, webhook.signing_secret_id, event_type, webhook.id
