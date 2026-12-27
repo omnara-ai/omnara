@@ -1,0 +1,116 @@
+---
+title: MCP server
+description: Control Omnara agents, profiles, machines, and projects from any MCP client
+icon: "plug-circle-bolt"
+---
+
+The Omnara API is exposed as a remote [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server over Streamable HTTP:
+
+```text
+https://app.omnara.com/mcp
+```
+
+Self-hosted deployments serve the same MCP endpoint at `<your-omnara-origin>/mcp`. Omnara is also listed in the official MCP Registry as `com.omnara/omnara`.
+
+Connect an MCP client such as Claude, Claude Code, Codex, or even another Omnara agent to launch agents, send them messages, inspect their timelines, resolve approvals, and manage projects, profiles, secrets, models, and machines.
+
+<Note>
+This page covers **Omnara's MCP server** — controlling Omnara from an MCP client. To attach *external* MCP servers (such as Linear, Notion, or PostHog) as tools inside an Omnara agent, see [MCP servers](/tools/mcp).
+</Note>
+
+## Connect via OAuth
+
+MCP clients that support the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization) discover Omnara's OAuth endpoints automatically and sign you in through the browser, so no API key needs to be pasted into your config. You may optionally [connect via API key](#connect-via-api-key) instead.
+
+- **Claude:** Add Omnara from the [connectors directory](https://claude.ai/directory/app-omnara-com).
+- **Claude Code / Codex:** Add the remote server from your terminal, then sign in with `/mcp` in Claude Code or `codex mcp login omnara` in Codex:
+
+<CodeGroup>
+```bash Claude Code
+claude mcp add --transport http omnara https://app.omnara.com/mcp
+```
+
+```bash Codex
+codex mcp add omnara --url https://app.omnara.com/mcp
+```
+</CodeGroup>
+
+- **Other MCP clients:** Add Omnara to your client's `mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "omnara": {
+      "type": "http",
+      "url": "https://app.omnara.com/mcp"
+    }
+  }
+}
+```
+
+On first use, the client opens the dashboard's **Authorize access to Omnara** page. Once you approve, the client stores short-lived tokens and refreshes them in the background.
+
+## Connect via API key
+
+For clients without OAuth support, headless services, or when you want to scope a client to specific projects with a member-role [org API key](/api/authentication#org-api-keys-for-services), pass a bearer token in the `Authorization` header:
+
+```json
+{
+  "mcpServers": {
+    "omnara": {
+      "type": "http",
+      "url": "https://app.omnara.com/mcp",
+      "headers": { "Authorization": "Bearer omnara_org_v1_…" }
+    }
+  }
+}
+```
+
+| Method | Acts as | Best for |
+| --- | --- | --- |
+| **OAuth (browser sign-in)** | You — your roles in every organization you belong to | Interactive clients such as Claude, Claude Code, and Codex |
+| **Org API key (`omnara_org_v1_…`)** | A service principal with explicit org and per-project roles | Headless clients, [multi-agent orchestration](/agents/multi-agent#via-mcp), or scoping access to specific projects |
+| **Personal API key (`omnara_pat_v1_…`)** | You — your roles and project access | Clients that don't support MCP OAuth |
+
+Every MCP call enforces the same role checks as the [REST API](/api/overview). When a client lists tools (`tools/list`), Omnara automatically filters out tools the authenticated principal is not permitted to use.
+
+## Connect an Omnara agent to Omnara's MCP server
+
+You can also attach `https://app.omnara.com/mcp` inside an Omnara agent's own `mcp:` config using a scoped org API key stored in a [bearer secret](/tools/mcp#bearer-auth). This lets an orchestrator agent launch and coordinate independent top-level agents, work across multiple projects, or manage profiles and configs.
+
+Use `default_enabled: false` to expose only the specific tools the agent needs — see [Multi-agent via MCP](/agents/multi-agent#via-mcp) for a complete example.
+
+## Available tools
+
+Tools wrap the [Omnara REST API](/api/overview) and return structured JSON matching the API schemas.
+
+| Area | Tools |
+| --- | --- |
+| **Identity, orgs & projects** | `whoami`, `orgs_list`, `orgs_create`, `projects_list`, `projects_create` |
+| **Agents** | `agents_list`, `agents_get`, `agents_launch`, `agents_update`, `agents_input`, `agents_cancel`, `agents_archive` |
+| **Timelines & interactions** | `agents_events_list`, `agents_interactions_list`, `agents_interactions_resolve` |
+| **Configs, profiles & tool catalog** | `configs_get`, `configs_create`, `profiles_list`, `profiles_get`, `profiles_create`, `profiles_update`, `profiles_rename`, `profiles_delete`, `tools_catalog` |
+| **Machines & pools** | `machines_list`, `machines_get`, `machines_create`, `machines_update`, `machines_delete`, `pools_list`, `pools_get`, `pools_create`, `pools_update`, `pools_delete` |
+| **Models & providers** | `model_providers_list`, `model_providers_get`, `model_providers_create`, `model_providers_update`, `model_providers_delete`, `model_providers_catalog`, `models_list`, `models_create`, `models_update`, `models_delete` |
+| **Secrets & skills** | `secrets_list`, `secrets_get`, `secrets_create`, `secrets_update`, `secrets_delete`, `skills_list`, `skills_get`, `skills_delete` |
+| **Cron schedules** | `crons_list`, `crons_get`, `crons_create`, `crons_update`, `crons_delete` |
+| **Project grants** | `grant_models_*`, `grant_pools_*`, `grant_machines_*`, `grant_secrets_*`, `grant_skills_*` |
+
+Tools that cancel, archive, or overwrite state (such as `agents_cancel`, `agents_archive`, `agents_update`, and `profiles_update`) are annotated as destructive so MCP clients can ask for confirmation before running them.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Multi-agent" icon="network-wired" href="/agents/multi-agent">
+    Compare subagents, agent messaging, MCP orchestration, and custom tools
+  </Card>
+  <Card title="Authentication" icon="key" href="/api/authentication">
+    Create personal and scoped org API keys for headless MCP clients
+  </Card>
+  <Card title="MCP servers (for agents)" icon="server" href="/tools/mcp">
+    Connect external MCP servers as tools inside your Omnara agents
+  </Card>
+  <Card title="API reference" icon="code" href="/api/overview">
+    Full schemas and interactive playground for every underlying endpoint
+  </Card>
+</CardGroup>

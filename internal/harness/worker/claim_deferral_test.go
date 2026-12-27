@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClaimDeferralDoesNotBackOff(t *testing.T) {
@@ -28,8 +29,7 @@ func TestClaimDeferralDoesNotBackOff(t *testing.T) {
 		w := NewWorker(store, nil, Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 		start := time.Now()
 		w.claimLoop(ctx, ctx, make(chan struct{}, 1), &sync.WaitGroup{})
-		if calls != 4 || time.Since(start) != 0 {
-			t.Fatalf("claims=%d elapsed=%s", calls, time.Since(start))
-		}
+		require.Equal(t, 4, calls, "claims")
+		require.Equal(t, time.Duration(0), time.Since(start), "elapsed")
 	})
 }

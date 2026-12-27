@@ -77,10 +77,6 @@ export function streamableRemotes(server: Pick<McpRegistryServer, 'remotes'>) {
   return server.remotes.filter((remote) => remote.type === 'streamable-http')
 }
 
-export function registryServerRemoteUrl(server: Pick<McpRegistryServer, 'remotes'>) {
-  return streamableRemotes(server)[0]?.url ?? ''
-}
-
 export function registryServerEntries(servers: McpRegistryServer[]): RegistryServerEntry[] {
   return servers.flatMap((server) =>
     streamableRemotes(server).map((remote) => ({

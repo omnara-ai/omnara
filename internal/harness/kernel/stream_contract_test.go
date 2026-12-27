@@ -7,31 +7,26 @@ import (
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	openapispec "github.com/omnara-ai/omnara/api/openapi"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/publicid"
 )
 
 func TestPublishedStreamDeltaFramesMatchOpenAPISchema(t *testing.T) {
 	loader := openapi3.NewLoader()
 	spec, err := loader.LoadFromData(openapispec.YAML)
-	if err != nil {
-		t.Fatalf("load openapi spec: %v", err)
-	}
+	require.NoError(t, err, "load openapi spec")
 	schema, ok := spec.Components.Schemas["ModelOutputDelta"]
-	if !ok || schema.Value == nil {
-		t.Fatal("openapi spec is missing the ModelOutputDelta schema")
-	}
+	require.True(t, ok, "openapi spec is missing the ModelOutputDelta schema")
+	require.NotNil(t, schema.Value, "openapi spec is missing the ModelOutputDelta schema")
 
 	turnID, err := publicid.Encode(publicid.KindAgentTurn, uuid.New())
-	if err != nil {
-		t.Fatalf("encode turn id: %v", err)
-	}
+	require.NoError(t, err, "encode turn id")
 	modelCallContextID, err := publicid.Encode(publicid.KindModelCallContext, uuid.New())
-	if err != nil {
-		t.Fatalf("encode model call context id: %v", err)
-	}
+	require.NoError(t, err, "encode model call context id")
 	publisher := &capturingStreamPublisher{}
 	sink := &harnessStreamSink{
 		publisher:          publisher,
@@ -71,12 +66,12 @@ func TestPublishedStreamDeltaFramesMatchOpenAPISchema(t *testing.T) {
 	}
 	for _, reason := range stopReasons {
 		emitter.MessageStop(ctx, reason, model.Usage{
-			InputTokens:         100,
-			UncachedInputTokens: 40,
-			OutputTokens:        20,
-			ReasoningTokens:     5,
-			CacheReadTokens:     60,
-			CacheWriteTokens:    10,
+			InputTokens:         modelenvelope.Reported(100),
+			UncachedInputTokens: modelenvelope.Reported(40),
+			OutputTokens:        modelenvelope.Reported(20),
+			ReasoningTokens:     modelenvelope.Reported(5),
+			CacheReadTokens:     modelenvelope.Reported(60),
+			CacheWriteTokens:    modelenvelope.Reported(10),
 		})
 	}
 	emitter.MessageStop(ctx, model.StopReasonEndTurn, model.Usage{})
@@ -87,16 +82,10 @@ func TestPublishedStreamDeltaFramesMatchOpenAPISchema(t *testing.T) {
 	payloads := append([]json.RawMessage(nil), publisher.payloads...)
 	publisher.mu.Unlock()
 	wantFrames := 9 + len(stopReasons) + 2
-	if len(payloads) != wantFrames {
-		t.Fatalf("published %d frames, want %d", len(payloads), wantFrames)
-	}
+	require.Equal(t, wantFrames, len(payloads), "published")
 	for _, payload := range payloads {
 		var frame any
-		if err := json.Unmarshal(payload, &frame); err != nil {
-			t.Fatalf("decode published frame %s: %v", payload, err)
-		}
-		if err := schema.Value.VisitJSON(frame); err != nil {
-			t.Fatalf("frame %s does not match ModelOutputDelta: %v", payload, err)
-		}
+		require.NoError(t, json.Unmarshal(payload, &frame), "decode published frame %s", payload)
+		require.NoError(t, schema.Value.VisitJSON(frame), "frame %s does not match ModelOutputDelta", payload)
 	}
 }

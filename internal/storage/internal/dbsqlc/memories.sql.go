@@ -34,7 +34,7 @@ func (q *Queries) CountMemoryStores(ctx context.Context, arg CountMemoryStoresPa
 const createMemoryStore = `-- name: CreateMemoryStore :one
 INSERT INTO memory_stores(id, project_id, name, description, agent_access)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 `
 
 type CreateMemoryStoreParams struct {
@@ -64,6 +64,7 @@ func (q *Queries) CreateMemoryStore(ctx context.Context, arg CreateMemoryStorePa
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.FilesRemovedAt,
+		&i.FileCount,
 	)
 	return i, err
 }
@@ -103,9 +104,10 @@ func (q *Queries) DeleteMemoryStoresForProjects(ctx context.Context, arg DeleteM
 }
 
 const getAgentMemoryConfig = `-- name: GetAgentMemoryConfig :one
-SELECT coalesce(c.compiled_definition->'memory_stores', '[]'::jsonb)::jsonb AS memory_stores
+SELECT coalesce(d.compiled_definition->'memory_stores', '[]'::jsonb)::jsonb AS memory_stores
 FROM agents a
 JOIN agent_configs c ON c.project_id = a.project_id AND c.id = a.current_config_id
+JOIN agent_config_definitions d ON d.project_id = c.project_id AND d.id = c.definition_id
 WHERE a.project_id = $1
   AND a.id = $2
   AND a.state = 'active'
@@ -124,19 +126,85 @@ func (q *Queries) GetAgentMemoryConfig(ctx context.Context, arg GetAgentMemoryCo
 }
 
 const getAgentMemoryFileLastSeen = `-- name: GetAgentMemoryFileLastSeen :one
-SELECT (block.structured_data->>'digest')::text AS digest, result.completed_at
-FROM tool_calls call
-JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
-JOIN content_blocks block ON block.agent_id = result.agent_id AND block.owner_tool_call_result_id = result.id
-WHERE call.agent_id = $1
-  AND call.type = 'built_in'
-  AND call.name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download')
-  AND md5(call.input->>'path') = md5($2::text)
-  AND call.input->>'path' = $2::text
-  AND result.outcome = 'succeeded'
-  AND block.block_kind = 'structured_data'
-  AND block.structured_data->>'digest' IS NOT NULL
-ORDER BY result.completed_at DESC, result.id DESC
+WITH tool_call AS NOT MATERIALIZED (
+  SELECT id, agent_id, input,
+    type = 'built_in' AND caller = 'model'
+      AND name IN ('storage_read', 'storage_write', 'storage_upload', 'storage_download') AS is_storage
+  FROM tool_calls
+), storage_call AS NOT MATERIALIZED (
+  SELECT id, input FROM tool_call WHERE agent_id = $1 AND is_storage
+)
+SELECT seen.digest::text AS digest, seen.completed_at::timestamptz AS completed_at
+FROM (
+  (SELECT probe.digest, probe.completed_at
+   FROM (
+     SELECT hit.digest, hit.large_input, recent.completed_at
+     FROM (
+       SELECT result.id, result.tool_call_id, result.completed_at
+       FROM tool_call_results result
+       WHERE result.agent_id = $1
+         AND result.outcome = 'succeeded'
+         AND (SELECT count(*) FROM (
+           SELECT FROM storage_call prior
+           WHERE md5(prior.input->>'path') = md5($2::text)
+           LIMIT 129
+         ) prior) > 128
+       ORDER BY result.completed_at DESC, result.id DESC
+       LIMIT 64
+     ) recent
+     CROSS JOIN LATERAL (
+       SELECT call.large_input, (
+         SELECT (block.structured_data->>'digest')::text
+         FROM content_blocks block
+         WHERE block.agent_id = $1
+           AND block.owner_tool_call_result_id = recent.id
+           AND block.block_kind = 'structured_data'
+           AND block.structured_data->>'digest' IS NOT NULL
+         LIMIT 1
+       ) AS digest
+       FROM (
+         SELECT is_storage, input,
+           pg_column_compression(input) IS NOT NULL OR pg_column_size(input) > 2048 AS large_input
+         FROM tool_call
+         WHERE id = recent.tool_call_id
+         LIMIT 1
+       ) call
+       WHERE call.is_storage AND (call.large_input OR call.input->>'path' = $2::text)
+       LIMIT 1
+     ) hit
+     WHERE hit.large_input OR hit.digest IS NOT NULL
+     ORDER BY recent.completed_at DESC, recent.id DESC
+     LIMIT 1
+   ) probe
+   WHERE NOT probe.large_input)
+  UNION ALL
+  (SELECT hit.digest, ranked.completed_at
+   FROM (
+     SELECT result.id, result.completed_at, call.id AS call_id
+     FROM storage_call call
+     CROSS JOIN LATERAL (
+       SELECT id, completed_at, outcome
+       FROM tool_call_results
+       WHERE agent_id = $1 AND tool_call_id = call.id
+       LIMIT 1
+     ) result
+     WHERE md5(call.input->>'path') = md5($2::text)
+       AND result.outcome = 'succeeded'
+     ORDER BY result.completed_at DESC, result.id DESC
+   ) ranked
+   CROSS JOIN LATERAL (
+     SELECT (block.structured_data->>'digest')::text AS digest
+     FROM tool_calls call
+     JOIN content_blocks block ON block.agent_id = $1 AND block.owner_tool_call_result_id = ranked.id
+     WHERE call.id = ranked.call_id
+       AND call.input->>'path' = $2::text
+       AND block.block_kind = 'structured_data'
+       AND block.structured_data->>'digest' IS NOT NULL
+     LIMIT 1
+   ) hit
+   ORDER BY ranked.completed_at DESC, ranked.id DESC
+   LIMIT 1)
+) seen
 LIMIT 1
 `
 
@@ -158,7 +226,7 @@ func (q *Queries) GetAgentMemoryFileLastSeen(ctx context.Context, arg GetAgentMe
 }
 
 const getMemoryStore = `-- name: GetMemoryStore :one
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = $1
   AND id = $2
@@ -183,12 +251,13 @@ func (q *Queries) GetMemoryStore(ctx context.Context, arg GetMemoryStoreParams) 
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.FilesRemovedAt,
+		&i.FileCount,
 	)
 	return i, err
 }
 
 const getMemoryStoreByName = `-- name: GetMemoryStoreByName :one
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = $1
   AND name = $2
@@ -213,6 +282,7 @@ func (q *Queries) GetMemoryStoreByName(ctx context.Context, arg GetMemoryStoreBy
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.FilesRemovedAt,
+		&i.FileCount,
 	)
 	return i, err
 }
@@ -297,7 +367,7 @@ func (q *Queries) ListAttachedMemoryStores(ctx context.Context, arg ListAttached
 }
 
 const listMemoryStores = `-- name: ListMemoryStores :many
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = ANY($1::uuid[])
   AND deleted_at IS NULL
@@ -340,6 +410,7 @@ func (q *Queries) ListMemoryStores(ctx context.Context, arg ListMemoryStoresPara
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.FilesRemovedAt,
+			&i.FileCount,
 		); err != nil {
 			return nil, err
 		}
@@ -421,7 +492,7 @@ func (q *Queries) LockAgentForMemoryWrite(ctx context.Context, arg LockAgentForM
 }
 
 const lockMemoryStore = `-- name: LockMemoryStore :one
-SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+SELECT id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 FROM memory_stores
 WHERE project_id = $1
   AND id = $2
@@ -447,12 +518,13 @@ func (q *Queries) LockMemoryStore(ctx context.Context, arg LockMemoryStoreParams
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.FilesRemovedAt,
+		&i.FileCount,
 	)
 	return i, err
 }
 
 const lockMemoryStoreShared = `-- name: LockMemoryStoreShared :one
-SELECT id
+SELECT file_count
 FROM memory_stores
 WHERE project_id = $1
   AND id = $2
@@ -465,11 +537,11 @@ type LockMemoryStoreSharedParams struct {
 	ID        uuid.UUID
 }
 
-func (q *Queries) LockMemoryStoreShared(ctx context.Context, arg LockMemoryStoreSharedParams) (uuid.UUID, error) {
+func (q *Queries) LockMemoryStoreShared(ctx context.Context, arg LockMemoryStoreSharedParams) (*int64, error) {
 	row := q.db.QueryRow(ctx, lockMemoryStoreShared, arg.ProjectID, arg.ID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+	var file_count *int64
+	err := row.Scan(&file_count)
+	return file_count, err
 }
 
 const markMemoryStoreFilesRemoved = `-- name: MarkMemoryStoreFilesRemoved :exec
@@ -494,11 +566,12 @@ SELECT s.id
 FROM memory_stores s
 JOIN agents a ON a.project_id = s.project_id AND a.id = $1
 JOIN agent_configs c ON c.project_id = a.project_id AND c.id = a.current_config_id
+JOIN agent_config_definitions d ON d.project_id = c.project_id AND d.id = c.definition_id
 WHERE s.project_id = $2
   AND s.name = $3
   AND s.deleted_at IS NULL
   AND a.state = 'active'
-  AND c.compiled_definition->'memory_stores' @> jsonb_build_array(jsonb_build_object('id', s.id))
+  AND d.compiled_definition->'memory_stores' @> jsonb_build_array(jsonb_build_object('id', s.id))
 `
 
 type ResolveAgentMemoryStoreParams struct {
@@ -514,6 +587,24 @@ func (q *Queries) ResolveAgentMemoryStore(ctx context.Context, arg ResolveAgentM
 	return id, err
 }
 
+const setMemoryStoreFileCount = `-- name: SetMemoryStoreFileCount :exec
+UPDATE memory_stores
+SET file_count = $1::bigint
+WHERE project_id = $2
+  AND id = $3
+`
+
+type SetMemoryStoreFileCountParams struct {
+	FileCount int64
+	ProjectID uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) SetMemoryStoreFileCount(ctx context.Context, arg SetMemoryStoreFileCountParams) error {
+	_, err := q.db.Exec(ctx, setMemoryStoreFileCount, arg.FileCount, arg.ProjectID, arg.ID)
+	return err
+}
+
 const updateMemoryStore = `-- name: UpdateMemoryStore :one
 UPDATE memory_stores
 SET description = $1,
@@ -522,7 +613,7 @@ SET description = $1,
 WHERE project_id = $3
   AND id = $4
   AND deleted_at IS NULL
-RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at
+RETURNING id, project_id, name, description, agent_access, created_at, updated_at, deleted_at, files_removed_at, file_count
 `
 
 type UpdateMemoryStoreParams struct {
@@ -550,6 +641,7 @@ func (q *Queries) UpdateMemoryStore(ctx context.Context, arg UpdateMemoryStorePa
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.FilesRemovedAt,
+		&i.FileCount,
 	)
 	return i, err
 }

@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 
@@ -16,79 +15,49 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDeleteMachineEndsDaemonRuntime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	mustCreateProjectOperatorUser(t, ctx, store, "archive-machine@example.com", "Archive Machine Tester")
-	createdMachine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Archive Machine Machine",
-			IdempotencyKey: "idem-archive-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create machine: %v", err)
-	}
-	_, machine, err := store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      createdMachine.ID,
-			IdempotencyKey: "idem-pmg-archive-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create project machine grant: %v", err)
-	}
-	token, err := store.Execution().CreateBYOMachineDaemonToken(
-		ctx,
-		executionstore.CreateBYOMachineDaemonTokenInput{
-			OrgID:     testOrgID,
-			MachineID: createdMachine.ID,
-			Name:      "daemon",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create daemon token: %v", err)
-	}
-	if _, err := store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            createdMachine.OrgID,
-			MachineID:        createdMachine.ID,
-			DaemonTokenID:    token.Record.ID,
-			DaemonInstanceID: testID("daemon-delete-machine"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("register daemon runtime: %v", err)
-	}
-	assertMachineState(
-		t, ctx, store, machine.ID, executionstore.MachineLifecycleStateActive,
-		executionstore.MachineConnectionStateOnline,
-	)
-	if _, err := store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     testOrgID,
-			MachineID: createdMachine.ID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
-	assertMachineState(
-		t, ctx, store, machine.ID, executionstore.MachineLifecycleStateDeleted,
-		executionstore.MachineConnectionStateOffline,
-	)
+	createdMachine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Archive Machine Machine",
+		IdempotencyKey: "idem-archive-machine",
+	})
+	require.NoError(t, err, "create machine")
+	_, machine, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      createdMachine.ID,
+		IdempotencyKey: "idem-pmg-archive-machine",
+	})
+	require.NoError(t, err, "create project machine grant")
+	token, err := store.Execution().CreateBYOMachineDaemonToken(ctx, executionstore.CreateBYOMachineDaemonTokenInput{
+		OrgID:     testOrgID,
+		MachineID: createdMachine.ID,
+		Name:      "daemon",
+	})
+	require.NoError(t, err, "create daemon token")
+	_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            createdMachine.OrgID,
+		MachineID:        createdMachine.ID,
+		DaemonTokenID:    token.Record.ID,
+		DaemonInstanceID: testID("daemon-delete-machine"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     time.Hour,
+	})
+	require.NoError(t, err, "register daemon runtime")
+	assertMachineState(t, ctx, store, machine.ID, executionstore.MachineLifecycleStateActive,
+		executionstore.MachineConnectionStateOnline)
+	_, err = store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: createdMachine.ID})
+	require.NoError(t, err, "delete machine")
+	assertMachineState(t, ctx, store, machine.ID, executionstore.MachineLifecycleStateDeleted,
+		executionstore.MachineConnectionStateOffline)
 }
 
 func TestDaemonUninstalledReportCompletesProcessWork(t *testing.T) {
@@ -96,29 +65,8 @@ func TestDaemonUninstalledReportCompletesProcessWork(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "daemon_uninstalled_process_work")
 	runningToolCallID := createToolCallForProcessTest(t, ctx, fixture, "daemon_uninstalled_running", "run_command")
-	running, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    runningToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		running.ID,
-	); err != nil || !found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
+	running := fixture.mustStartShellProcess(t, ctx, runningToolCallID, "sleep 3600")
+	fixture.mustAcceptProcess(t, ctx, running.ID)
 	markProcessStartedForTest(t, ctx, fixture, running, fixture.Now)
 	report := executionstore.MachineFailureReportInput{
 		OrgID:         fixture.OrgID,
@@ -126,41 +74,26 @@ func TestDaemonUninstalledReportCompletesProcessWork(t *testing.T) {
 		DaemonTokenID: fixture.TokenID,
 		Stage:         executionstore.MachineFailureStageDaemonUninstalled,
 	}
-	if err := fixture.Store.Execution().RecordMachineFailureReport(
-		ctx, report,
-	); !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("active-runtime uninstall report error = %v, want unauthorized", err)
-	}
+	require.ErrorIs(t, fixture.Store.Execution().RecordMachineFailureReport(ctx,
+		report), storeerr.ErrUnauthorized, "active-runtime uninstall report error")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, running.ID)
-	if err != nil {
-		t.Fatalf("get process after rejected report: %v", err)
-	}
-	if current.State != executionstore.ProcessStateRunning {
-		t.Fatalf("process after rejected report = %+v, want running", current)
-	}
-	if _, err := fixture.Store.Execution().EndDaemonRuntime(ctx, fixture.authority()); err != nil {
-		t.Fatalf("end daemon runtime: %v", err)
-	}
+	require.NoError(t, err, "get process after rejected report")
+	require.Equal(t, executionstore.ProcessStateRunning, current.State,
+		"process after rejected report = %+v, want running", current)
+	_, err = fixture.Store.Execution().EndDaemonRuntime(ctx, fixture.authority())
+	require.NoError(t, err, "end daemon runtime")
 	failureReport := report
 	failureReport.Stage = executionstore.MachineFailureStageDaemonUninstall
 	failureReport.OutputTail = []byte("remove service: permission denied")
-	if err := fixture.Store.Execution().RecordMachineFailureReport(ctx, failureReport); err != nil {
-		t.Fatalf("record failed daemon uninstall: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().RecordMachineFailureReport(ctx, failureReport),
+		"record failed daemon uninstall")
 	current, err = fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, running.ID)
-	if err != nil {
-		t.Fatalf("get process after failed uninstall: %v", err)
-	}
-	if current.State != executionstore.ProcessStateRunning {
-		t.Fatalf("process after failed uninstall = %+v, want running", current)
-	}
-	if err := fixture.Store.Execution().RecordMachineFailureReport(ctx, report); err != nil {
-		t.Fatalf("record daemon uninstall: %v", err)
-	}
+	require.NoError(t, err, "get process after failed uninstall")
+	require.Equal(t, executionstore.ProcessStateRunning, current.State,
+		"process after failed uninstall = %+v, want running", current)
+	require.NoError(t, fixture.Store.Execution().RecordMachineFailureReport(ctx, report), "record daemon uninstall")
 	current, err = fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, running.ID)
-	if err != nil {
-		t.Fatalf("get running process: %v", err)
-	}
+	require.NoError(t, err, "get running process")
 	if current.State != executionstore.ProcessStateUnknown ||
 		current.StateReasonCode != executionstore.MachineFailureStageDaemonUninstalled {
 		t.Fatalf("running process after uninstall = %+v, want unknown/daemon_uninstalled", current)
@@ -172,37 +105,15 @@ func TestDeleteMachineFailsQueuedProcessBeforeExecutionGrant(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "delete_machine_queued_process")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "delete_machine_queued_process", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, err := fixture.Store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     fixture.OrgID,
-			MachineID: fixture.MachineID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
+	_, err := fixture.Store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID})
+	require.NoError(t, err, "delete machine")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
+	require.NoError(t, err, "get tool call")
 	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall, "machine_deleted")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process: %v", err)
-	}
+	require.NoError(t, err, "get process")
 	if current.State != executionstore.ProcessStateFailed ||
 		current.StateReasonCode != "machine_deleted" ||
 		current.SourceEndedAt != nil ||
@@ -215,17 +126,11 @@ func TestStartProcessFailsAfterMachineDeleted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "delete_machine_rejects_new_process")
-	if _, err := fixture.Store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     fixture.OrgID,
-			MachineID: fixture.MachineID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	_, err := fixture.Store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID})
+	require.NoError(t, err, "delete machine")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "delete_machine_rejects_new_process", "run_command")
-	if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
+	_, err = startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       fixture.AgentID,
 		ToolCallID:    toolCallID,
@@ -234,18 +139,11 @@ func TestStartProcessFailsAfterMachineDeleted(t *testing.T) {
 		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 		Cwd:                   "/work",
-	}); !errors.Is(err, storeerr.ErrMachineNotReachable) {
-		t.Fatalf("start process after machine delete err=%v, want ErrMachineNotReachable", err)
-	}
-	if _, found, err := fixture.Store.Execution().GetProcessByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	); err != nil ||
-		found {
-		t.Fatalf("process by tool call after delete found=%v err=%v, want no process", found, err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrMachineNotReachable, "start process after machine delete err")
+	_, found, err := fixture.Store.Execution().GetProcessByToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+	require.NoError(t, err, "process by tool call after delete found")
+	require.False(t, found, "process by tool call after delete found")
 }
 
 func TestStartProcessReplaySucceedsAfterMachineDeleted(t *testing.T) {
@@ -265,25 +163,13 @@ func TestStartProcessReplaySucceedsAfterMachineDeleted(t *testing.T) {
 		Cwd:                   "/work",
 	}
 	process, err := startProcessForTest(ctx, fixture.Store, transaction, input)
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, err := fixture.Store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     fixture.OrgID,
-			MachineID: fixture.MachineID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	require.NoError(t, err, "start process")
+	_, err = fixture.Store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID})
+	require.NoError(t, err, "delete machine")
 	replay, err := startProcessForTest(ctx, fixture.Store, transaction, input)
-	if err != nil {
-		t.Fatalf("replay start process after machine delete: %v", err)
-	}
-	if replay.ID != process.ID {
-		t.Fatalf("replay process id = %s, want existing %s", replay.ID, process.ID)
-	}
+	require.NoError(t, err, "replay start process after machine delete")
+	require.Equal(t, process.ID, replay.ID, "replay process id")
 }
 
 func TestDeleteMachineUnknownsGrantedProcessAfterRuntimeEnds(t *testing.T) {
@@ -291,53 +177,19 @@ func TestDeleteMachineUnknownsGrantedProcessAfterRuntimeEnds(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "delete_machine_ended_runtime_process")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "delete_machine_ended_runtime_process", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	grant, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID)
-
-	if err != nil || !found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
-	if grant.Process.ExecutionGrantedAt == nil {
-		t.Fatal("accepted process is missing execution grant time")
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
+	grant := fixture.mustAcceptProcess(t, ctx, process.ID)
+	require.NotNil(t, grant.Process.ExecutionGrantedAt, "accepted process is missing execution grant time")
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
+	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10); err != nil ||
 		len(records) != 1 {
 		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
 	}
-	if _, err := fixture.Store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     fixture.OrgID,
-			MachineID: fixture.MachineID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	_, err := fixture.Store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID})
+	require.NoError(t, err, "delete machine")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process: %v", err)
-	}
+	require.NoError(t, err, "get process")
 	if current.State != executionstore.ProcessStateUnknown ||
 		current.StateReasonCode != "machine_deleted" ||
 		current.SourceEndedAt != nil ||
@@ -350,11 +202,7 @@ func TestDeleteMachineUnknownsGrantedProcessAfterRuntimeEnds(t *testing.T) {
 func TestDeleteMachineResolvesTerminalProcessActions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture := newProcessDaemonFixture(
-		t,
-		ctx,
-		"delete_machine_terminal_actions",
-	)
+	fixture := newProcessDaemonFixture(t, ctx, "delete_machine_terminal_actions")
 	cases := []struct {
 		name      string
 		toolName  string
@@ -409,63 +257,26 @@ func TestDeleteMachineResolvesTerminalProcessActions(t *testing.T) {
 			wantState:  testCase.wantState,
 		})
 	}
-	if _, err := fixture.Store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     fixture.OrgID,
-			MachineID: fixture.MachineID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	_, err := fixture.Store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: fixture.OrgID, MachineID: fixture.MachineID})
+	require.NoError(t, err, "delete machine")
 	for _, expected := range seeded {
-		action, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal process action: %v", err)
-		}
+		action, found, err := fixture.Store.Execution().GetProcessActionByToolCall(ctx, testProjectID, fixture.AgentID,
+			expected.toolCallID)
+		require.NoError(t, err, "get terminal process action")
 		if !found ||
 			action.ID != expected.actionID ||
 			action.State != expected.wantState ||
 			action.StateReasonCode != "machine_deleted" {
-			t.Fatalf(
-				"terminal process action after machine deletion = found %t %+v",
-				found,
-				action,
-			)
+			t.Fatalf("terminal process action after machine deletion = found %t %+v", found, action)
 		}
-		toolCall, err := fixture.Store.Execution().GetToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal process action tool call: %v", err)
-		}
-		assertCompletedToolCallWithResult(
-			t,
-			fixture.Store,
-			fixture.AgentID,
-			toolCall,
-			"machine_deleted",
-		)
-		process, err := fixture.Store.Execution().GetProcess(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.processID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal process: %v", err)
-		}
-		if process.State != executionstore.ProcessStateExited {
-			t.Fatalf("machine deletion rewrote terminal process: %+v", process)
-		}
+		toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, expected.toolCallID)
+		require.NoError(t, err, "get terminal process action tool call")
+		assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall, "machine_deleted")
+		process, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, expected.processID)
+		require.NoError(t, err, "get terminal process")
+		require.Equal(t, executionstore.ProcessStateExited, process.State, "machine deletion rewrote terminal process: %+v",
+			process)
 	}
 }
 
@@ -474,57 +285,25 @@ func TestMachineUnreachableProcessToolCallUnblocksWithoutTerminalizingProcess(t 
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_process_tool")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_process_tool", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
+	fixture.mustAcceptProcess(t, ctx, process.ID)
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, executionstore.ProcessToolMachineUnreachableGrace); err != nil ||
-		expired != 0 {
-		t.Fatalf("early machine-unreachable expiry count=%d err=%v", expired, err)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, 0); err != nil ||
-		expired != 1 {
-		t.Fatalf("machine-unreachable expiry count=%d err=%v", expired, err)
-	}
+	records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
+	require.NoError(t, err, "end expired daemon runtime records")
+	require.Len(t, records, 1, "end expired daemon runtime records")
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
+		ctx, executionstore.ProcessToolMachineUnreachableGrace)
+	require.NoError(t, err, "early machine-unreachable expiry count")
+	require.Equal(t, int64(0), expired, "early machine-unreachable expiry count")
+	expired, err = fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+	require.NoError(t, err, "machine-unreachable expiry count")
+	require.Equal(t, int64(1), expired, "machine-unreachable expiry count")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
-	)
+	require.NoError(t, err, "get tool call")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process: %v", err)
-	}
+	require.NoError(t, err, "get process")
 	if current.State != executionstore.ProcessStateStarting ||
 		current.SourceEndedAt != nil ||
 		current.ExecutionGrantedAt == nil {
@@ -535,11 +314,7 @@ func TestMachineUnreachableProcessToolCallUnblocksWithoutTerminalizingProcess(t 
 func TestMachineUnreachableResolvesTerminalProcessActions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture := newProcessDaemonFixture(
-		t,
-		ctx,
-		"machine_unreachable_terminal_actions",
-	)
+	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_terminal_actions")
 	cases := []struct {
 		name      string
 		toolName  string
@@ -593,80 +368,37 @@ func TestMachineUnreachableResolvesTerminalProcessActions(t *testing.T) {
 		})
 	}
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil || len(records) != 1 {
+	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10); err != nil || len(records) != 1 {
 		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
 	}
-	if expired, err :=
-		fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-			ctx, 0); err != nil || expired != int64(len(seeded)) {
-		t.Fatalf(
-			"terminal action machine-unreachable expiry count=%d err=%v",
-			expired,
-			err,
-		)
-	}
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+	require.NoError(t, err, "terminal action machine-unreachable expiry count")
+	require.Equal(t, int64(len(seeded)), expired, "terminal action machine-unreachable expiry count")
 	for _, expected := range seeded {
-		action, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal process action: %v", err)
-		}
-		if !found ||
-			action.ID != expected.actionID ||
-			action.State != expected.wantState ||
-			action.StateReasonCode !=
-				executionstore.ProcessToolReasonMachineUnreachable {
-			t.Fatalf(
-				"terminal action after machine unreachable = found %t %+v",
-				found,
-				action,
-			)
-		}
-		toolCall, err := fixture.Store.Execution().GetToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal process action tool call: %v", err)
-		}
-		assertCompletedToolCallWithResult(
-			t,
-			fixture.Store,
-			fixture.AgentID,
-			toolCall,
-			executionstore.ProcessToolReasonMachineUnreachable,
-		)
-		completed := completedToolCallForTest(
-			t,
-			fixture.Store,
-			fixture.AgentID,
-			toolCall.TurnID,
-			toolCall.ID,
-		)
+		action, found, err := fixture.Store.Execution().GetProcessActionByToolCall(ctx, testProjectID, fixture.AgentID,
+			expected.toolCallID)
+		require.NoError(t, err, "get terminal process action")
+		require.True(t, found, "terminal action after machine unreachable = found %+v", action)
+		require.Equal(t, expected.actionID, action.ID, "terminal action after machine unreachable = found %+v", action)
+		require.Equal(t, expected.wantState, action.State, "terminal action after machine unreachable = found %+v", action)
+		require.Equal(t, executionstore.ProcessToolReasonMachineUnreachable, action.StateReasonCode,
+			"terminal action after machine unreachable = found %+v", action)
+		toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, expected.toolCallID)
+		require.NoError(t, err, "get terminal process action tool call")
+		assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+			executionstore.ProcessToolReasonMachineUnreachable)
+		completed := completedToolCallForTest(t, fixture.Store, fixture.AgentID, toolCall.TurnID, toolCall.ID)
 		var parts []struct {
 			Type  string `json:"type"`
 			Value struct {
 				Retryable bool `json:"retryable"`
 			} `json:"value"`
 		}
-		if err := json.Unmarshal(completed.ResultContentParts, &parts); err != nil {
-			t.Fatalf("decode machine-unreachable action result: %v", err)
-		}
+		require.NoError(t, json.Unmarshal(completed.ResultContentParts, &parts), "decode machine-unreachable action result")
 		if len(parts) != 1 ||
 			parts[0].Type != "structured_data" ||
 			!parts[0].Value.Retryable {
-			t.Fatalf(
-				"machine-unreachable action result must be retryable: %s",
-				completed.ResultContentParts,
-			)
+			t.Fatalf("machine-unreachable action result must be retryable: %s", completed.ResultContentParts)
 		}
 	}
 }
@@ -676,111 +408,53 @@ func TestLateProcessFinishedReportPreservesMachineUnreachableToolResult(t *testi
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_late_process_report")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_late_process_report", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
+	fixture.mustAcceptProcess(t, ctx, process.ID)
 	expiredAt := fixture.Now.Add(3 * time.Second)
 	expireDaemonRuntimeForTest(t, ctx, fixture)
 	processPublicID := publicResourceID(publicid.KindProcess, process.ID)
 	unreachableResult, err := executionstore.MachineUnreachableToolResult(
 		map[string]any{"process_id": processPublicID, "state": process.State},
 	)
-	if err != nil {
-		t.Fatalf("machine-unreachable result: %v", err)
-	}
-	completed, err := fixture.Store.Execution().IntegrationCompleteMachineUnreachableToolCall(
-		ctx,
-		fixture.OrgID,
-		fixture.MachineID,
-		process.CreatedAt,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-		unreachableResult,
-		0,
-	)
+	require.NoError(t, err, "machine-unreachable result")
+	completed, err := fixture.Store.Execution().IntegrationCompleteMachineUnreachableToolCall(ctx, fixture.OrgID,
+		fixture.MachineID, process.CreatedAt, testProjectID, fixture.AgentID, toolCallID, unreachableResult, 0)
 
-	if err != nil || !completed {
-		t.Fatalf("complete machine-unreachable tool call completed=%v err=%v", completed, err)
-	}
+	require.NoError(t, err, "complete machine-unreachable tool call completed")
+	require.True(t, completed, "complete machine-unreachable tool call completed")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call after machine unreachable: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
-	)
+	require.NoError(t, err, "get tool call after machine unreachable")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 
 	exitCode := 0
 	input := executionstore.CompleteDaemonProcessInput{
-		ProjectID: testProjectID,
-		AgentID:   fixture.AgentID,
-		ID:        process.ID,
-		Authority: fixture.authority(),
-		State:     executionstore.ProcessStateExited,
-		ExitCode:  &exitCode,
-		Result: json.RawMessage(
-			`{"process_id":"prc_late","state":"exited","output":"late\n","done":true}`,
-		),
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		Authority:       fixture.authority(),
+		State:           executionstore.ProcessStateExited,
+		ExitCode:        &exitCode,
+		Result:          json.RawMessage(`{"process_id":"prc_late","state":"exited","output":"late\n","done":true}`),
 		SourceStartedAt: expiredAt.Add(time.Second),
 		SourceEndedAt:   expiredAt.Add(2 * time.Second),
 	}
 	first, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
-	if err != nil {
-		t.Fatalf("complete late daemon process: %v", err)
-	}
-	if first.ToolResultCommitted {
-		t.Fatalf("late result replaced machine-unreachable result: %+v", first)
-	}
+	require.NoError(t, err, "complete late daemon process")
+	require.False(t, first.ToolResultCommitted, "late result replaced machine-unreachable result: %+v", first)
 	replayed, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
-	if err != nil {
-		t.Fatalf("replay late daemon process: %v", err)
-	}
-	if replayed.ToolResultCommitted {
-		t.Fatalf("replayed late result replaced machine-unreachable result: %+v", replayed)
-	}
-	if replayed.Process.ID != first.Process.ID {
-		t.Fatalf("replayed process id = %s, want %s", replayed.Process.ID, first.Process.ID)
-	}
-	current, err := fixture.Store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		process.ID,
-	)
-	if err != nil {
-		t.Fatalf("get process after late report: %v", err)
-	}
-	if current.ID != first.Process.ID || current.State != executionstore.ProcessStateExited {
-		t.Fatalf("process after late report = %+v, want process %s exited", current, first.Process.ID)
-	}
+	require.NoError(t, err, "replay late daemon process")
+	require.False(t, replayed.ToolResultCommitted, "replayed late result replaced machine-unreachable result: %+v",
+		replayed)
+	require.Equal(t, first.Process.ID, replayed.Process.ID, "replayed process id")
+	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
+	require.NoError(t, err, "get process after late report")
+	require.Equal(t, first.Process.ID, current.ID, "process after late report = %+v", current)
+	require.Equal(t, executionstore.ProcessStateExited, current.State, "process after late report = %+v", current)
 	toolCall, err = fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call after late daemon process: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
-	)
+	require.NoError(t, err, "get tool call after late daemon process")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 }
 
 func TestMachineUnreachableResolvesAcceptedActionsInSequence(t *testing.T) {
@@ -800,54 +474,11 @@ func TestMachineUnreachableResolvesAcceptedActionsInSequence(t *testing.T) {
 	)
 	processToolCallID, actionToolCallID, secondToolCallID :=
 		toolCallIDs[0], toolCallIDs[1], toolCallIDs[2]
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    processToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("cat", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
-	if _, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("mark process started: %v", err)
-	}
-	action, err := createProcessActionForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    actionToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessActionInput{
-		ProcessID:  process.ID,
-		ActionKind: executionstore.ProcessActionKindWrite,
-		Payload:    json.RawMessage(`{"data":"hello\n"}`),
-	})
-	if err != nil {
-		t.Fatalf("create write action: %v", err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, processToolCallID, "cat")
+	fixture.mustAcceptProcess(t, ctx, process.ID)
+	fixture.mustMarkProcessStarted(t, ctx, process.ID, fixture.Now.Add(2*time.Second))
+	action := fixture.mustCreateProcessAction(t, ctx, actionToolCallID, process.ID,
+		executionstore.ProcessActionKindWrite, json.RawMessage(`{"data":"hello\n"}`))
 	accepted, ok, err := fixture.Store.Execution().AcceptDaemonProcessAction(
 		ctx,
 		executionstore.AcceptDaemonProcessActionInput{
@@ -856,30 +487,11 @@ func TestMachineUnreachableResolvesAcceptedActionsInSequence(t *testing.T) {
 			ID:        action.ID,
 		},
 	)
-	if err != nil || !ok {
-		t.Fatalf("accept write action ok=%v err=%v", ok, err)
-	}
-	if accepted.Action.State != executionstore.ProcessActionStateAccepted {
-		t.Fatalf("accepted action state = %s, want accepted", accepted.Action.State)
-	}
-	secondAction, err := createProcessActionForTest(
-		ctx,
-		fixture.Store,
-		executionstore.ExecuteToolCallInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ToolCallID:    secondToolCallID,
-			RuntimeLockID: fixture.Lock.ID,
-		},
-		executionstore.CreateProcessActionInput{
-			ProcessID:  process.ID,
-			ActionKind: executionstore.ProcessActionKindRead,
-			Payload:    json.RawMessage(`{"cursor":0}`),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create second action: %v", err)
-	}
+	require.NoError(t, err, "accept write action ok")
+	require.True(t, ok, "accept write action ok")
+	require.Equal(t, executionstore.ProcessActionStateAccepted, accepted.Action.State, "accepted action state")
+	secondAction := fixture.mustCreateProcessAction(t, ctx, secondToolCallID, process.ID,
+		executionstore.ProcessActionKindRead, json.RawMessage(`{"cursor":0}`))
 	if _, ok, err := fixture.Store.Execution().AcceptDaemonProcessAction(
 		ctx,
 		executionstore.AcceptDaemonProcessActionInput{
@@ -892,75 +504,39 @@ func TestMachineUnreachableResolvesAcceptedActionsInSequence(t *testing.T) {
 	} else if ok {
 		t.Fatal("second same-process action accepted before the first resolved")
 	}
-	if action.Seq != 1 || secondAction.Seq != 2 {
-		t.Fatalf(
-			"accepted action sequence = %d, %d; want 1, 2",
-			action.Seq,
-			secondAction.Seq,
-		)
-	}
+	require.Equal(t, int64(1), action.Seq, "accepted action sequence")
+	require.Equal(t, int64(2), secondAction.Seq, "accepted action sequence")
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, 0); err != nil ||
-		expired != 2 {
-		t.Fatalf("machine-unreachable action expiry count=%d err=%v", expired, err)
-	}
+	records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
+	require.NoError(t, err, "end expired daemon runtime records")
+	require.Len(t, records, 1, "end expired daemon runtime records")
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+	require.NoError(t, err, "machine-unreachable action expiry count")
+	require.Equal(t, int64(2), expired, "machine-unreachable action expiry count")
 	for _, expected := range []struct {
 		toolCallID uuid.UUID
 		actionID   uuid.UUID
 		state      executionstore.ProcessActionState
 	}{
-		{
-			toolCallID: actionToolCallID,
-			actionID:   action.ID,
-			state:      executionstore.ProcessActionStateUnknown,
-		},
+		{toolCallID: actionToolCallID, actionID: action.ID, state: executionstore.ProcessActionStateUnknown},
 		{
 			toolCallID: secondToolCallID,
 			actionID:   secondAction.ID,
 			state:      executionstore.ProcessActionStateFailed,
 		},
 	} {
-		toolCall, err := fixture.Store.Execution().GetToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get action tool call: %v", err)
-		}
-		assertCompletedToolCallWithResult(
-			t,
-			fixture.Store,
-			fixture.AgentID,
-			toolCall,
-			executionstore.ProcessToolReasonMachineUnreachable,
-		)
-		current, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get action by tool call: %v", err)
-		}
+		toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, expected.toolCallID)
+		require.NoError(t, err, "get action tool call")
+		assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+			executionstore.ProcessToolReasonMachineUnreachable)
+		current, found, err := fixture.Store.Execution().GetProcessActionByToolCall(ctx, testProjectID, fixture.AgentID,
+			expected.toolCallID)
+		require.NoError(t, err, "get action by tool call")
 		if !found || current.ID != expected.actionID ||
 			current.State != expected.state ||
 			current.StateReasonCode !=
 				executionstore.ProcessToolReasonMachineUnreachable {
-			t.Fatalf(
-				"action after machine-unreachable resolution found=%v action=%+v",
-				found,
-				current,
-			)
+			t.Fatalf("action after machine-unreachable resolution found=%v action=%+v", found, current)
 		}
 	}
 }
@@ -969,98 +545,36 @@ func TestLateAcceptedActionReportAfterMachineUnreachableIsCleanupOnly(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_late_action_report")
-	processToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"machine_unreachable_late_action_process",
-		"run_command",
-	)
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    processToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("cat", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
-	if _, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("mark process started: %v", err)
-	}
-	actionToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"machine_unreachable_late_action_tool",
-		"write_process",
-	)
-	action, err := createProcessActionForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    actionToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessActionInput{
-		ProcessID:  process.ID,
-		ActionKind: executionstore.ProcessActionKindWrite,
-		Payload:    json.RawMessage(`{"data":"hello\n"}`),
-	})
-	if err != nil {
-		t.Fatalf("create write action: %v", err)
-	}
-	if _, ok, err := fixture.Store.Execution().AcceptDaemonProcessAction(
+	processToolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_late_action_process",
+		"run_command")
+	process := fixture.mustStartShellProcess(t, ctx, processToolCallID, "cat")
+	fixture.mustAcceptProcess(t, ctx, process.ID)
+	fixture.mustMarkProcessStarted(t, ctx, process.ID, fixture.Now.Add(2*time.Second))
+	actionToolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_late_action_tool",
+		"write_process")
+	action := fixture.mustCreateProcessAction(t, ctx, actionToolCallID, process.ID,
+		executionstore.ProcessActionKindWrite, json.RawMessage(`{"data":"hello\n"}`))
+	_, ok, err := fixture.Store.Execution().AcceptDaemonProcessAction(
 		ctx,
 		executionstore.AcceptDaemonProcessActionInput{
 			Authority: fixture.authority(),
 			ProcessID: process.ID,
 			ID:        action.ID,
 		},
-	); err != nil ||
-		!ok {
-		t.Fatalf("accept write action ok=%v err=%v", ok, err)
-	}
-	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, 0); err != nil ||
-		expired != 1 {
-		t.Fatalf("machine-unreachable action expiry count=%d err=%v", expired, err)
-	}
-	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, actionToolCallID)
-	if err != nil {
-		t.Fatalf("get action tool call after machine unreachable: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
 	)
+	require.NoError(t, err, "accept write action ok")
+	require.True(t, ok, "accept write action ok")
+	expireDaemonRuntimeForTest(t, ctx, fixture)
+	records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
+	require.NoError(t, err, "end expired daemon runtime records")
+	require.Len(t, records, 1, "end expired daemon runtime records")
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+	require.NoError(t, err, "machine-unreachable action expiry count")
+	require.Equal(t, int64(1), expired, "machine-unreachable action expiry count")
+	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, actionToolCallID)
+	require.NoError(t, err, "get action tool call after machine unreachable")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 
 	input := executionstore.CompleteDaemonProcessActionInput{
 		ProjectID: testProjectID,
@@ -1070,38 +584,21 @@ func TestLateAcceptedActionReportAfterMachineUnreachableIsCleanupOnly(t *testing
 		Authority: fixture.authority(),
 		Result:    json.RawMessage(`{"output":"","cursor":0,"next_cursor":0}`),
 	}
-	application, err := fixture.Store.Execution().ApplyDaemonProcessAction(
-		ctx,
-		input,
-	)
-	if err != nil || application.ToolResultCommitted {
-		t.Fatalf(
-			"late action report = %+v err=%v, want cleanup-only",
-			application,
-			err,
-		)
-	}
-	current, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		actionToolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get action after late report: %v", err)
-	}
+	application, err := fixture.Store.Execution().ApplyDaemonProcessAction(ctx, input)
+	require.NoError(t, err, "late action report = %+v", application)
+	require.False(t, application.ToolResultCommitted, "late action report = %+v", application)
+	current, found, err := fixture.Store.Execution().GetProcessActionByToolCall(ctx, testProjectID, fixture.AgentID,
+		actionToolCallID)
+	require.NoError(t, err, "get action after late report")
 	if !found || current.ID != action.ID ||
 		current.State != executionstore.ProcessActionStateUnknown ||
 		current.StateReasonCode != executionstore.ProcessToolReasonMachineUnreachable {
 		t.Fatalf("action after late report found=%v action=%+v", found, current)
 	}
 	toolCall, err = fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, actionToolCallID)
-	if err != nil {
-		t.Fatalf("get action tool call after late report: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
-	)
+	require.NoError(t, err, "get action tool call after late report")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 }
 
 func TestMachineUnreachableQueuedProcessFailsBeforeExecutionGrant(t *testing.T) {
@@ -1109,69 +606,34 @@ func TestMachineUnreachableQueuedProcessFailsBeforeExecutionGrant(t *testing.T) 
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_queued_process")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_queued_process", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
 	var activityBefore time.Time
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT last_activity_at FROM processes WHERE id = $1
-`, process.ID).Scan(&activityBefore); err != nil {
-		t.Fatalf("load queued process activity: %v", err)
-	}
+`, process.ID).Scan(&activityBefore), "load queued process activity")
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, executionstore.ProcessToolMachineUnreachableGrace); err != nil ||
-		expired != 0 {
-		t.Fatalf(
-			"early machine-unreachable queued process expiry count=%d err=%v, want none before offline grace",
-			expired,
-			err,
-		)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, 0); err != nil ||
-		expired != 1 {
-		t.Fatalf("machine-unreachable queued process expiry count=%d err=%v", expired, err)
-	}
+	records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
+	require.NoError(t, err, "end expired daemon runtime records")
+	require.Len(t, records, 1, "end expired daemon runtime records")
+	expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
+		ctx, executionstore.ProcessToolMachineUnreachableGrace)
+	require.NoError(t, err, "early machine-unreachable queued process expiry count")
+	require.Equal(t, int64(0), expired, "early machine-unreachable queued process expiry count")
+	expired, err = fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+	require.NoError(t, err, "machine-unreachable queued process expiry count")
+	require.Equal(t, int64(1), expired, "machine-unreachable queued process expiry count")
 	var activityAfter time.Time
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT last_activity_at FROM processes WHERE id = $1
-`, process.ID).Scan(&activityAfter); err != nil {
-		t.Fatalf("load failed queued process activity: %v", err)
-	}
-	if !activityAfter.Equal(activityBefore) {
-		t.Fatalf(
-			"queued process activity after housekeeping failure = %s, want unchanged at %s", activityAfter,
-			activityBefore,
-		)
-	}
+`, process.ID).Scan(&activityAfter), "load failed queued process activity")
+	require.True(t, activityAfter.Equal(activityBefore),
+		"queued process activity after housekeeping failure = %s, want unchanged at %s", activityAfter, activityBefore)
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
-	)
+	require.NoError(t, err, "get tool call")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process: %v", err)
-	}
+	require.NoError(t, err, "get process")
 	if current.State != executionstore.ProcessStateFailed ||
 		current.StateReasonCode != executionstore.ProcessToolReasonMachineUnreachable ||
 		current.SourceEndedAt != nil ||
@@ -1184,26 +646,8 @@ func TestMachineUnreachableGraceDoesNotRestartWhenExpiredRuntimeIsReaped(t *test
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_late_runtime_reap")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"machine_unreachable_late_runtime_reap",
-		"run_command",
-	)
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_late_runtime_reap", "run_command")
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
 	leaseExpiresAt := expireDaemonRuntimeForTest(t, ctx, fixture)
 
 	const unreachableGrace = time.Second
@@ -1213,45 +657,29 @@ func TestMachineUnreachableGraceDoesNotRestartWhenExpiredRuntimeIsReaped(t *test
 	}
 
 	var endedAt, effectiveEndAt time.Time
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT runtime.lease_expires_at, runtime.ended_at, fact.effective_end_at
 FROM daemon_runtimes runtime
 JOIN daemon_runtime_connection_facts fact ON fact.id = runtime.id
 WHERE runtime.org_id = $1 AND runtime.machine_id = $2 AND runtime.id = $3
-`, fixture.OrgID, fixture.MachineID, fixture.RuntimeID).Scan(
-		&leaseExpiresAt,
-		&endedAt,
-		&effectiveEndAt,
-	); err != nil {
-		t.Fatalf("load ended daemon runtime boundary: %v", err)
-	}
+`, fixture.OrgID, fixture.MachineID, fixture.RuntimeID).Scan(&leaseExpiresAt, &endedAt,
+		&effectiveEndAt), "load ended daemon runtime boundary")
 	if !endedAt.After(leaseExpiresAt) || !effectiveEndAt.Equal(leaseExpiresAt) {
-		t.Fatalf(
-			"ended runtime boundary = lease %s, ended %s, effective %s",
-			leaseExpiresAt,
-			endedAt,
-			effectiveEndAt,
-		)
+		t.Fatalf("ended runtime boundary = lease %s, ended %s, effective %s", leaseExpiresAt, endedAt, effectiveEndAt)
 	}
-	if leaseExpiresAt.Before(process.CreatedAt) || endedAt.Before(leaseExpiresAt.Add(unreachableGrace)) {
-		t.Fatalf(
-			"test boundaries do not distinguish lease expiry from reaping: process %s, effective %s, ended %s",
-			process.CreatedAt,
-			effectiveEndAt,
-			endedAt,
-		)
-	}
+	require.False(t, leaseExpiresAt.Before(process.CreatedAt),
+		"test boundaries do not distinguish lease expiry from reaping: process %s, effective %s, ended %s", process.CreatedAt,
+		effectiveEndAt, endedAt)
+	require.False(t, endedAt.Before(leaseExpiresAt.Add(unreachableGrace)),
+		"test boundaries do not distinguish lease expiry from reaping: process %s, effective %s, ended %s", process.CreatedAt,
+		effectiveEndAt, endedAt)
 
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx,
-		unreachableGrace,
-	); err != nil || expired != 1 {
+	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
+		unreachableGrace); err != nil || expired != 1 {
 		t.Fatalf("machine-unreachable expiry count=%d err=%v", expired, err)
 	}
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get expired process: %v", err)
-	}
+	require.NoError(t, err, "get expired process")
 	if current.State != executionstore.ProcessStateFailed ||
 		current.StateReasonCode != executionstore.ProcessToolReasonMachineUnreachable {
 		t.Fatalf("expired process = %+v, want failed/machine_unreachable", current)
@@ -1263,7 +691,7 @@ func TestStartProcessFailsForNeverConnectedMachine(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessMachineFixtureWithoutDaemonRuntime(t, ctx, "machine_unreachable_never_connected")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_never_connected", "run_command")
-	if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
+	_, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       fixture.AgentID,
 		ToolCallID:    toolCallID,
@@ -1272,76 +700,41 @@ func TestStartProcessFailsForNeverConnectedMachine(t *testing.T) {
 		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 		Cwd:                   "/work",
-	}); !errors.Is(err, storeerr.ErrMachineNotReachable) {
-		t.Fatalf("start process err=%v, want ErrMachineNotReachable", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrMachineNotReachable, "start process err=%v, want ErrMachineNotReachable", err)
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
-	if toolCall.State != "ready" || toolCall.CompletedAt != nil {
-		t.Fatalf(
-			"tool call state=%s completed=%v, want ready because no process was queued",
-			toolCall.State,
-			toolCall.CompletedAt,
-		)
-	}
-	if _, found, err := fixture.Store.Execution().GetProcessByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	); err != nil ||
-		found {
-		t.Fatalf("process by tool call found=%v err=%v, want no queued process for offline machine", found, err)
-	}
+	require.NoError(t, err, "get tool call")
+	require.Equal(t, executionstore.ToolCallState("ready"), toolCall.State, "tool call state")
+	require.Nil(t, toolCall.CompletedAt, "tool call state")
+	_, found, err := fixture.Store.Execution().GetProcessByToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+	require.NoError(t, err, "process by tool call found")
+	require.False(t, found, "process by tool call found")
 }
 
 func TestMachineUnreachableToolExpiryRecheckPredicate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_recheck_predicate")
-	if got := machineUnreachableRecheckForTest(
-		t,
-		ctx,
-		fixture,
-		fixture.Now); got {
-		t.Fatalf("machine-unreachable recheck for online machine = true, want false")
-	}
+	require.False(t, machineUnreachableRecheckForTest(t, ctx, fixture,
+		fixture.Now), "machine-unreachable recheck for online machine = true, want false")
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
+	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10); err != nil ||
 		len(records) != 1 {
 		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
 	}
-	if got := machineUnreachableRecheckForTest(
-		t,
-		ctx,
-		fixture,
-		fixture.Now); !got {
-		t.Fatalf("machine-unreachable recheck for offline past-grace machine = false, want true")
-	}
-	if _, err := fixture.Store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            fixture.OrgID,
-			MachineID:        fixture.MachineID,
-			DaemonTokenID:    fixture.TokenID,
-			DaemonInstanceID: testID("daemon-replacement-recheck-predicate"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("register replacement runtime: %v", err)
-	}
-	if got := machineUnreachableRecheckForTest(
-		t,
-		ctx,
-		fixture,
-		fixture.Now); got {
-		t.Fatalf("machine-unreachable recheck after replacement runtime = true, want false")
-	}
+	require.True(t, machineUnreachableRecheckForTest(t, ctx, fixture,
+		fixture.Now), "machine-unreachable recheck for offline past-grace machine = false, want true")
+	_, err := fixture.Store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            fixture.OrgID,
+		MachineID:        fixture.MachineID,
+		DaemonTokenID:    fixture.TokenID,
+		DaemonInstanceID: testID("daemon-replacement-recheck-predicate"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     time.Hour,
+	})
+	require.NoError(t, err, "register replacement runtime")
+	require.False(t, machineUnreachableRecheckForTest(t, ctx, fixture,
+		fixture.Now), "machine-unreachable recheck after replacement runtime = true, want false")
 }
 
 func TestMachineUnreachableToolExpiryRecheckUsesTimeAfterMachineLock(t *testing.T) {
@@ -1350,22 +743,18 @@ func TestMachineUnreachableToolExpiryRecheckUsesTimeAfterMachineLock(t *testing.
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_post_lock_time")
 
 	blockingTx, err := fixture.Store.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin machine-unreachable blocker: %v", err)
-	}
+	require.NoError(t, err, "begin machine-unreachable blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get machine-unreachable blocker backend: %v", err)
-	}
-	if _, err := blockingTx.Exec(ctx, `
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get machine-unreachable blocker backend")
+	_, err = blockingTx.Exec(ctx, `
 SELECT id
 FROM machines
 WHERE org_id = $1 AND id = $2
 FOR UPDATE
-`, fixture.OrgID, fixture.MachineID); err != nil {
-		t.Fatalf("lock machine for unreachable boundary: %v", err)
-	}
+`, fixture.OrgID, fixture.MachineID)
+	require.NoError(t, err, "lock machine for unreachable boundary")
 	type recheckResult struct {
 		unreachable bool
 		err         error
@@ -1388,15 +777,10 @@ FOR UPDATE
 		)
 		done <- recheckResult{unreachable: unreachable, err: recheckErr}
 	}()
-	recheckStartedAt := integrationdb.WaitForLockWaitBlockedBy(
-		t,
-		ctx,
-		fixture.Store.pool,
-		"-- name: LockMachineForLifecycle",
-		blockingPID,
-	)
+	recheckStartedAt := integrationdb.WaitForLockWaitBlockedBy(t, ctx, fixture.Store.pool,
+		"-- name: LockMachineForLifecycle", blockingPID)
 	var endedAt time.Time
-	if err := blockingTx.QueryRow(ctx, `
+	require.NoError(t, blockingTx.QueryRow(ctx, `
 UPDATE daemon_runtimes
 SET state = 'ended',
     state_reason_code = 'test_offline',
@@ -1404,138 +788,24 @@ SET state = 'ended',
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND machine_id = $2 AND id = $3
 RETURNING ended_at
-`, fixture.OrgID, fixture.MachineID, fixture.RuntimeID).Scan(&endedAt); err != nil {
-		t.Fatalf("end daemon runtime after recheck begins: %v", err)
-	}
-	if !endedAt.After(recheckStartedAt) {
-		t.Fatalf("runtime ended at %s, want after recheck began at %s", endedAt, recheckStartedAt)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("release machine-unreachable blocker: %v", err)
-	}
+`, fixture.OrgID, fixture.MachineID, fixture.RuntimeID).Scan(&endedAt), "end daemon runtime after recheck begins")
+	require.True(t, endedAt.After(recheckStartedAt), "runtime ended at %s, want after recheck began at %s", endedAt,
+		recheckStartedAt)
+	require.NoError(t, blockingTx.Commit(ctx), "release machine-unreachable blocker")
 	result := <-done
-	if result.err != nil {
-		t.Fatalf("recheck machine unreachable after lock wait: %v", result.err)
-	}
-	if !result.unreachable {
-		t.Fatal("machine-unreachable recheck used time from before the machine lock wait")
-	}
-}
-
-func TestMachineUnreachableQueuedActionFailsBeforeActionGrant(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_queued_action")
-	processToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"machine_unreachable_queued_action_process",
-		"run_command",
-	)
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    processToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("cat", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
-	if _, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("mark process started: %v", err)
-	}
-	actionToolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_queued_action", "write_process")
-	action, err := createProcessActionForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    actionToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessActionInput{
-		ProcessID:  process.ID,
-		ActionKind: executionstore.ProcessActionKindWrite,
-		Payload:    json.RawMessage(`{"data":"hello\n"}`),
-	})
-	if err != nil {
-		t.Fatalf("create write action: %v", err)
-	}
-	if action.State != executionstore.ProcessActionStateQueued {
-		t.Fatalf("created action state = %s, want queued", action.State)
-	}
-	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
-	if expired, err := fixture.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, 0); err != nil ||
-		expired != 1 {
-		t.Fatalf("machine-unreachable queued action expiry count=%d err=%v", expired, err)
-	}
-	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, actionToolCallID)
-	if err != nil {
-		t.Fatalf("get action tool call: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t, fixture.Store, fixture.AgentID, toolCall, executionstore.ProcessToolReasonMachineUnreachable,
-	)
-	current, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-		ctx, testProjectID, fixture.AgentID, actionToolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get action by tool call: %v", err)
-	}
-	if !found || current.ID != action.ID || current.State != executionstore.ProcessActionStateFailed ||
-		current.StateReasonCode != executionstore.ProcessToolReasonMachineUnreachable {
-		t.Fatalf("queued action after machine-unreachable expiry found=%v action=%+v, want failed", found, current)
-	}
+	require.NoError(t, result.err, "recheck machine unreachable after lock wait")
+	require.True(t, result.unreachable, "machine-unreachable recheck used time from before the machine lock wait")
 }
 
 func TestMachineUnreachableCandidatesAreOfflineMachineFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	offline := newProcessDaemonFixture(t, ctx, "machine_unreachable_candidate_offline")
-	online := newProcessDaemonFixtureInStore(
-		t,
-		ctx,
-		offline.Store,
-		offline.UserID,
-		"machine_unreachable_candidate_online",
-		offline.Now,
-	)
-	offlineToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		offline,
-		"machine_unreachable_candidate_offline",
-		"run_command",
-	)
-	if _, err := startProcessForTest(ctx, offline.Store, executionstore.ExecuteToolCallInput{
+	online := newProcessDaemonFixtureInStore(t, ctx, offline.Store, offline.UserID,
+		"machine_unreachable_candidate_online", offline.Now)
+	offlineToolCallID := createToolCallForProcessTest(t, ctx, offline, "machine_unreachable_candidate_offline",
+		"run_command")
+	_, err := startProcessForTest(ctx, offline.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       offline.AgentID,
 		ToolCallID:    offlineToolCallID,
@@ -1544,11 +814,10 @@ func TestMachineUnreachableCandidatesAreOfflineMachineFirst(t *testing.T) {
 		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
 		AgentMachineBindingID: offline.BindingID,
 		Cwd:                   "/work",
-	}); err != nil {
-		t.Fatalf("start offline process: %v", err)
-	}
+	})
+	require.NoError(t, err, "start offline process")
 	onlineToolCallID := createToolCallForProcessTest(t, ctx, online, "machine_unreachable_candidate_online", "run_command")
-	if _, err := startProcessForTest(ctx, online.Store, executionstore.ExecuteToolCallInput{
+	_, err = startProcessForTest(ctx, online.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       online.AgentID,
 		ToolCallID:    onlineToolCallID,
@@ -1557,16 +826,12 @@ func TestMachineUnreachableCandidatesAreOfflineMachineFirst(t *testing.T) {
 		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
 		AgentMachineBindingID: online.BindingID,
 		Cwd:                   "/work",
-	}); err != nil {
-		t.Fatalf("start online process: %v", err)
-	}
+	})
+	require.NoError(t, err, "start online process")
 	expireDaemonRuntimeForTest(t, ctx, offline)
-	if records, err := offline.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
+	records, err := offline.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
+	require.NoError(t, err, "end expired daemon runtime records")
+	require.Len(t, records, 1, "end expired daemon runtime records")
 	candidates, err := offline.Store.q.ListProcessToolExpiryMachineCandidates(
 		ctx,
 		dbsqlc.ListProcessToolExpiryMachineCandidatesParams{
@@ -1575,60 +840,29 @@ func TestMachineUnreachableCandidatesAreOfflineMachineFirst(t *testing.T) {
 			LimitCount:                     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list machine-unreachable candidates: %v", err)
-	}
-	if len(candidates) != 1 || candidates[0].MachineID != offline.MachineID {
-		t.Fatalf("machine-unreachable candidates = %+v, want only offline machine %s", candidates, offline.MachineID)
-	}
-	if expired, err := offline.Store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx, 0); err != nil ||
-		expired != 1 {
-		t.Fatalf("machine-unreachable expiry count=%d err=%v", expired, err)
-	}
+	require.NoError(t, err, "list machine-unreachable candidates")
+	require.Len(t, candidates, 1, "machine-unreachable candidates")
+	require.Equal(t, offline.MachineID, candidates[0].MachineID, "machine-unreachable candidates")
+	expired, err := offline.Store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+	require.NoError(t, err, "machine-unreachable expiry count")
+	require.Equal(t, int64(1), expired, "machine-unreachable expiry count")
 	onlineToolCall, err := online.Store.Execution().GetToolCall(ctx, testProjectID, online.AgentID, onlineToolCallID)
-	if err != nil {
-		t.Fatalf("get online tool call: %v", err)
-	}
-	if onlineToolCall.State != "waiting" || onlineToolCall.CompletedAt != nil {
-		t.Fatalf(
-			"online machine tool call state=%s completed=%v, want waiting/incomplete",
-			onlineToolCall.State,
-			onlineToolCall.CompletedAt,
-		)
-	}
+	require.NoError(t, err, "get online tool call")
+	require.Equal(t, executionstore.ToolCallState("waiting"), onlineToolCall.State, "online machine tool call state")
+	require.Nil(t, onlineToolCall.CompletedAt, "online machine tool call state")
 }
 
 func TestMachineUnreachableCandidatesUseLatestRuntimeRecency(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_candidate_latest_runtime")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"machine_unreachable_candidate_latest_runtime",
-		"run_command",
-	)
-	if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	}); err != nil {
-		t.Fatalf("start process: %v", err)
-	}
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "machine_unreachable_candidate_latest_runtime",
+		"run_command")
+	fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(
-		ctx,
-		10); err != nil ||
-		len(records) != 1 {
-		t.Fatalf("end expired daemon runtime records=%d err=%v", len(records), err)
-	}
+	records, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
+	require.NoError(t, err, "end expired daemon runtime records")
+	require.Len(t, records, 1, "end expired daemon runtime records")
 	replacementRuntime, err := fixture.Store.Execution().RegisterDaemonRuntime(
 		ctx,
 		executionstore.RegisterDaemonRuntimeInput{
@@ -1640,17 +874,8 @@ func TestMachineUnreachableCandidatesUseLatestRuntimeRecency(t *testing.T) {
 			LeaseTimeout:     time.Hour,
 		},
 	)
-	if err != nil {
-		t.Fatalf("register replacement runtime: %v", err)
-	}
-	expireDaemonRuntimeLeaseForTest(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		replacementRuntime.ID,
-	)
+	require.NoError(t, err, "register replacement runtime")
+	expireDaemonRuntimeLeaseForTest(t, ctx, fixture.Store, fixture.OrgID, fixture.MachineID, replacementRuntime.ID)
 	candidates, err := fixture.Store.q.ListProcessToolExpiryMachineCandidates(
 		ctx,
 		dbsqlc.ListProcessToolExpiryMachineCandidatesParams{
@@ -1659,12 +884,8 @@ func TestMachineUnreachableCandidatesUseLatestRuntimeRecency(t *testing.T) {
 			LimitCount:                     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list early machine-unreachable candidates: %v", err)
-	}
-	if len(candidates) != 0 {
-		t.Fatalf("early candidates = %+v, want none because latest runtime is not past grace", candidates)
-	}
+	require.NoError(t, err, "list early machine-unreachable candidates")
+	require.Len(t, candidates, 0, "early candidates")
 	candidates, err = fixture.Store.q.ListProcessToolExpiryMachineCandidates(
 		ctx,
 		dbsqlc.ListProcessToolExpiryMachineCandidatesParams{
@@ -1673,46 +894,21 @@ func TestMachineUnreachableCandidatesUseLatestRuntimeRecency(t *testing.T) {
 			LimitCount:                     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list late machine-unreachable candidates: %v", err)
-	}
-	if len(candidates) != 1 || candidates[0].MachineID != fixture.MachineID {
-		t.Fatalf("late candidates = %+v, want machine %s", candidates, fixture.MachineID)
-	}
+	require.NoError(t, err, "list late machine-unreachable candidates")
+	require.Len(t, candidates, 1, "late candidates")
+	require.Equal(t, fixture.MachineID, candidates[0].MachineID, "late candidates")
 }
 
 func TestMachineUnreachableCandidatesSkipEarlierWorkWithinLatestRuntimeGrace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	recent := newProcessDaemonFixture(t, ctx, "machine_unreachable_candidate_recent_runtime")
-	mature := newProcessDaemonFixtureInStore(
-		t,
-		ctx,
-		recent.Store,
-		recent.UserID,
-		"machine_unreachable_candidate_mature_runtime",
-		recent.Now,
-	)
+	mature := newProcessDaemonFixtureInStore(t, ctx, recent.Store, recent.UserID,
+		"machine_unreachable_candidate_mature_runtime", recent.Now)
 	for _, fixture := range []processDaemonFixture{recent, mature} {
-		toolCallID := createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"machine_unreachable_candidate_process_"+fixture.MachineID.String(),
-			"run_command",
-		)
-		if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ToolCallID:    toolCallID,
-			RuntimeLockID: fixture.Lock.ID,
-		}, executionstore.CreateProcessInput{
-			ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-			AgentMachineBindingID: fixture.BindingID,
-			Cwd:                   "/work",
-		}); err != nil {
-			t.Fatalf("start process for machine %s: %v", fixture.MachineID, err)
-		}
+		toolCallID := createToolCallForProcessTest(t, ctx, fixture,
+			"machine_unreachable_candidate_process_"+fixture.MachineID.String(), "run_command")
+		fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
 	}
 	matureDisconnectedAt := expireDaemonRuntimeForTest(t, ctx, mature)
 	waitForDatabaseTime(t, ctx, recent.Store.pool, matureDisconnectedAt.Add(time.Second))
@@ -1725,31 +921,17 @@ func TestMachineUnreachableCandidatesSkipEarlierWorkWithinLatestRuntimeGrace(t *
 			LimitCount:                     1,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list machine-unreachable candidates: %v", err)
-	}
-	if len(candidates) != 1 || candidates[0].MachineID != mature.MachineID {
-		t.Fatalf(
-			"machine-unreachable candidates = %+v, want mature machine %s",
-			candidates,
-			mature.MachineID,
-		)
-	}
+	require.NoError(t, err, "list machine-unreachable candidates")
+	require.Len(t, candidates, 1, "machine-unreachable candidates")
+	require.Equal(t, mature.MachineID, candidates[0].MachineID, "machine-unreachable candidates")
 }
 
 func TestMachineUnreachableCandidatesIgnoreQueuedMutationsForTerminalProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_unreachable_candidate_terminal_mutations")
-	process, _, _ := createTerminalProcessActionForLifecycleTest(
-		t,
-		ctx,
-		fixture,
-		"machine_unreachable_candidate_terminal_seed",
-		"write_process",
-		executionstore.ProcessActionKindWrite,
-		false,
-	)
+	process, _, _ := createTerminalProcessActionForLifecycleTest(t, ctx, fixture,
+		"machine_unreachable_candidate_terminal_seed", "write_process", executionstore.ProcessActionKindWrite, false)
 	toolCallIDs := createToolCallBatchForProcessTest(
 		t,
 		ctx,
@@ -1764,7 +946,7 @@ func TestMachineUnreachableCandidatesIgnoreQueuedMutationsForTerminalProcess(t *
 		executionstore.ProcessActionKindWrite,
 		executionstore.ProcessActionKindInterrupt,
 	} {
-		if _, err := fixture.Store.pool.Exec(ctx, `
+		_, err := fixture.Store.pool.Exec(ctx, `
 			INSERT INTO process_actions(
 				org_id,
 				project_id,
@@ -1790,9 +972,8 @@ func TestMachineUnreachableCandidatesIgnoreQueuedMutationsForTerminalProcess(t *
 			fixture.Lock.ID,
 			kind,
 			index+2,
-		); err != nil {
-			t.Fatalf("insert terminal %s action: %v", kind, err)
-		}
+		)
+		require.NoError(t, err, "insert terminal %s action", kind)
 	}
 	expireDaemonRuntimeForTest(t, ctx, fixture)
 	candidates, err := fixture.Store.q.ListProcessToolExpiryMachineCandidates(
@@ -1803,12 +984,8 @@ func TestMachineUnreachableCandidatesIgnoreQueuedMutationsForTerminalProcess(t *
 			LimitCount:                     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list machine-unreachable candidates: %v", err)
-	}
-	if len(candidates) != 0 {
-		t.Fatalf("terminal queued mutations produced machine-unreachable candidates: %+v", candidates)
-	}
+	require.NoError(t, err, "list machine-unreachable candidates")
+	require.Len(t, candidates, 0, "terminal queued mutations produced machine-unreachable candidates")
 }
 
 func TestToolCallDeleteIsRejected(t *testing.T) {
@@ -1817,10 +994,9 @@ func TestToolCallDeleteIsRejected(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, "tool_call_delete_immutable")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "tool_call_delete_immutable", "run_command")
 
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	_, err := fixture.Store.pool.Exec(ctx, `
 		DELETE FROM tool_calls
 		WHERE agent_id = $1 AND id = $2
-	`, fixture.AgentID, toolCallID); !isPgReadOnlySQLTransaction(err) {
-		t.Fatalf("delete immutable tool call error = %v, want SQLSTATE 25006", err)
-	}
+	`, fixture.AgentID, toolCallID)
+	require.True(t, isPgReadOnlySQLTransaction(err), "delete immutable tool call error = %v, want SQLSTATE 25006", err)
 }

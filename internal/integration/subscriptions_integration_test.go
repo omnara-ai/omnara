@@ -142,13 +142,7 @@ func TestIntegrationRouterFrozenSubscriptionEventRechecksLiveAttachment(t *testi
 	})
 	require.NoError(t, err)
 	const conversation = `{"repository_id":123,"pull_request":42}`
-	original := createTestIntegrationSubscription(
-		t,
-		store,
-		integration,
-		launched.Agent.ID,
-		conversation,
-	)
+	original := createTestIntegrationSubscription(t, store, integration, launched.Agent.ID, conversation)
 	event := IntegrationEvent{
 		Event: integrationdefinition.Event{Kind: integrationdefinition.EventCommit, Scope: integrationdefinition.Scope{
 			GitHub: &integrationdefinition.GitHubScope{RepositoryID: 123, PullRequest: 42},
@@ -222,13 +216,7 @@ func TestIntegrationRouterFrozenSubscriptionEventRechecksLiveAttachment(t *testi
 	require.Error(t, err)
 	require.Empty(t, results)
 	removeTestAgentSubscriptions(t, store, integration, launched.Agent.ID)
-	replacement := createTestIntegrationSubscription(
-		t,
-		store,
-		integration,
-		launched.Agent.ID,
-		conversation,
-	)
+	replacement := createTestIntegrationSubscription(t, store, integration, launched.Agent.ID, conversation)
 	require.NotEqual(t, original.ID, replacement.ID)
 	results, err = router.Admit(ctx, receipt.Lease(), nil)
 	require.NoError(t, err, "a matching live attachment may authorize already frozen work")
@@ -277,16 +265,8 @@ func removeTestAgentSubscriptions(
 		require.NoError(t, err)
 		for _, subscription := range result.Subscriptions {
 			if subscription.AgentID == agentID {
-				require.NoError(
-					t,
-					store.Integrations().DeleteIntegrationSubscription(
-						t.Context(),
-						integration.OrgID,
-						integration.ProjectID,
-						integration.ID,
-						subscription.ID,
-					),
-				)
+				require.NoError(t, store.Integrations().DeleteIntegrationSubscription(t.Context(), integration.OrgID,
+					integration.ProjectID, integration.ID, subscription.ID))
 			}
 		}
 		if !result.HasMore {

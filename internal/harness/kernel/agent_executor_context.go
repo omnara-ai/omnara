@@ -13,7 +13,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelretry"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
 type modelStepState string
@@ -31,6 +30,7 @@ const (
 	preSendErrorCodeResolveModelFailed        = "resolve_model_failed"
 	preSendErrorCodeBuildModelContextFailed   = "build_model_context_failed"
 	preSendErrorCodeLoadReplayPolicyFailed    = "load_provider_replay_policy_failed"
+	preSendErrorCodeLoadRetryHistoryFailed    = "load_model_retry_history_failed"
 	preSendErrorCodePrepareModelRequestFailed = "prepare_model_request_failed"
 )
 
@@ -102,8 +102,7 @@ func (e AgentExecutor) executeModelStep(
 		return modelStep{}, err
 	}
 	if !claim.Claimed {
-		if claim.Created &&
-			claim.Context.ErrorCode == storeerr.ManagedWorkAdmissionDeniedCode {
+		if claim.Created {
 			e.notifyModelFailure(ctx, input)
 		}
 		state := modelStepWaiting
@@ -189,6 +188,7 @@ func (e AgentExecutor) executeModelStep(
 		OpeningInputIDs:            input.InputIDs,
 		Now:                        input.Now,
 		AgentConfigSnapshot:        &snapshot,
+		RuntimeContract:            &contract,
 		MediaProjector:             model.MediaProjectorForClient(client),
 		TextAttachmentBudgetTokens: model.TextAttachmentBudgetTokens(client),
 	})
@@ -243,7 +243,23 @@ func (e AgentExecutor) executeModelStep(
 			},
 		)
 	}
+	if claim.Context.AttemptNumber > 1 {
+		noProgressFailures, countErr := e.Store.Execution().CountModelCallRetriesWithErrorCode(
+			ctx, input.ProjectID, input.AgentID, claim.Context.ID, modelretry.OutputNoProgressErrorCode,
+		)
+		if countErr != nil {
+			return e.recordNormalPreSendFailure(
+				ctx, input, claim, resolved, countErr,
+				modelretry.PreSendFailure{
+					Code:    preSendErrorCodeLoadRetryHistoryFailed,
+					Message: "Omnara could not load the earlier attempts of this model call.",
+				},
+			)
+		}
+		bundle.OutputNoProgressRetries = noProgressFailures
+	}
 	bundle.ConfiguredModelRevisionID = claim.Context.ConfiguredModelRevisionID
+	bundle.SafetyIdentifier = e.safetyIdentifier(input.OrgID)
 	prepared, err := model.PrepareForSend(
 		ctx,
 		client,
@@ -274,6 +290,17 @@ func (e AgentExecutor) executeModelStep(
 	}
 	request := model.Request{
 		ProviderRequest: prepared.Body,
+		SaveGenerationID: func(ctx context.Context, generationID string) error {
+			return e.Store.Execution().RecordModelCallGenerationID(
+				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID, generationID,
+			)
+		},
+		ClearGenerationID: func(ctx context.Context) (bool, error) {
+			return e.Store.Execution().ClearModelCallGenerationID(
+				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
+			)
+		},
+		ResendsWithAffordableOutput: true,
 	}
 	var streamSink *harnessStreamSink
 	if claim.Context.AttemptNumber == 1 {
@@ -287,7 +314,44 @@ func (e AgentExecutor) executeModelStep(
 			defer streamSink.Close()
 		}
 	}
-	response, err := client.Respond(ctx, request)
+	callCtx := model.WithCallScope(ctx, model.CallScope{
+		Purpose:            model.CallPurposeAgentTurn,
+		ModelCallContextID: claim.Context.ID.String(),
+		Attempt:            claim.Context.AttemptNumber,
+	})
+	var heldErrors *heldStreamErrors
+	if request.DeltaSink != nil {
+		heldErrors = &heldStreamErrors{next: request.DeltaSink}
+		request.DeltaSink = heldErrors
+	}
+	response, err := client.Respond(callCtx, request)
+	resent := false
+	published := heldErrors != nil && heldErrors.output
+	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !published && !response.Billed() {
+		retryPolicy := policy
+		retryPolicy.MaxOutputTokens = affordableOutputTokens
+		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
+			Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
+		}); retryErr == nil {
+			callOpen, clearErr := request.ClearGenerationID(ctx)
+			if clearErr != nil {
+				heldErrors.release(ctx)
+				return modelStep{}, clearErr
+			}
+			if callOpen {
+				prepared, request.ProviderRequest = retry, retry.Body
+				request.ResendsWithAffordableOutput = false
+				if heldErrors != nil {
+					request.DeltaSink = heldErrors.next
+				}
+				response, err = client.Respond(callCtx, request)
+				resent = true
+			}
+		}
+	}
+	if !resent {
+		heldErrors.release(ctx)
+	}
 	if err != nil {
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			return modelStep{}, err
@@ -323,6 +387,7 @@ func (e AgentExecutor) executeModelStep(
 		)
 	}
 	envelope.InputFingerprint = prepared.InputFingerprint
+	envelope.ProviderBaseURL = resolved.BaseURL
 	step := modelStep{
 		Context:             claim.Context,
 		Bundle:              bundle,
@@ -347,7 +412,7 @@ func (e AgentExecutor) finishModelResponse(
 	if cause == nil && reason == model.StopReasonMaxTokens && len(calls) == 0 &&
 		strings.TrimSpace(step.Envelope.Text()) == "" {
 		cause = model.ProviderError{
-			Kind: model.ErrorKindTransient, Source: errorSource, Code: "model_output_no_progress",
+			Kind: model.ErrorKindTransient, Source: errorSource, Code: modelretry.OutputNoProgressErrorCode,
 			Message: "The model exhausted its output allowance without producing text or a tool call.",
 		}
 	}
@@ -494,8 +559,10 @@ func (e AgentExecutor) recordNormalFailureForAttempt(
 			RecoveryKind:            executionstore.ModelCallRecoveryRetry,
 			APIFormat:               failureEvidence.APIFormat,
 			APIVariant:              failureEvidence.APIVariant,
+			ProviderBaseURL:         failureEvidence.BaseURL,
 			ProviderRequestID:       failureEvidence.ProviderRequestID,
 			ProviderResponseID:      failureEvidence.ProviderResponseID,
+			ServedProviderModelSlug: failureEvidence.ServedModelSlug,
 			ErrorKind:               evidence.Kind,
 			ErrorCode:               evidence.Code,
 			ErrorMessage:            evidence.Message,
@@ -520,6 +587,7 @@ func (e AgentExecutor) recordNormalFailureForAttempt(
 			ModelCallContextID:      claim.Context.ID,
 			APIFormat:               failureEvidence.APIFormat,
 			APIVariant:              failureEvidence.APIVariant,
+			ProviderBaseURL:         failureEvidence.BaseURL,
 			ServedProviderModelSlug: failureEvidence.ServedModelSlug,
 			ProviderRequestID:       failureEvidence.ProviderRequestID,
 			ProviderResponseID:      failureEvidence.ProviderResponseID,

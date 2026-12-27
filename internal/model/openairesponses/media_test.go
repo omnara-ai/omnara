@@ -10,6 +10,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -20,23 +22,7 @@ const (
 )
 
 func mediaTestResolved() map[string]modelcontext.ResolvedMedia {
-	return map[string]modelcontext.ResolvedMedia{
-		mediaTestImageID: {
-			ArtifactID: mediaTestImageID,
-			Kind:       modelcontext.AttachmentKindImage,
-			MediaType:  "image/png",
-			SizeBytes:  1024,
-			Data:       []byte("png bytes"),
-		},
-		mediaTestDocumentID: {
-			ArtifactID: mediaTestDocumentID,
-			Kind:       modelcontext.AttachmentKindDocument,
-			MediaType:  "application/pdf",
-			Filename:   "report.pdf",
-			SizeBytes:  2048,
-			Data:       []byte("pdf bytes"),
-		},
-	}
+	return modeltest.ResolvedMedia(mediaTestImageID, mediaTestDocumentID)
 }
 
 func mediaTestPublicID(id string) string {
@@ -56,9 +42,7 @@ func TestPrepareBuildsInputImageAndFileParts(t *testing.T) {
 			ResolvedMedia: mediaTestResolved(),
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Input []struct {
 			Role    string `json:"role"`
@@ -71,12 +55,9 @@ func TestPrepareBuildsInputImageAndFileParts(t *testing.T) {
 			} `json:"content"`
 		} `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if len(payload.Input) != 1 || payload.Input[0].Role != "user" {
-		t.Fatalf("unexpected input items: %s", prepared.Body)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Len(t, payload.Input, 1, "unexpected input items: %s", prepared.Body)
+	require.Equal(t, "user", payload.Input[0].Role, "unexpected input items: %s", prepared.Body)
 	content := payload.Input[0].Content
 	if len(content) != 5 ||
 		content[0].Type != "input_text" ||
@@ -94,9 +75,8 @@ func TestPrepareBuildsInputImageAndFileParts(t *testing.T) {
 	if content[4].Filename != "report.pdf" || content[4].FileData != "data:application/pdf;base64,"+mediaTestDocumentData {
 		t.Fatalf("unexpected file part: %+v", content[4])
 	}
-	if strings.Contains(string(prepared.Body), `"media_ref"`) {
-		t.Fatalf("resolved media must not keep the textual fallback: %s", prepared.Body)
-	}
+	require.NotContains(t, string(prepared.Body), `"media_ref"`,
+		"resolved media must not keep the textual fallback: %s", prepared.Body)
 }
 
 func TestPrepareDerivesDocumentFilenameFromMediaType(t *testing.T) {
@@ -120,15 +100,11 @@ func TestPrepareDerivesDocumentFilenameFromMediaType(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if !strings.Contains(string(prepared.Body), `"filename":"attachment.docx"`) {
-		t.Fatalf("filename must derive its extension from the media type: %s", prepared.Body)
-	}
-	if strings.Contains(string(prepared.Body), "document.pdf") {
-		t.Fatalf("filename must not assume pdf: %s", prepared.Body)
-	}
+	require.NoError(t, err, "prepare")
+	require.Contains(t, string(prepared.Body), `"filename":"attachment.docx"`,
+		"filename must derive its extension from the media type: %s", prepared.Body)
+	require.NotContains(t, string(prepared.Body), "document.pdf", "filename must not assume pdf: %s",
+		prepared.Body)
 }
 
 func TestOpenAIMediaPartRendersTextDocuments(t *testing.T) {
@@ -150,9 +126,8 @@ func TestOpenAIMediaPartRendersTextDocuments(t *testing.T) {
 			part["text"] != "File: "+strconv.Quote(test.filename)+"\n\n"+test.data {
 			t.Fatalf("text document part = %+v, ok = %t", part, ok)
 		}
-		if _, ok := part["file_data"]; ok {
-			t.Fatalf("text document included file data: %+v", part)
-		}
+		_, ok = part["file_data"]
+		require.False(t, ok, "text document included file data: %+v", part)
 	}
 }
 
@@ -216,9 +191,8 @@ func TestOpenAIMediaPartKeepsInvalidUTF8AsFile(t *testing.T) {
 		part["filename"] != "notes.txt" || part["file_data"] != "data:text/plain;base64,/w==" {
 		t.Fatalf("invalid UTF-8 document part = %+v, ok = %t", part, ok)
 	}
-	if _, ok := part["text"]; ok {
-		t.Fatalf("invalid UTF-8 document included text: %+v", part)
-	}
+	_, ok = part["text"]
+	require.False(t, ok, "invalid UTF-8 document included text: %+v", part)
 }
 
 func TestPrepareRendersNonResolvedMediaPartsAsText(t *testing.T) {
@@ -235,15 +209,11 @@ func TestPrepareRendersNonResolvedMediaPartsAsText(t *testing.T) {
 			]`)}},
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if strings.Contains(string(prepared.Body), "input_image") {
-		t.Fatalf("non-resolved media must not render as image parts: %s", prepared.Body)
-	}
-	if !strings.Contains(string(prepared.Body), mediaTestPublicID(svgID)) {
-		t.Fatalf("non-resolved media must keep the textual ref: %s", prepared.Body)
-	}
+	require.NoError(t, err, "prepare")
+	require.NotContains(t, string(prepared.Body), "input_image",
+		"non-resolved media must not render as image parts: %s", prepared.Body)
+	require.Contains(t, string(prepared.Body), mediaTestPublicID(svgID),
+		"non-resolved media must keep the textual ref: %s", prepared.Body)
 }
 
 func TestPrepareCanonicalAssistantMediaRefUsesOutputTextFallback(t *testing.T) {
@@ -260,9 +230,7 @@ func TestPrepareCanonicalAssistantMediaRefUsesOutputTextFallback(t *testing.T) {
 			ResolvedMedia: mediaTestResolved(),
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Input []struct {
 			Role    string `json:"role"`
@@ -272,13 +240,10 @@ func TestPrepareCanonicalAssistantMediaRefUsesOutputTextFallback(t *testing.T) {
 			} `json:"content"`
 		} `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if len(payload.Input) != 1 || payload.Input[0].Role != string(responsesRoleAssistant) ||
-		len(payload.Input[0].Content) != 2 {
-		t.Fatalf("canonical assistant media payload = %+v, want one assistant message with two parts", payload.Input)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Len(t, payload.Input, 1, "canonical assistant media payload")
+	require.Equal(t, string(responsesRoleAssistant), payload.Input[0].Role, "canonical assistant media payload")
+	require.Len(t, payload.Input[0].Content, 2, "canonical assistant media payload")
 	for _, part := range payload.Input[0].Content {
 		if part.Type != string(responsesContentTypeOutputText) {
 			t.Fatalf("canonical assistant media content = %+v, want only output_text", payload.Input[0].Content)
@@ -287,38 +252,6 @@ func TestPrepareCanonicalAssistantMediaRefUsesOutputTextFallback(t *testing.T) {
 	if !strings.Contains(payload.Input[0].Content[0].Text, mediaTestPublicID(mediaTestImageID)) ||
 		payload.Input[0].Content[1].Text != "historical media" {
 		t.Fatalf("canonical assistant media fallback lost history: %+v", payload.Input[0].Content)
-	}
-}
-
-func TestPrepareTextOnlyUserMessageStaysOneInputTextPart(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			SystemPrompt: "sys",
-			Messages:     []modelcontext.Message{{Sequence: 1, Role: "user", Content: json.RawMessage(`[{"type":"text","text":"hello"}]`)}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	var payload struct {
-		Input []struct {
-			Role    string `json:"role"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"input"`
-	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
-	if len(payload.Input) != 1 || payload.Input[0].Role != "user" {
-		t.Fatalf("unexpected input items: %s", prepared.Body)
-	}
-	content := payload.Input[0].Content
-	if len(content) != 1 || content[0].Type != "input_text" || content[0].Text != "hello" {
-		t.Fatalf("text-only user message should be one input_text part: %s", prepared.Body)
 	}
 }
 
@@ -331,7 +264,7 @@ func TestPrepareToolResultMediaRidesInFunctionCallOutput(t *testing.T) {
 				Sequence: 1,
 				Role:     "user",
 				Content:  json.RawMessage(`[{"type":"text","text":"screenshot please"}]`),
-			}, assistantToolCallMessage("mcc_1", "tcl_1")},
+			}, modeltest.AssistantToolCallMessage("mcc_1", "tcl_1")},
 			ToolResults: []modelcontext.ToolResultRef{{
 				ToolCallID:         "tcl_1",
 				ModelCallContextID: "mcc_1",
@@ -346,15 +279,11 @@ func TestPrepareToolResultMediaRidesInFunctionCallOutput(t *testing.T) {
 			ResolvedMedia: mediaTestResolved(),
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Input []json.RawMessage `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 	var output struct {
 		Type   string `json:"type"`
 		CallID string `json:"call_id"`
@@ -364,12 +293,9 @@ func TestPrepareToolResultMediaRidesInFunctionCallOutput(t *testing.T) {
 			ImageURL string `json:"image_url"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(payload.Input[len(payload.Input)-1], &output); err != nil {
-		t.Fatalf("decode output item: %v", err)
-	}
-	if output.Type != "function_call_output" || output.CallID != "call_1" {
-		t.Fatalf("unexpected output item: %+v", output)
-	}
+	require.NoError(t, json.Unmarshal(payload.Input[len(payload.Input)-1], &output), "decode output item")
+	require.Equal(t, "function_call_output", output.Type, "unexpected output item: %+v", output)
+	require.Equal(t, "call_1", output.CallID, "unexpected output item: %+v", output)
 	if len(output.Output) != 3 ||
 		output.Output[0].Type != "input_text" ||
 		output.Output[0].Text != "captured" ||
@@ -401,9 +327,7 @@ func TestPrepareInterleavesTextAndMediaInOriginalOrder(t *testing.T) {
 			ResolvedMedia: mediaTestResolved(),
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Input []struct {
 			Role    string `json:"role"`
@@ -413,123 +337,18 @@ func TestPrepareInterleavesTextAndMediaInOriginalOrder(t *testing.T) {
 			} `json:"content"`
 		} `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if len(payload.Input) != 1 || payload.Input[0].Role != "user" {
-		t.Fatalf("unexpected input items: %s", prepared.Body)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Len(t, payload.Input, 1, "unexpected input items: %s", prepared.Body)
+	require.Equal(t, "user", payload.Input[0].Role, "unexpected input items: %s", prepared.Body)
 	content := payload.Input[0].Content
 	wantTypes := []string{
 		"input_text", "input_text", "input_image", "input_text", "input_text", "input_file", "input_text",
 	}
-	if len(content) != len(wantTypes) {
-		t.Fatalf("want %d content parts, got %d: %s", len(wantTypes), len(content), prepared.Body)
-	}
+	require.Len(t, content, len(wantTypes), "want %s", prepared.Body)
 	for i, want := range wantTypes {
-		if content[i].Type != want {
-			t.Fatalf("content[%d] type = %q, want %q: %s", i, content[i].Type, want, prepared.Body)
-		}
+		require.Equal(t, want, content[i].Type, "content[%d] %s", i, prepared.Body)
 	}
 	if content[0].Text != "before" || content[3].Text != "middle" || content[6].Text != "after" {
 		t.Fatalf("text content lost identity across interleaving: %s", prepared.Body)
-	}
-}
-
-func TestPrepareInterleavedImageThenTextThenImage(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			SystemPrompt: "sys",
-			Messages: []modelcontext.Message{{Sequence: 1, Role: "user", Content: json.RawMessage(`[
-				{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"},
-				{"type":"text","text":"compare these"},
-				{"type":"media_ref","artifact_id":"` + mediaTestDocumentID + `"}
-			]`)}},
-			ResolvedMedia: mediaTestResolved(),
-		},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	var payload struct {
-		Input []struct {
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
-		} `json:"input"`
-	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	content := payload.Input[0].Content
-	if len(content) != 5 || content[0].Type != "input_text" || content[1].Type != "input_image" ||
-		content[2].Type != "input_text" || content[3].Type != "input_text" || content[4].Type != "input_file" {
-		t.Fatalf("media-first interleaving must round-trip: %s", prepared.Body)
-	}
-	if content[2].Text != "compare these" {
-		t.Fatalf("interleaved text lost: %s", prepared.Body)
-	}
-}
-
-func TestPrepareInterleavedToolResultPreservesOrder(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			SystemPrompt: "sys",
-			Messages: []modelcontext.Message{
-				{Sequence: 1, Role: "user", Content: json.RawMessage(`[{"type":"text","text":"capture"}]`)},
-				assistantToolCallMessage("mcc_1", "tcl_1"),
-			},
-			ToolResults: []modelcontext.ToolResultRef{{
-				ToolCallID:         "tcl_1",
-				ModelCallContextID: "mcc_1",
-				ProviderCallID:     "call_1",
-				Name:               "screenshot",
-				Input:              json.RawMessage(`{}`),
-				ContentParts: json.RawMessage(`[
-					{"type":"text","text":"before"},
-					{"type":"media_ref","artifact_id":"` + mediaTestImageID + `"},
-					{"type":"text","text":"after"}
-				]`),
-			}},
-			ResolvedMedia: mediaTestResolved(),
-		},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	var payload struct {
-		Input []json.RawMessage `json:"input"`
-	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	var output struct {
-		Type   string `json:"type"`
-		CallID string `json:"call_id"`
-		Output []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"output"`
-	}
-	if err := json.Unmarshal(payload.Input[len(payload.Input)-1], &output); err != nil {
-		t.Fatalf("decode output item: %v", err)
-	}
-	if output.Type != "function_call_output" || output.CallID != "call_1" {
-		t.Fatalf("unexpected output item: %+v", output)
-	}
-	want := []string{"input_text", "input_text", "input_image", "input_text"}
-	if len(output.Output) != len(want) {
-		t.Fatalf("want %d output parts, got %d: %s", len(want), len(output.Output), payload.Input[len(payload.Input)-1])
-	}
-	for i, kind := range want {
-		if output.Output[i].Type != kind {
-			t.Fatalf("output[%d] type = %q, want %q: %s", i, output.Output[i].Type, kind, payload.Input[len(payload.Input)-1])
-		}
-	}
-	if output.Output[0].Text != "before" || output.Output[3].Text != "after" {
-		t.Fatalf("interleaved text lost in function_call_output: %s", payload.Input[len(payload.Input)-1])
 	}
 }

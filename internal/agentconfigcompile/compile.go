@@ -54,6 +54,9 @@ func options(
 	opts.ValidateSecretID = func(secretID uuid.UUID, expectedKind secrets.Kind) error {
 		return store.Secrets().ValidateProjectSecretReference(ctx, orgID, projectID, secretID, expectedKind)
 	}
+	opts.ValidateAgentAccess = func(access agentconfig.AgentAccess[uuid.UUID]) error {
+		return store.Execution().ValidateAgentConfigAccess(ctx, projectID, access)
+	}
 	opts.ResolveModelSelection = func(
 		providerConfigName string,
 		configuredModelName string,
@@ -111,7 +114,8 @@ func options(
 			return agentconfig.SkillResolution{}, err
 		}
 		if len(missing) > 0 {
-			return agentconfig.SkillResolution{}, fmt.Errorf("skill not found or not visible: %s", skillID)
+			return agentconfig.SkillResolution{}, storeerr.Tag(storeerr.ErrNotFound,
+				fmt.Errorf("skill not found or not visible: %s", skillID))
 		}
 		if len(records) != 1 {
 			return agentconfig.SkillResolution{}, fmt.Errorf("skill resolver returned %d records for %s", len(records), skillID)
@@ -192,8 +196,12 @@ func DeriveSubagentConfig(
 	subagent agentconfig.SubagentCompiled,
 	depth agentconfig.SubagentDepth,
 ) (Body, error) {
+	verified, err := agentconfig.VerifiedDefinition(base.CompiledDefinition, base.EffectiveDefinitionHash)
+	if err != nil {
+		return Body{}, err
+	}
 	var baseCompiled agentconfig.Compiled
-	if err := json.Unmarshal(base.CompiledDefinition, &baseCompiled); err != nil {
+	if err := json.Unmarshal(verified, &baseCompiled); err != nil {
 		return Body{}, fmt.Errorf("decode base compiled agent config: %w", err)
 	}
 	child := agentconfig.SubagentCompiledFrom(baseCompiled, subagent, depth)
@@ -225,19 +233,6 @@ func Compile(
 	result, err := agentconfig.Compile(sourceFormat, []byte(source), options(ctx, store, orgID, projectID, base))
 	if err != nil {
 		return Body{}, err
-	}
-	if webhook := result.Compiled.EventWebhook; webhook != nil && webhook.SigningSecretID != uuid.Nil {
-		secret, err := store.Execution().ReadEventWebhookSigningSecret(ctx, executionstore.EventWebhookTarget{
-			OrgID: orgID, ProjectID: projectID, SigningSecretID: webhook.SigningSecretID,
-		})
-		if err != nil {
-			return Body{}, err
-		}
-		if _, err := agentconfig.DecodeEventWebhookSigningKey(secret); err != nil {
-			return Body{}, &agentconfig.ValidationError{Issues: []agentconfig.Issue{{
-				Path: "/event_webhook/signing_secret_id", Message: err.Error(),
-			}}}
-		}
 	}
 	if result.Compiled.Model.ConfiguredModelID == uuid.Nil {
 		return Body{}, fmt.Errorf(

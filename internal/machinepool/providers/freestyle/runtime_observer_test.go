@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestObserveRuntimeStateNormalizesFreestyleLifecycle(t *testing.T) {
@@ -46,9 +46,7 @@ func TestObserveRuntimeStateNormalizesFreestyleLifecycle(t *testing.T) {
 	provider := newTestProvider(api)
 	for _, target := range targets {
 		observation, err := provider.ObserveRuntimeState(context.Background(), target)
-		if err != nil {
-			t.Fatalf("observe %q: %v", target.ProviderResourceID, err)
-		}
+		require.NoError(t, err, "observe %q", target.ProviderResourceID)
 		want := map[string]providers.RuntimeState{
 			"running":  providers.RuntimeStateRunning,
 			"paused":   providers.RuntimeStateInactive,
@@ -57,9 +55,7 @@ func TestObserveRuntimeStateNormalizesFreestyleLifecycle(t *testing.T) {
 			"unknown":  providers.RuntimeStateUnknown,
 			"missing":  providers.RuntimeStateTerminated,
 		}[target.ProviderResourceID]
-		if observation.State != want {
-			t.Fatalf("observation for %q = %q, want %q", target.ProviderResourceID, observation.State, want)
-		}
+		require.Equal(t, want, observation.State, "observation for %q", target.ProviderResourceID)
 	}
 }
 
@@ -72,18 +68,13 @@ func TestObserveRuntimeStatesLeavesDuplicateTargetsUnknown(t *testing.T) {
 	api := &fakeAPI{getFunc: func(string) (vm, bool, error) {
 		return ownedVM(t, vmStateRunning, 2, 4096), true, nil
 	}}
-	observations, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{target, target},
-	)
-	if err != nil {
-		t.Fatalf("observe duplicate targets: %v", err)
-	}
-	if len(api.getLookups) != 0 || len(api.listFilters) != 0 ||
-		observations[0].State != providers.RuntimeStateUnknown ||
-		observations[1].State != providers.RuntimeStateUnknown {
-		t.Fatalf("duplicate observations = %+v, lookups = %#v lists = %#v", observations, api.getLookups, api.listFilters)
-	}
+	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(),
+		[]providers.RuntimeTarget{target, target})
+	require.NoError(t, err, "observe duplicate targets")
+	require.Len(t, api.getLookups, 0, "duplicate observations = %+v", observations)
+	require.Len(t, api.listFilters, 0, "duplicate observations = %+v", observations)
+	require.Equal(t, providers.RuntimeStateUnknown, observations[0].State, "duplicate observations = %+v", observations)
+	require.Equal(t, providers.RuntimeStateUnknown, observations[1].State, "duplicate observations = %+v", observations)
 }
 
 func TestObserveRuntimeStatesListsInstallationVMs(t *testing.T) {
@@ -105,9 +96,7 @@ func TestObserveRuntimeStatesListsInstallationVMs(t *testing.T) {
 	}
 
 	observations, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe listed VMs: %v", err)
-	}
+	require.NoError(t, err, "observe listed VMs")
 	want := []providers.RuntimeState{
 		providers.RuntimeStateRunning,
 		providers.RuntimeStateInactive,
@@ -115,14 +104,10 @@ func TestObserveRuntimeStatesListsInstallationVMs(t *testing.T) {
 		providers.RuntimeStateUnknown,
 	}
 	for index, observation := range observations {
-		if observation.State != want[index] {
-			t.Fatalf("observation[%d] = %q, want %q", index, observation.State, want[index])
-		}
+		require.Equal(t, want[index], observation.State, "observation[%d]", index)
 	}
 	installationOwner, err := publicid.Encode(publicid.KindInstallation, testInstallationID())
-	if err != nil {
-		t.Fatalf("encode installation id: %v", err)
-	}
+	require.NoError(t, err, "encode installation id")
 	wantFilter := installationMarkerKey + ":" + installationOwner
 	if len(api.getLookups) != 0 || !slices.Equal(api.listOffsets, []int{0, 2}) ||
 		!slices.Equal(api.listFilters, []string{wantFilter, wantFilter}) {
@@ -132,32 +117,24 @@ func TestObserveRuntimeStatesListsInstallationVMs(t *testing.T) {
 
 func TestObserveRuntimeStatesReturnsListError(t *testing.T) {
 	api := &fakeAPI{listErr: errors.New("rate limited")}
-	_, err := newTestProvider(api).ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{{
-			InstallationID:     testInstallationID(),
-			MachineID:          testMachineID(),
-			ProviderResourceID: "vm-123",
-		}},
-	)
-	if err == nil || !strings.Contains(err.Error(), "rate limited") {
-		t.Fatalf("list error = %v", err)
-	}
+	_, err := newTestProvider(api).ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{{
+		InstallationID:     testInstallationID(),
+		MachineID:          testMachineID(),
+		ProviderResourceID: "vm-123",
+	}})
+	require.Error(t, err, "list error")
+	require.Contains(t, err.Error(), "rate limited", "list error")
 }
 
 func TestObserveRuntimeStateRejectsForeignOwnership(t *testing.T) {
 	foreign := ownedVM(t, vmStateRunning, 2, 4096)
 	foreign.Metadata[machineMarkerKey] = "foreign"
 	api := &fakeAPI{getFunc: func(string) (vm, bool, error) { return foreign, true, nil }}
-	observation, err := newTestProvider(api).ObserveRuntimeState(
-		context.Background(),
-		providers.RuntimeTarget{
-			InstallationID:     testInstallationID(),
-			MachineID:          testMachineID(),
-			ProviderResourceID: foreign.ID,
-		},
-	)
-	if err != nil || observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("foreign observation = %+v, error %v", observation, err)
-	}
+	observation, err := newTestProvider(api).ObserveRuntimeState(context.Background(), providers.RuntimeTarget{
+		InstallationID:     testInstallationID(),
+		MachineID:          testMachineID(),
+		ProviderResourceID: foreign.ID,
+	})
+	require.NoError(t, err, "foreign observation = %+v", observation)
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "foreign observation = %+v", observation)
 }

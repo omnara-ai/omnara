@@ -110,9 +110,7 @@ func TestOutputBudgetSeparatesAdmissionFromWireAllowance(t *testing.T) {
 			client := &budgetPrepareClient{
 				outputLimitPrepareClient: outputLimitPrepareClient{
 					prepareForSendClient: prepareForSendClient{
-						capabilities: Capabilities{
-							ContextWindowTokens: tc.window,
-						},
+						capabilities: Capabilities{ContextWindowTokens: tc.window},
 					},
 					limits: OutputTokenLimits{Minimum: tc.minimum},
 				}, estimate: tc.input,
@@ -125,19 +123,12 @@ func TestOutputBudgetSeparatesAdmissionFromWireAllowance(t *testing.T) {
 			require.NoError(t, err)
 			var wire RequestPolicy
 			require.NoError(t, json.Unmarshal(prepared.Body, &wire))
-			if wire.MaxOutputTokens != tc.wantAllowance ||
-				prepared.MaxOutputTokens != tc.wantAllowance ||
-				prepared.InputBudget.UsableInputTokens != tc.wantUsable ||
-				prepared.InputBudget.OverBudget() != tc.wantOver {
-				t.Fatalf(
-					"wire = %s, prepared = %+v, want allowance=%d usable=%d over=%v",
-					prepared.Body,
-					prepared,
-					tc.wantAllowance,
-					tc.wantUsable,
-					tc.wantOver,
-				)
-			}
+			require.Equal(t, tc.wantAllowance, wire.MaxOutputTokens, "wire = %s, prepared = %+v", prepared.Body, prepared)
+			require.Equal(t, tc.wantAllowance, prepared.MaxOutputTokens, "wire = %s, prepared = %+v", prepared.Body, prepared)
+			require.Equal(t, tc.wantUsable, prepared.InputBudget.UsableInputTokens, "wire = %s, prepared = %+v", prepared.Body,
+				prepared)
+			require.Equal(t, tc.wantOver, prepared.InputBudget.OverBudget(), "wire = %s, prepared = %+v", prepared.Body,
+				prepared)
 			if tc.wantAllowance == 0 && string(prepared.Body) != "{}" {
 				t.Fatalf("unknown allowance was serialized: %s", prepared.Body)
 			}

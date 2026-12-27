@@ -29,6 +29,7 @@ type Event struct {
 	dbQueries  []DBQueryTraceRecord
 	dbStats    traceStats
 	dbRows     int64
+	dbSlowest  string
 	httpReqs   []HTTPRequestTraceRecord
 	httpStats  traceStats
 

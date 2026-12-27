@@ -3,6 +3,8 @@ package secrets
 import (
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCanonicalizeMaterial(t *testing.T) {
@@ -13,11 +15,7 @@ func TestCanonicalizeMaterial(t *testing.T) {
 		wantKind Kind
 		wantErr  bool
 	}{
-		{
-			name:     "generic",
-			material: GenericMaterial{Value: "secret"},
-			wantKind: KindGeneric,
-		},
+		{name: "generic", material: GenericMaterial{Value: "secret"}, wantKind: KindGeneric},
 		{
 			name: "oauth access token",
 			material: OAuthTokenSetMaterial{
@@ -111,17 +109,11 @@ func TestCanonicalizeMaterial(t *testing.T) {
 
 			canonical, err := CanonicalizeMaterial(test.material)
 			if test.wantErr {
-				if err == nil {
-					t.Fatal("expected material validation error")
-				}
+				require.Error(t, err, "expected material validation error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("canonicalize material: %v", err)
-			}
-			if canonical.Kind != test.wantKind {
-				t.Fatalf("kind = %q, want %q", canonical.Kind, test.wantKind)
-			}
+			require.NoError(t, err, "canonicalize material")
+			require.Equal(t, test.wantKind, canonical.Kind, "kind")
 		})
 	}
 }

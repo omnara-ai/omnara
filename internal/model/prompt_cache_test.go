@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -107,5 +108,24 @@ func TestPlanPromptCache(t *testing.T) {
 				t.Fatalf("PlanPromptCache = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestProviderHostsIncludeSubdomains(t *testing.T) {
+	for _, tc := range []struct {
+		match   func(string) bool
+		baseURL string
+		want    bool
+	}{
+		{IsOpenAIHost, "https://api.openai.com/v1", true},
+		{IsOpenAIHost, "https://eu.api.openai.com/v1", true},
+		{IsOpenAIHost, "https://US.API.OPENAI.COM/v1", true},
+		{IsOpenAIHost, "https://api.openai.com.evil.test/v1", false},
+		{IsOpenAIHost, "https://evilapi.openai.com/v1", false},
+		{IsOpenAIHost, "https://proxy.example.test/v1", false},
+		{IsOpenRouterHost, "https://eu.openrouter.ai/api/v1", true},
+		{IsOpenRouterHost, "https://openrouter.ai.evil.test/api/v1", false},
+	} {
+		assert.Equal(t, tc.want, tc.match(tc.baseURL), "match(%q)", tc.baseURL)
 	}
 }

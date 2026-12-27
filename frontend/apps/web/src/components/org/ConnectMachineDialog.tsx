@@ -15,6 +15,7 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { ResourceNameFieldError } from '@/components/ui/resource-name-error'
+import { SecretText } from '@/components/ui/secret-text'
 import { resourceNameValid } from '@/lib/resource-name'
 import { errorMessage } from '@/lib/submit-status'
 import { useWebConfig } from '@/lib/web-config'
@@ -39,14 +40,10 @@ type ConnectMachineAction =
   | { type: 'submitFail'; message: string }
   | { type: 'connected'; machineToken: string }
   | { type: 'copied'; target: 'command' | 'token' }
-  | { type: 'reset' }
+  | { type: 'reset'; projectGrantIds: string[] }
 
-const initialState: ConnectMachineState = {
-  step: 'form',
-  name: '',
-  projectGrantIds: [],
-  submitting: false,
-  error: '',
+function formState(projectGrantIds: string[]): ConnectMachineState {
+  return { step: 'form', name: '', projectGrantIds, submitting: false, error: '' }
 }
 
 function reducer(state: ConnectMachineState, action: ConnectMachineAction): ConnectMachineState {
@@ -68,7 +65,7 @@ function reducer(state: ConnectMachineState, action: ConnectMachineAction): Conn
     case 'copied':
       return state.step === 'result' ? { ...state, copied: action.target } : state
     case 'reset':
-      return initialState
+      return formState(action.projectGrantIds)
   }
 }
 
@@ -76,22 +73,25 @@ export function ConnectMachineDialog({
   open,
   onOpenChange,
   orgId,
+  defaultProjectIds = [],
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   orgId: string
+  /** Projects the machine is shared with unless deselected. */
+  defaultProjectIds?: string[]
 }) {
   const idPrefix = useId()
   const connectMachine = useConnectMachine(orgId)
   const { data: webConfig } = useWebConfig()
-  const [state, dispatch] = useReducer(reducer, initialState)
+  const [state, dispatch] = useReducer(reducer, defaultProjectIds, formState)
   const apiURL = webConfig?.apiURL ?? `${window.location.origin}/api/v1`
   const installerURL = new URL('/install/omnarad.sh', apiURL)
   const installCommand = `curl -fsSL ${installerURL.toString()} | sh`
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
-      dispatch({ type: 'reset' })
+      dispatch({ type: 'reset', projectGrantIds: defaultProjectIds })
     }
     onOpenChange(nextOpen)
   }
@@ -205,9 +205,7 @@ export function ConnectMachineDialog({
               <div id={`${idPrefix}-token`} className="type-label">
                 Machine token
               </div>
-              <pre className="bg-muted min-w-0 overflow-y-auto rounded-md p-3 font-mono text-xs break-all whitespace-pre-wrap">
-                {state.machineToken}
-              </pre>
+              <SecretText>{state.machineToken}</SecretText>
               <FieldDescription>Shown once.</FieldDescription>
               <Button
                 type="button"

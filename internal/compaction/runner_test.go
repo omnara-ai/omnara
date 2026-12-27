@@ -8,6 +8,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 type reasoningSelectionResolver struct {
@@ -43,12 +44,9 @@ func TestRunnerPublishesAuditedCumulativeCheckpoint(t *testing.T) {
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := testRunner(store, client, func() time.Time { return now }).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run compaction: %v", err)
-	}
-	if result.State != RunCompleted || result.Checkpoint == nil {
-		t.Fatalf("run result = %+v, want completed checkpoint", result)
-	}
+	require.NoError(t, err, "run compaction")
+	require.Equal(t, RunCompleted, result.State, "run result = %+v, want completed checkpoint", result)
+	require.NotNil(t, result.Checkpoint, "run result = %+v, want completed checkpoint", result)
 	if len(store.publishInputs) != 1 ||
 		store.publishInputs[0].ModelCallContextID != result.ModelCallContextID ||
 		store.publishInputs[0].APIFormat != client.APIFormat() ||
@@ -87,42 +85,23 @@ func TestRunnerCarriesAgentReasoningSelectionThroughCompaction(t *testing.T) {
 	}}
 	resolver := &reasoningSelectionResolver{client: client}
 	now := time.Unix(123, 0).UTC()
-	runner := Runner{
-		Store:    store,
-		Resolver: resolver,
-		Now:      func() time.Time { return now },
-	}
+	runner := Runner{Store: store, Resolver: resolver, Now: func() time.Time { return now }}
 	store.clock = runner.now
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := runner.RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run compaction with agent reasoning selection: %v", err)
-	}
-	if result.State != RunCompleted || result.Checkpoint == nil {
-		t.Fatalf("run result = %+v, want completed checkpoint", result)
-	}
-	if len(resolver.selections) != 1 {
-		t.Fatalf("model selections = %+v, want one", resolver.selections)
-	}
+	require.NoError(t, err, "run compaction with agent reasoning selection")
+	require.Equal(t, RunCompleted, result.State, "run result = %+v, want completed checkpoint", result)
+	require.NotNil(t, result.Checkpoint, "run result = %+v, want completed checkpoint", result)
+	require.Len(t, resolver.selections, 1, "model selections")
 	selection := resolver.selections[0]
-	if selection.ConfiguredModelRevisionID != testIDN(601).String() ||
-		selection.Overrides.ReasoningEffort != reasoningEffort {
-		t.Fatalf("compaction model selection = %+v", selection)
-	}
-	if len(client.preparedPolicies) == 0 || len(client.requests) != 1 {
-		t.Fatalf("prepared policies=%d provider requests=%d", len(client.preparedPolicies), len(client.requests))
-	}
+	require.Equal(t, testIDN(601).String(), selection.ConfiguredModelRevisionID, "compaction model selection = %+v",
+		selection)
+	require.Equal(t, reasoningEffort, selection.Overrides.ReasoningEffort, "compaction model selection = %+v", selection)
+	require.NotEqual(t, 0, len(client.preparedPolicies), "prepared policies")
+	require.Len(t, client.requests, 1, "prepared policies")
 	for index, policy := range client.preparedPolicies {
-		if policy.ReasoningEffort != reasoningEffort {
-			t.Fatalf("prepared policy %d = %+v, want inherited reasoning", index, policy)
-		}
-		if policy.MaxOutputTokens != client.Capabilities().DefaultMaxOutputTokens {
-			t.Fatalf(
-				"summary policy %d output = %d, want %d",
-				index,
-				policy.MaxOutputTokens,
-				client.Capabilities().DefaultMaxOutputTokens,
-			)
-		}
+		require.Equal(t, reasoningEffort, policy.ReasoningEffort, "prepared policy %d = %+v, want inherited reasoning", index,
+			policy)
+		require.Equal(t, client.Capabilities().DefaultMaxOutputTokens, policy.MaxOutputTokens, "summary policy %d", index)
 	}
 }

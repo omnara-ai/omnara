@@ -4,7 +4,6 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,9 +22,7 @@ func TestOutputCapacityConcurrentCreationAndImmutableClear(t *testing.T) {
 		t.Run(string(format), func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			pool := openIntegrationDB(t, ctx)
-			seedMigratedDB(t, ctx, pool)
-			store := newIntegrationStore(pool)
+			pool, store := newSeededIntegrationStore(t, ctx)
 			provider := requireSingleConcurrentCreate(t, func() (modelstore.ModelProviderConfigRecord, error) {
 				return store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 					OrgID: testOrgID, Name: "capacity-provider", APIFormat: format,
@@ -59,9 +56,8 @@ func TestOutputCapacityConcurrentCreationAndImmutableClear(t *testing.T) {
 				OrgID: testOrgID, ProjectID: testProjectID, ID: grant.ID,
 				MaxOutputTokens: patch.NullableInt{Set: true, Value: new(64000)},
 			})
-			if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-				t.Fatalf("explicit grant bounds must fail application validation: %v", err)
-			}
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig,
+				"explicit grant bounds must fail application validation: %v", err)
 			clearInput := modelstore.PatchConfiguredModelInput{
 				OrgID: testOrgID, ModelProviderConfigID: providerID, ID: old.ID, MaxOutputTokens: patch.NullableInt{Set: true},
 			}
@@ -71,14 +67,12 @@ func TestOutputCapacityConcurrentCreationAndImmutableClear(t *testing.T) {
 			require.NoError(t, err)
 			current, err := store.Models().GetConfiguredModelRevisionForUse(ctx, testOrgID, cleared.CurrentRevisionID)
 			require.NoError(t, err)
-			if cleared.MaxOutputTokens != nil ||
-				current.MaxOutputTokens != nil ||
-				current.DefaultMaxOutputTokens != nil ||
-				historical.MaxOutputTokens == nil ||
-				*historical.MaxOutputTokens != *old.MaxOutputTokens ||
-				old.CurrentRevisionID == cleared.CurrentRevisionID {
-				t.Fatal("nullable revision changed immutable history")
-			}
+			require.Nil(t, cleared.MaxOutputTokens, "nullable revision changed immutable history")
+			require.Nil(t, current.MaxOutputTokens, "nullable revision changed immutable history")
+			require.Nil(t, current.DefaultMaxOutputTokens, "nullable revision changed immutable history")
+			require.NotNil(t, historical.MaxOutputTokens, "nullable revision changed immutable history")
+			require.Equal(t, *old.MaxOutputTokens, *historical.MaxOutputTokens, "nullable revision changed immutable history")
+			require.NotEqual(t, cleared.CurrentRevisionID, old.CurrentRevisionID, "nullable revision changed immutable history")
 			_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 				OrgID: testOrgID, ModelProviderConfigID: providerID, Name: old.Name,
 				ProviderModelSlug: old.ProviderModelSlug, ContextWindowTokens: old.ContextWindowTokens,
@@ -126,9 +120,8 @@ func TestOutputCapacityConcurrentCreationAndImmutableClear(t *testing.T) {
 						tc.allowance,
 					)
 					var pgErr *pgconn.PgError
-					if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-						t.Fatalf("invalid nullable limits error=%v", err)
-					}
+					require.ErrorAs(t, err, &pgErr, "invalid nullable limits error")
+					require.Equal(t, "23514", pgErr.Code, "invalid nullable limits error")
 				})
 			}
 		})

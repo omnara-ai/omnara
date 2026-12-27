@@ -19,6 +19,7 @@ import (
 )
 
 func TestIntegrationInboxLargeSingleMessageFanout(t *testing.T) {
+	t.Parallel()
 	pool, store, ids, integrationID := integrationWorkerFixture(t)
 	ctx := t.Context()
 	setup, err := store.Integrations().GetIntegration(ctx, ids.ProjectID, integrationID)
@@ -79,8 +80,7 @@ func TestIntegrationInboxLargeSingleMessageFanout(t *testing.T) {
 	}
 	var count int
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_idempotency_key=$2`,
-		ids.ProjectID, event.SemanticKey,
-	).Scan(&count))
+		`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_idempotency_key=$2`, ids.ProjectID,
+		event.SemanticKey).Scan(&count))
 	require.Equal(t, 31, count, "independent histories receive the message once, including the overlapping subscriber")
 }

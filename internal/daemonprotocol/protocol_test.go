@@ -10,6 +10,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/processcmd"
+	"github.com/stretchr/testify/require"
 )
 
 var protocolTestDaemonInstanceID = uuid.MustParse("00000000-0000-4000-8000-000000000001")
@@ -19,39 +20,25 @@ func TestFileTransferOffer(t *testing.T) {
 		Direction: processcmd.FileTransferUpload, LocalPath: "a file;$(false).md",
 		Target: processcmd.FileTarget{Artifact: &processcmd.ArtifactTarget{}},
 	})
-	offer := ProcessOffer{
-		ExecutionSpec: spec,
-		ProcessID:     "prc_transfer",
-	}
+	offer := ProcessOffer{ExecutionSpec: spec, ProcessID: "prc_transfer"}
 	body, err := json.Marshal(Message{Type: MessageProcessOffer, ProcessOffer: &offer})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var message Message
-	if err := json.Unmarshal(body, &message); err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(&offer, message.ProcessOffer); diff != "" {
-		t.Fatal(diff)
-	}
+	require.NoError(t, json.Unmarshal(body, &message))
+	require.Empty(t, cmp.Diff(&offer, message.ProcessOffer))
 	for _, invalid := range []string{`"upload"`, `[]`} {
 		body := []byte(`{"execution_spec":{"kind":"file_transfer","file_transfer":` + invalid + `}}`)
 		var offer ProcessOffer
-		if err := json.Unmarshal(body, &offer); err == nil {
-			t.Fatalf("accepted invalid transfer: %s", body)
-		}
+		require.Error(t, json.Unmarshal(body, &offer), "accepted invalid transfer: %s", body)
 	}
 	for _, shell := range []string{
 		`{"execution_spec":{"kind":"shell","shell":{"command":"echo shell","shell_selector":"sh","io_mode":"pipe"}},"future_field":true}`,
 		`{"execution_spec":{"kind":"shell","shell":{"command":"echo shell","shell_selector":"sh","io_mode":"pipe"}}}`,
 	} {
 		var offer ProcessOffer
-		if err := json.Unmarshal([]byte(shell), &offer); err != nil {
-			t.Fatal(err)
-		}
-		if offer.ExecutionSpec.FileTransfer != nil || offer.ExecutionSpec.Shell.Command != "echo shell" {
-			t.Fatalf("unexpected shell offer: %+v", offer)
-		}
+		require.NoError(t, json.Unmarshal([]byte(shell), &offer))
+		require.Nil(t, offer.ExecutionSpec.FileTransfer, "unexpected shell offer: %+v", offer)
+		require.Equal(t, "echo shell", offer.ExecutionSpec.Shell.Command, "unexpected shell offer: %+v", offer)
 	}
 }
 
@@ -84,13 +71,8 @@ func TestProcessTerminalSourceTimeContract(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := ValidProcessTerminalSourceTimes(
-				test.state,
-				test.startedAt,
-				test.endedAt,
-			); got != test.valid {
-				t.Fatalf("source-time validity = %t, want %t", got, test.valid)
-			}
+			require.Equal(t, test.valid, ValidProcessTerminalSourceTimes(test.state, test.startedAt,
+				test.endedAt), "source-time validity")
 		})
 	}
 }
@@ -105,80 +87,50 @@ func TestSkillOfferRoundTrip(t *testing.T) {
 		Digest:            "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 	body, err := json.Marshal(Message{Type: "skill_offer", SkillOffer: &offer})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(body), `"type":"skill_offer"`) || !strings.Contains(string(body), `"skill_id":"skl_abc"`) {
-		t.Fatalf("envelope: %s", body)
-	}
+	require.NoError(t, err, "marshal")
+	require.Contains(t, string(body), `"type":"skill_offer"`, "envelope: %s", body)
+	require.Contains(t, string(body), `"skill_id":"skl_abc"`, "envelope: %s", body)
 	var decoded Message
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if diff := cmp.Diff(&offer, decoded.SkillOffer); diff != "" {
-		t.Fatalf("SkillOffer round trip mismatch (-want +got):\n%s", diff)
-	}
+	require.NoError(t, json.Unmarshal(body, &decoded), "unmarshal")
+	require.Equal(t, "", cmp.Diff(&offer, decoded.SkillOffer), "SkillOffer round trip mismatch (-want +got)")
 }
 
 func TestSkillReportRoundTrip(t *testing.T) {
-	report := SkillReport{
-		RequestID: "req-1",
-		SkillID:   "skl_abc",
-		State:     "ready",
-	}
+	report := SkillReport{RequestID: "req-1", SkillID: "skl_abc", State: "ready"}
 	body, err := json.Marshal(Message{Type: "skill_report", SkillReport: &report})
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
+	require.NoError(t, err, "marshal")
 	var decoded Message
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if diff := cmp.Diff(&report, decoded.SkillReport); diff != "" {
-		t.Fatalf("SkillReport round trip mismatch (-want +got):\n%s", diff)
-	}
+	require.NoError(t, json.Unmarshal(body, &decoded), "unmarshal")
+	require.Equal(t, "", cmp.Diff(&report, decoded.SkillReport), "SkillReport round trip mismatch (-want +got)")
 }
 
 func TestMessageMarshalUsesTypedEnvelope(t *testing.T) {
-	body, err := json.Marshal(
-		Message{
-			Type:             "heartbeat",
-			DaemonInstanceID: protocolTestDaemonInstanceID,
-			ObservedPlatform: json.RawMessage(`{"os":"darwin"}`),
-		},
-	)
-	if err != nil {
-		t.Fatalf("marshal heartbeat: %v", err)
-	}
+	body, err := json.Marshal(Message{
+		Type:             "heartbeat",
+		DaemonInstanceID: protocolTestDaemonInstanceID,
+		ObservedPlatform: json.RawMessage(`{"os":"darwin"}`),
+	})
+	require.NoError(t, err, "marshal heartbeat")
 	got := string(body)
-	if !strings.Contains(got, `"type":"heartbeat"`) || !strings.Contains(got, `"payload"`) {
-		t.Fatalf("heartbeat envelope = %s", got)
-	}
-	if strings.Contains(got, `"daemon_instance_id"`+`:""`) {
-		t.Fatalf("heartbeat envelope retained zero top-level fields: %s", got)
-	}
+	require.Contains(t, got, `"type":"heartbeat"`, "heartbeat envelope")
+	require.Contains(t, got, `"payload"`, "heartbeat envelope")
+	require.NotContains(t, got, `"daemon_instance_id"`+`:""`,
+		"heartbeat envelope retained zero top-level fields: %s", got)
 
 	var decoded Message
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("unmarshal heartbeat envelope: %v", err)
-	}
-	if decoded.Type != "heartbeat" || decoded.DaemonInstanceID != protocolTestDaemonInstanceID ||
-		string(decoded.ObservedPlatform) != `{"os":"darwin"}` {
-		t.Fatalf("decoded heartbeat = %+v", decoded)
-	}
+	require.NoError(t, json.Unmarshal(body, &decoded), "unmarshal heartbeat envelope")
+	require.Equal(t, MessageType("heartbeat"), decoded.Type, "decoded heartbeat = %+v", decoded)
+	require.Equal(t, protocolTestDaemonInstanceID, decoded.DaemonInstanceID, "decoded heartbeat = %+v", decoded)
+	require.Equal(t, `{"os":"darwin"}`, string(decoded.ObservedPlatform), "decoded heartbeat = %+v", decoded)
 }
 
 func TestMessageMarshalPointerUsesTypedEnvelope(t *testing.T) {
 	body, err := json.Marshal(
 		&Message{Type: "runtime_ended", ErrorCode: ErrorCodeInvalidRuntime, Error: "runtime ended"},
 	)
-	if err != nil {
-		t.Fatalf("marshal runtime ended: %v", err)
-	}
-	if !strings.Contains(string(body), `"payload"`) ||
-		!strings.Contains(string(body), `"error_code":"invalid_runtime"`) {
-		t.Fatalf("runtime ended envelope = %s", body)
-	}
+	require.NoError(t, err, "marshal runtime ended")
+	require.Contains(t, string(body), `"payload"`, "runtime ended envelope = %s", body)
+	require.Contains(t, string(body), `"error_code":"invalid_runtime"`, "runtime ended envelope = %s", body)
 }
 
 func TestMessageUnmarshalRejectsLegacyFlatShape(t *testing.T) {
@@ -187,9 +139,7 @@ func TestMessageUnmarshalRejectsLegacyFlatShape(t *testing.T) {
 		[]byte(`{"type":"heartbeat","daemon_instance_id":"`+protocolTestDaemonInstanceID.String()+`"}`),
 		&decoded,
 	)
-	if err == nil {
-		t.Fatal("legacy flat daemon message decoded successfully")
-	}
+	require.Error(t, err, "legacy flat daemon message decoded successfully")
 }
 
 func TestMessageUnmarshalIgnoresUnknownPayloadFields(t *testing.T) {
@@ -198,31 +148,22 @@ func TestMessageUnmarshalIgnoresUnknownPayloadFields(t *testing.T) {
 		[]byte(`{"type":"process_accept","payload":{"process_id":"prc_1","event":{"type":"process_started"}}}`),
 		&decoded,
 	)
-	if err != nil {
-		t.Fatalf("decode additive unknown payload field: %v", err)
-	}
-	if decoded.Type != "process_accept" || decoded.ProcessID != "prc_1" {
-		t.Fatalf("decoded process_accept = %+v", decoded)
-	}
+	require.NoError(t, err, "decode additive unknown payload field")
+	require.Equal(t, MessageType("process_accept"), decoded.Type, "decoded process_accept = %+v", decoded)
+	require.Equal(t, "prc_1", decoded.ProcessID, "decoded process_accept = %+v", decoded)
 }
 
 func TestMessageUnmarshalAcceptsUnknownType(t *testing.T) {
 	var decoded Message
 	err := json.Unmarshal([]byte(`{"type":"new_message_type","payload":{"ok":true}}`), &decoded)
-	if err != nil {
-		t.Fatalf("decode unknown message type: %v", err)
-	}
-	if decoded.Type != "new_message_type" {
-		t.Fatalf("decoded unknown message = %+v", decoded)
-	}
+	require.NoError(t, err, "decode unknown message type")
+	require.Equal(t, MessageType("new_message_type"), decoded.Type, "decoded unknown message = %+v", decoded)
 }
 
 func TestMessageUnmarshalRejectsNullPayload(t *testing.T) {
 	var decoded Message
 	err := json.Unmarshal([]byte(`{"type":"heartbeat","payload":null}`), &decoded)
-	if err == nil {
-		t.Fatal("message with null payload decoded successfully")
-	}
+	require.Error(t, err, "message with null payload decoded successfully")
 }
 
 func TestMessageUnmarshalRejectsInvalidUnknownTypePayload(t *testing.T) {
@@ -232,25 +173,20 @@ func TestMessageUnmarshalRejectsInvalidUnknownTypePayload(t *testing.T) {
 		`{"type":"new_message_type","payload":[]}`,
 	} {
 		var decoded Message
-		if err := json.Unmarshal([]byte(body), &decoded); err == nil {
-			t.Fatalf("unknown message with invalid payload decoded successfully: %s", body)
-		}
+		require.Error(t, json.Unmarshal([]byte(body), &decoded),
+			"unknown message with invalid payload decoded successfully: %s", body)
 	}
 }
 
 func TestMessageUnmarshalDecodesOfferPayload(t *testing.T) {
 	var decoded Message
 	err := json.Unmarshal(
-		[]byte(
-			`{"type":"action_offer","payload":{`+
-				`"process_id":"prc_1","process_action_id":"act_1",`+
-				`"action_kind":"read","seq":7,"payload":{"cursor":0}}}`,
-		),
+		[]byte(`{"type":"action_offer","payload":{`+
+			`"process_id":"prc_1","process_action_id":"act_1",`+
+			`"action_kind":"read","seq":7,"payload":{"cursor":0}}}`),
 		&decoded,
 	)
-	if err != nil {
-		t.Fatalf("unmarshal action offer: %v", err)
-	}
+	require.NoError(t, err, "unmarshal action offer")
 	if decoded.ProcessID != "prc_1" || decoded.ProcessActionID != "act_1" || decoded.ActionOffer == nil ||
 		decoded.ActionOffer.Seq != 7 {
 		t.Fatalf("decoded action offer = %+v", decoded)
@@ -327,11 +263,7 @@ func TestMessageEnvelopeRoundTripsEveryMessageType(t *testing.T) {
 			ErrorCode: ErrorCodeValidationFailed,
 			Error:     "bad report",
 		},
-		{
-			Type:      "report_ack",
-			ReportID:  "rpt_action",
-			AckStatus: AckStatusCleanupOnly,
-		},
+		{Type: "report_ack", ReportID: "rpt_action", AckStatus: AckStatusCleanupOnly},
 		{
 			Type:            "error",
 			ErrorCode:       ErrorCodeStorageUnavailable,
@@ -359,16 +291,10 @@ func TestMessageEnvelopeRoundTripsEveryMessageType(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(string(tt.Type), func(t *testing.T) {
 			body, err := json.Marshal(tt)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
+			require.NoError(t, err, "marshal")
 			var got Message
-			if err := json.Unmarshal(body, &got); err != nil {
-				t.Fatalf("unmarshal %s: %v\n%s", tt.Type, err, body)
-			}
-			if !reflect.DeepEqual(got, tt) {
-				t.Fatalf("round trip mismatch\nwant: %#v\n got: %#v\njson: %s", tt, got, body)
-			}
+			require.NoError(t, json.Unmarshal(body, &got), "unmarshal %s %s", tt.Type, body)
+			require.True(t, reflect.DeepEqual(got, tt), "round trip mismatch\nwant: %#v\n got: %#v\njson: %s", tt, got, body)
 		})
 	}
 }
@@ -402,9 +328,8 @@ func TestFileTransferResultErrorValidation(t *testing.T) {
 			for _, direction := range []processcmd.FileTransferDirection{
 				processcmd.FileTransferUpload, processcmd.FileTransferDownload,
 			} {
-				if err := tc.result.Validate(direction); (err == nil) != tc.wantValid {
-					t.Fatalf("Validate(%s) = %v, want valid %t", direction, err, tc.wantValid)
-				}
+				err := tc.result.Validate(direction)
+				require.Equal(t, tc.wantValid, err == nil, "Validate(%s) = %v", direction, err)
 			}
 		})
 	}

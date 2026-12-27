@@ -56,6 +56,7 @@ type ToolCallReader struct {
 }
 
 type toolCallTransaction struct {
+	agentAccess                *agentToolAccess
 	unit                       *agentexecution.Unit
 	store                      *Store
 	tx                         dbsqlc.DBTX
@@ -71,6 +72,7 @@ type toolCallTransaction struct {
 	completed                  *ToolCallRecord
 	completionID               uuid.UUID
 	observedState              ToolCallState
+	program                    *ProgramToolCallRef
 }
 
 func (s *Store) ExecuteToolCall(
@@ -90,20 +92,21 @@ func (s *Store) ExecuteToolCall(
 	return agentexecution.Retry(ctx,
 		"execute_tool_call",
 		func(ctx context.Context) (ExecuteToolCallResult, error) {
-			return s.executeToolCallOnce(ctx, input, plan)
+			return s.executeToolCallOnce(ctx, input, nil, plan)
 		})
 }
 
 func (s *Store) executeToolCallOnce(
 	ctx context.Context,
 	input ExecuteToolCallInput,
+	program *ProgramToolCallRef,
 	plan ToolCallPlan,
 ) (ExecuteToolCallResult, error) {
-	return s.executeToolCallCommand(ctx, input, plan, nil)
+	return s.executeToolCallCommand(ctx, input, program, plan, nil)
 }
 
 func (s *Store) executeToolCallCommand(
-	ctx context.Context, input ExecuteToolCallInput, plan ToolCallPlan, replay ToolCallCommand,
+	ctx context.Context, input ExecuteToolCallInput, program *ProgramToolCallRef, plan ToolCallPlan, replay ToolCallCommand,
 ) (ExecuteToolCallResult, error) {
 	unit, err := s.cell.Begin(ctx)
 	if err != nil {
@@ -124,6 +127,7 @@ func (s *Store) executeToolCallCommand(
 		notifications: unit.Notifications(),
 		input:         input,
 		observedState: input.ObservedState,
+		program:       program,
 	}
 	command := replay
 	var commandResult any
@@ -307,10 +311,17 @@ func (t *toolCallTransaction) lockToolCall(ctx context.Context, acceptExisting b
 	if err != nil {
 		return err
 	}
-	dispatch, err := h.DispatchTool(ctx,
-		agentexecution.ToolRef{ID: t.input.ToolCallID, RuntimeLockID: t.input.RuntimeLockID},
-		acceptExisting, t.input.Authorize,
-	)
+	var dispatch agentexecution.ToolDispatch
+	if t.program != nil {
+		dispatch, err = h.DispatchProgramTool(ctx, t.program.ref())
+		if err == nil && dispatch == agentexecution.ToolDispatchCompleted && !acceptExisting {
+			err = storeerr.ErrIdempotencyConflict
+		}
+	} else {
+		dispatch, err = h.DispatchTool(ctx,
+			agentexecution.ToolRef{ID: t.input.ToolCallID, RuntimeLockID: t.input.RuntimeLockID}, acceptExisting, t.input.Authorize,
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -331,6 +342,20 @@ func (t *toolCallTransaction) startToolCall(ctx context.Context, retainRuntimeOw
 	}
 	if err := t.lockForMutation(ctx); err != nil {
 		return err
+	}
+	if t.program != nil {
+		if !retainRuntimeOwnership {
+			return storeerr.ErrInvalidToolCallDisposition
+		}
+		h, err := t.unit.Handle(t.input.ProjectID, t.input.AgentID)
+		if err != nil {
+			return err
+		}
+		if err = h.RunProgramTool(ctx, t.program.ref()); err != nil {
+			return err
+		}
+		t.applied, t.disposition = true, ToolCallDispositionRunning
+		return nil
 	}
 	h, err := t.unit.Handle(t.input.ProjectID, t.input.AgentID)
 	if err != nil {
@@ -353,6 +378,20 @@ func (t *toolCallTransaction) completeToolCall(
 ) (ToolCallRecord, error) {
 	if t.disposition != 0 && t.disposition != ToolCallDispositionCompleted {
 		return ToolCallRecord{}, storeerr.ErrStateTransitionConflict
+	}
+	if t.program != nil {
+		if err := t.lockOrAcceptExisting(ctx); err != nil {
+			return ToolCallRecord{}, err
+		}
+		if t.disposition == ToolCallDispositionCompleted {
+			return getToolCallTx(ctx, t.tx, t.input.ProjectID, t.input.AgentID, t.input.ToolCallID)
+		}
+		record, err := completeProgramTool(ctx, t.unit, *t.program, input)
+		if err != nil {
+			return ToolCallRecord{}, err
+		}
+		t.locked, t.disposition, t.applied, t.completed = true, ToolCallDispositionCompleted, true, &record.ToolCallRecord
+		return record.ToolCallRecord, nil
 	}
 	record, completed, err := completeExecutionTool(ctx, t.unit, CompleteToolCallInput{
 		Authorize:          t.input.Authorize,
@@ -441,9 +480,16 @@ func (s *Store) resolveToolCallAfterError(
 	if record.State != ToolCallStateCompleted && record.State != ToolCallStateWaiting {
 		return ExecuteToolCallResult{}, cause
 	}
-	result, err := s.executeToolCallCommand(ctx, input, nil, command)
+	result, err := s.executeToolCallCommand(ctx, input, nil, nil, command)
 	if err != nil {
 		return ExecuteToolCallResult{}, errors.Join(cause, err)
 	}
 	return result, nil
+}
+
+func (t *toolCallTransaction) requireRuntime() error {
+	if t.program != nil {
+		return fmt.Errorf("%w: program tool calls cannot run this command", storeerr.ErrInvalidToolCallDisposition)
+	}
+	return nil
 }

@@ -4,12 +4,12 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationredis"
+	"github.com/stretchr/testify/require"
 )
 
 const redisNowMillisScript = `
@@ -27,28 +27,17 @@ func TestRedisRateLimiterUsesRollingBudget(t *testing.T) {
 	window := 3 * time.Second
 
 	for i := range limit {
-		if err := limiter.Allow(ctx, key, limit, window); err != nil {
-			t.Fatalf("burst request %d error = %v", i, err)
-		}
+		require.NoError(t, limiter.Allow(ctx, key, limit, window), "burst request %d error", i)
 	}
-	if err := limiter.Allow(ctx, key, limit, window); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("post-burst request error = %v, want rate limited", err)
-	}
+	require.ErrorIs(t, limiter.Allow(ctx, key, limit, window), ErrRateLimited, "post-burst request error")
 
 	boundaryKey := key + ":boundary"
 	nowMillis, err := redisClient.EvalInt(ctx, redisNowMillisScript, nil)
-	if err != nil {
-		t.Fatalf("load redis time: %v", err)
-	}
+	require.NoError(t, err, "load redis time")
 	interval := window / limit
 	burst := window - interval
-	if err := redisClient.Set(ctx, boundaryKey, nowMillis+int(burst/time.Millisecond), 10*time.Second); err != nil {
-		t.Fatalf("seed rolling boundary state: %v", err)
-	}
-	if err := limiter.Allow(ctx, boundaryKey, limit, window); err != nil {
-		t.Fatalf("first boundary request error = %v", err)
-	}
-	if err := limiter.Allow(ctx, boundaryKey, limit, window); !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("second boundary request error = %v, want rate limited", err)
-	}
+	require.NoError(t, redisClient.Set(ctx, boundaryKey, nowMillis+int(burst/time.Millisecond), 10*time.Second),
+		"seed rolling boundary state")
+	require.NoError(t, limiter.Allow(ctx, boundaryKey, limit, window), "first boundary request error")
+	require.ErrorIs(t, limiter.Allow(ctx, boundaryKey, limit, window), ErrRateLimited, "second boundary request error")
 }

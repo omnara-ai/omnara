@@ -10,29 +10,18 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestQueuedInputWaitsForAmbiguousCompactionRetry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture, compaction := sentCompactionFrontierFixture(t, ctx, "queued_waits_compaction")
-	queued := createFrontierRaceInput(
-		t,
-		ctx,
-		fixture,
-		executionstore.DeliveryModeQueued,
-		"queued-waits-compaction",
-		fixture.Now.Add(20*time.Second),
-	)
+	queued := createFrontierRaceInput(t, ctx, fixture, executionstore.DeliveryModeQueued, "queued-waits-compaction",
+		fixture.Now.Add(20*time.Second))
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release ambiguous compaction runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release ambiguous compaction runtime")
 	modelContext := mustLoadModelCallContextForFrontierRace(t, ctx, fixture, compaction.Context.ID)
 	if modelContext.State != executionstore.ModelCallContextFailed ||
 		modelContext.RecoveryKind != executionstore.ModelCallRecoveryRetry ||
@@ -41,50 +30,24 @@ func TestQueuedInputWaitsForAmbiguousCompactionRetry(t *testing.T) {
 	}
 	assertAmbiguousRuntimeRecoveryForFrontierRace(t, modelContext)
 
-	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim ambiguous compaction retry: %v", err)
-	}
-	if !found || work.Kind != executionstore.AgentWorkModel || work.Model.Kind != executionstore.ModelWorkResume ||
-		work.Model.ModelCallContextID != compaction.Context.ID {
-		t.Fatalf(
-			"claimed work = %+v found=%v, want compaction context %s before queued input",
-			work,
-			found,
-			compaction.Context.ID,
-		)
-	}
+	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err, "claim ambiguous compaction retry")
+	require.True(t, found, "claimed work = %+v", work)
+	require.Equal(t, executionstore.AgentWorkModel, work.Kind, "claimed work = %+v", work)
+	require.Equal(t, executionstore.ModelWorkResume, work.Model.Kind, "claimed work = %+v", work)
+	require.Equal(t, compaction.Context.ID, work.Model.ModelCallContextID, "claimed work = %+v", work)
 	assertAgentInputWaitingForFrontierRace(t, ctx, fixture, queued.ID)
 }
 
 func TestSteeringStartsNewFrontierAfterAmbiguousNormalSendWithCapacity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, _, normal := newStartedNormalModelCallTestFixture(
-		t,
-		ctx,
-		"steering_supersedes_ambiguous_normal",
-	)
-	steering := createFrontierRaceInput(
-		t,
-		ctx,
-		fixture,
-		executionstore.DeliveryModeSteering,
-		"steering-supersedes-ambiguous-normal",
-		fixture.Now.Add(20*time.Second),
-	)
+	fixture, _, normal := newStartedNormalModelCallTestFixture(t, ctx, "steering_supersedes_ambiguous_normal")
+	steering := createFrontierRaceInput(t, ctx, fixture, executionstore.DeliveryModeSteering,
+		"steering-supersedes-ambiguous-normal", fixture.Now.Add(20*time.Second))
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release ambiguous normal runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release ambiguous normal runtime")
 	modelContext := mustLoadModelCallContextForFrontierRace(t, ctx, fixture, normal.Context.ID)
 	if modelContext.State != executionstore.ModelCallContextFailed ||
 		modelContext.RecoveryKind != executionstore.ModelCallRecoveryRetry ||
@@ -93,13 +56,8 @@ func TestSteeringStartsNewFrontierAfterAmbiguousNormalSendWithCapacity(t *testin
 	}
 	assertAmbiguousRuntimeRecoveryForFrontierRace(t, modelContext)
 
-	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim steering after ambiguous normal send: %v", err)
-	}
+	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err, "claim steering after ambiguous normal send")
 	if !found || work.Kind != executionstore.AgentWorkModel || work.Model.Kind != executionstore.ModelWorkStart ||
 		work.Model.AdmittedInputTurn.Turn.ID == uuid.Nil ||
 		len(work.Model.InputIDs) == 0 ||
@@ -119,23 +77,11 @@ func TestSteeringStartsNewFrontierAfterAmbiguousCompactionSendWithCapacity(t *te
 	ctx := context.Background()
 	fixture, compaction := sentCompactionFrontierFixture(t, ctx, "steering_ambiguous_compaction")
 
-	steering := createFrontierRaceInput(
-		t,
-		ctx,
-		fixture,
-		executionstore.DeliveryModeSteering,
-		"steering-supersedes-ambiguous-compaction",
-		fixture.Now.Add(20*time.Second),
-	)
+	steering := createFrontierRaceInput(t, ctx, fixture, executionstore.DeliveryModeSteering,
+		"steering-supersedes-ambiguous-compaction", fixture.Now.Add(20*time.Second))
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release ambiguous compaction runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release ambiguous compaction runtime")
 	modelContext := mustLoadModelCallContextForFrontierRace(t, ctx, fixture, compaction.Context.ID)
 	if modelContext.State != executionstore.ModelCallContextFailed ||
 		modelContext.RecoveryKind != executionstore.ModelCallRecoveryRetry ||
@@ -144,13 +90,8 @@ func TestSteeringStartsNewFrontierAfterAmbiguousCompactionSendWithCapacity(t *te
 	}
 	assertAmbiguousRuntimeRecoveryForFrontierRace(t, modelContext)
 
-	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim steering after ambiguous compaction send: %v", err)
-	}
+	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err, "claim steering after ambiguous compaction send")
 	if !found || work.Kind != executionstore.AgentWorkModel || work.Model.Kind != executionstore.ModelWorkStart ||
 		work.Model.AdmittedInputTurn.Turn.ID == uuid.Nil ||
 		len(work.Model.InputIDs) == 0 ||
@@ -158,23 +99,10 @@ func TestSteeringStartsNewFrontierAfterAmbiguousCompactionSendWithCapacity(t *te
 		t.Fatalf("steering work = %+v found=%v, want fresh admitted turn", work, found)
 	}
 	fresh := claimTestNormalModelCallForWork(t, ctx, fixture, work, time.Now().UTC())
-	assertFrontierRaceContextState(
-		t,
-		ctx,
-		fixture,
-		compaction.Context.ID,
-		executionstore.ModelCallContextFailed,
-	)
-	assertFrontierRaceContextState(
-		t,
-		ctx,
-		fixture,
-		blockedNormalContextIDForRangeTest(t, ctx, fixture, compaction.Context),
-		executionstore.ModelCallContextFailed,
-	)
-	if fresh.Context.AttemptNumber != 1 {
-		t.Fatalf("fresh post-compaction steering attempt = %d, want 1", fresh.Context.AttemptNumber)
-	}
+	assertFrontierRaceContextState(t, ctx, fixture, compaction.Context.ID, executionstore.ModelCallContextFailed)
+	assertFrontierRaceContextState(t, ctx, fixture,
+		blockedNormalContextIDForRangeTest(t, ctx, fixture, compaction.Context), executionstore.ModelCallContextFailed)
+	require.Equal(t, 1, fresh.Context.AttemptNumber, "fresh post-compaction steering attempt")
 	assertModelCallContextRetryHistory(t, ctx, fixture, compaction.Context, 1)
 }
 
@@ -183,60 +111,24 @@ func TestCompletedCompactionPublicationWinsBeforeWaitingSteering(t *testing.T) {
 	ctx := context.Background()
 	fixture, compaction := sentCompactionFrontierFixture(t, ctx, "completed_compaction_wins")
 
-	steering := createFrontierRaceInput(
-		t,
-		ctx,
-		fixture,
-		executionstore.DeliveryModeSteering,
-		"steering-after-completed-compaction",
-		fixture.Now.Add(20*time.Second),
-	)
+	steering := createFrontierRaceInput(t, ctx, fixture, executionstore.DeliveryModeSteering,
+		"steering-after-completed-compaction", fixture.Now.Add(20*time.Second))
 
-	checkpoint, err := publishCheckpointForRangeTest(
-		t,
-		ctx,
-		fixture,
-		compaction,
-		"accepted summary before steering",
-		fixture.Now.Add(21*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("publish complete compaction with waiting steering: %v", err)
-	}
+	checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, compaction, "accepted summary before steering",
+		fixture.Now.Add(21*time.Second))
+	require.NoError(t, err, "publish complete compaction with waiting steering")
 	if checkpoint.ID == uuid.Nil || checkpoint.CheckpointEventID == uuid.Nil {
 		t.Fatalf("published checkpoint = %+v, want durable checkpoint and event", checkpoint)
 	}
-	assertFrontierRaceContextState(
-		t,
-		ctx,
-		fixture,
-		compaction.Context.ID,
-		executionstore.ModelCallContextSucceeded,
-	)
-	assertFrontierRaceContextState(
-		t,
-		ctx,
-		fixture,
-		blockedNormalContextIDForRangeTest(t, ctx, fixture, compaction.Context),
-		executionstore.ModelCallContextFailed,
-	)
+	assertFrontierRaceContextState(t, ctx, fixture, compaction.Context.ID, executionstore.ModelCallContextSucceeded)
+	assertFrontierRaceContextState(t, ctx, fixture,
+		blockedNormalContextIDForRangeTest(t, ctx, fixture, compaction.Context), executionstore.ModelCallContextFailed)
 	assertAgentInputWaitingForFrontierRace(t, ctx, fixture, steering.ID)
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime after checkpoint publication: %v", err)
-	}
-	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim steering after accepted checkpoint: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release runtime after checkpoint publication")
+	work, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err, "claim steering after accepted checkpoint")
 	if !found || work.Kind != executionstore.AgentWorkModel || work.Model.Kind != executionstore.ModelWorkStart ||
 		work.Model.AdmittedInputTurn.Turn.ID == uuid.Nil ||
 		len(work.Model.InputIDs) == 0 ||
@@ -253,15 +145,7 @@ func sentCompactionFrontierFixture(
 	t.Helper()
 	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, name)
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	claim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		1,
-		frontier,
-		frontier,
-		fixture.Now.Add(10*time.Second),
-	)
+	claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(10*time.Second))
 	return fixture, claim
 }
 
@@ -282,9 +166,7 @@ func createFrontierRaceInput(
 		DeliveryMode:   deliveryMode,
 		IdempotencyKey: idempotencyKey,
 	})
-	if err != nil {
-		t.Fatalf("create %s input: %v", deliveryMode, err)
-	}
+	require.NoError(t, err, "create %s input", deliveryMode)
 	return input
 }
 
@@ -295,15 +177,10 @@ func mustLoadModelCallContextForFrontierRace(
 	modelCallContextID uuid.UUID,
 ) executionstore.ModelCallContextRecord {
 	t.Helper()
-	modelContext, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		modelCallContextID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load model call context %s: found=%v err=%v", modelCallContextID, found, err)
-	}
+	modelContext, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		modelCallContextID)
+	require.NoError(t, err, "load model call context %s", modelCallContextID)
+	require.True(t, found, "load model call context %s", modelCallContextID)
 	return modelContext
 }
 
@@ -315,7 +192,7 @@ func assertAgentInputWaitingForFrontierRace(
 ) {
 	t.Helper()
 	var waiting int
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT count(*)::int
 FROM agent_inputs input
 WHERE input.project_id = $1
@@ -323,12 +200,8 @@ WHERE input.project_id = $1
   AND input.id = $3
   AND input.state = 'received'
   AND input.admitted_event_id IS NULL
-`, testProjectID, fixture.AgentID, inputID).Scan(&waiting); err != nil {
-		t.Fatalf("read waiting input %s: %v", inputID, err)
-	}
-	if waiting != 1 {
-		t.Fatalf("waiting input %s rows = %d, want 1", inputID, waiting)
-	}
+`, testProjectID, fixture.AgentID, inputID).Scan(&waiting), "read waiting input %s", inputID)
+	require.Equal(t, 1, waiting, "waiting input %s", inputID)
 }
 
 func assertFrontierRaceContextState(
@@ -339,22 +212,11 @@ func assertFrontierRaceContextState(
 	want executionstore.ModelCallState,
 ) {
 	t.Helper()
-	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		contextID,
-	)
-	if err != nil || !found || contextRecord.State != want {
-		t.Fatalf(
-			"model call context %s = %+v found=%v err=%v, want state %s",
-			contextID,
-			contextRecord,
-			found,
-			err,
-			want,
-		)
-	}
+	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		contextID)
+	require.NoError(t, err, "model call context %s = %+v", contextID, contextRecord)
+	require.True(t, found, "model call context %s = %+v", contextID, contextRecord)
+	require.Equal(t, want, contextRecord.State, "model call context %s = %+v", contextID, contextRecord)
 }
 
 func assertAmbiguousRuntimeRecoveryForFrontierRace(
@@ -363,9 +225,7 @@ func assertAmbiguousRuntimeRecoveryForFrontierRace(
 ) {
 	t.Helper()
 	var details map[string]any
-	if err := json.Unmarshal(contextRecord.ErrorDetails, &details); err != nil {
-		t.Fatalf("decode runtime recovery details: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(contextRecord.ErrorDetails, &details), "decode runtime recovery details")
 	if ambiguous, ok := details["outcome_ambiguous"].(bool); !ok || !ambiguous {
 		t.Fatalf("runtime recovery details = %s, want outcome_ambiguous=true", contextRecord.ErrorDetails)
 	}

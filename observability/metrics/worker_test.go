@@ -3,7 +3,6 @@ package metrics
 import (
 	"errors"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,13 +12,9 @@ import (
 func TestWorkerRecorder(t *testing.T) {
 	set := New()
 	recorder := NewWorkerRecorder(set)
-	if !strings.Contains(scrapeMetrics(t, set), "omnara_worker_claim_deferrals_total 0") {
-		t.Fatal("missing initial counter")
-	}
+	requireSample(t, scrapeMetrics(t, set), "omnara_worker_claim_deferrals_total 0")
 	recorder.RecordClaimDeferral()
-	if !strings.Contains(scrapeMetrics(t, set), "omnara_worker_claim_deferrals_total 1") {
-		t.Fatal("missing deferral")
-	}
+	requireSample(t, scrapeMetrics(t, set), "omnara_worker_claim_deferrals_total 1")
 	var absent *WorkerRecorder
 	absent.RecordClaimDeferral()
 	absent.RecordSlots(4, func() int { return 1 })
@@ -30,25 +25,25 @@ func TestWorkerRecorderSlots(t *testing.T) {
 	set := New()
 	recorder := NewWorkerRecorder(set)
 	body := scrapeMetrics(t, set)
-	require.Contains(t, body, "omnara_worker_capacity 0")
-	require.Contains(t, body, "omnara_worker_slots_used 0")
+	requireSample(t, body, "omnara_worker_capacity 0")
+	requireSample(t, body, "omnara_worker_slots_used 0")
 	used := 3
 	recorder.RecordSlots(8, func() int { return used })
 	body = scrapeMetrics(t, set)
-	require.Contains(t, body, "omnara_worker_capacity 8")
-	require.Contains(t, body, "omnara_worker_slots_used 3")
+	requireSample(t, body, "omnara_worker_capacity 8")
+	requireSample(t, body, "omnara_worker_slots_used 3")
 	used = 5
-	require.Contains(t, scrapeMetrics(t, set), "omnara_worker_slots_used 5")
+	requireSample(t, scrapeMetrics(t, set), "omnara_worker_slots_used 5")
 }
 
 func TestWorkerRecorderExecutionsActive(t *testing.T) {
 	set := New()
 	recorder := NewWorkerRecorder(set)
 	first, second := recorder.StartExecution(), recorder.StartExecution()
-	require.Contains(t, scrapeMetrics(t, set), "omnara_worker_executions_active 2")
+	requireSample(t, scrapeMetrics(t, set), "omnara_worker_executions_active 2")
 	first()
 	second()
-	require.Contains(t, scrapeMetrics(t, set), "omnara_worker_executions_active 0")
+	requireSample(t, scrapeMetrics(t, set), "omnara_worker_executions_active 0")
 }
 
 func TestAgentBacklogDistinguishesEmptyFailedAndStaleSamples(t *testing.T) {

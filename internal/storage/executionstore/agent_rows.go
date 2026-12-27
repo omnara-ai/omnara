@@ -10,28 +10,7 @@ import (
 )
 
 func agentRecordFromIdempotencySQLC(row dbsqlc.GetAgentByIdempotencyKeyRow) AgentRecord {
-	record := agentRecordFromSQLC(
-		row.ID,
-		row.OrgID,
-		row.ProjectID,
-		row.State,
-		row.Name,
-		row.AgentProfileID,
-		row.CurrentConfigID,
-		row.InteractionTargetID,
-		row.IdempotencyKey,
-		row.NextEventSequence,
-		row.CreatedAt,
-		row.UpdatedAt,
-		row.ArchivedAt,
-		row.ParentAgentID,
-		row.SubagentKey,
-	)
-	record.Model = AgentModelDisplay{
-		ProviderConfig: row.ModelProviderConfigName,
-		Name:           row.ModelName,
-	}
-	return record
+	return agentRecordFromProjectSQLC(dbsqlc.GetAgentInProjectRow(row))
 }
 
 func agentRecordFromProjectSQLC(row dbsqlc.GetAgentInProjectRow) AgentRecord {
@@ -50,8 +29,10 @@ func agentRecordFromProjectSQLC(row dbsqlc.GetAgentInProjectRow) AgentRecord {
 		row.UpdatedAt,
 		row.ArchivedAt,
 		row.ParentAgentID,
+		row.RootAgentID,
 		row.SubagentKey,
 	)
+	record.OmnaraAssistantDefinitionVersion = row.OmnaraAssistantDefinitionVersion
 	record.Model = AgentModelDisplay{
 		ProviderConfig: row.ModelProviderConfigName,
 		Name:           row.ModelName,
@@ -75,6 +56,7 @@ func agentRecordFromListForProjectsSQLC(row dbsqlc.ListAgentsForProjectsRow) Age
 		row.UpdatedAt,
 		row.ArchivedAt,
 		row.ParentAgentID,
+		row.RootAgentID,
 		row.SubagentKey,
 	)
 	record.IntegrationTarget = IntegrationTargetDisplay{
@@ -109,6 +91,7 @@ func agentRecordFromListRecentForProjectsSQLC(row dbsqlc.ListRecentAgentsForProj
 		row.UpdatedAt,
 		row.ArchivedAt,
 		row.ParentAgentID,
+		row.RootAgentID,
 		row.SubagentKey,
 	)
 	record.IntegrationTarget = IntegrationTargetDisplay{
@@ -145,6 +128,7 @@ func agentRecordFromListForProjectsByCreatedAtDescSQLC(
 		row.UpdatedAt,
 		row.ArchivedAt,
 		row.ParentAgentID,
+		row.RootAgentID,
 		row.SubagentKey,
 	)
 	record.IntegrationTarget = IntegrationTargetDisplay{
@@ -178,6 +162,7 @@ func agentRecordFromSQLC(
 	updatedAt time.Time,
 	archivedAt *time.Time,
 	parentAgentID *uuid.UUID,
+	rootAgentID uuid.UUID,
 	subagentKey string,
 ) AgentRecord {
 	return AgentRecord{
@@ -195,6 +180,7 @@ func agentRecordFromSQLC(
 		UpdatedAt:           updatedAt,
 		ArchivedAt:          archivedAt,
 		ParentAgentID:       storeutil.IDFromPtr(parentAgentID),
+		RootAgentID:         rootAgentID,
 		SubagentKey:         subagentKey,
 	}
 }

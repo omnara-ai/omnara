@@ -27,6 +27,7 @@ import (
 func TestMain(m *testing.M) { integrationdb.RunTestMain(m) }
 
 func TestIntegrationRouterConcurrentFreezePartialRecoveryAndPinnedConfig(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool, store, ids, integrationID := integrationWorkerFixture(t)
 	inbox := store.Integrations()
@@ -101,9 +102,8 @@ func TestIntegrationRouterConcurrentFreezePartialRecoveryAndPinnedConfig(t *test
 	require.Less(t, len(frozen.Plan), 16*1024, "full profile configs are not copied into the work plan")
 	_, files, err := plan.Message.RecipientContent(plan.Recipients[inputKey].ArtifactIDs)
 	require.NoError(t, err)
-	results, err := router.Admit(
-		ctx, receipt.Lease(), map[string][]artifactstore.PreparedArtifact{inputKey: {*files[0].Expected}},
-	)
+	results, err := router.Admit(ctx, receipt.Lease(),
+		map[string][]artifactstore.PreparedArtifact{inputKey: {*files[0].Expected}})
 	require.Error(t, err)
 	require.Len(t, results, 1)
 	require.True(t, results[0].Input.Created)
@@ -167,9 +167,8 @@ func TestIntegrationRouterConcurrentFreezePartialRecoveryAndPinnedConfig(t *test
 	}
 	var count int
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_idempotency_key=$2`,
-		ids.ProjectID, event.SemanticKey,
-	).Scan(&count))
+		`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND input_idempotency_key=$2`, ids.ProjectID,
+		event.SemanticKey).Scan(&count))
 	require.Equal(t, 2, count)
 	replay, err := consumer.Consume(ctx, retry.Lease())
 	require.NoError(t, err)
@@ -178,69 +177,52 @@ func TestIntegrationRouterConcurrentFreezePartialRecoveryAndPinnedConfig(t *test
 }
 
 func TestIntegrationRouterPlainFollowupWaitsForReservedConversation(t *testing.T) {
+	t.Parallel()
 	for _, ownerState := range []integrationstore.IntegrationInboxState{
 		integrationstore.IntegrationInboxProcessing,
 		integrationstore.IntegrationInboxQueued,
 		integrationstore.IntegrationInboxFailed,
 	} {
 		t.Run(string(ownerState), func(t *testing.T) {
+			t.Parallel()
 			pool, store, ids, integrationSetup := integrationWorkerFixture(t)
 			ctx := t.Context()
 			inbox := store.Integrations()
 			router := NewIntegrationRouter(store.Execution(), inbox)
-			base := storagefixture.SeedAgentConfig(
-				t,
-				ctx,
-				store.Models(),
-				store.Execution(),
-				ids.OrgID,
-				ids.ProjectID,
-				"instruction: review\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n",
-			)
+			base := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), ids.OrgID, ids.ProjectID,
+				"instruction: review\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n")
 			profile, err := store.Execution().
-				CreateAgentProfile(
-					ctx,
-					executionstore.CreateAgentProfileInput{
-						ProjectID:       ids.ProjectID,
-						Name:            "review",
-						CurrentConfigID: base.ID,
-					},
-				)
-			require.NoError(t, err)
-			integration, err := inbox.UpdateIntegration(
-				ctx, integrationSetup,
-				integrationstore.SaveIntegrationInput{
-					OrgID:           ids.OrgID,
+				CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 					ProjectID:       ids.ProjectID,
-					Name:            "chat",
-					IntegrationKind: integrationdefinition.SlackThread,
-					Settings:        integrationtest.ChatSettings(profile.ID),
-				},
-			)
+					Name:            "review",
+					CurrentConfigID: base.ID,
+				})
+			require.NoError(t, err)
+			integration, err := inbox.UpdateIntegration(ctx, integrationSetup, integrationstore.SaveIntegrationInput{
+				OrgID:           ids.OrgID,
+				ProjectID:       ids.ProjectID,
+				Name:            "chat",
+				IntegrationKind: integrationdefinition.SlackThread,
+				Settings:        integrationtest.ChatSettings(profile.ID),
+			})
 			require.NoError(t, err)
 			claim := func() integrationstore.IntegrationInboxRecord {
-				r, found, err := inbox.ClaimIntegrationInbox(
-					ctx,
-					integrationstore.ClaimIntegrationInboxInput{
-						ProjectID:     ids.ProjectID,
-						IntegrationID: integrationSetup,
-						LeaseDuration: time.Minute,
-					},
-				)
+				r, found, err := inbox.ClaimIntegrationInbox(ctx, integrationstore.ClaimIntegrationInboxInput{
+					ProjectID:     ids.ProjectID,
+					IntegrationID: integrationSetup,
+					LeaseDuration: time.Minute,
+				})
 				require.NoError(t, err)
 				require.True(t, found)
 				return r
 			}
 			capture := func(key string) integrationstore.IntegrationInboxRecord {
-				_, _, err := inbox.AcceptIntegrationReceipt(
-					ctx,
-					integrationstore.VerifiedIntegrationReceipt{
-						ProjectID:     ids.ProjectID,
-						IntegrationID: integrationSetup,
-						ReceiptKey:    key,
-						Payload:       []byte(`{}`),
-					},
-				)
+				_, _, err := inbox.AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
+					ProjectID:     ids.ProjectID,
+					IntegrationID: integrationSetup,
+					ReceiptKey:    key,
+					Payload:       []byte(`{}`),
+				})
 				require.NoError(t, err)
 				return claim()
 			}
@@ -261,19 +243,16 @@ func TestIntegrationRouterPlainFollowupWaitsForReservedConversation(t *testing.T
 			require.NoError(t, err)
 			require.Len(t, plan.Recipients, 1)
 			if ownerState != integrationstore.IntegrationInboxProcessing {
-				require.NoError(
-					t,
-					inbox.WithIntegrationInboxLease(
-						ctx,
-						owner.Lease(),
-						func(work *integrationstore.IntegrationInboxLeaseTx) error {
-							if ownerState == integrationstore.IntegrationInboxQueued {
-								return work.Retry(ctx, time.Hour, "media preparation retry")
-							}
-							return work.Fail(ctx, "launch failed permanently")
-						},
-					),
-				)
+				require.NoError(t, inbox.WithIntegrationInboxLease(
+					ctx,
+					owner.Lease(),
+					func(work *integrationstore.IntegrationInboxLeaseTx) error {
+						if ownerState == integrationstore.IntegrationInboxQueued {
+							return work.Retry(ctx, time.Hour, "media preparation retry")
+						}
+						return work.Fail(ctx, "launch failed permanently")
+					},
+				))
 			}
 			follow := capture("plain-follow")
 			event.SemanticKey, event.Event.Mentioned = "message:follow", false

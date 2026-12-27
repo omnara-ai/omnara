@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/publicid"
@@ -40,9 +41,7 @@ func (p *capturingStreamPublisher) envelopes(t *testing.T) []streamEnvelope {
 	envelopes := make([]streamEnvelope, 0, len(p.payloads))
 	for _, payload := range p.payloads {
 		var envelope streamEnvelope
-		if err := json.Unmarshal(payload, &envelope); err != nil {
-			t.Fatalf("decode published envelope: %v", err)
-		}
+		require.NoError(t, json.Unmarshal(payload, &envelope), "decode published envelope")
 		envelopes = append(envelopes, envelope)
 	}
 	return envelopes
@@ -90,18 +89,12 @@ func TestHarnessStreamSinkPublishesInOrderAndCloseFlushes(t *testing.T) {
 	sink.Emit(ctx, model.StreamEvent{Kind: model.StreamEventBlockStop, BlockIndex: 0})
 	sink.Close()
 	envelopes := publisher.envelopes(t)
-	if len(envelopes) == 0 {
-		t.Fatal("expected published envelopes after close")
-	}
+	require.NotEqual(t, 0, len(envelopes), "expected published envelopes after close")
 	var text string
 	lastSeq := uint64(0)
 	for _, envelope := range envelopes {
-		if envelope.TurnID != "trn_test" {
-			t.Fatalf("envelope turn id = %q, want %q", envelope.TurnID, "trn_test")
-		}
-		if envelope.Seq <= lastSeq {
-			t.Fatalf("sequence not increasing: %+v", envelopes)
-		}
+		require.Equal(t, "trn_test", envelope.TurnID, "envelope turn id")
+		require.Greater(t, envelope.Seq, lastSeq, "sequence not increasing: %+v", envelopes)
 		lastSeq = envelope.Seq
 		if envelope.SourceSeqStart == 0 || envelope.SourceSeqEnd < envelope.SourceSeqStart {
 			t.Fatalf("invalid source sequence range: %+v", envelope)
@@ -110,9 +103,7 @@ func TestHarnessStreamSinkPublishesInOrderAndCloseFlushes(t *testing.T) {
 			text += envelope.Event.Delta
 		}
 	}
-	if text != "hello" {
-		t.Fatalf("expected flushed text delta, got %q", text)
-	}
+	require.Equal(t, "hello", text, "expected flushed text delta")
 	if envelopes[len(envelopes)-1].Event.Kind != model.StreamEventBlockStop {
 		t.Fatalf("expected block stop last, got %+v", envelopes[len(envelopes)-1])
 	}
@@ -128,9 +119,7 @@ func TestHarnessStreamSinkIgnoresEmitAfterClose(t *testing.T) {
 		Delta:      "late",
 	})
 	sink.Close()
-	if envelopes := publisher.envelopes(t); len(envelopes) != 0 {
-		t.Fatalf("published after close: %+v", envelopes)
-	}
+	require.Len(t, publisher.envelopes(t), 0, "published after close")
 }
 
 func TestHarnessStreamSinkPreMintsPublicToolCallIDs(t *testing.T) {
@@ -174,38 +163,22 @@ func TestHarnessStreamSinkPreMintsPublicToolCallIDs(t *testing.T) {
 		}
 		frameToolCallIDs = append(frameToolCallIDs, envelope.Event.Block.ToolCallID)
 	}
-	if len(frameToolCallIDs) != 3 {
-		t.Fatalf("expected 3 tool_use frames, got %+v", frameToolCallIDs)
-	}
-	if frameToolCallIDs[0] != frameToolCallIDs[1] {
-		t.Fatalf(
-			"repeated provider call minted different ids: %q vs %q",
-			frameToolCallIDs[0],
-			frameToolCallIDs[1],
-		)
-	}
-	if frameToolCallIDs[0] == frameToolCallIDs[2] {
-		t.Fatalf("distinct provider calls share id %q", frameToolCallIDs[0])
-	}
+	require.Len(t, frameToolCallIDs, 3, "expected 3 tool_use frames")
+	require.Equal(t, frameToolCallIDs[1], frameToolCallIDs[0], "repeated provider call minted different ids")
+	require.NotEqual(t, frameToolCallIDs[2], frameToolCallIDs[0], "distinct provider calls share id")
 
 	minted := sink.ToolCallIDs()
-	if len(minted) != 2 {
-		t.Fatalf("minted ids = %+v, want 2 entries", minted)
-	}
+	require.Len(t, minted, 2, "minted ids")
 	for providerCallID, id := range minted {
 		publicID, err := publicid.Encode(publicid.KindToolCall, id)
-		if err != nil {
-			t.Fatalf("encode minted id: %v", err)
-		}
+		require.NoError(t, err, "encode minted id")
 		var want string
 		if providerCallID == "provider-call-1" {
 			want = frameToolCallIDs[0]
 		} else {
 			want = frameToolCallIDs[2]
 		}
-		if publicID != want {
-			t.Fatalf("minted id for %q encodes to %q, want frame id %q", providerCallID, publicID, want)
-		}
+		require.Equal(t, want, publicID, "minted id for %q", providerCallID)
 	}
 }
 
@@ -236,24 +209,17 @@ func TestHarnessStreamSinkEmitNeverBlocksAndDropsWhenQueueIsFull(t *testing.T) {
 	go sink.run(context.Background())
 	sink.Close()
 	envelopes := publisher.envelopes(t)
-	if len(envelopes) != streamSinkBufferSize {
-		t.Fatalf("published envelopes = %d, want queue capacity %d", len(envelopes), streamSinkBufferSize)
-	}
+	require.Equal(t, streamSinkBufferSize, len(envelopes), "published envelopes")
 	lastSeq := uint64(0)
 	lastSourceSeqEnd := uint64(0)
 	for _, envelope := range envelopes {
-		if envelope.Seq <= lastSeq {
-			t.Fatalf("sequence not increasing: %+v", envelopes)
-		}
+		require.Greater(t, envelope.Seq, lastSeq, "sequence not increasing: %+v", envelopes)
 		lastSeq = envelope.Seq
-		if envelope.SourceSeqEnd <= lastSourceSeqEnd {
-			t.Fatalf("source sequence not increasing: %+v", envelopes)
-		}
+		require.Greater(t, envelope.SourceSeqEnd, lastSourceSeqEnd, "source sequence not increasing: %+v", envelopes)
 		lastSourceSeqEnd = envelope.SourceSeqEnd
 	}
-	if lastSourceSeqEnd != uint64(streamSinkBufferSize) {
-		t.Fatalf("last published source sequence = %d, want %d", lastSourceSeqEnd, streamSinkBufferSize)
-	}
+	require.Equal(t, uint64(streamSinkBufferSize), lastSourceSeqEnd, "last published source sequence want %d",
+		streamSinkBufferSize)
 }
 
 func TestHarnessStreamSinkCoalescesQueuedDeltas(t *testing.T) {
@@ -272,16 +238,9 @@ func TestHarnessStreamSinkCoalescesQueuedDeltas(t *testing.T) {
 			text += envelope.Event.Delta
 		}
 	}
-	if text != "abc" {
-		t.Fatalf("expected coalesced deltas to preserve content, got %q", text)
-	}
-	if len(envelopes) != 1 {
-		t.Fatalf("expected one coalesced envelope, got %+v", envelopes)
-	}
-	if envelopes[0].CoalescedCount != 3 {
-		t.Fatalf("coalesced count = %d, want 3", envelopes[0].CoalescedCount)
-	}
-	if envelopes[0].SourceSeqStart != 1 || envelopes[0].SourceSeqEnd != 3 {
-		t.Fatalf("source range = %d-%d, want 1-3", envelopes[0].SourceSeqStart, envelopes[0].SourceSeqEnd)
-	}
+	require.Equal(t, "abc", text, "expected coalesced deltas to preserve content")
+	require.Len(t, envelopes, 1, "expected one coalesced envelope")
+	require.Equal(t, uint64(3), envelopes[0].CoalescedCount, "coalesced count")
+	require.Equal(t, uint64(1), envelopes[0].SourceSeqStart, "source range")
+	require.Equal(t, uint64(3), envelopes[0].SourceSeqEnd, "source range")
 }

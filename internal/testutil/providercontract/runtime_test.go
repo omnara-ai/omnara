@@ -7,13 +7,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWaitForPresentRuntimeObservationRetriesErrorsAndTransitions(t *testing.T) {
-	target := providers.RuntimeTarget{
-		MachineID:          uuid.New(),
-		ProviderResourceID: "provider-resource",
-	}
+	target := providers.RuntimeTarget{MachineID: uuid.New(), ProviderResourceID: "provider-resource"}
 	calls := 0
 	observation := WaitForPresentRuntimeObservation(
 		t,
@@ -40,7 +38,6 @@ func TestWaitForPresentRuntimeObservationRetriesErrorsAndTransitions(t *testing.
 		},
 	)
 
-	if calls != 3 || observation.State != providers.RuntimeStateRunning {
-		t.Fatalf("wait result = %+v after %d calls", observation, calls)
-	}
+	require.Equal(t, 3, calls, "wait result = %+v", observation)
+	require.Equal(t, providers.RuntimeStateRunning, observation.State, "wait result = %+v", observation)
 }

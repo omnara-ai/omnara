@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,9 +66,7 @@ type gatewayPacket struct {
 
 func writePacket(t *testing.T, ctx context.Context, conn *websocket.Conn, body string) {
 	t.Helper()
-	if err := conn.Write(ctx, websocket.MessageText, []byte(body)); err != nil {
-		t.Error(err)
-	}
+	assert.NoError(t, conn.Write(ctx, websocket.MessageText, []byte(body)))
 }
 
 func readPacket(t *testing.T, ctx context.Context, conn *websocket.Conn) gatewayPacket {
@@ -78,9 +77,7 @@ func readPacket(t *testing.T, ctx context.Context, conn *websocket.Conn) gateway
 		return gatewayPacket{}
 	}
 	var packet gatewayPacket
-	if err := json.Unmarshal(body, &packet); err != nil {
-		t.Error(err)
-	}
+	assert.NoError(t, json.Unmarshal(body, &packet))
 	return packet
 }
 
@@ -200,13 +197,10 @@ func TestGatewayDurableFailureStopsAndRestoresPersistedSequence(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("second dispatch was not sent")
 	}
-	if persisted.Sequence != 10 || calls.Load() != 1 {
-		t.Fatal("advanced durable checkpoint before commit")
-	}
+	require.Equal(t, int64(10), persisted.Sequence, "advanced durable checkpoint before commit")
+	require.Equal(t, int32(1), calls.Load(), "advanced durable checkpoint before commit")
 	releaseCommit()
-	if err := waitRun(t, done); !errors.Is(err, failure) {
-		t.Fatalf("lost intake error: %v", err)
-	}
+	require.ErrorIs(t, waitRun(t, done), failure, "lost intake error")
 	if calls.Load() != 1 || connections.Load() != 1 || persisted.Sequence != 10 {
 		t.Fatal("committed past failed write or automatically reconnected")
 	}
@@ -303,9 +297,8 @@ func TestGatewayDisconnectsNeverAutoReconnect(t *testing.T) {
 				return nil
 			})
 			var stopped *GatewayError
-			if !errors.As(err, &stopped) || connections.Load() != 1 {
-				t.Fatalf("error=%v, connections=%d", err, connections.Load())
-			}
+			require.ErrorAs(t, err, &stopped, "error")
+			require.Equal(t, int32(1), connections.Load(), "connections")
 			wantReset := mode == "op9 false" || mode == "4007" || mode == "4009"
 			wantFatal := mode == "4004" || mode == "4014"
 			if stopped.ResetSession != wantReset || stopped.Fatal != wantFatal || strings.Contains(err.Error(), "private") {
@@ -353,20 +346,15 @@ func TestGatewayIntakePanicAndCancellation(t *testing.T) {
 func TestGatewayURLCheckpointAndIdentifyRequirements(t *testing.T) {
 	for _, raw := range []string{"wss://evil.example", "wss://discord.gg.evil.example", "wss://u:p@gateway.discord.gg",
 		"wss://gateway.discord.gg?encoding=etf", "wss://gateway.discord.gg?compress=zlib-stream", "ws://gateway.discord.gg"} {
-		if _, err := gatewayURL(raw, false); err == nil {
-			t.Errorf("accepted %s", raw)
-		}
+		_, err := gatewayURL(raw, false)
+		assert.Error(t, err, "accepted %s", raw)
 	}
 	config := ShardConfig{Credentials: credentials(), ShardCount: 1, GatewayURL: "wss://gateway.discord.gg"}
 	commit := func(context.Context, Dispatch, Checkpoint) error { return nil }
-	if err := RunShard(t.Context(), config, nil, commit); err == nil {
-		t.Fatal("missing identify limiter accepted")
-	}
+	require.Error(t, RunShard(t.Context(), config, nil, commit), "missing identify limiter accepted")
 	cp := resumeCheckpoint(config)
 	cp.BotUserID = "111"
-	if err := RunShard(t.Context(), config, cp, commit); err == nil {
-		t.Fatal("application ID substituted for bot user ID")
-	}
+	require.Error(t, RunShard(t.Context(), config, cp, commit), "application ID substituted for bot user ID")
 	for _, mutate := range []func(*Checkpoint){
 		func(cp *Checkpoint) { cp.ApplicationID = "999" },
 		func(cp *Checkpoint) { cp.ShardID = 1 },
@@ -384,9 +372,8 @@ func TestGatewayURLCheckpointAndIdentifyRequirements(t *testing.T) {
 		require.Error(t, RunShard(t.Context(), config, cp, commit))
 	}
 	config.BeforeConnect = func(context.Context) error { return context.Canceled }
-	if err := RunShard(t.Context(), config, resumeCheckpoint(config), commit); !errors.Is(err, context.Canceled) {
-		t.Fatal("before-connect authority failure was ignored")
-	}
+	require.ErrorIs(t, RunShard(t.Context(), config, resumeCheckpoint(config), commit), context.Canceled,
+		"before-connect authority failure was ignored")
 }
 
 func TestGatewayRejectsWrongReadyIdentityAndRepeatedHello(t *testing.T) {
@@ -407,17 +394,15 @@ func TestGatewayRejectsWrongReadyIdentityAndRepeatedHello(t *testing.T) {
 					ready := `{"op":0,"s":11,"t":"READY","d":{"session_id":"session","resume_gateway_url":"wss://gateway.discord.gg","user":{"id":%q,"bot":true},"application":{"id":%q}}}`
 					writePacket(t, ctx, conn, fmt.Sprintf(ready, botID, appID))
 				}
-				if _, _, err := conn.Read(ctx); err == nil {
-					t.Error("sent another authentication message")
-				}
+				_, _, err := conn.Read(ctx)
+				assert.Error(t, err, "sent another authentication message")
 			})
 			err := RunShard(t.Context(), config, resumeCheckpoint(config), func(context.Context, Dispatch, Checkpoint) error {
 				t.Error("accepted incorrect session identity")
 				return nil
 			})
-			if err == nil || connections.Load() != 1 {
-				t.Fatal("invalid session continued")
-			}
+			require.Error(t, err, "invalid session continued")
+			require.Equal(t, int32(1), connections.Load(), "invalid session continued")
 			if mode != "repeated hello" {
 				requireAPIError(t, err, ScopeMismatch)
 			}
@@ -428,16 +413,14 @@ func TestGatewayRejectsWrongReadyIdentityAndRepeatedHello(t *testing.T) {
 func TestIdentifyPermitFailureStopsBeforeIdentify(t *testing.T) {
 	config, connections := gatewayFixture(t, func(ctx context.Context, conn *websocket.Conn) {
 		writePacket(t, ctx, conn, `{"op":10,"d":{"heartbeat_interval":600000}}`)
-		if _, _, err := conn.Read(ctx); err == nil {
-			t.Error("sent without identify permit")
-		}
+		_, _, err := conn.Read(ctx)
+		assert.Error(t, err, "sent without identify permit")
 	})
 	failure := &APIError{Code: RateLimited, RetryAfter: 5 * time.Second}
 	config.BeforeIdentify = func(context.Context) error { return failure }
 	err := RunShard(t.Context(), config, nil, func(context.Context, Dispatch, Checkpoint) error { return nil })
-	if !errors.Is(err, failure) || connections.Load() != 1 {
-		t.Fatalf("identify error=%v", err)
-	}
+	require.ErrorIs(t, err, failure, "identify error")
+	require.Equal(t, int32(1), connections.Load(), "identify error")
 }
 
 func TestGatewayBotMetadata(t *testing.T) {
@@ -475,7 +458,6 @@ func TestReadyDoesNotCarrySequenceAcrossSessions(t *testing.T) {
 		return nil
 	}
 	_ = RunShard(t.Context(), config, resumeCheckpoint(config), commit)
-	if saved.SessionID != "new-session" || saved.Sequence != 1 {
-		t.Fatalf("new session checkpoint=%+v", saved)
-	}
+	require.Equal(t, "new-session", saved.SessionID, "new session checkpoint=%+v", saved)
+	require.Equal(t, int64(1), saved.Sequence, "new session checkpoint=%+v", saved)
 }

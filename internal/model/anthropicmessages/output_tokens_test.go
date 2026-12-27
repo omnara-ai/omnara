@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAnthropicOutputTokenLimitValidation(t *testing.T) {
@@ -45,9 +46,8 @@ func TestAnthropicOutputTokenLimitValidation(t *testing.T) {
 				err = limits.Validate(test.maxOutput, "anthropic_messages")
 			}
 			if test.wantConflict {
-				if !errors.Is(err, model.ErrOutputTokenLimitIncompatible) {
-					t.Fatalf("validation error = %v, want output-limit conflict", err)
-				}
+				require.ErrorIs(t, err, model.ErrOutputTokenLimitIncompatible, "validation error = %v, want output-limit conflict",
+					err)
 				return
 			}
 			if test.wantInvalid {
@@ -59,9 +59,7 @@ func TestAnthropicOutputTokenLimitValidation(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("valid output limit: %v", err)
-			}
+			require.NoError(t, err, "valid output limit")
 		})
 	}
 }

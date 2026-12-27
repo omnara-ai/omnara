@@ -1,0 +1,41 @@
+---
+title: How costs are calculated
+description: How Omnara prices each model call in usage and budgets
+icon: "calculator"
+---
+
+Usage pages and [budgets](/organization/budgets) show what model calls cost. Omnara prices each call when it finishes, using the first of these that applies:
+
+1. **Your own prices.** If the model has [your own prices](/organization/model-providers#set-model-prices), the call counts at those rates.
+2. **The cost the provider reported.** Some providers, such as OpenRouter, report what each call cost.
+3. **An estimate from public list prices.** Otherwise Omnara estimates the cost from the call's tokens using public list prices from [genai-prices](https://github.com/pydantic/genai-prices), so it can be higher or lower than your provider's bill. When a call runs at a rate the price list doesn't cover, such as US-only inference, it counts at the model's standard price.
+
+Costs based on your own prices or public list prices can be approximate when the provider omits cache details. Input tokens with no cache breakdown count at the regular input rate, and cache writes of unknown duration count at the standard cache-write rate. With Anthropic Messages, Omnara can price the reported input even when some cache counts are missing.
+
+## Where the cost comes from
+
+- **Models paid with Omnara credits** run through OpenRouter, so they count the cost OpenRouter reports. Organization owners and admins can see what Omnara charged on the **Credits** page in the sidebar.
+- **Your own OpenRouter key** counts the cost OpenRouter reports for the call. When OpenRouter sends a call through a provider key you added to OpenRouter, it also counts what that provider charged.
+- **Your own key for another provider** counts the cost the provider reports, or an estimate when it reports none.
+- **Your own prices** replace all of these for that model.
+
+## Check remaining Omnara credits
+
+On hosted Omnara, `POST https://app.omnara.com/billing?org={orgID}` returns the organization's remaining Omnara credits in millionths of a US dollar. Only organization owners and admins can call it. Self-hosted deployments don't have this endpoint.
+
+```bash
+curl -X POST "https://app.omnara.com/billing?org=$ORG" \
+  -H "Authorization: Bearer $OMNARA_TOKEN"
+```
+
+```json
+{ "balance_usd_micros": "12403921" }
+```
+
+That's $12.403921. The balance can drop below zero, since usage is charged after it runs. While it's at or below zero, models and machines paid with Omnara credits don't start new work until credits are added. Errors come back as `{"error": {"code": "…", "message": "…"}}`. A `409` with code `wallet_not_ready` means the organization doesn't have a credit account yet.
+
+## What isn't counted
+
+- **Calls that can't be priced.** A call with no price of its own, no reported cost, and no public list price doesn't count. Neither does a call cut off before the provider reported its tokens or cost, unless it ran through OpenRouter: Omnara then looks up what OpenRouter billed for the call and counts that. Usage marks totals that leave out unpriced calls. [Budgets](/organization/budgets#what-counts) refuse calls to models that have no price of their own and no public list price, unless they run through OpenRouter.
+- **Machines and sandboxes**, including Omnara-managed ones.
+- **Web search.**

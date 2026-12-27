@@ -3,6 +3,7 @@ import { useId, useState } from 'react'
 
 import { PillTabs } from '@/components/agents/PillTabs'
 import { PlusIcon, Trash2Icon } from '@/components/icons'
+import { CredentialSecretField } from '@/components/secrets/CredentialSecretField'
 import { NewSecretDialog } from '@/components/secrets/NewSecretDialog'
 import { SecretSelect } from '@/components/secrets/SecretTypeaheadField'
 import { Button } from '@/components/ui/button'
@@ -23,6 +24,7 @@ export function KeyValueEditor({
   orgId,
   projectId,
   enabled,
+  onInlineSecretChange,
   label,
   itemLabel,
   keyPlaceholder,
@@ -33,6 +35,7 @@ export function KeyValueEditor({
   orgId: string
   projectId?: string
   enabled: boolean
+  onInlineSecretChange?: (rowId: string, secretId: string) => void
   label: string
   itemLabel: string
   keyPlaceholder: string
@@ -102,10 +105,10 @@ export function KeyValueEditor({
           Add {itemLabel.toLowerCase()}
         </Button>
       </div>
-      <div className="overflow-hidden rounded-xl border">
-        <div className="after:border-border/50 after:bg-muted/50 relative isolate after:pointer-events-none after:absolute after:-inset-x-px after:-top-px after:-z-10 after:hidden after:h-[calc(2.25rem+2px)] after:rounded-xl after:border after:shadow-xs sm:after:block">
-          <Table className="block sm:table sm:table-fixed">
-            <TableHeader className="hidden bg-transparent sm:table-header-group [&_tr]:border-0">
+      <div className="@container overflow-hidden rounded-xl border">
+        <div className="after:border-border/50 after:bg-muted/50 relative isolate after:pointer-events-none after:absolute after:-inset-x-px after:-top-px after:-z-10 after:hidden after:h-[calc(2.25rem+2px)] after:rounded-xl after:border after:shadow-xs @xl:after:block">
+          <Table className="block @xl:table @xl:table-fixed">
+            <TableHeader className="hidden bg-transparent @xl:table-header-group [&_tr]:border-0">
               <TableRow className="hover:bg-transparent">
                 <TableHead className="h-[calc(2.25rem+3px)] w-40 px-4 pb-[3px]">Type</TableHead>
                 <TableHead className="h-[calc(2.25rem+3px)] px-4 pb-[3px]">Key</TableHead>
@@ -115,12 +118,12 @@ export function KeyValueEditor({
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody className="block sm:table-row-group">
+            <TableBody className="block @xl:table-row-group">
               {combinedRows.length === 0 && (
-                <TableRow className="block sm:table-row">
+                <TableRow className="block @xl:table-row">
                   <TableCell
                     colSpan={4}
-                    className="text-muted-foreground block px-4 py-3 text-center whitespace-normal sm:table-cell"
+                    className="text-muted-foreground block px-4 py-3 text-center whitespace-normal @xl:table-cell"
                   >
                     No {label.toLowerCase()}
                   </TableCell>
@@ -131,9 +134,9 @@ export function KeyValueEditor({
                 return (
                   <TableRow
                     key={row.id}
-                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-3 hover:bg-transparent sm:table-row sm:p-0"
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-3 hover:bg-transparent @xl:table-row @xl:p-0"
                   >
-                    <TableCell className="block p-0 sm:table-cell sm:px-4 sm:py-2">
+                    <TableCell className="block p-0 @xl:table-cell @xl:px-4 @xl:py-2">
                       <PillTabs
                         value={row.kind}
                         onValueChange={(kind) => {
@@ -145,7 +148,7 @@ export function KeyValueEditor({
                         ]}
                       />
                     </TableCell>
-                    <TableCell className="col-span-2 block p-0 sm:table-cell sm:px-4 sm:py-2">
+                    <TableCell className="col-span-2 block p-0 @xl:table-cell @xl:px-4 @xl:py-2">
                       <Input
                         value={row.key}
                         autoComplete="off"
@@ -161,7 +164,7 @@ export function KeyValueEditor({
                         }}
                       />
                     </TableCell>
-                    <TableCell className="col-span-2 block p-0 sm:table-cell sm:px-4 sm:py-2">
+                    <TableCell className="col-span-2 block p-0 @xl:table-cell @xl:px-4 @xl:py-2">
                       {row.kind === 'text' ? (
                         <Input
                           value={row.value ?? ''}
@@ -179,6 +182,20 @@ export function KeyValueEditor({
                           placeholder="unset — removes the inherited value"
                           aria-label={`${itemLabel} value`}
                         />
+                      ) : onInlineSecretChange ? (
+                        <CredentialSecretField
+                          orgId={orgId}
+                          projectId={projectId}
+                          enabled={enabled}
+                          label={`${itemLabel} secret`}
+                          value={row.secretId}
+                          defaultSecretName={row.key}
+                          secretValueLabel="Value"
+                          secretValuePlaceholder=""
+                          onChange={(secretId) => {
+                            onInlineSecretChange(row.id, secretId)
+                          }}
+                        />
                       ) : (
                         <SecretSelect
                           orgId={orgId}
@@ -195,12 +212,12 @@ export function KeyValueEditor({
                         />
                       )}
                     </TableCell>
-                    <TableCell className="col-start-2 row-start-1 block p-0 sm:table-cell sm:px-2 sm:py-2">
+                    <TableCell className="col-start-2 row-start-1 block p-0 @xl:table-cell @xl:px-2 @xl:py-2">
                       <Button
                         type="button"
                         size="icon"
                         variant="ghost"
-                        className="text-muted-foreground size-10 sm:size-8"
+                        className="text-muted-foreground size-10 @xl:size-8"
                         aria-label={`Remove ${itemLabel.toLowerCase()}`}
                         onClick={() => {
                           removeRow(row)

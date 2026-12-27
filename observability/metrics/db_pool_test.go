@@ -30,12 +30,12 @@ func TestDBPoolCollectorScrapesWithoutConnecting(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	for range 2 {
 		body := scrapeMetrics(t, set)
-		require.Contains(t, body, "omnara_db_pool_max_connections 3")
+		requireSample(t, body, "omnara_db_pool_max_connections 3")
 		for _, name := range []string{"acquired_connections", "idle_connections", "constructing_connections",
 			"acquires_total", "acquire_duration_seconds_total", "empty_acquires_total", "empty_acquire_wait_seconds_total"} {
-			require.Contains(t, body, "omnara_db_pool_"+name+" 0")
+			requireSample(t, body, "omnara_db_pool_"+name+" 0")
 		}
-		require.Contains(t, body, "omnara_db_pool_canceled_acquires_total 1")
+		requireSample(t, body, "omnara_db_pool_canceled_acquires_total 1")
 	}
 	require.Zero(t, connects.Load(), "scrapes only read in-memory pool statistics")
 }

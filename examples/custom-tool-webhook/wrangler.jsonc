@@ -1,0 +1,7 @@
+{
+  "name": "omnara-custom-tool-webhook",
+  "main": "app.ts",
+  "compatibility_date": "2026-11-17",
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true }
+}

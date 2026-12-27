@@ -7,17 +7,17 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateOSProviderConfigAcceptsEmptyConfig(t *testing.T) {
 	for _, raw := range []json.RawMessage{nil, json.RawMessage("null"), json.RawMessage(`{}`)} {
 		config, err := parseProviderConfig(raw)
-		if err != nil {
-			t.Fatalf("parse provider config %s: %v", raw, err)
-		}
-		if config.AllowedShapes != nil || config.AllowedRootFSes != nil {
-			t.Fatalf("provider config = %+v, want no allowlists", config)
-		}
+		require.NoError(t, err, "parse provider config %s", raw)
+		require.Nil(t, config.AllowedShapes, "provider config = %+v, want no allowlists", config)
+		require.Nil(t, config.AllowedRootFSes, "provider config = %+v, want no allowlists", config)
 	}
 }
 
@@ -29,31 +29,28 @@ func TestCreateOSProviderConfigRejectsUnknownAndInvalidFields(t *testing.T) {
 		"mixed wildcard":     `{"allowed_shapes":["*","s-1vcpu-1gb"]}`,
 		"empty rootfs entry": `{"allowed_rootfses":[" "]}`,
 	} {
-		if _, err := parseProviderConfig(json.RawMessage(raw)); err == nil {
-			t.Errorf("%s: parse provider config accepted %s", name, raw)
-		}
+		_, err := parseProviderConfig(json.RawMessage(raw))
+		assert.Error(t, err, "%s: parse provider config accepted %s", name, raw)
 	}
 }
 
 func TestCreateOSProviderOptionsRequireShapeAndRootFS(t *testing.T) {
-	if _, err := parseProviderOptions(nil); err == nil {
-		t.Fatal("parse provider options accepted a machine config with no provider options")
-	}
+	_, err := parseProviderOptions(nil)
+	require.Error(t, err, "parse provider options accepted a machine config with no provider options")
 	for name, options := range map[string]map[string]json.RawMessage{
 		"no shape":        testOptions(t, "", "devbox:1", ""),
 		"wildcard shape":  testOptions(t, "*", "devbox:1", ""),
 		"no rootfs":       testOptions(t, "s-1vcpu-1gb", "", ""),
 		"wildcard rootfs": testOptions(t, "s-1vcpu-1gb", "*", ""),
 	} {
-		if _, err := parseProviderOptions(options); err == nil {
-			t.Errorf("%s: parse provider options accepted %v", name, options)
-		}
+		_, err := parseProviderOptions(options)
+		assert.Error(t, err, "%s: parse provider options accepted %v", name, options)
 	}
 }
 
 func TestCreateOSProviderOptionsRejectUnknownKeys(t *testing.T) {
 	options := testOptions(t, "s-1vcpu-1gb", "devbox:1", "")
-	options["region"] = mustRawJSON(t, "us")
+	options["region"] = testutil.MustRawJSON(t, "us")
 	if _, err := parseProviderOptions(options); err == nil || !strings.Contains(err.Error(), "region") {
 		t.Fatalf("parse provider options error = %v, want region rejected", err)
 	}
@@ -61,12 +58,9 @@ func TestCreateOSProviderOptionsRejectUnknownKeys(t *testing.T) {
 
 func TestCreateOSProviderOptionsAcceptFractionalShapesAndTrim(t *testing.T) {
 	options, err := parseProviderOptions(testOptions(t, " s-0.25vcpu-512mb ", " devbox:1 ", ""))
-	if err != nil {
-		t.Fatalf("parse provider options: %v", err)
-	}
-	if options.Shape != "s-0.25vcpu-512mb" || options.RootFS != "devbox:1" {
-		t.Fatalf("provider options = %+v, want trimmed values", options)
-	}
+	require.NoError(t, err, "parse provider options")
+	require.Equal(t, "s-0.25vcpu-512mb", options.Shape, "provider options = %+v, want trimmed values", options)
+	require.Equal(t, "devbox:1", options.RootFS, "provider options = %+v, want trimmed values", options)
 }
 
 func TestCreateOSProviderOptionsBoundStartupScriptToOneEnvValue(t *testing.T) {
@@ -76,59 +70,44 @@ func TestCreateOSProviderOptionsBoundStartupScriptToOneEnvValue(t *testing.T) {
 		t.Fatalf("parse provider options with the largest startup script: %v", err)
 	}
 	_, err := parseProviderOptions(testOptions(t, "s-1vcpu-1gb", "devbox:1", strings.Repeat("a", 3073)))
-	if err == nil || !strings.Contains(err.Error(), "at most 3072 bytes") {
-		t.Fatalf("parse provider options error = %v, want the startup script limit", err)
-	}
+	require.Error(t, err, "parse provider options error")
+	require.Contains(t, err.Error(), "at most 3072 bytes", "parse provider options error")
 }
 
 func TestCreateOSValidatePoolEnforcesAllowlists(t *testing.T) {
-	config := mustRawJSON(t, map[string]any{
+	config := testutil.MustRawJSON(t, map[string]any{
 		"allowed_shapes":   []string{"s-1vcpu-1gb"},
 		"allowed_rootfses": []string{"devbox:1"},
 	})
 	definition := Definition{}
-	if err := definition.ValidatePool(testPoolPolicy(t, config, "s-1vcpu-1gb", "devbox:1")); err != nil {
-		t.Fatalf("validate pool: %v", err)
-	}
+	require.NoError(t, definition.ValidatePool(testPoolPolicy(t, config, "s-1vcpu-1gb", "devbox:1")), "validate pool")
 	for name, policy := range map[string]executionstore.MachinePoolProviderPolicy{
 		"shape":  testPoolPolicy(t, config, "s-4vcpu-8gb", "devbox:1"),
 		"rootfs": testPoolPolicy(t, config, "s-1vcpu-1gb", "ubuntu:26.04"),
 	} {
-		if err := definition.ValidatePool(policy); err == nil {
-			t.Errorf("validate pool accepted a %s outside the allowlist", name)
-		}
+		assert.Error(t, definition.ValidatePool(policy), "validate pool accepted a %s outside the allowlist", name)
 	}
 }
 
 func TestCreateOSValidateMachineProvisioningDefaultsAllowlistsToPoolOptions(t *testing.T) {
 	policy := testPoolPolicy(t, json.RawMessage(`{}`), "s-1vcpu-1gb", "devbox:1")
 	definition := Definition{}
-	if err := definition.ValidateMachineProvisioning(
-		policy,
-		testMachineProvisioning(t, "s-1vcpu-1gb", "devbox:1", "echo ready"),
-	); err != nil {
-		t.Fatalf("validate machine provisioning: %v", err)
-	}
+	require.NoError(t, definition.ValidateMachineProvisioning(policy,
+		testMachineProvisioning(t, "s-1vcpu-1gb", "devbox:1", "echo ready")), "validate machine provisioning")
 	for name, provisioning := range map[string]executionstore.MachineProvisioningConfig{
 		"shape":  testMachineProvisioning(t, "s-4vcpu-8gb", "devbox:1", ""),
 		"rootfs": testMachineProvisioning(t, "s-1vcpu-1gb", "ubuntu:26.04", ""),
 	} {
-		if err := definition.ValidateMachineProvisioning(policy, provisioning); err == nil {
-			t.Errorf("validate machine provisioning accepted a %s other than the pool default", name)
-		}
+		assert.Error(t, definition.ValidateMachineProvisioning(policy, provisioning),
+			"validate machine provisioning accepted a %s other than the pool default", name)
 	}
-	wildcard := testPoolPolicy(
-		t,
-		mustRawJSON(t, map[string]any{"allowed_shapes": []string{"*"}, "allowed_rootfses": []string{"*"}}),
-		"s-1vcpu-1gb",
-		"devbox:1",
-	)
-	if err := definition.ValidateMachineProvisioning(
+	wildcard := testPoolPolicy(t,
+		testutil.MustRawJSON(t, map[string]any{"allowed_shapes": []string{"*"}, "allowed_rootfses": []string{"*"}}),
+		"s-1vcpu-1gb", "devbox:1")
+	require.NoError(t, definition.ValidateMachineProvisioning(
 		wildcard,
 		testMachineProvisioning(t, "s-4vcpu-8gb", "ubuntu:26.04", ""),
-	); err != nil {
-		t.Fatalf("validate machine provisioning with wildcard allowlists: %v", err)
-	}
+	), "validate machine provisioning with wildcard allowlists")
 }
 
 func TestCreateOSBuildMachineProvisioningIntentLeavesResourcesToTheShape(t *testing.T) {
@@ -139,18 +118,11 @@ func TestCreateOSBuildMachineProvisioningIntentLeavesResourcesToTheShape(t *test
 	provisioning.CPU = &cpu
 	provisioning.MemoryMB = &memoryMB
 	intent, err := (Definition{}).BuildMachineProvisioningIntent(policy, provisioning)
-	if err != nil {
-		t.Fatalf("build machine provisioning intent: %v", err)
-	}
-	if intent.CPU != nil || intent.MemoryMB != nil {
-		t.Fatalf("intent = %+v, want the shape to decide cpu and memory", intent)
-	}
-	if _, err := (Definition{}).BuildMachineProvisioningIntent(
-		policy,
-		testMachineProvisioning(t, "", "devbox:1", ""),
-	); err == nil {
-		t.Fatal("build machine provisioning intent accepted an empty shape")
-	}
+	require.NoError(t, err, "build machine provisioning intent")
+	require.Nil(t, intent.CPU, "intent = %+v, want the shape to decide cpu and memory", intent)
+	require.Nil(t, intent.MemoryMB, "intent = %+v, want the shape to decide cpu and memory", intent)
+	_, err = (Definition{}).BuildMachineProvisioningIntent(policy, testMachineProvisioning(t, "", "devbox:1", ""))
+	require.Error(t, err, "build machine provisioning intent accepted an empty shape")
 }
 
 func TestCreateOSResourcePolicyLetsTheShapeDecide(t *testing.T) {
@@ -169,46 +141,18 @@ func TestCreateOSResourcePolicyLetsTheShapeDecide(t *testing.T) {
 
 func TestCreateOSNewProviderRequiresAnAuthToken(t *testing.T) {
 	_, err := (Definition{}).NewProvider(json.RawMessage(`{}`), providers.RuntimeConfig{ProviderAuthToken: " "})
-	if err == nil || !strings.Contains(err.Error(), "auth token") {
-		t.Fatalf("new provider error = %v, want a missing token to be reported", err)
-	}
+	require.Error(t, err, "new provider error")
+	require.Contains(t, err.Error(), "auth token", "new provider error")
 }
 
 func TestCreateOSNewProviderUsesThePublicAPI(t *testing.T) {
-	machineProvider, err := (Definition{}).NewProvider(
-		json.RawMessage(`{}`),
-		providers.RuntimeConfig{OmnaraAPIURL: "https://api.omnara.test/v1", ProviderAuthToken: " token "},
-	)
-	if err != nil {
-		t.Fatalf("new provider: %v", err)
-	}
+	machineProvider, err := (Definition{}).NewProvider(json.RawMessage(`{}`),
+		providers.RuntimeConfig{OmnaraAPIURL: "https://api.omnara.test/v1", ProviderAuthToken: " token "})
+	require.NoError(t, err, "new provider")
 	concrete, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("provider has an unexpected implementation")
-	}
+	require.True(t, ok, "provider has an unexpected implementation")
 	client, ok := concrete.api.(*restClient)
-	if !ok {
-		t.Fatal("provider does not use the REST client")
-	}
-	if client.baseURL != apiBaseURL || client.token != "token" {
-		t.Fatalf("client = %q with token %q, want the public API and the trimmed token", client.baseURL, client.token)
-	}
-}
-
-func TestCreateOSResolveMachineProviderOptionsLayersOverrides(t *testing.T) {
-	options := (Definition{}).ResolveMachineProviderOptions(
-		map[string]json.RawMessage{"shape": mustRawJSON(t, "s-1vcpu-1gb"), "rootfs": mustRawJSON(t, "devbox:1")},
-		map[string]json.RawMessage{"shape": mustRawJSON(t, "s-2vcpu-4gb")},
-		map[string]json.RawMessage{"rootfs": mustRawJSON(t, "ubuntu:26.04")},
-	)
-	var shape, rootfs string
-	if err := json.Unmarshal(options["shape"], &shape); err != nil {
-		t.Fatalf("decode shape: %v", err)
-	}
-	if err := json.Unmarshal(options["rootfs"], &rootfs); err != nil {
-		t.Fatalf("decode rootfs: %v", err)
-	}
-	if shape != "s-2vcpu-4gb" || rootfs != "ubuntu:26.04" {
-		t.Fatalf("resolved options = shape %q rootfs %q", shape, rootfs)
-	}
+	require.True(t, ok, "provider does not use the REST client")
+	require.Equal(t, apiBaseURL, client.baseURL, "client")
+	require.Equal(t, "token", client.token, "client")
 }

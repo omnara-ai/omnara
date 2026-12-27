@@ -31,7 +31,7 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/examples/video-gene
 
 Your coding agent follows [SKILL.md](SKILL.md), which is plain steps with the
 exact `npx omnara` commands if you'd rather run them yourself. It uses Claude
-Opus 5.5 by default. Run it again any time to change the agent; it updates it
+Opus 5.6 by default. Run it again any time to change the agent; it updates it
 in place.
 
 ## How it works

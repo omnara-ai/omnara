@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClassifyEvidencePrecedence(t *testing.T) {
@@ -158,10 +159,23 @@ func TestClassifyEvidencePrecedence(t *testing.T) {
 			want:       model.ErrorKindInvalidRequest,
 		},
 		{
+			name:       "budget limit status is billing",
+			httpStatus: http.StatusForbidden,
+			message:    "Org member budget limit exceeded (weekly limit). Contact your org admin.",
+			want:       model.ErrorKindBillingAccount,
+		},
+		{
 			name:       "permission wrapper allows moderation evidence",
 			httpStatus: http.StatusForbidden,
 			message:    "Request blocked by content policy.",
 			codes:      []string{"permission_denied"},
+			want:       model.ErrorKindInvalidRequest,
+		},
+		{
+			name:       "guardrail block is a content refusal",
+			httpStatus: http.StatusForbidden,
+			message:    "Request blocked: prompt injection patterns detected",
+			codes:      []string{"403"},
 			want:       model.ErrorKindInvalidRequest,
 		},
 		{
@@ -205,9 +219,8 @@ func TestClassifyEvidencePrecedence(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := Classify(test.httpStatus, test.providerStatus, test.message, test.codes...); got != test.want {
-				t.Fatalf("Classify() = %q, want %q", got, test.want)
-			}
+			require.Equal(t, test.want, Classify(test.httpStatus, test.providerStatus, test.message, test.codes...),
+				"Classify()")
 		})
 	}
 }
@@ -237,15 +250,22 @@ func TestClassifyReplayRejection(t *testing.T) {
 			codes:   []string{"invalid_request_error"},
 		},
 		{
+			name: "Anthropic preserved thinking bound to a different conversation",
+			message: "messages.5.content.0: Invalid `signature` in `thinking` block. The block is bound to a " +
+				"different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` " +
+				"to \"drop_block\". That setting requires the `thinking-binding-controls-2026-08-01` value in the " +
+				"`anthropic-beta` header.",
+			codes: []string{"invalid_request_error"},
+		},
+		{
 			name:    "Anthropic-compatible invalid thinking signature",
 			message: "messages.1.content.0: Invalid signature in thinking",
 			codes:   []string{"invalid_request_error"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := Classify(http.StatusBadRequest, 0, test.message, test.codes...); got != model.ErrorKindReplayRejected {
-				t.Fatalf("Classify() = %q, want %q", got, model.ErrorKindReplayRejected)
-			}
+			require.Equal(t, model.ErrorKindReplayRejected, Classify(http.StatusBadRequest, 0, test.message, test.codes...),
+				"Classify()")
 		})
 	}
 	for _, message := range []string{
@@ -255,30 +275,17 @@ func TestClassifyReplayRejection(t *testing.T) {
 		"The thinking setting in the latest assistant message cannot be modified.",
 	} {
 		got := Classify(http.StatusBadRequest, 0, message, "invalid_request_error")
-		if got != model.ErrorKindInvalidRequest {
-			t.Fatalf("unrelated message %q = %q, want %q", message, got, model.ErrorKindInvalidRequest)
-		}
+		require.Equal(t, model.ErrorKindInvalidRequest, got, "unrelated message %q", message)
 	}
-	got := Classify(
-		http.StatusUnauthorized,
-		0,
-		"Invalid signature in thinking block",
-		"invalid_api_key",
-	)
-	if got != model.ErrorKindAuth {
-		t.Fatalf("auth evidence with replay prose = %q, want %q", got, model.ErrorKindAuth)
-	}
+	got := Classify(http.StatusUnauthorized, 0, "Invalid signature in thinking block", "invalid_api_key")
+	require.Equal(t, model.ErrorKindAuth, got, "auth evidence with replay prose")
 	for _, test := range []struct {
 		name       string
 		httpStatus int
 		codes      []string
 		want       model.ErrorKind
 	}{
-		{
-			name:       "not found status",
-			httpStatus: http.StatusNotFound,
-			want:       model.ErrorKindInvalidRequest,
-		},
+		{name: "not found status", httpStatus: http.StatusNotFound, want: model.ErrorKindInvalidRequest},
 		{
 			name:       "permission evidence",
 			httpStatus: http.StatusBadRequest,
@@ -288,26 +295,21 @@ func TestClassifyReplayRejection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got := Classify(test.httpStatus, 0, "Invalid signature in thinking block", test.codes...)
-			if got != test.want {
-				t.Fatalf("conflicting replay prose = %q, want %q", got, test.want)
-			}
+			require.Equal(t, test.want, got, "conflicting replay prose")
 		})
 	}
 }
 
 func TestStructuredEvidenceCanBeRefined(t *testing.T) {
-	if !StructuredEvidenceCanBeRefined("400", "provider_error", "invalid_request_error") {
-		t.Fatal("generic gateway evidence must be refinable")
-	}
+	require.True(t, StructuredEvidenceCanBeRefined("400", "provider_error", "invalid_request_error"),
+		"generic gateway evidence must be refinable")
 	for _, values := range [][]string{
 		{"400", "invalid_api_key"},
 		{"permission_denied"},
 		{"context_length_exceeded"},
 		{"provider_specific_code"},
 	} {
-		if StructuredEvidenceCanBeRefined(values...) {
-			t.Fatalf("specific evidence %q must remain authoritative", values)
-		}
+		require.False(t, StructuredEvidenceCanBeRefined(values...), "specific evidence %q must remain authoritative", values)
 	}
 }
 
@@ -320,9 +322,8 @@ func TestClassifyCurrentBillingCodes(t *testing.T) {
 	}
 	for _, code := range codes {
 		t.Run(code, func(t *testing.T) {
-			if got := Classify(http.StatusTooManyRequests, 0, "limit reached", code); got != model.ErrorKindBillingAccount {
-				t.Fatalf("Classify() = %q, want %q", got, model.ErrorKindBillingAccount)
-			}
+			require.Equal(t, model.ErrorKindBillingAccount, Classify(http.StatusTooManyRequests, 0, "limit reached", code),
+				"Classify()")
 		})
 	}
 }
@@ -344,9 +345,7 @@ func TestClassifyCurrentOpenRouterCanonicalRequestCodes(t *testing.T) {
 	for _, code := range codes {
 		t.Run(code, func(t *testing.T) {
 			got := Classify(http.StatusBadGateway, 0, "provider detail", code, "server_error")
-			if got != model.ErrorKindInvalidRequest {
-				t.Fatalf("Classify() = %q, want %q", got, model.ErrorKindInvalidRequest)
-			}
+			require.Equal(t, model.ErrorKindInvalidRequest, got, "Classify()")
 		})
 	}
 }
@@ -362,12 +361,8 @@ func TestStructuredCodeNormalization(t *testing.T) {
 		{value: float64(429.5), text: "429.5"},
 		{value: map[string]any{"unexpected": true}},
 	} {
-		if got := CodeText(test.value); got != test.text {
-			t.Fatalf("CodeText(%v) = %q, want %q", test.value, got, test.text)
-		}
-		if got := StatusCode(test.value); got != test.code {
-			t.Fatalf("StatusCode(%v) = %d, want %d", test.value, got, test.code)
-		}
+		require.Equal(t, test.text, CodeText(test.value), "CodeText(%v)", test.value)
+		require.Equal(t, test.code, StatusCode(test.value), "StatusCode(%v)", test.value)
 	}
 }
 
@@ -390,9 +385,7 @@ func TestEffectiveStatusCode(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := EffectiveStatusCode(test.httpStatus, test.providerStatus); got != test.want {
-				t.Fatalf("EffectiveStatusCode() = %d, want %d", got, test.want)
-			}
+			require.Equal(t, test.want, EffectiveStatusCode(test.httpStatus, test.providerStatus), "EffectiveStatusCode()")
 		})
 	}
 }

@@ -212,6 +212,25 @@ func (u *Unit) RenewRuntime(
 		LeaseExpiresAt: expires.LeaseExpiresAt, LocalStartedAt: started}, err
 }
 
+func (u *Unit) RecordGenerationID(
+	ctx context.Context, agentID, runtimeID, contextID uuid.UUID, generationID string,
+) error {
+	if agentID == uuid.Nil || runtimeID == uuid.Nil || contextID == uuid.Nil || generationID == "" {
+		return errors.New("agent, runtime lock, model context, and generation are required")
+	}
+	_, err := executiondb.New().WriteExecutionGeneration(ctx, u.DB(), executiondb.WriteExecutionGenerationParams{
+		GenerationID: generationID, AgentID: agentID, ContextID: contextID, RuntimeID: runtimeID,
+	})
+	return err
+}
+
+func (u *Unit) ClearGenerationID(ctx context.Context, agentID, runtimeID, contextID uuid.UUID) (bool, error) {
+	n, err := executiondb.New().ClearExecutionGeneration(ctx, u.DB(), executiondb.ClearExecutionGenerationParams{
+		AgentID: agentID, ContextID: contextID, RuntimeID: runtimeID,
+	})
+	return n > 0, err
+}
+
 func (h *Handle) releaseRuntime(
 	ctx context.Context,
 	m *executionMutation,

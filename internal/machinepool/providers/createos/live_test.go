@@ -11,7 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateOSProviderLiveSmoke(t *testing.T) {
@@ -27,13 +30,11 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 	if rootfs == "" {
 		rootfs = "devbox:1"
 	}
-	config := mustRawJSON(t, map[string]any{
+	config := testutil.MustRawJSON(t, map[string]any{
 		"allowed_shapes":   []string{"*"},
 		"allowed_rootfses": []string{"*"},
 	})
-	provisional := executionstore.MachineProvisioningConfig{
-		ProviderOptions: testOptions(t, shape, rootfs, ""),
-	}
+	provisional := executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, shape, rootfs, "")}
 	omnaraPublicURL := strings.TrimSpace(os.Getenv("OMNARA_PUBLIC_URL"))
 	if omnaraPublicURL == "" {
 		omnaraPublicURL = "https://app.omnara.com"
@@ -42,25 +43,14 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 	if omnaraPublicAPIURL == "" {
 		omnaraPublicAPIURL = omnaraPublicURL + "/api/v1"
 	}
-	machineProvider, err := (Definition{}).NewProvider(
-		config,
-		providers.RuntimeConfig{
-			OmnaraAPIURL:      omnaraPublicAPIURL,
-			ProviderAuthToken: token,
-		},
-	)
-	if err != nil {
-		t.Fatalf("new live createos provider: %v", err)
-	}
+	machineProvider, err := (Definition{}).NewProvider(config,
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token})
+	require.NoError(t, err, "new live createos provider")
 	concreteProvider, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("CreateOS provider has an unexpected implementation")
-	}
+	require.True(t, ok, "CreateOS provider has an unexpected implementation")
 	concreteProvider.api = liveTestAPI{apiClient: concreteProvider.api}
 	facts, err := machineProvider.PrepareProvisioning(context.Background(), provisional)
-	if err != nil {
-		t.Fatalf("prepare live createos provisioning: %v", err)
-	}
+	require.NoError(t, err, "prepare live createos provisioning")
 	provisioning := provisional
 	provisioning.CPU = facts.CPU
 	provisioning.MemoryMB = facts.MemoryMB
@@ -68,73 +58,52 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 	machineID := uuid.New()
 	cleanupResourceID := ""
 	t.Cleanup(func() {
-		if cleanupResourceID == "" {
-			return
-		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cleanupCancel()
-		if err := machineProvider.DeleteMachine(
-			cleanupCtx,
-			installationID,
-			machineID,
-			provisioning,
-			cleanupResourceID,
-		); err != nil {
-			t.Errorf("delete live createos sandbox: %v", err)
+		id := cleanupResourceID
+		for attempt := 0; id == "" && attempt < 10; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-cleanupCtx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+			foundID, found, err := machineProvider.InspectMachine(cleanupCtx, installationID, machineID, provisioning, "")
+			if err != nil {
+				t.Errorf("find live createos sandbox for cleanup: %v", err)
+				return
+			}
+			if found {
+				id = foundID
+			}
 		}
+		if id == "" {
+			return
+		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
+			"delete live createos sandbox")
 	})
 	provisionCtx, provisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	result, err := machineProvider.ProvisionMachine(
-		provisionCtx,
-		installationID,
-		machineID,
-		provisioning,
-		"live-smoke-token",
-		nil,
-		true,
-	)
+	result, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", nil, true)
 	provisionCancel()
 	cleanupResourceID = result.ProviderResourceID
-	if err != nil {
-		t.Fatalf("provision live createos sandbox: %v", err)
-	}
+	require.NoError(t, err, "provision live createos sandbox")
 	reprovisionCtx, reprovisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	reprovisioned, err := machineProvider.ProvisionMachine(
-		reprovisionCtx,
-		installationID,
-		machineID,
-		provisioning,
-		"live-smoke-token",
-		nil,
-		true,
-	)
+	reprovisioned, err := machineProvider.ProvisionMachine(reprovisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", nil, true)
 	reprovisionCancel()
-	if err != nil {
-		t.Fatalf("reprovision live createos sandbox: %v", err)
-	}
-	if reprovisioned.ProviderResourceID != result.ProviderResourceID {
-		t.Fatalf(
-			"reprovisioned resource id = %q, want %q",
-			reprovisioned.ProviderResourceID,
-			result.ProviderResourceID,
-		)
-	}
+	require.NoError(t, err, "reprovision live createos sandbox")
+	require.Equal(t, result.ProviderResourceID, reprovisioned.ProviderResourceID, "reprovisioned resource id")
 	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer inspectCancel()
-	_, found, err := machineProvider.InspectMachine(
-		inspectCtx,
-		installationID,
-		machineID,
-		provisioning,
-		result.ProviderResourceID,
-	)
-	if err != nil || !found {
-		t.Fatalf("inspect live createos sandbox = found %v error %v", found, err)
-	}
+	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
+		result.ProviderResourceID)
+	require.NoError(t, err, "inspect live createos sandbox")
+	require.True(t, found, "inspect live createos sandbox")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
-	if !ok {
-		t.Fatal("createos provider does not implement runtime observation")
-	}
+	require.True(t, ok, "createos provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{
 		InstallationID:      installationID,
 		MachineID:           machineID,
@@ -156,10 +125,7 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 		observationCtx,
 		runtimeTarget,
 		func() (providers.RuntimeObservation, error) {
-			observations, err := observer.ObserveRuntimeStates(
-				observationCtx,
-				[]providers.RuntimeTarget{runtimeTarget},
-			)
+			observations, err := observer.ObserveRuntimeStates(observationCtx, []providers.RuntimeTarget{runtimeTarget})
 			if err != nil {
 				return providers.RuntimeObservation{}, err
 			}
@@ -178,35 +144,14 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 	missingCtx, missingCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer missingCancel()
 	missingObservation, err := observer.ObserveRuntimeState(missingCtx, missingTarget)
-	if err != nil {
-		t.Fatalf("observe missing live createos sandbox: %v", err)
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		missingTarget,
-		missingObservation,
-		providers.RuntimeStateTerminated,
-	)
+	require.NoError(t, err, "observe missing live createos sandbox")
+	providercontract.AssertRuntimeObservation(t, missingTarget, missingObservation, providers.RuntimeStateTerminated)
 	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), time.Minute)
 	defer deleteCancel()
-	if err := machineProvider.DeleteMachine(
-		deleteCtx,
-		uuid.New(),
-		machineID,
-		provisioning,
-		result.ProviderResourceID,
-	); err == nil {
-		t.Fatal("delete live createos sandbox with another installation succeeded")
-	}
-	if err := machineProvider.DeleteMachine(
-		deleteCtx,
-		installationID,
-		machineID,
-		provisioning,
-		result.ProviderResourceID,
-	); err != nil {
-		t.Fatalf("delete live createos sandbox: %v", err)
-	}
+	require.Error(t, machineProvider.DeleteMachine(deleteCtx, uuid.New(), machineID, provisioning,
+		result.ProviderResourceID), "delete live createos sandbox with another installation succeeded")
+	require.NoError(t, machineProvider.DeleteMachine(deleteCtx, installationID, machineID, provisioning,
+		result.ProviderResourceID), "delete live createos sandbox")
 	for {
 		observation, err := observer.ObserveRuntimeState(deleteCtx, runtimeTarget)
 		if err == nil && observation.State == providers.RuntimeStateTerminated {
@@ -218,15 +163,8 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 		case <-time.After(time.Second):
 		}
 	}
-	if err := machineProvider.DeleteMachine(
-		deleteCtx,
-		installationID,
-		machineID,
-		provisioning,
-		result.ProviderResourceID,
-	); err != nil {
-		t.Fatalf("delete terminated live createos sandbox again: %v", err)
-	}
+	require.NoError(t, machineProvider.DeleteMachine(deleteCtx, installationID, machineID, provisioning,
+		result.ProviderResourceID), "delete terminated live createos sandbox again")
 }
 
 type liveTestAPI struct {

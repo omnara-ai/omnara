@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -136,6 +137,16 @@ func (s *Store) ValidateProjectSecretReference(
 	return nil
 }
 
+func (s *Store) ReadProjectAvailableSecretPayloadTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	input ReadProjectAvailableSecretPayloadInput,
+) (SecretPayloadRecord, error) {
+	reader := *s
+	reader.q = s.q.WithTx(tx)
+	return reader.ReadProjectAvailableSecretPayload(ctx, input)
+}
+
 func (s *Store) ReadProjectAvailableSecretPayload(
 	ctx context.Context,
 	input ReadProjectAvailableSecretPayloadInput,
@@ -199,6 +210,49 @@ func (s *Store) ReadProjectAvailableSecretPayload(
 	}, nil
 }
 
+func (s *Store) currentMCPURLTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	orgID, secretID uuid.UUID,
+) (string, error) {
+	if s.secretKeyWrapper == nil {
+		return "", errors.New("secret key wrapper is required")
+	}
+	row, err := qtx.GetCurrentSecretPayload(ctx, dbsqlc.GetCurrentSecretPayloadParams{OrgID: orgID, ID: secretID})
+	if err != nil {
+		return "", fmt.Errorf("get current secret payload: %w", err)
+	}
+	version := secretVersionFromCurrentPayloadSQLC(row)
+	payload, err := secrets.DecryptPayload(
+		ctx,
+		s.secretKeyWrapper,
+		encryptedPayloadFromSecretVersion(version),
+		secrets.AssociatedData{
+			OrgID:         version.OrgID.String(),
+			SecretID:      version.SecretID.String(),
+			VersionID:     version.ID.String(),
+			VersionNumber: version.VersionNumber,
+			Kind:          secrets.Kind(row.Kind),
+		},
+	)
+	if err != nil {
+		return "", fmt.Errorf("decrypt secret payload: %w", err)
+	}
+	return payload[secrets.KeyMCPURL], nil
+}
+
+// ReadOrgOwnedSecretPayloadTx reads through the caller's transaction, so a
+// caller already holding a connection does not need a second one from the pool.
+func (s *Store) ReadOrgOwnedSecretPayloadTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	input ReadOrgOwnedSecretPayloadInput,
+) (SecretPayloadRecord, error) {
+	reader := *s
+	reader.q = s.q.WithTx(tx)
+	return reader.ReadOrgOwnedSecretPayload(ctx, input)
+}
+
 func (s *Store) ReadOrgOwnedSecretPayload(
 	ctx context.Context,
 	input ReadOrgOwnedSecretPayloadInput,
@@ -221,12 +275,52 @@ func (s *Store) ReadOrgOwnedSecretPayload(
 		}
 		return SecretPayloadRecord{}, fmt.Errorf("get current secret payload: %w", err)
 	}
-	if row.OwnerKind != string(SecretOwnerOrg) || row.ManagementKind != string(input.ManagementKind) {
+	return s.orgOwnedSecretPayload(ctx, row, input.ManagementKind, input.Kind)
+}
+
+func (s *Store) ReadOrgOwnedSecretPayloads(
+	ctx context.Context,
+	input ReadOrgOwnedSecretPayloadsInput,
+) (map[uuid.UUID]SecretPayloadRead, error) {
+	if s.secretKeyWrapper == nil {
+		return nil, errors.New("secret key wrapper is required")
+	}
+	if input.OrgID == uuid.Nil || len(input.SecretIDs) == 0 || slices.Contains(input.SecretIDs, uuid.Nil) ||
+		input.Kind == "" {
+		return nil, invalidSecretRequest("org, secret, management kind, and kind are required")
+	}
+	if err := management.Validate(input.ManagementKind); err != nil {
+		return nil, invalidSecretRequest("%v", err)
+	}
+	rows, err := s.q.GetCurrentSecretPayloads(ctx, dbsqlc.GetCurrentSecretPayloadsParams{
+		OrgID: input.OrgID, Ids: input.SecretIDs,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get current secret payloads: %w", err)
+	}
+	reads := make(map[uuid.UUID]SecretPayloadRead, len(input.SecretIDs))
+	for _, secretID := range input.SecretIDs {
+		reads[secretID] = SecretPayloadRead{Err: storeerr.ErrNotFound}
+	}
+	for _, row := range rows {
+		record, err := s.orgOwnedSecretPayload(ctx, dbsqlc.GetCurrentSecretPayloadRow(row), input.ManagementKind, input.Kind)
+		reads[row.SecretID] = SecretPayloadRead{Record: record, Err: err}
+	}
+	return reads, nil
+}
+
+func (s *Store) orgOwnedSecretPayload(
+	ctx context.Context,
+	row dbsqlc.GetCurrentSecretPayloadRow,
+	managementKind management.Kind,
+	kind secrets.Kind,
+) (SecretPayloadRecord, error) {
+	if row.OwnerKind != string(SecretOwnerOrg) || row.ManagementKind != string(managementKind) {
 		return SecretPayloadRecord{}, storeerr.ErrNotFound
 	}
-	if row.Kind != string(input.Kind) {
+	if row.Kind != string(kind) {
 		return SecretPayloadRecord{}, invalidSecretRequest(
-			"secret kind %q does not match expected kind %q", row.Kind, input.Kind,
+			"secret kind %q does not match expected kind %q", row.Kind, kind,
 		)
 	}
 	versionRecord := secretVersionFromCurrentPayloadSQLC(row)

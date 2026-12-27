@@ -1,15 +1,36 @@
-export function authTokenFromURL(): string {
-  return new URLSearchParams(window.location.search).get('token') ?? ''
+import { useRouter } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
+
+export function parseAuthLink({ search, hash }: Pick<Location, 'search' | 'hash'>) {
+  const query = new URLSearchParams(search)
+  const fragment = new URLSearchParams(hash.slice(1))
+  const tokens = [...fragment.getAll('token'), ...query.getAll('token')]
+  if (tokens.length !== 1 || !tokens[0]) return undefined
+
+  const fields = fragment.has('token') ? fragment : query
+  return { token: tokens[0], returnTo: fields.get('return_to') }
 }
 
-export function clearAuthTokenFromURL(): void {
-  const url = new URL(window.location.href)
-  if (!url.searchParams.has('token')) return
-  url.searchParams.delete('token')
-  const search = url.searchParams.toString()
-  window.history.replaceState(
-    window.history.state,
-    '',
-    `${url.pathname}${search ? `?${search}` : ''}${url.hash}`,
-  )
+export function reloadIfAuthLinkChanged() {
+  if (!window.location.href.includes('#')) return false
+  window.location.reload()
+  return true
+}
+
+export function useAuthLink() {
+  const { history } = useRouter()
+  const [link] = useState(() => parseAuthLink(window.location))
+
+  useEffect(() => {
+    history.replace(history.location.pathname, history.location.state)
+    function openReplacementLink() {
+      window.location.reload()
+    }
+    window.addEventListener('hashchange', openReplacementLink)
+    return () => {
+      window.removeEventListener('hashchange', openReplacementLink)
+    }
+  }, [history])
+
+  return link
 }

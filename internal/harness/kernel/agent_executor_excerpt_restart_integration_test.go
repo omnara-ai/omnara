@@ -33,6 +33,7 @@ func (m *transientExcerptKernelModel) Respond(ctx context.Context, request model
 }
 
 func TestAgentExecutorReconstructsExcerptAfterTransientFailureOnNewLease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const current = "CURRENT_REQUEST_RETAINED_DURING_RESTART"
 	original := "OLD_HEAD " + strings.Repeat("closed history remains stored ", 2_000) + " OLD_TAIL"

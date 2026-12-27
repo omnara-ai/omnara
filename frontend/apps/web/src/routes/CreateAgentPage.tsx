@@ -1,20 +1,18 @@
 import { CreateAgentForm } from '@/components/agents/CreateAgentForm'
-import { FullPageSpinner } from '@/components/ui/spinner'
+import { ProjectNotFound } from '@/components/projects/ProjectNotFound'
 import { useProjectPage } from '@/lib/use-project-page'
 
 export function CreateAgentPage() {
-  const { project, isPending } = useProjectPage()
+  const { project, projectId } = useProjectPage()
 
-  if (isPending) return <FullPageSpinner />
+  if (!project) return <ProjectNotFound key={projectId} />
 
-  if (!project?.access.can_manage) {
+  if (!project.access.can_manage) {
     return (
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-2">
-        <h1 className="type-title">{project ? 'Not allowed' : 'Project not found'}</h1>
+        <h1 className="type-title">Not allowed</h1>
         <p className="text-muted-foreground text-sm">
-          {project
-            ? 'You don’t have permission to create agents in this project.'
-            : 'This project doesn’t exist or you don’t have access to it.'}
+          You don’t have permission to create agents in this project.
         </p>
       </div>
     )

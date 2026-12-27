@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const testDatabaseURL = "postgres://user:password@database.invalid/omnara"
@@ -13,21 +15,12 @@ func TestParsePoolConfigUsesOmnaraDefaultsWhenOmitted(t *testing.T) {
 		name string
 		opts []OpenOption
 		want int32
-	}{
-		{name: "default", want: 10},
-		{name: "custom maximum", opts: []OpenOption{WithDefaultMaxConns(32)}, want: 32},
-	} {
+	}{{name: "default", want: 10}, {name: "custom maximum", opts: []OpenOption{WithDefaultMaxConns(32)}, want: 32}} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, err := parsePoolConfig(testDatabaseURL, test.opts...)
-			if err != nil {
-				t.Fatalf("parse pool config: %v", err)
-			}
-			if cfg.MaxConns != test.want {
-				t.Fatalf("max conns = %d, want %d", cfg.MaxConns, test.want)
-			}
-			if cfg.MinConns != 1 {
-				t.Fatalf("min conns = %d, want 1", cfg.MinConns)
-			}
+			require.NoError(t, err, "parse pool config")
+			require.Equal(t, test.want, cfg.MaxConns, "max conns")
+			require.Equal(t, int32(1), cfg.MinConns, "min conns")
 			if cfg.MaxConnLifetime != 30*time.Minute {
 				t.Fatalf("max connection lifetime = %s, want 30m", cfg.MaxConnLifetime)
 			}
@@ -61,15 +54,9 @@ func TestParsePoolConfigPreservesExplicitSettings(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, err := parsePoolConfig(test.databaseURL, WithDefaultMaxConns(32))
-			if err != nil {
-				t.Fatalf("parse pool config: %v", err)
-			}
-			if cfg.MaxConns != 23 {
-				t.Fatalf("max conns = %d, want 23", cfg.MaxConns)
-			}
-			if cfg.MinConns != 4 {
-				t.Fatalf("min conns = %d, want 4", cfg.MinConns)
-			}
+			require.NoError(t, err, "parse pool config")
+			require.Equal(t, int32(23), cfg.MaxConns, "max conns")
+			require.Equal(t, int32(4), cfg.MinConns, "min conns")
 			if cfg.MaxConnLifetime != 47*time.Minute {
 				t.Fatalf("max connection lifetime = %s, want 47m", cfg.MaxConnLifetime)
 			}
@@ -101,12 +88,8 @@ func TestDefaultMaxConnsHonorsExplicitConfiguration(t *testing.T) {
 					want = explicit
 				}
 				cfg, err := parsePoolConfig(dsn, WithDefaultMaxConns(32))
-				if err != nil {
-					t.Fatalf("parse pool config: %v", err)
-				}
-				if cfg.MaxConns != want {
-					t.Fatalf("max conns = %d, want %d", cfg.MaxConns, want)
-				}
+				require.NoError(t, err, "parse pool config")
+				require.Equal(t, want, cfg.MaxConns, "max conns")
 			})
 		}
 	}
@@ -133,12 +116,8 @@ func TestDefaultApplicationNameHonorsExplicitConfiguration(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg, err := parsePoolConfig(test.databaseURL, WithDefaultApplicationName("omnara-test"))
-			if err != nil {
-				t.Fatalf("parse pool config: %v", err)
-			}
-			if got := cfg.ConnConfig.Config.RuntimeParams["application_name"]; got != test.want {
-				t.Fatalf("application name = %q, want %q", got, test.want)
-			}
+			require.NoError(t, err, "parse pool config")
+			require.Equal(t, test.want, cfg.ConnConfig.Config.RuntimeParams["application_name"], "application name")
 		})
 	}
 }

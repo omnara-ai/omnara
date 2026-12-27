@@ -1,9 +1,9 @@
 /** @vitest-environment happy-dom */
-
 import { OmnaraClientProvider } from '@omnara/react'
 import {
   createOmnaraClient,
   type MachinePoolSummary,
+  schemas,
   type ToolCatalog,
   type ToolPermissionProfile,
 } from '@omnara/sdk'
@@ -18,6 +18,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
+import { z } from 'zod'
 
 import { AgentConfigMcpServersField } from '@/components/agents/AgentConfigMcpServersField'
 import { AgentConfigToolsField } from '@/components/agents/AgentConfigToolsField'
@@ -30,7 +31,7 @@ import {
 import { useAgentDraft } from '@/components/agents/useAgentDraft'
 import { useProjectDefaults } from '@/components/agents/useProjectDefaults'
 import { ActiveOrgContext } from '@/lib/active-org-context'
-import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
+import { fakeApi, type FakeRoute, jsonResponse, type JsonValue } from '@/test/fake-api'
 import { currentUserOrg, machinePool, projectMachinePoolGrant } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 
@@ -78,13 +79,15 @@ const activeOrg = currentUserOrg({ id: 'org-test', name: 'Test org' })
 
 const includedCatalog: ToolCatalog = {
   ...catalog,
-  built_in_tools: ['run_command', 'skill', 'list_agents'].map((name) => ({
-    name,
-    description: name,
-    implicit: true,
-    default_permission: alwaysAllowProfile.default_permission,
-    permission_modes: alwaysAllowProfile.permission_modes,
-  })),
+  built_in_tools: ['run_command', 'skill', 'list_agents', 'list_github_repositories'].map(
+    (name) => ({
+      name,
+      description: name,
+      implicit: true,
+      default_permission: alwaysAllowProfile.default_permission,
+      permission_modes: alwaysAllowProfile.permission_modes,
+    }),
+  ),
 }
 
 let container: HTMLDivElement
@@ -142,7 +145,7 @@ function testProviders(routes: FakeRoute[] = []) {
         }),
     },
   ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createRouter({
@@ -272,19 +275,7 @@ it('shows and can re-enable an explicitly disabled normal tool', async () => {
 
 it('keeps included tools out of normal rows and preserves their overrides', async () => {
   const onToolsChange = vi.fn()
-  const machineTools = [
-    'run_command',
-    'write_process',
-    'read_process',
-    'stop_process',
-    'list_processes',
-    'create_machine',
-    'delete_machine',
-    'list_machines',
-    'inspect_machine',
-    'storage_upload',
-    'storage_download',
-  ].map((name) => ({ name, permission: { mode: 'always_ask', parameters: {} } }))
+  const machineTools = [{ name: 'run_command', permission: { mode: 'always_ask', parameters: {} } }]
   const machineCatalog = {
     ...catalog,
     built_in_tools: [
@@ -340,29 +331,21 @@ function click(selector: string) {
   })
 }
 
-it.each(['run_command', 'skill', 'list_agents'])(
-  'displays the catalog default for configured %s without changing its source',
-  async (name) => {
-    const onToolsChange = vi.fn()
-    await renderAndFlush(
-      <AgentConfigToolsField tools={[{ name, permission: null }]} onToolsChange={onToolsChange} />,
-    )
-    expect(container.querySelector('[data-slot="collapsible-trigger"]')).toBeNull()
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull()
-    await renderAndFlush(
-      <AgentConfigToolsField
-        catalog={includedCatalog}
-        tools={[{ name, permission: null }]}
-        onToolsChange={onToolsChange}
-      />,
-    )
-    click('[data-slot="collapsible-trigger"]')
-    expect(container.textContent).toContain(name)
-    expect(container.textContent).toContain('Always allow')
-    expect(container.querySelector('[role="radio"]')?.hasAttribute('disabled')).toBe(false)
-    expect(onToolsChange).not.toHaveBeenCalled()
-  },
-)
+it('displays the catalog default for configured run_command without changing its source', async () => {
+  const onToolsChange = vi.fn()
+  const tools = [{ name: 'run_command', permission: null }]
+  await renderAndFlush(<AgentConfigToolsField tools={tools} onToolsChange={onToolsChange} />)
+  expect(container.querySelector('[data-slot="collapsible-trigger"]')).toBeNull()
+  expect(container.querySelector('[role="radiogroup"]')).toBeNull()
+  await renderAndFlush(
+    <AgentConfigToolsField catalog={includedCatalog} tools={tools} onToolsChange={onToolsChange} />,
+  )
+  click('[data-slot="collapsible-trigger"]')
+  expect(container.textContent).toContain('run_command')
+  expect(container.textContent).toContain('Always allow')
+  expect(container.querySelector('[role="radio"]')?.hasAttribute('disabled')).toBe(false)
+  expect(onToolsChange).not.toHaveBeenCalled()
+})
 
 const includedSource = `instruction: Test included tools.
 model:
@@ -431,13 +414,26 @@ function IncludedToolsHarness({
   source?: string
   catalog?: ToolCatalog
 }) {
-  const form = useAgentBuilderForm(createBasicConfigSession(source), undefined, {
+  const form = useAgentBuilderForm(createBasicConfigSession(source, 'yaml'), undefined, {
     orgId: 'org-test',
     projectId: 'project-test',
   })
   return (
     <>
-      <AgentConfigToolsField catalog={catalog} tools={form.tools} onToolsChange={form.setTools} />
+      <button
+        type="button"
+        onClick={() => {
+          form.setGitCredentials({ integration: 'reviews' })
+        }}
+      >
+        Select Git credentials
+      </button>
+      <AgentConfigToolsField
+        catalog={catalog}
+        tools={form.tools}
+        resolvedTools={form.resolvedTools}
+        onToolsChange={form.setTools}
+      />
       <output>{form.yaml}</output>
     </>
   )
@@ -492,32 +488,66 @@ it('adds interaction helpers and edits their permissions as ordinary tools', asy
   })
 })
 
-it.each(['run_command', 'skill', 'list_agents'])(
-  'disables and re-enables %s without changing other tools',
-  async (name) => {
-    await renderAndFlush(<IncludedToolsHarness source={`${includedSource}  ${name}: {}\n`} />)
-    click('[data-slot="collapsible-trigger"]')
-    await selectIncludedPermission(name, 'Disabled')
-    const saved = container.querySelector('output')?.textContent ?? ''
-    expect(parse(saved)).toHaveProperty('tools', {
-      web_search: { permission: { mode: 'always_ask' } },
-      [name]: { type: 'built_in', enabled: false },
-    })
-    expect(createBasicConfigSession(saved).initialDraft).not.toBeNull()
-    expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
-      'Disabled',
-    )
-    await selectIncludedPermission(name, 'Always allow')
-    const enabled = container.querySelector('output')?.textContent ?? ''
-    expect(parse(enabled)).toHaveProperty(`tools.${name}`, {
-      type: 'built_in',
-      permission: { mode: 'always_allow' },
-    })
-    expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
-      'Always allow',
-    )
-  },
-)
+it('shows the Git credentials tool from the preview and saves its permission', async () => {
+  const name = 'list_github_repositories'
+  let previewed: JsonValue | undefined
+  Providers = testProviders([
+    {
+      method: 'POST',
+      path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
+      respond: (request) => {
+        previewed = z
+          .json()
+          .parse(
+            parse(
+              z.string().parse(schemas.zResolveAgentConfigToolsRequest.parse(request.body).source),
+            ),
+          )
+        return jsonResponse({
+          tools: [{ name, enabled: true, permission: { mode: 'always_allow', parameters: {} } }],
+        })
+      },
+    },
+  ])
+  await renderAndFlush(<IncludedToolsHarness source={includedSource} />)
+  click('button')
+  await vi.waitFor(() => {
+    expect(previewed).toMatchObject({ git_credentials: { integration: 'reviews' } })
+    expect(container.querySelector('[data-slot="collapsible-trigger"]')).not.toBeNull()
+  })
+  click('[data-slot="collapsible-trigger"]')
+  expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
+    'Always allow',
+  )
+  await selectIncludedPermission(name, 'Always ask')
+  expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty(
+    ['tools', name],
+    { type: 'built_in', permission: { mode: 'always_ask' } },
+  )
+})
+
+it('disables and re-enables run_command without changing other tools', async () => {
+  await renderAndFlush(<IncludedToolsHarness source={defaultIncludedSource} />)
+  click('[data-slot="collapsible-trigger"]')
+  await selectIncludedPermission('run_command', 'Disabled')
+  const saved = container.querySelector('output')?.textContent ?? ''
+  expect(parse(saved)).toHaveProperty('tools', {
+    web_search: { permission: { mode: 'always_ask' } },
+    run_command: { enabled: false },
+  })
+  expect(createBasicConfigSession(saved, 'yaml').initialDraft).not.toBeNull()
+  expect(container.querySelector('[aria-label="run_command permission"]')?.textContent).toBe(
+    'Disabled',
+  )
+  await selectIncludedPermission('run_command', 'Always allow')
+  const enabled = container.querySelector('output')?.textContent ?? ''
+  expect(parse(enabled)).toHaveProperty('tools.run_command', {
+    permission: { mode: 'always_allow' },
+  })
+  expect(container.querySelector('[aria-label="run_command permission"]')?.textContent).toBe(
+    'Always allow',
+  )
+})
 
 it.each([false, true])(
   'keeps the tool explicit when selecting its default permission (disabled: %s)',
@@ -534,7 +564,9 @@ it.each([false, true])(
     const saved = container.querySelector('output')?.textContent ?? ''
     expect(parse(saved)).toHaveProperty('tools', {
       web_search: { permission: { mode: 'always_ask' } },
-      run_command: { type: 'built_in', permission: { mode: 'always_allow' } },
+      run_command: disabled
+        ? { permission: { mode: 'always_allow' } }
+        : { enabled: true, permission: { mode: 'always_allow' } },
     })
   },
 )
@@ -559,7 +591,6 @@ it('reopens disabled tools and preserves their permission until a new one is cho
 it.each([
   ['run_command', 'Run shell commands on an attached machine.'],
   ['skill', 'skill'],
-  ['list_agents', 'list_agents'],
 ])(
   'shows the frontend description or catalog fallback for %s on hover and keyboard focus',
   async (name, description) => {
@@ -764,4 +795,39 @@ it('preserves an inherited MCP permission when its profile loads', async () => {
     (label) => label.textContent === 'Authentication',
   )
   expect(authLabel?.control?.getAttribute('role')).toBe('combobox')
+})
+
+it.each([false, true])('offers disabling tool_search only when configured (%s)', async (set) => {
+  await renderAndFlush(
+    <AgentConfigToolsField
+      catalog={{
+        ...includedCatalog,
+        built_in_tools: [
+          { name: 'tool_search', description: '', implicit: true, ...alwaysAllowProfile },
+        ],
+      }}
+      tools={set ? [{ name: 'tool_search', permission: null }] : []}
+      resolvedTools={[{ name: 'tool_search', enabled: true }]}
+      onToolsChange={() => undefined}
+    />,
+  )
+  click('[data-slot="collapsible-trigger"]')
+  const disabled = '[aria-label="tool_search permission"] [role="radio"][aria-label="Disabled"]'
+  expect(container.querySelector(disabled) !== null).toBe(set)
+})
+
+it('does not offer preserved names as managed tools or implicit permission controls', async () => {
+  await renderAndFlush(
+    <AgentConfigToolsField
+      catalog={catalog}
+      tools={[]}
+      reservedNames={['web_search']}
+      resolvedTools={[{ name: 'web_search', enabled: true }]}
+      onToolsChange={() => undefined}
+    />,
+  )
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="Add tools"]')?.disabled).toBe(
+    true,
+  )
+  expect(container.querySelector('[aria-label="web_search permission"]')).toBeNull()
 })

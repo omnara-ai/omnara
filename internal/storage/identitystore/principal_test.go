@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPrincipalConstructors(t *testing.T) {
@@ -95,10 +96,7 @@ func TestAccountPrincipalIDs(t *testing.T) {
 			wantAPIKey:  true,
 			wantAccount: true,
 		},
-		{
-			name:      "nil user ID",
-			principal: identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser},
-		},
+		{name: "nil user ID", principal: identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser}},
 		{
 			name:      "machine daemon is not an account principal",
 			principal: identitystore.NewMachineDaemonPrincipal(id, id, id),
@@ -108,21 +106,15 @@ func TestAccountPrincipalIDs(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			userID, orgAPIKeyID := identitystore.AccountPrincipalIDs(test.principal)
-			if (userID != nil) != test.wantUser {
-				t.Fatalf("user id presence = %v, want %v", userID != nil, test.wantUser)
-			}
+			require.Equal(t, test.wantUser, userID != nil, "user id presence")
 			if userID != nil && *userID != id {
 				t.Fatalf("user id = %s, want %s", *userID, id)
 			}
-			if (orgAPIKeyID != nil) != test.wantAPIKey {
-				t.Fatalf("organization API key id presence = %v, want %v", orgAPIKeyID != nil, test.wantAPIKey)
-			}
+			require.Equal(t, test.wantAPIKey, orgAPIKeyID != nil, "organization API key id presence")
 			if orgAPIKeyID != nil && *orgAPIKeyID != id {
 				t.Fatalf("organization API key id = %s, want %s", *orgAPIKeyID, id)
 			}
-			if got := identitystore.IsAccountPrincipal(test.principal); got != test.wantAccount {
-				t.Fatalf("account principal = %v, want %v", got, test.wantAccount)
-			}
+			require.Equal(t, test.wantAccount, identitystore.IsAccountPrincipal(test.principal), "account principal")
 		})
 	}
 }

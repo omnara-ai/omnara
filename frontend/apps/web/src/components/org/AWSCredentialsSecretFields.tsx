@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 import type { AWSCredentialsSecretFormSecret } from '@/components/org/CreateSecretDialogState'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -9,12 +11,13 @@ export function AWSCredentialsSecretFields({
   value: AWSCredentialsSecretFormSecret
   onChange: (patch: Partial<AWSCredentialsSecretFormSecret>) => void
 }) {
+  const id = useId()
   return (
     <>
       <Field>
-        <FieldLabel htmlFor="aws-access-key-id">Access key ID</FieldLabel>
+        <FieldLabel htmlFor={`${id}-access-key-id`}>Access key ID</FieldLabel>
         <Input
-          id="aws-access-key-id"
+          id={`${id}-access-key-id`}
           required
           value={value.accessKeyId}
           autoComplete="off"
@@ -24,9 +27,9 @@ export function AWSCredentialsSecretFields({
         />
       </Field>
       <Field>
-        <FieldLabel htmlFor="aws-secret-access-key">Secret access key</FieldLabel>
+        <FieldLabel htmlFor={`${id}-secret-access-key`}>Secret access key</FieldLabel>
         <Input
-          id="aws-secret-access-key"
+          id={`${id}-secret-access-key`}
           type="password"
           required
           value={value.secretAccessKey}
@@ -37,9 +40,9 @@ export function AWSCredentialsSecretFields({
         />
       </Field>
       <Field>
-        <FieldLabel htmlFor="aws-session-token">Session token</FieldLabel>
+        <FieldLabel htmlFor={`${id}-session-token`}>Session token</FieldLabel>
         <Input
-          id="aws-session-token"
+          id={`${id}-session-token`}
           type="password"
           value={value.sessionToken}
           autoComplete="new-password"
@@ -52,9 +55,9 @@ export function AWSCredentialsSecretFields({
         </FieldDescription>
       </Field>
       <Field>
-        <FieldLabel htmlFor="aws-role-arn">Role ARN</FieldLabel>
+        <FieldLabel htmlFor={`${id}-role-arn`}>Role ARN</FieldLabel>
         <Input
-          id="aws-role-arn"
+          id={`${id}-role-arn`}
           value={value.roleArn}
           autoComplete="off"
           placeholder="arn:aws:iam::123456789012:role/ReadOnly"
@@ -65,9 +68,9 @@ export function AWSCredentialsSecretFields({
         <FieldDescription>Optional role to assume before accessing AWS.</FieldDescription>
       </Field>
       <Field>
-        <FieldLabel htmlFor="aws-external-id">External ID</FieldLabel>
+        <FieldLabel htmlFor={`${id}-external-id`}>External ID</FieldLabel>
         <Input
-          id="aws-external-id"
+          id={`${id}-external-id`}
           value={value.externalId}
           autoComplete="off"
           onChange={(event) => {

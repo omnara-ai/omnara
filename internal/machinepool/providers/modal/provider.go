@@ -8,12 +8,15 @@ import (
 
 	"github.com/google/uuid"
 	modalsdk "github.com/modal-labs/modal-client/go"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/observability/metrics"
 )
 
 const (
@@ -28,6 +31,7 @@ type provider struct {
 	environment  string
 	credential   providerCredential
 	omnaraAPIURL string
+	httpRecorder *metrics.HTTPClientRecorder
 }
 
 type sandbox struct {
@@ -41,6 +45,12 @@ func (p *provider) newClient() (*modalsdk.Client, error) {
 		TokenID:     p.credential.TokenID,
 		TokenSecret: p.credential.TokenSecret,
 		Environment: p.environment,
+		GRPCUnaryInterceptors: []grpc.UnaryClientInterceptor{
+			metrics.NewObservedGRPCUnaryInterceptor(p.httpRecorder, metrics.WithHTTPClientHostLabel(providers.Modal)),
+		},
+		GRPCStreamInterceptors: []grpc.StreamClientInterceptor{
+			metrics.NewObservedGRPCStreamInterceptor(p.httpRecorder, metrics.WithHTTPClientHostLabel(providers.Modal)),
+		},
 	})
 }
 
@@ -96,9 +106,25 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
+	host, err := providers.MachineTokenProxyHost(p.omnaraAPIURL)
+	if err != nil {
+		return providers.ProvisionMachineResult{}, err
+	}
+	outboundPolicy := modalsdk.OutboundPolicy{
+		AllowTLSDecryption: true,
+		Routes: []modalsdk.OutboundRoute{
+			modalsdk.OutboundRouteHTTPS{
+				Domains: []string{host},
+				HeaderReplacements: []modalsdk.OutboundHeaderReplacement{
+					{Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken}},
+				},
+			},
+			modalsdk.OutboundRouteAny{},
+		},
+	}
 	env, err := providers.BuildManagedMachineEnv(
 		p.omnaraAPIURL,
-		machineToken,
+		daemonprotocol.ProviderInjectedMachineToken,
 		options.StartupScript,
 		machineEnv,
 	)
@@ -134,6 +160,7 @@ func (p *provider) ProvisionMachine(
 			Regions:        regions,
 			Name:           name,
 			Tags:           tags,
+			OutboundPolicy: &outboundPolicy,
 		},
 	)
 	if err != nil {

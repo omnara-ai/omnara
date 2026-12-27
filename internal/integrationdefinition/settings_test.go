@@ -29,10 +29,18 @@ func TestIntegrationSettingsOwnedByDefinition(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
+	_, err := ValidateSettings(GitHubPR, json.RawMessage(fmt.Sprintf(
+		`{"launcher":{"profile":%q,"trigger":"mention","repository_id":"456"}}`, profile)))
+	require.NoError(t, err)
+	_, err = ValidateSettings(SlackThread, json.RawMessage(`{"allow_external_users":false}`))
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		kind     Kind
 		settings string
 	}{
+		{SlackThread, `{"allow_external_users":"true"}`},
+		{SlackThread, `{"allow_external_users":null}`},
+		{DiscordThread, `{"allow_external_users":true}`},
 		{SlackThread, fmt.Sprintf(`{"launcher":{"profiles":[%q,%q]}}`, profile, profile)},
 		{SlackThread, `{"launcher":{"profiles":[]}}`},
 		{SlackThread, `{"launcher":{"profiles":["11111111-1111-4111-8111-111111111111"]}}`},
@@ -49,10 +57,11 @@ func TestSettingsSchemasMatchGoStructs(t *testing.T) {
 	schemas, err := openapispec.ComponentSchemas()
 	require.NoError(t, err)
 	for name, structType := range map[string]reflect.Type{
-		"GitHubIntegrationSettings": reflect.TypeOf(GitHubSettings{}),
-		"GitHubIntegrationLauncher": reflect.TypeOf(GitHubLauncherSettings{}),
-		"ChatIntegrationSettings":   reflect.TypeOf(ChatSettings{}),
-		"ChatIntegrationLauncher":   reflect.TypeOf(ChatLauncherSettings{}),
+		"GitHubIntegrationSettings":  reflect.TypeOf(GitHubSettings{}),
+		"GitHubIntegrationLauncher":  reflect.TypeOf(GitHubLauncherSettings{}),
+		"DiscordIntegrationSettings": reflect.TypeOf(DiscordSettings{}),
+		"SlackIntegrationSettings":   reflect.TypeOf(SlackSettings{}),
+		"ChatIntegrationLauncher":    reflect.TypeOf(ChatLauncherSettings{}),
 	} {
 		schema, _ := schemas[name].(map[string]any)
 		testutil.AssertSchemaMatchesStruct(t, name, schema, structType)
@@ -126,8 +135,10 @@ func TestDefinitionDoesNotRequireProfileSettings(t *testing.T) {
 				return nil
 			}},
 	}
-	require.NoError(t, definition.AuthorizeLaunch(json.RawMessage(`{"enabled":true}`), Event{}, LaunchIntent{LaunchKey: "own-policy"}))
-	require.Error(t, definition.AuthorizeLaunch(json.RawMessage(`{"enabled":false}`), Event{}, LaunchIntent{LaunchKey: "own-policy"}))
+	require.NoError(t,
+		definition.AuthorizeLaunch(json.RawMessage(`{"enabled":true}`), Event{}, LaunchIntent{LaunchKey: "own-policy"}))
+	require.Error(t,
+		definition.AuthorizeLaunch(json.RawMessage(`{"enabled":false}`), Event{}, LaunchIntent{LaunchKey: "own-policy"}))
 	require.False(t, definition.MayLaunchWithoutSelection(json.RawMessage(`{"enabled":true}`), Event{}))
 	definition.Launcher = nil
 	require.False(t, definition.MatchesLaunch(json.RawMessage(`{"enabled":true}`), Event{}))
@@ -164,6 +175,9 @@ func TestGitHubLauncherTriggers(t *testing.T) {
 			}
 		})
 	}
+	require.False(t, definition.MatchesLaunch(testLaunchSettings(GitHubPR, "arbitrary"), Event{
+		Scope: Scope{GitHub: &GitHubScope{RepositoryID: 123, PullRequest: 7}}, Kind: EventPullRequestOpened,
+	}))
 }
 
 func TestPendingLaunchPredicateOnlyProtectsSingleProfileChat(t *testing.T) {

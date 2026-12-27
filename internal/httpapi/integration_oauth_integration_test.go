@@ -41,120 +41,92 @@ func newProjectSlackOAuthFixture(
 ) *projectSlackOAuthFixture {
 	t.Helper()
 	f := &projectSlackOAuthFixture{pool: openIntegrationDB(t, t.Context())}
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/oauth.v2.access":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse OAuth form: %v", err)
-					http.Error(w, "invalid form", http.StatusBadRequest)
-					return
-				}
-				assert.Equal(t, "client-123", r.PostForm.Get("client_id"))
-				assert.Equal(t, "client-secret", r.PostForm.Get("client_secret"))
-				assert.Equal(
-					t,
-					"https://omnara.test"+integrationOAuthCallbackPath,
-					r.PostForm.Get("redirect_uri"),
-				)
-				f.exchanges.Add(1)
-				if exchangeHook != nil {
-					exchangeHook(r)
-				}
-				response := slackOAuthTestResponse("xoxb-" + r.PostForm.Get("code"))
-				if r.PostForm.Get("code") == "foreign-app" {
-					response["app_id"] = "A_FOREIGN"
-				}
-				if r.PostForm.Get("code") == "foreign-workspace" {
-					response["team"] = map[string]string{"id": "T_FOREIGN", "name": "Other"}
-				}
-				if r.PostForm.Get("code") == "foreign-bot" {
-					response["bot_user_id"] = "U_FOREIGN"
-				}
-				if r.PostForm.Get("code") == "missing-scope" {
-					response["scope"] = "chat:write"
-				}
-				if r.PostForm.Get("code") == "exchange-failure" {
-					response = map[string]any{"ok": false, "error": "invalid_code"}
-				}
-				writeJSON(w, http.StatusOK, response)
-			case "/users.info":
-				writeSlackLookupTestResponse(t, w, r)
-			case "/apps.manifest.create":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse manifest form: %v", err)
-					http.Error(w, "invalid form", http.StatusBadRequest)
-					return
-				}
-				if r.PostForm.Get("token") != "configuration-token" ||
-					!strings.Contains(r.PostForm.Get("manifest"), "Standalone bot") {
-					t.Errorf("manifest must use the supplied name and configuration token")
-				}
-				var manifest slack.AppManifest
-				if assert.NoError(
-					t,
-					json.Unmarshal([]byte(r.PostForm.Get("manifest")), &manifest),
-				) {
-					assert.Equal(
-						t,
-						[]string{"https://omnara.test" + integrationOAuthCallbackPath},
-						manifest.OAuthConfig.RedirectURLs,
-					)
-					assert.Equal(
-						t,
-						"https://omnara.test"+slackEventsPath,
-						manifest.Settings.EventSubscriptions.RequestURL,
-					)
-					assert.Equal(
-						t,
-						"https://omnara.test"+slackActionsPath,
-						manifest.Settings.Interactivity.RequestURL,
-					)
-					assert.ElementsMatch(
-						t,
-						slack.RequiredBotScopes,
-						manifest.OAuthConfig.Scopes.Bot,
-					)
-				}
-				f.manifests.Add(1)
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "app_id": "A123",
-					"credentials": map[string]string{
-						"client_id":      "client-123",
-						"client_secret":  "client-secret",
-						"signing_secret": "signing-secret",
-					},
-				})
-			case "/apps.icon.set":
-				icon, err := readSlackIconSetRequest(r)
-				if err != nil {
-					t.Errorf("read icon: %v", err)
-					http.Error(w, "invalid icon", http.StatusBadRequest)
-					return
-				}
-				if icon.filename != "custom.png" || icon.appID != "A123" ||
-					icon.token != "configuration-token" || string(icon.content) != string(slack.DefaultAppIcon().Content) {
-					t.Errorf("icon must use the supplied image and created Slack app")
-				}
-				f.icons.Add(1)
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected Slack path %s", r.URL.Path)
-				http.Error(w, "unexpected provider request", http.StatusInternalServerError)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth.v2.access":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse OAuth form: %v", err)
+				http.Error(w, "invalid form", http.StatusBadRequest)
+				return
 			}
-		}),
-	)
+			assert.Equal(t, "client-123", r.PostForm.Get("client_id"))
+			assert.Equal(t, "client-secret", r.PostForm.Get("client_secret"))
+			assert.Equal(t, "https://omnara.test"+integrationOAuthCallbackPath, r.PostForm.Get("redirect_uri"))
+			f.exchanges.Add(1)
+			if exchangeHook != nil {
+				exchangeHook(r)
+			}
+			response := slackOAuthTestResponse("xoxb-" + r.PostForm.Get("code"))
+			if r.PostForm.Get("code") == "foreign-app" {
+				response["app_id"] = "A_FOREIGN"
+			}
+			if r.PostForm.Get("code") == "foreign-workspace" {
+				response["team"] = map[string]string{"id": "T_FOREIGN", "name": "Other"}
+			}
+			if r.PostForm.Get("code") == "foreign-bot" {
+				response["bot_user_id"] = "U_FOREIGN"
+			}
+			if r.PostForm.Get("code") == "missing-scope" {
+				response["scope"] = "chat:write"
+			}
+			if r.PostForm.Get("code") == "exchange-failure" {
+				response = map[string]any{"ok": false, "error": "invalid_code"}
+			}
+			writeJSON(w, http.StatusOK, response)
+		case "/users.info":
+			writeSlackLookupTestResponse(t, w, r)
+		case "/apps.manifest.create":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse manifest form: %v", err)
+				http.Error(w, "invalid form", http.StatusBadRequest)
+				return
+			}
+			if r.PostForm.Get("token") != "configuration-token" ||
+				!strings.Contains(r.PostForm.Get("manifest"), "Standalone bot") {
+				t.Errorf("manifest must use the supplied name and configuration token")
+			}
+			var manifest slack.AppManifest
+			if assert.NoError(t, json.Unmarshal([]byte(r.PostForm.Get("manifest")), &manifest)) {
+				assert.Equal(t, []string{"https://omnara.test" + integrationOAuthCallbackPath},
+					manifest.OAuthConfig.RedirectURLs)
+				assert.Equal(t, "https://omnara.test"+slackEventsPath, manifest.Settings.EventSubscriptions.RequestURL)
+				assert.Equal(t, "https://omnara.test"+slackActionsPath, manifest.Settings.Interactivity.RequestURL)
+				assert.ElementsMatch(t, slack.RequiredBotScopes, manifest.OAuthConfig.Scopes.Bot)
+			}
+			f.manifests.Add(1)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "app_id": "A123",
+				"credentials": map[string]string{
+					"client_id":      "client-123",
+					"client_secret":  "client-secret",
+					"signing_secret": "signing-secret",
+				},
+			})
+		case "/apps.icon.set":
+			icon, err := readSlackIconSetRequest(r)
+			if err != nil {
+				t.Errorf("read icon: %v", err)
+				http.Error(w, "invalid icon", http.StatusBadRequest)
+				return
+			}
+			if icon.filename != "custom.png" || icon.appID != "A123" ||
+				icon.token != "configuration-token" || string(icon.content) != string(slack.DefaultAppIcon().Content) {
+				t.Errorf("icon must use the supplied image and created Slack app")
+			}
+			f.icons.Add(1)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected Slack path %s", r.URL.Path)
+			http.Error(w, "unexpected provider request", http.StatusInternalServerError)
+		}
+	}))
 	t.Cleanup(slackServer.Close)
-	f.handler = newIntegrationServer(
-		f.pool,
-		WithPublicURL("https://omnara.test"),
-		WithSlackOAuth(SlackOAuthConfig{
-			AuthorizeURL: "http://slack.test/oauth/v2/authorize",
-			AccessURL:    slackServer.URL + "/oauth.v2.access",
-			APIURL:       slackServer.URL,
-			HTTPClient:   slackServer.Client(),
-		}),
-	)
+	f.handler = newIntegrationServer(f.pool, WithPublicURL("https://omnara.test"), WithSlackOAuth(SlackOAuthConfig{
+		AuthorizeURL: "http://slack.test/oauth/v2/authorize",
+		AccessURL:    slackServer.URL + "/oauth.v2.access",
+		APIURL:       slackServer.URL,
+		HTTPClient:   slackServer.Client(),
+	}))
 	f.project = bootstrapPublicHTTPProject(t, f.handler, "project-slack")
 	f.integration = createSetupHTTPIntegration(t, f.handler, f.project, "slack", integrationdefinition.SlackThread)
 	return f
@@ -165,22 +137,10 @@ func (f *projectSlackOAuthFixture) start(
 	manifest bool,
 ) (string, integrationOAuthState) {
 	t.Helper()
-	path, body := projectSlackSetupRequest(
-		t,
-		f.project,
-		testPublicID(t, publicid.KindIntegration, f.integration.ID),
-		manifest,
-	)
-	setup := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		path,
-		body,
-		"",
-		http.StatusCreated,
-		authHeaders(f.project.AdminToken),
-	)
+	path, body := projectSlackSetupRequest(t, f.project, testPublicID(t, publicid.KindIntegration, f.integration.ID),
+		manifest)
+	setup := requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusCreated,
+		authHeaders(f.project.AdminToken))
 	oauthURL, err := url.Parse(testutil.RequireType[string](t, setup["oauth_url"]))
 	require.NoError(t, err)
 	require.Equal(t, "client-123", oauthURL.Query().Get("client_id"))
@@ -188,11 +148,7 @@ func (f *projectSlackOAuthFixture) start(
 	require.Equal(t, setup["redirect_uri"], oauthURL.Query().Get("redirect_uri"))
 	require.Equal(t, "https://omnara.test"+slackEventsPath, setup["events_url"])
 	require.Equal(t, "https://omnara.test"+slackActionsPath, setup["actions_url"])
-	require.ElementsMatch(
-		t,
-		slack.RequiredBotScopes,
-		strings.Split(oauthURL.Query().Get("scope"), ","),
-	)
+	require.ElementsMatch(t, slack.RequiredBotScopes, strings.Split(oauthURL.Query().Get("scope"), ","))
 	require.NotContains(t, integrationHTTPJSON(t, setup), "client-secret")
 	require.NotContains(t, integrationHTTPJSON(t, setup), "signing-secret")
 	token := oauthURL.Query().Get("state")
@@ -285,11 +241,8 @@ func (f *projectSlackOAuthFixture) complete(
 		http.StatusOK,
 		authHeaders(f.project.AdminToken),
 	)
-	require.Equal(
-		t,
-		testPublicID(t, publicid.KindIntegrationOAuthFlow, integration.LastOAuthFlowID),
-		detail["last_oauth_flow_id"],
-	)
+	require.Equal(t, testPublicID(t, publicid.KindIntegrationOAuthFlow, integration.LastOAuthFlowID),
+		detail["last_oauth_flow_id"])
 	return integration
 }
 
@@ -332,11 +285,9 @@ func TestProjectSlackOAuthSetupWithoutProfiles(t *testing.T) {
 				Scan(&profiles)
 			require.NoError(t, err)
 			require.Zero(t, profiles)
-			_, err = f.pool.Exec(
-				t.Context(),
+			_, err = f.pool.Exec(t.Context(),
 				`INSERT INTO org_resource_limit_overrides(org_id,max_active_integrations_per_project) VALUES($1,0)`,
-				f.project.OrgUUID,
-			)
+				f.project.OrgUUID)
 			require.NoError(t, err)
 			token, state := f.start(t, manifest)
 			first := f.complete(t, token, "first")
@@ -350,12 +301,7 @@ func TestProjectSlackOAuthSetupWithoutProfiles(t *testing.T) {
 			f.assertOneIntegration(t)
 			f.assertFailure(t, projectSlackCallback(f.handler, token, "replay", f.project.AdminSession),
 				"integration_setup_changed")
-			require.EqualValues(
-				t,
-				1,
-				f.exchanges.Load(),
-				"current replay must fail before provider I/O",
-			)
+			require.EqualValues(t, 1, f.exchanges.Load(), "current replay must fail before provider I/O")
 			newToken, _ := f.start(t, false)
 			second := f.complete(t, newToken, "second")
 			require.Equal(t, first.ID, second.ID)
@@ -369,12 +315,8 @@ func TestProjectSlackOAuthSetupWithoutProfiles(t *testing.T) {
 			before := countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project)
 			f.assertFailure(t, projectSlackCallback(f.handler, token, "superseded", f.project.AdminSession),
 				"integration_setup_changed")
-			require.Equal(
-				t,
-				before,
-				countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project),
-				"a superseded flow must clean up its losing credential",
-			)
+			require.Equal(t, before, countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project),
+				"a superseded flow must clean up its losing credential")
 			f.assertOneIntegration(t)
 		})
 	}
@@ -390,21 +332,12 @@ func TestProjectSlackOAuthStaleDeletionAndNameReuse(t *testing.T) {
 		"integration_setup_changed")
 	require.EqualValues(t, 1, f.exchanges.Load())
 	token, _ := f.start(t, false)
-	require.NoError(
-		t,
-		f.project.Store.Integrations().
-			DeleteIntegration(t.Context(), f.project.OrgUUID, f.project.ProjectUUID, first.ID),
-	)
+	require.NoError(t, f.project.Store.Integrations().
+		DeleteIntegration(t.Context(), f.project.OrgUUID, f.project.ProjectUUID, first.ID))
 	replacement := createSetupHTTPIntegration(t, f.handler, f.project, "slack", integrationdefinition.SlackThread)
 	require.NotEqual(t, first.ID, replacement.ID)
-	f.assertFailure(t, projectSlackCallback(f.handler, token, "deleted", f.project.AdminSession),
-		"integration_deleted")
-	require.EqualValues(
-		t,
-		1,
-		f.exchanges.Load(),
-		"a reused name cannot redirect a pinned OAuth flow",
-	)
+	f.assertFailure(t, projectSlackCallback(f.handler, token, "deleted", f.project.AdminSession), "integration_deleted")
+	require.EqualValues(t, 1, f.exchanges.Load(), "a reused name cannot redirect a pinned OAuth flow")
 	require.Equal(t, integrationstore.IntegrationStateDisconnected, replacement.State)
 }
 
@@ -425,25 +358,11 @@ func TestProjectSlackOAuthDisconnectInvalidatesPendingSetup(t *testing.T) {
 			token, _ := f.start(t, false)
 			before := f.exchanges.Load()
 			path := strings.TrimSuffix(integrationSetupPath(t, f.project, f.integration), "/setup") + "/disconnect"
-			requestJSONWithHeaders(
-				t,
-				f.handler,
-				http.MethodPost,
-				path,
-				"",
-				"",
-				http.StatusOK,
-				authHeaders(f.project.AdminToken),
-			)
-			f.assertFailure(t,
-				projectSlackCallback(f.handler, token, "after-disconnect", f.project.AdminSession),
+			requestJSONWithHeaders(t, f.handler, http.MethodPost, path, "", "", http.StatusOK,
+				authHeaders(f.project.AdminToken))
+			f.assertFailure(t, projectSlackCallback(f.handler, token, "after-disconnect", f.project.AdminSession),
 				"integration_setup_changed")
-			require.Equal(
-				t,
-				before,
-				f.exchanges.Load(),
-				"explicit disconnect invalidates setup before provider I/O",
-			)
+			require.Equal(t, before, f.exchanges.Load(), "explicit disconnect invalidates setup before provider I/O")
 			current, err := f.project.Store.Integrations().
 				GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 			require.NoError(t, err)
@@ -468,11 +387,8 @@ func TestProjectSlackOAuthCommitRaceCleansCredential(t *testing.T) {
 			token, state := f.start(t, false)
 			mutate = func() {
 				if change == "delete" {
-					assert.NoError(
-						t,
-						f.project.Store.Integrations().
-							DeleteIntegration(t.Context(), f.project.OrgUUID, f.project.ProjectUUID, f.integration.ID),
-					)
+					assert.NoError(t, f.project.Store.Integrations().
+						DeleteIntegration(t.Context(), f.project.OrgUUID, f.project.ProjectUUID, f.integration.ID))
 				} else {
 					changed, err := f.project.Store.Integrations().
 						DisconnectIntegration(t.Context(), integrationstore.DisconnectIntegrationInput{
@@ -483,12 +399,7 @@ func TestProjectSlackOAuthCommitRaceCleansCredential(t *testing.T) {
 					assert.True(t, changed)
 				}
 			}
-			rec := projectSlackCallback(
-				f.handler,
-				token,
-				"stale-during-exchange",
-				f.project.AdminSession,
-			)
+			rec := projectSlackCallback(f.handler, token, "stale-during-exchange", f.project.AdminSession)
 			if change == "delete" {
 				f.assertFailure(t, rec, "integration_deleted")
 			} else {
@@ -499,12 +410,8 @@ func TestProjectSlackOAuthCommitRaceCleansCredential(t *testing.T) {
 				require.Equal(t, integrationstore.IntegrationStateDisconnected, current.State)
 				require.Equal(t, original.CredentialSecretID, current.CredentialSecretID)
 			}
-			require.Equal(
-				t,
-				1,
-				countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project),
-				"only the rejected callback's newly created credential is removed",
-			)
+			require.Equal(t, 1, countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project),
+				"only the rejected callback's newly created credential is removed")
 			consumed, err := f.project.Store.Integrations().
 				IntegrationOAuthFlowConsumed(t.Context(), state.FlowID)
 			require.NoError(t, err)
@@ -522,24 +429,11 @@ func TestProjectSlackOAuthIndependentIntegrationsAndReconnect(t *testing.T) {
 	otherIntegration := createSetupHTTPIntegration(t, f.handler, other, "slack", integrationdefinition.SlackThread)
 	otherRef := testPublicID(t, publicid.KindIntegration, otherIntegration.ID)
 	path, body := projectSlackSetupRequest(t, other, otherRef, false)
-	setup := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		path,
-		body,
-		"",
-		http.StatusCreated,
-		authHeaders(other.AdminToken),
-	)
+	setup := requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusCreated,
+		authHeaders(other.AdminToken))
 	oauthURL, err := url.Parse(testutil.RequireType[string](t, setup["oauth_url"]))
 	require.NoError(t, err)
-	response := projectSlackCallback(
-		f.handler,
-		oauthURL.Query().Get("state"),
-		"second-project",
-		other.AdminSession,
-	)
+	response := projectSlackCallback(f.handler, oauthURL.Query().Get("state"), "second-project", other.AdminSession)
 	require.Equal(t, http.StatusFound, response.Code)
 	location, err := url.Parse(response.Header().Get("Location"))
 	require.NoError(t, err)
@@ -576,85 +470,29 @@ func TestProjectSlackOAuthAuthorization(t *testing.T) {
 			"Origin": "https://omnara.test", httpauth.CSRFHeaderName: f.project.AdminCSRF,
 		}
 	}
-	key := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+f.project.OrgID+"/api-keys",
-		`{"name":"setup-key","org_role":"admin"}`,
-		"",
-		http.StatusCreated,
-		browserHeaders(),
-	)
+	key := requestJSONWithHeaders(t, f.handler, http.MethodPost, "/api/v1/orgs/"+f.project.OrgID+"/api-keys",
+		`{"name":"setup-key","org_role":"admin"}`, "", http.StatusCreated, browserHeaders())
 	keyToken := testutil.RequireType[string](t, key["token"])
 	for _, manifest := range []bool{false, true} {
-		path, body := projectSlackSetupRequest(
-			t,
-			f.project,
-			testPublicID(t, publicid.KindIntegration, f.integration.ID),
-			manifest,
-		)
-		requestJSONWithHeaders(
-			t,
-			f.handler,
-			http.MethodPost,
-			path,
-			body,
-			"",
-			http.StatusUnauthorized,
-			nil,
-		)
-		requestJSONWithHeaders(
-			t,
-			f.handler,
-			http.MethodPost,
-			path,
-			body,
-			"",
-			http.StatusForbidden,
-			authHeaders(keyToken),
-		)
+		path, body := projectSlackSetupRequest(t, f.project,
+			testPublicID(t, publicid.KindIntegration, f.integration.ID), manifest)
+		requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusUnauthorized, nil)
+		requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusForbidden,
+			authHeaders(keyToken))
 		requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusNotFound,
 			authHeaders(other.AdminToken))
-		requestJSONWithHeaders(t, f.handler, http.MethodPost,
-			strings.Replace(path, f.project.OrgID, other.OrgID, 1), body, "", http.StatusNotFound,
-			authHeaders(other.AdminToken))
+		requestJSONWithHeaders(t, f.handler, http.MethodPost, strings.Replace(path, f.project.OrgID, other.OrgID, 1),
+			body, "", http.StatusNotFound, authHeaders(other.AdminToken))
 		headers := browserHeaders()
 		delete(headers, httpauth.CSRFHeaderName)
-		requestJSONWithHeaders(
-			t,
-			f.handler,
-			http.MethodPost,
-			path,
-			body,
-			"",
-			http.StatusForbidden,
-			headers,
-		)
+		requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusForbidden, headers)
 	}
 	require.Zero(t, f.manifests.Load(), "unauthorized setup must not call Slack")
-	path, body := projectSlackSetupRequest(
-		t,
-		f.project,
-		testPublicID(t, publicid.KindIntegration, f.integration.ID),
-		false,
-	)
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		path,
-		body,
-		"",
-		http.StatusCreated,
-		browserHeaders(),
-	)
+	path, body := projectSlackSetupRequest(t, f.project, testPublicID(t, publicid.KindIntegration, f.integration.ID),
+		false)
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, path, body, "", http.StatusCreated, browserHeaders())
 	token, _ := f.start(t, false)
-	require.Equal(
-		t,
-		http.StatusUnauthorized,
-		projectSlackCallback(f.handler, token, "anonymous", "").Code,
-	)
+	require.Equal(t, http.StatusUnauthorized, projectSlackCallback(f.handler, token, "anonymous", "").Code)
 	require.Equal(t, http.StatusForbidden,
 		projectSlackCallback(f.handler, token, "wrong-user", other.AdminSession).Code)
 	req := httptest.NewRequest(http.MethodGet, "https://omnara.test"+integrationOAuthCallbackPath+
@@ -662,26 +500,14 @@ func TestProjectSlackOAuthAuthorization(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+f.project.AdminToken)
 	require.Equal(t, http.StatusUnauthorized, performRequest(f.handler, req).Code)
 
-	_, err := f.pool.Exec(
-		t.Context(),
-		`UPDATE org_memberships SET role='member' WHERE org_id=$1 AND user_id=$2`,
-		f.project.OrgUUID,
-		f.project.AdminUserUUID,
-	)
+	_, err := f.pool.Exec(t.Context(), `UPDATE org_memberships SET role='member' WHERE org_id=$1 AND user_id=$2`,
+		f.project.OrgUUID, f.project.AdminUserUUID)
 	require.NoError(t, err)
-	_, err = f.pool.Exec(
-		t.Context(),
-		`DELETE FROM project_memberships WHERE project_id=$1`,
-		f.project.ProjectUUID,
-	)
+	_, err = f.pool.Exec(t.Context(), `DELETE FROM project_memberships WHERE project_id=$1`, f.project.ProjectUUID)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusForbidden,
 		projectSlackCallback(f.handler, token, "revoked", f.project.AdminSession).Code)
-	require.Zero(
-		t,
-		f.exchanges.Load(),
-		"rejected callbacks must fail before exchanging provider credentials",
-	)
+	require.Zero(t, f.exchanges.Load(), "rejected callbacks must fail before exchanging provider credentials")
 	require.Zero(t, countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project))
 	f.assertOneIntegration(t)
 }
@@ -718,19 +544,12 @@ func TestProjectSlackOAuthConcurrentRedemptionCleansLosingSecret(t *testing.T) {
 			f.assertFailure(t, rec, "integration_setup_changed")
 			outcomes = append(outcomes, outcome)
 		} else {
-			require.Equal(
-				t,
-				testPublicID(t, publicid.KindIntegration, f.integration.ID),
-				location.Query().Get("integration_id"),
-			)
+			require.Equal(t, testPublicID(t, publicid.KindIntegration, f.integration.ID),
+				location.Query().Get("integration_id"))
 			outcomes = append(outcomes, location.Query().Get("integration_oauth"))
 		}
 	}
 	require.ElementsMatch(t, []string{"success", "integration_setup_changed"}, outcomes)
-	require.Equal(
-		t,
-		1,
-		countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project),
-	)
+	require.Equal(t, 1, countSlackOAuthCredentialSecrets(t, t.Context(), f.project.Store, f.project))
 	f.assertOneIntegration(t)
 }

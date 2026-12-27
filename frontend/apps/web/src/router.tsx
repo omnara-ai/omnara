@@ -1,6 +1,3 @@
-import { ApiError, type CurrentUser, type OmnaraClient } from '@omnara/sdk'
-import { getCurrentUserOptions } from '@omnara/sdk/tanstack'
-import type { QueryClient } from '@tanstack/react-query'
 import {
   createRootRouteWithContext,
   createRoute,
@@ -13,33 +10,14 @@ import { Suspense } from 'react'
 import { z } from 'zod'
 
 import { FullPageSpinner } from '@/components/ui/spinner'
+import { redirectToPreferredAgentView } from '@/lib/agent-view-mode'
 import { safeReturnTo } from '@/lib/auth-return-to'
 import { queryClient } from '@/lib/query'
 import { requireOrganization } from '@/lib/require-organization'
+import { ensureMe, redirectSignedInStaleCallback, type RouterContext } from '@/lib/router-auth'
 import { claimStaleChunkReload } from '@/lib/stale-chunk'
 import { RootError } from '@/routes/RootError'
 import { omnaraClient } from '@/transport'
-
-export interface RouterContext {
-  queryClient: QueryClient
-  omnaraClient: OmnaraClient
-}
-
-async function ensureMe(
-  queryClient: QueryClient,
-  omnaraClient: OmnaraClient,
-  returnTo: string,
-): Promise<CurrentUser> {
-  try {
-    return await queryClient.ensureQueryData(getCurrentUserOptions({ client: omnaraClient }))
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router throws redirects.
-      throw redirect({ href: `/login?return_to=${encodeURIComponent(returnTo)}` })
-    }
-    throw error
-  }
-}
 
 const rootRoute = createRootRouteWithContext<RouterContext>()({
   component: () => (
@@ -136,6 +114,12 @@ const organizationUsageRoute = createRoute({
     () => import('@/routes/OrganizationUsagePage'),
     'OrganizationUsagePage',
   ),
+})
+
+const otelExportersRoute = createRoute({
+  getParentRoute: () => onboardedRoute,
+  path: '/otel-exporters',
+  component: lazyRouteComponent(() => import('@/routes/OtelExportersPage')),
 })
 
 const secretsRoute = createRoute({
@@ -330,6 +314,18 @@ const memoryStoreRoute = createRoute({
   component: lazyRouteComponent(() => import('@/routes/MemoryStorePage'), 'MemoryStorePage'),
 })
 
+const projectWebhooksRoute = createRoute({
+  getParentRoute: () => onboardedRoute,
+  path: '/projects/$projectId/webhooks',
+  component: lazyRouteComponent(() => import('@/routes/ProjectWebhooksPage')),
+})
+
+const projectOtelExportersRoute = createRoute({
+  getParentRoute: () => onboardedRoute,
+  path: '/projects/$projectId/otel-exporters',
+  component: lazyRouteComponent(() => import('@/routes/ProjectOtelExportersPage')),
+})
+
 const projectUsageRoute = createRoute({
   getParentRoute: () => onboardedRoute,
   path: '/projects/$projectId/usage',
@@ -392,10 +388,7 @@ const agentRoute = createRoute({
 const agentIndexRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: '/',
-  beforeLoad: ({ params }) => {
-    // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router throws redirects.
-    throw redirect({ to: '/projects/$projectId/agents/$agentId/events', params })
-  },
+  beforeLoad: redirectToPreferredAgentView,
 })
 
 const agentEventsRoute = createRoute({
@@ -406,6 +399,17 @@ const agentEventsRoute = createRoute({
 const agentChatRoute = createRoute({
   getParentRoute: () => agentRoute,
   path: '/chat',
+})
+
+const agentTracesSearch = z.object({
+  turn: z.string().trim().min(1).optional().catch(undefined),
+  span: z.string().trim().min(1).optional().catch(undefined),
+})
+
+const agentTracesRoute = createRoute({
+  getParentRoute: () => agentRoute,
+  path: '/traces',
+  validateSearch: agentTracesSearch,
 })
 
 const deviceAuthRoute = createRoute({
@@ -448,6 +452,7 @@ const invitationsRoute = createRoute({
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
+  beforeLoad: redirectSignedInStaleCallback,
   component: lazyRouteComponent(() => import('@/routes/Login'), 'Login'),
 })
 
@@ -498,6 +503,7 @@ const routeTree = rootRoute.addChildren([
       organizationAgentsRoute,
       organizationIntegrationsRoute,
       organizationUsageRoute,
+      otelExportersRoute,
       secretsRoute,
       skillsRoute,
       skillRoute,
@@ -521,6 +527,8 @@ const routeTree = rootRoute.addChildren([
       projectMemoryRoute,
       memoryStoreRoute,
       projectUsageRoute,
+      projectWebhooksRoute,
+      projectOtelExportersRoute,
       agentProfileRoute.addChildren([
         agentProfileIndexRoute,
         agentProfileConfigurationRoute,
@@ -529,7 +537,7 @@ const routeTree = rootRoute.addChildren([
         agentProfileUsageRoute,
       ]),
       createAgentRoute,
-      agentRoute.addChildren([agentIndexRoute, agentEventsRoute, agentChatRoute]),
+      agentRoute.addChildren([agentIndexRoute, agentEventsRoute, agentChatRoute, agentTracesRoute]),
     ]),
   ]),
 ])

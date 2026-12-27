@@ -16,15 +16,14 @@ import (
 )
 
 func TestStandaloneIntegrationToolAccessAndRevocation(t *testing.T) {
+	t.Parallel()
 	for _, revoke := range []string{"tool", "integration", "credentials", "credential grant"} {
 		t.Run(revoke, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
-			f := newIntegrationToolFixtureWithOptions(
-				t,
-				ctx,
-				"standalone-integration-tool",
-				toolFixtureOptions{withSlackIntegration: true},
-			)
+			f := newIntegrationToolFixtureWithOptions(t, ctx, "standalone-integration-tool",
+				toolFixtureOptions{withSlackIntegration: true})
 			var grant secretstore.SecretGrantRecord
 			if revoke == "credential grant" {
 				credential, version, err := f.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
@@ -57,11 +56,11 @@ func TestStandaloneIntegrationToolAccessAndRevocation(t *testing.T) {
 			executor := Executor{Store: f.Store}
 			access, err := executor.resolveIntegrationToolAuthority(ctx, f.turn(), record)
 			require.NoError(t, err, "integration authority does not depend on a launcher or subscription")
-			_, err = executor.prepareIntegrationToolAccess(ctx, f.turn(), access)
+			_, err = executor.prepareIntegrationToolAccess(ctx, f.turn(), access, record)
 			require.ErrorContains(t, err, "no assigned conversation", "shipped tools keep their conversation restriction")
 
 			access.Authority.Definition.Scope = toolcatalog.IntegrationToolScopeIntegration
-			access, err = executor.prepareIntegrationToolAccess(ctx, f.turn(), access)
+			access, err = executor.prepareIntegrationToolAccess(ctx, f.turn(), access, record)
 			require.NoError(t, err)
 			require.Empty(t, access.Conversation)
 			require.NotEmpty(t, access.Credential)
@@ -73,21 +72,17 @@ func TestStandaloneIntegrationToolAccessAndRevocation(t *testing.T) {
 
 			switch revoke {
 			case "tool":
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				delete(source.Tools, call.Name)
 				changeIntegrationToolConfig(t, ctx, f, source)
 				_, err = executor.resolveIntegrationToolAuthority(ctx, f.turn(), record)
 				require.ErrorIs(t, err, ErrToolAuthorizationInvalidated)
 			case "integration":
-				_, err := f.Store.Integrations().DisconnectIntegration(
-					ctx,
-					integrationstore.DisconnectIntegrationInput{
-						ProjectID: f.Agent.ProjectID, IntegrationID: f.Install.ID, ExpectedSetupRevision: &f.Install.SetupRevision,
-					},
-				)
+				_, err := f.Store.Integrations().DisconnectIntegration(ctx, integrationstore.DisconnectIntegrationInput{
+					ProjectID: f.Agent.ProjectID, IntegrationID: f.Install.ID, ExpectedSetupRevision: &f.Install.SetupRevision,
+				})
 				require.NoError(t, err)
 			case "credentials":
 				_, _, err := f.Store.Secrets().CreateSecretVersion(ctx, secretstore.CreateSecretVersionInput{

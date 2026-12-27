@@ -22,6 +22,7 @@ import (
 )
 
 func TestServiceE2ELargeTextAttachmentsRemainReadableInTheSameTurn(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name         string
 		files        int
@@ -31,6 +32,7 @@ func TestServiceE2ELargeTextAttachmentsRemainReadableInTheSameTurn(t *testing.T)
 		{name: "many_html_files", files: 15, bytesPerFile: 190_000},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "text-attachment-"+test.name)
@@ -147,6 +149,7 @@ func TestServiceE2ELargeTextAttachmentsRemainReadableInTheSameTurn(t *testing.T)
 }
 
 func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-media-round-trip")
@@ -172,14 +175,10 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 			sawExpandedImage.Store(true)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				`{"id":"resp_service_e2e_media","status":"completed","output":[` +
-					`{"id":"msg_service_e2e_media","type":"message",` +
-					`"content":[{"type":"output_text","text":"` + modelText +
-					`"}]}],"usage":{"input_tokens":12,"output_tokens":8}}`,
-			),
-		)
+		_, _ = w.Write([]byte(`{"id":"resp_service_e2e_media","status":"completed","output":[` +
+			`{"id":"msg_service_e2e_media","type":"message",` +
+			`"content":[{"type":"output_text","text":"` + modelText +
+			`"}]}],"usage":{"input_tokens":12,"output_tokens":8}}`))
 	}))
 	defer openai.Close()
 
@@ -192,23 +191,15 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 			{"type": "media", "media_type": "image/png", "filename": "upload.png", "data": uploadedBase64},
 		},
 	}, "idem-"+agentID+"-media-input", project.adminToken, http.StatusCreated)
-	inputBlocks := testutil.RequireType[[]any](
-		t, testutil.RequireType[map[string]any](t, created["agent_input"])["content_blocks"],
-	)
-	if len(inputBlocks) != 2 {
-		t.Fatalf("expected 2 content blocks, got %+v", inputBlocks)
-	}
+	inputBlocks := testutil.RequireType[[]any](t,
+		testutil.RequireType[map[string]any](t, created["agent_input"])["content_blocks"])
+	require.Len(t, inputBlocks, 2, "expected 2 content blocks")
 	uploadedArtifactID, _ := testutil.RequireType[map[string]any](t, inputBlocks[1])["artifact_id"].(string)
 	if !strings.HasPrefix(uploadedArtifactID, "art_") {
 		t.Fatalf("expected uploaded artifact id, got %+v", inputBlocks[1])
 	}
 
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 
@@ -227,42 +218,25 @@ func TestServiceE2EMediaAttachmentRoundTrip(t *testing.T) {
 		}
 		return text == modelText, "model output text does not match"
 	})
-	if !sawExpandedImage.Load() {
-		t.Fatal("provider request did not contain the inline input_image data URL")
-	}
+	require.True(t, sawExpandedImage.Load(), "provider request did not contain the inline input_image data URL")
 
 	for _, download := range []struct {
 		name       string
 		artifactID string
 		want       []byte
 	}{{name: "uploaded", artifactID: uploadedArtifactID, want: uploadedBytes}} {
-		req, err := env.newAPIRequest(
-			ctx,
-			http.MethodGet,
-			project.projectPath+"/agents/"+agentID+"/artifacts/"+download.artifactID+"/content",
-			nil,
-		)
-		if err != nil {
-			t.Fatalf("new download request: %v", err)
-		}
+		req, err := env.newAPIRequest(ctx, http.MethodGet,
+			project.projectPath+"/agents/"+agentID+"/artifacts/"+download.artifactID+"/content", nil)
+		require.NoError(t, err, "new download request")
 		req.Header.Set("Authorization", "Bearer "+project.adminToken)
 		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("download %s artifact: %v", download.name, err)
-		}
+		require.NoError(t, err, "download %s artifact", download.name)
 		content, err := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if err != nil {
-			t.Fatalf("read %s artifact content: %v", download.name, err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("%s artifact download status=%d body=%s", download.name, resp.StatusCode, content)
-		}
-		if string(content) != string(download.want) {
-			t.Fatalf("%s artifact content mismatch: got %d bytes", download.name, len(content))
-		}
-		if got := resp.Header.Get("Content-Type"); got != "image/png" {
-			t.Fatalf("%s artifact content type = %q", download.name, got)
-		}
+		require.NoError(t, err, "read %s artifact content", download.name)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "%s body=%s", download.name, content)
+		require.Equal(t, string(download.want), string(content), "%s artifact content mismatch: got %d bytes", download.name,
+			len(content))
+		require.Equal(t, "image/png", resp.Header.Get("Content-Type"), "%s", download.name)
 	}
 }

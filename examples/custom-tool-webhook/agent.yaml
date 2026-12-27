@@ -2,7 +2,7 @@ version: v1
 instruction: Use text_length to count the Unicode code points in the user's text, then report the result.
 model:
   provider_config: omnara-openrouter
-  name: openai/gpt-6.1-sol
+  name: openai/gpt-6.2-sol
 tools:
   text_length:
     type: custom
@@ -14,7 +14,3 @@ tools:
           type: string
       required: [text]
       additionalProperties: false
-event_webhook:
-  url: https://YOUR-PUBLIC-HOST/webhook
-  signing_secret_id: sec_REPLACE_ME
-  events: [tool_call_update]

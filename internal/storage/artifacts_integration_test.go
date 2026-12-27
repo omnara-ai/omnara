@@ -21,6 +21,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 type recordingBlobStore struct {
@@ -87,39 +88,24 @@ func TestCreateArtifactContentRoundTrip(t *testing.T) {
 		Filename:    "diagram.png",
 		Content:     []byte("png bytes"),
 	})
-	if err != nil {
-		t.Fatalf("create artifact: %v", err)
-	}
-	if !record.Created {
-		t.Fatal("expected newly created artifact")
-	}
-	if record.Filename != "diagram.png" || record.ContentType != "image/png" {
-		t.Fatalf("unexpected record metadata: %+v", record)
-	}
-	if record.SizeBytes == nil || *record.SizeBytes != int64(len("png bytes")) {
-		t.Fatalf("unexpected size: %v", record.SizeBytes)
-	}
-	if !strings.HasPrefix(record.Digest, "sha256:") {
-		t.Fatalf("unexpected digest: %q", record.Digest)
-	}
+	require.NoError(t, err, "create artifact")
+	require.True(t, record.Created, "expected newly created artifact")
+	require.Equal(t, "diagram.png", record.Filename, "unexpected record metadata: %+v", record)
+	require.Equal(t, "image/png", record.ContentType, "unexpected record metadata: %+v", record)
+	require.NotNil(t, record.SizeBytes, "unexpected size")
+	require.Equal(t, int64(len("png bytes")), *record.SizeBytes, "unexpected size")
+	require.True(t, strings.HasPrefix(record.Digest, "sha256:"), "unexpected digest: %q", record.Digest)
 	content, loaded, err := store.Artifacts().GetArtifactBlob(ctx, testProjectID, agentID, record.ID)
-	if err != nil {
-		t.Fatalf("get artifact blob: %v", err)
-	}
-	if string(content) != "png bytes" {
-		t.Fatalf("got content %q", content)
-	}
-	if loaded.Digest != record.Digest || loaded.Filename != "diagram.png" {
-		t.Fatalf("loaded record mismatch: %+v vs %+v", loaded, record)
-	}
+	require.NoError(t, err, "get artifact blob")
+	require.Equal(t, "png bytes", string(content), "got content %q", content)
+	require.Equal(t, record.Digest, loaded.Digest, "loaded record mismatch: %+v vs %+v", loaded, record)
+	require.Equal(t, "diagram.png", loaded.Filename, "loaded record mismatch: %+v vs %+v", loaded, record)
 }
 
 func TestCreateArtifactRequiresBlobStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	agentID := mustCreateAgent(t, ctx, store)
 
 	_, err := store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
@@ -128,9 +114,8 @@ func TestCreateArtifactRequiresBlobStore(t *testing.T) {
 		ContentType: "image/png",
 		Content:     []byte("png bytes"),
 	})
-	if !errors.Is(err, artifactstore.ErrBlobStoreNotConfigured) {
-		t.Fatalf("create artifact without blob store error = %v, want ErrBlobStoreNotConfigured", err)
-	}
+	require.ErrorIs(t, err, artifactstore.ErrBlobStoreNotConfigured,
+		"create artifact without blob store error = %v, want ErrBlobStoreNotConfigured", err)
 }
 
 func TestCreateArtifactMaxBytesRejectsBeforeUpload(t *testing.T) {
@@ -149,20 +134,15 @@ func TestCreateArtifactMaxBytesRejectsBeforeUpload(t *testing.T) {
 		Content:     []byte("png bytes"),
 		MaxBytes:    3,
 	})
-	if err == nil || !strings.Contains(err.Error(), "artifact content exceeds 3 bytes") {
-		t.Fatalf("create artifact error = %v, want max bytes error", err)
-	}
-	if len(blobs.putKeys) != 0 {
-		t.Fatalf("uploaded blobs = %v, want none", blobs.putKeys)
-	}
+	require.Error(t, err, "create artifact error")
+	require.Contains(t, err.Error(), "artifact content exceeds 3 bytes", "create artifact error")
+	require.Len(t, blobs.putKeys, 0, "uploaded blobs")
 }
 
 func TestCreateArtifactRejectsDatabaseUnsafeTextBeforeUpload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	agentID := mustCreateAgent(t, ctx, store)
 
 	for _, test := range []struct {
@@ -187,13 +167,9 @@ func TestCreateArtifactRejectsDatabaseUnsafeTextBeforeUpload(t *testing.T) {
 				Filename:    test.filename,
 				Content:     []byte("artifact bytes"),
 			})
-			if !errors.Is(err, storeerr.ErrInvalidRequest) ||
-				!strings.Contains(err.Error(), test.want) {
-				t.Fatalf("create artifact error = %v, want %q", err, test.want)
-			}
-			if len(blobs.putKeys) != 0 {
-				t.Fatalf("uploaded blobs = %v, want none", blobs.putKeys)
-			}
+			require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "create artifact error")
+			require.Contains(t, err.Error(), test.want, "create artifact error")
+			require.Len(t, blobs.putKeys, 0, "uploaded blobs")
 		})
 	}
 }
@@ -212,15 +188,10 @@ func TestCreateArtifactCleansUploadedBlobWhenDBInsertFails(t *testing.T) {
 		ContentType: "image/png",
 		Content:     []byte("png bytes"),
 	})
-	if err == nil {
-		t.Fatal("expected create artifact to fail")
-	}
-	if len(blobs.putKeys) != 1 {
-		t.Fatalf("uploaded blobs = %v, want one", blobs.putKeys)
-	}
-	if len(blobs.deleteKeys) != 1 || blobs.deleteKeys[0] != blobs.putKeys[0] {
-		t.Fatalf("deleted blobs = %v, want uploaded key %q", blobs.deleteKeys, blobs.putKeys[0])
-	}
+	require.Error(t, err, "expected create artifact to fail")
+	require.Len(t, blobs.putKeys, 1, "uploaded blobs")
+	require.Len(t, blobs.deleteKeys, 1, "deleted blobs")
+	require.Equal(t, blobs.putKeys[0], blobs.deleteKeys[0], "deleted blobs")
 	if _, ok := blobs.content[blobs.putKeys[0]]; ok {
 		t.Fatalf("uploaded blob %q was not removed", blobs.putKeys[0])
 	}
@@ -243,15 +214,10 @@ func TestCreateArtifactCleanupSurvivesRequestCancellation(t *testing.T) {
 		ContentType: "image/png",
 		Content:     []byte("png bytes"),
 	})
-	if err == nil {
-		t.Fatal("expected create artifact to fail after request cancellation")
-	}
-	if len(blobs.deleteKeys) != 1 {
-		t.Fatalf("deleted blobs = %v, want one", blobs.deleteKeys)
-	}
-	if len(blobs.deleteContextErrors) != 1 || blobs.deleteContextErrors[0] != nil {
-		t.Fatalf("delete context errors = %v, want [nil]", blobs.deleteContextErrors)
-	}
+	require.Error(t, err, "expected create artifact to fail after request cancellation")
+	require.Len(t, blobs.deleteKeys, 1, "deleted blobs")
+	require.Len(t, blobs.deleteContextErrors, 1, "delete context errors")
+	require.NoError(t, blobs.deleteContextErrors[0], "delete context errors")
 }
 
 func TestCreateArtifactIdempotentReplayAndConflict(t *testing.T) {
@@ -272,25 +238,15 @@ func TestCreateArtifactIdempotentReplayAndConflict(t *testing.T) {
 		IdempotencyKey: "upload:client-1:0",
 	}
 	first, err := store.Artifacts().CreateArtifact(ctx, input)
-	if err != nil {
-		t.Fatalf("create artifact: %v", err)
-	}
+	require.NoError(t, err, "create artifact")
 	replayed, err := store.Artifacts().CreateArtifact(ctx, input)
-	if err != nil {
-		t.Fatalf("replay artifact: %v", err)
-	}
-	if replayed.ID != first.ID {
-		t.Fatalf("replay minted a new artifact: %s vs %s", replayed.ID, first.ID)
-	}
-	if replayed.Created {
-		t.Fatal("replay should not report created")
-	}
-	if len(blobs.putKeys) != 1 || len(blobs.deleteKeys) != 0 {
-		t.Fatalf("replay blob writes=%v deletes=%v, want no additional blob operations", blobs.putKeys, blobs.deleteKeys)
-	}
-	if _, ok := blobs.content[blobs.putKeys[0]]; !ok {
-		t.Fatal("replay deleted the original artifact blob")
-	}
+	require.NoError(t, err, "replay artifact")
+	require.Equal(t, first.ID, replayed.ID, "replay minted a new artifact")
+	require.False(t, replayed.Created, "replay should not report created")
+	require.Len(t, blobs.putKeys, 1, "replay blob writes")
+	require.Len(t, blobs.deleteKeys, 0, "replay blob writes")
+	_, ok := blobs.content[blobs.putKeys[0]]
+	require.True(t, ok, "replay deleted the original artifact blob")
 
 	for _, field := range []string{"content", "content type", "filename"} {
 		conflicting := input
@@ -303,13 +259,11 @@ func TestCreateArtifactIdempotentReplayAndConflict(t *testing.T) {
 		case "filename":
 			conflicting.Filename = "other.png"
 		}
-		if _, err := store.Artifacts().CreateArtifact(ctx, conflicting); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-			t.Fatalf("conflicting %s replay error = %v, want ErrIdempotencyConflict", field, err)
-		}
+		_, err := store.Artifacts().CreateArtifact(ctx, conflicting)
+		require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "conflicting %s", field)
 	}
-	if len(blobs.putKeys) != 1 || len(blobs.deleteKeys) != 0 {
-		t.Fatalf("conflict blob writes=%v deletes=%v, want no additional blob operations", blobs.putKeys, blobs.deleteKeys)
-	}
+	require.Len(t, blobs.putKeys, 1, "conflict blob writes")
+	require.Len(t, blobs.deleteKeys, 0, "conflict blob writes")
 }
 
 func TestCreateArtifactConcurrentReplayCleanup(t *testing.T) {
@@ -340,38 +294,27 @@ func TestCreateArtifactConcurrentReplayCleanup(t *testing.T) {
 				blobs.afterPut = nil
 				var err error
 				winner, err = store.Artifacts().CreateArtifact(ctx, input)
-				if err != nil {
-					t.Fatalf("create competing artifact during upload: %v", err)
-				}
+				require.NoError(t, err, "create competing artifact during upload")
 			}
 			if cleanupFails {
 				blobs.deleteErr = errors.New("injected blob deletion failure")
 			}
 			replayed, err := store.Artifacts().CreateArtifact(ctx, input)
-			if err != nil {
-				t.Fatalf("replay artifact after competing create: %v", err)
-			}
-			if replayed.Created || replayed.ID != winner.ID {
-				t.Fatalf("replay = %+v, want existing artifact %s", replayed, winner.ID)
-			}
-			if len(blobs.putKeys) != 2 || len(blobs.deleteKeys) != 1 ||
-				blobs.deleteKeys[0] != blobs.putKeys[0] {
-				t.Fatalf("replay cleanup writes=%v deletes=%v, want losing upload deletion attempted",
-					blobs.putKeys, blobs.deleteKeys)
-			}
-			if !bytes.Equal(blobs.content[blobs.putKeys[1]], input.Content) {
-				t.Fatal("replay cleanup changed the winning artifact's content")
-			}
+			require.NoError(t, err, "replay artifact after competing create")
+			require.False(t, replayed.Created, "replay = %+v", replayed)
+			require.Equal(t, winner.ID, replayed.ID, "replay = %+v", replayed)
+			require.Len(t, blobs.putKeys, 2, "replay cleanup writes")
+			require.Len(t, blobs.deleteKeys, 1, "replay cleanup writes")
+			require.Equal(t, blobs.putKeys[0], blobs.deleteKeys[0], "replay cleanup writes")
+			require.True(t, bytes.Equal(blobs.content[blobs.putKeys[1]], input.Content),
+				"replay cleanup changed the winning artifact's content")
 			if !cleanupFails {
-				if _, ok := blobs.content[blobs.putKeys[0]]; ok {
-					t.Fatal("replay cleanup retained the losing upload")
-				}
+				_, ok := blobs.content[blobs.putKeys[0]]
+				require.False(t, ok, "replay cleanup retained the losing upload")
 				return
 			}
 			var event map[string]any
-			if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
-				t.Fatalf("decode cleanup warning: %v; logs=%s", err, logs.String())
-			}
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &event), "decode cleanup warning logs=%s", logs.String())
 			for key, want := range map[string]string{
 				"event.name":    "artifact.replay.cleanup",
 				"level":         "WARN",
@@ -411,18 +354,16 @@ func TestCreateArtifactReleasesAgentBeforeBlobCleanup(t *testing.T) {
 			wantErr := storeerr.ErrIdempotencyConflict
 			if archived {
 				user := mustCreateProjectOperatorUser(t, ctx, store, "cleanup-lock@example.com", "Cleanup Lock")
-				if _, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, agentID, userPrincipal(user.ID)); err != nil {
-					t.Fatalf("archive agent: %v", err)
-				}
+				_, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, agentID, userPrincipal(user.ID))
+				require.NoError(t, err, "archive agent")
 				wantErr = storeerr.ErrStateTransitionConflict
 			} else {
 				winningInput := input
 				input.Content = []byte("conflicting")
 				blobs.afterPut = func() {
 					blobs.afterPut = nil
-					if _, err := store.Artifacts().CreateArtifact(ctx, winningInput); err != nil {
-						t.Fatalf("create competing artifact during upload: %v", err)
-					}
+					_, err := store.Artifacts().CreateArtifact(ctx, winningInput)
+					require.NoError(t, err, "create competing artifact during upload")
 				}
 			}
 			// Probe from another transaction synchronously inside the blob callback:
@@ -438,12 +379,9 @@ func TestCreateArtifactReleasesAgentBeforeBlobCleanup(t *testing.T) {
 				_ = probeTx.Rollback(ctx)
 			}
 			_, err := store.Artifacts().CreateArtifact(ctx, input)
-			if !errors.Is(err, wantErr) {
-				t.Fatalf("create artifact error = %v, want %v", err, wantErr)
-			}
-			if len(blobs.deleteKeys) != 1 || probeErr != nil {
-				t.Fatalf("cleanup deletes=%v agent lock error=%v, want released lock", blobs.deleteKeys, probeErr)
-			}
+			require.ErrorIs(t, err, wantErr, "create artifact error = %v, want %v", err, wantErr)
+			require.Len(t, blobs.deleteKeys, 1, "cleanup deletes")
+			require.NoError(t, probeErr, "cleanup deletes")
 		})
 	}
 }
@@ -466,47 +404,25 @@ func TestCreateArtifactRejectsArchivedAgentButReplaysExisting(t *testing.T) {
 		IdempotencyKey: "upload:archived:0",
 	}
 	first, err := store.Artifacts().CreateArtifact(ctx, input)
-	if err != nil {
-		t.Fatalf("create artifact: %v", err)
-	}
-	if _, _, err := store.Execution().ArchiveAgent(
-		ctx,
-		testProjectID,
-		agentID,
-		userPrincipal(user.ID),
-	); err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
+	require.NoError(t, err, "create artifact")
+	_, _, err = store.Execution().ArchiveAgent(ctx, testProjectID, agentID, userPrincipal(user.ID))
+	require.NoError(t, err, "archive agent")
 
 	replayed, err := store.Artifacts().CreateArtifact(ctx, input)
-	if err != nil {
-		t.Fatalf("replay archived agent artifact: %v", err)
-	}
-	if replayed.Created || replayed.ID != first.ID {
-		t.Fatalf("archived replay = %+v, want existing artifact %s", replayed, first.ID)
-	}
+	require.NoError(t, err, "replay archived agent artifact")
+	require.False(t, replayed.Created, "archived replay = %+v", replayed)
+	require.Equal(t, first.ID, replayed.ID, "archived replay = %+v", replayed)
 	input.IdempotencyKey = "upload:archived:1"
 	_, err = store.Artifacts().CreateArtifact(ctx, input)
-	if !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("new archived agent artifact error = %v, want ErrStateTransitionConflict", err)
-	}
-	if len(blobs.putKeys) != 2 || len(blobs.deleteKeys) != 1 ||
-		blobs.deleteKeys[0] != blobs.putKeys[1] {
-		t.Fatalf(
-			"artifact blob writes=%v deletes=%v, want only the new post-archive upload deleted",
-			blobs.putKeys, blobs.deleteKeys,
-		)
-	}
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict,
+		"new archived agent artifact error = %v, want ErrStateTransitionConflict", err)
+	require.Len(t, blobs.putKeys, 2, "artifact blob writes")
+	require.Len(t, blobs.deleteKeys, 1, "artifact blob writes")
+	require.Equal(t, blobs.putKeys[1], blobs.deleteKeys[0], "artifact blob writes")
 	var created int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM artifacts WHERE agent_id = $1 AND idempotency_key = $2`,
-		agentID, input.IdempotencyKey,
-	).Scan(&created); err != nil {
-		t.Fatalf("count post-archive artifacts: %v", err)
-	}
-	if created != 0 {
-		t.Fatalf("post-archive artifacts = %d, want 0", created)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM artifacts WHERE agent_id = $1 AND idempotency_key = $2`,
+		agentID, input.IdempotencyKey).Scan(&created), "count post-archive artifacts")
+	require.Equal(t, 0, created, "post-archive artifacts")
 }
 
 func TestCreateArtifactAndProjectDeletionSerializeAtAgent(t *testing.T) {
@@ -520,60 +436,38 @@ func TestCreateArtifactAndProjectDeletionSerializeAtAgent(t *testing.T) {
 		blobs := newRecordingBlobStore()
 		store := newIntegrationStore(pool, WithBlobStore(blobs))
 		agentID := mustCreateAgent(t, ctx, store)
-		user := mustCreateProjectOperatorUser(
-			t,
-			ctx,
-			store,
-			"artifact-project-delete-create@example.com",
-			"Artifact Project Delete Create",
-		)
+		user := mustCreateProjectOperatorUser(t, ctx, store, "artifact-project-delete-create@example.com",
+			"Artifact Project Delete Create")
 		actor, err := executionstore.OmnaraActorParams(testOrgID, userPrincipal(user.ID))
-		if err != nil {
-			t.Fatalf("build project deletion actor: %v", err)
-		}
+		require.NoError(t, err, "build project deletion actor")
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
-		if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-			ctx,
-			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID},
-		); err != nil {
-			t.Fatalf("lock agent before artifact creation: %v", err)
-		}
+		_, err = dbsqlc.New(controlTx).LockAgentInProject(ctx,
+			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID})
+		require.NoError(t, err, "lock agent before artifact creation")
 
 		artifactDone := integrationdb.RunAsync(func() (artifactstore.ArtifactRecord, error) {
-			return store.Artifacts().CreateArtifact(
-				ctx,
-				artifactstore.CreateArtifactInput{
-					ProjectID:   testProjectID,
-					AgentID:     agentID,
-					ContentType: "image/png",
-					Content:     []byte("artifact wins"),
-				},
-			)
+			return store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+				ProjectID:   testProjectID,
+				AgentID:     agentID,
+				ContentType: "image/png",
+				Content:     []byte("artifact wins"),
+			})
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID, actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 2)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release artifact creation control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release artifact creation control transaction")
 
 		artifact := integrationdb.AwaitSuccess(t, artifactDone, "create artifact before project deletion")
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project after artifact creation: %v", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project after artifact creation")
 		var agentState string
 		var projectDeleted, artifactExists bool
-		if err := pool.QueryRow(
+		require.NoError(t, pool.QueryRow(
 			ctx,
 			`SELECT agent.state,
 			        project.deleted_at IS NOT NULL,
@@ -584,20 +478,12 @@ func TestCreateArtifactAndProjectDeletionSerializeAtAgent(t *testing.T) {
 			agentID,
 			testProjectID,
 			artifact.ID,
-		).Scan(&agentState, &projectDeleted, &artifactExists); err != nil {
-			t.Fatalf("load artifact creation winner state: %v", err)
-		}
-		if agentState != "archived" || !projectDeleted || !artifactExists {
-			t.Fatalf(
-				"artifact creation winner state: agent=%s project_deleted=%t artifact_exists=%t",
-				agentState,
-				projectDeleted,
-				artifactExists,
-			)
-		}
-		if len(blobs.putKeys) != 1 || len(blobs.deleteKeys) != 0 {
-			t.Fatalf("artifact creation winner blob writes=%v deletes=%v", blobs.putKeys, blobs.deleteKeys)
-		}
+		).Scan(&agentState, &projectDeleted, &artifactExists), "load artifact creation winner state")
+		require.Equal(t, "archived", agentState, "artifact creation winner state")
+		require.True(t, projectDeleted, "artifact creation winner state")
+		require.True(t, artifactExists, "artifact creation winner state")
+		require.Len(t, blobs.putKeys, 1, "artifact creation winner blob writes")
+		require.Len(t, blobs.deleteKeys, 0, "artifact creation winner blob writes")
 	})
 
 	t.Run("deletion wins", func(t *testing.T) {
@@ -609,75 +495,44 @@ func TestCreateArtifactAndProjectDeletionSerializeAtAgent(t *testing.T) {
 		blobs := newRecordingBlobStore()
 		store := newIntegrationStore(pool, WithBlobStore(blobs))
 		agentID := mustCreateAgent(t, ctx, store)
-		user := mustCreateProjectOperatorUser(
-			t,
-			ctx,
-			store,
-			"artifact-project-delete-delete@example.com",
-			"Artifact Project Delete Delete",
-		)
+		user := mustCreateProjectOperatorUser(t, ctx, store, "artifact-project-delete-delete@example.com",
+			"Artifact Project Delete Delete")
 		actor, err := executionstore.OmnaraActorParams(testOrgID, userPrincipal(user.ID))
-		if err != nil {
-			t.Fatalf("build project deletion actor: %v", err)
-		}
+		require.NoError(t, err, "build project deletion actor")
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
-		if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-			ctx,
-			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID},
-		); err != nil {
-			t.Fatalf("lock agent before project deletion: %v", err)
-		}
+		_, err = dbsqlc.New(controlTx).LockAgentInProject(ctx,
+			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agentID})
+		require.NoError(t, err, "lock agent before project deletion")
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID, actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
 
 		artifactDone := integrationdb.RunAsync(func() (artifactstore.ArtifactRecord, error) {
-			return store.Artifacts().CreateArtifact(
-				ctx,
-				artifactstore.CreateArtifactInput{
-					ProjectID:   testProjectID,
-					AgentID:     agentID,
-					ContentType: "image/png",
-					Content:     []byte("deletion wins"),
-				},
-			)
+			return store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+				ProjectID:   testProjectID,
+				AgentID:     agentID,
+				ContentType: "image/png",
+				Content:     []byte("deletion wins"),
+			})
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 2)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release project deletion control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release project deletion control transaction")
 
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project before artifact creation: %v", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project before artifact creation")
 		outcome := integrationdb.Await(t, artifactDone, "artifact creation")
-		if !errors.Is(outcome.Err, storeerr.ErrStateTransitionConflict) {
-			t.Fatalf("artifact after project deletion error = %v, want state transition conflict", outcome.Err)
-		}
+		require.ErrorIs(t, outcome.Err, storeerr.ErrStateTransitionConflict,
+			"artifact after project deletion error = %v, want state transition conflict", outcome.Err)
 		var artifactCount int
-		if err := pool.QueryRow(
-			ctx,
-			`SELECT count(*)::integer FROM artifacts WHERE agent_id = $1`,
-			agentID,
-		).Scan(&artifactCount); err != nil {
-			t.Fatalf("count artifacts after project deletion: %v", err)
-		}
-		if artifactCount != 0 {
-			t.Fatalf("artifacts created after project deletion = %d, want zero", artifactCount)
-		}
-		if len(blobs.putKeys) != 1 || len(blobs.deleteKeys) != 1 ||
-			blobs.deleteKeys[0] != blobs.putKeys[0] {
-			t.Fatalf("project deletion winner blob writes=%v deletes=%v", blobs.putKeys, blobs.deleteKeys)
-		}
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::integer FROM artifacts WHERE agent_id = $1`,
+			agentID).Scan(&artifactCount), "count artifacts after project deletion")
+		require.Equal(t, 0, artifactCount, "artifacts created after project deletion")
+		require.Len(t, blobs.putKeys, 1, "project deletion winner blob writes")
+		require.Len(t, blobs.deleteKeys, 1, "project deletion winner blob writes")
+		require.Equal(t, blobs.putKeys[0], blobs.deleteKeys[0], "project deletion winner blob writes")
 	})
 }
 
@@ -696,17 +551,10 @@ func TestGetArtifactBlobMissingContentFails(t *testing.T) {
 		ContentType: "image/png",
 		Content:     []byte("png bytes"),
 	})
-	if err != nil {
-		t.Fatalf("create artifact: %v", err)
-	}
-	if err := blobs.DeleteBlob(ctx, artifactObjectKey(record.AgentID, record.ID)); err != nil {
-		t.Fatalf("delete blob: %v", err)
-	}
-	if _, _, err := store.Artifacts().GetArtifactBlob(
-		ctx, testProjectID, agentID, record.ID,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("expected ErrNotFound, got %v", err)
-	}
+	require.NoError(t, err, "create artifact")
+	require.NoError(t, blobs.DeleteBlob(ctx, artifactObjectKey(record.AgentID, record.ID)), "delete blob")
+	_, _, err = store.Artifacts().GetArtifactBlob(ctx, testProjectID, agentID, record.ID)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "expected ErrNotFound")
 }
 
 func TestListAgentArtifactsByIDsScopesToAgent(t *testing.T) {
@@ -718,42 +566,26 @@ func TestListAgentArtifactsByIDsScopesToAgent(t *testing.T) {
 	agentID := mustCreateAgent(t, ctx, store)
 	otherAgentID := mustCreateAgent(t, ctx, store)
 
-	mine, err := store.Artifacts().CreateArtifact(
-		ctx,
-		artifactstore.CreateArtifactInput{
-			ProjectID:   testProjectID,
-			AgentID:     agentID,
-			ContentType: "image/png",
-			Content:     []byte("mine"),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create artifact: %v", err)
-	}
-	other, err := store.Artifacts().CreateArtifact(
-		ctx,
-		artifactstore.CreateArtifactInput{
-			ProjectID:   testProjectID,
-			AgentID:     otherAgentID,
-			ContentType: "image/png",
-			Content:     []byte("other"),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create other artifact: %v", err)
-	}
+	mine, err := store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+		ProjectID:   testProjectID,
+		AgentID:     agentID,
+		ContentType: "image/png",
+		Content:     []byte("mine"),
+	})
+	require.NoError(t, err, "create artifact")
+	other, err := store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
+		ProjectID:   testProjectID,
+		AgentID:     otherAgentID,
+		ContentType: "image/png",
+		Content:     []byte("other"),
+	})
+	require.NoError(t, err, "create other artifact")
 
 	records, err := store.Artifacts().ListAgentArtifactsByIDs(ctx, testProjectID, agentID, []uuid.UUID{mine.ID, other.ID})
-	if err != nil {
-		t.Fatalf("list artifacts: %v", err)
-	}
-	if len(records) != 1 || records[0].ID != mine.ID {
-		t.Fatalf("expected only the agent's artifact, got %+v", records)
-	}
+	require.NoError(t, err, "list artifacts")
+	require.Len(t, records, 1, "expected only the agent's artifact")
+	require.Equal(t, mine.ID, records[0].ID, "expected only the agent's artifact")
 
-	if _, _, err := store.Artifacts().GetArtifactBlob(
-		ctx, testProjectID, otherAgentID, mine.ID,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("cross-agent artifact blob load error = %v, want not found", err)
-	}
+	_, _, err = store.Artifacts().GetArtifactBlob(ctx, testProjectID, otherAgentID, mine.ID)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "cross-agent artifact blob load error")
 }

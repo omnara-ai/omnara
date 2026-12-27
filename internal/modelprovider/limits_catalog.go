@@ -10,7 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 )
 
@@ -48,7 +50,7 @@ type LimitsCatalog struct {
 }
 
 func NewLimitsCatalog() *LimitsCatalog {
-	client := newSSRFHTTPClient(false)
+	client := &http.Client{Transport: defaultHTTPTransport}
 	client.Timeout = catalogRequestTimeout
 	return &LimitsCatalog{
 		baseURL: openRouterCatalogBaseURL,
@@ -56,7 +58,11 @@ func NewLimitsCatalog() *LimitsCatalog {
 	}
 }
 
-func (c *LimitsCatalog) FillMissingLimits(ctx context.Context, models []DiscoveredModel) []DiscoveredModel {
+func (c *LimitsCatalog) FillMissingLimits(
+	ctx context.Context,
+	models []DiscoveredModel,
+	apiFormat modelprotocol.APIFormat,
+) []DiscoveredModel {
 	if !slices.ContainsFunc(models, missingCatalogData) {
 		return models
 	}
@@ -82,7 +88,9 @@ func (c *LimitsCatalog) FillMissingLimits(ctx context.Context, models []Discover
 		models[i].MaxOutputTokens = clampedMaxOutput(models[i].ContextWindowTokens, maxOutput)
 		if models[i].SupportsReasoning == nil {
 			models[i].SupportsReasoning = limits.supportsReasoning
-			models[i].SupportedReasoningEfforts = limits.supportedReasoningEfforts
+			if apiFormat != modelprotocol.APIFormatAnthropicMessages {
+				models[i].SupportedReasoningEfforts = limits.supportedReasoningEfforts
+			}
 		}
 	}
 	return models
@@ -241,18 +249,27 @@ func equalPtr[T comparable](a, b *T) bool {
 	return *a == *b
 }
 
-func NewDiscoverer(catalog *LimitsCatalog) DiscoverFunc {
+func NewDiscoverer(catalog *LimitsCatalog, allowLoopback bool, endpointAllowlist *ssrf.Allowlist) DiscoverFunc {
+	client := outboundhttp.CloneWithoutRedirects(&http.Client{
+		Transport: NewHTTPTransport(allowLoopback, endpointAllowlist), Timeout: discoveryRequestTimeout,
+	})
+	return newDiscoverer(catalog, client)
+}
+
+func newDiscoverer(catalog *LimitsCatalog, client *http.Client) DiscoverFunc {
 	return func(
 		ctx context.Context,
 		providerConfig modelstore.ModelProviderConfigRecord,
 		apiKey string,
 		headers map[string]string,
-		allowLoopback bool,
 	) ([]DiscoveredModel, error) {
-		models, err := DiscoverModels(ctx, providerConfig, apiKey, headers, allowLoopback)
+		models, err := discoverModels(ctx, client, providerConfig, apiKey, headers)
 		if err != nil {
 			return nil, err
 		}
-		return catalog.FillMissingLimits(ctx, models), nil
+		if catalog == nil || providerConfig.BedrockEndpoint().GatewayPrefix != "" {
+			return models, nil
+		}
+		return catalog.FillMissingLimits(ctx, models, providerConfig.APIFormat), nil
 	}
 }

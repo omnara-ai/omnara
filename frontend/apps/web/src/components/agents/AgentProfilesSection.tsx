@@ -12,6 +12,7 @@ import { type ReactNode, useId, useState } from 'react'
 
 import {
   AgentCard,
+  agentCardActionClass,
   agentCardLinkClass,
   AgentCardList,
   AgentCardStat,
@@ -24,12 +25,14 @@ import {
   OrgCreateAgentProfileButton,
 } from '@/components/agents/CreateAgentProfileButton'
 import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
+import { PreferredAgentLink } from '@/components/agents/PreferredAgentLink'
 import { ProjectTag } from '@/components/agents/ProjectTag'
 import { ResourceListToolbar } from '@/components/data-table/ResourceListToolbar'
 import { TriangleAlert, Users } from '@/components/icons'
 import { Button } from '@/components/ui/button'
-import { ReportedCost } from '@/components/usage/ReportedCost'
-import { defaultUsageDays, lastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { CostInfo } from '@/components/usage/CostInfo'
+import { defaultUsageDays, useLastDaysUsageWindow } from '@/components/usage/usage-date-range'
+import { UsageCost } from '@/components/usage/UsageCost'
 import { type PaginationControls, usePagedQuery } from '@/hooks/use-paged-query'
 import { useProjectDirectory } from '@/hooks/use-project-directory'
 import { resourceSortOptions, useResourceList } from '@/hooks/use-resource-list'
@@ -56,8 +59,9 @@ export function AgentProfilesSection({
   canManage: boolean
 }) {
   const list = useResourceList<AgentProfileListSort>('-updated_at')
+  const statsFilters = useProfileStatsFilters()
   const query = useAgentProfiles(orgId, projectId, {
-    filters: { ...list.apiFilters, ...profileStatsFilters() },
+    filters: { ...list.apiFilters, ...statsFilters },
     sort: list.sort,
   })
   const paged = usePagedQuery(query, list.queryKey)
@@ -80,8 +84,9 @@ export function AgentProfilesSection({
 
 export function OrgAgentProfilesSection({ orgId }: { orgId: string }) {
   const list = useResourceList<AgentProfileListSort>('-updated_at')
+  const statsFilters = useProfileStatsFilters()
   const query = useOrgAgentProfiles(orgId, {
-    filters: { ...list.apiFilters, ...profileStatsFilters() },
+    filters: { ...list.apiFilters, ...statsFilters },
     sort: list.sort,
   })
   const paged = usePagedQuery(query, list.queryKey)
@@ -247,7 +252,7 @@ function LaunchProfileButton({
       type="button"
       size="sm"
       variant="ghost"
-      className="text-primary hover:text-primary h-9 px-2 sm:h-7"
+      className={agentCardActionClass}
       disabled={disabled}
       loading={loading}
       onClick={() => {
@@ -265,8 +270,8 @@ const recentAgentLimit = 5
  * Card stats come with the list rather than a request per card, over the same window
  * and subagent default as the profile's Usage tab so the numbers match.
  */
-function profileStatsFilters() {
-  return { include_stats: true, stats_since: lastDaysUsageWindow(defaultUsageDays).since }
+function useProfileStatsFilters() {
+  return { include_stats: true, stats_since: useLastDaysUsageWindow(defaultUsageDays).since }
 }
 
 function ProfileCard({
@@ -334,7 +339,7 @@ function ProfileCard({
       title={
         <>
           <Link
-            to="/projects/$projectId/agent-profiles/$profileId"
+            to="/projects/$projectId/agent-profiles/$profileId/configuration"
             params={{ projectId, profileId: profile.id }}
             className={agentCardLinkClass}
           >
@@ -362,10 +367,15 @@ function ProfileCard({
       stats={
         <>
           <AgentCardStat
-            label={`cost, last ${String(defaultUsageDays)} days`}
+            label={
+              <>
+                cost, last {defaultUsageDays} days
+                <CostInfo />
+              </>
+            }
             value={
               profile.stats && (
-                <ReportedCost
+                <UsageCost
                   modelCalls={profile.stats.usage.model_calls}
                   cost={profile.stats.usage.cost}
                 />
@@ -414,9 +424,9 @@ function RecentAgentList({
       <ul className="flex flex-col gap-0.5">
         {agents.map((agent) => (
           <li key={agent.id}>
-            <Link
-              to="/projects/$projectId/agents/$agentId"
-              params={{ projectId, agentId: agent.id }}
+            <PreferredAgentLink
+              projectId={projectId}
+              agentId={agent.id}
               className="hover:bg-accent flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors"
             >
               <AgentIcon
@@ -433,7 +443,7 @@ function RecentAgentList({
               <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
                 {formatTimeAgo(agent.activity?.last_activity_at ?? agent.updated_at)}
               </span>
-            </Link>
+            </PreferredAgentLink>
           </li>
         ))}
       </ul>

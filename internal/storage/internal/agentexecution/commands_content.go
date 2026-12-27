@@ -29,6 +29,11 @@ type ExecutionEvent struct {
 	EventBoundary
 }
 
+func ValidateObjectJSON(data json.RawMessage) error {
+	_, err := objectJSON(data)
+	return err
+}
+
 func objectJSON(data json.RawMessage) (json.RawMessage, error) {
 	if len(data) == 0 {
 		return json.RawMessage(`{}`), nil

@@ -6,6 +6,7 @@ import (
 
 	agentevents "github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRecentTailTargetTokens(t *testing.T) {
@@ -20,101 +21,62 @@ func TestRecentTailTargetTokens(t *testing.T) {
 		{name: "large input budget capped", usableInput: 128_000, want: 20_000},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := RecentTailTargetTokens(test.usableInput); got != test.want {
-				t.Fatalf("recent tail target = %d, want %d", got, test.want)
-			}
+			require.Equal(t, test.want, RecentTailTargetTokens(test.usableInput), "recent tail target")
 		})
 	}
 }
 
 func TestPlanCheckpointCreatesClosedRangeBeforeKeptTail(t *testing.T) {
-	plan, ok, err := PlanCheckpoint(
-		PlanInput{
-			ProjectID:                      testProjectID,
-			AgentID:                        testAgentID,
-			InputEventSequence:             100,
-			SummarizedThroughEventSequence: 20,
-			RetainFromEventSequence:        81,
-		},
-	)
-	if err != nil {
-		t.Fatalf("plan checkpoint: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected checkpoint plan")
-	}
-	if plan.EventSequenceStart != 21 || plan.EventSequenceEnd != 80 {
-		t.Fatalf("unexpected range: %+v", plan)
-	}
-}
-
-func TestPlanCheckpointRejectsSplitAtomicGroup(t *testing.T) {
-	_, _, err := PlanCheckpoint(
-		PlanInput{
-			ProjectID:               testProjectID,
-			AgentID:                 testAgentID,
-			InputEventSequence:      100,
-			RetainFromEventSequence: 50,
-			AtomicGroups:            []AtomicGroup{{Kind: "tool_batch", StartSequence: 45, EndSequence: 55}},
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "splits atomic") {
-		t.Fatalf("expected split atomic group error, got %v", err)
-	}
+	plan, ok, err := PlanCheckpoint(PlanInput{
+		ProjectID:                      testProjectID,
+		AgentID:                        testAgentID,
+		InputEventSequence:             100,
+		SummarizedThroughEventSequence: 20,
+		RetainFromEventSequence:        81,
+	})
+	require.NoError(t, err, "plan checkpoint")
+	require.True(t, ok, "expected checkpoint plan")
+	require.Equal(t, int64(21), plan.EventSequenceStart, "unexpected range: %+v", plan)
+	require.Equal(t, int64(80), plan.EventSequenceEnd, "unexpected range: %+v", plan)
 }
 
 func TestPlanCheckpointRejectsSplitParallelAtomicGroups(t *testing.T) {
-	_, _, err := PlanCheckpoint(
-		PlanInput{
-			ProjectID:               testProjectID,
-			AgentID:                 testAgentID,
-			InputEventSequence:      100,
-			RetainFromEventSequence: 53,
-			AtomicGroups: []AtomicGroup{
-				{Kind: "tool_call_result", StartSequence: 45, EndSequence: 52},
-				{Kind: "tool_call_result", StartSequence: 45, EndSequence: 55},
-			},
+	_, _, err := PlanCheckpoint(PlanInput{
+		ProjectID:               testProjectID,
+		AgentID:                 testAgentID,
+		InputEventSequence:      100,
+		RetainFromEventSequence: 53,
+		AtomicGroups: []AtomicGroup{
+			{Kind: "tool_call_result", StartSequence: 45, EndSequence: 52},
+			{Kind: "tool_call_result", StartSequence: 45, EndSequence: 55},
 		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "splits atomic") {
-		t.Fatalf("expected split parallel atomic group error, got %v", err)
-	}
+	})
+	require.Error(t, err, "expected split parallel atomic group error")
+	require.Contains(t, err.Error(), "splits atomic", "expected split parallel atomic group error")
 }
 
 func TestPlanCheckpointAllowsWholeAtomicGroup(t *testing.T) {
-	_, ok, err := PlanCheckpoint(
-		PlanInput{
-			ProjectID:               testProjectID,
-			AgentID:                 testAgentID,
-			InputEventSequence:      100,
-			RetainFromEventSequence: 70,
-			AtomicGroups:            []AtomicGroup{{Kind: "tool_batch", StartSequence: 45, EndSequence: 55}},
-		},
-	)
-	if err != nil {
-		t.Fatalf("expected whole atomic group to be allowed: %v", err)
-	}
-	if !ok {
-		t.Fatal("expected checkpoint plan")
-	}
+	_, ok, err := PlanCheckpoint(PlanInput{
+		ProjectID:               testProjectID,
+		AgentID:                 testAgentID,
+		InputEventSequence:      100,
+		RetainFromEventSequence: 70,
+		AtomicGroups:            []AtomicGroup{{Kind: "tool_batch", StartSequence: 45, EndSequence: 55}},
+	})
+	require.NoError(t, err, "expected whole atomic group to be allowed")
+	require.True(t, ok, "expected checkpoint plan")
 }
 
 func TestPlanCheckpointNoopsWithoutClosedRange(t *testing.T) {
-	_, ok, err := PlanCheckpoint(
-		PlanInput{
-			ProjectID:                      testProjectID,
-			AgentID:                        testAgentID,
-			InputEventSequence:             10,
-			SummarizedThroughEventSequence: 9,
-			RetainFromEventSequence:        10,
-		},
-	)
-	if err != nil {
-		t.Fatalf("noop plan should not fail: %v", err)
-	}
-	if ok {
-		t.Fatal("expected no checkpoint plan")
-	}
+	_, ok, err := PlanCheckpoint(PlanInput{
+		ProjectID:                      testProjectID,
+		AgentID:                        testAgentID,
+		InputEventSequence:             10,
+		SummarizedThroughEventSequence: 9,
+		RetainFromEventSequence:        10,
+	})
+	require.NoError(t, err, "noop plan should not fail")
+	require.False(t, ok, "expected no checkpoint plan")
 }
 
 func TestSelectRetainBoundaryKeepsWholeAtomicGroupInTail(t *testing.T) {
@@ -132,12 +94,9 @@ func TestSelectRetainBoundaryKeepsWholeAtomicGroupInTail(t *testing.T) {
 			{Kind: "tool_call_result", StartSequence: 4, EndSequence: 7},
 		},
 	})
-	if err != nil || !ok {
-		t.Fatalf("select retain boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 4 {
-		t.Fatalf("retain from = %d, want group-expanded boundary 4", retainFrom)
-	}
+	require.NoError(t, err, "select retain boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select retain boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(4), retainFrom, "retain from")
 }
 
 func TestRetainBoundaryCandidatesExcludeAtomicGroupInteriors(t *testing.T) {
@@ -154,17 +113,11 @@ func TestRetainBoundaryCandidatesExcludeAtomicGroupInteriors(t *testing.T) {
 			Kind: "tool_call_result", StartSequence: 2, EndSequence: 4,
 		}},
 	})
-	if err != nil {
-		t.Fatalf("list retain boundary candidates: %v", err)
-	}
+	require.NoError(t, err, "list retain boundary candidates")
 	want := []int64{2, 5, 6, 7}
-	if len(candidates) != len(want) {
-		t.Fatalf("retain candidates = %v, want %v", candidates, want)
-	}
+	require.Len(t, candidates, len(want), "retain candidates want %v", want)
 	for index := range want {
-		if candidates[index] != want[index] {
-			t.Fatalf("retain candidates = %v, want %v", candidates, want)
-		}
+		require.Equal(t, want[index], candidates[index], "retain candidates = %v, want %v", candidates, want)
 	}
 }
 
@@ -183,12 +136,9 @@ func TestSelectRetainBoundaryCompactsWholeFirstAtomicGroup(t *testing.T) {
 			{Kind: "tool_call_result", StartSequence: 10, EndSequence: 14},
 		},
 	})
-	if err != nil || !ok {
-		t.Fatalf("select retain boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 15 {
-		t.Fatalf("retain from = %d, want boundary after complete parallel group at 15", retainFrom)
-	}
+	require.NoError(t, err, "select retain boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select retain boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(15), retainFrom, "retain from")
 }
 
 func TestSelectRetainBoundaryPrefersWholeTurnOpening(t *testing.T) {
@@ -217,69 +167,44 @@ func TestSelectRetainBoundaryPrefersWholeTurnOpening(t *testing.T) {
 		MaximumRetainFromSequence: 6,
 		Events:                    events,
 	})
-	if err != nil || !ok {
-		t.Fatalf("select whole-turn retain boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 3 {
-		t.Fatalf("retain from = %d, want second turn opening at 3", retainFrom)
-	}
+	require.NoError(t, err, "select whole-turn retain boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select whole-turn retain boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(3), retainFrom, "retain from")
 }
 
-func TestSelectRetainBoundaryCompactsCompleteTurnBeforeInternalStep(t *testing.T) {
-	closedTurnID := testIDN(307)
-	currentTurnID := testIDN(308)
-	opening := textCompactionEvent(1, "closed turn opening")
-	opening.Kind = string(agentevents.KindAgentInput)
-	opening.IsOpeningEvent = true
-	opening.TurnID = closedTurnID
-	answer := textCompactionEvent(2, "closed turn answer")
-	answer.TurnID = closedTurnID
-	current := textCompactionEvent(3, "current unanswered opening")
-	current.Kind = string(agentevents.KindAgentInput)
-	current.IsOpeningEvent = true
-	current.TurnID = currentTurnID
+func TestSelectRetainBoundaryCompactsClosedTurnAsAWhole(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		openingText  string
+		retainTokens int
+	}{
+		{name: "complete turn before internal step", openingText: "closed turn opening", retainTokens: 100},
+		{name: "oversized closed turn", openingText: strings.Repeat("closed turn opening ", 100), retainTokens: 10},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			closedTurnID := testIDN(307)
+			opening := textCompactionEvent(1, test.openingText)
+			opening.Kind = string(agentevents.KindAgentInput)
+			opening.IsOpeningEvent = true
+			opening.TurnID = closedTurnID
+			answer := textCompactionEvent(2, "closed turn answer")
+			answer.TurnID = closedTurnID
+			current := textCompactionEvent(3, "current unanswered opening")
+			current.Kind = string(agentevents.KindAgentInput)
+			current.IsOpeningEvent = true
+			current.TurnID = testIDN(308)
 
-	retainFrom, ok, err := SelectRetainFromEventSequence(RetainBoundaryInput{
-		SourceEventSequenceStart:  1,
-		DesiredRetainFromSequence: 1,
-		DesiredRetainTokens:       100,
-		MaximumRetainFromSequence: 3,
-		Events:                    []executionstore.CompactionSourceEventRecord{opening, answer, current},
-	})
-	if err != nil || !ok {
-		t.Fatalf("select complete-turn boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 3 {
-		t.Fatalf("retain from = %d, want boundary after complete closed turn at 3", retainFrom)
-	}
-}
-
-func TestSelectRetainBoundaryCompactsOversizedClosedTurnAsAWhole(t *testing.T) {
-	closedTurnID := testIDN(309)
-	currentTurnID := testIDN(310)
-	opening := textCompactionEvent(1, strings.Repeat("closed turn opening ", 100))
-	opening.Kind = string(agentevents.KindAgentInput)
-	opening.IsOpeningEvent = true
-	opening.TurnID = closedTurnID
-	answer := textCompactionEvent(2, "closed turn answer")
-	answer.TurnID = closedTurnID
-	current := textCompactionEvent(3, "current unanswered opening")
-	current.Kind = string(agentevents.KindAgentInput)
-	current.IsOpeningEvent = true
-	current.TurnID = currentTurnID
-
-	retainFrom, ok, err := SelectRetainFromEventSequence(RetainBoundaryInput{
-		SourceEventSequenceStart:  1,
-		DesiredRetainFromSequence: 1,
-		DesiredRetainTokens:       10,
-		MaximumRetainFromSequence: 3,
-		Events:                    []executionstore.CompactionSourceEventRecord{opening, answer, current},
-	})
-	if err != nil || !ok {
-		t.Fatalf("select oversized whole-turn boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 3 {
-		t.Fatalf("retain from = %d, want boundary after oversized closed turn at 3", retainFrom)
+			retainFrom, ok, err := SelectRetainFromEventSequence(RetainBoundaryInput{
+				SourceEventSequenceStart:  1,
+				DesiredRetainFromSequence: 1,
+				DesiredRetainTokens:       test.retainTokens,
+				MaximumRetainFromSequence: 3,
+				Events:                    []executionstore.CompactionSourceEventRecord{opening, answer, current},
+			})
+			require.NoError(t, err, "select closed-turn boundary: retain=%d", retainFrom)
+			require.True(t, ok, "select closed-turn boundary: retain=%d", retainFrom)
+			require.Equal(t, int64(3), retainFrom, "retain from")
+		})
 	}
 }
 
@@ -304,12 +229,9 @@ func TestSelectRetainBoundarySplitsTurnThatExceedsTailBudget(t *testing.T) {
 		MaximumRetainFromSequence: 5,
 		Events:                    events,
 	})
-	if err != nil || !ok {
-		t.Fatalf("select long-turn retain boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 4 {
-		t.Fatalf("retain from = %d, want settled mid-turn fallback at 4", retainFrom)
-	}
+	require.NoError(t, err, "select long-turn retain boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select long-turn retain boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(4), retainFrom, "retain from")
 }
 
 func TestSelectRetainBoundaryCountsProtectedOpeningTail(t *testing.T) {
@@ -331,12 +253,9 @@ func TestSelectRetainBoundaryCountsProtectedOpeningTail(t *testing.T) {
 		MaximumRetainFromSequence: 5,
 		Events:                    events,
 	})
-	if err != nil || !ok {
-		t.Fatalf("select protected tail boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 5 {
-		t.Fatalf("retain from = %d, want protected opening boundary 5", retainFrom)
-	}
+	require.NoError(t, err, "select protected tail boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select protected tail boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(5), retainFrom, "retain from")
 }
 
 func TestSafeCompactionSourceEndsAllowAnsweredInputsAndRequireSettledModelStep(t *testing.T) {
@@ -356,13 +275,9 @@ func TestSafeCompactionSourceEndsAllowAnsweredInputsAndRequireSettledModelStep(t
 		[]AtomicGroup{{Kind: "tool_call_result", StartSequence: 3, EndSequence: 4}},
 	)
 	want := []int64{1, 2, 4}
-	if len(ends) != len(want) {
-		t.Fatalf("safe ends = %v, want %v", ends, want)
-	}
+	require.Len(t, ends, len(want), "safe ends want %v", want)
 	for index := range want {
-		if ends[index] != want[index] {
-			t.Fatalf("safe ends = %v, want %v", ends, want)
-		}
+		require.Equal(t, want[index], ends[index], "safe ends = %v, want %v", ends, want)
 	}
 }
 
@@ -386,30 +301,19 @@ func TestSelectRetainBoundaryKeepsCompleteAnsweredToolGroupRaw(t *testing.T) {
 		DesiredRetainTokens:       200,
 		MaximumRetainFromSequence: 5,
 		Events: []executionstore.CompactionSourceEventRecord{
-			oldOutput,
-			answeredInput,
-			toolOutput,
-			toolResult,
+			oldOutput, answeredInput, toolOutput, toolResult,
 		},
 		AtomicGroups: []AtomicGroup{{
 			Kind: "tool_call_result", StartSequence: 3, EndSequence: 4,
 		}},
 	})
-	if err != nil || !ok {
-		t.Fatalf("select answered tool-group boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 3 {
-		t.Fatalf("retain from = %d, want answered input summarized through 2 and tool group 3..4 raw", retainFrom)
-	}
+	require.NoError(t, err, "select answered tool-group boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select answered tool-group boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(3), retainFrom, "retain from")
 }
 
 func TestSelectRetainBoundarySkipsCheckpointOnlyPrefix(t *testing.T) {
-	checkpoint := mustCompactionEvent(
-		10,
-		string(agentevents.KindContextCheckpoint),
-		"published",
-		nil,
-	)
+	checkpoint := mustCompactionEvent(10, string(agentevents.KindContextCheckpoint), "published", nil)
 	events := []executionstore.CompactionSourceEventRecord{checkpoint}
 	for sequence := int64(11); sequence <= 14; sequence++ {
 		events = append(events, textCompactionEvent(sequence, "visible event"))
@@ -423,12 +327,9 @@ func TestSelectRetainBoundarySkipsCheckpointOnlyPrefix(t *testing.T) {
 			Kind: "tool_call_result", StartSequence: 11, EndSequence: 14,
 		}},
 	})
-	if err != nil || !ok {
-		t.Fatalf("select retain boundary: retain=%d ok=%t err=%v", retainFrom, ok, err)
-	}
-	if retainFrom != 15 {
-		t.Fatalf("retain from = %d, want model-visible source through atomic group", retainFrom)
-	}
+	require.NoError(t, err, "select retain boundary: retain=%d", retainFrom)
+	require.True(t, ok, "select retain boundary: retain=%d", retainFrom)
+	require.Equal(t, int64(15), retainFrom, "retain from")
 }
 
 func TestSelectRetainBoundaryPreservesUnansweredOpening(t *testing.T) {
@@ -445,12 +346,9 @@ func TestSelectRetainBoundaryPreservesUnansweredOpening(t *testing.T) {
 			Kind: "tool_call_result", StartSequence: 10, EndSequence: 12,
 		}},
 	})
-	if err != nil {
-		t.Fatalf("select protected retain boundary: %v", err)
-	}
-	if ok || retainFrom != 0 {
-		t.Fatalf("protected opening boundary = %d ok=%t, want no safe compactable prefix", retainFrom, ok)
-	}
+	require.NoError(t, err, "select protected retain boundary")
+	require.False(t, ok, "protected opening boundary")
+	require.Equal(t, int64(0), retainFrom, "protected opening boundary")
 }
 
 func TestOpeningEventsRequireModelOutputBeforeCompactingOpening(t *testing.T) {
@@ -464,13 +362,11 @@ func TestOpeningEventsRequireModelOutputBeforeCompactingOpening(t *testing.T) {
 	events[1].Kind = string(agentevents.KindToolResult)
 	events[2].Kind = string(agentevents.KindAgentInput)
 	events[3].Kind = string(agentevents.KindContextCheckpoint)
-	if !OpeningEventsRequireVerbatimRetention(events, 1) {
-		t.Fatal("non-model events must not make an unanswered opening compactable")
-	}
+	require.True(t, OpeningEventsRequireVerbatimRetention(events, 1),
+		"non-model events must not make an unanswered opening compactable")
 	output := textCompactionEvent(5, "model consumed the opening")
 	output.Kind = string(agentevents.KindModelOutput)
 	events = append(events, output)
-	if OpeningEventsRequireVerbatimRetention(events, 1) {
-		t.Fatal("a later model output should make the opening compactable")
-	}
+	require.False(t, OpeningEventsRequireVerbatimRetention(events, 1),
+		"a later model output should make the opening compactable")
 }

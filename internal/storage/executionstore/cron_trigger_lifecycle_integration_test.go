@@ -4,7 +4,6 @@ package executionstore_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCronTriggerAdmissionSerializesWithProjectDeletion(t *testing.T) {
@@ -24,49 +24,33 @@ func TestCronTriggerAdmissionSerializesWithProjectDeletion(t *testing.T) {
 		actor := scopeDeletionActor(t, fixture)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if err := dbsqlc.New(controlTx).LockResourceCreation(
+		require.NoError(t, dbsqlc.New(controlTx).LockResourceCreation(
 			ctx,
-			dbsqlc.LockResourceCreationParams{
-				ResourceKind: "cron_triggers",
-				Scope:        testProjectID.String(),
-			},
-		); err != nil {
-			t.Fatalf("lock cron trigger creation: %v", err)
-		}
+			dbsqlc.LockResourceCreationParams{ResourceKind: "cron_triggers", Scope: testProjectID.String()},
+		), "lock cron trigger creation")
 
 		createDone := integrationdb.RunAsync(func() (executionstore.CronTriggerRecord, error) {
-			return fixture.store.Execution().CreateCronTrigger(
-				context.Background(),
-				cronTriggerInput("Cron Before Deletion", fixture.agent.ID, true),
-			)
+			return fixture.store.Execution().CreateCronTrigger(context.Background(),
+				cronTriggerInput("Cron Before Deletion", fixture.agent.ID, true))
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockResourceCreation", 1)
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-				context.Background(),
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(context.Background(),
+				testOrgID, testProjectID, actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleExclusive", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release cron creation control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release cron creation control transaction")
 
 		createOutcome := integrationdb.Await(t, createDone, "cron trigger creation")
-		if createOutcome.Err != nil {
-			t.Fatalf("create cron trigger before project deletion: %v", createOutcome.Err)
-		}
+		require.NoError(t, createOutcome.Err, "create cron trigger before project deletion")
 		created := createOutcome.Value
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project after cron trigger creation: %v", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"),
+			"delete project after cron trigger creation")
 
 		var activeCount, deletedCount int
-		if err := fixture.pool.QueryRow(
+		require.NoError(t, fixture.pool.QueryRow(
 			ctx,
 			`SELECT
 			   count(*) FILTER (WHERE deleted_at IS NULL)::integer,
@@ -74,12 +58,9 @@ func TestCronTriggerAdmissionSerializesWithProjectDeletion(t *testing.T) {
 			 FROM cron_triggers
 			 WHERE id = $1`,
 			created.ID,
-		).Scan(&activeCount, &deletedCount); err != nil {
-			t.Fatalf("count cron trigger after project deletion: %v", err)
-		}
-		if activeCount != 0 || deletedCount != 1 {
-			t.Fatalf("cron trigger rows after deletion: active=%d deleted=%d", activeCount, deletedCount)
-		}
+		).Scan(&activeCount, &deletedCount), "count cron trigger after project deletion")
+		require.Equal(t, 0, activeCount, "cron trigger rows after deletion")
+		require.Equal(t, 1, deletedCount, "cron trigger rows after deletion")
 	})
 
 	for _, operation := range []string{"create", "enable"} {
@@ -92,40 +73,27 @@ func TestCronTriggerAdmissionSerializesWithProjectDeletion(t *testing.T) {
 			var existing executionstore.CronTriggerRecord
 			if operation == "enable" {
 				var err error
-				existing, err = fixture.store.Execution().CreateCronTrigger(
-					ctx,
-					cronTriggerInput("Cron Rejected Enable", fixture.agent.ID, false),
-				)
-				if err != nil {
-					t.Fatalf("create disabled cron trigger: %v", err)
-				}
+				existing, err = fixture.store.Execution().CreateCronTrigger(ctx,
+					cronTriggerInput("Cron Rejected Enable", fixture.agent.ID, false))
+				require.NoError(t, err, "create disabled cron trigger")
 			}
 
 			controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-			if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-				ctx,
-				dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-			); err != nil {
-				t.Fatalf("lock project agent: %v", err)
-			}
+			_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+				dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+			require.NoError(t, err, "lock project agent")
 
 			deleteDone := integrationdb.RunAsyncError(func() error {
-				_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-					context.Background(),
-					testOrgID,
-					testProjectID,
-					actor,
-				)
+				_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(context.Background(),
+					testOrgID, testProjectID, actor)
 				return deleteErr
 			})
 			integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 			admissionDone := integrationdb.RunAsyncError(func() error {
 				if operation == "create" {
-					_, createErr := fixture.store.Execution().CreateCronTrigger(
-						context.Background(),
-						cronTriggerInput("Cron Rejected Create", fixture.agent.ID, true),
-					)
+					_, createErr := fixture.store.Execution().CreateCronTrigger(context.Background(),
+						cronTriggerInput("Cron Rejected Create", fixture.agent.ID, true))
 					return createErr
 				}
 				enabled := true
@@ -140,59 +108,37 @@ func TestCronTriggerAdmissionSerializesWithProjectDeletion(t *testing.T) {
 				return updateErr
 			})
 			integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 1)
-			if err := controlTx.Commit(ctx); err != nil {
-				t.Fatalf("release project deletion control transaction: %v", err)
-			}
+			require.NoError(t, controlTx.Commit(ctx), "release project deletion control transaction")
 
-			if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-				t.Fatalf("delete project before cron trigger %s: %v", operation, err)
-			}
-			if err := integrationdb.Await(
-				t, admissionDone, "rejected cron trigger "+operation,
-			); !errors.Is(err, storeerr.ErrNotFound) {
-				t.Fatalf("cron trigger %s after deletion error = %v, want not found", operation, err)
-			}
+			require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project before cron trigger %s",
+				operation)
+			require.ErrorIs(t, integrationdb.Await(t, admissionDone,
+				"rejected cron trigger "+operation), storeerr.ErrNotFound, "cron trigger %s", operation)
 
 			if operation == "create" {
 				var count int
-				if err := fixture.pool.QueryRow(
-					ctx,
-					`SELECT count(*)::integer FROM cron_triggers WHERE project_id = $1 AND name = $2`,
-					testProjectID,
-					"Cron Rejected Create",
-				).Scan(&count); err != nil {
-					t.Fatalf("count rejected cron trigger: %v", err)
-				}
-				if count != 0 {
-					t.Fatalf("rejected cron trigger rows = %d, want zero", count)
-				}
+				require.NoError(t, fixture.pool.QueryRow(ctx,
+					`SELECT count(*)::integer FROM cron_triggers WHERE project_id = $1 AND name = $2`, testProjectID,
+					"Cron Rejected Create").Scan(&count), "count rejected cron trigger")
+				require.Equal(t, 0, count, "rejected cron trigger rows")
 				return
 			}
 
 			var enabled bool
 			var deletedAt *time.Time
-			if err := fixture.pool.QueryRow(
-				ctx,
-				`SELECT enabled, deleted_at FROM cron_triggers WHERE id = $1`,
-				existing.ID,
-			).Scan(&enabled, &deletedAt); err != nil {
-				t.Fatalf("load rejected cron trigger enable: %v", err)
-			}
-			if enabled || deletedAt == nil {
-				t.Fatalf("cron trigger after rejected enable: enabled=%t deleted_at=%v", enabled, deletedAt)
-			}
+			require.NoError(t, fixture.pool.QueryRow(ctx, `SELECT enabled, deleted_at FROM cron_triggers WHERE id = $1`,
+				existing.ID).Scan(&enabled, &deletedAt), "load rejected cron trigger enable")
+			require.False(t, enabled, "cron trigger after rejected enable")
+			require.NotNil(t, deletedAt, "cron trigger after rejected enable")
 		})
 	}
 }
 
 func cronTriggerInput(name string, agentID uuid.UUID, enabled bool) executionstore.CreateCronTriggerInput {
 	return executionstore.CreateCronTriggerInput{
-		ProjectID: testProjectID,
-		Name:      name,
-		Target: executionstore.CronTriggerTarget{
-			Kind: executionstore.CronTriggerTargetAgent,
-			ID:   agentID,
-		},
+		ProjectID:       testProjectID,
+		Name:            name,
+		Target:          executionstore.CronTriggerTarget{Kind: executionstore.CronTriggerTargetAgent, ID: agentID},
 		CronExpression:  "0 9 * * *",
 		Timezone:        "UTC",
 		MessageTemplate: "Run the scheduled task.",

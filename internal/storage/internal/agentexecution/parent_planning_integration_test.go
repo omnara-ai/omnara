@@ -16,11 +16,13 @@ import (
 )
 
 func TestPredictableParentEffectsUseOneAttempt(t *testing.T) {
+	t.Parallel()
 	for _, childFirst := range []bool{false, true} {
 		for _, kind := range []string{
 			"output", "tool_source", "refusal", "content_filter", "failure", "compaction_failure", "question",
 		} {
 			t.Run(map[bool]string{true: "child_first", false: "parent_first"}[childFirst]+"/"+kind, func(t *testing.T) {
+				t.Parallel()
 				f, u, parent, child, lease := familyFixture(t, childFirst)
 				pr, err := parent.Route()
 				require.NoError(t, err)

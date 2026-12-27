@@ -48,8 +48,9 @@ func (e Executor) dispatchToolHandler(
 		}
 	}()
 	var phaseResult transactionalPhaseResult
-	execution, err := e.Store.Execution().ExecuteToolCall(
+	execution, err := turn.toolAuthority().execute(
 		ctx,
+		e,
 		executionstore.ExecuteToolCallInput{
 			Completion:        turn.Completion,
 			ResolveRecorded:   true,
@@ -344,15 +345,7 @@ func (e Executor) requeueAsyncTool(
 	completionCtx, cancelCompletion := context.WithTimeout(context.WithoutCancel(ctx), asyncToolCompletionTimeout)
 	defer cancelCompletion()
 	return retryAsyncToolPersistence(completionCtx, func(ctx context.Context) error {
-		return e.Store.Execution().RequeueRuntimeToolCall(
-			ctx,
-			executionstore.RequeueRuntimeToolCallInput{
-				ProjectID:     call.Turn.ProjectID,
-				AgentID:       call.Turn.AgentID,
-				ToolCallID:    call.ToolCallID,
-				RuntimeLockID: call.Turn.RuntimeLockID,
-			},
-		)
+		return call.Turn.toolAuthority().requeue(ctx, e, call.Turn, call.ToolCallID)
 	})
 }
 
@@ -415,6 +408,9 @@ func (e Executor) startAsyncTool(
 			reservation.Done(completionErr)
 		}()
 		defer func() {
+			call.Turn.noteAsyncFailure(completionErr)
+		}()
+		defer func() {
 			if recovered := recover(); recovered != nil {
 				cause := fmt.Errorf(
 					"async tool %q panicked: %v",
@@ -450,17 +446,13 @@ func (e Executor) executeAsyncTool(
 ) error {
 	executionCtx, cancelExecution := context.WithTimeout(ctx, asyncToolCallTimeout)
 	defer cancelExecution()
-	if err := e.Store.Execution().EnsureRuntimeLockActive(
-		executionCtx,
-		call.Turn.ProjectID,
-		call.Turn.AgentID,
-		call.Turn.RuntimeLockID,
-	); err != nil {
+	if err := call.Turn.toolAuthority().ensureActive(executionCtx, e, call.Turn); err != nil {
 		if !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
 			return errors.Join(err, e.requeueAsyncTool(ctx, call))
 		}
 		return e.persistAsyncToolFailure(ctx, call, err)
 	}
+	call.Turn.markHandlerStarted()
 	result, runErr := handler.Async(executionCtx, call)
 	if runErr != nil {
 		return e.persistAsyncToolFailure(ctx, call, runErr)

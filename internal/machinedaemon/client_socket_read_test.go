@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/localstore"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/statedb"
+	"github.com/omnara-ai/omnara/internal/processaction"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,12 +21,7 @@ func TestDirectReadUsesGrantCursorUnlessRequestExplicitlyUsesZero(t *testing.T) 
 		wantOutput string
 		wantCursor int64
 	}{
-		{
-			name:       "implicit",
-			payload:    json.RawMessage(`{"max_bytes":64}`),
-			wantOutput: "56789",
-			wantCursor: 5,
-		},
+		{name: "implicit", payload: json.RawMessage(`{"max_bytes":64}`), wantOutput: "56789", wantCursor: 5},
 		{
 			name:       "explicit zero",
 			payload:    json.RawMessage(`{"cursor":0,"max_bytes":64}`),
@@ -34,10 +31,7 @@ func TestDirectReadUsesGrantCursorUnlessRequestExplicitlyUsesZero(t *testing.T) 
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(
-				context.Background(),
-				5*time.Second,
-			)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			client, transport, machine := newDirectReadTestTransport(t)
 			defer client.closeState()
@@ -45,38 +39,27 @@ func TestDirectReadUsesGrantCursorUnlessRequestExplicitlyUsesZero(t *testing.T) 
 
 			path, err := machine.OutputBufferPath("prc_cursor_handoff")
 			require.NoError(t, err)
-			require.NoError(t, writeProcessOutputFile(
-				path,
-				[]byte("0123456789"),
-				0,
-			))
-			result := runDirectReadAndAcknowledge(
-				t,
-				ctx,
-				transport,
-				pendingAction{
-					processID:           "prc_cursor_handoff",
-					processState:        "exited",
-					defaultOutputCursor: 5,
-					action: ProcessAction{
-						ID:         "act_cursor_handoff",
-						ActionKind: "read",
-						Seq:        1,
-						Payload:    test.payload,
-					},
+			require.NoError(t, writeProcessOutputFile(path, []byte("0123456789"), 0))
+			result := runDirectReadAndAcknowledge(t, ctx, transport, pendingAction{
+				processID:           "prc_cursor_handoff",
+				processState:        "exited",
+				defaultOutputCursor: 5,
+				action: ProcessAction{
+					ID:         "act_cursor_handoff",
+					ActionKind: "read",
+					Seq:        1,
+					Payload:    test.payload,
 				},
-			)
+			})
 			var observed struct {
 				Output     string `json:"output"`
 				Cursor     int64  `json:"cursor"`
 				NextCursor int64  `json:"next_cursor"`
 			}
 			require.NoError(t, json.Unmarshal(result.Result, &observed))
-			if observed.Output != test.wantOutput ||
-				observed.Cursor != test.wantCursor ||
-				observed.NextCursor != 10 {
-				t.Fatalf("read observation = %+v", observed)
-			}
+			require.Equal(t, test.wantOutput, observed.Output, "read observation = %+v", observed)
+			require.Equal(t, test.wantCursor, observed.Cursor, "read observation = %+v", observed)
+			require.Equal(t, int64(10), observed.NextCursor, "read observation = %+v", observed)
 		})
 	}
 }
@@ -91,25 +74,18 @@ func TestDirectReadReturnsRetainedTerminalOutputWithoutLocalState(t *testing.T) 
 	path, err := machine.OutputBufferPath("prc_terminal_read")
 	require.NoError(t, err)
 	require.NoError(t, writeProcessOutputFile(path, []byte("retained"), 4))
-	result := runDirectReadAndAcknowledge(
-		t,
-		ctx,
-		transport,
-		pendingAction{
-			processID:           "prc_terminal_read",
-			processState:        "exited",
-			defaultOutputCursor: 0,
-			action: ProcessAction{
-				ID:         "act_terminal_read",
-				ActionKind: "read",
-				Seq:        1,
-				Payload:    json.RawMessage(`{"max_bytes":64}`),
-			},
+	result := runDirectReadAndAcknowledge(t, ctx, transport, pendingAction{
+		processID:           "prc_terminal_read",
+		processState:        "exited",
+		defaultOutputCursor: 0,
+		action: ProcessAction{
+			ID:         "act_terminal_read",
+			ActionKind: "read",
+			Seq:        1,
+			Payload:    json.RawMessage(`{"max_bytes":64}`),
 		},
-	)
-	if result.Type != "process_action_applied" {
-		t.Fatalf("terminal read event type = %q", result.Type)
-	}
+	})
+	require.Equal(t, daemonprotocol.ReportedEventType("process_action_applied"), result.Type, "terminal read event type")
 	var observed struct {
 		Output     string `json:"output"`
 		Cursor     int64  `json:"cursor"`
@@ -117,12 +93,10 @@ func TestDirectReadReturnsRetainedTerminalOutputWithoutLocalState(t *testing.T) 
 		Truncated  bool   `json:"truncated"`
 	}
 	require.NoError(t, json.Unmarshal(result.Result, &observed))
-	if observed.Output != "retained" ||
-		observed.Cursor != 4 ||
-		observed.NextCursor != 12 ||
-		!observed.Truncated {
-		t.Fatalf("terminal read observation = %+v", observed)
-	}
+	require.Equal(t, "retained", observed.Output, "terminal read observation = %+v", observed)
+	require.Equal(t, int64(4), observed.Cursor, "terminal read observation = %+v", observed)
+	require.Equal(t, int64(12), observed.NextCursor, "terminal read observation = %+v", observed)
+	require.True(t, observed.Truncated, "terminal read observation = %+v", observed)
 }
 
 func TestDirectReadRejectedObservationFailsOnlyTheRead(t *testing.T) {
@@ -163,10 +137,7 @@ func TestDirectReadRejectedObservationFailsOnlyTheRead(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(
-				context.Background(),
-				5*time.Second,
-			)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			client, transport, machine := newDirectReadTestTransport(t)
 			defer client.closeState()
@@ -174,11 +145,7 @@ func TestDirectReadRejectedObservationFailsOnlyTheRead(t *testing.T) {
 
 			path, err := machine.OutputBufferPath("prc_rejected_read")
 			require.NoError(t, err)
-			require.NoError(t, writeProcessOutputFile(
-				path,
-				[]byte("bin\x00ary\xff\xfe"),
-				0,
-			))
+			require.NoError(t, writeProcessOutputFile(path, []byte("bin\x00ary\xff\xfe"), 0))
 			readDone := make(chan error, 1)
 			go func() {
 				readDone <- transport.runAcceptedRead(ctx, pendingAction{
@@ -199,11 +166,10 @@ func TestDirectReadRejectedObservationFailsOnlyTheRead(t *testing.T) {
 					NextCursor int64  `json:"next_cursor"`
 				}
 				require.NoError(t, json.Unmarshal(applied.Event.Result, &observed))
-				if applied.Event.Type != daemonprotocol.EventProcessActionApplied ||
-					observed.Output != "bin␀ary\uFFFD" ||
-					observed.NextCursor != 9 {
-					t.Fatalf("applied read report = %+v %+v", applied.Event, observed)
-				}
+				require.Equal(t, daemonprotocol.EventProcessActionApplied, applied.Event.Type, "applied read report = %+v %+v",
+					applied.Event, observed)
+				require.Equal(t, "bin␀ary\uFFFD", observed.Output, "applied read report = %+v %+v", applied.Event, observed)
+				require.Equal(t, int64(9), observed.NextCursor, "applied read report = %+v %+v", applied.Event, observed)
 				transport.ackReport(daemonprotocol.Message{
 					Type:      "report_ack",
 					ReportID:  applied.ReportID,
@@ -215,11 +181,10 @@ func TestDirectReadRejectedObservationFailsOnlyTheRead(t *testing.T) {
 
 			if test.wantReason != "" {
 				failed := waitForDirectReadReport(t, ctx, transport)
-				if failed.Event.Type != daemonprotocol.EventProcessActionFailed ||
-					failed.Event.StateReasonCode != test.wantReason ||
-					len(failed.Event.Result) != 0 {
-					t.Fatalf("fallback read report = %+v", failed.Event)
-				}
+				require.Equal(t, daemonprotocol.EventProcessActionFailed, failed.Event.Type, "fallback read report = %+v",
+					failed.Event)
+				require.Equal(t, test.wantReason, failed.Event.StateReasonCode, "fallback read report = %+v", failed.Event)
+				require.Len(t, failed.Event.Result, 0, "fallback read report = %+v", failed.Event)
 				ackDirectReadReport(transport, failed)
 			}
 			select {
@@ -249,13 +214,11 @@ func TestDirectReadWaitReturnsOnFirstOutput(t *testing.T) {
 	require.NoError(t, writeProcessOutputFile(path, nil, 0))
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-wait_first_output",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-wait_first_output",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 
@@ -278,15 +241,9 @@ func TestDirectReadWaitReturnsOnFirstOutput(t *testing.T) {
 	case <-time.After(75 * time.Millisecond):
 	}
 
-	output := processOutput{
-		path:         path,
-		limit:        1024,
-		syncBytes:    1024,
-		syncInterval: time.Hour,
-	}
-	if _, err := output.Write([]byte("first")); err != nil {
-		t.Fatal(err)
-	}
+	output := processOutput{path: path, limit: 1024, syncBytes: 1024, syncInterval: time.Hour}
+	_, err = output.Write([]byte("first"))
+	require.NoError(t, err)
 	defer output.Close()
 
 	message := waitForDirectReadReport(t, ctx, transport)
@@ -294,9 +251,7 @@ func TestDirectReadWaitReturnsOnFirstOutput(t *testing.T) {
 		Output string `json:"output"`
 	}
 	require.NoError(t, json.Unmarshal(message.Event.Result, &observed))
-	if observed.Output != "first" {
-		t.Fatalf("first-output observation = %+v", observed)
-	}
+	require.Equal(t, "first", observed.Output, "first-output observation = %+v", observed)
 	ackDirectReadReport(transport, message)
 	select {
 	case err := <-readDone:
@@ -306,9 +261,8 @@ func TestDirectReadWaitReturnsOnFirstOutput(t *testing.T) {
 	}
 	process, found, err := store.Process(ctx, processID)
 	require.NoError(t, err)
-	if !found || process.ResolvedActionSeq != 1 {
-		t.Fatalf("resolved process state = %+v, found=%t", process, found)
-	}
+	require.True(t, found, "resolved process state = %+v", process)
+	require.Equal(t, int64(1), process.ResolvedActionSeq, "resolved process state = %+v", process)
 }
 
 func TestDirectReadWaitReturnsWhenProcessBecomesTerminal(t *testing.T) {
@@ -328,13 +282,11 @@ func TestDirectReadWaitReturnsWhenProcessBecomesTerminal(t *testing.T) {
 	require.NoError(t, writeProcessOutputFile(path, nil, 0))
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-wait_terminal",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-wait_terminal",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 
@@ -357,19 +309,13 @@ func TestDirectReadWaitReturnsWhenProcessBecomesTerminal(t *testing.T) {
 		t.Fatalf("read returned before process terminalization: %+v", message)
 	case <-time.After(75 * time.Millisecond):
 	}
-	require.NoError(t, store.MarkServerReleased(
-		ctx,
-		processID,
-		supervisorInstanceID,
-	))
+	require.NoError(t, store.MarkServerReleased(ctx, processID, supervisorInstanceID))
 	message := waitForDirectReadReport(t, ctx, transport)
 	var observed struct {
 		Output string `json:"output"`
 	}
 	require.NoError(t, json.Unmarshal(message.Event.Result, &observed))
-	if observed.Output != "" {
-		t.Fatalf("terminal observation = %+v", observed)
-	}
+	require.Empty(t, observed.Output, "terminal observation = %+v", observed)
 	if time.Since(readStarted) >= 1500*time.Millisecond {
 		t.Fatal("terminal read waited for its deadline instead of process completion")
 	}
@@ -383,35 +329,32 @@ func TestDirectReadWaitReturnsWhenProcessBecomesTerminal(t *testing.T) {
 }
 
 func TestDirectReadWaitReturnsEmptyAtItsDeadline(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client, transport, machine := newDirectReadTestTransport(t)
-	defer client.closeState()
-	defer transport.stopAndWait(func() {})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		client, transport, machine := newDirectReadTestTransport(t)
+		defer client.closeState()
+		defer transport.stopAndWait(cancel)
 
-	const (
-		processID            = "prc_wait_deadline"
-		supervisorInstanceID = "supervisor-instance-wait_deadline"
-	)
-	path, err := machine.OutputBufferPath(processID)
-	require.NoError(t, err)
-	require.NoError(t, writeProcessOutputFile(path, nil, 0))
-	store, err := client.stateStore(ctx)
-	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
+		const (
+			processID            = "prc_wait_deadline"
+			supervisorInstanceID = "supervisor-instance-wait_deadline"
+		)
+		path, err := machine.OutputBufferPath(processID)
+		require.NoError(t, err)
+		require.NoError(t, writeProcessOutputFile(path, nil, 0))
+		store, err := client.stateStore(ctx)
+		require.NoError(t, err)
+		require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
 			ProcessID:            processID,
 			SupervisorInstanceID: supervisorInstanceID,
 			SupervisorToken:      "supervisor-token-wait_deadline",
 		}))
-	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
-	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
+		require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
+		require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 
-	readDone := make(chan error, 1)
-	started := time.Now()
-	go func() {
-		readDone <- transport.runAcceptedRead(ctx, pendingAction{
+		started := time.Now()
+		event := runDirectReadAndAcknowledge(t, ctx, transport, pendingAction{
 			processID:    processID,
 			processState: "running",
 			action: ProcessAction{
@@ -421,31 +364,12 @@ func TestDirectReadWaitReturnsEmptyAtItsDeadline(t *testing.T) {
 				Payload:    json.RawMessage(`{"wait_ms":150}`),
 			},
 		})
-	}()
-	select {
-	case message := <-transport.send:
-		t.Fatalf("deadline read returned immediately: %+v", message)
-	case <-time.After(75 * time.Millisecond):
-	}
-	message := waitForDirectReadReport(t, ctx, transport)
-	if time.Since(started) < 125*time.Millisecond {
-		t.Fatal("deadline read returned before its wait window")
-	}
-	var observed struct {
-		Output string `json:"output"`
-		Done   bool   `json:"done"`
-	}
-	require.NoError(t, json.Unmarshal(message.Event.Result, &observed))
-	if observed.Output != "" || observed.Done {
-		t.Fatalf("deadline observation = %+v", observed)
-	}
-	ackDirectReadReport(transport, message)
-	select {
-	case err := <-readDone:
-		require.NoError(t, err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+		require.Equal(t, 150*time.Millisecond, time.Since(started))
+		require.Equal(t, daemonprotocol.EventProcessActionApplied, event.Type)
+		var observed processaction.ReadObservation
+		require.NoError(t, json.Unmarshal(event.Result, &observed))
+		require.Equal(t, processaction.ReadObservation{ProcessID: processID}, observed)
+	})
 }
 
 func TestDirectReadReportsMissingRetainedOutput(t *testing.T) {
@@ -458,26 +382,20 @@ func TestDirectReadReportsMissingRetainedOutput(t *testing.T) {
 	processDir, err := machine.ProcessDir("prc_missing_output")
 	require.NoError(t, err)
 	require.NoError(t, localstore.EnsurePrivateDir(processDir))
-	result := runDirectReadAndAcknowledge(
-		t,
-		ctx,
-		transport,
-		pendingAction{
-			processID:    "prc_missing_output",
-			processState: "exited",
-			action: ProcessAction{
-				ID:         "act_missing_output",
-				ActionKind: "read",
-				Seq:        1,
-				Payload:    json.RawMessage(`{}`),
-			},
+	result := runDirectReadAndAcknowledge(t, ctx, transport, pendingAction{
+		processID:    "prc_missing_output",
+		processState: "exited",
+		action: ProcessAction{
+			ID:         "act_missing_output",
+			ActionKind: "read",
+			Seq:        1,
+			Payload:    json.RawMessage(`{}`),
 		},
-	)
-	if result.Type != "process_action_failed" ||
-		result.StateReasonCode != "output_unavailable" ||
-		result.StateReasonMessage == "" {
-		t.Fatalf("missing-output event = %+v", result)
-	}
+	})
+	require.Equal(t, daemonprotocol.ReportedEventType("process_action_failed"), result.Type, "missing-output event = %+v",
+		result)
+	require.Equal(t, "output_unavailable", result.StateReasonCode, "missing-output event = %+v", result)
+	require.NotEmpty(t, result.StateReasonMessage, "missing-output event = %+v", result)
 }
 
 func newDirectReadTestTransport(
@@ -485,17 +403,10 @@ func newDirectReadTestTransport(
 ) (*Client, *daemonSocketTransport, localstore.MachineStore) {
 	t.Helper()
 	client := New(Config{OmnaraHome: t.TempDir()}, nil, nil)
-	client.bootstrap = daemonBootstrap{
-		InstallationID: "ins_direct_read",
-		MachineID:      "mch_direct_read",
-	}
+	client.bootstrap = daemonBootstrap{InstallationID: "ins_direct_read", MachineID: "mch_direct_read"}
 	machine, err := client.machineStore()
 	require.NoError(t, err)
-	return &client, newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	), machine
+	return &client, newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{}), machine
 }
 
 func runDirectReadAndAcknowledge(
@@ -528,11 +439,9 @@ func waitForDirectReadReport(
 	t.Helper()
 	select {
 	case message := <-transport.send:
-		if message.Type != "report" ||
-			message.ReportID == "" ||
-			message.Event == nil {
-			t.Fatalf("direct read message = %+v", message)
-		}
+		require.Equal(t, daemonprotocol.MessageType("report"), message.Type, "direct read message = %+v", message)
+		require.NotEmpty(t, message.ReportID, "direct read message = %+v", message)
+		require.NotNil(t, message.Event, "direct read message = %+v", message)
 		return message
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -569,19 +478,14 @@ func TestDirectReadWaitYieldsToNewerAcceptedAction(t *testing.T) {
 	require.NoError(t, writeProcessOutputFile(path, nil, 0))
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-wait_yield",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-wait_yield",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	runner := &recordingProcessRunner{
-		applied: make(chan ProcessAction, 1),
-		done:    make(chan struct{}),
-	}
+	runner := &recordingProcessRunner{applied: make(chan ProcessAction, 1), done: make(chan struct{})}
 	client.processMu.Lock()
 	client.processes[processID] = &processRuntime{processID: processID, runner: runner}
 	client.processMu.Unlock()
@@ -590,9 +494,7 @@ func TestDirectReadWaitYieldsToNewerAcceptedAction(t *testing.T) {
 		t.Helper()
 		select {
 		case message := <-transport.send:
-			if message.Type != wantType {
-				t.Fatalf("sent %+v, want %s", message, wantType)
-			}
+			require.Equal(t, wantType, message.Type, "sent %+v", message)
 			return message
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
@@ -627,23 +529,93 @@ func TestDirectReadWaitYieldsToNewerAcceptedAction(t *testing.T) {
 	accept(terminateActionID, daemonprotocol.ProcessActionTerminate, 2, `{}`)
 
 	message := nextSent(daemonprotocol.MessageReport)
-	if message.Event == nil || message.Event.ProcessActionID != readActionID {
-		t.Fatalf("yielded read report = %+v", message)
-	}
+	require.NotNil(t, message.Event, "yielded read report = %+v", message)
+	require.Equal(t, readActionID, message.Event.ProcessActionID, "yielded read report = %+v", message)
 	var observed struct {
 		Output string `json:"output"`
 	}
 	require.NoError(t, json.Unmarshal(message.Event.Result, &observed))
-	if observed.Output != "" {
-		t.Fatalf("yielded read observation = %+v", observed)
-	}
+	require.Empty(t, observed.Output, "yielded read observation = %+v", observed)
 	ackDirectReadReport(transport, message)
 	select {
 	case applied := <-runner.applied:
-		if applied.ID != terminateActionID {
-			t.Fatalf("applied %+v, want the terminate", applied)
-		}
+		require.Equal(t, terminateActionID, applied.ID, "applied %+v, want the terminate", applied)
 	case <-ctx.Done():
 		t.Fatal("terminate stayed queued behind the long read")
+	}
+}
+
+func TestDirectReadWaitForExitKeepsHeadAndTailAtDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, transport, machine := newDirectReadTestTransport(t)
+	defer client.closeState()
+	defer transport.stopAndWait(func() {})
+
+	const (
+		processID            = "prc_wait_for_exit"
+		actionID             = "act_wait_for_exit"
+		supervisorInstanceID = "supervisor-instance-wait_for_exit"
+	)
+	path, err := machine.OutputBufferPath(processID)
+	require.NoError(t, err)
+	require.NoError(t, writeProcessOutputFile(path, nil, 0))
+	store, err := client.stateStore(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-wait_for_exit",
+	}))
+	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
+	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
+
+	output := processOutput{path: path, limit: 1024, syncBytes: 1024, syncInterval: time.Hour}
+	defer output.Close()
+	_, err = output.Write([]byte("start-"))
+	require.NoError(t, err)
+	started := time.Now()
+	readDone := make(chan error, 1)
+	go func() {
+		readDone <- transport.runAcceptedRead(ctx, pendingAction{
+			processID:    processID,
+			processState: "running",
+			action: ProcessAction{
+				ID:         actionID,
+				ActionKind: "read",
+				Seq:        1,
+				Payload:    json.RawMessage(`{"wait_ms":400,"max_bytes":10,"wait_for_exit":true,"head_bytes":4}`),
+			},
+		})
+	}()
+	select {
+	case message := <-transport.send:
+		t.Fatalf("wait_for_exit read returned on existing output: %+v", message)
+	case <-time.After(100 * time.Millisecond):
+	}
+	_, err = output.Write([]byte("middle-end"))
+	require.NoError(t, err)
+
+	message := waitForDirectReadReport(t, ctx, transport)
+	if elapsed := time.Since(started); elapsed < 350*time.Millisecond {
+		t.Fatalf("wait_for_exit read returned after %s, before its deadline", elapsed)
+	}
+	var observed processaction.ReadObservation
+	require.NoError(t, json.Unmarshal(message.Event.Result, &observed))
+	require.Equal(t, processaction.ReadObservation{
+		ProcessID:     processID,
+		Output:        "star",
+		Cursor:        0,
+		NextCursor:    16,
+		OutputTail:    "le-end",
+		OmittedCursor: 4,
+		TailCursor:    10,
+	}, observed)
+	ackDirectReadReport(transport, message)
+	select {
+	case err := <-readDone:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

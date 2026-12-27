@@ -18,13 +18,9 @@ import (
 func TestLaunchdStartReconcilesService(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "daemon home")
 	userHome := filepath.Join(t.TempDir(), "user home")
-	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o700); err != nil {
-		t.Fatalf("create daemon bin: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700), "create daemon bin")
 	writeTestExecutable(t, filepath.Join(home, "bin", "omnarad"), "#!/bin/sh\nexit 0\n")
-	if err := os.MkdirAll(userHome, 0o700); err != nil {
-		t.Fatalf("create user home: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(userHome, 0o700), "create user home")
 	commands := filepath.Join(t.TempDir(), "launchctl.commands")
 	state := filepath.Join(t.TempDir(), "launchctl.state")
 	commandDir := t.TempDir()
@@ -72,24 +68,17 @@ exit 4
 
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("start exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if stdout.String() != "omnarad daemon is running\n" || stderr.Len() != 0 {
-		t.Fatalf("start stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"start exit code stderr = %q", stderr.String())
+	require.Equal(t, "omnarad daemon is running\n", stdout.String(), "start stdout stderr=%q", stderr.String())
+	require.Equal(t, 0, stderr.Len(), "start stdout stderr=%q", stderr.String())
 	stdout.Reset()
-	if code := Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("status exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if stdout.String() != fmt.Sprintf("omnarad is running (launchd, pid %d)\n", os.Getpid()) {
-		t.Fatalf("status stdout = %q", stdout.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"status"}, nil, &stdout, &stderr, discardLogger()),
+		"status exit code stderr = %q", stderr.String())
+	require.Equal(t, fmt.Sprintf("omnarad is running (launchd, pid %d)\n", os.Getpid()), stdout.String(), "status stdout")
 	plistPath := filepath.Join(userHome, "Library", "LaunchAgents", launchdServiceLabel+".plist")
 	plist, err := os.ReadFile(plistPath)
-	if err != nil {
-		t.Fatalf("read launchd plist: %v", err)
-	}
+	require.NoError(t, err, "read launchd plist")
 	for _, value := range []string{
 		"<string>" + filepath.Join(home, "bin", "omnarad") + "</string>",
 		"<string>run-service</string>",
@@ -98,148 +87,92 @@ exit 4
 		"<key>ThrottleInterval</key>\n  <integer>3</integer>",
 		"<integer>30</integer>",
 	} {
-		if !strings.Contains(string(plist), value) {
-			t.Fatalf("launchd plist missing %q", value)
-		}
+		require.Contains(t, string(plist), value, "launchd plist missing %q", value)
 	}
-	if strings.Contains(string(plist), "<key>Umask</key>") {
-		t.Fatalf("launchd plist overrides user workload umask: %s", plist)
-	}
+	require.NotContains(t, string(plist), "<key>Umask</key>",
+		"launchd plist overrides user workload umask: %s", plist)
 	firstCommands := readTestFile(t, commands)
-	if !strings.Contains(firstCommands, "bootstrap "+domain+" "+plistPath) ||
-		!strings.Contains(firstCommands, "kickstart -p "+serviceTarget) ||
-		strings.Contains(firstCommands, "bootout ") {
-		t.Fatalf("first launchctl commands = %q", firstCommands)
-	}
+	require.Contains(t, firstCommands, "bootstrap "+domain+" "+plistPath, "first launchctl commands")
+	require.Contains(t, firstCommands, "kickstart -p "+serviceTarget, "first launchctl commands")
+	require.NotContains(t, firstCommands, "bootout ", "first launchctl commands")
 	before, err := os.Stat(plistPath)
-	if err != nil {
-		t.Fatalf("stat launchd plist: %v", err)
-	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear launchctl commands: %v", err)
-	}
+	require.NoError(t, err, "stat launchd plist")
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear launchctl commands")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("unchanged start exit code = %d, stderr = %q", code, stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"unchanged start exit code stderr = %q", stderr.String())
 	after, err := os.Stat(plistPath)
-	if err != nil {
-		t.Fatalf("stat unchanged launchd plist: %v", err)
-	}
-	if !os.SameFile(before, after) {
-		t.Fatal("unchanged start replaced launchd plist")
-	}
+	require.NoError(t, err, "stat unchanged launchd plist")
+	require.True(t, os.SameFile(before, after), "unchanged start replaced launchd plist")
 	unchangedCommands := readTestFile(t, commands)
 	for _, command := range []string{"bootout ", "bootstrap ", "kickstart "} {
-		if strings.Contains(unchangedCommands, command) {
-			t.Fatalf("unchanged launchctl commands = %q", unchangedCommands)
-		}
+		require.NotContains(t, unchangedCommands, command, "unchanged launchctl commands = %q", unchangedCommands)
 	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear launchctl commands: %v", err)
-	}
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear launchctl commands")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("restart exit code = %d, stderr = %q", code, stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"restart"}, nil, &stdout, &stderr, discardLogger()),
+		"restart exit code stderr = %q", stderr.String())
 	repairCommands := readTestFile(t, commands)
 	for _, command := range []string{"bootout " + serviceTarget, "bootstrap " + domain, "kickstart -p " + serviceTarget} {
-		if !strings.Contains(repairCommands, command) {
-			t.Fatalf("repair launchctl commands = %q, missing %q", repairCommands, command)
-		}
+		require.Contains(t, repairCommands, command, "repair launchctl commands = %q, missing %q",
+			repairCommands, command)
 	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear launchctl commands: %v", err)
-	}
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear launchctl commands")
 	t.Setenv("OMNARA_RUNNER_PATH", "/updated/bin")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
-		t.Fatalf("changed start exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "omnarad uses launchd on this machine") ||
-		!strings.Contains(stderr.String(), filepath.Join(home, daemonConfigFileName)) {
-		t.Fatalf("changed start stderr = %q", stderr.String())
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"changed start exit code stderr = %q", stderr.String())
+	require.Contains(t, stderr.String(), "omnarad uses launchd on this machine", "changed start stderr")
+	require.Contains(t, stderr.String(), filepath.Join(home, daemonConfigFileName), "changed start stderr")
 	changedCommands := readTestFile(t, commands)
 	for _, command := range []string{"bootout " + serviceTarget, "bootstrap " + domain, "kickstart -p " + serviceTarget} {
-		if strings.Contains(changedCommands, command) {
-			t.Fatalf("config update launchctl commands = %q", changedCommands)
-		}
+		require.NotContains(t, changedCommands, command, "config update launchctl commands = %q", changedCommands)
 	}
 	blockedConfig, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config after override: %v", err)
-	}
-	if blockedConfig.RunnerPath != "/stored/bin" {
-		t.Fatalf("runner path = %q, want /stored/bin", blockedConfig.RunnerPath)
-	}
-	if err := os.Remove(state); err != nil {
-		t.Fatalf("mark launchd service inactive: %v", err)
-	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear launchctl commands: %v", err)
-	}
+	require.NoError(t, err, "load daemon config after override")
+	require.Equal(t, "/stored/bin", blockedConfig.RunnerPath, "runner path")
+	require.NoError(t, os.Remove(state), "mark launchd service inactive")
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear launchctl commands")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
-		t.Fatalf("stopped managed start exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "omnarad uses launchd on this machine") {
-		t.Fatalf("stopped managed start stderr = %q", stderr.String())
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"stopped managed start exit code stderr = %q", stderr.String())
+	require.Contains(t, stderr.String(), "omnarad uses launchd on this machine", "stopped managed start stderr")
 	stoppedCommands := readTestFile(t, commands)
 	for _, command := range []string{"bootout ", "bootstrap ", "kickstart "} {
-		if strings.Contains(stoppedCommands, command) {
-			t.Fatalf("stopped managed start launchctl commands = %q", stoppedCommands)
-		}
+		require.NotContains(t, stoppedCommands, command, "stopped managed start launchctl commands = %q",
+			stoppedCommands)
 	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear launchctl commands: %v", err)
-	}
-	if err := os.WriteFile(state, nil, 0o600); err != nil {
-		t.Fatalf("mark launchd service running: %v", err)
-	}
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear launchctl commands")
+	require.NoError(t, os.WriteFile(state, nil, 0o600), "mark launchd service running")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(
-		context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr, discardLogger(),
-	); code != 0 {
-		t.Fatalf("explicit no-service exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if stdout.Len() != 0 || stderr.Len() != 0 {
-		t.Fatalf("explicit no-service stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr,
+		discardLogger()), "explicit no-service exit code stderr = %q", stderr.String())
+	require.Equal(t, 0, stdout.Len(), "explicit no-service stdout=%q stderr=%q", stdout.String(), stderr.String())
+	require.Equal(t, 0, stderr.Len(), "explicit no-service stdout=%q stderr=%q", stdout.String(), stderr.String())
 	noServiceCommands := readTestFile(t, commands)
-	if !strings.Contains(noServiceCommands, "bootout "+serviceTarget) ||
-		strings.Contains(noServiceCommands, "bootstrap ") ||
-		strings.Contains(noServiceCommands, "kickstart ") {
-		t.Fatalf("explicit no-service launchctl commands = %q", noServiceCommands)
-	}
-	if err := os.WriteFile(commands, nil, 0o600); err != nil {
-		t.Fatalf("clear launchctl commands: %v", err)
-	}
+	require.Contains(t, noServiceCommands, "bootout "+serviceTarget, "explicit no-service launchctl commands")
+	require.NotContains(t, noServiceCommands, "bootstrap ", "explicit no-service launchctl commands")
+	require.NotContains(t, noServiceCommands, "kickstart ", "explicit no-service launchctl commands")
+	require.NoError(t, os.WriteFile(commands, nil, 0o600), "clear launchctl commands")
 	t.Setenv("OMNARA_RUNNER_PATH", "")
 	t.Setenv("LAUNCHD_STATE_STOPPED", "1")
 	t.Setenv("LAUNCHD_KICKSTART_FAIL", "1")
 	stdout.Reset()
 	stderr.Reset()
-	if code := Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
-		t.Fatalf("failed kickstart exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "kickstart") {
-		t.Fatalf("failed kickstart stderr = %q", stderr.String())
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"failed kickstart exit code stderr = %q", stderr.String())
+	require.Contains(t, stderr.String(), "kickstart", "failed kickstart stderr")
 }
 
 func TestLaunchdUnavailable(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	userHome := filepath.Join(t.TempDir(), "user-home")
-	if err := os.MkdirAll(userHome, 0o700); err != nil {
-		t.Fatalf("create user home: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(userHome, 0o700), "create user home")
 	commandDir := t.TempDir()
 	writeTestExecutable(t, filepath.Join(commandDir, "launchctl"), `#!/bin/sh
 printf 'Could not find domain\n' >&2
@@ -253,16 +186,14 @@ exit 3
 	var stdout strings.Builder
 	ctx, cancel := context.WithCancel(context.Background())
 	stderr := cancelWriter{cancel: cancel}
-	if code := Run(ctx, []string{"start"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("unavailable launchd exit code = %d", code)
-	}
+	require.Equal(t, 0, Run(ctx, []string{"start"}, nil, &stdout, &stderr, discardLogger()),
+		"unavailable launchd exit code")
 	if stdout.Len() != 0 || stderr.String() != "warning: no launchd/systemd user service manager is available; "+
 		"running omnarad with foreground restart supervision\n" {
 		t.Fatalf("unavailable launchd stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
-	if _, err := os.Stat(filepath.Join(userHome, "Library", "LaunchAgents")); !os.IsNotExist(err) {
-		t.Fatalf("launchd directory exists after unavailable probe: %v", err)
-	}
+	_, err := os.Stat(filepath.Join(userHome, "Library", "LaunchAgents"))
+	require.True(t, os.IsNotExist(err), "launchd directory exists after unavailable probe: %v", err)
 }
 
 func TestLaunchdStop(t *testing.T) {
@@ -288,32 +219,21 @@ exit 4
 	var stderr strings.Builder
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if code := Run(ctx, []string{"stop"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("stop exit code = %d stderr = %q", code, stderr.String())
-	}
-	if !strings.Contains(readTestFile(t, commands), "bootout "+target) {
-		t.Fatalf("launchctl commands = %q", readTestFile(t, commands))
-	}
-	if err := process.Wait(); err != nil {
-		t.Fatalf("wait for lock owner: %v", err)
-	}
+	require.Equal(t, 0, Run(ctx, []string{"stop"}, nil, &stdout, &stderr, discardLogger()), "stop exit code stderr = %q",
+		stderr.String())
+	require.Contains(t, readTestFile(t, commands), "bootout "+target, "launchctl commands")
+	require.NoError(t, process.Wait(), "wait for lock owner")
 }
 
 func TestLaunchdUninstallRemovesMatchingService(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "daemon-home")
 	userHome := filepath.Join(t.TempDir(), "user-home")
 	plistDir := filepath.Join(userHome, "Library", "LaunchAgents")
-	if err := os.MkdirAll(plistDir, 0o700); err != nil {
-		t.Fatalf("create launchd directory: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(plistDir, 0o700), "create launchd directory")
 	plist, err := renderLaunchdPlist(home, userHome, "/opt/omnarad", filepath.Join(home, "daemon.log"))
-	if err != nil {
-		t.Fatalf("render launchd plist: %v", err)
-	}
+	require.NoError(t, err, "render launchd plist")
 	plistPath := filepath.Join(plistDir, launchdServiceLabel+".plist")
-	if err := os.WriteFile(plistPath, plist, 0o644); err != nil {
-		t.Fatalf("write launchd plist: %v", err)
-	}
+	require.NoError(t, os.WriteFile(plistPath, plist, 0o644), "write launchd plist")
 	commands := filepath.Join(t.TempDir(), "commands")
 	domain := "gui/" + strconv.Itoa(os.Geteuid())
 	target := domain + "/" + launchdServiceLabel
@@ -327,15 +247,10 @@ exit 4
 `, shellTestQuote(commands), shellTestQuote(domain), shellTestQuote(target), os.Getpid(), shellTestQuote(plistPath)))
 	t.Setenv("HOME", userHome)
 	t.Setenv("PATH", commandDir)
-	if err := uninstallDaemonService(context.Background(), home); err != nil {
-		t.Fatalf("uninstall launchd service: %v", err)
-	}
-	if _, err := os.Lstat(plistPath); !os.IsNotExist(err) {
-		t.Fatalf("launchd plist still exists: %v", err)
-	}
-	if !strings.Contains(readTestFile(t, commands), "bootout "+target) {
-		t.Fatalf("launchctl commands = %q", readTestFile(t, commands))
-	}
+	require.NoError(t, uninstallDaemonService(context.Background(), home), "uninstall launchd service")
+	_, err = os.Lstat(plistPath)
+	require.True(t, os.IsNotExist(err), "launchd plist still exists: %v", err)
+	require.Contains(t, readTestFile(t, commands), "bootout "+target, "launchctl commands")
 }
 
 func TestLaunchdUninstallRejectsRegisteredForeignDefinition(t *testing.T) {
@@ -363,16 +278,12 @@ exit 4
 `, shellTestQuote(commands), shellTestQuote(domain), shellTestQuote(target), os.Getpid()))
 	t.Setenv("HOME", userHome)
 	t.Setenv("PATH", commandDir)
-	if err := uninstallDaemonService(context.Background(), home); err == nil ||
-		!strings.Contains(err.Error(), "registered from an unowned definition") {
-		t.Fatalf("uninstall error = %v", err)
-	}
-	if _, err := os.Stat(plistPath); err != nil {
-		t.Fatalf("owned plist was removed: %v", err)
-	}
-	if got := readTestFile(t, commands); strings.Contains(got, "bootout "+target) {
-		t.Fatalf("launchctl commands = %q", got)
-	}
+	err = uninstallDaemonService(context.Background(), home)
+	require.Error(t, err, "uninstall error")
+	require.Contains(t, err.Error(), "registered from an unowned definition", "uninstall error")
+	_, err = os.Stat(plistPath)
+	require.NoError(t, err, "owned plist was removed")
+	require.NotContains(t, readTestFile(t, commands), "bootout "+target, "launchctl commands")
 }
 
 func TestLaunchdUninstallRejectsRegisteredServiceWithoutDefinition(t *testing.T) {
@@ -391,13 +302,10 @@ exit 4
 `, shellTestQuote(commands), shellTestQuote(domain), shellTestQuote(target)))
 	t.Setenv("HOME", userHome)
 	t.Setenv("PATH", commandDir)
-	if err := uninstallDaemonService(context.Background(), home); err == nil ||
-		!strings.Contains(err.Error(), "registered without an owned service definition") {
-		t.Fatalf("uninstall error = %v", err)
-	}
-	if got := readTestFile(t, commands); strings.Contains(got, "bootout "+target) {
-		t.Fatalf("launchctl commands = %q", got)
-	}
+	err := uninstallDaemonService(context.Background(), home)
+	require.Error(t, err, "uninstall error")
+	require.Contains(t, err.Error(), "registered without an owned service definition", "uninstall error")
+	require.NotContains(t, readTestFile(t, commands), "bootout "+target, "launchctl commands")
 }
 
 func TestLaunchdUninstallRejectsUnavailableManager(t *testing.T) {
@@ -411,13 +319,11 @@ func TestLaunchdUninstallRejectsUnavailableManager(t *testing.T) {
 	require.NoError(t, os.WriteFile(plistPath, plist, 0o600))
 	t.Setenv("HOME", userHome)
 	t.Setenv("PATH", t.TempDir())
-	if err := uninstallDaemonService(context.Background(), home); err == nil ||
-		!strings.Contains(err.Error(), "launchd is unavailable") {
-		t.Fatalf("uninstall error = %v", err)
-	}
-	if _, err := os.Stat(plistPath); err != nil {
-		t.Fatalf("launchd plist was removed: %v", err)
-	}
+	err = uninstallDaemonService(context.Background(), home)
+	require.Error(t, err, "uninstall error")
+	require.Contains(t, err.Error(), "launchd is unavailable", "uninstall error")
+	_, err = os.Stat(plistPath)
+	require.NoError(t, err, "launchd plist was removed")
 }
 
 func TestLaunchdUninstallRejectsDifferentHome(t *testing.T) {
@@ -431,29 +337,23 @@ func TestLaunchdUninstallRejectsDifferentHome(t *testing.T) {
 	require.NoError(t, os.WriteFile(plistPath, plist, 0o600))
 	t.Setenv("HOME", userHome)
 	t.Setenv("PATH", t.TempDir())
-	if err := uninstallDaemonService(context.Background(), home); err == nil ||
-		!strings.Contains(err.Error(), "does not belong") {
-		t.Fatalf("uninstall error = %v", err)
-	}
-	if _, err := os.Stat(plistPath); err != nil {
-		t.Fatalf("launchd plist was removed: %v", err)
-	}
+	err = uninstallDaemonService(context.Background(), home)
+	require.Error(t, err, "uninstall error")
+	require.Contains(t, err.Error(), "does not belong", "uninstall error")
+	_, err = os.Stat(plistPath)
+	require.NoError(t, err, "launchd plist was removed")
 }
 
 func TestLaunchdServiceReadyRequiresLivePID(t *testing.T) {
-	if launchdServiceReady(launchdServiceState{registered: true, running: true}) {
-		t.Fatal("launchd service without a PID reported ready")
-	}
-	if !launchdServiceReady(launchdServiceState{registered: true, running: true, pid: os.Getpid()}) {
-		t.Fatal("launchd service with a live PID reported unready")
-	}
+	require.False(t, launchdServiceReady(launchdServiceState{registered: true, running: true}),
+		"launchd service without a PID reported ready")
+	require.True(t, launchdServiceReady(launchdServiceState{registered: true, running: true, pid: os.Getpid()}),
+		"launchd service with a live PID reported unready")
 }
 
 func TestRenderLaunchdPlistEscapesValues(t *testing.T) {
 	body, err := renderLaunchdPlist("/tmp/a&b", "/tmp/<home>", `/tmp/"bin"`, "/tmp/a>b.log")
-	if err != nil {
-		t.Fatalf("render launchd plist: %v", err)
-	}
+	require.NoError(t, err, "render launchd plist")
 	for _, value := range []string{
 		"<key>ProgramArguments</key>\n  <array>\n    <string>/tmp/&#34;bin&#34;</string>\n    <string>run-service</string>",
 		"<key>OMNARA_HOME</key>\n    <string>/tmp/a&amp;b</string>",
@@ -462,11 +362,8 @@ func TestRenderLaunchdPlistEscapesValues(t *testing.T) {
 		"<key>StandardErrorPath</key>\n  <string>/tmp/a&gt;b.log</string>",
 		"<key>WorkingDirectory</key>\n  <string>/tmp/&lt;home&gt;</string>",
 	} {
-		if !strings.Contains(string(body), value) {
-			t.Fatalf("launchd plist missing expected content %q: %s", value, body)
-		}
+		require.Contains(t, string(body), value, "launchd plist missing expected content %q: %s", value, body)
 	}
-	if _, err := renderLaunchdPlist("/tmp/bad\npath", "/tmp/home", "/tmp/bin", "/tmp/log"); err == nil {
-		t.Fatal("launchd plist accepted control character")
-	}
+	_, err = renderLaunchdPlist("/tmp/bad\npath", "/tmp/home", "/tmp/bin", "/tmp/log")
+	require.Error(t, err, "launchd plist accepted control character")
 }

@@ -29,6 +29,15 @@ const (
 	AgentInteractionKindQuestion   AgentInteractionKind = "question"
 )
 
+func (kind AgentInteractionKind) Valid() bool {
+	return kind == AgentInteractionKindPermission || kind == AgentInteractionKindQuestion
+}
+
+func (state AgentInteractionState) Valid() bool {
+	return state == AgentInteractionStateOpen || state == AgentInteractionStateResolved ||
+		state == AgentInteractionStateCanceled
+}
+
 type CreatePermissionInteractionInput struct {
 	ProjectID     uuid.UUID
 	AgentID       uuid.UUID
@@ -65,6 +74,7 @@ type AgentInteractionRecord struct {
 	Destination         json.RawMessage
 	PresentationReceipt json.RawMessage
 	ResolvedByInputID   uuid.UUID
+	ResolvedByActorID   uuid.UUID
 	CreatedAt           time.Time
 	ResolvedAt          time.Time
 }
@@ -133,6 +143,9 @@ func (t *toolCallTransaction) createQuestionInteraction(
 	ctx context.Context,
 	input CreateQuestionInteractionInput,
 ) (AgentInteractionRecord, error) {
+	if err := t.requireRuntime(); err != nil {
+		return AgentInteractionRecord{}, err
+	}
 	h, err := lockExecution(ctx, t.unit, t.input.ProjectID, t.input.AgentID, true, t.input.RuntimeLockID)
 	if err != nil {
 		return AgentInteractionRecord{}, err
@@ -340,7 +353,7 @@ func (s *Store) GetAgentInteractionByToolCallKind(
 	interactionKind AgentInteractionKind,
 ) (AgentInteractionRecord, bool, error) {
 	if projectID == uuid.Nil || agentID == uuid.Nil || toolCallID == uuid.Nil ||
-		(interactionKind != AgentInteractionKindPermission && interactionKind != AgentInteractionKindQuestion) {
+		!interactionKind.Valid() {
 		return AgentInteractionRecord{}, false, errors.New(
 			"project, agent, tool call id, and interaction kind are required",
 		)

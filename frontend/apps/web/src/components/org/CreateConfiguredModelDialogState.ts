@@ -2,6 +2,7 @@ import type {
   ConfiguredModel,
   CreateConfiguredModelRequest,
   DiscoveredProviderModel,
+  ModelApiFormat,
 } from '@omnara/sdk'
 
 import { resourceNameError, resourceNameSuggestion } from '@/lib/resource-name'
@@ -40,6 +41,7 @@ let draftCount = 0
 export function configuredModelDraft(
   model: DiscoveredProviderModel,
   takenNames: ReadonlySet<string> = new Set(),
+  apiFormat?: ModelApiFormat,
 ): ConfiguredModelDraft {
   draftCount += 1
   return {
@@ -49,7 +51,7 @@ export function configuredModelDraft(
     contextWindowTokens:
       model.context_window_tokens === undefined ? '' : String(model.context_window_tokens),
     maxOutputTokens: model.max_output_tokens === undefined ? '' : String(model.max_output_tokens),
-    supportsReasoning: model.supports_reasoning ?? false,
+    supportsReasoning: model.supports_reasoning ?? apiFormat !== 'openai-responses',
     supportedReasoningEfforts: model.supported_reasoning_efforts ?? [],
   }
 }
@@ -117,6 +119,18 @@ export function configuredModelDraftRequest(
     request.supported_reasoning_efforts = draft.supportedReasoningEfforts
   }
   return request
+}
+
+export function isRestrictedOpenRouterSlug(value: string) {
+  const slug = value.trim().toLowerCase()
+  const [base, ...variants] = slug.split(':')
+  return (
+    slug.includes('@preset/') ||
+    base === 'openrouter/free' ||
+    base === '~openrouter/free' ||
+    variants.includes('free') ||
+    variants.includes('online')
+  )
 }
 
 export function discoveredModelMatches(model: DiscoveredProviderModel, search: string) {

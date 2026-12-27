@@ -4,7 +4,6 @@ package omnarad
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -42,35 +41,20 @@ func TestRunUninstallRemovesOwnedInstallation(t *testing.T) {
 
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(),
-		[]string{"uninstall", "--yes"},
-		nil,
-		&stdout,
-		&stderr,
-		discardLogger(),
-	); code != 0 {
-		t.Fatalf("uninstall exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if stdout.String() != "omnarad uninstalled from "+home+"\n" || stderr.Len() != 0 {
-		t.Fatalf("uninstall stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
-	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("daemon home still exists: %v", err)
-	}
-	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("PATH symlink still exists: %v", err)
-	}
-	if got := readTestFile(t, profile); got != profileBody {
-		t.Fatalf("shell profile changed: %q", got)
-	}
-	if _, err := os.Stat(externalBinary); err != nil {
-		t.Fatalf("external binary was removed: %v", err)
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"uninstall", "--yes"}, nil, &stdout, &stderr,
+		discardLogger()), "uninstall exit code stderr = %q", stderr.String())
+	require.Equal(t, "omnarad uninstalled from "+home+"\n", stdout.String(), "uninstall stdout stderr=%q", stderr.String())
+	require.Equal(t, 0, stderr.Len(), "uninstall stdout stderr=%q", stderr.String())
+	_, err := os.Lstat(home)
+	require.ErrorIs(t, err, os.ErrNotExist, "daemon home still exists: %v", err)
+	_, err = os.Lstat(link)
+	require.ErrorIs(t, err, os.ErrNotExist, "PATH symlink still exists: %v", err)
+	require.Equal(t, profileBody, readTestFile(t, profile), "shell profile changed")
+	_, err = os.Stat(externalBinary)
+	require.NoError(t, err, "external binary was removed")
 	matches, err := filepath.Glob(filepath.Join(root, ".daemon-home.uninstall-*"))
-	if err != nil || len(matches) != 0 {
-		t.Fatalf("uninstall tombstones = %v, error = %v", matches, err)
-	}
+	require.NoError(t, err, "uninstall tombstones")
+	require.Len(t, matches, 0, "uninstall tombstones")
 }
 
 func TestRunUninstallAcceptsConfigOnlyInstallation(t *testing.T) {
@@ -93,28 +77,15 @@ func TestRunUninstallAcceptsConfigOnlyInstallation(t *testing.T) {
 	t.Setenv("OMNARA_HOME", home)
 	t.Setenv("PATH", t.TempDir())
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(),
-		[]string{"uninstall", "--yes"},
-		nil,
-		&strings.Builder{},
-		&stderr,
-		discardLogger(),
-	); code != 0 {
-		t.Fatalf("uninstall exit code = %d, stderr = %q", code, stderr.String())
-	}
-	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("daemon home still exists: %v", err)
-	}
-	if reports != 1 {
-		t.Fatalf("successful uninstall reports = %d, want 1", reports)
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"uninstall", "--yes"}, nil, &strings.Builder{}, &stderr,
+		discardLogger()), "uninstall exit code stderr = %q", stderr.String())
+	_, err := os.Lstat(home)
+	require.ErrorIs(t, err, os.ErrNotExist, "daemon home still exists: %v", err)
+	require.Equal(t, 1, reports, "successful uninstall reports")
 	reportCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	reportUninstall(reportCtx, &config, nil, discardLogger())
-	if reports != 2 {
-		t.Fatalf("canceled-context uninstall reports = %d, want 2", reports)
-	}
+	require.Equal(t, 2, reports, "canceled-context uninstall reports")
 }
 
 func TestRunUninstallRequiresConfirmation(t *testing.T) {
@@ -125,22 +96,11 @@ func TestRunUninstallRequiresConfirmation(t *testing.T) {
 	t.Setenv("HOME", userHome)
 	t.Setenv("OMNARA_HOME", home)
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(),
-		[]string{"uninstall"},
-		nil,
-		&strings.Builder{},
-		&stderr,
-		discardLogger(),
-	); code != 1 {
-		t.Fatalf("uninstall exit code = %d", code)
-	}
-	if !strings.Contains(stderr.String(), "rerun with --yes") {
-		t.Fatalf("uninstall stderr = %q", stderr.String())
-	}
-	if _, err := os.Stat(home); err != nil {
-		t.Fatalf("daemon home was removed: %v", err)
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"uninstall"}, nil, &strings.Builder{}, &stderr,
+		discardLogger()), "uninstall exit code")
+	require.Contains(t, stderr.String(), "rerun with --yes", "uninstall stderr")
+	_, err := os.Stat(home)
+	require.NoError(t, err, "daemon home was removed")
 }
 
 func TestInspectUninstallHomeRejectsUnsafeTargets(t *testing.T) {
@@ -149,20 +109,18 @@ func TestInspectUninstallHomeRejectsUnsafeTargets(t *testing.T) {
 		require.NoError(t, err)
 		userHome := t.TempDir()
 		t.Setenv("HOME", userHome)
-		if _, err := inspectUninstallHome(account.HomeDir); err == nil ||
-			!strings.Contains(err.Error(), "user home directory") {
-			t.Fatalf("inspect error = %v", err)
-		}
+		_, err = inspectUninstallHome(account.HomeDir)
+		require.Error(t, err, "inspect error")
+		require.Contains(t, err.Error(), "user home directory", "inspect error")
 	})
 
 	t.Run("current user home", func(t *testing.T) {
 		home := t.TempDir()
 		writeTestInstallReceipt(t, home)
 		t.Setenv("HOME", home)
-		if _, err := inspectUninstallHome(home); err == nil ||
-			!strings.Contains(err.Error(), "user home directory") {
-			t.Fatalf("inspect error = %v", err)
-		}
+		_, err := inspectUninstallHome(home)
+		require.Error(t, err, "inspect error")
+		require.Contains(t, err.Error(), "user home directory", "inspect error")
 	})
 
 	t.Run("ancestor of current user home", func(t *testing.T) {
@@ -171,10 +129,9 @@ func TestInspectUninstallHomeRejectsUnsafeTargets(t *testing.T) {
 		require.NoError(t, os.MkdirAll(userHome, 0o700))
 		writeTestInstallReceipt(t, home)
 		t.Setenv("HOME", userHome)
-		if _, err := inspectUninstallHome(home); err == nil ||
-			!strings.Contains(err.Error(), "user home directory") {
-			t.Fatalf("inspect error = %v", err)
-		}
+		_, err := inspectUninstallHome(home)
+		require.Error(t, err, "inspect error")
+		require.Contains(t, err.Error(), "user home directory", "inspect error")
 	})
 
 	t.Run("symlink", func(t *testing.T) {
@@ -186,10 +143,9 @@ func TestInspectUninstallHomeRejectsUnsafeTargets(t *testing.T) {
 		userHome := filepath.Join(root, "user-home")
 		require.NoError(t, os.Mkdir(userHome, 0o700))
 		t.Setenv("HOME", userHome)
-		if _, err := inspectUninstallHome(home); err == nil ||
-			!strings.Contains(err.Error(), "not a symlink") {
-			t.Fatalf("inspect error = %v", err)
-		}
+		_, err := inspectUninstallHome(home)
+		require.Error(t, err, "inspect error")
+		require.Contains(t, err.Error(), "not a symlink", "inspect error")
 	})
 
 	t.Run("binary only", func(t *testing.T) {
@@ -200,10 +156,9 @@ func TestInspectUninstallHomeRejectsUnsafeTargets(t *testing.T) {
 		userHome := filepath.Join(root, "user-home")
 		require.NoError(t, os.Mkdir(userHome, 0o700))
 		t.Setenv("HOME", userHome)
-		if _, err := inspectUninstallHome(home); err == nil ||
-			!strings.Contains(err.Error(), "valid daemon config or install receipt") {
-			t.Fatalf("inspect error = %v", err)
-		}
+		_, err := inspectUninstallHome(home)
+		require.Error(t, err, "inspect error")
+		require.Contains(t, err.Error(), "valid daemon config or install receipt", "inspect error")
 	})
 }
 
@@ -223,13 +178,8 @@ func TestInspectUninstallHomeRejectsUnexpectedBindings(t *testing.T) {
 		{
 			name: "machine",
 			path: func(home string) string {
-				return filepath.Join(
-					home,
-					localstore.InstallationsDirName,
-					"inst-a",
-					localstore.MachinesDirName,
-					"mch-other",
-				)
+				return filepath.Join(home, localstore.InstallationsDirName, "inst-a", localstore.MachinesDirName,
+					"mch-other")
 			},
 			want: "configured machine",
 		},
@@ -242,10 +192,9 @@ func TestInspectUninstallHomeRejectsUnexpectedBindings(t *testing.T) {
 			require.NoError(t, os.MkdirAll(userHome, 0o700))
 			writeTestDaemonConfig(t, home, testUninstallConfig())
 			t.Setenv("HOME", userHome)
-			if _, err := inspectUninstallHome(home); err == nil ||
-				!strings.Contains(err.Error(), testCase.want) {
-				t.Fatalf("inspect error = %v", err)
-			}
+			_, err := inspectUninstallHome(home)
+			require.Error(t, err, "inspect error")
+			require.Contains(t, err.Error(), testCase.want, "inspect error")
 		})
 	}
 }
@@ -270,12 +219,7 @@ func TestRunUninstallContinuesAfterUnprovenProcessShutdown(t *testing.T) {
 	writeTestDaemonConfig(t, home, config)
 	machine, err := localstore.Machine(home, config.InstallationID, config.MachineID)
 	require.NoError(t, err)
-	store, err := statedb.Open(
-		context.Background(),
-		machine.StateDBPath(),
-		config.InstallationID,
-		config.MachineID,
-	)
+	store, err := statedb.Open(context.Background(), machine.StateDBPath(), config.InstallationID, config.MachineID)
 	require.NoError(t, err)
 	process := statedb.Process{
 		ProcessID:            "prc-a",
@@ -285,15 +229,8 @@ func TestRunUninstallContinuesAfterUnprovenProcessShutdown(t *testing.T) {
 	require.NoError(t, store.ReserveProcess(context.Background(), process))
 	require.NoError(t, store.MarkPrepared(context.Background(), process.ProcessID, process.SupervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(context.Background(), process.ProcessID, process.SupervisorInstanceID))
-	supervisor, err := statedb.OpenSupervisor(
-		context.Background(),
-		machine.StateDBPath(),
-		config.InstallationID,
-		config.MachineID,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		process.SupervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(context.Background(), machine.StateDBPath(), config.InstallationID,
+		config.MachineID, process.ProcessID, process.SupervisorInstanceID, process.SupervisorToken)
 	require.NoError(t, err)
 	if execute, err := supervisor.AuthorizeSpawnOnce(context.Background()); err != nil || !execute {
 		t.Fatalf("authorize spawn: execute=%t error=%v", execute, err)
@@ -306,30 +243,16 @@ func TestRunUninstallContinuesAfterUnprovenProcessShutdown(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(),
-		[]string{"uninstall", "--yes"},
-		nil,
-		&stdout,
-		&stderr,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-	); code != 0 {
-		t.Fatalf("uninstall exit code = %d", code)
-	}
-	if stdout.String() != "omnarad uninstalled from "+home+"\n" {
-		t.Fatalf("uninstall stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "agent process shutdown could not be verified") ||
-		!strings.Contains(stderr.String(), "could not confirm agent process prc-a stopped") ||
-		!strings.Contains(stderr.String(), "may need to be stopped manually") {
-		t.Fatalf("uninstall stderr = %q", stderr.String())
-	}
-	if _, err := os.Lstat(home); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("daemon home still exists: %v", err)
-	}
-	if reportedStage != "daemon_uninstalled" || reportedDetail != "" {
-		t.Fatalf("uninstall report stage=%q detail=%q", reportedStage, reportedDetail)
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"uninstall", "--yes"}, nil, &stdout, &stderr,
+		slog.New(slog.NewTextHandler(io.Discard, nil))), "uninstall exit code")
+	require.Equal(t, "omnarad uninstalled from "+home+"\n", stdout.String(), "uninstall stdout stderr=%q", stderr.String())
+	require.Contains(t, stderr.String(), "agent process shutdown could not be verified", "uninstall stderr")
+	require.Contains(t, stderr.String(), "could not confirm agent process prc-a stopped", "uninstall stderr")
+	require.Contains(t, stderr.String(), "may need to be stopped manually", "uninstall stderr")
+	_, err = os.Lstat(home)
+	require.ErrorIs(t, err, os.ErrNotExist, "daemon home still exists")
+	require.Equal(t, "daemon_uninstalled", reportedStage, "uninstall report stage")
+	require.Empty(t, reportedDetail, "uninstall report stage")
 }
 
 func testUninstallConfig() daemonConfig {

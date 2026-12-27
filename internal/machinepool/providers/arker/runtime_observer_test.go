@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func testRuntimeTarget() providers.RuntimeTarget {
@@ -40,12 +41,9 @@ func TestArkerRuntimeObserverMapsTheVMState(t *testing.T) {
 			machineProvider := newTestProvider(fake.start(t, testAllocationName(t)).URL)
 
 			observation, err := machineProvider.ObserveRuntimeState(context.Background(), testRuntimeTarget())
-			if err != nil {
-				t.Fatalf("observe: %v", err)
-			}
-			if observation.State != want || observation.ProviderResourceID != testVMID {
-				t.Fatalf("observation = %+v, want %s %s", observation, want, testVMID)
-			}
+			require.NoError(t, err, "observe")
+			require.Equal(t, want, observation.State, "observation = %+v", observation)
+			require.Equal(t, testVMID, observation.ProviderResourceID, "observation = %+v", observation)
 		})
 	}
 }
@@ -53,27 +51,18 @@ func TestArkerRuntimeObserverMapsTheVMState(t *testing.T) {
 func TestArkerRuntimeObserverReportsAnAbsentMachineAsTerminated(t *testing.T) {
 	observation, err := newTestProvider(statusServer(t, http.StatusNotFound).URL).
 		ObserveRuntimeState(context.Background(), testRuntimeTarget())
-	if err != nil {
-		t.Fatalf("observe: %v", err)
-	}
-	if observation.State != providers.RuntimeStateTerminated {
-		t.Fatalf("state = %q, want terminated", observation.State)
-	}
+	require.NoError(t, err, "observe")
+	require.Equal(t, providers.RuntimeStateTerminated, observation.State, "state")
 }
 
 func TestArkerRuntimeObserverReportsAFailedLookupAsAnError(t *testing.T) {
 	machineProvider := newTestProvider(statusServer(t, http.StatusInternalServerError).URL)
 
 	observation, err := machineProvider.ObserveRuntimeState(context.Background(), testRuntimeTarget())
-	if err == nil || observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("observation = %+v, %v, want unknown with an error", observation, err)
-	}
-	if _, err := machineProvider.ObserveRuntimeStates(
-		context.Background(),
-		[]providers.RuntimeTarget{testRuntimeTarget()},
-	); err == nil {
-		t.Fatal("bulk observation must return the provider error")
-	}
+	require.Error(t, err, "observation = %+v", observation)
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "observation = %+v", observation)
+	_, err = machineProvider.ObserveRuntimeStates(context.Background(), []providers.RuntimeTarget{testRuntimeTarget()})
+	require.Error(t, err, "bulk observation must return the provider error")
 }
 
 func TestArkerRuntimeObserverReportsAForeignMachineAsUnknown(t *testing.T) {
@@ -81,12 +70,8 @@ func TestArkerRuntimeObserverReportsAForeignMachineAsUnknown(t *testing.T) {
 	machineProvider := newTestProvider(fake.start(t, testAllocationName(t)).URL)
 
 	observation, err := machineProvider.ObserveRuntimeState(context.Background(), testRuntimeTarget())
-	if err != nil {
-		t.Fatalf("observe: %v", err)
-	}
-	if observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("state = %q, want unknown", observation.State)
-	}
+	require.NoError(t, err, "observe")
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "state")
 }
 
 func TestArkerRuntimeObserverObservesEveryTarget(t *testing.T) {
@@ -95,16 +80,10 @@ func TestArkerRuntimeObserverObservesEveryTarget(t *testing.T) {
 
 	targets := []providers.RuntimeTarget{testRuntimeTarget(), testRuntimeTarget()}
 	observations, err := machineProvider.ObserveRuntimeStates(context.Background(), targets)
-	if err != nil {
-		t.Fatalf("observe states: %v", err)
-	}
-	if len(observations) != len(targets) {
-		t.Fatalf("got %d observations for %d targets", len(observations), len(targets))
-	}
+	require.NoError(t, err, "observe states")
+	require.Equal(t, len(targets), len(observations), "got")
 	for i, observation := range observations {
-		if observation.State != providers.RuntimeStateRunning {
-			t.Fatalf("observation %d state = %q, want running", i, observation.State)
-		}
+		require.Equal(t, providers.RuntimeStateRunning, observation.State, "observation %d", i)
 	}
 }
 
@@ -115,10 +94,6 @@ func TestArkerRuntimeObserverIgnoresATargetWithNoResourceID(t *testing.T) {
 	target := testRuntimeTarget()
 	target.ProviderResourceID = ""
 	observation, err := machineProvider.ObserveRuntimeState(context.Background(), target)
-	if err != nil {
-		t.Fatalf("observe: %v", err)
-	}
-	if observation.State != providers.RuntimeStateUnknown {
-		t.Fatalf("state = %q, want unknown", observation.State)
-	}
+	require.NoError(t, err, "observe")
+	require.Equal(t, providers.RuntimeStateUnknown, observation.State, "state")
 }

@@ -34,8 +34,11 @@ type Capabilities struct {
 }
 
 type Request struct {
-	ProviderRequest json.RawMessage
-	DeltaSink       StreamSink
+	ProviderRequest             json.RawMessage
+	DeltaSink                   StreamSink
+	SaveGenerationID            SaveGenerationIDFunc
+	ClearGenerationID           ClearGenerationIDFunc
+	ResendsWithAffordableOutput bool
 }
 
 type Client interface {
@@ -137,6 +140,15 @@ func ProviderReplayIdentityForClient(
 	}
 }
 
+// ProviderReplaySlugsCompatible reports whether replay produced under one model
+// slug can be sent to another on the same provider route. Claude models accept
+// each other's signed thinking, so a conversation's replay outlives a switch.
+func ProviderReplaySlugsCompatible(apiFormat modelprotocol.APIFormat, source, target string) bool {
+	return source == target ||
+		apiFormat == modelprotocol.APIFormatAnthropicMessages &&
+			IsClaudeFamilyModelSlug(source) && IsClaudeFamilyModelSlug(target)
+}
+
 func CapabilitiesForClient(client Client) Capabilities {
 	if client == nil {
 		return Capabilities{}
@@ -151,6 +163,7 @@ type Resolver interface {
 type ResolvedClient struct {
 	Client                    Client
 	ConfiguredModelRevisionID string
+	BaseURL                   string
 }
 
 type PrepareInput struct {
@@ -378,6 +391,12 @@ func containsModality(values []string, want string) bool {
 
 func (c Capabilities) AllowsInputModality(modality string) bool {
 	return len(c.InputModalities) == 0 || containsModality(c.InputModalities, modality)
+}
+
+// DeclaresInputModality reports whether the modality is listed explicitly;
+// unspecified modalities do not count.
+func (c Capabilities) DeclaresInputModality(modality string) bool {
+	return containsModality(c.InputModalities, modality)
 }
 
 type RequestPolicy struct {

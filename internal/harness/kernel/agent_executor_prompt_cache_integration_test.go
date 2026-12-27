@@ -43,13 +43,9 @@ func TestAgentExecutorKeepsPromptPrefixStableAcrossTurns(t *testing.T) {
 		ArchiveBytes:   []byte("release checklist archive"),
 		Actor:          kernelTestUserPrincipal(kernelTestUserID),
 	})
-	if err != nil {
-		t.Fatalf("create skill: %v", err)
-	}
+	require.NoError(t, err, "create skill")
 	skillPublicID, err := publicid.Encode(publicid.KindSkill, skill.ID)
-	if err != nil {
-		t.Fatalf("encode skill id: %v", err)
-	}
+	require.NoError(t, err, "encode skill id")
 	machinePool := createKernelMachinePool(t, ctx, fixture, "kernel-prompt-cache")
 	profile := fixture.createConfigAndProfileBookmark(
 		t,
@@ -88,9 +84,7 @@ skills:
 		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
 		IdempotencyKey: "kernel-prompt-cache-launch",
 	})
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	require.NoError(t, err, "launch agent")
 	agentID := launch.Agent.ID
 
 	text := func(id, value string) model.Response {
@@ -124,28 +118,19 @@ skills:
 		Now:           func() time.Time { return now.Add(2 * time.Second) },
 	}
 
-	first := fixture.admitContentInputTurn(
-		t, ctx, agentID, kernelTestUserID, "what does the checklist cover?", now.Add(time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, first); err != nil {
-		t.Fatalf("execute first turn: %v", err)
-	}
+	first := fixture.admitContentInputTurn(t, ctx, agentID, kernelTestUserID, "what does the checklist cover?",
+		now.Add(time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, first), "execute first turn")
 	releaseKernelTurn(t, ctx, fixture, first)
-	second := fixture.admitContentInputTurn(
-		t, ctx, agentID, kernelTestUserID, "load the checklist skill", now.Add(2*time.Second),
-	)
+	second := fixture.admitContentInputTurn(t, ctx, agentID, kernelTestUserID, "load the checklist skill",
+		now.Add(2*time.Second))
 	continuation := executeAsyncToolTurn(t, ctx, fixture, executor, second)
 	releaseKernelTurn(t, ctx, fixture, continuation)
-	third := fixture.admitContentInputTurn(
-		t, ctx, agentID, kernelTestUserID, "thanks, that is all", now.Add(3*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, third); err != nil {
-		t.Fatalf("execute third turn: %v", err)
-	}
+	third := fixture.admitContentInputTurn(t, ctx, agentID, kernelTestUserID, "thanks, that is all",
+		now.Add(3*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, third), "execute third turn")
 
-	if modelClient.preparedCount() != 4 {
-		t.Fatalf("prepared requests = %d, want three turns plus one tool continuation", modelClient.preparedCount())
-	}
+	require.Equal(t, 4, modelClient.preparedCount(), "prepared requests")
 	bundles := make([]modelcontext.Bundle, 0, len(modelClient.prepared))
 	for _, snapshot := range modelClient.prepared {
 		bundles = append(bundles, snapshot.Bundle)
@@ -154,11 +139,8 @@ skills:
 	config, found, err := fixture.Store.Execution().GetAgentConfig(ctx, kernelTestProjectID, profile.CurrentConfigID)
 	require.NoError(t, err)
 	require.True(t, found)
-	dispatchSpecs, err := executor.toolRuntimeFromConfig(ctx, kernelTestProjectID, agentID,
-		config, now)
-	if err != nil {
-		t.Fatalf("reload tool runtime: %v", err)
-	}
+	dispatchSpecs, err := executor.toolRuntimeFromConfig(ctx, kernelTestProjectID, agentID, config, now)
+	require.NoError(t, err, "reload tool runtime")
 	for _, name := range []string{
 		"run_command", "write_process", "read_process", "stop_process", "list_processes",
 		"create_machine", "delete_machine", "list_machines", "inspect_machine", "storage_upload", "storage_download",
@@ -234,9 +216,7 @@ func createKernelMachinePool(
 		Material:  secrets.GenericMaterial{Value: "test-token"},
 		Actor:     kernelTestUserPrincipal(kernelTestUserID),
 	})
-	if err != nil {
-		t.Fatalf("create machine pool provider auth secret: %v", err)
-	}
+	require.NoError(t, err, "create machine pool provider auth secret")
 	machinePool, err := fixture.Store.Execution().CreateMachinePool(ctx, executionstore.CreateMachinePoolInput{
 		OrgID:                         kernelTestOrgID,
 		Name:                          name,
@@ -251,10 +231,8 @@ func createKernelMachinePool(
 		MaxMachineCPU:                 new(1),
 		MaxMachineMemoryMB:            new(1024),
 	})
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
-	if _, err := fixture.Store.Execution().CreateProjectMachinePoolGrant(
+	require.NoError(t, err, "create machine pool")
+	_, err = fixture.Store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
 			OrgID:          kernelTestOrgID,
@@ -262,8 +240,7 @@ func createKernelMachinePool(
 			MachinePoolID:  machinePool.ID,
 			IdempotencyKey: name + "-grant",
 		},
-	); err != nil {
-		t.Fatalf("grant machine pool to project: %v", err)
-	}
+	)
+	require.NoError(t, err, "grant machine pool to project")
 	return machinePool
 }

@@ -6,11 +6,13 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/crontrigger"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 func (s strictOpenAPIServer) CreateCronTrigger(
@@ -279,6 +281,52 @@ func (s strictOpenAPIServer) deleteCronTrigger(
 	return openapi.DeleteCronTrigger204Response{}, nil
 }
 
+func (s strictOpenAPIServer) RunCronTrigger(
+	ctx context.Context,
+	request openapi.RunCronTriggerRequestObject,
+) (openapi.RunCronTriggerResponseObject, error) {
+	scope, err := projectScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.runCronTrigger(ctx, request, scope.project)
+}
+
+func (s strictOpenAPIServer) runCronTrigger(
+	ctx context.Context,
+	request openapi.RunCronTriggerRequestObject,
+	project identitystore.ProjectRecord,
+) (openapi.RunCronTriggerResponseObject, error) {
+	triggerID, ok := parseOpenAPIPublicID(publicid.KindCronTrigger, request.CronTriggerID)
+	if !ok {
+		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
+	}
+	idempotencyKey := ""
+	if request.Params.IdempotencyKey != nil {
+		idempotencyKey = *request.Params.IdempotencyKey
+	}
+	service := crontrigger.NewService(
+		s.server.store.Execution(),
+		s.server.machinePoolManager,
+		logpkg.LoggerFromContext(ctx),
+	)
+	agentID, err := service.Run(ctx, project.ID, triggerID, idempotencyKey)
+	if err != nil {
+		return nil, apierror.ProjectScoped(err)
+	}
+	var publicAgentID *openapi.AgentID
+	if agentID != uuid.Nil {
+		id, err := publicID(publicid.KindAgent, agentID)
+		if err != nil {
+			return nil, err
+		}
+		publicAgentID = &id
+	}
+	return openapi.RunCronTrigger200JSONResponse(
+		openapi.RunCronTriggerResponse{AgentId: nullableFromPtr(publicAgentID)},
+	), nil
+}
+
 func parseCronTriggerTarget(input openapi.CronTriggerTarget) (executionstore.CronTriggerTarget, error) {
 	kind, err := input.Discriminator()
 	if err != nil {
@@ -468,6 +516,7 @@ func cronTriggerFailureReportResponse(
 		Message:   report.Message,
 		WillRetry: report.WillRetry,
 		FailedAt:  report.FailedAt,
+		Code:      report.Code,
 	}
 }
 

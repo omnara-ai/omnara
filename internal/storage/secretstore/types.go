@@ -194,6 +194,13 @@ type CreateSecretGrantInput struct {
 	Actor           identitystore.PrincipalRecord
 }
 
+type GetSecretGrantForPrincipalInput struct {
+	OrgID    uuid.UUID
+	SecretID uuid.UUID
+	GrantID  uuid.UUID
+	Actor    identitystore.PrincipalRecord
+}
+
 type DeleteSecretGrantInput struct {
 	OrgID    uuid.UUID
 	SecretID uuid.UUID
@@ -225,6 +232,18 @@ type ReadOrgOwnedSecretPayloadInput struct {
 	SecretID       uuid.UUID
 	ManagementKind management.Kind
 	Kind           secrets.Kind
+}
+
+type ReadOrgOwnedSecretPayloadsInput struct {
+	OrgID          uuid.UUID
+	SecretIDs      []uuid.UUID
+	ManagementKind management.Kind
+	Kind           secrets.Kind
+}
+
+type SecretPayloadRead struct {
+	Record SecretPayloadRecord
+	Err    error
 }
 
 type RotateProjectAvailableOAuthSecretInput struct {

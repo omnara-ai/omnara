@@ -23,6 +23,23 @@ type Response struct {
 	Usage                   modelenvelope.Usage                   `json:"usage,omitempty"`
 }
 
+func NormalizeProviderUsage(usage Usage) Usage {
+	reasoning := usage.ReasoningTokens.Count
+	if reasoning < 0 || (usage.OutputTokens.Reported && reasoning > usage.OutputTokens.Count) {
+		usage.ReasoningTokens = modelenvelope.ReportedCount{}
+	}
+	return modelenvelope.NormalizeUsage(usage)
+}
+
+func (r Response) Billed() bool {
+	if r.ProviderReportedCostUSD != "" && r.ProviderReportedCostUSD != "0" {
+		return true
+	}
+	usage := modelenvelope.NormalizeUsage(r.Usage)
+	return !usage.Incomplete && max(usage.InputTokens.Count, usage.UncachedInputTokens.Count, usage.CacheReadTokens.Count,
+		usage.CacheWriteTokens.Count, usage.OutputTokens.Count, usage.ReasoningTokens.Count) > 0
+}
+
 func (r Response) ToolCalls() []ToolCall {
 	return toolCallsFromContent(r.Content)
 }

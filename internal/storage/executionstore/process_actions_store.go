@@ -2,12 +2,14 @@ package executionstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/processaction"
 	"github.com/omnara-ai/omnara/internal/processresult"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -54,11 +56,19 @@ func (t *toolCallTransaction) createProcessAction(
 	ctx context.Context,
 	input CreateProcessActionInput,
 ) (ProcessActionRecord, error) {
+	if err := t.requireRuntime(); err != nil {
+		return ProcessActionRecord{}, err
+	}
 	if input.ProcessID == uuid.Nil || input.ActionKind == "" {
 		return ProcessActionRecord{}, errors.New("process and kind are required")
 	}
 	if !input.ActionKind.Valid() {
 		return ProcessActionRecord{}, fmt.Errorf("unsupported process action kind %q", input.ActionKind)
+	}
+	if input.ActionKind == ProcessActionKindWatch {
+		if _, err := processaction.DecodeWatchPayload(input.Payload); err != nil {
+			return ProcessActionRecord{}, fmt.Errorf("%w: %w", storeerr.ErrInvalidRequest, err)
+		}
 	}
 	projectID := t.input.ProjectID
 	agentID := t.input.AgentID
@@ -109,14 +119,15 @@ func (t *toolCallTransaction) createProcessAction(
 	if t.disposition != 0 {
 		return ProcessActionRecord{}, storeerr.ErrIdempotencyConflict
 	}
-	if _, err := t.q.LockProcessForActionCreation(
+	readCursor, err := t.q.LockProcessForActionCreation(
 		ctx,
 		dbsqlc.LockProcessForActionCreationParams{
 			ProjectID: projectID,
 			AgentID:   agentID,
 			ID:        input.ProcessID,
 		},
-	); err != nil {
+	)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ProcessActionRecord{}, storeerr.ErrNotFound
 		}
@@ -124,6 +135,14 @@ func (t *toolCallTransaction) createProcessAction(
 			"lock process for process action creation: %w",
 			err,
 		)
+	}
+	if input.ActionKind == ProcessActionKindWatch {
+		// A watch without an offset starts after the output the agent last read, so
+		// output written between run_command or read_process and the watch is not missed.
+		input.Payload, err = defaultWatchCursor(input.Payload, readCursor)
+		if err != nil {
+			return ProcessActionRecord{}, err
+		}
 	}
 	row, err := t.q.InsertProcessAction(
 		ctx,
@@ -149,6 +168,18 @@ func (t *toolCallTransaction) createProcessAction(
 	t.requiresWaitingDisposition = true
 	t.notifications.AddDaemonWork(processRow.MachineID)
 	return record, nil
+}
+
+func defaultWatchCursor(payload json.RawMessage, cursor int64) (json.RawMessage, error) {
+	watch, err := processaction.DecodeWatchPayload(payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", storeerr.ErrInvalidRequest, err)
+	}
+	if watch.Cancels() || watch.Cursor != nil {
+		return payload, nil
+	}
+	watch.Cursor = &cursor
+	return marshalJSON(watch)
 }
 
 func (t *toolCallTransaction) processActionCreateBlocker(
@@ -255,7 +286,8 @@ func (s *Store) ListDaemonProcessOffers(
 				UpdatedAt:             row.UpdatedAt,
 				LastActivityAt:        row.LastActivityAt,
 			}),
-			GitCredentials: row.GitCredentialsIntegrationID != uuid.Nil,
+			GitCredentials:        row.GitCredentialsIntegrationID != uuid.Nil,
+			ProgrammaticToolCalls: row.ProgrammaticToolCalls,
 		}
 		env, err := s.ResolveEnvironmentSecrets(ctx, row.OrgID, row.ProjectID, row.Env, row.SecretEnv)
 		if err != nil {
