@@ -49,12 +49,7 @@ func shapeClaimedWork(
 	}
 	result.Kind = AgentWorkModel
 	result.Model = shapeModelDecision(work.Selection.Model)
-	if work.Admission.TurnID != uuid.Nil {
-		result.Model.AdmittedInputTurn, err = shapeAdmission(ctx, q, projectID, agentID, work.Admission)
-		if err != nil {
-			return result, err
-		}
-	}
+	result.Model.AdmittedInputTurn = shapeAdmission(projectID, agentID, work.Admission)
 
 	return result, nil
 }
@@ -107,40 +102,22 @@ func shapePreparedModel(
 	}, nil
 }
 
-func shapeAdmission(
-	ctx context.Context,
-	q *dbsqlc.Queries,
-	projectID, agentID uuid.UUID,
-	admission agentexecution.InputAdmission,
-) (AdmittedAgentInputTurn, error) {
+func shapeAdmission(projectID, agentID uuid.UUID, admission agentexecution.InputAdmission) AdmittedAgentInputTurn {
 	var result AdmittedAgentInputTurn
 	if len(admission.Inputs) == 0 {
-		return result, nil
+		return result
 	}
-	turn, err := q.GetAgentTurn(
-		ctx,
-		dbsqlc.GetAgentTurnParams{ProjectID: projectID, AgentID: agentID, ID: admission.TurnID},
-	)
-	if err != nil {
-		return result, err
-	}
+	last := admission.Inputs[len(admission.Inputs)-1].Event
 	result.Turn = AgentTurnRecord{
-		ID:                    turn.ID,
+		ID:                    admission.TurnID,
 		ProjectID:             projectID,
 		AgentID:               agentID,
-		TurnSequence:          turn.TurnSequence,
-		LatestEventID:         turn.LatestEventID,
-		LatestSemanticEventID: turn.LatestSemanticEventID,
+		TurnSequence:          admission.TurnSequence,
+		LatestEventID:         last.ID,
+		LatestSemanticEventID: last.ID,
 	}
 	for _, admitted := range admission.Inputs {
-		row, err := q.GetAgentInput(
-			ctx,
-			dbsqlc.GetAgentInputParams{ProjectID: projectID, AgentID: agentID, ID: admitted.ID},
-		)
-		if err != nil {
-			return result, err
-		}
-		result.Inputs = append(result.Inputs, agentInputRecordFromGetSQLC(row))
+		result.Inputs = append(result.Inputs, agentInputRecordFromGetSQLC(admitted.GetAgentInputRow))
 		result.Events = append(
 			result.Events,
 			events.Event{
@@ -153,5 +130,5 @@ func shapeAdmission(
 			},
 		)
 	}
-	return result, nil
+	return result
 }

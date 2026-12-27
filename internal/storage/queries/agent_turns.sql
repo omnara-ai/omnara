@@ -274,8 +274,3 @@ LEFT JOIN LATERAL (
     AND NOT block.exclude_from_model_context
 ) blocks ON true
 ORDER BY page.sequence ASC;
-
--- name: GetAgentTurn :one
-SELECT t.id,t.turn_sequence,t.latest_event_id,t.latest_semantic_event_id
-FROM agent_turns t JOIN agents a ON a.id=t.agent_id
-WHERE a.project_id=sqlc.arg(project_id) AND t.agent_id=sqlc.arg(agent_id) AND t.id=sqlc.arg(id);

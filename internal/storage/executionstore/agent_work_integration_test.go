@@ -165,6 +165,28 @@ func TestClaimNextAgentWorkReturnsDurablePreparedModel(t *testing.T) {
 	require.Equal(t, config, prepared.Snapshot.AgentConfig)
 }
 
+func TestClaimedSteeringAdmissionMatchesCommittedInputs(t *testing.T) {
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, "steering_admission")
+	one := ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "first")
+	two := ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "second")
+	work := reclaimAgentWork(t, ctx, &f)
+	admitted := work.Model.AdmittedInputTurn
+	require.Equal(t, work.Model.TurnID, admitted.Turn.ID)
+	require.Positive(t, admitted.Turn.TurnSequence)
+	require.Len(t, admitted.Events, 2)
+	require.Less(t, admitted.Events[0].Sequence, admitted.Events[1].Sequence)
+	require.Equal(t, admitted.Events[1].ID, admitted.Turn.LatestEventID)
+	require.Equal(t, admitted.Events[1].ID, admitted.Turn.LatestSemanticEventID)
+
+	// Replaying the idempotency keys reads the committed inputs independently.
+	first := ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "first")
+	second := ownedInput(t, ctx, f, executionstore.DeliveryModeSteering, "second")
+	require.Equal(t, one.ID, first.ID)
+	require.Equal(t, two.ID, second.ID)
+	require.Equal(t, []executionstore.AgentInputRecord{first, second}, admitted.Inputs)
+}
+
 func TestDatabaseToolClaimUncertainCommit(t *testing.T) {
 	for _, mode := range []string{
 		"before commit", "resolved", "newer claim", "resolution unavailable", "resolution timeout",
