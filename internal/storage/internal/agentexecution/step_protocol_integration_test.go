@@ -27,7 +27,8 @@ func stepFixture(t *testing.T) (executionFixture, uuid.UUID) {
 	a := f.create(t, uuid.New(), uuid.Nil)
 	_, err := store.Execution().CreateEventWebhook(t.Context(), executionstore.CreateEventWebhookInput{
 		ProjectID: f.project, Scope: executionstore.EventWebhookScope{Type: executionstore.EventWebhookScopeAgent, ID: a},
-		Settings: webhookconfig.Settings{URL: "https://example.com/events", EventTypes: []string{"model_output", "tool_call_update", "tool_result"}},
+		Settings: webhookconfig.Settings{URL: "https://example.com/events",
+			EventTypes: []string{"model_output", "tool_call_update", "tool_result"}},
 	})
 	require.NoError(t, err)
 	u, h := f.handle(t, a)
