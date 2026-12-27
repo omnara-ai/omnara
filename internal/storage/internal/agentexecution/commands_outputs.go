@@ -130,6 +130,7 @@ func PrepareOutput(input AcceptOutputInput) AcceptOutputInput {
 	prepared.proposals = proposals
 	prepared.content, prepared.err = PrepareContent("model_output", parts)
 	prepared.evidence = ModelEvidence{APIFormat: input.Response.APIFormat, APIVariant: input.Response.APIVariant,
+		BaseURL: input.Response.ProviderBaseURL, ServedModel: input.Response.ServedProviderModelSlug,
 		InputFingerprint: successfulInputFingerprint(input.Response), RequestID: input.RequestID,
 		ResponseID: input.Response.Normalized.ID, Usage: input.Response.Normalized.Usage,
 		Cost: input.Response.ProviderReportedCostUSD, Metadata: input.Response.ProviderMetadata}
