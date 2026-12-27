@@ -11,18 +11,17 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-func (h *Handle) createOutputEvent(ctx context.Context, turn uuid.UUID, input AcceptOutputInput,
-	replay *json.RawMessage) (uuid.UUID, ExecutionEvent, error) {
-	id := uuid.New()
-	batch := factsBatch{DBTX: h.unit.DB()}
+// The output and its event have client-assigned IDs. Dependent writes can use
+// those IDs in the same batch, but the event boundary is valid only after read.
+func (h *Handle) queueOutputEvent(ctx context.Context, batch *factsBatch, id uuid.UUID, event *ExecutionEvent,
+	input AcceptOutputInput, replay *json.RawMessage) {
 	q := executiondb.New()
-	output := q.QueueExecutionOutput(ctx, &batch, []executiondb.QueueExecutionOutputParams{{
+	output := q.QueueExecutionOutput(ctx, batch, []executiondb.QueueExecutionOutputParams{{
 		ID: id, AgentID: h.route.AgentID, ContextID: input.ContextID, ServedModel: input.Response.ServedProviderModelSlug,
 		StopReason: string(input.Response.Normalized.StopReason), Replay: replay,
 	}})
-	event := ExecutionEvent{ID: uuid.New(), TurnID: turn}
-	appended := q.QueueExecutionEvent(ctx, &batch, []executiondb.QueueExecutionEventParams{{
-		ID: event.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: &turn, Kind: "model_output",
+	appended := q.QueueExecutionEvent(ctx, batch, []executiondb.QueueExecutionEventParams{{
+		ID: event.ID, ProjectID: h.route.ProjectID, AgentID: h.route.AgentID, TurnID: &event.TurnID, Kind: "model_output",
 		OutputID: &id,
 	}})
 	batch.readers = append(batch.readers, func() {
@@ -39,12 +38,10 @@ func (h *Handle) createOutputEvent(ctx context.Context, turn uuid.UUID, input Ac
 			batch.err = errors.Join(batch.err, err)
 		})
 		batch.err = errors.Join(batch.err, appended.Close())
+		if batch.err == nil {
+			h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, "model_output")
+		}
 	})
-	if err := batch.read(ctx); err != nil {
-		return uuid.Nil, ExecutionEvent{}, err
-	}
-	h.unit.Notifications().AddAgentEvent(h.route.AgentID, event.Sequence, "model_output")
-	return id, event, nil
 }
 
 func (h *Handle) queueOutputContent(ctx context.Context, batch *factsBatch, id uuid.UUID, parts PreparedContent) {

@@ -187,12 +187,11 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 		if len(input.Response.ProviderReplay) > 0 {
 			replay = &input.Response.ProviderReplay
 		}
-		outputID, event, err := h.createOutputEvent(ctx, source.TurnID, input, replay)
-		if err != nil {
-			return AcceptedOutput{}, err
-		}
-		result := AcceptedOutput{ID: outputID, Event: event, Created: true,
-			Projections: make(map[uuid.UUID]dbsqlc.GetToolCallRow)}
+		outputID := uuid.New()
+		result := AcceptedOutput{ID: outputID, Event: ExecutionEvent{ID: uuid.New(), TurnID: source.TurnID},
+			Created: true, Projections: make(map[uuid.UUID]dbsqlc.GetToolCallRow)}
+		batch := factsBatch{DBTX: h.unit.DB()}
+		h.queueOutputEvent(ctx, &batch, outputID, &result.Event, input, replay)
 		writes := make([]executiondb.CreateExecutionToolProposalParams, len(proposals))
 		for i, call := range proposals {
 			writes[i] = executiondb.CreateExecutionToolProposalParams{
@@ -200,7 +199,6 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 				AgentID: h.route.AgentID, OutputID: outputID,
 				ProviderCallID: call.ProviderCallID, Name: call.Name, Input: call.Input, Type: call.Type}
 		}
-		batch := factsBatch{DBTX: h.unit.DB()}
 		if len(writes) > 0 {
 			inserted := q.CreateExecutionToolProposal(ctx, &batch, writes)
 			batch.readers = append(batch.readers, func() {
@@ -213,7 +211,7 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 					if call.Error == "" {
 						result.Projections[call.ID] = dbsqlc.GetToolCallRow{ID: proposal.ID,
 							ProjectID: h.route.ProjectID, AgentID: h.route.AgentID,
-							TurnID: source.TurnID, SourceEventID: event.ID, ModelCallContextID: source.ID,
+							TurnID: source.TurnID, SourceEventID: result.Event.ID, ModelCallContextID: source.ID,
 							ProviderCallID: call.ProviderCallID,
 							Name:           call.Name, Input: call.Input, Type: call.Type,
 							CreatedAt: proposal.CreatedAt, State: proposal.State, ResultContentParts: []byte(`[]`)}
@@ -225,7 +223,7 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 			})
 		}
 		h.queueOutputContent(ctx, &batch, outputID, input.prepared.content)
-		h.queueTurnAdvance(ctx, &batch, event, len(proposals) == 0)
+		h.queueTurnAdvance(ctx, &batch, result.Event, len(proposals) == 0)
 		pipelined := true
 		for _, call := range proposals {
 			if call.Error != "" {
@@ -269,14 +267,14 @@ func (h *Handle) AcceptOutput(ctx context.Context, input AcceptOutputInput) (Acc
 			snapshot,
 			sourceContext,
 			outputID,
-			event,
+			result.Event,
 			len(proposals) > 0,
 			input.Response.Normalized.StopReason == modelenvelope.StopReasonMaxTokens)
 		if err != nil {
 			return AcceptedOutput{}, err
 		}
 		if finished {
-			h.exportTurn(event.TurnID)
+			h.exportTurn(result.Event.TurnID)
 		}
 		for _, call := range proposals {
 			if call.Error != "" {
