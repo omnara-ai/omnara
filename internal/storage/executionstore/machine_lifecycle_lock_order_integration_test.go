@@ -2372,7 +2372,8 @@ func replayAuditCommand(
 			})
 		case "send_agent_message":
 			command = executionstore.SendAgentMessageForToolCall(executionstore.SendAgentMessageInput{
-				TargetAgentID: child, Message: "continue"}, func(executionstore.AgentRecord) (executionstore.ToolCallCompletionInput, error) {
+				TargetAgentID: child, Message: "continue",
+			}, func(executionstore.AgentRecord) (executionstore.ToolCallCompletionInput, error) {
 				return completion, nil
 			})
 		default:
