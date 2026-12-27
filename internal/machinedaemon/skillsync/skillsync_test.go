@@ -362,3 +362,28 @@ func TestInstallDigestMismatchFailsAndLeavesNoMarker(t *testing.T) {
 	_, err := os.Stat(dir + ".digest")
 	require.True(t, os.IsNotExist(err), "digest marker should not exist after failed install")
 }
+
+func TestInstallDistinguishesInvalidArchiveFromTransientDownloadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusConflict, daemonprotocol.SkillErrorInvalidArchive},
+		{http.StatusServiceUnavailable, "download_failed"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "download error", tc.status)
+			}))
+			defer server.Close()
+			store, err := localstore.Machine(t.TempDir(), "inst-1", "mach-1")
+			require.NoError(t, err)
+			manager := NewManager(store, nil, server.Client().Transport, server.URL, testMachineToken, nil)
+			report := manager.install(t.Context(), daemonprotocol.SkillOffer{
+				RequestID: "r1", SkillID: "skl_test", RevisionID: "skr_test", Digest: "sha256:test",
+			})
+			require.Equal(t, daemonprotocol.SkillStateFailed, report.State)
+			require.Equal(t, tc.code, report.ErrorCode)
+		})
+	}
+}

@@ -91,7 +91,7 @@ func TestExtractMetadataZipHappyPath(t *testing.T) {
 		"pdf-tools/SKILL.md":           sampleSkillMd,
 		"pdf-tools/scripts/extract.py": "print('hi')\n",
 	})
-	meta, err := ExtractMetadata(FormatZip, raw)
+	meta, err := ExtractMetadata(raw)
 	require.NoError(t, err, "ExtractMetadata")
 	require.Equal(t, "pdf-tools", meta.Name, "name")
 	require.Contains(t, meta.Description, "PDFs", "description: got %q", meta.Description)
@@ -104,7 +104,7 @@ func TestExtractMetadataTarGzHappyPath(t *testing.T) {
 		"pdf-tools/SKILL.md":           sampleSkillMd,
 		"pdf-tools/scripts/extract.py": "print('hi')\n",
 	})
-	meta, err := ExtractMetadata(FormatTarGz, raw)
+	meta, err := ExtractMetadata(raw)
 	require.NoError(t, err, "ExtractMetadata")
 	require.Equal(t, "pdf-tools", meta.Name, "name")
 }
@@ -129,7 +129,7 @@ func TestExtractMetadataRejectsInvalidLayouts(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ExtractMetadata(FormatZip, buildZip(t, test.files))
+			_, err := ExtractMetadata(buildZip(t, test.files))
 			require.Error(t, err, "error")
 			require.Contains(t, err.Error(), test.want, "error")
 		})
@@ -141,7 +141,7 @@ func TestExtractMetadataRejectsInvalidNameGrammar(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			body := "---\nname: " + name + "\ndescription: Extract text from PDFs.\n---\n\n# Skill\n"
 			raw := buildZip(t, map[string]string{name + "/SKILL.md": body})
-			_, err := ExtractMetadata(FormatZip, raw)
+			_, err := ExtractMetadata(raw)
 			require.Error(t, err, "expected name grammar error for %q", name)
 			require.Contains(t, err.Error(), "lowercase alphanumeric", "expected name grammar error for %q", name)
 		})
@@ -158,7 +158,7 @@ func TestExtractMetadataRejectsOversizedDescription(t *testing.T) {
 		strings.Repeat("x", MaxSkillDescriptionChars+1) +
 		"\n---\n\n# Skill\n"
 	raw := buildZip(t, map[string]string{"pdf-tools/SKILL.md": body})
-	_, err := ExtractMetadata(FormatZip, raw)
+	_, err := ExtractMetadata(raw)
 	require.Error(t, err, "expected description length error")
 	require.Contains(t, err.Error(), "description", "expected description length error")
 }
@@ -188,7 +188,7 @@ func TestExtractMetadataRejectsZipSymlink(t *testing.T) {
 	raw := buildZipWithSymlink(t, map[string]string{
 		"pdf-tools/SKILL.md": sampleSkillMd,
 	}, "pdf-tools/link", "/etc/passwd")
-	_, err := ExtractMetadata(FormatZip, raw)
+	_, err := ExtractMetadata(raw)
 	require.Error(t, err, "expected symlink rejection")
 	require.Contains(t, err.Error(), "symlink", "expected symlink rejection")
 }
@@ -212,7 +212,7 @@ func TestExtractMetadataRejectsTooManyEntries(t *testing.T) {
 		files[fmt.Sprintf("skill/f%05d.txt", i)] = "x"
 	}
 	raw := buildZip(t, files)
-	_, err := ExtractMetadata(FormatZip, raw)
+	_, err := ExtractMetadata(raw)
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
 }
 
@@ -228,7 +228,7 @@ func TestExtractMetadataRejectsOversizedExpandedFile(t *testing.T) {
 	_, err = io.CopyN(large, zeroReader{}, int64(MaxExtractedFileBytes)+1)
 	require.NoError(t, err, "zip write large.bin")
 	require.NoError(t, w.Close(), "zip close")
-	_, err = ExtractMetadata(FormatZip, buf.Bytes())
+	_, err = ExtractMetadata(buf.Bytes())
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
 }
 
@@ -239,7 +239,7 @@ description: Use this skill when: the user asks about PDFs.
 ---
 body`
 	raw := buildZip(t, map[string]string{"pdf-tools/SKILL.md": body})
-	meta, err := ExtractMetadata(FormatZip, raw)
+	meta, err := ExtractMetadata(raw)
 	require.NoError(t, err, "ExtractMetadata")
 	require.Contains(t, meta.Description, "PDFs", "description: %q", meta.Description)
 }
@@ -248,19 +248,12 @@ func TestDetectFormat(t *testing.T) {
 	zipBytes := buildZip(t, map[string]string{"pdf-tools/SKILL.md": sampleSkillMd})
 	tgzBytes := buildTarGz(t, map[string]string{"pdf-tools/SKILL.md": sampleSkillMd})
 
-	if f, ok := DetectFormat("skill.zip", nil); !ok || f != FormatZip {
-		t.Fatalf("zip filename: got (%q,%v)", f, ok)
-	}
-	if f, ok := DetectFormat("skill.tar.gz", nil); !ok || f != FormatTarGz {
-		t.Fatalf("tar.gz filename: got (%q,%v)", f, ok)
-	}
-	if f, ok := DetectFormat("skill.tgz", nil); !ok || f != FormatTarGz {
-		t.Fatalf("tgz filename: got (%q,%v)", f, ok)
-	}
-	if f, ok := DetectFormat("", zipBytes); !ok || f != FormatZip {
+	_, ok := DetectFormat(nil)
+	require.False(t, ok)
+	if f, ok := DetectFormat(zipBytes); !ok || f != FormatZip {
 		t.Fatalf("zip magic: got (%q,%v)", f, ok)
 	}
-	if f, ok := DetectFormat("", tgzBytes); !ok || f != FormatTarGz {
+	if f, ok := DetectFormat(tgzBytes); !ok || f != FormatTarGz {
 		t.Fatalf("tgz magic: got (%q,%v)", f, ok)
 	}
 }
@@ -354,7 +347,7 @@ func TestExtractMetadataRejectsTarGzBomb(t *testing.T) {
 	}
 	require.NoError(t, tw.Close(), "tar close")
 	require.NoError(t, gz.Close(), "gz close")
-	_, err := ExtractMetadata(FormatTarGz, buf.Bytes())
+	_, err := ExtractMetadata(buf.Bytes())
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
 }
 
@@ -365,7 +358,7 @@ func TestExtractMetadataRejectsTarGzTooManyEntries(t *testing.T) {
 		files[fmt.Sprintf("skill/f%05d.txt", i)] = "x"
 	}
 	raw := buildTarGz(t, files)
-	_, err := ExtractMetadata(FormatTarGz, raw)
+	_, err := ExtractMetadata(raw)
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "expected extraction-limit error, got %v", err)
 }
 
@@ -399,7 +392,7 @@ func TestExtractMetadataIgnoresMacOSMetadata(t *testing.T) {
 		"__MACOSX/pdf-tools/._SKILL.md":           "junk",
 		"__MACOSX/pdf-tools/scripts/._extract.py": "junk",
 	})
-	meta, err := ExtractMetadata(FormatZip, raw)
+	meta, err := ExtractMetadata(raw)
 	require.NoError(t, err, "ExtractMetadata")
 	require.Equal(t, "pdf-tools", meta.RootDir, "RootDir")
 	var paths []string
@@ -428,7 +421,7 @@ func TestExtractMetadataTarGzIgnoresMacOSMetadata(t *testing.T) {
 		"pdf-tools/.DS_Store":           "junk",
 		"__MACOSX/pdf-tools/._SKILL.md": "junk",
 	})
-	_, err := ExtractMetadata(FormatTarGz, raw)
+	_, err := ExtractMetadata(raw)
 	require.NoError(t, err, "ExtractMetadata")
 	dst := filepath.Join(t.TempDir(), "skill")
 	require.NoError(t, ExtractInto(FormatTarGz, raw, dst), "ExtractInto")
@@ -453,7 +446,7 @@ func buildTarGzBomb(t *testing.T, name string) []byte {
 
 func TestTarGzMacOSMetadataBombIsRejected(t *testing.T) {
 	raw := buildTarGzBomb(t, "__MACOSX/pdf-tools/._SKILL.md")
-	_, err := ExtractMetadata(FormatTarGz, raw)
+	_, err := ExtractMetadata(raw)
 	require.ErrorIs(t, err, errExtractionLimitExceeded, "ExtractMetadata: expected extraction-limit error, got %v", err)
 	dst := filepath.Join(t.TempDir(), "skill")
 	require.ErrorIs(t, ExtractInto(FormatTarGz, raw, dst), errExtractionLimitExceeded,
@@ -492,7 +485,7 @@ func TestSkillArchiveRejectsParentSegmentsBeforeCleaning(t *testing.T) {
 	} {
 		t.Run(string(format), func(t *testing.T) {
 			raw := build(t, map[string]string{"pdf-tools/sub/../SKILL.md": sampleSkillMd})
-			_, err := ExtractMetadata(format, raw)
+			_, err := ExtractMetadata(raw)
 			require.ErrorContains(t, err, "escapes top-level directory")
 			require.ErrorContains(t, ExtractInto(format, raw, t.TempDir()), "escapes top-level directory")
 		})
@@ -509,7 +502,7 @@ func TestSkillArchiveRejectsDuplicateFiles(t *testing.T) {
 				"pdf-tools/scripts/run":   "first",
 				"./pdf-tools/scripts/run": "second",
 			})
-			_, err := ExtractMetadata(format, raw)
+			_, err := ExtractMetadata(raw)
 			require.ErrorContains(t, err, "duplicate file")
 			require.ErrorIs(t, ExtractInto(format, raw, t.TempDir()), os.ErrExist)
 		})
@@ -523,7 +516,7 @@ func TestSkillArchiveRejectsInvalidEntryNames(t *testing.T) {
 				"pdf-tools/SKILL.md": sampleSkillMd,
 				"pdf-tools/" + name:  "",
 			})
-			_, err := ExtractMetadata(FormatZip, raw)
+			_, err := ExtractMetadata(raw)
 			require.ErrorContains(t, err, "valid UTF-8 without NUL")
 			require.ErrorContains(t, ExtractInto(FormatZip, raw, t.TempDir()), "valid UTF-8 without NUL")
 		})

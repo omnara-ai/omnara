@@ -144,11 +144,7 @@ func (s strictOpenAPIServer) CreateSkill(
 	if err != nil {
 		return nil, err
 	}
-	format, ok := skills.DetectFormat(upload.filename, upload.archive)
-	if !ok {
-		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "archive must be .zip or .tar.gz")
-	}
-	meta, err := skills.ExtractMetadata(format, upload.archive)
+	meta, err := skills.ExtractMetadata(upload.archive)
 	if err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
@@ -169,9 +165,8 @@ func (s strictOpenAPIServer) CreateSkill(
 }
 
 type skillUpload struct {
-	owner    skillstore.SkillOwner
-	archive  []byte
-	filename string
+	owner   skillstore.SkillOwner
+	archive []byte
 }
 
 func readSkillUpload(body *multipart.Reader, principal identitystore.PrincipalRecord) (skillUpload, error) {
@@ -215,7 +210,7 @@ func readSkillUpload(body *multipart.Reader, principal identitystore.PrincipalRe
 				_ = part.Close()
 				return skillUpload{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "archive must be provided once")
 			}
-			upload.archive, upload.filename, err = readSkillArchivePart(part)
+			upload.archive, err = readSkillArchivePart(part)
 			if err != nil {
 				return skillUpload{}, err
 			}
@@ -234,23 +229,21 @@ func readSkillUpload(body *multipart.Reader, principal identitystore.PrincipalRe
 	return upload, nil
 }
 
-func readSkillArchivePart(part *multipart.Part) ([]byte, string, error) {
-	filename := part.FileName()
+func readSkillArchivePart(part *multipart.Part) ([]byte, error) {
 	archive, err := io.ReadAll(io.LimitReader(part, skillMaxUploadBytes+1))
 	_ = part.Close()
 	if err != nil {
-		return nil, "", apierror.FromCode(openapi.ErrorCodeInvalidRequest, fmt.Sprintf("read archive: %v", err))
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, fmt.Sprintf("read archive: %v", err))
 	}
 	if len(archive) > skillMaxUploadBytes {
-		return nil, "", apierror.FromCode(openapi.ErrorCodeRequestTooLarge,
+		return nil, apierror.FromCode(openapi.ErrorCodeRequestTooLarge,
 			fmt.Sprintf("archive exceeds %d bytes", skillMaxUploadBytes))
 	}
-	return archive, filename, nil
+	return archive, nil
 }
 
 type skillUpdateUpload struct {
 	archive    []byte
-	filename   string
 	skillMd    string
 	hasArchive bool
 	hasSkillMd bool
@@ -278,7 +271,7 @@ func readSkillUpdateUpload(body *multipart.Reader) (skillUpdateUpload, error) {
 				_ = part.Close()
 				return skillUpdateUpload{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "archive must be provided once")
 			}
-			upload.archive, upload.filename, err = readSkillArchivePart(part)
+			upload.archive, err = readSkillArchivePart(part)
 			if err != nil {
 				return skillUpdateUpload{}, err
 			}
@@ -339,17 +332,9 @@ func (s strictOpenAPIServer) UpdateSkill(
 	if err != nil {
 		return nil, err
 	}
-	var archive []byte
-	var format skills.ArchiveFormat
+	archive := upload.archive
 	var baseRevisionID uuid.UUID
-	if upload.hasArchive {
-		archive = upload.archive
-		var formatOK bool
-		format, formatOK = skills.DetectFormat(upload.filename, archive)
-		if !formatOK {
-			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "archive must be .zip or .tar.gz")
-		}
-	} else {
+	if upload.hasSkillMd {
 		record, recordErr := s.server.skills.GetVisibleSkill(ctx, org.ID, request.SkillID, principal)
 		if recordErr != nil {
 			return nil, skillAPIError(ctx, recordErr)
@@ -362,7 +347,7 @@ func (s strictOpenAPIServer) UpdateSkill(
 		if loadErr != nil {
 			return nil, skillAPIError(ctx, loadErr)
 		}
-		meta, err := inspectStoredSkillArchive(current)
+		meta, err := skills.ExtractMetadata(current)
 		if err != nil {
 			return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 		}
@@ -370,10 +355,9 @@ func (s strictOpenAPIServer) UpdateSkill(
 		if err != nil {
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 		}
-		format = skills.FormatZip
 		baseRevisionID = record.RevisionID
 	}
-	meta, err := skills.ExtractMetadata(format, archive)
+	meta, err := skills.ExtractMetadata(archive)
 	if err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
@@ -625,7 +609,7 @@ func (s strictOpenAPIServer) GetSkill(
 	if err != nil {
 		return nil, skillAPIError(ctx, err)
 	}
-	meta, err := inspectStoredSkillArchive(archive)
+	meta, err := skills.ExtractMetadata(archive)
 	if err != nil {
 		// The stored instructions remain readable so the owner can replace
 		// the entire archive without first editing or extracting it.
@@ -635,14 +619,6 @@ func (s strictOpenAPIServer) GetSkill(
 		response.Files = skillFiles(meta.Files)
 	}
 	return openapi.GetSkill200JSONResponse(response), nil
-}
-
-func inspectStoredSkillArchive(archive []byte) (skills.Metadata, error) {
-	format, ok := skills.DetectFormat("", archive)
-	if !ok {
-		return skills.Metadata{}, errors.New("unrecognized skill archive format")
-	}
-	return skills.ExtractMetadata(format, archive)
 }
 
 func skillFiles(entries []skills.FileEntry) *[]openapi.SkillFile {
@@ -881,7 +857,7 @@ func (s strictOpenAPIServer) GetDaemonSkillArchive(
 		return nil, skillAPIError(ctx, err)
 	}
 	// A released daemon may predate the archive checks used for new uploads.
-	if _, err := inspectStoredSkillArchive(content); err != nil {
+	if _, err := skills.ExtractMetadata(content); err != nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeConflict, invalidSkillArchive)
 	}
 	return daemonSkillArchiveResponse{content: content, digest: meta.Digest}, nil

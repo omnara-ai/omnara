@@ -95,7 +95,8 @@ func TestDaemonSocketRegistrationFailureStopsTimerBeforeRollbackAndPeerClose(t *
 func TestDaemonSkillReportMetricLabels(t *testing.T) {
 	for _, code := range []string{
 		"skillsync_unavailable", "invalid_skill_path", "download_failed", "digest_mismatch",
-		"unknown_archive_format", "extract_failed", "mkdir_failed", "install_rename_failed",
+		daemonprotocol.SkillErrorInvalidArchive, "unknown_archive_format", "extract_failed", "mkdir_failed",
+		"install_rename_failed",
 	} {
 		report := daemonprotocol.SkillReport{State: daemonprotocol.SkillStateFailed, ErrorCode: code}
 		state, reason := skillReportMetricLabels(report)

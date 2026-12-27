@@ -79,7 +79,6 @@ func TestReadSkillUploadIncludesExplicitOwner(t *testing.T) {
 	require.NoError(t, err, "read skill upload")
 	require.Equal(t, skillstore.SkillOwnerUser, upload.owner.Kind, "owner = %+v", upload.owner)
 	require.Equal(t, principal.ID, upload.owner.UserID, "owner = %+v", upload.owner)
-	require.Equal(t, "skill.tar.gz", upload.filename, "upload = %+v", upload)
 	require.Equal(t, "archive bytes", string(upload.archive), "upload = %+v", upload)
 }
 

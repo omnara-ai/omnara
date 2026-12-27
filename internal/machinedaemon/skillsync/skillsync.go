@@ -28,6 +28,8 @@ const (
 	downloadHTTPTimeout = 60 * time.Second
 )
 
+var errInvalidArchive = errors.New("skill archive is invalid and must be replaced")
+
 type Sender interface {
 	SendSkillReport(ctx context.Context, report daemonprotocol.SkillReport) error
 }
@@ -124,13 +126,16 @@ func (m *Manager) install(ctx context.Context, offer daemonprotocol.SkillOffer) 
 		}
 	}
 	archive, err := m.download(ctx, offer)
+	if errors.Is(err, errInvalidArchive) {
+		return failReport(offer.RequestID, offer.SkillID, daemonprotocol.SkillErrorInvalidArchive, err)
+	}
 	if err != nil {
 		return failReport(offer.RequestID, offer.SkillID, "download_failed", err)
 	}
 	if err := skills.VerifyDigest(archive, offer.Digest); err != nil {
 		return failReport(offer.RequestID, offer.SkillID, "digest_mismatch", err)
 	}
-	format, ok := skills.DetectFormat("", archive)
+	format, ok := skills.DetectFormat(archive)
 	if !ok {
 		return failReport(
 			offer.RequestID,
@@ -230,6 +235,9 @@ func (m *Manager) download(ctx context.Context, offer daemonprotocol.SkillOffer)
 		return nil, fmt.Errorf("do download: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusConflict {
+		return nil, errInvalidArchive
+	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		detail := strings.TrimSpace(string(body))

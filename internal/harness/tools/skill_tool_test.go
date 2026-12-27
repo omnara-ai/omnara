@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage"
@@ -110,6 +111,7 @@ func TestWrapSkillContentHidesInstallFailureDetails(t *testing.T) {
 		"body",
 	)
 	require.NoError(t, err)
+	require.Contains(t, got, "may retry")
 	require.Contains(t, got, "Skill install failed", "wrapper should indicate installation failure: %s", got)
 	for _, hidden := range []string{machinePublicIDForTest(t, machineID), "credential=top-secret"} {
 		require.NotContains(t, got, hidden, "wrapper exposed install failure detail %q: %s", hidden, got)
@@ -155,4 +157,17 @@ func TestSkillToolFailureUsesFailedAsyncOutcome(t *testing.T) {
 	require.NoError(t, err, "marshal skill failure content")
 	require.NotContains(t, string(content), `"ok"`, "skill failure content = %s", content)
 	require.Contains(t, string(content), "skill is unavailable", "skill failure content = %s", content)
+}
+
+func TestWrapSkillContentRequiresReplacementForInvalidArchive(t *testing.T) {
+	failed := []skills.BroadcastOutcome{
+		{State: skills.BroadcastStateFailed, ErrorCode: "download_failed"},
+		{State: skills.BroadcastStateFailed, ErrorCode: daemonprotocol.SkillErrorInvalidArchive, Error: "raw error"},
+	}
+	got, err := wrapSkillContent("docs", "skl_test", "skr_test", nil, failed, "instructions")
+	require.NoError(t, err)
+	require.Contains(t, got, "instructions")
+	require.Contains(t, got, "Ask the owner to upload a replacement")
+	require.NotContains(t, got, "retry")
+	require.NotContains(t, got, "raw error")
 }

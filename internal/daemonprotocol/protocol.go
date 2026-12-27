@@ -509,6 +509,9 @@ type SkillOffer struct {
 	Digest string `json:"digest"`
 }
 
+// SkillErrorInvalidArchive requires a replacement revision before a new install.
+const SkillErrorInvalidArchive = "invalid_archive"
+
 type SkillReport struct {
 	RequestID string     `json:"request_id"`
 	SkillID   string     `json:"skill_id"`

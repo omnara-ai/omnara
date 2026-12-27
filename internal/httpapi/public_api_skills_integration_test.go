@@ -215,18 +215,41 @@ func requestSkillUpload(
 	wantStatus int,
 ) map[string]any {
 	t.Helper()
+	return requestSkillArchive(t, handler, path, owner, token, buildPublicSkillZip(t, name), wantStatus)
+}
+
+func requestSkillReupload(
+	t *testing.T,
+	handler http.Handler,
+	path, name, token string,
+	wantStatus int,
+) map[string]any {
+	t.Helper()
+	return requestSkillArchive(t, handler, path, "", token, buildPublicSkillZip(t, name), wantStatus)
+}
+
+func requestSkillArchive(
+	t *testing.T,
+	handler http.Handler,
+	path, owner, token string,
+	archive []byte,
+	wantStatus int,
+) map[string]any {
+	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	ownerHeader := make(textproto.MIMEHeader)
-	ownerHeader.Set("Content-Disposition", `form-data; name="owner"`)
-	ownerHeader.Set("Content-Type", "application/json")
-	ownerPart, err := writer.CreatePart(ownerHeader)
-	require.NoError(t, err, "create owner part")
-	_, err = ownerPart.Write([]byte(owner))
-	require.NoError(t, err, "write owner part")
-	archivePart, err := writer.CreateFormFile("archive", name+".zip")
+	if owner != "" {
+		ownerHeader := make(textproto.MIMEHeader)
+		ownerHeader.Set("Content-Disposition", `form-data; name="owner"`)
+		ownerHeader.Set("Content-Type", "application/json")
+		ownerPart, err := writer.CreatePart(ownerHeader)
+		require.NoError(t, err, "create owner part")
+		_, err = ownerPart.Write([]byte(owner))
+		require.NoError(t, err, "write owner part")
+	}
+	archivePart, err := writer.CreateFormFile("archive", "skill.zip")
 	require.NoError(t, err, "create archive part")
-	_, err = archivePart.Write(buildPublicSkillZip(t, name))
+	_, err = archivePart.Write(archive)
 	require.NoError(t, err, "write archive part")
 	require.NoError(t, writer.Close(), "close multipart body")
 	req := httptest.NewRequest(http.MethodPost, path, &body)
@@ -238,33 +261,6 @@ func requestSkillUpload(
 	if rec.Body.Len() == 0 {
 		return nil
 	}
-	var response map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
-		t.Fatalf("decode skill response: %v body=%s", err, rec.Body.String())
-	}
-	return response
-}
-
-func requestSkillReupload(
-	t *testing.T,
-	handler http.Handler,
-	path, name, token string,
-	wantStatus int,
-) map[string]any {
-	t.Helper()
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	archivePart, err := writer.CreateFormFile("archive", name+".zip")
-	require.NoError(t, err, "create archive part")
-	_, err = archivePart.Write(buildPublicSkillZip(t, name))
-	require.NoError(t, err, "write archive part")
-	require.NoError(t, writer.Close(), "close multipart body")
-	req := httptest.NewRequest(http.MethodPost, path, &body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	require.Equal(t, wantStatus, rec.Code, "POST %s body=%s", path, rec.Body.String())
 	var response map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode skill response: %v body=%s", err, rec.Body.String())
@@ -389,4 +385,26 @@ func TestPublicSkillInvalidArchiveCanBeReplaced(t *testing.T) {
 	require.Len(t, repaired["files"], 2)
 	require.NoError(t, download(repaired))
 	require.ErrorAs(t, download(got), &conflict)
+}
+
+func TestPublicSkillRejectsPrefixedZipOnCreateAndReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	handler := newIntegrationServerWithStoreOptions(openIntegrationDB(t, ctx),
+		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))})
+	project := bootstrapPublicHTTPProject(t, handler, "skill-signature")
+	path := "/api/v1/orgs/" + project.OrgID + "/skills"
+	const owner = `{"kind":"org"}`
+	prefixed := append([]byte("prefix"), buildPublicSkillZip(t, "guide")...)
+	_, err := zip.NewReader(bytes.NewReader(prefixed), int64(len(prefixed)))
+	require.NoError(t, err, "ZIP reader accepts a prefix but a daemon cannot identify this format")
+	requestSkillArchive(t, handler, path, owner, project.AdminToken, prefixed, http.StatusBadRequest)
+	created := requestSkillUpload(t, handler, path, owner, "guide", project.AdminToken, http.StatusCreated)
+	require.Equal(t, float64(1), created["revision"])
+	detail := path + "/" + testutil.RequireType[string](t, created["id"])
+	requestSkillArchive(t, handler, detail, "", project.AdminToken, prefixed, http.StatusBadRequest)
+	current := requestJSONWithHeaders(t, handler, http.MethodGet, detail, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	require.Equal(t, created["revision_id"], current["revision_id"])
+	require.NotContains(t, current, "archive_error")
 }

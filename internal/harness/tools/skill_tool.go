@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/localstore"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/skills"
@@ -215,8 +217,14 @@ func wrapSkillContent(
 		b.WriteString("\n")
 	}
 	if len(failed) > 0 {
-		b.WriteString("Skill install failed on one or more machines.\n")
-		b.WriteString("You may retry the skill tool to attempt installation again.\n")
+		b.WriteString("\n\nSkill install failed on one or more machines.\n")
+		if slices.ContainsFunc(failed, func(o skills.BroadcastOutcome) bool {
+			return o.ErrorCode == daemonprotocol.SkillErrorInvalidArchive
+		}) {
+			b.WriteString("Invalid skill archive. Ask the owner to upload a replacement before installing again.\n")
+		} else {
+			b.WriteString("You may retry the skill tool to attempt installation again.\n")
+		}
 	}
 	b.WriteString("</skill_content>")
 	return b.String(), nil

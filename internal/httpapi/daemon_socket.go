@@ -393,7 +393,8 @@ func skillReportMetricLabels(report daemonprotocol.SkillReport) (string, string)
 	}
 	switch report.ErrorCode {
 	case "", "skillsync_unavailable", "invalid_skill_path", "download_failed", "digest_mismatch",
-		"unknown_archive_format", "extract_failed", "mkdir_failed", "install_rename_failed":
+		daemonprotocol.SkillErrorInvalidArchive, "unknown_archive_format", "extract_failed", "mkdir_failed",
+		"install_rename_failed":
 	default:
 		report.ErrorCode = "unknown"
 	}

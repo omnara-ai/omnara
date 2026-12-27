@@ -18,7 +18,7 @@ Skills are:
 
 ## Upload a skill
 
-Upload a `.zip` or `.tar.gz` archive with one top-level directory:
+Omnara identifies ZIP and gzip archives by their first bytes. Use a standard `.zip` or `.tar.gz` archive without a prefix, with one top-level directory.
 
 ```text
 release-notes/
@@ -101,7 +101,7 @@ Each update creates the next revision; the skill's name cannot change.
 
 Each skills page lists the skills owned at that scope; `omnara skills list` does the same from the terminal. Fetching a skill (`omnara skills get {skill-id}` or the API) returns `skill_md`, the full instruction text of its current revision. To delete an owned skill in the dashboard, open its row menu and click **Delete**, or run `omnara skills delete {skill-id}`. Deletion removes its revisions and grants, but is blocked with `409` while an active agent config references it.
 
-If a stored archive fails validation, `omnara skills get` and the API still return the instructions and an `archive_error` message. The dashboard shows the warning and keeps **Upload new version** available to the owner. New downloads and edits to `SKILL.md` alone return `409`. Repack the files with valid paths and upload the full archive under the same skill name. This creates a new revision and preserves the skill ID and grants.
+If a stored archive fails validation, `omnara skills get` and the API still return the instructions and an `archive_error` message. The dashboard shows the warning and keeps **Upload new version** available to the owner. New downloads and edits to `SKILL.md` alone return `409`. Updated daemons tell the agent that the owner must replace the archive. Older daemons may report a generic download failure. Repack the files with valid paths and upload the full archive under the same skill name. This creates a new revision and preserves the skill ID and grants.
 
 Clients that reject unknown response fields should update their schema to accept the optional `archive_error` string on a skill. It appears only when fetching a single skill with an invalid archive.
 

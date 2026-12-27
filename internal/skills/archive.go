@@ -132,12 +132,16 @@ type Metadata struct {
 	Files       []FileEntry
 }
 
-func ExtractMetadata(format ArchiveFormat, raw []byte) (Metadata, error) {
+func ExtractMetadata(raw []byte) (Metadata, error) {
 	if len(raw) == 0 {
 		return Metadata{}, errors.New("skill archive is empty")
 	}
 	if len(raw) > MaxArchiveBytes {
 		return Metadata{}, fmt.Errorf("skill archive exceeds %d bytes", MaxArchiveBytes)
+	}
+	format, ok := DetectFormat(raw)
+	if !ok {
+		return Metadata{}, errors.New("archive must be .zip or .tar.gz")
 	}
 	entries, err := readEntries(format, raw)
 	if err != nil {
@@ -146,14 +150,8 @@ func ExtractMetadata(format ArchiveFormat, raw []byte) (Metadata, error) {
 	return validateAndExtract(format, entries)
 }
 
-func DetectFormat(filename string, raw []byte) (ArchiveFormat, bool) {
-	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".zip"):
-		return FormatZip, true
-	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
-		return FormatTarGz, true
-	}
+// DetectFormat uses only the bytes that will be stored and sent to the daemon.
+func DetectFormat(raw []byte) (ArchiveFormat, bool) {
 	if len(raw) >= 4 && raw[0] == 'P' && raw[1] == 'K' && (raw[2] == 0x03 || raw[2] == 0x05 || raw[2] == 0x07) {
 		return FormatZip, true
 	}
