@@ -981,15 +981,15 @@ VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,$8,$9,coalesce($11,now()),ARRAY[$10::uuid
 		}
 		kind = &value
 	}
-	finished, err := finishExecutionAttempt(ctx, tx, executiondb.FinishExecutionAttemptParams{
+	batch := executiondb.New().FinishExecutionAttempt(ctx, tx, []executiondb.FinishExecutionAttemptParams{{
 		State: "succeeded", ApiFormat: "openai-chat-completions", ApiVariant: "default",
 		ErrorDetails: json.RawMessage(`{}`), ProviderMetadata: json.RawMessage(`{}`),
 		InputTokens: count(call.input), UncachedTokens: uncached, CacheReadTokens: count(call.cacheRead),
 		CacheWriteTokens: cacheWrite, OutputTokens: count(call.output), ReasoningTokens: count(call.reasoning),
 		Cost: call.reported, EffectiveCost: call.cost, EffectiveCostKind: kind,
 		AgentID: agent, ID: id, RuntimeID: lock,
-	})
-	require.NoError(t, err)
-	require.Equal(t, int64(1), finished)
+	}})
+	batch.QueryRow(func(_ int, finished int64, err error) { require.NoError(t, err); require.Equal(t, int64(1), finished) })
+	require.NoError(t, batch.Close())
 	return id
 }

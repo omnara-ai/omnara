@@ -38,7 +38,7 @@ func TestExecutionPayloadInsertsUseGenericPlans(t *testing.T) {
 func TestExecutionPayloadBatchOrdinalsAndTimestamps(t *testing.T) {
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
-	received, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
+	received, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{
 		DeliveryMode: "queued", Content: []agentexecution.Content{
 			{Ordinal: 9, Kind: "text", Text: "first"}, {Ordinal: 7, Kind: "text", Text: "second"},
 		},
@@ -102,7 +102,7 @@ func TestExecutionPayloadScopeAndOwnership(t *testing.T) {
 	f, a, _ := commandFixture(t)
 	other := f.create(t, uuid.New(), uuid.Nil)
 	u, h := f.handle(t, a)
-	received, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{DeliveryMode: "queued"})
+	received, err := h.ReceiveContent(t.Context(), "", "", agentexecution.ReceiveContentInput{DeliveryMode: "queued"})
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "receive owner"))
 	for _, tc := range []struct {

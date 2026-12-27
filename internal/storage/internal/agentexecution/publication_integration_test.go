@@ -178,7 +178,7 @@ func TestUnchangedToolReadinessPreservesNotificationsAndWebhooks(t *testing.T) {
 		`SELECT to_jsonb(h) FROM agent_execution_state h WHERE agent_id=$1`, a).Scan(&after))
 	require.JSONEq(t, string(before), string(after))
 	collector := &publicationCollector{}
-	u, err = agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, collector, nil))
+	u, err = agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, collector, nil, nil))
 	require.NoError(t, err)
 	defer func() { _ = u.Rollback(t.Context()) }()
 	h, err = agentexecution.LockTestAgent(t.Context(), u, f.project, a, nil)

@@ -88,7 +88,7 @@ func TestClaimSkipsLockedCandidates(t *testing.T) {
 			}
 			require.NoError(t, err)
 			for _, want := range ids[1:] {
-				u, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil))
+				u, err := agentexecution.BeginTestUnit(t.Context(), agentexecution.NewCell(f.pool, nil, nil, nil))
 				require.NoError(t, err)
 				defer func() { _ = u.Rollback(t.Context()) }()
 				route, err := u.ClaimAgent(t.Context())
