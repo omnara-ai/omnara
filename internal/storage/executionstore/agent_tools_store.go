@@ -230,7 +230,8 @@ func agentToolTargetUnavailable() error {
 func CompleteAgentToolRead(
 	completion ToolCallCompletionInput, returnedTargets []AgentToolTarget,
 ) ToolCallCommand {
-	return replayableToolCommand(replayCompletion(completion), func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+	replay := replayCompletion(completion)
+	return replayableToolCommand(replay, func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		access := tx.agentAccess
 		if access == nil ||
 			(access.name != toolcatalog.ToolNameListAgents && access.name != toolcatalog.ToolNameReadAgent) {
