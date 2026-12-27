@@ -563,8 +563,14 @@ WITH cutoff AS MATERIALIZED (
              + ($2::int * interval '1 second')
          END AS expires_at
   FROM process_candidates process
-  JOIN tool_calls tool_call ON tool_call.agent_id = process.agent_id
-    AND tool_call.id = process.tool_call_id
+  -- Resolve each unique tool call before filtering by state. Otherwise a
+  -- prepared plan can scan the agent's whole incomplete-call index.
+  JOIN LATERAL (
+    SELECT tc.type, tc.state
+    FROM tool_calls tc
+    WHERE tc.agent_id = process.agent_id AND tc.id = process.tool_call_id
+    LIMIT 1
+  ) tool_call ON true
   JOIN machines machine ON machine.org_id = process.org_id
     AND machine.id = process.machine_id
   LEFT JOIN LATERAL (
@@ -607,8 +613,12 @@ WITH cutoff AS MATERIALIZED (
     AND process.project_id = action.project_id
     AND process.agent_id = action.agent_id
     AND process.id = action.process_id
-  JOIN tool_calls tool_call ON tool_call.agent_id = action.agent_id
-    AND tool_call.id = action.tool_call_id
+  JOIN LATERAL (
+    SELECT tc.type, tc.state
+    FROM tool_calls tc
+    WHERE tc.agent_id = action.agent_id AND tc.id = action.tool_call_id
+    LIMIT 1
+  ) tool_call ON true
   JOIN machines machine ON machine.org_id = action.org_id
     AND machine.id = process.machine_id
   LEFT JOIN LATERAL (

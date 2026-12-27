@@ -79,6 +79,7 @@ ANALYZE machines,processes,process_actions,daemon_runtimes,tool_calls;`,
 		require.True(t, seen["processes_unreachable_candidate_idx"], "%s", raw)
 		require.True(t, seen["process_actions_unreachable_candidate_idx"], "%s", raw)
 		require.True(t, seen["daemon_runtimes_machine_recent_idx"], "%s", raw)
+		require.False(t, seen["tool_calls_output_incomplete_idx"], "%s", raw)
 		rows, err := dbsqlc.New(tx).ListProcessToolExpiryMachineCandidates(ctx,
 			dbsqlc.ListProcessToolExpiryMachineCandidatesParams{
 				MachineUnreachableGraceSeconds: 0, QueueTimeoutSeconds: queueTimeout, LimitCount: 100,
