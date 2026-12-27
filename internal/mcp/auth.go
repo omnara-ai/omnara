@@ -648,10 +648,11 @@ func validateAuthServerMetadataURLs(metadata oauthex.AuthServerMeta, allowInsecu
 }
 
 func requireOAuthURL(rawURL string, allowInsecureLocalHTTP bool) error {
-	if err := urlpolicy.RequireHTTPSOrLoopback(rawURL); err != nil {
+	parsed, err := urlpolicy.ParseOAuthEndpoint(rawURL)
+	if err != nil {
 		return err
 	}
-	if parsed, _ := url.Parse(rawURL); parsed.Scheme != "https" && !allowInsecureLocalHTTP {
+	if parsed.Scheme != "https" && !allowInsecureLocalHTTP {
 		return errors.New("URL must use HTTPS")
 	}
 	return nil
@@ -800,7 +801,7 @@ func retrieveOAuthToken(
 	authStyle oauth2.AuthStyle,
 	client *http.Client,
 ) (OAuthTokenSet, error) {
-	endpoint, err := urlpolicy.ParseOAuthTokenEndpoint(tokenEndpoint)
+	endpoint, err := urlpolicy.ParseOAuthEndpoint(tokenEndpoint)
 	if err != nil {
 		return OAuthTokenSet{}, fmt.Errorf("token endpoint: %w", err)
 	}

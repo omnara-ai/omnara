@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -23,13 +24,20 @@ func RequireHTTPSOrPrivateEndpoint(rawURL string, endpointAllowlist *ssrf.Allowl
 	return validateEndpoint(parsed, endpointAllowlist)
 }
 
-// ParseOAuthTokenEndpoint validates the exact destination used to send
-// credentials. Private HTTPS destinations may be explicitly allowlisted.
+// Reject ambiguous URL syntax before parsing. net/url accepts backslashes
+// and spaces in paths and discards a trailing empty fragment delimiter.
+var unsafeOAuthEndpointChars = regexp.MustCompile(`[\\#\p{Z}\p{Cc}]`)
+
+// ParseOAuthEndpoint validates the destinations in authorization server
+// metadata and token requests. Private HTTPS hosts may be allowlisted.
 // The transport must still check every resolved IP at dial time.
-func ParseOAuthTokenEndpoint(raw string) (*url.URL, error) {
+func ParseOAuthEndpoint(raw string) (*url.URL, error) {
+	if unsafeOAuthEndpointChars.MatchString(raw) {
+		return nil, errors.New("OAuth endpoint must not contain whitespace, controls, backslashes or a fragment")
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return nil, errors.New("invalid token endpoint URL")
+		return nil, errors.New("invalid OAuth endpoint URL")
 	}
 	if err := validateEndpoint(parsed, nil); err != nil {
 		return nil, err
